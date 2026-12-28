@@ -1141,7 +1141,7 @@ pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
 
 // The forms of the String, Number, Math, Date and other functions (lane builtin-map).
 mod more;
-pub(crate) use more::{ANY, LIST, with_list};
+pub(crate) use more::{ANY, LIST, is_view_getter, with_list};
 pub use more::{DateField, Short, ShortList};
 // The forms of functions of one Number, BigInt, Symbol, Error or Date.
 mod scalar;

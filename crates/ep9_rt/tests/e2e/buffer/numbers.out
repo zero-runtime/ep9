@@ -1,0 +1,1136 @@
+readBigUInt64LE 14087542206755635584n 6179924954969013761n 17317962900958052350n 4607276716971327359n 4629683193103057151n 14087542206755635584n E1 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received 12 [code] E2 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+readBigUInt64BE 9223933337524011459n 143692971324326741n 18338656585318094320n 9223091119206035519n 18374829155632037696n 9223933337524011459n E1 E2
+readBigUint64LE 14087542206755635584n 6179924954969013761n 17317962900958052350n 4607276716971327359n 4629683193103057151n 14087542206755635584n E1 E2
+readBigUint64BE 9223933337524011459n 143692971324326741n 18338656585318094320n 9223091119206035519n 18374829155632037696n 9223933337524011459n E1 E2
+readBigInt64LE -4359201866953916032n 6179924954969013761n -1128781172751499266n 4607276716971327359n 4629683193103057151n -4359201866953916032n E1 E2
+readBigInt64BE -9222810736185540157n 143692971324326741n -108087488391457296n 9223091119206035519n -71914918077513920n -9222810736185540157n E1 E2
+readUIntLE 1 128 1 0 64 E3 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 11. Received 12 [code]
+readUIntLE 2 384 65025 33024 16447 E4 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received 11 [code]
+readUIntLE 3 16646528 8388097 12812544 4210672 E5 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 9. Received 10 [code]
+readUIntLE 4 2147352960 4286578177 1438875904 1077932117 E6 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received 9 [code]
+readUIntLE 5 1097364013440 4286578177 1032231026944 275950622147 E7 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 7. Received 8 [code]
+readUIntLE 6 1097364013440 141841286561281 70301463576832 70643359269761 E8 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 6. Received 7 [code]
+readUInt32LE 2147352960 4286578177 16744446 2164326271 3280011519 2147352960 E9 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received 12 [code] E10 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received -1 [code]
+readUInt16LE 384 65025 32766 65407 255 384 E11 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received 12 [code] E12 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received -1 [code]
+readUInt8 128 1 254 127 255 128 E3 E13 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 11. Received -1 [code]
+readUIntBE 1 128 1 0 64 E3
+readUIntBE 2 32769 510 129 16192 E4
+readUIntBE 3 8389118 130687 33219 15744832 E5
+readUIntBE 4 2147614335 33456127 8504149 1441808192 E6
+readUIntBE 5 549789270015 8564768512 2177062384 838960430912 E7
+readUIntBE 6 140746053123840 2192580739201 557327970367 142675960414016 E8
+readUInt32BE 2147614335 33456127 4269801216 2147418241 4278223299 2147614335 E9 E10
+readUInt16BE 32769 510 65151 32767 65280 32769 E11 E12
+readUintLE 1 128 1 0 64 E3
+readUintLE 2 384 65025 33024 16447 E4
+readUintLE 3 16646528 8388097 12812544 4210672 E5
+readUintLE 4 2147352960 4286578177 1438875904 1077932117 E6
+readUintLE 5 1097364013440 4286578177 1032231026944 275950622147 E7
+readUintLE 6 1097364013440 141841286561281 70301463576832 70643359269761 E8
+readUint32LE 2147352960 4286578177 16744446 2164326271 3280011519 2147352960 E9 E10
+readUint16LE 384 65025 32766 65407 255 384 E11 E12
+readUint8 128 1 254 127 255 128 E3 E13
+readUintBE 1 128 1 0 64 E3
+readUintBE 2 32769 510 129 16192 E4
+readUintBE 3 8389118 130687 33219 15744832 E5
+readUintBE 4 2147614335 33456127 8504149 1441808192 E6
+readUintBE 5 549789270015 8564768512 2177062384 838960430912 E7
+readUintBE 6 140746053123840 2192580739201 557327970367 142675960414016 E8
+readUint32BE 2147614335 33456127 4269801216 2147418241 4278223299 2147614335 E9 E10
+readUint16BE 32769 510 65151 32767 65280 32769 E11 E12
+readIntLE 1 -128 1 0 64 E3
+readIntLE 2 384 -511 -32512 16447 E4
+readIntLE 3 -130688 8388097 -3964672 4210672 E5
+readIntLE 4 2147352960 -8389119 1438875904 1077932117 E6
+readIntLE 5 -2147614336 4286578177 -67280600832 275950622147 E7
+readIntLE 6 1097364013440 -139633690149375 70301463576832 70643359269761 E8
+readInt32LE 2147352960 -8389119 16744446 -2130641025 -1014955777 2147352960 E9 E10
+readInt16LE 384 -511 32766 -129 255 384 E11 E12
+readInt8 -128 1 -2 127 -1 -128 E3 E13
+readIntBE 1 -128 1 0 64 E3
+readIntBE 2 -32767 510 129 16192 E4
+readIntBE 3 -8388098 130687 33219 -1032384 E5
+readIntBE 4 -2147352961 33456127 8504149 1441808192 E6
+readIntBE 5 -549722357761 8564768512 2177062384 -260551196864 E7
+readIntBE 6 -140728923586816 2192580739201 557327970367 -138799016296640 E8
+readInt32BE -2147352961 33456127 -25166080 2147418241 -16743997 -2147352961 E9 E10
+readInt16BE -32767 510 -385 32767 -256 -32767 E11 E12
+readFloatLE NaN -3.40272002609631e+38 2.3463966465769826e-38 -2.3693196473757937e-38 -258.0077819824219 NaN E9 E10
+readFloatBE -1.8313149240721737e-40 9.34885294836412e-38 -8.506929365601998e+37 NaN -1.7081494482509294e+38 -1.8313149240721737e-40 E9 E10
+readDoubleLE -153157502979026940 1.3978817787009673e+105 -1.3515407249094488e+233 1.020938400193671 31.938808650012103 -153157502979026940 E1 E2
+readDoubleBE -2.77319377657036e-309 4.554324184331519e-299 -2.1427561335640554e+301 NaN -5.659926823307771e+303 -2.77319377657036e-309 E1 E2
+writeBigUInt64LE 0n: 11 0000000000000000
+writeBigUInt64LE 1n: 11 0100000000000000
+writeBigUInt64LE -1n: E14 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -1n [code] 
+writeBigUInt64LE 9223372036854775807n: 11 ffffffffffffff7f
+writeBigUInt64LE 9223372036854775808n: 11 0000000000000080
+writeBigUInt64LE -9223372036854775808n: E15 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -9_223_372_036_854_775_808n [code] 
+writeBigUInt64LE -9223372036854775809n: E16 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -9_223_372_036_854_775_809n [code] 
+writeBigUInt64LE 18446744073709551615n: 11 ffffffffffffffff
+writeBigUInt64LE 18446744073709551616n: E17 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 18_446_744_073_709_551_616n [code] 
+writeBigUInt64LE 1606938044258990275541962092341162602522202993782792835301376n: E18 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 1_606_938_044_258_990_275_541_962_092_341_162_602_522_202_993_782_792_835_301_376n [code] 
+writeBigUInt64LE -1606938044258990275541962092341162602522202993782792835301376n: E19 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -1_606_938_044_258_990_275_541_962_092_341_162_602_522_202_993_782_792_835_301_376n [code] 
+writeBigUInt64LE 1234605616436508552n: 11 8877665544332211
+writeBigUInt64LE -1234605616436508552n: E20 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -1_234_605_616_436_508_552n [code] 
+writeBigUInt64LE 7n: 8 0700000000000000 E1 E2
+writeBigUInt64BE 0n: 11 0000000000000000
+writeBigUInt64BE 1n: 11 0000000000000001
+writeBigUInt64BE -1n: E14 
+writeBigUInt64BE 9223372036854775807n: 11 7fffffffffffffff
+writeBigUInt64BE 9223372036854775808n: 11 8000000000000000
+writeBigUInt64BE -9223372036854775808n: E15 
+writeBigUInt64BE -9223372036854775809n: E16 
+writeBigUInt64BE 18446744073709551615n: 11 ffffffffffffffff
+writeBigUInt64BE 18446744073709551616n: E17 
+writeBigUInt64BE 1606938044258990275541962092341162602522202993782792835301376n: E18 
+writeBigUInt64BE -1606938044258990275541962092341162602522202993782792835301376n: E19 
+writeBigUInt64BE 1234605616436508552n: 11 1122334455667788
+writeBigUInt64BE -1234605616436508552n: E20 
+writeBigUInt64BE 7n: 8 0000000000000007 E1 E2
+writeBigUint64LE 0n: 11 0000000000000000
+writeBigUint64LE 1n: 11 0100000000000000
+writeBigUint64LE -1n: E14 
+writeBigUint64LE 9223372036854775807n: 11 ffffffffffffff7f
+writeBigUint64LE 9223372036854775808n: 11 0000000000000080
+writeBigUint64LE -9223372036854775808n: E15 
+writeBigUint64LE -9223372036854775809n: E16 
+writeBigUint64LE 18446744073709551615n: 11 ffffffffffffffff
+writeBigUint64LE 18446744073709551616n: E17 
+writeBigUint64LE 1606938044258990275541962092341162602522202993782792835301376n: E18 
+writeBigUint64LE -1606938044258990275541962092341162602522202993782792835301376n: E19 
+writeBigUint64LE 1234605616436508552n: 11 8877665544332211
+writeBigUint64LE -1234605616436508552n: E20 
+writeBigUint64LE 7n: 8 0700000000000000 E1 E2
+writeBigUint64BE 0n: 11 0000000000000000
+writeBigUint64BE 1n: 11 0000000000000001
+writeBigUint64BE -1n: E14 
+writeBigUint64BE 9223372036854775807n: 11 7fffffffffffffff
+writeBigUint64BE 9223372036854775808n: 11 8000000000000000
+writeBigUint64BE -9223372036854775808n: E15 
+writeBigUint64BE -9223372036854775809n: E16 
+writeBigUint64BE 18446744073709551615n: 11 ffffffffffffffff
+writeBigUint64BE 18446744073709551616n: E17 
+writeBigUint64BE 1606938044258990275541962092341162602522202993782792835301376n: E18 
+writeBigUint64BE -1606938044258990275541962092341162602522202993782792835301376n: E19 
+writeBigUint64BE 1234605616436508552n: 11 1122334455667788
+writeBigUint64BE -1234605616436508552n: E20 
+writeBigUint64BE 7n: 8 0000000000000007 E1 E2
+writeBigInt64LE 0n: 11 0000000000000000
+writeBigInt64LE 1n: 11 0100000000000000
+writeBigInt64LE -1n: 11 ffffffffffffffff
+writeBigInt64LE 9223372036854775807n: 11 ffffffffffffff7f
+writeBigInt64LE 9223372036854775808n: E21 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received 9_223_372_036_854_775_808n [code] 
+writeBigInt64LE -9223372036854775808n: 11 0000000000000080
+writeBigInt64LE -9223372036854775809n: E22 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received -9_223_372_036_854_775_809n [code] 
+writeBigInt64LE 18446744073709551615n: E23 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received 18_446_744_073_709_551_615n [code] 
+writeBigInt64LE 18446744073709551616n: E24 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received 18_446_744_073_709_551_616n [code] 
+writeBigInt64LE 1606938044258990275541962092341162602522202993782792835301376n: E25 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received 1_606_938_044_258_990_275_541_962_092_341_162_602_522_202_993_782_792_835_301_376n [code] 
+writeBigInt64LE -1606938044258990275541962092341162602522202993782792835301376n: E26 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received -1_606_938_044_258_990_275_541_962_092_341_162_602_522_202_993_782_792_835_301_376n [code] 
+writeBigInt64LE 1234605616436508552n: 11 8877665544332211
+writeBigInt64LE -1234605616436508552n: 11 788899aabbccdd
+writeBigInt64LE 7n: 8 0700000000000000 E1 E2
+writeBigInt64BE 0n: 11 0000000000000000
+writeBigInt64BE 1n: 11 0000000000000001
+writeBigInt64BE -1n: 11 ffffffffffffffff
+writeBigInt64BE 9223372036854775807n: 11 7fffffffffffffff
+writeBigInt64BE 9223372036854775808n: E21 
+writeBigInt64BE -9223372036854775808n: 11 8000000000000000
+writeBigInt64BE -9223372036854775809n: E22 
+writeBigInt64BE 18446744073709551615n: E23 
+writeBigInt64BE 18446744073709551616n: E24 
+writeBigInt64BE 1606938044258990275541962092341162602522202993782792835301376n: E25 
+writeBigInt64BE -1606938044258990275541962092341162602522202993782792835301376n: E26 
+writeBigInt64BE 1234605616436508552n: 11 1122334455667788
+writeBigInt64BE -1234605616436508552n: 11 ddccbbaa998878
+writeBigInt64BE 7n: 8 0000000000000007 E1 E2
+writeUIntLE 1 0: 3 00
+writeUIntLE 1 1: 3 01
+writeUIntLE 1 -1: E27 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received -1 [code] 
+writeUIntLE 1 127: 3 7f
+writeUIntLE 1 128: 3 80
+writeUIntLE 1 -128: E28 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received -128 [code] 
+writeUIntLE 1 -129: E29 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received -129 [code] 
+writeUIntLE 1 255: 3 ff
+writeUIntLE 1 256: E30 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received 256 [code] 
+writeUIntLE 1 1.7: 3 01
+writeUIntLE 1 -1.7: E31 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received -1.7 [code] 
+writeUIntLE 1 -0.5: E32 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received -0.5 [code] 
+writeUIntLE 1 60: 3 3c
+writeUIntLE 1 -59.5: E33 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received -59.5 [code] 
+writeUIntLE 2 0: 4 0000
+writeUIntLE 2 1: 4 0100
+writeUIntLE 2 -1: E34 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received -1 [code] 
+writeUIntLE 2 32767: 4 ff7f
+writeUIntLE 2 32768: 4 0080
+writeUIntLE 2 -32768: E35 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received -32768 [code] 
+writeUIntLE 2 -32769: E36 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received -32769 [code] 
+writeUIntLE 2 65535: 4 ffff
+writeUIntLE 2 65536: E37 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received 65536 [code] 
+writeUIntLE 2 1.7: 4 0100
+writeUIntLE 2 -1.7: E38 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received -1.7 [code] 
+writeUIntLE 2 -0.5: E39 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received -0.5 [code] 
+writeUIntLE 2 6844: 4 bc1a
+writeUIntLE 2 -6843.5: E40 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received -6843.5 [code] 
+writeUIntLE 3 0: 5 000000
+writeUIntLE 3 1: 5 010000
+writeUIntLE 3 -1: E41 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received -1 [code] 
+writeUIntLE 3 8388607: 5 ffff7f
+writeUIntLE 3 8388608: 5 000080
+writeUIntLE 3 -8388608: E42 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received -8388608 [code] 
+writeUIntLE 3 -8388609: E43 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received -8388609 [code] 
+writeUIntLE 3 16777215: 5 ffffff
+writeUIntLE 3 16777216: E44 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received 16777216 [code] 
+writeUIntLE 3 1.7: 5 010000
+writeUIntLE 3 -1.7: E45 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received -1.7 [code] 
+writeUIntLE 3 -0.5: E46 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received -0.5 [code] 
+writeUIntLE 3 7903932: 5 bc9a78
+writeUIntLE 3 -7903931.5: E47 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received -7903931.5 [code] 
+writeUIntLE 4 0: 6 00000000
+writeUIntLE 4 1: 6 01000000
+writeUIntLE 4 -1: E48 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received -1 [code] 
+writeUIntLE 4 2147483647: 6 ffffff7f
+writeUIntLE 4 2147483648: 6 00000080
+writeUIntLE 4 -2147483648: E49 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received -2147483648 [code] 
+writeUIntLE 4 -2147483649: E50 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received -2147483649 [code] 
+writeUIntLE 4 4294967295: 6 ffffffff
+writeUIntLE 4 4294967296: E51 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received 4294967296 [code] 
+writeUIntLE 4 1.7: 6 01000000
+writeUIntLE 4 -1.7: E52 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received -1.7 [code] 
+writeUIntLE 4 -0.5: E53 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received -0.5 [code] 
+writeUIntLE 4 1450744508: 6 bc9a7856
+writeUIntLE 4 -1450744507.5: E54 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received -1450744507.5 [code] 
+writeUIntLE 5 0: 7 0000000000
+writeUIntLE 5 1: 7 0100000000
+writeUIntLE 5 -1: E55 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received -1 [code] 
+writeUIntLE 5 549755813887: 7 ffffffff7f
+writeUIntLE 5 549755813888: 7 0000000080
+writeUIntLE 5 -549755813888: E56 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received -549_755_813_888 [code] 
+writeUIntLE 5 -549755813889: E57 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received -549_755_813_889 [code] 
+writeUIntLE 5 1099511627775: 7 ffffffffff
+writeUIntLE 5 1099511627776: E58 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received 1_099_511_627_776 [code] 
+writeUIntLE 5 1.7: 7 0100000000
+writeUIntLE 5 -1.7: E59 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received -1.7 [code] 
+writeUIntLE 5 -0.5: E60 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received -0.5 [code] 
+writeUIntLE 5 224789043900: 7 bc9a785634
+writeUIntLE 5 -224789043899.5: E61 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received -224789043899.5 [code] 
+writeUIntLE 6 0: 8 000000000000
+writeUIntLE 6 1: 8 010000000000
+writeUIntLE 6 -1: E62 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 48. Received -1 [code] 
+writeUIntLE 6 140737488355327: 8 ffffffffff7f
+writeUIntLE 6 140737488355328: 8 000000000080
+writeUIntLE 6 -140737488355328: E63 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 48. Received -140_737_488_355_328 [code] 
+writeUIntLE 6 -140737488355329: E64 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 48. Received -140_737_488_355_329 [code] 
+writeUIntLE 6 281474976710655: 8 ffffffffffff
+writeUIntLE 6 281474976710656: E65 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 48. Received 281_474_976_710_656 [code] 
+writeUIntLE 6 1.7: 8 010000000000
+writeUIntLE 6 -1.7: E66 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 48. Received -1.7 [code] 
+writeUIntLE 6 -0.5: E67 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 48. Received -0.5 [code] 
+writeUIntLE 6 20015998343868: 8 bc9a78563412
+writeUIntLE 6 -20015998343867.5: E68 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and < 2 ** 48. Received -20015998343867.5 [code] 
+writeUIntLE E4 E3
+writeUInt32LE 0: 7 00000000
+writeUInt32LE 1: 7 01000000
+writeUInt32LE -1: E48 
+writeUInt32LE 2147483647: 7 ffffff7f
+writeUInt32LE 2147483648: 7 00000080
+writeUInt32LE -2147483648: E49 
+writeUInt32LE -2147483649: E50 
+writeUInt32LE 4294967295: 7 ffffffff
+writeUInt32LE 4294967296: E51 
+writeUInt32LE 1.7: 7 01000000
+writeUInt32LE -1.7: E52 
+writeUInt32LE -0.5: E53 
+writeUInt32LE 1450744508: 7 bc9a7856
+writeUInt32LE -1450744507.5: E54 
+writeUInt32LE 7: 4 07000000 E9 E10
+writeUInt16LE 0: 5 0000
+writeUInt16LE 1: 5 0100
+writeUInt16LE -1: E34 
+writeUInt16LE 32767: 5 ff7f
+writeUInt16LE 32768: 5 0080
+writeUInt16LE -32768: E35 
+writeUInt16LE -32769: E36 
+writeUInt16LE 65535: 5 ffff
+writeUInt16LE 65536: E37 
+writeUInt16LE 1.7: 5 0100
+writeUInt16LE -1.7: E38 
+writeUInt16LE -0.5: E39 
+writeUInt16LE 6844: 5 bc1a
+writeUInt16LE -6843.5: E40 
+writeUInt16LE 7: 2 0700 E11 E12
+writeUInt8 0: 4 00
+writeUInt8 1: 4 01
+writeUInt8 -1: E27 
+writeUInt8 127: 4 7f
+writeUInt8 128: 4 80
+writeUInt8 -128: E28 
+writeUInt8 -129: E29 
+writeUInt8 255: 4 ff
+writeUInt8 256: E30 
+writeUInt8 1.7: 4 01
+writeUInt8 -1.7: E31 
+writeUInt8 -0.5: E32 
+writeUInt8 60: 4 3c
+writeUInt8 -59.5: E33 
+writeUInt8 7: 1 07 E3 E13
+writeUIntBE 1 0: 3 00
+writeUIntBE 1 1: 3 01
+writeUIntBE 1 -1: E27 
+writeUIntBE 1 127: 3 7f
+writeUIntBE 1 128: 3 80
+writeUIntBE 1 -128: E28 
+writeUIntBE 1 -129: E29 
+writeUIntBE 1 255: 3 ff
+writeUIntBE 1 256: E30 
+writeUIntBE 1 1.7: 3 01
+writeUIntBE 1 -1.7: E31 
+writeUIntBE 1 -0.5: E32 
+writeUIntBE 1 60: 3 3c
+writeUIntBE 1 -59.5: E33 
+writeUIntBE 2 0: 4 0000
+writeUIntBE 2 1: 4 0001
+writeUIntBE 2 -1: E34 
+writeUIntBE 2 32767: 4 7fff
+writeUIntBE 2 32768: 4 8000
+writeUIntBE 2 -32768: E35 
+writeUIntBE 2 -32769: E36 
+writeUIntBE 2 65535: 4 ffff
+writeUIntBE 2 65536: E37 
+writeUIntBE 2 1.7: 4 0001
+writeUIntBE 2 -1.7: E38 
+writeUIntBE 2 -0.5: E39 
+writeUIntBE 2 6844: 4 1abc
+writeUIntBE 2 -6843.5: E40 
+writeUIntBE 3 0: 5 000000
+writeUIntBE 3 1: 5 000001
+writeUIntBE 3 -1: E41 
+writeUIntBE 3 8388607: 5 7fffff
+writeUIntBE 3 8388608: 5 800000
+writeUIntBE 3 -8388608: E42 
+writeUIntBE 3 -8388609: E43 
+writeUIntBE 3 16777215: 5 ffffff
+writeUIntBE 3 16777216: E44 
+writeUIntBE 3 1.7: 5 000001
+writeUIntBE 3 -1.7: E45 
+writeUIntBE 3 -0.5: E46 
+writeUIntBE 3 7903932: 5 789abc
+writeUIntBE 3 -7903931.5: E47 
+writeUIntBE 4 0: 6 00000000
+writeUIntBE 4 1: 6 00000001
+writeUIntBE 4 -1: E48 
+writeUIntBE 4 2147483647: 6 7fffffff
+writeUIntBE 4 2147483648: 6 80000000
+writeUIntBE 4 -2147483648: E49 
+writeUIntBE 4 -2147483649: E50 
+writeUIntBE 4 4294967295: 6 ffffffff
+writeUIntBE 4 4294967296: E51 
+writeUIntBE 4 1.7: 6 00000001
+writeUIntBE 4 -1.7: E52 
+writeUIntBE 4 -0.5: E53 
+writeUIntBE 4 1450744508: 6 56789abc
+writeUIntBE 4 -1450744507.5: E54 
+writeUIntBE 5 0: 7 0000000000
+writeUIntBE 5 1: 7 0000000001
+writeUIntBE 5 -1: E55 
+writeUIntBE 5 549755813887: 7 7fffffffff
+writeUIntBE 5 549755813888: 7 8000000000
+writeUIntBE 5 -549755813888: E56 
+writeUIntBE 5 -549755813889: E57 
+writeUIntBE 5 1099511627775: 7 ffffffffff
+writeUIntBE 5 1099511627776: E58 
+writeUIntBE 5 1.7: 7 0000000001
+writeUIntBE 5 -1.7: E59 
+writeUIntBE 5 -0.5: E60 
+writeUIntBE 5 224789043900: 7 3456789abc
+writeUIntBE 5 -224789043899.5: E61 
+writeUIntBE 6 0: 8 000000000000
+writeUIntBE 6 1: 8 000000000001
+writeUIntBE 6 -1: E62 
+writeUIntBE 6 140737488355327: 8 7fffffffffff
+writeUIntBE 6 140737488355328: 8 800000000000
+writeUIntBE 6 -140737488355328: E63 
+writeUIntBE 6 -140737488355329: E64 
+writeUIntBE 6 281474976710655: 8 ffffffffffff
+writeUIntBE 6 281474976710656: E65 
+writeUIntBE 6 1.7: 8 000000000001
+writeUIntBE 6 -1.7: E66 
+writeUIntBE 6 -0.5: E67 
+writeUIntBE 6 20015998343868: 8 123456789abc
+writeUIntBE 6 -20015998343867.5: E68 
+writeUIntBE E4 E3
+writeUInt32BE 0: 7 00000000
+writeUInt32BE 1: 7 00000001
+writeUInt32BE -1: E48 
+writeUInt32BE 2147483647: 7 7fffffff
+writeUInt32BE 2147483648: 7 80000000
+writeUInt32BE -2147483648: E49 
+writeUInt32BE -2147483649: E50 
+writeUInt32BE 4294967295: 7 ffffffff
+writeUInt32BE 4294967296: E51 
+writeUInt32BE 1.7: 7 00000001
+writeUInt32BE -1.7: E52 
+writeUInt32BE -0.5: E53 
+writeUInt32BE 1450744508: 7 56789abc
+writeUInt32BE -1450744507.5: E54 
+writeUInt32BE 7: 4 00000007 E9 E10
+writeUInt16BE 0: 5 0000
+writeUInt16BE 1: 5 0001
+writeUInt16BE -1: E34 
+writeUInt16BE 32767: 5 7fff
+writeUInt16BE 32768: 5 8000
+writeUInt16BE -32768: E35 
+writeUInt16BE -32769: E36 
+writeUInt16BE 65535: 5 ffff
+writeUInt16BE 65536: E37 
+writeUInt16BE 1.7: 5 0001
+writeUInt16BE -1.7: E38 
+writeUInt16BE -0.5: E39 
+writeUInt16BE 6844: 5 1abc
+writeUInt16BE -6843.5: E40 
+writeUInt16BE 7: 2 0007 E11 E12
+writeUintLE 1 0: 3 00
+writeUintLE 1 1: 3 01
+writeUintLE 1 -1: E27 
+writeUintLE 1 127: 3 7f
+writeUintLE 1 128: 3 80
+writeUintLE 1 -128: E28 
+writeUintLE 1 -129: E29 
+writeUintLE 1 255: 3 ff
+writeUintLE 1 256: E30 
+writeUintLE 1 1.7: 3 01
+writeUintLE 1 -1.7: E31 
+writeUintLE 1 -0.5: E32 
+writeUintLE 1 60: 3 3c
+writeUintLE 1 -59.5: E33 
+writeUintLE 2 0: 4 0000
+writeUintLE 2 1: 4 0100
+writeUintLE 2 -1: E34 
+writeUintLE 2 32767: 4 ff7f
+writeUintLE 2 32768: 4 0080
+writeUintLE 2 -32768: E35 
+writeUintLE 2 -32769: E36 
+writeUintLE 2 65535: 4 ffff
+writeUintLE 2 65536: E37 
+writeUintLE 2 1.7: 4 0100
+writeUintLE 2 -1.7: E38 
+writeUintLE 2 -0.5: E39 
+writeUintLE 2 6844: 4 bc1a
+writeUintLE 2 -6843.5: E40 
+writeUintLE 3 0: 5 000000
+writeUintLE 3 1: 5 010000
+writeUintLE 3 -1: E41 
+writeUintLE 3 8388607: 5 ffff7f
+writeUintLE 3 8388608: 5 000080
+writeUintLE 3 -8388608: E42 
+writeUintLE 3 -8388609: E43 
+writeUintLE 3 16777215: 5 ffffff
+writeUintLE 3 16777216: E44 
+writeUintLE 3 1.7: 5 010000
+writeUintLE 3 -1.7: E45 
+writeUintLE 3 -0.5: E46 
+writeUintLE 3 7903932: 5 bc9a78
+writeUintLE 3 -7903931.5: E47 
+writeUintLE 4 0: 6 00000000
+writeUintLE 4 1: 6 01000000
+writeUintLE 4 -1: E48 
+writeUintLE 4 2147483647: 6 ffffff7f
+writeUintLE 4 2147483648: 6 00000080
+writeUintLE 4 -2147483648: E49 
+writeUintLE 4 -2147483649: E50 
+writeUintLE 4 4294967295: 6 ffffffff
+writeUintLE 4 4294967296: E51 
+writeUintLE 4 1.7: 6 01000000
+writeUintLE 4 -1.7: E52 
+writeUintLE 4 -0.5: E53 
+writeUintLE 4 1450744508: 6 bc9a7856
+writeUintLE 4 -1450744507.5: E54 
+writeUintLE 5 0: 7 0000000000
+writeUintLE 5 1: 7 0100000000
+writeUintLE 5 -1: E55 
+writeUintLE 5 549755813887: 7 ffffffff7f
+writeUintLE 5 549755813888: 7 0000000080
+writeUintLE 5 -549755813888: E56 
+writeUintLE 5 -549755813889: E57 
+writeUintLE 5 1099511627775: 7 ffffffffff
+writeUintLE 5 1099511627776: E58 
+writeUintLE 5 1.7: 7 0100000000
+writeUintLE 5 -1.7: E59 
+writeUintLE 5 -0.5: E60 
+writeUintLE 5 224789043900: 7 bc9a785634
+writeUintLE 5 -224789043899.5: E61 
+writeUintLE 6 0: 8 000000000000
+writeUintLE 6 1: 8 010000000000
+writeUintLE 6 -1: E62 
+writeUintLE 6 140737488355327: 8 ffffffffff7f
+writeUintLE 6 140737488355328: 8 000000000080
+writeUintLE 6 -140737488355328: E63 
+writeUintLE 6 -140737488355329: E64 
+writeUintLE 6 281474976710655: 8 ffffffffffff
+writeUintLE 6 281474976710656: E65 
+writeUintLE 6 1.7: 8 010000000000
+writeUintLE 6 -1.7: E66 
+writeUintLE 6 -0.5: E67 
+writeUintLE 6 20015998343868: 8 bc9a78563412
+writeUintLE 6 -20015998343867.5: E68 
+writeUintLE E4 E3
+writeUint32LE 0: 7 00000000
+writeUint32LE 1: 7 01000000
+writeUint32LE -1: E48 
+writeUint32LE 2147483647: 7 ffffff7f
+writeUint32LE 2147483648: 7 00000080
+writeUint32LE -2147483648: E49 
+writeUint32LE -2147483649: E50 
+writeUint32LE 4294967295: 7 ffffffff
+writeUint32LE 4294967296: E51 
+writeUint32LE 1.7: 7 01000000
+writeUint32LE -1.7: E52 
+writeUint32LE -0.5: E53 
+writeUint32LE 1450744508: 7 bc9a7856
+writeUint32LE -1450744507.5: E54 
+writeUint32LE 7: 4 07000000 E9 E10
+writeUint16LE 0: 5 0000
+writeUint16LE 1: 5 0100
+writeUint16LE -1: E34 
+writeUint16LE 32767: 5 ff7f
+writeUint16LE 32768: 5 0080
+writeUint16LE -32768: E35 
+writeUint16LE -32769: E36 
+writeUint16LE 65535: 5 ffff
+writeUint16LE 65536: E37 
+writeUint16LE 1.7: 5 0100
+writeUint16LE -1.7: E38 
+writeUint16LE -0.5: E39 
+writeUint16LE 6844: 5 bc1a
+writeUint16LE -6843.5: E40 
+writeUint16LE 7: 2 0700 E11 E12
+writeUint8 0: 4 00
+writeUint8 1: 4 01
+writeUint8 -1: E27 
+writeUint8 127: 4 7f
+writeUint8 128: 4 80
+writeUint8 -128: E28 
+writeUint8 -129: E29 
+writeUint8 255: 4 ff
+writeUint8 256: E30 
+writeUint8 1.7: 4 01
+writeUint8 -1.7: E31 
+writeUint8 -0.5: E32 
+writeUint8 60: 4 3c
+writeUint8 -59.5: E33 
+writeUint8 7: 1 07 E3 E13
+writeUintBE 1 0: 3 00
+writeUintBE 1 1: 3 01
+writeUintBE 1 -1: E27 
+writeUintBE 1 127: 3 7f
+writeUintBE 1 128: 3 80
+writeUintBE 1 -128: E28 
+writeUintBE 1 -129: E29 
+writeUintBE 1 255: 3 ff
+writeUintBE 1 256: E30 
+writeUintBE 1 1.7: 3 01
+writeUintBE 1 -1.7: E31 
+writeUintBE 1 -0.5: E32 
+writeUintBE 1 60: 3 3c
+writeUintBE 1 -59.5: E33 
+writeUintBE 2 0: 4 0000
+writeUintBE 2 1: 4 0001
+writeUintBE 2 -1: E34 
+writeUintBE 2 32767: 4 7fff
+writeUintBE 2 32768: 4 8000
+writeUintBE 2 -32768: E35 
+writeUintBE 2 -32769: E36 
+writeUintBE 2 65535: 4 ffff
+writeUintBE 2 65536: E37 
+writeUintBE 2 1.7: 4 0001
+writeUintBE 2 -1.7: E38 
+writeUintBE 2 -0.5: E39 
+writeUintBE 2 6844: 4 1abc
+writeUintBE 2 -6843.5: E40 
+writeUintBE 3 0: 5 000000
+writeUintBE 3 1: 5 000001
+writeUintBE 3 -1: E41 
+writeUintBE 3 8388607: 5 7fffff
+writeUintBE 3 8388608: 5 800000
+writeUintBE 3 -8388608: E42 
+writeUintBE 3 -8388609: E43 
+writeUintBE 3 16777215: 5 ffffff
+writeUintBE 3 16777216: E44 
+writeUintBE 3 1.7: 5 000001
+writeUintBE 3 -1.7: E45 
+writeUintBE 3 -0.5: E46 
+writeUintBE 3 7903932: 5 789abc
+writeUintBE 3 -7903931.5: E47 
+writeUintBE 4 0: 6 00000000
+writeUintBE 4 1: 6 00000001
+writeUintBE 4 -1: E48 
+writeUintBE 4 2147483647: 6 7fffffff
+writeUintBE 4 2147483648: 6 80000000
+writeUintBE 4 -2147483648: E49 
+writeUintBE 4 -2147483649: E50 
+writeUintBE 4 4294967295: 6 ffffffff
+writeUintBE 4 4294967296: E51 
+writeUintBE 4 1.7: 6 00000001
+writeUintBE 4 -1.7: E52 
+writeUintBE 4 -0.5: E53 
+writeUintBE 4 1450744508: 6 56789abc
+writeUintBE 4 -1450744507.5: E54 
+writeUintBE 5 0: 7 0000000000
+writeUintBE 5 1: 7 0000000001
+writeUintBE 5 -1: E55 
+writeUintBE 5 549755813887: 7 7fffffffff
+writeUintBE 5 549755813888: 7 8000000000
+writeUintBE 5 -549755813888: E56 
+writeUintBE 5 -549755813889: E57 
+writeUintBE 5 1099511627775: 7 ffffffffff
+writeUintBE 5 1099511627776: E58 
+writeUintBE 5 1.7: 7 0000000001
+writeUintBE 5 -1.7: E59 
+writeUintBE 5 -0.5: E60 
+writeUintBE 5 224789043900: 7 3456789abc
+writeUintBE 5 -224789043899.5: E61 
+writeUintBE 6 0: 8 000000000000
+writeUintBE 6 1: 8 000000000001
+writeUintBE 6 -1: E62 
+writeUintBE 6 140737488355327: 8 7fffffffffff
+writeUintBE 6 140737488355328: 8 800000000000
+writeUintBE 6 -140737488355328: E63 
+writeUintBE 6 -140737488355329: E64 
+writeUintBE 6 281474976710655: 8 ffffffffffff
+writeUintBE 6 281474976710656: E65 
+writeUintBE 6 1.7: 8 000000000001
+writeUintBE 6 -1.7: E66 
+writeUintBE 6 -0.5: E67 
+writeUintBE 6 20015998343868: 8 123456789abc
+writeUintBE 6 -20015998343867.5: E68 
+writeUintBE E4 E3
+writeUint32BE 0: 7 00000000
+writeUint32BE 1: 7 00000001
+writeUint32BE -1: E48 
+writeUint32BE 2147483647: 7 7fffffff
+writeUint32BE 2147483648: 7 80000000
+writeUint32BE -2147483648: E49 
+writeUint32BE -2147483649: E50 
+writeUint32BE 4294967295: 7 ffffffff
+writeUint32BE 4294967296: E51 
+writeUint32BE 1.7: 7 00000001
+writeUint32BE -1.7: E52 
+writeUint32BE -0.5: E53 
+writeUint32BE 1450744508: 7 56789abc
+writeUint32BE -1450744507.5: E54 
+writeUint32BE 7: 4 00000007 E9 E10
+writeUint16BE 0: 5 0000
+writeUint16BE 1: 5 0001
+writeUint16BE -1: E34 
+writeUint16BE 32767: 5 7fff
+writeUint16BE 32768: 5 8000
+writeUint16BE -32768: E35 
+writeUint16BE -32769: E36 
+writeUint16BE 65535: 5 ffff
+writeUint16BE 65536: E37 
+writeUint16BE 1.7: 5 0001
+writeUint16BE -1.7: E38 
+writeUint16BE -0.5: E39 
+writeUint16BE 6844: 5 1abc
+writeUint16BE -6843.5: E40 
+writeUint16BE 7: 2 0007 E11 E12
+writeIntLE 1 0: 3 00
+writeIntLE 1 1: 3 01
+writeIntLE 1 -1: 3 ff
+writeIntLE 1 127: 3 7f
+writeIntLE 1 128: E69 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received 128 [code] 
+writeIntLE 1 -128: 3 80
+writeIntLE 1 -129: E70 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received -129 [code] 
+writeIntLE 1 255: E71 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received 255 [code] 
+writeIntLE 1 256: E72 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received 256 [code] 
+writeIntLE 1 1.7: 3 01
+writeIntLE 1 -1.7: 3 ff
+writeIntLE 1 -0.5: 3 00
+writeIntLE 1 60: 3 3c
+writeIntLE 1 -59.5: 3 c5
+writeIntLE 2 0: 4 0000
+writeIntLE 2 1: 4 0100
+writeIntLE 2 -1: 4 ffff
+writeIntLE 2 32767: 4 ff7f
+writeIntLE 2 32768: E73 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -32768 and <= 32767. Received 32768 [code] 
+writeIntLE 2 -32768: 4 0080
+writeIntLE 2 -32769: E74 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -32768 and <= 32767. Received -32769 [code] 
+writeIntLE 2 65535: E75 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -32768 and <= 32767. Received 65535 [code] 
+writeIntLE 2 65536: E76 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -32768 and <= 32767. Received 65536 [code] 
+writeIntLE 2 1.7: 4 0100
+writeIntLE 2 -1.7: 4 ffff
+writeIntLE 2 -0.5: 4 0000
+writeIntLE 2 6844: 4 bc1a
+writeIntLE 2 -6843.5: 4 45e5
+writeIntLE 3 0: 5 000000
+writeIntLE 3 1: 5 010000
+writeIntLE 3 -1: 5 ffffff
+writeIntLE 3 8388607: 5 ffff7f
+writeIntLE 3 8388608: E77 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received 8388608 [code] 
+writeIntLE 3 -8388608: 5 000080
+writeIntLE 3 -8388609: E78 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received -8388609 [code] 
+writeIntLE 3 16777215: E79 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received 16777215 [code] 
+writeIntLE 3 16777216: E80 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received 16777216 [code] 
+writeIntLE 3 1.7: 5 010000
+writeIntLE 3 -1.7: 5 ffffff
+writeIntLE 3 -0.5: 5 000000
+writeIntLE 3 7903932: 5 bc9a78
+writeIntLE 3 -7903931.5: 5 456587
+writeIntLE 4 0: 6 00000000
+writeIntLE 4 1: 6 01000000
+writeIntLE 4 -1: 6 ffffffff
+writeIntLE 4 2147483647: 6 ffffff7f
+writeIntLE 4 2147483648: E81 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received 2147483648 [code] 
+writeIntLE 4 -2147483648: 6 00000080
+writeIntLE 4 -2147483649: E82 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received -2147483649 [code] 
+writeIntLE 4 4294967295: E83 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received 4294967295 [code] 
+writeIntLE 4 4294967296: E84 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received 4294967296 [code] 
+writeIntLE 4 1.7: 6 01000000
+writeIntLE 4 -1.7: 6 ffffffff
+writeIntLE 4 -0.5: 6 00000000
+writeIntLE 4 1450744508: 6 bc9a7856
+writeIntLE 4 -1450744507.5: 6 456587a9
+writeIntLE 5 0: 7 0000000000
+writeIntLE 5 1: 7 0100000000
+writeIntLE 5 -1: 7 ffffffffff
+writeIntLE 5 549755813887: 7 ffffffff7f
+writeIntLE 5 549755813888: E85 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2 ** 39) and < 2 ** 39. Received 549_755_813_888 [code] 
+writeIntLE 5 -549755813888: 7 0000000080
+writeIntLE 5 -549755813889: E86 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2 ** 39) and < 2 ** 39. Received -549_755_813_889 [code] 
+writeIntLE 5 1099511627775: E87 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2 ** 39) and < 2 ** 39. Received 1_099_511_627_775 [code] 
+writeIntLE 5 1099511627776: E88 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2 ** 39) and < 2 ** 39. Received 1_099_511_627_776 [code] 
+writeIntLE 5 1.7: 7 0100000000
+writeIntLE 5 -1.7: 7 ffffffffff
+writeIntLE 5 -0.5: 7 00000000ff
+writeIntLE 5 224789043900: 7 bc9a785634
+writeIntLE 5 -224789043899.5: 7 456587a9cb
+writeIntLE 6 0: 8 000000000000
+writeIntLE 6 1: 8 010000000000
+writeIntLE 6 -1: 8 ffffffffffff
+writeIntLE 6 140737488355327: 8 ffffffffff7f
+writeIntLE 6 140737488355328: E89 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2 ** 47) and < 2 ** 47. Received 140_737_488_355_328 [code] 
+writeIntLE 6 -140737488355328: 8 000000000080
+writeIntLE 6 -140737488355329: E90 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2 ** 47) and < 2 ** 47. Received -140_737_488_355_329 [code] 
+writeIntLE 6 281474976710655: E91 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2 ** 47) and < 2 ** 47. Received 281_474_976_710_655 [code] 
+writeIntLE 6 281474976710656: E92 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2 ** 47) and < 2 ** 47. Received 281_474_976_710_656 [code] 
+writeIntLE 6 1.7: 8 010000000000
+writeIntLE 6 -1.7: 8 ffffffffffff
+writeIntLE 6 -0.5: 8 00000000ffff
+writeIntLE 6 20015998343868: 8 bc9a78563412
+writeIntLE 6 -20015998343867.5: 8 456587a9cbed
+writeIntLE E4 E3
+writeInt32LE 0: 7 00000000
+writeInt32LE 1: 7 01000000
+writeInt32LE -1: 7 ffffffff
+writeInt32LE 2147483647: 7 ffffff7f
+writeInt32LE 2147483648: E81 
+writeInt32LE -2147483648: 7 00000080
+writeInt32LE -2147483649: E82 
+writeInt32LE 4294967295: E83 
+writeInt32LE 4294967296: E84 
+writeInt32LE 1.7: 7 01000000
+writeInt32LE -1.7: 7 ffffffff
+writeInt32LE -0.5: 7 00000000
+writeInt32LE 1450744508: 7 bc9a7856
+writeInt32LE -1450744507.5: 7 456587a9
+writeInt32LE 7: 4 07000000 E9 E10
+writeInt16LE 0: 5 0000
+writeInt16LE 1: 5 0100
+writeInt16LE -1: 5 ffff
+writeInt16LE 32767: 5 ff7f
+writeInt16LE 32768: E73 
+writeInt16LE -32768: 5 0080
+writeInt16LE -32769: E74 
+writeInt16LE 65535: E75 
+writeInt16LE 65536: E76 
+writeInt16LE 1.7: 5 0100
+writeInt16LE -1.7: 5 ffff
+writeInt16LE -0.5: 5 0000
+writeInt16LE 6844: 5 bc1a
+writeInt16LE -6843.5: 5 45e5
+writeInt16LE 7: 2 0700 E11 E12
+writeInt8 0: 4 00
+writeInt8 1: 4 01
+writeInt8 -1: 4 ff
+writeInt8 127: 4 7f
+writeInt8 128: E69 
+writeInt8 -128: 4 80
+writeInt8 -129: E70 
+writeInt8 255: E71 
+writeInt8 256: E72 
+writeInt8 1.7: 4 01
+writeInt8 -1.7: 4 ff
+writeInt8 -0.5: 4 00
+writeInt8 60: 4 3c
+writeInt8 -59.5: 4 c5
+writeInt8 7: 1 07 E3 E13
+writeIntBE 1 0: 3 00
+writeIntBE 1 1: 3 01
+writeIntBE 1 -1: 3 ff
+writeIntBE 1 127: 3 7f
+writeIntBE 1 128: E69 
+writeIntBE 1 -128: 3 80
+writeIntBE 1 -129: E70 
+writeIntBE 1 255: E71 
+writeIntBE 1 256: E72 
+writeIntBE 1 1.7: 3 01
+writeIntBE 1 -1.7: 3 ff
+writeIntBE 1 -0.5: 3 00
+writeIntBE 1 60: 3 3c
+writeIntBE 1 -59.5: 3 c5
+writeIntBE 2 0: 4 0000
+writeIntBE 2 1: 4 0001
+writeIntBE 2 -1: 4 ffff
+writeIntBE 2 32767: 4 7fff
+writeIntBE 2 32768: E73 
+writeIntBE 2 -32768: 4 8000
+writeIntBE 2 -32769: E74 
+writeIntBE 2 65535: E75 
+writeIntBE 2 65536: E76 
+writeIntBE 2 1.7: 4 0001
+writeIntBE 2 -1.7: 4 ffff
+writeIntBE 2 -0.5: 4 0000
+writeIntBE 2 6844: 4 1abc
+writeIntBE 2 -6843.5: 4 e545
+writeIntBE 3 0: 5 000000
+writeIntBE 3 1: 5 000001
+writeIntBE 3 -1: 5 ffffff
+writeIntBE 3 8388607: 5 7fffff
+writeIntBE 3 8388608: E77 
+writeIntBE 3 -8388608: 5 800000
+writeIntBE 3 -8388609: E78 
+writeIntBE 3 16777215: E79 
+writeIntBE 3 16777216: E80 
+writeIntBE 3 1.7: 5 000001
+writeIntBE 3 -1.7: 5 ffffff
+writeIntBE 3 -0.5: 5 000000
+writeIntBE 3 7903932: 5 789abc
+writeIntBE 3 -7903931.5: 5 876545
+writeIntBE 4 0: 6 00000000
+writeIntBE 4 1: 6 00000001
+writeIntBE 4 -1: 6 ffffffff
+writeIntBE 4 2147483647: 6 7fffffff
+writeIntBE 4 2147483648: E81 
+writeIntBE 4 -2147483648: 6 80000000
+writeIntBE 4 -2147483649: E82 
+writeIntBE 4 4294967295: E83 
+writeIntBE 4 4294967296: E84 
+writeIntBE 4 1.7: 6 00000001
+writeIntBE 4 -1.7: 6 ffffffff
+writeIntBE 4 -0.5: 6 00000000
+writeIntBE 4 1450744508: 6 56789abc
+writeIntBE 4 -1450744507.5: 6 a9876545
+writeIntBE 5 0: 7 0000000000
+writeIntBE 5 1: 7 0000000001
+writeIntBE 5 -1: 7 ffffffffff
+writeIntBE 5 549755813887: 7 7fffffffff
+writeIntBE 5 549755813888: E85 
+writeIntBE 5 -549755813888: 7 8000000000
+writeIntBE 5 -549755813889: E86 
+writeIntBE 5 1099511627775: E87 
+writeIntBE 5 1099511627776: E88 
+writeIntBE 5 1.7: 7 0000000001
+writeIntBE 5 -1.7: 7 ffffffffff
+writeIntBE 5 -0.5: 7 ff00000000
+writeIntBE 5 224789043900: 7 3456789abc
+writeIntBE 5 -224789043899.5: 7 cba9876545
+writeIntBE 6 0: 8 000000000000
+writeIntBE 6 1: 8 000000000001
+writeIntBE 6 -1: 8 ffffffffffff
+writeIntBE 6 140737488355327: 8 7fffffffffff
+writeIntBE 6 140737488355328: E89 
+writeIntBE 6 -140737488355328: 8 800000000000
+writeIntBE 6 -140737488355329: E90 
+writeIntBE 6 281474976710655: E91 
+writeIntBE 6 281474976710656: E92 
+writeIntBE 6 1.7: 8 000000000001
+writeIntBE 6 -1.7: 8 ffffffffffff
+writeIntBE 6 -0.5: 8 ffff00000000
+writeIntBE 6 20015998343868: 8 123456789abc
+writeIntBE 6 -20015998343867.5: 8 edcba9876545
+writeIntBE E4 E3
+writeInt32BE 0: 7 00000000
+writeInt32BE 1: 7 00000001
+writeInt32BE -1: 7 ffffffff
+writeInt32BE 2147483647: 7 7fffffff
+writeInt32BE 2147483648: E81 
+writeInt32BE -2147483648: 7 80000000
+writeInt32BE -2147483649: E82 
+writeInt32BE 4294967295: E83 
+writeInt32BE 4294967296: E84 
+writeInt32BE 1.7: 7 00000001
+writeInt32BE -1.7: 7 ffffffff
+writeInt32BE -0.5: 7 00000000
+writeInt32BE 1450744508: 7 56789abc
+writeInt32BE -1450744507.5: 7 a9876545
+writeInt32BE 7: 4 00000007 E9 E10
+writeInt16BE 0: 5 0000
+writeInt16BE 1: 5 0001
+writeInt16BE -1: 5 ffff
+writeInt16BE 32767: 5 7fff
+writeInt16BE 32768: E73 
+writeInt16BE -32768: 5 8000
+writeInt16BE -32769: E74 
+writeInt16BE 65535: E75 
+writeInt16BE 65536: E76 
+writeInt16BE 1.7: 5 0001
+writeInt16BE -1.7: 5 ffff
+writeInt16BE -0.5: 5 0000
+writeInt16BE 6844: 5 1abc
+writeInt16BE -6843.5: 5 e545
+writeInt16BE 7: 2 0007 E11 E12
+writeFloatLE 0: 7 00000000
+writeFloatLE -0: 7 00000080
+writeFloatLE 1.5: 7 0000c03f
+writeFloatLE -2.25: 7 000010c0
+writeFloatLE NaN: 7 0000c07f
+writeFloatLE Infinity: 7 0000807f
+writeFloatLE -Infinity: 7 000080ff
+writeFloatLE 1e+300: 7 0000807f
+writeFloatLE 5e-324: 7 00000000
+writeFloatLE 1.401298464324817e-45: 7 01000000
+writeFloatLE 3.4028235677973366e+38: 7 0000807f
+writeFloatLE 0.1: 7 cdcccc3d
+writeFloatLE 123456789.125: 7 a379eb4c
+writeFloatLE "3.5": 7 00006040
+writeFloatLE true: 7 0000803f
+writeFloatLE null: 7 00000000
+writeFloatLE 7: 4 0000e040 E9 E10
+writeFloatBE 0: 7 00000000
+writeFloatBE -0: 7 80000000
+writeFloatBE 1.5: 7 3fc00000
+writeFloatBE -2.25: 7 c0100000
+writeFloatBE NaN: 7 7fc00000
+writeFloatBE Infinity: 7 7f800000
+writeFloatBE -Infinity: 7 ff800000
+writeFloatBE 1e+300: 7 7f800000
+writeFloatBE 5e-324: 7 00000000
+writeFloatBE 1.401298464324817e-45: 7 00000001
+writeFloatBE 3.4028235677973366e+38: 7 7f800000
+writeFloatBE 0.1: 7 3dcccccd
+writeFloatBE 123456789.125: 7 4ceb79a3
+writeFloatBE "3.5": 7 40600000
+writeFloatBE true: 7 3f800000
+writeFloatBE null: 7 00000000
+writeFloatBE 7: 4 40e00000 E9 E10
+writeDoubleLE 0: 11 0000000000000000
+writeDoubleLE -0: 11 0000000000000080
+writeDoubleLE 1.5: 11 000000000000f83f
+writeDoubleLE -2.25: 11 00000000000002c0
+writeDoubleLE NaN: 11 000000000000f87f
+writeDoubleLE Infinity: 11 000000000000f07f
+writeDoubleLE -Infinity: 11 000000000000f0ff
+writeDoubleLE 1e+300: 11 9c7500883ce4377e
+writeDoubleLE 5e-324: 11 0100000000000000
+writeDoubleLE 1.401298464324817e-45: 11 000000000000a036
+writeDoubleLE 3.4028235677973366e+38: 11 000000f0ffffef47
+writeDoubleLE 0.1: 11 9a9999999999b93f
+writeDoubleLE 123456789.125: 11 00008054346f9d41
+writeDoubleLE "3.5": 11 0000000000000c40
+writeDoubleLE true: 11 000000000000f03f
+writeDoubleLE null: 11 0000000000000000
+writeDoubleLE 7: 8 0000000000001c40 E1 E2
+writeDoubleBE 0: 11 0000000000000000
+writeDoubleBE -0: 11 8000000000000000
+writeDoubleBE 1.5: 11 3ff8000000000000
+writeDoubleBE -2.25: 11 c002000000000000
+writeDoubleBE NaN: 11 7ff8000000000000
+writeDoubleBE Infinity: 11 7ff0000000000000
+writeDoubleBE -Infinity: 11 fff0000000000000
+writeDoubleBE 1e+300: 11 7e37e43c8800759c
+writeDoubleBE 5e-324: 11 0000000000000001
+writeDoubleBE 1.401298464324817e-45: 11 36a0000000000000
+writeDoubleBE 3.4028235677973366e+38: 11 47effffff0000000
+writeDoubleBE 0.1: 11 3fb999999999999a
+writeDoubleBE 123456789.125: 11 419d6f3454800000
+writeDoubleBE "3.5": 11 400c000000000000
+writeDoubleBE true: 11 3ff0000000000000
+writeDoubleBE null: 11 0000000000000000
+writeDoubleBE 7: 8 401c000000000000 E1 E2
+UInt8 undefined | 1 | 1 | 1 0001010101010101 
+UInt8 null | E93 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received null [code] | E93 | 1 0001010101010101 
+UInt8 "1" | E94 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('1') [code] | E94 | 1 0101010101010101 
+UInt8 true | E95 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type boolean (true) [code] | E95 | 1 0101010101010101 
+UInt8 {} | E96 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received an instance of Object [code] | E96 | 1 0001010101010101 
+UInt8 [] | E97 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received an instance of Array [code] | E97 | 1 0001010101010101 
+UInt8 "1.5" | E98 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be an integer. Received 1.5 [code] | E98 | 1 0101010101010101 
+UInt8 "NaN" | E99 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be an integer. Received NaN [code] | E99 | 1 0001010101010101 
+UInt8 "0" | 1 | 1 | 1 0001010101010101 
+UInt8 "Infinity" | E100 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 11. Received Infinity [code] | E100 | E101 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received Infinity [code] 0101010101010101 
+UInt8 "-Infinity" | E102 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 11. Received -Infinity [code] | E102 | E103 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received -Infinity [code] 0101010101010101 
+UInt8 "2147483648" | E104 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 11. Received 2147483648 [code] | E104 | E105 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received 2147483648 [code] 0101010101010101 
+UInt8 "4294967296" | E106 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 11. Received 4294967296 [code] | E106 | E107 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received 4294967296 [code] 0101010101010101 
+UInt8 "9007199254740992" | E108 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 11. Received 9_007_199_254_740_992 [code] | E108 | E109 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received 9_007_199_254_740_992 [code] 0101010101010101 
+UInt8 "1e+30" | E110 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 11. Received 1e_+30 [code] | E110 | E111 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 255. Received 1e_+30 [code] 0101010101010101 
+UInt8 "1n" | E112 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type bigint (1n) [code] | E112 | E113 = TypeError undefined: Cannot convert a BigInt value to a number [] 0101010101010101 
+UInt8 symbol | E114 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type symbol (Symbol(s)) [code] | E114 | E115 = TypeError undefined: Cannot convert a Symbol value to a number [] 0101010101010101 
+UInt8 function | E116 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received function  [code] | E116 | 1 0001010101010101 
+Int8 undefined | 1 | 1 | 1 0001010101010101 
+Int8 null | E93 | E93 | 1 0001010101010101 
+Int8 "1" | E94 | E94 | 1 0101010101010101 
+Int8 true | E95 | E95 | 1 0101010101010101 
+Int8 {} | E96 | E96 | 1 0001010101010101 
+Int8 [] | E97 | E97 | 1 0001010101010101 
+Int8 "1.5" | E98 | E98 | 1 0101010101010101 
+Int8 "NaN" | E99 | E99 | 1 0001010101010101 
+Int8 "0" | 1 | 1 | 1 0001010101010101 
+Int8 "Infinity" | E100 | E100 | E117 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received Infinity [code] 0101010101010101 
+Int8 "-Infinity" | E102 | E102 | E118 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received -Infinity [code] 0101010101010101 
+Int8 "2147483648" | E104 | E104 | E119 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received 2147483648 [code] 0101010101010101 
+Int8 "4294967296" | E106 | E106 | E120 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received 4294967296 [code] 0101010101010101 
+Int8 "9007199254740992" | E108 | E108 | E121 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received 9_007_199_254_740_992 [code] 0101010101010101 
+Int8 "1e+30" | E110 | E110 | E122 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -128 and <= 127. Received 1e_+30 [code] 0101010101010101 
+Int8 "1n" | E112 | E112 | E113 0101010101010101 
+Int8 symbol | E114 | E114 | E115 0101010101010101 
+Int8 function | E116 | E116 | 1 0001010101010101 
+UInt16LE undefined | 257 | 2 | 2 0000010101010101 
+UInt16LE null | E93 | E93 | 2 0000010101010101 
+UInt16LE "1" | E94 | E94 | 2 0100010101010101 
+UInt16LE true | E95 | E95 | 2 0100010101010101 
+UInt16LE {} | E96 | E96 | 2 0000010101010101 
+UInt16LE [] | E97 | E97 | 2 0000010101010101 
+UInt16LE "1.5" | E98 | E98 | 2 0100010101010101 
+UInt16LE "NaN" | E99 | E99 | 2 0000010101010101 
+UInt16LE "0" | 257 | 2 | 2 0000010101010101 
+UInt16LE "Infinity" | E123 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received Infinity [code] | E123 | E124 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received Infinity [code] 0101010101010101 
+UInt16LE "-Infinity" | E125 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received -Infinity [code] | E125 | E126 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received -Infinity [code] 0101010101010101 
+UInt16LE "2147483648" | E127 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received 2147483648 [code] | E127 | E128 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received 2147483648 [code] 0101010101010101 
+UInt16LE "4294967296" | E129 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received 4294967296 [code] | E129 | E130 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received 4294967296 [code] 0101010101010101 
+UInt16LE "9007199254740992" | E131 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received 9_007_199_254_740_992 [code] | E131 | E132 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received 9_007_199_254_740_992 [code] 0101010101010101 
+UInt16LE "1e+30" | E133 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 10. Received 1e_+30 [code] | E133 | E134 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 65535. Received 1e_+30 [code] 0101010101010101 
+UInt16LE "1n" | E112 | E112 | E113 0101010101010101 
+UInt16LE symbol | E114 | E114 | E115 0101010101010101 
+UInt16LE function | E116 | E116 | 2 0000010101010101 
+Int32BE undefined | 16843009 | 4 | 4 0000000001010101 
+Int32BE null | E93 | E93 | 4 0000000001010101 
+Int32BE "1" | E94 | E94 | 4 0000000101010101 
+Int32BE true | E95 | E95 | 4 0000000101010101 
+Int32BE {} | E96 | E96 | 4 0000000001010101 
+Int32BE [] | E97 | E97 | 4 0000000001010101 
+Int32BE "1.5" | E98 | E98 | 4 0000000101010101 
+Int32BE "NaN" | E99 | E99 | 4 0000000001010101 
+Int32BE "0" | 16843009 | 4 | 4 0000000001010101 
+Int32BE "Infinity" | E135 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received Infinity [code] | E135 | E136 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received Infinity [code] 0101010101010101 
+Int32BE "-Infinity" | E137 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received -Infinity [code] | E137 | E138 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received -Infinity [code] 0101010101010101 
+Int32BE "2147483648" | E139 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received 2147483648 [code] | E139 | E81 0101010101010101 
+Int32BE "4294967296" | E140 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received 4294967296 [code] | E140 | E84 0101010101010101 
+Int32BE "9007199254740992" | E141 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received 9_007_199_254_740_992 [code] | E141 | E142 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received 9_007_199_254_740_992 [code] 0101010101010101 
+Int32BE "1e+30" | E143 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received 1e_+30 [code] | E143 | E144 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received 1e_+30 [code] 0101010101010101 
+Int32BE "1n" | E112 | E112 | E113 0101010101010101 
+Int32BE symbol | E114 | E114 | E115 0101010101010101 
+Int32BE function | E116 | E116 | 4 0000000001010101 
+BigInt64LE undefined | 72340172838076673n | 8 | E145 = TypeError undefined: Cannot mix BigInt and other types, use explicit conversions [] 0100000000000000 
+BigInt64LE null | E93 | E93 | E145 0101010101010101 
+BigInt64LE "1" | E94 | E94 | E145 0101010101010101 
+BigInt64LE true | E95 | E95 | E145 0101010101010101 
+BigInt64LE {} | E96 | E96 | E145 0101010101010101 
+BigInt64LE [] | E97 | E97 | E145 0101010101010101 
+BigInt64LE "1.5" | E98 | E98 | E145 0101010101010101 
+BigInt64LE "NaN" | E99 | E99 | E145 0101010101010101 
+BigInt64LE "0" | 72340172838076673n | 8 | E145 0100000000000000 
+BigInt64LE "Infinity" | E146 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received Infinity [code] | E146 | E147 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received Infinity [code] 0101010101010101 
+BigInt64LE "-Infinity" | E148 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received -Infinity [code] | E148 | E149 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received -Infinity [code] 0101010101010101 
+BigInt64LE "2147483648" | E150 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received 2147483648 [code] | E150 | E145 0101010101010101 
+BigInt64LE "4294967296" | E151 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received 4294967296 [code] | E151 | E145 0101010101010101 
+BigInt64LE "9007199254740992" | E152 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received 9_007_199_254_740_992 [code] | E152 | E145 0101010101010101 
+BigInt64LE "1e+30" | E153 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received 1e_+30 [code] | E153 | E154 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received 1e_+30 [code] 0101010101010101 
+BigInt64LE "1n" | E112 | E112 | 8 0100000000000000 
+BigInt64LE symbol | E114 | E114 | E115 0101010101010101 
+BigInt64LE function | E116 | E116 | E145 0101010101010101 
+BigUInt64BE undefined | 72340172838076673n | 8 | E145 0000000000000001 
+BigUInt64BE null | E93 | E93 | E145 0101010101010101 
+BigUInt64BE "1" | E94 | E94 | E145 0101010101010101 
+BigUInt64BE true | E95 | E95 | E145 0101010101010101 
+BigUInt64BE {} | E96 | E96 | E145 0101010101010101 
+BigUInt64BE [] | E97 | E97 | E145 0101010101010101 
+BigUInt64BE "1.5" | E98 | E98 | E145 0101010101010101 
+BigUInt64BE "NaN" | E99 | E99 | E145 0101010101010101 
+BigUInt64BE "0" | 72340172838076673n | 8 | E145 0000000000000001 
+BigUInt64BE "Infinity" | E146 | E146 | E155 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received Infinity [code] 0101010101010101 
+BigUInt64BE "-Infinity" | E148 | E148 | E156 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -Infinity [code] 0101010101010101 
+BigUInt64BE "2147483648" | E150 | E150 | E145 0101010101010101 
+BigUInt64BE "4294967296" | E151 | E151 | E145 0101010101010101 
+BigUInt64BE "9007199254740992" | E152 | E152 | E145 0101010101010101 
+BigUInt64BE "1e+30" | E153 | E153 | E157 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 1e_+30 [code] 0101010101010101 
+BigUInt64BE "1n" | E112 | E112 | 8 0000000000000001 
+BigUInt64BE symbol | E114 | E114 | E115 0101010101010101 
+BigUInt64BE function | E116 | E116 | E145 0101010101010101 
+FloatLE undefined | 2.3694278276172396e-38 | 4 | 4 0000c07f01010101 
+FloatLE null | E93 | E93 | 4 0000000001010101 
+FloatLE "1" | E94 | E94 | 4 0000803f01010101 
+FloatLE true | E95 | E95 | 4 0000803f01010101 
+FloatLE {} | E96 | E96 | 4 0000c07f01010101 
+FloatLE [] | E97 | E97 | 4 0000000001010101 
+FloatLE "1.5" | E98 | E98 | 4 0000c03f01010101 
+FloatLE "NaN" | E99 | E99 | 4 0000c07f01010101 
+FloatLE "0" | 2.3694278276172396e-38 | 4 | 4 0000008001010101 
+FloatLE "Infinity" | E135 | E135 | 4 0000807f01010101 
+FloatLE "-Infinity" | E137 | E137 | 4 000080ff01010101 
+FloatLE "2147483648" | E139 | E139 | 4 0000004f01010101 
+FloatLE "4294967296" | E140 | E140 | 4 0000804f01010101 
+FloatLE "9007199254740992" | E141 | E141 | 4 0000005a01010101 
+FloatLE "1e+30" | E143 | E143 | 4 caf2497101010101 
+FloatLE "1n" | E112 | E112 | E113 0101010101010101 
+FloatLE symbol | E114 | E114 | E115 0101010101010101 
+FloatLE function | E116 | E116 | 4 0000c07f01010101 
+DoubleBE undefined | 7.748604185489348e-304 | 8 | 8 7ff8000000000000 
+DoubleBE null | E93 | E93 | 8 0000000000000000 
+DoubleBE "1" | E94 | E94 | 8 3ff0000000000000 
+DoubleBE true | E95 | E95 | 8 3ff0000000000000 
+DoubleBE {} | E96 | E96 | 8 7ff8000000000000 
+DoubleBE [] | E97 | E97 | 8 0000000000000000 
+DoubleBE "1.5" | E98 | E98 | 8 3ff8000000000000 
+DoubleBE "NaN" | E99 | E99 | 8 7ff8000000000000 
+DoubleBE "0" | 7.748604185489348e-304 | 8 | 8 8000000000000000 
+DoubleBE "Infinity" | E146 | E146 | 8 7ff0000000000000 
+DoubleBE "-Infinity" | E148 | E148 | 8 fff0000000000000 
+DoubleBE "2147483648" | E150 | E150 | 8 41e0000000000000 
+DoubleBE "4294967296" | E151 | E151 | 8 41f0000000000000 
+DoubleBE "9007199254740992" | E152 | E152 | 8 4340000000000000 
+DoubleBE "1e+30" | E153 | E153 | 8 46293e5939a08cea 
+DoubleBE "1n" | E112 | E112 | E113 0101010101010101 
+DoubleBE symbol | E114 | E114 | E115 0101010101010101 
+DoubleBE function | E116 | E116 | 8 7ff8000000000000 
+UIntLE undefined | E158 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received undefined [code] | E158 | 3 0000000101010101 | E159 = TypeError ERR_INVALID_ARG_TYPE: The "byteLength" argument must be of type number. Received undefined [code] | E159
+UIntLE null | E93 | E93 | 3 0000000101010101 | E160 = TypeError ERR_INVALID_ARG_TYPE: The "byteLength" argument must be of type number. Received null [code] | E160
+UIntLE "1" | E94 | E94 | 3 0100000101010101 | E161 = TypeError ERR_INVALID_ARG_TYPE: The "byteLength" argument must be of type number. Received type string ('1') [code] | E161
+UIntLE true | E95 | E95 | 3 0100000101010101 | E162 = TypeError ERR_INVALID_ARG_TYPE: The "byteLength" argument must be of type number. Received type boolean (true) [code] | E162
+UIntLE {} | E96 | E96 | 3 0000000101010101 | E163 = TypeError ERR_INVALID_ARG_TYPE: The "byteLength" argument must be of type number. Received an instance of Object [code] | E163
+UIntLE [] | E97 | E97 | 3 0000000101010101 | E164 = TypeError ERR_INVALID_ARG_TYPE: The "byteLength" argument must be of type number. Received an instance of Array [code] | E164
+UIntLE "1.5" | E98 | E98 | 3 0100000101010101 | E165 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be an integer. Received 1.5 [code] | E165
+UIntLE "NaN" | E99 | E99 | 3 0000000101010101 | E166 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be an integer. Received NaN [code] | E166
+UIntLE "0" | 65793 | 3 | 3 0000000101010101 | E167 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received -0 [code] | E167
+UIntLE "Infinity" | E168 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 9. Received Infinity [code] | E168 | E169 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received Infinity [code] 0101010101010101 | E170 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received Infinity [code] | E170
+UIntLE "-Infinity" | E171 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 9. Received -Infinity [code] | E171 | E172 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received -Infinity [code] 0101010101010101 | E173 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received -Infinity [code] | E173
+UIntLE "2147483648" | E174 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 9. Received 2147483648 [code] | E174 | E175 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received 2147483648 [code] 0101010101010101 | E176 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 2147483648 [code] | E176
+UIntLE "4294967296" | E177 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 9. Received 4294967296 [code] | E177 | E178 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received 4294967296 [code] 0101010101010101 | E179 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 4294967296 [code] | E179
+UIntLE "9007199254740992" | E180 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 9. Received 9_007_199_254_740_992 [code] | E180 | E181 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received 9_007_199_254_740_992 [code] 0101010101010101 | E182 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 9_007_199_254_740_992 [code] | E182
+UIntLE "1e+30" | E183 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 9. Received 1e_+30 [code] | E183 | E184 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 16777215. Received 1e_+30 [code] 0101010101010101 | E185 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 1e_+30 [code] | E185
+UIntLE "1n" | E112 | E112 | E113 0101010101010101 | E113 | E113
+UIntLE symbol | E114 | E114 | E115 0101010101010101 | E115 | E115
+UIntLE function | E116 | E116 | 3 0000000101010101 | E186 = TypeError ERR_INVALID_ARG_TYPE: The "byteLength" argument must be of type number. Received function  [code] | E186
+IntBE undefined | E158 | E158 | 3 0000000101010101 | E159 | E159
+IntBE null | E93 | E93 | 3 0000000101010101 | E160 | E160
+IntBE "1" | E94 | E94 | 3 0000010101010101 | E161 | E161
+IntBE true | E95 | E95 | 3 0000010101010101 | E162 | E162
+IntBE {} | E96 | E96 | 3 0000000101010101 | E163 | E163
+IntBE [] | E97 | E97 | 3 0000000101010101 | E164 | E164
+IntBE "1.5" | E98 | E98 | 3 0000010101010101 | E165 | E165
+IntBE "NaN" | E99 | E99 | 3 0000000101010101 | E166 | E166
+IntBE "0" | 65793 | 3 | 3 0000000101010101 | E167 | E167
+IntBE "Infinity" | E168 | E168 | E187 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received Infinity [code] 0101010101010101 | E170 | E170
+IntBE "-Infinity" | E171 | E171 | E188 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received -Infinity [code] 0101010101010101 | E173 | E173
+IntBE "2147483648" | E174 | E174 | E189 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received 2147483648 [code] 0101010101010101 | E176 | E176
+IntBE "4294967296" | E177 | E177 | E190 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received 4294967296 [code] 0101010101010101 | E179 | E179
+IntBE "9007199254740992" | E180 | E180 | E191 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received 9_007_199_254_740_992 [code] 0101010101010101 | E182 | E182
+IntBE "1e+30" | E183 | E183 | E192 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -8388608 and <= 8388607. Received 1e_+30 [code] 0101010101010101 | E185 | E185
+IntBE "1n" | E112 | E112 | E113 0101010101010101 | E113 | E113
+IntBE symbol | E114 | E114 | E115 0101010101010101 | E115 | E115
+IntBE function | E116 | E116 | 3 0000000101010101 | E186 | E186
+0,0,0,64,20,0,0,64,20,0,0,0,0,0,0,0,0,0,0,0
+0 E193 = RangeError ERR_BUFFER_OUT_OF_BOUNDS: Attempt to access memory outside buffer bounds [code] | E193 | E193 | E193 | E193 | E193 | E193 | E193
+1 0 | E193 | E193 | E193 | E193 | E193 | E193 | E193
+2 0 | 0 | E193 | E193 | E193 | E193 | E193 | E193
+3 0 | 0 | E193 | E193 | E193 | 0 | E193 | E193
+7 0 | 0 | 0 | E193 | E193 | 0 | 4 | E193
+true 18
+642097638172 002b00002f8b25ffabaaaaaaaaea5840

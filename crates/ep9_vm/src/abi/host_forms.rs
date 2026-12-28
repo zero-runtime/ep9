@@ -38,7 +38,7 @@ use core::cell::RefCell;
 
 use ep9_value::JsResult;
 
-use super::{Cx, HostFn, JsArray, JsFunction, JsKey, JsObject, JsString, Local, dense};
+use super::{Cx, HostFn, JsArray, JsFunction, JsKey, JsObject, JsString, Local, dense, ready};
 use crate::accessor;
 use crate::array_buffer::{self as ab, Fail};
 use crate::elements::{self, Storage};
@@ -925,6 +925,37 @@ impl<'s> Cx<'s> {
     pub fn prototype_changes(&self) -> Option<u32> {
         let n = self.rt().shapes.proto_epoch.get();
         (n != shape::EPOCH_SATURATED && call::human_fast_paths(self.rt())).then_some(n)
+    }
+
+    /// Whether each read of `length`, `byteLength`, `byteOffset` and `buffer` of each of the TypedArrays `all` runs the
+    /// getter of the engine: the steps of a host function that has such reads can take the values of the view itself.
+    /// One of `all` can also be the prototype object of a TypedArray. False with any other value. The answer is kept
+    /// until a prototype changes.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let list = cx.new_array();
+    ///     assert!(!cx.have_plain_view_members([list.into()]));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline(always)]
+    pub fn have_plain_view_members<const N: usize>(&mut self, all: [Local<'s>; N]) -> bool {
+        const { assert!(N > 0) };
+        let (all, rt) = (all.map(|o| o.bits()), self.rt());
+        // Views of one shape are one question.
+        if all.iter().all(|o| kinds::is_view(*o)) {
+            let s = shape::shape_of(all[0]);
+            if all.iter().all(|o| shape::shape_of(*o) == s) && ready::is_plain_view_shape(rt, s) {
+                return true;
+            }
+        } else if N == 1 {
+            return ready::plain_views(rt, all[0]);
+        }
+        ready::are_plain_views(rt, &all)
     }
 
     /// The pending error of a byte copy (ABI rule R4).

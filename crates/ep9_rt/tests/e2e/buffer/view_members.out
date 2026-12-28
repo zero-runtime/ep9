@@ -1,0 +1,482 @@
+toString(): "456789ab"
+toString(utf8): "456789ab"
+toString(undefined): "456789ab"
+subarray: "56"
+subarray(): "456789ab"
+subarray 1.5: "567"
+slice: "56"
+copy: "8 456789ab"
+copy a part: "3 x678xxxx"
+copy to it: "2 456789zy"
+copy from a place: "5 789abxxx"
+write: "2 AB6789ab"
+write at 7: "1 456789aA"
+write latin1: "1 4A6789ab"
+write hex: "2 AB6789ab"
+utf8Write: "2 45AB89ab"
+from a text: "abc"
+from latin1: "abc"
+from hex: "abc"
+from a long text: 40000
+from a long hex text: 40000
+own length 2: 1
+  toString(): "45"
+own length 20: 1
+  toString(): "RangeError ERR_OUT_OF_RANGE Index out of range"
+own length -1: 1
+  toString(): "RangeError ERR_OUT_OF_RANGE Index out of range"
+own length 3: 1
+  toString(): "456"
+own length undefined: 0
+own length BigInt: 1
+  toString(): "TypeError undefined Cannot convert a BigInt value to a number"
+own length object: 1
+  toString(): ""
+own byteLength 2: 7
+  copy: "2 456789ab"
+  copy a part: "0 xxxxxxxx"
+  copy to it: "0 456789ab"
+  copy from a place: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 2. Received 3"
+  write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  utf8Write: "0 456789ab"
+own byteLength 0: 8
+  copy: "0 xxxxxxxx"
+  copy a part: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 0. Received 2"
+  copy to it: "0 456789ab"
+  copy from a place: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 0. Received 3"
+  write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  write latin1: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  utf8Write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+own byteLength 3: 7
+  copy: "3 456789ab"
+  copy a part: "1 x6xxxxxx"
+  copy to it: "0 456789ab"
+  copy from a place: "0 xxxxxxxx"
+  write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  utf8Write: "1 45A789ab"
+own byteLength undefined: 4
+  copy: "NaN xxxxxxxx"
+  copy to it: "RangeError undefined offset is out of bounds"
+  copy from a place: "NaN xxxxxxxx"
+  utf8Write: "0 456789ab"
+own byteLength NaN: 4
+  copy: "NaN xxxxxxxx"
+  copy to it: "RangeError undefined offset is out of bounds"
+  copy from a place: "NaN xxxxxxxx"
+  utf8Write: "0 456789ab"
+own byteLength object: 8
+  copy: "0 xxxxxxxx"
+  copy a part: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= null. Received 2"
+  copy to it: "0 456789ab"
+  copy from a place: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= null. Received 3"
+  write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  write latin1: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  utf8Write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+own byteLength BigInt: 8
+  copy: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions"
+  copy a part: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 1. Received 2"
+  copy to it: "0 456789ab"
+  copy from a place: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 1. Received 3"
+  write: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions"
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  write latin1: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions"
+  utf8Write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+own byteOffset 0: 4
+  subarray: "12"
+  subarray(): "01234567"
+  subarray 1.5: "123"
+  slice: "12"
+own byteOffset 1: 4
+  subarray: "bc"
+  subarray(): "RangeError undefined Invalid typed array length: 8"
+  subarray 1.5: "bcd"
+  slice: "bc"
+own byteOffset 5: 4
+  subarray: "67"
+  subarray(): "56789abc"
+  subarray 1.5: "678"
+  slice: "67"
+own byteOffset undefined: 4
+  subarray: "01"
+  subarray(): "01234567"
+  subarray 1.5: "012"
+  slice: "01"
+own byteOffset BigInt: 4
+  subarray: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions"
+  subarray(): "TypeError undefined Cannot mix BigInt and other types, use explicit conversions"
+  subarray 1.5: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions"
+  slice: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions"
+own byteOffset 99: 4
+  subarray: "RangeError undefined Invalid typed array length: 2"
+  subarray(): "RangeError undefined Invalid typed array length: 8"
+  subarray 1.5: "RangeError undefined Invalid typed array length: 3"
+  slice: "RangeError undefined Invalid typed array length: 2"
+own buffer object: 4
+  subarray: "\u0000\u0000"
+  subarray(): "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+  subarray 1.5: "\u0000\u0000\u0000"
+  slice: "\u0000\u0000"
+own buffer undefined: 4
+  subarray: ""
+  subarray(): ""
+  subarray 1.5: ""
+  slice: ""
+own buffer object: 4
+  subarray: "\u0001\u0002\u0003"
+  subarray(): "\u0001\u0002\u0003"
+  subarray 1.5: "\u0001\u0002\u0003"
+  slice: "\u0001\u0002\u0003"
+own buffer 4: 4
+  subarray: "\u0000\u0000\u0000\u0000"
+  subarray(): "\u0000\u0000\u0000\u0000"
+  subarray 1.5: "\u0000\u0000\u0000\u0000"
+  slice: "\u0000\u0000\u0000\u0000"
+own length getter: 1
+  toString(): "456789ab" <length>
+own length object: 1
+  toString(): "45" <valueOf>
+own byteLength getter: 8
+  copy: "8 456789ab" <byteLength byteLength>
+  copy a part: "3 x678xxxx" <byteLength byteLength>
+  copy to it: "2 456789zy" <byteLength byteLength byteLength>
+  copy from a place: "5 789abxxx" <byteLength byteLength byteLength>
+  write: "2 AB6789ab" <byteLength byteLength>
+  write at 7: "1 456789aA" <byteLength byteLength>
+  write latin1: "1 4A6789ab" <byteLength byteLength>
+  utf8Write: "2 45AB89ab" <byteLength byteLength byteLength>
+own byteLength object: 8
+  copy: "2 456789ab" <valueOf valueOf valueOf valueOf>
+  copy a part: "0 xxxxxxxx" <valueOf valueOf>
+  copy to it: "0 456789ab" <valueOf>
+  copy from a place: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= [object Object]. Received 3" <valueOf>
+  write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds" <valueOf valueOf>
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds" <valueOf>
+  write latin1: "1 4A6789ab" <valueOf valueOf>
+  utf8Write: "0 456789ab" <valueOf valueOf valueOf>
+own byteOffset getter: 4
+  subarray: "56" <byteOffset>
+  subarray(): "456789ab" <byteOffset>
+  subarray 1.5: "567" <byteOffset>
+  slice: "56" <byteOffset>
+own byteOffset object: 4
+  subarray: "34" <valueOf>
+  subarray(): "23456789" <valueOf>
+  subarray 1.5: "345" <valueOf>
+  slice: "34" <valueOf>
+own buffer getter: 4
+  subarray: "56" <buffer>
+  subarray(): "456789ab" <buffer>
+  subarray 1.5: "567" <buffer>
+  slice: "56" <buffer>
+own buffer object: 4
+  subarray: ""
+  subarray(): ""
+  subarray 1.5: ""
+  slice: ""
+Typed.prototype.length logs: 4
+  toString(): "456789ab" <length>
+  copy: "8 456789ab" <length length>
+  copy a part: "3 x678xxxx" <length length>
+  copy from a place: "5 789abxxx" <length length>
+Typed.prototype.length is the getter as a value: 4
+  toString(): ""
+  copy: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+  copy a part: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+  copy from a place: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+Typed.prototype.length is the getter: 0
+Typed.prototype.length is a value: 3
+  toString(): "456"
+  copy a part: "3 x678\u0000\u0000\u0000\u0000"
+  copy from a place: "5 789ab\u0000\u0000\u0000"
+Typed.prototype.byteLength logs: 11
+  copy: "8 456789ab" <byteLength byteLength byteLength byteLength>
+  copy a part: "3 x678xxxx" <byteLength byteLength byteLength byteLength>
+  copy to it: "2 456789zy" <byteLength byteLength byteLength byteLength byteLength byteLength byteLength>
+  copy from a place: "5 789abxxx" <byteLength byteLength byteLength byteLength byteLength>
+  write: "2 AB6789ab" <byteLength byteLength>
+  write at 7: "1 456789aA" <byteLength byteLength>
+  write latin1: "1 4A6789ab" <byteLength byteLength>
+  utf8Write: "2 45AB89ab" <byteLength byteLength byteLength>
+  from a text: "abc" <byteLength byteLength>
+  from latin1: "abc" <byteLength byteLength>
+  from a long text: 40000 <byteLength byteLength>
+Typed.prototype.byteLength is the getter as a value: 4
+  copy: "NaN xxxxxxxx"
+  copy to it: "NaN 456789ab"
+  copy from a place: "NaN xxxxxxxx"
+  utf8Write: "0 456789ab"
+Typed.prototype.byteLength is the getter: 0
+Typed.prototype.byteLength is a value: 11
+  copy: "0 xxxxxxxx"
+  copy a part: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 0. Received 2"
+  copy to it: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  copy from a place: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 0. Received 3"
+  write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  write latin1: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  utf8Write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from a text: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from latin1: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from a long text: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+Typed.prototype.byteOffset logs: 4
+  subarray: "56" <byteOffset>
+  subarray(): "456789ab" <byteOffset>
+  subarray 1.5: "567" <byteOffset>
+  slice: "56" <byteOffset>
+Typed.prototype.byteOffset is the getter as a value: 4
+  subarray: "01"
+  subarray(): "01234567"
+  subarray 1.5: "012"
+  slice: "01"
+Typed.prototype.byteOffset is the getter: 0
+Typed.prototype.byteOffset is a value: 4
+  subarray: "45"
+  subarray(): "3456789a"
+  subarray 1.5: "456"
+  slice: "45"
+Typed.prototype.buffer logs: 4
+  subarray: "56" <buffer>
+  subarray(): "456789ab" <buffer>
+  subarray 1.5: "567" <buffer>
+  slice: "56" <buffer>
+Typed.prototype.buffer is the getter as a value: 4
+  subarray: ""
+  subarray(): ""
+  subarray 1.5: ""
+  slice: ""
+Typed.prototype.buffer is the getter: 0
+Typed.prototype.buffer is a value: 4
+  subarray: "\u0000\u0000"
+  subarray(): "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+  subarray 1.5: "\u0000\u0000\u0000"
+  slice: "\u0000\u0000"
+Uint8Array.prototype.length logs: 4
+  toString(): "456789ab" <length>
+  copy: "8 456789ab" <length length>
+  copy a part: "3 x678xxxx" <length length>
+  copy from a place: "5 789abxxx" <length length>
+Uint8Array.prototype.length is the getter as a value: 4
+  toString(): ""
+  copy: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+  copy a part: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+  copy from a place: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+Uint8Array.prototype.length is the getter: 0
+Uint8Array.prototype.length is a value: 3
+  toString(): "456"
+  copy a part: "3 x678\u0000\u0000\u0000\u0000"
+  copy from a place: "5 789ab\u0000\u0000\u0000"
+Uint8Array.prototype.byteLength logs: 11
+  copy: "8 456789ab" <byteLength byteLength byteLength byteLength>
+  copy a part: "3 x678xxxx" <byteLength byteLength byteLength byteLength>
+  copy to it: "2 456789zy" <byteLength byteLength byteLength byteLength byteLength byteLength byteLength>
+  copy from a place: "5 789abxxx" <byteLength byteLength byteLength byteLength byteLength>
+  write: "2 AB6789ab" <byteLength byteLength>
+  write at 7: "1 456789aA" <byteLength byteLength>
+  write latin1: "1 4A6789ab" <byteLength byteLength>
+  utf8Write: "2 45AB89ab" <byteLength byteLength byteLength>
+  from a text: "abc" <byteLength byteLength>
+  from latin1: "abc" <byteLength byteLength>
+  from a long text: 40000 <byteLength byteLength>
+Uint8Array.prototype.byteLength is the getter as a value: 4
+  copy: "NaN xxxxxxxx"
+  copy to it: "NaN 456789ab"
+  copy from a place: "NaN xxxxxxxx"
+  utf8Write: "0 456789ab"
+Uint8Array.prototype.byteLength is the getter: 0
+Uint8Array.prototype.byteLength is a value: 11
+  copy: "0 xxxxxxxx"
+  copy a part: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 0. Received 2"
+  copy to it: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  copy from a place: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 0. Received 3"
+  write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  write latin1: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  utf8Write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from a text: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from latin1: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from a long text: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+Uint8Array.prototype.byteOffset logs: 4
+  subarray: "56" <byteOffset>
+  subarray(): "456789ab" <byteOffset>
+  subarray 1.5: "567" <byteOffset>
+  slice: "56" <byteOffset>
+Uint8Array.prototype.byteOffset is the getter as a value: 4
+  subarray: "01"
+  subarray(): "01234567"
+  subarray 1.5: "012"
+  slice: "01"
+Uint8Array.prototype.byteOffset is the getter: 0
+Uint8Array.prototype.byteOffset is a value: 4
+  subarray: "45"
+  subarray(): "3456789a"
+  subarray 1.5: "456"
+  slice: "45"
+Uint8Array.prototype.buffer logs: 4
+  subarray: "56" <buffer>
+  subarray(): "456789ab" <buffer>
+  subarray 1.5: "567" <buffer>
+  slice: "56" <buffer>
+Uint8Array.prototype.buffer is the getter as a value: 4
+  subarray: ""
+  subarray(): ""
+  subarray 1.5: ""
+  slice: ""
+Uint8Array.prototype.buffer is the getter: 0
+Uint8Array.prototype.buffer is a value: 4
+  subarray: "\u0000\u0000"
+  subarray(): "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+  subarray 1.5: "\u0000\u0000\u0000"
+  slice: "\u0000\u0000"
+Buffer.prototype.length logs: 4
+  toString(): "456789ab" <length>
+  copy: "8 456789ab" <length length>
+  copy a part: "3 x678xxxx" <length length>
+  copy from a place: "5 789abxxx" <length length>
+Buffer.prototype.length is the getter as a value: 4
+  toString(): ""
+  copy: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+  copy a part: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+  copy from a place: "TypeError ERR_INVALID_ARG_TYPE The \"end\" argument must be of type number. Received function get length"
+Buffer.prototype.length is the getter: 0
+Buffer.prototype.length is a value: 3
+  toString(): "456"
+  copy a part: "3 x678\u0000\u0000\u0000\u0000"
+  copy from a place: "5 789ab\u0000\u0000\u0000"
+Buffer.prototype.byteLength logs: 11
+  copy: "8 456789ab" <byteLength byteLength byteLength byteLength>
+  copy a part: "3 x678xxxx" <byteLength byteLength byteLength byteLength>
+  copy to it: "2 456789zy" <byteLength byteLength byteLength byteLength byteLength byteLength byteLength>
+  copy from a place: "5 789abxxx" <byteLength byteLength byteLength byteLength byteLength>
+  write: "2 AB6789ab" <byteLength byteLength>
+  write at 7: "1 456789aA" <byteLength byteLength>
+  write latin1: "1 4A6789ab" <byteLength byteLength>
+  utf8Write: "2 45AB89ab" <byteLength byteLength byteLength>
+  from a text: "abc" <byteLength byteLength>
+  from latin1: "abc" <byteLength byteLength>
+  from a long text: 40000 <byteLength byteLength>
+Buffer.prototype.byteLength is the getter as a value: 4
+  copy: "NaN xxxxxxxx"
+  copy to it: "NaN 456789ab"
+  copy from a place: "NaN xxxxxxxx"
+  utf8Write: "0 456789ab"
+Buffer.prototype.byteLength is the getter: 0
+Buffer.prototype.byteLength is a value: 11
+  copy: "0 xxxxxxxx"
+  copy a part: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 0. Received 2"
+  copy to it: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  copy from a place: "RangeError ERR_OUT_OF_RANGE The value of \"sourceStart\" is out of range. It must be >= 0 && <= 0. Received 3"
+  write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+  write at 7: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  write latin1: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  utf8Write: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from a text: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from latin1: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds"
+  from a long text: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+Buffer.prototype.byteOffset logs: 4
+  subarray: "56" <byteOffset>
+  subarray(): "456789ab" <byteOffset>
+  subarray 1.5: "567" <byteOffset>
+  slice: "56" <byteOffset>
+Buffer.prototype.byteOffset is the getter as a value: 4
+  subarray: "01"
+  subarray(): "01234567"
+  subarray 1.5: "012"
+  slice: "01"
+Buffer.prototype.byteOffset is the getter: 0
+Buffer.prototype.byteOffset is a value: 4
+  subarray: "45"
+  subarray(): "3456789a"
+  subarray 1.5: "456"
+  slice: "45"
+Buffer.prototype.buffer logs: 4
+  subarray: "56" <buffer>
+  subarray(): "456789ab" <buffer>
+  subarray 1.5: "567" <buffer>
+  slice: "56" <buffer>
+Buffer.prototype.buffer is the getter as a value: 4
+  subarray: ""
+  subarray(): ""
+  subarray 1.5: ""
+  slice: ""
+Buffer.prototype.buffer is the getter: 0
+Buffer.prototype.buffer is a value: 4
+  subarray: "\u0000\u0000"
+  subarray(): "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+  subarray 1.5: "\u0000\u0000\u0000"
+  slice: "\u0000\u0000"
+after it: 0
+a class: "abcdbcdcd"
+its length: "ab" <length>
+its byteOffset: "bc"
+no length any more: "abcd"
+another prototype: "a"
+no prototype: "abcd"
+no prototype, slice: ""
+a proxy: "abcd" <length>
+a proxy, subarray: "bc" <buffer byteOffset>
+360 abbbbbcbbdbbebbfbbgbbhbbibbjbbkbblbbmbbn
+from a view: 3 <poolSize>
+from a text: 3 <poolSize>
+from an array: 2 <poolSize>
+allocUnsafe: 3 <poolSize>
+allocUnsafe(0): 0
+allocUnsafe, large: 40000 <poolSize>
+concat: 1 <poolSize poolSize>
+from no text: 0
+alloc: 3
+copyBytesFrom: 3 <poolSize>
+a new pool: 2 <poolSize poolSize poolSize poolSize poolSize>
+poolSize 0, a text: "abcdef" <poolSize>
+poolSize 0, allocUnsafe: 6 <poolSize>
+poolSize 0, an array: "abcde" <poolSize>
+poolSize 8, a text: "abcdef" <poolSize>
+poolSize 8, allocUnsafe: 6 <poolSize>
+poolSize 8, an array: "abcde" <poolSize>
+poolSize 64, a text: "abcdef" <poolSize>
+poolSize 64, allocUnsafe: 6 <poolSize>
+poolSize 64, an array: "abcde" <poolSize>
+poolSize -1, a text: "abcdef" <poolSize>
+poolSize -1, allocUnsafe: 6 <poolSize>
+poolSize -1, an array: "abcde" <poolSize>
+poolSize null, a text: "abcdef" <poolSize>
+poolSize null, allocUnsafe: 6 <poolSize>
+poolSize null, an array: "abcde" <poolSize>
+poolSize undefined, a text: "abcdef" <poolSize>
+poolSize undefined, allocUnsafe: 6 <poolSize>
+poolSize undefined, an array: "abcde" <poolSize>
+poolSize null, a text: "abcdef" <poolSize>
+poolSize null, allocUnsafe: 6 <poolSize>
+poolSize null, an array: "abcde" <poolSize>
+poolSize "64", a text: "abcdef" <poolSize>
+poolSize "64", allocUnsafe: 6 <poolSize>
+poolSize "64", an array: "abcde" <poolSize>
+poolSize "0x40", a text: "abcdef" <poolSize>
+poolSize "0x40", allocUnsafe: 6 <poolSize>
+poolSize "0x40", an array: "abcde" <poolSize>
+poolSize 1.5, a text: "abcdef" <poolSize>
+poolSize 1.5, allocUnsafe: 6 <poolSize>
+poolSize 1.5, an array: "abcde" <poolSize>
+poolSize 4294967312, a text: "abcdef" <poolSize>
+poolSize 4294967312, allocUnsafe: 6 <poolSize>
+poolSize 4294967312, an array: "abcde" <poolSize>
+poolSize 1099511627776, a text: "abcdef" <poolSize>
+poolSize 1099511627776, allocUnsafe: 6 <poolSize>
+poolSize 1099511627776, an array: "abcde" <poolSize>
+poolSize object, a text: "abcdef" <poolSize>
+poolSize object, allocUnsafe: 6 <poolSize>
+poolSize object, an array: "abcde" <poolSize>
+poolSize 5n, a text: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions" <poolSize>
+poolSize 5n, allocUnsafe: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions" <poolSize>
+poolSize 5n, an array: "TypeError undefined Cannot mix BigInt and other types, use explicit conversions" <poolSize>
+poolSize symbol, a text: "TypeError undefined Cannot convert a Symbol value to a number" <poolSize>
+poolSize symbol, allocUnsafe: "TypeError undefined Cannot convert a Symbol value to a number" <poolSize>
+poolSize symbol, an array: "TypeError undefined Cannot convert a Symbol value to a number" <poolSize>
+100,100,50
+a smaller pool, allocUnsafe: "RangeError undefined Invalid typed array length: 45"
+a smaller pool, text: "RangeError ERR_BUFFER_OUT_OF_BOUNDS \"length\" is outside of buffer bounds"
+a smaller pool, hex: "aaaaaaaaaa"
+a smaller pool, array: "RangeError undefined Invalid typed array length: 45"

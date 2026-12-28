@@ -9,7 +9,10 @@
 //!                          K.mods["node:buffer"] = the exports
 //!
 //!  class.rs    Buffer, FastBuffer, the static members, the exports
-//!  methods.rs  Buffer.prototype
+//!  exports.rs  transcode, isUtf8, isAscii, SlowBuffer, Buffer.copyBytesFrom
+//!  methods.rs  Buffer.prototype: the texts, the parts, the searches, swap16 to swap64
+//!  numbers.rs  the methods that read or write one number, from readUInt8 to writeDoubleBE
+//!  binding.rs  the methods for one encoding, from asciiSlice to utf8Write
 //!  check.rs    node's argument checks and errors, the functions of the old kind
 //!  codec.rs    the 7 encodings          search.rs   the search of indexOf      (plain Rust)
 //!  here        the global, the bytes of a view, new buffers and the pool, texts
@@ -19,15 +22,18 @@
 //! |---|---|
 //! | Memory | A place from the script is a number that is cut to the bytes that the view has now ([`ViewBytes`], read after the last step that can run JS), and `Cx::read_buffer_bytes`, `Cx::write_buffer_bytes` and `Cx::copy_buffer_bytes` check the range again against the buffer. A detached or out-of-bounds view has 0 bytes. The bytes of a SharedArrayBuffer are copied before they are used |
 //! | The pool | As in node, a small Buffer is a part of one ArrayBuffer of `Buffer.poolSize` bytes: the places are node's, so `buf.byteOffset` and `buf.buffer.byteLength` are too. Nobody can transfer it away (`Cx::make_undetachable`): it holds the bytes of other Buffers |
+//! | Members of a view that a program has replaced | node's JS reads `length`, `byteLength`, `byteOffset` and `buffer` of a view in some places. There `Cx::have_plain_view_members` says if the values of the view itself will do; else the function takes the reads, in node's order |
 //! | Limits | A text above the longest string is node's `ERR_STRING_TOO_LONG`, before a byte is read where the length is known from the count of bytes |
 //!
-//! Not here (no program of the gate calls them): the `read*`/`write*` functions for numbers,
-//! `swap16/32/64`, `copyBytesFrom`, `SlowBuffer`, `transcode`, `isUtf8`, `isAscii`, `Blob`, `File`.
+//! Not here: `Blob`, `File` and `resolveObjectURL` (the runtime has no Blob).
 
+mod binding;
 pub(in crate::node) mod check;
 mod class;
 mod codec;
+mod exports;
 mod methods;
+mod numbers;
 mod search;
 
 use ep9_vm::{
@@ -49,6 +55,9 @@ pub(crate) const RECORD: &str = "ep9:buffer";
 pub(crate) const MAX_STRING: usize = 0x1FFF_FFE8;
 /// `buffer.constants.MAX_LENGTH` of node 24 on a 64-bit system.
 const MAX_LENGTH: f64 = 9_007_199_254_740_991.0;
+
+/// The bytes of the first pool: `Buffer.poolSize` before any program.
+const FIRST_POOL: u64 = 65_536;
 
 /// The Table 71 row of Uint8 (`ep9_vm` abi/typed.rs).
 pub(crate) const UINT8: u8 = 1;
@@ -94,7 +103,16 @@ const SLOW: u64 = 23;
 /// The keys `buffer` and `byteOffset`.
 const MEMORY: u64 = 24;
 const OFFSET: u64 = 25;
-const SLOTS: usize = 26;
+/// The function `SlowBuffer`, what the exports show for it, and true after its warning.
+const SLOW_BUFFER: u64 = 26;
+const SLOW_SHOWN: u64 = 27;
+const SLOW_WARNED: u64 = 28;
+/// The symbol `kIsEncodingSymbol` of node.
+const ENCODING_KEY: u64 = 29;
+/// `atob` and `btoa`.
+const ATOB: u64 = 30;
+const BTOA: u64 = 31;
+const SLOTS: usize = 32;
 
 /// Makes the module: the exports of `node:buffer`.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
@@ -247,6 +265,20 @@ impl<'s> ViewBytes<'s> {
         }))
     }
 
+    /// [`ViewBytes::of_uint8`] with no call, for the short ways. `None` also for a view that is out of bounds.
+    #[inline(always)]
+    fn quick(cx: &mut Cx<'s>, v: Local<'s>) -> Option<ViewBytes<'s>> {
+        if cx.typed_array_element(v) != Some(UINT8) {
+            return None;
+        }
+        // (a TypedArray: no error)
+        Some(ViewBytes {
+            len: cx.typed_array_length(v).ok()??,
+            offset: cx.typed_array_byte_offset(v).ok()?,
+            buffer: cx.typed_array_buffer(v).ok()?,
+        })
+    }
+
     /// The part `from..to`, cut to the bytes that are there.
     pub(in crate::node) fn part(self, from: u64, to: u64) -> ViewBytes<'s> {
         let from = from.min(self.len);
@@ -395,28 +427,37 @@ pub(crate) fn filled_buffer<'s, E>(
     }
 }
 
-/// The pool: a place of `need` bytes in it (node's `allocPool`, `poolOffset` and `createPool`).
-/// `need` is less than half of `size`, the pool size of now.
+/// The pool: a place of `need` bytes in it, and the bytes from there to its end (node's `allocPool`,
+/// `poolOffset` and `createPool`). There are fewer than `need` only when `Buffer.poolSize` gives a new pool less
+/// than it said before.
 fn pool_place<'s>(
     cx: &mut Cx<'s>,
     record: Local<'s>,
-    size: u64,
     need: u64,
-) -> JsResult<(Local<'s, JsObject>, u64)> {
+) -> JsResult<(Local<'s, JsObject>, u64, u64)> {
     let [pool, at] = slots(cx, record, POOL)?;
     let at = place(at);
+    let mut size = FIRST_POOL;
     if let Some(pool) = pool.as_object().filter(|p| cx.is_array_buffer(*p)) {
-        let have = cx.array_buffer_byte_length(pool)?;
-        if need <= have.saturating_sub(at) {
-            return Ok((pool, at));
+        let room = cx.array_buffer_byte_length(pool)?.saturating_sub(at);
+        if need <= room {
+            return Ok((pool, at, room));
         }
+        // (node makes the first pool before any program)
+        let v = pool_size(cx, record)?;
+        let n = numbers::numeric(cx, v)?;
+        if n <= -1.0 || n > MAX_LENGTH {
+            let message = format!("Invalid typed array length: {}", check::digits(cx, n)?);
+            return Err(cx.throw_range_error(&message));
+        }
+        size = n as u64;
     }
     let array = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
     let pool = cx.allocate_array_buffer(array, size, None)?;
     cx.make_undetachable(pool)?;
     cx.set_dense_item(record, POOL, pool);
     cx.set_dense_item(record, POOL_AT, Local::int32(0));
-    Ok((pool, 0))
+    Ok((pool, 0, size))
 }
 
 /// Takes `used` bytes from the place `at` on; the next place is a multiple of 8 (`alignPool`).
@@ -425,15 +466,32 @@ fn pool_take<'s>(cx: &mut Cx<'s>, record: Local<'s>, at: u64, used: u64) {
     cx.set_dense_item(record, POOL_AT, Local::number(next as f64));
 }
 
-/// `Buffer.poolSize` of now, as the size of a pool (a whole number; the script can write it).
-fn pool_size<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<u64> {
+/// A new Buffer of `len` bytes in the pool.
+fn pool_view<'s>(cx: &mut Cx<'s>, record: Local<'s>, len: u64) -> JsResult<Local<'s>> {
+    let [proto] = slots(cx, record, PROTO)?;
+    let (pool, at, _) = pool_place(cx, record, len)?;
+    let b = view(cx, proto, pool, at, len)?;
+    pool_take(cx, record, at, len);
+    Ok(b)
+}
+
+/// `Buffer.poolSize`: the script can write it, and a getter runs for each read.
+fn pool_size<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
     let [ctor, key] = slots(cx, record, CTOR)?;
-    let v = match (ctor.as_object(), cx.as_key(key)) {
-        (Some(ctor), Some(key)) => cx.get(ctor, key)?,
-        _ => Local::undefined(),
-    };
-    // (`>>> 1` in node: a pool of 4 GiB or more is not one)
-    Ok(place(v).min(u64::from(u32::MAX)))
+    match (ctor.as_object(), cx.as_key(key)) {
+        (Some(ctor), Some(key)) => cx.get(ctor, key),
+        _ => Ok(Local::undefined()),
+    }
+}
+
+/// `Buffer.poolSize >>> 1`: a Buffer with fewer bytes is a part of the pool.
+fn pool_half<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<u64> {
+    let v = pool_size(cx, record)?;
+    if let Some(n) = v.as_int32().and_then(|n| u64::try_from(n).ok()) {
+        return Ok(n / 2);
+    }
+    let n = numbers::numeric(cx, v)?;
+    Ok(u64::from(cx.to_uint32(Local::number(n))? >> 1))
 }
 
 /// node's `fromStringFast` and `createFromString`: the bytes of a text, in the pool if they are
@@ -449,8 +507,7 @@ fn from_string<'s>(
     if units == 0 {
         return own(cx, proto, &[], 0);
     }
-    let size = pool_size(cx, record)?;
-    let half = size / 2;
+    let half = pool_half(cx, record)?;
     // The room that node asks for: at most 4 bytes per unit, else the true count.
     let need = if units * 4 < half {
         units * 4
@@ -459,20 +516,32 @@ fn from_string<'s>(
     } else {
         half
     };
-    if need >= half
-        && let Some(b) = from_other_memory(cx, record, s, enc)?
-    {
-        return Ok(b);
-    }
-    // (the room is an upper limit for base64 and hex)
-    let (bytes, room) = with_text(cx, s, |t| {
-        let room = codec::byte_len(t, enc);
-        (codec::encode(t, enc, room), room as u64)
-    })?;
+    let is_plain = !enc.is_checked() || cx.have_plain_view_members([proto]);
     if need >= half {
+        if let Some(b) = from_other_memory(cx, record, s, enc, is_plain)? {
+            return Ok(b);
+        }
+        // (the room is an upper limit for base64 and hex)
+        let (bytes, room) = with_text(cx, s, |t| {
+            let room = codec::byte_len(t, enc);
+            (codec::encode(t, enc, room), room as u64)
+        })?;
         return own(cx, proto, &bytes, room);
     }
-    let (pool, at) = pool_place(cx, record, size, need)?;
+    let (mut pool, mut at, mut room) = pool_place(cx, record, need)?;
+    if !is_plain {
+        // `utf8Write(allocBuffer, string, poolOffset, length)`
+        let all = view(cx, proto, pool, 0, at + room)?;
+        let list = [at, need].map(|n| Local::number(n as f64));
+        binding::checked(cx, all, list)?;
+        // (a getter of the program can have taken the place)
+        (pool, at, room) = pool_place(cx, record, need)?;
+    }
+    if need > room && enc.is_checked() {
+        return Err(check::out_of_bounds(cx, Some("length")));
+    }
+    let room = usize::try_from(need.min(room)).unwrap_or(usize::MAX);
+    let bytes = with_text(cx, s, |t| codec::encode(t, enc, room))?;
     cx.write_buffer_bytes(pool, at, &bytes)?;
     let len = bytes.len() as u64;
     let b = view(cx, proto, pool, at, len)?;
@@ -480,20 +549,22 @@ fn from_string<'s>(
     Ok(b)
 }
 
-/// node's `createFromString` when a program has replaced `Buffer.allocUnsafeSlow`, which it calls for the
-/// memory of a long text. `None`: the function is that of this file, and nothing is done.
+/// node's `createFromString` when a program can see its steps: it has replaced `Buffer.allocUnsafeSlow`, which
+/// node calls for the memory of a long text, or `byteLength` of the views (`is_plain` is false). `None`: it has
+/// not, and nothing is done.
 fn from_other_memory<'s>(
     cx: &mut Cx<'s>,
     record: Local<'s>,
     s: Local<'s, ep9_vm::JsString>,
     enc: Enc,
+    is_plain: bool,
 ) -> JsResult<Option<Local<'s>>> {
     let [class] = slots(cx, record, CTOR)?;
     let [ours, key] = slots(cx, record, SLOW_FN)?;
     let (Some(class), Some(key)) = (class.as_object(), cx.as_key(key)) else {
         return Ok(None);
     };
-    if cx.own_is_as(class, key, ours, false) {
+    if is_plain && cx.own_is_as(class, key, ours, false) {
         return Ok(None);
     }
     let room = with_text(cx, s, |t| codec::byte_len(t, enc))? as u64;
@@ -502,14 +573,8 @@ fn from_other_memory<'s>(
         return Err(cx.throw_type_error("Buffer.allocUnsafeSlow is not a function"));
     }
     let b = cx.call(f, class, &[Local::number(room as f64)])?;
-    if matches!(enc, Enc::Utf8 | Enc::Latin1 | Enc::Ascii) {
-        // (`utf8Write` and its 2 like, lib/internal/buffer.js 962-999)
-        for (least, name) in [(0.0, "offset"), (room as f64, "length")] {
-            let have = cx.get_v(b, "byteLength")?;
-            if least > check::compared(cx, have)? {
-                return Err(check::out_of_bounds(cx, Some(name)));
-            }
-        }
+    if enc.is_checked() {
+        binding::checked(cx, b, [Local::int32(0), Local::number(room as f64)])?;
     }
     let part = ViewBytes::of(cx, b)?.part(0, room);
     let bytes = with_text(cx, s, |t| codec::encode(t, enc, part.room()))?;
@@ -524,14 +589,10 @@ fn from_other_memory<'s>(
 
 /// node's `allocate(size)`: `size` bytes with no fixed content.
 fn allocate<'s>(cx: &mut Cx<'s>, record: Local<'s>, len: u64) -> JsResult<Local<'s>> {
-    let [proto] = slots(cx, record, PROTO)?;
-    let size = pool_size(cx, record)?;
-    if len > 0 && len < size / 2 {
-        let (pool, at) = pool_place(cx, record, size, len)?;
-        let b = view(cx, proto, pool, at, len)?;
-        pool_take(cx, record, at, len);
-        return Ok(b);
+    if len > 0 && len < pool_half(cx, record)? {
+        return pool_view(cx, record, len);
     }
+    let [proto] = slots(cx, record, PROTO)?;
     let array = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
     let buffer = cx.allocate_array_buffer(array, len, None)?;
     view(cx, proto, buffer, 0, len)

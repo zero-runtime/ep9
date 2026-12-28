@@ -32,6 +32,10 @@
 //!                                      property, in any realm
 //!  quiet_above(rt, p)                  true: a for-in gets no key from the prototype p and above
 //!  untagged(rt, p)                     true: no `@@toStringTag` on the prototype p and above
+//!  is_plain_view_shape(rt, s)          true: `length`, `byteLength`, `byteOffset` and `buffer` of a TypedArray of the
+//!                                      shape s are read by the getters of the engine
+//!  plain_views(rt, p)                  the same for a TypedArray with no property of its own under the prototype p
+//!  are_plain_views(rt, list)           the same for each TypedArray and each prototype of one in the list
 //!  nowhere(rt, name)                   true: `typeof name` found no global of that name the last time
 //!  descriptor_fields(rt, o)            the 6 fields of a descriptor object with no JS run
 //!  new_descriptor(rt, data, v)         FromPropertyDescriptor (§6.2.6.4) of a full descriptor
@@ -58,7 +62,9 @@ use crate::object::{self, attr, obj};
 use crate::runtime::{Root, Runtime};
 use crate::shape::{self, Added};
 use crate::symbol::{self, WellKnownSymbol};
-use crate::{call, conv, elements, field_rep, natives, property, props, shape_cache, string};
+use crate::{
+    accessor, call, conv, elements, field_rep, natives, property, props, shape_cache, string,
+};
 
 /// The names that [`Ready::name`] keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,10 +95,15 @@ pub(crate) enum Name {
     TagNumber,
     TagString,
     TagBoolean,
+    /// The members of a TypedArray that [`plain_views`] looks at.
+    Length,
+    ByteLength,
+    ByteOffset,
+    Buffer,
 }
 
 impl Name {
-    const COUNT: usize = 22;
+    const COUNT: usize = 26;
     /// The fields of a property descriptor.
     const FIELDS: [Name; 6] = [
         Name::Value,
@@ -101,6 +112,14 @@ impl Name {
         Name::Set,
         Name::Enumerable,
         Name::Configurable,
+    ];
+
+    /// The members that [`plain_views`] looks at, in the order of `leaf::is_view_getter`.
+    const OF_VIEWS: [Name; 4] = [
+        Name::Length,
+        Name::ByteLength,
+        Name::ByteOffset,
+        Name::Buffer,
     ];
 
     /// The text of the name.
@@ -128,6 +147,10 @@ impl Name {
             Name::TagNumber => "[object Number]",
             Name::TagString => "[object String]",
             Name::TagBoolean => "[object Boolean]",
+            Name::Length => "length",
+            Name::ByteLength => "byteLength",
+            Name::ByteOffset => "byteOffset",
+            Name::Buffer => "buffer",
         }
     }
 }
@@ -413,6 +436,11 @@ pub(crate) struct Ready {
     untagged: [(Cell<u64>, Cell<u32>); UNTAGGED],
     /// So many of the next questions to [`find_untagged`] get no answer ([`TAG_WAIT`]).
     tag_wait: Cell<u8>,
+    /// The same for the shapes of [`plain_view`], the prototypes of [`plain_views`] and the objects that
+    /// [`plain_under`] walks from.
+    plain_view: [(Cell<u64>, Cell<u32>); PLAIN_VIEWS],
+    plain_views: [(Cell<u64>, Cell<u32>); PLAIN_VIEWS],
+    plain_above: [(Cell<u64>, Cell<u32>); PLAIN_VIEWS],
     /// The name of [`nowhere`], with the shapes of the lexical record and of the global object then.
     nowhere: ([Cell<u64>; 3], Cell<u32>),
     /// The lists of [`Ready::index_list`] (0: none).
@@ -481,6 +509,9 @@ impl Default for Ready {
             quiet: Default::default(),
             untagged: Default::default(),
             tag_wait: Cell::new(0),
+            plain_view: Default::default(),
+            plain_views: Default::default(),
+            plain_above: Default::default(),
             nowhere: Default::default(),
             indices: Default::default(),
             keys: [const {
@@ -594,6 +625,8 @@ impl Ready {
         self.unspread.0.set(0);
         self.quiet.0.set(0);
         self.untagged.iter().for_each(|u| u.0.set(0));
+        let views = self.plain_view.iter().chain(&self.plain_views);
+        views.chain(&self.plain_above).for_each(|p| p.0.set(0));
         self.nowhere.0[0].set(0);
         self.indices.iter().for_each(|a| a.set(0));
         self.keys.iter().for_each(|k| k.shape.set(0));
@@ -1639,6 +1672,194 @@ fn find_untagged(rt: &Runtime, proto: u64, now: u32) -> bool {
     epoch.set(now);
     of(rt).used.set(true);
     tag == 0
+}
+
+/// The places for the shapes of [`plain_view`], for the prototypes of [`plain_views`], and for the objects that
+/// [`plain_under`] walks from.
+const PLAIN_VIEWS: usize = 4;
+
+/// The most prototypes that [`plain_under`] looks at.
+const PLAIN_DEPTH: usize = 64;
+
+/// The members of an object that [`can_have_one`] compares one by one.
+const FEW_MEMBERS: usize = 8;
+
+/// True if [`plain_view`] of a TypedArray of the shape `s` is kept and true.
+#[inline(always)]
+pub(crate) fn is_plain_view_shape(rt: &Runtime, s: u64) -> bool {
+    let (kept, epoch) = &of(rt).plain_view[Ready::place(s, PLAIN_VIEWS)];
+    // (nothing is kept with a saturated epoch)
+    kept.get() == s && epoch.get() == rt.shapes.proto_epoch.get()
+}
+
+/// Whether [`plain_view`] of each value of `all` that is a TypedArray and [`plain_views`] of each other value is true.
+/// GC point.
+#[inline(never)]
+pub(crate) fn are_plain_views(rt: &Runtime, all: &[u64]) -> bool {
+    all.iter().all(|&o| {
+        if !kinds::is_view(o) {
+            return plain_views(rt, o);
+        }
+        let s = shape::shape_of(o);
+        is_plain_view_shape(rt, s) || plain_view(rt, o, s)
+    })
+}
+
+/// True if a read of `length`, `byteLength`, `byteOffset` or `buffer` of the TypedArray `v` of the shape `s` runs the
+/// getter of the engine: no code of a program, and the value is the one of the view. The shape says which properties
+/// `v` has and its prototype, so the answer is kept for the shape until a prototype has a structural change, as
+/// [`no_field_above`] (a new getter for the same property is one). The caller asks [`is_plain_view_shape`] first. GC
+/// point.
+fn plain_view(rt: &Runtime, v: u64, s: u64) -> bool {
+    let (kept, epoch) = &of(rt).plain_view[Ready::place(s, PLAIN_VIEWS)];
+    let now = rt.shapes.proto_epoch.get();
+    if kept.get() == s | TAGGED && epoch.get() == now {
+        return false;
+    }
+    // GC points first: the GC empties the cache. `v` and `s` live in Rust locals (CSS).
+    let plain = !has_own_view_member(rt, v, s) && plain_under(rt, shape::proto(s));
+    // (the shape of a dictionary or of a prototype stays the same when a property comes)
+    if now != shape::EPOCH_SATURATED && !shape::is_dictionary(s) && !shape::is_prototype_object(v) {
+        kept.set(if plain { s } else { s | TAGGED });
+        epoch.set(now);
+        of(rt).used.set(true);
+    }
+    plain
+}
+
+/// [`plain_view`] for a TypedArray with no property of its own under the prototype `proto`. False for a value that is
+/// no prototype. GC point.
+#[inline(always)]
+pub(crate) fn plain_views(rt: &Runtime, proto: u64) -> bool {
+    let (kept, epoch) = &of(rt).plain_views[Ready::place(proto, PLAIN_VIEWS)];
+    kept.get() == proto && epoch.get() == rt.shapes.proto_epoch.get() || find_plain_views(rt, proto)
+}
+
+/// [`plain_views`] for a prototype that is not kept as a plain one.
+#[inline(never)]
+fn find_plain_views(rt: &Runtime, proto: u64) -> bool {
+    let (kept, epoch) = &of(rt).plain_views[Ready::place(proto, PLAIN_VIEWS)];
+    let now = rt.shapes.proto_epoch.get();
+    // (a change of an object that is no prototype is not counted)
+    if kept.get() == proto | TAGGED && epoch.get() == now
+        || !kinds::is_object(proto)
+        || !shape::is_prototype_object(proto)
+    {
+        return false;
+    }
+    // GC point first: the GC empties the cache. `proto` lives in Rust locals (CSS).
+    let plain = plain_under(rt, proto);
+    if now != shape::EPOCH_SATURATED {
+        kept.set(if plain { proto } else { proto | TAGGED });
+        epoch.set(now);
+        of(rt).used.set(true);
+    }
+    plain
+}
+
+/// The atoms of [`Name::OF_VIEWS`]. GC point.
+#[inline(always)]
+fn view_names(rt: &Runtime) -> [u64; 4] {
+    Name::OF_VIEWS.map(|n| of(rt).name(rt, n))
+}
+
+/// Whether the TypedArray `v` of the shape `s` has one of [`Name::OF_VIEWS`] as a property of its own. GC point.
+#[inline(always)]
+fn has_own_view_member(rt: &Runtime, v: u64, s: u64) -> bool {
+    can_have_one(rt, s) && {
+        let has = |name| props::own_get_with(rt, v, name, Probe::Bits).is_some();
+        view_names(rt).into_iter().any(has)
+    }
+}
+
+/// Whether each of [`Name::OF_VIEWS`] that the prototype `proto` (an object or null) or one above it has is the getter
+/// of the engine, and each is there. False also under a chain of more than [`PLAIN_DEPTH`]. GC point.
+///
+/// ```text
+///  proto ─► its own members: is one of the 4 names there?  (a class has few members: one look at each key)
+///    │        no: the next prototype. Its answer is kept, so with more classes than places only this level is read
+///    ▼        yes: it must be the getter of the engine
+///  .. up to the object that has the last of the 4 names
+/// ```
+#[inline(always)]
+fn plain_under(rt: &Runtime, proto: u64) -> bool {
+    if has_other_members(rt, proto) {
+        return false;
+    }
+    // The answer is kept for the first object that can have one of the names.
+    let s = shape::shape_of(proto);
+    let first = if can_have_one(rt, s) {
+        proto
+    } else {
+        shape::proto(s)
+    };
+    let (kept, epoch) = &of(rt).plain_above[Ready::place(first, PLAIN_VIEWS)];
+    let now = rt.shapes.proto_epoch.get();
+    if kept.get() == first && epoch.get() == now {
+        return true;
+    }
+    let plain = walk_plain(rt, first);
+    if plain && now != shape::EPOCH_SATURATED {
+        kept.set(first);
+        epoch.set(now);
+        of(rt).used.set(true);
+    }
+    plain
+}
+
+/// Whether the prototype `p` is null, or an object with members that are no stored properties: a Proxy and its like,
+/// and an Array or a String object, whose `length` the shape does not say. Not a GC point.
+#[inline(always)]
+fn has_other_members(rt: &Runtime, p: u64) -> bool {
+    p == NULL
+        || crate::exotic::is_routed(kinds::cell_kind(p))
+        || crate::exotic::virtual_length_key(rt, p).is_some()
+}
+
+/// The walk of [`plain_under`] from the object `p` on. GC point.
+#[inline(never)]
+fn walk_plain(rt: &Runtime, mut p: u64) -> bool {
+    let names = view_names(rt);
+    let mut open = [true; 4];
+    for _ in 0..PLAIN_DEPTH {
+        if has_other_members(rt, p) {
+            return false;
+        }
+        for (i, name) in names.iter().enumerate() {
+            if open[i]
+                && let Some((v, attrs)) = props::own_get_with(rt, p, *name, Probe::Bits)
+            {
+                open[i] = false;
+                if attrs & attr::ACCESSOR == 0
+                    || !crate::leaf::is_view_getter(accessor::getter(v), i)
+                {
+                    return false;
+                }
+            }
+        }
+        if open == [false; 4] {
+            return true;
+        }
+        p = object::proto_of(p);
+    }
+    false
+}
+
+/// False if an object of the shape `s` has none of [`Name::OF_VIEWS`] as a property of its own: it has few properties,
+/// and none is one of them. GC point.
+#[inline(always)]
+fn can_have_one(rt: &Runtime, s: u64) -> bool {
+    if shape::is_dictionary(s) {
+        return true;
+    }
+    let count = shape::count(s);
+    count != 0 && (count > FEW_MEMBERS || one_of_few(rt, s, count))
+}
+
+#[inline(never)]
+fn one_of_few(rt: &Runtime, s: u64, count: usize) -> bool {
+    let names = view_names(rt);
+    (0..count).any(|i| names.contains(&shape::key_at(s, i)))
 }
 
 /// What the answer that a global `name` is in neither record depends on, but for the prototypes.

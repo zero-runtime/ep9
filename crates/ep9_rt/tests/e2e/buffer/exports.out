@@ -1,0 +1,209 @@
+utf8 to utf8 "héllo": Buffer 68c3a96c6c6f
+utf8 to utf8 "€5": Buffer e282ac35
+utf8 to utf8 "😀!": Buffer f09f988021
+utf8 to utf8 "a­b​﻿c⁠": Buffer 61c2ad62e2808befbbbf63e281a0
+utf8 to utf8 "\u0000ÿĀ": Buffer 007fc280c3bfc480
+utf8 to utf8 "": Buffer 
+utf8 to latin1 "héllo": Buffer 68e96c6c6f
+utf8 to latin1 "€5": Buffer 3f35
+utf8 to latin1 "😀!": Buffer 3f21
+utf8 to latin1 "a­b​﻿c⁠": Buffer 61ad6263
+utf8 to latin1 "\u0000ÿĀ": Buffer 007f80ff3f
+utf8 to latin1 "": Buffer 
+utf8 to ascii "héllo": Buffer 683f6c6c6f
+utf8 to ascii "€5": Buffer 3f35
+utf8 to ascii "😀!": Buffer 3f21
+utf8 to ascii "a­b​﻿c⁠": Buffer 616263
+utf8 to ascii "\u0000ÿĀ": Buffer 007f3f3f3f
+utf8 to ascii "": Buffer 
+utf8 to ucs2 "héllo": Buffer 6800e9006c006c006f00
+utf8 to ucs2 "€5": Buffer ac203500
+utf8 to ucs2 "😀!": Buffer 3dd800de2100
+utf8 to ucs2 "a­b​﻿c⁠": Buffer 6100ad0062000b20fffe63006020
+utf8 to ucs2 "\u0000ÿĀ": Buffer 00007f008000ff000001
+utf8 to ucs2 "": Buffer 
+latin1 to utf8 "héllo": Buffer 68c3a96c6c6f
+latin1 to utf8 "€5": Buffer c2ac35
+latin1 to utf8 "😀!": Buffer 3d0021
+latin1 to utf8 "a­b​﻿c⁠": Buffer 61c2ad620bc3bf6360
+latin1 to utf8 "\u0000ÿĀ": Buffer 007fc280c3bf00
+latin1 to utf8 "": Buffer 
+latin1 to latin1 "héllo": Buffer 68e96c6c6f
+latin1 to latin1 "€5": Buffer ac35
+latin1 to latin1 "😀!": Buffer 3d0021
+latin1 to latin1 "a­b​﻿c⁠": Buffer 61ad620bff6360
+latin1 to latin1 "\u0000ÿĀ": Buffer 007f80ff00
+latin1 to latin1 "": Buffer 
+latin1 to ascii "héllo": Buffer 683f6c6c6f
+latin1 to ascii "€5": Buffer 3f35
+latin1 to ascii "😀!": Buffer 3d0021
+latin1 to ascii "a­b​﻿c⁠": Buffer 61620b3f6360
+latin1 to ascii "\u0000ÿĀ": Buffer 007f3f3f00
+latin1 to ascii "": Buffer 
+latin1 to ucs2 "héllo": Buffer 6800e9006c006c006f00
+latin1 to ucs2 "€5": Buffer ac003500
+latin1 to ucs2 "😀!": Buffer 3d0000002100
+latin1 to ucs2 "a­b​﻿c⁠": Buffer 6100ad0062000b00ff0063006000
+latin1 to ucs2 "\u0000ÿĀ": Buffer 00007f008000ff000000
+latin1 to ucs2 "": Buffer 
+ascii to utf8 "héllo": Buffer 68efbfbd6c6c6f
+ascii to utf8 "€5": Buffer efbfbd35
+ascii to utf8 "😀!": Buffer 3d0021
+ascii to utf8 "a­b​﻿c⁠": Buffer 61efbfbd620befbfbd6360
+ascii to utf8 "\u0000ÿĀ": Buffer 007fefbfbdefbfbd00
+ascii to utf8 "": Buffer 
+ascii to latin1 "héllo": Buffer 683f6c6c6f
+ascii to latin1 "€5": Buffer 3f35
+ascii to latin1 "😀!": Buffer 3d0021
+ascii to latin1 "a­b​﻿c⁠": Buffer 613f620b3f6360
+ascii to latin1 "\u0000ÿĀ": Buffer 007f3f3f00
+ascii to latin1 "": Buffer 
+ascii to ascii "héllo": Buffer 683f6c6c6f
+ascii to ascii "€5": Buffer 3f35
+ascii to ascii "😀!": Buffer 3d0021
+ascii to ascii "a­b​﻿c⁠": Buffer 613f620b3f6360
+ascii to ascii "\u0000ÿĀ": Buffer 007f3f3f00
+ascii to ascii "": Buffer 
+ascii to ucs2 "héllo": Buffer 6800e9006c006c006f00
+ascii to ucs2 "€5": Buffer ac003500
+ascii to ucs2 "😀!": Buffer 3d0000002100
+ascii to ucs2 "a­b​﻿c⁠": Buffer 6100ad0062000b00ff0063006000
+ascii to ucs2 "\u0000ÿĀ": Buffer 00007f008000ff000000
+ascii to ucs2 "": Buffer 
+ucs2 to utf8 "héllo": Buffer 68c3a96c6c6f
+ucs2 to utf8 "€5": Buffer e282ac35
+ucs2 to utf8 "😀!": Buffer f09f988021
+ucs2 to utf8 "a­b​﻿c⁠": Buffer 61c2ad62e2808befbbbf63e281a0
+ucs2 to utf8 "\u0000ÿĀ": Buffer 007fc280c3bfc480
+ucs2 to utf8 "": Buffer 
+ucs2 to latin1 "héllo": Buffer 68e96c6c6f
+ucs2 to latin1 "€5": Buffer 3f35
+ucs2 to latin1 "😀!": Buffer 3f21
+ucs2 to latin1 "a­b​﻿c⁠": Buffer 61ad6263
+ucs2 to latin1 "\u0000ÿĀ": Buffer 007f80ff3f
+ucs2 to latin1 "": Buffer 
+ucs2 to ascii "héllo": Buffer 683f6c6c6f
+ucs2 to ascii "€5": Buffer 3f35
+ucs2 to ascii "😀!": Buffer 3f21
+ucs2 to ascii "a­b​﻿c⁠": Buffer 616263
+ucs2 to ascii "\u0000ÿĀ": Buffer 007f3f3f3f
+ucs2 to ascii "": Buffer 
+ucs2 to ucs2 "héllo": Buffer 6800e9006c006c006f00
+ucs2 to ucs2 "€5": Buffer ac203500
+ucs2 to ucs2 "😀!": Buffer 3dd800de2100
+ucs2 to ucs2 "a­b​﻿c⁠": Buffer 6100ad0062000b20fffe63006020
+ucs2 to ucs2 "\u0000ÿĀ": Buffer 00007f008000ff000001
+ucs2 to ucs2 "": Buffer 
+utf8 61ff62 to utf8: Buffer 61efbfbd62
+utf8 61ff62 to latin1: Buffer 613f62
+utf8 61ff62 to ascii: Buffer 613f62
+utf8 61ff62 to ucs2: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+utf8 e282 to utf8: Buffer efbfbd
+utf8 e282 to latin1: Buffer 3f
+utf8 e282 to ascii: Buffer 3f
+utf8 e282 to ucs2: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+utf8 f09f98 to utf8: Buffer efbfbd
+utf8 f09f98 to latin1: Buffer 3f
+utf8 f09f98 to ascii: Buffer 3f
+utf8 f09f98 to ucs2: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+utf8 eda080 to utf8: Buffer efbfbdefbfbdefbfbd
+utf8 eda080 to latin1: Buffer 3f3f3f
+utf8 eda080 to ascii: Buffer 3f3f3f
+utf8 eda080 to ucs2: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+utf8 c0af to utf8: Buffer efbfbdefbfbd
+utf8 c0af to latin1: Buffer 3f3f
+utf8 c0af to ascii: Buffer 3f3f
+utf8 c0af to ucs2: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+utf8 efbbbf61 to utf8: Buffer efbbbf61
+utf8 efbbbf61 to latin1: Buffer 61
+utf8 efbbbf61 to ascii: Buffer 61
+utf8 efbbbf61 to ucs2: Buffer fffe6100
+ucs2 3dd8 to utf8: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+ucs2 3dd8 to latin1: Buffer 3f
+ucs2 3dd8 to ascii: Buffer 3f
+ucs2 3dd8 to ucs2: Buffer fdff
+ucs2 3dd86100 to utf8: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+ucs2 3dd86100 to latin1: Buffer 3f61
+ucs2 3dd86100 to ascii: Buffer 3f61
+ucs2 3dd86100 to ucs2: Buffer fdff6100
+ucs2 00de to utf8: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+ucs2 00de to latin1: Buffer 3f
+ucs2 00de to ascii: Buffer 3f
+ucs2 00de to ucs2: Buffer fdff
+ucs2 610062 to utf8: Buffer 61
+ucs2 610062 to latin1: Buffer 61
+ucs2 610062 to ascii: Buffer 61
+ucs2 610062 to ucs2: Buffer 6100fdff
+ucs2 61 to utf8: Error U_INVALID_CHAR_FOUND: Unable to transcode Buffer [U_INVALID_CHAR_FOUND] [code,errno] 10
+ucs2 61 to latin1: Buffer 
+ucs2 61 to ascii: Buffer 
+ucs2 61 to ucs2: Buffer fdff
+ucs2 fffe6100 to utf8: Buffer efbbbf61
+ucs2 fffe6100 to latin1: Buffer 61
+ucs2 fffe6100 to ascii: Buffer 61
+ucs2 fffe6100 to ucs2: Buffer fffe6100
+"UTF-8" to "Latin1": Buffer 61e9
+"binary" to "utf16le": Buffer 6100c300a900
+"utf-16le" to "UCS-2": Buffer 61c3fdff
+"hex" to "utf8": Error U_ILLEGAL_ARGUMENT_ERROR: Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR] [code,errno] 1
+"utf8" to "hex": Error U_ILLEGAL_ARGUMENT_ERROR: Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR] [code,errno] 1
+"base64" to "ascii": Error U_ILLEGAL_ARGUMENT_ERROR: Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR] [code,errno] 1
+"nope" to "utf8": Error U_ILLEGAL_ARGUMENT_ERROR: Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR] [code,errno] 1
+"utf8" to "nope": Error U_ILLEGAL_ARGUMENT_ERROR: Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR] [code,errno] 1
+undefined to "latin1": Buffer 61e9
+"latin1" to null: Buffer 61c383c2a9
+"" to "": Buffer 61c3a9
+5 to "utf8": Error U_ILLEGAL_ARGUMENT_ERROR: Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR] [code,errno] 1
+"utf8" to {}: Error U_ILLEGAL_ARGUMENT_ERROR: Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR] [code,errno] 1
+"utf8" to ["ascii"]: Error U_ILLEGAL_ARGUMENT_ERROR: Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR] [code,errno] 1
+transcode [object Undefined]: TypeError ERR_INVALID_ARG_TYPE: The "source" argument must be an instance of Buffer or Uint8Array. Received undefined [code] undefined
+transcode [object String]: TypeError ERR_INVALID_ARG_TYPE: The "source" argument must be an instance of Buffer or Uint8Array. Received type string ('abc') [code] undefined
+transcode [object Uint16Array]: TypeError ERR_INVALID_ARG_TYPE: The "source" argument must be an instance of Buffer or Uint8Array. Received an instance of Uint16Array [code] undefined
+transcode [object ArrayBuffer]: TypeError ERR_INVALID_ARG_TYPE: The "source" argument must be an instance of Buffer or Uint8Array. Received an instance of ArrayBuffer [code] undefined
+transcode [object DataView]: TypeError ERR_INVALID_ARG_TYPE: The "source" argument must be an instance of Buffer or Uint8Array. Received an instance of DataView [code] undefined
+transcode [object Object]: TypeError ERR_INVALID_ARG_TYPE: The "source" argument must be an instance of Buffer or Uint8Array. Received an instance of Object [code] undefined
+no bytes, bad names: Buffer 
+Uint8Array: Buffer 41c3a9
+own memory: 0 3
+ true true true true
+61 true true true true
+c3a9 true false true false
+ff false false false false
+e282 false false false false
+e282ac true false true false
+eda080 false false false false
+f09f9880 true false true false
+f4908080 false false false false
+7f true true true true
+80 false false false false
+true false false true true false true
+true true true true
+isUtf8 [object Undefined]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received undefined [code] undefined
+isUtf8 [object Null]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received null [code] undefined
+isUtf8 [object String]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received type string ('abc') [code] undefined
+isUtf8 [object Array]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received an instance of Array [code] undefined
+isUtf8 [object Object]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received an instance of Object [code] undefined
+isUtf8 [object DataView]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received an instance of DataView [code] undefined
+isUtf8 [object Number]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received type number (5) [code] undefined
+isAscii [object Undefined]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received undefined [code] undefined
+isAscii [object Null]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received null [code] undefined
+isAscii [object String]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received type string ('abc') [code] undefined
+isAscii [object Array]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received an instance of Array [code] undefined
+isAscii [object Object]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received an instance of Object [code] undefined
+isAscii [object DataView]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received an instance of DataView [code] undefined
+isAscii [object Number]: TypeError ERR_INVALID_ARG_TYPE: The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received type number (5) [code] undefined
+true true hi aGk=
+atob: InvalidCharacterError 5: The string to be decoded is not correctly encoded. [] undefined
+btoa: InvalidCharacterError 5: Invalid character [] undefined
+no argument: TypeError ERR_MISSING_ARGS: The "input" argument must be specified [code] undefined
+SlowBuffer 1 deprecated 1 true true true true true
+SlowBuffer: true 4 4
+new SlowBuffer: true false 0
+SlowBuffer undefined: TypeError ERR_INVALID_ARG_TYPE: The "size" argument must be of type number. Received undefined [code] undefined
+SlowBuffer 4: TypeError ERR_INVALID_ARG_TYPE: The "size" argument must be of type number. Received type string ('4') [code] undefined
+SlowBuffer -1: RangeError ERR_OUT_OF_RANGE: The value of "size" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 [code] undefined
+SlowBuffer NaN: RangeError ERR_OUT_OF_RANGE: The value of "size" is out of range. It must be >= 0 && <= 9007199254740991. Received NaN [code] undefined
+SlowBuffer 9007199254740992: RangeError ERR_OUT_OF_RANGE: The value of "size" is out of range. It must be >= 0 && <= 9007199254740991. Received 9_007_199_254_740_992 [code] undefined
+SlowBuffer [object Object]: TypeError ERR_INVALID_ARG_TYPE: The "size" argument must be of type number. Received an instance of Object [code] undefined
+1 true SlowBuffer() is deprecated. Please use Buffer.allocUnsafeSlow() | DeprecationWarning | DEP0030 | true
+a class on SlowBuffer: Buffer 3

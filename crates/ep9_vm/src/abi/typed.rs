@@ -94,12 +94,19 @@ impl<'s> Cx<'s> {
     }
 
     /// The TypedArray `v` (its bits), or a TypeError.
+    #[inline(always)]
     fn typed_array_bits(&mut self, v: Local<'s>) -> JsResult<u64> {
         let b = v.bits();
         if kinds::is_view(b) {
             return Ok(b);
         }
-        Err(self.throw_type_error("this is not a typed array."))
+        Err(self.not_a_typed_array())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_a_typed_array(&mut self) -> Throw {
+        self.throw_type_error("this is not a typed array.")
     }
 
     /// The row of `element`, or a panic (a builtin bug, the module docs).

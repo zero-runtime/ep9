@@ -906,6 +906,22 @@ fn typed_byte_offset(cx: &mut Cx, view: u64, _: u64, _: u64) -> u64 {
     }
 }
 
+/// Whether the value `f` is the getter `length`, `byteLength`, `byteOffset` or `buffer` (`which` 0 to 3) of a
+/// %TypedArray%.prototype. Each realm has its own function objects; all of them run the same body.
+pub(crate) fn is_view_getter(f: u64, which: usize) -> bool {
+    let bodies: [super::LeafFn; 4] = [
+        typed_length,
+        typed_byte_length,
+        typed_byte_offset,
+        typed_buffer,
+    ];
+    kinds::is_function(f)
+        && crate::object::function_info(f)
+            .leaf
+            .zip(bodies.get(which))
+            .is_some_and(|(leaf, body)| core::ptr::fn_addr_eq(leaf, *body))
+}
+
 /// The forms of this file, by name (`leaf::forms`).
 pub mod forms {
     use super::super::Leaf;

@@ -1,0 +1,155 @@
+[
+ 6,
+ "héllo\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+ 8,
+ "héllo\u0000\u0000",
+ 8,
+ "c3a9",
+ "a96c",
+ 1,
+ 2024391528,
+ 8,
+ "c36878a9000500000000000000000000",
+ 6,
+ "héllo\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+ 8,
+ "héllo\u0000\u0000",
+ 8,
+ "c3a9",
+ "a96c",
+ 1,
+ 2024391528,
+ 8,
+ "c36878a9000500000000000000000000",
+ 6,
+ "héllo\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+ 8,
+ "héllo\u0000\u0000",
+ 8,
+ "c3a9",
+ "a96c",
+ 1,
+ 2024391528,
+ 8,
+ "c36878a9000500000000000000000000",
+ [
+  8,
+  8,
+  "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+  2,
+  8,
+  8,
+  2,
+  7
+ ],
+ [
+  8,
+  4,
+  "\u0000\u0000\u0000\u0000",
+  2,
+  4,
+  4,
+  2,
+  3
+ ],
+ [
+  6,
+  6,
+  "ab\u0000\u0000ab",
+  2,
+  6,
+  6,
+  2,
+  5
+ ],
+ [
+  6,
+  0,
+  "",
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ [
+  2,
+  2,
+  "ab",
+  2,
+  2,
+  2,
+  2,
+  1
+ ],
+ [
+  2,
+  0,
+  "",
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ [
+  0,
+  0,
+  "",
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ [
+  0,
+  0,
+  "",
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ [
+  12,
+  12,
+  "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+  2,
+  8,
+  8,
+  2,
+  11
+ ],
+ [
+  12,
+  4,
+  "\u0000\u0000\u0000\u0000",
+  2,
+  4,
+  4,
+  2,
+  3
+ ],
+ "",
+ 0,
+ 0,
+ 0,
+ "TypeError undefined Cannot perform Construct on a detached ArrayBuffer",
+ "TypeError undefined Cannot perform Construct on a detached ArrayBuffer",
+ "RangeError ERR_BUFFER_OUT_OF_BOUNDS Attempt to access memory outside buffer bounds",
+ "RangeError ERR_BUFFER_OUT_OF_BOUNDS Attempt to access memory outside buffer bounds"
+]
+2 5 ucs2 RangeError ERR_OUT_OF_RANGE Index out of range
+2 5 hex RangeError ERR_OUT_OF_RANGE Index out of range
+2 5 undefined RangeError ERR_OUT_OF_RANGE Index out of range
+2 5 latin1 RangeError ERR_OUT_OF_RANGE Index out of range
+4 3 ucs2 "\u0000"
+4 3 hex "0000"
+4 3 undefined "\u0000\u0000"
+4 3 latin1 "\u0000\u0000"
+0 5 ucs2 ""
+0 5 hex ""
+0 5 undefined ""
+0 5 latin1 ""

@@ -13,6 +13,9 @@
 //! each_way_out_takes_no_form      1 call in a loop that a form must not answer: 0 hits
 //! a_form_that_allocates_keeps_the_values_of_the_caller
 //!                                 objects that only a register of the calling function holds
+//! the_members_of_a_view_are_plain_or_not
+//!                                 `Cx::have_plain_view_members`: each way in which a program can
+//!                                 change what a read of `length`, `byteLength`, .. of a view gives
 //! ```
 //!
 //! With the fast paths off no form runs, so that output is the one of the builtins.
@@ -51,6 +54,20 @@ fn create_realm<'s>(
     Ok(cx.create_realm()?.into())
 }
 
+/// `isPlain(v)` or `isPlain(v, w)`: `Cx::have_plain_view_members`.
+fn is_plain<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let is_plain = match args.len() {
+        2 => cx.have_plain_view_members([args.get(0), args.get(1)]),
+        _ => cx.have_plain_view_members([args.get(0)]),
+    };
+    Ok(Local::boolean(is_plain))
+}
+
 /// The printed lines and the uncaught exception of a run.
 type RunOut = (Vec<String>, Option<String>);
 
@@ -79,6 +96,7 @@ fn run(src: String, on: bool, stress: u32) -> (RunOut, u64) {
             .expect("an isolate");
             iso.register_host_function("print", 1, print);
             iso.register_host_function("createRealm", 0, create_realm);
+            iso.register_host_function("isPlain", 1, is_plain);
             OUT.with(|o| o.borrow_mut().clear());
             let _ = ep9_vm::internals::take_fastdiff_hits();
             let r = iso.with_cx_checkpoint(|cx| {
@@ -1224,5 +1242,56 @@ fn a_form_that_allocates_keeps_the_values_of_the_caller() {
         let (got, hits) = run(src.clone(), true, stress);
         assert_eq!(got, (want.clone(), None), "stress {stress}");
         assert!(hits > 100 * calls.len() as u64, "stress {stress}: {hits}");
+    }
+}
+
+/// The answer is kept for a prototype until a prototype changes, so each change is asked for behind a true answer.
+#[test]
+fn the_members_of_a_view_are_plain_or_not() {
+    let src = r#"
+var T = Object.getPrototypeOf(Uint8Array.prototype), U = Uint8Array.prototype, names = ['length', 'byteLength', 'byteOffset', 'buffer'];
+var bad = [], is = (what, v, want) => { for (var i = 0; i < 2; i++) if (isPlain(v) !== want) bad.push(what); };
+var u = new Uint8Array(4), own = (k, d) => Object.defineProperty(new Uint8Array(4), k, d);
+is('a view', u, true); is('a prototype', U, true); is('the one above', T, true); is('another type', new Float64Array(2), true); is('no bytes', new Int8Array(0), true);
+is('undefined', undefined, false); is('a string', 'abc', false); is('an object', {}, false); is('an Array', [1], false); is('a DataView', new DataView(new ArrayBuffer(4)), false); is('a function', Uint8Array, false);
+is('another property', own('x', { value: 1 }), true); is('frozen', Object.freeze(new Uint8Array(0)), true);
+for (let k of names) {
+  let real = Object.getOwnPropertyDescriptor(T, k), get = real.get;
+  is('own value ' + k, own(k, { value: 4 }), false); is('own getter ' + k, own(k, { get: get }), false);
+  for (let [p, name] of [[T, 'T'], [U, 'U']]) for (let [d, want, how] of [[{ value: 4 }, false, 'value'], [{ value: get }, false, 'the getter as a value'], [{ get: function() { return 4; } }, false, 'a getter'], [{ get: get }, true, 'the getter'], [{ get: undefined }, false, 'no getter'], [{ get: get, set: function() {} }, true, 'the getter and a setter'], [{ get: Object.getOwnPropertyDescriptor(T, names[(names.indexOf(k) + 1) % 4]).get }, false, 'the getter of another']]) {
+    is('before', u, true);
+    delete p[k]; Object.defineProperty(p, k, { configurable: true, ...d });
+    is(name + '.' + k + ': ' + how, u, want); is(name + '.' + k + ', new: ' + how, new Uint8Array(1), want); is(name + '.' + k + ', from the prototype: ' + how, U, want);
+    delete p[k]; if (p === T) { is('without ' + k, u, false); Object.defineProperty(T, k, real); }
+    is('after', u, true);
+  }
+}
+var other = createRealm(); is('another realm', new other.Uint8Array(3), true); is('the getters of another realm', Object.setPrototypeOf(new Uint8Array(3), other.Uint8Array.prototype), true);
+class C extends Uint8Array {} var c = new C(3); is('a class', c, true); Object.defineProperty(C.prototype, 'length', { value: 2, configurable: true }); is('its length', c, false); delete C.prototype.length; is('no length', c, true); C.prototype.x = 1; is('another member', c, true);
+is('no prototype', Object.setPrototypeOf(new Uint8Array(1), null), false); is('a plain prototype', Object.setPrototypeOf(new Uint8Array(1), {}), false); is('a proxy', Object.setPrototypeOf(new Uint8Array(1), new Proxy(U, {})), false);
+var moved = new Uint8Array(1); is('moved', moved, true); Object.setPrototypeOf(moved, { __proto__: U, buffer: 1 }); is('moved', moved, false); Object.setPrototypeOf(moved, U); is('moved', moved, true);
+Object.setPrototypeOf(U, { __proto__: T, byteOffset: 1 }); is('between', u, false); Object.setPrototypeOf(U, T); is('between', u, true);
+// More prototypes in turn than places.
+var many = Array.from({ length: 40 }, (_, i) => Object.setPrototypeOf(new Uint8Array(1), i % 2 ? { __proto__: U } : { __proto__: U, get length() { return 9; } }));
+for (let r = 0; r < 3; r++) many.forEach((v, i) => is('one of many', v, i % 2 === 1));
+// A class with many members, and with some of the getters of the engine of its own.
+for (let n of [7, 8, 9, 40]) { let p = { __proto__: U }; for (let i = 0; i < n; i++) p['m' + i] = i; let v = Object.setPrototypeOf(new Uint8Array(2), p); is(n + ' members', v, true); for (let k of names) Object.defineProperty(p, k, { configurable: true, get: Object.getOwnPropertyDescriptor(T, k).get }); is(n + ' members and the getters', v, true); Object.defineProperty(p, 'buffer', { value: 1, configurable: true }); is(n + ' members and a buffer', v, false); delete p.buffer; is(n + ' members, no buffer', v, true); delete p.m0; is('fewer', v, true); }
+// Two views in one question, of one shape and of others.
+{ let two = (what, v, w, want) => { for (let i = 0; i < 2; i++) if (isPlain(v, w) !== want || isPlain(w, v) !== want) bad.push(what); }, v = new Uint8Array(1), w = new Uint8Array(2), f = new Float64Array(1); two('two', v, w, true); two('one twice', v, v, true); two('two types', v, f, true); two('and a value', v, 5, false); two('and an own length', v, own('length', { value: 1 }), false); two('and an own x', v, own('x', { value: 1 }), true);
+  let d = (k) => { let b = new Uint8Array(1); for (let i = 0; i < 2000; i++) b['k' + i] = i; delete b.k5; if (k) Object.defineProperty(b, k, { value: 1 }); return b; }; two('two dictionaries', d(), d(), true); two('two dictionaries, one buffer', d(), d('buffer'), false); }
+// A long chain of prototypes: the answer can be false, never true for a view with a getter of the program.
+{ let p = U; for (let i = 0; i < 200; i++) p = Object.create(p); let v = Object.setPrototypeOf(new Uint8Array(1), p); is('200 prototypes', v, false); let q = { __proto__: U, get length() { return 1; } }; for (let i = 0; i < 40; i++) q = Object.create(q); is('a getter in a chain', Object.setPrototypeOf(new Uint8Array(1), q), false); }
+// An Array and a String object have a length that is no stored property.
+for (let [what, p] of [['an Array', []], ['a String', new String('ab')], ['a function', function(a) {}]]) { Object.setPrototypeOf(p, U); is(what + ' as a prototype', Object.setPrototypeOf(new Uint8Array(1), p), false); is('above it', Object.setPrototypeOf(new Uint8Array(1), Object.create(p)), false); is('itself', p, false); }
+// A view that is a prototype itself, and one with a property that comes later.
+{ let v = new Uint8Array(2), o = Object.create(v); is('a prototype view', v, true); v.x = 1; is('a prototype view', v, true); Object.defineProperty(v, 'length', { value: 1 }); is('a prototype view, own length', v, false); let w = new Uint8Array(2); is('w', w, true); w.a = 1; is('w.a', w, true); w.byteOffset = 5; is('no own byteOffset', w, true); Object.defineProperty(w, 'byteOffset', { value: 5 }); is('own byteOffset', w, false); let big = new Uint8Array(1); for (let i = 0; i < 2000; i++) big['k' + i] = i; delete big.k5; is('a dictionary', big, true); Object.defineProperty(big, 'buffer', { value: 5, configurable: true }); is('a dictionary with a buffer', big, false); delete big.buffer; is('a dictionary, no buffer', big, true); }
+print(bad.join() || 'ok');
+"#;
+    for stress in [0, 23] {
+        for on in [true, false] {
+            let (got, _) = run(src.into(), on, stress);
+            let want = ["ok".to_owned()];
+            assert_eq!(got, (want.to_vec(), None), "stress {stress} {on}");
+        }
     }
 }
