@@ -435,6 +435,11 @@ impl State {
         self.asked.set(None);
     }
 
+    /// True if any stdio stream handle was opened.
+    pub(super) fn has_streams_open(&self) -> bool {
+        self.last.get() != 0
+    }
+
     /// `process` was made.
     pub(super) fn process_made(&self) {
         self.process.set(true);
@@ -812,7 +817,7 @@ fn write_pipe(
 }
 
 /// Writes all of `bytes` behind what waits for the file, and waits for the reader.
-fn write_file_now(rt: &Shared, fd: i32, bytes: &[u8]) -> Result<(), Error> {
+pub(super) fn write_file_now(rt: &Shared, fd: i32, bytes: &[u8]) -> Result<(), Error> {
     if let (Out::Capture(_), 1 | 2) = (&rt.out, fd) {
         rt.out.print(bytes);
         return Ok(());
@@ -982,7 +987,7 @@ fn shutdown<'s>(
 }
 
 /// `n.writeFile(fd, chunk)`: 0, or the errno.
-pub(super) fn write_file<'s>(
+fn write_file<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -992,16 +997,6 @@ pub(super) fn write_file<'s>(
     let bytes = chunk_bytes(cx, args.get(1))?;
     let r = write_file_now(&rt, uv::int(args.get(0)), &bytes);
     Ok(Local::int32(r.map_or_else(|e| uv::of(&e).1, |()| 0)))
-}
-
-/// `n.hasStreams()`: a stream was opened.
-pub(super) fn has_streams<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(Local::boolean(shared(cx)?.stdio.last.get() != 0))
 }
 
 /// The end of the run, while JS can still run: a stream gives its file one write at a time, and the others wait

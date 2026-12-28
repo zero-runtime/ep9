@@ -18,7 +18,7 @@
 
 use std::io::{Error, ErrorKind};
 
-use ep9_vm::{Cx, JsObject, JsResult, Local};
+use ep9_vm::Local;
 
 /// Not a module id: the record of the classes of the system errors (`errors/system.rs`).
 pub(crate) const RECORD: &str = "ep9:uv";
@@ -47,16 +47,6 @@ pub(super) fn text_of_system(errno: i32) -> String {
 /// The int32 of an argument that `lib/*.js` checked; 0 for another value.
 pub(super) fn int(v: Local<'_>) -> i32 {
     v.as_number().map_or(0, |n| n as i32)
-}
-
-/// A new object with no prototype: one number per name of `table`, a text as [`ERRNO`].
-pub(super) fn numbers<'s>(cx: &mut Cx<'s>, table: &str) -> JsResult<Local<'s, JsObject>> {
-    let o = cx.new_object_with_proto(Local::null());
-    let mut words = table.split_ascii_whitespace();
-    while let (Some(name), Some(n)) = (words.next(), words.next()) {
-        cx.create_data_property_or_throw(o, name, Local::int32(n.parse().unwrap_or(0)))?;
-    }
-    Ok(o)
 }
 
 /// The rows of [`ROWS`] for this system.

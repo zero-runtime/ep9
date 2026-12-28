@@ -644,7 +644,7 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           NodeError, SystemError, ErrnoException, UVException and AbortError of
           lib/internal/errors.js, checks of lib/internal/validators.js and the
           steps of lib/internal/error_serdes.js; in
-          crates/ep9_rt/src/node/lib/process.js, emitWarning and the default
+          crates/ep9_rt/src/node/process/warning.rs (Rust), emitWarning and the default
           'warning' listener of lib/internal/process/warning.js.
           crates/ep9_rt/tests/e2e/web/test-*.js: node's tests of
           test/parallel/test-event-*.js, test-events-*.js and
@@ -733,21 +733,20 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           crates/ep9_rt/src/node/assert/ (node:assert in Rust; mod.rs and
           checks.rs keep the narwhal.js header of node's lib/assert.js);
           lib/stream.js (node:stream; its part
-          end-of-stream is by Mathias Buus); lib/readline.js (node:readline);
+          end-of-stream is by Mathias Buus); readline.rs (node:readline, in Rust);
           abort.rs (AbortController and AbortSignal, in Rust);
           worker_threads.rs and worker_threads/io.rs (in Rust: node:worker_threads,
           from node's lib/internal/worker/io.js, lib/worker_threads.js and
           lib/internal/worker/messaging.js);
-          lib/process.js (signals, kill) and lib/process_more.js (the rest of
+          process.rs, process/ (env.rs, console.rs, more.rs, report.rs,
+          warning.rs, worker.rs) and sys.rs (node:process in Rust: signals,
+          kill, env, report, finalization, worker_thread_only, and the rest of
           process); lib/tty.js (node:tty and the standard streams, with parts
           of node's lib/net.js); lib/colors.js (getColorDepth, hasColors);
-          lib/os.js (node:os); and
+          os.rs (node:os, in Rust); and
           lib/node_config.json (process.config);
           worker/class.rs (in Rust: the class Worker, from node's
-          lib/internal/worker.js);
-          the error texts of
-          lib/worker_process.js are those of
-          lib/internal/process/worker_thread_only.js.
+          lib/internal/worker.js).
           The modules that the plugins of Rolldown load, read the same way:
           crates/ep9_rt/src/node/lib/querystring.js (node:querystring);
           lib/url_legacy.js (url.parse, url.format, url.resolve, Url,

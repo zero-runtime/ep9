@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use ep9_vm::{Args, Cx, ErrorKind, JsResult, Local};
 
-use super::{arg_type_error, coded_error, fs, get, k_of, shared, string_arg};
+use super::{arg_type_error, coded_error, fs, get, shared, string_arg};
 
 /// The blanks of node's `trim_spaces`.
 const BLANKS: [char; 3] = [' ', '\t', '\n'];
@@ -119,13 +119,11 @@ pub(super) fn parse_env<'s>(
 }
 
 /// `process.loadEnvFile(path)`: sets the variables of the file (`.env`) that `process.env` does not have.
-pub(super) fn load_env_file<'s>(
+pub(super) fn load_env_file_with<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
+    k: Local<'s, ep9_vm::JsObject>,
     args: Args<'s>,
-    _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
     let path = args.get(0);
     let path = if path.is_undefined_or_null() {
         ".env".to_string()

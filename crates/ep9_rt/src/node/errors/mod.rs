@@ -45,7 +45,12 @@ pub(crate) use classes::{make, makers};
 pub(crate) use codes::Code;
 pub(crate) use messages::{Text, Word};
 pub(crate) use serdes::make_serdes;
-pub(crate) use system::make_system;
+#[cfg(not(windows))]
+pub(crate) use system::throw_credential_error;
+pub(crate) use system::{
+    make_system, throw_errno_exception, throw_not_built, throw_system_error, throw_unknown_signal,
+    throw_uv_exception,
+};
 
 /// Throws an error of `kind` with `message` and a `code` property: the form of an error that a binding of
 /// node makes. The property is defined. Not as in node, whose C++ assigns it: a setter for `code` that a
@@ -140,6 +145,18 @@ pub(crate) fn invalid_arg_value<'s>(
 ) -> Throw {
     let e = messages::invalid_arg_value(cx, name, v, reason)
         .and_then(|message| new_error(cx, Code::InvalidArgValue, message));
+    thrown(cx, e)
+}
+
+/// Throws `ERR_INVALID_ARG_VALUE` as a `RangeError` (`ERR_INVALID_ARG_VALUE.RangeError`).
+pub(crate) fn invalid_arg_value_range<'s>(
+    cx: &mut Cx<'s>,
+    name: &Word<'_>,
+    v: Local<'s>,
+    reason: &Word<'_>,
+) -> Throw {
+    let e = messages::invalid_arg_value(cx, name, v, reason)
+        .and_then(|message| new_error(cx, Code::InvalidArgValueRange, message));
     thrown(cx, e)
 }
 

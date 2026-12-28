@@ -1,0 +1,48 @@
+ec:str-int ok 42
+ec:str-space ok 0
+ec:str-neg ok -5
+ec:str-empty TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type number. Received type string ('')
+ec:str-float RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be an integer. Received 1.5
+ec:str-inf RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be an integer. Received Infinity
+ec:str-nan TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type number. Received type string ('NaN')
+ec:str-big RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 9_007_199_254_740_992
+ec:null ok undefined
+ec:undef ok undefined
+ec:max-safe ok -1
+env-edge false val ok☃
+cpu-order u,s,u,s number number
+cpu-bad-user RangeError ERR_INVALID_ARG_VALUE The property 'prevValue.user' is invalid. Received -1
+cpu-bad-order u,u,u
+warn-opt-order ctor,code,detail,detail,type
+userinfo-opts string 1 true
+kill-null TypeError ERR_INVALID_ARG_TYPE The "pid" argument must be of type number. Received null
+kill-float TypeError ERR_INVALID_ARG_TYPE The "pid" argument must be of type number. Received type number (1.5)
+kill-sym TypeError undefined Cannot convert a Symbol value to a number
+kill-sig:0n TypeError undefined
+kill-sig:sym TypeError undefined
+kill-sig:boxed ok [123,15]
+kill-sig:obj ok [123,15]
+kill-sig:undef ok [123,15]
+kill-sig:empty ok [123,15]
+kill-sig:zero ok [123,0]
+kill-sig:nan ok [123,15]
+umask-empty TypeError ERR_INVALID_ARG_VALUE The argument 'mask' must be a 32-bit unsigned integer or an octal string. Received ''
+umask-huge-oct RangeError ERR_OUT_OF_RANGE The value of "mask" is out of range. It must be >= 0 && <= 4294967295. Received 1_152_921_504_606_847_000
+umask-neg TypeError ERR_INVALID_ARG_VALUE The argument 'mask' must be a 32-bit unsigned integer or an octal string. Received '-1'
+umask-cur number true
+rl-x-str ok true
+rl-y-str ok true
+rl-x-nan TypeError ERR_INVALID_ARG_VALUE The argument 'x' is invalid. Received NaN
+rl-y-nan TypeError ERR_INVALID_ARG_VALUE The argument 'y' is invalid. Received NaN
+rl-cb-bad TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('nope')
+rl-mc-cb-bad TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (123)
+rl-cl-cb-bad TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (123)
+rl-csd-cb-bad TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (123)
+rl-mc-bigint ok true
+rl-out ["\u001b[1G","\u001b[1C\u001b[1A"]
+fin-unreg-null TypeError undefined Invalid unregisterToken ('null')
+fin-unreg-num TypeError undefined Invalid unregisterToken ('42')
+fin-reg-bad-cb ok undefined
+fin-reg-prim TypeError ERR_INVALID_ARG_TYPE The "obj" argument must be of type object. Received type number (123)
+report-err-props {"ok1":"1","ok2":"yes"}
+fin-events [["beforeExit",true,"beforeExit"]]

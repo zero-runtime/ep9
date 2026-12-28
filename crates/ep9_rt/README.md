@@ -715,13 +715,13 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
 | `node:child_process` | `child.rs`, `child/`, `lib/child_process.js` | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
-| `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
+| `node:readline` | `readline.rs` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
 | `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` | the ports and the Worker (their sections below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs` | all but the transfer to another thread |
 | `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `lib/colors.js` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
-| `node:os` | `sys.rs`, `os.rs`, `lib/os.js` | all |
-| `node:process`, the global `process` | `process.rs`, `signals.rs`, `sys.rs`, `lib/process.js`, `lib/process_more.js`, `errors/system.rs` | all but the parts below |
+| `node:os` | `os.rs`, `sys.rs` | all |
+| `node:process`, the global `process` | `process.rs`, `process/`, `signals.rs`, `sys.rs`, `errors/system.rs` | all but the parts below |
 
 - Each is made at its first use, so the start of a program does not pay for them.
 - Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length

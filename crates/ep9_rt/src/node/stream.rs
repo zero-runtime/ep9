@@ -1,5 +1,5 @@
-//! `node:stream`, `node:stream/consumers` and `node:readline` (M4 exit 3: what fast-glob, merge2 and
-//! the CLI of prettier call): `lib/stream.js` and `lib/readline.js`, ports of node's files (MIT).
+//! `node:stream` and `node:stream/consumers` (M4 exit 3: what fast-glob, merge2 and
+//! the CLI of prettier call): `lib/stream.js`, a port of node's file (MIT).
 //!
 //! `lib/stream.js` gives the exports of both stream modules. Its parts that wait (nextTick) use
 //! `node:process`, so a stream keeps no work in Rust.
@@ -53,11 +53,4 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     } else {
         stream
     })
-}
-
-/// Makes the exports of `node:readline`.
-pub(crate) fn make_readline<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let n = object_of(cx, &HOST, k.into())?;
-    let f = run_lib(cx, "node:readline", include_str!("lib/readline.js"))?;
-    cx.call(f, Local::undefined(), &[n.into()])
 }

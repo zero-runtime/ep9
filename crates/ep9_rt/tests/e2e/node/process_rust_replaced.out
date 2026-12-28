@@ -1,0 +1,13 @@
+os-replaced custom-plat custom-arch custom-plat custom-arch
+os-restored true true
+toPrim-this true
+kill-ok true true true true
+kill-seen [[true,1234,15],[true,42,0],[true,"",0],[true,false,0]]
+chdir-replaced 0 ENOENT chdir true definitely-no-such-dir-ep9-sr-process
+rl-null true
+exit-order undefined [42]
+report-cmd 0 true true
+sig-reentrant ok 0 1 0
+console-short-circuit 0 ["custom-write-only\n"]
+warn-ticks function [["CustomWarn","hello warn","EP9_W1","more info"]]
+rl-log dx1,dx2,dx3,dy1,dy2,w:"\u001b[2C\u001b[3A",dir1,dir2,w:"\u001b[0K",w:"\u001b[1;1H",w:"\u001b[0J",nt,null-cb

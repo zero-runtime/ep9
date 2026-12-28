@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use ep9_platform::signal::{self, SIGNALS, Watch};
-use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, ErrorKind, HostTable, JsObject, JsResult, Local, PropAttrs};
 
 use super::{shared, uv};
 use crate::keep;
@@ -149,54 +149,59 @@ impl EndWait {
     }
 }
 
-/// `os.constants.signals`: a new object with no prototype.
-pub(super) fn table<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
-    let o = cx.new_object_with_proto(Local::null());
-    for (name, n) in SIGNALS {
-        cx.create_data_property_or_throw(o, *name, Local::int32(*n))?;
+/// Looks up a signal name (`"SIGINT"`) in the platform's signal table.
+pub(super) fn lookup(name: &str) -> Option<i32> {
+    SIGNALS.iter().find(|&&(n, _)| n == name).map(|&(_, v)| v)
+}
+
+fn signals_table(t: &mut HostTable) {
+    let fixed = PropAttrs {
+        writable: false,
+        enumerable: true,
+        configurable: false,
+    };
+    for &(name, n) in SIGNALS {
+        t.number(name, f64::from(n)).attrs(fixed);
     }
+}
+
+/// `os.constants.signals`: a frozen object with no prototype (built via `HostTable`).
+#[inline(never)]
+pub(super) fn frozen_table<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+    let o = cx.new_object_with_proto(Local::null());
+    cx.define_host_members(o, signals_table, Local::undefined())?;
+    cx.prevent_extensions(o)?;
     Ok(o)
 }
 
-/// `n.signals()`: a new [`table`].
-pub(super) fn host_table<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(table(cx)?.into())
-}
-
-/// `n.watchSignal(number)`: the number of the listener, node's `errno` (below 0), or 0 in a worker.
-pub(super) fn watch<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
+/// Watches `number`: returns the handle id (`>= 1`), 0 in a worker, or a negative libuv errno.
+pub(super) fn watch_signal(cx: &mut Cx<'_>, number: i32) -> JsResult<i64> {
     let rt = shared(cx)?;
     if rt.workers.is_worker() {
-        return Ok(Local::int32(0));
+        return Ok(0);
     }
-    match rt.signals.watch(&rt.lp, uv::int(args.get(0))) {
-        Ok(Some(id)) => Ok(Local::number(f64::from(id))),
+    match rt.signals.watch(&rt.lp, number) {
+        Ok(Some(id)) => Ok(i64::from(id)),
         Ok(None) => Err(cx.throw_error(ErrorKind::RangeError, "ep9_rt: no number is left")),
-        Err(e) => Ok(Local::int32(uv::of(&e).1)),
+        Err(e) => Ok(i64::from(uv::of(&e).1)),
     }
 }
 
-/// `n.unwatchSignal(id)`.
-pub(super) fn unwatch<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
+/// Stops watching signal handle `id`.
+pub(super) fn unwatch_signal(cx: &mut Cx<'_>, id: u32) -> JsResult<()> {
     let rt = shared(cx)?;
-    let id = cx.to_uint32(args.get(0))?;
     rt.signals.unwatch(&rt.lp, id);
-    Ok(Local::undefined())
+    Ok(())
+}
+
+/// Sends `sig` to `pid`: returns 0 or a negative libuv errno.
+pub(super) fn kill_raw(rt: &crate::state::Shared, pid: i32, sig: i32) -> i32 {
+    // It may end this process: what `print` wrote goes out first.
+    rt.out.flush();
+    match signal::kill(pid, sig) {
+        Ok(()) => 0,
+        Err(e) => uv::of(&e).1,
+    }
 }
 
 /// The turn of one signal.
@@ -216,12 +221,7 @@ pub(super) fn kill<'s>(
 ) -> JsResult<Local<'s>> {
     let rt = shared(cx)?;
     let (pid, sig) = (cx.to_int32(args.get(0))?, cx.to_int32(args.get(1))?);
-    // It may end this process: what `print` wrote goes out first.
-    rt.out.flush();
-    Ok(Local::int32(match signal::kill(pid, sig) {
-        Ok(()) => 0,
-        Err(e) => uv::of(&e).1,
-    }))
+    Ok(Local::int32(kill_raw(&rt, pid, sig)))
 }
 
 /// `process.abort()`: ends the process with SIGABRT (Windows: the status 134). node writes the 2 stacks

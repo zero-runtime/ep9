@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -110,7 +110,7 @@ pub(crate) struct ProcInfo {
 pub(crate) struct Cwd {
     /// The value that this thread has seen, and its number.
     now: Cell<&'static PathBuf>,
-    seen: Cell<u32>,
+    seen: Cell<u64>,
     /// [`Cwd::fix`]
     fixed: Cell<Option<&'static PathBuf>>,
     folder: Arc<Folder>,
@@ -119,7 +119,7 @@ pub(crate) struct Cwd {
 /// The current directory of a program: its runtimes, one on each thread, share it.
 pub(crate) struct Folder {
     /// The number of the value: it grows with each change.
-    changes: AtomicU32,
+    changes: AtomicU64,
     /// The value, and every value of [`Cwd::set`].
     values: Mutex<(&'static PathBuf, BTreeSet<&'static PathBuf>)>,
 }
@@ -135,7 +135,7 @@ impl Cwd {
     pub(crate) fn new(dir: PathBuf) -> Cwd {
         let dir: &'static PathBuf = Box::leak(Box::new(dir));
         Cwd::of(Arc::new(Folder {
-            changes: AtomicU32::new(0),
+            changes: AtomicU64::new(0),
             values: Mutex::new((dir, BTreeSet::new())),
         }))
     }
@@ -181,6 +181,14 @@ impl Cwd {
             self.seen.set(changes);
         }
         self.now.get()
+    }
+
+    /// The version counter of the directory, or `None` while fixed by an fs call.
+    pub(crate) fn version(&self) -> Option<u64> {
+        if self.fixed.get().is_some() {
+            return None;
+        }
+        Some(self.folder.changes.load(Ordering::Acquire))
     }
 
     /// This runtime sees `dir`, and no change, until `None` comes: a call that keeps the directory that it had
@@ -253,6 +261,12 @@ pub(crate) fn uninstall() {
 /// The runtime of this thread. The borrow of the cell ends before this returns.
 pub(crate) fn current() -> Option<Rc<Shared>> {
     CURRENT.with(|c| c.borrow().clone())
+}
+
+/// Runs `f` with a shared borrow of the current runtime without cloning its `Rc`.
+/// `f` must not re-enter JS or borrow `CURRENT`.
+pub(crate) fn with_current<R>(f: impl FnOnce(&Shared) -> R) -> Option<R> {
+    CURRENT.with(|c| c.borrow().as_deref().map(f))
 }
 
 impl Shared {
