@@ -1478,7 +1478,7 @@ fn a_broken_record_of_the_message_ports_is_an_error_not_a_crash() {
 const K = globalThis[Symbol.for('ep9.rt')];
 const wt = require('worker_threads');
 wt.markAsUncloneable({});
-const { inner } = K.mods['ep9:worker_io'];
+const io = K.mods['ep9:worker_io'];
 const turn = () => new Promise((r) => setImmediate(() => setImmediate(() => setImmediate(r))));
 const bad = [undefined, null, 5, 'x', {}, [], new Map(), new WeakSet(), () => {}, () => { throw 1; }];
 let threw = 0, uncaught = 0, ran = 0;
@@ -1505,7 +1505,7 @@ const use = async (set) => {
 (async () => {
   await use(() => () => {});
   print(threw, uncaught);
-  for (let i = 0; i < 8; i++) for (const v of bad) await use(() => { const old = inner[i]; inner[i] = v; return () => { inner[i] = old; }; });
+  for (const name of Object.keys(io)) for (const v of bad) await use(() => { const old = io[name]; io[name] = v; return () => { io[name] = old; }; });
   for (const name of ['ep9:worker_io', 'ep9:transfer_marks', 'ep9:message_event']) for (const v of bad.slice(1)) {
     await use(() => { const old = K.mods[name]; K.mods[name] = v; return () => { K.mods[name] = old; }; });
   }
@@ -1517,15 +1517,15 @@ const use = async (set) => {
         code: code.to_string(),
         kind: ep9_rt::EntryKind::Auto,
     });
-    assert_eq!((status, out.as_str()), (0, "0 0\ndone 1728 true true\n"));
+    assert_eq!((status, out.as_str()), (0, "0 0\ndone 1568 true true\n"));
 }
 
 /// The ports in messages that nobody reads leave the table of the runtime.
 #[test]
 fn unread_messages_leave_nothing_behind() {
     let code = r"
-const { inner } = globalThis[Symbol.for('ep9.rt')].mods[(new MessageChannel().port1.close(), 'ep9:worker_io')];
-const size = () => Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.call(inner[3]);
+const { ports } = globalThis[Symbol.for('ep9.rt')].mods[(new MessageChannel().port1.close(), 'ep9:worker_io')];
+const size = () => Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.call(ports);
 const channels = Array.from({ length: 200 }, () => new MessageChannel());
 for (const { port1 } of channels) {
   const moved = new MessageChannel(), buffer = new ArrayBuffer(64);

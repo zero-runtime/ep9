@@ -1,0 +1,155 @@
+true once: undefined get object
+null once: undefined 
+remove once: undefined 
+true capture: undefined 
+null capture: undefined 
+remove capture: undefined get boolean
+true passive: undefined get object
+null passive: undefined 
+remove passive: undefined 
+true signal: undefined get object
+null signal: undefined 
+remove signal: undefined 
+true weak: undefined get object
+null weak: undefined 
+remove weak: undefined 
+true resistStopPropagation: undefined get object
+null resistStopPropagation: undefined 
+remove resistStopPropagation: undefined 
+true isNodeStyleListener: undefined get object
+null isNodeStyleListener: undefined 
+remove isNodeStyleListener: undefined 
+false signal: TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type string ('x') get object
+once once: true get object | ran
+listener next: true set undefined | ran
+listener previous: true set object | ran
+listener listener: true set function | ran
+listener flags: true set number | ran
+listener callback: true set function | ran
+listener removed: true ran
+listener size: true ran
+event bubbles: true,false,false get object
+custom bubbles: true,false,false, get object
+abort bubbles: true,false,false get object
+event cancelable: false,true,false get object
+custom cancelable: false,true,false, get object
+abort cancelable: false,true,false get object
+event composed: false,false,true get object
+custom composed: false,false,true, get object
+abort composed: false,false,true get object
+event detail: false,false,false 
+custom detail: false,false,false,1 get object
+abort detail: false,false,false 
+abort aborted: true 
+any aborted: false get object
+controller aborted: false 
+abort reason: true 
+any reason: false get object
+controller reason: false 
+abort transferable: true get object
+any transferable: false get object
+controller transferable: false 
+abort composite: true get object
+any composite: false 
+controller composite: false 
+target Symbol(kEvents): 4 set undefined
+target Symbol(events.maxEventTargetListeners): 4 set number
+target Symbol(events.maxEventTargetListenersWarned): 4 set boolean
+target Symbol(kHandlers): 4 set undefined
+event Symbol(type): a,1,5 set string
+event Symbol(kTarget): a,1,5 set object
+event Symbol(kIsBeingDispatched): a,1,5 set boolean
+event Symbol(kInPassiveListener): a,1,5 set boolean
+event Symbol(detail): a,1,5 set number
+TypeError undefined Cannot assign to read only property 'Symbol(detail)' of object '#<CustomEvent>'
+abort names: true set Symbol(kEvents) undefined | set Symbol(events.maxEventTargetListeners) number | set Symbol(kHandlers) undefined | set Symbol(events.maxEventTargetListeners) number | get transferable | get composite
+abort state: false set Symbol(kAborted) boolean | set Symbol(kReason) number | set Symbol(kComposite) boolean | get Symbol(kAborted) | get Symbol(kComposite) | get Symbol(kAborted)
+abort composite: true set Symbol(kComposite) boolean | get Symbol(kComposite)
+any names: false set Symbol(kEvents) undefined | set Symbol(events.maxEventTargetListeners) number | set Symbol(kHandlers) undefined | set Symbol(events.maxEventTargetListeners) number | get aborted | get reason | get transferable
+any state: false set Symbol(kAborted) boolean | set Symbol(kReason) undefined | set Symbol(kComposite) boolean | get Symbol(kAborted) | get Symbol(kComposite) | get Symbol(kAborted)
+any composite: false set Symbol(kComposite) boolean | get Symbol(kComposite)
+controller names: false set Symbol(kEvents) undefined | set Symbol(events.maxEventTargetListeners) number | set Symbol(kHandlers) undefined | set Symbol(events.maxEventTargetListeners) number
+controller state: false set Symbol(kAborted) boolean | set Symbol(kReason) undefined | set Symbol(kComposite) boolean | get Symbol(kAborted) | get Symbol(kComposite) | get Symbol(kAborted)
+controller composite: false set Symbol(kComposite) boolean | get Symbol(kComposite)
+timeout names: false set Symbol(kEvents) undefined | set Symbol(events.maxEventTargetListeners) number | set Symbol(kHandlers) undefined | set Symbol(events.maxEventTargetListeners) number
+timeout state: false set Symbol(kAborted) boolean | set Symbol(kReason) undefined | set Symbol(kComposite) boolean | get Symbol(kAborted) | get Symbol(kComposite) | get Symbol(kAborted)
+timeout composite: false set Symbol(kComposite) boolean | get Symbol(kComposite)
+reason names: 1 set Symbol(kEvents) undefined | set Symbol(events.maxEventTargetListeners) number | set Symbol(kHandlers) undefined | set Symbol(events.maxEventTargetListeners) number | get transferable | get composite
+reason state: false set Symbol(kAborted) boolean | set Symbol(kReason) number | set Symbol(kComposite) boolean | get Symbol(kAborted) | get Symbol(kComposite) | get Symbol(kReason)
+reason composite: 1 set Symbol(kComposite) boolean | get Symbol(kComposite)
+throw names: undefined undefined undefined set Symbol(kEvents) undefined | set Symbol(events.maxEventTargetListeners) number | set Symbol(kHandlers) undefined | set Symbol(events.maxEventTargetListeners) number | get transferable | get composite
+throw state: undefined set Symbol(kAborted) boolean | set Symbol(kReason) number | set Symbol(kComposite) boolean | get Symbol(kAborted) | get Symbol(kComposite) | get Symbol(kAborted)
+throw composite: undefined undefined undefined set Symbol(kComposite) boolean | get Symbol(kComposite)
+next: true set next undefined | get next | set next undefined | set next object | get next | get next | ran | get next | get next
+previous: true set previous object | set previous object | get previous | ran | get previous | get previous | set previous undefined
+[object Event]
+[object Event]
+listener: true set listener function | set listener function | get listener | set listener function | set listener function | get listener | get listener | ran | get listener | get listener | ran
+callback: true set callback function | set callback function | get callback
+[object Event]
+a listener of the program: true set next undefined | get next | ran
+kEvents TypeError undefined this[kEvents]?.get is not a function TypeError undefined eventsMap.get is not a function TypeError undefined this[kEvents].get is not a function
+port TypeError undefined this[kEvents].get is not a function TypeError undefined this[kEvents].keys is not a function TypeError undefined this[kEvents].delete is not a function TypeError undefined this[kEvents].clear is not a function
+kHandlers TypeError undefined this[kHandlers]?.get is not a function TypeError undefined this[kHandlers].get is not a function
+kSourceSignals false undefined
+kDependantSignals TypeError undefined sourceSignal[kDependantSignals].add is not a function TypeError undefined signal[kDependantSignals]?.forEach is not a function
+kEvents TypeError undefined this[kEvents]?.get is not a function TypeError undefined eventsMap.get is not a function TypeError undefined this[kEvents].get is not a function
+port TypeError undefined this[kEvents].get is not a function TypeError undefined this[kEvents].keys is not a function TypeError undefined this[kEvents].delete is not a function TypeError undefined this[kEvents].clear is not a function
+kHandlers TypeError undefined this[kHandlers]?.get is not a function TypeError undefined this[kHandlers].get is not a function
+kSourceSignals false undefined
+kDependantSignals TypeError undefined sourceSignal[kDependantSignals].add is not a function TypeError undefined signal[kDependantSignals]?.forEach is not a function
+kEvents TypeError undefined this[kEvents]?.get is not a function TypeError undefined eventsMap.get is not a function TypeError undefined this[kEvents].get is not a function
+port TypeError undefined this[kEvents].get is not a function TypeError undefined this[kEvents].keys is not a function TypeError undefined this[kEvents].delete is not a function TypeError undefined this[kEvents].clear is not a function
+kHandlers TypeError undefined this[kHandlers]?.get is not a function TypeError undefined this[kHandlers].get is not a function
+kSourceSignals false undefined
+kDependantSignals TypeError undefined sourceSignal[kDependantSignals].add is not a function TypeError undefined signal[kDependantSignals]?.forEach is not a function
+kEvents true TypeError undefined Cannot read properties of null (reading 'get') TypeError undefined Cannot read properties of null (reading 'get')
+port TypeError undefined Cannot read properties of null (reading 'get') TypeError undefined Cannot read properties of null (reading 'keys') TypeError undefined Cannot read properties of null (reading 'delete') TypeError undefined Cannot read properties of null (reading 'clear')
+kHandlers null TypeError undefined Cannot read properties of null (reading 'get')
+kSourceSignals false undefined
+kDependantSignals false undefined
+weak true undefined deref | ran | same
+type: true 
+defaultPrevented: true ran
+Symbol(kNewListener): TypeError undefined this[kNewListener] is not a function 
+Symbol(kRemoveListener): TypeError undefined this[kRemoveListener] is not a function 
+Symbol(kNewListener): TypeError undefined (intermediate value)[kNewListener] is not a function 
+Symbol(kRemoveListener): TypeError undefined (intermediate value)[kRemoveListener] is not a function 
+handler undefined get | get | set f | get
+Event bubbles type: Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) proto undefined bubbles | set string
+CustomEvent bubbles type: Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) proto null bubbles | set string
+Named bubbles type: Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) proto null bubbles | set string
+Event detail type: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined 
+CustomEvent detail type: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 1 detail
+Named detail type: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 1 detail
+Event trust type: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined trust
+Event bubbles kTarget: Symbol(type),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined bubbles | set object
+CustomEvent bubbles kTarget: Symbol(type),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a null bubbles | set object
+Named bubbles kTarget: Symbol(type),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a null bubbles | set object
+Event detail kTarget: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined 
+CustomEvent detail kTarget: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 1 detail
+Named detail kTarget: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 1 detail
+Event trust kTarget: Symbol(type),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined trust | set object
+Event bubbles kIsBeingDispatched: Symbol(type),Symbol(kTarget),Symbol(kInPassiveListener) a undefined bubbles | set boolean
+CustomEvent bubbles kIsBeingDispatched: Symbol(type),Symbol(kTarget),Symbol(kInPassiveListener),Symbol(detail) a null bubbles | set boolean
+Named bubbles kIsBeingDispatched: Symbol(type),Symbol(kTarget),Symbol(kInPassiveListener),Symbol(detail) a null bubbles | set boolean
+Event detail kIsBeingDispatched: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined 
+CustomEvent detail kIsBeingDispatched: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 1 detail
+Named detail kIsBeingDispatched: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 1 detail
+Event trust kIsBeingDispatched: Symbol(type),Symbol(kTarget),Symbol(kInPassiveListener) a undefined trust | set boolean
+Event bubbles kInPassiveListener: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched) a undefined bubbles | set boolean
+CustomEvent bubbles kInPassiveListener: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(detail) a null bubbles | set boolean
+Named bubbles kInPassiveListener: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(detail) a null bubbles | set boolean
+Event detail kInPassiveListener: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined 
+CustomEvent detail kInPassiveListener: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 1 detail
+Named detail kInPassiveListener: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 1 detail
+Event trust kInPassiveListener: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched) a undefined trust | set boolean
+Event bubbles detail: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined bubbles
+CustomEvent bubbles detail: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a proto bubbles | set object
+Named bubbles detail: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a proto bubbles | set object
+Event detail detail: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined 
+CustomEvent detail detail: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a proto detail | set number
+Named detail detail: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a proto detail | set number
+Event trust detail: Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener) a undefined trust
+true Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 
+false Symbol(type),Symbol(kTarget),Symbol(kIsBeingDispatched),Symbol(kInPassiveListener),Symbol(detail) a 

@@ -1,0 +1,176 @@
+Symbol(type): a 111
+  Symbol(kTarget): null 111
+  Symbol(kIsBeingDispatched): false 111
+  Symbol(kInPassiveListener): false 111
+Symbol(type): b 111
+  Symbol(kTarget): null 111
+  Symbol(kIsBeingDispatched): false 111
+  Symbol(kInPassiveListener): false 111
+  Symbol(detail): 5 111
+length: 1 001
+  name: Event 001
+  prototype: [object Event] 000
+  NONE: 0 010
+  CAPTURING_PHASE: 1 010
+  AT_TARGET: 2 010
+  BUBBLING_PHASE: 3 010
+constructor: fn Event 1 101
+  initEvent: fn initEvent 1 111
+  stopImmediatePropagation: fn stopImmediatePropagation 0 111
+  preventDefault: fn preventDefault 0 111
+  target: get get target set undefined 011
+  currentTarget: get get currentTarget set undefined 011
+  srcElement: get get srcElement set undefined 011
+  type: get get type set undefined 011
+  cancelable: get get cancelable set undefined 011
+  defaultPrevented: get get defaultPrevented set undefined 011
+  timeStamp: get get timeStamp set undefined 011
+  composedPath: fn composedPath 0 111
+  returnValue: get get returnValue set set returnValue 011
+  bubbles: get get bubbles set undefined 011
+  composed: get get composed set undefined 011
+  eventPhase: get get eventPhase set undefined 011
+  cancelBubble: get get cancelBubble set set cancelBubble 011
+  stopPropagation: fn stopPropagation 0 111
+  isTrusted: get get isTrusted set undefined 010
+  Symbol(nodejs.util.inspect.custom): fn [nodejs.util.inspect.custom] 2 101
+  Symbol(Symbol.toStringTag): Event 001
+length: 1 001
+  name: CustomEvent 001
+  prototype: [object CustomEvent] 000
+constructor: fn CustomEvent 1 101
+  detail: get get detail set undefined 011
+  Symbol(Symbol.toStringTag): CustomEvent 001
+[object Event] [object CustomEvent]
+a null null null true false true false false 0 false false number 0
+a null null null true true false false false 0 true false
+a null null null true true false false false 0 true false
+more null null null true true false true false 0 true false 1
+prevent on a frozen event true
+init of a frozen event throws TypeError undefined Cannot assign to read only property 'Symbol(type)' of object '#<Event>'
+stop of a frozen event throws TypeError undefined Cannot add property Symbol(kStop), object is not extensible
+sub s null null null false false true false true 0 false false own: s 111
+  Symbol(type): s 111
+  Symbol(kTarget): null 111
+  Symbol(kIsBeingDispatched): false 111
+  Symbol(kInPassiveListener): false 111
+Other undefined r
+second null null null true false true false false 0 false false
+text null null null false false true false false 0 false false
+init with no type throws TypeError ERR_MISSING_ARGS The "type" argument must be specified
+child.type child
+child.target null
+child.eventPhase 0
+child.cancelable throws TypeError undefined Cannot read private member #cancelable from an object whose class did not declare it
+child.bubbles throws TypeError undefined Cannot read private member #bubbles from an object whose class did not declare it
+child.composed throws TypeError undefined Cannot read private member #composed from an object whose class did not declare it
+child.defaultPrevented throws TypeError undefined Cannot read private member #cancelable from an object whose class did not declare it
+child.returnValue throws TypeError undefined Cannot read private member #cancelable from an object whose class did not declare it
+child.cancelBubble throws TypeError undefined Cannot read private member #propagationStopped from an object whose class did not declare it
+child.timeStamp throws TypeError undefined Cannot read private member #timestamp from an object whose class did not declare it
+child.isTrusted false
+child.preventDefault() throws TypeError undefined Cannot read private member #cancelable from an object whose class did not declare it
+child.stopPropagation() throws TypeError undefined Cannot write private member #propagationStopped to an object whose class did not declare it
+child.stopImmediatePropagation() throws TypeError undefined Cannot write private member #propagationStopped to an object whose class did not declare it
+child.composedPath() Array
+child.initEvent() throws TypeError undefined Cannot write private member #bubbles to an object whose class did not declare it
+child.returnValue = false throws TypeError undefined Cannot read private member #cancelable from an object whose class did not declare it
+child.cancelBubble = true throws TypeError undefined Cannot write private member #propagationStopped to an object whose class did not declare it
+child.cancelBubble = false undefined
+get type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get type a
+get timeStamp throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get timeStamp throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get timeStamp throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get timeStamp throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get timeStamp throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get timeStamp throws TypeError undefined Cannot read private member #timestamp from an object whose class did not declare it
+get isTrusted false
+get isTrusted false
+get isTrusted false
+get isTrusted false
+get isTrusted false
+get isTrusted false
+get cancelable throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get cancelable throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get cancelable throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get cancelable throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get cancelable throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get cancelable throws TypeError undefined Cannot read private member #cancelable from an object whose class did not declare it
+get target throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get target throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get target throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get target throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get target throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+get target null
+get detail throws TypeError ERR_INVALID_THIS Value of "this" must be of type CustomEvent
+get detail throws TypeError ERR_INVALID_THIS Value of "this" must be of type CustomEvent
+get detail throws TypeError ERR_INVALID_THIS Value of "this" must be of type CustomEvent
+get detail null
+get detail null
+get detail 0
+bubbles,cancelable,composed,type,Symbol(kTrustEvent)
+bubbles,cancelable,composed,type,Symbol(kTrustEvent),detail
+no type throws TypeError ERR_MISSING_ARGS The "type" argument must be specified
+no new throws TypeError undefined Class constructor Event cannot be invoked without 'new'
+no new throws TypeError undefined Class constructor CustomEvent cannot be invoked without 'new'
+custom with no type throws TypeError ERR_MISSING_ARGS The "type" argument must be specified
+symbol throws TypeError undefined Cannot convert a Symbol value to a string
+options x
+options x
+options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+options x
+custom options null
+custom options null
+custom options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+custom options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+custom options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+mine target null Symbol(type): w 111
+  Symbol(kIsBeingDispatched): false 111
+  Symbol(kInPassiveListener): false 111
+3 passive false
+4 passive false
+a type that is no string throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+a type that is a string again
+2 somebody somebody somebody
+again
+false true false
+2 got: 2 111
+  Symbol(detail): 7 111
+7
+replaced
+false
+g null null null true false true false true 0 false false undefined number 0
+g null null null true true false false true 0 true false undefined number 0
+g somebody somebody somebody true true false false true 2 true false undefined number 1
+type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+target throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+detail undefined
+type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+g null null null true false true false false 0 false false d number 0
+g null null null true true false false false 0 true false d number 0
+g somebody somebody somebody true true false false false 2 true false d number 1
+type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+target throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+detail throws TypeError ERR_INVALID_THIS Value of "this" must be of type CustomEvent
+type throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+an array throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+an array throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+a proxy of an array throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+a proxy of an array throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+a proxy of a proxy throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+a proxy of a proxy throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+a proxy of an object true
+a proxy of an object true
+a revoked one throws TypeError undefined Cannot perform 'IsArray' on a proxy that has been revoked
+a revoked one throws TypeError undefined Cannot perform 'IsArray' on a proxy that has been revoked
+a revoked function throws TypeError undefined Cannot perform 'IsArray' on a proxy that has been revoked
+a revoked function throws TypeError undefined Cannot perform 'IsArray' on a proxy that has been revoked

@@ -1526,6 +1526,7 @@ path: ep9_vm::internals::DateField = leaf::DateField
 path: ep9_vm::internals::Short = leaf::Short
 path: ep9_vm::internals::ShortList = leaf::ShortList
 abi: impl<'s> Cx<'s> :: pub fn field_key(&self, impl Into<Local<'s, JsObject>>, usize) -> Option<Local<'s, JsKey>>
+abi: impl<'s> Cx<'s> :: pub fn field_at(&self, impl Into<Local<'s>>, Local<'s, JsKey>, usize) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn field_of(&self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, usize) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn new_object_from(&mut self, impl Into<Local<'s, JsObject>>, &[Local<'s>]) -> Option<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn new_template(&mut self, impl Into<Local<'s, JsObject>>, &[(Local<'s, JsKey>, Local<'s>)]) -> Local<'s, JsObject>

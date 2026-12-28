@@ -1,0 +1,38 @@
+get onabort 0 length,name,prototype object true
+set onabort 1 length,name,prototype object true
+null
+undefined null 1
+object null 1
+number 1 1
+object [object Object] 1
+string x 1
+true 2
+eventHandler 0 length,name,prototype,handler true object
+{"writable":true,"enumerable":true,"configurable":true}
+7 true
+undefined 5
+wrapper two true two false
+1 true
+1 false
+get throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+set throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+get throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+set throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+get throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+set throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+get throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+set throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+get throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+set throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+get null
+set undefined
+get throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+set throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+get () => { log.push('one'); }
+set undefined
+hooks add 2 abort eventHandler added 7 1 function false,false,false,false removed 4 0 function false added 7 1 function false,false,false,false removed 4 0 function false added 7 1 function false,false,false,false
+new get throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+signal 2 abort one | 2 abort two | | | 2 abort one |
+signal | 1 abort one | 1 abort two | | |
+above 2 abort one | 2 abort two | | | 2 abort one |
+above | 1 abort one | 1 abort two | | |

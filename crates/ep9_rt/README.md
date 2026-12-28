@@ -44,7 +44,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); 2026-12-25: HH-4 (`Cx::require_module`), HH-5 (`Cx::run_script_in_wrapper`) and HH-9 (`Isolate::set_module_error_hook`) built; `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] | yes |
 | 6 RT-JOIN | a root member; `ep9 run` (built; DL RT-JOIN) [MVP W3-3 AOT-RUN, not on the list: `src/load.rs`, the host hook for the bytecode units of ES module files (the binary gives the unit loader: `ep9 run --unit-dir`, `crates/ep9_cli/src/units.rs`; `ep9rt` has none), the compile counts, `--load-stats`] | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
-| M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |
+| M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs, src/node/event_target/) | no |
 | M4 W7 P1 ENC | TextEncoder, TextDecoder (src/web/) | no |
 | M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
 | R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
@@ -732,8 +732,8 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
 | `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
-| `node:worker_threads` | `worker_threads.rs`, `worker.rs`, `lib/worker_io.js`, `lib/worker_threads.js`, `lib/worker.js` | the ports and the Worker (their sections below) |
-| the globals `AbortController`, `AbortSignal` | `abort.rs`, `lib/abort_controller.js` | all but the transfer to another thread |
+| `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `lib/worker_threads.js`, `lib/worker.js` | the ports and the Worker (their sections below) |
+| the globals `AbortController`, `AbortSignal` | `abort.rs` | all but the transfer to another thread |
 | `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `lib/colors.js` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
 | `node:os` | `sys.rs`, `os.rs`, `lib/os.js` | all |
 | `node:process`, the global `process` | `process.rs`, `signals.rs`, `sys.rs`, `lib/process.js`, `lib/process_more.js`, `errors/system.rs` | all but the parts below |
@@ -894,14 +894,19 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 
 ## EventTarget and the events links (map M4 W6, piece P2 EVT)
 
-- `src/node/event_target.rs` and 2 embedded files: `lib/event_target.js` (a port of node's
-  `lib/internal/event_target.js`: `Event`, `CustomEvent`, `EventTarget`, `NodeEventTarget`,
-  `defineEventHandler`) and
-  `lib/message_event.js` (undici's `MessageEvent`, which is node's global). Both are read from
-  the sources in the node v24.22.1 binary (MIT: `THIRD-PARTY-LICENSE`, "Node.js" and
-  "undici"). Each record is made at its first use and kept in `K.mods` (`ep9:event_target`,
-  `ep9:message_event`); these ids are not module ids. The errors and checks are those of
+- `src/node/event_target.rs` and `src/node/event_target/`: node's `lib/internal/event_target.js` in Rust, as
+  host classes (`event.rs`: `Event`, `CustomEvent`; `target.rs`: `EventTarget`, `NodeEventTarget`, the `on..`
+  attributes; `listener.rs`: the list of listeners). 1 embedded file is left: `lib/message_event.js` (undici's
+  `MessageEvent`, which is node's global). Both are read from the sources in the node v24.22.1 binary (MIT:
+  `THIRD-PARTY-LICENSE`, "Node.js" and "undici"). Each record is made at its first use and kept in `K.mods`
+  (`ep9:event_target`, `ep9:message_event`); these ids are not module ids. The errors and checks are those of
   `src/node/errors/` ("The errors of node").
+- State that a program can reach in node is the same property here: the 4 symbol keys of a target, the Map of the
+  types, the root and the listeners of a type, the 4 symbol keys of an event. The 7 private values of an event are
+  2 private fields. A read has a short path for an object whose own data property is in the place that the class gives
+  it (also one of a subclass, or with more properties), a write for an object with the shape of the class; node's
+  steps run for any other one (a Proxy, a deleted or redefined property). A member that a program can replace is read
+  at the step where node reads it.
 - The globals `EventTarget`, `Event`, `CustomEvent` and `MessageEvent` are accessors until the
   first read or the first write to the global itself; then node's data property (writable, not
   enumerable, configurable). A write through another receiver (an object that inherits from
@@ -927,14 +932,12 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   `stopImmediatePropagation`, `ERR_EVENT_RECURSION`. A listener that throws (or returns a
   promise that rejects) is an uncaught exception on the next tick: a process
   `uncaughtException` listener takes it, else exit 1 and the report.
-- The hooks of the later pieces are in the records: MessagePort (`lib/worker_io.js`) uses
-  `NodeEventTarget`, `defineEventHandler`, `kCreateEvent`, `kNewListener`, `kRemoveListener`,
-  `createFastMessageEvent` and `setMessagePort` (until a call gives the class, no value is a
-  MessagePort); AbortSignal (map M4 W7) uses `kTrustEvent`, `kWeakHandler` and
-  `kResistStopPropagation`. A `signal` option takes any object with an `aborted` key, as
+- AbortSignal (`abort.rs`) and MessagePort (`worker_threads/io.rs`) use the steps in Rust, and `createFastMessageEvent`
+  and `setMessagePort` of `lib/message_event.js` (until a call gives the class, no value is a
+  MessagePort). A `signal` option takes any object with an `aborted` key, as
   node's check does.
-- Tests: `tests/e2e/web/` has 15 programs and 35 of node's tests (`test-event-*.js`,
-  `test-events-*.js`, `test-eventtarget*.js` of v26.14.0, on the helpers in
+- Tests: `tests/e2e/web/` has programs of its own (`event_*.js`, `target_*.js`, `abort_*.js` and others) and 35
+  of node's tests (`test-event-*.js`, `test-events-*.js`, `test-eventtarget*.js` of v26.14.0, on the helpers in
   `tests/e2e/web/lib/`). A program with `// node-flag: --expose-internals` reads node's
   internal modules in node and the same `K.mods` records in ep9rt. `tests/plain/` has
   `events_on_rings.js` (`events.on` past many rings of node's FixedQueue): a test of
@@ -958,8 +961,8 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 ```
 
 - MessageChannel, MessagePort and BroadcastChannel (also the 3 lazy globals), `receiveMessageOnPort`,
-  the marks, the environment data and the constants of the main thread. The JS part is a port of
-  node's (`lib/worker_io.js`, `lib/worker_threads.js`); the native part follows
+  the marks, the environment data and the constants of the main thread. `worker_threads/io.rs` is node's
+  `lib/internal/worker/io.js` in Rust, `lib/worker_threads.js` the exports of the module; the native part follows
   `src/node_messaging.cc`.
 - The order is node's. On Linux and macOS a POLL looks at the ports in the order of a list: a new port
   goes to its end, and one that a listener makes or gets goes right behind the port of that listener
@@ -977,8 +980,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - `src/port.rs` and `loop_/handles.rs` hold no JS value and work from any thread (the test
   `two_loops_on_two_threads_talk`).
 - Gaps: `moveMessagePortToContext` and the functions of `locks` throw an error that names them, and so
-  does `postMessageToThread` while there is another thread. The property `prototype` of MessagePort and
-  MessageChannel is not writable, and their source text starts with `class`. A closed port in
+  does `postMessageToThread` while there is another thread. A closed port in
   `structuredClone` gives a DataCloneError, and `receiveMessageOnPort` of a port that was moved in the
   same tick gives undefined; node 24.22.1 ends with a segmentation fault in both.
 - Tests: `loop_/handles_tests.rs`, the unit tests of `port.rs`, `tests/e2e/threads/`.

@@ -3,18 +3,18 @@
 //! class Worker and what a worker knows of itself are in `node/worker.rs`.
 //!
 //! ```text
-//!  K.mods["ep9:worker_io"]         lib/worker_io.js (a port of node's lib/internal/worker/io.js) on
-//!                                  the host functions here
+//!  K.mods["ep9:worker_io"]         worker_threads/io.rs (node's lib/internal/worker/io.js in Rust) on
+//!                                  the functions here
 //!  K.mods["node:worker_threads"]   lib/worker_threads.js: the exports of the module
 //!  K.mods["ep9:transfer_marks"]    { untransferable, uncloneable }: 2 WeakSets, made by the first mark
 //!
 //!  port object ─ private field: the id of its loop handle ─► State::ports (Rust) ─► Arc<End>
 //!       ▲                                                     (crate::port: the queue)
-//!       └─ inner.ports: Map id ─► the object, until the handle is closed (node's HandleWrap)
+//!       └─ Io::Ports: Map id ─► the object, until the handle is closed (node's HandleWrap)
 //!
 //!  a.postMessage(v, list) ─► clone::serialize ─► End::dispatch ─► the other End ─► its Signal
 //!  POLL: Task::Wake(id) ─► VmHost::messages (turn.rs): at most max(waiting, 1000) messages,
-//!        each one a callback with its drain: next() ─► deliver() ─► `emit` of lib/worker_io.js
+//!        each one a callback with its drain: next() ─► deliver() ─► io::emit
 //!  CLOSE: Task::Close(id) ─► closed(): the End ends (the other side gets Letter::Close), then the
 //!        event 'close'
 //! ```
@@ -26,8 +26,8 @@
 //! | `receiving_messages_` | `Port::receiving` |
 //! | `TriggerAsync` | `Signal::send` |
 //!
-//! Two differences from node: `receiveMessageOnPort` of a port that was transferred in the same tick
-//! gives undefined (node's process ends there), and `prototype` of the 2 classes is not writable.
+//! One difference from node: `receiveMessageOnPort` of a port that was transferred in the same tick gives
+//! undefined (node's process ends there).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -36,24 +36,26 @@
     clippy::unreachable
 )]
 
+mod io;
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ep9_vm::{
-    Args, Cx, ErrorKind, HostFn, IntrinsicId, JsKey, JsObject, JsResult, Local, ObjectClass,
-    PropertyDescriptor, Throw,
+    Args, Cx, ErrorKind, HostFn, IntrinsicId, JsKey, JsObject, JsResult, Local, ObjectClass, Throw,
 };
 
-use super::event_target::{self, LazyGlobal, MESSAGE_EVENT, lazy_names};
-use super::{get, global_value, host_load, object_of, run_lib, shared, throw_code, util};
+use super::event_target::data::{Data, Item};
+use super::event_target::{self, LazyGlobal, MESSAGE_EVENT, fail, js, lazy_names};
+use super::{get, global_value, host_load, object_of, run_lib, shared, throw_code};
 use crate::clone;
 use crate::keep;
 use crate::loop_::Signal;
 use crate::port::{End, GroupNames, Letter, Message, Sent};
 use crate::state::{self, Shared};
 
-/// The `K.mods` key of the record of `lib/worker_io.js`. Not a module id.
+/// The `K.mods` key of the record of `io.rs`. Not a module id.
 pub(crate) const RECORD: &str = "ep9:worker_io";
 /// The `K.mods` key of the marks. Not a module id.
 const MARKS: &str = "ep9:transfer_marks";
@@ -108,7 +110,7 @@ pub(crate) struct State {
     made: Cell<u8>,
 }
 
-/// The bits of [`State::made`]: `lib/worker_io.js`, `lib/message_event.js`, the marks.
+/// The bits of [`State::made`]: the record of `io.rs`, `lib/message_event.js`, the marks.
 mod made {
     pub(super) const IO: u8 = 1;
     pub(super) const EVENTS: u8 = 2;
@@ -150,86 +152,75 @@ impl State {
     }
 }
 
-/// `inner`: the JS array that the host functions have as closure data, with these entries.
+/// The items of the record that the functions of the ports have as their closure data ([`Data`]).
 #[derive(Clone, Copy)]
-enum Slot {
+enum Io {
     /// The keep table.
     K,
-    /// An object with the private name of a port.
-    Brand,
-    /// `MessagePort.prototype`.
-    Proto,
+    /// The record of the event classes.
+    Events,
+    /// The private name of a port: its value is the id of the handle.
+    PortName,
     /// Map: id ─► port.
     Ports,
-    /// The functions of `lib/worker_io.js`.
-    Init,
-    Emit,
-    Closed,
-    Warn,
+    PortClass,
+    PortProto,
+    /// The functions that are C++ in node: no stack trace names them.
+    FnPost,
+    FnStart,
+    FnRef,
+    FnUnref,
+    // symbols
+    CreateEvent,
+    OnInit,
+    HandleOnClose,
+    Receiving,
+    Type,
+    Name,
+    Handle,
+    OnMessage,
+    OnMessageError,
+    /// `onMessageEvent` of BroadcastChannel, one for each type.
+    PassOn,
+    PassOnError,
+    // classes and functions that are made or read at their first use
+    CloseEvent,
+    PlainEvent,
+    FastEvent,
+    /// How many items a record has.
+    Len,
+}
+
+impl Item for Io {
+    #[inline(always)]
+    fn at(self) -> u64 {
+        self as u64
+    }
 }
 
 fn broken(cx: &mut Cx<'_>) -> Throw {
     cx.throw_type_error("ep9_rt: the keep table entry ep9:worker_io is broken")
 }
 
-fn slot<'s>(cx: &mut Cx<'s>, inner: Local<'s, JsObject>, at: Slot) -> JsResult<Local<'s>> {
-    cx.get_index(inner, at as u64)
-}
-
-fn object<'s>(
-    cx: &mut Cx<'s>,
-    inner: Local<'s, JsObject>,
-    at: Slot,
-) -> JsResult<Local<'s, JsObject>> {
-    match slot(cx, inner, at)?.as_object() {
-        Some(o) => Ok(o),
-        None => Err(broken(cx)),
-    }
-}
-
-/// Calls a function of `lib/worker_io.js`.
-fn call<'s>(
-    cx: &mut Cx<'s>,
-    inner: Local<'s, JsObject>,
-    at: Slot,
-    args: &[Local<'s>],
-) -> JsResult<Local<'s>> {
-    let f = slot(cx, inner, at)?;
-    if !cx.is_callable(f) {
-        return Err(broken(cx));
-    }
-    cx.call(f, Local::undefined(), args)
-}
-
-/// `inner` from the closure data of a host function.
-fn inner_of<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<Local<'s, JsObject>> {
-    match cx.closure_data(args.callee()).as_object() {
-        Some(o) => Ok(o),
-        None => Err(broken(cx)),
-    }
-}
-
-/// `inner` from `K` (a task of the loop); `None` while the record is not made.
-fn inner_of_k<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-) -> JsResult<Option<Local<'s, JsObject>>> {
+/// The items from `K` (a task of the loop); `None` while the record is not made.
+fn io_of_k<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Option<Data<'s>>> {
     let Some(record) = keep::mods_get(cx, k, RECORD)? else {
         return Ok(None);
     };
-    match cx.get_v(record, "inner")?.as_object() {
-        Some(o) => Ok(Some(o)),
+    let f = cx.get_v(record, "isOpen")?.as_function();
+    let data = f
+        .filter(|f| cx.runs_host(*f, host_is_open))
+        .and_then(|f| Data::from(cx.closure_data(f)));
+    match data {
+        Some(io) => Ok(Some(io)),
         None => Err(broken(cx)),
     }
 }
 
 /// The private name of the ports.
-fn brand<'s>(cx: &mut Cx<'s>, inner: Local<'s, JsObject>) -> JsResult<Local<'s, JsKey>> {
-    let o = object(cx, inner, Slot::Brand)?;
-    match cx.private_name(o) {
-        Some(name) => Ok(name),
-        None => Err(broken(cx)),
-    }
+#[inline]
+fn brand<'s>(cx: &mut Cx<'s>, io: Data<'s>) -> JsResult<Local<'s, JsKey>> {
+    io.key(cx, Io::PortName)
 }
 
 /// The id of the port `v`; `None` for any other value (also for a proxy of a port).
@@ -269,8 +260,8 @@ impl<'s> Brands<'s> {
         }
         let has = |bit: u8| made & bit != 0;
         let port = match has(made::IO) {
-            true => match inner_of_k(cx, k)? {
-                Some(inner) => Some(brand(cx, inner)?),
+            true => match io_of_k(cx, k)? {
+                Some(io) => Some(brand(cx, io)?),
                 None => None,
             },
             false => None,
@@ -341,7 +332,7 @@ impl<'s> Brands<'s> {
         let Some(f) = self.message_event else {
             return Ok(false);
         };
-        let r = cx.call(f, Local::undefined(), &[o.into()])?;
+        let r = js::call(cx, f, Local::undefined(), &[o.into()])?;
         Ok(cx.to_boolean(r))
     }
 }
@@ -375,12 +366,12 @@ pub(crate) fn open_ports<'s>(
     if ends.is_empty() {
         return Ok(None);
     }
-    let Some(inner) = inner_of_k(cx, k)? else {
+    let Some(io) = io_of_k(cx, k)? else {
         return Err(broken(cx));
     };
     let list = cx.new_array();
     for (i, end) in (0u64..).zip(ends) {
-        let port = new_port(cx, inner, end, true)?;
+        let port = new_port(cx, io, end, true)?;
         cx.create_data_property_index_or_throw(list, i, port)?;
     }
     Ok(Some(list.into()))
@@ -392,10 +383,10 @@ pub(crate) fn close_ports<'s>(
     k: Local<'s, JsObject>,
     ports: Local<'s, JsObject>,
 ) -> JsResult<()> {
-    let Some(inner) = inner_of_k(cx, k)? else {
+    let Some(io) = io_of_k(cx, k)? else {
         return Err(broken(cx));
     };
-    let name = brand(cx, inner)?;
+    let name = brand(cx, io)?;
     let rt = shared(cx)?;
     for i in 0..clone::array_len(cx, ports)? {
         let port = cx.get_index(ports, i)?;
@@ -412,7 +403,7 @@ pub(crate) fn close_ports<'s>(
 /// list.
 fn new_port<'s>(
     cx: &mut Cx<'s>,
-    inner: Local<'s, JsObject>,
+    io: Data<'s>,
     end: Arc<End>,
     moved: bool,
 ) -> JsResult<Local<'s, JsObject>> {
@@ -426,13 +417,13 @@ fn new_port<'s>(
         signal: signal.clone(),
     };
     rt.threads.ports.borrow_mut().insert(id, port);
-    let name = brand(cx, inner)?;
-    let proto = object(cx, inner, Slot::Proto)?;
+    let name = brand(cx, io)?;
+    let proto = io.object(cx, Io::PortProto)?;
     let key = Local::number(f64::from(id));
     let o = cx.new_private_object(proto, name, key);
-    let ports = object(cx, inner, Slot::Ports)?;
+    let ports = io.object(cx, Io::Ports)?;
     cx.collection_set(ports, ObjectClass::Map, key, o)?;
-    if let Err(t) = call(cx, inner, Slot::Init, &[o.into()]) {
+    if let Err(t) = io::init(cx, io, o.into()) {
         rt.lp.close_handle(id);
         return Err(t);
     }
@@ -442,34 +433,25 @@ fn new_port<'s>(
 
 /// `this` of a method of the prototype: the id of the port. V8's signature check refuses any other
 /// value.
-fn this_port<'s>(cx: &mut Cx<'s>, inner: Local<'s, JsObject>, this: Local<'s>) -> JsResult<u32> {
-    let name = brand(cx, inner)?;
+fn this_port<'s>(cx: &mut Cx<'s>, io: Data<'s>, this: Local<'s>) -> JsResult<u32> {
+    let name = brand(cx, io)?;
     match port_id(cx, name, this) {
         Some(id) => Ok(id),
         None => Err(cx.throw_type_error("Illegal invocation")),
     }
 }
 
-/// The handle id of a port that the first argument is (`stop`, `receive`).
-fn arg_port<'s>(
-    cx: &mut Cx<'s>,
-    inner: Local<'s, JsObject>,
-    args: &Args<'s>,
-) -> JsResult<Option<u32>> {
-    let name = brand(cx, inner)?;
-    Ok(port_id(cx, name, args.get(0)))
-}
-
 /// `new MessagePort()`: never.
 fn message_port<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
-    _args: Args<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let text = "Constructor cannot be called";
     let code = "ERR_CONSTRUCT_CALL_INVALID";
-    Err(throw_code(cx, ErrorKind::TypeError, text, code))
+    let t = throw_code(cx, ErrorKind::TypeError, text, code);
+    Err(fail::without_frame(cx, &args, t))
 }
 
 /// `new MessageChannel()`.
@@ -482,17 +464,18 @@ fn message_channel<'s>(
     let Some(nt) = nt.as_object() else {
         let text = "Cannot call constructor without `new`";
         let code = "ERR_CONSTRUCT_CALL_REQUIRED";
-        return Err(throw_code(cx, ErrorKind::TypeError, text, code));
+        let t = throw_code(cx, ErrorKind::TypeError, text, code);
+        return Err(fail::without_frame(cx, &args, t));
     };
-    let inner = inner_of(cx, &args)?;
+    let io = Data::of(cx, &args)?;
     let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::ObjectPrototype)?;
     let channel = cx.new_object_with_proto(proto);
     let [a, b] = End::pair();
-    let port1 = new_port(cx, inner, a, false)?;
-    let port2 = match new_port(cx, inner, b, false) {
+    let port1 = new_port(cx, io, a, false)?;
+    let port2 = match new_port(cx, io, b, false) {
         Ok(p) => p,
         Err(t) => {
-            let name = brand(cx, inner)?;
+            let name = brand(cx, io)?;
             if let Some(id) = port_id(cx, name, port1.into()) {
                 shared(cx)?.lp.close_handle(id);
             }
@@ -504,17 +487,11 @@ fn message_channel<'s>(
     Ok(channel.into())
 }
 
-/// `n.broadcast(name)`: a port in the group `name`.
-fn host_broadcast<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let name = cx.to_rust_string(args.get(0))?;
+/// A port in the group `name` of BroadcastChannel.
+fn broadcast<'s>(cx: &mut Cx<'s>, io: Data<'s>, name: Local<'s>) -> JsResult<Local<'s, JsObject>> {
+    let name = cx.to_rust_string(name)?;
     let end = End::named(&shared(cx)?.threads.names, &name);
-    Ok(new_port(cx, inner, end, false)?.into())
+    new_port(cx, io, end, false)
 }
 
 /// `port.postMessage(value, transfer)`.
@@ -524,8 +501,8 @@ fn post_message<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let id = this_port(cx, inner, this)?;
+    let io = Data::of(cx, &args)?;
+    let id = this_port(cx, io, this)?;
     if args.is_empty() {
         let text = "Not enough arguments to MessagePort.postMessage";
         return Err(throw_code(
@@ -538,7 +515,7 @@ fn post_message<'s>(
     let list = transfer_list(cx, args.get(1))?;
     let rt = shared(cx)?;
     let open = rt.lp.handle_open(id);
-    let k = object(cx, inner, Slot::K)?;
+    let k = io.object(cx, Io::K)?;
     // A closed port too: the errors and the transfer happen (the HTML standard).
     let parcel = clone::serialize(cx, k, args.get(0), list, Some(this))?;
     if !open {
@@ -555,8 +532,7 @@ fn post_message<'s>(
         Sent::ToItself => {
             let text =
                 "The target port was posted to itself, and the communication channel was lost";
-            let text = cx.new_string(text)?;
-            call(cx, inner, Slot::Warn, &[text.into()])?;
+            io::warn(cx, k, text)?;
             Local::boolean(true)
         }
         // (BroadcastChannel throws then)
@@ -609,7 +585,7 @@ fn read_iterable<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Local<'s,
     if !cx.is_callable(method) {
         return Ok(None);
     }
-    let Some(iterator) = cx.call(method, o, &[])?.as_object() else {
+    let Some(iterator) = js::call(cx, method, o.into(), &[])?.as_object() else {
         return Ok(None);
     };
     let next = cx.get(iterator, "next")?;
@@ -618,7 +594,7 @@ fn read_iterable<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Local<'s,
     }
     let mut i: u64 = 0;
     loop {
-        let Some(r) = cx.call(next, iterator, &[])?.as_object() else {
+        let Some(r) = js::call(cx, next, iterator.into(), &[])?.as_object() else {
             return Ok(None);
         };
         let done = cx.get(r, "done")?;
@@ -638,8 +614,14 @@ fn start<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let id = this_port(cx, inner, this)?;
+    let io = Data::of(cx, &args)?;
+    start_port(cx, io, this)?;
+    Ok(Local::undefined())
+}
+
+/// Its steps.
+fn start_port<'s>(cx: &mut Cx<'s>, io: Data<'s>, port: Local<'s>) -> JsResult<()> {
+    let id = this_port(cx, io, port)?;
     if let Some(p) = shared(cx)?.threads.ports.borrow_mut().get_mut(&id)
         && let Some(end) = &p.end
     {
@@ -648,24 +630,19 @@ fn start<'s>(
             p.signal.send();
         }
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
-/// `n.stop(port)`: the messages wait.
-fn host_stop<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    if let Some(id) = arg_port(cx, inner, &args)?
+/// The messages of `port` wait (node's `stopMessagePort`).
+fn stop<'s>(cx: &mut Cx<'s>, io: Data<'s>, port: Local<'s>) -> JsResult<()> {
+    let name = brand(cx, io)?;
+    if let Some(id) = port_id(cx, name, port)
         && let Some(p) = shared(cx)?.threads.ports.borrow_mut().get_mut(&id)
         && p.end.is_some()
     {
         p.receiving = false;
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
 /// `io.isOpen(port)`: undefined for a value that is no port.
@@ -675,8 +652,9 @@ fn host_is_open<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let Some(id) = arg_port(cx, inner, &args)? else {
+    let io = Data::of(cx, &args)?;
+    let name = brand(cx, io)?;
+    let Some(id) = port_id(cx, name, args.get(0)) else {
         return Ok(Local::undefined());
     };
     let open = shared(cx)?.lp.handle_open(id);
@@ -684,53 +662,35 @@ fn host_is_open<'s>(
 }
 
 /// `HandleWrap::Close`.
-fn close<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let id = this_port(cx, inner, this)?;
+fn close<'s>(cx: &mut Cx<'s>, io: Data<'s>, port: Local<'s>) -> JsResult<()> {
+    let id = this_port(cx, io, port)?;
     shared(cx)?.lp.close_handle(id);
-    Ok(Local::undefined())
+    Ok(())
 }
 
-fn port_ref<'s>(
+/// `HandleWrap::Ref` and `Unref`.
+fn set_ref<'s>(cx: &mut Cx<'s>, io: Data<'s>, port: Local<'s>, on: bool) -> JsResult<()> {
+    let id = this_port(cx, io, port)?;
+    shared(cx)?.lp.set_handle_ref(id, on);
+    Ok(())
+}
+
+/// `port.ref()` and `port.unref()`.
+fn host_ref<'s, const ON: bool>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let id = this_port(cx, inner, this)?;
-    shared(cx)?.lp.set_handle_ref(id, true);
+    let io = Data::of(cx, &args)?;
+    set_ref(cx, io, this, ON)?;
     Ok(Local::undefined())
 }
 
-fn port_unref<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let id = this_port(cx, inner, this)?;
-    shared(cx)?.lp.set_handle_ref(id, false);
-    Ok(Local::undefined())
-}
-
-/// `HandleWrap::HasRef`: undefined for a closed port.
-fn has_ref<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let id = this_port(cx, inner, this)?;
-    let refed = shared(cx)?.lp.handle_ref(id);
-    Ok(refed.map_or(Local::undefined(), Local::boolean))
+/// `HandleWrap::HasRef`: `None` for a closed port.
+fn has_ref<'s>(cx: &mut Cx<'s>, io: Data<'s>, port: Local<'s>) -> JsResult<Option<bool>> {
+    let id = this_port(cx, io, port)?;
+    Ok(shared(cx)?.lp.handle_ref(id))
 }
 
 // ---- messages --------------------------------------------------------------------------------------
@@ -781,10 +741,10 @@ pub(super) fn id_of<'s>(
     k: Local<'s, JsObject>,
     v: Local<'s>,
 ) -> JsResult<Option<u32>> {
-    let Some(inner) = inner_of_k(cx, k)? else {
+    let Some(io) = io_of_k(cx, k)? else {
         return Err(broken(cx));
     };
-    let name = brand(cx, inner)?;
+    let name = brand(cx, io)?;
     Ok(port_id(cx, name, v))
 }
 
@@ -795,10 +755,10 @@ pub(super) fn read_message<'s>(
     m: &Message,
 ) -> JsResult<Local<'s>> {
     get(cx, k, RECORD)?;
-    let Some(inner) = inner_of_k(cx, k)? else {
+    let Some(io) = io_of_k(cx, k)? else {
         return Err(broken(cx));
     };
-    Ok(open(cx, inner, m)?.0)
+    Ok(open(cx, io, m)?.0)
 }
 
 /// The rest of the messages of the port `id` comes in the next POLL (`TriggerAsync`).
@@ -812,12 +772,8 @@ pub(crate) fn again(rt: &Shared, id: u32) {
 
 /// `Message::Deserialize`: the value, and the JS array of the transferred ports (undefined if the
 /// message moved nothing).
-fn open<'s>(
-    cx: &mut Cx<'s>,
-    inner: Local<'s, JsObject>,
-    m: &Message,
-) -> JsResult<(Local<'s>, Local<'s>)> {
-    let k = object(cx, inner, Slot::K)?;
+fn open<'s>(cx: &mut Cx<'s>, io: Data<'s>, m: &Message) -> JsResult<(Local<'s>, Local<'s>)> {
+    let k = io.object(cx, Io::K)?;
     let cargo = m.take_cargo();
     let ports = open_ports(cx, k, cargo.ends)?;
     let r = match clone::open_stores(cx, cargo.stores) {
@@ -846,37 +802,32 @@ pub(crate) fn deliver<'s>(
     failed: &Cell<bool>,
 ) -> JsResult<()> {
     failed.set(true);
-    let Some(inner) = inner_of_k(cx, k)? else {
+    let Some(io) = io_of_k(cx, k)? else {
         return Err(broken(cx));
     };
-    let ports = object(cx, inner, Slot::Ports)?;
+    let ports = io.object(cx, Io::Ports)?;
     let key = Local::number(f64::from(id));
     let Some(port) = cx.collection_get(ports, ObjectClass::Map, key)? else {
         return Err(broken(cx));
     };
-    match open(cx, inner, m) {
+    match open(cx, io, m) {
         Ok((value, ports)) => {
-            call(cx, inner, Slot::Emit, &[port, value, ports])?;
+            io::emit(cx, io, port, (value, ports), false)?;
             failed.set(false);
         }
         Err(t) => {
             let e = cx.catch_exception(t)?;
-            let args = [port, e, Local::undefined(), Local::boolean(true)];
-            call(cx, inner, Slot::Emit, &args)?;
+            io::emit(cx, io, port, (e, Local::undefined()), true)?;
         }
     }
     Ok(())
 }
 
-/// `n.receive(port)`: `{ message }` with the next message, undefined if there is none.
-fn host_receive<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let inner = inner_of(cx, &args)?;
-    let Some(id) = arg_port(cx, inner, &args)? else {
+/// node's `receiveMessageOnPort` of src/node_messaging.cc: `{ message }` with the next message, undefined if
+/// there is none.
+fn receive<'s>(cx: &mut Cx<'s>, io: Data<'s>, port: Local<'s>) -> JsResult<Local<'s>> {
+    let name = brand(cx, io)?;
+    let Some(id) = port_id(cx, name, port) else {
         let text = "The \"port\" argument must be a MessagePort instance";
         let code = "ERR_INVALID_ARG_TYPE";
         return Err(throw_code(cx, ErrorKind::TypeError, text, code));
@@ -887,7 +838,7 @@ fn host_receive<'s>(
     };
     match end.take(false) {
         Some(Letter::Message(m)) => {
-            let (value, _) = open(cx, inner, &m)?;
+            let (value, _) = open(cx, io, &m)?;
             let o = cx.new_object();
             cx.create_data_property_or_throw(o, "message", value)?;
             Ok(o.into())
@@ -914,15 +865,15 @@ pub(crate) fn end_port(rt: &Shared, id: u32) -> bool {
 
 /// The close callback of the port `id`: the event 'close'.
 pub(crate) fn closed<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
-    let Some(inner) = inner_of_k(cx, k)? else {
+    let Some(io) = io_of_k(cx, k)? else {
         return Err(broken(cx));
     };
-    let ports = object(cx, inner, Slot::Ports)?;
+    let ports = io.object(cx, Io::Ports)?;
     let key = Local::number(f64::from(id));
     let port = cx.collection_get(ports, ObjectClass::Map, key)?;
     cx.collection_delete(ports, ObjectClass::Map, key)?;
     if let Some(port) = port {
-        call(cx, inner, Slot::Closed, &[port])?;
+        io::closed(cx, io, port)?;
     }
     Ok(())
 }
@@ -1003,86 +954,27 @@ fn is_marked_untransferable<'s>(
 // ---- the records -------------------------------------------------------------------------------------
 
 /// Makes `K.mods["ep9:worker_io"]`: `{ MessagePort, MessageChannel, BroadcastChannel,
-/// receiveMessageOnPort, setupPortReferencing, isOpen, inner }`.
+/// receiveMessageOnPort, setupPortReferencing, isOpen, ports }`. `ports` is the Map of the open ports, for a
+/// test that counts them.
 pub(crate) fn make_io<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let inner: Local<'s, JsObject> = cx.new_array().into();
-    let put = |cx: &mut Cx<'s>, at: Slot, v: Local<'s>| {
-        cx.create_data_property_index_or_throw(inner, at as u64, v)
-    };
-    put(cx, Slot::K, k.into())?;
+    let io = Data::make::<{ Io::Len as usize }>(cx);
+    io.put(cx, Io::K, k)?;
     let name = cx.new_private_name("#port");
-    let plain = cx.new_object();
-    let sample = cx.new_private_object(plain, name, Local::undefined());
-    put(cx, Slot::Brand, sample.into())?;
+    io.put(cx, Io::PortName, name.value())?;
     let ports = cx.new_collection(Local::null(), ObjectClass::Map);
-    put(cx, Slot::Ports, ports.into())?;
-
-    // The two classes, with the keys of their prototypes in node's order.
-    let methods: [(&str, u32, HostFn); 2] = [("postMessage", 0, post_message), ("start", 0, start)];
-    let proto = object_of(cx, &methods, inner.into())?;
-    put(cx, Slot::Proto, proto.into())?;
-    let port_class = cx.new_builtin_constructor(message_port, "MessagePort", 0, inner, proto);
-    let plain = cx.new_object();
-    let channel_class =
-        cx.new_builtin_constructor(message_channel, "MessageChannel", 0, inner, plain);
-    for (proto, class) in [(proto, port_class), (plain, channel_class)] {
-        let hidden = PropertyDescriptor::data(class.into(), true, false, true);
-        cx.define_property_or_throw(proto, "constructor", hidden)?;
-    }
-
-    // The host functions of lib/worker_io.js.
-    let table: [(&str, u32, HostFn); 7] = [
-        ("ref", 0, port_ref),
-        ("unref", 0, port_unref),
-        ("hasRef", 0, has_ref),
-        ("close", 0, close),
-        ("stop", 1, host_stop),
-        ("receive", 1, host_receive),
-        ("broadcast", 1, host_broadcast),
+    io.put(cx, Io::Ports, ports)?;
+    let native: [(Io, &str, HostFn); 4] = [
+        (Io::FnPost, "postMessage", post_message),
+        (Io::FnStart, "start", start),
+        (Io::FnRef, "ref", host_ref::<true>),
+        (Io::FnUnref, "unref", host_ref::<false>),
     ];
-    let n = object_of(cx, &table, inner.into())?;
-    let with_k: [(&str, u32, HostFn); 3] = [
-        ("load", 1, host_load),
-        ("errors", 0, event_target::host_errors),
-        ("process", 0, event_target::host_process),
-    ];
-    let more = object_of(cx, &with_k, k.into())?;
-    for (name, ..) in with_k {
-        let f = cx.get(more, name)?;
-        cx.create_data_property_or_throw(n, name, f)?;
+    for (at, name, f) in native {
+        let f = cx.new_builtin_closure(f, name, 0, io.value());
+        io.put(cx, at, f)?;
     }
-    let inspect = cx.new_builtin_closure(util::util_inspect, "inspect", 2, Local::undefined());
-    cx.create_data_property_or_throw(n, "inspect", inspect)?;
-    cx.create_data_property_or_throw(n, "MessagePort", port_class)?;
-    let f = run_lib(
-        cx,
-        "node:internal/worker/io",
-        include_str!("lib/worker_io.js"),
-    )?;
-    let made = cx.call(f, Local::undefined(), &[n.into()])?;
-    for (at, name) in [
-        (Slot::Init, "init"),
-        (Slot::Emit, "emit"),
-        (Slot::Closed, "closed"),
-        (Slot::Warn, "warn"),
-    ] {
-        let f = cx.get_v(made, name)?;
-        put(cx, at, f)?;
-    }
-    let record = cx.new_object();
-    cx.create_data_property_or_throw(record, "MessagePort", port_class)?;
-    cx.create_data_property_or_throw(record, "MessageChannel", channel_class)?;
-    for name in [
-        "BroadcastChannel",
-        "receiveMessageOnPort",
-        "setupPortReferencing",
-    ] {
-        let v = cx.get_v(made, name)?;
-        cx.create_data_property_or_throw(record, name, v)?;
-    }
-    let is_open = cx.new_builtin_closure(host_is_open, "isOpen", 1, inner);
-    cx.create_data_property_or_throw(record, "isOpen", is_open)?;
-    cx.create_data_property_or_throw(record, "inner", inner)?;
+    let record = io::make(cx, k, io)?;
+    cx.create_data_property_or_throw(record, "ports", ports)?;
     set_made(cx, made::IO)?;
     // The class MessageEvent takes a port as `source` and in `ports`.
     if let Some(events) = keep::mods_get(cx, k, MESSAGE_EVENT)? {
@@ -1110,7 +1002,7 @@ fn set_message_port<'s>(cx: &mut Cx<'s>, events: Local<'s>, record: Local<'s>) -
     if !cx.is_callable(f) {
         return Err(broken(cx));
     }
-    cx.call(f, Local::undefined(), &[class])?;
+    js::call(cx, f, Local::undefined(), &[class])?;
     Ok(())
 }
 
@@ -1131,7 +1023,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         "node:worker_threads",
         include_str!("lib/worker_threads.js"),
     )?;
-    cx.call(f, Local::undefined(), &[io, n.into()])
+    js::call(cx, f, Local::undefined(), &[io, n.into()])
 }
 
 fn global_message_channel<'s>(

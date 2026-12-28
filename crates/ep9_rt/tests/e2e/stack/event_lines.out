@@ -1,0 +1,27 @@
+add at EventTarget.addEventListener (internal/event_target)
+add at EventTarget.addEventListener (internal/event_target)
+add at EventTarget.addEventListener (internal/event_target)
+remove at EventTarget.removeEventListener (internal/event_target)
+dispatch at EventTarget.dispatchEvent (internal/event_target)
+receiver 
+new Event at new Event (internal/event_target)
+new Event at new Event (internal/event_target)
+new CustomEvent at new CustomEvent (internal/event_target)
+type 
+preventDefault at Event.preventDefault (internal/event_target)
+cancelBubble 
+new AbortSignal at new AbortSignal (internal/abort_controller)
+timeout at AbortSignal.timeout (internal/abort_controller)
+any at AbortSignal.any (internal/abort_controller)
+aborted 
+throwIfAborted at AbortSignal.throwIfAborted (internal/abort_controller)
+close at NodeEventTarget.close (internal/worker/io)
+hasRef at NodeEventTarget.hasRef (internal/worker/io)
+receive at receiveMessageOnPort (internal/worker/io)
+new BroadcastChannel at new BroadcastChannel (internal/worker/io)
+postMessage at BroadcastChannel.postMessage (internal/worker/io)
+closed at BroadcastChannel.postMessage (internal/worker/io)
+in a listener at EventTarget.dispatchEvent (internal/event_target)
+in an abort listener at AbortSignal.dispatchEvent (internal/event_target) | at AbortController.abort (internal/abort_controller)
+the reason at AbortController.abort (internal/abort_controller)
+the reason at AbortSignal.abort (internal/abort_controller)

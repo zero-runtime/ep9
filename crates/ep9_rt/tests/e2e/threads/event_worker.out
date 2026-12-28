@@ -1,0 +1,19 @@
+a true true 2 true
+object true 0
+object false 1
+false
+true
+abort true why
+true
+why
+true
+{"message":{"x":1}}
+true
+throws why
+TypeError ERR_ILLEGAL_CONSTRUCTOR
+from the worker true string
+port ["to the worker","message","MessageEvent",true,true,true,0]
+port "last"
+port closed
+close event close MessagePortCloseEvent true
+exit 0

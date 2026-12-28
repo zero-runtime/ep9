@@ -1,0 +1,29 @@
+true
+get handleEvent
+three true a
+then undefined function 1
+get then
+get handleEvent
+get handleEvent
+called
+arguments 1 false
+arguments 1 true
+false
+tick
+uncaught one uncaughtException
+uncaught five uncaughtException
+uncaught six uncaughtException
+uncaught passive uncaughtException
+job 1
+job 2
+job 3
+job 4
+uncaught two uncaughtException
+uncaught four uncaughtException
+uncaught Function.prototype.apply was called on #<Object>, which is an object and not a function uncaughtException
+uncaught three uncaughtException
+true
+nextTick function 0 0
+nextTick function 0 0
+uncaught undefined uncaughtException
+uncaught null uncaughtException

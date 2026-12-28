@@ -1,0 +1,21 @@
+new target collected
+target with a listener collected
+event collected
+dispatched event collected
+listener kept
+removed listener collected
+once listener collected
+target behind a signal collected
+controller collected
+signal collected
+aborted signal collected
+any collected
+any with a listener kept
+any with a removed listener collected
+any of no source collected
+timeout collected
+timeout with a listener kept
+any of a timeout kept
+fired 9
+any after the abort collected
+port collected
