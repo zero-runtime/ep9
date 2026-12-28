@@ -1,0 +1,26 @@
+same object true true
+phase access tick,micro,immediate,timeout
+phase stat tick,micro,immediate,timeout
+phase lstat tick,micro,immediate,timeout
+phase readFile tick,micro,immediate,timeout
+phase writeFile tick,micro,immediate,timeout
+stat before readFile stat,readFile
+abort pre cb-read AbortError:stopped -
+abort pre cb-write AbortError:stopped -
+abort pre p-read AbortError:stopped -
+abort pre p-write AbortError:stopped -
+abort pre p-write-iter AbortError:stopped false
+abort post cb-read AbortError:stopped -
+abort post cb-write AbortError:stopped -
+abort post p-read AbortError:stopped -
+abort post p-write AbortError:stopped -
+abort post p-write-iter AbortError:mid true
+fh written abcdef
+fh read abcdef
+fh read eof ""
+closed readFile rejected RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+closed writeFile rejected RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+closed appendFile rejected RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+aborted fh read rejected AbortError | ABORT_ERR | - | - | - | The operation was aborted
+aborted fh write rejected AbortError | ABORT_ERR | - | - | - | The operation was aborted
+mutated buf path from-AAA

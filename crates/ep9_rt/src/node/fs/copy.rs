@@ -20,15 +20,8 @@ use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
 
 use ep9_os::files::Times;
-use ep9_vm::{Args, Cx, JsResult, Local};
 
-use super::error::{Uv, throw_uv_pair, uv, uv_of};
-#[cfg(unix)]
-use super::shared;
-#[cfg(unix)]
-use super::work::{self, Work};
-use super::work::{By, Call, by};
-use super::{int, path_of};
+use super::error::{Uv, uv, uv_of};
 
 const EXCL: i32 = 1;
 #[cfg(unix)]
@@ -40,63 +33,8 @@ pub(super) const KEEP: i32 = 1 << 16;
 /// The bytes of one step. A smaller file is copied in one step.
 const STEP: u64 = 1 << 20;
 
-/// `m.copyFile(src, dest, mode, step, id)`. `step`, `id`: see `work.rs`.
-pub(super) fn host_copy_file<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (path, dest) = (path_of(cx, args.get(0))?, path_of(cx, args.get(1))?);
-    let mode = int(args.get(2));
-    let made = by(cx, &args, 3, None, |_| {
-        let copy = one_call(&path.at, &dest.at).then(|| Call::Copy {
-            src: path.at.clone(),
-            dest: dest.at.clone(),
-            mode,
-        });
-        copy.ok_or(By::Here)
-    });
-    let r = match made? {
-        By::Thread(step) => return Ok(step),
-        By::Made(r) => r.map(|_| ()),
-        #[cfg(windows)]
-        By::Here => copy_file(&path.at, &dest.at, mode),
-        #[cfg(unix)]
-        By::Here => {
-            let begun = match work::take(cx, &args, 4)? {
-                Some(Work::Copy(copy)) => Ok(Some(copy)),
-                _ if !args.get(3).is_callable() => {
-                    copy_file(&path.at, &dest.at, mode).map(|()| None)
-                }
-                _ => FileCopy::begin(&path.at, &dest.at, mode, true),
-            };
-            match begun {
-                Ok(Some(mut copy)) => loop {
-                    match copy.step() {
-                        Ok(true) => break Ok(()),
-                        Ok(false) if shared(cx)?.files.works.ending() => {}
-                        Ok(false) => return work::again(cx, &args, 3, Work::Copy(copy)),
-                        Err(e) => break Err(e),
-                    }
-                },
-                Ok(None) => Ok(()),
-                Err(e) => Err(e),
-            }
-        }
-    };
-    match r {
-        Ok(()) => Ok(Local::undefined()),
-        Err(e) => {
-            let uv = copy_error(&e);
-            let (path, dest) = (path.shown(), dest.shown());
-            Err(throw_uv_pair(cx, uv, "copyfile", &path, &dest))
-        }
-    }
-}
-
 /// Is the copy of `src` to `dest` a long call that has no form in steps?
-fn one_call(src: &Path, dest: &Path) -> bool {
+pub(super) fn one_call(src: &Path, dest: &Path) -> bool {
     let info = |at: &Path| std::fs::metadata(at).ok();
     // (a FIFO opens when another program opens its other end)
     let special = |m: &std::fs::Metadata| !m.is_file() && !m.is_dir();
@@ -137,14 +75,16 @@ pub(super) struct FileCopy {
     copying: ep9_os::files::Copying,
 }
 
-#[cfg(windows)]
-pub(super) type FileCopy = std::convert::Infallible;
-
 #[cfg(unix)]
 impl FileCopy {
     /// All but the bytes. `None`: there is nothing more to do. `steps`: the bytes come in steps, so a clone
     /// is worth a try also where the program did not ask for it.
-    fn begin(src: &Path, dest: &Path, mode: i32, steps: bool) -> Result<Option<FileCopy>> {
+    pub(super) fn begin(
+        src: &Path,
+        dest: &Path,
+        mode: i32,
+        steps: bool,
+    ) -> Result<Option<FileCopy>> {
         use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 
         let from = File::open(src)?;

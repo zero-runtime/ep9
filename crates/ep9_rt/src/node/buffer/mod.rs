@@ -681,6 +681,46 @@ pub(crate) fn name_enc<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Enc
     }
 }
 
+/// True if `Buffer.prototype.toString` has not been replaced (or `node:buffer` was not loaded yet).
+pub(in crate::node) fn to_string_untouched<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<bool> {
+    let Some(rec) = keep::mods_get(cx, k, RECORD)? else {
+        return Ok(true);
+    };
+    let [proto] = slots(cx, rec, PROTO)?;
+    let Some(proto) = proto.as_object() else {
+        return Ok(false);
+    };
+    let key = cx.key("toString");
+    let Some(d) = cx.get_own_property(proto, key)? else {
+        return Ok(false);
+    };
+    Ok(d.get.is_none()
+        && d.value
+            .is_some_and(|v| cx.runs_host(v, methods::to_string_fn)))
+}
+
+/// True if `Buffer.from` has not been replaced (or `node:buffer` was not loaded yet).
+pub(in crate::node) fn from_untouched<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<bool> {
+    let Some(rec) = keep::mods_get(cx, k, RECORD)? else {
+        return Ok(true);
+    };
+    let [ctor] = slots(cx, rec, CTOR)?;
+    let Some(ctor) = ctor.as_object() else {
+        return Ok(false);
+    };
+    let key = cx.key("from");
+    let Some(d) = cx.get_own_property(ctor, key)? else {
+        return Ok(false);
+    };
+    Ok(d.get.is_none() && d.value.is_some_and(|v| class::from_is_ours(cx, v)))
+}
+
 /// Copies the bytes of `source` that fit to the start of `target`, as if through a temporary copy.
 fn copy_span<'s>(cx: &mut Cx<'s>, source: ViewBytes<'s>, target: ViewBytes<'s>) -> JsResult<u64> {
     let n = source.len.min(target.len);

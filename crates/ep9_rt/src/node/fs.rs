@@ -2,20 +2,19 @@
 //!
 //! ```text
 //!  fs.readFileSync(path, options) ─► fs/front.rs: node's steps ─► checks.rs, then std::fs
-//!  fs.readFile(path, cb)          ─► lib/fs_async.js: the checks now; each step (open, size, a read
-//!                                    of 512 KB at most, close) in the next POLL phase of the loop
-//!                                    (n.later) on the JS thread; a call that would wait for another
-//!                                    program (a pipe): work.rs
-//!  a stat, a folder entry         ─► stats.rs: the classes Stats, BigIntStats, Dirent
+//!  fs.readFile(path, cb)          ─► fs/promises.rs: the checks now; each step (open, size, a read
+//!  fs.promises.readFile(path)        of 512 KB at most, close) in the next POLL phase of the loop
+//!                                    on the JS thread (one cached Rust step_fn); a call that would
+//!                                    wait for another program (a pipe): work.rs
+//!  writeFile(path, asyncIterable) ─► fs/promises_iter.rs: F2 flow (`crate::flow`)
+//!  a stat, statfs, a folder entry ─► stats.rs: Stats, BigIntStats, StatFs, Dirent
 //!  fs.realpathSync(path)          ─► one call of the system, or node's walk: realpath.rs
-//!  error of the system ─► error.rs: node's code, number and text
-//!  numbers of open files ─► files.rs (`Shared::files`)
-//!  each other function ─► more.rs (the exports) ─► lib/fs_more.js ... ─► ops.rs, dir.rs, cp.rs,
-//!                                    copy.rs, remove.rs
+//!  error of the system            ─► error.rs: node's code, number and text
+//!  numbers of open files          ─► files.rs (`Shared::files`)
+//!  remaining object classes       ─► more.rs (`FileHandle`, `Dir`, `cp`, `streams`, `watchFile`)
 //! ```
 //!
-//! The JS files are ports of the parts of node's files that ep9_rt has (MIT). A read with no encoding
-//! gives a `Buffer`.
+//! A read with no encoding gives a `Buffer`.
 //!
 //! A path is a string here, or a view of its bytes if they are no UTF-8 (unix): such bytes never become
 //! text and then a path again, because their text (U+FFFD in place of a byte) is the name of another
@@ -43,6 +42,8 @@ mod front;
 mod more;
 mod ops;
 mod parts;
+mod promises;
+mod promises_iter;
 mod realpath;
 mod remove;
 mod stats;
@@ -65,7 +66,7 @@ use self::files::Whole;
 pub(crate) use self::files::{Files, SharedNumbers};
 pub(crate) use self::work::last_calls;
 use self::work::{By, Call, Gave};
-use super::{buffer, k_of, shared, throw_code};
+use super::{buffer, shared, throw_code};
 use crate::keep;
 use crate::web::buffer_source;
 
@@ -85,37 +86,29 @@ pub(super) fn copy(rt: &crate::state::Shared, fd: i32) -> std::io::Result<std::f
     rt.files.get(fd)?.try_clone()
 }
 
-/// The `K.mods` key of the exports of `node:fs/promises`: both modules are made together.
+/// The `K.mods` key of the exports of `node:fs/promises`.
 const PROMISES: &str = "node:fs/promises";
+/// The `K.mods` key of the shared internal record of `node:fs` (so `fs.promises` is built lazily
+/// while `require("node:fs/promises") === fs.promises` holds even if `fs.promises` is overwritten).
+const FS_RECORD: &str = "ep9:fs";
 
 /// The most bytes that `readFile` reads (node's `kIoMaxLength`).
 const IO_MAX: u64 = 0x7FFF_FFFF;
 
-/// Makes `node:fs` and `node:fs/promises`; gives the exports of `name`.
+/// Makes `node:fs` (and lazily `node:fs/promises`); gives the exports of `name`.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
-    let (exports, promises) = front::make(cx, k)?;
-    // Both ids now, so each keeps its object whatever user code writes to `fs.promises`.
+    if name == PROMISES
+        && let Some(record) = keep::mods_get(cx, k, FS_RECORD)?
+    {
+        return front::promises_object(cx, record).map(Into::into);
+    }
+    let (exports, record) = front::make(cx, k)?;
     keep::mods_set(cx, k, "node:fs", exports.into())?;
-    keep::mods_set(cx, k, PROMISES, promises.into())?;
-    Ok(if name == PROMISES { promises } else { exports }.into())
-}
-
-// ---- the turns of the loop ------------------------------------------------------------------------
-
-/// `n.later(f)`: calls `f` in the next POLL phase of the loop: a step of a file operation.
-fn host_later<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    let entry = cx.new_record(&[args.get(0)]);
-    let rt = shared(cx)?;
-    let id = rt.lp.next_id();
-    keep::store(cx, k, id, entry)?;
-    rt.lp.start_op(id);
-    Ok(Local::undefined())
+    keep::mods_set(cx, k, FS_RECORD, record.into())?;
+    if name == PROMISES {
+        return front::promises_object(cx, record.into()).map(Into::into);
+    }
+    Ok(exports.into())
 }
 
 // ---- arguments -----------------------------------------------------------------------------------
@@ -203,7 +196,7 @@ impl FsPath {
     }
 
     /// `fs.realpathSync` in one step of the system, or `None` if node's walk must find the result (see
-    /// [`host_realpath`]).
+    /// [`realpath::walk`]).
     fn real(&self) -> std::io::Result<Option<PathBuf>> {
         let text = self.resolved();
         let real = match std::fs::canonicalize(&text) {
@@ -391,16 +384,6 @@ fn host_close<'s>(
         Ok(()) => Ok(Local::undefined()),
         Err(e) => Err(throw_uv(cx, uv_of(&e), "close", None)),
     }
-}
-
-/// `n.sync(fd, step, id)`: the bytes of the file go to the disk. `step`, `id`: see `work.rs`.
-fn host_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    ops::on_file(cx, &args, 1, "fsync", ep9_os::files::sync_all)
 }
 
 /// `n.read(fd, view, offset, length, position, step, id)`: reads into the bytes `offset..offset + length`
@@ -721,108 +704,12 @@ fn whole_of(cx: &mut Cx<'_>, fd: i32, first: &str) -> JsResult<Whole> {
     file.map_err(|e| throw_uv(cx, uv_of(&e), first, None))
 }
 
-// ---- a whole file in pieces (`lib/fs_async.js`) --------------------------------------------------
-
-/// `n.fileSize(fd)`: the size of the file, 0 if it has none; throws if it is too large for
-/// `readFile`.
-fn host_file_size<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let fd = fd_of(cx, args.get(0))?;
-    match shared(cx)?.files.get(fd) {
-        Ok(f) => {
-            let size = files::size_of_open(&f);
-            check_size(cx, size, false)?;
-            Ok(Local::number(size as f64))
-        }
-        Err(e) => Err(throw_uv(cx, uv_of(&e), "fstat", None)),
-    }
-}
-
-/// `n.newBuffer(size)`: a Buffer of `size` zeros with its own ArrayBuffer.
-fn host_new_buffer<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    empty_buffer(cx, k, args.get(0).as_number().unwrap_or(0.0) as u64)
-}
-
 /// A Buffer of `size` zeros with its own ArrayBuffer.
 fn empty_buffer<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, size: u64) -> JsResult<Local<'s>> {
     match buffer::filled_buffer(cx, k, size, |b| Ok::<_, Infallible>(b.len()))? {
         Ok(buffer) => Ok(buffer),
         Err(e) => match e {},
     }
-}
-
-/// `n.beginPieces(size)`: the id of a file that is gathered in Rust ([`Files::begin_pieces`]).
-fn host_begin_pieces<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let size = args.get(0).as_number().unwrap_or(0.0) as u64;
-    Ok(Local::int32(shared(cx)?.files.begin_pieces(size)))
-}
-
-/// `n.nextPiece(id, fd, step, stepId)`: true at the end of the file. An error ends `id`. `step`, `stepId`:
-/// see `work.rs`.
-fn host_next_piece<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let fd = fd_of(cx, args.get(1))?;
-    let id = int(args.get(0));
-    let made = read_by(cx, &args, 2, fd, files::PIECE_NO_SIZE, None)?;
-    let files = &shared(cx)?.files;
-    let end = match made {
-        By::Thread(step) => return Ok(step),
-        By::Made(Ok(gave)) => Ok(files.add_piece(id, &bytes_read(gave))),
-        By::Made(Err(e)) => {
-            drop(files.end_pieces(id));
-            Err(e)
-        }
-        By::Here => files.next_piece(id, fd),
-    };
-    match end {
-        Ok(end) => Ok(Local::boolean(end)),
-        Err(e) => Err(throw_uv(cx, uv_of(&e), "read", None)),
-    }
-}
-
-/// `n.endPieces(id, text)`: ends `id`; its bytes as a text in utf8, or as a Buffer.
-fn host_end_pieces<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let bytes = shared(cx)?.files.end_pieces(int(args.get(0)));
-    if args.get(1).as_bool() == Some(true) {
-        return buffer::bytes_text(cx, bytes, buffer::Enc::Utf8);
-    }
-    let k = k_of(cx, &args)?;
-    buffer::new_buffer(cx, k, &bytes)
-}
-
-/// `n.dropPieces(id)`: ends `id`, if it did not end.
-fn host_drop_pieces<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    drop(shared(cx)?.files.end_pieces(int(args.get(0))));
-    Ok(Local::undefined())
 }
 
 /// Writes `bytes` to the file `path`: node's `writeFileUtf8`. (The error of a write names no path.)
@@ -1113,36 +1000,13 @@ const KIND_LINK: i32 = 3;
 /// A row of a folder: its name and its kind ([`kind_of`]; 0 = not asked).
 type Entry = (OsString, i32);
 
-/// The form of a name in the result of [`host_readdir`].
+/// The form of a name in the result of [`names_and_kinds`].
 #[derive(Clone, Copy, PartialEq)]
 enum NameForm {
     /// Its text; a byte that is no UTF-8 is U+FFFD.
     Text,
     /// A Buffer of its bytes.
     Bytes,
-    /// Its text, or a Buffer if it is no UTF-8.
-    Exact,
-}
-
-/// `n.readdir(path, kinds, form)`: an Array of the names; with `kinds`, the names and the kinds in
-/// turn; `form` is the number of a [`NameForm`]. The names are in the order of their bytes on unix
-/// (libuv sorts them), else in the order of the system.
-fn host_readdir<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    let form = match int(args.get(2)) {
-        1 => NameForm::Bytes,
-        2 => NameForm::Exact,
-        _ => NameForm::Text,
-    };
-    let k = cx.closure_data(args.callee());
-    let kinds = args.get(1).as_bool() == Some(true);
-    let entries = read_entries(cx, &path, kinds)?;
-    names_and_kinds(cx, k, &entries, kinds, form)
 }
 
 /// The rows of the folder `path`.
@@ -1186,7 +1050,7 @@ fn names_and_kinds<'s>(
     let mut i = 0;
     for (name, kind) in entries {
         let name = match (form, name.to_str()) {
-            (NameForm::Text | NameForm::Exact, Some(name)) => cx.new_string(name)?.into(),
+            (NameForm::Text, Some(name)) => cx.new_string(name)?.into(),
             (NameForm::Text, None) => cx.new_string(&name.to_string_lossy())?.into(),
             _ => bytes_of(cx, k, name)?,
         };
@@ -1343,50 +1207,6 @@ fn parent_of(path: &OsStr) -> Option<OsString> {
         let (parent, _) = path.to_str()?.rsplit_once(std::path::MAIN_SEPARATOR)?;
         Some(parent.into())
     }
-}
-
-/// `n.realpath(path, raw, resolve)`: libuv's `uv_fs_realpath`; with `raw` a Buffer of the bytes. With
-/// `resolve` it is `fs.realpathSync`: `..` goes away in the text, before a link is looked at.
-/// Undefined: node's walk ([`realpath`]) must find the result. (macOS and Windows give each name as it
-/// is on the disk, node as the caller wrote it: `/USERS` stays `/USERS`. They agree if nothing changed.)
-fn host_realpath<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    let r = if args.get(2).as_bool() == Some(true) {
-        path.real()
-    } else {
-        std::fs::canonicalize(&path.at).map(|p| Some(crate::module::plain(p)))
-    };
-    match r {
-        Ok(None) => Ok(Local::undefined()),
-        Ok(Some(p)) => {
-            if args.get(1).as_bool() == Some(true) {
-                let k = cx.closure_data(args.callee());
-                return bytes_of(cx, k, p.as_os_str());
-            }
-            Ok(cx.new_string(&p.to_string_lossy())?.into())
-        }
-        Err(e) => Err(path.fail(cx, &e, "realpath")),
-    }
-}
-
-/// `n.rm(path, _, maxRetries, retryDelay)`: takes away a file, a link, or a folder with all that is in it (the
-/// caller checked the options). The second argument was the kind of the path; [`rm_at`] looks itself.
-fn host_rm<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    let delay = u64::try_from(int(args.get(3))).unwrap_or(0);
-    let retries = int(args.get(2)).into();
-    rm_at(cx, &path, true, retries, delay)?;
-    Ok(Local::undefined())
 }
 
 /// Takes away the file or the link `path`; a folder, with all that is in it, only with `recursive`. After an error of
