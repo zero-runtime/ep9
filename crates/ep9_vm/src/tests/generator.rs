@@ -7,8 +7,8 @@
 use std::hint::black_box;
 
 use ep9_bytecode::{
-    FunctionCode, FunctionFlags, FunctionId, FunctionMeta, HandlerKind, Label, Register,
-    RegisterList, RuntimeId, ScopeId, ScopeKind, VariableMode, VerifiedUnit,
+    FeedbackSlotKind, FunctionCode, FunctionFlags, FunctionId, FunctionMeta, HandlerKind, Label,
+    Register, RegisterList, RuntimeId, ScopeId, ScopeKind, VariableMode, VerifiedUnit,
 };
 
 use super::{
@@ -19,7 +19,7 @@ use crate::frame::{UNDEFINED, int32_bits, int32_of};
 use crate::object::{self, cell, genf};
 use crate::property;
 use crate::runtime::{Atom, Runtime, val};
-use crate::{Dispatch, Value};
+use crate::{Dispatch, Isolate, Value};
 
 // ---- hand-built generator functions -------------------------------------------------------
 
@@ -281,6 +281,72 @@ const BASIC_OUT: [&str; 11] = [
     "true",
     "9",
 ];
+
+/// The mark for the records (`tier::RECORDS`) belongs to the function and not to a frame, and a generator holds no
+/// copy of it: each part of the body records as the mark says at its own resume.
+#[test]
+fn a_resume_records_as_the_mark_says_at_that_time() {
+    if !super::tier::jit_runs() {
+        return;
+    }
+    // The tier word before each resume: no sample, 1 sample (a question comes next), with code, refused.
+    const WORDS: [(u32, bool); 6] = [
+        (0, false),
+        (1, true),
+        (0, false),
+        (1 << 24, true),
+        (2 << 24, false),
+        (1, true),
+    ];
+    for &d in Dispatch::ALL {
+        on_big_stack(move || {
+            // function* g() { let x = 0; x = (yield x) + 1; .. (6 times) }: each `+` has its own site.
+            let mut g = Gen::new(gen_meta("g", 0), 6, 0);
+            let sites = WORDS.map(|_| g.s.b.feedback_slot(FeedbackSlotKind::BinaryOp));
+            g.s.b.lda_zero();
+            for (k, site) in (1..).zip(sites) {
+                g.yield_(k);
+                g.s.b.add_smi(1, site);
+            }
+            g.s.b.return_();
+            let mut s = Asm::script(0);
+            define(&mut s, 1, "g");
+            call_global(&mut s, "g", &[], "it");
+            let o = s.b.new_register();
+            s.lda_global("it");
+            s.b.star(o);
+            s.get_named(o, "next");
+            s.sta_global("next");
+            s.b.lda_undefined().return_();
+            let mut iso =
+                Isolate::new_with(config(d, false), super::tier::window()).expect("an isolate");
+            iso.run_raw(unit("", vec![s.finish(), g.finish()]), "g.js")
+                .expect("the script runs");
+            let (it, next) = (
+                iso.global_raw("it").unwrap(),
+                iso.global_raw("next").unwrap(),
+            );
+            crate::feedback::ensure(&iso.rt, 0, super::tier::info(&iso, 1));
+            let mut resume = |word: Option<u32>| {
+                if let Some(w) = word {
+                    crate::tier::set_word(&iso.rt, super::tier::info(&iso, 1), w);
+                }
+                iso.cx.budget = 1_000;
+                iso.call_raw(next, it, &[Value::UNDEFINED])
+                    .expect("no throw");
+                let v = crate::feedback::vector(super::tier::info(&iso, 1)).expect("a vector");
+                sites.map(|s| crate::feedback::value(v, s.0) != int32_bits(0))
+            };
+            // To the first `yield`: no site ran.
+            let mut want = [false; 6];
+            assert_eq!(resume(None), want, "{}", d.name());
+            for (k, (word, records)) in WORDS.into_iter().enumerate() {
+                want[k] = records;
+                assert_eq!(resume(Some(word)), want, "{} resume {k}", d.name());
+            }
+        });
+    }
+}
 
 #[test]
 fn return_and_throw_resume_at_a_suspend_point_and_at_the_start() {

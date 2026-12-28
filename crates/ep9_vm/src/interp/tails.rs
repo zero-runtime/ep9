@@ -105,6 +105,7 @@ fn wide_body<S: crate::interp::dsl::Scale>(
     op: u8,
 ) -> crate::interp::Done {
     use crate::interp::{Done, Flow, ops};
+    let fp = st.fp;
     #[cfg(test)]
     WIDE_RUNS.with(|n| n.set(n.get() + 1));
     match ops::prefixed_fast::<S, true>(st, op) {
@@ -112,7 +113,7 @@ fn wide_body<S: crate::interp::dsl::Scale>(
         Flow::Jump(t) => Done::Jump(t),
         Flow::Cold => st.scaled_cold::<S>(),
         // No opcode of the set gives a record flow (`ops::prefix_set`); as `step`, if one did.
-        f => match crate::interp::dsl::settle(f, st, crate::profile::records(st.cx)) {
+        f => match crate::interp::dsl::settle_at(f, st, fp) {
             Flow::Jump(t) => Done::Jump(t),
             _ => Done::Next,
         },

@@ -2028,12 +2028,18 @@ fn swap_local(cx: &mut DebugCx<'_, '_>, frame: usize, name: &str, to: &str) -> S
     old
 }
 
-/// The modes, and forced T1 with collections all the time.
+/// The modes, forced T1 with collections all the time, and T1 code for hot functions only.
 fn connect_modes() -> Vec<Mode> {
     let mut modes = long_modes();
-    let t1 = modes.iter().filter(|m| m.forced_t1);
-    let stressed: Vec<Mode> = t1.map(|&m| Mode { gc_stress: 7, ..m }).collect();
-    modes.extend(stressed);
+    let t1: Vec<Mode> = modes.iter().filter(|m| m.forced_t1).copied().collect();
+    let stressed = |&m| Mode { gc_stress: 7, ..m };
+    let hot = |&m| Mode {
+        forced_t1: false,
+        hot_t1: true,
+        ..m
+    };
+    modes.extend(t1.iter().map(stressed));
+    modes.extend(t1.iter().map(hot));
     modes
 }
 

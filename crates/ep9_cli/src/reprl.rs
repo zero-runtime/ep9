@@ -813,7 +813,7 @@ mod unix {
         ep9_tier::set_permit(permit)?;
         let preset = settings.exec.preset();
         let exec = ep9_tier::exec_options_for(preset, flags, settings.more.dispatch)?;
-        settings.exec = crate::needed_feedback(exec, flags.on());
+        settings.exec = crate::needed_feedback(exec, flags.on(), false);
         Ok(settings)
     }
 

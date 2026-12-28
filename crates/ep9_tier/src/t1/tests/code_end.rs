@@ -121,7 +121,12 @@ fn capped_tier(dispatch: Dispatch, start: TierStart) -> ExecOptions {
         Control::Nested => 0,
         Control::Threaded => 1,
     };
-    ExecOptions::jit().tier_hooks(&tables[form], start)
+    let exec = ExecOptions::jit().tier_hooks(&tables[form], start);
+    match start {
+        // As the library: a function whose code ends leaves its mark for the records too.
+        TierStart::Sampled => exec.feedback(ep9_vm::Feedback::WINDOW),
+        TierStart::FirstEntry => exec,
+    }
 }
 
 /// Runs the scripts `src` one after the other in one isolate: the sum of their values, and what the hook

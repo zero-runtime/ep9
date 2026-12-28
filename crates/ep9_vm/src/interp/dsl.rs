@@ -821,8 +821,8 @@ pub(crate) mod exit_count {
 /// The cold handler of opcode `$name` in an [`expand_threaded`] expansion. `full`: the cold
 /// body (`ops::<Name>::cold`), then the dispatch. `ics_only`: a tail jump to the cold handler
 /// of the `full` table of the same `$tail` (`interp::sibling` or `interp::tail`): the cold
-/// bodies are the same code in both modes (their record hooks test the mode,
-/// `profile::records`), so the `ics_only` table adds no copy of them.
+/// bodies are the same code in both modes (their record hooks ask the function,
+/// `profile::records_at`), so the `ics_only` table adds no copy of them.
 macro_rules! cold_handler {
     ([$tail:tt, $exp:literal, full] $name:ident ($($oname:ident : $okind:ident),*)) => {
         $crate::interp::dsl::handler! {
@@ -891,8 +891,8 @@ pub(crate) use cold_handler;
 /// | `full` | `Flow::Record`, `RecordPair`, `JumpRecordCall` run the profile record ([`record_exit`]) | the cold bodies ([`cold_handler`]) |
 /// | `ics_only` | the same arms continue with no record (sibling: a tail call of [`skip_next`]): no `profile.rs` record code in a fast handler; `GetKeyedProperty` runs its fast body with the per-table const `RECORDS` false ([`fast_body`]), so its Array hit runs no window test | one tail jump to the cold handler of the `full` table of the same `$tail` ([`cold_handler`]) |
 ///
-/// The record hooks of the cold bodies are `ops.rs` code that both tables share, so they test
-/// the isolate's mode themselves (`profile::records`, on the cold path only). Every expansion
+/// The record hooks of the cold bodies are `ops.rs` code that both tables share, so they ask
+/// the function themselves (`profile::records_at`, on the cold path only). Every expansion
 /// has the same handler count (`ep9_vm::internals::THREADED_HANDLERS`, the
 /// `cargo xtask disasm-check --expect` value).
 macro_rules! expand_threaded {
@@ -1162,7 +1162,8 @@ macro_rules! expand_match {
             let mut fp = fp;
             let mut acc = acc;
             // The type-feedback mode (MODES-D11): one read per entry; the isolate's mode never
-            // changes. The `ics_only` loop drops the records of the fast bodies (`settle`).
+            // changes. The `ics_only` loop drops the records of the fast bodies (`settle`), and the one
+            // of `window` does.
             let records = $crate::profile::records(cx);
             loop {
                 // SAFETY: `pc` is an instruction start of verified code or a VM stub.
@@ -1349,14 +1350,13 @@ macro_rules! expand_scaled {
                         match $crate::interp::ops::$name::fast(&mut st, $($oname),*) {
                             Flow::Next => Done::Next,
                             Flow::Jump(t) => Done::Jump(t),
-                            // Out of line in debug builds, as in the match loop. The isolate's
+                            // Out of line in debug builds, as in the match loop. The
                             // feedback mode is read here, on this rare path (prefixed
                             // instructions), so every table shares this step.
                             f @ (Flow::Record(_)
                             | Flow::RecordPair(_)
                             | Flow::JumpRecordCall(..)) => {
-                                let records = $crate::profile::records(st.cx);
-                                match $crate::interp::dsl::settle(f, &st, records) {
+                                match $crate::interp::dsl::settle_at(f, &st, fp) {
                                     Flow::Jump(t) => Done::Jump(t),
                                     _ => Done::Next,
                                 }
@@ -2124,7 +2124,6 @@ macro_rules! expand_step {
         #[inline(never)]
         #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
         pub(crate) unsafe fn step(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
-            let records = $crate::profile::records(cx);
             // SAFETY: caller contract.
             let op = unsafe { $crate::interp::dsl::step_byte(pc) };
             match op {
@@ -2138,7 +2137,7 @@ macro_rules! expand_step {
                     let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
                     let to = $crate::interp::ops::if_cold!($name {{
                         let flow = $crate::interp::ops::$name::fast(&mut st, $($oname),*);
-                        match $crate::interp::dsl::settle(flow, &st, records) {
+                        match $crate::interp::dsl::settle_at(flow, &st, fp) {
                             Flow::Next => (st.fp, st.next, st.acc),
                             Flow::Jump(t) => (st.fp, t, st.acc),
                             // `settle` (above) turned these into `Next` or `Jump`.
@@ -2474,8 +2473,9 @@ macro_rules! expand_step_op {
 }
 pub(crate) use expand_step_op;
 
-/// The record of a lean step whose bit is new ([`crate::profile::adds_bit`]): as [`settle`],
-/// nothing in an `ics_only` isolate. Gives `acc`.
+/// The record of a lean step whose bit is new ([`crate::profile::adds_bit`]): as [`settle_at`],
+/// nothing in an `ics_only` isolate. T1 text runs a case in line only when its site has the bit, so this
+/// record is what ends the steps of a new case. Gives `acc`.
 ///
 /// # Safety
 /// `pc` is an instruction of verified code in the live top frame `fp`.
@@ -2488,7 +2488,7 @@ pub(crate) unsafe fn step_record(
     acc: u64,
     r: crate::profile::Rec,
 ) -> u64 {
-    if crate::profile::records(cx) {
+    if crate::profile::records_at(fp) {
         // SAFETY: caller contract.
         let st = unsafe { crate::interp::St::new(cx, pc, fp, acc, pc) };
         crate::profile::record(&st, r);
@@ -2510,7 +2510,7 @@ pub(crate) unsafe fn step_record_pair<const PLACE: u64>(
     l: u64,
     r: u64,
 ) -> u64 {
-    if crate::profile::records(cx) {
+    if crate::profile::records_at(fp) {
         // SAFETY: caller contract.
         let slot = unsafe { *pc.add((PLACE & 0xFF) as usize) };
         // SAFETY: caller contract.
@@ -2607,7 +2607,7 @@ macro_rules! expand_step_call {
 pub(crate) use expand_step_call;
 
 /// The sampled record of a lean call (`Flow::JumpRecordCall`) for the Call slot `s`, after the
-/// push: nothing in an `ics_only` isolate.
+/// push: as [`settle_at`], nothing in an `ics_only` isolate.
 ///
 /// # Safety
 /// `fp` is the frame that the fast body of the call just pushed, and `pc` its first pc.
@@ -2619,7 +2619,7 @@ pub(crate) unsafe fn step_call_record(
     fp: *mut u64,
     s: FSlot,
 ) {
-    if crate::profile::records(cx) {
+    if crate::profile::records_at(crate::error::FrameRef(fp).caller().0) {
         // SAFETY: caller contract.
         let st = unsafe { crate::interp::St::new(cx, pc, fp, crate::frame::UNDEFINED, pc) };
         crate::profile::record_call_pushed(&st, s);
@@ -3068,5 +3068,24 @@ pub(crate) mod star_count {
         pub(crate) static INT_BRANCH: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
         /// The elements that `interp::load_short` found for `GetKeyedProperty`.
         pub(crate) static ELEMENT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    }
+}
+
+/// [`settle`] for 1 instruction of the function of the live frame `fp` (a step of T1 code, a prefixed
+/// instruction): it asks the function (`profile::records_at`), and only at a record. `fp` is the frame of the
+/// instruction: `st` has the one of the callee after a call.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn settle_at(
+    f: crate::interp::Flow,
+    st: &crate::interp::St<'_>,
+    fp: *mut u64,
+) -> crate::interp::Flow {
+    use crate::interp::Flow;
+    match f {
+        Flow::Record(_) | Flow::RecordPair(_) | Flow::JumpRecordCall(..) => {
+            settle(f, st, crate::profile::records_at(fp))
+        }
+        f => f,
     }
 }

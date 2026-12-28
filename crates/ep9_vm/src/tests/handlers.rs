@@ -24,7 +24,7 @@ use crate::profile::{self, CellPair};
 use crate::runtime::{Runtime, val};
 use crate::{
     Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, array_buffer as ab, conv, elements,
-    feedback, ic, kinds, object, property, proxy, string, typed_array,
+    feedback, ic, kinds, object, property, proxy, string, tier, typed_array,
 };
 
 fn dbl(d: f64) -> u64 {
@@ -1093,5 +1093,44 @@ fn a_keyed_store_that_no_hit_takes_skips_the_hit_path() {
                 t.release_all(h);
             }
         });
+    }
+}
+
+/// Under the feedback mode `window` the two stores in place of the cold bodies (`keyed_ic::literal_element`,
+/// `keyed_ic::cold_front`) leave their record only in a function with the mark.
+#[test]
+fn a_store_in_place_records_as_its_function_says() {
+    static NONE: tier::TierHooks = tier::TierHooks {
+        on_hot: |_, _, _| {},
+        on_osr: |_, _, _| 0,
+        on_invalidate: |_, _| {},
+    };
+    let exec = ExecOptions::jit().tier_hooks(&NONE, tier::TierStart::Sampled);
+    if !exec.preset().available() {
+        return;
+    }
+    let mode = (exec.feedback(Feedback::WINDOW), 0);
+    // An element inside the capacity of a literal, and one of a view that the fast body leaves.
+    for (u, kind, k) in [
+        (literal_unit as fn() -> VerifiedUnit, "int32", 3),
+        (store_unit, "a resizable view", 1),
+    ] {
+        // With code: it records. Refused: not.
+        for (word, want) in [(1 << 24, true), (2 << 24, false)] {
+            on_big_stack(move || {
+                let mut t = load(Dispatch::DEFAULT, false, mode, u());
+                let runs =
+                    || crate::keyed_ic::LITERAL_HITS.get() + crate::keyed_ic::FRONT_RUNS.get();
+                let i = ARRAYS.iter().position(|&n| n == kind).unwrap();
+                let (f, a, before) = (t.iso.global_raw("f0").unwrap(), array(t.rt(), i), runs());
+                let fi = object::function_info(f.to_bits());
+                tier::set_word(t.rt(), fi, word);
+                let args = [val(a), val(int(k)), val(int(9))];
+                t.iso.call_raw(f, Value::UNDEFINED, &args).unwrap();
+                assert_eq!(runs(), before + 1, "the store in place ran");
+                let v = feedback::vector(fi).expect("a vector");
+                assert_eq!(feedback::value(v, 0) != int(0), want);
+            });
+        }
     }
 }

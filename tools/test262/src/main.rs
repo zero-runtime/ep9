@@ -68,7 +68,8 @@ commands:
           --preset <name>   preset of every isolate: jit or jitless (default: this build's;
                             jit with the default `jit` feature; jit needs that feature)
           --feedback <mode>  type-feedback mode of every isolate: full or ics_only (default:
-                            the default of the preset: full for jit, ics_only for jitless)
+                            the default of the preset: full for jit, ics_only for jitless;
+                            with --tier baseline: window, the mode of the library)
           --force-tier baseline  each function of every isolate gets T1 code at its first
                             call (the jit preset of a build with T1; a T1 self-check runs first;
                             not with --update-expectations)
@@ -255,15 +256,35 @@ fn preset(v: &str) -> Result<ep9_vm::Preset, String> {
     Ok(p)
 }
 
-/// The feedback mode of a run: `--feedback` if given, else the default of the preset.
-fn feedback_of(preset: ep9_vm::Preset, given: Option<ep9_vm::Feedback>) -> ep9_vm::Feedback {
-    given.unwrap_or_else(|| exec::preset_options(preset).feedback_mode())
+/// The feedback mode of a run: `--feedback` if given, else the one that the library uses: `window`
+/// with the sampled tier (`ep9_tier::exec_options`), and else the default of the preset. `window`
+/// needs the sampled tier (`tier.t1 && !tier.force`), matching `Isolate::new_with`.
+fn feedback_of(
+    preset: ep9_vm::Preset,
+    tier: ep9_tier::TierFlags,
+    given: Option<ep9_vm::Feedback>,
+) -> Result<ep9_vm::Feedback, String> {
+    let sampled = tier.t1 && !tier.force;
+    let mode = given.unwrap_or_else(|| {
+        if sampled {
+            ep9_vm::Feedback::WINDOW
+        } else {
+            exec::preset_options(preset).feedback_mode()
+        }
+    });
+    if mode == ep9_vm::Feedback::WINDOW && !sampled {
+        return Err(
+            "--feedback window needs the sampled tier (--tier baseline without --force-tier)"
+                .into(),
+        );
+    }
+    Ok(mode)
 }
 
-/// A `--feedback` value: `full` or `ics_only` (ep9_vm `Feedback`, C-23).
+/// A `--feedback` value: `full`, `ics_only`, or for the sampled tier `window` (ep9_vm `Feedback`, C-23).
 fn feedback(v: &str) -> Result<ep9_vm::Feedback, String> {
     ep9_vm::Feedback::from_name(v)
-        .ok_or_else(|| format!("bad --feedback value {v:?} (full or ics_only)"))
+        .ok_or_else(|| format!("bad --feedback value {v:?} (full, ics_only or window)"))
 }
 
 /// A `--force-tier` or `--tier` value: `baseline` (T1), the one tier of this runner.
@@ -424,7 +445,7 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
                 .push(prefix.trim_start_matches("./").to_string()),
         }
     }
-    opts.feedback = feedback_of(opts.preset, feedback_given);
+    opts.feedback = feedback_of(opts.preset, tier, feedback_given)?;
     if opts.skip_list.is_some() {
         // The list names the tests that only GC-stress makes too slow; a normal run skips
         // nothing.
@@ -506,7 +527,7 @@ fn parse_worker_args(
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    let feedback = feedback_of(preset_given, feedback_given);
+    let feedback = feedback_of(preset_given, tier, feedback_given)?;
     opts.exec = if tier.on() {
         tier_exec(preset_given, feedback, tier)?
     } else {
@@ -580,8 +601,13 @@ mod tests {
                     let (o, t) = super::parse_exec_args(&strings(&[flag, "baseline"])).unwrap();
                     assert_eq!(
                         (o.preset, o.feedback, t),
-                        (Preset::JIT, Feedback::FULL, tier)
+                        (Preset::JIT, want.feedback_mode(), tier)
                     );
+                    // The mode of the library: `window` with the sampled tier only.
+                    let window = o.feedback == Feedback::WINDOW;
+                    assert_eq!(window, tier.t1, "{flag}");
+                    let (w, _) = super::parse_worker_args(&strings(&[flag, "baseline"])).unwrap();
+                    assert_eq!(w.exec, want);
                     let args = [flag, "baseline", "--feedback", "ics_only"];
                     let (w, t) = super::parse_worker_args(&strings(&args)).unwrap();
                     assert_eq!(t, tier);
@@ -722,6 +748,74 @@ mod tests {
         assert_eq!(w.exec.feedback_mode(), Feedback::FULL);
         assert!(parse_exec_args(&strings(&["--feedback", "jit"])).is_err());
         assert!(parse_worker_args(&strings(&["--feedback"])).is_err());
+    }
+
+    /// `--feedback window` needs the sampled tier (`--tier baseline` without `--force-tier`),
+    /// for both the parent and its workers: without it, parse-negative tests would never create
+    /// an isolate and could report success with an unsupported mode.
+    #[test]
+    fn feedback_window_needs_sampled_baseline() {
+        use ep9_tier::TierFlags;
+        use ep9_vm::{Feedback, Preset};
+        for args in [
+            &["--feedback", "window"][..],
+            &["--preset", "jitless", "--feedback", "window"][..],
+            &["--force-tier", "baseline", "--feedback", "window"][..],
+            &[
+                "--tier",
+                "baseline",
+                "--force-tier",
+                "baseline",
+                "--feedback",
+                "window",
+            ][..],
+            &[
+                "--force-tier",
+                "baseline",
+                "--tier",
+                "baseline",
+                "--feedback",
+                "window",
+            ][..],
+            &[
+                "--preset",
+                "jitless",
+                "--tier",
+                "baseline",
+                "--feedback",
+                "window",
+            ][..],
+        ] {
+            assert!(
+                super::parse_exec_args(&strings(args)).is_err(),
+                "exec: {args:?}"
+            );
+            assert!(
+                super::parse_worker_args(&strings(args)).is_err(),
+                "worker: {args:?}"
+            );
+        }
+        super::t1_permit().expect("the T1 permit of the test process");
+        let args = strings(&["--tier", "baseline", "--feedback", "window"]);
+        let sampled = TierFlags {
+            t1: true,
+            force: false,
+        };
+        match ep9_tier::exec_options(Preset::JIT, sampled) {
+            Ok(want) => {
+                let (o, t) = super::parse_exec_args(&args).unwrap();
+                assert_eq!(
+                    (o.preset, o.feedback, t),
+                    (Preset::JIT, Feedback::WINDOW, sampled)
+                );
+                let (w, t) = super::parse_worker_args(&args).unwrap();
+                assert_eq!((w.exec, t), (want, sampled));
+            }
+            Err(_) => {
+                assert!(super::parse_exec_args(&args).is_err());
+                assert!(super::parse_worker_args(&args).is_err());
+            }
+        }
     }
 
     /// `--lazy-eval` (A1 EVAL-LAZY): off, on or force, for the parent and its workers; the

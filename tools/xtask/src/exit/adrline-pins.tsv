@@ -11,6 +11,7 @@ pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:388	crates/ep9_vm/src/abi/mo
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:411	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:417	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
 pin	H29-deopt-contract.md	docs/adr/H14-frames-and-dispatch.md:65-66	docs/adr/H14-frames-and-dispatch.md	^\*\*JIT frames \(Spike B, D21 placement \(a\); feature 	0	^\*\*JIT frames, placement \(b\) \(Spike B; 	0
+pin	H14-frames-and-dispatch.md	docs/plan/13-execution-modes.md:842	docs/plan/13-execution-modes.md	^Notes\. \(1\) A T1 IC that records goes through the T0 IC paths	0
 pin	H34-relocation-kinds.md	docs/adr/H07-address-space-and-code-range.md:88	docs/adr/H07-address-space-and-code-range.md	^\| H07-Q2 \|	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/local.rs:147	crates/ep9_vm/src/abi/local.rs	^pub struct Local<'s, T = JsValue> \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/native.rs:803	crates/ep9_vm/src/native.rs	fi\.install\(kind, code\.start, crate::dispatch::FORM_NESTED\);	0
@@ -730,6 +731,6 @@ pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/trace.rs:1011	crates/ep9_
 # MEM-UNITS (2026-12-28): H02:43 got the dated fill note on Kept; facts_export.rs and runtime.rs changed Box<LoadedUnit> to KBox<LoadedUnit>; diff map shifts feedback.rs:180 to 182.
 pin	H37-hint-side-table.md	docs/adr/H02-bytecode-abi.md:43	docs/adr/H02-bytecode-abi.md	^All integers little endian\. Header 168 bytes \(ABI 5; 160 in ABI 1-4\); then 6 sections back to back	0
 pin	13-execution-modes.md	crates/ep9_vm/src/feedback.rs:180	crates/ep9_vm/src/feedback.rs	^        init\(c, slot_offset\(i\) \+ fv::VALUE, int32_bits\(0\)\);$	0
-pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:510-528	crates/ep9_vm/src/facts_export.rs	^    fn target_at\(&mut self, units: &\[KBox<LoadedUnit>\], addr: usize\) -> Option<FunctionRef> \{$	0	^        self\.builtin_infos\(\)\.get\(&addr\)\.copied\(\)$	1
-pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:624-633	crates/ep9_vm/src/facts_export.rs	^    fn instance_of\(&mut self, units: &\[KBox<LoadedUnit>\], v: u64, i: u32\) -> TargetFacts \{$	0	^    /// A Literal slot \(`literal_site\.rs`\):	-2
+pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:518-536	crates/ep9_vm/src/facts_export.rs	^    fn target_at\(&mut self, units: &\[KBox<LoadedUnit>\], addr: usize\) -> Option<FunctionRef> \{$	0	^        self\.builtin_infos\(\)\.get\(&addr\)\.copied\(\)$	1
+pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:632-641	crates/ep9_vm/src/facts_export.rs	^    fn instance_of\(&mut self, units: &\[KBox<LoadedUnit>\], v: u64, i: u32\) -> TargetFacts \{$	0	^    /// A Literal slot \(`literal_site\.rs`\):	-2
 pin	13-execution-modes.md	crates/ep9_vm/src/runtime.rs:254	crates/ep9_vm/src/runtime.rs	^    pub units: RefCell<Vec<KBox<LoadedUnit>>>,$	0

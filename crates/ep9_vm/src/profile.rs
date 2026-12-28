@@ -141,6 +141,7 @@ use ep9_value::encoding::{NUMBER_TAG, OTHER_TAG};
 use ep9_value::{Value, Word0};
 
 use crate::conv::BinOp;
+use crate::exec::Feedback;
 use crate::feedback::{self, fv};
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_of};
 use crate::interp::dsl::FSlot;
@@ -586,7 +587,7 @@ pub(crate) fn record_binary_cold(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r
     } else {
         binary_operand(l) | binary_operand(r)
     };
-    add_bits_cold(st, s, bits);
+    add_case_cold(st, s, bits);
 }
 
 /// The bits a unary operator or a numeric conversion (BinaryOp slot) records for the operand
@@ -603,7 +604,7 @@ pub(crate) fn unary_bits(v: u64) -> u32 {
 pub(crate) fn record_unary(st: &mut St<'_>, s: FSlot, v: u64) {
     let bits = unary_bits(v);
     if bits != 0 {
-        add_bits_cold(st, s, bits);
+        add_case_cold(st, s, bits);
     }
 }
 
@@ -672,7 +673,7 @@ pub(crate) fn compare_bits(l: u64, r: u64) -> u32 {
 pub(crate) fn record_compare(st: &St<'_>, s: FSlot, l: u64, r: u64) {
     let bits = compare_bits(l, r);
     if bits != 0 {
-        add_bits_cold(st, s, bits);
+        add_case_cold(st, s, bits);
     }
 }
 
@@ -910,7 +911,7 @@ pub(crate) fn keyed_hit_kind(st: &St<'_>, o: u64) -> u32 {
 /// kind before the operation, which may make a transition).
 #[inline(always)]
 pub(crate) fn record_keyed_cold(st: &mut St<'_>, s: FSlot, o: u64, k: u64) {
-    let Some(v) = rec_vector(st) else { return };
+    let Some(v) = case_vector(st) else { return };
     let bits = keyed_bits(o, k);
     let old = value(v, s.0);
     if old as u32 | bits != old as u32 {
@@ -943,8 +944,10 @@ pub(crate) fn keyed_bits(o: u64, k: u64) -> u32 {
 /// loop path does not reach the vector.
 #[inline(always)]
 pub(crate) fn record_jump_loop(st: &mut St<'_>, s: FSlot) {
+    // (Under `window` too: the choice of the tier compares these polls with all samples.)
     if st.cx.budget <= 1
-        && let Some(v) = rec_vector(st)
+        && crate::exec::records(st.cx.rt())
+        && let Some(v) = vector_of(st)
     {
         count_int32(v, s.0, i32::MAX as u32);
     }
@@ -1004,39 +1007,52 @@ pub(crate) fn record_for_in_next(st: &mut St<'_>, s: FSlot, receiver: u64) {
 // | Record point | `ics_only` | Cost under `full` |
 // |---|---|---|
 // | `Flow::Record`, `RecordPair`, `JumpRecordCall` of a fast body, sibling or `become` | the expansion's second handler table (`interp::Dispatch::table`): its fast handlers continue with no record (`interp::dsl::record_exit`), so they hold no record code | none (one table per `Cx`) |
-// | the same flows in the match loop and the prefixed step | dropped by `interp::dsl::settle` after a read of [`records`] | one read per loop entry, one per prefixed record |
-// | the hooks of the cold bodies ([`record_binary_cold`], [`record_unary`], [`record_compare`], [`record_typeof`], [`record_call`], [`record_keyed_cold`], [`record_closure`], [`record_for_in`], [`record_for_in_next`]) and [`record_jump_loop`] (a back edge that polls) | [`rec_vector`] gives no vector, [`add_bits_cold`] adds nothing | one read of the mode on a path that already went cold (or polls) |
+// | the same flows in the match loop and the prefixed step | dropped by `interp::dsl::settle` after a read of [`records`] or [`records_at`] | one read per loop entry, one per prefixed record |
+// | the hooks of the cold bodies ([`record_binary_cold`], [`record_unary`], [`record_compare`], [`record_typeof`], [`record_call`], [`record_keyed_cold`], [`record_closure`], [`record_for_in`], [`record_for_in_next`]) and [`record_jump_loop`] (a back edge that polls) | [`rec_vector`] gives no vector, [`add_bits_cold`] adds nothing | one read of the mark on a path that already went cold (or polls) |
 //
 // The cold handlers are one copy that both tables share: `interp/ops.rs` calls these hooks
-// inside the cold bodies, and a hook cannot see which table runs it, so it reads the mode.
+// inside the cold bodies, and a hook cannot see which table runs it, so it reads a mark of the function
+// ([`records_at`]).
+//
+// `window` (a sampled tier) runs the `ics_only` table too, and the hooks of the cold bodies record in the
+// functions whose records the tier needs.
 
-/// True if the isolate of `cx` runs the record hooks of this module: its feedback mode is not
-/// `ics_only` (MODES-D11; `exec::records`). `Isolate::new_with` writes the mode once, before
+/// True if each site of the isolate of `cx` records, the ones of the fast bodies too: its feedback
+/// mode is `full` (MODES-D11). `Isolate::new_with` writes the mode once, before
 /// any JS runs (`exec::install`), and picks the handler table by it
 /// (`interp::Dispatch::table`). Two dependent loads (the `Runtime` pointer, the mode byte); the
-/// callers are cold paths, polls and the entry of the match loop.
+/// caller is the entry of the match loop.
 #[inline(always)]
 pub(crate) fn records(cx: &crate::interp::Cx) -> bool {
-    crate::exec::records(cx.rt())
+    crate::exec::feedback_mode(cx.rt()) == Feedback::FULL
 }
 
-/// [`vector_of`] for a hook that a cold body (or a polling back edge) runs: none when the
-/// isolate does not record ([`records`]), so the hook writes nothing. The records of the fast
-/// bodies (`interp::Flow`) need no test: only a `full` table, or a loop or step that read
-/// [`records`], runs them.
+/// True if the function of the live frame `fp` records in its cold bodies and in the steps of its T1
+/// code (`FunctionInfo::records`): in each isolate with the mode `full`, in none with `ics_only`, and under
+/// `window` as long as the tier needs its records. Two dependent loads from the frame; the callers are
+/// cold paths and steps.
+#[inline(always)]
+pub(crate) fn records_at(fp: *mut u64) -> bool {
+    records_now(crate::error::FrameRef(fp).info())
+}
+
+/// [`vector_of`] for a hook that a cold body runs: none when the
+/// function does not record ([`records_at`]), so the hook writes nothing. The records of the fast
+/// bodies (`interp::Flow`) need no test: only a `full` table, or a loop or step that asked
+/// [`records`] or [`records_at`], runs them.
 #[inline(always)]
 fn rec_vector(st: &St<'_>) -> Option<u64> {
-    if !records(st.cx) {
+    if !records_at(st.fp) {
         return None;
     }
     vector_of(st)
 }
 
-/// [`add_bits`] for a hook of a cold body: nothing when the isolate does not record
-/// ([`records`]).
+/// [`add_bits`] for a hook of a cold body: nothing when the function does not record
+/// ([`records_at`]).
 #[inline(always)]
 fn add_bits_cold(st: &St<'_>, s: FSlot, bits: u32) {
-    if records(st.cx) {
+    if records_at(st.fp) {
         add_bits(st, s, bits);
     }
 }
@@ -1312,4 +1328,54 @@ pub(crate) fn type_bits(v: u64) -> u32 {
     let bits = u32::from(t.bits());
     debug_assert_eq!(bits, type_of(v));
     bits
+}
+
+// ---- the cases that the tier asks for (`window`; `tier::MISSED`) -------------------------------------
+//
+// The choice of the sampled tier reads the records of operators, compares and keyed accesses. If one of their
+// cold bodies runs in a function of a `window` isolate that has no mark now, the case is not in the records, and
+// the function keeps the bit `MISSED`: the next question for its code can wait for one period with the mark.
+// The records of calls, `typeof`, closures and `for-in` do not set it: they change no choice, but for a host
+// function as the callee. (The fast body calls a callee with bytecode and leaves no record, so a period of its
+// own would show only the host function at a site that calls both.) Two stores of an element record with
+// [`records_at`] alone and do not set it either: an element of an array literal, and the short path before the
+// cold body (`keyed_ic`). Nor does a store into a typed array, which the fast body does whole.
+
+/// True if the function records now ([`records_at`]).
+#[inline(always)]
+pub(crate) fn records_now(fi: &crate::function_info::FunctionInfo) -> bool {
+    fi.records.get() & crate::tier::RECORDS != 0
+}
+
+/// [`records_at`] for a case that the choice of the tier reads. An isolate with no `window` pays what it pays
+/// there: 1 test, and under `full` 1 more.
+#[inline(always)]
+fn case_records_at(fp: *mut u64) -> bool {
+    let records = &crate::error::FrameRef(fp).info().records;
+    let mark = records.get();
+    if mark == 0 {
+        return false;
+    }
+    if mark & crate::tier::RECORDS == 0 {
+        records.set(mark | crate::tier::MISSED);
+        return false;
+    }
+    true
+}
+
+/// [`rec_vector`] for a case ([`case_records_at`]).
+#[inline(always)]
+fn case_vector(st: &St<'_>) -> Option<u64> {
+    if !case_records_at(st.fp) {
+        return None;
+    }
+    vector_of(st)
+}
+
+/// [`add_bits_cold`] for a case ([`case_records_at`]).
+#[inline(always)]
+fn add_case_cold(st: &St<'_>, s: FSlot, bits: u32) {
+    if case_records_at(st.fp) {
+        add_bits(st, s, bits);
+    }
 }
