@@ -45,15 +45,15 @@ use std::fmt::Write as _;
 
 use corpus::{escape, test262_pairs};
 use ep9_rx1::{
-    ClassItem, ClassSetExpression, ClassSetOperand, ClassSetOperation, ClassString, Flags,
+    Arena, ClassItem, ClassSetExpression, ClassSetOperand, ClassSetOperation, ClassString, Flags,
     Property, StandardSet, Tree, case_independent_letters, class_ranges, class_set, simple_fold,
 };
 
 /// One class to compare: its text for regress, the flags in force, and RX1's node.
-struct Class {
+struct Class<'a> {
     text: Vec<u32>,
     flags: Flags,
-    node: Tree,
+    node: Tree<'a>,
 }
 
 /// The flags that change what a class matches.
@@ -129,7 +129,7 @@ fn push_item(out: &mut Vec<u32>, item: ClassItem, unicode: bool) {
 /// The text of a non-`v` class, and the flags to compile it with (`.` sets `s` itself).
 fn print_class_ranges(cr: &ep9_rx1::ClassRanges, f: Flags) -> (Vec<u32>, Flags) {
     let mut out = Vec::new();
-    match cr.items.as_slice() {
+    match cr.items {
         [ClassItem::Standard(StandardSet::NotLineTerminator)] if !cr.negated => {
             out.push(u32::from('.'));
             return (out, f.with(Flags::DOT_ALL, false));
@@ -158,7 +158,7 @@ fn print_class_ranges(cr: &ep9_rx1::ClassRanges, f: Flags) -> (Vec<u32>, Flags) 
     if cr.negated {
         out.push(u32::from('^'));
     }
-    for &item in &cr.items {
+    for &item in cr.items {
         push_item(&mut out, item, f.either_unicode());
     }
     out.push(u32::from(']'));
@@ -167,16 +167,16 @@ fn print_class_ranges(cr: &ep9_rx1::ClassRanges, f: Flags) -> (Vec<u32>, Flags) 
 
 fn print_operand(out: &mut Vec<u32>, op: &ClassSetOperand) {
     out.push(u32::from('['));
-    for &item in &op.items {
+    for &item in op.items {
         push_item(out, item, true);
     }
     if !op.strings.is_empty() {
         push_str(out, "\\q{");
-        for (i, key) in op.strings.keys().enumerate() {
+        for (i, (key, _)) in op.strings.iter().enumerate() {
             if i > 0 {
                 out.push(u32::from('|'));
             }
-            for &c in &key.0 {
+            for &c in key.0 {
                 push_char(out, c, true);
             }
         }
@@ -217,20 +217,20 @@ fn print_set(out: &mut Vec<u32>, t: &Tree) {
 // ---- the walk -------------------------------------------------------------------------------
 
 #[derive(Default)]
-struct Found {
-    classes: Vec<Class>,
+struct Found<'a> {
+    classes: Vec<Class<'a>>,
     /// (code unit, flags) of the atom characters under `i`.
     letters: BTreeSet<(u16, u8)>,
 }
 
-fn walk(t: &Tree, f: Flags, found: &mut Found) {
+fn walk<'a>(t: &Tree<'a>, f: Flags, found: &mut Found<'a>) {
     match t {
         Tree::ClassRanges(cr) => {
             let (text, flags) = print_class_ranges(cr, f);
             found.classes.push(Class {
                 text,
                 flags: set_flags(flags),
-                node: t.clone(),
+                node: *t,
             });
         }
         Tree::ClassSetOperand(_) | Tree::ClassSetExpression(_) => {
@@ -239,7 +239,7 @@ fn walk(t: &Tree, f: Flags, found: &mut Found) {
             found.classes.push(Class {
                 text,
                 flags: set_flags(f.with(Flags::DOT_ALL, false)),
-                node: t.clone(),
+                node: *t,
             });
         }
         Tree::Atom(units) => {
@@ -265,14 +265,14 @@ fn walk(t: &Tree, f: Flags, found: &mut Found) {
             }
         }
         Tree::Text(v) | Tree::Disjunction(v) | Tree::Alternative(v) => {
-            for x in v {
+            for x in *v {
                 walk(x, f, found);
             }
         }
-        Tree::Quantifier(q) => walk(&q.body, f, found),
-        Tree::Capture(c) => walk(&c.body, f, found),
-        Tree::Group(g) => walk(&g.body, g.flags, found),
-        Tree::Lookaround(l) => walk(&l.body, f, found),
+        Tree::Quantifier(q) => walk(q.body, f, found),
+        Tree::Capture(c) => walk(c.body, f, found),
+        Tree::Group(g) => walk(g.body, g.flags, found),
+        Tree::Lookaround(l) => walk(l.body, f, found),
         Tree::Assertion(_) | Tree::BackReference(_) | Tree::Empty => {}
     }
 }
@@ -459,7 +459,8 @@ fn text16(text: &[u32]) -> Vec<u16> {
 fn rx1_sets_match_rx0_on_the_test262_regexp_sources() {
     let (pairs, counts) = test262_pairs();
     let mut not_compared = BTreeMap::<&str, usize>::new();
-    let mut classes: BTreeMap<(Vec<u32>, u8), Class> = BTreeMap::new();
+    let arena = &Arena::new();
+    let mut classes: BTreeMap<(Vec<u32>, u8), Class<'_>> = BTreeMap::new();
     let mut letters: BTreeSet<(u16, u8)> = BTreeSet::new();
     let mut patterns = 0usize;
     for p in &pairs {
@@ -467,7 +468,7 @@ fn rx1_sets_match_rx0_on_the_test262_regexp_sources() {
             *not_compared.entry("invalid flags").or_default() += 1;
             continue;
         };
-        let Ok(parsed) = ep9_rx1::parse(&p.pattern, flags) else {
+        let Ok(parsed) = ep9_rx1::parse(&p.pattern, flags, arena) else {
             *not_compared.entry("RX1 refuses").or_default() += 1;
             continue;
         };
@@ -515,11 +516,11 @@ fn rx1_sets_match_rx0_on_the_test262_regexp_sources() {
                 (bitmap(&set.ranges, set.negated), Vec::new())
             }
             t => {
-                let set = class_set(t, f).expect("a v-mode class");
+                let set = class_set(t, f, arena).expect("a v-mode class");
                 let strings = set
                     .strings
                     .keys()
-                    .map(|k: &ClassString| k.0.clone())
+                    .map(|k: &ClassString<'_>| k.0.to_vec())
                     .collect();
                 (bitmap(&set.ranges, false), strings)
             }

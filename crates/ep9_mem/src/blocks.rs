@@ -248,6 +248,120 @@ unsafe impl<const HUGE: bool> Raw for Whole<HUGE> {
     }
 }
 
+/// Like [`Blocks`], for a job whose size JS controls and that has no error for "no memory" (`ep9_rx1`).
+/// While [`crate::Limits::max_bytes`] is set, or if the pool cannot serve a request, blocks come from the
+/// global allocator and are charged to [`Outside::NoLimit`] (shown in [`crate::Stats::in_use`], not counted
+/// against `max_bytes`).
+pub(crate) struct ParseBlocks;
+
+impl ParseBlocks {
+    /// A block directly from the global allocator, shown in `Stats::in_use` if `is_block(layout)` but never
+    /// counted against `Limits::max_bytes`.
+    pub(crate) fn take_host(layout: Layout) -> Option<NonNull<[u8]>> {
+        let block = host::take(layout)?;
+        if is_block(layout) {
+            POOL.charge(layout.size(), Outside::NoLimit);
+        }
+        Some(block)
+    }
+}
+
+// SAFETY: a block comes from the pool, which gives each one out once until it is freed, or from the global
+// allocator. The pool knows its own blocks by their address, so each goes back to where it came from. No
+// method unwinds.
+unsafe impl Raw for ParseBlocks {
+    #[inline]
+    fn take(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        if !is_block(layout) {
+            return host::take(layout);
+        }
+        if !ALONE
+            && !POOL.has_max()
+            && let Ok(ptr) = POOL.take(layout.size(), layout.align(), false)
+        {
+            return Some(slice(ptr, layout.size().next_multiple_of(UNIT)));
+        }
+        Self::take_host(layout)
+    }
+
+    #[inline]
+    unsafe fn free(&self, ptr: NonNull<u8>, layout: Layout) {
+        if is_block(layout) {
+            // SAFETY: nothing uses the block any more (the caller).
+            if !ALONE && unsafe { POOL.free(ptr) } {
+                return;
+            }
+            POOL.uncharge(layout.size(), Outside::NoLimit);
+        }
+        // SAFETY: the pool does not have it, so it came from the host with this layout.
+        unsafe { host::free(ptr, layout) }
+    }
+
+    unsafe fn grow(&self, ptr: NonNull<u8>, old: Layout, new: Layout) -> Option<NonNull<[u8]>> {
+        let to_pool = !ALONE && !is_block(old) && is_block(new);
+        // SAFETY: the caller's.
+        unsafe {
+            if to_pool && !POOL.has_max() && POOL.limits().source == crate::Source::Own {
+                return moved(self, ptr, old, new);
+            }
+            if !ALONE && is_block(old) {
+                if POOL.has_max() {
+                    if POOL.owns(ptr) {
+                        return moved(self, ptr, old, new);
+                    }
+                } else {
+                    match POOL.resize(ptr, new.size(), false) {
+                        Resize::Done => {
+                            return Some(slice(ptr, new.size().next_multiple_of(UNIT)));
+                        }
+                        Resize::Move | Resize::Full => return moved(self, ptr, old, new),
+                        Resize::Foreign => {}
+                    }
+                }
+            }
+            let block = host::resize(ptr, old, new)?;
+            let more = counted(new) - counted(old);
+            if more > 0 {
+                POOL.charge(more, Outside::NoLimit);
+            }
+            Some(block)
+        }
+    }
+
+    unsafe fn shrink(&self, ptr: NonNull<u8>, old: Layout, new: Layout) -> Option<NonNull<[u8]>> {
+        // SAFETY: the caller's.
+        unsafe {
+            if !ALONE && is_block(old) {
+                let len = new.size().next_multiple_of(UNIT);
+                let answer = match is_block(new) {
+                    true => POOL.resize(ptr, new.size(), false),
+                    // Below 64 KiB it has to leave the pool in any case.
+                    false if POOL.owns(ptr) => Resize::Move,
+                    false => Resize::Foreign,
+                };
+                match answer {
+                    Resize::Done => return Some(slice(ptr, len)),
+                    Resize::Move | Resize::Full => {
+                        let block = moved(self, ptr, old, new);
+                        // No memory for the smaller block: this one does as well.
+                        let stays = block.is_none()
+                            && is_block(new)
+                            && POOL.resize(ptr, new.size(), true) == Resize::Done;
+                        return if stays { Some(slice(ptr, len)) } else { block };
+                    }
+                    Resize::Foreign => {}
+                }
+            }
+            let block = host::resize(ptr, old, new)?;
+            let less = counted(old) - counted(new);
+            if less > 0 {
+                POOL.uncharge(less, Outside::NoLimit);
+            }
+            Some(block)
+        }
+    }
+}
+
 macro_rules! whole {
     ($type:ty, $huge:literal) => {
         // SAFETY: the methods are those of `Whole`.

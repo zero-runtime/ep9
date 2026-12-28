@@ -52,7 +52,8 @@ pub struct Limits {
     pub keep_bytes: usize,
     /// The most bytes of blocks, rooms and free blocks together. An allocation above it fails, as if the
     /// system had no memory. What lies in the malloc of the host does not count. A parse has no error for that,
-    /// so it takes what it needs above this limit from the malloc of the host.
+    /// so it takes what it needs above this limit from the malloc of the host; the compile of a RegExp does
+    /// the same through [`crate::Arena::no_host_limit`].
     pub max_bytes: usize,
     pub huge: Huge,
     pub source: Source,

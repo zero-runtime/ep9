@@ -22,8 +22,11 @@
 
 use std::sync::LazyLock;
 
+use ep9_mem::AVec;
+
 use super::generator::BytecodeWriter;
 use super::{BIT_TABLE_BYTES, BYTECODE_ALIGNMENT, Bytecode, OperandType};
+use crate::memory;
 
 /// An operand: its offset in its bytecode and its type (V8 `OpInfo`).
 #[derive(Clone, Copy, Debug)]
@@ -642,32 +645,35 @@ fn find_sequence(seqs: &Sequences, bytecode: &[u8], start_pc: usize) -> Option<u
 }
 
 /// V8 `BytecodePeephole`.
-struct Peephole<'a> {
+struct Peephole<'s, 'a> {
     seqs: &'static Sequences,
-    src: &'a BytecodeWriter,
-    dst: BytecodeWriter,
+    src: &'s BytecodeWriter<'a>,
+    dst: BytecodeWriter<'a>,
     /// How many jumps go to each 4-byte block (old offsets; V8 has a map).
-    jump_usage_counts: Vec<u32>,
+    jump_usage_counts: AVec<'a, u32>,
     /// From each old offset on (the key), the delta to the new offset. Sorted: the pass goes
     /// forward, so each new key is above the others (V8 has a map).
-    jump_destination_fixups: Vec<(i64, i64)>,
+    jump_destination_fixups: AVec<'a, (i64, i64)>,
     /// The first old place not yet copied.
     next_src_pc_to_emit: usize,
 }
 
-impl<'a> Peephole<'a> {
-    fn new(seqs: &'static Sequences, src: &'a BytecodeWriter) -> Peephole<'a> {
-        let mut jump_usage_counts = vec![0; src.pc() / BYTECODE_ALIGNMENT];
+impl<'s, 'a> Peephole<'s, 'a> {
+    fn new(seqs: &'static Sequences, src: &'s BytecodeWriter<'a>) -> Peephole<'s, 'a> {
+        let arena = *src.buffer.allocator();
+        let mut jump_usage_counts = memory::filled(0, src.pc() / BYTECODE_ALIGNMENT, arena);
         for &(_, target) in &src.jump_edges {
             jump_usage_counts[target / BYTECODE_ALIGNMENT] += 1;
         }
+        let mut jump_destination_fixups = Vec::with_capacity_in(16, arena);
+        // A sentinel before the first place.
+        jump_destination_fixups.push((-1, 0));
         Peephole {
             seqs,
             src,
-            dst: BytecodeWriter::with_capacity(src.buffer.len(), src.jump_edges.len()),
+            dst: BytecodeWriter::with_capacity(src.buffer.len(), src.jump_edges.len(), arena),
             jump_usage_counts,
-            // A sentinel before the first place.
-            jump_destination_fixups: vec![(-1, 0)],
+            jump_destination_fixups,
             next_src_pc_to_emit: 0,
         }
     }
@@ -705,7 +711,7 @@ impl<'a> Peephole<'a> {
         }
 
         let optimized_start_pc = self.dst.pc();
-        let mut after_sequence_offsets = Vec::new();
+        let mut after_sequence_offsets = Vec::new_in(*src.buffer.allocator());
         let bc = last_node.replacement.expect("a sequence end");
         self.dst.begin(bc);
         for mapping in &last_node.mappings {
@@ -834,7 +840,7 @@ impl<'a> Peephole<'a> {
 
 /// V8 `BytecodePeephole::OptimizeBytecode`: the new bytecode, or `None` when no sequence
 /// matched (the input stays as it is).
-pub(crate) fn optimize(src: &mut BytecodeWriter) -> Option<BytecodeWriter> {
+pub(crate) fn optimize<'a>(src: &mut BytecodeWriter<'a>) -> Option<BytecodeWriter<'a>> {
     // Every standard peephole sequence contains an `AdvanceCpAndGoto` back-edge.
     if !src.has_advance_cp_and_goto {
         return None;

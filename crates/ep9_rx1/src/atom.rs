@@ -15,6 +15,8 @@
 //! misses polls too). A text with a unit above U+00FF has no Latin-1 match. In Unicode mode a text with a surrogate is not taken: a
 //! lone one must not match half of a pair.
 
+use std::cell::OnceCell;
+
 use crate::ast::Tree;
 use crate::flags::Flags;
 use crate::interpreter::{Char, Outcome, SCAN_POLL_UNITS};
@@ -37,17 +39,18 @@ fn has_few_different_characters(text: &[u16]) -> bool {
     head.len() > 4 && seen.count_ones() as usize * 3 <= head.len()
 }
 
-/// A plain text in both subject forms.
+/// A plain text.
 #[derive(Debug)]
 pub(crate) struct Atom {
     /// `None` if a unit is above U+00FF.
     one: Option<Box<[u8]>>,
-    two: Box<[u16]>,
+    /// The other form of the subjects; if there is `one`, made for the first of them.
+    two: OnceCell<Box<[u16]>>,
 }
 
 impl Atom {
     /// The text of `pattern`, if an exec of it is a search for that text and no more.
-    pub(crate) fn of(pattern: &Pattern, flags: Flags) -> Option<Atom> {
+    pub(crate) fn of(pattern: &Pattern<'_>, flags: Flags) -> Option<Atom> {
         if flags.contains(Flags::IGNORE_CASE) || flags.contains(Flags::STICKY) {
             return None;
         }
@@ -56,7 +59,7 @@ impl Atom {
         if pattern.capture_count != 0 {
             return None;
         }
-        let Tree::Atom(text) = &pattern.tree else {
+        let Tree::Atom(text) = pattern.tree else {
             return None;
         };
         let surrogate = |u: &u16| (0xd800..=0xdfff).contains(u);
@@ -66,10 +69,12 @@ impl Atom {
         if text.len() > CODE_FITS && has_few_different_characters(text) {
             return None;
         }
-        Some(Atom {
-            one: text.iter().map(|&u| u8::try_from(u).ok()).collect(),
-            two: text.as_slice().into(),
-        })
+        let one = latin1(text);
+        let two = match one {
+            Some(_) => OnceCell::new(),
+            None => OnceCell::from(Box::from(text)),
+        };
+        Some(Atom { one, two })
     }
 
     /// The first match ([`search`]).
@@ -84,9 +89,18 @@ impl Atom {
         match (subject, &self.one) {
             (Subject::Latin1(units), Some(text)) => search(text, units, start, registers, poll),
             (Subject::Latin1(_), None) => Outcome::NoMatch,
-            (Subject::Utf16(units), _) => search(&self.two, units, start, registers, poll),
+            (Subject::Utf16(units), one) => {
+                let wide = || one.iter().flatten().map(|&u| u16::from(u)).collect();
+                search(self.two.get_or_init(wide), units, start, registers, poll)
+            }
         }
     }
+}
+
+/// `text` with one byte per unit, in a block of its exact size, if each unit fits.
+pub(crate) fn latin1(text: &[u16]) -> Option<Box<[u8]>> {
+    let fits = text.iter().fold(0, |all, &u| all | u) <= 0xff;
+    fits.then(|| text.iter().map(|&u| u as u8).collect())
 }
 
 /// The first `text` (not empty) in `subject` at or after `start`: on [`Outcome::Match`],

@@ -175,8 +175,8 @@ const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
 
 /// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
 /// debug build (larger frames). The probe test (`rx1_native_need_covers_the_deepest_patterns`)
-/// measures the deepest parse, node compile, code generation and drop: about 1.46 MB on arm64
-/// (`alt3-captures`, a capturing group of 4 alternatives under `*`, 255 deep). This value plus
+/// measures the deepest parse, node compile and code generation: about 0.99 MB on arm64
+/// (`alt-captures`, a capturing group of 2 alternatives under `*`, 255 deep). This value plus
 /// the 512 KiB that `isolate::margin_for` keeps below `native_limit` on a debug thread of 1 MiB
 /// or more holds it, with 64 KiB to spare. A debug-only limit: a value above about 1.3 MiB
 /// would stop every RegExp compile on the 2 MiB threads of the debug tests, and on a debug
@@ -184,8 +184,8 @@ const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
 #[cfg(debug_assertions)]
 pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 /// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
-/// release build: more than the deepest of the probe test on Windows x64 MSVC, 800,390 B
-/// (`alt-captures /v`), and ep9-arm64, 643,364 B (`alt-stars`), with room for other targets.
+/// release build: more than the deepest of the probe test on Windows x64 MSVC, 542,966 B
+/// (`alt-stars`), and arm64, 467,828 B (the same one), with room for other targets.
 #[cfg(not(debug_assertions))]
 pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 

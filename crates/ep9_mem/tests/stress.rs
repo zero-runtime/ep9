@@ -261,10 +261,10 @@ fn threads_while_the_host_changes_everything() {
                 if t % 2 == 0 {
                     AT_THE_END.set(Some(AtTheEnd(Block::new(3 * UNIT, 8, false, 5))));
                 }
-                let mut arena = if t % 3 == 0 {
-                    Arena::huge()
-                } else {
-                    Arena::new()
+                let mut arena = match t % 3 {
+                    0 => Arena::huge(),
+                    1 => Arena::new(),
+                    _ => Arena::no_host_limit(),
                 };
                 let mut own = Vec::new();
                 for i in 0..steps(3_000) {
@@ -471,6 +471,7 @@ fn sizes_and_alignments_at_the_limits() {
         all(&Kept, "Kept");
         all(&&Arena::new(), "Arena");
         all(&&Arena::huge(), "Arena::huge");
+        all(&&Arena::no_host_limit(), "Arena::no_host_limit");
         all(&Room::new(100 * MIB).unwrap(), "Room");
     }
     set_limits(Limits::default());

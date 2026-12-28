@@ -42,7 +42,7 @@
 mod choice;
 mod class;
 
-use std::rc::Rc;
+use ep9_mem::{AVec, Arena};
 
 use crate::bytecode::{
     BytecodeGenerator, Code, MAX_CP_OFFSET, MIN_CP_OFFSET, StackCheck, StandardCharacterSet,
@@ -85,17 +85,11 @@ pub(crate) enum TriBool {
 /// One deferred action of a trace chain, newest first (V8 keeps a `next_` pointer from each
 /// trace to the one it was copied from; only the traces with an action matter).
 #[derive(Debug)]
-struct Deferred {
+struct Deferred<'a> {
     action: Action,
     /// The position offset where the action was deferred (V8 `trace->next()->cp_offset()`).
     cp_offset: i32,
-    next: Option<Rc<Deferred>>,
-}
-
-impl Deferred {
-    fn iter(first: Option<&Rc<Deferred>>) -> impl Iterator<Item = &Deferred> {
-        std::iter::successors(first.map(|d| &**d), |d| d.next.as_deref())
-    }
+    next: Option<&'a Deferred<'a>>,
 }
 
 /// V8 `ActionNode::register_from` and `register_to` (simple actions only).
@@ -144,11 +138,11 @@ pub(crate) struct SpecialLoop {
 
 /// V8 `Trace`.
 #[derive(Clone, Debug)]
-pub(crate) struct Trace {
+pub(crate) struct Trace<'a> {
     cp_offset: i32,
     flush_budget: i32,
     at_start: TriBool,
-    actions: Option<Rc<Deferred>>,
+    actions: Option<&'a Deferred<'a>>,
     backtrack: Target,
     special_loop: Option<SpecialLoop>,
     characters_preloaded: usize,
@@ -156,8 +150,8 @@ pub(crate) struct Trace {
     quick_check_performed: QuickCheckDetails,
 }
 
-impl Default for Trace {
-    fn default() -> Trace {
+impl Default for Trace<'_> {
+    fn default() -> Self {
         Trace {
             cp_offset: 0,
             flush_budget: FLUSH_BUDGET,
@@ -172,7 +166,7 @@ impl Default for Trace {
     }
 }
 
-impl Trace {
+impl<'a> Trace<'a> {
     /// V8 `has_any_actions`.
     fn has_any_actions(&self) -> bool {
         self.actions.is_some()
@@ -189,24 +183,19 @@ impl Trace {
             && self.at_start == TriBool::Unknown
     }
 
-    /// V8 `add_action`.
-    fn add_action(&mut self, action: Action) {
-        let next = self.actions.take();
-        self.actions = Some(Rc::new(Deferred {
-            action,
-            cp_offset: self.cp_offset,
-            next,
-        }));
+    /// The deferred actions, newest first.
+    fn deferred(&self) -> impl Iterator<Item = &'a Deferred<'a>> + use<'a> {
+        std::iter::successors(self.actions, |d| d.next)
     }
 
     /// V8 `mentions_reg`.
     fn mentions_reg(&self, register: u32) -> bool {
-        Deferred::iter(self.actions.as_ref()).any(|d| mentions(d.action, register))
+        self.deferred().any(|d| mentions(d.action, register))
     }
 
     /// V8 `GetStoredPosition`: the offset a deferred position store to `register` holds.
     fn stored_position(&self, register: u32) -> Option<i32> {
-        let d = Deferred::iter(self.actions.as_ref()).find(|d| mentions(d.action, register))?;
+        let d = self.deferred().find(|d| mentions(d.action, register))?;
         match d.action {
             Action::StorePosition { .. } | Action::RestorePosition { .. } => Some(d.cp_offset),
             _ => None,
@@ -297,51 +286,51 @@ enum IfPrevious {
 
 /// The code generator (the code-generating part of V8 `Compiler`).
 pub(crate) struct Emitter<'a> {
-    program: &'a Program,
+    program: &'a Program<'a>,
+    arena: &'a Arena,
     masm: &'a mut dyn MacroAssembler,
     frequencies: &'a FrequencyCollator,
-    states: Vec<NodeState>,
-    work_list: Vec<NodeId>,
+    states: AVec<'a, NodeState>,
+    work_list: AVec<'a, NodeId>,
     recursion_depth: u32,
     limiting_recursion: bool,
     /// What the traces that are open now do to registers on backtrack: a flush adds its part at
     /// the end, and takes it off when the code of its successor is there.
-    undos: Vec<(u32, Undo)>,
+    undos: AVec<'a, (u32, Undo)>,
     /// A buffer of [`Emitter::perform_deferred_actions`].
-    affected: Vec<u32>,
+    affected: AVec<'a, u32>,
     /// V8 `RegExpMacroAssembler::global()`: the pattern has `g`.
     global: bool,
 }
 
 impl<'a> Emitter<'a> {
     pub(crate) fn new(
-        program: &'a Program,
+        program: &'a Program<'a>,
         masm: &'a mut dyn MacroAssembler,
         frequencies: &'a FrequencyCollator,
     ) -> Emitter<'a> {
         debug_assert_eq!(masm.one_byte(), program.one_byte());
-        let states = program
-            .nodes()
-            .iter()
-            .map(|n| NodeState {
-                // V8 `SetDoNotInline`: act as if the copies were all made.
-                trace_count: match &n.kind {
-                    NodeKind::Choice(c) if c.do_not_inline => MAX_COPIES_CODE_GENERATED,
-                    _ => 0,
-                },
-                ..NodeState::default()
-            })
-            .collect();
+        let arena = program.arena;
+        let mut states = Vec::with_capacity_in(program.nodes().len(), arena);
+        states.extend(program.nodes().iter().map(|n| NodeState {
+            // V8 `SetDoNotInline`: act as if the copies were all made.
+            trace_count: match &n.kind {
+                NodeKind::Choice(c) if c.do_not_inline => MAX_COPIES_CODE_GENERATED,
+                _ => 0,
+            },
+            ..NodeState::default()
+        }));
         Emitter {
             program,
+            arena,
             masm,
             frequencies,
             states,
-            work_list: Vec::new(),
+            work_list: Vec::new_in(arena),
             recursion_depth: 0,
             limiting_recursion: false,
-            undos: Vec::new(),
-            affected: Vec::new(),
+            undos: Vec::new_in(arena),
+            affected: Vec::new_in(arena),
             global: program.flags().contains(Flags::GLOBAL),
         }
     }
@@ -426,7 +415,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `Node::LimitVersions`.
-    fn limit_versions(&mut self, id: NodeId, trace: &Trace) -> Result<Limit, TooBig> {
+    fn limit_versions(&mut self, id: NodeId, trace: &Trace<'_>) -> Result<Limit, TooBig> {
         // In a fixed-length loop: no reuse.
         if trace.special_loop.is_some() {
             return Ok(Limit::Continue);
@@ -474,9 +463,9 @@ impl<'a> Emitter<'a> {
     // ---- flush -----------------------------------------------------------------------------
 
     /// V8 `Trace::FindAffectedRegisters`: each register once, in order.
-    fn find_affected_registers(trace: &Trace, affected: &mut Vec<u32>) {
+    fn find_affected_registers(trace: &Trace<'_>, affected: &mut AVec<'a, u32>) {
         affected.clear();
-        for d in Deferred::iter(trace.actions.as_ref()) {
+        for d in trace.deferred() {
             let (from, to) = register_span(d.action);
             affected.extend(from..=to);
         }
@@ -486,7 +475,7 @@ impl<'a> Emitter<'a> {
 
     /// V8 `Trace::ScanDeferredActions`: for `register`, the last action (newest first in the
     /// chain) and the undo on backtrack.
-    fn scan_deferred_actions(trace: &Trace, register: u32) -> FlushInfo {
+    fn scan_deferred_actions(trace: &Trace<'_>, register: u32) -> FlushInfo {
         let mut info = FlushInfo {
             undo: Undo::Ignore,
             value: 0,
@@ -494,7 +483,7 @@ impl<'a> Emitter<'a> {
             clear: false,
             store_position: None,
         };
-        for d in Deferred::iter(trace.actions.as_ref()) {
+        for d in trace.deferred() {
             if !mentions(d.action, register) {
                 continue;
             }
@@ -541,9 +530,9 @@ impl<'a> Emitter<'a> {
 
     /// V8 `Trace::PerformDeferredActions`: puts the registers to pop and to clear on undo on
     /// [`Emitter::undos`], in order. Returns where they start there.
-    fn perform_deferred_actions(&mut self, trace: &Trace) -> usize {
+    fn perform_deferred_actions(&mut self, trace: &Trace<'_>) -> usize {
         let start = self.undos.len();
-        let mut affected = std::mem::take(&mut self.affected);
+        let mut affected = std::mem::replace(&mut self.affected, Vec::new_in(self.arena));
         Self::find_affected_registers(trace, &mut affected);
         // A push checks the stack limit now and then.
         let mut pushes = 0;
@@ -601,7 +590,7 @@ impl<'a> Emitter<'a> {
 
     /// V8 `Trace::Flush`: does the deferred work of `trace` (with its undo), then emits
     /// `successor` with a trivial trace.
-    fn flush(&mut self, trace: &Trace, successor: NodeId, mode: FlushMode) -> EmitResult {
+    fn flush(&mut self, trace: &Trace<'_>, successor: NodeId, mode: FlushMode) -> EmitResult {
         debug_assert!(!trace.is_trivial());
         // On success the position matters only to restart a global match.
         let update_current_position =
@@ -652,7 +641,7 @@ impl<'a> Emitter<'a> {
     // ---- the node kinds --------------------------------------------------------------------
 
     /// V8 `Node::Emit`.
-    fn emit(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         let program = self.program;
         match &program.node(id).kind {
             NodeKind::End(End::NegativeSubmatchSuccess { .. }) => {
@@ -702,7 +691,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `EndNode::Emit`.
-    fn emit_end(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit_end(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         if self.program.node(id).is_backtrack() {
             if trace.is_trivial() && !self.label_is_bound(id) {
                 // Only reached from the work list (a deep recursion).
@@ -724,7 +713,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `ActionNode::Emit`.
-    fn emit_action(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit_action(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         if let Some(special) = trace.special_loop
             && let SpecialLoopKind::ExactCounted {
                 increment_node,
@@ -748,7 +737,7 @@ impl<'a> Emitter<'a> {
         self.deeper(|e| e.emit_action_body(id, trace))
     }
 
-    fn emit_action_body(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit_action_body(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         let NodeKind::Action(a) = self.program.node(id).kind else {
             unreachable!("an action")
         };
@@ -760,8 +749,17 @@ impl<'a> Emitter<'a> {
             | Action::IncrementRegister { .. }
             | Action::SetRegisterForLoop { .. }
             | Action::ClearCaptures { .. } => {
-                let mut new_trace = trace.clone();
-                new_trace.add_action(a.action);
+                // V8 `add_action`. No trace lives longer than the call that made it, so the action needs
+                // no memory but this frame.
+                let deferred = Deferred {
+                    action: a.action,
+                    cp_offset: trace.cp_offset,
+                    next: trace.actions,
+                };
+                let mut new_trace = Trace {
+                    actions: Some(&deferred),
+                    ..trace.clone()
+                };
                 self.emit(on_success, &mut new_trace)
             }
             Action::EatsAtLeast { .. } => self.emit(on_success, trace),
@@ -852,7 +850,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `UnanchoredAdvanceNode::Emit`.
-    fn emit_unanchored_advance(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit_unanchored_advance(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         if !trace.is_trivial() {
             return self.flush(trace, id, FlushMode::Full);
         }
@@ -869,7 +867,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `BackReferenceNode::Emit`.
-    fn emit_back_reference(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit_back_reference(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         if !trace.is_trivial() {
             return self.flush(trace, id, FlushMode::Full);
         }
@@ -907,7 +905,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `AssertionNode::Emit`.
-    fn emit_assertion(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit_assertion(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         let NodeKind::Assertion(a) = self.program.node(id).kind else {
             unreachable!("an assertion")
         };
@@ -941,7 +939,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `EmitHat`: `^` with `m` (the start, or a line terminator before).
-    fn emit_hat(&mut self, on_success: NodeId, trace: &Trace) -> EmitResult {
+    fn emit_hat(&mut self, on_success: NodeId, trace: &Trace<'_>) -> EmitResult {
         // The previous character goes into the current character register.
         let mut new_trace = trace.clone();
         new_trace.invalidate_current_character();
@@ -979,7 +977,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `AssertionNode::EmitBoundaryCheck`: `\b` and `\B`.
-    fn emit_boundary_check(&mut self, id: NodeId, trace: &Trace) -> EmitResult {
+    fn emit_boundary_check(&mut self, id: NodeId, trace: &Trace<'_>) -> EmitResult {
         let program = self.program;
         let NodeKind::Assertion(a) = program.node(id).kind else {
             unreachable!("an assertion")
@@ -989,7 +987,7 @@ impl<'a> Emitter<'a> {
         let mut next_is_word_character = TriBool::Unknown;
         let eats = MAX_LOOKAHEAD_FOR_BOYER_MOORE.min(program.eats_at_least(id, not_at_start));
         if eats >= 1 {
-            let mut bm = BoyerMooreLookahead::new(eats as usize, program.one_byte());
+            let mut bm = BoyerMooreLookahead::new(eats as usize, program.one_byte(), self.arena);
             program.fill_in_bm_info(id, 0, RECURSION_BUDGET, &mut bm, not_at_start);
             if bm.at(0).is_non_word() {
                 next_is_word_character = TriBool::False;
@@ -1038,7 +1036,7 @@ impl<'a> Emitter<'a> {
     fn backtrack_if_previous(
         &mut self,
         on_success: NodeId,
-        trace: &Trace,
+        trace: &Trace<'_>,
         backtrack_if_previous: IfPrevious,
     ) -> EmitResult {
         let mut new_trace = trace.clone();
@@ -1077,7 +1075,7 @@ impl<'a> Emitter<'a> {
 
     /// V8 `TextNode::Emit`: the elements in passes (cheap checks first), each pass from right
     /// to left so one bounds check covers the node.
-    fn emit_text(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit_text(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         if self.limit_versions(id, trace)? == Limit::Done {
             return Ok(());
         }
@@ -1179,7 +1177,7 @@ impl<'a> Emitter<'a> {
         flags: Flags,
         pass: TextPass,
         preloaded: bool,
-        trace: &Trace,
+        trace: &Trace<'_>,
         first_element_checked: bool,
         checked_up_to: &mut i32,
     ) {
@@ -1288,6 +1286,7 @@ impl<'a> Emitter<'a> {
                         bounds_check,
                         preloaded,
                         known,
+                        self.arena,
                     );
                     *checked_up_to = (*checked_up_to).max(cp_offset);
                 }
@@ -1418,7 +1417,7 @@ impl Default for AssembleOptions {
     }
 }
 
-impl Program {
+impl<'a> Program<'a> {
     /// The bytecode of the program (V8 `Compiler::Assemble` with a `BytecodeGenerator`,
     /// then `GetCode`). `frequencies` drives the Boyer-Moore skip of the search loop (V8
     /// counts the sample subject; [`FrequencyCollator::default`] is V8 with no sample).
@@ -1431,8 +1430,9 @@ impl Program {
         &self,
         frequencies: &FrequencyCollator,
         options: AssembleOptions,
-    ) -> Result<Code, Error> {
-        let mut generator = BytecodeGenerator::with_node_hint(self.one_byte(), self.nodes.len());
+    ) -> Result<Code<'a>, Error> {
+        let mut generator =
+            BytecodeGenerator::with_node_hint(self.one_byte(), self.nodes.len(), self.arena);
         if let Some(by) = options.position_from_end {
             generator.set_current_position_from_end(by);
         }

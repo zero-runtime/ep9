@@ -23,6 +23,8 @@
 //! are equal. The generator checks V8's claim that [`close_over`] with [`Mode::NonUnicode`]
 //! gives the Canonicalize classes, for every BMP code unit.
 
+use std::alloc::Allocator;
+
 use crate::charset::{self, CharacterRange};
 use crate::flags::Flags;
 use crate::unicode_sets::{CASE_ORBIT, IGNORE_SET, SIMPLE_FOLDING, SUPPLEMENTARY_EQUIVALENTS};
@@ -89,35 +91,33 @@ fn for_each_equivalent(c: u32, mut f: impl FnMut(u32)) {
     }
 }
 
-/// Appends canonicalized newly-discovered equivalents of `ranges` under `mode` (when
-/// `non_unicode_bmp`, only BMP code units `0..=0xFFFF` excluding `IGNORE_SET` participate).
-fn collect_equivalents(ranges: &[CharacterRange], mode: Mode) -> Vec<CharacterRange> {
-    let mut added = Vec::new();
-    for &r in ranges {
+/// Adds the equivalents of the canonical list `ranges` under `mode` that are not in it, as single
+/// characters behind it: in the list itself, so an arena has no second list to throw away.
+/// With [`Mode::NonUnicode`] only the BMP code units outside of `IGNORE_SET` take part.
+fn append_equivalents<A: Allocator>(ranges: &mut Vec<CharacterRange, A>, mode: Mode) {
+    debug_assert!(charset::is_canonical(ranges));
+    let ignored = |c| mode == Mode::NonUnicode && (c > 0xffff || in_table(IGNORE_SET, c));
+    let old = ranges.len();
+    for i in 0..old {
+        let r = ranges[i];
         if mode == Mode::NonUnicode && r.from() > 0xffff {
             break;
         }
-        let to = if mode == Mode::NonUnicode {
-            r.to().min(0xffff)
-        } else {
-            r.to()
-        };
         let start = CASE_ORBIT.partition_point(|&(c, _)| c < r.from());
-        for &(c, _) in CASE_ORBIT[start..].iter().take_while(|&&(c, _)| c <= to) {
-            if mode == Mode::NonUnicode && in_table(IGNORE_SET, c) {
+        for &(c, _) in CASE_ORBIT[start..]
+            .iter()
+            .take_while(|&&(c, _)| c <= r.to())
+        {
+            if ignored(c) {
                 continue;
             }
             for_each_equivalent(c, |e| {
-                if mode == Mode::NonUnicode && (e > 0xffff || in_table(IGNORE_SET, e)) {
-                    return;
-                }
-                if !r.contains(e) && !charset::contains(ranges, e) {
-                    added.push(CharacterRange::singleton(e));
+                if !ignored(e) && !r.contains(e) && !charset::contains(&ranges[..old], e) {
+                    ranges.push(CharacterRange::singleton(e));
                 }
             });
         }
     }
-    added
 }
 
 /// V8 `CaseFolding::CloseOver`: closes a canonical list under case equivalence and keeps its
@@ -125,35 +125,25 @@ fn collect_equivalents(ranges: &[CharacterRange], mode: Mode) -> Vec<CharacterRa
 /// and the IgnoreSet members neither add nor get equivalents (V8 has three arms for this;
 /// they give `set | (closure(set - IgnoreSet) - IgnoreSet - supplementary)`, the one form
 /// here).
-pub fn close_over(ranges: &mut Vec<CharacterRange>, mode: Mode) {
+pub fn close_over<A: Allocator>(ranges: &mut Vec<CharacterRange, A>, mode: Mode) {
     debug_assert!(charset::is_canonical(ranges));
     if mode == Mode::NonUnicode {
         debug_assert!(ranges.last().is_none_or(|r| r.to() <= 0xffff));
     }
-    let added = collect_equivalents(ranges, mode);
-    if !added.is_empty() {
-        ranges.extend(added);
+    let old = ranges.len();
+    append_equivalents(ranges, mode);
+    if ranges.len() > old {
         charset::canonicalize(ranges);
     }
-}
-
-/// Collects the non-Unicode (`i` without `u`) case equivalents of BMP code units in `ranges`
-/// that are not already in `ranges` (unsorted singletons).
-pub(crate) fn collect_non_unicode_equivalents(ranges: &[CharacterRange]) -> Vec<CharacterRange> {
-    debug_assert!(charset::is_canonical(ranges));
-    collect_equivalents(ranges, Mode::NonUnicode)
 }
 
 /// Appends the canonicalized non-Unicode (`i` without `u`) case equivalents of BMP code units
 /// in `ranges` that are not already in `ranges` (leaving the original prefix of `ranges`
 /// intact, as [`charset::add_case_equivalents`] expects).
-pub(crate) fn append_non_unicode_equivalents(ranges: &mut Vec<CharacterRange>) {
-    debug_assert!(charset::is_canonical(ranges));
-    let mut added = collect_equivalents(ranges, Mode::NonUnicode);
-    if !added.is_empty() {
-        charset::canonicalize(&mut added);
-        ranges.extend(added);
-    }
+pub(crate) fn append_non_unicode_equivalents<A: Allocator>(ranges: &mut Vec<CharacterRange, A>) {
+    let old = ranges.len();
+    append_equivalents(ranges, Mode::NonUnicode);
+    charset::canonicalize_from(ranges, old);
 }
 
 /// V8 `TextBuilder::NeedsDesugaringForIgnoreCase`: with `u` or `v` and `i`, a supplementary
@@ -231,25 +221,24 @@ pub(crate) fn letters(c: u16, unicode: bool, one_byte_subject: bool) -> Letters 
 }
 
 fn letters_in_tables(c: u16, unicode: bool, one_byte_subject: bool) -> Letters {
-    let mut set = vec![CharacterRange::singleton(u32::from(c))];
-    close_over(
-        &mut set,
-        if unicode {
-            Mode::Unicode
-        } else {
-            Mode::NonUnicode
-        },
-    );
+    // `close_over` of the one character, with no list.
     let mut out = Letters::default();
-    for r in set {
-        for cu in r.from()..=r.to() {
-            if one_byte_subject && cu > 0xff {
-                continue;
-            }
-            if let Ok(u) = u16::try_from(cu) {
-                out.push(u);
-            }
+    let mut add = |cu: u32| {
+        if let Ok(u) = u16::try_from(cu)
+            && !(one_byte_subject && u > 0xff)
+        {
+            out.push(u);
         }
+    };
+    add(u32::from(c));
+    let ignored = |cu: u32| !unicode && in_table(IGNORE_SET, cu);
+    if !ignored(u32::from(c)) {
+        for_each_equivalent(u32::from(c), |e| {
+            if !ignored(e) {
+                add(e);
+            }
+        });
     }
+    out.units[..usize::from(out.len)].sort_unstable();
     out
 }

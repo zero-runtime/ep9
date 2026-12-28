@@ -19,7 +19,6 @@
 //! choice a|b     the merge of both: mask fd value 60 (not perfect)
 //! ```
 
-use crate::charset;
 use crate::special_case::{self, Letters};
 
 use super::Program;
@@ -221,7 +220,7 @@ fn smear_bits_right(mut v: u32) -> u32 {
     v
 }
 
-impl Program {
+impl Program<'_> {
     /// V8 `TextNode::GetCaseIndependentLetters` for the node flags `flags`.
     pub(crate) fn case_independent_letters(&self, c: u16, flags: crate::Flags) -> Letters {
         special_case::letters(c, flags.either_unicode(), self.one_byte())
@@ -353,7 +352,7 @@ impl Program {
         debug_assert!(filled_in < details.characters());
         let characters = details.characters();
         let char_mask = char_mask(self.one_byte());
-        for elm in &t.elements {
+        for elm in t.elements {
             match &elm.kind {
                 TextElementKind::Atom(quarks) => {
                     for &c in quarks.iter().take(characters) {
@@ -408,7 +407,7 @@ impl Program {
                 }
                 TextElementKind::Class(cr) => {
                     // Canonical ranges: the perfect test below sums their sizes.
-                    let ranges = charset::canonical(&cr.ranges);
+                    let ranges = cr.ranges;
                     let pos = details.position_mut(filled_in);
                     if cr.negated || ranges.is_empty() {
                         // No useful mask for a negated class (or an empty one).

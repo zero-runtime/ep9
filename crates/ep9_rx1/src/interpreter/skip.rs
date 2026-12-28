@@ -119,6 +119,10 @@ pub(crate) fn mark(code: &mut Ops, backs: &[u32]) {
                 }
             },
         };
+        if code.skips.is_empty() {
+            // One block for most programs: they have few loops, and most of them get here.
+            code.skips.reserve_exact(backs.len());
+        }
         code.skips.push(Skip {
             op,
             at,
@@ -126,6 +130,8 @@ pub(crate) fn mark(code: &mut Ops, backs: &[u32]) {
             sets: OnceCell::new(),
         });
     }
+    // It stays with the program, as the other lists.
+    code.skips.shrink_to_fit();
 }
 
 impl Skip {

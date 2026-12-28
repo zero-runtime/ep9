@@ -20,11 +20,14 @@
 //! node that is still being analyzed when a loop returns to it. Here an explicit stack runs
 //! the same visits in the same order, so a deep graph cannot overflow the native stack.
 
+use ep9_mem::{AVec, Arena};
+
 use crate::charset::{self, CharacterRange};
+use crate::memory;
 
 use super::node::{
     Action, AssertionKind, CONTINUE_INDEX, ChoiceKind, EatsAtLeastInfo, LOOKAROUND_INDEX, Node,
-    NodeId, NodeKind, TextElementKind,
+    NodeId, NodeKind, TextElement, TextElementKind,
 };
 
 /// The half-open pair tables of `regexp-compiler.h` that `ClassRanges::is_standard`
@@ -70,29 +73,28 @@ pub(crate) fn compare_inverse_ranges(ranges: &[CharacterRange], table: &[u32]) -
 
 /// V8 `ClassRanges::is_standard` (not negated, and a standard set or equal to one of the
 /// tables, plus `\d`/`\D` and the full BMP/Unicode everything range).
-fn is_standard(class: &super::node::ClassNode) -> bool {
+fn is_standard(class: &super::node::ClassNode<'_>) -> bool {
     if class.negated {
         return false;
     }
     if class.standard.is_some() {
         return true;
     }
-    let check = |ranges: &[CharacterRange]| {
-        (ranges.len() == 1 && ranges[0].is_everything(charset::MAX_UTF16_CODE_UNIT))
-            || compare_ranges(ranges, DIGIT_RANGES)
-            || compare_inverse_ranges(ranges, DIGIT_RANGES)
-            || compare_ranges(ranges, SPACE_RANGES)
-            || compare_inverse_ranges(ranges, SPACE_RANGES)
-            || compare_inverse_ranges(ranges, LINE_TERMINATOR_RANGES)
-            || compare_ranges(ranges, LINE_TERMINATOR_RANGES)
-            || compare_ranges(ranges, WORD_RANGES)
-            || compare_inverse_ranges(ranges, WORD_RANGES)
-    };
-    check(&charset::canonical(&class.ranges))
+    let ranges = class.ranges;
+    (ranges.len() == 1 && ranges[0].is_everything(charset::MAX_UTF16_CODE_UNIT))
+        || compare_ranges(ranges, DIGIT_RANGES)
+        || compare_inverse_ranges(ranges, DIGIT_RANGES)
+        || compare_ranges(ranges, SPACE_RANGES)
+        || compare_inverse_ranges(ranges, SPACE_RANGES)
+        || compare_inverse_ranges(ranges, LINE_TERMINATOR_RANGES)
+        || compare_ranges(ranges, LINE_TERMINATOR_RANGES)
+        || compare_ranges(ranges, WORD_RANGES)
+        || compare_inverse_ranges(ranges, WORD_RANGES)
 }
 
-/// V8 `TextNode::MakeCaseIndependent`.
-fn make_case_independent(node: &mut Node, one_byte: bool) {
+/// V8 `TextNode::MakeCaseIndependent`. The elements with the case equivalents are new ones: only a
+/// text with a class that is not a standard one needs them.
+fn make_case_independent<'a>(node: &mut Node<'a>, one_byte: bool, arena: &'a Arena) {
     let flags = node.flags;
     if !flags.ignore_case() || flags.either_unicode() {
         return;
@@ -100,31 +102,28 @@ fn make_case_independent(node: &mut Node, one_byte: bool) {
     let NodeKind::Text(t) = &mut node.kind else {
         return;
     };
-    for elm in &mut t.elements {
-        if let TextElementKind::Class(c) = &mut elm.kind {
-            // The standard classes are the same under i, and it is slower to not know it.
-            if is_standard(c) {
-                continue;
-            }
-            if one_byte {
-                charset::add_case_equivalents_one_byte(&mut c.ranges);
-            } else {
-                charset::add_case_equivalents(&mut c.ranges, false);
-            }
-        }
-    }
-}
-
-/// V8 `TextNode::CalculateOffsets`.
-fn calculate_offsets(node: &mut Node) {
-    let NodeKind::Text(t) = &mut node.kind else {
+    // The standard classes are the same under i, and it is slower to not know it.
+    let changes =
+        |elm: &TextElement<'_>| matches!(&elm.kind, TextElementKind::Class(c) if !is_standard(c));
+    if !t.elements.iter().any(changes) {
         return;
-    };
-    let mut cp_offset = 0;
-    for elm in &mut t.elements {
-        elm.cp_offset = cp_offset;
-        cp_offset += elm.kind.length();
     }
+    let elements = memory::copy(arena, t.elements);
+    for elm in elements.iter_mut().filter(|elm| changes(elm)) {
+        let TextElementKind::Class(c) = &mut elm.kind else {
+            continue;
+        };
+        let mut ranges = Vec::with_capacity_in(2 * c.ranges.len() + 2, arena);
+        ranges.extend_from_slice(c.ranges);
+        if one_byte {
+            charset::add_case_equivalents_one_byte(&mut ranges);
+        } else {
+            charset::add_case_equivalents(&mut ranges, false);
+        }
+        charset::canonicalize(&mut ranges);
+        c.ranges = memory::done(ranges);
+    }
+    t.elements = elements;
 }
 
 /// One step of the visit of a node (the points of V8's `Visit*` between its calls of
@@ -149,7 +148,7 @@ enum Step {
     Done(NodeId),
 }
 
-fn eats(nodes: &[Node], id: NodeId) -> EatsAtLeastInfo {
+fn eats(nodes: &[Node<'_>], id: NodeId) -> EatsAtLeastInfo {
     nodes[id.index()].eats
 }
 
@@ -158,8 +157,9 @@ fn sat(v: u32) -> u8 {
 }
 
 /// V8 `AnalyzeRegExp`.
-pub(crate) fn analyze(nodes: &mut [Node], start: NodeId, one_byte: bool) {
-    let mut stack = vec![Step::Ensure(start)];
+pub(crate) fn analyze<'a>(nodes: &mut [Node<'a>], start: NodeId, one_byte: bool, arena: &'a Arena) {
+    let mut stack = Vec::with_capacity_in(32, arena);
+    stack.push(Step::Ensure(start));
     while let Some(step) = stack.pop() {
         match step {
             Step::Ensure(id) => {
@@ -221,14 +221,14 @@ pub(crate) fn analyze(nodes: &mut [Node], start: NodeId, one_byte: bool) {
     }
 }
 
-fn alternative(nodes: &[Node], id: NodeId, i: usize) -> NodeId {
+fn alternative(nodes: &[Node<'_>], id: NodeId, i: usize) -> NodeId {
     match &nodes[id.index()].kind {
         NodeKind::Choice(c) => c.alternatives[i].node,
         _ => unreachable!("a choice"),
     }
 }
 
-fn loop_parts(nodes: &[Node], id: NodeId) -> (NodeId, NodeId, bool) {
+fn loop_parts(nodes: &[Node<'_>], id: NodeId) -> (NodeId, NodeId, bool) {
     match &nodes[id.index()].kind {
         NodeKind::Choice(c) => match c.kind {
             ChoiceKind::Loop(l) => (
@@ -244,12 +244,12 @@ fn loop_parts(nodes: &[Node], id: NodeId) -> (NodeId, NodeId, bool) {
 
 /// The first part of V8's `Visit*`: the work before the first `EnsureAnalyzed` of a
 /// successor, and that `EnsureAnalyzed`.
-fn enter(nodes: &mut [Node], id: NodeId, one_byte: bool, stack: &mut Vec<Step>) {
+fn enter<'a>(nodes: &mut [Node<'a>], id: NodeId, one_byte: bool, stack: &mut AVec<'a, Step>) {
     let node = &mut nodes[id.index()];
     match &node.kind {
         NodeKind::End(_) => {}
         NodeKind::Text(_) => {
-            make_case_independent(node, one_byte);
+            make_case_independent(node, one_byte, stack.allocator());
             let next = node.on_success().expect("a successor");
             stack.push(Step::AfterSuccessor(id));
             stack.push(Step::Ensure(next));
@@ -285,17 +285,13 @@ fn enter(nodes: &mut [Node], id: NodeId, one_byte: bool, stack: &mut Vec<Step>) 
 }
 
 /// The propagators of a sequence node, after its successor is analyzed.
-fn after_successor(nodes: &mut [Node], id: NodeId) {
+fn after_successor(nodes: &mut [Node<'_>], id: NodeId) {
     let next = nodes[id.index()].on_success().expect("a successor");
     let next_info = nodes[next.index()].info;
     let next_eats = eats(nodes, next);
     let node = &mut nodes[id.index()];
     match &node.kind {
-        NodeKind::Text(_) => {
-            calculate_offsets(node);
-            let NodeKind::Text(t) = &node.kind else {
-                unreachable!()
-            };
+        NodeKind::Text(t) => {
             // AssertionPropagator::VisitText does nothing. The eats-at-least value is not
             // used when reading backward. After the text the position is not at the start.
             if !t.read_backward {
@@ -349,14 +345,14 @@ fn after_successor(nodes: &mut [Node], id: NodeId) {
 }
 
 /// `AssertionPropagator::VisitChoice` for alternative `i`.
-fn visit_choice_info(nodes: &mut [Node], id: NodeId, i: usize) {
+fn visit_choice_info(nodes: &mut [Node<'_>], id: NodeId, i: usize) {
     let alt = alternative(nodes, id, i);
     let following = nodes[alt.index()].info;
     nodes[id.index()].info.add_from_following(following);
 }
 
 /// Both propagators' `VisitChoice` for alternative `i` of a plain choice.
-fn visit_choice(nodes: &mut [Node], id: NodeId, i: usize) {
+fn visit_choice(nodes: &mut [Node<'_>], id: NodeId, i: usize) {
     visit_choice_info(nodes, id, i);
     let alt = alternative(nodes, id, i);
     // The shortest match of a choice is the shortest of its alternatives.

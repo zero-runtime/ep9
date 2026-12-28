@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft (2026-12-27; lane mem-pool: the crate, the pool, the parser arenas). Accept is planned with the lane that moves the unit tables |
+| Status | Draft (2026-12-27; lane mem-pool: the crate, the pool, the parser arenas; lane mem-regexp: the compile of a RegExp). Accept is planned with the lane that moves the unit tables |
 | Fix by | The Accept: when the tables of a unit live in `Kept` blocks (lane mem-units) |
 | Freeze point | None yet; the Accept names one |
 | Origin | The owner's order of 2026-12-27: an allocator of our own around the allocator API of Rust, not tuning for glibc or Windows |
@@ -65,18 +65,26 @@
    an answer the next `trim_idle` leaves the heap alone, unless the heap is due by then (H20:113: else the call is a full GC).
 6. **What a host sees and sets** (H40, HH-15): `ep9_mem::{stats, limits, set_limits, trim}` and `Isolate::off_heap_bytes`. A host with a good
    allocator of its own sets `Source::Host`: each block is then one block of its allocator and nothing is kept here.
+7. **The parse and the compile of a RegExp take one `Arena` per thread** (`ep9_rx1`, `memory.rs`). It is empty after each job, and its first
+   64 KiB stay with the thread. A `Regex` keeps its source and its program in blocks of their exact size, not its tree: the first exec of
+   each subject form parses the source again, as V8 does. A new chunk of an arena has a quarter of the bytes in use, 64 KiB to 1 MiB, and a
+   block above 4 KiB is a block of its own, so a list that grows leaves no old copies behind. The arena uses `Arena::no_host_limit`: its
+   kept first 64 KiB chunk and any block allocated while `max_bytes` is set (or if lowered mid-compile) come from the global allocator
+   (`Outside::NoLimit`: `Stats::in_use` shows them, and they do not count for `max_bytes`), because JS picks the size of a pattern and a
+   compile has no error for "no memory".
 
 ## Rules
 
 | Rule | Check | From |
 |---|---|---|
 | No method of an allocator panics, unwinds or runs a GC. No memory is an `Err`; `Vec::push` then ends the process, as with malloc | `ep9_mem` tests (sizes of 2^26 to 2^62 against malloc, a system that gives nothing); reviews | the crate |
-| A size that JS controls goes through `try_reserve` and gives the error of its caller | the test of each caller (long texts, the job queue, RegExp) | each lane |
+| A size that JS controls goes through `try_reserve` and gives the error of its caller | the test of each caller (long texts, the job queue) | each lane |
 | No library crate sets a global allocator | dep-guards 38 | the crate |
 | No library crate sets an option of malloc | review; the one call that is left (`mallopt` at the first Worker) goes with the lane mem-vm | mem-vm |
 | `Kept` holds only what dies with its unit or its isolate | review | mem-units |
 | The owner of memory reports it to the GC, never an allocator | review | the crate |
 | `Limits::max_bytes` ends no parse: what is above it comes from the global allocator | `crates/ep9_frontend/tests/pool.rs` (limits of 0 and 3 MiB), `the_maximum` in `ep9_mem` | mem-pool |
+| `Limits::max_bytes` ends no compile of a RegExp, even if lowered mid-compile, and idle RegExp arenas consume none of that budget | `crates/ep9_rx1/tests/limit.rs`, `crates/ep9_mem/tests/no_host_limit.rs` | mem-regexp |
 | A block has one owner at a time; no cell of the heap holds the address of a block but as an `ExternalRef` (H25) | review; the model test for the first half | the crate |
 | The sizes, the keep limit and the ways back are tuning: a change needs a new table, no rewrite | the kit of the lane | mem-pool |
 
@@ -84,7 +92,7 @@ What finds a block that is used after it went back:
 
 | Build | What it does |
 |---|---|
-| debug | a freed block has no access and waits in a line of 64; a unit with no access lies behind each block below 2 MiB; freed small bytes are 0xDD |
+| debug | a freed block has no access and waits in a line of 64; a unit with no access lies behind each block below 2 MiB; freed small bytes are 0xDD, but nothing shows the use of a block of 4 to 64 KiB of an arena, which malloc has |
 | Miri, or the feature `check` (ASan, fuzzing) | each block of each type is one block of the global allocator |
 | release | a free of something that is no block in use ends the process |
 
@@ -97,8 +105,13 @@ What finds a block that is used after it went back:
   400,000 objects 69 in place of 62: there is no second GC before the peak. With 800,000 it is 110 in place of 116. The last huge page of a block is there as a whole, up to 6 MB for one text: a peak
   of 49 MB in place of 43 for one module of 700 KB, 77 in place of 72 for 1.2 MB, 3% for the eval of 3 MB. From 256 KiB on (not 512) a
   module of 300 KB would take 26 MB in place of 21. A process with a good allocator of its own holds two pools until it sets `Source::Host`.
+- **RegExp.** Each thread that made one keeps 64 KiB. For a pattern that needs 1 MiB or more, a compile asks for 0.99 to 1.08 of the
+  memory of before (medians) and for 9 of 10 patterns at most 1.26; 120 of 3,979 random patterns are above 1.3, the worst 1.68. Below 1 MiB the
+  worst is 2.36. On top come the free blocks of the pool: 21 very large patterns, each in a process of its own, have a median peak of 1.20,
+  and 9 are above 1.3 (one 16 to 37 MB, one 59 to 96 MB). With the arena always on malloc the median is 1.02, but the time is 1.4 to 1.5 of before
+  in place of 1.05 to 1.08.
 - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay on the global allocator.
-- **Follow-ups.** mem-text (JSON texts), mem-regexp, mem-vm (tables of the GC), mem-units and mem-compile (tables of a unit and of a compile;
+- **Follow-ups.** mem-text (JSON texts), mem-vm (tables of the GC), mem-units and mem-compile (tables of a unit and of a compile;
   the kept buffers of the front end go then).
 
 ## Evidence
@@ -182,3 +195,4 @@ with (X) Xeon 6973P-C; arm64 = Neoverse-N2. Windows and macOS ran with the trim 
 |---|---|---|---|
 | 2026-12-27 | draft | First text, with the crate `ep9_mem` and the parser arenas on it | the builder of the lane mem-pool (Claude, Opus) |
 | 2026-12-28 | draft | After the second reading: keep limit 32 MiB (was 16), a trim at each GC (was: a major one), `max_bytes` ends no parse, 6 repairs with a test each. New numbers on the parent with oxc 0.164.0 | the fix step of the lane mem-pool (Claude, Opus) |
+| 2026-12-28 | draft | The compile of a RegExp takes one arena per thread (decision 7), with its price and one rule more for `max_bytes`; the row about `try_reserve` does not name RegExp any more: a compile never had an error for "no memory" | the fix step of the lane mem-regexp (Claude, Opus) |

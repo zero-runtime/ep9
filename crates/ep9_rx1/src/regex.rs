@@ -13,10 +13,12 @@
 //! ```text
 //! Regex::new   parse -> O(1) conservative register bound; eager two-byte node compile
 //!                only if the bound can reach MAX_REGISTER (TooLarge shows here);
-//!                the Regex keeps only the parse
+//!                the Regex keeps the source, not the tree: that is in the arena of the
+//!                thread (memory.rs), as all that a compile makes
 //! exec         start > length                 -> NoMatch
 //!              plain text (atom.rs)           -> a text search, no code
-//!              first exec of this form        -> compile (this form) and assemble:
+//!              first exec of this form        -> parse again (as V8), compile (this form) and
+//!                assemble:
 //!                the subject is the frequency sample (128 units from the middle),
 //!                position_from_end from the tree, peephole on, debug verify; kept per form
 //!                (an error too: TooLarge at every exec, as V8)
@@ -30,7 +32,9 @@
 
 use std::cell::{Cell, OnceCell};
 
-use crate::atom::Atom;
+use ep9_mem::Arena;
+
+use crate::atom::{self, Atom};
 #[cfg(test)]
 use crate::bytecode::Code;
 use crate::compiler::{
@@ -42,6 +46,7 @@ use crate::interpreter::decode::{Ops, decode};
 use crate::interpreter::fused::{EXECS_PER_POLL, Hot, UNITS_PER_EXEC, hot_after, pays};
 use crate::interpreter::native::{NoSeat, Seat};
 use crate::interpreter::{self, BacktrackStack, KEEP_BYTES, Limits, Outcome};
+use crate::memory::with_arena;
 use crate::parser::Pattern;
 
 /// A subject in one of the VM's two string forms. Indices are code units.
@@ -115,7 +120,7 @@ impl Scratch {
 struct Built {
     /// The bytecode, which the tests look at.
     #[cfg(test)]
-    code: Code,
+    code: Code<'static>,
     /// The decoded form of the bytecode: what runs.
     ops: Ops,
     /// The one-byte filters (V8 `ComputeQuickCheckFilters`; empty for two-byte code).
@@ -225,14 +230,48 @@ impl Built {
 const ONE_BYTE: usize = 0;
 const TWO_BYTE: usize = 1;
 
-/// A compiled pattern (V8 `IrRegExpData`): the parse, and the code of each subject form,
-/// made at the first exec of that form. No node graph is kept: most subjects are Latin-1,
-/// so a kept two-byte graph would mostly be dead memory.
+/// The source of a pattern, in one block.
+#[derive(Debug)]
+enum Source {
+    /// Each unit is at most U+00FF.
+    Latin1(Box<[u8]>),
+    Utf16(Box<[u16]>),
+}
+
+impl Source {
+    fn of(units: &[u16]) -> Source {
+        match atom::latin1(units) {
+            Some(units) => Source::Latin1(units),
+            None => Source::Utf16(units.into()),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Source::Latin1(units) => units.len(),
+            Source::Utf16(units) => units.len(),
+        }
+    }
+
+    fn parse<'a>(&self, flags: Flags, arena: &'a Arena) -> Result<Pattern<'a>, Error> {
+        match self {
+            Source::Latin1(units) => crate::parse_latin1(units, flags, arena),
+            Source::Utf16(units) => crate::parse(units, flags, arena),
+        }
+        .map_err(|e| e.error)
+    }
+}
+
+/// A compiled pattern (V8 `IrRegExpData`): the source, and the code of each subject form,
+/// made at the first exec of that form. No tree and no node graph is kept: most subjects are
+/// Latin-1, so both would mostly be dead memory.
 #[derive(Debug)]
 pub struct Regex {
-    pattern: Pattern,
+    source: Source,
     flags: Flags,
-    source_length: usize,
+    capture_count: u32,
+    /// Each named group as (name, index), sorted by name, then by index.
+    named_captures: Vec<(Vec<u16>, u32)>,
     /// The text of a pattern of plain text: it runs with no code.
     atom: Option<Atom>,
     /// `[one-byte, two-byte]`.
@@ -250,19 +289,26 @@ impl Regex {
     /// The parse error, or [`Error::TooLarge`]. The VM's message is
     /// `Invalid regular expression: /<source>/<flags>: ` and [`Error::text`].
     pub fn new(source: &[u16], flags: Flags) -> Result<Regex, Error> {
-        let pattern = crate::parse(source, flags).map_err(|e| e.error)?;
-        if crate::compiler::may_exceed_max_registers(&pattern, source.len()) {
-            compile(
-                &pattern,
-                flags,
-                CompileOptions::for_source(false, source.len()),
-            )?;
-        }
-        Ok(Regex {
-            atom: Atom::of(&pattern, flags),
-            pattern,
+        let source = Source::of(source);
+        with_arena(|arena| {
+            let pattern = source.parse(flags, arena)?;
+            if crate::compiler::may_exceed_max_registers(&pattern, source.len(), arena) {
+                let options = CompileOptions::for_source(false, source.len());
+                compile(&pattern, flags, options, arena)?;
+            }
+            let named = pattern.named_captures.iter();
+            Ok((
+                Atom::of(&pattern, flags),
+                pattern.capture_count,
+                named.map(|&(name, i)| (name.to_vec(), i)).collect(),
+            ))
+        })
+        .map(|(atom, capture_count, named_captures)| Regex {
+            source,
             flags,
-            source_length: source.len(),
+            capture_count,
+            named_captures,
+            atom,
             code: [OnceCell::new(), OnceCell::new()],
         })
     }
@@ -280,13 +326,13 @@ impl Regex {
     /// The number of capturing groups (capture 0 not counted).
     #[must_use]
     pub fn capture_count(&self) -> usize {
-        self.pattern.capture_count as usize
+        self.capture_count as usize
     }
 
     /// Each named group as (name, index), sorted by name, then by index.
     #[must_use]
     pub fn named_captures(&self) -> &[(Vec<u16>, u32)] {
-        &self.pattern.named_captures
+        &self.named_captures
     }
 
     /// The flags.
@@ -309,7 +355,7 @@ impl Regex {
 
     /// The code of one form, if made and valid.
     #[cfg(test)]
-    pub(crate) fn code(&self, one_byte: bool) -> Option<&Code> {
+    pub(crate) fn code(&self, one_byte: bool) -> Option<&Code<'static>> {
         match self.code[if one_byte { ONE_BYTE } else { TWO_BYTE }].get() {
             Some(Ok(built)) => Some(&built.code),
             _ => None,
@@ -481,12 +527,14 @@ impl Regex {
     /// The code of `subject`'s form (V8 `RegExpImpl::Compile` with the subject as the
     /// sample, then `Assemble` with a `BytecodeGenerator`).
     fn build(&self, subject: Subject<'_>) -> Result<Built, Error> {
+        with_arena(|arena| self.build_in(arena, subject))
+    }
+
+    fn build_in(&self, arena: &Arena, subject: Subject<'_>) -> Result<Built, Error> {
         let one_byte = subject.form() == ONE_BYTE;
-        let program = compile(
-            &self.pattern,
-            self.flags,
-            CompileOptions::for_source(one_byte, self.source_length),
-        )?;
+        let pattern = self.source.parse(self.flags, arena)?;
+        let options = CompileOptions::for_source(one_byte, self.source.len());
+        let program = compile(&pattern, self.flags, options, arena)?;
         let frequencies = match subject {
             Subject::Latin1(units) => FrequencyCollator::from_latin1(units),
             Subject::Utf16(units) => FrequencyCollator::from_subject(units),
@@ -507,13 +555,11 @@ impl Regex {
         } else {
             QuickCheckFilters::default()
         };
-        let mut ops = decode(&code);
+        let mut ops = decode(&code, arena);
         ops.searches = program.has_search_prefix() && program.position_from_end().is_none();
-        // They stay as long as the pattern.
-        ops.steps.shrink_to_fit();
         Ok(Built {
             #[cfg(test)]
-            code,
+            code: code.into_owned(),
             ops,
             filters,
             heat: Cell::new(0),

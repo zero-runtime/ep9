@@ -15,7 +15,11 @@
 //! cannot read gives up the whole set (`None`), never an empty part, which would read as
 //! "matches nothing" and reject real matches.
 
+use ep9_mem::AVec;
+
 use crate::charset::{self, CharacterRange};
+
+use crate::memory;
 
 use super::Program;
 use super::node::{Action, ChoiceKind, End, NodeId, NodeKind, TextElementKind};
@@ -39,13 +43,13 @@ pub struct QuickCheckFilters {
     pub reject_bitset: Option<[u32; 8]>,
 }
 
-struct Builder<'a> {
-    program: &'a Program,
-    out: Vec<CharacterRange>,
+struct Builder<'p, 'a> {
+    program: &'p Program<'a>,
+    out: AVec<'a, CharacterRange>,
     budget: i32,
 }
 
-impl Builder<'_> {
+impl Builder<'_, '_> {
     fn add_node(&mut self, id: NodeId, depth: u32) -> bool {
         if depth > MAX_RECURSION {
             return false;
@@ -107,7 +111,7 @@ impl Builder<'_> {
                         // The analysis added the case equivalents: the ranges are complete.
                         if cr.negated {
                             self.out
-                                .extend(charset::negate(&charset::canonical(&cr.ranges)));
+                                .extend_from_slice(&charset::negate_in(cr.ranges, program.arena));
                         } else {
                             self.out.extend(cr.ranges.iter().copied());
                         }
@@ -145,21 +149,21 @@ impl Builder<'_> {
     }
 }
 
-impl Program {
+impl<'a> Program<'a> {
     /// V8 `ComputeFirstCharacterSet`: the canonical set of the characters that can start a
     /// match at `id`, or `None` when it is not known.
     #[must_use]
-    pub fn first_character_set(&self, id: NodeId) -> Option<Vec<CharacterRange>> {
+    pub fn first_character_set(&self, id: NodeId) -> Option<&'a [CharacterRange]> {
         let mut b = Builder {
             program: self,
-            out: Vec::new(),
+            out: Vec::new_in(self.arena),
             budget: BUDGET,
         };
         if !b.add_node(id, 0) {
             return None;
         }
         charset::canonicalize(&mut b.out);
-        Some(b.out)
+        Some(memory::done(b.out))
     }
 
     /// V8 `Compiler::ComputeQuickCheckFilters` for this program: only a one-byte program of a
@@ -188,7 +192,7 @@ impl Program {
         // The inverse of the set: the matcher rejects on a set bit.
         if let Some(first_set) = self.first_character_set(start) {
             let mut accept = [0u32; 8];
-            for range in &first_set {
+            for range in first_set {
                 let to = range.to().min(QUICK_CHECK_BITSET_CHARS - 1);
                 for c in range.from()..=to {
                     accept[(c / 32) as usize] |= 1 << (c % 32);

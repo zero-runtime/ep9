@@ -23,17 +23,20 @@
 //! Each jump operand is in the writer's jump-edge list `(operand position, target)`, which
 //! the peephole pass sorts and reads on demand.
 
+use ep9_mem::{AVec, Arena};
+
 use super::{Bytecode, Code, OperandType, StackCheck, StandardCharacterSet, TABLE_SIZE};
 use crate::charset::CharacterRange;
 use crate::macro_assembler::{Label, MacroAssembler, Target};
+use crate::memory;
 
 /// V8 `BytecodeWriter`: the bytes and the jump edges.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct BytecodeWriter {
-    pub(crate) buffer: Vec<u8>,
+#[derive(Clone, Debug)]
+pub(crate) struct BytecodeWriter<'a> {
+    pub(crate) buffer: AVec<'a, u8>,
     /// Jump operand `(source_offset, target_offset)` pairs (sorted by source offset before
     /// the peephole pass queries ranges).
-    pub(crate) jump_edges: Vec<(usize, usize)>,
+    pub(crate) jump_edges: AVec<'a, (usize, usize)>,
     /// True if any `AdvanceCpAndGoto` bytecode was emitted (every standard peephole sequence
     /// contains one, so `false` lets the peephole pass skip scanning in O(1)).
     pub(crate) has_advance_cp_and_goto: bool,
@@ -45,12 +48,16 @@ pub(crate) struct BytecodeWriter {
     jump_edges_unsorted: bool,
 }
 
-impl BytecodeWriter {
+impl<'a> BytecodeWriter<'a> {
     /// Creates an empty writer with pre-allocated byte and jump-edge capacities.
-    pub(crate) fn with_capacity(bytes: usize, edges: usize) -> BytecodeWriter {
+    pub(crate) fn with_capacity(
+        bytes: usize,
+        edges: usize,
+        arena: &'a Arena,
+    ) -> BytecodeWriter<'a> {
         BytecodeWriter {
-            buffer: Vec::with_capacity(bytes),
-            jump_edges: Vec::with_capacity(edges),
+            buffer: Vec::with_capacity_in(bytes, arena),
+            jump_edges: Vec::with_capacity_in(edges, arena),
             has_advance_cp_and_goto: false,
             #[cfg(debug_assertions)]
             max_jump_source: None,
@@ -146,7 +153,7 @@ impl BytecodeWriter {
 
     /// V8 `EmitRawBytecodeStream(src_writer, ..)`: copies whole bytecodes and the jump edges
     /// that start in them (the targets stay old offsets; the caller fixes them).
-    pub(crate) fn emit_raw(&mut self, src: &BytecodeWriter, src_offset: usize, length: usize) {
+    pub(crate) fn emit_raw(&mut self, src: &BytecodeWriter<'_>, src_offset: usize, length: usize) {
         let start = self.pc();
         debug_assert!(length.is_multiple_of(super::BYTECODE_ALIGNMENT));
         self.buffer
@@ -187,9 +194,9 @@ enum Arg<'a> {
 
 /// V8 `BytecodeGenerator`: the macro assembler that writes RX1 bytecode.
 #[derive(Clone, Debug)]
-pub struct BytecodeGenerator {
-    writer: BytecodeWriter,
-    labels: Vec<LabelState>,
+pub struct BytecodeGenerator<'a> {
+    writer: BytecodeWriter<'a>,
+    labels: AVec<'a, LabelState>,
     /// Where a jump to `None` goes: a `Backtrack` at the end (V8 `backtrack_`).
     backtrack: Label,
     one_byte: bool,
@@ -198,20 +205,24 @@ pub struct BytecodeGenerator {
     advance_current: Option<(usize, i32, usize)>,
 }
 
-impl BytecodeGenerator {
+impl<'a> BytecodeGenerator<'a> {
     /// A generator for Latin-1 (`one_byte`) or UTF-16 subjects.
     #[must_use]
-    pub fn new(one_byte: bool) -> BytecodeGenerator {
-        Self::with_node_hint(one_byte, 8)
+    pub fn new(one_byte: bool, arena: &'a Arena) -> BytecodeGenerator<'a> {
+        Self::with_node_hint(one_byte, 8, arena)
     }
 
     /// A generator pre-sized for a graph of roughly `nodes` compiler nodes.
-    pub(crate) fn with_node_hint(one_byte: bool, nodes: usize) -> BytecodeGenerator {
+    pub(crate) fn with_node_hint(
+        one_byte: bool,
+        nodes: usize,
+        arena: &'a Arena,
+    ) -> BytecodeGenerator<'a> {
         let bytes_cap = nodes.saturating_mul(16).clamp(128, 16_384);
         let aux_cap = nodes.saturating_mul(2).clamp(32, 4_096);
         let mut g = BytecodeGenerator {
-            writer: BytecodeWriter::with_capacity(bytes_cap, aux_cap),
-            labels: Vec::with_capacity(2 * aux_cap),
+            writer: BytecodeWriter::with_capacity(bytes_cap, aux_cap, arena),
+            labels: Vec::with_capacity_in(2 * aux_cap, arena),
             backtrack: Label(0),
             one_byte,
             advance_current: None,
@@ -229,7 +240,7 @@ impl BytecodeGenerator {
     /// V8 `GetCode`: binds the backtrack label, ends with `Backtrack`, then (with `peephole`)
     /// runs the peephole pass.
     #[must_use]
-    pub fn finish(mut self, register_count: u32, capture_count: u32, peephole: bool) -> Code {
+    pub fn finish(mut self, register_count: u32, capture_count: u32, peephole: bool) -> Code<'a> {
         let backtrack = self.backtrack;
         self.bind(backtrack);
         self.backtrack();
@@ -239,18 +250,13 @@ impl BytecodeGenerator {
                 .all(|l| !matches!(l, LabelState::Linked(_))),
             "a label is used but never bound"
         );
-        let mut bytes = if peephole {
+        let bytes = if peephole {
             super::peephole::optimize(&mut self.writer).map_or(self.writer.buffer, |w| w.buffer)
         } else {
             self.writer.buffer
         };
-        // Release excess capacity when the graph-size pre-allocation (or peephole shrinking)
-        // leaves a materially oversized buffer that will be retained in Regex caches.
-        if bytes.capacity() > bytes.len().saturating_mul(2).max(256) {
-            bytes.shrink_to_fit();
-        }
         Code {
-            bytes,
+            bytes: (&*memory::done(bytes)).into(),
             register_count,
             capture_count,
             one_byte: self.one_byte,
@@ -334,7 +340,7 @@ impl BytecodeGenerator {
 }
 
 #[allow(clippy::too_many_arguments)]
-impl MacroAssembler for BytecodeGenerator {
+impl MacroAssembler for BytecodeGenerator<'_> {
     fn one_byte(&self) -> bool {
         self.one_byte
     }

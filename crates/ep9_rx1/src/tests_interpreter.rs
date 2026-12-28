@@ -19,6 +19,7 @@ use crate::compiler::{AssembleOptions, FrequencyCollator};
 use crate::interpreter::native::{Hot, Ops};
 use crate::interpreter::{self, BacktrackStack, Limits, Outcome, verify};
 use crate::macro_assembler::MacroAssembler;
+use crate::memory::{kept, with_arena};
 use crate::regex::quick_check_rejects;
 use crate::tests_bytecode::{
     RUN_STEPS, corpus, has_scan, on_big_stack, oracle_subjects, start_rows,
@@ -90,7 +91,7 @@ fn assert_hot_is_the_same(
     limits: Limits,
     expected: (Outcome, &[i32]),
 ) {
-    let ops = interpreter::decode::decode(code);
+    let ops = with_arena(|arena| interpreter::decode::decode(code, arena));
     if let Some(hot) = Hot::of(&ops) {
         assert_same(code, (&ops, &hot), subject, start, limits, expected);
     }
@@ -135,18 +136,19 @@ fn interpret_groups(code: &Code, subject: &[u16], start: usize) -> Groups {
     }
 }
 
-fn program_of(pattern: &str, f: &str, one_byte: bool) -> Program {
+fn program_of(pattern: &str, f: &str, one_byte: bool) -> Program<'static> {
     let u = units(pattern);
-    let parsed = parse(&u, flags(f)).expect("parses");
+    let parsed = parse(&u, flags(f), kept()).expect("parses");
     compile(
         &parsed,
         flags(f),
         CompileOptions::for_source(one_byte, u.len()),
+        kept(),
     )
     .expect("compiles")
 }
 
-fn code_of(pattern: &str, f: &str, one_byte: bool) -> Code {
+fn code_of(pattern: &str, f: &str, one_byte: bool) -> Code<'static> {
     let program = program_of(pattern, f, one_byte);
     let options = AssembleOptions {
         peephole: true,
@@ -180,10 +182,11 @@ fn fixture_pairs() -> Vec<(String, Vec<u16>, Vec<Vec<u16>>)> {
 
 /// Every code a pattern can get: each form its subjects allow, peephole off and on,
 /// `position_from_end` off and as the tree gives it.
-fn codes(pattern: &[u16], f: Flags, one_byte: bool) -> Vec<Code> {
-    let parsed = parse(pattern, f).expect("the fixture parses");
+fn codes(pattern: &[u16], f: Flags, one_byte: bool) -> Vec<Code<'static>> {
+    let arena = &Arena::new();
+    let parsed = parse(pattern, f, arena).expect("the fixture parses");
     let options = CompileOptions::for_source(one_byte, pattern.len());
-    let program = compile(&parsed, f, options).expect("the fixture compiles");
+    let program = compile(&parsed, f, options, arena).expect("the fixture compiles");
     let mut from_ends = vec![None];
     if program.position_from_end().is_some() {
         from_ends.push(program.position_from_end());
@@ -198,7 +201,8 @@ fn codes(pattern: &[u16], f: Flags, one_byte: bool) -> Vec<Code> {
             out.push(
                 program
                     .assemble(&FrequencyCollator::default(), options)
-                    .expect("assembles"),
+                    .expect("assembles")
+                    .into_owned(),
             );
         }
     }
@@ -284,8 +288,8 @@ fn every_generated_code_verifies() {
 }
 
 /// A small valid code: `Load; CheckCharacter 'x'; Succeed`, with the fail target pushed.
-fn small_code(one_byte: bool) -> Code {
-    let mut g = BytecodeGenerator::new(one_byte);
+fn small_code(one_byte: bool) -> Code<'static> {
+    let mut g = BytecodeGenerator::new(one_byte, kept());
     let fail = g.new_label();
     let found = g.new_label();
     g.push_backtrack(fail);
@@ -310,9 +314,9 @@ fn find(code: &Code, bc: Bytecode) -> usize {
         .unwrap_or_else(|| panic!("no {}:\n{}", bc.name(), code.disassemble()))
 }
 
-fn with_bytes(code: &Code, bytes: Vec<u8>) -> Code {
+fn with_bytes(code: &Code<'_>, bytes: Vec<u8>) -> Code<'static> {
     Code {
-        bytes,
+        bytes: bytes.into(),
         ..code.clone()
     }
 }
@@ -366,7 +370,7 @@ fn bad_code_is_refused() {
         "fewer registers than capture registers",
     );
     // A short table: the code ends inside a CheckBitInTable.
-    let mut g = BytecodeGenerator::new(true);
+    let mut g = BytecodeGenerator::new(true, kept());
     let fail = g.new_label();
     g.push_backtrack(fail);
     g.load_current_character(0, Some(fail), true, 1, None);
@@ -382,7 +386,7 @@ fn bad_code_is_refused() {
         "the bytecode does not fit in the array",
     );
     // The last bytecode falls through the end (the Backtrack the generator adds is cut).
-    let mut g = BytecodeGenerator::new(true);
+    let mut g = BytecodeGenerator::new(true, kept());
     g.advance_current_position(1);
     let open_end = g.finish(2, 0, false);
     let pc = find(&open_end, Bytecode::Backtrack);
@@ -404,7 +408,7 @@ fn bad_code_is_refused() {
         "a 4-character load in two-byte code",
     );
     // An empty clear, and no code at all.
-    let mut g = BytecodeGenerator::new(true);
+    let mut g = BytecodeGenerator::new(true, kept());
     g.clear_registers(0, 1);
     g.succeed();
     let clear = g.finish(2, 0, false);
@@ -437,7 +441,7 @@ fn bad_code_is_refused() {
             false,
         ),
     ] {
-        let mut g = BytecodeGenerator::new(one_byte);
+        let mut g = BytecodeGenerator::new(one_byte, kept());
         let fail = g.new_label();
         g.push_backtrack(fail);
         g.load_current_character(0, Some(fail), true, 1, None);
@@ -555,7 +559,7 @@ fn poll_rules() {
     // A loop with no backtrack polls through its jump back: one tick per turn. (The
     // register that counts the turns keeps the loop from the fused forms of `skip`, which do not
     // go round.)
-    let mut g = BytecodeGenerator::new(true);
+    let mut g = BytecodeGenerator::new(true, kept());
     let top = g.new_label();
     let done = g.new_label();
     let fail = g.new_label();
@@ -671,9 +675,9 @@ fn anchored_at_end() {
             continue;
         };
         named += 1;
-        let parsed = parse(&row.pattern, flags(&row.flags)).expect("parses");
+        let parsed = parse(&row.pattern, flags(&row.flags), kept()).expect("parses");
         let options = CompileOptions::for_source(false, row.pattern.len());
-        let program = compile(&parsed, flags(&row.flags), options).expect("compiles");
+        let program = compile(&parsed, flags(&row.flags), options, kept()).expect("compiles");
         assert!(
             program.position_from_end().is_some_and(|v| v >= from_end),
             "/{}/{}: {:?}, fixture {from_end}",
@@ -758,9 +762,10 @@ fn quick_reject_keeps_results() {
         for (f, pattern, fixture_subjects) in fixture_pairs() {
             let re = Regex::new(&pattern, flags(&f)).expect("the fixture compiles");
             let filters = compile(
-                &parse(&pattern, flags(&f)).expect("parses"),
+                &parse(&pattern, flags(&f), kept()).expect("parses"),
                 flags(&f),
                 CompileOptions::for_source(true, pattern.len()),
+                kept(),
             )
             .expect("compiles")
             .quick_check_filters();
@@ -898,11 +903,12 @@ fn regex_code_is_a_fresh_build() {
         let mut out = Vec::new();
         let mut scratch = Scratch::default();
         for (f, pattern, subjects) in fixture_pairs() {
-            let parsed = parse(&pattern, flags(&f)).expect("the fixture parses");
+            let arena = &Arena::new();
+            let parsed = parse(&pattern, flags(&f), arena).expect("the fixture parses");
             let subject = &subjects[0];
-            let fresh = |one_byte: bool| -> Option<Code> {
+            let fresh = |one_byte: bool| -> Option<Code<'_>> {
                 let options = CompileOptions::for_source(one_byte, pattern.len());
-                let program = compile(&parsed, flags(&f), options).ok()?;
+                let program = compile(&parsed, flags(&f), options, arena).ok()?;
                 let frequencies = if one_byte {
                     FrequencyCollator::from_latin1(&latin1(subject))
                 } else {
@@ -967,13 +973,14 @@ fn interpreter_matches_the_runner_on_the_test262_pairs() {
             let Some(f) = Flags::parse(&pair.flags) else {
                 continue;
             };
-            let Ok(pattern) = parse(&pair.pattern, f) else {
+            let arena = &Arena::new();
+            let Ok(pattern) = parse(&pair.pattern, f, arena) else {
                 continue;
             };
             let subjects = oracle_subjects(&pair.pattern);
             for one_byte in [false, true] {
                 let options = CompileOptions::for_source(one_byte, pair.pattern.len());
-                let Ok(program) = compile(&pattern, f, options) else {
+                let Ok(program) = compile(&pattern, f, options, arena) else {
                     skipped += 1;
                     continue;
                 };
@@ -1041,7 +1048,7 @@ fn interpreter_matches_the_runner_on_the_test262_pairs() {
 #[test]
 fn the_operand_reader_reads_what_the_generator_writes() {
     // A negative offset, a full 32-bit mask and a high register number survive the trip.
-    let mut g = BytecodeGenerator::new(true);
+    let mut g = BytecodeGenerator::new(true, kept());
     let fail = g.new_label();
     g.push_backtrack(fail);
     g.advance_register(300, -7);
@@ -1146,8 +1153,8 @@ fn make_skip_test_code(
     expect_match_cc: Option<u32>,
     expect_nomatch_cc: Option<u32>,
     kind: &str,
-) -> Code {
-    let mut g = BytecodeGenerator::new(one_byte);
+) -> Code<'static> {
+    let mut g = BytecodeGenerator::new(one_byte, kept());
     let top = g.new_label();
     let on_match = g.new_label();
     let on_no_match = g.new_label();
@@ -1445,7 +1452,7 @@ fn skip_until_cross_64kib_poll_counts_and_loads_cc() {
     // 8. SkipUntilOneOfMasked3 (both bc0_adv = 1 SIMD and bc0_adv = 3 strided):
     //    verify exact persistent `scanned` poll count across bc0 + bc3 loop!
     for bc0_adv in [1i32, 3] {
-        let mut g = BytecodeGenerator::new(true);
+        let mut g = BytecodeGenerator::new(true, kept());
         let bc0 = g.new_label();
         let bc1 = g.new_label();
         let bc3 = g.new_label();
@@ -1560,9 +1567,9 @@ fn register_bound_preserves_exact_too_large_semantics() {
         (&"a|".repeat(5_000), ""),
     ] {
         let u = units(pat);
-        let parsed = parse(&u, flags(fl)).expect("parses");
+        let parsed = parse(&u, flags(fl), kept()).expect("parses");
         assert!(
-            !crate::compiler::may_exceed_max_registers(&parsed, u.len()),
+            !crate::compiler::may_exceed_max_registers(&parsed, u.len(), kept()),
             "pattern len {} should not need eager compile",
             u.len()
         );
@@ -1574,8 +1581,12 @@ fn register_bound_preserves_exact_too_large_semantics() {
     // 0 extra allocate_register calls -> Ok; >= 1 extra call -> Err(TooLarge).
     let max_caps = "(a)".repeat(MAX_CAPTURES as usize);
     let u = units(&max_caps);
-    let parsed = parse(&u, Flags::empty()).expect("parses");
-    assert!(crate::compiler::may_exceed_max_registers(&parsed, u.len()));
+    let parsed = parse(&u, Flags::empty(), kept()).expect("parses");
+    assert!(crate::compiler::may_exceed_max_registers(
+        &parsed,
+        u.len(),
+        kept()
+    ));
     assert!(Regex::new(&u, Flags::empty()).is_ok());
 
     let mut max_caps_la = max_caps;
@@ -2099,7 +2110,7 @@ fn fused_loops_match_the_runner() {
                 for f in ["", FLAGS[1 + r.below(FLAGS.len() - 1)]] {
                     progress.start(|| format!("/{pattern}/{f}"));
                     let u = units(&pattern);
-                    if parse(&u, flags(f)).is_err() {
+                    if parse(&u, flags(f), kept()).is_err() {
                         continue;
                     }
                     for one_byte in [true, false] {
@@ -2107,7 +2118,7 @@ fn fused_loops_match_the_runner() {
                             continue;
                         }
                         let code = code_of(&pattern, f, one_byte);
-                        let ops = interpreter::decode::decode(&code);
+                        let ops = interpreter::decode::decode(&code, kept());
                         let hot = Hot::of(&ops).expect("a fused form");
                         for _ in 0..24 {
                             // Few kinds of units, so runs are long; mostly a short text.
@@ -2177,4 +2188,36 @@ fn fused_loops_match_the_runner() {
     println!("runs {runs}; loops with one set {one}, two {two}");
     assert!(runs > 100_000, "{runs} runs");
     assert!(one > 200 && two > 50, "{one} {two}");
+}
+
+/// The steps of a long program come in parts: its jumps and its loops go from one to the other.
+#[test]
+fn a_long_program_runs_in_all_its_parts() {
+    let word = |i: u32| format!("k{i}[^x]*x");
+    let pattern = (1000..2500).map(word).collect::<Vec<_>>().join("|");
+    let pattern: Vec<u16> = pattern.encode_utf16().collect();
+    let regex = Regex::new(&pattern, Flags::empty()).expect("the pattern is good");
+    let (mut scratch, mut spans) = (Default::default(), Vec::new());
+    for i in (1000..2500).step_by(37).chain([2499]) {
+        for (tail, wide) in [("-xx", false), ("-------xx", false), ("-漢--x", true)] {
+            let text: Vec<u16> = format!(" k{i}{tail}").encode_utf16().collect();
+            let end = text
+                .iter()
+                .position(|&u| u == u16::from(b'x'))
+                .map(|at| at + 1);
+            let bytes = if wide { Vec::new() } else { latin1(&text) };
+            let subject = match wide {
+                true => Subject::Utf16(&text),
+                false => Subject::Latin1(&bytes),
+            };
+            let found = regex.exec(subject, 0, &mut spans, &mut scratch, &mut never);
+            assert_eq!((found, spans[0]), (Outcome::Match, Some((1, end.unwrap()))));
+        }
+    }
+    for one_byte in [true, false] {
+        let code = regex.code(one_byte).expect("both forms have run");
+        let ops = with_arena(|arena| interpreter::decode::decode(code, arena));
+        assert!(ops.steps.len() > 2 * 4096, "{} steps", ops.steps.len());
+        assert_eq!(ops.steps.capacity(), ops.steps.len());
+    }
 }

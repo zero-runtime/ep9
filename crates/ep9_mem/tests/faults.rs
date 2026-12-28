@@ -41,10 +41,14 @@ fn child() {
         Ok("own range") => read(freed(Blocks, layout(65 << 10)), 1 << 20),
         Ok("chunk of an arena") => {
             let mut arena = Arena::new();
-            (&arena).allocate(layout(60)).unwrap();
-            let second = (&arena).allocate(layout(60)).unwrap();
+            // More than the first chunk has: the last block is in the second one.
+            let blocks = [(); 20].map(|()| (&arena).allocate(layout(4)).unwrap());
             arena.reset();
-            read(second.cast(), 0);
+            read(blocks[19].cast(), 0);
+        }
+        Ok("large block of an arena") => {
+            let arena = Arena::new();
+            read(freed(&arena, layout(100)), 0);
         }
         Ok("behind a small block") => {
             let block = Blocks.allocate(layout(256)).unwrap();
@@ -99,6 +103,7 @@ fn a_freed_block_has_no_access() {
         "small block, last byte",
         "huge block",
         "chunk of an arena",
+        "large block of an arena",
     ] {
         assert_fault(case);
     }

@@ -32,23 +32,24 @@
 //! eats-at-least value to one that is still true (such a class always eats a surrogate
 //! pair).
 
-use std::sync::Arc;
+use ep9_mem::{AVec, Arena};
 
 use crate::ast::{
     AssertionType, ClassSetExpression, LookaroundType, QuantifierType, StandardSet, Tree,
 };
 use crate::charset::{self, CharacterRange};
 use crate::flags::Flags;
-use crate::sets;
+use crate::memory;
+use crate::sets::{self, StringText};
 
 /// V8 `Tree::kInfinity`.
 pub(crate) const INFINITY: u32 = crate::ast::INFINITY;
 
 /// A class of the compile-time tree (V8 `ClassRanges` with its flags).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ClassRe {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClassRe<'a> {
     /// Canonical ranges, never empty (V8's constructor makes `[]` the negated everything).
-    pub(crate) ranges: Vec<CharacterRange>,
+    pub(crate) ranges: &'a [CharacterRange],
     pub(crate) negated: bool,
     /// V8 `CharacterSet::standard_set_type` (only for the classes the compiler makes).
     pub(crate) standard: Option<StandardSet>,
@@ -62,16 +63,16 @@ pub(crate) struct ClassRe {
     pub(crate) two_code_points: bool,
 }
 
-impl ClassRe {
+impl<'a> ClassRe<'a> {
     /// V8 `ClassRanges(zone, ranges, flags)`: the empty list becomes the negated
     /// everything; a class of only supplementary code points is two code units long.
     pub(crate) fn new(
-        mut ranges: Vec<CharacterRange>,
+        mut ranges: AVec<'a, CharacterRange>,
         mut negated: bool,
         no_case_folding_needed: bool,
         contains_split_surrogate: bool,
         one_code_point: bool,
-    ) -> ClassRe {
+    ) -> ClassRe<'a> {
         if ranges.is_empty() {
             ranges.push(CharacterRange::everything());
             negated = !negated;
@@ -80,7 +81,7 @@ impl ClassRe {
         let two_code_points =
             !negated && no_case_folding_needed && ranges.iter().all(|r| r.from() >= 0x10000);
         ClassRe {
-            ranges,
+            ranges: memory::done(ranges),
             negated,
             standard: None,
             no_case_folding_needed,
@@ -91,12 +92,12 @@ impl ClassRe {
     }
 
     /// V8 `ClassRanges(StandardCharacterSet)` (no flags).
-    pub(crate) fn standard(set: StandardSet) -> ClassRe {
-        let mut ranges = Vec::new();
+    pub(crate) fn standard(set: StandardSet, arena: &'a Arena) -> ClassRe<'a> {
+        let mut ranges = Vec::new_in(arena);
         charset::add_class_escape(set, &mut ranges, false);
         charset::canonicalize(&mut ranges);
         ClassRe {
-            ranges,
+            ranges: memory::done(ranges),
             negated: false,
             standard: Some(set),
             no_case_folding_needed: false,
@@ -116,13 +117,13 @@ impl ClassRe {
 }
 
 /// A text element of the compile-time tree (V8 `TextElement`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TextRe {
-    Atom(Vec<u16>),
-    Class(ClassRe),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextRe<'a> {
+    Atom(&'a [u16]),
+    Class(ClassRe<'a>),
 }
 
-impl TextRe {
+impl TextRe<'_> {
     fn length(&self) -> u32 {
         match self {
             TextRe::Atom(units) => units.len() as u32,
@@ -132,47 +133,47 @@ impl TextRe {
 }
 
 /// A look-around of the compile-time tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LookaroundRe {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LookaroundRe<'a> {
     pub(crate) positive: bool,
     pub(crate) lookbehind: bool,
     pub(crate) capture_count: u32,
     pub(crate) capture_from: u32,
-    pub(crate) body: Box<Re>,
+    pub(crate) body: &'a Re<'a>,
 }
 
-/// The compile-time tree (V8's `Tree` subclasses).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Re {
-    Disjunction(Vec<Re>),
-    Alternative(Vec<Re>),
+/// The compile-time tree (V8's `Tree` subclasses). Its text is that of the parser's tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Re<'a> {
+    Disjunction(&'a [Re<'a>]),
+    Alternative(&'a [Re<'a>]),
     Assertion(AssertionType),
-    Class(ClassRe),
-    Atom(Vec<u16>),
-    Text(Vec<TextRe>),
+    Class(ClassRe<'a>),
+    Atom(&'a [u16]),
+    Text(&'a [TextRe<'a>]),
     Quantifier {
         min: u32,
         max: u32,
         greedy: bool,
-        body: Box<Re>,
+        body: &'a Re<'a>,
     },
     Capture {
         index: u32,
-        body: Box<Re>,
+        body: &'a Re<'a>,
     },
     Group {
         flags: Flags,
-        body: Box<Re>,
+        body: &'a Re<'a>,
     },
-    Lookaround(LookaroundRe),
-    BackReference(Arc<[u32]>),
+    Lookaround(LookaroundRe<'a>),
+    BackReference(&'a [u32]),
     /// A `v`-mode class: V8's `ClassSetOperand`/`ClassSetExpression` with its own
     /// `min_match` and `max_match`, and the tree `ClassSetOperand::ToNodeImpl` makes
     /// (`None`: the empty class, a backtrack).
     ClassSet {
         min: u32,
         max: u32,
-        body: Option<Box<Re>>,
+        body: Option<&'a Re<'a>>,
     },
     Empty,
 }
@@ -195,7 +196,7 @@ fn times(count: u32, body: u32) -> u32 {
     }
 }
 
-impl Re {
+impl<'a> Re<'a> {
     /// V8 `min_match`.
     pub(crate) fn min_match(&self) -> u32 {
         match self {
@@ -262,7 +263,7 @@ impl Re {
                 if budget < 0 {
                     return false;
                 }
-                for node in nodes {
+                for node in *nodes {
                     if node.is_certainly_anchored_at_start(budget - 1) {
                         return true;
                     }
@@ -335,7 +336,7 @@ impl Re {
     }
 
     /// V8 `FirstAtom` (only after [`Re::starts_with_atom`]).
-    pub(crate) fn first_atom(&self) -> &[u16] {
+    pub(crate) fn first_atom(&self) -> &'a [u16] {
         match self {
             Re::Atom(units) => units,
             Re::Text(elements) => match elements.first() {
@@ -348,61 +349,73 @@ impl Re {
 }
 
 /// Makes the compile-time tree of `tree` with `flags` in force.
-pub(crate) fn lower(tree: &Tree, flags: Flags) -> Re {
+pub(crate) fn lower<'a>(tree: &Tree<'a>, flags: Flags, arena: &'a Arena) -> Re<'a> {
+    let body = |tree| memory::one(arena, lower(tree, flags, arena));
     match tree {
-        Tree::Disjunction(alts) => Re::Disjunction(alts.iter().map(|t| lower(t, flags)).collect()),
-        Tree::Alternative(nodes) => {
-            Re::Alternative(nodes.iter().map(|t| lower(t, flags)).collect())
-        }
+        Tree::Disjunction(alts) => Re::Disjunction(lower_all(alts, flags, arena)),
+        Tree::Alternative(nodes) => Re::Alternative(lower_all(nodes, flags, arena)),
         Tree::Assertion(t) => Re::Assertion(*t),
-        Tree::ClassRanges(cr) => Re::Class(lower_class(cr, flags)),
-        Tree::ClassSetOperand(_) | Tree::ClassSetExpression(_) => lower_class_set(tree, flags),
-        Tree::Atom(units) => Re::Atom(units.clone()),
-        Tree::Text(elements) => Re::Text(
-            elements
-                .iter()
-                .map(|e| match e {
-                    Tree::Atom(units) => TextRe::Atom(units.clone()),
-                    Tree::ClassRanges(cr) => TextRe::Class(lower_class(cr, flags)),
-                    other => unreachable!("a text element: {other:?}"),
-                })
-                .collect(),
-        ),
+        Tree::ClassRanges(cr) => Re::Class(lower_class(cr, flags, arena)),
+        Tree::ClassSetOperand(_) | Tree::ClassSetExpression(_) => {
+            lower_class_set(tree, flags, arena)
+        }
+        Tree::Atom(units) => Re::Atom(units),
+        Tree::Text(elements) => {
+            let mut list = Vec::with_capacity_in(elements.len(), arena);
+            list.extend(elements.iter().map(|e| match e {
+                Tree::Atom(units) => TextRe::Atom(units),
+                Tree::ClassRanges(cr) => TextRe::Class(lower_class(cr, flags, arena)),
+                other => unreachable!("a text element: {other:?}"),
+            }));
+            Re::Text(memory::done(list))
+        }
         Tree::Quantifier(q) => Re::Quantifier {
             min: q.min,
             max: q.max,
             greedy: q.kind == QuantifierType::Greedy,
-            body: Box::new(lower(&q.body, flags)),
+            body: body(q.body),
         },
         Tree::Capture(c) => Re::Capture {
             index: c.index,
-            body: Box::new(lower(&c.body, flags)),
+            body: body(c.body),
         },
         Tree::Group(g) => Re::Group {
             flags: g.flags,
-            body: Box::new(lower(&g.body, g.flags)),
+            body: memory::one(arena, lower(g.body, g.flags, arena)),
         },
         Tree::Lookaround(l) => Re::Lookaround(LookaroundRe {
             positive: l.positive,
             lookbehind: l.kind == LookaroundType::Lookbehind,
             capture_count: l.capture_count,
             capture_from: l.capture_from,
-            body: Box::new(lower(&l.body, flags)),
+            body: body(l.body),
         }),
-        Tree::BackReference(b) => Re::BackReference(b.captures.clone()),
+        Tree::BackReference(b) => Re::BackReference(b.captures.get()),
         Tree::Empty => Re::Empty,
     }
+}
+
+fn lower_all<'a>(trees: &[Tree<'a>], flags: Flags, arena: &'a Arena) -> &'a [Re<'a>] {
+    let mut list = Vec::with_capacity_in(trees.len(), arena);
+    for tree in trees {
+        list.push(lower(tree, flags, arena));
+    }
+    memory::done(list)
 }
 
 /// A class of the parser (no `v`): its ranges as V8's parser makes them (the case closure of
 /// `\w` and `\p` with `u`+`i` included; the rest of the closure is the compiler's), and the
 /// flags of a bracketed class (see the module doc).
-fn lower_class(cr: &crate::ast::ClassRanges, flags: Flags) -> ClassRe {
-    let mut ranges = Vec::new();
-    for &item in &cr.items {
+fn lower_class<'a>(
+    cr: &crate::ast::ClassRanges<'_>,
+    flags: Flags,
+    arena: &'a Arena,
+) -> ClassRe<'a> {
+    let mut ranges = Vec::with_capacity_in(cr.items.len(), arena);
+    for &item in cr.items {
         sets::add_class_item(item, flags, &mut ranges);
     }
-    let single_standard = match (cr.negated, cr.items.as_slice()) {
+    let single_standard = match (cr.negated, cr.items) {
         (false, [crate::ast::ClassItem::Standard(set)]) => Some(*set),
         _ => None,
     };
@@ -430,20 +443,81 @@ fn lower_class(cr: &crate::ast::ClassRanges, flags: Flags) -> ClassRe {
     class
 }
 
-/// V8 `ClassSetOperand` and `ClassSetExpression` min and max (the constructors).
-fn class_set_min_max(tree: &Tree, flags: Flags) -> (u32, u32) {
+/// Match-length bounds of a `ClassRanges`, without allocating in the arena (matches `lower_class`).
+fn class_min_max(cr: &crate::ast::ClassRanges<'_>, flags: Flags) -> (u32, u32) {
+    let single_standard = match (cr.negated, cr.items) {
+        (false, [crate::ast::ClassItem::Standard(set)]) => Some(*set),
+        _ => None,
+    };
+    let no_case_folding_needed = !flags.ignore_case() || single_standard.is_some();
+    let max = if !flags.either_unicode() { 1 } else { 2 };
+    let two_code_points = if !no_case_folding_needed || cr.negated || cr.items.is_empty() {
+        false
+    } else {
+        match cr.items {
+            [crate::ast::ClassItem::Range(from, _)] => *from >= 0x10000,
+            items => {
+                let mut ranges = Vec::with_capacity(items.len());
+                for &item in items {
+                    sets::add_class_item(item, flags, &mut ranges);
+                }
+                !ranges.is_empty() && ranges.iter().all(|r| r.from() >= 0x10000)
+            }
+        }
+    };
+    (if two_code_points { 2 } else { 1 }, max)
+}
+
+/// Match-length bounds of a `\q{}` string tree, without lowering into the arena.
+fn string_tree_min_max(tree: &Tree<'_>, flags: Flags) -> (u32, u32) {
     match tree {
-        Tree::ClassSetOperand(_) => {
-            let value = sets::class_set(tree, flags).expect("a class operand");
-            let (mut min, mut max) = if value.ranges.is_empty() {
-                (0, 0)
-            } else {
+        Tree::Empty => (0, 0),
+        Tree::Atom(units) => (units.len() as u32, units.len() as u32),
+        Tree::ClassRanges(cr) => class_min_max(cr, flags),
+        Tree::Text(elements) => {
+            let len: u32 = elements
+                .iter()
+                .map(|e| match e {
+                    Tree::Atom(units) => units.len() as u32,
+                    Tree::ClassRanges(_) => 1,
+                    other => unreachable!("a text element: {other:?}"),
+                })
+                .sum();
+            (len, len)
+        }
+        Tree::Alternative(nodes) => nodes.iter().fold((0, 0), |(min, max), n| {
+            let (n_min, n_max) = string_tree_min_max(n, flags);
+            (increase_by(min, n_min), increase_by(max, n_max))
+        }),
+        other => unreachable!("a class string tree: {other:?}"),
+    }
+}
+
+/// V8 `ClassSetOperand` and `ClassSetExpression` min and max (the constructors), computed directly
+/// without lowering strings into the arena.
+fn class_set_min_max(tree: &Tree<'_>, flags: Flags) -> (u32, u32) {
+    match tree {
+        Tree::ClassSetOperand(op) => {
+            let (mut min, mut max) = if sets::operand_has_ranges(op, flags) {
                 (1, 2)
+            } else {
+                (0, 0)
             };
-            for string in value.strings.values() {
-                let string = lower(string, flags);
-                min = min.min(string.min_match());
-                max = max.max(string.max_match());
+            for &item in op.items {
+                if let crate::ast::ClassItem::Property {
+                    property: crate::ast::Property::OfStrings(name),
+                    negated: false,
+                } = item
+                    && let Some((lo, hi)) = sets::property_string_utf16_bounds(name)
+                {
+                    min = min.min(lo);
+                    max = max.max(hi);
+                }
+            }
+            for &(_, string) in op.strings {
+                let (lo, hi) = string_tree_min_max(&string, flags);
+                min = min.min(lo);
+                max = max.max(hi);
             }
             (min, max)
         }
@@ -470,9 +544,9 @@ fn class_set_min_max(tree: &Tree, flags: Flags) -> (u32, u32) {
 /// A `v`-mode class: the tree of V8 `ClassSetOperand::ToNodeImpl` over the value of
 /// `ComputeExpression` (`sets::class_set`): the strings longest first, then the code points
 /// as one class (folded already: `NO_CASE_FOLDING_NEEDED`), then the empty string.
-fn lower_class_set(tree: &Tree, flags: Flags) -> Re {
+fn lower_class_set<'a>(tree: &Tree<'a>, flags: Flags, arena: &'a Arena) -> Re<'a> {
     let (min, max) = class_set_min_max(tree, flags);
-    let value = sets::class_set(tree, flags).expect("a v-mode class");
+    let value = sets::class_set(tree, flags, arena).expect("a v-mode class");
     let size = value.strings.len() + usize::from(!value.ranges.is_empty());
     if size == 0 {
         return Re::ClassSet {
@@ -481,33 +555,40 @@ fn lower_class_set(tree: &Tree, flags: Flags) -> Re {
             body: None,
         };
     }
-    let mut alternatives = Vec::with_capacity(size);
+    let mut alternatives = Vec::with_capacity_in(size, arena);
     let mut empty = None;
     for string in value.strings.values() {
-        if matches!(string, Tree::Empty) {
-            empty = Some(Re::Empty);
-        } else {
-            alternatives.push(lower(string, flags));
+        match lower_string(string, flags, arena) {
+            Re::Empty => empty = Some(Re::Empty),
+            string => alternatives.push(string),
         }
     }
     if !value.ranges.is_empty() {
-        alternatives.push(Re::Class(ClassRe::new(
-            value.ranges,
-            false,
-            true,
-            false,
-            false,
-        )));
+        let mut ranges = Vec::with_capacity_in(value.ranges.len(), arena);
+        ranges.extend_from_slice(&value.ranges);
+        alternatives.push(Re::Class(ClassRe::new(ranges, false, true, false, false)));
     }
     alternatives.extend(empty);
     let body = if alternatives.len() == 1 {
         alternatives.pop().expect("one alternative")
     } else {
-        Re::Disjunction(alternatives)
+        Re::Disjunction(memory::done(alternatives))
     };
     Re::ClassSet {
         min,
         max,
-        body: Some(Box::new(body)),
+        body: Some(memory::one(arena, body)),
+    }
+}
+
+/// One string of a `v`-mode class.
+fn lower_string<'a>(string: &StringText<'a>, flags: Flags, arena: &'a Arena) -> Re<'a> {
+    match string {
+        StringText::Tree(tree) => lower(tree, flags, arena),
+        StringText::Points(points) => {
+            let mut units = Vec::with_capacity_in(points.len() * 2, arena);
+            units.extend(sets::utf16(points));
+            Re::Atom(memory::done(units))
+        }
     }
 }
