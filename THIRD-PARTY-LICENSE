@@ -748,9 +748,9 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           worker/class.rs (in Rust: the class Worker, from node's
           lib/internal/worker.js).
           The modules that the plugins of Rolldown load, read the same way:
-          crates/ep9_rt/src/node/lib/querystring.js (node:querystring);
-          lib/url_legacy.js (url.parse, url.format, url.resolve, Url,
-          fileURLToPathBuffer; also Format of
+          crates/ep9_rt/src/node/querystring.rs (node:querystring in Rust);
+          crates/ep9_rt/src/node/url_legacy.rs (url.parse, url.format,
+          url.resolve, Url, fileURLToPathBuffer in Rust; also Format of
           src/node_url.cc and IsInsideNodeModules of src/node_util.cc);
           lib/timers_promises.js
           (node:timers/promises); lib/stream_more.js (stream.pipeline and

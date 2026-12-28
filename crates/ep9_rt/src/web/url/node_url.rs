@@ -40,7 +40,7 @@ use super::record::{Field, Item, OPTIONS, PARTS, Part, UrlObject, new_url_object
 use super::{FileUrl, domain_to, fields_of, invalid_url, origin_of, path_to_file_url, with_text};
 use crate::node::{inspect::copy_data_properties, path_resolve, process::platform};
 
-/// The functions, and what `node/lib/url_legacy.js` reads: the class `URL` and its brand check.
+/// The functions, and what `node/url_legacy.rs` reads: the class `URL` and its brand check.
 pub(super) fn members(t: &mut HostTable) {
     t.file(FILE);
     t.method("domainToASCII", 1, domain_to_ascii).constructs();

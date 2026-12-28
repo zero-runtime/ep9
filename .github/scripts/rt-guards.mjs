@@ -734,6 +734,8 @@ export const CHECKS = {
       'node/buffer/methods.rs',
       'node/buffer/numbers.rs',
       'node/string_decoder.rs',
+      'node/querystring.rs',
+      'node/url_legacy.rs',
       'node/crypto.rs',
       'node/crypto/calls.rs',
       'node/crypto/checks.rs',

@@ -37,8 +37,9 @@
 //! | `node:timers` | the timer globals (`globals.rs`): Rust (`timers.rs`: the functions, the classes `Timeout` and `Immediate`; a port of node's, MIT) | the bootstrap: the 6 functions exist then; the classes at the first timer (`timers.promises`: an object at its first read, its functions at the first read of one) |
 //! | `node:vm` | Rust (`vm/`: the API and node's checks, a port of node's, MIT: `THIRD-PARTY-LICENSE`; realms, the sandbox sync, compile, run) | first use |
 //! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust, including `clone/domexception.rs`, a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
-//! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`; the bootstrap makes the globals `URL` and `URLSearchParams`), and `web/url/node_url.rs`; the older half (`url.parse`): `more.rs` + `lib/url_legacy.js` (a port of node's, MIT) | first use; `lib/url_legacy.js` at the first call of an older function |
-//! | `node:querystring`, `node:timers/promises`, `node:stream/promises` | `more.rs` + `lib/querystring.js`, `lib/timers_promises.js`, `lib/stream_more.js` (also `stream.pipeline` and `Readable.from`): ports of node's, MIT | first use |
+//! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`; the bootstrap makes the globals `URL` and `URLSearchParams`), and `web/url/node_url.rs`; the older half (`url.parse`, `url.format`, `url.resolve`, `Url`, `fileURLToPathBuffer`): Rust (`url_legacy.rs`, a port of node's, MIT) | first use |
+//! | `node:querystring` | Rust (`querystring.rs`, a port of node's, MIT) | first use |
+//! | `node:timers/promises`, `node:stream/promises` | `more.rs` + `lib/timers_promises.js`, `lib/stream_more.js` (also `stream.pipeline` and `Readable.from`): ports of node's, MIT | first use |
 //! | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
@@ -76,6 +77,7 @@ pub(crate) mod path;
 mod path_win32;
 mod perf_hooks;
 pub(crate) mod process;
+mod querystring;
 mod readline;
 pub(crate) mod signals;
 mod source_map;
@@ -85,6 +87,7 @@ mod stream;
 mod string_decoder;
 mod sys;
 pub(crate) mod timers;
+mod url_legacy;
 mod util;
 mod uv;
 pub(crate) mod vm;
@@ -105,12 +108,12 @@ pub(crate) use event_target::{global_value, set_lazy};
 pub(crate) use fs::{Dirs, Files, SharedNumbers, last_calls};
 /// The define of a lazy global as a data property (also for `crate::clone`).
 pub(crate) use lazy_global::settle;
-/// The older half of `node:url`, for the object that `web/url.rs` makes.
-pub(crate) use more::older_url;
 /// `path.posix.resolve` and `path.win32.resolve` for `web/url/node_url.rs`.
 pub(crate) use path::resolve_one as path_resolve;
 /// `performance.eventLoopUtilization` of `web/performance.rs`.
 pub(crate) use perf_hooks::event_loop_utilization;
+/// The older half of `node:url`, for the object that `web/url.rs` makes.
+pub(crate) use url_legacy::older_url;
 
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -762,13 +765,11 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:console" => console::make(cx, k)?.into(),
         "node:vm" => vm::make(cx, k)?,
         "node:url" => crate::web::make_node_url(cx, k)?.into(),
-        "node:querystring" => more::querystring(cx, k)?,
+        "node:querystring" => querystring::make(cx, k)?,
         "node:timers/promises" => more::timers_promises(cx, k)?,
         // Not a module id: the object `timers.promises` before its code is needed.
         more::TIMERS_PROMISES => more::make_promises(cx, k)?,
         "node:stream/promises" => more::stream_promises(cx, k)?,
-        // Not a module id: the exports of node:querystring with the parts that node:url uses.
-        more::QUERYSTRING => more::make_querystring(cx, k)?,
         "node:worker_threads" => worker_threads::make(cx, k)?,
         // Not a module id: the classes of the message ports.
         worker_threads::RECORD => worker_threads::make_io(cx, k)?,
