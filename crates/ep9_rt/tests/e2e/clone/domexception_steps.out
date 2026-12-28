@@ -1,0 +1,38 @@
+order: get:new.target.prototype,get:new.target.prototype,get:name,toString(message),toString(name),has:cause,get:cause
+order result: AbortError boom 20 why
+empty obj undefined 0 false none
+undef name undefined 0 false none
+null name null 0 false none
+fn opts () => {} 0 false none
+num opts 42 0 false none
+cause undef Error 0 true true/false/true
+no cause Error 0 false none
+nt null true false
+nt getters AbortError 20
+nt obj true false
+nt getters AbortError 20
+nt throw TypeError Object prototype may only be an Object or null: 42
+bad-this shape true TypeError ERR_INVALID_THIS Value of "this" must be of DOMException TypeError [ERR_INVALID_THIS]: Value of "this" must be of DOMException true/false/true true/true/true true/false/true TypeError: Value of "this" must be of DOMException
+bad-this message TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this code TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this name TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this message TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this code TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this name TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this message TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this code TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this name TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this message TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this code TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this name TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this message TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this code TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this name TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this message TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad-this code TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+frozen true SyntaxError frozen 12
+frozen clone true SyntaxError frozen 12 false
+sub Override:AbortError sub 20
+sub clone true false AbortError sub 20
+vm TimeoutError,vm,23,1,TimeoutError,vm,true
+invalid-this toString: true object true

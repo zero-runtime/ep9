@@ -20,9 +20,9 @@
 //! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | Rust host classes (`abort.rs`: a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
-//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | `worker_threads.rs`, `worker_threads/` (Rust host classes, a port of node's, MIT) on `crate::port`, cached as `K.mods["ep9:worker_io"]` + `lib/worker_threads.js` (a port of node's, MIT); `worker.rs` + `lib/worker.js`, `errors/serdes.rs` (ports of node's, MIT), `lib/worker_process.js`: the class Worker, its threads and `process` in one | first use |
+//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | Rust (`worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs`, `errors/serdes.rs`: ports of node's, MIT) on `crate::port`, cached as `K.mods["ep9:worker_io" \| "ep9:worker" \| "node:worker_threads"]`; `lib/worker_process.js` for `process` in a worker | first use |
 //! | `node:events` | Rust (`events/`: a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
-//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs`, `event_target/` (Rust host classes, a port of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:event_target" \| "ep9:message_event"]` | first use |
+//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | Rust host classes (`event_target.rs`, `event_target/`, a port of node's, MIT; `message_event.rs`, a port of undici's, MIT), cached as `K.mods["ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | `lib/os.js` (a port of node's, MIT) on the host functions of `sys.rs`, `os.rs` | first use |
 //! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js`, `lib/colors.js` (ports of parts of node's, MIT) on `stdio.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
@@ -36,7 +36,7 @@
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`): Rust (`timers.rs`: the functions, the classes `Timeout` and `Immediate`; a port of node's, MIT) | the bootstrap: the 6 functions exist then; the classes at the first timer (`timers.promises`: an object at its first read, its functions at the first read of one) |
 //! | `node:vm` | Rust (`vm/`: the API and node's checks, a port of node's, MIT: `THIRD-PARTY-LICENSE`; realms, the sandbox sync, compile, run) | first use |
-//! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust) + `lib/domexception.js` (a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
+//! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust, including `clone/domexception.rs`, a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
 //! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`; the bootstrap makes the globals `URL` and `URLSearchParams`), and `web/url/node_url.rs`; the older half (`url.parse`): `more.rs` + `lib/url_legacy.js` (a port of node's, MIT) | first use; `lib/url_legacy.js` at the first call of an older function |
 //! | `node:querystring`, `node:timers/promises`, `node:stream/promises` | `more.rs` + `lib/querystring.js`, `lib/timers_promises.js`, `lib/stream_more.js` (also `stream.pipeline` and `Readable.from`): ports of node's, MIT | first use |
 //! | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
@@ -62,11 +62,12 @@ pub(crate) mod console_state;
 mod crypto;
 mod dotenv;
 pub(crate) mod errors;
-mod event_target;
+pub(crate) mod event_target;
 mod events;
 mod fs;
 pub(crate) mod inspect;
 mod lazy_global;
+mod message_event;
 mod module;
 mod more;
 mod net_names;
@@ -781,14 +782,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         // Not a module id: the record of `Ep9.serve` (R40 W4-4), made at the first read of `Ep9`.
         crate::serve::RECORD => crate::serve::make(cx)?,
         // Not a module id: the DOMException class of `crate::clone` (its globals and errors).
-        crate::clone::DOMEXCEPTION => {
-            let f = run_lib(
-                cx,
-                "node:internal/per_context/domexception",
-                include_str!("lib/domexception.js"),
-            )?;
-            cx.call(f, Local::undefined(), &[])?
-        }
+        crate::clone::DOMEXCEPTION => crate::clone::domexception::make(cx)?.into(),
         _ => {
             if let Some(names) = net_names::names(name) {
                 let v = net_names::make(cx, k, name, names)?;

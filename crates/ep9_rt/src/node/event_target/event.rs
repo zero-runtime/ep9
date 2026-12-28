@@ -26,9 +26,9 @@ use super::data::Data;
 use super::{Ev, FILE, INSPECT, fail, js};
 
 /// The bits of `#bits`.
-const CANCELABLE: i32 = 1;
-const BUBBLES: i32 = 2;
-const COMPOSED: i32 = 4;
+pub(crate) const CANCELABLE: i32 = 1;
+pub(crate) const BUBBLES: i32 = 2;
+pub(crate) const COMPOSED: i32 = 4;
 const PREVENTED: i32 = 8;
 const STOPPED: i32 = 16;
 const TRUSTED: i32 = 32;
@@ -274,7 +274,7 @@ fn option<'s>(cx: &mut Cx<'s>, options: Option<Local<'s, JsObject>>, name: &str)
 
 /// `performance.now()`.
 #[inline(never)]
-fn time_stamp_now<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+pub(crate) fn time_stamp_now<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
     let rt = shared(cx)?;
     Ok(Local::number(
         rt.proc.start.elapsed().as_secs_f64() * 1000.0,
@@ -284,7 +284,11 @@ fn time_stamp_now<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
 /// Whether no object of the prototype chain of `proto` has one of the 4 symbols of an event, so that a write of
 /// one is a new property of the event.
 #[inline(never)]
-fn is_quiet<'s>(cx: &mut Cx<'s>, d: Data<'s>, proto: Local<'s, JsObject>) -> JsResult<bool> {
+pub(crate) fn is_quiet<'s>(
+    cx: &mut Cx<'s>,
+    d: Data<'s>,
+    proto: Local<'s, JsObject>,
+) -> JsResult<bool> {
     for item in [Ev::Type, Ev::Target, Ev::Dispatched, Ev::Passive] {
         let key = d.key(cx, item)?;
         if !cx.reads_undefined(proto, key) {

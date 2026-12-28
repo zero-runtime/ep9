@@ -43,8 +43,9 @@
 //! values, shared structs. A value that needs an API outside the public embedding API is
 //! listed in `README.md` (route W6-HOOKS).
 //!
-//! The DOMException class is embedded JS (`node/lib/domexception.js`, a port of node's, MIT).
-//! `node::get(k, "ep9:domexception")` makes it at its first use.
+//! The DOMException class is Rust (`domexception.rs`, a port of node's
+//! `lib/internal/per_context/domexception.js`, MIT). `node::get(k, "ep9:domexception")` makes it
+//! at its first use.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -53,6 +54,7 @@
     clippy::unreachable
 )]
 
+pub(crate) mod domexception;
 mod read;
 mod write;
 
@@ -137,38 +139,6 @@ pub(crate) const BAD_VERSION: &str =
 
 // ---- the DOMException module -------------------------------------------------------------
 
-/// The exports of the DOMException module: `{ DOMException, isDOMException, dataOf, fill }`
-/// (each checked: `K.mods` is reachable from JS).
-pub(crate) fn dom_module<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-) -> JsResult<Local<'s, JsObject>> {
-    let m = node::get(cx, k, DOMEXCEPTION)?;
-    match m.as_object() {
-        Some(o) => Ok(o),
-        None => Err(broken_keep(cx)),
-    }
-}
-
-/// The function `name` of the DOMException module.
-pub(crate) fn dom_fn<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-    name: &str,
-) -> JsResult<Local<'s>> {
-    let m = dom_module(cx, k)?;
-    let f = cx.get(m, name)?;
-    if !cx.is_callable(f) {
-        return Err(broken_keep(cx));
-    }
-    Ok(f)
-}
-
-/// The DOMException module exists already (no DOMException can exist before it).
-pub(crate) fn dom_made<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<bool> {
-    Ok(crate::keep::mods_get(cx, k, DOMEXCEPTION)?.is_some())
-}
-
 fn broken_keep(cx: &mut Cx<'_>) -> Throw {
     cx.throw_type_error("ep9_rt: the keep table entry ep9:domexception is broken")
 }
@@ -180,13 +150,7 @@ pub(crate) fn new_dom_exception<'s>(
     message: &str,
     name: &str,
 ) -> JsResult<Local<'s>> {
-    let ctor = dom_fn(cx, k, "DOMException")?;
-    if !cx.is_constructor(ctor) {
-        return Err(broken_keep(cx));
-    }
-    let m = cx.new_string(message)?;
-    let n = cx.new_string(name)?;
-    Ok(cx.construct(ctor, &[m.into(), n.into()], ctor)?.into())
+    domexception::make_instance(cx, k, message, name)
 }
 
 /// Throws a DataCloneError (a DOMException, code 25) with `message`.
@@ -581,7 +545,9 @@ pub(crate) fn serialize<'s>(
             }
         }
     }
-    w.host_data(cx)?;
+    if w.has_hosts() {
+        w.host_data(cx)?;
+    }
     Ok(Parcel {
         wire: w.finish(),
         cargo,
@@ -702,7 +668,7 @@ fn global_dom_exception<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let k = node::k_of(cx, &args)?;
-    let c = dom_fn(cx, k, "DOMException")?;
+    let c = domexception::ctor(cx, k)?;
     node::settle(
         cx,
         "DOMException",
