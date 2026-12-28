@@ -126,6 +126,8 @@ impl Runtime {
             return Err(RtError::ThreadTaken);
         }
         load::reset();
+        #[cfg(debug_assertions)]
+        ep9_vm::internals::set_entry_check(Some(state::nothing_held));
         let workers = worker::State::new(&opts, me);
         let mut trace = Trace::new();
         ep9_frontend::set_lazy_files(opts.files_mode());

@@ -16,6 +16,7 @@
 //!     ├─ Loader: resolve, format, graph; the 3 module hooks of every turn; require (module/)
 //!     │        load.rs: the bytecode unit of a module file, if the binary has one; --load-stats
 //!     ├─ node:* modules and the process hooks, made at first use (node/)
+//!     ├─ flow.rs: a library function that waits for values of the program, as steps in Rust
 //!     ├─ port.rs: the queues of the message ports (node/worker_threads.rs); no ep9_vm value
 //!     ├─ net/: TCP on the reactor (listen, accept, read, write) and the HTTP/1.1 handler
 //!     │        (net/http.rs over the crate ep9_http); no ep9_vm type
@@ -27,6 +28,7 @@
 pub mod cli;
 mod clone;
 mod error;
+mod flow;
 mod globals;
 mod hooks;
 mod inspect;

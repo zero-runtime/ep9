@@ -54,8 +54,8 @@ use crate::conv::describe;
 use crate::error;
 use crate::frame::{NULL, UNDEFINED};
 use crate::jobs::{
-    self, AllRecord, Derived, Entry, Job, JobKind, PromiseFields, PromiseObject, Reaction,
-    Resolver, Waiting, all_record, promise, reaction, rejected, resolving,
+    self, AllRecord, Derived, Entry, HostWait, Job, JobKind, PromiseFields, PromiseObject,
+    Reaction, Resolver, Waiting, all_record, promise, reaction, rejected, resolving,
 };
 use crate::object::{self, attr};
 use crate::runtime::{Atom, ErrorKind};
@@ -164,7 +164,7 @@ impl<'s> Cx<'s> {
 
     /// Appends `job` to the queue (HostEnqueuePromiseJob, §9.5.5). GC point (`JobState::push`).
     #[inline(always)]
-    fn push_job(&self, job: Job) {
+    pub(super) fn push_job(&self, job: Job) {
         let rt = self.rt();
         rt.jobs.push(&rt.heap, job);
     }
@@ -207,7 +207,7 @@ impl<'s> Cx<'s> {
     /// Only with no JS on the stack (the spec runs it when the execution context stack is
     /// empty): `Isolate::with_cx_checkpoint` runs it after its scope, and an embedder inside
     /// `Isolate::with_cx` may call it there. From a host function it throws an Error and runs
-    /// nothing, as from a tracker hook run by `settle_derived` or `resume_await` (`js_on_stack`).
+    /// nothing, as from a step of a host flow and from a tracker hook in a job (`js_on_stack`).
     pub fn perform_microtask_checkpoint(&mut self) -> JsResult<()> {
         let rt = self.rt();
         if crate::jobs::js_on_stack(rt) {
@@ -354,7 +354,7 @@ impl<'s> Cx<'s> {
     /// promise in no list. GC point (the queue).
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn fulfill_own(&mut self, d: u64, v: u64) -> bool {
+    fn fulfill_own<const IN_LINE: bool>(&mut self, d: u64, v: u64) -> bool {
         if kinds::is_object(v) && (v == d || !self.has_no_then(v)) {
             return false;
         }
@@ -362,18 +362,23 @@ impl<'s> Cx<'s> {
         let Some(reactions) = Derived::of_own_job(d).fulfill(rt, v) else {
             return false;
         };
-        self.trigger_fulfilled(reactions, v);
+        self.trigger_fulfilled::<IN_LINE>(reactions, v);
         true
     }
 
     /// [`Cx::trigger_reactions`] of a promise that is fulfilled with `v` now: a list of one derived
-    /// promise or one object of an `await` in place. GC point.
+    /// promise or one object of an `await` in place. The job of the entry is made in line, but behind the call of
+    /// a handler (not `IN_LINE`): there it would cost the job loop registers. GC point.
     #[inline(always)]
-    fn trigger_fulfilled(&mut self, reactions: u64, v: u64) {
+    fn trigger_fulfilled<const IN_LINE: bool>(&mut self, reactions: u64, v: u64) {
         match Entry::from_field(reactions) {
             None => {}
             Some(e @ (Entry::Derived(_) | Entry::Await(_))) if e.next() == UNDEFINED => {
-                self.push_job(e.into_job(self.rt(), false, v));
+                self.push_job(if IN_LINE {
+                    e.job_in_place(self.rt(), false, v)
+                } else {
+                    e.into_job(self.rt(), false, v)
+                });
             }
             Some(_) => self.trigger_list(reactions, v),
         }
@@ -391,7 +396,7 @@ impl<'s> Cx<'s> {
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn settle_job(&mut self, j: &Job) -> bool {
         // The realm `j.c` matters only for a `then` that runs and for a rejection.
-        j.own && !j.reject && self.fulfill_own(j.a, j.b)
+        j.own && !j.reject && self.fulfill_own::<true>(j.a, j.b)
     }
 
     /// The common case of a job of [`JobKind::Thenable`]: [`Cx::thenable_job_shortcut`] holds, by
@@ -445,7 +450,7 @@ impl<'s> Cx<'s> {
                 return self.settle_derived(Self::local(d), home, false, e, true);
             }
         };
-        if self.fulfill_own(d, v) {
+        if self.fulfill_own::<false>(d, v) {
             return Ok(());
         }
         // The steps 7-15 of the resolve function (`resolve_promise`) for a plain promise.
@@ -483,6 +488,7 @@ impl<'s> Cx<'s> {
             JobKind::SyncStep => self.sync_step_job(&j),
             JobKind::Finally => self.finally_value_job(p, b, j.c),
             JobKind::Callback => self.call(p, Local::undefined(), &[b]).map(|_| ()),
+            JobKind::Host => self.host_step_job(&j),
         }
     }
 
@@ -1211,12 +1217,35 @@ impl<'s> Cx<'s> {
     #[inline(always)]
     fn trigger_reactions(&mut self, reactions: u64, reject: bool, value: Local<'s>) {
         let rt = self.rt();
-        let (mut e, mut n) = (Entry::from_field(reactions), 0);
-        while let Some(entry) = e {
-            let older = entry.next();
-            self.push_job(entry.into_job(rt, reject, value.bits()));
+        let (mut v, mut n) = (reactions, 0);
+        while let Some(entry) = Entry::from_field(v) {
+            if let Entry::Host(_) = entry {
+                return self.trigger_rest(v, n, reject, value);
+            }
+            v = entry.next();
+            self.push_job(entry.job_in_place(rt, reject, value.bits()));
             n += 1;
-            e = Entry::from_field(older);
+        }
+        if n > 1 {
+            rt.jobs.reverse_last(n);
+        }
+    }
+
+    /// The rest of [`Cx::trigger_reactions`] from the entry `v` on, the first wait of a host flow in the list,
+    /// behind `n` other entries. By itself: a call for each entry in the usual loop would cost it the
+    /// registers. GC point.
+    #[cold]
+    #[inline(never)]
+    fn trigger_rest(&mut self, mut v: u64, mut n: usize, reject: bool, value: Local<'s>) {
+        let rt = self.rt();
+        while let Some(entry) = Entry::from_field(v) {
+            v = entry.next();
+            let job = match entry {
+                Entry::Host(w) => HostWait::of(w).into_job(rt, reject, value.bits()),
+                _ => entry.into_job(rt, reject, value.bits()),
+            };
+            self.push_job(job);
+            n += 1;
         }
         if n > 1 {
             rt.jobs.reverse_last(n);
@@ -1227,7 +1256,11 @@ impl<'s> Cx<'s> {
     /// promise to the rejected list (`Isolate::take_unhandled_rejections` reads it) and
     /// "handle" unlinks it at once (O(1), through [`promise::REJECTED_ENTRY`]), as node drops
     /// a handled promise from its list; then the embedder's hook runs.
-    fn track_rejection(&mut self, p: Local<'s, JsObject>, op: PromiseRejectionOperation) {
+    pub(super) fn track_rejection(
+        &mut self,
+        p: Local<'s, JsObject>,
+        op: PromiseRejectionOperation,
+    ) {
         let rt = self.rt();
         match op {
             PromiseRejectionOperation::Reject => {
@@ -2340,7 +2373,7 @@ impl<'s> Cx<'s> {
             return false;
         }
         let reactions = fields.fulfill(self.rt(), v);
-        self.trigger_fulfilled(reactions, v);
+        self.trigger_fulfilled::<true>(reactions, v);
         true
     }
 
@@ -2685,6 +2718,7 @@ impl Cx<'_> {
                 match j.kind {
                     JobKind::Reaction => j.a,
                     JobKind::Cell => Reaction::of_job(j.a).get(reaction::PROMISE),
+                    JobKind::Host => super::host_flow::promise_of_job(&j),
                     _ => UNDEFINED,
                 },
             );

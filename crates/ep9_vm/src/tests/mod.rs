@@ -479,3 +479,6 @@ mod stack_frames;
 
 // OBJECTS-FAST: refits (`shape/refit.rs`, `props/refit.rs`). At the file end.
 mod refits;
+
+// The waits of the flows of host steps (`abi/host_flow.rs`). At the file end.
+mod host_flow;

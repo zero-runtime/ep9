@@ -244,6 +244,14 @@ pub mod internals {
     pub fn vm_stack_addresses(iso: &crate::Isolate) -> core::ops::Range<usize> {
         iso.rt.stack().addresses()
     }
+
+    /// In a build with debug assertions `check` runs on this thread each time Rust starts bytecode or T1
+    /// code: a call, a getter, a job. `ep9_rt` tests there that it holds no borrow (H40 rule 12); a failed test
+    /// panics. In any other build this does nothing.
+    #[doc(hidden)]
+    pub fn set_entry_check(check: Option<fn()>) {
+        crate::interp::entry_check::set(check);
+    }
 }
 
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
@@ -310,3 +318,5 @@ pub fn regexp_code_made(iso: &Isolate) -> Option<u32> {
 
 // The table form of a class or a module of host functions (HH-10, `abi/host_class.rs`).
 pub use abi::{HostForm, HostKey, HostMember, HostTable, HostTableFn};
+// The steps of a host flow (HH-18, `abi/host_flow.rs`).
+pub use abi::HostStep;

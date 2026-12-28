@@ -1,7 +1,8 @@
 //! The per-thread state of a runtime. A host function is a plain fn pointer with no captured
 //! state (`HostFn`), so it reaches the loop, the loader and the output through this thread-local.
 //! It holds no JS value (rule G-1; H40 rule 3), and no borrow of it lives across a call into JS
-//! (rule G-5): the loop and the loader borrow their own state inside each call only.
+//! (rule G-5; H40 rule 12): the loop and the loader borrow their own state inside each call only. A build
+//! with debug assertions tests it each time Rust starts bytecode ([`nothing_held`]).
 //!
 //! Rule A-1: one runtime per thread. [`install`] fails while one is installed; the runtime's
 //! drop removes it (HH-8, a host data slot on the isolate, would replace this thread-local).
@@ -250,6 +251,47 @@ pub(crate) fn uninstall() {
 /// The runtime of this thread. The borrow of the cell ends before this returns.
 pub(crate) fn current() -> Option<Rc<Shared>> {
     CURRENT.with(|c| c.borrow().clone())
+}
+
+impl Shared {
+    /// The cells of `Shared` itself that are borrowed now, by name. A new cell gets a line here. The cells in
+    /// its parts (`timers`, `files`, `stdio`, `serve`, `workers`, `children`, ..) and the thread-locals of
+    /// single modules are not tested yet.
+    #[cfg(debug_assertions)]
+    fn held(&self) -> Vec<&'static str> {
+        fn is_held<T>(c: &RefCell<T>) -> bool {
+            c.try_borrow_mut().is_err()
+        }
+        let cells = [
+            ("loader", is_held(&self.loader)),
+            ("uncaught_place", is_held(&self.uncaught_place)),
+            ("uncaught_lines", is_held(&self.uncaught_lines)),
+            ("vm", is_held(&self.vm)),
+            ("patterns", is_held(&self.patterns)),
+            ("refused", is_held(&self.refused)),
+            ("late_main", is_held(&self.late_main)),
+            ("proc.title", is_held(&self.proc.title)),
+        ];
+        cells
+            .into_iter()
+            .filter_map(|(name, held)| held.then_some(name))
+            .collect::<Vec<&'static str>>()
+    }
+}
+
+/// H40 rule 12, tested each time Rust starts bytecode or T1 code on this thread (`ep9_vm` `set_entry_check`): JS can
+/// enter each host function again, and a second borrow of a held cell is a panic, which ends the program in a
+/// release build.
+#[cfg(debug_assertions)]
+pub(crate) fn nothing_held() {
+    let held = CURRENT.with(|c| match c.try_borrow() {
+        Ok(c) => c.as_ref().map(|s| s.held()).unwrap_or_default(),
+        Err(_) => vec!["CURRENT"],
+    });
+    assert!(
+        held.is_empty(),
+        "H40 rule 12: a borrow lives across a call into JS: {held:?}"
+    );
 }
 
 /// Where `print` and the error reports go ([`Stdio`]).

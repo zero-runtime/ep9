@@ -1393,6 +1393,8 @@ path: ep9_vm::LateArray = abi::LateArray
 path: ep9_vm::abi::COLLECTION_IDS
 path: ep9_vm::abi::LateArray
 abi: impl<'s> Cx<'s> :: pub fn as_key(&self, Local<'s>) -> Option<Local<'s, JsKey>>
+abi: impl<'s> Cx<'s> :: pub fn async_iterator_close(&mut self, &IteratorRecord<'s>, HostStep, Local<'s, JsArray>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn await_host(&mut self, impl Into<Local<'s>>, HostStep, Local<'s, JsArray>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn clear_dead_stack(&self)
 abi: impl<'s> Cx<'s> :: pub fn find_key(&self, impl Into<Local<'s>>, u64, Local<'s, JsKey>) -> Option<Option<u64>>
 abi: impl<'s> Cx<'s> :: pub fn memo_get(&self, Local<'s, JsArray>, Local<'s, JsKey>) -> Option<Local<'s>>
@@ -1548,6 +1550,7 @@ embed (not core): pub const ACCESS_ENTERED: u64
 embed (not core): pub const RT_ACCESS_FRAME: usize
 embed (not core): pub const IC_HANDLER_PROTO_DICT_LOAD: i32
 embed (not core): impl TerminateHandle :: pub fn terminate_promptly(&self)
+embed (not core): #[doc(hidden)] pub fn set_entry_check(Option<fn()>)
 abi: #[derive(Clone, Copy)] pub struct StackFrame<'s> { .. }
 abi: #[derive(Clone, Copy)] pub struct StackHooks { pub prepare: HostFn, pub file: fn(&str, bool) -> Option<String>, pub place: fn(&CompiledUnit, FunctionId, u32, bool) -> Option<Option<u32>>, pub is_hidden: fn(&str, &str) -> bool }
 abi: impl<'s> Cx<'s> :: pub fn capture_stack_trace(&mut self, Local<'s, JsObject>, Local<'s>) -> JsResult<()>
@@ -1613,11 +1616,17 @@ abi: impl HostTable :: pub fn same(&mut self, impl Into<HostKey>, &'static str) 
 abi: impl HostTable :: pub fn text(&mut self, impl Into<HostKey>, &'static str) -> &mut HostMember
 abi: impl<'s> Cx<'s> :: pub fn construct_super(&mut self, impl Into<Local<'s, JsObject>>, &[Local<'s>], Local<'s>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn define_host_members(&mut self, impl Into<Local<'s, JsObject>>, HostTableFn, impl Into<Local<'s>>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn get_async_iterator(&mut self, impl Into<Local<'s>>) -> JsResult<IteratorRecord<'s>>
+abi: impl<'s> Cx<'s> :: pub fn instance_of(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn iterator_result_value(&mut self, impl Into<Local<'s>>) -> JsResult<Option<Local<'s>>>
 abi: impl<'s> Cx<'s> :: pub fn new_host_class(&mut self, HostTableFn, impl Into<Local<'s>>, Option<Local<'s, JsFunction>>) -> JsResult<Local<'s, JsFunction>>
 abi: impl<'s> Cx<'s> :: pub fn put(&mut self, impl Into<Local<'s>>, impl IntoKey<'s>, impl Into<Local<'s>>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn resolve_pending(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>) -> JsResult<()>
+abi: impl<'s> IteratorRecord<'s> :: pub fn of(Local<'s, JsObject>, impl Into<Local<'s>>) -> IteratorRecord<'s>
 abi: pub struct HostMember { .. }
 abi: pub trait HostForm { fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>) -> Option<Local<'s>> }
 abi: pub type HostTableFn = fn(&mut HostTable)
+abi: pub type HostStep = for<'s> fn(&mut Cx<'s>, Local<'s, JsArray>, Local<'s>, bool) -> JsResult<()>
 path: ep9_vm::HostForm = abi::HostForm
 path: ep9_vm::HostKey = abi::HostKey
 path: ep9_vm::HostMember = abi::HostMember
@@ -1628,6 +1637,8 @@ path: ep9_vm::abi::HostKey
 path: ep9_vm::abi::HostMember
 path: ep9_vm::abi::HostTable
 path: ep9_vm::abi::HostTableFn
+path: ep9_vm::HostStep = abi::HostStep
+path: ep9_vm::abi::HostStep
 tables: impl BuiltinTable :: #[doc(hidden)] pub const fn checked_by_a_test(mut self) -> BuiltinTable
 embed (not core): #[derive(Debug, PartialEq, Eq)] pub struct FarJumps { .. }
 embed (not core): impl ExecOptions :: pub const fn far_jumps(self, Option<&'static tier::FarJumps>) -> ExecOptions

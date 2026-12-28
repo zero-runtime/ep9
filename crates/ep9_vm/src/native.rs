@@ -2755,13 +2755,12 @@ fn entry_return_pc(fi: &FunctionInfo, return_pc: *const u8) -> *const u8 {
 /// `native_entry_backtrace_passes_through_a_native_frame`) needs the native code called right
 /// from the entry's own frame, also in a debug build (which keeps an `inline(always)` call).
 ///
-/// Safety (the caller's `unsafe` contract): `nfp` is the published top frame of `fi`, pushed
-/// with [`entry_return_pc`] as return pc; for form N, `entry` is the slot entry with the
-/// [`NativeEntry`] ABI; for form T, the slot entry follows the `tier::TierCx::register_form`
-/// contract (and `entry` is not called).
+/// Safety (the caller's `unsafe` contract): `nfp` is the published top frame of `fi`, pushed with
+/// [`entry_return_pc`] as return pc; for form N, `entry` is the slot entry with the [`NativeEntry`] ABI; for
+/// form T, the slot entry follows the `tier::TierCx::register_form` contract (and `entry` is not called).
 ///
-/// Every call of form N code from Rust goes through here. In a debug build it tests that the frame walk
-/// of the debugger knows this way ([`crate::debug::is_held`]).
+/// Every call of form N code from Rust goes through here. In a debug build it tests that the frame walk of the
+/// debugger knows this way ([`crate::debug::is_held`]), and runs the test of the embedder (`interp::entry_check`).
 macro_rules! run_entry {
     ($cx:expr, $fi:expr, $entry:expr, $nfp:expr) => {
         if crate::native::is_threaded($fi) {
@@ -2780,6 +2779,7 @@ macro_rules! run_entry {
                 crate::debug::is_held($cx.rt()),
                 "debug::frames::walk does not know this call of machine code"
             );
+            crate::interp::entry_check::run();
             // SAFETY: the macro contract.
             unsafe { $entry(core::ptr::from_mut($cx).cast::<NativeCx>(), $nfp) }
         }

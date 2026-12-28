@@ -1,0 +1,488 @@
+--- first: the second
+open
+next 0
+called true true 0
+1
+f 1
+2
+next 0
+3
+f 2
+4
+return 0
+5
+6
+gives 2
+7
+8
+--- first: none
+open
+next 0
+called true true 0
+1
+2
+next 0
+3
+4
+gives undefined
+5
+6
+--- first: a later promise
+open
+next 0
+called true true 0
+1
+2
+3
+4
+return 0
+5
+6
+gives 5
+7
+8
+--- first: a sync iterable
+called true true 0
+1
+2
+3
+4
+5
+6
+7
+8
+gives 2
+9
+10
+--- first: a rejection in a sync iterable
+called true true 0
+1
+2
+3
+4
+sync return
+5
+6
+fails Error: two
+7
+8
+--- first: no iterable
+called true true 0
+1
+fails TypeError: list is not async iterable
+2
+3
+--- first: undefined
+called true true 0
+1
+fails TypeError: Cannot read properties of undefined (reading 'Symbol(Symbol.asyncIterator)')
+2
+3
+--- first: an iterator that is no object
+called true true 0
+1
+fails TypeError: Result of the Symbol.asyncIterator method is not an object
+2
+3
+--- first: f throws
+open
+next 0
+called true true 0
+1
+return 0
+2
+3
+fails Error: f
+4
+5
+--- first: f rejects
+open
+next 0
+called true true 0
+1
+2
+return 0
+3
+4
+fails Error: f later
+5
+6
+--- next throws
+open
+next 0
+called true true 0
+1
+fails Error: next
+2
+3
+--- next rejects
+open
+next 0
+called true true 0
+1
+2
+fails Error: next later
+3
+4
+--- next gives a number
+open
+next 0
+called true true 0
+1
+2
+fails TypeError: Iterator result 3 is not an object
+3
+4
+--- next gives a promise of a string
+open
+next 0
+called true true 0
+1
+2
+fails TypeError: Iterator result abc is not an object
+3
+4
+--- getters of a result
+open
+next 0
+called true true 0
+1
+get done
+get value
+2
+next 0
+3
+get done
+4
+gives undefined
+5
+6
+--- a getter of a result throws
+open
+next 0
+called true true 0
+1
+2
+fails Error: value
+3
+4
+--- a thenable result
+open
+next 0
+get then
+called true true 0
+1
+call then
+2
+3
+return 0
+4
+5
+gives 9
+6
+7
+--- no return
+open
+next 0
+called true true 0
+1
+2
+3
+gives 1
+4
+5
+--- return is null
+open
+next 0
+called true true 0
+1
+2
+3
+gives 1
+4
+5
+--- return is no function
+open
+next 0
+called true true 0
+1
+2
+3
+fails TypeError: number 1 is not a function
+4
+5
+--- return gives a number
+open
+next 0
+called true true 0
+1
+2
+3
+4
+fails TypeError: Iterator result 5 is not an object
+5
+6
+--- return gives a promise of nothing
+open
+next 0
+called true true 0
+1
+2
+3
+4
+fails TypeError: Iterator result undefined is not an object
+5
+6
+--- return throws
+open
+next 0
+called true true 0
+1
+2
+3
+fails Error: return
+4
+5
+--- return rejects
+open
+next 0
+called true true 0
+1
+2
+3
+4
+fails Error: return later
+5
+6
+--- f throws, return throws
+open
+next 0
+called true true 0
+1
+2
+fails Error: f
+3
+4
+--- f throws, return rejects
+open
+next 0
+called true true 0
+1
+2
+3
+fails Error: f
+4
+5
+--- f throws, return gives a number
+open
+next 0
+called true true 0
+1
+2
+3
+fails Error: f
+4
+5
+--- a slow return
+open
+next 0
+called true true 0
+1
+2
+3
+4
+5
+6
+gives 1
+7
+8
+--- gather: values
+called true true 0
+1
+2
+3
+get then
+4
+call then
+5
+6
+gives [ok 1,ok two,ok 3,ok four]
+7
+8
+--- gather: reasons
+called true true 0
+1
+2
+3
+4
+5
+6
+gives [no 1,no 2,no 3,no 4]
+7
+8
+--- gather: a constructor that throws
+get constructor
+get constructor
+called true true 0
+1
+2
+gives [no constructor,no constructor,ok 2]
+3
+4
+--- gather: a subclass
+called true true 0
+1
+2
+3
+4
+5
+6
+7
+gives [ok 1,no 2]
+8
+9
+--- gather: the empty list
+called true true 0
+1
+gives []
+2
+3
+--- gather: a changed then
+called true true 0
+1
+2
+gives [ok 1]
+3
+4
+--- walk
+a>
+called true true 0
+1
+b>
+2
+c>
+3
+<c
+4
+5
+<b
+6
+7
+d>
+8
+<d
+9
+10
+<a
+11
+12
+gives a
+13
+14
+--- walk: a throw
+a>
+called true true 0
+1
+b>
+2
+c>
+3
+<b
+4
+5
+<a
+6
+7
+fails Error: c>
+8
+9
+--- walk: a second throw
+a>
+called true true 0
+1
+b>
+2
+c>
+3
+<b
+4
+<a
+5
+6
+fails Error: <b
+7
+8
+--- now: a value
+called true true 0
+1
+gives 1
+2
+3
+--- now: a throw
+called true true 0
+1
+fails Error: now
+2
+3
+--- now: a promise
+called true true 0
+1
+2
+3
+gives 2
+4
+5
+--- now: a rejected promise
+called true true 0
+1
+2
+3
+fails 3
+4
+5
+--- now: a thenable
+get then
+called true true 0
+1
+call then
+2
+gives 4
+3
+4
+--- now: then throws
+called true true 0
+1
+fails 5
+2
+3
+--- now: then is no function
+called true true 0
+1
+gives [x]
+2
+3
+--- now: a then of Object.prototype
+Object.prototype.then
+called true true 0
+1
+gives [y]
+2
+3
+--- heads
+called true true 0
+1
+2
+3
+4
+open
+next 0
+5
+return 0
+6
+7
+8
+gives 6
+9
+10
+heads of many 3000
+caught lost
