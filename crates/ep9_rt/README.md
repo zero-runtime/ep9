@@ -226,7 +226,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   explained by the rule R-UCD replay; 0 unexplained; ep9rt gave the port's answer on every
   case (`tools/url-ref/README.md`).
 - The older part (`url.parse`, `url.format`, `url.resolve`, `url.resolveObject`, `url.Url`) and
-  `url.fileURLToPathBuffer` came with Rolldown's plugins (the section below: `node/more.rs`, `lib/url_legacy.js`);
+  `url.fileURLToPathBuffer` came with Rolldown's plugins (the section below: `node/url_legacy.rs`, in Rust);
   `url.URLPattern` with phase U6c (below).
 
 ## URLPattern (research 38 phase U6c)
@@ -834,8 +834,8 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 
 | Module | Files | What is here |
 |---|---|---|
-| `node:querystring` | `more.rs`, `lib/querystring.js` | all |
-| `node:url` | `more.rs` (the older functions and `Url`, as host functions), `lib/url_legacy.js` (their code: it opens at the first call of one), `web/url/node_url.rs` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part |
+| `node:querystring` | `querystring.rs` (Rust only) | all (reads `exports.unescape` and `exports.escape` at each call; `Function.prototype.toString` shows `[native code]` and host frames have no line number) |
+| `node:url` | `url_legacy.rs` (the older functions, `Url` and `fileURLToPathBuffer`, in Rust), `web/url/node_url.rs` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part (`Function.prototype.toString` shows `[native code]` and host frames have no line number) |
 | `node:timers/promises` | `more.rs`, `lib/timers_promises.js` | all. `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `more.rs`, `lib/stream_more.js` | all but the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
