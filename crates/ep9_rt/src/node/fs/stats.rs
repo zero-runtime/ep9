@@ -20,7 +20,7 @@ use ep9_vm::{
     PropertyDescriptor, ToPrimitiveHint,
 };
 
-use super::{Numbers, UNSIGNED};
+use super::{Numbers, UNSIGNED, front};
 use crate::web::slots;
 
 /// The file that a stack names.
@@ -188,7 +188,7 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsArray>> {
         (DATES, gets.into()),
         (BASE, base.into()),
     ] {
-        cx.set_dense_item(record, at, v);
+        front::put_slot(cx, record.into(), at, v);
     }
     Ok(record)
 }
@@ -236,7 +236,7 @@ fn big_model<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
     }
     cx.define_host_members(proto, big_check, record)?;
     let model = model::<{ NAMES.len() }>(cx, proto);
-    cx.set_dense_item(record, BIG_MODEL, model);
+    front::put_slot(cx, record, BIG_MODEL, model);
     Ok(model.into())
 }
 
@@ -255,9 +255,9 @@ pub(super) fn make_dirent<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsArray>> {
     ];
     let model = cx.new_template(proto, &fields);
     cx.define_host_members(proto, dirent_methods, kind)?;
-    cx.set_dense_item(record, DIRENT, class);
-    cx.set_dense_item(record, ENTRY, model);
-    cx.set_dense_item(record, ENTRY + 1, kind);
+    front::put_slot(cx, record.into(), DIRENT, class);
+    front::put_slot(cx, record.into(), ENTRY, model);
+    front::put_slot(cx, record.into(), ENTRY + 1, kind);
     Ok(record)
 }
 
@@ -312,7 +312,7 @@ fn look<'s>(cx: &mut Cx<'s>, (record, free): (Local<'s>, u64), model: Local<'s, 
         }
     }
     if let (Some(now), Some(record)) = (cx.prototype_changes(), record.as_array()) {
-        cx.set_dense_item(record, free, Local::number(now.into()));
+        front::put_slot(cx, record.into(), free, Local::number(now.into()));
     }
     true
 }
@@ -757,4 +757,71 @@ fn date_set<'s, const I: usize>(
     let name = DATE_NAMES.get(I).copied().unwrap_or_default();
     set_own(cx, this, name, args.get(0))?;
     Ok(Local::undefined())
+}
+
+// ---- StatFs --------------------------------------------------------------------------------------
+
+const STATFS_NAMES: [&str; 8] = [
+    "type", "bsize", "frsize", "blocks", "bfree", "bavail", "files", "ffree",
+];
+/// The record of `StatFs`: `[class, model, free]`.
+const STATFS_MODEL: u64 = 1;
+const STATFS_FREE: u64 = 2;
+
+fn statfs_table(t: &mut HostTable) {
+    t.file(FILE);
+    t.class("StatFs", 8, new_statfs);
+}
+
+fn new_statfs<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let Some(nt) = nt.as_object() else {
+        return Err(cx.throw_type_error("Class constructor StatFs cannot be invoked without 'new'"));
+    };
+    let o = cx.ordinary_create_from_constructor(nt, IntrinsicId::ObjectPrototype)?;
+    for (i, name) in STATFS_NAMES.iter().enumerate() {
+        cx.put(o, *name, args.get(i))?;
+    }
+    Ok(o.into())
+}
+
+/// Makes the class `StatFs` and its model; its record.
+pub(super) fn make_statfs<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsArray>> {
+    let record = cx.new_record(&[Local::undefined(); 3]);
+    let class = cx.new_host_class(statfs_table, record, None)?;
+    let proto = prototype(cx, class.into())?;
+    let none = Local::undefined();
+    let mut fields = [(cx.key("type"), none); 8];
+    for (field, name) in fields.iter_mut().zip(STATFS_NAMES) {
+        field.0 = cx.key(name);
+    }
+    let model = cx.new_template(proto, &fields);
+    front::put_slot(cx, record.into(), 0, class);
+    front::put_slot(cx, record.into(), STATFS_MODEL, model);
+    Ok(record)
+}
+
+/// A `StatFs` instance for the 8 numbers from `ep9_os::files::system_stats`.
+pub(super) fn statfs_of<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    numbers: [u64; 8],
+    bigint: bool,
+) -> JsResult<Local<'s>> {
+    let mut out = [Local::undefined(); 8];
+    if bigint {
+        for (to, n) in out.iter_mut().zip(numbers) {
+            *to = cx.bigint_from_i128(i128::from(n))?;
+        }
+    } else {
+        for (to, n) in out.iter_mut().zip(numbers) {
+            *to = Local::number(n as f64);
+        }
+    }
+    let [model] = slots(cx, record, STATFS_MODEL)?;
+    copy(cx, (record, STATFS_FREE), model, &out)
 }

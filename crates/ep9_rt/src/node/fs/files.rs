@@ -42,9 +42,6 @@ pub(crate) struct Files {
     /// a file that closes meanwhile closes after the call.)
     open: RefCell<BTreeMap<i32, Option<Arc<File>>>>,
     numbers: SharedNumbers,
-    /// The whole files that come in pieces, by an id. `lib/fs_async.js` ends each one.
-    pieces: RefCell<BTreeMap<i32, Pieces>>,
-    last_id: Cell<i32>,
     /// The async calls that do not end in one step.
     pub(super) works: Works,
     /// How many times each number was closed.
@@ -110,7 +107,7 @@ const PIECE: usize = 512 * 1024;
 pub(super) const PIECE_NO_SIZE: usize = 64 * 1024;
 
 /// A whole file on its way: the bytes that came.
-struct Pieces {
+pub(super) struct Pieces {
     /// As long as the size of the file from the start (zero pages that the system gives at their
     /// first use); with no size it grows.
     bytes: Vec<u8>,
@@ -121,7 +118,7 @@ struct Pieces {
 }
 
 impl Pieces {
-    fn new(size: u64) -> Pieces {
+    pub(super) fn new(size: u64) -> Pieces {
         let size = usize::try_from(size).unwrap_or(0);
         Pieces {
             bytes: vec![0; size],
@@ -132,7 +129,7 @@ impl Pieces {
 
     /// Takes one more piece from `read`; true at the end: the size is reached (what another program
     /// appends meanwhile does not count), or no byte came.
-    fn next(&mut self, read: impl FnOnce(&mut [u8]) -> Result<usize>) -> Result<bool> {
+    pub(super) fn next(&mut self, read: impl FnOnce(&mut [u8]) -> Result<usize>) -> Result<bool> {
         let most = if self.size == 0 {
             self.bytes.resize(self.have + PIECE_NO_SIZE, 0);
             PIECE_NO_SIZE
@@ -147,14 +144,14 @@ impl Pieces {
     }
 
     /// Adds a piece that a thread read; true at the end.
-    fn add(&mut self, piece: &[u8]) -> bool {
+    pub(super) fn add(&mut self, piece: &[u8]) -> bool {
         self.bytes.truncate(self.have);
         self.bytes.extend_from_slice(piece);
         self.have = self.bytes.len();
         piece.is_empty()
     }
 
-    fn end(mut self) -> Vec<u8> {
+    pub(super) fn end(mut self) -> Vec<u8> {
         self.bytes.truncate(self.have);
         self.bytes
     }
@@ -182,8 +179,6 @@ impl Files {
         Files {
             open: RefCell::default(),
             numbers,
-            pieces: RefCell::default(),
-            last_id: Cell::default(),
             works: Works::default(),
             closes: RefCell::default(),
             room: Cell::default(),
@@ -268,36 +263,6 @@ impl Files {
         let file = self.get(fd)?;
         let size = size_of_open(&file);
         Ok(Whole { file, fd, size })
-    }
-
-    /// Begins a whole file of `size` bytes (0: not known) that comes in pieces; its id.
-    pub(super) fn begin_pieces(&self, size: u64) -> i32 {
-        let id = self.last_id.get().wrapping_add(1);
-        self.last_id.set(id);
-        self.pieces.borrow_mut().insert(id, Pieces::new(size));
-        id
-    }
-
-    /// Reads the next piece of `id` from `fd`; true at the end. An error ends `id`.
-    pub(super) fn next_piece(&self, id: i32, fd: i32) -> Result<bool> {
-        let Some(mut pieces) = self.pieces.borrow_mut().remove(&id) else {
-            return Ok(true);
-        };
-        let end = pieces.next(|buf| self.read(fd, buf, None))?;
-        self.pieces.borrow_mut().insert(id, pieces);
-        Ok(end)
-    }
-
-    /// Adds a piece of `id` that a thread read; true at the end.
-    pub(super) fn add_piece(&self, id: i32, piece: &[u8]) -> bool {
-        let mut pieces = self.pieces.borrow_mut();
-        pieces.get_mut(&id).is_none_or(|pieces| pieces.add(piece))
-    }
-
-    /// Ends `id`; its bytes.
-    pub(super) fn end_pieces(&self, id: i32) -> Vec<u8> {
-        let pieces = self.pieces.borrow_mut().remove(&id);
-        pieces.map(Pieces::end).unwrap_or_default()
     }
 
     /// Writes `bytes` (one write of the system) at `at`, or at the place of the file; the count of

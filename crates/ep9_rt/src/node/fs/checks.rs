@@ -18,15 +18,17 @@
 //!
 //! Copyright Joyent, Inc. and other Node contributors (the header of node's `lib/fs.js`; MIT:
 //! `THIRD-PARTY-LICENSE`).
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ep9_vm::{
-    Cx, IntrinsicId, JsKey, JsObject, JsResult, JsStr, Local, ObjectClass, Throw, ToPrimitiveHint,
+    Cx, ErrorKind, IntrinsicId, JsArray, JsKey, JsObject, JsResult, JsStr, Local, ObjectClass,
+    PropertyDescriptor, Throw, ToPrimitiveHint, WellKnownSymbol,
 };
 
 use super::super::buffer::{self, Enc};
-use super::super::{event_target, get, process};
-use super::{FsPath, files, front};
+use super::super::{event_target, get, process, throw_code};
+use super::{FsPath, files, front, stats};
 use crate::keep::{self, Own};
 use crate::web::slots;
 
@@ -305,8 +307,8 @@ pub(super) fn key<'s>(cx: &mut Cx<'s>, record: Local<'s>, name: Name) -> Local<'
         return key;
     }
     let key = cx.key(NAMES.get(name as usize).copied().unwrap_or_default());
-    if let Some(list) = list {
-        cx.set_dense_item(list, at, key.value());
+    if list.is_some() {
+        front::put_slot(cx, record, at, key.value());
     }
     key
 }
@@ -563,7 +565,7 @@ fn look_at_texts<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<bool> {
         && !cx.has_own_property(text, href)?
         && cx.reads_undefined(above, href);
     if let (true, Some(now), Some(record)) = (is_plain, now, record.as_array()) {
-        cx.set_dense_item(record, front::TEXTS, Local::number(now.into()));
+        front::put_slot(cx, record.into(), front::TEXTS, Local::number(now.into()));
     }
     Ok(is_plain)
 }
@@ -736,11 +738,21 @@ fn named_flags(name: &[u8]) -> Option<i32> {
 
 /// node's `stringToFlags`.
 pub(super) fn flags<'s>(cx: &mut Cx<'s>, record: Local<'s>, v: Local<'s>) -> JsResult<i32> {
+    flags_named(cx, record, v, "flags")
+}
+
+/// node's `stringToFlags(v, name)`.
+pub(super) fn flags_named<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+    err_name: &str,
+) -> JsResult<i32> {
     if v.is_undefined_or_null() {
         return Ok(0);
     }
     if v.is_number() {
-        let n = integer(cx, record, v, "flags", MIN_INT32, MAX_INT32)?;
+        let n = integer(cx, record, v, err_name, MIN_INT32, MAX_INT32)?;
         return Ok(n as i32);
     }
     if let Some(s) = v.as_string()
@@ -757,7 +769,7 @@ pub(super) fn flags<'s>(cx: &mut Cx<'s>, record: Local<'s>, v: Local<'s>) -> JsR
             return Ok(bits);
         }
     }
-    Err(invalid_arg_value(cx, record, "flags", v, ""))
+    Err(invalid_arg_value(cx, record, err_name, v, ""))
 }
 
 /// node's `validatePosition(v, name, length)`: the place in the file; `None` for -1, the place of the file.
@@ -944,7 +956,7 @@ pub(super) fn is_free<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<bool> 
     let names = cx.own_enumerable(proto, ep9_vm::OwnKind::Keys)?;
     let is_free = names.is_some_and(|names| cx.array_length(names) == Some(0));
     if let (true, Some(now), Some(record)) = (is_free, now, record.as_array()) {
-        cx.set_dense_item(record, front::FREE, now);
+        front::put_slot(cx, record.into(), front::FREE, now);
     }
     Ok(is_free)
 }
@@ -978,4 +990,697 @@ fn copy_plain<'s>(
         cx.create_data_property_or_throw(target, key, v)?;
     }
     Ok(Some(target))
+}
+
+// ---- async and secondary fs checks --------------------------------------------------------------
+
+/// `validateFunction(v, name)`.
+pub(super) fn function<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+    name: &str,
+) -> JsResult<()> {
+    if v.is_callable() {
+        return Ok(());
+    }
+    Err(invalid_arg_type(cx, record, name, &["Function"], v))
+}
+
+/// `getValidatedFd(fd)`: `-0` becomes `0`; else int32 >= 0.
+pub(super) fn validated_fd<'s>(cx: &mut Cx<'s>, record: Local<'s>, v: Local<'s>) -> JsResult<i32> {
+    if v.as_number() == Some(0.0) {
+        return Ok(0);
+    }
+    let n = integer(cx, record, v, "fd", 0, MAX_INT32)?;
+    Ok(n as i32)
+}
+
+/// `checkOwner(uid, gid)`: each is an integer in `-1..=2**32 - 1`. `None` for `-1`.
+pub(super) fn check_owner<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    uid: Local<'s>,
+    gid: Local<'s>,
+) -> JsResult<(Option<u32>, Option<u32>)> {
+    let u = integer(cx, record, uid, "uid", -1, MAX_UINT32)?;
+    let g = integer(cx, record, gid, "gid", -1, MAX_UINT32)?;
+    Ok((u32::try_from(u).ok(), u32::try_from(g).ok()))
+}
+
+/// `validateBuffer(buffer)`.
+pub(super) fn validate_buffer<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<()> {
+    if process::is_view(cx, v) {
+        return Ok(());
+    }
+    let expected = ["Buffer", "TypedArray", "DataView"];
+    Err(invalid_arg_type(cx, record, "buffer", &expected, v))
+}
+
+/// Reads `o.length` matching JS `for (let i = 0; i < o.length; i++)` semantics: converts via
+/// `ToNumber` (throwing on Symbol/BigInt, parsing numeric strings) and rounds fractional lengths up.
+pub(super) fn array_loop_len<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<u64> {
+    let v = cx.get(o, "length")?;
+    let n = if let Some(n) = v.as_number() {
+        n
+    } else {
+        cx.to_number(v)?
+    };
+    if n.is_nan() || n <= 0.0 {
+        return Ok(0);
+    }
+    if !n.is_finite() {
+        return Ok(u64::MAX);
+    }
+    Ok(n.ceil() as u64)
+}
+
+/// `validateBufferArray(buffers)`: returns its length.
+pub(super) fn validate_buffer_array<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<u64> {
+    if !v.is_object() || !cx.is_array_or_throw(v)? {
+        return Err(invalid_arg_type(
+            cx,
+            record,
+            "buffers",
+            &["ArrayBufferView[]"],
+            v,
+        ));
+    }
+    let Some(o) = v.as_object() else {
+        return Err(invalid_arg_type(
+            cx,
+            record,
+            "buffers",
+            &["ArrayBufferView[]"],
+            v,
+        ));
+    };
+    let len = array_loop_len(cx, o)?;
+    for i in 0..len {
+        cx.poll_interrupt()?;
+        let item = cx.get_index(o, i)?;
+        if !process::is_view(cx, item) {
+            return Err(invalid_arg_type(
+                cx,
+                record,
+                "buffers",
+                &["ArrayBufferView[]"],
+                v,
+            ));
+        }
+    }
+    Ok(len)
+}
+
+/// Snapshots the elements of an array of views into a fresh array and sums their byte lengths.
+pub(super) fn take_buffers<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<(Local<'s, JsArray>, f64)> {
+    let Some(o) = v.as_object() else {
+        return Ok((cx.new_array(), 0.0));
+    };
+    let len = array_loop_len(cx, o)?;
+    let mut list = cx.late_array(len);
+    let mut size = 0.0;
+    for i in 0..len {
+        cx.poll_interrupt()?;
+        let view = cx.get_index(o, i)?;
+        cx.put_late(&mut list, i, view)?;
+        let bl = front::byte_length_of(cx, record, view)?;
+        size += bl;
+    }
+    Ok((cx.end_late_array(list, len), size))
+}
+
+/// `validateObjectOrNull(value)`.
+pub(super) fn validate_object_or_null<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<()> {
+    if !v.is_undefined_or_null() {
+        object(cx, record, v, "options")?;
+    }
+    Ok(())
+}
+
+/// Node's binding `GetValidFileMode` for `access` and `copyFile`: `0..=7`, or null/undefined -> `0`.
+pub(super) fn valid_mode_0_7<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<i32> {
+    if v.is_undefined_or_null() {
+        return Ok(0);
+    }
+    let Some(n) = v.as_number() else {
+        let msg = "mode must be int32 or null/undefined";
+        return Err(throw_code(
+            cx,
+            ErrorKind::TypeError,
+            msg,
+            "ERR_INVALID_ARG_TYPE",
+        ));
+    };
+    if (0.0..8.0).contains(&n) {
+        return Ok(n as i32);
+    }
+    let msg = if n.is_finite() {
+        "mode is out of range: >= 0 && <= 7"
+    } else {
+        "mode is out of range"
+    };
+    Err(throw_code(
+        cx,
+        ErrorKind::RangeError,
+        msg,
+        "ERR_OUT_OF_RANGE",
+    ))
+}
+
+/// The link type of `fs.symlink`: `0` (file), `1` (dir), `2` (junction).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinkType {
+    /// `null` or `undefined` (Windows auto-detects).
+    Auto,
+    File,
+    Dir,
+    Junction,
+}
+
+impl LinkType {
+    pub(super) fn flags(self) -> i32 {
+        match self {
+            LinkType::Dir => 1,
+            LinkType::Junction => 2,
+            LinkType::Auto | LinkType::File => 0,
+        }
+    }
+}
+
+/// `validateOneOf(type, 'type', ['dir', 'file', 'junction', null, undefined])`.
+pub(super) fn validate_link_type<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<LinkType> {
+    if v.is_undefined_or_null() {
+        return Ok(LinkType::Auto);
+    }
+    if v.is_string() {
+        if is_text(cx, v, "file")? {
+            return Ok(LinkType::File);
+        }
+        if is_text(cx, v, "dir")? {
+            return Ok(LinkType::Dir);
+        }
+        if is_text(cx, v, "junction")? {
+            return Ok(LinkType::Junction);
+        }
+    }
+    Err(invalid_arg_value(
+        cx,
+        record,
+        "type",
+        v,
+        "must be one of: 'dir', 'file', 'junction', null, undefined",
+    ))
+}
+
+/// node's `toUnixTimestamp(time, name = 'time')`.
+pub(super) fn to_unix_timestamp<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+    name: &str,
+) -> JsResult<f64> {
+    if let Some(ts) = try_unix_timestamp(cx, v)? {
+        return Ok(ts);
+    }
+    let expected = ["Date", "Time in seconds"];
+    Err(invalid_arg_type(cx, record, name, &expected, v))
+}
+
+/// Like [`to_unix_timestamp`], but stringifies `name_val` lazily only on error (matching Node's
+/// `fs._toUnixTimestamp(time, name = 'time')`).
+pub(super) fn to_unix_timestamp_lazy<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+    name_val: Local<'s>,
+) -> JsResult<f64> {
+    if let Some(ts) = try_unix_timestamp(cx, v)? {
+        return Ok(ts);
+    }
+    let name = if name_val.is_undefined() {
+        "time".to_owned()
+    } else {
+        cx.to_rust_string(name_val)?
+    };
+    let expected = ["Date", "Time in seconds"];
+    Err(invalid_arg_type(cx, record, &name, &expected, v))
+}
+
+fn try_unix_timestamp<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<f64>> {
+    if v.is_string() {
+        let n = cx.to_number(v)?;
+        if !n.is_nan() {
+            return Ok(Some(n));
+        }
+    }
+    if let Some(n) = v.as_number()
+        && n.is_finite()
+    {
+        if n < 0.0 {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |d| (d.as_millis() as f64) / 1000.0);
+            return Ok(Some(now));
+        }
+        return Ok(Some(n));
+    }
+    if cx.object_class(v) == Some(ObjectClass::Date)
+        && let Some(o) = v.as_object()
+    {
+        let ms = cx
+            .slot(o, ObjectClass::Date, 0)?
+            .as_number()
+            .unwrap_or(f64::NAN);
+        return Ok(Some(ms / 1000.0));
+    }
+    Ok(None)
+}
+
+/// `validateAbortSignal(signal)` (allows `undefined`).
+pub(super) fn abort_signal_opt<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<()> {
+    if v.is_undefined() {
+        return Ok(());
+    }
+    abort_signal(cx, record, v, "options.signal")
+}
+
+/// `new AbortError(undefined, { cause: signal.reason })`.
+pub(super) fn abort_error<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    signal: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let reason = cx.get_v(signal, "reason")?;
+    let opts = cx.new_object();
+    cx.create_data_property_or_throw(opts, "cause", reason)?;
+    let errors = module(cx, record, event_target::ERRORS)?;
+    let ctor = cx.get_v(errors, "AbortError")?;
+    cx.construct(ctor, &[Local::undefined(), opts.into()], ctor)
+        .map(Into::into)
+}
+
+/// Returns `Some(AbortError)` if `signal?.aborted` is truthy.
+pub(super) fn check_aborted_err<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    signal: Local<'s>,
+) -> JsResult<Option<Local<'s>>> {
+    if signal.is_undefined_or_null() {
+        return Ok(None);
+    }
+    let aborted = cx.get_v(signal, "aborted")?;
+    if cx.to_boolean(aborted) {
+        return Ok(Some(abort_error(cx, record, signal)?));
+    }
+    Ok(None)
+}
+
+/// Throws `AbortError` if `signal?.aborted` is truthy.
+pub(super) fn throw_if_aborted<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    signal: Local<'s>,
+) -> JsResult<()> {
+    if let Some(err) = check_aborted_err(cx, record, signal)? {
+        return Err(cx.throw(err));
+    }
+    Ok(())
+}
+
+/// Refuses `options.buffer !== undefined` (not yet implemented).
+pub(super) fn refuse_user_buffer<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    options: &Options<'s>,
+) -> JsResult<()> {
+    if !options.get(cx, record, Name::Buffer)?.is_undefined() {
+        let msg = "ep9_rt has no option `buffer` of readFile yet";
+        return Err(cx.throw_error(ErrorKind::Error, msg));
+    }
+    Ok(())
+}
+
+/// node's `aggregateTwoErrors(innerError, outerError)`.
+pub(super) fn aggregate_two_errors<'s>(
+    cx: &mut Cx<'s>,
+    inner: Local<'s>,
+    outer: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if cx.to_boolean(inner) && cx.to_boolean(outer) && !cx.is_strictly_equal(inner, outer) {
+        let errors = cx.get_v(outer, "errors")?;
+        if cx.is_array_or_throw(errors)?
+            && let Some(arr) = errors.as_object()
+        {
+            let push = cx.get(arr, "push")?;
+            cx.call(push, arr, &[inner])?;
+            return Ok(outer);
+        }
+        let msg = cx.get_v(outer, "message")?;
+        let msg_str = if msg.is_undefined() {
+            None
+        } else {
+            Some(cx.to_string(msg)?)
+        };
+        let proto = cx.intrinsic(IntrinsicId::AggregateErrorPrototype);
+        let err = cx.new_error_object(proto, msg_str);
+        let list = cx.new_array();
+        cx.create_data_property_index_or_throw(list, 0, outer)?;
+        cx.create_data_property_index_or_throw(list, 1, inner)?;
+        let desc = PropertyDescriptor::data(list.into(), true, false, true);
+        cx.define_property_or_throw(err, "errors", desc)?;
+        let code = cx.get_v(outer, "code")?;
+        cx.put(err, "code", code)?;
+        return Ok(err.into());
+    }
+    Ok(if cx.to_boolean(inner) { inner } else { outer })
+}
+
+/// node's `isCustomIterable(obj)` (`lib/internal/fs/promises.js`):
+/// `isIterable(obj) && !isArrayBufferView(obj) && typeof obj !== 'string'`.
+pub(super) fn is_custom_iterable<'s>(
+    cx: &mut Cx<'s>,
+    _record: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<bool> {
+    if v.is_undefined_or_null() {
+        return Ok(false);
+    }
+    let async_iter = cx.well_known_symbol(WellKnownSymbol::ASYNC_ITERATOR);
+    let m = cx.get_v(v, async_iter)?;
+    let iterable = if m.is_callable() {
+        true
+    } else {
+        let sync_iter = cx.well_known_symbol(WellKnownSymbol::ITERATOR);
+        cx.get_v(v, sync_iter)?.is_callable()
+    };
+    Ok(iterable && !process::is_view(cx, v) && !v.is_string())
+}
+
+/// node's `validateRmdirOptions(options, defaults)` (plus `force` when `with_force`).
+#[derive(Clone, Copy)]
+pub(super) struct RmOptions {
+    pub(super) recursive: bool,
+    pub(super) force: bool,
+    pub(super) retry_delay: i64,
+    pub(super) max_retries: i64,
+}
+
+impl RmOptions {
+    pub(super) const DEFAULT_RM: RmOptions = RmOptions {
+        recursive: false,
+        force: false,
+        retry_delay: 100,
+        max_retries: 0,
+    };
+}
+
+/// Validates options of `rm` or `rmdir`.
+pub(super) fn validate_rm_options<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    options: Local<'s>,
+    with_force: bool,
+) -> JsResult<RmOptions> {
+    if options.is_undefined() {
+        return Ok(RmOptions::DEFAULT_RM);
+    }
+    let options = object(cx, record, options, "options")?;
+    let all = cx.new_object();
+    cx.create_data_property_or_throw(all, "recursive", Local::boolean(false))?;
+    if with_force {
+        cx.create_data_property_or_throw(all, "force", Local::boolean(false))?;
+    }
+    cx.create_data_property_or_throw(all, "retryDelay", Local::int32(100))?;
+    cx.create_data_property_or_throw(all, "maxRetries", Local::int32(0))?;
+    front::spread(cx, all, options)?;
+    let v = cx.get(all, "recursive")?;
+    let recursive = boolean(cx, record, v, "options.recursive")?;
+    let v = cx.get(all, "retryDelay")?;
+    let retry_delay = integer(cx, record, v, "options.retryDelay", 0, MAX_INT32)?;
+    let v = cx.get(all, "maxRetries")?;
+    let max_retries = integer(cx, record, v, "options.maxRetries", 0, MAX_UINT32)?;
+    let force = if with_force {
+        let v = cx.get(all, "force")?;
+        boolean(cx, record, v, "options.force")?
+    } else {
+        false
+    };
+    Ok(RmOptions {
+        recursive,
+        force,
+        retry_delay,
+        max_retries,
+    })
+}
+
+/// `readRange(buffer, offset, length, position)` for `fs.read` and `FileHandle.read`.
+/// Returns `(offset, length, position)`.
+pub(super) fn read_range<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    view: Local<'s>,
+    offset: Local<'s>,
+    length: Local<'s>,
+    pos: Local<'s>,
+) -> JsResult<(u64, u64, Option<u64>)> {
+    let offset = if offset.is_undefined_or_null() {
+        0
+    } else {
+        integer(cx, record, offset, "offset", 0, MAX_SAFE)?
+    };
+    let length = cx.to_numeric(length)?;
+    if cx.is_bigint(length) {
+        return Err(cx.throw_type_error(stats::MIXED));
+    }
+    let length = i64::from(cx.to_int32(length)?);
+    let at = if pos.is_undefined_or_null() {
+        None
+    } else {
+        position(cx, record, pos, "position", length)?
+    };
+    if length == 0 {
+        return Ok((offset.unsigned_abs(), 0, at));
+    }
+    let all = front::byte_length_of(cx, record, view)?;
+    if all == 0.0 {
+        return Err(invalid_arg_value(
+            cx,
+            record,
+            "buffer",
+            view,
+            "is empty and cannot be written",
+        ));
+    }
+    let shown = Local::number(length as f64);
+    if length < 0 {
+        return Err(out_of_range(cx, record, "length", ">= 0", shown));
+    }
+    if (offset + length) as f64 > all {
+        let range = format!("<= {}", all - offset as f64);
+        return Err(out_of_range(cx, record, "length", &range, shown));
+    }
+    Ok((offset.unsigned_abs(), length.unsigned_abs(), at))
+}
+
+/// `writeRange(buffer, offset, length, position)` for `fs.write` and `FileHandle.write`.
+pub(super) fn write_range<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    view: Local<'s>,
+    offset: Local<'s>,
+    mut length: Local<'s>,
+    pos: Local<'s>,
+) -> JsResult<(u64, u64, Option<u64>)> {
+    let all = front::byte_length_of(cx, record, view)?;
+    let from = if offset.is_undefined_or_null() {
+        0
+    } else {
+        integer(cx, record, offset, "offset", 0, MAX_SAFE)?
+    };
+    let from_shown = Local::number(from as f64);
+    if !length.is_number() {
+        length = Local::number(all - from as f64);
+    }
+    let at = if pos.is_number() {
+        super::safe_position(pos)
+    } else {
+        None
+    };
+    let rest = all - from as f64;
+    if from as f64 > all {
+        let range = format!("<= {all}");
+        return Err(out_of_range(cx, record, "offset", &range, from_shown));
+    }
+    let n = length.as_number().unwrap_or(f64::NAN);
+    if n > rest {
+        let range = format!("<= {rest}");
+        return Err(out_of_range(cx, record, "length", &range, length));
+    }
+    if n < 0.0 {
+        return Err(out_of_range(cx, record, "length", ">= 0", length));
+    }
+    let count = integer(cx, record, length, "length", 0, MAX_INT32)?;
+    Ok((from.unsigned_abs(), count.unsigned_abs(), at))
+}
+
+/// `writeText(data, position, encoding)` for `fs.write` and `FileHandle.write`.
+/// Returns `(Buffer, position)`.
+pub(super) fn write_text<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    data: Local<'s>,
+    pos: Local<'s>,
+    encoding: Local<'s>,
+) -> JsResult<(Local<'s>, Option<u64>)> {
+    string_or_view(cx, record, data, "buffer")?;
+    let len = data.as_string().map_or(0, |s| cx.string_len(s));
+    let enc = text_encoding(cx, record, encoding, len)?;
+    let bytes = if let Some(s) = data.as_string()
+        && enc == Enc::Utf8
+        && front::buffer_from_untouched(cx, record)?
+    {
+        let raw = buffer::utf8_bytes(cx, s)?;
+        new_buffer(cx, record, &raw)?
+    } else {
+        let buf_cls = buffer_class(cx, record)?;
+        let from = cx.get_v(buf_cls, "from")?;
+        let enc_arg = if encoding.is_string() && buffer::name_enc(cx, encoding)?.is_some() {
+            encoding
+        } else {
+            cx.key("utf8").value()
+        };
+        cx.call(from, buf_cls, &[data, enc_arg])?
+    };
+    let at = if pos.is_number() {
+        super::safe_position(pos)
+    } else {
+        None
+    };
+    Ok((bytes, at))
+}
+
+// ---- warnings ------------------------------------------------------------------------------------
+
+/// Emits `process.emitWarning(msg, kind, code)` (with `kind`/`code` optional).
+pub(super) fn emit_warning<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    msg: &str,
+    kind: Option<&str>,
+    code: Option<&str>,
+) -> JsResult<()> {
+    let k = keep(cx, record)?;
+    let proc_obj = get(cx, k, "node:process")?;
+    let emit = cx.get_v(proc_obj, "emitWarning")?;
+    let msg = cx.new_string(msg)?;
+    match (kind, code) {
+        (Some(kind), Some(code)) => {
+            let kind = cx.new_string(kind)?;
+            let code = cx.new_string(code)?;
+            cx.call(emit, proc_obj, &[msg.into(), kind.into(), code.into()])?;
+        }
+        _ => {
+            cx.call(emit, proc_obj, &[msg.into()])?;
+        }
+    }
+    Ok(())
+}
+
+/// Emits the warning once if `prefix` ends with `'X'` (`mkdtemp`).
+pub(super) fn warn_non_portable_template<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    prefix: &OsStr,
+) -> JsResult<()> {
+    let [warned] = slots(cx, record, front::WARN_MKDTEMP)?;
+    if !warned.is_undefined() {
+        return Ok(());
+    }
+    if prefix.as_encoded_bytes().last() == Some(&b'X') {
+        emit_warning(
+            cx,
+            record,
+            "mkdtemp() templates ending with X are not portable. For details see: https://nodejs.org/api/fs.html",
+            None,
+            None,
+        )?;
+        front::put_slot(cx, record, front::WARN_MKDTEMP, Local::boolean(true));
+    }
+    Ok(())
+}
+
+/// Emits `DEP0147` once for `fs.rmdir(..., { recursive: true })` unless `process.noDeprecation`.
+pub(super) fn warn_recursive_rmdir<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<()> {
+    let [warned] = slots(cx, record, front::WARN_RMDIR)?;
+    if !warned.is_undefined() {
+        return Ok(());
+    }
+    let k = keep(cx, record)?;
+    let proc_obj = get(cx, k, "node:process")?;
+    let no_dep = cx.get_v(proc_obj, "noDeprecation")?;
+    if cx.to_boolean(no_dep) {
+        front::put_slot(cx, record, front::WARN_RMDIR, Local::boolean(true));
+        return Ok(());
+    }
+    emit_warning(
+        cx,
+        record,
+        "In future versions of Node.js, fs.rmdir(path, { recursive: true }) will be removed. Use fs.rm(path, { recursive: true }) instead",
+        Some("DeprecationWarning"),
+        Some("DEP0147"),
+    )?;
+    front::put_slot(cx, record, front::WARN_RMDIR, Local::boolean(true));
+    Ok(())
+}
+
+/// Emits `DEP0176` once for `fs.F_OK` / `R_OK` / `W_OK` / `X_OK` unless `process.noDeprecation`.
+pub(super) fn warn_deprecated_constant<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    name: &str,
+) -> JsResult<()> {
+    let [warned] = slots(cx, record, front::WARN_CONST)?;
+    if !warned.is_undefined() {
+        return Ok(());
+    }
+    let k = keep(cx, record)?;
+    let proc_obj = get(cx, k, "node:process")?;
+    let no_dep = cx.get_v(proc_obj, "noDeprecation")?;
+    if cx.to_boolean(no_dep) {
+        return Ok(());
+    }
+    front::put_slot(cx, record, front::WARN_CONST, Local::boolean(true));
+    let msg = format!("fs.{name} is deprecated, use fs.constants.{name} instead");
+    emit_warning(
+        cx,
+        record,
+        &msg,
+        Some("DeprecationWarning"),
+        Some("DEP0176"),
+    )
 }

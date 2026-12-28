@@ -1,30 +1,40 @@
-//! The exports of `node:fs` and `node:fs/promises`: the sync functions, in Rust; the callback forms and the promises
-//! of `lib/fs_async.js`.
+//! The exports of `node:fs` and `node:fs/promises`: sync, callback and promise forms in Rust.
 //!
 //! ```text
 //!  require("node:fs") ─► make: the record (an Array: the slots below), the classes (stats.rs), the exports
 //!  a sync function    ─► node's steps (checks.rs), then one call of the system
 //!      readFileSync, writeFileSync: the steps `fs.openSync`, `fs.readSync`, `fs.writeSync`, `fs.closeSync` in one go
 //!      if the exports still have these functions, and one by one if a program put its own there ([`Steps`])
-//!  a callback form, a promise ─► lib/fs_async.js, at its first use ([`shared_parts`]: what it gets from Rust)
-//!  each other function        ─► more.rs
+//!  a callback / promise ─► promises.rs (one core per op + 3 shells from one table row, single step_fn)
+//!                          `fs.promises` is made lazily on first read or `require("node:fs/promises")`
+//!  the 5 object JS files ─► more.rs (`FileHandle`, `Dir`, `cp`, `streams`, `watchFile`)
 //! ```
 //!
-//! The functions take the steps of node's `lib/fs.js` (v24.22.1). Each option is read as often as node reads it, and
-//! in its order: a Proxy or a getter of the program sees no difference.
+//! The functions take the steps of node's `lib/fs.js` and `lib/internal/fs/promises.js` (v24.22.1).
+//! Each option is read as often as node reads it, and in its order: a Proxy or a getter of the
+//! program sees no difference.
 //!
 //! Copyright Joyent, Inc. and other Node contributors (the header of node's `lib/fs.js`; MIT:
 //! `THIRD-PARTY-LICENSE`).
 use std::ffi::OsString;
 
 use ep9_builtins::typed_array;
-use ep9_vm::{Args, BuiltinId, Cx, HostTable, IntrinsicId, JsKey, JsObject, JsResult, Local};
+use ep9_vm::{
+    Args, BuiltinId, Cx, HostTable, IntrinsicId, JsArray, JsKey, JsObject, JsResult, Local,
+    PropAttrs,
+};
 
 use super::super::buffer::{self, Enc, UINT8};
-use super::super::{get, process, run_lib, shared};
+use super::super::{get, process, shared};
 use super::checks::{self, Name, Names, Options};
 use super::error::{throw_uv, throw_uv_of_js, uv_of};
+use super::promises::{
+    self, OP_ACCESS, OP_CHMOD, OP_CHOWN, OP_COPY_FILE, OP_FCHMOD, OP_FCHOWN, OP_FDATASYNC,
+    OP_FSYNC, OP_FTRUNCATE, OP_FUTIMES, OP_LCHOWN, OP_LINK, OP_LUTIMES, OP_MKDTEMP, OP_READLINK,
+    OP_RENAME, OP_STATFS, OP_UNLINK, OP_UTIMES,
+};
 use super::{FsPath, Numbers, files, more, parts, realpath, stats, system_error};
+use crate::keep;
 use crate::web::slots;
 
 // ---- the record ----------------------------------------------------------------------------------
@@ -34,37 +44,76 @@ use crate::web::slots;
 pub(super) const K: u64 = 0;
 /// The exports of `node:fs`.
 pub(super) const EXPORTS: u64 = 1;
+/// The exports of `node:fs/promises` (undefined: not made yet).
+const PROMISES_OBJ: u64 = 2;
 /// The functions of the exports that [`Steps`] looks for: the keys, then the functions.
-const OWN: u64 = 2;
-const OWN_NAMES: [&str; 5] = [
+const OWN: u64 = 3;
+const OWN_NAMES: [&str; 17] = [
     "openSync",
     "readSync",
     "closeSync",
     "writeSync",
     "writeFileSync",
+    "ftruncateSync",
+    "fchmodSync",
+    "lstatSync",
+    "open",
+    "close",
+    "write",
+    "fsync",
+    "writeFile",
+    "fchmod",
+    "access",
+    "exists",
+    "lstat",
 ];
 const OPEN_SYNC: u64 = 0;
+pub(super) const OWN_OPEN_SYNC: u64 = OPEN_SYNC;
 /// The first one of the 2 that a read calls after the open, and that a write calls.
 const AFTER_READ: u64 = 1;
 const AFTER_WRITE: u64 = 2;
 const WRITE_FILE_SYNC: u64 = 4;
+const CLOSE_SYNC: u64 = 2;
+const FTRUNCATE_SYNC: u64 = 5;
+#[cfg(target_os = "macos")]
+const FCHMOD_SYNC: u64 = 6;
+pub(super) const OWN_LSTAT_SYNC: u64 = 7;
+pub(super) const OWN_OPEN: u64 = 8;
+pub(super) const OWN_CLOSE: u64 = 9;
+pub(super) const OWN_WRITE_FILE_ASYNC: u64 = 8;
+pub(super) const OWN_WRITE_FILE: u64 = 12;
+#[cfg(target_os = "macos")]
+pub(super) const OWN_FCHMOD: u64 = 13;
+pub(super) const OWN_ACCESS: u64 = 14;
+pub(super) const OWN_EXISTS: u64 = 15;
+pub(super) const OWN_LSTAT: u64 = 16;
+
 /// The records of `stats.rs`.
 const STATS: u64 = OWN + 2 * OWN_NAMES.len() as u64;
 const DIRENT: u64 = STATS + 1;
+const STATFS: u64 = DIRENT + 1;
 /// The class of `system_error.rs` (undefined: not made).
-const SYSTEM_ERROR: u64 = DIRENT + 1;
-/// True: `fs.existsSync` warned.
-const WARNED: u64 = SYSTEM_ERROR + 1;
+const SYSTEM_ERROR: u64 = STATFS + 1;
+/// The class `Utf8Stream` (undefined: not made).
+pub(super) const UTF8_STREAM: u64 = SYSTEM_ERROR + 1;
+/// Cached `promises::step_fn` closure (undefined: not made).
+const STEP_FN: u64 = UTF8_STREAM + 1;
+/// True: `fs.existsSync` warned (`DEP0187`).
+const WARNED: u64 = STEP_FN + 1;
+/// True: `mkdtemp` non-portable template warned.
+pub(super) const WARN_MKDTEMP: u64 = WARNED + 1;
+/// True: recursive `rmdir` warned (`DEP0147`).
+pub(super) const WARN_RMDIR: u64 = WARN_MKDTEMP + 1;
+/// True: deprecated `F_OK`/`R_OK`/`W_OK`/`X_OK` warned (`DEP0176`).
+pub(super) const WARN_CONST: u64 = WARN_RMDIR + 1;
 /// `kEmptyObject` of the JS files (undefined: `parts.rs` made nothing).
-pub(super) const EMPTY: u64 = WARNED + 1;
+pub(super) const EMPTY: u64 = WARN_CONST + 1;
 /// The keys of [`checks::NAMES`] (undefined: not made).
 pub(super) const KEYS: u64 = EMPTY + 1;
 /// `n` and `checks` of `parts.rs`.
 const SHARED: u64 = KEYS + checks::NAMES.len() as u64;
-/// The functions of [`JS`], in its order (undefined: their file did not run yet).
-const FUNCTIONS: u64 = SHARED + 2;
 /// The record of `more.rs`.
-const MORE: u64 = FUNCTIONS + (CALLBACKS + PROMISES) as u64;
+pub(super) const MORE: u64 = SHARED + 2;
 /// What [`is_usual`] knows: `Cx::prototype_changes`, then a prototype, then `Uint8Array.prototype`.
 const VIEWS: u64 = MORE + 1;
 /// What `checks::is_free` knows of `Object.prototype`.
@@ -73,50 +122,125 @@ pub(super) const FREE: u64 = VIEWS + 3;
 pub(super) const TEXTS: u64 = FREE + 1;
 const SLOTS: usize = TEXTS as usize + 1;
 
-/// The functions of `lib/fs_async.js`: the callback forms, then the promises.
-const JS: [&str; CALLBACKS + PROMISES] = [
-    "lstat",
-    "readdir",
-    "readFile",
-    "stat",
-    "lstat",
-    "mkdir",
-    "readdir",
-    "readFile",
-    "stat",
-    "writeFile",
-];
-const CALLBACKS: usize = 4;
-const PROMISES: usize = 6;
-/// The places of 2 promises in [`JS`].
-const READ_FILE: usize = 7;
-const WRITE_FILE: usize = 9;
-
 fn exports(t: &mut HostTable) {
     t.file("node:fs");
     let mut f = |name, length, f| {
         t.method(name, length, f).enumerable();
     };
+    // Sync functions
+    f("accessSync", 2, promises::simple_sync::<OP_ACCESS>);
     f("appendFileSync", 3, append_file_sync);
+    f("chmodSync", 2, promises::simple_sync::<OP_CHMOD>);
+    f("chownSync", 3, promises::simple_sync::<OP_CHOWN>);
     f("closeSync", 1, super::host_close);
+    f("copyFileSync", 3, promises::simple_sync::<OP_COPY_FILE>);
     f("existsSync", 1, exists_sync);
+    f("fchmodSync", 2, promises::simple_sync::<OP_FCHMOD>);
+    f("fchownSync", 3, promises::simple_sync::<OP_FCHOWN>);
+    f("fdatasyncSync", 1, promises::simple_sync::<OP_FDATASYNC>);
     f("fstatSync", 1, fstat_sync);
-    f("lstat", 1, forward::<0>);
+    f("fsyncSync", 1, promises::simple_sync::<OP_FSYNC>);
+    f("ftruncateSync", 1, promises::simple_sync::<OP_FTRUNCATE>);
+    f("futimesSync", 3, promises::simple_sync::<OP_FUTIMES>);
+    f("globSync", 2, promises::not_built::<1>);
+    #[cfg(target_os = "macos")]
+    f("lchmodSync", 2, promises::lchmod_sync);
+    f("lchownSync", 3, promises::simple_sync::<OP_LCHOWN>);
+    f("linkSync", 2, promises::simple_sync::<OP_LINK>);
     f("lstatSync", 1, stat_sync::<true>);
+    f("lutimesSync", 3, promises::simple_sync::<OP_LUTIMES>);
     f("mkdirSync", 2, mkdir_sync);
+    f(
+        "mkdtempDisposableSync",
+        2,
+        promises::mkdtemp_disposable_sync,
+    );
+    f("mkdtempSync", 2, promises::simple_sync::<OP_MKDTEMP>);
     f("openSync", 3, open_sync);
-    f("readdir", 3, forward::<1>);
     f("readdirSync", 2, readdir_sync);
-    f("readFile", 3, forward::<2>);
     f("readFileSync", 2, read_file_sync);
+    f("readlinkSync", 2, promises::simple_sync::<OP_READLINK>);
     f("readSync", 5, read_sync);
+    f("readvSync", 3, promises::readv_sync);
     f("realpathSync", 2, realpath_sync);
+    f("renameSync", 2, promises::simple_sync::<OP_RENAME>);
+    f("rmdirSync", 2, promises::rmdir_sync);
     f("rmSync", 2, rm_sync);
-    f("stat", 1, forward::<3>);
+    f("statfsSync", 1, promises::simple_sync::<OP_STATFS>);
     f("statSync", 1, stat_sync::<false>);
+    f("symlinkSync", 3, promises::symlink_sync);
+    f("truncateSync", 2, promises::truncate_sync);
     f("unlinkSync", 1, unlink_sync);
+    f("utimesSync", 3, promises::simple_sync::<OP_UTIMES>);
     f("writeFileSync", 3, write_file_sync);
     f("writeSync", 5, write_sync);
+    f("writevSync", 3, promises::writev_sync);
+
+    // Callback functions
+    f("access", 3, promises::simple_cb::<OP_ACCESS>);
+    f("appendFile", 4, promises::append_file_cb);
+    f("chmod", 3, promises::simple_cb::<OP_CHMOD>);
+    f("chown", 4, promises::simple_cb::<OP_CHOWN>);
+    f("close", 1, promises::close_cb);
+    f("copyFile", 4, promises::simple_cb::<OP_COPY_FILE>);
+    f("exists", 2, promises::exists_cb);
+    f("fchmod", 3, promises::simple_cb::<OP_FCHMOD>);
+    f("fchown", 4, promises::simple_cb::<OP_FCHOWN>);
+    f("fdatasync", 2, promises::simple_cb::<OP_FDATASYNC>);
+    f("fstat", 1, promises::fstat_cb);
+    f("fsync", 2, promises::simple_cb::<OP_FSYNC>);
+    f("ftruncate", 1, promises::simple_cb::<OP_FTRUNCATE>);
+    f("futimes", 4, promises::simple_cb::<OP_FUTIMES>);
+    f("glob", 3, promises::not_built::<0>);
+    #[cfg(target_os = "macos")]
+    f("lchmod", 3, promises::lchmod_cb);
+    f("lchown", 4, promises::simple_cb::<OP_LCHOWN>);
+    f("link", 3, promises::simple_cb::<OP_LINK>);
+    f("lstat", 1, promises::lstat_cb);
+    f("lutimes", 4, promises::simple_cb::<OP_LUTIMES>);
+    f("mkdir", 3, promises::mkdir_cb);
+    f("mkdtemp", 3, promises::simple_cb::<OP_MKDTEMP>);
+    f("open", 4, promises::open_cb);
+    f("openAsBlob", 1, promises::not_built::<2>);
+    f("read", 6, promises::read_cb);
+    f("readdir", 3, promises::readdir_cb);
+    f("readFile", 3, promises::read_file_cb);
+    f("readlink", 3, promises::simple_cb::<OP_READLINK>);
+    f("readv", 4, promises::readv_cb);
+    f("realpath", 3, promises::realpath_cb);
+    f("rename", 3, promises::simple_cb::<OP_RENAME>);
+    f("rm", 3, promises::rm_cb);
+    f("rmdir", 3, promises::rmdir_cb);
+    f("stat", 1, promises::stat_cb);
+    f("statfs", 1, promises::simple_cb::<OP_STATFS>);
+    f("symlink", 4, promises::symlink_cb);
+    f("truncate", 3, promises::truncate_cb);
+    f("unlink", 2, promises::simple_cb::<OP_UNLINK>);
+    f("utimes", 4, promises::simple_cb::<OP_UTIMES>);
+    f("watch", 3, promises::watch_stub);
+    f("write", 6, promises::write_cb);
+    f("writeFile", 4, promises::write_file_cb);
+    f("writev", 4, promises::writev_cb);
+    t.method("_toUnixTimestamp", 1, promises::to_unix_timestamp_fn)
+        .enumerable()
+        .named("toUnixTimestamp");
+
+    // Lazy accessors matching Node 24.22.1 descriptors
+    t.getter("promises", get_promises).enumerable().named("get");
+    t.getter("Utf8Stream", promises::get_utf8_stream)
+        .enumerable();
+    t.getter("F_OK", promises::deprecated_const::<0>)
+        .attrs(PropAttrs::NONE)
+        .named("deprecated");
+    t.getter("R_OK", promises::deprecated_const::<1>)
+        .attrs(PropAttrs::NONE)
+        .named("deprecated");
+    t.getter("W_OK", promises::deprecated_const::<2>)
+        .attrs(PropAttrs::NONE)
+        .named("deprecated");
+    t.getter("X_OK", promises::deprecated_const::<3>)
+        .attrs(PropAttrs::NONE)
+        .named("deprecated");
 }
 
 /// `fs.realpathSync.native`.
@@ -127,52 +251,108 @@ fn native(t: &mut HostTable) {
     native.enumerable().named("");
 }
 
-fn promises(t: &mut HostTable) {
+fn promises_table(t: &mut HostTable) {
     t.file("node:internal/fs/promises");
     let mut f = |name, length, f| {
         t.method(name, length, f).enumerable();
     };
-    f("lstat", 1, forward::<4>);
-    f("mkdir", 2, forward::<5>);
-    f("readdir", 2, forward::<6>);
-    f("readFile", 2, promise_read_file);
-    f("stat", 1, forward::<8>);
-    f("writeFile", 3, promise_write_file);
+    f("access", 1, promises::simple_promise::<OP_ACCESS>);
+    f("appendFile", 3, promises::append_file_promise);
+    f("chmod", 2, promises::simple_promise::<OP_CHMOD>);
+    f("chown", 3, promises::simple_promise::<OP_CHOWN>);
+    f("copyFile", 3, promises::simple_promise::<OP_COPY_FILE>);
+    f("glob", 2, promises::not_built::<3>);
+    f("lchmod", 2, promises::lchmod_promise);
+    f("lchown", 3, promises::simple_promise::<OP_LCHOWN>);
+    f("link", 2, promises::simple_promise::<OP_LINK>);
+    f("lstat", 1, promises::stat_promise::<true>);
+    f("lutimes", 3, promises::simple_promise::<OP_LUTIMES>);
+    f("mkdir", 2, promises::mkdir_promise);
+    f("mkdtemp", 2, promises::simple_promise::<OP_MKDTEMP>);
+    f("mkdtempDisposable", 2, promises::mkdtemp_disposable_promise);
+    f("readdir", 2, promises::readdir_promise);
+    f("readFile", 2, promises::read_file_promise);
+    f("readlink", 2, promises::simple_promise::<OP_READLINK>);
+    f("realpath", 2, promises::realpath_promise);
+    f("rename", 2, promises::simple_promise::<OP_RENAME>);
+    f("rm", 2, promises::rm_promise);
+    f("rmdir", 2, promises::rmdir_promise);
+    f("stat", 1, promises::stat_promise::<false>);
+    f("statfs", 1, promises::simple_promise::<OP_STATFS>);
+    f("symlink", 3, promises::symlink_promise);
+    f("truncate", 1, promises::truncate_promise);
+    f("unlink", 1, promises::simple_promise::<OP_UNLINK>);
+    f("utimes", 3, promises::simple_promise::<OP_UTIMES>);
+    f("watch", 1, promises::not_built::<4>);
+    f("writeFile", 3, promises::write_file_promise);
 }
 
-/// Makes the exports of `node:fs` and of `node:fs/promises`.
+/// Makes the exports of `node:fs` and the shared record (`promises` is built lazily).
 pub(super) fn make<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
-) -> JsResult<(Local<'s, JsObject>, Local<'s, JsObject>)> {
+) -> JsResult<(Local<'s, JsObject>, Local<'s, JsArray>)> {
     let record = cx.new_record(&[Local::undefined(); SLOTS]);
     let out = cx.new_object();
-    cx.set_dense_item(record, K, k);
-    cx.set_dense_item(record, EXPORTS, out);
+    put_slot(cx, record.into(), K, k);
+    put_slot(cx, record.into(), EXPORTS, out);
     cx.define_host_members(out, exports, record)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        cx.create_data_property_or_throw(out, "lchmod", Local::undefined())?;
+        cx.create_data_property_or_throw(out, "lchmodSync", Local::undefined())?;
+    }
     for (at, name) in (OWN..).zip(OWN_NAMES) {
         let key = cx.key(name);
         let f = cx.get(out, key)?;
-        cx.set_dense_item(record, at, key.value());
-        cx.set_dense_item(record, at + OWN_NAMES.len() as u64, f);
+        put_slot(cx, record.into(), at, key.value());
+        put_slot(cx, record.into(), at + OWN_NAMES.len() as u64, f);
     }
     if let Some(realpath) = cx.get(out, "realpathSync")?.as_object() {
         cx.define_host_members(realpath, native, record)?;
     }
+    promises::attach_extra_properties(cx, out, record.into())?;
     let dirent = stats::make_dirent(cx)?;
     let [class] = slots(cx, dirent, stats::DIRENT)?;
     cx.create_data_property_or_throw(out, "Dirent", class)?;
     let stat = stats::make(cx)?;
     let [class] = slots(cx, stat, stats::STATS)?;
     cx.create_data_property_or_throw(out, "Stats", class)?;
-    cx.set_dense_item(record, STATS, stat);
-    cx.set_dense_item(record, DIRENT, dirent);
+    put_slot(cx, record.into(), STATS, stat);
+    put_slot(cx, record.into(), DIRENT, dirent);
+    let more = more::add(cx, out, record)?;
+    put_slot(cx, record.into(), MORE, more);
+    Ok((out, record))
+}
+
+/// Getter for `fs.promises` (`fs.promises === require("node:fs/promises")`).
+fn get_promises<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let record = cx.closure_data(args.callee());
+    promises_object(cx, record).map(Into::into)
+}
+
+/// Returns the `node:fs/promises` exports object, creating and caching it on first access.
+pub(super) fn promises_object<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
+    let [existing] = slots(cx, record, PROMISES_OBJ)?;
+    if let Some(o) = existing.as_object() {
+        return Ok(o);
+    }
     let later = cx.new_object();
-    cx.define_host_members(later, promises, record)?;
-    cx.create_data_property_or_throw(out, "promises", later)?;
-    let more = more::add(cx, out, later, record)?;
-    cx.set_dense_item(record, MORE, more);
-    Ok((out, later))
+    cx.define_host_members(later, promises_table, record)?;
+    let [more_rec] = slots(cx, record, MORE)?;
+    more::add_promises(cx, later, more_rec)?;
+    put_slot(cx, record, PROMISES_OBJ, later);
+    let k = checks::keep(cx, record)?;
+    keep::mods_set(cx, k, super::PROMISES, later.into())?;
+    Ok(later)
 }
 
 /// The record of the stats in the record of this file.
@@ -187,33 +367,67 @@ pub(super) fn dirent_record<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<
     Ok(dirent)
 }
 
+/// The record of `StatFs`, made at first use.
+pub(super) fn statfs_record<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
+    let [mut rec] = slots(cx, record, STATFS)?;
+    if rec.is_undefined() {
+        rec = stats::make_statfs(cx)?.into();
+        put_slot(cx, record, STATFS, rec);
+    }
+    Ok(rec)
+}
+
+/// The cached single `promises::step_fn` closure for all Rust `PendingOp`s.
+pub(super) fn step_fn_of<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
+    let [mut f] = slots(cx, record, STEP_FN)?;
+    if f.is_undefined() {
+        f = cx
+            .new_builtin_closure(promises::step_fn, "", 2, record)
+            .into();
+        put_slot(cx, record, STEP_FN, f);
+    }
+    Ok(f)
+}
+
 /// The class `SystemError`, made at its first use.
 pub(super) fn system_error_class<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
     let [mut class] = slots(cx, record, SYSTEM_ERROR)?;
     if class.is_undefined() {
         class = system_error::class(cx)?.into();
-        put_item(cx, record, SYSTEM_ERROR, class);
+        put_slot(cx, record, SYSTEM_ERROR, class);
     }
     Ok(class)
 }
 
-fn put_item<'s>(cx: &mut Cx<'s>, record: Local<'s>, at: u64, v: Local<'s>) {
-    if let Some(record) = record.as_array() {
-        cx.set_dense_item(record, at, v);
+/// Writes `v` to slot `at` of internal record `record` (works with fast paths on or off,
+/// never invokes `Array.prototype` setters, and never leaves a dangling pending exception).
+pub(super) fn put_slot<'s>(cx: &mut Cx<'s>, record: Local<'s>, at: u64, v: impl Into<Local<'s>>) {
+    let v = v.into();
+    if let Some(a) = record.as_array()
+        && !cx.set_dense_item(a, at, v)
+        && let Err(t) = cx.create_data_property_index_or_throw(a, at, v)
+    {
+        let _ = cx.catch_exception(t);
     }
+}
+
+/// True if `Buffer.prototype.toString` has not been replaced by user code.
+/// Note: cannot cache on `Cx::prototype_changes()`, which does not increment on value overwrites.
+pub(super) fn buffer_to_string_untouched<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<bool> {
+    let k = checks::keep(cx, record)?;
+    buffer::to_string_untouched(cx, k)
+}
+
+/// True if `Buffer.from` has not been replaced by user code.
+pub(super) fn buffer_from_untouched<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<bool> {
+    let k = checks::keep(cx, record)?;
+    buffer::from_untouched(cx, k)
 }
 
 // ---- the JS files --------------------------------------------------------------------------------
 
-/// `n` and `checks` of `parts.rs`, for the JS files; after `lib/fs_async.js` too with `promises`.
-pub(super) fn shared_parts<'s>(
-    cx: &mut Cx<'s>,
-    record: Local<'s>,
-    promises: bool,
-) -> JsResult<[Local<'s>; 2]> {
-    if promises {
-        js_function(cx, record, 0)?;
-    }
+/// `n` and `checks` of `parts.rs`, for the 5 remaining JS files.
+pub(super) fn shared_parts<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<[Local<'s>; 2]> {
     let there: [Local<'s>; 2] = slots(cx, record, SHARED)?;
     if !there[0].is_undefined() {
         return Ok(there);
@@ -222,49 +436,9 @@ pub(super) fn shared_parts<'s>(
         return Err(cx.throw_type_error("ep9_rt: node:fs lost its record"));
     };
     let [n, checks] = parts::make(cx, list)?;
-    cx.set_dense_item(list, SHARED, n);
-    cx.set_dense_item(list, SHARED + 1, checks);
+    put_slot(cx, record, SHARED, n);
+    put_slot(cx, record, SHARED + 1, checks);
     Ok([n.into(), checks.into()])
-}
-
-/// The function `i` of [`JS`]; runs `lib/fs_async.js` at the first use.
-fn js_function<'s>(cx: &mut Cx<'s>, record: Local<'s>, i: usize) -> JsResult<Local<'s>> {
-    let at = FUNCTIONS + i as u64;
-    let [f] = slots(cx, record, at)?;
-    if !f.is_undefined() {
-        return Ok(f);
-    }
-    let [n, checks] = shared_parts(cx, record, false)?;
-    let f = run_lib(
-        cx,
-        "node:internal/fs/promises",
-        include_str!("../lib/fs_async.js"),
-    )?;
-    let made = cx.call(f, Local::undefined(), &[n, checks])?;
-    let promises = cx.get_v(made, "promises")?;
-    for (i, name) in JS.into_iter().enumerate() {
-        let from = if i < CALLBACKS { made } else { promises };
-        let v = cx.get_v(from, name)?;
-        put_item(cx, record, FUNCTIONS + i as u64, v);
-    }
-    let [f] = slots(cx, record, at)?;
-    Ok(f)
-}
-
-/// The function `I` of [`JS`] with the arguments of the call.
-fn forward<'s, const I: usize>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    call_js(cx, &args, I)
-}
-
-fn call_js<'s>(cx: &mut Cx<'s>, args: &Args<'s>, i: usize) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    let f = js_function(cx, record, i)?;
-    call_with(cx, f, args)
 }
 
 /// Calls `f` with the arguments `args`.
@@ -282,51 +456,18 @@ pub(super) fn keep_table<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Loc
     Ok(k)
 }
 
-/// `promises.readFile`: a FileHandle can be there only if `lib/fs_handle.js` ran, and then its function
-/// looks for one.
-fn promise_read_file<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    with_handles(cx, &args, READ_FILE)
-}
-
-/// `promises.writeFile` (see [`promise_read_file`]).
-pub(super) fn promise_write_file<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    with_handles(cx, &args, WRITE_FILE)
-}
-
-fn with_handles<'s>(cx: &mut Cx<'s>, args: &Args<'s>, i: usize) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    let [more] = slots(cx, record, MORE)?;
-    match (more::handles(cx, more)?, JS.get(i)) {
-        (Some(handles), Some(name)) => {
-            let f = cx.get_v(handles, *name)?;
-            call_with(cx, f, args)
-        }
-        _ => call_js(cx, args, i),
-    }
-}
-
 // ---- the functions of the exports, one by one -----------------------------------------------------
 
 /// The exports, for the steps that node makes with the functions there: a program can put its own function in the
 /// place of `fs.openSync`, and `fs.readFileSync` calls it.
 #[derive(Clone, Copy)]
-struct Steps<'s> {
+pub(super) struct Steps<'s> {
     record: Local<'s>,
     fs: Local<'s, JsObject>,
 }
 
 impl<'s> Steps<'s> {
-    fn of(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Steps<'s>> {
+    pub(super) fn of(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Steps<'s>> {
         let [fs] = slots(cx, record, EXPORTS)?;
         match fs.as_object() {
             Some(fs) => Ok(Steps { record, fs }),
@@ -336,15 +477,27 @@ impl<'s> Steps<'s> {
 
     /// True if the exports still have the `N` functions of this file from the place `first` of [`OWN_NAMES`] on, each as
     /// a value: a read of a getter would run it.
-    fn are_own<const N: usize>(&self, cx: &mut Cx<'s>, first: u64) -> bool {
-        let (mut keys, mut own) = ([Local::undefined(); N], [Local::undefined(); N]);
-        cx.dense_items(self.record, OWN + first, &mut keys);
+    pub(super) fn are_own<const N: usize>(&self, cx: &mut Cx<'s>, first: u64) -> bool {
+        let Ok(keys) = slots::<N>(cx, self.record, OWN + first) else {
+            return false;
+        };
         let at = OWN + OWN_NAMES.len() as u64;
-        cx.dense_items(self.record, at + first, &mut own);
+        let Ok(own) = slots::<N>(cx, self.record, at + first) else {
+            return false;
+        };
         keys.into_iter().zip(own).all(|(key, f)| {
             let key = cx.as_key(key);
             key.is_some_and(|key| cx.own_is_as(self.fs, key, f, false))
         })
+    }
+
+    pub(super) fn are_own_after_truncate_sync(&self, cx: &mut Cx<'s>) -> bool {
+        self.are_own::<1>(cx, CLOSE_SYNC) && self.are_own::<1>(cx, FTRUNCATE_SYNC)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn are_own_after_lchmod_sync(&self, cx: &mut Cx<'s>) -> bool {
+        self.are_own::<1>(cx, CLOSE_SYNC) && self.are_own::<1>(cx, FCHMOD_SYNC)
     }
 
     /// `fs.openSync`, and then the option `name`, an argument of its call: a getter of the option can put another
@@ -387,7 +540,12 @@ impl<'s> Steps<'s> {
     }
 
     /// `fs[name](...args)`
-    fn call(&self, cx: &mut Cx<'s>, name: &str, args: &[Local<'s>]) -> JsResult<Local<'s>> {
+    pub(super) fn call(
+        &self,
+        cx: &mut Cx<'s>,
+        name: &str,
+        args: &[Local<'s>],
+    ) -> JsResult<Local<'s>> {
         let f = cx.get(self.fs, name)?;
         self.call_it(cx, f, name, args)
     }
@@ -414,7 +572,7 @@ impl<'s> Steps<'s> {
 
     /// `work` on the open file `fd`, then `fs.closeSync(fd)`: there is no way out of `work` that leaves the file open
     /// (node has some). `given`: the caller gave the number of its own file, and keeps it.
-    fn closing<T>(
+    pub(super) fn closing<T>(
         &self,
         cx: &mut Cx<'s>,
         fd: Local<'s>,
@@ -464,6 +622,15 @@ fn open_sync<'s>(
     let flags = checks::flags(cx, record, args.get(1))?;
     let mode = checks::mode(cx, record, args.get(2), "mode", Some(0o666))?;
     super::open_at(cx, &path, flags, mode)
+}
+
+/// `view.byteLength`, as a number.
+pub(super) fn byte_length_of<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    view: Local<'s>,
+) -> JsResult<f64> {
+    byte_length(cx, record, view)
 }
 
 /// `view.byteLength`, as a number.
@@ -569,10 +736,15 @@ fn finds_getter<'s>(
     let now = now.map_or(Local::undefined(), |now| Local::number(now.into()));
     for (at, (old, new)) in (VIEWS..).zip(items.into_iter().zip([now, one, plain])) {
         if !new.is_same_bits(&old) {
-            put_item(cx, record, at, new);
+            put_slot(cx, record, at, new);
         }
     }
     Ok(true)
+}
+
+/// `a - b`, `a` a number.
+pub(super) fn minus_number<'s>(cx: &mut Cx<'s>, a: f64, b: Local<'s>) -> JsResult<Local<'s>> {
+    minus(cx, a, b)
 }
 
 /// `a - b`, `a` a number.
@@ -1281,7 +1453,7 @@ fn warn_of_type<'s>(cx: &mut Cx<'s>, record: Local<'s>, e: Local<'s>) -> JsResul
     }
     let f = cx.get_v(process, "emitWarning")?;
     cx.call(f, process, &list)?;
-    put_item(cx, record, WARNED, Local::boolean(true));
+    put_slot(cx, record, WARNED, Local::boolean(true));
     Ok(())
 }
 
@@ -1443,12 +1615,17 @@ fn rm_sync<'s>(
 }
 
 /// `{ ...to, ...from }`: CopyDataProperties (§7.3.26).
-fn spread<'s>(cx: &mut Cx<'s>, to: Local<'s, JsObject>, from: Local<'s, JsObject>) -> JsResult<()> {
+pub(super) fn spread<'s>(
+    cx: &mut Cx<'s>,
+    to: Local<'s, JsObject>,
+    from: Local<'s, JsObject>,
+) -> JsResult<()> {
     if cx.assign_own(to, from)? {
         return Ok(());
     }
     let keys = cx.own_property_keys(from)?;
     for i in 0..cx.array_length(keys).unwrap_or(0) {
+        cx.poll_interrupt()?;
         let key = cx.get_index(keys, i)?;
         let key = cx.to_property_key(key)?;
         let own = cx.get_own_property(from, key)?;

@@ -36,15 +36,6 @@
 //! ```
 //!
 //! Items 1 and 2 give the line `at async <function> (node:<module>)` in `error.stack`.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first users are the lanes of the files with such flows (STD-RUST): the promises of \
-                  streams and timers, fs, assert, util"
-    )
-)]
-
 use ep9_vm::{Cx, HostStep, IteratorRecord, JsArray, JsObject, JsResult, Local};
 
 /// The steps of a kind of flow (module docs).

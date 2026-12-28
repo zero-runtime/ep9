@@ -156,6 +156,10 @@ old_kind! {
     copy_bytes_from_fn => exports::copy_bytes_from;
 }
 
+pub(super) fn from_is_ours<'s>(cx: &Cx<'s>, v: Local<'s>) -> bool {
+    cx.runs_host(v, from_fn)
+}
+
 /// `class FastBuffer extends Uint8Array {}` (lib/internal/buffer.js 960), which `Buffer[Symbol.species]`
 /// gives.
 fn fast_table(t: &mut HostTable) {

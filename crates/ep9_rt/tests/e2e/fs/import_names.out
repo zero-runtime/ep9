@@ -1,0 +1,10 @@
+fs count 104 bad 0
+fs missing none
+promises count 33 bad 0
+promises missing none
+identity true true true
+promises desc function undefined true true
+Utf8Stream desc function undefined true true
+F_OK desc function undefined false false
+after overwrite 123 true
+restored true

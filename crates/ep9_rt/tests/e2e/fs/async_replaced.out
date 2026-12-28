@@ -1,0 +1,19 @@
+writeFile replaced open data 1
+writeFile replaced write data 1
+writeFile replaced fsync data 1
+writeFile replaced close data 1
+writeFile replaced open getter 1
+writeFile replaced write getter 1
+writeFile replaced fsync getter 1
+writeFile replaced close getter 1
+appendFile replaced writeFile data 1
+appendFile replaced writeFile getter 1
+truncate replaced open,close hel
+truncateSync replaced openSync,ftruncateSync,closeSync he
+exists replaced access true 1 3
+promisify(exists) replaced exists true 1
+rm replaced lstat cb ERR_FS_EISDIR true 2
+rm replaced lstat promise ERR_FS_EISDIR true
+toString override CUSTOM:AB CUSTOM:4142 CUSTOM:AB CUSTOM:AB utf8,hex,utf8,latin1
+late encoding after read Buffer XY
+late flag before read EEXIST

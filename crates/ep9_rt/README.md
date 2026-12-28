@@ -708,7 +708,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | Module | Files | What is here |
 |---|---|---|
 | `node:buffer`, the global `Buffer` | `src/node/buffer/` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`, `read*` and `write*` for numbers, `swap16` to `swap64`, `asciiSlice` to `utf8Write`, `copyBytesFrom`; `transcode`, `isUtf8`, `isAscii`, `SlowBuffer`, `atob`, `btoa`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool. Not here: `Blob`, `File`, `resolveObjectURL` |
-| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs_async.js`; the section below | all but the functions named below |
+| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`; the section below | all but the functions named below |
 | `node:string_decoder` | `string_decoder.rs` | all |
 | `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
@@ -727,9 +727,12 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
   that the view has at that moment, and the engine checks the range again. A view on a detached or
   shrunk buffer has 0 bytes (`tests/e2e/buffer/memory.js`).
-- `node:fs`: the sync functions and the classes `Stats` and `Dirent` are Rust (`fs/front.rs`, `fs/checks.rs`,
-  `fs/stats.rs`): node's steps, one by one, with each read of an option of the program in node's order. The
-  first callback form or promise runs `lib/fs_async.js`, which gets the same checks from `fs/parts.rs`.
+- `node:fs`: the sync, callback, and promise functions and the classes `Stats`, `StatFs`, and `Dirent` are
+  Rust (`fs/front.rs`, `fs/promises.rs`, `fs/promises_iter.rs`, `fs/checks.rs`, `fs/stats.rs`): node's steps,
+  one by one, with each read of an option of the program in node's order. Each operation has one Rust core and
+  three shells (sync, callback, promise) from the same table; `writeFile` over a sync or async iterable runs as
+  a `flow::Flow`. The five remaining object/stream/copy/watch JS files in `fs/more.rs` get shared checks from
+  `fs/parts.rs`.
 - A step of a sync function that is a function of `fs` in node (`fs.openSync` in `fs.readFileSync`) is one here
   too: the usual call takes it in Rust, and a program that put its own function there sees it called
   (`tests/e2e/fs/sync_replaced.js`).
@@ -740,8 +743,8 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   option called `process.chdir` (`tests/e2e/fs/sync_order.js`).
 - That call comes behind every step of node that can throw or run code of the program: each check, each getter of
   an option, a path or a URL. A short way is only for values that run no code (`tests/e2e/fs/sync_first.js`). Gaps:
-  a program's own `Buffer.isEncoding` is not asked; `lib/fs_more.js` and `lib/fs_cp.js` (rename, link, copy, rmdir)
-  read the bytes of a Buffer path before the last getter.
+  a program's own `Buffer.isEncoding` is not asked; `lib/fs_cp.js` (copy)
+  reads the bytes of a Buffer path before the last getter.
 - The async forms check the arguments at the call. Then each step that node gives to a thread (open,
   size, read, close) runs in the calling thread, in the next POLL phase of the loop. There is no thread
   pool. One read takes 512 KB at most, as in node, so timers run and an abort counts between two
@@ -784,8 +787,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 ## The rest of node:fs
 
 ```text
-fs.rename, fs.promises.cp, .. ─► fs/more.rs: a function object; its JS file runs at the first call
-  lib/fs_more.js     the checks and the three forms of one call of the system   ─► fs/ops.rs
+fs.createReadStream, fs.promises.open, .. ─► fs/more.rs: a function object; its JS file runs at the first call
   lib/fs_handle.js   FileHandle, promises.open      lib/fs_dir.js   fs.Dir, opendir ─► fs/dir.rs
   lib/fs_cp.js       cp                                                         ─► fs/cp.rs
   lib/fs_streams.js  ReadStream, WriteStream        lib/fs_watch.js watchFile (a poll)
