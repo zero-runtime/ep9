@@ -34,7 +34,7 @@ mod codes;
 mod messages;
 mod serdes;
 mod system;
-mod validate;
+pub(crate) mod validate;
 
 use ep9_vm::{
     Args, Cx, ErrorKind, HostFn, HostKey, HostTable, IntrinsicId, JsArray, JsObject, JsResult,
@@ -316,7 +316,7 @@ fn put<'s>(cx: &mut Cx<'s>, list: Local<'s, JsArray>, i: u64, v: Local<'s>) -> J
     if cx.set_dense_item(list, i, v) {
         return Ok(());
     }
-    Err(cx.throw_type_error("ep9_rt: the list of the errors has no such item"))
+    cx.create_data_property_index_or_throw(list, i, v)
 }
 
 /// An [`Item`] that is an object: made at the first use.
@@ -336,7 +336,7 @@ fn kept_item<'s>(
 }
 
 /// The symbol `kIsNodeError` of the current realm.
-fn is_node_error_symbol<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsSymbol>> {
+pub(super) fn is_node_error_symbol<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsSymbol>> {
     let list = list(cx)?;
     let symbol = cx.dense_element(list, Item::IsNodeError.index());
     match symbol.and_then(|symbol| symbol.as_symbol()) {

@@ -1,0 +1,121 @@
+empty new Script object | o.filename; o.lineOffset; o.columnOffset; o.cachedData; o.produceCachedData; o.importModuleDynamically; o.Symbol(script parsing context)
+empty createScript object | o.filename; o.lineOffset; o.columnOffset; o.cachedData; o.produceCachedData; o.importModuleDynamically; o.Symbol(script parsing context)
+empty script.runInThisContext 2 | o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+empty script.runInContext 2 | o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+empty script.runInNewContext 2 | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.microtaskMode; o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+empty script.runInNewContext(context) 2 | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.microtaskMode; o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+empty runInThisContext 1 | o.filename; o.lineOffset; o.columnOffset; o.cachedData; o.produceCachedData; o.importModuleDynamically; o.Symbol(script parsing context); o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+empty runInContext 3 | o.keys
+empty runInNewContext 5 | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.microtaskMode; o.keys
+empty runInNewContext(context) 3 | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.microtaskMode; o.keys
+empty createContext object | o.name; o.origin; o.codeGeneration; o.microtaskMode; o.importModuleDynamically
+empty createContext(context) object | 
+empty compileFunction 9 | o.filename; o.columnOffset; o.lineOffset; o.cachedData; o.produceCachedData; o.parsingContext; o.contextExtensions; o.importModuleDynamically
+full new Script object | o.filename; o.lineOffset; o.columnOffset; o.cachedData; o.produceCachedData; o.importModuleDynamically; o.Symbol(script parsing context)
+full createScript object | o.filename; o.lineOffset; o.columnOffset; o.cachedData; o.produceCachedData; o.importModuleDynamically; o.Symbol(script parsing context)
+full script.runInThisContext 2 | o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+full script.runInContext 2 | o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+full script.runInNewContext 2 | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.contextCodeGeneration; o.contextCodeGeneration; cg.strings; cg.wasm; o.microtaskMode; o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+full script.runInNewContext(context) 2 | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.contextCodeGeneration; o.contextCodeGeneration; cg.strings; cg.wasm; o.microtaskMode; o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+full runInThisContext 1 | o.filename; o.lineOffset; o.columnOffset; o.cachedData; o.produceCachedData; o.importModuleDynamically; o.Symbol(script parsing context); o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+full runInContext 3 | o.keys; o.own filename; o.filename; o.own lineOffset; o.lineOffset; o.own columnOffset; o.columnOffset; o.own produceCachedData; o.produceCachedData; o.own displayErrors; o.displayErrors; o.own breakOnSigint; o.breakOnSigint; o.own contextName; o.contextName; o.own contextOrigin; o.contextOrigin; o.own contextCodeGeneration; o.contextCodeGeneration; o.own name; o.name; o.own origin; o.origin; o.own codeGeneration; o.codeGeneration
+full runInNewContext 5 | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.contextCodeGeneration; o.contextCodeGeneration; cg.strings; cg.wasm; o.microtaskMode; o.keys; o.own filename; o.filename; o.own lineOffset; o.lineOffset; o.own columnOffset; o.columnOffset; o.own produceCachedData; o.produceCachedData; o.own displayErrors; o.displayErrors; o.own breakOnSigint; o.breakOnSigint; o.own contextName; o.contextName; o.own contextOrigin; o.contextOrigin; o.own contextCodeGeneration; o.contextCodeGeneration; o.own name; o.name; o.own origin; o.origin; o.own codeGeneration; o.codeGeneration; cg.strings; cg.wasm
+full runInNewContext(context) 3 | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.contextCodeGeneration; o.contextCodeGeneration; cg.strings; cg.wasm; o.microtaskMode; o.keys; o.own filename; o.filename; o.own lineOffset; o.lineOffset; o.own columnOffset; o.columnOffset; o.own produceCachedData; o.produceCachedData; o.own displayErrors; o.displayErrors; o.own breakOnSigint; o.breakOnSigint; o.own contextName; o.contextName; o.own contextOrigin; o.contextOrigin; o.own contextCodeGeneration; o.contextCodeGeneration; o.own name; o.name; o.own origin; o.origin; o.own codeGeneration; o.codeGeneration; cg.strings; cg.wasm
+full createContext object | o.name; o.origin; o.codeGeneration; o.microtaskMode; o.importModuleDynamically; CG.strings; CG.wasm
+full createContext(context) object | 
+full compileFunction 9 | o.filename; o.columnOffset; o.lineOffset; o.cachedData; o.produceCachedData; o.parsingContext; o.contextExtensions; o.importModuleDynamically
+all options of compileFunction 8 | o.filename; o.columnOffset; o.lineOffset; o.cachedData; o.produceCachedData; o.parsingContext; o.contextExtensions; o.importModuleDynamically
+isContext of a proxy false | 
+a proxy of a context TypeError ERR_INVALID_ARG_TYPE The "contextifiedObject" argument must be an vm.Context. Received an instance of Object | c.constructor
+code, options TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (5) | code; o.filename; filename; o.lineOffset; o.columnOffset; o.cachedData; o.produceCachedData; o.importModuleDynamically; o.Symbol(script parsing context)
+a symbol TypeError undefined Cannot convert a Symbol value to a string | 
+run options after the compile TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (5) | code; o.filename; o.lineOffset; o.columnOffset; o.cachedData; o.produceCachedData; o.importModuleDynamically; o.Symbol(script parsing context); o.timeout; o.displayErrors; o.breakOnSigint; o.Symbol(kVmBreakFirstLineSymbol)
+the context first TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (5) | 
+a copy of the options TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (5) | o.keys; o.own displayErrors; o.displayErrors; code
+a SyntaxError before the run options SyntaxError undefined Unexpected end of input | o.keys; o.own displayErrors; o.displayErrors
+the context options first TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type number (5) | o.contextName; o.contextOrigin; o.microtaskMode
+then the object TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (5) | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.microtaskMode
+then the code SyntaxError undefined Unexpected end of input | o.contextName; o.contextOrigin; o.microtaskMode; o.contextCodeGeneration; o.microtaskMode; o.keys; o.own displayErrors; o.displayErrors
+replaced: runInThisContext 1 | get runInThisContext; call runInThisContext 1 true undefined undefined
+replaced: runInContext 3 | get runInContext; call runInContext 2 true object object
+replaced: runInNewContext 5 | get runInNewContext; call runInNewContext 2 true object object; get runInContext; call runInContext 2 true object object
+replaced: script.runInNewContext 2 | get runInNewContext; call runInNewContext 1 true object undefined; get runInContext; call runInContext 2 true object undefined
+replaced: no function TypeError undefined createScript(...).runInThisContext is not a function | 
+super: runInThisContext 1 | get super; call super null,-1,true,false,false
+super: runInContext 3 | get super; call super context,-1,true,false,false
+super: script.runInThisContext 2 | get super; call super null,-1,true,false,false
+super: script.runInContext 2 | get super; call super context,-1,false,false,false
+another parent z | parent string,string,number,number,undefined,boolean,undefined,symbol
+another parent, createScript z | parent string,string,number,number,undefined,boolean,undefined,symbol
+a proxy of the parent 8 | construct 8,p.js,3,0
+a proxy of the parent, runInThisContext 9 | construct 9,evalmachine.<anonymous>,0,0
+no parent TypeError undefined Super constructor null of Script is not a constructor | 
+the parent again 8 | 
+pp.js:8,evalmachine.<anonymous>:1,evalmachine.<anonymous>:8,2
+The "options.name" property must be of type string. Received type number (5)
+a name for options 3 | 
+runInThisContext(5) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInContext(5) 3 | 
+runInNewContext(5) 1 | 
+script.runInNewContext(5) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInThisContext(null) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null | 
+runInContext(null) 3 | 
+runInNewContext(null) 1 | 
+script.runInNewContext(null) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null | 
+runInThisContext(0) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (0) | 
+runInContext(0) 3 | 
+runInNewContext(0) 1 | 
+script.runInNewContext(0) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (0) | 
+runInThisContext("") 1 | 
+runInContext("") 3 | 
+runInNewContext("") 1 | 
+script.runInNewContext("") TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('') | 
+runInThisContext([]) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array | 
+runInContext([]) 3 | 
+runInNewContext([]) 1 | 
+script.runInNewContext([]) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array | 
+runInThisContext(function) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  | 
+runInContext(function) 3 | 
+runInNewContext(function) 1 | 
+script.runInNewContext(function) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  | 
+runInThisContext(true) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true) | 
+runInContext(true) 3 | 
+runInNewContext(true) 1 | 
+script.runInNewContext(true) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true) | 
+a subclass 5,5,1,true,true | 
+another new.target 1,7 | 
+no prototype true | 
+the prototype before the compile Error undefined prototype | 
+after the options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInThisContext of {} TypeError undefined Illegal invocation | 
+runInThisContext of {}, options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInContext of {} TypeError undefined Illegal invocation | 
+createCachedData of {} TypeError undefined Illegal invocation | 
+runInThisContext of undefined TypeError undefined Illegal invocation | 
+runInThisContext of undefined, options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInContext of undefined TypeError undefined Illegal invocation | 
+createCachedData of undefined TypeError undefined Illegal invocation | 
+runInThisContext of prototype TypeError undefined Illegal invocation | 
+runInThisContext of prototype, options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInContext of prototype TypeError undefined Illegal invocation | 
+createCachedData of prototype TypeError undefined Illegal invocation | 
+runInThisContext of [] TypeError undefined Illegal invocation | 
+runInThisContext of [], options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInContext of [] TypeError undefined Illegal invocation | 
+createCachedData of [] TypeError undefined Illegal invocation | 
+runInThisContext of String TypeError undefined Illegal invocation | 
+runInThisContext of String, options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInContext of String TypeError undefined Illegal invocation | 
+createCachedData of String TypeError undefined Illegal invocation | 
+runInThisContext of a proxy TypeError undefined Illegal invocation | 
+runInThisContext of a proxy, options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInContext of a proxy TypeError undefined Illegal invocation | 
+createCachedData of a proxy TypeError undefined Illegal invocation | 
+runInThisContext of an heir TypeError undefined Illegal invocation | 
+runInThisContext of an heir, options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) | 
+runInContext of an heir TypeError undefined Illegal invocation | 
+createCachedData of an heir TypeError undefined Illegal invocation | 
+runInNewContext of {} TypeError undefined this.runInContext is not a function | 
+runInNewContext of another object true 0 | 
+a call TypeError undefined Class constructor Script cannot be invoked without 'new' | 
+replaced mid-call 99 | replace; custom

@@ -1,0 +1,11 @@
+a map [object Object] | options.lineLengths; map.keys; map.own version; map.version; map.own sources; map.sources; map.own sourcesContent; map.sourcesContent; map.own names; map.names; map.own mappings; map.mappings; sources.length; sources.constructor; sources?0; sources.0; sources?1; sources.1; content.length; content.constructor; content?0; content.0; content?1; content.1; names.length; names.constructor; names?0; names.0; names?1; names.1; text of u; text of u; text of u; lengths.length
+a map with sections [object Object] | sections.length; sections.constructor; sections?0; sections.0; section.map; section.offset; offset.line; section.offset; offset.column; map.sources; sources.length; map.sources; sources.0; map.sourcesContent; content.0; map.sourcesContent; content.0; map.sources; sources.length; map.sources; sources.1; text of u; text of u; map.sourcesContent; content.1; map.sourcesContent; content.1; text of u; map.sources; sources.length; map.mappings; text of mappings; text of mappings
+a text with a length a | text; text; length; text; text; text; text; text; text; text; text; text; length
+the search {"generatedLine":1,"generatedColumn":1,"originalSource":"a","originalLine":0,"originalColumn":4} | line; line; line
+findOrigin 1 | this.findEntry; line; column; a call; entry.originalSource; entry.originalLine; entry.originalColumn; entry.generatedLine; entry.generatedColumn; entry.generatedLine; line; entry.generatedColumn; column; entry.name; entry.originalSource; entry.originalLine; entry.originalColumn
+findOrigin of a mapping with no source {} | line; column; entry.originalSource
+the class of an array A,A | 
+new.target TypeError Cannot read properties of undefined (reading 'length') | target.prototype; options.lineLengths; map.keys
+a setter of Object.prototype zz | set zz; set true; set cc
+lineLengths later 1,2,3 | 
+replaced methods of Array 1,a,1

@@ -1,0 +1,84 @@
+plain 0 1x {a:v=1 111, b:v=x 111} | 
+plain 1 x {a:v=5 111, b:v=x 111} | 
+plain 2 6 {a:v=5 111, b:v=x 111, c:v=6 111} | 
+plain 3 number {a:v=5 111, b:v=x 111, c:v=9 111} | 
+plain 4 undefined {a:v=5 111, b:v=x 111, c:v=77 111, d:v=5 111} | 
+plain 5 82 {a:v=5 111, b:v=x 111, c:v=77 111, d:v=5 111} | 
+plain 6 true {a:v=5 111, b:v=x 111, c:v=77 111} | 
+plain 7 undefined {a:v=5 111, b:v=x 111, c:v=77 111} | 
+plain 8 77 {a:v=5 111, b:v=x 111, c:v=77 111, f:v=function 111} | 
+plain 9 3 {a:v=5 111, b:v=x 111, c:v=77 111, f:v=function 111} | 
+plain 10 1 {a:v=5 111, b:v=x 111, c:v=77 111, f:v=function 111} | 
+plain 11 4 {a:v=5 111, b:v=x 111, c:v=77 111, f:v=function 111, z:v=4 111} | 
+plain 12 true {a:v=5 111, b:v=x 111, c:v=77 111, f:v=function 111} | 
+builtins 0 5 {Array:v=5 111, other:v=1 111} | 
+builtins 1 function {Array:v=5 111, other:v=1 111} | 
+builtins 2 undefined {other:v=1 111} | 
+builtins 3 function {other:v=1 111} | 
+builtins 4 undefined {other:v=1 111, JSON:v=mine 111} | 
+builtins 5 mine {other:v=1 111, JSON:v=mine 111} | 
+builtins 6 undefined {other:v=1 111} | 
+builtins 7 object {other:v=1 111} | 
+accessors 0 3 {x:get=function set=function 011, y:get=function set=undefined 011} | get x
+accessors 1 5 {x:get=function set=function 011, y:get=function set=undefined 011} | set x 5
+accessors 2 1 {x:get=function set=function 011, y:get=function set=undefined 011} | 
+accessors 3 6 {x:get=function set=function 011, y:get=function set=undefined 011} | set x 6
+fixed 0 1 {r:v=1 000} | 
+defined in the context 0 1 {p:v=1 001} | 
+defined in the context 1 8 {p:v=1 001, q:get=function set=undefined 011} | 
+defined in the context 2 8 {p:v=1 001, q:get=function set=undefined 011} | 
+a prototype 0 1 {} | 
+a prototype 1 3 {} | s 3
+a prototype 2 function {} | 
+a prototype 3 false {} | 
+no prototype 0 1 {a:v=1 111} | 
+no prototype 1 function {a:v=1 111} | 
+no prototype 2 function {a:v=1 111} | 
+symbols and indexes 0 zerofive {0:v=zero 111, 5:v=five 111, -0:v=1 111, a b:v=2 111, Symbol(s):v=1 111} | 
+symbols and indexes 1 9 {0:v=9 111, 5:v=five 111, -0:v=1 111, a b:v=2 111, Symbol(s):v=1 111} | 
+symbols and indexes 2 2 {0:v=9 111, 5:v=five 111, -0:v=1 111, a b:v=2 111, Symbol(s):v=1 111} | 
+symbols and indexes 3 1 {0:v=9 111, 5:v=five 111, -0:v=1 111, a b:v=2 111, Symbol(s):v=1 111} | 
+symbols and indexes 4 true {0:v=9 111, 5:v=five 111, -0:v=1 111, a b:v=2 111, Symbol(s):v=1 111} | 
+symbols and indexes 5 false {0:v=9 111, 5:v=five 111, -0:v=1 111, a b:v=2 111, Symbol(s):v=1 111} | 
+an array 0 2 {0:v=1 111, 1:v=2 111, 2:v=3 111, length:v=3 100} | 
+an array 1 3 {0:v=1 111, 1:v=2 111, 2:v=3 111, length:v=3 100} | 
+a string object 0 ac {0:v=a 010, 1:v=b 010, 2:v=c 010, length:v=3 000} | 
+a string object 1 3 {0:v=a 010, 1:v=b 010, 2:v=c 010, length:v=3 000} | 
+array prototype 0 20 {} | 
+array prototype 1 2 {} | 
+string prototype 0 xy {} | 
+string prototype 1 2 {} | 
+names 0 undefined {} | 
+names 1 ReferenceError nope is not defined false | 
+names 2 1 {nope:v=1 111} | 
+names 3 ReferenceError nope2 is not defined false | 
+names 4 1 {nope:v=1 111} | 
+names 5 false {nope:v=1 111} | 
+names 6 true {nope:v=1 111, x:v=undefined 111} | 
+values of this realm 0 false {o:v=[object Object] 111, f:v=function 111} | 
+values of this realm 1 true {o:v=[object Object] 111, f:v=function 111} | 
+values of this realm 2 object {o:v=[object Object] 111, f:v=function 111} | 
+values of this realm 3 object {o:v=[object Object] 111, f:v=function 111} | 
+values of this realm 4 object {o:v=[object Object] 111, f:v=function 111} | 
+values of this realm 5 true {o:v=[object Object] 111, f:v=function 111, g:v=[object Object] 111} | 
+a throw in the exit 0 Error setter 2 true | 
+vm in vm 0 2 {vm:v=[object Object] 111, deep:get=function set=undefined 011} | deep
+vm in vm 1 1 {vm:v=[object Object] 111, deep:get=function set=undefined 011} | 
+again inside 0 5 {n:v=5 111, again:v=function 111, m:v=2 111} | 
+again inside 1 2 {n:v=5 111, again:v=function 111, m:v=2 111} | 
+again inside 2 4 {n:v=5 111, again:v=function 111, m:v=4 111} | 
+again inside 3 number {n:v=5 111, again:v=function 111, m:v=4 111, late:v=1 111} | 
+again inside 4 1 {n:v=5 111, again:v=function 111, m:v=4 111, late:v=1 111} | 
+60 keys 0 59 {k0:v=0 111, k1:v=1 111, k2:v=2 111, k3:v=3 111, k4:v=4 111, k5:v=5 111, k6:v=6 111, k7:v=7 111, k8:v=8 111, k9:v=9 111, k10:v=10 111, k11:v=11 111, k12:v=12 111, k13:v=13 111, k14:v=14 111, k15:v=15 111, k16:v=16 111, k17:v=17 111, k18:v=18 111, k19:v=19 111, k20:v=20 111, k21:v=21 111, k22:v=22 111, k23:v=23 111, k24:v=24 111, k25:v=25 111, k26:v=26 111, k27:v=27 111, k28:v=28 111, k29:v=29 111, k30:v=30 111, k31:v=31 111, k32:v=32 111, k33:v=33 111, k34:v=34 111, k35:v=35 111, k36:v=36 111, k37:v=37 111, k38:v=38 111, k39:v=39 111, k40:v=40 111, k41:v=41 111, k42:v=42 111, k43:v=43 111, k44:v=44 111, k45:v=45 111, k46:v=46 111, k47:v=47 111, k48:v=48 111, k49:v=49 111, k50:v=50 111, k51:v=51 111, k52:v=52 111, k53:v=53 111, k54:v=54 111, k55:v=55 111, k56:v=56 111, k57:v=57 111, k58:v=58 111, k59:v=59 111} | 
+60 keys 1 2 {k0:v=0 111, k1:v=1 111, k2:v=2 111, k3:v=3 111, k4:v=4 111, k5:v=1 111, k6:v=6 111, k7:v=7 111, k8:v=8 111, k9:v=9 111, k10:v=10 111, k11:v=11 111, k12:v=12 111, k13:v=13 111, k14:v=14 111, k15:v=15 111, k16:v=16 111, k17:v=17 111, k18:v=18 111, k19:v=19 111, k20:v=20 111, k21:v=21 111, k22:v=22 111, k23:v=23 111, k24:v=24 111, k25:v=25 111, k26:v=26 111, k27:v=27 111, k28:v=28 111, k29:v=29 111, k30:v=30 111, k31:v=31 111, k32:v=32 111, k33:v=33 111, k34:v=34 111, k35:v=35 111, k36:v=36 111, k37:v=37 111, k38:v=38 111, k39:v=39 111, k40:v=40 111, k41:v=41 111, k42:v=42 111, k43:v=43 111, k44:v=44 111, k45:v=45 111, k46:v=46 111, k47:v=47 111, k48:v=48 111, k49:v=49 111, k50:v=50 111, k51:v=51 111, k52:v=52 111, k53:v=53 111, k54:v=54 111, k55:v=55 111, k56:v=56 111, k57:v=57 111, k58:v=58 111, k59:v=59 111, n1:v=2 111} | 
+60 keys 2 61 {k0:v=0 111, k1:v=1 111, k2:v=2 111, k3:v=3 111, k4:v=4 111, k5:v=1 111, k6:v=6 111, k8:v=8 111, k9:v=9 111, k10:v=10 111, k11:v=11 111, k12:v=12 111, k13:v=13 111, k14:v=14 111, k15:v=15 111, k16:v=16 111, k17:v=17 111, k18:v=18 111, k19:v=19 111, k20:v=20 111, k21:v=21 111, k22:v=22 111, k23:v=23 111, k24:v=24 111, k25:v=25 111, k26:v=26 111, k27:v=27 111, k28:v=28 111, k29:v=29 111, k30:v=30 111, k31:v=31 111, k32:v=32 111, k33:v=33 111, k34:v=34 111, k35:v=35 111, k36:v=36 111, k37:v=37 111, k38:v=38 111, k39:v=39 111, k40:v=40 111, k41:v=41 111, k42:v=42 111, k43:v=43 111, k44:v=44 111, k45:v=45 111, k46:v=46 111, k47:v=47 111, k48:v=48 111, k49:v=49 111, k50:v=50 111, k51:v=51 111, k52:v=52 111, k53:v=53 111, k54:v=54 111, k55:v=55 111, k56:v=56 111, k57:v=57 111, k58:v=58 111, k59:v=59 111, n1:v=2 111, k61:v=1 111} | 
+60 keys 3 undefined1 {k0:v=0 111, k1:v=1 111, k2:v=2 111, k3:v=3 111, k4:v=4 111, k5:v=1 111, k6:v=6 111, k8:v=8 111, k9:v=9 111, k10:v=10 111, k11:v=11 111, k12:v=12 111, k13:v=13 111, k14:v=14 111, k15:v=15 111, k16:v=16 111, k17:v=17 111, k18:v=18 111, k19:v=19 111, k20:v=20 111, k21:v=21 111, k22:v=22 111, k23:v=23 111, k24:v=24 111, k25:v=25 111, k26:v=26 111, k27:v=27 111, k28:v=28 111, k29:v=29 111, k30:v=30 111, k31:v=31 111, k32:v=32 111, k33:v=33 111, k34:v=34 111, k35:v=35 111, k36:v=36 111, k37:v=37 111, k38:v=38 111, k39:v=39 111, k40:v=40 111, k41:v=41 111, k42:v=42 111, k43:v=43 111, k44:v=44 111, k45:v=45 111, k46:v=46 111, k47:v=47 111, k48:v=48 111, k49:v=49 111, k50:v=50 111, k51:v=51 111, k52:v=52 111, k53:v=53 111, k54:v=54 111, k55:v=55 111, k56:v=56 111, k57:v=57 111, k58:v=58 111, k59:v=59 111, n1:v=2 111, k61:v=1 111} | 
+60 keys 4 61 {k0:v=0 111, k1:v=1 111, k2:v=2 111, k3:v=3 111, k4:v=4 111, k5:v=1 111, k6:v=6 111, k8:v=8 111, k9:v=9 111, k10:v=10 111, k11:v=11 111, k12:v=12 111, k13:v=13 111, k14:v=14 111, k15:v=15 111, k16:v=16 111, k17:v=17 111, k18:v=18 111, k19:v=19 111, k20:v=20 111, k21:v=21 111, k22:v=22 111, k23:v=23 111, k24:v=24 111, k25:v=25 111, k26:v=26 111, k27:v=27 111, k28:v=28 111, k29:v=29 111, k30:v=30 111, k31:v=31 111, k32:v=32 111, k33:v=33 111, k34:v=34 111, k35:v=35 111, k36:v=36 111, k37:v=37 111, k38:v=38 111, k39:v=39 111, k40:v=40 111, k41:v=41 111, k42:v=42 111, k43:v=43 111, k44:v=44 111, k45:v=45 111, k46:v=46 111, k47:v=47 111, k48:v=48 111, k49:v=49 111, k50:v=50 111, k51:v=51 111, k52:v=52 111, k53:v=53 111, k54:v=54 111, k55:v=55 111, k56:v=56 111, k57:v=57 111, k58:v=58 111, k59:v=59 111, n1:v=2 111, k61:v=1 111} | 
+a proxy whose traps throw 0 Error s true | 
+a proxy whose traps throw 1 undefined undefined false | 
+the receiver of a getter true | 
+DONT_CONTEXTIFY [true,true,"function",true] | 
+its names v=1 110 v=2 111 none 7 | 
+the global object [false,false,"[object Object]","object",true] | 
+realms true,true,true,true,true | 
+a SyntaxError [false,true,true,false] | 

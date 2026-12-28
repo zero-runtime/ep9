@@ -30,12 +30,12 @@
 //! | (what few programs use of `process`) | `lib/process_more.js` (a port of parts of node's, MIT), cached as `K.mods["ep9:process_more"]` | first use |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
-//! | `node:module` | embedded JS (`lib/module*.js`, `lib/source_map.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`) | first use |
-//! | (`error.stack`, `Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`) | `stack.rs` (on the frames of the VM) + `lib/stack.js` (the CallSite objects), one per realm | the bootstrap; `lib/stack.js` at the first CallSite |
+//! | `node:module` | embedded JS (`lib/module*.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`; `source_map.rs`: the class `SourceMap`, a port of V8's) | first use |
+//! | (`error.stack`, `Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`) | Rust (`stack.rs`, on the frames of the VM), one per realm | the bootstrap; the class `CallSite` at its first object |
 //! | (`util.parseEnv`, `process.loadEnvFile`) | Rust (`dotenv.rs`: a port of node's parser, MIT) | with their modules |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`): Rust (`timers.rs`: the functions, the classes `Timeout` and `Immediate`; a port of node's, MIT) | the bootstrap: the 6 functions exist then; the classes at the first timer (`timers.promises`: an object at its first read, its functions at the first read of one) |
-//! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
+//! | `node:vm` | Rust (`vm/`: the API and node's checks, a port of node's, MIT: `THIRD-PARTY-LICENSE`; realms, the sandbox sync, compile, run) | first use |
 //! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust) + `lib/domexception.js` (a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
 //! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`; the bootstrap makes the globals `URL` and `URLSearchParams`), and `web/url/node_url.rs`; the older half (`url.parse`): `more.rs` + `lib/url_legacy.js` (a port of node's, MIT) | first use; `lib/url_legacy.js` at the first call of an older function |
 //! | `node:querystring`, `node:timers/promises`, `node:stream/promises` | `more.rs` + `lib/querystring.js`, `lib/timers_promises.js`, `lib/stream_more.js` (also `stream.pipeline` and `Readable.from`): ports of node's, MIT | first use |
@@ -75,6 +75,7 @@ mod path_win32;
 mod perf_hooks;
 pub(crate) mod process;
 pub(crate) mod signals;
+mod source_map;
 mod stack;
 pub(crate) mod stdio;
 mod stream;

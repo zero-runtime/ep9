@@ -47,7 +47,7 @@ impl<'a, 's> Name<'a, 's> {
 }
 
 /// `validateString`.
-fn string<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
+pub(crate) fn string<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
     match v.is_string() {
         true => Ok(()),
         false => Err(name.is_no(cx, &["string"], v)),
@@ -55,7 +55,7 @@ fn string<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()>
 }
 
 /// `validateBoolean`.
-fn boolean<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
+pub(crate) fn boolean<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
     match v.as_bool() {
         Some(_) => Ok(()),
         None => Err(name.is_no(cx, &["boolean"], v)),
@@ -63,7 +63,7 @@ fn boolean<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()
 }
 
 /// `validateFunction`.
-fn function<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
+pub(crate) fn function<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
     match v.is_callable() {
         true => Ok(()),
         false => Err(name.is_no(cx, &["Function"], v)),
@@ -71,7 +71,7 @@ fn function<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<(
 }
 
 /// `validateArray` (with no least length).
-fn array<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
+pub(crate) fn array<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
     match v.is_object() && cx.is_array_or_throw(v)? {
         true => Ok(()),
         false => Err(name.is_no(cx, &["Array"], v)),
@@ -79,7 +79,7 @@ fn array<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> 
 }
 
 /// `validateBuffer`.
-fn buffer<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
+pub(crate) fn buffer<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
     match super::super::process::is_view(cx, v) {
         true => Ok(()),
         false => Err(name.is_no(cx, &["Buffer", "TypedArray", "DataView"], v)),
@@ -120,12 +120,12 @@ fn number<'s>(
 /// The limits of `validateInteger`: the safe integers.
 const SAFE: (f64, f64) = (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0);
 /// Those of `validateInt32`.
-const INT32: (f64, f64) = (-2_147_483_648.0, 2_147_483_647.0);
+pub(crate) const INT32: (f64, f64) = (-2_147_483_648.0, 2_147_483_647.0);
 /// Those of `validateUint32`.
-const UINT32: (f64, f64) = (0.0, 4_294_967_295.0);
+pub(crate) const UINT32: (f64, f64) = (0.0, 4_294_967_295.0);
 
 /// `validateInteger`, `validateInt32` and `validateUint32`: a whole number of these limits.
-fn integer<'s>(
+pub(crate) fn integer<'s>(
     cx: &mut Cx<'s>,
     v: Local<'s>,
     name: Name<'_, 's>,
@@ -145,14 +145,19 @@ fn integer<'s>(
 }
 
 /// What `validateObject` takes beside a plain object (its bits `kValidateObjectAllow..`).
-const ALLOW_NULL: i32 = 1;
-const ALLOW_ARRAY: i32 = 2;
+pub(crate) const ALLOW_NULL: i32 = 1;
+pub(crate) const ALLOW_ARRAY: i32 = 2;
 const ALLOW_FUNCTION: i32 = 4;
 /// `kValidateObjectAllowObjects`.
 pub(super) const ALLOW_OBJECTS: i32 = ALLOW_ARRAY | ALLOW_FUNCTION;
 
 /// `validateObject`.
-fn object<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>, allow: i32) -> JsResult<()> {
+pub(crate) fn object<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    name: Name<'_, 's>,
+    allow: i32,
+) -> JsResult<()> {
     let is_in = if v.is_null() {
         allow & ALLOW_NULL != 0
     } else if v.is_callable() {
@@ -167,7 +172,7 @@ fn object<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>, allow: i32) -> 
 }
 
 /// `validateOneOf`.
-fn one_of<'s>(
+pub(crate) fn one_of<'s>(
     cx: &mut Cx<'s>,
     v: Local<'s>,
     name: Name<'_, 's>,

@@ -76,7 +76,7 @@ pub(crate) enum UnitKind {
     /// script (`vm.Script`, the `runIn*` functions).
     Script,
     /// The same compile, of the wrapper script of `compileFunction` whose body passed the body
-    /// check (`vm.rs`), so a hit needs no body check.
+    /// check (`node/vm/compile.rs`), so a hit needs no body check.
     Function,
     /// A CommonJS module: `cjs::compile` of the text (the text is the file's text, before the
     /// wrapper).
@@ -87,7 +87,7 @@ pub(crate) enum UnitKind {
 
 /// The key of a unit: all of the compile's input (the file name stands for the flags of a TypeScript
 /// file, module doc). `line` and `column` are the offsets that the
-/// caller gave (vm.js puts them into the text too); 0 for a file.
+/// caller gave (`node/vm/script.rs` puts them into the text too); 0 for a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct UnitKey<'a> {
     pub(crate) kind: UnitKind,

@@ -864,7 +864,7 @@ fn slab_ids_are_reused_after_a_free() {
 
 /// Decision 4: the registry frees the slab entry of a collected instance. The count is checked
 /// in release builds only: a debug build keeps objects that its larger native frames still
-/// name (the conservative scan; the test of `node/vm.rs` has the same rule).
+/// name (the conservative scan; the test of `node/vm/mod.rs` has the same rule).
 #[test]
 fn slab_entries_of_collected_instances_are_freed() {
     let code = "let kept = new URLPattern({ pathname: '/kept/:id' });\n\

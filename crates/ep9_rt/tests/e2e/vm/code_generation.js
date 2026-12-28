@@ -1,4 +1,4 @@
-// codeGeneration.strings of a context (node/vm.rs `compile_strings`): with false, `eval` and the
+// codeGeneration.strings of a context (node/vm/mod.rs `compile_strings`): with false, `eval` and the
 // function constructors of that realm throw an EvalError of the realm before a parse and after
 // ToString of the arguments; other realms, vm itself and compileFunction go on.
 // (code_generation_new.js: the calls that make a context. A new realm takes 3 s under GC stress.)
