@@ -15,7 +15,7 @@
 //! |---|---|
 //! | The status | Only the thread of the loop takes it, at `Task::End`. So a signal before that can hit no other process, and no child stays as a zombie |
 //! | A pipe | Its reader stops while the stream wants nothing, and has at most [`AHEAD`] parts on their way. The bell of the child ends a read or a write that waits, so a closed stream has no thread and no descriptor, also if a process that the child left behind holds the other end |
-//! | The order | What a child wrote before its end comes before the end, as in node: the thread for the end first waits for the readers, at most [`LAST`] (a process that the child left behind can hold the pipes) |
+//! | The order | What a child wrote before its end comes before the end, as in node: the thread for the end first waits for the readers, at most [`LAST`] (a process that the child left behind can hold the pipes). So does the error of a write that the child did not read ([`LastWrite::last`]) |
 //! | A child that did not start | Its streams end like those of a child that wrote nothing |
 //! | The loop | The handle keeps it alive while the child runs (`unref` ends that), a stream reads, or a write is on its way |
 
@@ -36,6 +36,9 @@ use crate::loop_::{Loop, Signal, Source};
 /// The most parts of one pipe that wait for the program.
 const AHEAD: usize = 4;
 
+/// The number of Windows for a call that was canceled.
+pub(super) const ERROR_OPERATION_ABORTED: i32 = 995;
+
 /// The longest wait for the last bytes of the pipes of a child that has ended.
 const LAST: Duration = Duration::from_millis(10);
 
@@ -48,6 +51,17 @@ pub(super) enum Event {
     Closed(usize, Result<()>),
     /// A write to stdin is done: the writer comes back from its thread.
     Written(Result<()>, Option<PipeWriter>),
+    /// The end of stdin is out ([`Children::shut`]).
+    Shut,
+}
+
+/// What a handle of [`Children::close`] tells the program in the CLOSE phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Closing {
+    /// The stream with this number is closed.
+    Stream(usize),
+    /// The write to stdin that was on its way does not go on (Linux, macOS).
+    Write,
 }
 
 /// The events of one child.
@@ -110,6 +124,56 @@ impl Tap {
             }
             let woke = self.changed.wait_timeout(want, left);
             want = woke.unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+}
+
+/// The writes to stdin whose word is not in the [`Inbox`] yet, for the thread that waits for the end.
+#[derive(Default)]
+struct LastWrite {
+    count: Mutex<usize>,
+    done: Condvar,
+}
+
+/// One write of [`LastWrite`]. It goes with the pipe, and its drop comes behind the word of the write on each way
+/// out. (A count and no mark: the program can begin the next write between the word of this one and the drop.)
+struct OnWay(Arc<LastWrite>);
+
+impl Drop for OnWay {
+    fn drop(&mut self) {
+        *lock(&self.0.count) -= 1;
+        self.0.done.notify_all();
+    }
+}
+
+/// How long the end of a child waits for a write until it asks the pipe again.
+const ASK: Duration = Duration::from_millis(50);
+
+impl LastWrite {
+    fn begin(self: &Arc<Self>) -> OnWay {
+        *lock(&self.count) += 1;
+        OnWay(Arc::clone(self))
+    }
+
+    /// The child has ended: a write that waits for it comes back now with its error, and the program hears of that
+    /// before the end, as in node. If another process has the pipe (`ends` is false), the write goes on and the end
+    /// does not wait. It asks more than once: on Windows a write that has just begun can look like one that ends.
+    fn last(&self, ends: impl Fn() -> bool, until: Instant) {
+        let mut count = lock(&self.count);
+        while *count > 0 {
+            let left = if ends() {
+                ASK
+            } else if cfg!(windows) {
+                // (the thread that began the call has to run before the system says that it ends)
+                until.saturating_duration_since(Instant::now())
+            } else {
+                Duration::ZERO
+            };
+            if left.is_zero() {
+                return;
+            }
+            let woke = self.done.wait_timeout(count, left);
+            count = woke.unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 }
@@ -186,13 +250,16 @@ enum Stdin {
 struct Input {
     pipe: Stdin,
     /// The thread that writes what a pipe did not take at once: from its first use to the close.
-    thread: Option<Sender<PipeWriter>>,
+    thread: Option<Sender<(PipeWriter, OnWay)>>,
+    rest: Arc<LastWrite>,
     /// The stream is destroyed: the thread gives up.
     stop: Arc<AtomicBool>,
     bell: Option<Arc<Bell>>,
     refed: bool,
     /// The [`Event::Written`] that will come.
     writing: usize,
+    /// [`Event::Shut`] comes before the next event of the child.
+    shut: bool,
 }
 
 impl Input {
@@ -200,38 +267,48 @@ impl Input {
         Input {
             pipe: pipe.map_or(Stdin::Closed, Stdin::Idle),
             thread: None,
+            rest: Arc::default(),
             stop: Arc::default(),
             bell: bell.cloned(),
             refed: true,
             writing: 0,
+            shut: false,
         }
     }
 
-    /// Writes `bytes`; true: they are out.
+    /// Writes `bytes`; true: they are out, false: [`Event::Written`] will come.
     fn write(&mut self, bytes: Vec<u8>, inbox: &Arc<Inbox>) -> Result<bool> {
         let Stdin::Idle(pipe) = &mut self.pipe else {
             return Err(Error::from(ErrorKind::BrokenPipe));
         };
+        // (from before the call on: the child can end in between)
+        let way = self.rest.begin();
         if pipe.start(bytes)? {
-            return Ok(true);
+            // (libuv on Windows has no write that is done at once: its word comes in a later phase)
+            if cfg!(windows) {
+                self.writing += 1;
+                inbox.send(Event::Written(Ok(()), None));
+            }
+            return Ok(!cfg!(windows));
         }
         if self.thread.is_none()
             && let Some(bell) = &self.bell
         {
-            let (to, parts) = channel::<PipeWriter>();
+            let (to, parts) = channel::<(PipeWriter, OnWay)>();
             let (inbox, stop, bell) = (Arc::clone(inbox), Arc::clone(&self.stop), Arc::clone(bell));
             thread(move || write_pipe(&parts, &stop, &bell, &inbox))?;
             self.thread = Some(to);
         }
-        if let (Some(to), Stdin::Idle(pipe)) = (
-            &self.thread,
-            std::mem::replace(&mut self.pipe, Stdin::Busy { last: false }),
-        ) {
-            // (the thread waits for it as long as `to` is there)
-            let _ = to.send(pipe);
+        let pipe = std::mem::replace(&mut self.pipe, Stdin::Busy { last: false });
+        if let (Some(to), Stdin::Idle(pipe)) = (&self.thread, pipe)
+            && to.send((pipe, way)).is_ok()
+        {
             self.writing += 1;
+            return Ok(false);
         }
-        Ok(false)
+        // (no thread has it, so no word would come)
+        self.closed();
+        Err(Error::from(ErrorKind::BrokenPipe))
     }
 
     /// The writer is back.
@@ -310,6 +387,8 @@ impl ChildState {
         });
         let ended = watch.is_none();
         let bell = pipes.bell.as_ref();
+        let probe = pipes.input.as_ref().map(PipeWriter::probe);
+        let input = Input::new(pipes.input, bell);
         let threads = || {
             let [out, err] = pipes.outputs;
             let outputs = [
@@ -319,12 +398,16 @@ impl ChildState {
             if let Some(watch) = watch {
                 let to = Arc::clone(&inbox);
                 let [out, err] = outputs.each_ref().map(|o| Arc::clone(&o.tap));
+                let rest = Arc::clone(&input.rest);
                 thread(move || {
                     // (an error: the read of the status gives it)
                     let _ = watch.wait();
                     let until = Instant::now() + LAST;
                     out.last(until);
                     err.last(until);
+                    if let Some(pipe) = probe {
+                        rest.last(|| pipe.ends(), until);
+                    }
                     to.signal.send_from(Source::End);
                 })?;
             }
@@ -343,7 +426,7 @@ impl ChildState {
             sent: None,
             refed: true,
             inbox,
-            input: Input::new(pipes.input, bell),
+            input,
             outputs,
         };
         Ok((id, running))
@@ -385,8 +468,13 @@ fn read_pipe(mut pipe: PipeReader, i: usize, tap: &Tap, inbox: &Inbox, bell: &Be
     }
 }
 
-fn write_pipe(parts: &Receiver<PipeWriter>, stop: &AtomicBool, bell: &Bell, inbox: &Inbox) {
-    while let Ok(mut pipe) = parts.recv() {
+fn write_pipe(
+    parts: &Receiver<(PipeWriter, OnWay)>,
+    stop: &AtomicBool,
+    bell: &Bell,
+    inbox: &Inbox,
+) {
+    while let Ok((mut pipe, way)) = parts.recv() {
         let end = loop {
             match pipe.finish(bell) {
                 Ok(Some(())) => break Ok(()),
@@ -396,6 +484,7 @@ fn write_pipe(parts: &Receiver<PipeWriter>, stop: &AtomicBool, bell: &Bell, inbo
             }
         };
         inbox.send(Event::Written(end, Some(pipe)));
+        drop(way);
     }
 }
 
@@ -403,8 +492,8 @@ fn write_pipe(parts: &Receiver<PipeWriter>, stop: &AtomicBool, bell: &Bell, inbo
 #[derive(Default)]
 pub(crate) struct Children {
     running: RefCell<HashMap<u32, ChildState>>,
-    /// The streams that close, by handles of their own: the child and the number of the stream.
-    closing: RefCell<HashMap<u32, (u32, usize)>>,
+    /// The streams and writes that end, by handles of their own: the child and what ends.
+    closing: RefCell<HashMap<u32, (u32, Closing)>>,
 }
 
 impl Children {
@@ -474,6 +563,7 @@ impl Children {
     /// waits for the next pass if bytes of the pipe come in this one, as in node: libuv finds the end with
     /// its next read.
     pub(crate) fn events(&self, id: u32) -> usize {
+        self.shut_first(id);
         let all = self.running.borrow();
         let Some(r) = all.get(&id) else {
             return 0;
@@ -503,8 +593,8 @@ impl Children {
         count
     }
 
-    /// The stream that the handle `id` closes: its child and its number.
-    pub(super) fn closed(&self, id: u32) -> Option<(u32, usize)> {
+    /// What the handle `id` tells: the child, and what of it ends.
+    pub(super) fn closed(&self, id: u32) -> Option<(u32, Closing)> {
         self.closing.borrow_mut().remove(&id)
     }
 
@@ -523,7 +613,15 @@ impl Children {
                         o.open = false;
                     }
                 }
-                Event::Written(_, writer) => r.input.written(writer.take()),
+                Event::Written(_, writer) => {
+                    let destroyed = matches!(r.input.pipe, Stdin::Closed);
+                    r.input.written(writer.take());
+                    // (Linux and macOS: [`Closing::Write`] tells of this write)
+                    if destroyed && !cfg!(windows) {
+                        return None;
+                    }
+                }
+                Event::Shut => {}
             }
             Some(event)
         })?
@@ -587,28 +685,44 @@ impl Children {
     /// Writes to stdin, as far as the pipe takes the bytes in the call: they are on their way also if the
     /// program ends right after it. True: all are out; false: [`Event::Written`] will say so.
     pub(super) fn write(&self, lp: &Loop, id: u32, bytes: Vec<u8>) -> Result<bool> {
-        let written = self.with(lp, id, |r| {
-            let done = r.input.write(bytes, &r.inbox)?;
-            // (libuv on Windows has no write that is done at once: its word comes in a later phase)
-            if done && cfg!(windows) {
-                r.input.writing += 1;
-                r.inbox.send(Event::Written(Ok(()), None));
-                return Ok(false);
-            }
-            Ok(done)
-        });
+        let written = self.with(lp, id, |r| r.input.write(bytes, &r.inbox));
         written.unwrap_or_else(|| Err(Error::from(ErrorKind::BrokenPipe)))
     }
 
     /// Closes the stream `i` (0: stdin) now. The program hears of it in the CLOSE phase of the loop
-    /// ([`Children::closed`]).
+    /// ([`Children::closed`]), and before that of a write that was on its way: on Linux and macOS in the same
+    /// phase, on Windows in the next POLL, which the close waits for (libuv: uv__stream_destroy, and the
+    /// completion port).
     pub(super) fn close(&self, lp: &Loop, id: u32, i: usize) {
-        if let Some((handle, _)) = lp.open_handle() {
-            self.closing.borrow_mut().insert(handle, (id, i));
+        let open = |what| {
+            let (handle, signal) = lp.open_handle()?;
+            self.closing.borrow_mut().insert(handle, (id, what));
+            Some((handle, signal))
+        };
+        let writes = |r: &mut ChildState| i == 0 && r.input.writing > 0;
+        let writes = self.with(lp, id, writes) == Some(true);
+        if let Some((handle, signal)) = open(Closing::Stream(i)) {
+            if writes && cfg!(windows) {
+                signal.send();
+            }
+            lp.close_handle(handle);
+        }
+        // (the last one closes first)
+        if writes
+            && !cfg!(windows)
+            && let Some((handle, _)) = open(Closing::Write)
+        {
             lp.close_handle(handle);
         }
         self.with(lp, id, |r| match i {
-            0 => r.input.destroy(),
+            0 => {
+                r.input.destroy();
+                if writes && cfg!(windows) {
+                    // (behind the word of a write that is out already)
+                    let canceled = Error::from_raw_os_error(ERROR_OPERATION_ABORTED);
+                    r.inbox.send(Event::Written(Err(canceled), None));
+                }
+            }
             _ => {
                 if let Some(o) = r.outputs.get_mut(i - 1) {
                     o.close();
@@ -617,9 +731,85 @@ impl Children {
         });
     }
 
-    /// The end of stdin after its writes, with no word to the program.
+    /// The end of stdin after its writes. The stream hears of it before the next event of the child, also before
+    /// its end ([`Children::shut_first`]): libuv ends a shutdown with nothing left to write before it looks at
+    /// its descriptors. With no such event an immediate of the stream comes first.
     pub(super) fn shut(&self, lp: &Loop, id: u32) {
-        self.with(lp, id, |r| r.input.end());
+        self.with(lp, id, |r| {
+            r.input.end();
+            r.input.shut = true;
+        });
+    }
+
+    /// Puts [`Event::Shut`] in front of the events of the child `id`, if the stream did not hear of it.
+    pub(crate) fn shut_first(&self, id: u32) -> bool {
+        let mut all = self.running.borrow_mut();
+        all.get_mut(&id).is_some_and(|r| {
+            let shut = std::mem::take(&mut r.input.shut);
+            if shut {
+                lock(&r.inbox.events).push_front(Event::Shut);
+            }
+            shut
+        })
+    }
+}
+
+#[cfg(test)]
+mod last_write_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// The first `n` questions get yes; how many there were.
+    fn asks(rest: &LastWrite, n: usize) -> usize {
+        let asked = Cell::new(0);
+        let ends = || {
+            asked.set(asked.get() + 1);
+            asked.get() <= n
+        };
+        rest.last(ends, Instant::now());
+        asked.get()
+    }
+
+    /// The end of a child waits for the error of a write that its reader has left.
+    #[test]
+    fn the_end_waits_for_the_error() {
+        let rest = Arc::<LastWrite>::default();
+        let way = rest.begin();
+        let (asks, asked) = channel::<()>();
+        let end = std::thread::spawn({
+            let rest = Arc::clone(&rest);
+            move || rest.last(|| asks.send(()).is_ok(), Instant::now())
+        });
+        // (it asks a second time only if it waits)
+        asked.recv().unwrap();
+        asked.recv().unwrap();
+        drop(way);
+        end.join().unwrap();
+        rest.last(|| panic!("no write is on its way"), Instant::now());
+    }
+
+    /// Not for ever: a write that began in this moment looked like one that ends, but another process has the pipe.
+    #[test]
+    fn it_asks_again() {
+        let rest = Arc::<LastWrite>::default();
+        let _way = rest.begin();
+        assert_eq!(asks(&rest, 0), 1);
+        assert_eq!(asks(&rest, 1), 2);
+    }
+
+    /// The program has the word of the first write and begins a second one before the thread counts the first one
+    /// down: the end waits for the second one.
+    #[test]
+    fn an_old_write_does_not_hide_the_next_one() {
+        let rest = Arc::<LastWrite>::default();
+        let first = rest.begin();
+        let second = rest.begin();
+        drop(first);
+        assert_eq!(asks(&rest, 1), 2);
+        drop(second);
+        assert_eq!(asks(&rest, 1), 0);
     }
 }
 

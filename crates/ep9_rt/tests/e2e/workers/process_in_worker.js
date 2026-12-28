@@ -5,9 +5,10 @@ const os = require('os');
 const path = require('path');
 
 const from = process.cwd();
+const node = JSON.stringify([...require('../node/lib/program'), '-e']);
 const code = `const { parentPort: p } = require('worker_threads');
   const { spawnSync } = require('child_process'), path = require('path');
-  const node = /ep9(\\.exe)?$/.test(process.execPath) ? ['run', '-e'] : ['-e'];
+  const node = ${node};
   const child = (code) => String(spawnSync(process.execPath, [...node, 'console.log(' + code + ')']).stdout).trim();
   const refused = (f) => { try { f(); return 'no error'; } catch (e) { return e.code + ' ' + e.message; } };
   const hour = new Date(0).getHours();

@@ -6,7 +6,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const helper = path.join(__dirname, 'lib', 'child.js');
-const program = /ep9(\.exe)?$/.test(process.execPath) ? ['run', helper] : [helper];
+const program = [...require('./lib/program'), helper];
 const start = (args, options) => spawn(process.execPath, [...program, ...args], options);
 const run = (args, options) => spawnSync(process.execPath, [...program, ...args], { encoding: 'utf8', ...options });
 const end = (child) => new Promise((done) => { child.on('close', (...how) => done(how)); });

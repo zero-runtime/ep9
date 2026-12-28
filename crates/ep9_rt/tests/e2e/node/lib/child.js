@@ -12,6 +12,16 @@ const modes = {
   // The count of the bytes of stdin.
   count: () => console.log(fs.readFileSync(0).length),
   later: () => fs.readFile(0, (e, bytes) => console.log(e, bytes.length)),
+  // A part of stdin, then the end.
+  some: () => { fs.readSync(0, Buffer.alloc(1000)); },
+  // The end, but a process that it has started keeps its stdin and does not read. The number of that one to stdout.
+  leave: () => {
+    const { spawn } = require('child_process');
+    const args = [...require('./program'), __filename, 'sleep', 60000];
+    const child = spawn(process.execPath, args, { stdio: ['inherit', 'ignore', 'ignore'], detached: true });
+    fs.writeSync(1, String(child.pid));
+    child.unref();
+  },
   // `n` bytes to stdout, or to stderr.
   bytes: ([n, to]) => {
     const part = Buffer.alloc(1 << 14, 'x');

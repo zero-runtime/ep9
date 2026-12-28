@@ -1,8 +1,9 @@
 // stress-every: 300
 // Child processes of a worker: their events, and what stays of them after the end of the worker.
 const { show, HEAD } = require('./lib/run.js');
+const node = JSON.stringify([...require('../node/lib/program'), '-e']);
 
-const KIT = `${HEAD} const cp = require('child_process'), node = /ep9(\\.exe)?$/.test(process.execPath) ? ['run', '-e'] : ['-e'];
+const KIT = `${HEAD} const cp = require('child_process'), node = ${node};
   const child = (code) => cp.spawn(process.execPath, [...node, code]);
   const wait = "process.stdin.on('data', (t) => console.log('got ' + t)).on('end', () => console.log('end'));";`;
 

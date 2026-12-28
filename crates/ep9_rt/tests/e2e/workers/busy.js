@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const log = [];
 const { port1, port2 } = new MessageChannel();
 port1.on('message', () => log.push('port'));
-const node = /ep9(\.exe)?$/.test(process.execPath) ? ['run', '-e'] : ['-e'];
+const node = [...require('../node/lib/program'), '-e'];
 const c = spawn(process.execPath, [...node, "console.log('up'); process.stdin.on('data', () => console.log('bye'));"]);
 let up = 2;
 // (a quiet pass of the loop first: what the system gave in the last pass keeps its place in front)

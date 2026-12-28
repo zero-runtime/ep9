@@ -1,0 +1,10 @@
+write: false, EPIPE, false, events, callback: write EPIPE false, error: write EPIPE, exit 3, close true
+end: events, callback: null, finish, exit 3, close false
+finished: events, finish, finished undefined, exit 3, close false
+a write that waits: events, callback: broken false, callback: broken false, error: write EPIPE, exit 0, close true
+in the loop: callback: broken, error: broken
+destroy() after the end: events, exit 0, callback: ECANCELED, close false
+the other process runs: true
+a write to a process that is left: events, exit 0, callback: write ECANCELED, close false
+destroy(undefined): true, , 3000004, events, callback: write ECANCELED, callback: write ECANCELED, close false, exit null
+destroy(mine): true, mine, 3000004, events, error: mine, callback: write ECANCELED, callback: mine, close true, exit null

@@ -5,7 +5,7 @@
 //!  spawnSync, execSync, execFileSync ─► n.spawnSync(options) ─► run.rs: this thread waits
 //!  spawn, exec, execFile             ─► n.spawn(options)     ─► watch.rs: threads, a handle of the loop
 //!     Task::Wake(handle)  ─► [`turn`]       ─► dispatch(child, kind, a, b)      a turn for each event
-//!     Task::Close(handle) ─► [`close_turn`] ─► dispatch(child, SHUT, stream)    'close' of a stream
+//!     Task::Close(handle) ─► [`close_turn`] ─► dispatch(child, CLOSE, stream)   'close' of a stream
 //! ```
 //!
 //! | Not here | What a call does |
@@ -37,7 +37,7 @@ use ep9_platform::signal::SIGNALS;
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
 
 use self::run::{End, Limits, Options, SIGKILL, Trouble};
-use self::watch::Event;
+use self::watch::{Closing, ERROR_OPERATION_ABORTED, Event};
 use super::{buffer, event_target, fs, host_load, k_of, object_of, run_lib, shared};
 use crate::keep;
 use crate::state::Shared;
@@ -136,6 +136,7 @@ fn uv_of(e: &Error) -> (&'static str, i32) {
         // it; and ERROR_BAD_EXE_FORMAT is a file that is no program (uv_translate_sys_error).
         (Some(109), _) if cfg!(windows) => system_code("EOF"),
         (Some(193), _) if cfg!(windows) => system_code("EFTYPE"),
+        (Some(ERROR_OPERATION_ABORTED), _) if cfg!(windows) => system_code("ECANCELED"),
         (_, ErrorKind::BrokenPipe) => system_code("EPIPE"),
         (Some(3), _) if cfg!(unix) => system_code("ESRCH"),
         (Some(8), _) if cfg!(unix) => system_code("ENOEXEC"),
@@ -338,7 +339,8 @@ const DATA: i32 = 0;
 const CLOSED: i32 = 1;
 const WRITTEN: i32 = 2;
 const ENDED: i32 = 3;
-const SHUT: i32 = 4;
+const CLOSE: i32 = 4;
+const SHUT: i32 = 5;
 
 /// The turn of an event of the child `id` ([`Children::events`]).
 pub(crate) fn turn<'s>(
@@ -362,6 +364,7 @@ pub(crate) fn turn<'s>(
         }
         Event::Closed(i, r) => (CLOSED, Local::int32(i as i32), error(cx, r)?),
         Event::Written(r, _) => (WRITTEN, error(cx, r)?, none),
+        Event::Shut => (SHUT, none, none),
     };
     dispatch(cx, k, id, [Local::int32(kind), a, b])
 }
@@ -381,18 +384,23 @@ pub(crate) fn end_turn<'s>(
     dispatch(cx, k, id, [Local::int32(ENDED), a, b])
 }
 
-/// The turn of a handle that closed: a stream of a child may have it.
+/// The turn of a handle that closed: a stream of a child, or a write to its stdin, may have it.
 pub(crate) fn close_turn<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     rt: &Shared,
     handle: u32,
 ) -> JsResult<()> {
-    let Some((id, i)) = rt.children.closed(handle) else {
-        return Ok(());
+    let none = Local::undefined();
+    let (id, kind, a) = match rt.children.closed(handle) {
+        None => return Ok(()),
+        Some((id, Closing::Stream(i))) => (id, CLOSE, Local::int32(i as i32)),
+        Some((id, Closing::Write)) => {
+            let (code, errno) = system_code("ECANCELED");
+            (id, WRITTEN, uv_pair(cx, code, errno)?)
+        }
     };
-    let (kind, i) = (Local::int32(SHUT), Local::int32(i as i32));
-    dispatch(cx, k, id, [kind, i, Local::undefined()])
+    dispatch(cx, k, id, [Local::int32(kind), a, none])
 }
 
 /// Calls the function of `lib/child_process.js` that gets the events.

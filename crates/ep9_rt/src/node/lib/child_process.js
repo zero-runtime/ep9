@@ -138,6 +138,7 @@
     const kReading = Symbol('kReading');
     const kOnClosed = Symbol('kOnClosed');
     const kOnWritten = Symbol('kOnWritten');
+    const kOnShut = Symbol('kOnShut');
     const kBytes = Symbol('kBytes');
 
     // (`handle` is null after the end of the stream)
@@ -157,6 +158,7 @@
         // (the thread of the pipe reads from the start)
         this[kReading] = index > 0;
         this[kOnWritten] = [];
+        this[kOnShut] = null;
         this[kBytes] = 0;
         if (index > 0) this.read(0);
       }
@@ -216,9 +218,11 @@
       }
 
       _final(cb) {
-        // (the shutdown of a pipe ends in a later phase of the loop)
+        // The shutdown of a pipe ends in a later phase of the loop, but before all other events of the child, also
+        // before its 'exit': the program made it when the child was there (node: a pending request of libuv).
+        this[kOnShut] = cb;
         if (this[kChild] !== null && this[kIndex] === 0) n.shut(this[kChild]);
-        n.load('node:timers').setImmediate(() => cb());
+        n.load('node:timers').setImmediate(() => Socket.onShut(this));
       }
 
       _destroy(exception, cb) {
@@ -229,12 +233,9 @@
           this[kOnClosed] = () => {
             this.emit('close', !!exception);
           };
+          // (a write that waits hears of it in the CLOSE phase, before the 'close': ECANCELED)
           n.close(child, this[kIndex]);
           cb(exception);
-          const cbs = this[kOnWritten];
-          this[kOnWritten] = [];
-          for (const done of cbs)
-            done(errnoException(['ECANCELED', n.systemError('ECANCELED')], 'write'));
         } else {
           cb(exception);
           process.nextTick(() => this.emit('close', false));
@@ -290,12 +291,15 @@
       static onWritten(stream, error) {
         const cb = stream[kOnWritten].shift();
         if (cb === undefined) return;
-        if (error !== undefined) {
-          const ex = errnoException(error, 'write');
-          stream.destroy(ex, cb);
-          return;
-        }
-        cb();
+        // (node's onWriteComplete: the callback of the write comes first, and the stream ends itself after it)
+        if (error !== undefined) cb(errnoException(error, 'write'));
+        else cb();
+      }
+
+      static onShut(stream) {
+        const cb = stream[kOnShut];
+        stream[kOnShut] = null;
+        if (cb !== null) cb();
       }
 
       static onClosed(stream) {
@@ -310,7 +314,8 @@
   const kClosed = 1;
   const kWritten = 2;
   const kEnded = 3;
-  const kShut = 4;
+  const kClose = 4;
+  const kShut = 5;
 
   // One event of the child `id` (node/child.rs `turn`, `close_turn`).
   function dispatch(id, kind, a, b) {
@@ -330,9 +335,12 @@
         done(child, id);
         child.handle.onexit(a, b);
         break;
-      case kShut:
+      case kClose:
         done(child, id);
         Socket.onClosed(child.streams[a]);
+        break;
+      case kShut:
+        Socket.onShut(child.streams[0]);
         break;
     }
   }

@@ -6,6 +6,7 @@
 //!  PipeWriter::start(bytes)     writes what the pipe takes now: the thread of the loop calls it, so these
 //!                               bytes are on their way also if the program ends right after it
 //!  PipeWriter::finish(bell)     waits until the rest is out, or for the bell (None)
+//!  PipeProbe::ends              from any thread: does a finish that waits come back now?
 //!  Bell::ring                   from any thread, once and for all. After it each read and each finish
 //!                               comes back every 50 ms with None, so its thread asks if its own pipe is
 //!                               closed (all pipes of a child have one bell)
@@ -78,6 +79,11 @@ impl PipeWriter {
         sys::Writer::new(end).map(PipeWriter)
     }
 
+    /// For a thread that does not have this end.
+    pub fn probe(&self) -> PipeProbe {
+        PipeProbe(self.0.probe())
+    }
+
     /// Writes `bytes` as far as the pipe takes them now (unix: 64 KB at most), with no wait for the reader.
     /// False: there is a rest for [`PipeWriter::finish`], which has to come before the next start.
     pub fn start(&mut self, bytes: Vec<u8>) -> Result<bool> {
@@ -88,6 +94,18 @@ impl PipeWriter {
     /// the rest is still there.
     pub fn finish(&mut self, bell: &Bell) -> Result<Option<()>> {
         self.0.finish(&bell.0)
+    }
+}
+
+/// Asks about a [`PipeWriter`] that another thread has. It does not keep the pipe open.
+#[derive(Debug)]
+pub struct PipeProbe(sys::Probe);
+
+impl PipeProbe {
+    /// A [`PipeWriter::finish`] that waits comes back now: nobody has the other end any more. (Windows: its
+    /// call has ended.) False for a closed pipe.
+    pub fn ends(&self) -> bool {
+        self.0.ends()
     }
 }
 

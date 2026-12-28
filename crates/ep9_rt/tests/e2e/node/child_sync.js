@@ -6,8 +6,7 @@ const { spawnSync, execFileSync, execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const helper = path.join(__dirname, 'lib', 'child.js');
-// (the program `ep9` takes the file after `run`)
-const program = /ep9(\.exe)?$/.test(process.execPath) ? ['run', helper] : [helper];
+const program = [...require('./lib/program'), helper];
 const run = (args, options) => spawnSync(process.execPath, [...program, ...args], { encoding: 'utf8', ...options });
 const shown = (r) => JSON.stringify([r.status, r.signal, r.output, r.stdout, r.stderr, r.error && r.error.code, Object.keys(r).join()]);
 
