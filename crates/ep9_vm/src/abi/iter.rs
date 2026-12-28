@@ -366,7 +366,7 @@ impl<'s> Cx<'s> {
     }
 
     /// IteratorComplete (§7.4.7): false if ToBoolean(? Get(`result`, "done")).
-    fn is_a_step(&mut self, result: Local<'s, JsObject>) -> JsResult<bool> {
+    pub(super) fn is_a_step(&mut self, result: Local<'s, JsObject>) -> JsResult<bool> {
         let done = self.atom(Atom::Done);
         let done = self.get(result, done)?;
         Ok(!self.to_boolean(done))
@@ -543,4 +543,20 @@ fn direct_step(it: u64) -> Option<Option<u64>> {
     let v = object::array_get(target, i)?;
     set(object::iter::NEXT, int32_bits(i.wrapping_add(1) as i32));
     Some(Some(v))
+}
+
+impl<'s> IteratorRecord<'s> {
+    /// The record { `iterator`, `next_method`, false } (§7.4.1) of an iterator that a flow kept as two items
+    /// of its state (`abi/host_flow.rs`).
+    pub fn of(
+        iterator: Local<'s, JsObject>,
+        next_method: impl Into<Local<'s>>,
+    ) -> IteratorRecord<'s> {
+        IteratorRecord {
+            iterator,
+            next_method: next_method.into(),
+            done: false,
+            direct: false,
+        }
+    }
 }

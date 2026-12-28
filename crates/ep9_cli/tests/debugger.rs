@@ -17,8 +17,8 @@ use ep9_vm::debug::{
     UnitNote, Why, WriteError,
 };
 use ep9_vm::{
-    Args, CompileFailure, CompilerHooks, Cx, Dispatch, Exception, ExecOptions, Isolate,
-    IsolateConfig, JsResult, Local, Throw,
+    Args, CompileFailure, CompilerHooks, Cx, Dispatch, Exception, ExecOptions, IntrinsicId,
+    Isolate, IsolateConfig, JsArray, JsResult, Local, Throw,
 };
 
 // ---- the isolate -------------------------------------------------------------------------------
@@ -1267,6 +1267,66 @@ main().catch((e) => print('main', e));
         assert_eq!(
             run(mode, PauseOnThrow::Uncaught),
             uncaught.collect::<Vec<_>>()
+        );
+    }
+}
+
+/// `later(f)`: a flow of the host (`Cx::await_host`) whose second step calls `f`; its promise gets the throw.
+fn later<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let proto = cx.intrinsic(IntrinsicId::PromisePrototype);
+    let promise = cx.new_promise(proto);
+    let state = cx.new_record(&[promise.into(), args.callee().into(), this, args.get(0)]);
+    cx.await_host(Local::undefined(), call_it, state)?;
+    Ok(promise.into())
+}
+
+fn call_it<'s>(cx: &mut Cx<'s>, state: Local<'s, JsArray>, _: Local<'s>, _: bool) -> JsResult<()> {
+    let (promise, f) = (cx.get_index(state, 0)?, cx.get_index(state, 3)?);
+    let promise = promise.as_object().expect("the promise");
+    match cx.call(f, Local::undefined(), &[]) {
+        Ok(v) => cx.resolve_pending(promise, v),
+        Err(t) => {
+            let e = cx.catch_exception(t)?;
+            cx.reject_promise(promise, e);
+            Ok(())
+        }
+    }
+}
+
+/// A throw in a step of a host flow rejects the promise of the flow, as one in an async function.
+#[test]
+fn a_throw_in_a_step_of_a_host_flow() {
+    const TEXT: &str = "\
+function f(n) { throw n; }
+later(() => f(1)).catch(() => {});
+later(() => f(2));
+";
+    for mode in modes() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let pauses = Rc::clone(&log);
+        let mut s = Session::new(
+            mode,
+            |_, _| {},
+            move |cx, why| {
+                let value = cx.exception().expect("a pause at a throw has its value");
+                let value = cx.cx().display(value);
+                let place = text(cx, why);
+                let (what, _) = place.rsplit_once(' ').expect("a place");
+                pauses.borrow_mut().push(format!("{value} {what}"));
+                Go::Resume
+            },
+        );
+        s.iso.register_host_function("later", 1, later);
+        s.serve(move |cx| cx.debugger().pause_on_throw(PauseOnThrow::All));
+        assert_eq!(run_script(&mut s.iso, TEXT), [""; 0]);
+        assert_eq!(
+            log.take(),
+            ["1 caught rejection f", "2 uncaught rejection f"]
         );
     }
 }

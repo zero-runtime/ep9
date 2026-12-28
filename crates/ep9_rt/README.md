@@ -70,6 +70,15 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - A module entry runs through `import()` of a small host script, so a top-level `await` can
   wait for a timer.
 - An `Atomics.waitAsync` waiter does not keep the loop alive (node's rule; RT call R3).
+- No borrow of a cell lives across a call into JS or across a wait (H40 rule 12). A build with debug
+  assertions tests the cells of `Shared::held` (`src/state.rs`) each time Rust starts bytecode or T1 code; a
+  new cell of `Shared` gets a line there. The cells in its parts (timers, files, streams, servers, workers)
+  and the thread-locals of single modules are not tested yet.
+- A library function that waits for a value of the program is a flow of steps (`src/flow.rs`, H40 HH-18 and
+  HH-19): it makes the same jobs in the same order as an `async` function, and its line stays in
+  `error.stack`. A member that node writes as `async` and that never waits takes `flow::promise_of`: a flow
+  with no wait costs more than the `async` function of JS (68 against 40 ns on Neoverse-N2), `promise_of`
+  less (37 ns).
 
 ## URLSearchParams (map M4 W7, piece P4a USP)
 

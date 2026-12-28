@@ -210,16 +210,16 @@ impl Cx {
     }
 }
 
-/// Runs the dispatch from `pc` in frame `fp` until an `Exit`. Returns the accumulator bits,
-/// or 0 if an exception is pending.
-///
-/// An entry at the first instruction counts as a call of the function for its feedback
-/// vector (`feedback.rs`), as the `Call*` paths do for calls from JS.
+/// Runs the dispatch from `pc` in frame `fp` until an `Exit`. Returns the accumulator bits, or 0 if an
+/// exception is pending. An entry at the first instruction counts as a call of the function for its
+/// feedback vector (`feedback.rs`), as the `Call*` paths do for calls from JS.
 ///
 /// # Safety
 /// `fp` is the live top frame for the function whose verified code holds `pc`, and every
 /// Value the caller needs after this call is in a frame, a root or a Rust local.
 pub(crate) unsafe fn run(cx: &mut Cx, pc: *const u8, fp: *mut u64) -> u64 {
+    entry_check::run();
+
     // SAFETY: header slot 4 of the live frame `fp` holds its FunctionInfo native word.
     let fi = unsafe { &*native_ptr::<FunctionInfo>(*fp.offset(slot::FUNCTION_INFO)) };
     if fi.feedback.get().is_null() && pc == fi.code {
@@ -657,15 +657,15 @@ pub(crate) mod step_one {
     ep9_bytecode::for_each_opcode!(expand_step[]);
 }
 
-/// Runs the T0 dispatch of `cx` from the state `(pc, fp, acc)` until a frame returns to the
-/// `Exit` stub, and gives the accumulator there (0: an exception is pending). [`run`] with an
-/// accumulator and without the entry count: the leave seam `native::rt_run_t0` resumes a
-/// function that runs already.
+/// Runs the T0 dispatch of `cx` from the state `(pc, fp, acc)` until a frame returns to the `Exit` stub, and gives
+/// the accumulator there (0: an exception is pending). [`run`] with an accumulator and without the entry count: the
+/// leave seam `native::rt_run_t0` resumes a function that runs already.
 ///
 /// # Safety
 /// `pc` is an instruction start of verified code (or a VM stub) in the live frame `fp`, and the
 /// frames from `fp` down to an entry frame (return pc = the `Exit` stub) are live.
 pub(crate) unsafe fn run_from(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
+    entry_check::run();
     // SAFETY: caller contract; each expansion takes this state.
     unsafe {
         match cx.dispatch {
@@ -783,3 +783,28 @@ const _: () = {
     assert!(Opcode::from_u8(OP_DEBUG_TRAP).is_none());
     assert!(OP_DEBUG_TRAP < FIRST_STUB);
 };
+
+/// The test of the embedder at each start of bytecode or of T1 code from Rust ([`run`], [`run_from`],
+/// `native::run_entry`): `internals::set_entry_check`.
+pub(crate) mod entry_check {
+    #[cfg(debug_assertions)]
+    thread_local! {
+        static CHECK: core::cell::Cell<Option<fn()>> = const { core::cell::Cell::new(None) };
+    }
+
+    /// Sets the test of this thread. A build with no debug assertions has none.
+    pub(crate) fn set(check: Option<fn()>) {
+        #[cfg(debug_assertions)]
+        CHECK.set(check);
+        #[cfg(not(debug_assertions))]
+        let _ = check;
+    }
+
+    #[inline(always)]
+    pub(crate) fn run() {
+        #[cfg(debug_assertions)]
+        if let Some(check) = CHECK.get() {
+            check();
+        }
+    }
+}

@@ -360,6 +360,17 @@ pub(crate) enum Skip {
 }
 
 impl Skip {
+    /// Whether an async line of the function `f` stays away: each one down to the first of `Until`, and that one.
+    fn leaves_out(&mut self, f: u64) -> bool {
+        let Skip::Until(until) = *self else {
+            return false;
+        };
+        if f == until {
+            *self = Skip::None;
+        }
+        true
+    }
+
     /// For the error that the function of the top frame makes with the new.target `nt`: the frames down to
     /// `nt`, or to the function if it was called. If the function is no constructor: none.
     pub fn constructor(rt: &Runtime, nt: u64) -> Skip {
@@ -946,11 +957,8 @@ pub(crate) fn frames(cx: &mut Cx, skip: Skip) -> u64 {
         frame(rt, &mut w, f, fi, offset);
         true
     });
-    if skip == Skip::None
-        && !w.is_full()
-        && let Some(f) = bottom
-    {
-        async_frames(rt, &mut w, f);
+    if !w.is_full() {
+        async_frames(rt, &mut w, bottom, skip);
     }
     let count = if limit.is_some() {
         w.count as i32
@@ -1055,17 +1063,24 @@ fn generator_step(rt: &Runtime, w: &mut Walk, f: FrameRef) {
 const MOST_WAITING: usize = 10_000;
 
 /// The functions that wait for the job that runs now (V8's `CaptureAsyncStackTrace`): from the frame
-/// `bottom`, the first one of the job, along the promises, as long as each has one reaction only.
-fn async_frames(rt: &Runtime, w: &mut Walk, bottom: FrameRef) {
+/// `bottom`, the first one of the job, along the promises, as long as each has one reaction only. A step of
+/// a host flow (`abi/host_flow.rs`) has no frame of its own: its function is the first line then. `skip`: what
+/// the frames of the stack left of it; as in V8, it goes on over these lines.
+fn async_frames(rt: &Runtime, w: &mut Walk, bottom: Option<FrameRef>, mut skip: Skip) {
+    if let Some(state) = rt.jobs.running_flow() {
+        let p = flow_frame(rt, w, state, 0, &mut skip);
+        return waiting_frames(rt, w, p, skip);
+    }
+    let Some(bottom) = bottom else { return };
     let g = bottom.new_target();
-    if rt.jobs.runs_finally() && !rt.jobs.is_resuming_await() {
+    if rt.jobs.runs_finally() && !rt.jobs.is_resuming_await() && skip == Skip::None {
         // V8's function that calls the callback of `finally` has no name.
         w.put(rt, UNDEFINED, flag::BUILTIN | flag::TOPLEVEL, 0);
         if w.is_full() {
             return;
         }
     }
-    let mut p = if !bottom.is_construct() && generator::await_object(g).is_some() {
+    let p = if !bottom.is_construct() && generator::await_object(g).is_some() {
         // (CLOSED: it returned an object, and its promise reads the `then` of that now)
         let state = object::gen_get_i32(g, genf::STATE);
         if !matches!(state, genf::STATE_EXECUTING | genf::STATE_CLOSED) || !is_job(rt) {
@@ -1075,6 +1090,23 @@ fn async_frames(rt: &Runtime, w: &mut Walk, bottom: FrameRef) {
     } else {
         rt.jobs.running()
     };
+    waiting_frames(rt, w, p, skip);
+}
+
+/// The line of the host function that began the flow with the state `state`; gives the promise of the flow,
+/// or undefined. `flags`: [`flag::ASYNC`] if the flow waits.
+fn flow_frame(rt: &Runtime, w: &mut Walk, state: u64, flags: u32, skip: &mut Skip) -> u64 {
+    let [p, f, this] = crate::abi::host_flow::trace_items(state);
+    if kinds::is_function(f) && !skip.leaves_out(f) {
+        w.called = false;
+        let fi = object::function_info(f);
+        w.function(rt, fi, f, this, flag::BUILTIN | flags, 0);
+    }
+    p
+}
+
+/// The functions that wait for the promise `p` (any Value), and for theirs.
+fn waiting_frames(rt: &Runtime, w: &mut Walk, mut p: u64, mut skip: Skip) {
     // (promises can wait for each other in a ring, and `Error.stackTraceLimit` can be Infinity)
     for _ in 0..MOST_WAITING {
         if w.is_full() {
@@ -1085,7 +1117,9 @@ fn async_frames(rt: &Runtime, w: &mut Walk, bottom: FrameRef) {
         };
         p = match next {
             jobs::Waiter::Await(g) => {
-                suspended(rt, w, g);
+                if !skip.leaves_out(object::gen_get(g, genf::FUNCTION)) {
+                    suspended(rt, w, g);
+                }
                 promise_of(g)
             }
             jobs::Waiter::Promise(p) => p,
@@ -1099,9 +1133,12 @@ fn async_frames(rt: &Runtime, w: &mut Walk, bottom: FrameRef) {
                     jobs::all_record::RESULTS => flag::ALL_SETTLED,
                     _ => flag::ANY,
                 };
-                w.put(rt, UNDEFINED, flags | flag::ASYNC, index);
+                if skip == Skip::None {
+                    w.put(rt, UNDEFINED, flags | flag::ASYNC, index);
+                }
                 promise
             }
+            jobs::Waiter::Host(state) => flow_frame(rt, w, state, flag::ASYNC, &mut skip),
         };
     }
 }

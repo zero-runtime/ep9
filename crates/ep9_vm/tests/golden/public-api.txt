@@ -284,6 +284,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_prototype_to_string(&mut self, Local<'
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_species_is_intrinsic(&self, impl core::convert::Into<Local<'s>>, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn as_key(&self, Local<'s>) -> core::option::Option<Local<'s, JsKey>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn assign_own(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn async_iterator_close(&mut self, &IteratorRecord<'s>, HostStep, Local<'s, JsArray>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomic_compare_exchange(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomic_load(&mut self, impl core::convert::Into<Local<'s>>, u64, u8) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomic_read_modify_write(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, u8, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
@@ -291,6 +292,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomic_store(&mut self, impl core::convert::
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomics_notify(&mut self, impl core::convert::Into<Local<'s>>, u64, u64) -> ep9_value::JsResult<u64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomics_wait(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, f64) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomics_wait_async(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, f64) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn await_host(&mut self, impl core::convert::Into<Local<'s>>, HostStep, Local<'s, JsArray>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_as_int_n(&mut self, u64, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_as_uint_n(&mut self, u64, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_from_i128(&mut self, i128) -> ep9_value::JsResult<Local<'s>>
@@ -408,6 +410,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn fulfill_promise(&mut self, Local<'s, JsObjec
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn function_realm_intrinsic(&self, impl core::convert::Into<Local<'s>>, IntrinsicId) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn function_source_text(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsString>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_async_iterator(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<IteratorRecord<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_index(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_iterator(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<IteratorRecord<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_iterator_from_method(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<IteratorRecord<'s>>
@@ -428,6 +431,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_property(&mut self, impl core::convert::
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_units(&self, u64) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn heap_bytes(&mut self) -> (usize, usize)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn initial_name(&mut self, impl core::convert::Into<Local<'s, JsFunction>>) -> core::option::Option<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn instance_of(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn integer_prefix(&self, Local<'s, FlatStr>, u32) -> core::option::Option<f64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn intern(&mut self, Local<'s, JsString>) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn intrinsic(&self, IntrinsicId) -> Local<'s, JsObject>
@@ -452,6 +456,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_shared_array_buffer(&self, impl core::con
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_strictly_equal(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_undetachable(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_close<T>(&mut self, &IteratorRecord<'s>, ep9_value::JsResult<T>) -> ep9_value::JsResult<T>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_result_value(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_step_value(&mut self, &mut IteratorRecord<'s>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_add_key(&mut self, &mut JsonObjects<'s>, JsonNode, JsonNode, Local<'s, JsKey>) -> core::option::Option<JsonNode>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_array(&mut self, &mut JsonObjects<'s>, &mut JsonValues<'s>, usize) -> ep9_value::JsResult<Local<'s, JsArray>>
@@ -623,6 +628,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_symbol_method(&self, impl core::conve
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_test_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn reject_promise(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn require_module(&mut self, &str, &mut dyn core::ops::function::FnMut(&str) -> bool) -> ep9_value::JsResult<RequiredModule<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn resolve_pending(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module_with_text(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script(&mut self, ep9_bytecode::unit::VerifiedUnit, &str) -> ep9_value::JsResult<Local<'s>>
@@ -941,6 +947,7 @@ ep9_vm::HostMember :: impl HostMember :: fn short_getter<F: HostForm>(&mut self)
 ep9_vm::HostMember :: impl core::marker::Send for HostMember (auto)
 ep9_vm::HostMember :: impl core::marker::Sync for HostMember (auto)
 ep9_vm::HostMember :: struct HostMember { .. }
+ep9_vm::HostStep :: type HostStep = for<'s> fn(&mut Cx<'s>, Local<'s, JsArray>, Local<'s>, bool) -> ep9_value::JsResult<()>
 ep9_vm::HostTable :: impl HostTable
 ep9_vm::HostTable :: impl HostTable :: fn accessor(&mut self, impl core::convert::Into<HostKey>, HostFn, HostFn) -> &mut HostMember
 ep9_vm::HostTable :: impl HostTable :: fn boolean(&mut self, impl core::convert::Into<HostKey>, bool) -> &mut HostMember
@@ -1246,6 +1253,7 @@ ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s>
 ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s> :: fn is_done(&self) -> bool
 ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s> :: fn iterator(&self) -> Local<'s, JsObject>
 ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s> :: fn next_method(&self) -> Local<'s>
+ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s> :: fn of(Local<'s, JsObject>, impl core::convert::Into<Local<'s>>) -> IteratorRecord<'s>
 ep9_vm::IteratorRecord :: impl<'s> core::fmt::Debug for IteratorRecord<'s>
 ep9_vm::IteratorRecord :: struct IteratorRecord<'s> { .. }
 ep9_vm::JsArray :: enum JsArray
@@ -2055,6 +2063,7 @@ ep9_vm::abi::HostFn :: type HostFn = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>
 ep9_vm::abi::HostForm :: trait HostForm
 ep9_vm::abi::HostKey :: enum HostKey
 ep9_vm::abi::HostMember :: struct HostMember { .. }
+ep9_vm::abi::HostStep :: type HostStep = for<'s> fn(&mut Cx<'s>, Local<'s, JsArray>, Local<'s>, bool) -> ep9_value::JsResult<()>
 ep9_vm::abi::HostTable :: struct HostTable { .. }
 ep9_vm::abi::HostTableFn :: type HostTableFn = fn(&mut HostTable)
 ep9_vm::abi::IntoKey :: trait IntoKey<'s>
@@ -2562,6 +2571,7 @@ ep9_vm::internals::regexp_iterator::RUNNING :: const RUNNING: i32
 ep9_vm::internals::regexp_iterator::STATE :: const STATE: usize
 ep9_vm::internals::regexp_iterator::STRING :: const STRING: usize
 ep9_vm::internals::regexp_iterator::UNICODE :: const UNICODE: i32
+ep9_vm::internals::set_entry_check :: #[doc(hidden)] fn set_entry_check(core::option::Option<fn()>)
 ep9_vm::internals::vm_stack_addresses :: #[doc(hidden)] fn vm_stack_addresses(&Isolate) -> core::ops::range::Range<usize>
 ep9_vm::json_vector :: fn json_vector() -> bool
 ep9_vm::layout :: #[doc(hidden)] mod layout

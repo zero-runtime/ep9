@@ -1950,3 +1950,6 @@ mod host_objects;
 // are all host functions.
 pub(crate) mod host_class;
 pub use self::host_class::{HostForm, HostKey, HostMember, HostTable, HostTableFn};
+// HOST-AWAIT (H20 part 2; H40 HH-18 to HH-20): a flow of host steps that waits for values of the program.
+pub(crate) mod host_flow;
+pub use self::host_flow::HostStep;
