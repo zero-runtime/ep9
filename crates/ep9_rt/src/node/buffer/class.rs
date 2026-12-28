@@ -29,7 +29,7 @@
 //!  make ─► the record (mod.rs) = the closure data of each function
 //!    FastBuffer   class, extends Uint8Array ─► its prototype object IS Buffer.prototype
 //!    Buffer       function of the old kind, [[Prototype]] = Uint8Array, + the static members
-//!    exports      { Buffer, kMaxLength, kStringMaxLength, constants, INSPECT_MAX_BYTES }
+//!    exports      { Buffer, SlowBuffer, transcode, .., constants, INSPECT_MAX_BYTES }
 //! ```
 //!
 //! | Rule | |
@@ -38,7 +38,7 @@
 //! | A view | is made directly when no step of the class FastBuffer can run code or throw; else `new FastBuffer(..)` runs |
 
 use ep9_vm::{
-    Args, Cx, HostForm, HostTable, IntrinsicId, JsObject, JsResult, Local, PropAttrs,
+    Args, Cx, HostForm, HostKey, HostTable, IntrinsicId, JsObject, JsResult, Local, PropAttrs,
     WellKnownSymbol,
 };
 
@@ -46,14 +46,15 @@ use super::check::{self, old_kind};
 use super::codec::{self, Enc};
 use super::methods::{self, fill_all, order};
 use super::{
-    ALLOC_FN, CONSTANTS, COUNT, CTOR, FAST, FILL, HAS_INSTANCE, INSTANCE_KEY, KEEPER, LENGTH,
-    MAX_LENGTH, MAX_STRING, MEMORY, OFFSET, POOL_AT, PROTO, PROTOTYPE, RECORD, SAME_VALUE, SET,
-    SHOWN, SLOTS, SLOW, SLOW_FN, SUBARRAY, SUBARRAY_FN, UINT8, VALUE_OF, ViewBytes, WARNED,
-    allocate, from_string, own, place, pool_size, with_text,
+    ALLOC_FN, CONSTANTS, COUNT, CTOR, FAST, FILL, FIRST_POOL, HAS_INSTANCE, INSTANCE_KEY, KEEPER,
+    LENGTH, MAX_LENGTH, MAX_STRING, MEMORY, OFFSET, POOL_AT, PROTO, PROTOTYPE, RECORD, SAME_VALUE,
+    SET, SHOWN, SLOTS, SLOW, SLOW_FN, SUBARRAY, SUBARRAY_FN, UINT8, VALUE_OF, ViewBytes, WARNED,
+    allocate, from_string, own, place, pool_half, pool_view, with_text,
 };
+use super::{ATOB, BTOA, ENCODING_KEY, SLOW_SHOWN, exports, numbers};
 use crate::keep;
 use crate::node::{get, process};
-use crate::web::slots;
+use crate::web::{base64, slots};
 
 /// What a stack trace names for the functions, as node.
 const FILE: &str = "node:buffer";
@@ -79,13 +80,19 @@ impl<'s> Lib<'s> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn slot(self, cx: &mut Cx<'s>, i: u64) -> JsResult<Local<'s>> {
         if let Some(record) = self.record.as_object()
             && let Some(v) = cx.dense_element(record, i)
         {
             return Ok(v);
         }
+        self.slow_slot(cx, i)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn slow_slot(self, cx: &mut Cx<'s>, i: u64) -> JsResult<Local<'s>> {
         let [v] = slots(cx, self.record, i)?;
         Ok(v)
     }
@@ -146,6 +153,7 @@ old_kind! {
     is_encoding_fn => is_encoding;
     concat_fn => concat;
     byte_length_fn => byte_length;
+    copy_bytes_from_fn => exports::copy_bytes_from;
 }
 
 /// `class FastBuffer extends Uint8Array {}` (lib/internal/buffer.js 960), which `Buffer[Symbol.species]`
@@ -160,8 +168,11 @@ fn buffer_table(t: &mut HostTable) {
     t.function_class("Buffer", 3, buffer_fn);
     t.on_class();
     let all = PropAttrs::ALL;
-    t.number("poolSize", 65536.0).attrs(all);
+    t.number("poolSize", FIRST_POOL as f64).attrs(all);
     t.method("from", 3, from_fn).attrs(all).constructs();
+    t.method("copyBytesFrom", 3, copy_bytes_from_fn)
+        .attrs(all)
+        .constructs();
     t.method("of", 0, of).attrs(all);
     t.method("alloc", 3, alloc_fn).attrs(all).constructs();
     t.method("allocUnsafe", 1, alloc_unsafe_fn)
@@ -183,14 +194,20 @@ fn buffer_table(t: &mut HostTable) {
         .attrs(all)
         .constructs();
     t.getter(WellKnownSymbol::SPECIES, species).named("get");
+    t.same(HostKey::Item(ENCODING_KEY as u32), "isEncoding")
+        .attrs(all);
 }
 
 fn exports_table(t: &mut HostTable) {
     t.file(FILE);
-    t.item("Buffer", CTOR as u32).attrs(PropAttrs::ALL);
-    t.number("kMaxLength", MAX_LENGTH).attrs(PropAttrs::ALL);
-    t.number("kStringMaxLength", MAX_STRING as f64)
-        .attrs(PropAttrs::ALL);
+    let all = PropAttrs::ALL;
+    t.item("Buffer", CTOR as u32).attrs(all);
+    t.item("SlowBuffer", SLOW_SHOWN as u32).attrs(all);
+    exports::members(t);
+    t.number("kMaxLength", MAX_LENGTH).attrs(all);
+    t.number("kStringMaxLength", MAX_STRING as f64).attrs(all);
+    t.item("btoa", BTOA as u32).attrs(all);
+    t.item("atob", ATOB as u32).attrs(all);
     t.item("constants", CONSTANTS as u32).attrs(SHOWN_ONLY);
 }
 
@@ -244,6 +261,13 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     put(cx, SAME_VALUE, same);
     put(cx, COUNT, count);
 
+    let name = cx.new_string("kIsEncodingSymbol")?;
+    let key = cx.new_symbol(name)?;
+    put(cx, ENCODING_KEY, key.into());
+    let [atob, btoa] = base64::functions(cx, k)?;
+    put(cx, ATOB, atob);
+    put(cx, BTOA, btoa);
+
     let parent: Local<'s> = cx.intrinsic(IntrinsicId::Uint8Array).into();
     let fast = cx.new_host_class(fast_table, record, parent.as_function())?;
     let class = cx.new_host_class(buffer_table, record, None)?;
@@ -252,6 +276,7 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     cx.put(class, "prototype", proto)?;
     cx.put(proto, "constructor", class)?;
     if let Some(proto) = proto.as_object() {
+        cx.define_host_members(proto, numbers::table, record)?;
         cx.define_host_members(proto, methods::table, record)?;
         let v = cx.get(proto, "subarray")?;
         put(cx, SUBARRAY_FN, v);
@@ -268,6 +293,8 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let constants = cx.new_object();
     cx.define_host_members(constants, constants_table, Local::undefined())?;
     put(cx, CONSTANTS, constants.into());
+    let slow = exports::slow_buffer(cx, record.into())?;
+    put(cx, SLOW_SHOWN, slow.into());
     let exports = cx.new_object();
     cx.define_host_members(exports, exports_table, record)?;
     let pair = cx.new_object();
@@ -338,7 +365,7 @@ pub(super) fn new_fast<'s>(
 }
 
 /// `new FastBuffer()`.
-fn empty<'s>(cx: &mut Cx<'s>, lib: Lib<'s>) -> JsResult<Local<'s>> {
+pub(super) fn empty<'s>(cx: &mut Cx<'s>, lib: Lib<'s>) -> JsResult<Local<'s>> {
     let proto = lib.slot(cx, PROTO)?;
     own(cx, proto, &[], 0)
 }
@@ -527,7 +554,11 @@ fn alloc_unsafe<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResu
 }
 
 /// `Buffer.allocUnsafeSlow(size)` (lib/buffer.js 466).
-fn alloc_unsafe_slow<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
+pub(super) fn alloc_unsafe_slow<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+) -> JsResult<Local<'s>> {
     let lib = Lib::of(cx, &args);
     check::size(cx, args.get(0))?;
     zeroed(cx, lib.record, place(args.get(0)))
@@ -714,7 +745,11 @@ fn from_object<'s>(cx: &mut Cx<'s>, lib: Lib<'s>, o: Local<'s>) -> JsResult<Opti
 }
 
 /// node's `fromArrayLike` (lib/buffer.js 571-585).
-fn from_array_like<'s>(cx: &mut Cx<'s>, lib: Lib<'s>, o: Local<'s>) -> JsResult<Local<'s>> {
+pub(super) fn from_array_like<'s>(
+    cx: &mut Cx<'s>,
+    lib: Lib<'s>,
+    o: Local<'s>,
+) -> JsResult<Local<'s>> {
     let length = lib.length(cx, o)?;
     let n = check::compared(cx, length)?;
     from_items(cx, lib, o, n)
@@ -725,8 +760,8 @@ fn from_items<'s>(cx: &mut Cx<'s>, lib: Lib<'s>, o: Local<'s>, n: f64) -> JsResu
     if n <= 0.0 {
         return empty(cx, lib);
     }
-    if n < (pool_size(cx, lib.record)? / 2) as f64 {
-        let b = allocate(cx, lib.record, n as u64)?;
+    if n < pool_half(cx, lib.record)? as f64 {
+        let b = pool_view(cx, lib.record, n as u64)?;
         set_all(cx, lib, b, o, 0)?;
         return Ok(b);
     }

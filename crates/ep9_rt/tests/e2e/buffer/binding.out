@@ -1,0 +1,598 @@
+asciiSlice undefined undefined: "hC)llp\u001f\u0018\u0000o\u0000"
+asciiSlice 1 undefined: "C)llp\u001f\u0018\u0000o\u0000"
+asciiSlice 1 3: "C)"
+asciiSlice 2 9: ")llp\u001f\u0018\u0000"
+asciiSlice 0 12: "hC)llp\u001f\u0018\u0000o\u0000"
+asciiSlice 0 13: E1 = RangeError ERR_OUT_OF_RANGE: Index out of range [code]
+asciiSlice 12 12: ""
+asciiSlice 12 13: E1
+asciiSlice 13 13: ""
+asciiSlice 13 undefined: ""
+asciiSlice 5 2: ""
+asciiSlice -1 undefined: E1
+asciiSlice 0 -1: E1
+asciiSlice -0.5 2.9: "hC"
+asciiSlice NaN 3: "hC)"
+asciiSlice 1 4: "C)l"
+asciiSlice null null: ""
+asciiSlice 1n undefined: E2 = TypeError undefined: Cannot convert a BigInt value to a number []
+asciiSlice 0 1n: E2
+asciiSlice symbol undefined: E3 = TypeError undefined: Cannot convert a Symbol value to a number []
+asciiSlice object object: "C)l" <s,e>
+asciiSlice 1e+300 undefined: ""
+asciiSlice 0 1e+300: E1
+base64Slice undefined undefined: "aMOpbGzwn5iAb/+A"
+base64Slice 1 undefined: "w6lsbPCfmIBv/4A="
+base64Slice 1 3: "w6k="
+base64Slice 2 9: "qWxs8J+YgA=="
+base64Slice 0 12: "aMOpbGzwn5iAb/+A"
+base64Slice 0 13: E1
+base64Slice 12 12: ""
+base64Slice 12 13: E1
+base64Slice 13 13: ""
+base64Slice 13 undefined: ""
+base64Slice 5 2: ""
+base64Slice -1 undefined: E1
+base64Slice 0 -1: E1
+base64Slice -0.5 2.9: "aMM="
+base64Slice NaN 3: "aMOp"
+base64Slice 1 4: "w6ls"
+base64Slice null null: ""
+base64Slice 1n undefined: E2
+base64Slice 0 1n: E2
+base64Slice symbol undefined: E3
+base64Slice object object: "w6ls" <s,e>
+base64Slice 1e+300 undefined: ""
+base64Slice 0 1e+300: E1
+base64urlSlice undefined undefined: "aMOpbGzwn5iAb_-A"
+base64urlSlice 1 undefined: "w6lsbPCfmIBv_4A"
+base64urlSlice 1 3: "w6k"
+base64urlSlice 2 9: "qWxs8J-YgA"
+base64urlSlice 0 12: "aMOpbGzwn5iAb_-A"
+base64urlSlice 0 13: E1
+base64urlSlice 12 12: ""
+base64urlSlice 12 13: E1
+base64urlSlice 13 13: ""
+base64urlSlice 13 undefined: ""
+base64urlSlice 5 2: ""
+base64urlSlice -1 undefined: E1
+base64urlSlice 0 -1: E1
+base64urlSlice -0.5 2.9: "aMM"
+base64urlSlice NaN 3: "aMOp"
+base64urlSlice 1 4: "w6ls"
+base64urlSlice null null: ""
+base64urlSlice 1n undefined: E2
+base64urlSlice 0 1n: E2
+base64urlSlice symbol undefined: E3
+base64urlSlice object object: "w6ls" <s,e>
+base64urlSlice 1e+300 undefined: ""
+base64urlSlice 0 1e+300: E1
+latin1Slice undefined undefined: "hÃ©llðoÿ"
+latin1Slice 1 undefined: "Ã©llðoÿ"
+latin1Slice 1 3: "Ã©"
+latin1Slice 2 9: "©llð"
+latin1Slice 0 12: "hÃ©llðoÿ"
+latin1Slice 0 13: E1
+latin1Slice 12 12: ""
+latin1Slice 12 13: E1
+latin1Slice 13 13: ""
+latin1Slice 13 undefined: ""
+latin1Slice 5 2: ""
+latin1Slice -1 undefined: E1
+latin1Slice 0 -1: E1
+latin1Slice -0.5 2.9: "hÃ"
+latin1Slice NaN 3: "hÃ©"
+latin1Slice 1 4: "Ã©l"
+latin1Slice null null: ""
+latin1Slice 1n undefined: E2
+latin1Slice 0 1n: E2
+latin1Slice symbol undefined: E3
+latin1Slice object object: "Ã©l" <s,e>
+latin1Slice 1e+300 undefined: ""
+latin1Slice 0 1e+300: E1
+hexSlice undefined undefined: "68c3a96c6cf09f98806fff80"
+hexSlice 1 undefined: "c3a96c6cf09f98806fff80"
+hexSlice 1 3: "c3a9"
+hexSlice 2 9: "a96c6cf09f9880"
+hexSlice 0 12: "68c3a96c6cf09f98806fff80"
+hexSlice 0 13: E1
+hexSlice 12 12: ""
+hexSlice 12 13: E1
+hexSlice 13 13: ""
+hexSlice 13 undefined: ""
+hexSlice 5 2: ""
+hexSlice -1 undefined: E1
+hexSlice 0 -1: E1
+hexSlice -0.5 2.9: "68c3"
+hexSlice NaN 3: "68c3a9"
+hexSlice 1 4: "c3a96c"
+hexSlice null null: ""
+hexSlice 1n undefined: E2
+hexSlice 0 1n: E2
+hexSlice symbol undefined: E3
+hexSlice object object: "c3a96c" <s,e>
+hexSlice 1e+300 undefined: ""
+hexSlice 0 1e+300: E1
+ucs2Slice undefined undefined: "써沩颟澀胿"
+ucs2Slice 1 undefined: "꧃汬鿰肘ｯ"
+ucs2Slice 1 3: "꧃"
+ucs2Slice 2 9: "沩颟"
+ucs2Slice 0 12: "써沩颟澀胿"
+ucs2Slice 0 13: E1
+ucs2Slice 12 12: ""
+ucs2Slice 12 13: E1
+ucs2Slice 13 13: ""
+ucs2Slice 13 undefined: ""
+ucs2Slice 5 2: ""
+ucs2Slice -1 undefined: E1
+ucs2Slice 0 -1: E1
+ucs2Slice -0.5 2.9: "써"
+ucs2Slice NaN 3: "써"
+ucs2Slice 1 4: "꧃"
+ucs2Slice null null: ""
+ucs2Slice 1n undefined: E2
+ucs2Slice 0 1n: E2
+ucs2Slice symbol undefined: E3
+ucs2Slice object object: "꧃" <s,e>
+ucs2Slice 1e+300 undefined: ""
+ucs2Slice 0 1e+300: E1
+utf8Slice undefined undefined: "héll😀o��"
+utf8Slice 1 undefined: "éll😀o��"
+utf8Slice 1 3: "é"
+utf8Slice 2 9: "�ll😀"
+utf8Slice 0 12: "héll😀o��"
+utf8Slice 0 13: E1
+utf8Slice 12 12: ""
+utf8Slice 12 13: E1
+utf8Slice 13 13: ""
+utf8Slice 13 undefined: ""
+utf8Slice 5 2: ""
+utf8Slice -1 undefined: E1
+utf8Slice 0 -1: E1
+utf8Slice -0.5 2.9: "h�"
+utf8Slice NaN 3: "hé"
+utf8Slice 1 4: "él"
+utf8Slice null null: ""
+utf8Slice 1n undefined: E2
+utf8Slice 0 1n: E2
+utf8Slice symbol undefined: E3
+utf8Slice object object: "él" <s,e>
+utf8Slice 1e+300 undefined: ""
+utf8Slice 0 1e+300: E1
+asciiSlice of Uint16Array: "BA"
+asciiSlice of DataView: "\u0000\u0000"
+asciiSlice of empty: ""
+asciiSlice of Array: E4 = TypeError ERR_INVALID_ARG_TYPE: argument must be a buffer [code]
+asciiSlice of string: E4
+asciiSlice of undefined: E4
+asciiSlice of shared: "\u0000\u0000"
+base64Slice of Uint16Array: "QkE="
+base64Slice of DataView: "AAA="
+base64Slice of empty: ""
+base64Slice of Array: E4
+base64Slice of string: E4
+base64Slice of undefined: E4
+base64Slice of shared: "AAA="
+base64urlSlice of Uint16Array: "QkE"
+base64urlSlice of DataView: "AAA"
+base64urlSlice of empty: ""
+base64urlSlice of Array: E4
+base64urlSlice of string: E4
+base64urlSlice of undefined: E4
+base64urlSlice of shared: "AAA"
+latin1Slice of Uint16Array: "BA"
+latin1Slice of DataView: "\u0000\u0000"
+latin1Slice of empty: ""
+latin1Slice of Array: E4
+latin1Slice of string: E4
+latin1Slice of undefined: E4
+latin1Slice of shared: "\u0000\u0000"
+hexSlice of Uint16Array: "4241"
+hexSlice of DataView: "0000"
+hexSlice of empty: ""
+hexSlice of Array: E4
+hexSlice of string: E4
+hexSlice of undefined: E4
+hexSlice of shared: "0000"
+ucs2Slice of Uint16Array: "䅂"
+ucs2Slice of DataView: "\u0000"
+ucs2Slice of empty: ""
+ucs2Slice of Array: E4
+ucs2Slice of string: E4
+ucs2Slice of undefined: E4
+ucs2Slice of shared: "\u0000"
+utf8Slice of Uint16Array: "BA"
+utf8Slice of DataView: "\u0000\u0000"
+utf8Slice of empty: ""
+utf8Slice of Array: E4
+utf8Slice of string: E4
+utf8Slice of undefined: E4
+utf8Slice of shared: "\u0000\u0000"
+asciiWrite undefined undefined: "4 68e97942000000"
+asciiWrite 2 undefined: "4 000068e9794200"
+asciiWrite 2 3: "3 000068e9790000"
+asciiWrite 0 0: "0 00000000000000"
+asciiWrite 5 undefined: "2 000000000068e9"
+asciiWrite 6 undefined: "1 00000000000068"
+asciiWrite 7 undefined: "0 00000000000000"
+asciiWrite 8 undefined: E5 = RangeError ERR_BUFFER_OUT_OF_BOUNDS: "offset" is outside of buffer bounds [code]
+asciiWrite 0 7: "4 68e97942000000"
+asciiWrite 0 99: E6 = RangeError ERR_BUFFER_OUT_OF_BOUNDS: "length" is outside of buffer bounds [code]
+asciiWrite -1 undefined: E5
+asciiWrite 0 -1: E6
+asciiWrite 1.7 2.9: "2 0068e900000000"
+asciiWrite NaN undefined: "0 00000000000000"
+asciiWrite 1 NaN: "0 00000000000000"
+asciiWrite 1 2: "2 0068e900000000"
+asciiWrite null 3: "3 68e97900000000"
+asciiWrite 1n undefined: "4 0068e979420000"
+asciiWrite 1 2n: "2 0068e900000000"
+asciiWrite symbol undefined: E3
+asciiWrite object object: "4 0068e979420000" <at,len>
+asciiWrite undefined 3: "3 68e97900000000"
+asciiWrite 1099511627776 undefined: E5
+asciiWrite of undefined: E7 = TypeError ERR_INVALID_ARG_TYPE: argument must be a string [code]
+asciiWrite of 5: E7
+asciiWrite of null: E7
+asciiWrite of object: E7
+asciiWrite of object: E7
+asciiWrite to Uint16Array: "2 Uint16Array 68e9000000000000"
+asciiWrite to DataView: "2 DataView 68e900"
+asciiWrite to empty: E6
+asciiWrite to Array: E4
+asciiWrite to string: E4
+asciiWrite to undefined: E8 = TypeError undefined: Cannot read properties of undefined (reading 'byteLength') []
+asciiWrite to object: E4
+asciiWrite to shared: "2 Uint8Array 68e90000"
+base64Write undefined undefined: "6 01020304050600"
+base64Write 2 undefined: "5 00000102030405"
+base64Write 2 3: "3 00000102030000"
+base64Write 0 0: "0 00000000000000"
+base64Write 5 undefined: "2 00000000000102"
+base64Write 6 undefined: "1 00000000000001"
+base64Write 7 undefined: "0 00000000000000"
+base64Write 8 undefined: E5
+base64Write 0 7: "6 01020304050600"
+base64Write 0 99: "6 01020304050600"
+base64Write -1 undefined: E1
+base64Write 0 -1: E1
+base64Write 1.7 2.9: "2 00010200000000"
+base64Write NaN undefined: "6 01020304050600"
+base64Write 1 NaN: "0 00000000000000"
+base64Write 1 2: "2 00010200000000"
+base64Write null 3: "3 01020300000000"
+base64Write 1n undefined: E2
+base64Write 1 2n: E2
+base64Write symbol undefined: E3
+base64Write object object: "4 00010203040000" <at,len>
+base64Write undefined 3: "3 01020300000000"
+base64Write 1099511627776 undefined: E5
+base64Write of undefined: E7
+base64Write of 5: E7
+base64Write of null: E7
+base64Write of object: E7
+base64Write of object: E7
+base64Write to Uint16Array: "2 Uint16Array 0102000000000000"
+base64Write to DataView: "2 DataView 010200"
+base64Write to empty: "0 Uint8Array "
+base64Write to Array: E4
+base64Write to string: E4
+base64Write to undefined: E4
+base64Write to object: E4
+base64Write to shared: "2 Uint8Array 01020000"
+base64urlWrite undefined undefined: "6 fbffbf01020300"
+base64urlWrite 2 undefined: "5 0000fbffbf0102"
+base64urlWrite 2 3: "3 0000fbffbf0000"
+base64urlWrite 0 0: "0 00000000000000"
+base64urlWrite 5 undefined: "2 0000000000fbff"
+base64urlWrite 6 undefined: "1 000000000000fb"
+base64urlWrite 7 undefined: "0 00000000000000"
+base64urlWrite 8 undefined: E5
+base64urlWrite 0 7: "6 fbffbf01020300"
+base64urlWrite 0 99: "6 fbffbf01020300"
+base64urlWrite -1 undefined: E1
+base64urlWrite 0 -1: E1
+base64urlWrite 1.7 2.9: "2 00fbff00000000"
+base64urlWrite NaN undefined: "6 fbffbf01020300"
+base64urlWrite 1 NaN: "0 00000000000000"
+base64urlWrite 1 2: "2 00fbff00000000"
+base64urlWrite null 3: "3 fbffbf00000000"
+base64urlWrite 1n undefined: E2
+base64urlWrite 1 2n: E2
+base64urlWrite symbol undefined: E3
+base64urlWrite object object: "4 00fbffbf010000" <at,len>
+base64urlWrite undefined 3: "3 fbffbf00000000"
+base64urlWrite 1099511627776 undefined: E5
+base64urlWrite of undefined: E7
+base64urlWrite of 5: E7
+base64urlWrite of null: E7
+base64urlWrite of object: E7
+base64urlWrite of object: E7
+base64urlWrite to Uint16Array: "2 Uint16Array fbff000000000000"
+base64urlWrite to DataView: "2 DataView fbff00"
+base64urlWrite to empty: "0 Uint8Array "
+base64urlWrite to Array: E4
+base64urlWrite to string: E4
+base64urlWrite to undefined: E4
+base64urlWrite to object: E4
+base64urlWrite to shared: "2 Uint8Array fbff0000"
+latin1Write undefined undefined: "4 68e97942000000"
+latin1Write 2 undefined: "4 000068e9794200"
+latin1Write 2 3: "3 000068e9790000"
+latin1Write 0 0: "0 00000000000000"
+latin1Write 5 undefined: "2 000000000068e9"
+latin1Write 6 undefined: "1 00000000000068"
+latin1Write 7 undefined: "0 00000000000000"
+latin1Write 8 undefined: E5
+latin1Write 0 7: "4 68e97942000000"
+latin1Write 0 99: E6
+latin1Write -1 undefined: E5
+latin1Write 0 -1: E6
+latin1Write 1.7 2.9: "2 0068e900000000"
+latin1Write NaN undefined: "0 00000000000000"
+latin1Write 1 NaN: "0 00000000000000"
+latin1Write 1 2: "2 0068e900000000"
+latin1Write null 3: "3 68e97900000000"
+latin1Write 1n undefined: "4 0068e979420000"
+latin1Write 1 2n: "2 0068e900000000"
+latin1Write symbol undefined: E3
+latin1Write object object: "4 0068e979420000" <at,len>
+latin1Write undefined 3: "3 68e97900000000"
+latin1Write 1099511627776 undefined: E5
+latin1Write of undefined: E7
+latin1Write of 5: E7
+latin1Write of null: E7
+latin1Write of object: E7
+latin1Write of object: E7
+latin1Write to Uint16Array: "2 Uint16Array 68e9000000000000"
+latin1Write to DataView: "2 DataView 68e900"
+latin1Write to empty: E6
+latin1Write to Array: E4
+latin1Write to string: E4
+latin1Write to undefined: E8
+latin1Write to object: E4
+latin1Write to shared: "2 Uint8Array 68e90000"
+hexWrite undefined undefined: "2 01020000000000"
+hexWrite 2 undefined: "2 00000102000000"
+hexWrite 2 3: "2 00000102000000"
+hexWrite 0 0: "0 00000000000000"
+hexWrite 5 undefined: "2 00000000000102"
+hexWrite 6 undefined: "1 00000000000001"
+hexWrite 7 undefined: "0 00000000000000"
+hexWrite 8 undefined: E5
+hexWrite 0 7: "2 01020000000000"
+hexWrite 0 99: "2 01020000000000"
+hexWrite -1 undefined: E1
+hexWrite 0 -1: E1
+hexWrite 1.7 2.9: "2 00010200000000"
+hexWrite NaN undefined: "2 01020000000000"
+hexWrite 1 NaN: "0 00000000000000"
+hexWrite 1 2: "2 00010200000000"
+hexWrite null 3: "2 01020000000000"
+hexWrite 1n undefined: E2
+hexWrite 1 2n: E2
+hexWrite symbol undefined: E3
+hexWrite object object: "2 00010200000000" <at,len>
+hexWrite undefined 3: "2 01020000000000"
+hexWrite 1099511627776 undefined: E5
+hexWrite of undefined: E7
+hexWrite of 5: E7
+hexWrite of null: E7
+hexWrite of object: E7
+hexWrite of object: E7
+hexWrite to Uint16Array: "2 Uint16Array 0102000000000000"
+hexWrite to DataView: "2 DataView 010200"
+hexWrite to empty: "0 Uint8Array "
+hexWrite to Array: E4
+hexWrite to string: E4
+hexWrite to undefined: E4
+hexWrite to object: E4
+hexWrite to shared: "2 Uint8Array 01020000"
+ucs2Write undefined undefined: "6 6800e9003dd800"
+ucs2Write 2 undefined: "4 00006800e90000"
+ucs2Write 2 3: "2 00006800000000"
+ucs2Write 0 0: "0 00000000000000"
+ucs2Write 5 undefined: "2 00000000006800"
+ucs2Write 6 undefined: "0 00000000000000"
+ucs2Write 7 undefined: "0 00000000000000"
+ucs2Write 8 undefined: E5
+ucs2Write 0 7: "6 6800e9003dd800"
+ucs2Write 0 99: "6 6800e9003dd800"
+ucs2Write -1 undefined: E1
+ucs2Write 0 -1: E1
+ucs2Write 1.7 2.9: "2 00680000000000"
+ucs2Write NaN undefined: "6 6800e9003dd800"
+ucs2Write 1 NaN: "0 00000000000000"
+ucs2Write 1 2: "2 00680000000000"
+ucs2Write null 3: "2 68000000000000"
+ucs2Write 1n undefined: E2
+ucs2Write 1 2n: E2
+ucs2Write symbol undefined: E3
+ucs2Write object object: "4 006800e9000000" <at,len>
+ucs2Write undefined 3: "2 68000000000000"
+ucs2Write 1099511627776 undefined: E5
+ucs2Write of undefined: E7
+ucs2Write of 5: E7
+ucs2Write of null: E7
+ucs2Write of object: E7
+ucs2Write of object: E7
+ucs2Write to Uint16Array: "2 Uint16Array 6800000000000000"
+ucs2Write to DataView: "2 DataView 680000"
+ucs2Write to empty: "0 Uint8Array "
+ucs2Write to Array: E4
+ucs2Write to string: E4
+ucs2Write to undefined: E4
+ucs2Write to object: E4
+ucs2Write to shared: "2 Uint8Array 68000000"
+utf8Write undefined undefined: "6 68c3a9e282ac00"
+utf8Write 2 undefined: "3 000068c3a90000"
+utf8Write 2 3: "3 000068c3a90000"
+utf8Write 0 0: "0 00000000000000"
+utf8Write 5 undefined: "1 00000000006800"
+utf8Write 6 undefined: "1 00000000000068"
+utf8Write 7 undefined: "0 00000000000000"
+utf8Write 8 undefined: E5
+utf8Write 0 7: "6 68c3a9e282ac00"
+utf8Write 0 99: E6
+utf8Write -1 undefined: E5
+utf8Write 0 -1: E6
+utf8Write 1.7 2.9: "1 00680000000000"
+utf8Write NaN undefined: "0 00000000000000"
+utf8Write 1 NaN: "0 00000000000000"
+utf8Write 1 2: "1 00680000000000"
+utf8Write null 3: "3 68c3a900000000"
+utf8Write 1n undefined: "6 0068c3a9e282ac"
+utf8Write 1 2n: "1 00680000000000"
+utf8Write symbol undefined: E3
+utf8Write object object: "3 0068c3a9000000" <at,len>
+utf8Write undefined 3: "3 68c3a900000000"
+utf8Write 1099511627776 undefined: E5
+utf8Write of undefined: E7
+utf8Write of 5: E7
+utf8Write of null: E7
+utf8Write of object: E7
+utf8Write of object: E7
+utf8Write to Uint16Array: "1 Uint16Array 6800000000000000"
+utf8Write to DataView: "1 DataView 680000"
+utf8Write to empty: E6
+utf8Write to Array: E4
+utf8Write to string: E4
+utf8Write to undefined: E8
+utf8Write to object: E4
+utf8Write to shared: "1 Uint8Array 68000000"
+ascii and a resize, at 1: "2 ahé hi"
+ascii and a resize, at 5: "ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds abc \u0000\u0000"
+base64 and a resize, at 1: "6 a\u0001\u0002 AQ"
+base64 and a resize, at 5: "3 abc AA"
+base64url and a resize, at 1: "6 aûÿ -_"
+base64url and a resize, at 5: "3 abc AA"
+latin1 and a resize, at 1: "2 ahé hé"
+latin1 and a resize, at 5: "ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds abc \u0000\u0000"
+hex and a resize, at 1: "2 a\u0001\u0002 01"
+hex and a resize, at 5: "2 abc 00"
+ucs2 and a resize, at 1: "6 ah\u0000 h\u0000"
+ucs2 and a resize, at 5: "2 abc \u0000"
+utf8 and a resize, at 1: "1 ahc hc"
+utf8 and a resize, at 5: "ERR_BUFFER_OUT_OF_BOUNDS \"offset\" is outside of buffer bounds abc \u0000\u0000"
+swap16 0: Buffer 
+swap16 1: E9 = RangeError ERR_INVALID_BUFFER_SIZE: Buffer size must be a multiple of 16-bits [code]
+swap16 2: Buffer 0201
+swap16 4: Buffer 02010403
+swap16 6: Buffer 020104030605
+swap16 8: Buffer 0201040306050807
+swap16 16: Buffer 02010403060508070a090c0b0e0d100f
+swap16 32: Buffer 02010403060508070a090c0b0e0d100f12111413161518171a191c1b1e1d201f
+swap16 40: Buffer 02010403060508070a090c0b0e0d100f12111413161518171a191c1b1e1d201f2221242326252827
+swap16 48: Buffer 02010403060508070a090c0b0e0d100f12111413161518171a191c1b1e1d201f22212423262528272a292c2b2e2d302f
+swap16 56: Buffer 02010403060508070a090c0b0e0d100f12111413161518171a191c1b1e1d201f22212423262528272a292c2b2e2d302f3231343336353837
+swap16 64: Buffer 02010403060508070a090c0b0e0d100f12111413161518171a191c1b1e1d201f22212423262528272a292c2b2e2d302f32313433363538373a393c3b3e3d403f
+swap16 72: Buffer 02010403060508070a090c0b0e0d100f12111413161518171a191c1b1e1d201f22212423262528272a292c2b2e2d302f32313433363538373a393c3b3e3d403f4241444346454847
+swap16 Uint16Array 8: Uint16Array 02010100040303020605050408070706
+swap16 Uint16Array 32: Uint16Array 020101000403030206050504080707060a0909080c0b0b0a0e0d0d0c100f0f0e121111101413131216151514181717161a1919181c1b1b1a1e1d1d1c201f1f1e
+swap16 Uint16Array 40: Uint16Array 000101020203030404050506060707080809090a0a0b0b0c0c0d0d0e0e0f0f10101111121213131414151516161717181819191a1a1b1b1c1c1d1d1e1e1f1f2020212122222323242425252626272728
+swap16 Uint16Array 48: Uint16Array 000101020203030404050506060707080809090a0a0b0b0c0c0d0d0e0e0f0f10101111121213131414151516161717181819191a1a1b1b1c1c1d1d1e1e1f1f20202121222223232424252526262727282829292a2a2b2b2c2c2d2d2e2e2f2f30
+swap16 Float64Array 8: Float64Array 0000000000207040000000000000f03f00000000002088400000000000188040000000000018944000000000001490400000000000209c4000000000001c9840
+swap16 BigInt64Array 8: BigInt64Array 02010000000000000100000000000000040300000000000003020000000000000605000000000000050400000000000008070000000000000706000000000000
+swap16 Uint8ClampedArray 16: Uint8ClampedArray ff01ffffffffffffffffffffffffffff
+swap16 Int8Array 3: E9
+swap16 of undefined: E10 = TypeError undefined: Method get TypedArray.prototype.length called on incompatible receiver undefined []
+swap16 of null: E11 = TypeError undefined: Method get TypedArray.prototype.length called on incompatible receiver null []
+swap16 of 5: E12 = TypeError undefined: Method get TypedArray.prototype.length called on incompatible receiver 5 []
+swap16 of abcdefgh: E13 = TypeError undefined: Method get TypedArray.prototype.length called on incompatible receiver abcdefgh []
+swap16 of Array: E14 = TypeError undefined: Method get TypedArray.prototype.length called on incompatible receiver [object Array] []
+swap16 of Object: E15 = TypeError undefined: Method get TypedArray.prototype.length called on incompatible receiver #<Object> []
+swap16 of DataView: E16 = TypeError undefined: Method get TypedArray.prototype.length called on incompatible receiver #<DataView> []
+swap16 shared: Buffer 626164636665686762616463666568676261646366656867626164636665686762616463666568676261646366656867
+swap16 own length: Buffer 6261646366656867
+swap32 0: Buffer 
+swap32 1: E17 = RangeError ERR_INVALID_BUFFER_SIZE: Buffer size must be a multiple of 32-bits [code]
+swap32 2: E17
+swap32 4: Buffer 04030201
+swap32 6: E17
+swap32 8: Buffer 0403020108070605
+swap32 16: Buffer 04030201080706050c0b0a09100f0e0d
+swap32 32: Buffer 04030201080706050c0b0a09100f0e0d14131211181716151c1b1a19201f1e1d
+swap32 40: Buffer 04030201080706050c0b0a09100f0e0d14131211181716151c1b1a19201f1e1d2423222128272625
+swap32 48: Buffer 04030201080706050c0b0a09100f0e0d14131211181716151c1b1a19201f1e1d24232221282726252c2b2a29302f2e2d
+swap32 56: Buffer 04030201080706050c0b0a09100f0e0d14131211181716151c1b1a19201f1e1d24232221282726252c2b2a29302f2e2d3433323138373635
+swap32 64: Buffer 04030201080706050c0b0a09100f0e0d14131211181716151c1b1a19201f1e1d24232221282726252c2b2a29302f2e2d34333231383736353c3b3a39403f3e3d
+swap32 72: Buffer 04030201080706050c0b0a09100f0e0d14131211181716151c1b1a19201f1e1d24232221282726252c2b2a29302f2e2d34333231383736353c3b3a39403f3e3d4443424148474645
+swap32 Uint16Array 8: Uint16Array 04030302020101000807070606050504
+swap32 Uint16Array 32: Uint16Array 040303020201010008070706060505040c0b0b0a0a090908100f0f0e0e0d0d0c141313121211111018171716161515141c1b1b1a1a191918201f1f1e1e1d1d1c
+swap32 Uint16Array 40: Uint16Array 01020001030402030506040507080607090a08090b0c0a0b0d0e0c0d0f100e0f11121011131412131516141517181617191a18191b1c1a1b1d1e1c1d1f201e1f21222021232422232526242527282627
+swap32 Uint16Array 48: Uint16Array 01020001030402030506040507080607090a08090b0c0a0b0d0e0c0d0f100e0f11121011131412131516141517181617191a18191b1c1a1b1d1e1c1d1f201e1f21222021232422232526242527282627292a28292b2c2a2b2d2e2c2d2f302e2f
+swap32 Float64Array 8: Float64Array 000000000020884000000000001880400000000000207040000000000000f03f0000000000209c4000000000001c984000000000001894400000000000149040
+swap32 BigInt64Array 8: BigInt64Array 04030000000000000302000000000000020100000000000001000000000000000807000000000000070600000000000006050000000000000504000000000000
+swap32 Uint8ClampedArray 16: Uint8ClampedArray ffffff01ffffffffffffffffffffffff
+swap32 Int8Array 3: E17
+swap32 of undefined: E10
+swap32 of null: E11
+swap32 of 5: E12
+swap32 of abcdefgh: E13
+swap32 of Array: E14
+swap32 of Object: E15
+swap32 of DataView: E16
+swap32 shared: Buffer 646362616867666564636261686766656463626168676665646362616867666564636261686766656463626168676665
+swap32 own length: Buffer 6463626168676665
+swap64 0: Buffer 
+swap64 1: E18 = RangeError ERR_INVALID_BUFFER_SIZE: Buffer size must be a multiple of 64-bits [code]
+swap64 2: E18
+swap64 4: E18
+swap64 6: E18
+swap64 8: Buffer 0807060504030201
+swap64 16: Buffer 0807060504030201100f0e0d0c0b0a09
+swap64 32: Buffer 0807060504030201100f0e0d0c0b0a091817161514131211201f1e1d1c1b1a19
+swap64 40: Buffer 0807060504030201100f0e0d0c0b0a091817161514131211201f1e1d1c1b1a192827262524232221
+swap64 48: Buffer 0807060504030201100f0e0d0c0b0a091817161514131211201f1e1d1c1b1a192827262524232221302f2e2d2c2b2a29
+swap64 56: Buffer 0807060504030201100f0e0d0c0b0a091817161514131211201f1e1d1c1b1a192827262524232221302f2e2d2c2b2a293837363534333231
+swap64 64: Buffer 0807060504030201100f0e0d0c0b0a091817161514131211201f1e1d1c1b1a192827262524232221302f2e2d2c2b2a293837363534333231403f3e3d3c3b3a39
+swap64 72: Buffer 0807060504030201100f0e0d0c0b0a091817161514131211201f1e1d1c1b1a192827262524232221302f2e2d2c2b2a293837363534333231403f3e3d3c3b3a394847464544434241
+swap64 Uint16Array 8: Uint16Array 08070706060505040403030202010100
+swap64 Uint16Array 32: Uint16Array 08070706060505040403030202010100100f0f0e0e0d0d0c0c0b0b0a0a09090818171716161515141413131212111110201f1f1e1e1d1d1c1c1b1b1a1a191918
+swap64 Uint16Array 40: Uint16Array 08070706060505040403030202010100100f0f0e0e0d0d0c0c0b0b0a0a09090818171716161515141413131212111110201f1f1e1e1d1d1c1c1b1b1a1a19191828272726262525242423232222212120
+swap64 Uint16Array 48: Uint16Array 030402030102000107080607050604050b0c0a0b090a08090f100e0f0d0e0c0d131412131112101117181617151614151b1c1a1b191a18191f201e1f1d1e1c1d232422232122202127282627252624252b2c2a2b292a28292f302e2f2d2e2c2d
+swap64 Float64Array 8: Float64Array 0000000000209c4000000000001c984000000000001894400000000000149040000000000020884000000000001880400000000000207040000000000000f03f
+swap64 BigInt64Array 8: BigInt64Array 08070000000000000706000000000000060500000000000005040000000000000403000000000000030200000000000002010000000000000100000000000000
+swap64 Uint8ClampedArray 16: Uint8ClampedArray ffffffffffffff01ffffffffffffffff
+swap64 Int8Array 3: E18
+swap64 of undefined: E10
+swap64 of null: E11
+swap64 of 5: E12
+swap64 of abcdefgh: E13
+swap64 of Array: E14
+swap64 of Object: E15
+swap64 of DataView: E16
+swap64 shared: Buffer 686766656463626168676665646362616867666564636261686766656463626168676665646362616867666564636261
+swap64 own length: Buffer 6867666564636261
+true true
+copyBytesFrom undefined undefined: Buffer 4241444346454847
+copyBytesFrom 1 undefined: Buffer 444346454847
+copyBytesFrom 1 2: Buffer 44434645
+copyBytesFrom 0 0: Buffer 
+copyBytesFrom 3 9: Buffer 4847
+copyBytesFrom 4 undefined: Buffer 
+copyBytesFrom 9 undefined: Buffer 
+copyBytesFrom 0 9: Buffer 4241444346454847
+copyBytesFrom -1 undefined: E19 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 [code]
+copyBytesFrom 0 -1: E20 = RangeError ERR_OUT_OF_RANGE: The value of "length" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 [code]
+copyBytesFrom 1.5 undefined: E21 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be an integer. Received 1.5 [code]
+copyBytesFrom 0 1.5: E22 = RangeError ERR_OUT_OF_RANGE: The value of "length" is out of range. It must be an integer. Received 1.5 [code]
+copyBytesFrom 1 undefined: E23 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('1') [code]
+copyBytesFrom 0 1: E24 = TypeError ERR_INVALID_ARG_TYPE: The "length" argument must be of type number. Received type string ('1') [code]
+copyBytesFrom null undefined: E25 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received null [code]
+copyBytesFrom 0 null: E26 = TypeError ERR_INVALID_ARG_TYPE: The "length" argument must be of type number. Received null [code]
+copyBytesFrom NaN undefined: E27 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be an integer. Received NaN [code]
+copyBytesFrom 9007199254740992 undefined: E28 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+copyBytesFrom 1 9007199254740991: Buffer 444346454847
+copyBytesFrom 0 Infinity: E29 = RangeError ERR_OUT_OF_RANGE: The value of "length" is out of range. It must be an integer. Received Infinity [code]
+copyBytesFrom of undefined: E30 = TypeError ERR_INVALID_ARG_TYPE: The "view" argument must be an instance of TypedArray. Received undefined [code]
+copyBytesFrom of null: E31 = TypeError ERR_INVALID_ARG_TYPE: The "view" argument must be an instance of TypedArray. Received null [code]
+copyBytesFrom of 5: E32 = TypeError ERR_INVALID_ARG_TYPE: The "view" argument must be an instance of TypedArray. Received type number (5) [code]
+copyBytesFrom of abc: E33 = TypeError ERR_INVALID_ARG_TYPE: The "view" argument must be an instance of TypedArray. Received type string ('abc') [code]
+copyBytesFrom of Array: E34 = TypeError ERR_INVALID_ARG_TYPE: The "view" argument must be an instance of TypedArray. Received an instance of Array [code]
+copyBytesFrom of ArrayBuffer: E35 = TypeError ERR_INVALID_ARG_TYPE: The "view" argument must be an instance of TypedArray. Received an instance of ArrayBuffer [code]
+copyBytesFrom of DataView: E36 = TypeError ERR_INVALID_ARG_TYPE: The "view" argument must be an instance of TypedArray. Received an instance of DataView [code]
+copyBytesFrom of Object: E37 = TypeError ERR_INVALID_ARG_TYPE: The "view" argument must be an instance of TypedArray. Received an instance of Object [code]
+copyBytesFrom, nothing: Buffer 
+copyBytesFrom, a part: Buffer 0201000000000000
+Buffer 010203 true true 40000 true

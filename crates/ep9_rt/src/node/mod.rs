@@ -143,8 +143,14 @@ const PATH: &[&str] = &[
 /// The named exports of `node:buffer` (the own keys that `buffer/class.rs` sets).
 const BUFFER: &[&str] = &[
     "Buffer",
+    "SlowBuffer",
+    "transcode",
+    "isUtf8",
+    "isAscii",
     "kMaxLength",
     "kStringMaxLength",
+    "btoa",
+    "atob",
     "constants",
     "INSPECT_MAX_BYTES",
 ];

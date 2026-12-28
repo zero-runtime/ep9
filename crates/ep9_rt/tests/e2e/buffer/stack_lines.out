@@ -28,3 +28,23 @@ StringDecoder.write (node:string_decoder) ERR_INVALID_ARG_TYPE
 StringDecoder.end (node:string_decoder) ERR_INVALID_ARG_TYPE
 StringDecoder.text (node:string_decoder) undefined
 new Buffer (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.readUIntLE (node:internal/buffer) ERR_OUT_OF_RANGE
+Buffer.readIntBE (node:internal/buffer) ERR_OUT_OF_RANGE
+Buffer.<anonymous> (node:internal/buffer) ERR_OUT_OF_RANGE
+Buffer.<anonymous> (node:internal/buffer) ERR_INVALID_ARG_TYPE
+Buffer.readBigUInt64LE (node:internal/buffer) ERR_BUFFER_OUT_OF_BOUNDS
+Buffer.readBigInt64BE (node:internal/buffer) ERR_BUFFER_OUT_OF_BOUNDS
+Buffer.writeUInt8 (node:internal/buffer) ERR_OUT_OF_RANGE
+Buffer.writeUInt16LE (node:internal/buffer) ERR_OUT_OF_RANGE
+Buffer.writeInt32BE (node:internal/buffer) undefined
+Buffer.writeUIntBE (node:internal/buffer) ERR_OUT_OF_RANGE
+Buffer.writeBigInt64LE (node:internal/buffer) ERR_BUFFER_OUT_OF_BOUNDS
+new <anonymous> (node:internal/buffer) ERR_OUT_OF_RANGE
+Buffer.swap16 (node:buffer) ERR_INVALID_BUFFER_SIZE
+Buffer.swap64 (node:buffer) ERR_INVALID_BUFFER_SIZE
+Buffer.copyBytesFrom (node:buffer) ERR_INVALID_ARG_TYPE
+Object.transcode (node:buffer) ERR_INVALID_ARG_TYPE
+Object.transcode (node:buffer) U_ILLEGAL_ARGUMENT_ERROR
+Object.isUtf8 (node:buffer) ERR_INVALID_ARG_TYPE
+Object.isAscii (node:buffer) ERR_INVALID_ARG_TYPE
+transcode (node:buffer) ERR_INVALID_ARG_TYPE

@@ -103,6 +103,7 @@ codes! {
     InvalidArgType TypeError "ERR_INVALID_ARG_TYPE" "";
     InvalidArgValue TypeError "ERR_INVALID_ARG_VALUE" "";
     InvalidArgValueRange RangeError "ERR_INVALID_ARG_VALUE" "";
+    InvalidBufferSize RangeError "ERR_INVALID_BUFFER_SIZE" "Buffer size must be a multiple of %s";
     InvalidCursorPos TypeError "ERR_INVALID_CURSOR_POS" "Cannot set cursor row without setting its column";
     InvalidFd RangeError "ERR_INVALID_FD" "\"fd\" must be a positive integer: %s";
     InvalidFileUrlHost TypeError "ERR_INVALID_FILE_URL_HOST" "File URL host must be \"localhost\" or empty on %s";

@@ -57,6 +57,12 @@ impl Enc {
             _ => return None,
         })
     }
+
+    /// Whether node writes a text of this encoding with a function of its JS, which looks at the `byteLength` of
+    /// the view first (`utf8Write`, `latin1Write`, `asciiWrite`; the others are in its C++).
+    pub(super) fn is_checked(self) -> bool {
+        matches!(self, Enc::Utf8 | Enc::Latin1 | Enc::Ascii)
+    }
 }
 
 /// The text of a decode.

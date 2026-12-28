@@ -430,6 +430,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_no_names(&self, impl core::convert::Into
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_own_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_units(&self, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn have_plain_view_members<const N: usize>(&mut self, [Local<'s>; N]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn heap_bytes(&mut self) -> (usize, usize)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn initial_name(&mut self, impl core::convert::Into<Local<'s, JsFunction>>) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn instance_of(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>

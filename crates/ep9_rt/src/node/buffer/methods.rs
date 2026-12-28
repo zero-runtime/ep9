@@ -33,18 +33,20 @@
 //! | Rule | |
 //! |---|---|
 //! | `this.length` | is read as a property where node reads the property, and from the view itself where node calls the getter of `%TypedArray%.prototype` (then another receiver is a TypeError) |
-//! | A member that a program can replace | `this.subarray` of `slice` |
+//! | A member that a program can replace | `this.subarray` of `slice`; `byteLength` in `copy` and `write`, `buffer` and `byteOffset` in `subarray` ([`ep9_vm::Cx::have_plain_view_members`]) |
 
 use std::cmp::Ordering;
 
-use ep9_vm::{Args, Cx, HostKey, HostTable, JsObject, JsResult, Local, PropAttrs};
+use ep9_vm::{Args, Cx, HostForm, HostKey, HostTable, JsObject, JsResult, Local, PropAttrs};
 
+use super::binding;
 use super::check::{self, old_kind};
 use super::class::{Lib, is_instance, new_fast};
 use super::codec::{self, Enc};
+use super::numbers::{numeric, plus};
 use super::search::Finder;
 use super::{
-    FILL, MEMORY, OFFSET, PROTO, SHOWN, SUBARRAY, SUBARRAY_FN, UINT8, ViewBytes, copy_span,
+    FILL, MEMORY, OFFSET, PROTO, SET, SHOWN, SUBARRAY, SUBARRAY_FN, UINT8, ViewBytes, copy_span,
     front_enc, place, text_of, view, with_text,
 };
 use crate::node::{errors, inspect, process, util};
@@ -63,6 +65,9 @@ old_kind! {
     to_json_fn => to_json;
     subarray_fn => subarray;
     slice_fn => slice;
+    swap16_fn => swap16;
+    swap32_fn => swap32;
+    swap64_fn => swap64;
 }
 
 pub(super) fn table(t: &mut HostTable) {
@@ -75,10 +80,14 @@ pub(super) fn table(t: &mut HostTable) {
     };
     t.getter("parent", parent).attrs(fixed).named("get");
     t.getter("offset", offset).attrs(fixed).named("get");
-    t.method("copy", 4, copy_fn).attrs(all).constructs();
+    t.method("copy", 4, copy_fn)
+        .attrs(all)
+        .constructs()
+        .short::<CopyAll>(1);
     t.method("toString", 3, to_string_fn)
         .attrs(all)
-        .constructs();
+        .constructs()
+        .short::<ToText>(0);
     t.method("equals", 1, equals_fn).attrs(all).constructs();
     t.method("inspect", 2, inspect_fn).attrs(all).constructs();
     t.method("compare", 5, compare_fn).attrs(all).constructs();
@@ -88,10 +97,16 @@ pub(super) fn table(t: &mut HostTable) {
         .constructs();
     t.method("includes", 4, includes_fn).attrs(all).constructs();
     t.method("fill", 4, fill_fn).attrs(all).constructs();
-    t.method("write", 4, write_fn).attrs(all).constructs();
+    t.method("write", 4, write_fn)
+        .attrs(all)
+        .constructs()
+        .short::<WriteText>(1);
     t.method("toJSON", 0, to_json_fn).attrs(all).constructs();
     t.method("subarray", 2, subarray_fn).attrs(all).constructs();
     t.method("slice", 2, slice_fn).attrs(all).constructs();
+    t.method("swap16", 0, swap16_fn).attrs(all).constructs();
+    t.method("swap32", 0, swap32_fn).attrs(all).constructs();
+    t.method("swap64", 0, swap64_fn).attrs(all).constructs();
     t.same("toLocaleString", "toString").attrs(all);
     t.same(HostKey::For("nodejs.util.inspect.custom"), "inspect")
         .attrs(all);
@@ -168,24 +183,15 @@ fn copy<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Local<
         Some(n) => u64::try_from(n).ok(),
         None => v.is_undefined().then_some(none),
     };
-    if let Some(source) = ViewBytes::of_uint8(cx, this)?
-        && let Some(target) = ViewBytes::of_uint8(cx, args.get(0))?
-        && let Some(to) = one(args.get(1), 0)
+    if let Some(to) = one(args.get(1), 0)
         && let Some(from) = one(args.get(2), 0)
         && let Some(end) = one(args.get(3), u64::MAX)
-        && from <= source.len
+        && let Some(n) = quick_copy(cx, this, args.get(0), [to, from, end])
     {
-        let n = copy_span(cx, source.part(from, end), target.part(to, u64::MAX))?;
-        return Ok(Local::number(n as f64));
+        return Ok(n);
     }
     let lib = Lib::of(cx, &args);
     copy_steps(cx, lib, this, &args)
-}
-
-/// `v.byteLength` as a number.
-fn byte_length<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<f64> {
-    let n = cx.get_v(v, "byteLength")?;
-    cx.to_number(n)
 }
 
 /// `Number.isInteger(v) ? v : toInteger(v, 0)` (lib/buffer.js 228), or `none` for undefined.
@@ -205,6 +211,63 @@ fn integer<'s>(cx: &mut Cx<'s>, v: Local<'s>, none: f64) -> JsResult<f64> {
     })
 }
 
+/// Copies the bytes `from..end` of the Uint8Array `source` that fit to `target` from `to` on, if both have the
+/// lengths of the engine: no step of node could throw or run code of the program. `None`: nothing is done.
+#[inline(always)]
+fn quick_copy<'s>(
+    cx: &mut Cx<'s>,
+    source: Local<'s>,
+    target: Local<'s>,
+    [to, from, end]: [u64; 3],
+) -> Option<Local<'s>> {
+    let is_uint8 = |v| cx.typed_array_element(v) == Some(UINT8);
+    if !is_uint8(source) || !is_uint8(target) || !cx.have_plain_view_members([source, target]) {
+        return None;
+    }
+    // (a TypedArray: no error)
+    let have = cx.typed_array_length(source).ok()??;
+    let room = cx.typed_array_length(target).ok()??;
+    if from > have {
+        return None;
+    }
+    let n = (end.min(have).saturating_sub(from)).min(room.saturating_sub(to));
+    if n == 0 || cx.typed_move(target, to, source, from, n) {
+        return Some(count(n));
+    }
+    // (shared memory)
+    let source = ViewBytes::quick(cx, source)?.part(from, end);
+    let target = ViewBytes::quick(cx, target)?.part(to, u64::MAX);
+    copy_span(cx, source, target).ok().map(count)
+}
+
+/// A count of bytes.
+#[inline(always)]
+fn count<'s>(n: u64) -> Local<'s> {
+    i32::try_from(n).map_or_else(|_| Local::number(n as f64), Local::int32)
+}
+
+/// `buf.copy(target)` with no host frame: two Buffers with the lengths of the engine.
+struct CopyAll;
+
+impl HostForm for CopyAll {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        target: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        quick_copy(cx, this, target, [0, 0, u64::MAX])
+    }
+}
+
+/// `v.byteLength`: each read is one of node's.
+fn byte_length<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Local<'s>> {
+    cx.get_v(v, "byteLength")
+}
+
+/// node's `copyImpl` and `_copyActual`. A program can have replaced `byteLength`, so the lengths are values of JS
+/// (NaN compares with nothing), and only the bytes that both views have are copied.
 #[inline(never)]
 fn copy_steps<'s>(
     cx: &mut Cx<'s>,
@@ -220,59 +283,64 @@ fn copy_steps<'s>(
     }
     let to = integer(cx, args.get(1), 0.0)?;
     if to < 0.0 {
-        return Err(check::out_of_range(
-            cx,
-            "targetStart",
-            ">= 0",
-            Local::number(to),
-        ));
+        let to = Local::number(to);
+        return Err(check::out_of_range(cx, "targetStart", ">= 0", to));
     }
     let from = integer(cx, args.get(2), 0.0)?;
-    if !args.get(2).is_undefined() && (from < 0.0 || from > byte_length(cx, source)?) {
-        let most = byte_length(cx, source)?;
-        let range = format!(">= 0 && <= {}", check::digits(cx, most)?);
-        return Err(check::out_of_range(
-            cx,
-            "sourceStart",
-            &range,
-            Local::number(from),
-        ));
+    if !args.get(2).is_undefined() {
+        let is_out = from < 0.0 || {
+            let have = byte_length(cx, source)?;
+            from > check::compared(cx, have)?
+        };
+        if is_out {
+            let most = byte_length(cx, source)?;
+            let range = format!(">= 0 && <= {}", cx.to_rust_string(most)?);
+            let from = Local::number(from);
+            return Err(check::out_of_range(cx, "sourceStart", &range, from));
+        }
     }
-    let end = if args.get(3).is_undefined() {
+    let mut end = if args.get(3).is_undefined() {
         byte_length(cx, source)?
     } else {
-        integer(cx, args.get(3), 0.0)?
+        let end = Local::number(integer(cx, args.get(3), 0.0)?);
+        if end.as_number() < Some(0.0) {
+            return Err(check::out_of_range(cx, "sourceEnd", ">= 0", end));
+        }
+        end
     };
-    if end < 0.0 {
-        return Err(check::out_of_range(
-            cx,
-            "sourceEnd",
-            ">= 0",
-            Local::number(end),
-        ));
-    }
     let room = byte_length(cx, target)?;
-    if to >= room || from >= end {
+    if to >= check::compared(cx, room)? || from >= check::compared(cx, end)? {
         return Ok(Local::int32(0));
     }
-    let have = byte_length(cx, source)? - from;
-    let n = (end - from).min(room - to).min(have);
+    // `sourceEnd - sourceStart > target.byteLength - targetStart`
+    let wanted = numeric(cx, end)? - from;
+    let room = byte_length(cx, target)?;
+    if wanted > numeric(cx, room)? - to {
+        let room = byte_length(cx, target)?;
+        let sum = plus(cx, Local::number(from), room)?;
+        end = Local::number(numeric(cx, sum)? - to);
+    }
+    let mut n = numeric(cx, end)? - from;
+    let have = byte_length(cx, source)?;
+    let have = numeric(cx, have)? - from;
+    if n > have {
+        n = have;
+    }
     if n <= 0.0 {
         return Ok(Local::int32(0));
     }
-    let is_uint8 = |v| cx.typed_array_element(v) == Some(super::UINT8);
-    if from == 0.0 && n == have && is_uint8(target) && !is_uint8(source) {
-        // node takes `set` for a whole view: it converts the elements.
-        let set = lib.slot(cx, super::SET)?;
+    if from == 0.0 && n == have && cx.typed_array_element(target) == Some(UINT8) {
+        // (it converts the elements of another TypedArray, and copies all of them)
+        let set = lib.slot(cx, SET)?;
         cx.call(set, target, &[source, Local::number(to)])?;
         return Ok(Local::number(n));
     }
     let source = ViewBytes::of(cx, source)?;
     let target = ViewBytes::of(cx, target)?;
-    let (from, to, n) = (from as u64, to as u64, n as u64);
-    let source = source.part(from, from.saturating_add(n));
-    copy_span(cx, source, target.part(to, u64::MAX))?;
-    Ok(Local::number(n as f64))
+    let from = from as u64;
+    let source = source.part(from, from.saturating_add(n as u64));
+    copy_span(cx, source, target.part(to as u64, u64::MAX))?;
+    Ok(Local::number(n))
 }
 
 // ---- texts ---------------------------------------------------------------------------------------
@@ -280,20 +348,16 @@ fn copy_steps<'s>(
 /// `buf.toString(encoding, start, end)` (lib/buffer.js 918-948).
 fn to_string<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
     if let Some(span) = ViewBytes::of_uint8(cx, this)?
+        && (!args.is_empty() || cx.have_plain_view_members([this]))
         && let Some((start, end)) = whole_range(args.get(1), args.get(2))
         && let Some(enc) = front_enc(cx, args.get(0))?
     {
         return text_of(cx, span.part(start, end), enc);
     }
     if args.is_empty() {
+        // `utf8Slice(this, 0, this.length)`
         let end = cx.get_v(this, "length")?;
-        let end = if end.is_undefined() {
-            u64::MAX
-        } else {
-            place(end)
-        };
-        let span = ViewBytes::of(cx, this)?;
-        return text_of(cx, span.part(0, end), Enc::Utf8);
+        return binding::slice(cx, this, [Local::int32(0), end], Enc::Utf8);
     }
     let len = length_of(cx, this)? as f64;
     let nothing = |cx: &mut Cx<'s>| Ok(cx.new_string("")?.into());
@@ -317,8 +381,30 @@ fn to_string<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<L
         name if name.is_undefined() => Enc::Utf8,
         name => check::known_encoding(cx, name)?,
     };
-    let span = ViewBytes::of(cx, this)?;
-    text_of(cx, span.part(from as u64, to as u64), enc)
+    // (a conversion can have made the view shorter: then it throws)
+    binding::slice(cx, this, [from, to].map(Local::number), enc)
+}
+
+/// The most bytes that a form reads or writes: far below the limit of a string, so it has no error.
+const SHORT: u64 = 1 << 16;
+
+/// `buf.toString()` with no host frame: a Buffer with the length of the engine.
+struct ToText;
+
+impl HostForm for ToText {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        _a: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let span = ViewBytes::quick(cx, this)?;
+        if span.len > SHORT || !cx.have_plain_view_members([this]) {
+            return None;
+        }
+        text_of(cx, span, Enc::Utf8).ok()
+    }
 }
 
 /// The range of 2 arguments that are undefined or an int32: below 0 is 0; undefined is the start
@@ -336,6 +422,7 @@ fn write<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Local
     if let Some(part) = usual_write(cx, this, &args)?
         && let Some(s) = args.get(0).as_string()
         && let Some(enc) = front_enc(cx, usual_write_enc(&args))?
+        && (!enc.is_checked() || cx.have_plain_view_members([this]))
     {
         return write_text(cx, part, s, enc);
     }
@@ -365,12 +452,31 @@ fn write<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Local
         };
         (from, room, enc)
     };
-    let span = ViewBytes::of(cx, this)?;
-    let Some(s) = args.get(0).as_string() else {
-        return Err(check::not_a_string(cx));
-    };
-    let part = span.part(from as u64, (from + room) as u64);
-    write_text(cx, part, s, enc)
+    let mut range = [from, room].map(Local::number);
+    if enc.is_checked() {
+        range = binding::checked(cx, this, range)?;
+    }
+    binding::put(cx, this, args.get(0), range, enc)
+}
+
+/// `buf.write(string)` with no host frame.
+struct WriteText;
+
+impl HostForm for WriteText {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        text: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let span = ViewBytes::quick(cx, this)?;
+        let text = text.as_string()?;
+        if cx.string_len(text) as u64 > SHORT || !cx.have_plain_view_members([this]) {
+            return None;
+        }
+        write_text(cx, span, text, Enc::Utf8).ok()
+    }
 }
 
 /// Writes the text `s` to the start of `part`: the count of bytes.
@@ -1065,8 +1171,19 @@ fn fill_units<'s>(
 /// `buf.subarray(start, end)` (lib/buffer.js 1283-1289).
 fn subarray<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
     let lib = Lib::of(cx, &args);
-    let (start, end) = (args.get(0), args.get(1));
-    match usual_part(cx, lib, this, start, end)? {
+    subarray_of(cx, lib, this, args.get(0), args.get(1))
+}
+
+#[inline]
+fn subarray_of<'s>(
+    cx: &mut Cx<'s>,
+    lib: Lib<'s>,
+    this: Local<'s>,
+    start: Local<'s>,
+    end: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let proto = lib.slot(cx, PROTO)?;
+    match usual_part::<true>(cx, proto, this, start, end)? {
         Some(part) => Ok(part),
         None => part_of(cx, lib, this, start, end),
     }
@@ -1078,15 +1195,15 @@ fn slice<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Local
     let (start, end) = (args.get(0), args.get(1));
     let proto = lib.slot(cx, PROTO)?;
     let [key, ours] = [lib.slot(cx, SUBARRAY)?, lib.slot(cx, SUBARRAY_FN)?];
-    if let (Some(proto), Some(key)) = (proto.as_object(), cx.as_key(key))
-        && cx.own_is_as(proto, key, ours, false)
-        && let Some(part) = usual_part(cx, lib, this, start, end)?
+    if let (Some(owner), Some(key)) = (proto.as_object(), cx.as_key(key))
+        && cx.own_is_as(owner, key, ours, false)
+        && let Some(part) = usual_part::<false>(cx, proto, this, start, end)?
     {
         return Ok(part);
     }
     let f = lib.read(cx, this, SUBARRAY)?;
     if cx.runs_host(f, subarray_fn) {
-        return part_of(cx, lib, this, start, end);
+        return subarray_of(cx, lib, this, start, end);
     }
     if !cx.is_callable(f) {
         return Err(cx.throw_type_error("this.subarray is not a function"));
@@ -1104,16 +1221,18 @@ fn usual_place(v: Local<'_>, len: u64, none: u64) -> Option<u64> {
     }
 }
 
-/// The part of a Buffer with no property of its own, which has `Buffer.prototype` as its prototype, for places
-/// that are int32: no code of the program can run. `None`: nothing is done.
-fn usual_part<'s>(
+/// The part of a Buffer whose `length`, `buffer` and `byteOffset` are the ones of the engine, for places that are
+/// int32: no code of the program can run. `proto`: `Buffer.prototype`. `None`: nothing is done. Not `ANY`: only for
+/// a Buffer with no property of its own and with this prototype.
+#[inline(always)]
+fn usual_part<'s, const ANY: bool>(
     cx: &mut Cx<'s>,
-    lib: Lib<'s>,
+    proto: Local<'s>,
     this: Local<'s>,
     start: Local<'s>,
     end: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
-    if cx.typed_array_element(this) != Some(UINT8) {
+    if cx.typed_array_element(this) != Some(UINT8) || !cx.have_plain_view_members([this]) {
         return Ok(None);
     }
     let (Some(o), Some(len)) = (this.as_object(), cx.typed_array_length(this)?) else {
@@ -1122,11 +1241,19 @@ fn usual_part<'s>(
     let (Some(from), Some(to)) = (usual_place(start, len, 0), usual_place(end, len, len)) else {
         return Ok(None);
     };
-    if !cx.get_prototype_of(o)?.is_same_bits(&lib.slot(cx, PROTO)?) {
-        return Ok(None);
+    if cx.get_prototype_of(o)?.is_same_bits(&proto)
+        && let Some(part) = cx.typed_part(this, from, to.saturating_sub(from))
+    {
+        return Ok(Some(part.into()));
     }
-    let part = cx.typed_part(this, from, to.saturating_sub(from));
-    Ok(part.map(Into::into))
+    if ANY
+        && let Some(span) = ViewBytes::of_uint8(cx, this)?
+        && !cx.is_detached_buffer(span.buffer)
+    {
+        let part = span.part(from, to);
+        return view(cx, proto, part.buffer, part.offset, part.len).map(Some);
+    }
+    Ok(None)
 }
 
 /// All steps of `subarray`.
@@ -1137,15 +1264,6 @@ fn part_of<'s>(
     start: Local<'s>,
     end: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    if let Some(span) = ViewBytes::of_uint8(cx, this)?
-        && !cx.is_detached_buffer(span.buffer)
-        && let Some(start) = usual_place(start, span.len, 0)
-        && let Some(end) = usual_place(end, span.len, span.len)
-    {
-        let part = span.part(start, end);
-        let proto = lib.slot(cx, PROTO)?;
-        return view(cx, proto, part.buffer, part.offset, part.len);
-    }
     let len = length_of(cx, this)? as f64;
     let from = adjusted(cx, start, len)?;
     let to = if end.is_undefined() {
@@ -1155,7 +1273,7 @@ fn part_of<'s>(
     };
     let buffer = cx.get_v(this, "buffer")?;
     let at = cx.get_v(this, "byteOffset")?;
-    let at = Local::number(cx.to_number(at)? + from);
+    let at = plus(cx, at, Local::number(from))?;
     let count = Local::number(if to > from { to - from } else { 0.0 });
     new_fast(cx, lib, &[buffer, at, count])
 }
@@ -1170,4 +1288,70 @@ fn adjusted<'s>(cx: &mut Cx<'s>, v: Local<'s>, len: f64) -> JsResult<f64> {
     } else {
         n.min(len)
     })
+}
+
+// ---- swap16, swap32, swap64 ----------------------------------------------------------------------
+
+/// `buf.swap16()` (lib/buffer.js 1300-1314).
+fn swap16<'s>(cx: &mut Cx<'s>, this: Local<'s>, _args: Args<'s>) -> JsResult<Local<'s>> {
+    swap(cx, this, 2, 33)
+}
+
+/// `buf.swap32()` (lib/buffer.js 1316-1332).
+fn swap32<'s>(cx: &mut Cx<'s>, this: Local<'s>, _args: Args<'s>) -> JsResult<Local<'s>> {
+    swap(cx, this, 4, 33)
+}
+
+/// `buf.swap64()` (lib/buffer.js 1334-1352).
+fn swap64<'s>(cx: &mut Cx<'s>, this: Local<'s>, _args: Args<'s>) -> JsResult<Local<'s>> {
+    swap(cx, this, 8, 48)
+}
+
+/// Turns each group of `size` items around. A view of fewer than `few` items: its elements, in the JS of
+/// node; else the bytes, in its C++.
+fn swap<'s>(cx: &mut Cx<'s>, this: Local<'s>, size: u64, few: u64) -> JsResult<Local<'s>> {
+    let len = length_of(cx, this)?;
+    if !len.is_multiple_of(size) {
+        let bits = format!("{}-bits", 8 * size);
+        let code = errors::Code::InvalidBufferSize;
+        return Err(errors::throw_with(cx, code, &[&bits]));
+    }
+    if len < few && cx.typed_array_element(this) != Some(UINT8) {
+        for at in (0..len).step_by(size as usize) {
+            for i in 0..size / 2 {
+                let (a, b) = (at + i, at + size - 1 - i);
+                let (x, y) = (cx.typed_element(this, a), cx.typed_element(this, b));
+                cx.typed_put(this, a, y)?;
+                cx.typed_put(this, b, x)?;
+            }
+        }
+        return Ok(this);
+    }
+    // (the bytes of a view of bytes are its elements)
+    let span = ViewBytes::of(cx, this)?;
+    let turn = |bytes: &mut [u8]| match size {
+        2 => turn_all::<2>(bytes),
+        4 => turn_all::<4>(bytes),
+        _ => turn_all::<8>(bytes),
+    };
+    if cx.is_shared_array_buffer(span.buffer) {
+        let mut at = 0;
+        while at < span.len {
+            let part = span.part(at, at + RUN);
+            let mut bytes = part.read(cx)?;
+            turn(&mut bytes);
+            part.write(cx, &bytes)?;
+            at += RUN;
+        }
+    } else {
+        cx.fill_buffer_bytes(span.buffer, span.offset, span.len, turn)?;
+    }
+    Ok(this)
+}
+
+/// Turns each group of `N` bytes around. (The size is a constant, so the compiler uses vector code.)
+fn turn_all<const N: usize>(bytes: &mut [u8]) {
+    for group in bytes.as_chunks_mut::<N>().0 {
+        group.reverse();
+    }
 }

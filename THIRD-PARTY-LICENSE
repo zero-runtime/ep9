@@ -724,7 +724,8 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           sources in the node v24.22.1 binary; no recorded source commit (the
           file comments name the source files and the parts that differ):
           crates/ep9_rt/src/node/buffer/ (node:buffer in Rust, with the rules of
-          src/string_bytes.cc and src/base64-inl.h);
+          src/string_bytes.cc, src/base64-inl.h, src/node_buffer.cc and
+          src/node_i18n.cc);
           crates/ep9_rt/src/node/lib/fs_async.js (the
           callback forms and the promises of node:fs) and, in Rust,
           crates/ep9_rt/src/node/fs/front.rs, checks.rs, stats.rs, realpath.rs
@@ -788,7 +789,7 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           fs-extra's copy: its entry is below), and the steps of src/node_file.cc
           in Rust (crates/ep9_rt/src/node/fs/cp.rs, ops.rs).
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, buffer/class.rs,
-          buffer/methods.rs, lib/fs.js, string_decoder.rs, crypto.rs, lib/module*.js, lib/url.js,
+          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, lib/module*.js, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each

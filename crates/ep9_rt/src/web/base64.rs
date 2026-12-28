@@ -53,10 +53,27 @@ pub(crate) enum Bad {
     Remainder,
 }
 
+/// The names and the functions of the module.
+const FUNCTIONS: [(&str, HostFn); 2] = [("atob", host_atob), ("btoa", host_btoa)];
+
+/// `atob` and `btoa` for the exports of `node:buffer`: the functions of the global, or new ones where a
+/// program has changed the global before.
+pub(crate) fn functions<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<[Local<'s>; 2]> {
+    let mut found = [Local::undefined(); 2];
+    for ((name, f), to) in FUNCTIONS.into_iter().zip(&mut found) {
+        let g = cx.global();
+        let v = cx.get_own_property(g, name)?.and_then(|d| d.value);
+        *to = match v.filter(|v| cx.runs_host(*v, f)) {
+            Some(v) => v,
+            None => cx.new_builtin_closure(f, name, 1, k).into(),
+        };
+    }
+    Ok(found)
+}
+
 /// Defines `atob` and `btoa` on the global (the bootstrap; closure data `K`).
 pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    let table: [(&str, HostFn); 2] = [("atob", host_atob), ("btoa", host_btoa)];
-    for (name, f) in table {
+    for (name, f) in FUNCTIONS {
         let func = cx.new_builtin_closure(f, name, 1, k);
         let g = cx.global();
         cx.define_property_or_throw(
