@@ -124,8 +124,13 @@ impl Probe {
             events: libc::POLLOUT,
             revents: 0,
         };
-        // SAFETY: `entry` lives for the call, and its file is open. No wait.
-        let count = unsafe { libc::poll(&raw mut entry, 1, 0) };
+        let count = loop {
+            // SAFETY: `entry` lives for the call, and its file is open. No wait.
+            let count = unsafe { libc::poll(&raw mut entry, 1, 0) };
+            if count != -1 || Error::last_os_error().kind() != ErrorKind::Interrupted {
+                break count;
+            }
+        };
         count == 1 && entry.revents & (libc::POLLERR | libc::POLLHUP) != 0
     }
 }

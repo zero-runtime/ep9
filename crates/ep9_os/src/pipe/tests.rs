@@ -202,6 +202,26 @@ fn bytes_after_the_bell() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn a_probe() {
+    #[cfg(target_os = "macos")]
+    const CHILD: &str = "EP9_OS_PIPE_PROBE";
+    #[cfg(target_os = "macos")]
+    const DONE: i32 = 42;
+    #[cfg(target_os = "macos")]
+    {
+        // macOS has no atomic pipe2(O_CLOEXEC), so a sibling test's `std::process` child can
+        // inherit a pipe fd and keep it open. Isolate the pipe in a child process and signal
+        // completion via a distinct exit code so this parent opens no capture pipes or temp files.
+        if std::env::var_os(CHILD).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "pipe::tests::a_probe", "--nocapture"])
+                .stdout(Stdio::null())
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(DONE), "{status:?}");
+            return;
+        }
+    }
     let (child, mut writer, _reader) = sleeper();
     let probe = writer.probe();
     assert!(!writer.start(vec![b'x'; 5_000_000]).unwrap());
@@ -216,6 +236,10 @@ fn a_probe() {
     assert!(writer.finish(&Bell::new().unwrap()).is_err());
     drop(writer);
     assert!(!probe.ends());
+    #[cfg(target_os = "macos")]
+    if std::env::var_os(CHILD).is_some() {
+        std::process::exit(DONE);
+    }
 }
 
 /// The reader is gone: an error, and no signal ends this process.
