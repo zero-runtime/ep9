@@ -15,7 +15,7 @@
 //! | `termination_in_an_accessor` | a terminate request stops a loop in a getter and a loop of getters |
 //! | `the_stack_trace_of_an_accessor` | the names and the places are those of T0 |
 //!
-//! Every test body runs on a worker thread with a time guard of 120 s. Windows makes form N.
+//! Every test body runs on a worker thread with a time guard of 120 s.
 #![cfg(all(
     feature = "jit",
     any(unix, windows),
@@ -236,8 +236,8 @@ fn the_routine_answers_a_private_name() {
 
 #[test]
 fn the_frame_of_an_accessor_is_no_native_call() {
-    // Windows has form N only, and in a plain debug build the T0 handlers are native calls too.
-    if cfg!(windows) || cfg!(debug_assertions) {
+    // In a plain debug build the T0 handlers are native calls too.
+    if cfg!(debug_assertions) {
         return;
     }
     guarded(|| {
@@ -665,7 +665,7 @@ fn mega_the_stack_trace_and_the_native_stack() {
             false,
         );
         assert!(r.contains("reads") && r.contains("outer"), "{r}");
-        if cfg!(windows) || cfg!(debug_assertions) {
+        if cfg!(debug_assertions) {
             return;
         }
         let src = format!(

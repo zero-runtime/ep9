@@ -79,9 +79,12 @@ pub struct UnwindSpec {
     /// The UNWIND_INFO of the prolog.
     #[cfg(windows)]
     info: Vec<u8>,
-    /// The pads of the text ([`UnwindSpec::win64_with_pads`]), in text order.
+    /// The pads of the text ([`UnwindSpec::win64_with_ranges`]), in text order.
     #[cfg(windows)]
     pads: Vec<Range<u32>>,
+    /// The leaf routine ranges of the text ([`UnwindSpec::win64_with_ranges`]), in text order.
+    #[cfg(windows)]
+    leaves: Vec<Range<u32>>,
 }
 
 impl UnwindSpec {
@@ -107,6 +110,7 @@ impl UnwindSpec {
         UnwindSpec {
             info,
             pads: Vec::new(),
+            leaves: Vec::new(),
         }
     }
 
@@ -118,13 +122,33 @@ impl UnwindSpec {
     /// the whole frame holds. No return address of the text stands in front of a jump to a pad.
     #[cfg(windows)]
     pub unsafe fn win64_with_pads(info: Vec<u8>, pads: Vec<Range<u32>>) -> UnwindSpec {
-        UnwindSpec { info, pads }
+        UnwindSpec {
+            info,
+            pads,
+            leaves: Vec::new(),
+        }
+    }
+
+    /// [`UnwindSpec::win64_with_pads`] with `leaves`, leaf routine ranges excluded from the enclosing
+    /// function's `RUNTIME_FUNCTION` table so the Win64 leaf rule pops their return address first.
+    ///
+    /// # Safety
+    /// As [`UnwindSpec::win64_with_pads`], and each range in `leaves` contains only leaf routines
+    /// (return address at `[RSP]`, no frame of their own) with no return address standing before a
+    /// jump into a leaf range.
+    #[cfg(windows)]
+    pub unsafe fn win64_with_ranges(
+        info: Vec<u8>,
+        pads: Vec<Range<u32>>,
+        leaves: Vec<Range<u32>>,
+    ) -> UnwindSpec {
+        UnwindSpec { info, pads, leaves }
     }
 
     /// The most entries that [`UnwindSpec::table`] gives.
     #[cfg(windows)]
     fn most_entries(&self) -> usize {
-        1 + 2 * self.pads.len()
+        1 + 2 * self.pads.len() + self.leaves.len()
     }
 
     /// The function table of a text of `text_len` bytes at the offset `at` of its chunk, and the bytes for the
@@ -135,13 +159,19 @@ impl UnwindSpec {
         at: usize,
         text_len: usize,
     ) -> io::Result<(Vec<ep9_platform::unwind::win64::RuntimeFunction>, Vec<u8>)> {
-        ep9_platform::unwind::win64::function_table(at, text_len, &self.info, &self.pads)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the text is too large, or its pads are not in it",
-                )
-            })
+        ep9_platform::unwind::win64::function_table(
+            at,
+            text_len,
+            &self.info,
+            &self.pads,
+            &self.leaves,
+        )
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the text is too large, or its pads or leaves are not in it",
+            )
+        })
     }
 
     /// The bytes the object holds after its text: none on unix; on Windows the UNWIND_INFO,
@@ -150,7 +180,7 @@ impl UnwindSpec {
         #[cfg(windows)]
         {
             text_len.checked_next_multiple_of(4)?.checked_add(
-                ep9_platform::unwind::win64::data_len(&self.info, &self.pads),
+                ep9_platform::unwind::win64::data_len(&self.info, &self.pads, &self.leaves),
             )
         }
         #[cfg(not(windows))]

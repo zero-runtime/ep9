@@ -26,14 +26,11 @@ use ep9_bytecode::{
 use ep9_vm::{Dispatch, Feedback, Isolate};
 use t1::{HOST, Plan, isolate_of, layout, plan, seen, t0_isolate};
 
-/// The forms of this host: the dispatch and the code.
-fn forms() -> Vec<(Dispatch, Control)> {
-    let mut all = vec![(Dispatch::Match, Control::Nested)];
-    if cfg!(unix) {
-        all.push((Dispatch::Sibling, Control::Threaded));
-    }
-    all
-}
+/// The dispatch and the code of each form.
+const FORMS: [(Dispatch, Control); 2] = [
+    (Dispatch::Match, Control::Nested),
+    (Dispatch::Sibling, Control::Threaded),
+];
 
 fn compile(src: &str) -> VerifiedUnit {
     ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
@@ -153,7 +150,7 @@ fn assert_same(name: &str, src: &str, gc: bool, change: impl Fn(&mut Plan)) {
     let unit = compile(src);
     plan(None);
     let want = run(&mut t0_isolate(), &[&unit]);
-    for (dispatch, control) in forms() {
+    for (dispatch, control) in FORMS {
         for gc_stress in [false, true] {
             if gc_stress && !gc {
                 continue;
@@ -281,7 +278,7 @@ fn a_long_register_list_is_a_step() {
         let all: Vec<String> = (0..n).map(|k| format!("r{k} = a")).collect();
         format!("function* g(a) {{ let {}; yield 1; }}", all.join(", "))
     };
-    for (_, control) in forms() {
+    for (_, control) in FORMS {
         let (short, long) = (classes(&g(20), control), classes(&g(80), control));
         // `yield` has 2 suspends (the start and the `yield`) with their resumes.
         assert_eq!(long[1], short[1] + 4, "{control:?}: {short:?} {long:?}");
@@ -410,7 +407,7 @@ fn compare_probe(
     want: &Result<String, String>,
     name: &str,
 ) {
-    for (dispatch, control) in forms() {
+    for (dispatch, control) in FORMS {
         plan(Some(Plan {
             only: Some(1),
             control,
@@ -507,7 +504,7 @@ fn the_steps_run_in_t1_code() {
         "function* g() { let s = 1; for (;;) s += yield s; }
          g(); const it = g(); it.next(); it.next(8).value;",
     );
-    for (dispatch, control) in forms() {
+    for (dispatch, control) in FORMS {
         for tag_bits in [0, 2] {
             plan(Some(Plan {
                 tag_bits,

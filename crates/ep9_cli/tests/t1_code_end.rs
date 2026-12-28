@@ -1,6 +1,6 @@
 //! T1 code that ends (H38-Q4, `ep9_tier` `end.rs`) in programs with promises, proxies and `eval`: the
 //! T1 result equals the T0 result, and the code memory filled up and was given back in between. Form N
-//! (`Dispatch::Match`) and form T (`Dispatch::Sibling` on unix). The tests with a small cap are in
+//! (`Dispatch::Match`) and form T (`Dispatch::Sibling`). The tests with a small cap are in
 //! `ep9_tier` (`t1/tests/code_end.rs`).
 #![cfg(all(
     feature = "jit",

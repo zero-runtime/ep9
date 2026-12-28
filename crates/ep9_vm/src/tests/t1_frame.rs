@@ -37,7 +37,7 @@ use crate::error::FrameRef;
 use crate::frame::{HEADER, NULL, UNDEFINED, int32_bits, native_of, slot};
 use crate::interp::{BUDGET, Cx, EXIT_STUB};
 use crate::layout::{self, NativeCx, RtFn1};
-use crate::native::{form_ok, install_code_form};
+use crate::native::install_code_form;
 use crate::object::{function_context, function_info};
 use crate::profile::CALL_WINDOW;
 use crate::tests::{Asm, config, meta, unit};
@@ -197,9 +197,8 @@ pub(super) fn global(iso: &Isolate, name: &str) -> u64 {
 }
 
 /// An isolate with [`program`], a vector for each function, and a live frame of `caller` at the
-/// stack base; with `code`, form T code (a fake range) for [`CALLEES`]. `None` on a target with
-/// no form T.
-pub(super) fn setup(full: bool, code: bool) -> Option<(Isolate, *mut u64)> {
+/// stack base; with `code`, form T code (a fake range) for [`CALLEES`].
+pub(super) fn setup(full: bool, code: bool) -> (Isolate, *mut u64) {
     setup_with(full, code, None)
 }
 
@@ -208,7 +207,7 @@ fn setup_with(
     full: bool,
     code: bool,
     builtins: Option<&'static crate::BuiltinTable>,
-) -> Option<(Isolate, *mut u64)> {
+) -> (Isolate, *mut u64) {
     setup_in(Dispatch::DEFAULT, full, code, builtins)
 }
 
@@ -220,8 +219,7 @@ pub(super) fn setup_in(
     full: bool,
     code: bool,
     builtins: Option<&'static crate::BuiltinTable>,
-) -> Option<(Isolate, *mut u64)> {
-    form_ok(DispatchKind::Baseline, CodeForm::Threaded).ok()?;
+) -> (Isolate, *mut u64) {
     let c = IsolateConfig {
         feedback_threshold: 0,
         builtins,
@@ -282,7 +280,7 @@ pub(super) fn setup_in(
     // Published: a later script run of the test pushes its frames above it.
     cx.rt().stack().set_fp(fp);
     cx.budget = QUIET;
-    Some((iso, fp))
+    (iso, fp)
 }
 
 /// What a call can change, but the heap.
@@ -382,9 +380,7 @@ fn t1_frame_of_a_bound_function_is_the_frame_of_the_t0_push() {
 /// The body of the 2 tests above for callees with form T code (`code`) or in T0; `bound`: the callee
 /// is a bound function of it with no bound arguments, and the receivers are the bound `this`.
 fn frames_equal(code: bool, bound: bool) {
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let object = global(&iso, "O");
     let name = iso.with_cx(|cx| cx.new_string("a string").map(|s| s.bits()));
     let string = name.unwrap();
@@ -502,9 +498,7 @@ fn t1_frame_a_made_frame_is_the_frame_of_the_t0_push() {
 /// The frame that entry 23 makes with all its words, against entry 22 alone: bound functions with bound
 /// arguments, over callees with form T code (`code`) or in T0.
 fn made_frames_equal(code: bool) {
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let object = global(&iso, "O");
     let sites = sites(fp);
     let (mut made, mut left) = (0, 0);
@@ -610,9 +604,7 @@ fn made_frames_equal(code: bool) {
 #[test]
 fn t1_frame_a_result_0_changes_nothing() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         // A function of another realm with form T code, and a bound function.
         let f = global(&iso, "s1");
         let cx = &mut iso.cx;
@@ -764,9 +756,7 @@ static NO_MARK: crate::BuiltinTable =
 #[test]
 fn t1_frame_a_forwarder_with_no_mark_is_left_to_entry_22() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup_with(false, true, Some(&NO_MARK)) else {
-            return;
-        };
+        let (mut iso, fp) = setup_with(false, true, Some(&NO_MARK));
         let [fcall, cold, t1, object] = ["fcall", "cold", "t1", "O"].map(|n| global(&iso, n));
         let sites = sites(fp);
         // Its first run records it as the one of its realm.
@@ -804,9 +794,7 @@ static CONSTRUCT_MARK: crate::BuiltinTable =
 #[test]
 fn t1_frame_reflect_construct_is_left_to_entry_22() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup_with(false, true, Some(&CONSTRUCT_MARK)) else {
-            return;
-        };
+        let (mut iso, fp) = setup_with(false, true, Some(&CONSTRUCT_MARK));
         let [marked, plain, object] = ["hid", "mark", "O"].map(|n| global(&iso, n));
         for s in sites(fp) {
             let cx = &mut iso.cx;
@@ -831,9 +819,7 @@ fn t1_frame_reflect_construct_is_left_to_entry_22() {
 #[test]
 fn t1_frame_the_switch_leaves_these_calls_to_entry_22() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         iso.register_host_function("charCodeAt", 1, crate::abi::strings::char_code_at);
         let [host, leaf, f] = ["host", "charCodeAt", "t1"].map(|name| global(&iso, name));
         let bound = crate::bound::new_bound_function(&mut iso.cx, f, UNDEFINED, &[NULL]).unwrap();
@@ -896,9 +882,7 @@ pub(super) fn call_count(fp: *mut u64, off: u32) -> i32 {
 #[test]
 fn t1_frame_the_unit_and_the_window_are_those_of_t0() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(true, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(true, true);
         let f = global(&iso, "t2");
         let s = sites(fp)
             .into_iter()
@@ -947,9 +931,7 @@ fn t1_frame_the_unit_and_the_window_are_those_of_t0() {
 #[test]
 fn t1_frame_the_count_of_a_callee_with_no_vector() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         let cold = global(&iso, "cold");
         let fi = function_info(cold);
         assert!(fi.feedback.get().is_null());
@@ -1130,9 +1112,7 @@ fn t1_frame_a_host_method_is_the_t0_call() {
     }
     guarded_for(60, || {
         for full in [false, true] {
-            let Some((mut iso, fp)) = setup(full, false) else {
-                return;
-            };
+            let (mut iso, fp) = setup(full, false);
             iso.register_host_function("last", 2, last);
             iso.register_host_function("thrower", 0, thrower);
             let receivers = [
@@ -1235,9 +1215,7 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
         ("next", |_| UNDEFINED, None, false),
     ];
     guarded_for(60, move || {
-        let Some((mut iso, fp)) = setup(false, false) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, false);
         let hits = || crate::call::LEAF_HITS.with(|h| h.replace(0));
         let mut runs = [0; 2];
         iso.register_host_function("charCodeAt", 1, crate::abi::strings::char_code_at);
@@ -1365,9 +1343,7 @@ fn t1_frame_the_short_ways_of_the_t0_path_are_its_general_way() {
 /// (`code`) or in T0, and bound functions of them, of a host function, of a bound function, of a class.
 fn short_ways_equal(code: bool) {
     use crate::interp::slow;
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let object = global(&iso, "O");
     let host = global(&iso, "host");
     let mut callees: Vec<(String, u64, bool)> = Vec::new();
@@ -1581,9 +1557,7 @@ fn t1_frame_the_reason_of_a_sample_names_the_caller() {
     use crate::tier::HotReason::{CallPoll, DispatchCall};
     use crate::tier::{callee_reason, caller_reason};
     guarded_for(60, || {
-        let Some((iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (iso, fp) = setup(false, true);
         let info = |name: &str| function_info(global(&iso, name));
         let (code, cold, caller) = (info("s0"), info("cold"), info("caller"));
         // `caller` runs in T0 and calls a function with code, one without, and itself.
@@ -1647,9 +1621,7 @@ fn t1_frame_a_cold_step_sees_the_return_pc_of_its_form() {
         int32_bits(7)
     }
     guarded_for(60, move || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         let bytecode = function_info(global(&iso, "caller")).code;
         for (name, own) in [("s0", true), ("cold", false)] {
             let f = push_above(&iso, fp, name, bytecode);
@@ -1723,9 +1695,7 @@ fn t1_frame_a_construct_is_the_2_frames_of_the_t0_push() {
 }
 
 fn construct_frames_equal(code: bool) {
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let sites = construct_sites(fp);
     assert_eq!(sites.len(), 4);
     let mut cases = 0;
@@ -1817,9 +1787,7 @@ fn construct_frames_equal(code: bool) {
 #[test]
 fn t1_frame_a_construct_that_t0_must_make_changes_nothing() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         let (f, host, class) = (global(&iso, "s1"), global(&iso, "host"), global(&iso, "C"));
         // The same function of another realm, with form T code, a vector and a first shape.
         let other = iso.with_cx(|cx| {
@@ -1893,9 +1861,7 @@ fn t1_frame_a_construct_that_t0_must_make_changes_nothing() {
 fn t1_frame_a_construct_of_a_function_with_a_new_parent() {
     for table in [false, true] {
         guarded_for(60, move || {
-            let Some((mut iso, fp)) = setup(false, true) else {
-                return;
-            };
+            let (mut iso, fp) = setup(false, true);
             let (f, object) = (global(&iso, "s2"), global(&iso, "O"));
             crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
             // As `Object.setPrototypeOf(f, O)`.

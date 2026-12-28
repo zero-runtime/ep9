@@ -13,11 +13,10 @@
 //! `--features ep9_vm/tier-stats`. In every other build they also pass when each call takes the
 //! way through `call_push`.
 //!
-//! Every test body runs on a worker thread with a time guard of 120 s. Windows makes form N, which
-//! has no such call.
+//! Every test body runs on a worker thread with a time guard of 120 s.
 #![cfg(all(
     feature = "jit",
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 

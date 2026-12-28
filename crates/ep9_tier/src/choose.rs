@@ -298,7 +298,7 @@ fn gain_from(f: FunctionRef<'_>, control: Control, bound: i64) -> Option<i64> {
     let text = ran(&blocks);
     let polls = blocks.iter().map(|b| b.polls).fold(0, u32::saturating_add);
     // Not in form N. Each call goes through Rust there, the one of the function and the ones on its way out,
-    // and that costs more than some passes win. On Windows a tokenizer with object literals took 46% to 56%
+    // and that costs more than some passes win. A tokenizer with object literals took 46% to 56% (on Windows)
     // more time than T0, and cursors whose loop goes back 1 or 2 times in a call 4% to 36%.
     if control == Control::Nested || !loops_run(polls, hotness) {
         return Some(text);
@@ -1036,7 +1036,7 @@ mod tests {
                                    { d: 1, v: 1 }, { e: 1, v: 1 }, { f: 1, v: 1 }, { g: 1, v: 1 }];";
 
     /// The samples of `src` under the sampled tier with code of the form `control`, but the
-    /// vector samples. Its result is the one of T0. `None`: this host has no form T.
+    /// vector samples. Its result is the one of T0. Always `Some`: each host has both forms.
     fn samples(control: Control, src: &str) -> Option<Vec<Sample>> {
         samples_of_turns(control, src, &[])?.pop()
     }
@@ -1050,9 +1050,6 @@ mod tests {
             Control::Nested => (Dispatch::Match, &NESTED),
             Control::Threaded => (Dispatch::DEFAULT, &THREADED),
         };
-        if cfg!(windows) && control == Control::Threaded {
-            return None;
-        }
         crate::permit::grant_for_tests();
         let src = src.to_owned();
         let (tx, rx) = std::sync::mpsc::channel();

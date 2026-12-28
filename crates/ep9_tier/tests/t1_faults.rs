@@ -14,7 +14,7 @@
 //! Every test body runs on a worker thread with a time guard of 120 s.
 #![cfg(all(
     feature = "jit",
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 

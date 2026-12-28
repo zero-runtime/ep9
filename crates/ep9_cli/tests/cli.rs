@@ -857,11 +857,11 @@ fn tier_samples_the_callee_of_each_call_form() {
 /// A JS call from T1 code to T1 code takes the direct path in `ep9 --tier=baseline`: a deep
 /// recursion of a function with T1 code gives the output of the run with no flag. The stack of
 /// 8 MiB holds no native frame per JS call at this depth. Release only (a debug build runs the
-/// match loop, so the code has form N); not Windows (form N there).
+/// match loop, so the code has form N).
 #[cfg(all(
     feature = "jit",
     not(debug_assertions),
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[test]
@@ -887,11 +887,11 @@ fn tier_baseline_depth_is_the_t0_depth() {
 
 /// `f.call` and `f.apply` in T1 code count as direct calls of `f` at both of its samples: the call that
 /// takes the last unit, and the poll at a call of its own. So a small `f` gets its code, as with a plain
-/// call, and then the function that it calls. Release only, not Windows: as above.
+/// call, and then the function that it calls. Release only: as above.
 #[cfg(all(
     feature = "jit",
     not(debug_assertions),
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[test]
@@ -915,11 +915,11 @@ fn tier_counts_a_forwarded_call_as_a_direct_one() {
 
 /// A builtin that T1 code runs in place through `f.call`, `f.apply` or a bound function may allocate. The GC
 /// must see the frame that makes the call, although nothing in this frame allocated before: only its registers
-/// hold `q`. Release only, not Windows: as above.
+/// hold `q`. Release only: as above.
 #[cfg(all(
     feature = "jit",
     not(debug_assertions),
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[test]

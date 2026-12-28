@@ -275,9 +275,7 @@ fn t1_site_is_the_frame_of_the_t0_push() {
 
 /// The body of the test above for callees with form T code (`code`) or in T0.
 fn frames_equal(code: bool) {
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let object = global(&iso, "O");
     let string = iso.with_cx(|cx| cx.new_string("a string").map(|s| s.bits()));
     let half = crate::Value::number(0.5).to_bits();
@@ -378,9 +376,7 @@ fn t1_site_every_other_call_is_the_one_of_entry_22() {
 }
 
 fn other_calls(realms: usize) {
-    let Some((mut iso, fp)) = setup_in(Dispatch::Match, false, true, None) else {
-        return;
-    };
+    let (mut iso, fp) = setup_in(Dispatch::Match, false, true, None);
     let [f, strict, object, host, class, cold] =
         ["s1", "t2", "O", "host", "C", "cold"].map(|n| global(&iso, n));
     let mut functions = vec![
@@ -457,9 +453,7 @@ fn t1_site_a_forwarded_call_is_the_one_of_entry_22() {
     guarded_for(60, || {
         for code in [true, false] {
             let host = Some(&super::t1_call::HOST);
-            let Some((mut iso, fp)) = setup_in(Dispatch::Match, false, code, host) else {
-                return;
-            };
+            let (mut iso, fp) = setup_in(Dispatch::Match, false, code, host);
             let [fcall, fapply, object, hid, class, cold] =
                 ["fcall", "fapply", "O", "hid", "C", "cold"].map(|n| global(&iso, n));
             let number = int32_bits(7);
@@ -639,9 +633,7 @@ fn bound_frame_is(
 fn t1_site_the_list_of_apply_goes_into_the_frame() {
     guarded_for(60, || {
         let host = Some(&super::t1_call::HOST);
-        let Some((mut iso, fp)) = setup_in(Dispatch::Match, false, true, host) else {
-            return;
-        };
+        let (mut iso, fp) = setup_in(Dispatch::Match, false, true, host);
         let [fapply, object, hid, sloppy, strict] =
             ["fapply", "O", "hid", "s1", "t3"].map(|n| global(&iso, n));
         iso.cx.feedback_threshold = u32::MAX;
@@ -723,9 +715,7 @@ fn t1_site_the_list_of_apply_goes_into_the_frame() {
 fn t1_site_a_bound_builtin_is_the_one_of_entry_22() {
     guarded_for(60, || {
         let host = Some(&super::t1_call::HOST);
-        let Some((mut iso, fp)) = setup_in(Dispatch::Match, false, true, host) else {
-            return;
-        };
+        let (mut iso, fp) = setup_in(Dispatch::Match, false, true, host);
         let [fcall, fapply, object, hid, sloppy, strict, class, cold] =
             ["fcall", "fapply", "O", "hid", "s1", "t2", "C", "cold"].map(|n| global(&iso, n));
         iso.cx.feedback_threshold = u32::MAX;
@@ -807,9 +797,7 @@ fn t1_site_a_bound_builtin_is_the_one_of_entry_22() {
 #[test]
 fn t1_site_the_unit_and_the_window_are_those_of_t0() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(true, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(true, true);
         let edge = BUDGET - CALL_WINDOW;
         let f = global(&iso, "t2");
         let bind = |iso: &mut Isolate, args: &[u64]| {
@@ -878,9 +866,7 @@ fn t1_site_the_unit_and_the_window_are_those_of_t0() {
 #[test]
 fn t1_site_a_second_realm_brings_its_test() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup_in(Dispatch::Match, false, true, None) else {
-            return;
-        };
+        let (mut iso, fp) = setup_in(Dispatch::Match, false, true, None);
         let one = crate::t1_call::call_site as *const () as usize;
         let more = crate::t1_call::call_site_realms as *const () as usize;
         assert_eq!(table_word(&iso.cx), one);
@@ -931,9 +917,7 @@ fn t1_site_a_second_realm_brings_its_test() {
 #[test]
 fn t1_site_the_push_word_follows_the_slot() {
     guarded_for(60, || {
-        let Some((iso, fp)) = setup(false, false) else {
-            return;
-        };
+        let (iso, fp) = setup(false, false);
         let check = |name: &str, want: Option<u32>, what: &str| {
             let fi = function_info(global(&iso, name));
             assert_eq!(fi.push.get(), fi.push_now(), "{name}: {what}");
@@ -1097,4 +1081,141 @@ fn t1_site_the_unwinder_of_windows_knows_the_entries() {
     for (at, below) in [(4, 32), (6, 24), (8, 16), (10, 8), (11, 0)] {
         check("leave_site", framed(leave + end + at, below));
     }
+
+    // Pure leaf stubs (`call_site`, `bound_site`, `call_site_realms`): never move RSP, even with
+    // `tier-stats` enabled, so the Win64 leaf rule unwinds every instruction back to the site.
+    // All three end with `jmp {placed}; jmp {other}`.
+    let leaf_at = |rip| FrameRegisters {
+        rip,
+        rsp: top,
+        rbp,
+        r13,
+        r14,
+        r15,
+    };
+    let jmp_to = |base: usize, code: &[u8], i: usize, target: usize| -> Option<usize> {
+        if code.get(i) == Some(&0xe9) && i + 5 <= code.len() {
+            let rel = i32::from_le_bytes(code[i + 1..i + 5].try_into().unwrap());
+            if base.wrapping_add(i + 5).wrapping_add_signed(rel as isize) == target {
+                return Some(i + 5);
+            }
+        }
+        if code.get(i) == Some(&0xeb) && i + 2 <= code.len() {
+            let rel = code[i + 1] as i8;
+            if base.wrapping_add(i + 2).wrapping_add_signed(rel as isize) == target {
+                return Some(i + 2);
+            }
+        }
+        None
+    };
+    // `test r10b, 2; jne 41f; add r11, DIRECT_ENTRY; ret` (note `0xc3` is also the ModRM byte of
+    // `add r11, imm8`, so match the whole 11-byte sequence).
+    #[rustfmt::skip]
+    let direct_ret = [
+        0x41, 0xf6, 0xc2, 0x02,
+        0x75, 0x05,
+        0x49, 0x83, 0xc3, crate::layout::DIRECT_ENTRY as u8,
+        0xc3,
+    ];
+    for (name, addr) in crate::t1_call::leaf_stubs() {
+        let max_len = if name == "call_site_realms" { 160 } else { 640 };
+        let code = bytes(addr, max_len);
+        let end = (0..code.len())
+            .find_map(|i| {
+                let mid = jmp_to(addr, code, i, placed)?;
+                jmp_to(addr, code, mid, other)
+            })
+            .unwrap_or_else(|| panic!("{name}: no trailing `jmp placed_site; jmp other_site`"));
+        if name != "call_site_realms" {
+            let ret_seq = code[..end]
+                .windows(direct_ret.len())
+                .position(|w| w == direct_ret)
+                .unwrap_or_else(|| panic!("{name}: no direct return sequence"));
+            // Followed by `41: mov r10, r11` (3 bytes), `lea r11, [rip + leave_site]` (7 bytes),
+            // and `ret` (`0xc3`, 1 byte).
+            assert_eq!(
+                code[ret_seq + 14..ret_seq + 17],
+                [0x4c, 0x8d, 0x1d],
+                "{name}: expected `lea r11, [rip + leave_site]`"
+            );
+            assert_eq!(code[ret_seq + 21], 0xc3, "{name}: expected T0 ret");
+            #[cfg(feature = "tier-stats")]
+            {
+                let test_t0 = [0x41, 0xf6, 0xc2, 0x02];
+                let stats_test = code[..ret_seq]
+                    .windows(4)
+                    .position(|w| w == test_t0)
+                    .unwrap_or_else(|| {
+                        panic!("{name}: no tier-stats `test r10b, 2` before direct ret")
+                    });
+                assert!(
+                    code[stats_test..ret_seq].contains(&0xf0),
+                    "{name}: expected inline `lock add` for tier-stats before direct ret"
+                );
+            }
+        }
+        for off in 0..end {
+            check(name, leaf_at(addr + off));
+        }
+    }
+}
+
+/// With `tier-stats`, the inline atomic counter in `call_site` and `bound_site` counts both
+/// Direct (form T) and T0 fast pushes without moving RSP.
+#[cfg(feature = "tier-stats")]
+#[test]
+fn t1_site_tier_stats_counts_fast_pushes() {
+    guarded_for(60, || {
+        let (mut iso, fp) = setup(false, false);
+        let direct_fn = global(&iso, "s1");
+        let direct_fi = function_info(direct_fn);
+        let at = core::ptr::from_ref(&TEXT[1]).addr();
+        // SAFETY: `s1` is never jumped into here; `site` only returns its target address.
+        unsafe {
+            install_code_form(
+                &iso.rt,
+                direct_fi,
+                DispatchKind::Baseline,
+                CodeForm::Threaded,
+                at..at + 1,
+            )
+        }
+        .unwrap();
+        let t0_fn = global(&iso, "t1");
+        let bound_direct =
+            crate::bound::new_bound_function(&mut iso.cx, direct_fn, NULL, &[]).unwrap();
+        let bound_t0 = crate::bound::new_bound_function(&mut iso.cx, t0_fn, NULL, &[]).unwrap();
+        let s = sites(fp)
+            .into_iter()
+            .find(|s| s.args.len() == 1)
+            .expect("a 1-arg call site");
+        for (callee, idx, label) in [
+            (
+                direct_fn,
+                crate::native::CallFrame::Direct as usize,
+                "call_site Direct",
+            ),
+            (t0_fn, crate::native::CallFrame::T0 as usize, "call_site T0"),
+            (
+                bound_direct,
+                crate::native::CallFrame::Direct as usize,
+                "bound_site Direct",
+            ),
+            (
+                bound_t0,
+                crate::native::CallFrame::T0 as usize,
+                "bound_site T0",
+            ),
+        ] {
+            let before = crate::native::call_frame_counts()[idx];
+            prepare(&mut iso.cx, fp, &s, callee, UNDEFINED, QUIET);
+            let (_, fast) = site(&mut iso.cx, fp, &s);
+            assert!(fast, "{label}: expected assembly fast path");
+            let after = crate::native::call_frame_counts()[idx];
+            assert!(
+                after > before,
+                "{label}: count did not increment ({before} -> {after})"
+            );
+        }
+    });
 }

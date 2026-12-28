@@ -48,6 +48,23 @@ fn pads(t: &Translation) -> Vec<Range<usize>> {
     t.unwind.iter().filter_map(row).collect()
 }
 
+/// The leaf routine ranges of the text.
+fn leaves(t: &Translation) -> Vec<Range<usize>> {
+    let row = |r: &UnwindRow| match *r {
+        UnwindRow::Leaf { at, end } => Some(at as usize..end as usize),
+        _ => None,
+    };
+    t.unwind.iter().filter_map(row).collect()
+}
+
+/// All ranges excluded from the enclosing function's primary/chained entries (pads and leaves).
+fn excluded(t: &Translation) -> Vec<Range<usize>> {
+    let mut out = pads(t);
+    out.extend(leaves(t));
+    out.sort_by_key(|r| r.start);
+    out
+}
+
 /// endbr64 (form T); push rbp; mov rbp, rsp; push r13, r14, r15; sub rsp, 8.
 const RECORD: [u8; 18] = [
     0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83,
@@ -165,6 +182,7 @@ const LEAVE: [u8; 14] = [
 fn each_leave_is_an_epilogue() {
     each_text(Control::Threaded, |what, t, text| {
         let pads = pads(t);
+        let excl = excluded(t);
         let ends: Vec<usize> = t
             .unwind
             .iter()
@@ -183,7 +201,7 @@ fn each_leave_is_an_epilogue() {
             // Each place of it, but on Linux and macOS, where the jump is no end of a function.
             for from in [0, 4, 6, 8, 10, 11] {
                 let at = end - LEAVE.len() + from;
-                assert_eq!(ends_here(text, &pads, at), cfg!(windows), "{what}: {at}");
+                assert_eq!(ends_here(text, &excl, at), cfg!(windows), "{what}: {at}");
             }
         }
         // No other wide jump: it would say that the record is gone.
@@ -203,7 +221,7 @@ fn no_return_address_looks_like_an_epilogue() {
     for control in [Control::Nested, Control::Threaded] {
         let mut calls = 0;
         each_text(control, |what, t, text| {
-            let pads = pads(t);
+            let excl = excluded(t);
             for c in &t.calls {
                 let ret = c.ret as usize;
                 // `call r11`, or the call of entry 26: `call qword ptr [r15 + disp32]`.
@@ -213,12 +231,46 @@ fn no_return_address_looks_like_an_epilogue() {
                     "{what}: a call"
                 );
                 assert!(ret < text.len(), "{what}: a call at the end of the text");
-                assert!(!ends_here(text, &pads, ret), "{what} {control:?}: {ret}");
-                assert!(!pads.iter().any(|p| p.contains(&ret)), "{what}: {ret}");
+                assert!(!ends_here(text, &excl, ret), "{what} {control:?}: {ret}");
+                assert!(!excl.iter().any(|p| p.contains(&ret)), "{what}: {ret}");
                 calls += 1;
             }
         });
         assert!(calls > 1000, "{calls}");
+    }
+}
+
+#[test]
+fn each_shared_routine_range_is_a_leaf_row() {
+    for control in [Control::Nested, Control::Threaded] {
+        let mut with_leaf = 0;
+        let prolog = if control == Control::Threaded { 18 } else { 14 };
+        each_text(control, |what, t, text| {
+            let start = t.share.routines[0] as usize;
+            let end = t.share.generator_routines[1] as usize;
+            assert_eq!(t.share.routines[1], t.share.generator_routines[0], "{what}");
+            let ls = leaves(t);
+            if start == end {
+                assert!(ls.is_empty(), "{what}: {ls:?}");
+                return;
+            }
+            assert_eq!(ls.len(), 1, "{what}: {ls:?}");
+            assert_eq!(ls[0], start..end, "{what}");
+            assert!(start >= prolog && end <= text.len(), "{what}: {ls:?}");
+            assert!(
+                pads(t).iter().all(|p| p.end <= start || p.start >= end),
+                "{what}: pad overlaps leaf"
+            );
+            assert!(
+                !t.calls
+                    .iter()
+                    .any(|c| (start..end).contains(&(c.ret as usize))),
+                "{what}: table call inside leaf"
+            );
+            assert_eq!(text[end - 1], 0xc3, "{what}: leaf ends in ret");
+            with_leaf += 1;
+        });
+        assert!(with_leaf > 5, "{control:?}: {with_leaf}");
     }
 }
 

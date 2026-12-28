@@ -30,7 +30,7 @@ use crate::error::FrameRef;
 use crate::frame::UNDEFINED;
 use crate::interp::{BUDGET, Cx, dsl};
 use crate::layout::{self, NativeCx, RtFn0, RtFn1};
-use crate::native::{call_generic, form_ok, install_code_form, step_generic, uninstall_code};
+use crate::native::{call_generic, install_code_form, step_generic, uninstall_code};
 use crate::tests::{Asm, config, meta, unit_with_scopes};
 use crate::tier::{self, CodeForm, Family};
 use crate::unit::FunctionInfo;
@@ -921,9 +921,8 @@ fn t1_lean_steps_give_the_t0_results_and_facts() {
                 ran(&steps, op, &[0, 1]);
             }
             ran(&steps, Opcode::ModSmi, &[0]);
-            // The form T code runs only where a T0 push enters it (D4), and not on Windows.
-            if d == Dispatch::Match || form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_err()
-            {
+            // The form T code runs only where a T0 push enters it (D4).
+            if d == Dispatch::Match {
                 continue;
             }
             let threaded = |s| guarded(d, fb, Who::T1(CodeForm::Threaded, s));
@@ -1030,9 +1029,6 @@ fn t1_lean_a_keyed_hit_records_above_the_window_floor() {
 
 #[test]
 fn t1_lean_calls_on_a_full_stack_throw() {
-    if form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_err() {
-        return;
-    }
     let r = guarded_for(30, || {
         // Only a threaded dispatch runs form T code.
         let mut iso = crate::tests::isolate(config(Dispatch::Sibling, false));

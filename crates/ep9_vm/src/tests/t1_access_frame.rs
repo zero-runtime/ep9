@@ -25,7 +25,7 @@ use crate::error::FrameRef;
 use crate::frame::{HOLE, UNDEFINED, VmStack, int32_bits, native_of, slot};
 use crate::interp::{Cx, EXIT_STUB};
 use crate::layout::{self, NativeCx, RtFn1, RtFn3};
-use crate::native::{form_ok, install_code_form};
+use crate::native::install_code_form;
 use crate::object::{function_context, function_info};
 use crate::tier::{CodeForm, TierHooks, TierStart};
 use crate::{
@@ -108,14 +108,12 @@ struct Site {
     fresh: [u64; 2],
 }
 
-/// An isolate with [`program`] and a live frame of `caller`, and its 3 accesses. `None` on a target with no
-/// form T.
-fn setup() -> Option<(Isolate, *mut u64, Vec<Site>)> {
+/// An isolate with [`program`] and a live frame of `caller`, and its 3 accesses.
+fn setup() -> (Isolate, *mut u64, Vec<Site>) {
     setup_with(ExecOptions::jitless())
 }
 
-fn setup_with(exec: ExecOptions) -> Option<(Isolate, *mut u64, Vec<Site>)> {
-    form_ok(DispatchKind::Baseline, CodeForm::Threaded).ok()?;
+fn setup_with(exec: ExecOptions) -> (Isolate, *mut u64, Vec<Site>) {
     let c = IsolateConfig {
         feedback_threshold: 0,
         ..config(Dispatch::DEFAULT, false)
@@ -172,7 +170,7 @@ fn setup_with(exec: ExecOptions) -> Option<(Isolate, *mut u64, Vec<Site>)> {
         })
         .collect::<Vec<_>>();
     assert_eq!(sites.len(), 3);
-    Some((iso, fp, sites))
+    (iso, fp, sites)
 }
 
 /// Gives the bytecode function `f` form T code: a fake range.
@@ -305,9 +303,7 @@ fn t1_access_frame_is_the_frame_of_entry_24() {
 }
 
 fn frames_equal(code: bool) {
-    let Some((mut iso, fp, sites)) = setup() else {
-        return;
-    };
+    let (mut iso, fp, sites) = setup();
     // The cases first, while the accessors run in T0. (No GC comes before their use.)
     let mut cases = Vec::new();
     for (i, (name, ..)) in ACCESSORS.into_iter().enumerate() {
@@ -402,9 +398,7 @@ fn outcome(cx: &Cx, fp: *mut u64, r: u64) -> (u64, u64, i64, usize, usize) {
 #[test]
 fn t1_access_frame_leaves_the_rest_to_entry_24() {
     guarded_for(60, || {
-        let Some((mut iso, fp, sites)) = setup() else {
-            return;
-        };
+        let (mut iso, fp, sites) = setup();
         let other = iso
             .with_cx(|cx| {
                 let b = cx.create_realm()?;
@@ -523,9 +517,7 @@ fn t1_access_frame_samples_the_last_unit() {
             return;
         }
         let exec = ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled);
-        let Some((mut iso, fp, sites)) = setup_with(exec) else {
-            return;
-        };
+        let (mut iso, fp, sites) = setup_with(exec);
         let o = object(&mut iso, "o", "t0", "t1", false);
         let words = sites.iter().map(|s| record(&mut iso, fp, s, o));
         let words = words.collect::<Vec<_>>();
@@ -564,9 +556,7 @@ fn t1_access_frame_samples_the_last_unit() {
 #[test]
 fn t1_access_frame_wraps_a_primitive_receiver() {
     guarded_for(60, || {
-        let Some((mut iso, fp, sites)) = setup() else {
-            return;
-        };
+        let (mut iso, fp, sites) = setup();
         // The accessors return their receiver.
         for (get, set, strict) in [("s0", "s1", false), ("t0", "t1", true)] {
             let text = iso
@@ -619,9 +609,7 @@ fn t1_access_frame_wraps_a_primitive_receiver() {
 #[test]
 fn t1_access_frame_gives_no_getter_of_a_string_to_a_symbol() {
     guarded_for(60, || {
-        let Some((mut iso, fp, sites)) = setup() else {
-            return;
-        };
+        let (mut iso, fp, sites) = setup();
         let [text, symbol, big] = iso
             .with_cx(|cx| {
                 let g = cx.global();
@@ -672,9 +660,7 @@ fn t1_access_frame_gives_no_getter_of_a_string_to_a_symbol() {
 #[test]
 fn t1_access_frame_takes_no_case_that_is_over() {
     guarded_for(60, || {
-        let Some((mut iso, fp, sites)) = setup() else {
-            return;
-        };
+        let (mut iso, fp, sites) = setup();
         for s in &sites {
             let o = object(&mut iso, "o", "t0", "t1", false);
             let h = case_in(record(&mut iso, fp, s, o), o);
@@ -706,9 +692,7 @@ fn t1_access_frame_takes_no_case_that_is_over() {
 #[test]
 fn t1_access_frame_and_a_megamorphic_site_find_one_getter() {
     guarded_for(60, || {
-        let Some((mut iso, fp, sites)) = setup() else {
-            return;
-        };
+        let (mut iso, fp, sites) = setup();
         let mega = [HOLE, crate::ic::MEGA];
         for s in sites.iter().filter(|s| !is_store(s)) {
             let o = object(&mut iso, "o", "t0", "t1", false);
@@ -764,9 +748,7 @@ fn t1_access_frame_and_a_megamorphic_site_find_one_getter() {
 #[test]
 fn t1_access_frame_reads_a_field_with_no_call() {
     guarded_for(60, || {
-        let Some((mut iso, fp, sites)) = setup() else {
-            return;
-        };
+        let (mut iso, fp, sites) = setup();
         let o = object(&mut iso, "o", "field", "t1", false);
         for s in sites.iter().filter(|s| !is_store(s)) {
             let h = case_in(record(&mut iso, fp, s, o), o);

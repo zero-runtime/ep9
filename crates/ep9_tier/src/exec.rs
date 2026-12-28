@@ -12,7 +12,7 @@
 //!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
 //!   --tier=baseline   (t1)          -> .tier_hooks(SAMPLED or SAMPLED_T, TierStart::Sampled)
 //!   --force-tier=baseline (force)   -> .tier_hooks(FORCED or FORCED_T, TierStart::FirstEntry)
-//!                                      (the _T tables: form T code, for a threaded dispatch on unix)
+//!                                      (the _T tables: form T code, for a threaded dispatch)
 //! ```
 //!
 //! | Rule | Where |
@@ -74,7 +74,7 @@ pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'s
 
 /// [`exec_options`] for an isolate with the dispatch `dispatch` (its `IsolateConfig::dispatch`).
 /// The T1 code form follows it: form T (a JS call is a frame push and a jump) under a threaded
-/// dispatch on unix, else form N (a JS call nests a native frame). Another dispatch in the
+/// dispatch, else form N (a JS call nests a native frame). Another dispatch in the
 /// isolate than here is safe: form T code never runs under the match loop (T0 runs), and form N
 /// code runs under every dispatch.
 ///
@@ -442,19 +442,14 @@ mod tests {
                     Err("T1 needs the jit preset")
                 );
             }
-            // Equal by the table's address and the start: the form N tables for the match loop
-            // and on Windows, the form T tables for a threaded dispatch. On an Apple M1 the options
-            // have the far jumps too.
+            // Equal by the table's address and the start: the form N tables for the match loop,
+            // the form T tables for a threaded dispatch. On an Apple M1 the options have the far
+            // jumps too.
             let base = ExecOptions::jit().far_jumps(crate::far::jumps());
             use crate::t1::{FORCED, FORCED_T, SAMPLED, SAMPLED_T};
-            let threaded = if cfg!(windows) {
-                (&FORCED, &SAMPLED)
-            } else {
-                (&FORCED_T, &SAMPLED_T)
-            };
             for (dispatch, (f, s)) in [
                 (Dispatch::Match, (&FORCED, &SAMPLED)),
-                (Dispatch::Sibling, threaded),
+                (Dispatch::Sibling, (&FORCED_T, &SAMPLED_T)),
             ] {
                 assert_eq!(
                     exec_options_for(Preset::JIT, force, dispatch),

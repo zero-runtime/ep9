@@ -6,7 +6,7 @@
 //! | Tests | What they show |
 //! |---|---|
 //! | `t1_call_slot_*` | the form byte: offset 1, between kind (0) and entry (8); `install` writes form N, `install_form` the form it gets, `uninstall_code` gives form N |
-//! | `t1_call_install_*` | `InstallError::Form`: form T with an AOT kind, and any form T on Windows; a refusal changes no slot and no registry entry |
+//! | `t1_call_install_*` | `InstallError::Form`: form T with an AOT kind; a refusal changes no slot and no registry entry |
 //! | `t1_call_stub_*` | the stub bytes: 0xFD ENTER and 0xFB RESUME are no opcode, each threaded table has a handler for each, and a byte >= 0xFB is a stub (the walk rule) |
 //! | `t1_call_t0_*` | a form T callee (Rust code with the T0 handler ABI, below) gets the T0 result on every call shape (`Call*` with 0, 1, 2 and a list of arguments, `CallProperty*`, `CallAnyReceiver`, `CallWithSpread`, a forwarded `call` and `apply`, `new`, `new` with a spread, a throw caught in the T0 caller and one not caught); a threaded dispatch runs its code through the ENTER stub with a T0 push (no Rust entry), the match loop runs its bytecode (D4); with the human fast paths on and off, the forwards take the T0 path (a64 `call_fast`, x86-64 `forward_or_call`) and the `slow::call` forward |
 //! | `t1_call_class_constructor_*` | a call (not `new`) of a class constructor with a form T slot throws its TypeError on every call shape; its code never runs |
@@ -123,28 +123,26 @@ fn t1_call_slot_form_byte() {
         (Some(DispatchKind::Interp), 0)
     );
     let at = text_at(0);
-    if form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_ok() {
-        // SAFETY: no call of `f` runs while the fake range is installed.
-        let e = unsafe {
-            install_code_form(
-                &iso.rt,
-                fi,
-                DispatchKind::Baseline,
-                CodeForm::Threaded,
-                at..at + 1,
-            )
-        }
-        .unwrap();
-        assert_eq!((e.kind, e.start), (DispatchKind::Baseline, at));
-        assert_eq!((fi.slot.kind_byte(), fi.slot.form()), (1, FORM_THREADED));
-        assert_eq!(fi.slot.entry(), at);
-        uninstall_code(&iso.rt, fi).unwrap();
-        assert_eq!(
-            (fi.slot.kind(), fi.slot.form()),
-            (Some(DispatchKind::Interp), 0)
-        );
-        assert_eq!(fi.slot.entry(), fi.code.addr());
+    // SAFETY: no call of `f` runs while the fake range is installed.
+    let e = unsafe {
+        install_code_form(
+            &iso.rt,
+            fi,
+            DispatchKind::Baseline,
+            CodeForm::Threaded,
+            at..at + 1,
+        )
     }
+    .unwrap();
+    assert_eq!((e.kind, e.start), (DispatchKind::Baseline, at));
+    assert_eq!((fi.slot.kind_byte(), fi.slot.form()), (1, FORM_THREADED));
+    assert_eq!(fi.slot.entry(), at);
+    uninstall_code(&iso.rt, fi).unwrap();
+    assert_eq!(
+        (fi.slot.kind(), fi.slot.form()),
+        (Some(DispatchKind::Interp), 0)
+    );
+    assert_eq!(fi.slot.entry(), fi.code.addr());
     // install_code is form N.
     // SAFETY: as above.
     unsafe { install_code(&iso.rt, fi, DispatchKind::Baseline, at..at + 1) }.unwrap();
@@ -157,14 +155,9 @@ fn t1_call_slot_form_byte() {
 fn t1_call_install_refuses_a_wrong_form() {
     use CodeForm::{Nested, Threaded};
     use DispatchKind::{AotBaseline, Baseline};
-    let threaded_baseline = if cfg!(windows) {
-        Err(InstallError::Form(Threaded))
-    } else {
-        Ok(())
-    };
     assert_eq!(form_ok(Baseline, Nested), Ok(()));
     assert_eq!(form_ok(AotBaseline, Nested), Ok(()));
-    assert_eq!(form_ok(Baseline, Threaded), threaded_baseline);
+    assert_eq!(form_ok(Baseline, Threaded), Ok(()));
     assert_eq!(
         form_ok(AotBaseline, Threaded),
         Err(InstallError::Form(Threaded))
@@ -174,22 +167,15 @@ fn t1_call_install_refuses_a_wrong_form() {
     let fi = info(&iso, "f");
     let n = iso.rt.registry.borrow().len();
     let at = text_at(1);
-    let refused: &[DispatchKind] = if cfg!(windows) {
-        &[Baseline, AotBaseline]
-    } else {
-        &[AotBaseline]
-    };
-    for &kind in refused {
-        // SAFETY: refused before anything changes; no call of `f` runs.
-        let r = unsafe { install_code_form(&iso.rt, fi, kind, Threaded, at..at + 1) };
-        assert_eq!(r, Err(InstallError::Form(Threaded)), "{kind:?}");
-        assert_eq!(
-            (fi.slot.kind(), fi.slot.form()),
-            (Some(DispatchKind::Interp), 0)
-        );
-        assert_eq!(fi.slot.entry(), fi.code.addr());
-        assert_eq!(iso.rt.registry.borrow().len(), n);
-    }
+    // SAFETY: refused before anything changes; no call of `f` runs.
+    let r = unsafe { install_code_form(&iso.rt, fi, AotBaseline, Threaded, at..at + 1) };
+    assert_eq!(r, Err(InstallError::Form(Threaded)));
+    assert_eq!(
+        (fi.slot.kind(), fi.slot.form()),
+        (Some(DispatchKind::Interp), 0)
+    );
+    assert_eq!(fi.slot.entry(), fi.code.addr());
+    assert_eq!(iso.rt.registry.borrow().len(), n);
     // The other refusals keep their order: a wrong kind is `Kind`, before the form.
     // SAFETY: refused before anything changes.
     let r = unsafe { install_code_form(&iso.rt, fi, DispatchKind::Opt, Nested, at..at + 1) };
@@ -1015,11 +1001,6 @@ fn rows(iso: &mut Isolate, callers: &[(&str, Shape, &str)]) -> Vec<Row> {
     out
 }
 
-/// True if this target runs form T code (not Windows: `native::form_ok`).
-fn form_t_here() -> bool {
-    form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_ok()
-}
-
 /// The T0 callers of `k`, `kt` and `K`: one per call shape.
 const T0_CALLERS: [(&str, Shape, &str); 17] = [
     ("u0", Shape::U0, "k"),
@@ -1043,9 +1024,6 @@ const T0_CALLERS: [(&str, Shape, &str); 17] = [
 
 #[test]
 fn t1_call_t0_enters_form_t_code() {
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         let mut t0 = isolate_with(Dispatch::Match, false, 0, &T0_CALLERS, false);
         let want = rows(&mut t0, &T0_CALLERS);
@@ -1098,9 +1076,6 @@ fn t1_call_t0_short_path_enters_form_t_code() {
     // aarch64: `call_short::threaded` pushes the frame for each `Call*` opcode, also for fewer
     // arguments than parameters (`u0`, `p0`). x86-64: the cold path does.
     use crate::interp::call_short::paths::{self, Paths};
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         let callers = &T0_CALLERS[..9];
         let mut t0 = isolate_with(Dispatch::Match, false, 0, callers, false);
@@ -1145,9 +1120,6 @@ fn t1_call_t0_forwards_form_t_code() {
     // Every one runs the form T code with a T0 push, and the results are those of T0.
     use crate::call::{FORWARDED_CALLS, T0_FORWARDED_CALLS};
     const ROUNDS: u32 = 40;
-    if !form_t_here() {
-        return;
-    }
     fn many(name: &str) -> FunctionCode {
         let mut a = Asm::new(meta(name, 1, 0, 0, 100));
         let n = a.b.parameter(0);
@@ -1233,9 +1205,6 @@ fn t1_call_t0_forwards_form_t_code() {
 /// vector yet has each call counted.
 #[test]
 fn t1_call_from_rust_by_a_callback_and_an_accessor() {
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         for &d in Dispatch::ALL {
             let threaded = d != Dispatch::Match;
@@ -1311,9 +1280,6 @@ fn t1_call_class_constructor_throws() {
         ("fwd", Shape::Fwd, "C"),
         ("apply", Shape::Apply, "C"),
     ];
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         let mut t0 = isolate_with(Dispatch::Match, false, 0, &CALLERS, false);
         let want = rows(&mut t0, &CALLERS);
@@ -1363,9 +1329,6 @@ fn t1_call_class_constructor_throws() {
 
 #[test]
 fn t1_call_from_rust_runs_form_t() {
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         let calls = |iso: &mut Isolate| {
             let mut out = vec![];
@@ -1410,9 +1373,6 @@ fn t1_call_marker_return_walk() {
     // return pc (a resume marker) as a form T caller would, then throws.
     const CALLERS: [(&str, Shape, &str); 2] =
         [("caught", Shape::Try, "kw"), ("uncaught", Shape::U1, "kw")];
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         let mut t0 = isolate_with(Dispatch::Match, false, 0, &CALLERS, false);
         let want = rows(&mut t0, &CALLERS);
@@ -1785,9 +1745,6 @@ fn callee(iso: &Isolate, kb: Value, name: &str) -> Value {
 
 #[test]
 fn t1_call_push_results() {
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         let (mut t0, kb0) = push_isolate(Dispatch::Match, false, false, false);
         let want: Vec<String> = PUSH_CALLEES
@@ -1883,9 +1840,6 @@ fn t1_call_push_results() {
 
 #[test]
 fn t1_call_push_records_and_polls() {
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         for &d in Dispatch::ALL {
             if d == Dispatch::Match {
@@ -1909,9 +1863,6 @@ fn t1_call_push_records_and_polls() {
 
 #[test]
 fn t1_call_push_offsets() {
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         let (mut iso, _) = push_isolate(Dispatch::Sibling, false, true, false);
         let k0 = iso.global_raw("k0").unwrap();
@@ -1947,9 +1898,6 @@ fn t1_call_push_errors_walk_on() {
     // pc1 (form T) passes a bad input to entry 22 (an internal error); its caller otry is T0
     // code with a handler around the call of pc1. The caller of a form T frame is a VM frame,
     // so the walk goes on to the handlers of otry (as for a JS throw in the call).
-    if !form_t_here() {
-        return;
-    }
     guarded(|| {
         let (mut iso, _) = push_isolate(Dispatch::Sibling, false, true, false);
         let k0 = iso.global_raw("k0").unwrap();

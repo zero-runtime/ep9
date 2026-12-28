@@ -38,7 +38,7 @@ mod t1;
 
 use ep9_baseline::Control;
 use ep9_vm::{Args, Cx, Dispatch, Feedback, Isolate, JsResult, Local};
-use t1::{Plan, control_here, isolate_of, plan, seen};
+use t1::{Plan, isolate_of, plan, seen};
 
 /// Runs `f` on a thread with a 512 MiB stack; fails the test if it has no result after `secs`
 /// seconds. A panic in the worker is the test's panic.
@@ -306,7 +306,7 @@ fn same_fact(control: Control, got: &str, want: &str) -> bool {
         (Some((g, n)), Some((w, m))) => g == w && n >= m,
         _ => false,
     };
-    got == want || more && control_here(control) == Control::Nested
+    got == want || more && control == Control::Nested
 }
 
 /// What a plan changes for a negative control.
@@ -575,7 +575,7 @@ fn the_shared_routine_is_what_runs() {
                     )
                     .0
                 };
-                let what = format!("{name} {:?}", control_here(control));
+                let what = format!("{name} {:?}", control);
                 assert_eq!(go(false), Ok(format!("{real},{real}")), "{what}");
                 assert_eq!(
                     go(true),
@@ -636,7 +636,7 @@ fn a_global_and_an_element_past_the_cap_take_the_routine() {
                         ..site_form(control, FORMS[2])
                     };
                     let mut iso = isolate_of(dispatch, Feedback::FULL, false);
-                    let what = format!("{body} {args} {:?} {slot_bias}", control_here(control));
+                    let what = format!("{body} {args} {control:?} {slot_bias}");
                     assert_eq!(text(&mut iso, &src, p), format!("{want},{want}"), "{what}");
                 }
             }
@@ -673,7 +673,7 @@ fn a_later_binding_ends_the_hits_of_the_global_routine() {
                     let unit = ep9_frontend::compile_script_with_completion(src, sloppy)
                         .expect("the script compiles");
                     let got = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|v| cx.display(v)));
-                    let what = format!("{:?} {slot_bias}", control_here(control));
+                    let what = format!("{control:?} {slot_bias}");
                     assert_eq!(got.map_err(|e| e.message), Ok(want.into()), "{what}");
                 }
                 plan(None);

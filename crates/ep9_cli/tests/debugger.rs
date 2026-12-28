@@ -92,7 +92,7 @@ fn modes() -> Vec<Mode> {
 }
 
 /// Forced T1 with each dispatch, so with both forms of T1 code: a call is a jump (form T), or a nested
-/// native call (form N: under the match loop, and on Windows). Empty in a build with no T1.
+/// native call (form N: under the match loop). Empty in a build with no T1.
 fn t1_modes() -> Vec<Mode> {
     let dispatches = Dispatch::ALL.iter().filter(|_| cfg!(feature = "jit"));
     let mode = |&dispatch| Mode {

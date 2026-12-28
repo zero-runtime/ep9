@@ -5,8 +5,7 @@
 //! the handler arguments `(cx, pc, fp, acc)` in rdi, rsi, rdx, rcx (the `sysv64` ABI of the T0
 //! handlers) and leaves with `jmp r11`. The text of both forms is the same on every OS but for 1 bit:
 //! on Windows the jump of the leave has REX.W, the form that the unwinder there takes as the end
-//! of an epilogue. The VM still refuses form T on Windows (`native::form_ok`), so only tests make
-//! it there.
+//! of an epilogue.
 //!
 //! Win64 unwind of form T: rbp is the frame register of the text. The unwinder never reads the
 //! prologue: it takes the codes at each pc behind it, and the record has 1 form there. A pad P is the
@@ -1041,8 +1040,10 @@ impl Ops for X64 {
     }
 
     fn near_call(&mut self, l: Label) -> OpResult {
-        // The unwind rows of the text have rbp as their base, so the return address below rsp
-        // changes none of them.
+        // On unix, DWARF CFI has rbp as its CFA base, so the return address below rsp changes none
+        // of the saved-register offsets. On Windows x64, the routine range gets an `UnwindRow::Leaf`
+        // gap so the Win64 leaf rule pops this return address before unwinding the enclosing frame
+        // (restoring r13 to r15 too).
         let i = e::call_rel32(0)?;
         let field = i.field().ok_or(OpError::Range)?;
         self.asm

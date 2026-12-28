@@ -165,7 +165,7 @@ fn equal_in_t1(name: &'static str, src: String, gc: Option<String>) -> String {
             assert!(want.is_ok(), "{name}: {want:?}");
             for &way in ways {
                 // In a build with no tail calls the T0 handlers nest on the native stack.
-                if way.0 == Dispatch::Sibling && (!cfg!(unix) || nests()) {
+                if way.0 == Dispatch::Sibling && nests() {
                     continue;
                 }
                 let got = log(way, src);
@@ -332,7 +332,7 @@ fn a_termination_leaves_no_made_frame() {
     guarded(move || {
         let _ = set_permit(Permit::BUILD);
         for dispatch in [Dispatch::Match, Dispatch::Sibling] {
-            if dispatch == Dispatch::Sibling && (!cfg!(unix) || nests()) {
+            if dispatch == Dispatch::Sibling && nests() {
                 continue;
             }
             let exec = exec_options_for(Preset::JIT, FORCE, dispatch).expect("the options of T1");
@@ -536,8 +536,8 @@ fn default_constructors_cost_the_same_in_each_form() {
             };
             assert!(made, "{want} {calls:?}");
             for dispatch in [Match, Sibling] {
-                if dispatch == Sibling && (cfg!(windows) || cfg!(debug_assertions)) {
-                    // No form T there; and a sibling call of a debug build can be a real call.
+                if dispatch == Sibling && cfg!(debug_assertions) {
+                    // A sibling call of a debug build can be a real call.
                     continue;
                 }
                 let (got, t1_calls) = records(dispatch, Some(FORCE), &src);

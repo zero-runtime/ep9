@@ -24,9 +24,8 @@
 //!
 //! | Host | Dispatch of the isolate | Form | Why |
 //! |---|---|---|---|
-//! | unix | Sibling or Become | T | a JS call from T1 code to T1 code is a frame push and a jump: no native level per JS call |
-//! | unix | Match | N | form T code never runs under the match loop (`ep9_vm` `tier.rs`) |
-//! | Windows x64 | any | N | the VM refuses form T there (`native::form_ok`); its unwind info is built and tested |
+//! | any | Sibling or Become | T | a JS call from T1 code to T1 code is a frame push and a jump: no native level per JS call |
+//! | any | Match | N | form T code never runs under the match loop (`ep9_vm` `tier.rs`) |
 //!
 //! A wrong pair is safe: a form T table under the match loop runs the bytecode in T0; form N
 //! code runs under every dispatch.
@@ -123,7 +122,7 @@ pub(crate) static FORCED_T: TierHooks = TierHooks {
 /// The control form of the code for an isolate with the dispatch `dispatch` on this host (the
 /// table of the module docs).
 pub(crate) fn control_for(dispatch: Dispatch) -> Control {
-    if cfg!(windows) || dispatch == Dispatch::Match {
+    if dispatch == Dispatch::Match {
         Control::Nested
     } else {
         Control::Threaded
@@ -688,7 +687,8 @@ pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
                 UnwindRow::Push { .. }
                 | UnwindRow::Alloc { .. }
                 | UnwindRow::Frame { .. }
-                | UnwindRow::Pad { .. } => continue,
+                | UnwindRow::Pad { .. }
+                | UnwindRow::Leaf { .. } => continue,
             };
             if at > pc {
                 p.advance_loc((at - pc) / unit);
@@ -713,7 +713,8 @@ pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
                 UnwindRow::Push { .. }
                 | UnwindRow::Alloc { .. }
                 | UnwindRow::Frame { .. }
-                | UnwindRow::Pad { .. } => {}
+                | UnwindRow::Pad { .. }
+                | UnwindRow::Leaf { .. } => {}
             }
         }
         // SAFETY: the rows follow the enter seam's record and the return seam's epilogue at
@@ -734,6 +735,7 @@ pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
         let byte = |n: u32| u8::try_from(n).ok();
         let mut b = UnwindInfoBuilder::new();
         let mut pads = Vec::new();
+        let mut leaves = Vec::new();
         for row in rows {
             match *row {
                 UnwindRow::Push { at, reg } => {
@@ -746,18 +748,21 @@ pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
                     b.set_fpreg(byte(at)?, number(reg)?, byte(off)?);
                 }
                 UnwindRow::Pad { at, end } => pads.push(at..end),
+                UnwindRow::Leaf { at, end } => leaves.push(at..end),
                 _ => {}
             }
         }
         // SAFETY: the codes follow the prolog of the enter seam (push rbp, mov rbp rsp, 3
         // pushes, sub rsp 8). The 2 instructions of a pad P of form T run with the state of the entry,
         // and both start before the place of the first code; the whole record holds behind the pad and
-        // at each call. The epilogue has the form the Win64 unwinder reads from the bytes, and no
-        // return address looks like one or stands before a jump to a pad (`ep9_baseline`,
-        // `tests/win64_shape.rs`). `tests/t1_win_unwind.rs` asks the unwinder about form T texts with
-        // this info: in the entry and in each pad P, at each table call, in each leave, and at 2 places
-        // of the shared routines.
-        Some(unsafe { UnwindSpec::win64_with_pads(b.encode(), pads) })
+        // at each call. Shared routines in `leaves` are pure leaves (entered by `near_call` with their
+        // return address at `[rsp]`, exiting by `ret`), so excluding them from the function table lets
+        // the Win64 leaf rule pop their return address into the enclosing frame before restoring all
+        // nonvolatile registers (including r13 to r15). The epilogue has the form the Win64 unwinder
+        // reads from the bytes, and no return address looks like one or stands before a jump to a pad
+        // or leaf range (`ep9_baseline`, `tests/win64_shape.rs`). `tests/t1_win_unwind.rs` checks all
+        // of these against `RtlVirtualUnwind`.
+        Some(unsafe { UnwindSpec::win64_with_ranges(b.encode(), pads, leaves) })
     }
 }
 
@@ -1025,7 +1030,7 @@ mod tests {
         let control = control_for(Dispatch::DEFAULT);
         assert_eq!(
             control,
-            if cfg!(windows) || cfg!(debug_assertions) {
+            if cfg!(debug_assertions) {
                 Control::Nested
             } else {
                 Control::Threaded
@@ -1037,33 +1042,24 @@ mod tests {
     }
 
     /// The form that the library takes for a dispatch runs in an isolate with that dispatch, in
-    /// debug and release: form T under Sibling (form N on Windows), form N under Match. The
+    /// debug and release: form T under Sibling, form N under Match. The
     /// last part is the pair that must be safe: form T code in an isolate with the match loop
     /// never runs, so the result is the T0 result.
     #[test]
     fn the_library_form_follows_the_dispatch() {
         let _l = lock();
         assert_eq!(control_for(Dispatch::Match), Control::Nested);
-        assert_eq!(
-            control_for(Dispatch::Sibling),
-            if cfg!(windows) {
-                Control::Nested
-            } else {
-                Control::Threaded
-            }
-        );
+        assert_eq!(control_for(Dispatch::Sibling), Control::Threaded);
         for dispatch in [Dispatch::Match, Dispatch::Sibling] {
             let control = control_for(dispatch);
             let exec = ExecOptions::jit().tier_hooks(tagged_hooks(control), TierStart::FirstEntry);
             let got = guarded(move || run_under(dispatch, exec, FIVES));
             assert_eq!(got, Ok(Some(tagged_result(control))), "{dispatch:?}");
         }
-        if cfg!(not(windows)) {
-            let exec = ExecOptions::jit()
-                .tier_hooks(tagged_hooks(Control::Threaded), TierStart::FirstEntry);
-            let got = guarded(move || run_under(Dispatch::Match, exec, FIVES));
-            assert_eq!(got, Ok(Some(555)), "form T code under the match loop");
-        }
+        let exec =
+            ExecOptions::jit().tier_hooks(tagged_hooks(Control::Threaded), TierStart::FirstEntry);
+        let got = guarded(move || run_under(Dispatch::Match, exec, FIVES));
+        assert_eq!(got, Ok(Some(555)), "form T code under the match loop");
     }
 
     /// The change of the code that [`biased`] makes: the bias in bytes (`ic_bias`, `slot_bias`),
@@ -1429,7 +1425,6 @@ mod tests {
     /// `entry + DE`: a non-threaded 0xFD callee (such as `spike-native` placement (b), form 0)
     /// leaves through `Cx.table[0xFD]` with `(cx, &0xFD, out_fp, out_acc)` intact instead of
     /// mis-entering at `entry + DE`; a form T callee (form 1) jumps directly to `entry + DE`.
-    #[cfg(unix)]
     #[test]
     fn the_library_enter_checks_slot_form() {
         use crate::space::{PublishSink, Published};
@@ -1825,8 +1820,8 @@ mod tests {
     /// frame per JS call. On an 8 MiB thread `d(5e4)` fits the VM stack and gives the T0 result
     /// under the forced tier. The negative control: form N code (the table of the match loop)
     /// in the same isolate meets the native stack limit at `d(5e4)`. Release only (a debug
-    /// sibling call is a real call); not Windows (form N there).
-    #[cfg(all(not(debug_assertions), not(windows)))]
+    /// sibling call is a real call).
+    #[cfg(not(debug_assertions))]
     #[test]
     fn the_library_depth_is_the_vm_stack() {
         let _l = lock();
@@ -2099,7 +2094,7 @@ mod tests {
 
     /// Multi-chunk growth across chunk 0 -> chunk 1 -> chunk 2 using the default
     /// `ISOLATE_CODE_CAP`, executing compiled functions across every chunk boundary under both
-    /// Form N (`Dispatch::Match`) and Form T direct calls (`Dispatch::Sibling` on unix), plus
+    /// Form N (`Dispatch::Match`) and Form T direct calls (`Dispatch::Sibling`), plus
     /// cross-chunk exception unwinding and per-chunk negative controls proving compiled T1 code
     /// in chunk 0, chunk 1, and chunk 2 all executed.
     #[test]

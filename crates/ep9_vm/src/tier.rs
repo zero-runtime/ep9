@@ -808,8 +808,8 @@ pub const fn family_of(op: ep9_bytecode::Opcode) -> Option<Family> {
 ///
 /// Form T needs the threaded dispatch of T0 (`Dispatch::Sibling` or `Become`): under the
 /// match loop the ENTER stub runs the bytecode instead (a correct fallback, no native code).
-/// Refused (`InstallError::Form`): form T with an AOT kind (unit code is form N, open item
-/// O-2), and form T on Windows (its unwind info is built and tested, the VM does not take it yet).
+/// Refused (`InstallError::Form`): form T with a kind other than `Baseline` (unit code is form N,
+/// open item O-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CodeForm {
     /// Form N: the `NativeEntry` ABI.
@@ -842,7 +842,7 @@ impl Registered<'_> {
 impl<'t> TierCx<'t> {
     /// [`TierCx::register`] for code of the form `form`. [`TierCx::register`] is this with
     /// [`CodeForm::Nested`]. Refused (`Install(InstallError::Form(form))`) before anything
-    /// changes when the kind or the target cannot run the form (`native::form_ok`).
+    /// changes when code of the kind cannot have the form (`native::form_ok`).
     ///
     /// # Safety
     /// As [`TierCx::install`], with the ABI of `form`: for [`CodeForm::Threaded`], `code.start`

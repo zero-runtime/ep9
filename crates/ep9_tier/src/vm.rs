@@ -794,8 +794,8 @@ pub unsafe fn publish<'t: 'r, 'r>(
 }
 
 /// [`publish`] for code of the form `form` (the CALL car): the registry step is
-/// `TierCx::register_form`, which refuses a form that the kind or the target cannot run
-/// (form T on Windows) before anything changes.
+/// `TierCx::register_form`, which refuses a form that the kind cannot have (form T with an
+/// AOT kind) before anything changes.
 ///
 /// # Safety
 /// As [`publish`], with the ABI of `form`: for `CodeForm::Threaded`, the object's entry has
