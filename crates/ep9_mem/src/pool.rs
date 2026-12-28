@@ -24,7 +24,7 @@
 use std::io::Write;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use ep9_platform::va::HUGE_PAGE;
 
@@ -141,6 +141,17 @@ pub(crate) enum Resize {
     Foreign,
 }
 
+/// The answer of [`Pool::try_free`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TryFree {
+    /// The block belonged to this pool and was freed.
+    Freed,
+    /// The block does not belong to this pool (came from the host).
+    Foreign,
+    /// The pool lock was held by another thread; nothing changed.
+    Busy,
+}
+
 /// Bytes that are not in a block of the pool. They count for [`Limits::max_bytes`], but for the last kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outside {
@@ -181,6 +192,8 @@ struct Record {
     gone: Gone,
     /// It was advised to have huge pages.
     advised: bool,
+    /// Exempt from [`Limits::max_bytes`] for its lifetime (`Kept`).
+    no_limit: bool,
 }
 
 impl Record {
@@ -194,6 +207,7 @@ impl Record {
         state: State::None,
         gone: Gone::Shut,
         advised: false,
+        no_limit: false,
     };
 }
 
@@ -237,6 +251,8 @@ struct Own<R> {
     /// So many bytes from the start were advised to have huge pages: the whole ones among those that were
     /// asked for. A huge page at the end would hold more than its user needs.
     advised: usize,
+    /// Exempt from [`Limits::max_bytes`] for its lifetime (`Kept`).
+    no_limit: bool,
 }
 
 struct Book<R> {
@@ -253,6 +269,8 @@ struct Book<R> {
     /// The clock at the last [`Pool::trim_unused`].
     mark: u64,
     in_use: usize,
+    /// The subset of `in_use` that does not count for [`Limits::max_bytes`] (`Kept`).
+    no_limit: usize,
     warm: usize,
 }
 
@@ -368,9 +386,14 @@ pub(crate) struct Pool<S: System> {
     exact: bool,
     /// Outside of the lock: a range never changes and never goes.
     ranges: [OnceLock<S::Range>; REGIONS],
-    /// For each [`Outside`]. Atomic so [`Pool::uncharge`] takes no lock (a room in TLS drops at Windows
-    /// `ExitProcess` when another thread may have ended with the lock held).
+    /// For each [`Outside`]. Atomic so [`Pool::uncharge`] and `charge(Outside::NoLimit)` take no lock (a room
+    /// or `Kept` block in TLS drops or allocates at Windows `ExitProcess` when another thread may have ended
+    /// with the lock held).
     outside: [AtomicUsize; 3],
+    /// Whether `limits.source == Source::Host` (lock-free read for `Kept`).
+    host: AtomicBool,
+    /// Number of live ranges in `book.own` (lock-free read for `Kept`).
+    own_count: AtomicUsize,
     book: Mutex<Book<S::Range>>,
     /// [`Limits::max_bytes`] is set. For who asks often, without the lock.
     has_max: AtomicBool,
@@ -390,6 +413,8 @@ impl<S: System> Pool<S> {
             exact: exact || checks,
             ranges: [const { OnceLock::new() }; REGIONS],
             outside: [const { AtomicUsize::new(0) }; 3],
+            host: AtomicBool::new(false),
+            own_count: AtomicUsize::new(0),
             book: Mutex::new(Book {
                 limits: Limits::new(),
                 regions: Vec::new(),
@@ -400,6 +425,7 @@ impl<S: System> Pool<S> {
                 clock: 0,
                 mark: 0,
                 in_use: 0,
+                no_limit: 0,
                 warm: 0,
             }),
             has_max: AtomicBool::new(false),
@@ -409,6 +435,26 @@ impl<S: System> Pool<S> {
     /// Nothing panics with the lock, so it is never poisoned. If it were, the book is still whole.
     fn lock(&self) -> Guard<'_, S> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn try_lock(&self) -> Option<Guard<'_, S>> {
+        match self.book.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    pub(crate) fn is_host(&self) -> bool {
+        self.host.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn in_region(&self, ptr: NonNull<u8>) -> bool {
+        self.region_of(ptr.addr().get()).is_some()
+    }
+
+    pub(crate) fn has_own(&self) -> bool {
+        self.own_count.load(Ordering::Relaxed) != 0
     }
 
     #[cfg(test)]
@@ -423,7 +469,7 @@ impl<S: System> Pool<S> {
 
     /// All that counts for [`Limits::max_bytes`].
     fn out(&self, book: &Book<S::Range>) -> usize {
-        book.in_use + self.outside(Outside::Host) + self.outside(Outside::Rooms)
+        (book.in_use - book.no_limit) + self.outside(Outside::Host) + self.outside(Outside::Rooms)
     }
 
     fn has_room(&self, book: &Book<S::Range>, more: usize) -> bool {
@@ -454,7 +500,6 @@ impl<S: System> Pool<S> {
         let keep = self.keep(book);
         book.leaves(|book, _| book.warm > keep)
     }
-
     /// The range of a region. It is there for each `Id` that the pool made.
     fn range(&self, id: Id) -> Option<&S::Range> {
         self.ranges[(id >> PLACE_BITS) as usize].get()
@@ -467,16 +512,37 @@ impl<S: System> Pool<S> {
     /// A block of `size` bytes, rounded up to whole units: all of them can be used. `align`: a power of two,
     /// at most [`HUGE_PAGE`]. `size` is not 0 and at most `isize::MAX`.
     pub(crate) fn take(&self, size: usize, align: usize, huge: bool) -> Result<NonNull<u8>, Full> {
+        self.take_inner(size, align, huge, true)
+    }
+
+    /// As [`Pool::take`], for a caller whose blocks are exempt from [`Limits::max_bytes`] for their whole
+    /// lifetime, including across [`Pool::resize`] and later [`Pool::set_limits`] calls (`Kept`).
+    pub(crate) fn take_unbounded(
+        &self,
+        size: usize,
+        align: usize,
+        huge: bool,
+    ) -> Result<NonNull<u8>, Full> {
+        self.take_inner(size, align, huge, false)
+    }
+
+    fn take_inner(
+        &self,
+        size: usize,
+        align: usize,
+        huge: bool,
+        limited: bool,
+    ) -> Result<NonNull<u8>, Full> {
         let asked = size.next_multiple_of(UNIT);
         // A block starts at a multiple of its size, up to `HUGE_PAGE`.
         let Some(kind) = kind_of(asked.max(align), huge) else {
-            return self.take_own(asked, huge);
+            return self.take_own(asked, huge, limited);
         };
         let mut book = self.lock();
         if book.limits.source == Source::Host {
             return Err(Full::Host);
         }
-        if !self.has_room(&book, asked) {
+        if limited && !self.has_room(&book, asked) {
             return Err(Full::Limit);
         }
         let id = match book.pick(kind) {
@@ -499,7 +565,11 @@ impl<S: System> Pool<S> {
         record.gone = Gone::Open;
         record.asked = asked as u32;
         record.touched = old.touched.max(end as u32);
+        record.no_limit = !limited;
         book.in_use += asked;
+        if !limited {
+            book.no_limit += asked;
+        }
         let keep = self.keep_beside(&book, asked);
         let crowded = book.warm > keep;
         drop(book);
@@ -536,10 +606,14 @@ impl<S: System> Pool<S> {
         let mut book = self.lock();
         let record = *book.record(id);
         book.in_use -= record.asked as usize;
+        if record.no_limit {
+            book.no_limit -= record.asked as usize;
+        }
         // SAFETY: nobody got the block.
         unsafe { self.system.hide(range, at, kind_size(record.kind as usize)) };
         let record = book.record(id);
-        (record.touched, record.gone, record.advised) = (0, Gone::Shut, false);
+        (record.touched, record.gone, record.advised, record.no_limit) =
+            (0, Gone::Shut, false, false);
         book.add_cold(id);
     }
 
@@ -656,9 +730,39 @@ impl<S: System> Pool<S> {
     pub(crate) unsafe fn free(&self, ptr: NonNull<u8>) -> bool {
         let addr = ptr.addr().get();
         let Some(index) = self.region_of(addr) else {
-            return self.free_own(addr);
+            return self.free_own(self.lock(), addr);
         };
-        let mut book = self.lock();
+        self.free_in_region(self.lock(), index, ptr);
+        true
+    }
+
+    /// Nonblocking counterpart of [`Pool::free`]: returns [`TryFree::Busy`] instead of waiting on the pool lock.
+    ///
+    /// # Safety
+    /// As [`Pool::free`].
+    pub(crate) unsafe fn try_free(&self, ptr: NonNull<u8>) -> TryFree {
+        let addr = ptr.addr().get();
+        let Some(index) = self.region_of(addr) else {
+            if !self.has_own() {
+                return TryFree::Foreign;
+            }
+            let Some(book) = self.try_lock() else {
+                return TryFree::Busy;
+            };
+            return match self.free_own(book, addr) {
+                true => TryFree::Freed,
+                false => TryFree::Foreign,
+            };
+        };
+        let Some(book) = self.try_lock() else {
+            return TryFree::Busy;
+        };
+        self.free_in_region(book, index, ptr);
+        TryFree::Freed
+    }
+
+    fn free_in_region(&self, mut book: Guard<'_, S>, index: usize, ptr: NonNull<u8>) {
+        let addr = ptr.addr().get();
         let id = self.block_at(&book, index, addr);
         book.clock += 1;
         let stamp = book.clock;
@@ -668,12 +772,17 @@ impl<S: System> Pool<S> {
             asked,
             touched,
             kind,
+            no_limit,
             ..
         } = *record;
+        record.no_limit = false;
         book.in_use -= asked as usize;
+        if no_limit {
+            book.no_limit -= asked as usize;
+        }
         if self.checks {
             self.wait_in_line(&mut book, id, ptr);
-            return true;
+            return;
         }
         let mut this = None;
         if touched as usize > self.keep(&book) {
@@ -686,7 +795,6 @@ impl<S: System> Pool<S> {
             book.push(kind as usize, id);
         }
         self.send_back(book, |book| this.take().or_else(|| self.above_keep(book)));
-        true
     }
 
     /// A debug build: nobody can use the freed block at `ptr` any more, and it is not used again soon.
@@ -765,7 +873,7 @@ impl<S: System> Pool<S> {
         if asked > whole || asked < before && asked <= whole / 2 && !stay {
             return Resize::Move;
         }
-        if asked > before && !self.has_room(&book, asked - before) {
+        if !old.no_limit && asked > before && !self.has_room(&book, asked - before) {
             return Resize::Full;
         }
         let end = match old.advised {
@@ -786,18 +894,21 @@ impl<S: System> Pool<S> {
         record.asked = asked as u32;
         record.touched = record.touched.max(end as u32);
         book.in_use = book.in_use - before + asked;
+        if old.no_limit {
+            book.no_limit = book.no_limit - before + asked;
+        }
         if book.warm > self.keep(&book) {
             self.send_back(book, |book| self.above_keep(book));
         }
         Resize::Done
     }
 
-    fn take_own(&self, asked: usize, huge: bool) -> Result<NonNull<u8>, Full> {
+    fn take_own(&self, asked: usize, huge: bool, limited: bool) -> Result<NonNull<u8>, Full> {
         let mut book = self.lock();
         if book.limits.source == Source::Host {
             return Err(Full::Host);
         }
-        if !self.has_room(&book, asked) {
+        if limited && !self.has_room(&book, asked) {
             return Err(Full::Limit);
         }
         if asked > MAX_OWN {
@@ -806,14 +917,18 @@ impl<S: System> Pool<S> {
         let auto = book.limits.huge == Huge::Auto;
         // It counts before it is there, so two threads cannot pass the limit together.
         book.in_use += asked;
+        if !limited {
+            book.no_limit += asked;
+        }
         drop(book);
-        let own = self.new_own(asked, huge, auto);
+        let own = self.new_own(asked, huge, auto, !limited);
         let mut book = self.lock();
         if let Some(own) = own
             && book.own.try_reserve(1).is_ok()
             && let Some(ptr) = self.pointer(&own.range, own.at)
         {
             book.own.push(own);
+            self.own_count.fetch_add(1, Ordering::Relaxed);
             let keep = self.keep_beside(&book, asked);
             if book.warm > keep {
                 self.send_back(book, |book| book.leaves(|book, _| book.warm > keep));
@@ -821,10 +936,19 @@ impl<S: System> Pool<S> {
             return Ok(ptr);
         }
         book.in_use -= asked;
+        if !limited {
+            book.no_limit -= asked;
+        }
         Err(Full::Host)
     }
 
-    fn new_own(&self, asked: usize, huge: bool, auto: bool) -> Option<Own<S::Range>> {
+    fn new_own(
+        &self,
+        asked: usize,
+        huge: bool,
+        auto: bool,
+        no_limit: bool,
+    ) -> Option<Own<S::Range>> {
         let reserve =
             |size: Option<usize>| self.system.reserve(size?.checked_add(HUGE_PAGE)?, true);
         // Addresses cost nothing, so a table that doubles its size has room to do it twice in place.
@@ -847,6 +971,7 @@ impl<S: System> Pool<S> {
             asked,
             open: asked,
             advised,
+            no_limit,
         })
     }
 
@@ -855,13 +980,16 @@ impl<S: System> Pool<S> {
         book.own.iter().position(|own| start(own) == addr)
     }
 
-    fn free_own(&self, addr: usize) -> bool {
-        let mut book = self.lock();
+    fn free_own(&self, mut book: Guard<'_, S>, addr: usize) -> bool {
         let Some(i) = self.position(&book, addr) else {
             return false;
         };
         let own = book.own.swap_remove(i);
+        self.own_count.fetch_sub(1, Ordering::Relaxed);
         book.in_use -= own.asked;
+        if own.no_limit {
+            book.no_limit -= own.asked;
+        }
         drop(book);
         // The range goes back here, without the lock.
         drop(own);
@@ -873,8 +1001,9 @@ impl<S: System> Pool<S> {
         let Some(i) = self.position(&book, addr) else {
             return Resize::Foreign;
         };
+        let no_limit = book.own[i].no_limit;
         let more = asked.saturating_sub(book.own[i].asked);
-        if !self.has_room(&book, more) {
+        if !no_limit && !self.has_room(&book, more) {
             return Resize::Full;
         }
         let own = &mut book.own[i];
@@ -912,6 +1041,9 @@ impl<S: System> Pool<S> {
         }
         let before = std::mem::replace(&mut own.asked, asked);
         book.in_use = book.in_use - before + asked;
+        if no_limit {
+            book.no_limit = book.no_limit - before + asked;
+        }
         if book.warm > self.keep(&book) {
             self.send_back(book, |book| self.above_keep(book));
         }
@@ -920,8 +1052,12 @@ impl<S: System> Pool<S> {
 
     /// Counts bytes that are not in a block of the pool. False: they pass the limit, and nothing changed.
     pub(crate) fn charge(&self, bytes: usize, what: Outside) -> bool {
+        if what == Outside::NoLimit {
+            self.outside[Outside::NoLimit as usize].fetch_add(bytes, Ordering::Relaxed);
+            return true;
+        }
         let book = self.lock();
-        if what != Outside::NoLimit && !self.has_room(&book, bytes) {
+        if !self.has_room(&book, bytes) {
             return false;
         }
         self.outside[what as usize].fetch_add(bytes, Ordering::Relaxed);
@@ -931,8 +1067,8 @@ impl<S: System> Pool<S> {
         true
     }
 
-    /// Takes no lock: a room kept in TLS drops during Windows `ExitProcess`, when another thread may have ended
-    /// with the pool lock held.
+    /// Takes no lock: a room or `Kept` block kept in TLS drops during Windows `ExitProcess`, when another thread
+    /// may have ended with the pool lock held.
     pub(crate) fn uncharge(&self, bytes: usize, what: Outside) {
         if bytes == 0 {
             return;
@@ -955,6 +1091,8 @@ impl<S: System> Pool<S> {
         book.limits = limits;
         self.has_max
             .store(limits.max_bytes != usize::MAX, Ordering::Relaxed);
+        self.host
+            .store(limits.source == Source::Host, Ordering::Relaxed);
         self.send_back(book, |book| self.above_keep(book));
     }
 

@@ -5,8 +5,8 @@
 use std::alloc::{Allocator, GlobalAlloc, Layout};
 
 use ep9_mem::{
-    AVec, Arena, BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks, Limits, Room, Source, Stats, limits,
-    set_limits, stats, trim, trim_bytes, trim_unused,
+    AVec, Arena, BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks, Kept, Limits, Room, Source, Stats,
+    limits, set_limits, stats, trim, trim_bytes, trim_unused,
 };
 
 const MIB: usize = 1 << 20;
@@ -46,6 +46,8 @@ fn the_process() {
     errors_as_with_malloc();
     #[cfg(target_os = "linux")]
     flags_of_linux();
+    kept_and_max_bytes();
+    kept_with_source_host();
 }
 
 fn numbers() {
@@ -202,6 +204,130 @@ fn the_maximum() {
     }
     set_limits(Limits::default());
     trim(0);
+}
+
+/// Live `Kept` slabs and standalone tables allocated while unlimited do not consume a `max_bytes` limit
+/// installed later, including when a standalone table grows in place.
+fn kept_and_max_bytes() {
+    set_limits(Limits::default());
+    trim(0);
+    assert_eq!(stats().in_use, 0);
+
+    let mut slabs = Vec::new();
+    for i in 0..200u8 {
+        let mut v = Vec::with_capacity_in(12 << 10, Kept);
+        v.resize(12 << 10, i);
+        slabs.push(v);
+    }
+    let mut standalone = Vec::with_capacity_in(600 << 10, Kept);
+    standalone.resize(600 << 10, 5u8);
+    assert!(stats().in_use >= 3 * MIB && stats().kept_slabs >= 32);
+
+    // Lower `max_bytes` while those `Kept` tables are live.
+    set_limits(Limits {
+        max_bytes: 8 * MIB,
+        ..Limits::default()
+    });
+    let b = table(Blocks, 4);
+    let mut room = Vec::<u8, _>::new_in(Room::new(4 * MIB).unwrap());
+    room.try_reserve_exact(4 * MIB).unwrap();
+    assert!(Blocks.allocate(Layout::new::<[u8; 64 << 10]>()).is_err());
+
+    // Growing the standalone table in place and across block sizes succeeds while `max_bytes` is full.
+    standalone.resize(900 << 10, 6u8);
+    assert_eq!(
+        (
+            standalone[0],
+            standalone[(600 << 10) - 1],
+            standalone[(900 << 10) - 1]
+        ),
+        (5, 5, 6)
+    );
+    standalone.resize(2 * MIB, 7u8);
+    assert_eq!(
+        (
+            standalone[0],
+            standalone[(900 << 10) - 1],
+            standalone[2 * MIB - 1]
+        ),
+        (5, 6, 7)
+    );
+    let extra = ep9_mem::kvec_from(&[9u8; 128 << 10]);
+
+    // The full 8 MiB budget is still available after freeing `b` and `room`.
+    drop((b, room));
+    let full = table(Blocks, 8);
+    assert!(Blocks.allocate(Layout::new::<[u8; 64 << 10]>()).is_err());
+    drop((full, extra, standalone, slabs));
+
+    set_limits(Limits::default());
+    trim(0);
+    let end = stats();
+    assert_eq!(
+        (end.in_use, end.kept_in_use, end.kept_slabs, end.free_warm),
+        (0, 0, 0, 0),
+        "{end:?}"
+    );
+}
+
+/// Switching `Source::Own -> Source::Host -> Source::Own` while allocating threads stay alive:
+/// `Kept` retires existing slabs, creates no host slabs, and leaves `kept_slabs == 0` while threads stay alive.
+fn kept_with_source_host() {
+    set_limits(Limits::default());
+    trim(0);
+
+    // 1. Live thread allocates slab blocks + standalone block in Own mode.
+    let mut own_slab = Vec::new();
+    for i in 0..200u8 {
+        let mut v = Vec::with_capacity_in(12 << 10, Kept);
+        v.resize(12 << 10, i);
+        own_slab.push(v);
+    }
+    let mut own_big = Vec::with_capacity_in(600 << 10, Kept);
+    own_big.resize(600 << 10, 5u8);
+    assert!(stats().kept_slabs >= 32);
+
+    // 2. Switch to Host while this thread stays alive.
+    set_limits(Limits {
+        source: Source::Host,
+        ..Limits::default()
+    });
+    // Allocate under Host: detaches the held slab and allocates individual host blocks (no new slabs).
+    let mut host_small = ep9_mem::kvec_from(&[1u8; 256]);
+    let mut host_big = Vec::with_capacity_in(600 << 10, Kept);
+    host_big.resize(600 << 10, 2u8);
+    drop((own_slab, own_big));
+    // All slabs from Own mode are gone while this thread is STILL ALIVE, and Host created none.
+    assert_eq!(stats().kept_slabs, 0);
+    assert!(stats().kept_in_use >= 256 + (600 << 10));
+
+    // Grow and shrink Host blocks, then drop them: both `kept_slabs` and `kept_in_use` hit 0 while alive.
+    host_small.resize(1024, 3u8);
+    host_big.truncate(500 << 10);
+    host_big.shrink_to_fit();
+    assert_eq!((host_small[0], host_small[1023], host_big[0]), (1, 3, 2));
+    // Switch back to Own while `host_small` and `host_big` are still live, then drop them cross-mode.
+    set_limits(Limits::default());
+    let own_again = ep9_mem::kvec_from(&[9u8; 512]);
+    assert!(stats().kept_slabs >= 1);
+    drop((host_small, host_big));
+
+    // Also test a live thread that switches to Host and ONLY drops its slab block (never allocates under Host).
+    set_limits(Limits {
+        source: Source::Host,
+        ..Limits::default()
+    });
+    drop(own_again);
+    assert_eq!((stats().kept_slabs, stats().kept_in_use), (0, 0));
+
+    set_limits(Limits::default());
+    trim(0);
+    let end = stats();
+    assert_eq!(
+        (end.in_use, end.kept_in_use, end.kept_slabs, end.free_warm),
+        (0, 0, 0, 0),
+        "{end:?}"
+    );
 }
 
 fn a_host_with_its_own_allocator() {

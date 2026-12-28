@@ -17,6 +17,8 @@
 
 use std::sync::OnceLock;
 
+use ep9_mem::{CollectKept, KBox, KVec, kvec, kvec_from};
+
 use crate::unit::PositionEntry;
 
 /// Appends `v` as unsigned LEB128.
@@ -195,8 +197,8 @@ impl Iterator for Entries<'_> {
 #[derive(Clone)]
 pub struct Positions {
     /// The bytes of the table; empty if it was made from entries (then `entries` is set).
-    bytes: Box<[u8]>,
-    entries: OnceLock<Box<[PositionEntry]>>,
+    bytes: KBox<[u8]>,
+    entries: OnceLock<KBox<[PositionEntry]>>,
 }
 
 impl Positions {
@@ -209,7 +211,7 @@ impl Positions {
             return Ok(Self::default());
         }
         Ok(Self {
-            bytes: bytes.into(),
+            bytes: kvec_from(bytes).into(),
             entries: OnceLock::new(),
         })
     }
@@ -217,7 +219,7 @@ impl Positions {
     fn entries(&self) -> &[PositionEntry] {
         self.entries.get_or_init(|| {
             let entries = decode_positions(&self.bytes);
-            entries.expect("checked by from_bytes").into()
+            kvec_from(&entries.expect("checked by from_bytes")).into()
         })
     }
 
@@ -256,14 +258,14 @@ impl Positions {
 
 impl Default for Positions {
     fn default() -> Self {
-        Self::from(Vec::new())
+        Self::from(kvec())
     }
 }
 
-impl From<Vec<PositionEntry>> for Positions {
-    fn from(entries: Vec<PositionEntry>) -> Self {
+impl From<KVec<PositionEntry>> for Positions {
+    fn from(entries: KVec<PositionEntry>) -> Self {
         Self {
-            bytes: Box::default(),
+            bytes: kvec().into(),
             entries: OnceLock::from(entries.into_boxed_slice()),
         }
     }
@@ -271,7 +273,7 @@ impl From<Vec<PositionEntry>> for Positions {
 
 impl FromIterator<PositionEntry> for Positions {
     fn from_iter<I: IntoIterator<Item = PositionEntry>>(entries: I) -> Self {
-        Self::from(entries.into_iter().collect::<Vec<_>>())
+        Self::from(entries.into_iter().collect_kept())
     }
 }
 
@@ -287,7 +289,7 @@ impl core::ops::DerefMut for Positions {
     /// For changes: from here on this is a table that was made from entries.
     fn deref_mut(&mut self) -> &mut [PositionEntry] {
         self.entries();
-        self.bytes = Box::default();
+        self.bytes = kvec().into();
         self.entries.get_mut().expect("made above")
     }
 }
@@ -756,7 +758,7 @@ mod tests {
                     want.len() < 2
                 );
                 assert_eq!(calls, want.len().min(2));
-                assert_eq!(got.clone(), Positions::from(want.clone()));
+                assert_eq!(got.clone(), Positions::from(kvec_from(want)));
                 if !made {
                     assert_eq!(got[..], want[..]);
                 }

@@ -840,3 +840,81 @@ fn kinds() {
         );
     }
 }
+
+/// Exempt (`take_unbounded`) blocks do not count against `max_bytes` even when the limit is lowered while they
+/// are live or when they grow in place.
+#[test]
+fn unbounded_blocks_do_not_count_for_max_bytes() {
+    let pool = linux();
+    // Allocate exempt blocks while unlimited: a 2 MiB slab and a 640 KiB block inside a 1 MiB slot.
+    let slab = pool.take_unbounded(2 * MIB, 1, true).unwrap();
+    let table = pool.take_unbounded(640 * KIB, 1, false).unwrap();
+    assert_eq!(pool.stats().in_use, 2 * MIB + 640 * KIB);
+
+    // Lower `max_bytes` while exempt blocks are live: budgeted callers still get their full cap.
+    with(&pool, |limits| limits.max_bytes = 2 * MIB);
+    let budgeted = take(&pool, 2 * MIB);
+    assert_eq!(pool.take(UNIT, 1, false), Err(Full::Limit));
+
+    // Growing the exempt block in place succeeds even when `max_bytes` is full, and consumes none of it.
+    assert_eq!(resize(&pool, table, 960 * KIB, false), Resize::Done);
+    assert_eq!(pool.stats().in_use, 4 * MIB + 960 * KIB);
+    let slab2 = pool.take_unbounded(MIB, 1, false).unwrap();
+
+    free(&pool, budgeted);
+    let budgeted2 = take(&pool, 2 * MIB);
+    assert_eq!(pool.take(UNIT, 1, false), Err(Full::Limit));
+    free(&pool, budgeted2);
+    free(&pool, slab2);
+    free(&pool, table);
+    free(&pool, slab);
+    pool.trim(0);
+    assert_eq!(pool.stats().in_use, 0);
+    assert_eq!(pool.lock().no_limit, 0);
+
+    // Own-range exempt blocks (> 64 MiB): skipped under Miri which allocates real memory per byte.
+    if !cfg!(miri) {
+        with(&pool, |limits| limits.max_bytes = usize::MAX);
+        let own = pool.take_unbounded(100 * MIB, 1, false).unwrap();
+        with(&pool, |limits| limits.max_bytes = 2 * MIB);
+        let b = take(&pool, 2 * MIB);
+        assert_eq!(pool.take(UNIT, 1, false), Err(Full::Limit));
+        assert_eq!(resize(&pool, own, 110 * MIB, false), Resize::Done);
+        free(&pool, b);
+        let b2 = take(&pool, 2 * MIB);
+        free(&pool, b2);
+        free(&pool, own);
+        pool.trim(0);
+        assert_eq!(pool.stats().in_use, 0);
+        assert_eq!(pool.lock().no_limit, 0);
+    }
+}
+
+#[test]
+fn try_free_and_lock_free_queries() {
+    let pool = linux();
+    assert!(!pool.is_host());
+    assert!(!pool.has_own());
+    let a = pool.take_unbounded(64 * KIB, 1, false).unwrap();
+    assert!(pool.in_region(a));
+    // While the pool mutex is held, `try_free` returns `Busy` instead of blocking.
+    {
+        let _guard = pool.lock();
+        // SAFETY: `a` is a live pool block.
+        assert_eq!(unsafe { pool.try_free(a) }, TryFree::Busy);
+    }
+    // Once released, `try_free` succeeds immediately.
+    // SAFETY: `a` was not freed above and nothing uses it any more.
+    assert_eq!(unsafe { pool.try_free(a) }, TryFree::Freed);
+
+    let mut foreign = [0u8; 8];
+    let foreign = NonNull::from(&mut foreign).cast::<u8>();
+    assert!(!pool.in_region(foreign));
+    // SAFETY: not a block of the pool, so nothing happens.
+    assert_eq!(unsafe { pool.try_free(foreign) }, TryFree::Foreign);
+
+    with(&pool, |limits| limits.source = Source::Host);
+    assert!(pool.is_host());
+    with(&pool, |limits| limits.source = Source::Own);
+    assert!(!pool.is_host());
+}

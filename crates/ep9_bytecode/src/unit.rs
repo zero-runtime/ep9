@@ -20,6 +20,8 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use ep9_mem::{KBox, KVec};
+
 use crate::feedback::FeedbackSlotKind;
 use crate::operand::{ConstIndex, FunctionId, Register, ScopeId, StringId};
 use crate::positions::Positions;
@@ -410,7 +412,7 @@ pub struct Scope {
     /// The enclosing scope. Always a smaller id than this scope.
     pub outer: Option<ScopeId>,
     /// Variables.
-    pub slots: Vec<ScopeSlot>,
+    pub slots: KVec<ScopeSlot>,
 }
 
 /// (ABI 5.) The mapped-parameter list of a function that makes a mapped arguments object
@@ -427,7 +429,7 @@ pub struct MappedParameters {
     /// The function scope whose context holds the parameters.
     pub scope: ScopeId,
     /// One entry per formal parameter (`slots.len() == parameter_count`, never empty).
-    pub slots: Vec<Option<u32>>,
+    pub slots: KVec<Option<u32>>,
 }
 
 /// (ABI 5.) A ModuleRequest Record (ECMA-262 §16.2.1.3): a module specifier and its import
@@ -739,14 +741,14 @@ pub enum Constant {
     /// A scope descriptor.
     Scope(ScopeId),
     /// A jump table: forward offsets from the start of the switch instruction that uses it.
-    JumpTable(Box<[u32]>),
+    JumpTable(KBox<[u32]>),
     /// Array literal elements. `None` = computed by code after creation.
-    ArrayBoilerplate(Box<[Option<ConstIndex>]>),
+    ArrayBoilerplate(KBox<[Option<ConstIndex>]>),
     /// Object literal properties: (key, value). Key is a String or Number entry. `None` value
     /// = computed by code after creation.
-    ObjectBoilerplate(Box<[(ConstIndex, Option<ConstIndex>)]>),
+    ObjectBoilerplate(KBox<[(ConstIndex, Option<ConstIndex>)]>),
     /// Tagged template strings: (raw, cooked). `None` cooked = undefined (invalid escape).
-    TemplateObject(Box<[(StringId, Option<StringId>)]>),
+    TemplateObject(KBox<[(StringId, Option<StringId>)]>),
     /// undefined, null, true, false or hole (boilerplate values only).
     Oddball(Oddball),
 }
@@ -891,18 +893,18 @@ pub struct Function {
     /// Local registers `r0..`.
     pub register_count: u32,
     /// Bytecode.
-    pub bytecode: Vec<u8>,
+    pub bytecode: KVec<u8>,
     /// Constant pool.
-    pub constants: Vec<Constant>,
+    pub constants: KVec<Constant>,
     /// Feedback slot kinds; slot `i` has kind `feedback_slots[i]`.
-    pub feedback_slots: Vec<FeedbackSlotKind>,
+    pub feedback_slots: KVec<FeedbackSlotKind>,
     /// Exception handler table.
-    pub handlers: Vec<Handler>,
+    pub handlers: KVec<Handler>,
     /// Source position table.
     pub positions: Positions,
     /// (ABI 5.) The mapped-parameter list, for a function with formal parameters that makes a
     /// mapped arguments object; `None` otherwise.
-    pub mapped_parameters: Option<Box<MappedParameters>>,
+    pub mapped_parameters: Option<KBox<MappedParameters>>,
 }
 
 /// A compiled unit. Fields are public so that tools and tests can build or change any unit;
@@ -912,11 +914,11 @@ pub struct CompiledUnit {
     /// Header fields.
     pub header: UnitHeader,
     /// Unit string table.
-    pub strings: Vec<UnitString>,
+    pub strings: KVec<UnitString>,
     /// Scope descriptors.
-    pub scopes: Vec<Scope>,
+    pub scopes: KVec<Scope>,
     /// Functions; index = stable function id (preorder). Function 0 is the entry function.
-    pub functions: Vec<Function>,
+    pub functions: KVec<Function>,
     /// Decoded source text, if embedded. Shared: a copy of the unit, and a fragment unit of one
     /// of its functions (`function_request.rs`), have the same text without a copy of it.
     pub source: Option<SourceText>,
@@ -927,7 +929,7 @@ pub struct CompiledUnit {
     /// Only in a fragment unit of a file (`function_request.rs` Q8): the scopes around its function
     /// that do not name each slot of their context, in ascending order, with the context slot of each
     /// one of their `slots`, ascending too. In every other scope `slots[i]` is context slot `i`.
-    pub places: Vec<(ScopeId, Box<[u32]>)>,
+    pub places: KVec<(ScopeId, KBox<[u32]>)>,
 }
 
 impl CompiledUnit {

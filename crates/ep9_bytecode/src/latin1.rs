@@ -7,13 +7,15 @@
 //!
 //! ```text
 //! Short { len, bytes }   24 bytes, the size that a UnitString has with a box
-//! Long(Box<[u8]>)        a longer text
+//! Long(KBox<[u8]>)       a longer text
 //! ```
 
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
+
+use ep9_mem::{KBox, kvec_from};
 
 /// Latin-1 bytes. See the module text.
 #[derive(Clone)]
@@ -22,7 +24,7 @@ pub struct Latin1(Form);
 #[derive(Clone)]
 enum Form {
     Short { len: u8, bytes: [u8; Latin1::SHORT] },
-    Long(Box<[u8]>),
+    Long(KBox<[u8]>),
 }
 
 impl Latin1 {
@@ -52,13 +54,13 @@ impl Deref for Latin1 {
 impl From<&[u8]> for Latin1 {
     #[inline]
     fn from(b: &[u8]) -> Self {
-        Self::short(b).unwrap_or_else(|| Self(Form::Long(b.into())))
+        Self::short(b).unwrap_or_else(|| Self(Form::Long(kvec_from(b).into())))
     }
 }
 
 impl From<Vec<u8>> for Latin1 {
     fn from(b: Vec<u8>) -> Self {
-        Self::short(&b).unwrap_or_else(|| Self(Form::Long(b.into())))
+        Self::from(b.as_slice())
     }
 }
 

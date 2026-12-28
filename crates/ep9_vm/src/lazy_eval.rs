@@ -60,6 +60,7 @@ use ep9_bytecode::{
     CompiledUnit, EvalContext, FragmentUnit, Function, FunctionCtorKind, FunctionId, FunctionKind,
     FunctionRequest, Scope, ScopeId, SlotNames, StringId, UnitString, VerifiedUnit, is_stub,
 };
+use ep9_mem::KBox;
 
 use crate::compiler::CompileFailure;
 use crate::conv::Res;
@@ -649,7 +650,7 @@ fn same_places(
 /// its own function first, which its stub has in the unit around it. So the walk goes out to a
 /// unit whose pairs are known, or to U, and comes back.
 fn fit_in_whole<'u>(
-    units: &'u [Box<LoadedUnit>],
+    units: &'u [KBox<LoadedUnit>],
     u: &'u LoadedUnit,
     e: &CompiledUnit,
 ) -> Result<Option<&'u Fit>, CompileFailure> {

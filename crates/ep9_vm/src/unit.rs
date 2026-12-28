@@ -24,6 +24,7 @@ use ep9_bytecode::{
     Constant, EvalContext, Function, Latin1, LineTable, Oddball, Scope, UnitString, VerifiedUnit,
 };
 use ep9_heap::{RootStrength, Slot};
+use ep9_mem::{CollectKept, KBox, KVec, Kept, kvec};
 use ep9_value::Value;
 
 use crate::atoms;
@@ -107,9 +108,9 @@ pub(crate) struct LoadedUnit {
     pub code: u32,
     pub file: String,
     pub unit: VerifiedUnit,
-    pub infos: Box<[FunctionInfo]>,
+    pub infos: KBox<[FunctionInfo]>,
     /// One record per unit scope, in scope id order (stable, like `infos`): contexts point at them.
-    pub context_scopes: Box<[ContextScope]>,
+    pub context_scopes: KBox<[ContextScope]>,
     /// Per-function feedback (H16; `feedback.rs`).
     pub feedback: UnitFeedback,
     /// The receiver flags of direct eval code ([`EvalReceiver`]); set before the unit is pushed.
@@ -126,7 +127,7 @@ pub(crate) struct LoadedUnit {
     pub lone: OnceCell<std::rc::Rc<[LoneUnit]>>,
     /// The first `names` unit strings, then the constant pool of each function, in function id
     /// order: one strong root range.
-    slots: Box<[Slot]>,
+    slots: KBox<[Slot]>,
     /// The root of the JS string whose bytes the source is, if the source is no copy (`eval_text.rs`).
     pub text: OnceCell<Box<crate::eval_text::TextRoot>>,
     /// The unit strings with a slot: all, or the ones that the code of a fragment reads
@@ -158,7 +159,7 @@ impl LoadedUnit {
     /// slots   string 0 .. string s-1 | constants of function 0 | of function 1 | ...
     ///                                  ^ FunctionInfo::consts    ^
     /// ```
-    pub fn load(rt: &Runtime, unit: VerifiedUnit, file: String, index: u32) -> Box<LoadedUnit> {
+    pub fn load(rt: &Runtime, unit: VerifiedUnit, file: String, index: u32) -> KBox<LoadedUnit> {
         let names = unit.strings.len();
         Self::load_names(rt, unit, file, index, names)
     }
@@ -170,7 +171,7 @@ impl LoadedUnit {
         unit: VerifiedUnit,
         file: String,
         index: u32,
-    ) -> Box<LoadedUnit> {
+    ) -> KBox<LoadedUnit> {
         let names = names_read(&unit);
         Self::load_names(rt, unit, file, index, names)
     }
@@ -181,7 +182,7 @@ impl LoadedUnit {
         file: String,
         index: u32,
         names: usize,
-    ) -> Box<LoadedUnit> {
+    ) -> KBox<LoadedUnit> {
         // T3 of `eval_text.rs`.
         debug_assert!(
             crate::eval_text::is_of(rt, unit.source.as_ref()),
@@ -189,17 +190,18 @@ impl LoadedUnit {
         );
         let constants: usize = unit.functions.iter().map(|f| f.constants.len()).sum();
         let feedback = UnitFeedback::new(rt, unit.functions.len());
-        let mut lu = Box::new(LoadedUnit {
+        let new = LoadedUnit {
             index,
             code: index,
             file,
             names,
             slots: (0..names + constants)
                 .map(|_| Slot::new(Value::UNDEFINED))
-                .collect(),
+                .collect_kept()
+                .into(),
             unit,
-            infos: Box::new([]),
-            context_scopes: Box::new([]),
+            infos: kvec().into(),
+            context_scopes: kvec().into(),
             feedback,
             eval_receiver: EvalReceiver::default(),
             eval_private: Box::new([]),
@@ -213,7 +215,8 @@ impl LoadedUnit {
             source_url: OnceCell::new(),
             hidden: Cell::new(None),
             lazy: OnceCell::new(),
-        });
+        };
+        let mut lu = Box::new_in(new, Kept);
         // SAFETY: the slice lives in a box that the LoadedUnit owns. LoadedUnit has no Drop and
         // nothing removes this range or replaces the box. The Runtime keeps every LoadedUnit
         // until it drops (`Runtime::units` only grows), and it declares `heap` before `units`,
@@ -269,7 +272,7 @@ impl LoadedUnit {
         // `object::context_scope` later makes a `&LoadedUnit` from it.
         let unit_ptr: *const LoadedUnit = &raw const *lu;
         let mut pool = names;
-        let infos: Box<[FunctionInfo]> = lu
+        let infos = lu
             .unit
             .functions
             .iter()
@@ -285,11 +288,11 @@ impl LoadedUnit {
                 pool += consts.len();
                 FunctionInfo::bytecode(f, i as u32, consts.as_ptr(), unit_ptr, name)
             })
-            .collect();
-        lu.infos = infos;
+            .collect_kept();
+        lu.infos = infos.into();
         // The scope table of a VerifiedUnit never changes (no DerefMut), and the box does not
         // move, so these pointers stay valid as long as the unit.
-        let scopes: Box<[ContextScope]> = lu
+        let scopes = lu
             .unit
             .scopes
             .iter()
@@ -297,8 +300,8 @@ impl LoadedUnit {
                 unit: unit_ptr,
                 scope,
             })
-            .collect();
-        lu.context_scopes = scopes;
+            .collect_kept();
+        lu.context_scopes = scopes.into();
         let entries = lu.infos.iter().map(|info| CodeEntry {
             kind: DispatchKind::Interp,
             start: info.code.addr(),
@@ -339,7 +342,7 @@ impl LoadedUnit {
     /// leaves out what few units have and what is small: the import and export records, the hints of
     /// types, the record of lazy eval code.
     pub fn table_bytes(&self) -> usize {
-        fn table<T>(v: &Vec<T>) -> usize {
+        fn table<T>(v: &KVec<T>) -> usize {
             v.capacity() * size_of::<T>()
         }
         let string = |s: &UnitString| match s {

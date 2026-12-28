@@ -16,7 +16,8 @@
 //! - Register + accumulator machine, 1-byte opcodes, `Wide`/`ExtraWide` prefixes, feedback-slot
 //!   operands, relative jumps, constant-pool indices only (no raw pointers, H13).
 //! - Deterministic: the same builder calls give the same bytes and hash on every target.
-//! - No unsafe code and no dependencies.
+//! - No unsafe code. The one dependency is `ep9_mem`: the tables of a unit are [`KVec`]s and [`KBox`]es, memory
+//!   for data that dies with its unit (H41).
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -43,6 +44,9 @@ mod source_text;
 mod string;
 mod unit;
 mod verify;
+
+// The types of the tables of a unit, for the crates that make or change one.
+pub use ep9_mem::{CollectKept, KBox, KVec, Kept, kvec, kvec_from};
 
 pub use beside::{HASH_BESIDE, beside, cpus};
 pub use builder::{

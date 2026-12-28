@@ -346,7 +346,7 @@ fn a_unit_with_stubs_is_not_stored() {
     assert!(is_whole(&whole));
     // A fragment of a file that does not name all slots around its function.
     let mut part = (*whole).clone();
-    part.places.push((ScopeId(0), Box::new([])));
+    part.places.push((ScopeId(0), ep9_bytecode::kvec().into()));
     assert!(matches!(cache.prepare(&key, &part), Err(Skip::Stubs)));
     assert_eq!(cache.stats().store, 0);
     assert!(!cache.dir().exists());

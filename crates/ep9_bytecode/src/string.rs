@@ -1,5 +1,7 @@
 //! Strings in a unit: Latin-1 or UTF-16, one canonical form per value.
 
+use ep9_mem::{CollectKept, KBox, kvec_from};
+
 use crate::latin1::Latin1;
 
 /// A JS string value stored in a unit (property names, string literals, RegExp patterns).
@@ -12,7 +14,7 @@ pub enum UnitString {
     /// One byte per code unit (U+0000..=U+00FF).
     Latin1(Latin1),
     /// UTF-16 code units; at least one is above 0xFF.
-    Utf16(Box<[u16]>),
+    Utf16(KBox<[u16]>),
 }
 
 impl UnitString {
@@ -24,7 +26,7 @@ impl UnitString {
         } else if s.chars().all(|c| u32::from(c) <= 0xFF) {
             UnitString::Latin1(s.chars().map(|c| c as u8).collect())
         } else {
-            UnitString::Utf16(s.encode_utf16().collect())
+            UnitString::Utf16(s.encode_utf16().collect_kept().into())
         }
     }
 
@@ -33,7 +35,7 @@ impl UnitString {
         if units.iter().all(|&u| u <= 0xFF) {
             UnitString::Latin1(units.iter().map(|&u| u as u8).collect())
         } else {
-            UnitString::Utf16(units.into())
+            UnitString::Utf16(kvec_from(units).into())
         }
     }
 
@@ -132,7 +134,7 @@ mod tests {
         assert!(matches!(lone, UnitString::Utf16(_)));
         assert_eq!(lone.len(), 2);
         assert!(lone.is_canonical());
-        assert!(!UnitString::Utf16(vec![0x61].into()).is_canonical());
+        assert!(!UnitString::Utf16(kvec_from(&[0x61]).into()).is_canonical());
         // Astral characters are two code units.
         assert_eq!(UnitString::new("\u{1F600}").len(), 2);
     }
@@ -142,7 +144,7 @@ mod tests {
         if s.chars().all(|c| u32::from(c) <= 0xFF) {
             UnitString::Latin1(s.chars().map(|c| c as u8).collect())
         } else {
-            UnitString::Utf16(s.encode_utf16().collect())
+            UnitString::Utf16(s.encode_utf16().collect_kept().into())
         }
     }
 

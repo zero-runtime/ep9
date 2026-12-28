@@ -185,6 +185,9 @@ dependencies = [
 [[package]]
 name = "ep9_bytecode"
 version = "0.0.0"
+dependencies = [
+ "ep9_mem",
+]
 
 [[package]]
 name = "ep9_cli"
@@ -194,6 +197,7 @@ dependencies = [
  "ep9_bytecode",
  "ep9_frontend",
  "ep9_heap",
+ "ep9_mem",
  "ep9_platform",
  "ep9_rt",
  "ep9_tier",

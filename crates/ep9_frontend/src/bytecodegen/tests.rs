@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use ep9_bytecode::{Opcode, OpcodeFlags, VerifiedUnit};
+use ep9_bytecode::{CollectKept, Opcode, OpcodeFlags, VerifiedUnit, kvec_from};
 
 use super::{CodegenError, CompileOptions, Determinism, check_determinism};
 use crate::{SourceOpts, Strictness, compile, compile_module, compile_script};
@@ -2949,8 +2949,8 @@ pub(crate) fn star_dst_expand(f: &ep9_bytecode::Function) -> (ep9_bytecode::Func
             let c = i.operand(k) as usize;
             if let Some(Constant::JumpTable(t)) = f.constants.get(c) {
                 let base = new_off(i.offset);
-                let entries: Vec<u32> = t.iter().map(|e| new_off(i.offset + e) - base).collect();
-                g.constants[c] = Constant::JumpTable(entries.into());
+                let entries = t.iter().map(|e| new_off(i.offset + e) - base);
+                g.constants[c] = Constant::JumpTable(entries.collect_kept().into());
             }
         }
     }
@@ -2960,7 +2960,7 @@ pub(crate) fn star_dst_expand(f: &ep9_bytecode::Function) -> (ep9_bytecode::Func
     for p in &mut g.positions {
         p.bytecode_offset = new_off(p.bytecode_offset);
     }
-    g.bytecode = code;
+    g.bytecode = kvec_from(&code);
     (g, map)
 }
 

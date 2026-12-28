@@ -582,7 +582,7 @@ mod tests {
             assert_eq!(matches!(name, FnName::InUnit(_)), text.is_ascii());
         }
         // A lone surrogate is shown as U+FFFD, as before.
-        let lone = UnitString::Utf16([0x61, 0xd800].into());
+        let lone = UnitString::from_utf16(&[0x61, 0xd800]);
         // SAFETY: as above.
         assert_eq!(unsafe { FnName::in_unit(&lone) }.as_str(), "a\u{fffd}");
     }
