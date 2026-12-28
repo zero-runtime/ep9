@@ -1,30 +1,29 @@
 //! Research 38 phase U6c (route URL-U6-PATTERN): the global `URLPattern`, on the URLPattern port
 //! of `ep9_url` (ada-url v4.1.1) with ep9's own RegExp engine as its regex provider.
 //!
-//! The host functions are a port of node v24.22.1's `src/node_url_pattern.cc` (MIT:
-//! `THIRD-PARTY-LICENSE`, the "Node.js" entry): the argument forms of `New`, `Exec` and `Test`
-//! with their 4 error codes, `URLPatternInit::FromJsObject` and `ToJsObject`, the result objects
-//! of `URLPatternResult::ToJSValue`, and the regex provider `URLPatternRegexProvider` (research 38
-//! section 7: decisions 1 and 3, the flags `vs`, or `vis` with `ignoreCase`, read in node v24.22.1
-//! as in v26.14.0). `lib/url_pattern.js` is the class shape (its file comment).
+//! The steps are a port of node v24.22.1's `src/node_url_pattern.cc` (MIT: `THIRD-PARTY-LICENSE`, the
+//! "Node.js" entry): the argument forms of `New`, `Exec` and `Test` with their 4 error codes,
+//! `URLPatternInit::FromJsObject` and `ToJsObject`, the result objects of `URLPatternResult::ToJSValue`,
+//! and the regex provider `URLPatternRegexProvider` (research 38 section 7: decisions 1 and 3, the flags
+//! `vs`, or `vis` with `ignoreCase`, read in node v24.22.1 as in v26.14.0). The class is in
+//! `url_pattern/class.rs`.
 //!
 //! ```text
-//!  new URLPattern(a, b, c) ─► n.make([a, b, c])        (the arguments that the call gives)
+//!  new URLPattern(a, b, c) ─► make(args)
 //!      node's New: the init or the string, the base, the options (node's error codes)
 //!      ─► ep9_url UrlPattern::new(Engine)
 //!         a component with a RegExp ─► Engine::create ─► Cx::regexp_create(null, source,
 //!         "vs" | "vis") ─► list[i] = the RegExp (i, from 1, is the Regex handle of ep9_url)
 //!      ─► Patterns (the slab of the thread, in Shared) keeps UrlPattern<Stored> ─► id
 //!      ─► the state of the instance: id, or the list [id, RegExp, ..] when there is a RegExp
-//!  p.test(a, b) ─► n.test(state, a, b)
+//!  p.test(a, b) ─► test(state, args)
 //!      node's Test ─► the 8 inputs (UrlPatternMatchInput) ─► UrlPattern::test_components(Engine)
 //!      ─► Engine::is_match ─► Cx::regexp_exec(list[i], input, 0) ─► bool
-//!  p.exec(a, b) ─► n.exec(state, a, b)
+//!  p.exec(a, b) ─► exec(state, args)
 //!      node's Exec ─► the same inputs ─► UrlPattern::match_components(Engine) ─► Engine::search
-//!      ─► null, or the values of the result object as one array; lib/url_pattern.js makes the
-//!         object (an object literal costs a third of the define calls of a host function)
-//!  the 8 getters, hasRegExpGroups ─► n.get(state, 0..8)
-//!  FinalizationRegistry (lib/url_pattern.js) ─► n.free(id) once the instance is collected
+//!      ─► null, or the result object, a copy of a model object with other values
+//!  the 8 getters, hasRegExpGroups ─► the slab
+//!  a FinalizationRegistry ─► free(id) once the instance is collected
 //! ```
 //!
 //! **State (research 38 section 7, decision 4).** HH-8, the host data slot of an object, is not
@@ -32,12 +31,10 @@
 //! of decision 4 holds: the pattern lives in [`Patterns`], a slab in the runtime's [`Shared`]
 //! (Rust data by id, rule G-8, as the units of `node:vm`), and the instance keeps its state in a
 //! private field: the slab id, or a JS array of the id and its RegExp objects. Rust keeps no JS
-//! value: the regex handle of a stored pattern is an index into that array, and each call gets the
-//! array from the JS (H40 rules 3 and 4). A slab entry goes when the registry's callback runs,
-//! after a GC has collected the instance (research 38 RK-13; route URLPATTERN-HOSTDATA moves the
-//! state to HH-8), or at once when the constructor throws after `n.make` (its catch calls
-//! `n.free`). A private field on the global object keeps the registry, so it lives as long as the
-//! runtime (a dead registry runs no callback).
+//! value: the regex handle of a stored pattern is an index into that array (H40 rules 3 and 4). A slab
+//! entry goes when the registry's callback runs, after a GC has collected the instance (research 38
+//! RK-13; route URLPATTERN-HOSTDATA moves the state to HH-8), or at once when the constructor throws
+//! after `make`.
 //!
 //! **The provider type.** [`Engine`] holds the `&mut Cx` of one call, so a pattern made with it
 //! cannot be stored. The slab holds `UrlPattern<Stored>`: [`Stored`] has the same regex handles
@@ -45,7 +42,7 @@
 //! `test` take an `Engine` of the call (any provider of the same handles).
 //!
 //! **Errors.** The 4 codes of node's binding, each a `TypeError` with its own `code` property:
-//! `ERR_CONSTRUCT_CALL_REQUIRED` (in `lib/url_pattern.js`), `ERR_INVALID_ARG_TYPE`,
+//! `ERR_CONSTRUCT_CALL_REQUIRED` (`url_pattern/class.rs`), `ERR_INVALID_ARG_TYPE`,
 //! `ERR_INVALID_URL_PATTERN` (a pattern that ada refuses, a regex that the engine refuses too:
 //! node's `RegExp::New` failure is a failed construct) and `ERR_OPERATION_FAILED` (ada's error in
 //! `exec` or `test`: an init input with a base URL). An error of the engine in a match (a
@@ -59,6 +56,8 @@
     clippy::unreachable
 )]
 
+mod class;
+
 use std::borrow::Cow;
 use std::convert::Infallible;
 
@@ -66,23 +65,11 @@ use ep9_url::pattern::{
     RegexProvider, UrlPattern, UrlPatternError, UrlPatternGroups, UrlPatternInit, UrlPatternInput,
     UrlPatternMatchInput, UrlPatternOptions,
 };
-use ep9_vm::{
-    Args, Cx, ErrorKind, HostFn, JsObject, JsResult, JsStr, JsString, Local, PropertyDescriptor,
-    Throw,
-};
+use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, JsStr, JsString, Local, Throw};
 
-use crate::keep;
-use crate::node::{object_of, run_lib, shared, throw_code};
+pub(super) use self::class::install;
+use crate::node::{shared, throw_code};
 use crate::state::Shared;
-
-/// The host functions of `lib/url_pattern.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 5] = [
-    ("make", 1, host_make),
-    ("exec", 3, host_exec),
-    ("test", 3, host_test),
-    ("get", 2, host_get),
-    ("free", 1, host_free),
-];
 
 /// The keys of a URLPatternInit that node reads, in its order (`URLPatternInit::FromJsObject`;
 /// `ToJsObject` writes them in the same order).
@@ -223,7 +210,7 @@ impl RegexProvider for Engine<'_, '_> {
         let list = match self.list {
             Some(list) => list,
             None => {
-                // Index 0 is the place of the slab id (host_make writes it).
+                // Index 0 is the place of the slab id (`make` writes it).
                 let list = cx.create_array_from_list(&[Local::undefined()])?.into();
                 self.list = Some(list);
                 list
@@ -269,40 +256,6 @@ impl RegexProvider for Engine<'_, '_> {
     fn is_match(&mut self, input: &str, re: &u32) -> Result<bool, Throw> {
         Ok(self.exec(input, *re)?.is_some())
     }
-}
-
-// ---- install ------------------------------------------------------------------------------
-
-/// The text of `lib/url_pattern.js`.
-pub(super) static SOURCE: &str = include_str!("lib/url_pattern.js");
-
-/// Runs `lib/url_pattern.js` with its host functions, puts its 2 entries in the record of
-/// `lib/url.js` (`K.mods["ep9:url"]`: `URLPattern`, which `node:url` exports, and
-/// `isURLPattern`, the brand check of the structuredClone refusal) and defines the global
-/// `URLPattern` (node's data property: writable, not enumerable, configurable). After
-/// `url::install` (the record is there).
-pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    let n = object_of(cx, &TABLE, k.into())?;
-    let f = run_lib(cx, "node:internal/url_pattern", SOURCE)?;
-    let mine = cx.call(f, Local::undefined(), &[n.into()])?;
-    let Some(mine) = mine.as_object() else {
-        return Err(cx.throw_type_error("ep9_rt: lib/url_pattern.js gave no record"));
-    };
-    let Some(record) = keep::mods_get(cx, k, super::url::RECORD)?.and_then(|r| r.as_object())
-    else {
-        return Err(cx.throw_type_error("ep9_rt: the keep table entry ep9:url is broken"));
-    };
-    for name in ["URLPattern", "isURLPattern"] {
-        let v = cx.get(mine, name)?;
-        cx.create_data_property_or_throw(record, name, v)?;
-    }
-    let class = cx.get(mine, "URLPattern")?;
-    let g = cx.global();
-    cx.define_property_or_throw(
-        g,
-        "URLPattern",
-        PropertyDescriptor::data(class, true, false, true),
-    )
 }
 
 // ---- the argument forms (node's New, Exec, Test) ------------------------------------------
@@ -372,23 +325,20 @@ fn options_from_object<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<
     })
 }
 
-/// The whole number `v` that `lib/url_pattern.js` passes.
-fn number_arg(cx: &mut Cx<'_>, v: Local<'_>) -> JsResult<u32> {
-    match v.as_number() {
-        Some(c) if c >= 0.0 && c.fract() == 0.0 && c <= f64::from(u32::MAX) => Ok(c as u32),
+/// The parts of the state of an instance: the slab id, and the list of its RegExp objects when it has
+/// one.
+fn parts_of<'s>(cx: &mut Cx<'s>, state: Local<'s>) -> JsResult<(u32, Option<Local<'s, JsObject>>)> {
+    let list = state.as_array();
+    let id = match list {
+        Some(list) => cx.get_index(list, 0)?,
+        None => state,
+    };
+    match id.as_number() {
+        Some(id) if id >= 0.0 && id.fract() == 0.0 && id <= f64::from(u32::MAX) => {
+            Ok((id as u32, list.map(Into::into)))
+        }
         _ => Err(cx.throw_type_error("ep9_rt: URLPattern got no pattern id")),
     }
-}
-
-/// The state of an instance (the first argument): the slab id, and the list of its RegExp objects
-/// when it has one.
-fn state_arg<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<(u32, Option<Local<'s, JsObject>>)> {
-    let state = args.get(0);
-    let Some(list) = state.as_array() else {
-        return Ok((number_arg(cx, state)?, None));
-    };
-    let id = cx.get_index(list, 0)?;
-    Ok((number_arg(cx, id)?, Some(list.into())))
 }
 
 /// What `exec` and `test` match, and the values of the `inputs` of a result.
@@ -407,7 +357,7 @@ struct Matched<'s> {
 /// null or undefined (an empty init), a string, or an object that is read as an init; then the base
 /// ([`match_base`]). An init with a base URL is ada's error: `ERR_OPERATION_FAILED` with `failed`.
 fn matched<'s>(cx: &mut Cx<'s>, args: &Args<'s>, failed: &str) -> JsResult<Matched<'s>> {
-    let v = args.get(1);
+    let v = args.get(0);
     let text = v.as_string();
     let init = if text.is_some() {
         None
@@ -421,7 +371,7 @@ fn matched<'s>(cx: &mut Cx<'s>, args: &Args<'s>, failed: &str) -> JsResult<Match
             "URLPattern input needs to be a string or an object",
         ));
     };
-    let base = match_base(cx, args.get(2))?;
+    let base = match_base(cx, args.get(1))?;
     let url = match (&init, text) {
         (Some(init), _) => UrlPatternMatchInput::new(UrlPatternInput::Init(init), base.as_deref()),
         (None, Some(s)) => {
@@ -470,11 +420,9 @@ fn match_base<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Vec<u8>>> {
     }
 }
 
-// ---- the host functions -------------------------------------------------------------------
+// ---- node's New, Test, Exec ----------------------------------------------------------------
 
-/// `n.make([a, b, c])`: node's `URLPattern::New` after its construct check (in
-/// `lib/url_pattern.js`). The array is the rest parameter of the constructor, so its length is the
-/// argument count. The argument forms, in node's order:
+/// node's `URLPattern::New` after its construct check. The argument forms, in node's order:
 ///
 /// | Arguments | Read as |
 /// |---|---|
@@ -487,25 +435,9 @@ fn match_base<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Vec<u8>>> {
 ///
 /// Then `UrlPattern::new` with the engine: a refusal is `ERR_INVALID_URL_PATTERN`; the pattern
 /// goes to the slab, and the state of the instance comes back: its id, or `[id, RegExp, ..]`.
-fn host_make<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let given = args.get(0);
-    let (Some(list), Some(argc)) = (given.as_array(), cx.array_length(given)) else {
-        return Err(cx.throw_type_error("ep9_rt: URLPattern got no arguments"));
-    };
-    // A rest parameter has no hole, so an argument that stays undefined was not given.
-    let mut abc = [Local::undefined(); 3];
-    let copied = cx.dense_items(list, 0, &mut abc);
-    // The copy gives nothing of an array of doubles (`new URLPattern(1.5)`), nor with the fast paths
-    // off. Each index is an own element, so a read runs no JS.
-    for (i, slot) in (0..argc).zip(&mut abc).skip(copied) {
-        *slot = cx.get_index(list, i)?;
-    }
-    let [a, b, c] = abc;
+fn make<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<Local<'s>> {
+    let argc = args.len();
+    let [a, b, c] = [args.get(0), args.get(1), args.get(2)];
     let mut base: Option<Vec<u8>> = None;
     let mut options: Option<UrlPatternOptions> = None;
     let input = if argc == 0 || a.is_undefined_or_null() {
@@ -579,13 +511,12 @@ fn host_make<'s>(
     Ok(list.into())
 }
 
-/// Runs `f` on the slab (`None` if a caller holds it: no host function here calls another).
+/// Runs `f` on the slab (`None` if a caller holds it: no function here calls another).
 fn patterns_mut<T>(shared: &Shared, f: impl FnOnce(&mut Patterns) -> T) -> Option<T> {
     shared.patterns.try_borrow_mut().ok().map(|mut p| f(&mut p))
 }
 
-/// The ids of a call: a `TypeError` for an id with no pattern (`lib/url_pattern.js` passes the
-/// id of a live instance only).
+/// The `TypeError` for an id with no pattern (the id of a live instance has one).
 fn no_pattern(cx: &mut Cx<'_>) -> Throw {
     cx.throw_type_error("ep9_rt: no URLPattern with this id")
 }
@@ -601,17 +532,12 @@ fn match_error(cx: &mut Cx<'_>, e: UrlPatternError<Throw>, message: &str) -> Thr
     }
 }
 
-/// `n.test(state, a, b)`: node's `URLPattern::Test`. The input and the base ([`matched`]), then
-/// `UrlPattern::test_components` with the engine. An error of the engine passes out.
-fn host_test<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (id, list) = state_arg(cx, &args)?;
-    let Some(url) = matched(cx, &args, "Failed to test URLPattern")?.url else {
-        return Ok(Local::boolean(false));
+/// node's `URLPattern::Test` of the instance with the state `state`: the input and the base
+/// ([`matched`]), then `UrlPattern::test_components` with the engine. An error of the engine passes out.
+fn test<'s>(cx: &mut Cx<'s>, state: Local<'s>, args: &Args<'s>) -> JsResult<bool> {
+    let (id, list) = parts_of(cx, state)?;
+    let Some(url) = matched(cx, args, "Failed to test URLPattern")?.url else {
+        return Ok(false);
     };
     let shared = shared(cx)?;
     let Ok(patterns) = shared.patterns.try_borrow() else {
@@ -620,32 +546,25 @@ fn host_test<'s>(
     let Some(p) = patterns.get(id) else {
         return Err(no_pattern(cx));
     };
-    Ok(Local::boolean(
-        p.test_components(&mut Engine::of(cx, list), url.parts())?,
-    ))
+    p.test_components(&mut Engine::of(cx, list), url.parts())
 }
 
-/// `n.exec(state, a, b)`: node's `URLPattern::Exec`. The input and the base ([`matched`]), then
-/// `UrlPattern::match_components` with the engine. Null for no match, else one array that
-/// `lib/url_pattern.js` makes the result object of:
-///
-/// ```text
-/// [groups, input] of protocol, username, password, hostname, port, pathname, search, hash
-/// then the `inputs` array                                                      (17 values)
-/// groups: 0 no group | 1 the one group "0", whose value is the input | the groups object
-/// ```
+/// What [`exec`] found: `[groups, input]` of protocol, username, password, hostname, port, pathname,
+/// search and hash, then the `inputs` array.
+struct Match<'s> {
+    components: [[Local<'s>; 2]; 8],
+    inputs: Local<'s>,
+}
+
+/// node's `URLPattern::Exec`: the input and the base ([`matched`]), then `UrlPattern::match_components`
+/// with the engine. `None` for no match.
 ///
 /// No JS runs from the borrow of the slab on: a match and the new objects call none.
-fn host_exec<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (id, list) = state_arg(cx, &args)?;
-    let m = matched(cx, &args, "Failed to exec URLPattern")?;
+fn exec<'s>(cx: &mut Cx<'s>, state: Local<'s>, args: &Args<'s>) -> JsResult<Option<Match<'s>>> {
+    let (id, list) = parts_of(cx, state)?;
+    let m = matched(cx, args, "Failed to exec URLPattern")?;
     let Some(url) = &m.url else {
-        return Ok(Local::null());
+        return Ok(None);
     };
     let shared = shared(cx)?;
     let Ok(patterns) = shared.patterns.try_borrow() else {
@@ -656,13 +575,15 @@ fn host_exec<'s>(
     };
     let parts = url.parts();
     let Some(groups) = p.match_components(&mut Engine::of(cx, list), parts)? else {
-        return Ok(Local::null());
+        return Ok(None);
     };
-    let mut out = [Local::undefined(); 17];
+    let mut components = [[Local::undefined(); 2]; 8];
     let empty = cx.new_string("")?;
-    let (pairs, last) = out.as_chunks_mut::<2>();
-    for (((pair, input), groups), names) in
-        pairs.iter_mut().zip(parts).zip(groups).zip(p.group_names())
+    for (((pair, input), groups), names) in components
+        .iter_mut()
+        .zip(parts)
+        .zip(groups)
+        .zip(p.group_names())
     {
         let value = if input.is_empty() {
             empty
@@ -670,70 +591,55 @@ fn host_exec<'s>(
             string_of(cx, input)?
         };
         let groups = match groups {
-            UrlPatternGroups::None => Local::int32(0),
+            UrlPatternGroups::None => groups_object(cx, &[], &[])?,
             UrlPatternGroups::Input if matches!(names, [name] if **name == *b"0") => {
-                Local::int32(1)
+                let groups = groups_object(cx, &[], &[])?;
+                cx.create_data_property_index_or_throw(groups, 0, value)?;
+                groups
             }
-            UrlPatternGroups::Input => {
-                groups_object(cx, names, &[Some(Cow::Borrowed(input))])?.into()
-            }
-            UrlPatternGroups::List(values) => groups_object(cx, names, &values)?.into(),
+            UrlPatternGroups::Input => groups_object(cx, names, &[Some(Cow::Borrowed(input))])?,
+            UrlPatternGroups::List(values) => groups_object(cx, names, &values)?,
         };
-        *pair = [groups, value.into()];
+        *pair = [groups.into(), value.into()];
     }
-    if let [inputs] = last {
-        *inputs = inputs_array(cx, &m)?;
-    }
-    Ok(cx.create_array_from_list(&out)?.into())
+    let inputs = inputs_array(cx, &m)?;
+    Ok(Some(Match { components, inputs }))
 }
 
-/// `n.get(state, which)`: the getter `which` of the pattern: 0 to 7 the component pattern strings
-/// (protocol, username, password, hostname, port, pathname, search, hash), 8
-/// `hasRegExpGroups`.
-fn host_get<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (id, _) = state_arg(cx, &args)?;
-    let which = number_arg(cx, args.get(1))?;
+/// The value of a getter: `which` is 0 to 7 for the component pattern strings (protocol, username,
+/// password, hostname, port, pathname, search, hash) and 8 for `hasRegExpGroups`.
+fn get<'s>(cx: &mut Cx<'s>, state: Local<'s>, which: usize) -> JsResult<Local<'s>> {
+    let (id, _) = parts_of(cx, state)?;
     let shared = shared(cx)?;
-    let value = match shared.patterns.try_borrow() {
-        Ok(patterns) => patterns.get(id).map(|p| match which {
-            0 => Ok(p.get_protocol().to_vec()),
-            1 => Ok(p.get_username().to_vec()),
-            2 => Ok(p.get_password().to_vec()),
-            3 => Ok(p.get_hostname().to_vec()),
-            4 => Ok(p.get_port().to_vec()),
-            5 => Ok(p.get_pathname().to_vec()),
-            6 => Ok(p.get_search().to_vec()),
-            7 => Ok(p.get_hash().to_vec()),
-            _ => Err(p.has_regexp_groups()),
-        }),
-        Err(_) => None,
+    let Ok(patterns) = shared.patterns.try_borrow() else {
+        return Err(no_pattern(cx));
     };
-    match value {
-        Some(Ok(bytes)) => Ok(string_of(cx, &bytes)?.into()),
-        Some(Err(groups)) => Ok(Local::boolean(groups)),
+    let Some(p) = patterns.get(id) else {
+        return Err(no_pattern(cx));
+    };
+    let text = match which {
+        0 => p.get_protocol(),
+        1 => p.get_username(),
+        2 => p.get_password(),
+        3 => p.get_hostname(),
+        4 => p.get_port(),
+        5 => p.get_pathname(),
+        6 => p.get_search(),
+        7 => p.get_hash(),
+        _ => return Ok(Local::boolean(p.has_regexp_groups())),
+    };
+    Ok(string_of(cx, text)?.into())
+}
+
+/// The slab entry of the state `state` goes: its instance was collected, or its constructor threw after
+/// [`make`].
+fn free<'s>(cx: &mut Cx<'s>, state: Local<'s>) -> JsResult<()> {
+    let (id, _) = parts_of(cx, state)?;
+    let shared = shared(cx)?;
+    match patterns_mut(&shared, |p| p.remove(id)) {
+        Some(()) => Ok(()),
         None => Err(no_pattern(cx)),
     }
-}
-
-/// `n.free(state)`: the registry callback of a collected instance, and the catch of a constructor
-/// that throws after `n.make`: the slab entry goes.
-fn host_free<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (id, _) = state_arg(cx, &args)?;
-    let shared = shared(cx)?;
-    if patterns_mut(&shared, |p| p.remove(id)).is_none() {
-        return Err(no_pattern(cx));
-    }
-    Ok(Local::undefined())
 }
 
 // ---- the result objects (node's ToJSValue, ToJSObject, ToJsObject) ------------------------

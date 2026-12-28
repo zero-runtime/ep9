@@ -1,7 +1,6 @@
 // A property named searchParams or searchParamsModified on Object.prototype does not change a URL.
-// node keeps the URLSearchParams link of a URL in private fields; R39 ticket A-2 (S-MIN) moves it
-// to the URL's state, so a write of either name there must not reach Object.prototype (a
-// read-only property, a setter, a getter). The other writes of a new state reach it, as in node.
+// node keeps the URLSearchParams link of a URL in private fields, so a write of either name must not
+// reach Object.prototype (a read-only property, a setter, a getter).
 'use strict';
 const P = Object.prototype;
 const t = (label, f) => {
@@ -35,9 +34,3 @@ t('getter searchParams', () => {
   return `${sp === fake} ${sp === u.searchParams} ${u.href} setter calls ${calls}`;
 });
 delete P.searchParams;
-
-const seen = [];
-Object.defineProperty(P, 'protocol_end', { set(v) { seen.push(typeof v); }, configurable: true });
-new URL('http://a/?x=9');
-delete P.protocol_end;
-print('a write of node\'s state still reaches Object.prototype:', seen.join(',') || '-');

@@ -1,0 +1,128 @@
+false /a /c:/x "the object"
+length 0 length 1 length Symbol(Symbol.toPrimitive) toString
+false %2f %2F TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded / characters
+length 0 Symbol(Symbol.toPrimitive) toString 1
+false %2f /c:/abc "the object"
+length 0 Symbol(Symbol.toPrimitive) toString 1 length 1 length 2 length Symbol(Symbol.toPrimitive) toString
+false %5c %5C "\\"
+length 0 Symbol(Symbol.toPrimitive) toString 1 length 1 length 2 length Symbol(Symbol.toPrimitive) toString Symbol(Symbol.toPrimitive) toString
+false  /c:/%41 "/c:/A"
+length Symbol(Symbol.toPrimitive) toString Symbol(Symbol.toPrimitive) toString
+false %2x /c:/%4z URIError undefined URI malformed
+length 0 Symbol(Symbol.toPrimitive) toString 1 length 1 length 2 length Symbol(Symbol.toPrimitive) toString Symbol(Symbol.toPrimitive) toString
+false %%2f %%2f TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded / characters
+length 0 Symbol(Symbol.toPrimitive) toString 1 length 1 Symbol(Symbol.toPrimitive) toString 2
+true /a /c:/x "c:\\x"
+length 0 length 1 length Symbol(Symbol.toPrimitive) toString
+true %2f %2F TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded \ or / characters
+length 0 Symbol(Symbol.toPrimitive) toString 1
+true %2f /c:/abc "c:\\abc"
+length 0 Symbol(Symbol.toPrimitive) toString 1 1 length 1 length 2 length Symbol(Symbol.toPrimitive) toString
+true %5c %5C TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded \ or / characters
+length 0 Symbol(Symbol.toPrimitive) toString 1 1
+true  /c:/%41 "c:\\A"
+length Symbol(Symbol.toPrimitive) toString
+true %2x /c:/%4z URIError undefined URI malformed
+length 0 Symbol(Symbol.toPrimitive) toString 1 1 length 1 length 2 length Symbol(Symbol.toPrimitive) toString
+true %%2f %%2f TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded \ or / characters
+length 0 Symbol(Symbol.toPrimitive) toString 1 1 length 1 Symbol(Symbol.toPrimitive) toString 2
+array URIError undefined URI malformed
+bigint length Error undefined item 0
+undefined TypeError undefined Cannot read properties of undefined (reading 'length')
+entries a,1 false, throw, first, hole, b,hole false, undefined true
+keys a false, throw, first, hole, b false, undefined true
+values 1 false, throw, first, hole, hole false, undefined true
+href "object"
+host true
+new domainToASCII [ true, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new domainToASCII [ true, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new domainToASCII [ true, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new domainToASCII [ true, false ]
+proto throws Error undefined proto
+prototype text Symbol(Symbol.hasInstance) prototype
+new domainToUnicode [ true, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new domainToUnicode [ true, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new domainToUnicode [ true, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new domainToUnicode [ true, false ]
+proto throws Error undefined proto
+prototype text Symbol(Symbol.hasInstance) prototype
+new fileURLToPath [ true, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new fileURLToPath [ true, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new fileURLToPath TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received undefined
+proto throws Error undefined proto
+prototype
+new fileURLToPath TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received an instance of Object
+proto throws Error undefined proto
+prototype
+new pathToFileURL [ false, true ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new pathToFileURL TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received an instance of URL
+proto throws Error undefined proto
+prototype
+new pathToFileURL TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received undefined
+proto throws Error undefined proto
+prototype
+new pathToFileURL TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received an instance of Object
+proto throws Error undefined proto
+prototype
+new urlToHttpOptions TypeError ERR_INVALID_ARG_TYPE The "url" argument must be of type object. Received type string ('file:///a')
+proto throws Error undefined proto
+prototype
+new urlToHttpOptions [ false, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+new urlToHttpOptions TypeError ERR_INVALID_ARG_TYPE The "url" argument must be of type object. Received undefined
+proto throws Error undefined proto
+prototype
+new urlToHttpOptions [ false, false ]
+proto throws Error undefined proto
+prototype Symbol(Symbol.hasInstance) prototype
+flags [ true, false ]
+flags [ true, true ]
+flags [ true, false ]
+flags [ false, true ]
+flags [ false, false ]
+flags [ true, true ]
+flags Error undefined flags
+flags [ false, false ]
+flags TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+flags TypeError undefined Cannot convert a Symbol value to a number
+clone { b: 2 }
+clone without URL [ { b: 2 } ]
+clone of URL DataCloneError 25 Cannot clone object of unsupported type.
+clone of URLSearchParams DataCloneError 25 Cannot clone object of unsupported type.
+clone of URLPattern DataCloneError 25 Cannot clone object of unsupported type.
+clone without URLPattern [ { b: 2 } ]
+clone of URL DataCloneError 25 Cannot clone object of unsupported type.
+clone of URLSearchParams DataCloneError 25 Cannot clone object of unsupported type.
+clone of URLPattern DataCloneError 25 Cannot clone object of unsupported type.
+context 0 { b: 2 }
+context 1 DataCloneError 25 Cannot clone object of unsupported type.
+context 2 DataCloneError 25 Cannot clone object of unsupported type.
+context 3 DataCloneError 25 Cannot clone object of unsupported type.
+class of a context { b: 3 }
+stylize TypeError undefined ctx.stylize is not a function
+stylize TypeError undefined ctx.stylize is not a function
+stylize "[Object]special"
+stylize TypeError undefined Cannot read properties of undefined (reading 'stylize')
+stylize TypeError undefined ctx.stylize is not a function
+stylize TypeError undefined ctx.stylize is not a function
+stylize "[Object]special"
+stylize TypeError undefined Cannot read properties of undefined (reading 'stylize')

@@ -1,18 +1,17 @@
-//! The host functions of `TextEncoder` and `TextDecoder` (map M4 W7 piece P1 ENC): the label
-//! table, and the moves of bytes between JS buffers and the codecs of `codec.rs`. The classes
-//! are `lib/encoding.js` (a port of node's `lib/internal/encoding.js`, MIT).
+//! `TextEncoder` and `TextDecoder` (map M4 W7 piece P1 ENC): the label table, and the moves of bytes
+//! between JS buffers and the codecs of `codec.rs`. The classes are host functions
+//! (`encoding/class.rs`, a port of node's `lib/internal/encoding.js`, MIT).
 //!
 //! ```text
-//!  lib/encoding.js (the classes, node's checks and codes) ─► n.lookup / n.encode /
-//!      n.encodeInto / n.decode (here) ─► codec.rs
+//!  encoding/class.rs (the classes, node's checks and codes) ─► encode_string / encode_into /
+//!      decode_step (here) ─► codec.rs
 //!  bytes in:  Cx::read_buffer_bytes, one copy
 //!  bytes out: Cx::write_buffer_bytes, one copy
 //! ```
 //!
-//! `decode` keeps no JS value and no state in Rust: the state of a stream is a number that the
-//! decoder object holds (`codec::State::pack`). `n.decode` gives the next state back in its
-//! result, also for a fatal error, and runs no JS: `lib/encoding.js` keeps the state on the
-//! decoder before it makes the error (a `code` setter can run JS that decodes again).
+//! `decode_step` keeps no JS value and no state in Rust: the state of a stream is a number that the
+//! decoder object holds (`codec::State::pack`). It gives the next state back, also for a fatal error,
+//! and runs no JS.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -21,13 +20,13 @@
     clippy::unreachable
 )]
 
-use ep9_vm::{Args, Cx, HostFn, IntrinsicId, JsObject, JsResult, Local};
+use ep9_vm::{Cx, IntrinsicId, JsObject, JsResult, JsStr, JsString, Local};
 
 use super::codec::{self, Encoding, Flags, State, Text};
-use crate::node::{object_of, run_lib};
 
-/// The `K.mods` key of the record of `lib/encoding.js` (`TextEncoder`, `TextDecoder`,
-/// `getEncodingFromLabel`): not a module id.
+mod class;
+
+/// The `K.mods` key of the record of the classes (`TextEncoder`, `TextDecoder`): not a module id.
 pub(crate) const RECORD: &str = "ep9:encoding";
 
 /// The element type of a Uint8Array (a row of spec Table 71; `ep9_vm::abi::typed` module docs).
@@ -36,25 +35,15 @@ const UINT8: u8 = 1;
 /// The byte size of the element type of each Table 71 row.
 const ELEMENT_SIZE: [u64; 12] = [1, 1, 1, 2, 2, 4, 4, 8, 8, 2, 4, 8];
 
-/// The `flags` bits of `n.decode` (`lib/encoding.js` sets them).
+/// The `flags` bits of [`decode_step`]; the last 2 are node's `CONVERTER_FLAGS_FATAL` and
+/// `CONVERTER_FLAGS_IGNORE_BOM`.
 const FLAG_STREAM: u32 = 1;
 const FLAG_FATAL: u32 = 2;
 const FLAG_IGNORE_BOM: u32 = 4;
 
-/// The text of `lib/encoding.js`.
-pub(super) static SOURCE: &str = include_str!("lib/encoding.js");
-
-/// Makes the record: runs `lib/encoding.js` with its host functions.
-pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 4] = [
-        ("lookup", 1, host_lookup),
-        ("encode", 1, host_encode),
-        ("encodeInto", 2, host_encode_into),
-        ("decode", 4, host_decode),
-    ];
-    let n = object_of(cx, &table, k.into())?;
-    let f = run_lib(cx, "node:internal/encoding", SOURCE)?;
-    cx.call(f, Local::undefined(), &[n.into()])
+/// Makes the record of the 2 classes.
+pub(crate) fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+    class::make(cx)
 }
 
 /// The encoding name of a label of the WHATWG table (node v24.22.1's `encodings` map, 228
@@ -134,7 +123,7 @@ pub(crate) fn encoding_of_label(label: &str) -> Option<&'static str> {
     })
 }
 
-/// The id of an encoding in `n.decode` (`lib/encoding.js` keeps it per decoder).
+/// The encoding with the id `id`, which each decoder object keeps.
 fn encoding_of_id(id: f64) -> Option<Encoding> {
     match id as i32 {
         0 => Some(Encoding::Utf8),
@@ -144,35 +133,9 @@ fn encoding_of_id(id: f64) -> Option<Encoding> {
     }
 }
 
-/// `n.lookup(label)`: the encoding name of `label` (exact: the caller made it lower case and
-/// cut the ASCII whitespace, as node), or undefined.
-fn host_lookup<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let Some(s) = args.get(0).as_string() else {
-        return Ok(Local::undefined());
-    };
-    let label = cx.to_rust_string(s)?;
-    match encoding_of_label(&label) {
-        Some(name) => Ok(cx.new_string(name)?.into()),
-        None => Ok(Local::undefined()),
-    }
-}
-
-/// `n.encode(string)`: a new Uint8Array (on a new ArrayBuffer of that length) with the UTF-8
-/// bytes of the string (a lone surrogate gives U+FFFD). `lib/fetch.js` calls it too.
-pub(super) fn host_encode<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let Some(s) = args.get(0).as_string() else {
-        return Err(cx.throw_type_error("ep9_rt: n.encode needs a string"));
-    };
+/// A new Uint8Array (on a new ArrayBuffer of that length) with the UTF-8 bytes of `s` (a lone
+/// surrogate gives U+FFFD).
+fn encode_string<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Local<'s>> {
     // ToString of a string is the string; the lossy form gives U+FFFD for a lone surrogate
     // (the USVString conversion of the standard).
     let text = cx.to_rust_string(s)?;
@@ -203,21 +166,16 @@ pub(super) fn uint8_array_on<'s>(
     cx.new_typed_array(proto, UINT8, buffer, 0, Some(len))
 }
 
-/// `n.encodeInto(src, dest)`: the standard's encodeInto (the caller checked that `src` is a
-/// string): `{ read, written }`, or null if `dest` is not a Uint8Array (the caller throws). An
-/// out-of-bounds or detached `dest` has room 0.
-fn host_encode_into<'s>(
+/// The standard's encodeInto: the counts `read` and `written`, or `None` if `dest` is not a Uint8Array
+/// (the caller throws). An out-of-bounds or detached `dest` has room 0.
+fn encode_into<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let Some(src) = args.get(0).as_string() else {
-        return Err(cx.throw_type_error("ep9_rt: n.encodeInto needs a string"));
-    };
-    let dest = match args.get(1).as_object() {
+    src: Local<'s, JsString>,
+    dest: Local<'s>,
+) -> JsResult<Option<(usize, usize)>> {
+    let dest = match dest.as_object() {
         Some(d) if cx.typed_array_element(d) == Some(UINT8) => d,
-        _ => return Ok(Local::null()),
+        _ => return Ok(None),
     };
     let room = cx.typed_array_length(dest)?.unwrap_or(0);
     let room = usize::try_from(room).unwrap_or(usize::MAX);
@@ -226,6 +184,17 @@ fn host_encode_into<'s>(
     } else {
         let flat = cx.flatten(src)?;
         let len = cx.string_len(src);
+        // ASCII: a unit is a byte.
+        let ascii = match cx.json_units(flat) {
+            JsStr::Latin1(units) => units.get(..len.min(room)).filter(|part| part.is_ascii()),
+            JsStr::Utf16(_) => None,
+        };
+        if let Some(bytes) = ascii.map(<[u8]>::to_vec) {
+            let buffer = cx.typed_array_buffer(dest)?;
+            let offset = cx.typed_array_byte_offset(dest)?;
+            cx.write_buffer_bytes(buffer, offset, &bytes)?;
+            return Ok(Some((bytes.len(), bytes.len())));
+        }
         // Each code unit gives at least 1 byte; 1 more unit shows a trail surrogate.
         let take = len.min(room.saturating_add(1));
         let mut units: Vec<u16> = Vec::with_capacity(take);
@@ -236,10 +205,7 @@ fn host_encode_into<'s>(
         cx.write_buffer_bytes(buffer, offset, &bytes)?;
         (read, bytes.len())
     };
-    let o = cx.new_object();
-    cx.create_data_property_or_throw(o, "read", Local::number(read as f64))?;
-    cx.create_data_property_or_throw(o, "written", Local::number(written as f64))?;
-    Ok(o.into())
+    Ok(Some((read, written)))
 }
 
 /// The buffer, byte offset and byte length of a BufferSource (an ArrayBuffer, a
@@ -278,62 +244,53 @@ pub(crate) fn buffer_source<'s>(
     Ok(None)
 }
 
-/// `n.decode(input, encodingId, flags, state)`: null if `input` is not a BufferSource (the
-/// caller throws node's error for its path; the state stays). Else `{ text, state }`: `text`
-/// is the text of one `decode` call (undefined `input` is no bytes), or null for a fatal error
-/// (the caller throws node's `ERR_ENCODING_INVALID_ENCODED_DATA` TypeError); `state` is the
-/// next state in both cases. No JS runs in this call.
-fn host_decode<'s>(
+/// What one `decode` call gives; the number is the next state.
+enum Decoded<'s> {
+    Text(Local<'s, JsString>, u32),
+    /// The bytes are not valid and the decoder is fatal: the caller throws.
+    Fatal(u32),
+    /// The input is no BufferSource (the state stays): the caller throws node's error for its path.
+    NoSource,
+}
+
+/// One `decode` call of a decoder of `enc` with the flags `bits` and the state `state` (undefined
+/// `input` is no bytes). No JS runs in this call.
+fn decode_step<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let state_in = args.get(3).as_number().unwrap_or(0.0);
-    let state_in = if (0.0..=f64::from(u32::MAX)).contains(&state_in) {
-        state_in as u32
-    } else {
-        0
-    };
-    let Some(enc) = encoding_of_id(args.get(1).as_number().unwrap_or(-1.0)) else {
-        return Err(cx.throw_type_error("ep9_rt: n.decode has no such encoding"));
-    };
-    let bits = args.get(2).as_number().unwrap_or(0.0) as u32;
+    input: Local<'s>,
+    enc: Encoding,
+    bits: u32,
+    state: u32,
+) -> JsResult<Decoded<'s>> {
     let flags = Flags {
         stream: bits & FLAG_STREAM != 0,
         fatal: bits & FLAG_FATAL != 0,
         ignore_bom: bits & FLAG_IGNORE_BOM != 0,
     };
-    let input = args.get(0);
     // undefined: the default input of decode (no bytes).
     let source = if input.is_undefined() {
         None
     } else {
         match buffer_source(cx, input)? {
             Some(s) => Some(s),
-            None => return Ok(Local::null()),
+            None => return Ok(Decoded::NoSource),
         }
     };
-    let state = State::unpack(state_in);
+    let state = State::unpack(state);
     let mut bytes: Vec<u8> = Vec::new();
     bytes.extend_from_slice(state.pending());
     if let Some((buffer, offset, len)) = source {
         bytes.reserve(usize::try_from(len).unwrap_or(0));
         cx.read_buffer_bytes(buffer, offset, len, &mut bytes)?;
     }
-    let (text, next): (Local<'s>, State) = match codec::decode(enc, state, bytes, flags) {
+    Ok(match codec::decode(enc, state, bytes, flags) {
         Ok((text, next)) => {
-            let s = match &text {
+            let text = match &text {
                 Text::Utf8(s, skip) => cx.new_string(s.get(*skip..).unwrap_or_default())?,
                 Text::Utf16(u, skip) => cx.new_string_utf16(u.get(*skip..).unwrap_or_default())?,
             };
-            (s.into(), next)
+            Decoded::Text(text, next.pack())
         }
-        Err(next) => (Local::null(), next),
-    };
-    // Own data properties of a new object: the caller's reads run no getter.
-    let o = cx.new_object();
-    cx.create_data_property_or_throw(o, "text", text)?;
-    cx.create_data_property_or_throw(o, "state", Local::number(f64::from(next.pack())))?;
-    Ok(o.into())
+        Err(next) => Decoded::Fatal(next.pack()),
+    })
 }

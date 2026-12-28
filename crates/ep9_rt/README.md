@@ -46,10 +46,10 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
 | M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs, src/node/event_target/) | no |
 | M4 W7 P1 ENC | TextEncoder, TextDecoder (src/web/) | no |
-| M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
-| R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
-| R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
-| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
+| M4 W7 P4a USP | URLSearchParams (src/web/url_params.rs, src/web/url_params/) | no |
+| R38 U4 URL | URL (src/web/url.rs, src/web/url/class.rs, on the ada-url port crates/ep9_url) | no |
+| R38 U4b node:url | `node:url`, its WHATWG part (src/web/url/node_url.rs) | no |
+| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, src/web/url_pattern/class.rs, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, in Rust), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
 | M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
 | M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `lib/worker.js`; its section below) | no |
@@ -82,58 +82,53 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 
 ## URLSearchParams (map M4 W7, piece P4a USP)
 
-- A global from the bootstrap, as node's: a data property (writable, not enumerable,
-  configurable; owner call OC-W6, no lazy accessor). `src/web/lib/url.js` is a port of the
-  URLSearchParams part of node's `lib/internal/url.js` and of the querystring helpers it uses
-  (MIT: `THIRD-PARTY-LICENSE`): the iterator objects, node's error codes and texts, and node's
-  steps in JS as the way out of the host functions. The parser is that of the URL Standard
-  (`src/web/url_params.rs`; decisions-log row URL-JS, USP-DECODE-STD), the serializer runs over
-  `ep9_url::form_urlencode_append`, and 8 methods are host functions
-  (`src/web/url_params/methods.rs`).
-  `src/web/url.rs` runs the file and keeps its record in `K.mods["ep9:url"]`.
-- The file reads the built-ins it calls when it runs (owner policy RT-PRIMORDIALS;
-  `tests/e2e/web/usp_primordials.js`). Where node calls a method on its own values
-  (`indexOf`, `slice`, `replaceAll`, `push`, `callback.call`), a patch of that method changes
-  node's results and not ep9's. The 2 tables of the file serve only a list with a hole or a lone
-  surrogate; they are made at their first use, so user
-  code may run before (node makes them when its files load). The steps that make them use no
-  array iterator, no `Array[Symbol.species]` and no write that an index setter on a prototype
-  can see (`tests/e2e/web/usp_primordials_tables.js`).
-- Where node pushes to an array, the file does the steps of push (ToLength of the length, the
+- The 3 classes URL, URLSearchParams and URLPattern and the WHATWG part of `node:url` are tables of
+  host functions (`ep9_vm::HostTable`; a port of node's files, MIT: `THIRD-PARTY-LICENSE`). No JS file
+  runs for them, and each global is a data property from the bootstrap, as node's (writable, not
+  enumerable, configurable; owner call OC-W6, no lazy accessor). The classes share one record
+  (`src/web/class_data.rs`): the private names of their fields, a model object of each class, and the
+  first built-ins that node's files keep. What a program sees that is not as in node:
+
+  | What | node v24.22.1 | ep9 |
+  |---|---|---|
+  | `Function.prototype.toString` of a class, a method or a function | its JS source | `class URL { [native code] }`, `function get() { [native code] }` |
+  | a setter named `href`, `port`, `search_start`, .. on `Object.prototype` | runs in `new URL` (the fields of its URLContext) | does not run: the state is in private fields |
+  | the numbers of a URL after an update that failed (`href` is `false` then, in both) | those of the last parse of the process | its own |
+  | a stack trace | names `node:internal/url` with a line, and the helpers of the file | the called function alone, with no line |
+  | a method that node calls on its own values (`slice`, `replaceAll`, `indexOf`), patched | changes the results | does not |
+  | an accessor for an index on `Array.prototype` while `util.inspect` shows a URLSearchParams | its values are in the text (node collects the pairs in an array) | the text has the pairs |
+
+- Errors have node's form (`src/web/class_errors.rs`): the own properties and their order, the code in the
+  head of the stack, `input` and `base` (`tests/e2e/web/url_class.js`).
+- URLSearchParams: `src/web/url_params.rs` has the parser (that of the URL Standard; decisions-log row
+  URL-JS, USP-DECODE-STD), the serializer (`ep9_url::form_urlencode_append`) and the lists of a plain
+  object and of an array of arrays. `url_params/class.rs` has the methods, for strings and other
+  arguments with no code of the program and a list with no hole. Each other input takes node's steps one
+  by one (`url_params/steps.rs`): the order of the reads and of the errors is node's.
+- Where node pushes to an array, the steps of push run (ToLength of the length, the
   2**53-1 check, the index writes, then the length), so an index setter on `Array.prototype`
   sees the same writes as in node, and a copy's list from a user species constructor gets its
   length converted as in node. `getAll` pushes as node v24.22.1 does (node v26 writes by index
-  there; the e2e reference is v24.22.1). The error builders pass
-  their arguments with no array iterator, as node's do (`tests/e2e/web/usp_late_patches.js`).
-- The hooks of node's static blocks (the list and the URL context of an instance) stay inside
-  `lib/url.js`, not in the record: user code can reach `K` (debt KEEP-SYM;
-  `tests/e2e/web/usp_record.js`). `url.searchParams` and the custom inspect methods came with
-  `URL` (below).
+  there; the e2e reference is v24.22.1; `tests/e2e/web/usp_late_patches.js`). A patch of a built-in does
+  not change the steps (owner policy RT-PRIMORDIALS; `tests/e2e/web/usp_primordials.js`).
 - Gap (M, RT-PRIMORDIALS): node's `ERR_INVALID_ARG_TYPE` runs the array iterator over its
   expected types (a `for...of`), so after a patch of `%ArrayIteratorPrototype%.next` or
   `Array.prototype[Symbol.iterator]`, `forEach(1)` throws the patch's Error in node v24.22.1;
-  ep9 keeps `ERR_INVALID_ARG_TYPE` (an index loop, no user code).
-- Startup (piece P4a): the bootstrap compiles the file (about 46 KB then): `ep9rt -e 0` 2.5 ms
-  -> 4.5 ms, the median of 300 runs (M, release, Mac). Its 2 tables and the error classes are
-  made at their first use.
+  ep9 keeps `ERR_INVALID_ARG_TYPE` (no user code).
 
 ## URL (research 38 phase U4)
 
-- A global from the bootstrap, a data property as node's (owner call OC-W6). `lib/url.js` adds
-  the URL class of node v24.22.1's `lib/internal/url.js`: the state is in JS (the href and 9
-  numbers in a `URLContext`), the getters slice the href, the constructor, `URL.parse`
-  and the setters call 2 host functions, and `URL.canParse` is one itself (`n.canParseMethod`), of `src/web/url.rs` over `crates/ep9_url`
-  (the port of ada-url v4.1.1; node v24.22.1 has ada 4.0.0):
+- The class of node v24.22.1's `lib/internal/url.js` (`src/web/url/class.rs`) over `crates/ep9_url`
+  (the port of ada-url v4.1.1; node v24.22.1 has ada 4.0.0). A URL has 12 private fields
+  (`src/web/url/record.rs`): the href, the URLSearchParams, a flag, 8 offsets and the scheme type. A getter
+  gives a part of the href.
 
   ```text
-  new URL(input, base) ─► n.parse(input, base, out) ─► href | undefined (lib/url.js throws)
-  URL.canParse(input, base): the host function itself ─► bool
-  url.x = v ─► n.update(href, action, v, out) ─► href | false (the URL stays)
-  out: the array of 9 numbers that lib/url.js keeps (node's urlComponents, a Uint32Array)
+  new URL(input, base) ─► parse ─► the 12 values ─► a copy of the model object with them | the throw
+  url.x = v ─► update(href, action, v) ─► the new values | the URL stays
   ```
 
-  A host function throws nothing for a URL that does not parse; it writes the 9 numbers to
-  `out` and gives back the input string itself when the href equals it (node's flow). A
+  The input string itself is the href when their texts are equal (node's flow). A
   Latin-1 or ASCII string goes to ep9_url with no copy; a UTF-16 string becomes UTF-8 in a
   scratch buffer (a lone surrogate is U+FFFD, as node's `Utf8Value`).
 - Errors as node v24.22.1: the constructor's error is node's binding error, a plain TypeError
@@ -147,51 +142,48 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   list reaches the URL at its next read (node's lazy step); a write of `href` or `search` gives
   the list the new search (`tests/e2e/web/url_search_params.js`).
 - `structuredClone` refuses a URL and a URLSearchParams, also inside another value, with node's
-  `DataCloneError` "Cannot clone object of unsupported type." (code 25). The record's
-  `isURL(v)` (node's `isURLInstance`) and `isURLSearchParams(v)` are the brand checks
-  (`src/clone/write.rs`; `tests/e2e/web/url_clone.js`).
+  `DataCloneError` "Cannot clone object of unsupported type." (code 25). The private names of the classes
+  are the brand checks (`web::is_uncloneable`, `src/clone/write.rs`; `tests/e2e/web/url_clone.js`).
 - `util.inspect` and `console.log` give node's text for a URL, a URLSearchParams and its
   iterators (node's `[util.inspect.custom]` methods). As in node, the methods call their own
-  `util.inspect` (`n.inspect`), so a direct call with 2 arguments gives the text and a third
+  `util.inspect`, so a direct call with 2 arguments gives the text and a third
   argument is not called (`tests/e2e/web/url_inspect.js`).
 - The e2e copies of node's `test-whatwg-url-*` files that need no `node:url` (28 files in
   `tests/e2e/web/`: 26 of the node-test pin and the 2 node v26 files of piece P4a), each with
   its "Rows out" comment, and ep9's own `url_*.js` programs. The 3 files of the pin that load
   `node:url` came with phase U4b (below). The WPT data rows
   (`urltestdata.json`, `setters_tests.json`) run in `crates/ep9_url`'s tests: the rt job has no
-  node-test checkout. The 269 failure rows of `urltestdata.json` also run through the JS
+  node-test checkout. The 269 failure rows of `urltestdata.json` also run through the
   constructor, as in node's `-custom-parsing` (a copy of the rows:
   `tests/e2e/web/usp/urltestdata-failures.js`).
 - Gap: `URL.createObjectURL` and `URL.revokeObjectURL` (they need Blob).
-- Gap (engine texts): for a set of a property with only a getter, V8 names a URL receiver
-  `[object URL]` and ep9_vm `#<Object>`; for a private member read on `undefined` or `null`,
-  V8 names the class and ep9_vm writes `#<brand>`. The e2e copy of
-  `test-whatwg-url-custom-properties.js` matches the rest of the text.
-- Startup (U4): the bootstrap compiles `lib/url.js` (about 71 KB, was 46.6 KB): `ep9rt -e 0`
-  5.60 ms -> 6.39 ms, the median of 300 runs (hyperfine -N; 60.1 M -> 70.2 M instructions; M,
-  release, Mac, both binaries in one run), and the boot under `--gc-stress` 4.18 s -> 5.14 s
-  (5 runs; M, debug, Mac). The URL-STARTUP gate of research 38 section 8.4 reads the gc-stress
-  leg on the VM.
+- Gap (engine text): for a set of a property with only a getter, V8 names a URL receiver
+  `[object URL]` and ep9_vm `#<Object>`. The e2e copy of `test-whatwg-url-custom-properties.js`
+  matches the rest of the text.
+- Calls with no host frame (T0): `href`, `searchParams`, the parts that a URL does not have, `toString`,
+  `toJSON`, and `size`, an unchanged `toString` and a step of a loop over a list have a short form
+  (`ep9_vm::HostForm`, `tests/e2e/web/url_short_calls.js`). T1 code takes the form of a getter, and the host call for a method.
+- Startup: the bootstrap of a runtime with all web classes takes 0.28 ms (2026-12-27, a GitHub machine
+  each: linux-x64 EPYC 9V74 and linux-arm64 Neoverse-N2), 0.34 to 0.36 ms less than with the classes in
+  JS files; a run of an empty file takes 0.88 of the time before.
 
 ## node:url (research 38 phase U4b)
 
 - `require('url')`, `require('node:url')` and `import 'node:url'` give one object, made at the
-  first use from the record of `lib/url.js` (`src/node/mod.rs`): `URL`, `URLSearchParams`,
+  first use (`make_node_url` of `src/web/url.rs`): `URL`, `URLSearchParams`,
   `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath` and `urlToHttpOptions`,
   data properties in node's order. `URL` and `URLSearchParams` are the classes of the globals
-  even after user code wrote the globals. `lib/url.js` ports the 5 functions from node v24.22.1
-  (`lib/url.js`, `lib/internal/url.js`) with node's error codes, and the 2 path forms of the
-  constructor; 4 more host functions of `src/web/url.rs` port node's binding
-  (`src/node_url.cc`):
+  even after user code wrote the globals. `src/web/url/node_url.rs` ports the 5 functions from node
+  v24.22.1 (`lib/url.js`, `lib/internal/url.js`) with node's error codes, and `src/web/url.rs` node's
+  binding (`src/node_url.cc`):
 
   ```text
-  domainToASCII(d)   ─► n.domainToASCII(`${d}`)   ─► "ws://x" + the hostname setter ─► hostname | ""
-  domainToUnicode(d) ─► n.domainToUnicode(`${d}`) ─► the same, then idna::to_unicode
-  pathToFileURL(p)   ─► path.posix/win32.resolve, a UNC host ─► new URL(p, {windows}) ─►
-                        n.pathToFileURL(p, windows, host, out) ─► href | undefined | false
+  domainToASCII(d)   ─► domain_to(`${d}`): "ws://x" + the hostname setter ─► hostname | ""
+  domainToUnicode(d) ─► the same, then idna::to_unicode
+  pathToFileURL(p)   ─► path_resolve (posix or win32), a UNC host ─► path_to_file_url
                         ("file://" + p with node's table of 15 escaped ASCII bytes, parsed,
-                        then the host set; undefined: the path does not parse, false: the host)
-  getURLOrigin(s)    ─► n.getOrigin(s) ─► origin | undefined (lib/url.js throws ERR_INVALID_URL)
+                        then the host set) ─► a URL | BadPath | BadHost
+  getURLOrigin(s)    ─► origin_of(s) ─► the origin | the throw of ERR_INVALID_URL
   ```
 
   `getURLOrigin` is a record entry, not an export (node's one caller is `http2`).
@@ -199,8 +191,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   or no share), `ERR_INVALID_URL` (a UNC host that does not parse: `input` and `base`),
   `ERR_INVALID_URL_SCHEME`, `ERR_INVALID_FILE_URL_HOST` (with the platform name),
   `ERR_INVALID_FILE_URL_PATH` (with `input`), `ERR_MISSING_ARGS`.
-- `n.platform` is `process.platform`: the default of `{ windows }`. The path step calls
-  `path.posix.resolve` and `path.win32.resolve` of `src/node/path.rs` itself (node reads them
+- The default of `{ windows }` is the platform. The path step calls the resolve
+  of `src/node/path.rs` itself (node reads them
   from the path module at each call, so a patch of that module changes node's step, not ep9's).
 - e2e: the 3 `test-whatwg-url-*` files of the pin that load `node:url` (`-canparse`,
   `-invalidthis`, `-properties`) and 5 of the 15 `test-url-*` files of the pin, each with its
@@ -236,29 +228,25 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - The older part (`url.parse`, `url.format`, `url.resolve`, `url.resolveObject`, `url.Url`) and
   `url.fileURLToPathBuffer` came with Rolldown's plugins (the section below: `node/more.rs`, `lib/url_legacy.js`);
   `url.URLPattern` with phase U6c (below).
-- Startup (U4b): the bootstrap compiles `lib/url.js` (about 85 KB, was 70 KB): `ep9rt -e 0`
-  6.27 ms -> 6.79 ms, the median of 300 runs (hyperfine -N; 69.9 M -> 74.7 M instructions,
-  peak RSS 11.6 MiB -> 12.4 MiB; M, release, Mac, both binaries in one run), and the boot under
-  `--gc-stress` 5.15 s -> 5.51 s (the median of 5 runs; M, debug, Mac).
 
 ## URLPattern (research 38 phase U6c)
 
 - A global from the bootstrap, a data property as node's (owner call OC-W6), and an export of
-  `node:url` (after `URL`, node's order). `lib/url_pattern.js` has the class shape of node
+  `node:url` (after `URL`, node's order). `src/web/url_pattern/class.rs` has the class shape of node
   v24.22.1 (`src/node_url_pattern.cc`): the 8 component getters and `hasRegExpGroups`
-  (enumerable accessors, not configurable), `exec` and `test`, `@@toStringTag`, `length` 0. The
-  host functions of `src/web/url_pattern.rs` port node's argument forms and its 4 error codes
+  (enumerable accessors, not configurable), `exec` and `test`, `@@toStringTag`, `length` 0.
+  `src/web/url_pattern.rs` ports node's argument forms and its 4 error codes
   (`ERR_CONSTRUCT_CALL_REQUIRED`, `ERR_INVALID_ARG_TYPE`, `ERR_INVALID_URL_PATTERN`,
   `ERR_OPERATION_FAILED`: TypeErrors with an own `code`), over the URLPattern port of
   `crates/ep9_url` (ada-url v4.1.1):
 
   ```text
-  new URLPattern(a, b, c) ─► n.make([a, b, c]) ─► UrlPattern::new(Engine) ─► state
+  new URLPattern(a, b, c) ─► make(a, b, c) ─► UrlPattern::new(Engine) ─► state
      state: the id, or [id, RegExp, ..] when a component needs a RegExp object
      Engine (the regex provider): Cx::regexp_create(null, source, "vs" | "vis") ─► list[i]
-  p.test(a, b) ─► n.test(state, a, b)
-  p.exec(a, b) ─► n.exec(state, a, b) ─► 17 values ─► result(values)
-  getters ─► n.get(state, 0..8)    a collected instance ─► FinalizationRegistry ─► n.free(id)
+  p.test(a, b) ─► test(state, a, b)
+  p.exec(a, b) ─► exec(state, a, b) ─► null | the result object
+  getters ─► get(state, 0..8)    a collected instance ─► FinalizationRegistry ─► free(id)
   ```
 
 - State (research 38 section 7, decision 4): HH-8, the host data slot, is not built, so a
@@ -267,13 +255,13 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   objects (most patterns have none: `pattern/steps.rs` of ep9_url). A
   FinalizationRegistry frees the slab entry after a GC collected the instance (RK-13: memory of
   a pattern stays until that callback runs; route URLPATTERN-HOSTDATA moves the state to HH-8).
-  A private field on the global object keeps the registry (user code can drop every holder of
-  the class, and a dead registry runs no callback), and a constructor that throws after the slab
-  add (a RangeError at the stack edge) frees its entry at once. The RegExp objects have a null
+  The registry is made with the first instance. An object of the realm that no program gets keeps it
+  (user code can drop every holder of the class, and a dead registry runs no callback), and a
+  constructor that throws after the slab add frees its entry at once. The RegExp objects have a null
   prototype and never reach user code (decision 3).
 - The result of `exec` is node's: a null prototype, the keys in node's order, `{ groups, input }`
   per component (`groups` has a new `{}` as its prototype), `inputs` as given. structuredClone
-  refuses an instance (`isURLPattern` of the record; node: a BaseObject with no clone step).
+  refuses an instance (node: a BaseObject with no clone step).
 - Tests: node's 3 `test-urlpattern*.js` files of the pin (each with its "Rows out" comment; no
   input of a K7 class), ep9's own `url_pattern.js` and `url_pattern_args.js` (an argument that
   is not given is not read), and the 2 small WPT urlpattern files that node runs
@@ -303,14 +291,10 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   - a regexp group with more than 255 levels of groups nested in it with RX1, 254 with RX0
     (one less in `pathname`), is `ERR_INVALID_URL_PATTERN`: RX1 takes 256 nested groups, RX0
     255, and the source that ada makes adds levels (node takes far deeper);
-  - `Function.prototype.toString` of the class, its getters, `exec` and `test` gives their JS
-    source (node's are C++ functions: `[native code]`);
   - a getter called with `new` throws (in node it makes an object); the class and its getters
-    have no own `arguments` and `caller`.
-- Startup (U6c): the bootstrap compiles `lib/url_pattern.js` (about 7 KB): `ep9rt -e 0` 6.47 ms
-  -> 6.77 ms, the median of 300 runs (hyperfine -N; 74.8 M -> 77.9 M instructions; M, release,
-  Mac, both binaries in one run; the base binary is this tree with the URLPattern install taken
-  out), and the boot under `--gc-stress` 5.39 s -> 5.90 s (the median of 5 runs; M, debug, Mac).
+    have no own `arguments` and `caller`;
+  - a stack trace has a frame of the function, `at new URLPattern (<anonymous>)`; node's has none (a C++
+    function).
 
 ## fetch classes, atob, btoa, performance, global (R40 MVP W2-1, W2-2)
 
@@ -533,10 +517,11 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
 ## TextEncoder and TextDecoder (map M4 W7, piece P1 ENC)
 
 - Globals from the bootstrap, as node's: data properties (writable, not enumerable,
-  configurable; owner call OC-W6, no lazy accessor). `src/web/lib/encoding.js` is a port of
+  configurable; owner call OC-W6, no lazy accessor). `src/web/encoding/class.rs` is a port of
   node's `lib/internal/encoding.js` (MIT: `THIRD-PARTY-LICENSE`) with node's checks, error
-  codes and prototype shape; `src/web/encoding.rs` holds the WHATWG label table (all 228
-  labels) and the byte moves; `src/web/codec.rs` the UTF-8 and UTF-16 decoders (std only:
+  codes and prototype shape: two host classes (`Cx::new_host_class`), so no JS file runs for
+  them. A stack trace names their functions with no line, and `Function.prototype.toString` gives
+  `[native code]`; `src/web/encoding.rs` holds the WHATWG label table (all 228 labels) and the byte moves; `src/web/codec.rs` the UTF-8 and UTF-16 decoders (std only:
   `Utf8Chunks`, `char::decode_utf16`).
 - `TextDecoder` decodes `utf-8`, `utf-16le` and `utf-16be` with `fatal`, `ignoreBOM` and
   `stream` (one U+FFFD per maximal subpart of bad UTF-8; the BOM only at the start of a
@@ -850,7 +835,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | Module | Files | What is here |
 |---|---|---|
 | `node:querystring` | `more.rs`, `lib/querystring.js` | all |
-| `node:url` | `more.rs` (the older functions and `Url`, as host functions), `lib/url_legacy.js` (their code: it opens at the first call of one), `web/lib/url.js` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part |
+| `node:url` | `more.rs` (the older functions and `Url`, as host functions), `lib/url_legacy.js` (their code: it opens at the first call of one), `web/url/node_url.rs` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part |
 | `node:timers/promises` | `more.rs`, `lib/timers_promises.js` | all. `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `more.rs`, `lib/stream_more.js` | all but the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |

@@ -1528,6 +1528,7 @@ path: ep9_vm::internals::ShortList = leaf::ShortList
 abi: impl<'s> Cx<'s> :: pub fn field_key(&self, impl Into<Local<'s, JsObject>>, usize) -> Option<Local<'s, JsKey>>
 abi: impl<'s> Cx<'s> :: pub fn field_at(&self, impl Into<Local<'s>>, Local<'s, JsKey>, usize) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn field_of(&self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, usize) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn new_object_below(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, &[Local<'s>]) -> Option<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn new_object_from(&mut self, impl Into<Local<'s, JsObject>>, &[Local<'s>]) -> Option<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn new_template(&mut self, impl Into<Local<'s, JsObject>>, &[(Local<'s, JsKey>, Local<'s>)]) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn set_field_of(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, usize, impl Into<Local<'s>>) -> bool

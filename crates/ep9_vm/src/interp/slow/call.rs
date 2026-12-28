@@ -1984,7 +1984,14 @@ unsafe fn answer<
         // a slot of the live frame `fp`.
         let arg =
             |i: u32| unsafe { *fp.offset(call_reg::<S>(pc, 1 + RECEIVER as usize + i as usize)) };
-        let a = if N > 0 { arg(0) } else { UNDEFINED };
+        let a = if N > 0 {
+            arg(0)
+        } else if GC {
+            // (undefined for a function of the builtin table; `abi/host_class.rs`, `HostForm`)
+            object::function_context(callee)
+        } else {
+            UNDEFINED
+        };
         let b = if N > 1 { arg(1) } else { UNDEFINED };
         if GC {
             enter(cx, fp, pc);

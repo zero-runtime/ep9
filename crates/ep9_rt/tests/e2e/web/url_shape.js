@@ -1,5 +1,5 @@
 // The URL class surface and the URLSearchParams link that R39 ticket A-2 (form B-3) keeps while it
-// changes the JS shape of lib/url.js: own keys with symbols, each function's kind, a subclass,
+// changes the shape of the class (now web/url/class.rs): own keys with symbols, each function's kind, a subclass,
 // and the order of the user-visible calls (the size getter, toString) when a URLSearchParams
 // change goes back to its URL. url_basics, url_errors, url_inspect and url_search_params pin the rest.
 'use strict';

@@ -224,7 +224,7 @@ fn invalid_arg_type<'s>(cx: &mut Cx<'s>, name: &str, want: &str, v: Local<'s>) -
 }
 
 /// `util.inspect(value, opts)` (node's legacy form too: `(value, showHidden, depth, colors)`).
-/// Also `n.inspect` of `web/lib/url.js`.
+/// Also `n.inspect` of the files in `lib/`.
 pub(crate) fn util_inspect<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,

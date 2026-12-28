@@ -1,0 +1,223 @@
+URL/1 constructor [length,name,prototype,parse,canParse] w-c true true
+  length --c 1
+  name --c URL
+  prototype --- object
+  parse wec parse/1 no constructor [length,name]
+  canParse wec canParse/1 no constructor [length,name]
+ prototype
+  constructor w-c URL/1 constructor [length,name,prototype,parse,canParse]
+  toString wec toString/0 no constructor [length,name]
+  href -ec get get href/0 no constructor [length,name] set set href/1 no constructor [length,name]
+  origin -ec get get origin/0 no constructor [length,name] set undefined
+  protocol -ec get get protocol/0 no constructor [length,name] set set protocol/1 no constructor [length,name]
+  username -ec get get username/0 no constructor [length,name] set set username/1 no constructor [length,name]
+  password -ec get get password/0 no constructor [length,name] set set password/1 no constructor [length,name]
+  host -ec get get host/0 no constructor [length,name] set set host/1 no constructor [length,name]
+  hostname -ec get get hostname/0 no constructor [length,name] set set hostname/1 no constructor [length,name]
+  port -ec get get port/0 no constructor [length,name] set set port/1 no constructor [length,name]
+  pathname -ec get get pathname/0 no constructor [length,name] set set pathname/1 no constructor [length,name]
+  search -ec get get search/0 no constructor [length,name] set set search/1 no constructor [length,name]
+  searchParams -ec get get searchParams/0 no constructor [length,name] set undefined
+  hash -ec get get hash/0 no constructor [length,name] set set hash/1 no constructor [length,name]
+  toJSON wec toJSON/0 no constructor [length,name]
+  Symbol(nodejs.util.inspect.custom) w-c [nodejs.util.inspect.custom]/2 no constructor [length,name]
+  Symbol(Symbol.toStringTag) --c URL
+call TypeError undefined Class constructor URL cannot be invoked without 'new' | message:w-c | true true
+URLSearchParams/0 constructor [length,name,prototype] w-c true true
+  length --c 0
+  name --c URLSearchParams
+  prototype --- object
+ prototype
+  constructor w-c URLSearchParams/0 constructor [length,name,prototype]
+  size -ec get get size/0 no constructor [length,name] set undefined
+  append wec append/2 no constructor [length,name]
+  delete wec delete/1 no constructor [length,name]
+  get wec get/1 no constructor [length,name]
+  getAll wec getAll/1 no constructor [length,name]
+  has wec has/1 no constructor [length,name]
+  set wec set/2 no constructor [length,name]
+  sort wec sort/0 no constructor [length,name]
+  entries wec entries/0 no constructor [length,name]
+  forEach wec forEach/1 no constructor [length,name]
+  keys wec keys/0 no constructor [length,name]
+  values wec values/0 no constructor [length,name]
+  toString wec toString/0 no constructor [length,name]
+  Symbol(nodejs.util.inspect.custom) w-c [nodejs.util.inspect.custom]/2 no constructor [length,name]
+  Symbol(Symbol.toStringTag) --c URLSearchParams
+  Symbol(Symbol.iterator) w-c entries/0 no constructor [length,name]
+call TypeError undefined Class constructor URLSearchParams cannot be invoked without 'new' | message:w-c | true true
+URLPattern/0 constructor [length,name,prototype] w-c true true
+  length --c 0
+  name --c URLPattern
+  prototype w-- object
+ prototype
+  protocol -e- get ''/0 constructor [length,name,prototype] set undefined
+  username -e- get ''/0 constructor [length,name,prototype] set undefined
+  password -e- get ''/0 constructor [length,name,prototype] set undefined
+  hostname -e- get ''/0 constructor [length,name,prototype] set undefined
+  port -e- get ''/0 constructor [length,name,prototype] set undefined
+  pathname -e- get ''/0 constructor [length,name,prototype] set undefined
+  search -e- get ''/0 constructor [length,name,prototype] set undefined
+  hash -e- get ''/0 constructor [length,name,prototype] set undefined
+  hasRegExpGroups -e- get ''/0 constructor [length,name,prototype] set undefined
+  exec wec exec/0 no constructor [length,name]
+  test wec test/0 no constructor [length,name]
+  constructor w-c URLPattern/0 constructor [length,name,prototype]
+  Symbol(Symbol.toStringTag) --c URLPattern
+call TypeError ERR_CONSTRUCT_CALL_REQUIRED Cannot call constructor without `new` | message:w-c,code:wec | true true
+iterator true
+  next wec next/0 no constructor [length,name]
+  Symbol(nodejs.util.inspect.custom) w-c [nodejs.util.inspect.custom]/2 no constructor [length,name]
+  Symbol(Symbol.toStringTag) --c URLSearchParams Iterator
+true
+{} URL TypeError undefined Receiver must be an instance of class URL | message:w-c | true true
+{} URL TypeError undefined Cannot read private member #context from an object whose class did not declare it | message:w-c | true true
+{} URL TypeError undefined Cannot read private member #searchParams from an object whose class did not declare it | message:w-c | true true
+{} URLSearchParams TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+{} iterator TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator | message:w-c,code:wec | true true
+{} URLPattern TypeError undefined Illegal invocation | message:w-c | true true
+1 URL TypeError undefined Receiver must be an instance of class URL | message:w-c | true true
+1 URL TypeError undefined Cannot read private member #context from an object whose class did not declare it | message:w-c | true true
+1 URL TypeError undefined Cannot read private member #searchParams from an object whose class did not declare it | message:w-c | true true
+1 URLSearchParams TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+1 iterator TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator | message:w-c,code:wec | true true
+1 URLPattern TypeError undefined Illegal invocation | message:w-c | true true
+url URL ok toString
+url URL ok href
+url URL ok origin
+url URL ok protocol
+url URL ok username
+url URL ok password
+url URL ok host
+url URL ok hostname
+url URL ok port
+url URL ok pathname
+url URL ok search
+url URL ok searchParams
+url URL ok hash
+url URL ok toJSON
+url URLSearchParams TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+url iterator TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator | message:w-c,code:wec | true true
+url URLPattern TypeError undefined Illegal invocation | message:w-c | true true
+params URL TypeError undefined Receiver must be an instance of class URL | message:w-c | true true
+params URL TypeError undefined Cannot read private member #context from an object whose class did not declare it | message:w-c | true true
+params URL TypeError undefined Cannot read private member #searchParams from an object whose class did not declare it | message:w-c | true true
+params URLSearchParams ok size
+params URLSearchParams ok append
+params URLSearchParams ok delete
+params URLSearchParams ok get
+params URLSearchParams ok getAll
+params URLSearchParams ok has
+params URLSearchParams ok set
+params URLSearchParams ok sort
+params URLSearchParams ok entries
+params URLSearchParams TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('http://z/') | code:wec,message:w-c | true true
+params URLSearchParams ok keys
+params URLSearchParams ok values
+params URLSearchParams ok toString
+params URLSearchParams ok Symbol(nodejs.util.inspect.custom)
+params URLSearchParams ok Symbol(Symbol.iterator)
+params iterator TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator | message:w-c,code:wec | true true
+params URLPattern TypeError undefined Illegal invocation | message:w-c | true true
+pattern URL TypeError undefined Receiver must be an instance of class URL | message:w-c | true true
+pattern URL TypeError undefined Cannot read private member #context from an object whose class did not declare it | message:w-c | true true
+pattern URL TypeError undefined Cannot read private member #searchParams from an object whose class did not declare it | message:w-c | true true
+pattern URLSearchParams TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+pattern iterator TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator | message:w-c,code:wec | true true
+pattern URLPattern ok protocol
+pattern URLPattern ok username
+pattern URLPattern ok password
+pattern URLPattern ok hostname
+pattern URLPattern ok port
+pattern URLPattern ok pathname
+pattern URLPattern ok search
+pattern URLPattern ok hash
+pattern URLPattern ok hasRegExpGroups
+pattern URLPattern ok exec
+pattern URLPattern ok test
+iterator URL TypeError undefined Receiver must be an instance of class URL | message:w-c | true true
+iterator URL TypeError undefined Cannot read private member #context from an object whose class did not declare it | message:w-c | true true
+iterator URL TypeError undefined Cannot read private member #searchParams from an object whose class did not declare it | message:w-c | true true
+iterator URLSearchParams TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+iterator iterator ok next
+iterator iterator ok Symbol(nodejs.util.inspect.custom)
+iterator URLPattern TypeError undefined Illegal invocation | message:w-c | true true
+proxy URL TypeError undefined Receiver must be an instance of class URL | message:w-c | true true
+proxy URL TypeError undefined Cannot read private member #context from an object whose class did not declare it | message:w-c | true true
+proxy URL TypeError undefined Cannot read private member #searchParams from an object whose class did not declare it | message:w-c | true true
+proxy URLSearchParams TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+proxy iterator TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator | message:w-c,code:wec | true true
+proxy URLPattern TypeError undefined Illegal invocation | message:w-c | true true
+heir URL TypeError undefined Receiver must be an instance of class URL | message:w-c | true true
+heir URL TypeError undefined Cannot read private member #context from an object whose class did not declare it | message:w-c | true true
+heir URL TypeError undefined Cannot read private member #searchParams from an object whose class did not declare it | message:w-c | true true
+heir URLSearchParams TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+heir iterator TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator | message:w-c,code:wec | true true
+heir URLPattern TypeError undefined Illegal invocation | message:w-c | true true
+null get TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+undefined get TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams | message:w-c,code:wec | true true
+TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec | true true | 'x' undefined
+TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec,base:wec | true true | 'x' 'y'
+TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec | true true | '/r' undefined
+TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec,base:wec | true true | '�' 'b�'
+TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec | true true | '5' undefined
+TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec,base:wec | true true | 'null' 'null'
+TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec | true true | 'http://a b/' undefined
+TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec,base:wec | true true | '' 'mailto:x'
+url TypeError ERR_MISSING_ARGS The "url" argument must be specified | code:wec,message:w-c | true true
+url TypeError ERR_MISSING_ARGS The "url" argument must be specified | code:wec,message:w-c | true true
+url TypeError ERR_MISSING_ARGS The "url" argument must be specified | code:wec,message:w-c | true true
+url TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+url TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+url null
+url false
+TypeError ERR_INVALID_URL Invalid URL | code:wec,input:wec,message:w-c | true true | '\ud800 x' undefined
+append() TypeError ERR_MISSING_ARGS The "name" and "value" arguments must be specified | code:wec,message:w-c | true true
+append('a') TypeError ERR_MISSING_ARGS The "name" and "value" arguments must be specified | code:wec,message:w-c | true true
+append(symbol) TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+append(object) [ undefined, 'a=1&b=2&a=3&a=v&a=v', 'a,v' ]
+delete() TypeError ERR_MISSING_ARGS The "name" argument must be specified | code:wec,message:w-c | true true
+delete('a') undefined
+delete(symbol) TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+delete(object) [ undefined, 'a=1&b=2&a=3', 'a,v' ]
+get() TypeError ERR_MISSING_ARGS The "name" argument must be specified | code:wec,message:w-c | true true
+get('a') "1"
+get(symbol) TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+get(object) [ '1', 'a=1&b=2&a=3&a=v', 'a' ]
+getAll() TypeError ERR_MISSING_ARGS The "name" argument must be specified | code:wec,message:w-c | true true
+getAll('a') [ '1' ]
+getAll(symbol) TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+getAll(object) [ [ '1', '3', 'v' ], 'a=1&b=2&a=3&a=v', 'a' ]
+has() TypeError ERR_MISSING_ARGS The "name" argument must be specified | code:wec,message:w-c | true true
+has('a') true
+has(symbol) TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+has(object) [ true, 'a=1&b=2&a=3&a=v', 'a,v' ]
+set() TypeError ERR_MISSING_ARGS The "name" and "value" arguments must be specified | code:wec,message:w-c | true true
+set('a') TypeError ERR_MISSING_ARGS The "name" and "value" arguments must be specified | code:wec,message:w-c | true true
+set(symbol) TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+set(object) [ undefined, 'a=v&b=2', 'a,v' ]
+forEach() TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined | code:wec,message:w-c | true true
+forEach('a') TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('a') | code:wec,message:w-c | true true
+forEach(symbol) TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type symbol (Symbol(s)) | code:wec,message:w-c | true true
+forEach(object) [ undefined, 'a=1&b=2&a=3&a=v', 'call,call,call,call' ]
+params of TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple | message:w-c,code:wec | true true
+params of TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple | message:w-c,code:wec | true true
+params of TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple | message:w-c,code:wec | true true
+params of TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple | message:w-c,code:wec | true true
+params of TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple | message:w-c,code:wec | true true
+params of TypeError ERR_ARG_NOT_ITERABLE Query pairs must be iterable | message:w-c,code:wec | true true
+params of TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+params of TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+params of TypeError undefined Cannot convert a Symbol value to a string | message:w-c | true true
+params of TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple | message:w-c,code:wec | true true
+pattern of TypeError ERR_INVALID_ARG_TYPE Input must be an object or a string | message:w-c,code:wec | true true
+pattern of TypeError ERR_INVALID_ARG_TYPE second argument must be a string or object | message:w-c,code:wec | true true
+pattern of TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern | message:w-c,code:wec | true true
+pattern of TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern | message:w-c,code:wec | true true
+pattern of URLPattern {}
+pattern of TypeError ERR_INVALID_URL_PATTERN Failed to construct URLPattern | message:w-c,code:wec | true true
+pattern of TypeError ERR_INVALID_ARG_TYPE Input must be an object or a string | message:w-c,code:wec | true true
+pattern of TypeError ERR_INVALID_ARG_TYPE second argument must be a string or object | message:w-c,code:wec | true true
+pattern of TypeError ERR_INVALID_ARG_TYPE options must be an object | message:w-c,code:wec | true true
+pattern test TypeError ERR_INVALID_ARG_TYPE URLPattern input needs to be a string or an object | message:w-c,code:wec | true true
+pattern exec TypeError ERR_OPERATION_FAILED Failed to exec URLPattern | message:w-c,code:wec | true true

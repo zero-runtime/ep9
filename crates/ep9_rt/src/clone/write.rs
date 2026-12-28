@@ -27,7 +27,7 @@ use super::{
     Wire, cannot_clone, data_clone_error, describe,
 };
 use crate::node::worker_threads::{self, Brands};
-use crate::web::BrandChecks;
+use crate::web;
 
 /// The view tag of each element type (a Table 71 row: Int8 .. Float64).
 pub(crate) const VIEW_TAGS: [u8; 12] = *b"bBCwWdDqQhfF";
@@ -58,7 +58,7 @@ pub(crate) struct Writer<'s> {
     /// Read at the first object that can have a mark of node:worker_threads.
     brands: Option<Brands<'s>>,
     /// Read at the first object with a private element.
-    url_checks: Option<BrandChecks<'s>>,
+    url_brands: Option<web::Brands<'s>>,
     sabs: Vec<SharedBlockRef>,
     depth: u32,
     /// A JS array of the DOMExceptions met (made at the first one), and their count.
@@ -79,7 +79,7 @@ impl<'s> Writer<'s> {
             transfer: None,
             ports: None,
             brands: None,
-            url_checks: None,
+            url_brands: None,
             sabs,
             depth: 0,
             hosts: None,
@@ -396,7 +396,7 @@ impl<'s> Writer<'s> {
             return Ok(true);
         }
         if brands.is_uncloneable(cx, o)?
-            || private && crate::web::is_uncloneable(cx, self.k, &mut self.url_checks, o)?
+            || private && web::is_uncloneable(cx, &mut self.url_brands, o)?
         {
             return Err(data_clone_error(cx, self.k, UNSUPPORTED_TYPE));
         }

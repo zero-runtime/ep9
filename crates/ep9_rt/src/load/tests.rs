@@ -562,13 +562,8 @@ fn a_host_unit_is_opened_once_for_all_threads() {
         }
         .expect("it compiles")
     };
-    let [encoding, url, url_pattern] = crate::web::START_SOURCES;
-    let boot = crate::runtime::BOOT_SOURCE;
     let texts = [
-        encoding,
-        url,
-        url_pattern,
-        boot,
+        crate::runtime::BOOT_SOURCE,
         wrap_source(false),
         wrap_source(true),
     ];
@@ -586,14 +581,14 @@ fn a_host_unit_is_opened_once_for_all_threads() {
     };
     // (the entry is a file, with the port rule) -> the texts that are opened
     for (file, serve_main, opened) in [
-        (true, false, [true, true, true, true, true, false]),
-        (true, true, [true, true, true, true, false, true]),
-        (false, true, [true, true, true, false, false, false]),
+        (true, false, [true, true, false]),
+        (true, true, [true, false, true]),
+        (false, true, [false; 3]),
     ] {
         let units = new();
         units.open_for_start(file, serve_main);
         let is_open = |i: usize| lock(&units.0[i].1).is_some();
-        assert_eq!([0, 1, 2, 3, 4, 5].map(is_open), opened);
+        assert_eq!([0, 1, 2].map(is_open), opened);
     }
     let units = new();
     let all: Vec<Vec<VerifiedUnit>> = std::thread::scope(|s| {

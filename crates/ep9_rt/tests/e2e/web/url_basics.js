@@ -1,4 +1,4 @@
-// The URL class of research 38 phase U4 (lib/url.js over the host functions of web/url.rs and the
+// The URL class of research 38 phase U4 (web/url/class.rs, before it a JS file, over the
 // ep9_url crate): the global, the class shape as node's, the 12 getters for many forms of input
 // (a base, special and opaque schemes, IPv4 and IPv6 hosts, IDNA, Latin-1 and UTF-16 strings,
 // lone surrogates, file URLs, blob origins), toString, toJSON, URL.parse and URL.canParse.

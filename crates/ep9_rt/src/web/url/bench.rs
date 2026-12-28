@@ -2,21 +2,21 @@
 //! functions, only in a build with the cargo feature `url-bench` (no shipped build turns it on).
 //! The global `ep9UrlBench` (writable, not enumerable, configurable, as `URL`) holds:
 //!
-//! | Entry | Step | What runs (the code of `host_parse` in url.rs, cut after the step) |
+//! | Entry | Step | What runs (the steps of `parse` in url.rs, cut after the step) |
 //! |---|---|---|
 //! | `echo(s, base, out)` | 1 | the host call: gives back its first argument |
 //! | `scan(s, base, out)` | 2 | + the string arguments, the flattens, the view and the ASCII scan: gives the ASCII flag |
 //! | `scanParse(s, base, out)` | 3 | + `ep9_url::parse` (the base first, when it is a string): gives whether it parsed |
-//! | `parse(s, base, out)` | 4 | `host_parse` itself, the function of `n.parse`: + the 9 numbers and the href string |
-//! | `parseNoNumbers(s, base, out)` | 4 - the numbers | `host_parse` with no `write_components`: the holder is not written; s4 - s4n is the cost of the 9 numbers (R39 ticket A-3) |
+//! | `parse(s, base, out)` | 4 | + the 9 numbers in the array `out` and the href string |
+//! | `parseNoNumbers(s, base, out)` | 4 - the numbers | the same, and the array is not written; s4 - s4n is the cost of the 9 numbers (R39 ticket A-3) |
 //!
 //! tools/url-ref/url-new.js modes s1 to s4 call them; a step is a mode minus the one before it
 //! (tools/url-ref/README.md, "The A-1 split"). Mode s4n calls `parseNoNumbers` (R39 ticket A-3:
 //! share9 = s4 - s4n; README "The A-3 boundary VM read"). Rust keeps no JS value (H40 rule 3).
 
-use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
+use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, JsString, Local, PropertyDescriptor};
 
-use super::{host_parse, opt_string_arg, parse_with, string_arg, utf8_of, with_scratch};
+use super::{parse, utf8_of, with_scratch};
 use crate::node::object_of;
 
 /// The name of the global.
@@ -27,8 +27,8 @@ const BENCH: [(&str, u32, HostFn); 5] = [
     ("echo", 3, bench_echo),
     ("scan", 3, bench_scan::<false>),
     ("scanParse", 3, bench_scan::<true>),
-    ("parse", 3, host_parse),
-    ("parseNoNumbers", 3, bench_parse_no_numbers),
+    ("parse", 3, bench_parse::<true>),
+    ("parseNoNumbers", 3, bench_parse::<false>),
 ];
 
 /// Defines the global `ep9UrlBench` (called by `url::install` with the feature on).
@@ -43,6 +43,19 @@ pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
     Ok(())
 }
 
+/// The string argument `i`, or a `TypeError`.
+fn string_arg<'s>(
+    cx: &mut Cx<'s>,
+    args: &Args<'s>,
+    i: usize,
+    what: &str,
+) -> JsResult<Local<'s, JsString>> {
+    match args.get(i).as_string() {
+        Some(s) => Ok(s),
+        None => Err(cx.throw_type_error(&format!("{GLOBAL}.{what} needs a string"))),
+    }
+}
+
 /// Step 1: the host call only.
 fn bench_echo<'s>(
     _cx: &mut Cx<'s>,
@@ -53,8 +66,7 @@ fn bench_echo<'s>(
     Ok(args.get(0))
 }
 
-/// Steps 2 (`PARSE` false) and 3 (`PARSE` true): the prefix of `host_parse`, statement for
-/// statement.
+/// Steps 2 (`PARSE` false) and 3 (`PARSE` true): the start of `parse`.
 fn bench_scan<'s, const PARSE: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -63,8 +75,8 @@ fn bench_scan<'s, const PARSE: bool>(
 ) -> JsResult<Local<'s>> {
     let what = if PARSE { "scanParse" } else { "scan" };
     let input = string_arg(cx, &args, 0, what)?;
-    let base = opt_string_arg(&args, 1);
-    // Both flattens (GC points) come before the views, as in host_parse.
+    let base = args.get(1).as_string();
+    // Both flattens (GC points) come before the views.
     let flat_input = cx.flatten(input)?;
     let flat_base = match base {
         Some(b) => Some(cx.flatten(b)?),
@@ -95,13 +107,21 @@ fn bench_scan<'s, const PARSE: bool>(
     Ok(Local::boolean(r))
 }
 
-/// Step 4 without the 9 numbers (R39 ticket A-3, mode s4n): the steps of `host_parse` with no
-/// `write_components` (the holder is not written).
-fn bench_parse_no_numbers<'s>(
+/// Step 4; `NUMBERS` false: without the 9 numbers (R39 ticket A-3, mode s4n).
+fn bench_parse<'s, const NUMBERS: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    parse_with(cx, &args, "parseNoNumbers", |_, _, _| Ok(()))
+    let input = string_arg(cx, &args, 0, "parse")?;
+    let Some([href, _, _, numbers @ ..]) = parse(cx, input, args.get(1).as_string())? else {
+        return Ok(Local::undefined());
+    };
+    if NUMBERS && let Some(out) = args.get(2).as_object() {
+        // (-1 is an omitted part: the largest number of ada)
+        let of = |v: Local<'s>| f64::from(v.as_int32().unwrap_or(0).cast_unsigned());
+        cx.set_index_numbers(out, 0, &numbers.map(of))?;
+    }
+    Ok(href)
 }

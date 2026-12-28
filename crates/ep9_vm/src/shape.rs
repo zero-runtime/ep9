@@ -1757,7 +1757,19 @@ pub(crate) fn with_elements_kind(rt: &Runtime, shape: u64, ek: u8) -> Option<u64
     if fl & flag::DICTIONARY != 0 {
         return Some(dictionary_shape_for_kind(rt, info, k, fl & DICT_FLAGS, ek));
     }
-    let mut s = root_shape_for_kind(rt, info, k, capacity(shape), ek);
+    let root = root_shape_for_kind(rt, info, k, capacity(shape), ek);
+    let s = with_keys_of(rt, root, shape)?;
+    debug_assert_eq!(flags(s), fl, "a tree shape with other flags");
+    // The object keeps its values: the fields of a tree shape found again widen to hold them
+    // (M5-P2 CONSTREP; not a GC point).
+    crate::field_rep::join_fields(rt, shape, s);
+    Some(s)
+}
+
+/// `root` with the keys of the tree shape `shape`, in order, through the transitions of its tree. `None` at
+/// a transition limit (`add` answers `Added::Dictionary`). GC point.
+fn with_keys_of(rt: &Runtime, root: u64, shape: u64) -> Option<u64> {
+    let mut s = root;
     for i in 0..count(shape) {
         let (key, d) = (key_at(shape, i), details_at(shape, i));
         // A new field gets the old field's bits (M5-P2 CONSTREP).
@@ -1766,11 +1778,19 @@ pub(crate) fn with_elements_kind(rt: &Runtime, shape: u64, ek: u8) -> Option<u64
             Added::Dictionary => return None,
         }
     }
-    debug_assert_eq!(flags(s), fl, "a tree shape with other flags");
-    // The object keeps its values: the fields of a tree shape found again widen to hold them
-    // (M5-P2 CONSTREP; not a GC point).
-    crate::field_rep::join_fields(rt, shape, s);
     Some(s)
+}
+
+/// The tree shape with the keys, the capacity and the kinds of the tree shape `shape` below the prototype
+/// `p` (an object or null), for a new object. The shape is extensible, as the root is. `None`: as
+/// [`with_keys_of`]. GC point.
+pub(crate) fn below_proto(rt: &Runtime, shape: u64, p: u64) -> Option<u64> {
+    debug_assert!(refit::takes_adds(shape) && flags(shape) & flag::UNIQUE == 0);
+    let k = KindId::new(object_kind(shape)).expect("an object kind");
+    // GC points: `shape` and `p` live in Rust locals (CSS).
+    let info = proto_info_for(rt, p);
+    let root = root_shape_for_kind(rt, info, k, capacity(shape), elements_kind(shape));
+    with_keys_of(rt, root, shape)
 }
 
 // ---- integrity levels: the extra element kinds of H18, flags first (M7-P3 ELEMKINDS) -------

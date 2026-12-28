@@ -3,7 +3,7 @@
 // not in ep9rt yet): the origin of a URL string through the binding GetOrigin, with no URL
 // object; a plain TypeError "Invalid URL" with the code ERR_INVALID_URL (no input property) for
 // one that does not parse. node reads it with --expose-internals; ep9rt from K (the record of
-// lib/url.js, research 38 phase U4b).
+// web/url/node_url.rs, research 38 phase U4b).
 'use strict';
 const K = globalThis[Symbol.for('ep9.rt')];
 const { getURLOrigin } = K === undefined ? require('internal/url') : K.mods['ep9:url'];

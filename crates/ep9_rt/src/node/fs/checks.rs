@@ -27,13 +27,10 @@ use ep9_vm::{
 use super::super::buffer::{self, Enc};
 use super::super::{event_target, get, process};
 use super::{FsPath, files, front};
-use crate::keep;
+use crate::keep::{self, Own};
 use crate::web::slots;
 
 // ---- other modules -------------------------------------------------------------------------------
-
-/// The key of the record of `web/url.rs`.
-const URL_RECORD: &str = "ep9:url";
 
 /// The keep table.
 pub(super) fn keep<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s, JsObject>> {
@@ -574,15 +571,10 @@ fn look_at_texts<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<bool> {
 /// `fileURLToPath(url)`: the function that `node:url` copies, not what a program wrote there. (Which file a call
 /// changes or takes away hangs on it.)
 fn file_url_to_path<'s>(cx: &mut Cx<'s>, record: Local<'s>, url: Local<'s>) -> JsResult<Local<'s>> {
-    const NAME: &str = "fileURLToPath";
-    let k = keep(cx, record)?;
-    let mut f = Local::undefined();
-    if let Some(own) = keep::mods_get(cx, k, URL_RECORD)? {
-        f = cx.get_v(own, NAME)?;
-    }
-    if !f.is_callable() {
-        let module = module(cx, record, "node:url")?;
-        f = cx.get_v(module, NAME)?;
+    let mut f = keep::own(cx, Own::FileUrlToPath)?;
+    if f.is_undefined() {
+        module(cx, record, "node:url")?;
+        f = keep::own(cx, Own::FileUrlToPath)?;
     }
     cx.call(f, Local::undefined(), &[url])
 }

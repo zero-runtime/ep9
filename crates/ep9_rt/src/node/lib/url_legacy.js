@@ -30,8 +30,8 @@
 // expression.
 //
 // The completion value is a function (n) -> the functions of node:url, and the methods of Url
-// (Url.prototype.x is `x` here). n.record is the record of web/lib/url.js; n.Url is the class that a
-// program sees, whose constructor calls `Url` of this file.
+// (Url.prototype.x is `x` here). n.record has the functions of web/url/node_url.rs; n.Url is the class
+// that a program sees, whose constructor calls `Url` of this file.
 (function (n) {
   'use strict';
 

@@ -37,7 +37,7 @@
 //! | `node:timers` | the timer globals (`globals.rs`): Rust (`timers.rs`: the functions, the classes `Timeout` and `Immediate`; a port of node's, MIT) | the bootstrap: the 6 functions exist then; the classes at the first timer (`timers.promises`: an object at its first read, its functions at the first read of one) |
 //! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust) + `lib/domexception.js` (a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
-//! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`, `web/lib/url.js`, which the bootstrap runs for the globals `URL` and `URLSearchParams`); the older half (`url.parse`): `more.rs` + `lib/url_legacy.js` (a port of node's, MIT) | first use; `lib/url_legacy.js` at the first call of an older function |
+//! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`; the bootstrap makes the globals `URL` and `URLSearchParams`), and `web/url/node_url.rs`; the older half (`url.parse`): `more.rs` + `lib/url_legacy.js` (a port of node's, MIT) | first use; `lib/url_legacy.js` at the first call of an older function |
 //! | `node:querystring`, `node:timers/promises`, `node:stream/promises` | `more.rs` + `lib/querystring.js`, `lib/timers_promises.js`, `lib/stream_more.js` (also `stream.pipeline` and `Readable.from`): ports of node's, MIT | first use |
 //! | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
 //!
@@ -60,10 +60,10 @@ mod console;
 pub(crate) mod console_state;
 mod crypto;
 mod dotenv;
-mod errors;
+pub(crate) mod errors;
 mod event_target;
 mod fs;
-mod inspect;
+pub(crate) mod inspect;
 mod lazy_global;
 mod module;
 mod more;
@@ -102,14 +102,10 @@ pub(crate) use fs::{Dirs, Files, SharedNumbers, last_calls};
 pub(crate) use lazy_global::settle;
 /// The older half of `node:url`, for the object that `web/url.rs` makes.
 pub(crate) use more::older_url;
-/// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
-/// `n.resolvePosix`, `n.resolveWin32`: node's pathToFileURL resolves the path first).
-pub(crate) use path::resolve as path_resolve;
+/// `path.posix.resolve` and `path.win32.resolve` for `web/url/node_url.rs`.
+pub(crate) use path::resolve_one as path_resolve;
 /// `performance.eventLoopUtilization` of `web/performance.rs`.
 pub(crate) use perf_hooks::event_loop_utilization;
-/// The builtin of `util.inspect` for `web/lib/url.js` (its `n.inspect`: node's URL code calls its
-/// own `inspect`, not one that a caller passes).
-pub(crate) use util::util_inspect;
 
 use std::rc::Rc;
 use std::sync::LazyLock;

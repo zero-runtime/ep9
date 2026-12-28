@@ -1,0 +1,70 @@
+* * * * * * * * false URLPattern {} {} 0
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":""},"input":""},"inputs":[{}],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":""},"input":""},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":""},"input":""},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":""},"input":""},"inputs":[{}],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":""},"input":""},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":""},"input":""},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  true {"hash":{"groups":{"0":"z"},"input":"z"},"hostname":{"groups":{"0":"a.example"},"input":"a.example"},"inputs":["http://a.example:8080/x/12?q=1#z"],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"/x/12"},"input":"/x/12"},"port":{"groups":{"0":"8080"},"input":"8080"},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"0":"q=1"},"input":"q=1"},"username":{"groups":{"0":""},"input":""}}
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"h"},"input":"h"},"inputs":["/r/v","https://h/"],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"/r/v"},"input":"/r/v"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"https"},"input":"https"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"h"},"input":"h"},"inputs":["http://h/a"],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"/a"},"input":"/a"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":""},"input":""},"inputs":[{"pathname":"/a/c"}],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"/a/c"},"input":"/a/c"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":""},"input":""},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"a"},"input":"a"},"inputs":[{"hostname":"a","pathname":"/p","protocol":"http"}],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"/p"},"input":"/p"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+* * * * * /a/:b * * false URLPattern {} {} 0
+  false null
+  false null
+  false null
+  false null
+  false null
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":""},"input":""},"inputs":[{"pathname":"/a/c"}],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"b":"c"},"input":"/a/c"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":""},"input":""},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  false null
+http{s}? * * :h.example 8080 /x/(\d+)?q=*  :f true URLPattern {} {} 0
+  false null
+  false null
+  false null
+  false null
+  false null
+  false null
+  false null
+https * * h  /r/:s * * false URLPattern {} {} 0
+  false null
+  false null
+  false null
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{},"input":"h"},"inputs":["/r/v","https://h/"],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"s":"v"},"input":"/r/v"},"port":{"groups":{},"input":""},"protocol":{"groups":{},"input":"https"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  false null
+  false null
+  false null
+* * * * * /A * * false URLPattern {} {} 0
+  false null
+  false null
+  false null
+  false null
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"h"},"input":"h"},"inputs":["http://h/a"],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{},"input":"/a"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  false null
+  false null
+http * * h  /A * * false URLPattern {} {} 0
+  false null
+  false null
+  false null
+  false null
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{},"input":"h"},"inputs":["http://h/a"],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{},"input":"/a"},"port":{"groups":{},"input":""},"protocol":{"groups":{},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+  false null
+  false null
+http * * (a|b) * * * * true URLPattern {} {} 0
+  false null
+  false null
+  false null
+  false null
+  false null
+  false null
+  true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"a"},"input":"a"},"inputs":[{"hostname":"a","pathname":"/p","protocol":"http"}],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"/p"},"input":"/p"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+1 true 2 false mine true Sub [URLPattern] {} [object URLPattern]
+true true 0
+true
+null
+,hash,hostname,inputs,password,pathname,port,protocol,search,username,groups,input,true,[object Object],/v1/1,v1,1
+null
+,hash,hostname,inputs,password,pathname,port,protocol,search,username,groups,input,true,[object Object],/v3/3,v3,3
+{"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{},"input":"h"},"inputs":["http://h/a"],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"x":"a"},"input":"/a"},"port":{"groups":{},"input":""},"protocol":{"groups":{},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+clone DataCloneError 25 Cannot clone object of unsupported type.
+clone below DataCloneError 25 Cannot clone object of unsupported type.
+frozen "* * * * * * * x false"
+order of reads "baseURL,hash,hostname,password,pathname,port,protocol,search,username,options ignoreCase"
+new.target first [ 'prototype', 'protocol' ]
+undefined,true,1,false

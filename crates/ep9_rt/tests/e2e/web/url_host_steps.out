@@ -1,0 +1,517 @@
+URL subclass [
+  Sub {
+    href: 'http://h/?c=d',
+    origin: 'http://h',
+    protocol: 'http:',
+    username: '',
+    password: '',
+    host: 'h',
+    hostname: 'h',
+    port: '',
+    pathname: '/',
+    search: '?c=d',
+    searchParams: URLSearchParams { 'c' => 'd' },
+    hash: ''
+  },
+  5,
+  [ 'extra' ],
+  'http://h/?c=d',
+  true
+]
+URL construct [ true, [], 'http://h/?c=d' ]
+URL construct with no prototype true
+URL construct order [ 'prototype', 'input', 'ERR_INVALID_URL' ]
+URL frozen "http://h/?c=d&x=1"
+URL wide [
+  'http://h/?c=d#h',
+  [ 'a', 'b' ],
+  '"http://h/?c=d#h"',
+  { a: 1, b: 2 }
+]
+URL no prototype "http://h/?c=d"
+URL clone DataCloneError 25 Cannot clone object of unsupported type.
+text subclass [ Sub { 'c' => 'd' }, 5, [ 'extra' ], 'c=d', true ]
+text construct [ true, [], 'c=d' ]
+text construct with no prototype true
+text construct order [ 'prototype', undefined ]
+text frozen "c=d&x=1"
+text wide [ 'c=e', [ 'a', 'b' ], '{"a":1,"b":2}', { a: 1, b: 2 } ]
+text no prototype "c=d"
+text clone DataCloneError 25 Cannot clone object of unsupported type.
+list subclass [ Sub { 'c' => 'd' }, 5, [ 'extra' ], 'c=d', true ]
+list construct [ true, [], 'c=d' ]
+list construct with no prototype true
+list construct order [ 'prototype', undefined ]
+list frozen "c=d&x=1"
+list wide [ 'c=e', [ 'a', 'b' ], '{"a":1,"b":2}', { a: 1, b: 2 } ]
+list no prototype "c=d"
+list clone DataCloneError 25 Cannot clone object of unsupported type.
+record subclass [ Sub { 'c' => 'd' }, 5, [ 'extra' ], 'c=d', true ]
+record construct [ true, [], 'c=d' ]
+record construct with no prototype true
+record construct order [ 'prototype', undefined ]
+record frozen "c=d&x=1"
+record wide [ 'c=e', [ 'a', 'b' ], '{"a":1,"b":2}', { a: 1, b: 2 } ]
+record no prototype "c=d"
+record clone DataCloneError 25 Cannot clone object of unsupported type.
+copy subclass [ Sub { 'c' => 'd' }, 5, [ 'extra' ], 'c=d', true ]
+copy construct [ true, [], 'c=d' ]
+copy construct with no prototype true
+copy construct order [ 'prototype', undefined ]
+copy frozen "c=d&x=1"
+copy wide [ 'c=e', [ 'a', 'b' ], '{"a":1,"b":2}', { a: 1, b: 2 } ]
+copy no prototype "c=d"
+copy clone DataCloneError 25 Cannot clone object of unsupported type.
+none subclass [ Sub {}, 5, [ 'extra' ], '', true ]
+none construct [ true, [], '' ]
+none construct with no prototype true
+none construct order [ 'prototype', undefined ]
+none frozen "x=1"
+none wide [ 'c=e', [ 'a', 'b' ], '{"a":1,"b":2}', { a: 1, b: 2 } ]
+none no prototype ""
+none clone DataCloneError 25 Cannot clone object of unsupported type.
+mine http://other http:   other h 1 /p ?q q= #f over "http://h:1/p?q#f"
+-1 URL {} [Object] URL {}
+-1 URL {} [Object] URL {}
+-1 [Object] [Object] [36m[Object][39m
+-1 [Object] [Object] [36m[Object][39m
+-1 [Object] [Object] [36m[Object][39m
+-1 [Object] [Object] [36m[Object][39m
+0 URL {
+  href: 'http://u:p@h:81/p?q=1&r#f',
+  origin: 'http://h:81',
+  protocol: 'http:',
+  username: 'u',
+  password: 'p',
+  host: 'h:81',
+  hostname: 'h',
+  port: '81',
+  pathname: '/p',
+  search: '?q=1&r',
+  searchParams: [Object],
+  hash: '#f'
+} { v: [Object] } URL {
+  href: [32m'http://u:p@h:81/p?q=1&r#f'[39m,
+  origin: [32m'http://h:81'[39m,
+  protocol: [32m'http:'[39m,
+  username: [32m'u'[39m,
+  password: [32m'p'[39m,
+  host: [32m'h:81'[39m,
+  hostname: [32m'h'[39m,
+  port: [32m'81'[39m,
+  pathname: [32m'/p'[39m,
+  search: [32m'?q=1&r'[39m,
+  searchParams: [36m[Object][39m,
+  hash: [32m'#f'[39m
+}
+0 URL {
+  href: 'mailto:x',
+  origin: 'null',
+  protocol: 'mailto:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: 'x',
+  search: '',
+  searchParams: [Object],
+  hash: ''
+} { v: [Object] } URL {
+  href: [32m'mailto:x'[39m,
+  origin: [32m'null'[39m,
+  protocol: [32m'mailto:'[39m,
+  username: [32m''[39m,
+  password: [32m''[39m,
+  host: [32m''[39m,
+  hostname: [32m''[39m,
+  port: [32m''[39m,
+  pathname: [32m'x'[39m,
+  search: [32m''[39m,
+  searchParams: [36m[Object][39m,
+  hash: [32m''[39m
+}
+0 URLSearchParams { 'a' => '1', 'b' => ' ' } { v: [Object] } URLSearchParams {
+  [32m'a'[39m => [32m'1'[39m,
+  [32m'b'[39m => [32m' '[39m }
+0 URLSearchParams {} { v: [Object] } URLSearchParams {}
+0 URLSearchParams Iterator { [Array], [Array] } { v: [Object] } URLSearchParams Iterator { [36m[Array][39m, [36m[Array][39m }
+0 URLSearchParams Iterator { '1', '2' } { v: [Object] } URLSearchParams Iterator { [32m'1'[39m, [32m'2'[39m }
+1 URL {
+  href: 'http://u:p@h:81/p?q=1&r#f',
+  origin: 'http://h:81',
+  protocol: 'http:',
+  username: 'u',
+  password: 'p',
+  host: 'h:81',
+  hostname: 'h',
+  port: '81',
+  pathname: '/p',
+  search: '?q=1&r',
+  searchParams: URLSearchParams { 'q' => '1', 'r' => '' },
+  hash: '#f'
+} { v: { o: URL {} } } URL {
+  href: [32m'http://u:p@h:81/p?q=1&r#f'[39m,
+  origin: [32m'http://h:81'[39m,
+  protocol: [32m'http:'[39m,
+  username: [32m'u'[39m,
+  password: [32m'p'[39m,
+  host: [32m'h:81'[39m,
+  hostname: [32m'h'[39m,
+  port: [32m'81'[39m,
+  pathname: [32m'/p'[39m,
+  search: [32m'?q=1&r'[39m,
+  searchParams: URLSearchParams {
+    [32m'q'[39m => [32m'1'[39m,
+    [32m'r'[39m => [32m''[39m },
+  hash: [32m'#f'[39m
+}
+1 URL {
+  href: 'mailto:x',
+  origin: 'null',
+  protocol: 'mailto:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: 'x',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} { v: { o: URL {} } } URL {
+  href: [32m'mailto:x'[39m,
+  origin: [32m'null'[39m,
+  protocol: [32m'mailto:'[39m,
+  username: [32m''[39m,
+  password: [32m''[39m,
+  host: [32m''[39m,
+  hostname: [32m''[39m,
+  port: [32m''[39m,
+  pathname: [32m'x'[39m,
+  search: [32m''[39m,
+  searchParams: URLSearchParams {},
+  hash: [32m''[39m
+}
+1 URLSearchParams { 'a' => '1', 'b' => ' ' } { v: { o: [Object] } } URLSearchParams {
+  [32m'a'[39m => [32m'1'[39m,
+  [32m'b'[39m => [32m' '[39m }
+1 URLSearchParams {} { v: { o: [Object] } } URLSearchParams {}
+1 URLSearchParams Iterator { [ 'a', '1' ], [ 'b', '2' ] } { v: { o: [Object] } } URLSearchParams Iterator {
+  [
+  [32m'a'[39m,
+  [32m'1'[39m
+],
+  [
+  [32m'b'[39m,
+  [32m'2'[39m
+] }
+1 URLSearchParams Iterator { '1', '2' } { v: { o: [Object] } } URLSearchParams Iterator {
+  [32m'1'[39m,
+  [32m'2'[39m }
+2 URL {
+  href: 'http://u:p@h:81/p?q=1&r#f',
+  origin: 'http://h:81',
+  protocol: 'http:',
+  username: 'u',
+  password: 'p',
+  host: 'h:81',
+  hostname: 'h',
+  port: '81',
+  pathname: '/p',
+  search: '?q=1&r',
+  searchParams: URLSearchParams { 'q' => '1', 'r' => '' },
+  hash: '#f'
+} {
+  v: {
+    o: URL {
+      href: 'http://u:p@h:81/p?q=1&r#f',
+      origin: 'http://h:81',
+      protocol: 'http:',
+      username: 'u',
+      password: 'p',
+      host: 'h:81',
+      hostname: 'h',
+      port: '81',
+      pathname: '/p',
+      search: '?q=1&r',
+      searchParams: URLSearchParams { 'q' => '1', 'r' => '' },
+      hash: '#f'
+    }
+  }
+} URL {
+  href: [32m'http://u:p@h:81/p?q=1&r#f'[39m,
+  origin: [32m'http://h:81'[39m,
+  protocol: [32m'http:'[39m,
+  username: [32m'u'[39m,
+  password: [32m'p'[39m,
+  host: [32m'h:81'[39m,
+  hostname: [32m'h'[39m,
+  port: [32m'81'[39m,
+  pathname: [32m'/p'[39m,
+  search: [32m'?q=1&r'[39m,
+  searchParams: URLSearchParams {
+    [32m'q'[39m => [32m'1'[39m,
+    [32m'r'[39m => [32m''[39m },
+  hash: [32m'#f'[39m
+}
+2 URL {
+  href: 'mailto:x',
+  origin: 'null',
+  protocol: 'mailto:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: 'x',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} {
+  v: {
+    o: URL {
+      href: 'mailto:x',
+      origin: 'null',
+      protocol: 'mailto:',
+      username: '',
+      password: '',
+      host: '',
+      hostname: '',
+      port: '',
+      pathname: 'x',
+      search: '',
+      searchParams: URLSearchParams {},
+      hash: ''
+    }
+  }
+} URL {
+  href: [32m'mailto:x'[39m,
+  origin: [32m'null'[39m,
+  protocol: [32m'mailto:'[39m,
+  username: [32m''[39m,
+  password: [32m''[39m,
+  host: [32m''[39m,
+  hostname: [32m''[39m,
+  port: [32m''[39m,
+  pathname: [32m'x'[39m,
+  search: [32m''[39m,
+  searchParams: URLSearchParams {},
+  hash: [32m''[39m
+}
+2 URLSearchParams { 'a' => '1', 'b' => ' ' } { v: { o: URLSearchParams { 'a' => '1', 'b' => ' ' } } } URLSearchParams {
+  [32m'a'[39m => [32m'1'[39m,
+  [32m'b'[39m => [32m' '[39m }
+2 URLSearchParams {} { v: { o: URLSearchParams {} } } URLSearchParams {}
+2 URLSearchParams Iterator { [ 'a', '1' ], [ 'b', '2' ] } { v: { o: URLSearchParams Iterator { [Array], [Array] } } } URLSearchParams Iterator {
+  [
+  [32m'a'[39m,
+  [32m'1'[39m
+],
+  [
+  [32m'b'[39m,
+  [32m'2'[39m
+] }
+2 URLSearchParams Iterator { '1', '2' } { v: { o: URLSearchParams Iterator { '1', '2' } } } URLSearchParams Iterator {
+  [32m'1'[39m,
+  [32m'2'[39m }
+null URL {
+  href: 'http://u:p@h:81/p?q=1&r#f',
+  origin: 'http://h:81',
+  protocol: 'http:',
+  username: 'u',
+  password: 'p',
+  host: 'h:81',
+  hostname: 'h',
+  port: '81',
+  pathname: '/p',
+  search: '?q=1&r',
+  searchParams: URLSearchParams { 'q' => '1', 'r' => '' },
+  hash: '#f'
+} {
+  v: {
+    o: URL {
+      href: 'http://u:p@h:81/p?q=1&r#f',
+      origin: 'http://h:81',
+      protocol: 'http:',
+      username: 'u',
+      password: 'p',
+      host: 'h:81',
+      hostname: 'h',
+      port: '81',
+      pathname: '/p',
+      search: '?q=1&r',
+      searchParams: URLSearchParams { 'q' => '1', 'r' => '' },
+      hash: '#f'
+    }
+  }
+} URL {
+  href: [32m'http://u:p@h:81/p?q=1&r#f'[39m,
+  origin: [32m'http://h:81'[39m,
+  protocol: [32m'http:'[39m,
+  username: [32m'u'[39m,
+  password: [32m'p'[39m,
+  host: [32m'h:81'[39m,
+  hostname: [32m'h'[39m,
+  port: [32m'81'[39m,
+  pathname: [32m'/p'[39m,
+  search: [32m'?q=1&r'[39m,
+  searchParams: URLSearchParams {
+    [32m'q'[39m => [32m'1'[39m,
+    [32m'r'[39m => [32m''[39m },
+  hash: [32m'#f'[39m
+}
+null URL {
+  href: 'mailto:x',
+  origin: 'null',
+  protocol: 'mailto:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: 'x',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} {
+  v: {
+    o: URL {
+      href: 'mailto:x',
+      origin: 'null',
+      protocol: 'mailto:',
+      username: '',
+      password: '',
+      host: '',
+      hostname: '',
+      port: '',
+      pathname: 'x',
+      search: '',
+      searchParams: URLSearchParams {},
+      hash: ''
+    }
+  }
+} URL {
+  href: [32m'mailto:x'[39m,
+  origin: [32m'null'[39m,
+  protocol: [32m'mailto:'[39m,
+  username: [32m''[39m,
+  password: [32m''[39m,
+  host: [32m''[39m,
+  hostname: [32m''[39m,
+  port: [32m''[39m,
+  pathname: [32m'x'[39m,
+  search: [32m''[39m,
+  searchParams: URLSearchParams {},
+  hash: [32m''[39m
+}
+null URLSearchParams { 'a' => '1', 'b' => ' ' } { v: { o: URLSearchParams { 'a' => '1', 'b' => ' ' } } } URLSearchParams {
+  [32m'a'[39m => [32m'1'[39m,
+  [32m'b'[39m => [32m' '[39m }
+null URLSearchParams {} { v: { o: URLSearchParams {} } } URLSearchParams {}
+null URLSearchParams Iterator { [ 'a', '1' ], [ 'b', '2' ] } { v: { o: URLSearchParams Iterator { [ 'a', '1' ], [ 'b', '2' ] } } } URLSearchParams Iterator {
+  [
+  [32m'a'[39m,
+  [32m'1'[39m
+],
+  [
+  [32m'b'[39m,
+  [32m'2'[39m
+] }
+null URLSearchParams Iterator { '1', '2' } { v: { o: URLSearchParams Iterator { '1', '2' } } } URLSearchParams Iterator {
+  [32m'1'[39m,
+  [32m'2'[39m }
+patched href [
+  'P http://h:81 http: u p h:81 h 81 /n ?q=1&z=1 q=1&z=1 #f',
+  'P http://h blob:      http://h/x   ',
+  'http://x/',
+  0
+]
+patched origin [
+  'http://u:p@h:81/n?q=1&z=1#f P http: u p h:81 h 81 /n ?q=1&z=1 q=1&z=1 #f',
+  'blob:http://h/x P blob:      http://h/x   ',
+  'http://x/',
+  0
+]
+patched protocol [
+  'http://u:p@h:81/n?q=1&z=1#f http://h:81 P u p h:81 h 81 /n ?q=1&z=1 q=1&z=1 #f',
+  'blob:http://h/x P//h P      http://h/x   ',
+  'http://x/',
+  0
+]
+patched username [
+  'http://u:p@h:81/n?q=1&z=1#f http://h:81 http: P p h:81 h 81 /n ?q=1&z=1 q=1&z=1 #f',
+  'blob:http://h/x http://h blob: P     http://h/x   ',
+  'http://x/',
+  0
+]
+patched password [
+  'http://u:p@h:81/n?q=1&z=1#f http://h:81 http: u P h:81 h 81 /n ?q=1&z=1 q=1&z=1 #f',
+  'blob:http://h/x http://h blob:  P    http://h/x   ',
+  'http://x/',
+  0
+]
+patched host [
+  'http://u:p@h:81/n?q=1&z=1#f http://P http: u p P h 81 /n ?q=1&z=1 q=1&z=1 #f',
+  'blob:http://h/x http://P blob:   P   http://h/x   ',
+  'http://x/',
+  0
+]
+patched hostname [
+  'http://u:p@h:81/n?q=1&z=1#f http://h:81 http: u p h:81 P 81 /n ?q=1&z=1 q=1&z=1 #f',
+  'blob:http://h/x http://h blob:    P  http://h/x   ',
+  'http://x/',
+  0
+]
+patched port [
+  'http://u:p@h:81/n?q=1&z=1#f http://h:81 http: u p h:81 h P /n ?q=1&z=1 q=1&z=1 #f',
+  'blob:http://h/x http://h blob:     P http://h/x   ',
+  'http://x/',
+  0
+]
+patched pathname [
+  'http://u:p@h:81/p?q=1&z=1#f http://h:81 http: u p h:81 h 81 P ?q=1&z=1 q=1&z=1 #f',
+  'blob:http://h/x null blob:      P   ',
+  'http://x/',
+  1
+]
+patched search [
+  'http://u:p@h:81/n?q=1&z=1#f http://h:81 http: u p h:81 h 81 /n P q=1&z=1 #f',
+  'blob:http://h/x http://h blob:      http://h/x P  ',
+  'http://x/',
+  0
+]
+patched searchParams [
+  'http://u:p@h:81/n?q=1#f http://h:81 http: u p h:81 h 81 /n ?q=1 P #f',
+  'blob:http://h/x http://h blob:      http://h/x  P ',
+  'http://x/',
+  0
+]
+patched hash [
+  'http://u:p@h:81/n?q=1&z=1#f http://h:81 http: u p h:81 h 81 /n ?q=1&z=1 q=1&z=1 P',
+  'blob:http://h/x http://h blob:      http://h/x   P',
+  'http://x/',
+  0
+]
+patched size [ 'http://h/', '', 'http://h/', 'y', 'y', [ '2' ] ]
+patched toString [
+  'http://h/?PATCHED',
+  '?PATCHED',
+  'http://h/?PATCHED',
+  'y',
+  'y',
+  [ '2' ]
+]
+patched Symbol(Symbol.iterator) [ 'http://h/?a=1&b=2', '?b=2', 'http://h/?b=2', 'y', 'y', [ '2' ] ]
+patched Symbol(Symbol.toPrimitive) [ 'http://h/?PRIM', '?PRIM', 'http://h/?PRIM', 'y', 'y', [ '2' ] ]
+patched append Error undefined append
+true a,1|b,2
+http://h/?a=1&b=2&c=%E2%82%AC#f ?a=1&b=2&c=%E2%82%AC
+x=y+z&w= y z 2
+http://h/?w=&x=y+z#f
+http://h/#f  0
+n=1 ftp://f/?n=1 ftp://f ftp:   f f  / ?n=1 n=1 
+bad href TypeError ERR_INVALID_URL Invalid URL
+ftp://f/?n=1 true
+ftp://f/?n=1#late n=1&during=1
+undefined,1,a=b,c=1,a:b,false,false,ERR_INVALID_URL,true

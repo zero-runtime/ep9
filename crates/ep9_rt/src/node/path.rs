@@ -315,10 +315,19 @@ pub(super) fn with_cwd<R>(cx: &mut Cx<'_>, f: impl FnOnce(&Cwd<'_>) -> R) -> JsR
     }))
 }
 
-/// `path.posix.resolve` (`W` false) and `path.win32.resolve` (`W` true). Also the host
-/// functions `n.resolvePosix` and `n.resolveWin32` of `web/lib/url.js` (node's pathToFileURL
-/// calls `path.posix.resolve` and `path.win32.resolve`).
-pub(crate) fn resolve<'s, const W: bool>(
+/// `path.win32.resolve(path)` (`windows`) or `path.posix.resolve(path)`, which node's `pathToFileURL`
+/// calls first.
+pub(crate) fn resolve_one(cx: &mut Cx<'_>, path: &str, windows: bool) -> JsResult<String> {
+    let parts = [path.to_owned()];
+    if windows {
+        return with_cwd(cx, |c| win32::resolve(&parts, c));
+    }
+    let cwd = posix_cwd_text(cx)?;
+    Ok(resolve_str(&parts, &cwd))
+}
+
+/// `path.posix.resolve` (`W` false) and `path.win32.resolve` (`W` true).
+fn resolve<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
