@@ -16,9 +16,10 @@
 //! 64 MiB), so the stack-limit RangeError behaves the same on every target (the main thread
 //! of a Windows process has only 1 MiB).
 //!
-//! Only the `reprl` module may opt out of the lint below: the Fuzzilli REPRL mode needs raw
-//! fds, shared memory and exported sancov callbacks. A crate-level `forbid` cannot be relaxed
-//! for one module, so the crate uses `deny` and `reprl` alone has the `allow`.
+//! Only 2 modules may opt out of the lint below: the Fuzzilli REPRL mode (`reprl`) needs raw
+//! fds, shared memory and exported sancov callbacks, and `snapshot` vouches for the startup snapshot
+//! inside this program file. A crate-level `forbid` cannot be relaxed for one module, so the crate
+//! uses `deny` and these two have the `allow`.
 #![deny(unsafe_code)]
 
 mod args;
@@ -29,6 +30,8 @@ mod lazy;
 mod reprl;
 mod run;
 mod runtime;
+#[allow(unsafe_code)]
+mod snapshot;
 mod units;
 
 use std::ffi::OsString;
@@ -48,6 +51,11 @@ fn main() -> ExitCode {
         return check::main(rest);
     }
     let argv: Vec<String> = argv.into_iter().map(unicode).collect();
+    if let [first, rest @ ..] = &argv[..]
+        && first == "snapshot"
+    {
+        return snapshot::main(rest);
+    }
     let command = args::parse(&argv);
     if let Ok(args::Command::Run(..) | args::Command::Runtime(_)) = command {
         // As node at its start: a program can open more files than the shell gives (1,024, macOS 256).

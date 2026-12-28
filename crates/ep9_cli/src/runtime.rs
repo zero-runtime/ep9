@@ -86,6 +86,9 @@ fn print_tier_report() {
 
 /// `ep9 run <argv>`. A program that ran ends the process ([`cli::run_opts`]).
 pub fn main(argv: &[String]) -> ExitCode {
+    if let Some(image) = crate::snapshot::image() {
+        ep9_rt::set_snapshot(image);
+    }
     let mut front = Front {
         program: "ep9 run",
         exec: ExecOptions::default(),

@@ -91,6 +91,7 @@ use ep9_value::{ShapeId, Value, Word0};
 
 use crate::barrier::{BarrierState, Slot, gc_state, threshold};
 use crate::cell::{CellKind, CellPtr, CellSize, KindError, KindId, KindTable, Space};
+use crate::image::{CellImage, FIRST_BITMAP_WORD, ImagePage};
 use crate::layout::{
     BITMAP_WORDS, FIRST_CELL_OFFSET, FIRST_LINE, GRANULE, LARGE_CELL_OFFSET, LINE_SIZE,
     LINES_PER_PAGE, Large, MARK_BITS_OFFSET, MAX_LINE_CELL, MAX_SMALL_SIZE, PAGE_CELL_BYTES,
@@ -387,6 +388,17 @@ const MEDIUM_RUN: usize = 16 << 10;
 /// against 4 in a server: the pages grow 6 to 10 times slower.
 const MEDIUM_SWEEPS: u32 = 32;
 
+/// The pages of a heap that never ran a collection, and where its next cells go ([`Heap::alloc_state`]):
+/// each space filled its pages one after the other. A cursor is the offset in the last page of its space.
+/// The budget counts a page as a whole when the heap takes it, so the page counts give those bytes too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocState {
+    pub shape_pages: usize,
+    pub shape_cursor: usize,
+    pub pages: usize,
+    pub cursor: usize,
+}
+
 /// Where [`Inner::alloc_in`] placed a cell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
@@ -444,6 +456,8 @@ pub(crate) enum GcKind {
 enum Scan {
     /// [sp, stack high) of the heap's thread, after the register spill.
     Stack(usize),
+    /// Nowhere ([`Heap::collect_roots_only`]).
+    Nothing,
     /// A word range given by a test.
     #[cfg(test)]
     Words(usize, usize),
@@ -1321,6 +1335,17 @@ impl Heap {
         self.collect_kind(GcReq::TRIM_MAJOR);
     }
 
+    /// [`Heap::collect`] with no scan of the stack: only the precise roots keep a cell alive, so the
+    /// same heap gives the same live cells in each process. For the writer of an image (image.rs): an
+    /// old word on the stack must not bring a dead cell into it.
+    ///
+    /// # Safety
+    /// No frame of this thread uses a cell of this heap after the call that no precise root reaches.
+    pub unsafe fn collect_roots_only(&self) {
+        self.gc_asked.set(0);
+        self.collect_phased(Scan::Nothing, GcReq::TRIM_MAJOR);
+    }
+
     /// A minor GC of a generational heap ([`HeapConfig::generational`]; module doc): it frees
     /// only young cells that nothing reaches, and the young cells it keeps become old. A
     /// heap that is not generational runs a full collection instead.
@@ -1494,6 +1519,7 @@ impl Heap {
                     let _ = record;
                     0
                 }
+                Scan::Nothing => 0,
                 #[cfg(all(test, not(miri)))]
                 Scan::Words(lo, hi) => {
                     // SAFETY: [lo, hi) is the test's word slice: aligned and readable.
@@ -1583,6 +1609,82 @@ impl Heap {
         {
             panic!("heap verifier failed after GC: {e}");
         }
+    }
+
+    /// The pages of this heap and the places of its next cells, for an image of it (image.rs). `None` if
+    /// they are not so simple: after a collection, or with a large object, a cell in the overflow TLAB, or
+    /// no cell in one of the spaces.
+    pub fn alloc_state(&self) -> Option<AllocState> {
+        let inner = self.inner.borrow();
+        let first = inner.mem.shape_bytes() / PAGE_SIZE;
+        let (shape_page, page) = (inner.shape_page?, inner.cur_page?);
+        let (shape_pages, pages) = (shape_page + 1, page + 1 - first);
+        let simple = inner.stats.collections == 0
+            && inner.ov_cursor == 0
+            && inner.mem.large_heads().next().is_none()
+            && inner.allocated_since_gc == (shape_pages + pages) * PAGE_CELL_BYTES
+            && inner.shape_cursor != 0
+            && self.hot.cursor.get() != 0;
+        simple.then(|| AllocState {
+            shape_pages,
+            shape_cursor: inner.shape_cursor - inner.mem.chunk_base(shape_page).addr().get(),
+            pages,
+            cursor: self.hot.cursor.get() - inner.mem.chunk_base(page).addr().get(),
+        })
+    }
+
+    /// Takes the pages of `image` in this new heap (image.rs, which checked it) and puts the next cells
+    /// behind them. `fill` writes the cells of a page at its base and returns the words of the VO bitmap
+    /// from [`FIRST_BITMAP_WORD`] on.
+    pub(crate) fn with_new_pages<'a, B: Iterator<Item = u64>>(
+        &self,
+        image: &CellImage<'a>,
+        mut fill: impl FnMut(&ImagePage<'a>, NonNull<u8>) -> B,
+    ) -> Result<(), &'static str> {
+        const NO_MEMORY: &str = "no memory for a page";
+        let mut inner = self.inner.borrow_mut();
+        let state = &image.state;
+        let mut adopt = |inner: &mut Inner, idx: usize, from: &ImagePage<'a>| {
+            let page = inner.mem.page(idx);
+            for (w, starts) in fill(from, inner.mem.chunk_base(idx)).enumerate() {
+                page.vo_word(FIRST_BITMAP_WORD + w).store(starts, Relaxed);
+            }
+            // The page is one run, as for a program that filled it.
+            let mut line = FIRST_LINE;
+            let run = next_free_run(page, &mut line).expect("a new page has free lines");
+            inner.note_allocated(run.1 - run.0);
+            (line, page.addr(), run.1)
+        };
+        // The bytes of a page that are written now come from the OS in one call, not by a fault for each
+        // 4 KiB (half of the time of an adoption on Linux).
+        let written = |p: &ImagePage<'_>| FIRST_CELL_OFFSET + p.cells.len();
+        for (i, from) in image.shape_pages.iter().enumerate() {
+            let idx = inner.mem.alloc_shape_page().ok_or(NO_MEMORY)?;
+            assert_eq!(idx, i, "the shape pages of a new heap come in order");
+            inner.mem.populate(idx, written(from));
+            inner.mem.page(idx).init(idx as u32);
+            let (line, base, end) = adopt(&mut inner, idx, from);
+            inner.shape_page = Some(idx);
+            inner.shape_line = line;
+            inner.shape_cursor = base + state.shape_cursor;
+            inner.shape_end = end;
+        }
+        let first = inner.mem.shape_bytes() / PAGE_SIZE;
+        for (i, from) in image.pages.iter().enumerate() {
+            let idx = inner.fresh_page().ok_or(NO_MEMORY)?;
+            assert_eq!(idx, first + i, "the pages of a new heap come in order");
+            inner.mem.populate(idx, written(from));
+            let (line, base, end) = adopt(&mut inner, idx, from);
+            inner.cur_page = Some(idx);
+            inner.cur_line = line;
+            // Nothing behind the cursor is filled yet: the next cell fills the first step.
+            inner.tlab_filled = base + state.cursor;
+            inner.tlab_end = end;
+            inner.tlab_step = TLAB_FILL_STEP;
+            self.hot.cursor.set(base + state.cursor);
+        }
+        inner.sync_limit(&self.hot);
+        Ok(())
     }
 
     /// Sweeps every page that the lazy sweep has not reached yet. After this, VO bits match

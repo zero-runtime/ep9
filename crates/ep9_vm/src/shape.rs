@@ -87,7 +87,7 @@
 //! |---|---|---|
 //! | [`heap_config`] | `Isolate::new`, before the heap exists | the shape space (H08-Q1) and the cage alignment |
 //! | [`register_kinds`] | `object::register_kinds` | SHAPE (shape space), SLOTS, DESCRIPTORS, DESC_INDEX, TRANSITIONS, PROTO_INFO |
-//! | [`init`] | `Runtime::new` | register the ShapeState root range and make the null PROTO_INFO and its validity cell |
+//! | [`init`] | `Runtime::new` | register the ShapeState root range ([`make_null_proto`] makes its first cells) |
 //!
 //! Since M4-P1 no IC hit path compares [`ShapeState::proto_epoch`] (the validity cells do);
 //! the debug cross-check of `ic.rs` and, in every build, the trap table of `proxy.rs`
@@ -432,7 +432,7 @@ pub(crate) fn register_kinds(heap: &Heap) {
 }
 
 /// Runs once in `Runtime::new`, after the kinds are registered and before the realm exists:
-/// registers the ShapeState root range and makes the PROTO_INFO of the null prototype.
+/// registers the ShapeState root range.
 pub(crate) fn init(rt: &Runtime) {
     // [`shape_of`] derives the cage base from a cell address; `heap_config` asked for this.
     assert!(
@@ -447,6 +447,12 @@ pub(crate) fn init(rt: &Runtime) {
         rt.heap
             .add_root_range(NonNull::from(&roots[..]), RootStrength::Strong);
     }
+}
+
+/// The PROTO_INFO of the null prototype and its validity cell: the first two cells of an isolate
+/// (`realm::init`; one from a startup snapshot has them in its image). GC point.
+pub(crate) fn make_null_proto(rt: &Runtime) {
+    let roots = &rt.shapes.roots;
     let info = new_proto_info(rt, NULL);
     // E3: a store into a root takes no barrier.
     roots[root::NULL_PROTO_INFO].init(val(info));
@@ -2540,3 +2546,61 @@ pub(crate) fn new_array_shape(rt: &Runtime, ek: u8) -> u64 {
 // ---- refits (OBJECTS-FAST) ---------------------------------------------------------------------
 
 pub(crate) mod refit;
+
+// ---- the startup snapshot (`snapshot/`) --------------------------------------------------------
+//
+// The key hash is seeded per process, so an image holds a DESC_INDEX with empty buckets and the
+// transitions of a tree shape in no order. The loader fills them in place.
+
+/// The cell `c` holds a table whose order comes from the key hash: its DESC_INDEX (`c` is a
+/// DESCRIPTORS cell) or its transition table (a tree SHAPE).
+pub(crate) fn hashed_table(c: CellPtr) -> Option<u64> {
+    // SAFETY: the snapshot writer passes a live cell.
+    let k = unsafe { c.header() }.kind();
+    let (at, table) = if k == kind::DESCRIPTORS.get() {
+        (dsc::INDEX, kind::DESC_INDEX)
+    } else if k == kind::SHAPE.get() {
+        (shf::TABLE, kind::TRANSITIONS)
+    } else {
+        return None;
+    };
+    let t = rd(c, at);
+    (t != UNDEFINED && kind::cell_kind(t) == table.get()).then_some(t)
+}
+
+/// Fills the index of the DESCRIPTORS cell `d`, whose buckets are all undefined, as [`build_index`]
+/// does. Not a GC point.
+pub(crate) fn fill_index(d: CellPtr) {
+    let ix = cell(rd(d, dsc::INDEX));
+    for i in 0..d_len(d) {
+        index_insert(ix, hash_of(d_key(d, i)), i);
+    }
+}
+
+/// Puts the live entries of the transition table of the SHAPE cell `s` in their order, at the slots of a
+/// new table ([`slot_for`]). Not a GC point.
+pub(crate) fn sort_transitions(s: CellPtr) {
+    let t = cell(rd(s, shf::TABLE));
+    let mut children: Vec<_> = live_entries(t).map(|c| (sort_key_of(c), c)).collect();
+    children.sort_unstable_by_key(|&(key, _)| key);
+    let (m, cap) = (children.len(), table_cap(t));
+    for i in 0..cap {
+        object::init(t, entry_off(i), UNDEFINED);
+    }
+    for (j, &(_, c)) in children.iter().enumerate() {
+        object::init(t, entry_off(slot_for(j, m, cap)), c);
+    }
+    debug_assert!(table_sorted(t));
+}
+
+/// The shape of each root slot of [`ShapeState`] that holds one, else undefined.
+pub(crate) fn root_shapes(rt: &Runtime) -> impl Iterator<Item = u64> {
+    let words = rt.shapes.roots.iter().map(|s| s.bits());
+    words.map(|w| {
+        if kind::is_cell_bits(w) && is_shape(w) {
+            w
+        } else {
+            UNDEFINED
+        }
+    })
+}

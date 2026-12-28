@@ -253,6 +253,8 @@ pub struct Isolate {
     trimmed_at: u64,
     /// The last answer of [`Isolate::idle_trim_due`] was true, and only for the pool.
     pool_only: Cell<bool>,
+    /// The cells came from a snapshot.
+    from_snapshot: bool,
 }
 
 /// Less than this of free blocks is not worth a wake-up ([`Isolate::idle_trim_due`]).
@@ -283,6 +285,30 @@ impl Isolate {
     /// assert!(Isolate::new_with(IsolateConfig::default(), exec).is_ok());
     /// ```
     pub fn new_with(config: IsolateConfig, exec: ExecOptions) -> Result<Isolate, IsolateError> {
+        Isolate::from_snapshot(config, exec, None)
+    }
+
+    /// [`Isolate::new_with`] from the startup snapshot `snapshot`, if it fits `config`. If not, and with
+    /// `None`, the isolate makes its realm itself. No JS code can see the difference.
+    pub fn from_snapshot(
+        config: IsolateConfig,
+        exec: ExecOptions,
+        snapshot: Option<crate::Snapshot>,
+    ) -> Result<Isolate, IsolateError> {
+        let snapshot = snapshot.or_else(|| crate::snapshot::own(config.builtins));
+        Isolate::new_from(config, exec, snapshot)
+    }
+
+    /// True if this isolate started from a snapshot ([`Isolate::from_snapshot`]).
+    pub fn started_from_snapshot(&self) -> bool {
+        self.from_snapshot
+    }
+
+    pub(crate) fn new_from(
+        config: IsolateConfig,
+        exec: ExecOptions,
+        snapshot: Option<crate::Snapshot>,
+    ) -> Result<Isolate, IsolateError> {
         if !exec.preset().available() {
             // Name the preset (MC-w18-3): only the jit preset is known and can be missing.
             return Err(IsolateError::Config(
@@ -299,8 +325,19 @@ impl Isolate {
             ));
         }
         builtins::check(config.builtins).map_err(IsolateError::BuiltinTable)?;
+        let rt = Isolate::runtime_of(&config, exec)?;
+        Isolate::start(rt, config, exec, snapshot)
+    }
+
+    /// The first step of a start: the runtime before its first realm. Both forms of the second step
+    /// ([`Isolate::start`]) begin with it.
+    pub(crate) fn runtime_of(
+        config: &IsolateConfig,
+        exec: ExecOptions,
+    ) -> Result<Box<Runtime>, IsolateError> {
         crate::set_arm_init::set_arm_init();
-        let heap = Heap::new(shape::heap_config(config.heap)).map_err(IsolateError::Heap)?;
+        let heap =
+            Heap::new(shape::heap_config(config.heap.clone())).map_err(IsolateError::Heap)?;
         let bounds = ep9_platform::current_thread_stack_bounds()
             .map_err(|e| IsolateError::Heap(HeapError::Stack(e)))?;
         let native_limit = bounds.low + native_margin(bounds.size());
@@ -313,7 +350,20 @@ impl Isolate {
         );
         builtins::prepare(&rt, config.builtins);
         crate::exec::install(&rt, exec, config.feedback_threshold).map_err(IsolateError::Config)?;
-        realm::init(&rt);
+        Ok(rt)
+    }
+
+    /// The second step: the first realm, from `snapshot` if it fits, else from the bootstrap.
+    pub(crate) fn start(
+        rt: Box<Runtime>,
+        config: IsolateConfig,
+        exec: ExecOptions,
+        snapshot: Option<crate::Snapshot>,
+    ) -> Result<Isolate, IsolateError> {
+        let from_snapshot = snapshot.is_some_and(|s| crate::snapshot::load(&rt, &s).is_ok());
+        if !from_snapshot {
+            realm::init(&rt);
+        }
         let mut cx = Box::new(Cx {
             table: *config.dispatch.table(crate::exec::feedback_mode(&rt)),
             rt: &*rt,
@@ -335,7 +385,9 @@ impl Isolate {
             unit_data: 0,
         });
         crate::t1_call::way_in(&mut cx);
-        realm::install(&mut cx).map_err(IsolateError::BuiltinTable)?;
+        if !from_snapshot {
+            realm::install(&mut cx).map_err(IsolateError::BuiltinTable)?;
+        }
         rt.jobs.set_tracker(config.promise_rejection_tracker);
         // From here on a budget GC waits for an interrupt poll (`interp::stack_clear`).
         rt.heap.set_gc_at_polls(true);
@@ -344,6 +396,7 @@ impl Isolate {
             rt,
             trimmed_at: 0,
             pool_only: Cell::new(false),
+            from_snapshot,
         })
     }
 

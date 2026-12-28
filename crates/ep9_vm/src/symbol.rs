@@ -390,8 +390,7 @@ pub(crate) fn install(rt: &Runtime) {
         roots.prototype.get() == UNDEFINED,
         "symbol::install runs once"
     );
-    let source = Rc::clone(&roots);
-    rt.heap.add_root_source(move |t| source.trace(t));
+    add_roots(rt);
     for w in WellKnownSymbol::ALL {
         // GC points: each new symbol is a root before the next allocation.
         let desc = atoms::intern_str(rt, &format!("Symbol.{}", w.name()));
@@ -545,6 +544,45 @@ pub(crate) fn flat_descriptive_string(cx: &mut Cx, sym: u64) -> Option<u64> {
             string::new_string_utf16(rt, &units)
         }
     })
+}
+
+// ---- the startup snapshot (`snapshot/`) ---------------------------------------------------------
+
+/// Registers the symbol root source. Not a GC point.
+pub(crate) fn add_roots(rt: &Runtime) {
+    let source = Rc::clone(&rt.symbols.roots);
+    rt.heap.add_root_source(move |t| source.trace(t));
+}
+
+impl SymbolState {
+    /// The root words but the registry, which is empty in a new isolate: the well-known symbols,
+    /// `%Symbol.prototype%`, the class-fields key, the identity-hash key.
+    pub(crate) fn words(&self) -> impl Iterator<Item = &Cell<u64>> {
+        let SymbolRoots {
+            well_known,
+            prototype,
+            class_fields,
+            identity_hash,
+            registry: _,
+        } = &*self.roots;
+        well_known
+            .iter()
+            .chain([prototype, class_fields, identity_hash])
+    }
+
+    /// True if no `Symbol.for` made a symbol.
+    pub(crate) fn registry_is_empty(&self) -> bool {
+        self.roots.registry.borrow().len == 0
+    }
+}
+
+/// The byte offset of the hash word of a SYMBOL cell, which comes from the seed of the process.
+pub(crate) const HASH_WORD: usize = symf::HASH;
+
+/// Gives the symbol cell `c` of an image the next hash of this isolate. In the order of their birth
+/// the symbols get the hashes that the bootstrap gives them. Not a GC point.
+pub(crate) fn new_hash(rt: &Runtime, c: CellPtr) {
+    init(c, symf::HASH, int32_bits(rt.symbols.next_hash() as i32));
 }
 
 #[cfg(test)]

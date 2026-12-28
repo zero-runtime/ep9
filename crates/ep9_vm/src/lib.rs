@@ -256,6 +256,9 @@ mod lazy_eval;
 // The leaf forms of builtins (lane host-calls). Here for the same reason.
 mod leaf;
 pub use compiler::{LazyCompileResult, LazyEvalHooks, LazyUnit};
+// The startup snapshot (lane snapshot). Here for the same reason.
+mod snapshot;
+pub use snapshot::{SECTIONS as SNAPSHOT_SECTIONS, Snapshot, build_snapshot, check_snapshot};
 
 // The tier hooks (T1 stage S4a, H38 R14): `tier.rs`, in every build. Declared here, after the
 // cited lines above, so their line numbers stay.

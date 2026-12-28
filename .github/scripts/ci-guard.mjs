@@ -239,6 +239,15 @@ export const JOBS = {
       `- name: no-jit unit tests (ep9_vm, ep9_builtins) env: EP9_EXPECT_NO_JIT: "1" run: ${FAST} test --locked -p ep9_vm -p ep9_builtins --no-default-features`,
     ],
   },
+  // The only job whose ep9 has a startup snapshot inside. Without the last command it passes with none.
+  snapshot: {
+    head: `name: startup snapshot (linux-x64) ${CODE_RUN} runs-on: ubuntu-24.04`,
+    steps: [
+      "- run: cargo xtask snapshot --profile dev-opt --locked",
+      "- name: ep9_cli tests with the snapshot inside env: EP9_SNAPSHOT_FILE: ${{ github.workspace }}/target/dev-opt/startup.snapshot EP9_SNAPSHOT: check" +
+        " run: cargo test --profile dev-opt --locked -p ep9_cli && target/dev-opt/ep9 snapshot check",
+    ],
+  },
   miri: {
     head: `name: Miri (linux-x64, \${{ matrix.lanes }}) ${CODE_RUN} strategy: fail-fast: false matrix: lanes: [ep9_url, all but ep9_url] runs-on: ubuntu-24.04 env:`,
     steps: [

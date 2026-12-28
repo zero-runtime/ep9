@@ -20,6 +20,7 @@ fn main() {
     // jump keeps its native frame. The steps of `interp::dsl::fast_body` that make a frame larger are
     // left out then (docs/adr/H15-interpreter-dispatch.md, "Debug builds").
     println!("cargo::rustc-check-cfg=cfg(no_tail_calls)");
+    println!("cargo::rustc-check-cfg=cfg(ep9_snapshot_self)"); // `snapshot::own` in a release build
     if std::env::var("OPT_LEVEL").as_deref() == Ok("0") {
         println!("cargo::rustc-cfg=no_tail_calls");
     }

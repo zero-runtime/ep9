@@ -2016,3 +2016,24 @@ pub(crate) fn compare_flat(a: u64, b: u64) -> Option<core::cmp::Ordering> {
 }
 
 pub(crate) mod steps;
+
+// ---- the startup snapshot (`snapshot/`) ---------------------------------------------------------
+
+/// Changes `words`, the words of the flat string cell `c` after its word0, to those of an image: no
+/// hash (its key is of the process; the index of an array index is not made with it), and 0 in the
+/// bytes behind the text.
+pub(crate) fn image_words(c: CellPtr, words: &mut [u64]) {
+    // The header word: +8 length, +12 hash field (little-endian, as every target of the engine).
+    if hash_field_raw(c) & HASH_IS_INDEX == 0 {
+        words[0] &= u64::from(u32::MAX);
+    }
+    let end = if cell_kind(c.to_value().to_bits()) == kind::SEQ_LATIN1.get() {
+        latin1_size(c)
+    } else {
+        utf16_size(c)
+    };
+    if !end.is_multiple_of(8) {
+        let last = words.last_mut().expect("a text of 1 byte or more");
+        *last &= (1 << (end % 8 * 8)) - 1;
+    }
+}

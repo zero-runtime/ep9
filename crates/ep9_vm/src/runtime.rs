@@ -909,6 +909,13 @@ impl Runtime {
     }
 }
 
+impl Runtime {
+    /// The isolate root table: every root slot, in slot order (the startup snapshot, `snapshot/`).
+    pub(crate) fn root_words(&self) -> &[Cell<u64>] {
+        &self.shared.roots
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

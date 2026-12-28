@@ -73,6 +73,7 @@ pub(crate) enum Mode {
     Mark,
     Verify,
     Shared, // a marker of the parallel mark (S2a, parallel.rs): mark bits by atomic OR
+    Record, // the writer of an image (image.rs): a list of the visited cells, no mark
 }
 
 /// Where the verifier is, for its messages.
@@ -298,6 +299,12 @@ impl<'h> Tracer<'h> {
         (self.stack, self.weak)
     }
 
+    /// The cells that a [`Mode::Record`] tracer was shown, in the order of the visits.
+    pub(crate) fn into_recorded(self) -> Vec<CellPtr> {
+        debug_assert!(self.mode == Mode::Record);
+        self.stack
+    }
+
     pub(crate) fn mem(&self) -> &'h Memory {
         self.mem
     }
@@ -314,7 +321,7 @@ impl<'h> Tracer<'h> {
     /// What a root source is called for ([`RootPass`]).
     pub fn root_pass(&self) -> RootPass {
         match self.mode {
-            Mode::Verify => RootPass::Verify,
+            Mode::Verify | Mode::Record => RootPass::Verify,
             _ if self.minor_gc => RootPass::Minor,
             _ => RootPass::Major,
         }
@@ -383,7 +390,7 @@ impl<'h> Tracer<'h> {
                         }
                     }
                 }
-                Mode::Verify => {
+                Mode::Verify | Mode::Record => {
                     let strict = self.young_strict;
                     self.young_strict = !dirty;
                     for s in &slots[i..i + n] {
@@ -449,7 +456,7 @@ impl<'h> Tracer<'h> {
                     self.weak.push(NonNull::from(slot));
                 }
             }
-            Mode::Verify => self.visit_bits(bits),
+            Mode::Verify | Mode::Record => self.visit_bits(bits),
         }
     }
 
@@ -465,7 +472,7 @@ impl<'h> Tracer<'h> {
     /// later in this GC (the fixpoint, module doc). So a value that reaches only its own key,
     /// or a cycle of entries whose keys only the values reach, does not keep itself alive.
     pub fn visit_ephemeron(&mut self, key: &Slot, value: &Slot) {
-        if self.mode == Mode::Verify {
+        if matches!(self.mode, Mode::Verify | Mode::Record) {
             self.visit_bits(key.bits());
             self.visit_bits(value.bits());
             return;
@@ -555,6 +562,10 @@ impl<'h> Tracer<'h> {
                 }
             }
             Mode::Shared => self.edge_shared(addr),
+            Mode::Record => {
+                let cell = cell_start(self.mem, addr).expect("a visited word names a live cell");
+                self.stack.push(cell);
+            }
         }
     }
 

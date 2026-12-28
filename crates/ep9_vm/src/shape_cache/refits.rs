@@ -142,6 +142,18 @@ impl Refits {
         }
     }
 
+    /// True if nothing used the credit (or all of it came back). The table is a cache, and `changes` only says
+    /// which of its entries still hold.
+    pub(super) fn has_full_credit(&self) -> bool {
+        let Refits {
+            entries: _,
+            used: _,
+            credit,
+            changes: _,
+        } = self;
+        [Purse::Objects, Purse::Functions].map(Purse::full) == credit.each_ref().map(Cell::get)
+    }
+
     /// The new shapes that the credit of `p` still pays.
     pub(crate) fn room(&self, p: Purse) -> u32 {
         self.credit[p as usize].get() / PRICE

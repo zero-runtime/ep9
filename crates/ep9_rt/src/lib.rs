@@ -48,4 +48,4 @@ pub use error::RtError;
 pub use inspect::InspectOptions;
 pub use loop_::{LoopState, RunMode, Waker};
 pub use options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
-pub use runtime::{Runtime, run};
+pub use runtime::{Runtime, run, set_snapshot};

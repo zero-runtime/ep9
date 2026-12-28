@@ -15,6 +15,9 @@ usage: ep9 [options] <file.js> | -e <code>
        ep9 run [options] <file> [args...]   (`ep9 run --help`; a script named run: `ep9 ./run`)
        ep9 check [arguments...]            (the types of a project, with tsrs: `ep9 check --help`;
                                            a script named check: `ep9 ./check`)
+       ep9 snapshot build <file> | check   (the startup snapshot of this program, which `cargo xtask
+                                           snapshot` puts inside; EP9_SNAPSHOT=off starts without
+                                           it; a script named snapshot: `ep9 ./snapshot`)
        ep9 --inspect-brk[=<port>] <file>   (the debugger: the same as `ep9 run --inspect-brk`)
        ep9 --version
 

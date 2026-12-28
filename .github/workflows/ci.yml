@@ -48,8 +48,8 @@
 #   atomgate ......... the atom-key gate (G2, debug exec)            (Linux x64)
 #   miri ............. Miri on ep9_value, ep9_heap, ep9_math, ep9_platform --lib shared_mem waiters, ep9_url --lib simd:: (Linux x64, 2 jobs)
 #   dep-guards ....... cargo tree/metadata guards; deny; cldr-tables; ep9_url IDNA tables (gen-idna-tables.py --check) (Linux x64)
-#   perf-ci-v0 ....... cachegrind instruction counts of 7 workloads  (Linux x64)
-#                      as one JSON artifact and a step summary
+#   perf-ci-v0 ....... cachegrind counts of 7 workloads (1 JSON file)  (Linux x64)
+#   snapshot ......... ep9 with its startup snapshot inside: ep9_cli tests  (Linux x64)
 #   sp-tsrs-win ...... tsrs_cli on Windows: recorded, not blocking   (Windows x64)
 #   fuzz-smoke ....... cargo-fuzz, 60 s per target (front end, unit  (Linux x64)
 #                      loader); prints only the crash count and hashes (V9-A17)
@@ -62,7 +62,7 @@
 #                      JetStream M2 list per platform; the windows Path B M2 set  Linux arm64,
 #                      on 4 runners; else one "off" leg                           Windows x64)
 #
-# A push or a pull request has 154 jobs (28 on macOS): ci-guard.mjs (the lint job) counts them, and
+# A push or a pull request has 155 jobs (28 on macOS): ci-guard.mjs (the lint job) counts them, and
 # it fails when this line is wrong or when there are more than 220 jobs or 28 on macOS (GitHub runs
 # 500 jobs at the same time for us, 50 of them on macOS, for all branches together).
 # CI-SPLIT (2026-12-23): a pull request must be done in 25 min, so a job longer than that is split
@@ -2554,3 +2554,35 @@ jobs:
           name: test262-t1-${{ matrix.name }}-${{ join(matrix.parts, '-') }}
           path: test262-exec-t1*.json
           if-no-files-found: ignore
+
+  # The startup snapshot (crates/ep9_cli/src/snapshot.rs). A plain `cargo build` puts none into ep9, so this
+  # is the only job that tests the program with it: `cargo xtask snapshot` makes both and compares them,
+  # then the ep9_cli tests run with every byte of the snapshot checked at each start. With no snapshot
+  # inside, `check` runs the bootstrap and the tests pass: so the last command asks the program that `cargo
+  # test` made, and it fails then. (An image against the bootstrap, cell by cell: the tests of ep9_vm and
+  # ep9_builtins, on the 4 targets.) The profile dev-opt is release without LTO: 13 minutes, and 25 with
+  # LTO, because 17 of the 29 test files link the engine. Both give the same bytes of the snapshot.
+  snapshot:
+    name: startup snapshot (linux-x64)
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    runs-on: ubuntu-24.04
+    # Rule 25: 2x the longest measured time, and some room.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: release-linux-x64
+          save-if: false
+      # The e2e test of ep9_cli compares its expected outputs with this node (build-test).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+      - run: cargo xtask snapshot --profile dev-opt --locked
+      - name: ep9_cli tests with the snapshot inside
+        env:
+          EP9_SNAPSHOT_FILE: ${{ github.workspace }}/target/dev-opt/startup.snapshot
+          EP9_SNAPSHOT: check
+        run: cargo test --profile dev-opt --locked -p ep9_cli && target/dev-opt/ep9 snapshot check

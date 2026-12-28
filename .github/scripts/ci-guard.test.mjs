@@ -248,6 +248,9 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
     ["rt", "-p ep9_cli --no-default-features --test run -- --include-ignored", "-p ep9_cli --no-default-features --test run --no-run"],
     ["rt", "run: cargo test --locked -p ep9_rt --release\n", "run: cargo test --locked -p ep9_rt --release --lib\n"],
     ["feature-matrix", "feature-matrix ${{ matrix.args }}\n", "feature-matrix ${{ matrix.args }} --step clippy\n"],
+    ["snapshot", " && target/dev-opt/ep9 snapshot check\n", "\n"],
+    ["snapshot", "          EP9_SNAPSHOT: check\n", "          EP9_SNAPSHOT: off\n"],
+    ["snapshot", "run: cargo xtask snapshot --profile dev-opt --locked\n", "run: cargo build -p ep9_cli --profile dev-opt --locked\n"],
   ]) {
     const faults = check(broken("ci", from, to)).filter((f) => f.startsWith("jobs: "));
     assert.equal(faults.length, 1, faults.join("\n"));

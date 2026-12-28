@@ -104,6 +104,8 @@ mod reflect;
 mod regexp;
 #[path = "rx_mjsunit.rs"]
 mod rx_mjsunit;
+#[path = "snapshot.rs"]
+mod snapshot;
 #[path = "spec_builtins2.rs"]
 mod spec_builtins2;
 #[path = "spec_builtins3.rs"]

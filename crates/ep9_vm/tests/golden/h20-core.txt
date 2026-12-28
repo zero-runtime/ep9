@@ -440,6 +440,7 @@ embed (not core): impl Isolate :: pub fn collect_garbage(&mut self)
 embed (not core): impl Isolate :: pub fn compiler(&self) -> Option<&'static CompilerHooks>
 embed (not core): impl Isolate :: pub fn dispatch(&self) -> Dispatch
 embed (not core): impl Isolate :: pub fn end_turn(&mut self)
+embed (not core): impl Isolate :: pub fn from_snapshot(IsolateConfig, ExecOptions, Option<Snapshot>) -> Result<Isolate, IsolateError>
 embed (not core): impl Isolate :: pub fn gc_stats(&self) -> GcStats
 embed (not core): impl Isolate :: pub fn idle_trim_due(&self) -> bool
 embed (not core): impl Isolate :: pub fn interrupt_handle(&self) -> InterruptHandle
@@ -626,6 +627,7 @@ embed (not core): pub const fn fp_register(u32) -> isize
 embed (not core): pub const fn int32_bits(i32) -> u64
 embed (not core): pub const fn int32_of(u64) -> i32
 embed (not core): pub fn build_info() -> BuildInfo
+embed (not core): pub fn build_snapshot(Option<&'static BuiltinTable>) -> Result<[Vec<u8>; SECTIONS], String>
 embed (not core): pub fn export_facts(&Isolate, &ep9_facts::UnitHash) -> Result<ep9_facts::FactSnapshot, &'static str>
 embed (not core): pub static VM_BUILTINS: &BuiltinTable
 embed (not core): pub struct DebugCx<'c, 's> { .. }
@@ -723,6 +725,7 @@ path: ep9_vm::PropertyDescriptor = abi::PropertyDescriptor
 path: ep9_vm::RangeRegistry = dispatch::RangeRegistry
 path: ep9_vm::RegistryError = dispatch::RegistryError
 path: ep9_vm::Rest = abi::Rest
+path: ep9_vm::SNAPSHOT_SECTIONS = snapshot::SECTIONS as SNAPSHOT_SECTIONS
 path: ep9_vm::ScratchList = abi::ScratchList
 path: ep9_vm::SourceLocation = isolate::SourceLocation
 path: ep9_vm::TerminateHandle = isolate::TerminateHandle
@@ -764,6 +767,8 @@ path: ep9_vm::abi::ScratchList
 path: ep9_vm::abi::ToPrimitiveHint
 path: ep9_vm::abi::export_facts (part 2, not core: V8-A13)
 path: ep9_vm::build_info = exec::build_info
+path: ep9_vm::build_snapshot = snapshot::build_snapshot
+path: ep9_vm::check_snapshot = snapshot::check_snapshot
 path: ep9_vm::check_tables = builtins::check_tables
 path: ep9_vm::debug = pub mod debug
 path: ep9_vm::debug::BindingHome = scopes::BindingHome
@@ -910,6 +915,7 @@ abi: impl<'s> Cx<'s> :: pub fn new_shared_array_buffer_on_block(&mut self, impl 
 abi: impl<'s> Cx<'s> :: pub fn is_same_shared_block(&self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> bool
 path: ep9_vm::SharedBlockRef = abi::SharedBlockRef
 path: ep9_vm::SlotsOf = abi::SlotsOf
+path: ep9_vm::Snapshot = snapshot::Snapshot
 path: ep9_vm::abi::SharedBlockRef
 path: ep9_vm::abi::SlotsOf
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum ArrayIterKind { Keys, Values, Entries }
@@ -986,6 +992,7 @@ embed (not core): impl Drop for Registered<'_> { fn drop(&mut self) }
 embed (not core): impl ExecOptions :: pub const fn tier_hooks(self, &'static tier::TierHooks, tier::TierStart) -> ExecOptions
 embed (not core): impl Registered<'_> :: pub fn commit(mut self) -> CodeEntry
 embed (not core): impl Registered<'_> :: pub fn entry(&self) -> CodeEntry
+embed (not core): impl Snapshot :: pub const unsafe fn new([&'static [u8]; SECTIONS], Option<&'static BuiltinTable>) -> Snapshot
 embed (not core): impl TierCx<'_> :: pub fn frame(&self) -> usize
 embed (not core): impl TierCx<'_> :: pub fn later(&mut self, FunctionRef<'_>, bool)
 embed (not core): impl TierCx<'_> :: pub fn look(&mut self, &[Range<usize>])
@@ -1001,6 +1008,7 @@ embed (not core): impl TierWord :: pub const fn hotness(self) -> u32
 embed (not core): impl TierWord :: pub const fn state(self) -> TierState
 embed (not core): impl core::fmt::Debug for FunctionRef<'_> { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
 embed (not core): impl core::fmt::Debug for Registered<'_> { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
+embed (not core): impl core::fmt::Debug for Snapshot { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn bytecode(self) -> &'t [u8]
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn calls(self) -> u32
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn flags(self) -> u32
@@ -1077,6 +1085,7 @@ embed (not core): RuntimeTableTail field 06: pub construct: RtFn1
 embed (not core): RuntimeTableTail field 07: pub unwind_frame: RtFn0
 embed (not core): pub const RT_CONSTRUCT: usize
 embed (not core): pub const RT_UNWIND_FRAME: usize
+embed (not core): pub const SECTIONS: usize
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum CodeForm { Nested, Threaded }
 embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
 embed (not core): pub const ACCESS_PUSHED: u64
@@ -1182,6 +1191,7 @@ embed (not core): pub const STUB_VICTIM_LOADS: usize
 embed (not core): pub const STUB_VICTIM_LOG2: u32
 embed (not core): pub const STUB_VICTIM_STORES: usize
 embed (not core): pub fn call_frame_counts() -> [u64; 9]
+embed (not core): pub fn check_snapshot(Snapshot) -> Result<(), String>
 embed (not core): pub fn construct_frame_counts() -> [u64; 4]
 embed (not core): pub const FI_SLOT_FORM: usize
 embed (not core): pub const KIND_OBJECT_LAST: u8
@@ -1325,6 +1335,7 @@ abi: impl<'s> Cx<'s> :: pub fn split_keep(&mut self, impl Into<Local<'s>>, impl 
 abi: impl<'s> Cx<'s> :: pub fn split_kept(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsArray>>
 embed (not core): #[doc(hidden)] #[cfg(feature = "fastdiff-hits")] pub fn regexp_code_made(&Isolate) -> Option<u32>
 embed (not core): #[derive(Clone, Copy)] pub struct Leaf { .. }
+embed (not core): #[derive(Clone, Copy)] pub struct Snapshot { .. }
 embed (not core): forms: no item in the source text (a macro makes it: M3-P3-H20-GOLDEN-LIMIT)
 path: ep9_vm::internals::Leaf = leaf::Leaf
 path: ep9_vm::internals::leaf = leaf::forms as leaf
@@ -1416,6 +1427,7 @@ path: ep9_vm::JsonVector = string::json_scan::JsonVector
 path: ep9_vm::json_vector = string::json_scan::json_vector
 abi: impl<'s> Cx<'s> :: pub fn local_tz_epoch(&mut self) -> u64
 embed (not core): impl Isolate :: pub fn set_site_text_hook(&mut self, Option<ep9_bytecode::SiteTextHook>)
+embed (not core): impl Isolate :: pub fn started_from_snapshot(&self) -> bool
 abi: impl<'s> Cx<'s> :: pub fn take_rejected_promises(&mut self) -> JsResult<Local<'s, JsArray>>
 embed (not core): impl Isolate :: pub fn has_unhandled_rejections(&self) -> bool
 abi: impl<'s> Cx<'s> :: pub fn proxy_parts(&self, impl Into<Local<'s>>) -> Option<(Local<'s>, Local<'s>)>

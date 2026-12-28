@@ -903,3 +903,90 @@ fn refusals_print_one_line() {
         "snapshot: section heap holds kind 1 (roots)"
     );
 }
+
+// ---- a snapshot of this build, and its form inside a program file --------------------------------
+
+fn leak(b: Vec<u8>) -> &'static [u8] {
+    Vec::leak(b)
+}
+
+/// The snapshot of an isolate with no builtins but those of the VM.
+fn built() -> Vec<u8> {
+    build(None).expect("a snapshot of this build")
+}
+
+/// Both ways to a snapshot start an isolate that runs code: every byte checked (a file), and the sum
+/// (the data of the program).
+#[test]
+fn a_built_snapshot_starts_an_isolate() {
+    let blob = leak(built());
+    let checked = validate(blob, &BuildKey::current()).unwrap().sections();
+    let embedded = Embedded::open(leak(embed(blob))).unwrap();
+    assert_eq!(embedded.blob().bytes(), blob);
+    assert_eq!(embedded.sections(), checked);
+    // SAFETY: `build` of this process made the bytes for no table.
+    let snapshot = unsafe { ep9_vm::Snapshot::new(checked, None) };
+    let (config, exec) = (Default::default(), Default::default());
+    let mut iso = ep9_vm::Isolate::from_snapshot(config, exec, Some(snapshot)).unwrap();
+    assert!(iso.started_from_snapshot());
+    let undefined = iso.with_cx(|cx| {
+        let g = cx.global();
+        let v = cx.get(g, "undefined")?;
+        cx.to_rust_string(v)
+    });
+    assert_eq!(undefined.unwrap(), "undefined");
+    assert_eq!(built(), blob, "each build gives the same bytes");
+}
+
+/// An embedded blob with a byte changed, cut off or added, with two words that changed their places, or
+/// of another build, is refused.
+#[test]
+fn a_damaged_or_foreign_embedded_snapshot_is_refused() {
+    // Sections of this build's key that no isolate made: Miri cannot make one.
+    let mut sections = sample_sections();
+    sections[Kind::Heap as usize - 1] = words(0x90, 200);
+    let blob = write_blob(&BuildKey::current(), refs(&sections)).unwrap();
+    let good = embed(&blob);
+    let open = |b: Vec<u8>| Embedded::open(leak(b)).map(|_| ());
+    assert_eq!(open(good.clone()), Ok(()));
+    let mut rng = Rng::new(0x5eed);
+    for _ in 0..200 {
+        let mut b = good.clone();
+        let at = rng.next() as usize % b.len();
+        b[at] ^= 1 << (rng.next() % 8);
+        assert_eq!(open(b), Err(BadSnapshot::Sum), "byte {at}");
+    }
+    for cut in [0, 7] {
+        assert_eq!(open(good[..cut].to_vec()), Err(BadSnapshot::Truncated));
+    }
+    for cut in [8, 9, 40, 8 + END, good.len() - 8, good.len() - 1] {
+        assert_eq!(open(good[..cut].to_vec()), Err(BadSnapshot::Sum), "{cut}");
+    }
+    assert_eq!(open([&good[..], &[0; 8]].concat()), Err(BadSnapshot::Sum));
+    // Words 32 bytes apart are in one lane of the sum.
+    let (a, z) = (8 + END, 8 + END + 32);
+    let mut swapped = good.clone();
+    let differ = (0..100).find(|i| good[a + 8 * i..][..8] != good[z + 8 * i..][..8]);
+    let i = 8 * differ.expect("two words that differ");
+    for k in 0..8 {
+        swapped.swap(a + i + k, z + i + k);
+    }
+    assert_eq!(open(swapped), Err(BadSnapshot::Sum));
+    // A right sum does not help a blob of another build, of another contract or with a broken table.
+    let mut key = BuildKey::current();
+    key.engine_build_id[3] ^= 1;
+    let foreign = embed(&with_key(blob.clone(), &key));
+    assert!(names_this_build(&good) && !names_this_build(&foreign));
+    assert!(!names_this_build(&[]) && !names_this_build(&good[..8 + END - 1]));
+    assert_eq!(open(foreign), Err(BadSnapshot::BuildId));
+    let mut key = BuildKey::current();
+    key.versions.object_layout += 1;
+    let other = open(embed(&with_key(blob.clone(), &key)));
+    assert!(matches!(other, Err(BadSnapshot::Version { .. })));
+    let mut broken = blob;
+    put_u64(&mut broken, entry(Kind::Heap) + 8, 0);
+    let heap = open(embed(&broken));
+    let fault = SectionFault::Offset;
+    let kind = Kind::Heap;
+    assert_eq!(heap, Err(BadSnapshot::Section { kind, fault }));
+}

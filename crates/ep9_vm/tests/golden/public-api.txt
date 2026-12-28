@@ -1186,6 +1186,7 @@ ep9_vm::Isolate :: impl Isolate :: fn compiler(&self) -> core::option::Option<&'
 ep9_vm::Isolate :: impl Isolate :: fn create_realm<R>(&mut self, impl for<'s> core::ops::function::FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> ep9_value::JsResult<R>) -> core::result::Result<R, Exception>
 ep9_vm::Isolate :: impl Isolate :: fn dispatch(&self) -> Dispatch
 ep9_vm::Isolate :: impl Isolate :: fn end_turn(&mut self)
+ep9_vm::Isolate :: impl Isolate :: fn from_snapshot(IsolateConfig, ExecOptions, core::option::Option<Snapshot>) -> core::result::Result<Isolate, IsolateError>
 ep9_vm::Isolate :: impl Isolate :: fn gc_stats(&self) -> ep9_heap::heap::GcStats
 ep9_vm::Isolate :: impl Isolate :: fn has_unhandled_rejections(&self) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn idle_trim_due(&self) -> bool
@@ -1204,6 +1205,7 @@ ep9_vm::Isolate :: impl Isolate :: fn set_lazy_eval_hooks(&mut self, core::optio
 ep9_vm::Isolate :: impl Isolate :: fn set_module_error_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_module_load_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &str) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_site_text_hook(&mut self, core::option::Option<ep9_bytecode::site_text::SiteTextHook>)
+ep9_vm::Isolate :: impl Isolate :: fn started_from_snapshot(&self) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn string_view(&mut self, ep9_value::value::Value) -> core::option::Option<JsStr<'_>>
 ep9_vm::Isolate :: impl Isolate :: fn take_unhandled_rejections(&mut self) -> alloc::vec::Vec<Exception>
 ep9_vm::Isolate :: impl Isolate :: fn terminate_handle(&self) -> TerminateHandle
@@ -1847,6 +1849,7 @@ ep9_vm::Rest :: impl<'s> core::clone::Clone for Rest<'s>
 ep9_vm::Rest :: impl<'s> core::clone::TrivialClone for Rest<'s>
 ep9_vm::Rest :: impl<'s> core::marker::Copy for Rest<'s>
 ep9_vm::Rest :: struct Rest<'s> { .. }
+ep9_vm::SNAPSHOT_SECTIONS :: const SECTIONS: usize
 ep9_vm::ScratchList :: impl<'s> !core::marker::Send for ScratchList<'s> (auto)
 ep9_vm::ScratchList :: impl<'s> !core::marker::Sync for ScratchList<'s> (auto)
 ep9_vm::ScratchList :: impl<'s> ScratchList<'s>
@@ -1898,6 +1901,15 @@ ep9_vm::SlotsOf :: impl<'s> core::clone::TrivialClone for SlotsOf<'s>
 ep9_vm::SlotsOf :: impl<'s> core::fmt::Debug for SlotsOf<'s>
 ep9_vm::SlotsOf :: impl<'s> core::marker::Copy for SlotsOf<'s>
 ep9_vm::SlotsOf :: struct SlotsOf<'s> { .. }
+ep9_vm::Snapshot :: impl Snapshot
+ep9_vm::Snapshot :: impl Snapshot :: const unsafe fn new([&'static [u8]; 6], core::option::Option<&'static BuiltinTable>) -> Snapshot
+ep9_vm::Snapshot :: impl core::clone::Clone for Snapshot
+ep9_vm::Snapshot :: impl core::clone::TrivialClone for Snapshot
+ep9_vm::Snapshot :: impl core::fmt::Debug for Snapshot
+ep9_vm::Snapshot :: impl core::marker::Copy for Snapshot
+ep9_vm::Snapshot :: impl core::marker::Send for Snapshot (auto)
+ep9_vm::Snapshot :: impl core::marker::Sync for Snapshot (auto)
+ep9_vm::Snapshot :: struct Snapshot { .. }
 ep9_vm::SourceLocation :: field column: u32
 ep9_vm::SourceLocation :: field file: alloc::string::String
 ep9_vm::SourceLocation :: field line: u32
@@ -2091,6 +2103,8 @@ ep9_vm::abi::Walk :: struct Walk<'s>(_)
 ep9_vm::abi::WalkIds :: struct WalkIds {}
 ep9_vm::abi::export_facts :: fn export_facts(&Isolate, &ep9_facts::facts::UnitHash) -> core::result::Result<ep9_facts::snapshot::FactSnapshot, &'static str>
 ep9_vm::build_info :: fn build_info() -> BuildInfo
+ep9_vm::build_snapshot :: fn build_snapshot(core::option::Option<&'static BuiltinTable>) -> core::result::Result<[alloc::vec::Vec<u8>; 6], alloc::string::String>
+ep9_vm::check_snapshot :: fn check_snapshot(Snapshot) -> core::result::Result<(), alloc::string::String>
 ep9_vm::check_tables :: fn check_tables(&[&BuiltinTable]) -> core::result::Result<(), alloc::string::String>
 ep9_vm::debug :: mod debug
 ep9_vm::debug::BindingHome :: enum BindingHome

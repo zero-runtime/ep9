@@ -296,15 +296,17 @@ and a cross build keep their flags as they are.
 
 ## A1 targets (month-end fuzz only)
 
-The A1 code cache entry reader and bytecode unit opener (docs/plan/notes/a1-design.md section 6).
+The A1 code cache entry reader and bytecode unit opener (docs/plan/notes/a1-design.md section 6), and
+the readers of the startup snapshot.
 They run only in the month-end fuzz: not in `FUZZ_SMOKE` (CI `fuzz-smoke` builds them, as it
 builds every target, but runs none of them) and not in the `fuzz.yml` default list. They have no
-seeds yet. Neither enables the `aot` feature of ep9_unit.
+seeds yet. None enables the `aot` feature of ep9_unit.
 
 | Target | Entry | Input form |
 |---|---|---|
 | `cache_entry` | `ep9_unit::cache::read_entry` (A1 code cache steps 1-7, no file I/O); on `Ok` the unit fits the key and the text, and a store of it reads back to an equal unit (see the target's doc) | byte 0: mode (bits 0-1 kind, bit 2 strict, bit 3 the TypeScript bit, bit 7 fix-up form), bytes 1-2: text length (u16 LE), the text, then the entry (raw form) or the CompiledUnit bytes (fix-up form: the target writes the build id, the unit content hash and the envelope) |
 | `bunit_open` | `ep9_unit::bunit::open` against `ep9_unit::check` on `HostInfo::current()` (the outcome table of the target's doc) | byte 0: mode (bit 0 fix-up form: the target writes this host's build id into the header and into the bytecode section's unit, the unit content hash and the container content hash), then the container |
+| `snapshot_blob` | `ep9_unit::snapshot::validate` and `Embedded::open`, the two readers of the startup snapshot, against the snapshot of this build | byte 0: mode (bit 0 edit form, bit 1 the header hash again, bit 2 the sum again), then the bytes of an embedded blob, or edits of the good one (5 bytes each: place, xor) |
 
 ## URL targets (seed replay only)
 
