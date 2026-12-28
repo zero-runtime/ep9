@@ -1,0 +1,102 @@
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any throws TypeError ERR_INVALID_ARG_TYPE signals[0] is not of type AbortSignal.
+any throws TypeError ERR_INVALID_ARG_TYPE signals[0] is not of type AbortSignal.
+any throws TypeError ERR_INVALID_ARG_TYPE signals[0] is not of type AbortSignal.
+any throws TypeError ERR_INVALID_ARG_TYPE signals[0] is not of type AbortSignal.
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any throws TypeError ERR_INVALID_ARG_TYPE signals cannot be converted to sequence.
+any AbortSignal false undefined
+any AbortSignal false undefined
+any throws TypeError ERR_INVALID_ARG_TYPE signals[0] is not of type AbortSignal.
+any throws TypeError ERR_INVALID_ARG_TYPE signals[1] is not of type AbortSignal.
+list.Symbol(Symbol.iterator),iterator.next,result.done,result.value,result.done,result.value,result.done
+throws throws TypeError ERR_INVALID_ARG_TYPE signals[0] is not of type AbortSignal.
+
+false false
+b true true from b
+both true true from b
+second true true from b
+a true true from b from b from b
+true from a from b from b
+Symbol(kEvents)=undefined
+ Symbol(events.maxEventTargetListeners)=Number
+ Symbol(events.maxEventTargetListenersWarned)=Boolean
+ Symbol(kHandlers)=undefined
+ Symbol(kAborted)=Boolean
+ Symbol(kReason)=undefined
+ Symbol(kComposite)=Boolean Symbol(kEvents)=undefined
+ Symbol(events.maxEventTargetListeners)=Number
+ Symbol(events.maxEventTargetListenersWarned)=Boolean
+ Symbol(kHandlers)=undefined
+ Symbol(kAborted)=Boolean
+ Symbol(kReason)=undefined
+ Symbol(kComposite)=Boolean
+ Symbol(kSourceSignals)=Set
+ Symbol(kResultSignalWeakRef)=WeakRef
+ Symbol(kFollowing)=Boolean Symbol(kEvents)=undefined
+ Symbol(events.maxEventTargetListeners)=Number
+ Symbol(events.maxEventTargetListenersWarned)=Boolean
+ Symbol(kHandlers)=undefined
+ Symbol(kAborted)=Boolean
+ Symbol(kReason)=undefined
+ Symbol(kComposite)=Boolean
+ Symbol(kSourceSignals)=Set
+ Symbol(kTimeout)=Boolean
+ Symbol(kResultSignalWeakRef)=WeakRef
+ Symbol(kFollowing)=Boolean Symbol(kEvents)=undefined
+ Symbol(events.maxEventTargetListeners)=Number
+ Symbol(events.maxEventTargetListenersWarned)=Boolean
+ Symbol(kHandlers)=undefined
+ Symbol(kAborted)=Boolean
+ Symbol(kReason)=undefined
+ Symbol(kComposite)=Boolean
+ Symbol(kTimeout)=Boolean
+Symbol(kEvents)=undefined
+ Symbol(events.maxEventTargetListeners)=Number
+ Symbol(events.maxEventTargetListenersWarned)=Boolean
+ Symbol(kHandlers)=undefined
+ Symbol(kAborted)=Boolean
+ Symbol(kReason)=undefined
+ Symbol(kComposite)=Boolean
+ Symbol(kDependantSignals)=Set false
+true 0
+timeout throws TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received undefined
+timeout throws TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received null
+timeout throws TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received type string ('1')
+timeout throws RangeError ERR_OUT_OF_RANGE The value of "delay" is out of range. It must be an integer. Received 1.5
+timeout throws RangeError ERR_OUT_OF_RANGE The value of "delay" is out of range. It must be >= 0 && <= 4294967295. Received -1
+timeout throws RangeError ERR_OUT_OF_RANGE The value of "delay" is out of range. It must be an integer. Received NaN
+timeout throws RangeError ERR_OUT_OF_RANGE The value of "delay" is out of range. It must be an integer. Received Infinity
+timeout throws RangeError ERR_OUT_OF_RANGE The value of "delay" is out of range. It must be >= 0 && <= 4294967295. Received 4294967296
+timeout throws TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received type bigint (1n)
+timeout throws TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received an instance of Object
+timeout AbortSignal false undefined
+aborted AbortSignal true fake
+aborted AbortSignal true fake
+aborted 2 aborted,aborted
+gone AbortSignal false undefined
+gone AbortSignal false undefined
+gone 1 gone
+zero AbortSignal false undefined
+zero AbortSignal false undefined
+zero 2 zero,zero,zero,zero,zero
+null throws TypeError undefined Cannot read properties of null (reading 'Symbol(kAborted)')
+null throws TypeError undefined Cannot read properties of null (reading 'Symbol(kAborted)')
+null 2 null,null
+nothing throws TypeError undefined sourceSignalWeakRef.deref is not a function
+nothing throws TypeError undefined sourceSignalWeakRef.deref is not a function
+nothing 2 
+number throws TypeError undefined sourceSignalWeakRef.deref is not a function
+number throws TypeError undefined sourceSignalWeakRef.deref is not a function
+number 2 
+follower
+true true TimeoutError The operation was aborted due to timeout 23 DOMException
+true
+any TimeoutError
+end

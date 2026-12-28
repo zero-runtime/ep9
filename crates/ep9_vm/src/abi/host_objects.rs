@@ -10,6 +10,8 @@
 //! Cx::field_key(like, i)               the key of field i: for the [[Get]] and [[Set]] of the slow way
 //! Cx::field_of(o, like, i)             o[key i], if `o` still has the shape of `like`
 //! Cx::set_field_of(o, like, i, v)      o[key i] = v, if `o` still has the shape of `like`
+//! Cx::field_at(o, key, i)              o[key], if it is field i of `o`: for an object that has the fields of
+//!                                      a model and then more, or another prototype (a subclass)
 //! Cx::private_set(o, name, v)          o.#x = v for any shape of `o`
 //! ```
 //!
@@ -154,6 +156,47 @@ impl<'s> Cx<'s> {
     ) -> Option<Local<'s>> {
         let o = o.into().bits();
         let s = field_form(o, like.into().bits(), i, 0)?;
+        let v = props::field_get(o, s, i);
+        (v != HOLE).then(|| Self::local(v))
+    }
+
+    /// The value of the own data property `key` of `o` (any value), if `o` is an ordinary object with a fast
+    /// shape and `key` is its field `i`; `None` says nothing (module docs). Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (proto, x, y) = (cx.new_object(), cx.key("x"), cx.key("y"));
+    ///     let o = cx.new_object_with_proto(proto);
+    ///     cx.set(o, x, Local::int32(1), true)?;
+    ///     cx.set(o, y, Local::int32(2), true)?;
+    ///     assert_eq!(cx.field_at(o, y, 1).and_then(|v| v.as_int32()), Some(2));
+    ///     assert!(cx.field_at(o, y, 0).is_none() && cx.field_at(o, y, 2).is_none());
+    ///     assert!(cx.field_at(Local::null(), y, 1).is_none());
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn field_at(
+        &self,
+        o: impl Into<Local<'s>>,
+        key: Local<'s, JsKey>,
+        i: usize,
+    ) -> Option<Local<'s>> {
+        let o = o.into().bits();
+        if !kinds::is_object(o) || kinds::cell_kind(o) != kinds::OBJECT.get() {
+            return None;
+        }
+        let s = shape::shape_of(o);
+        // (a dictionary shape has a count of 0)
+        if i >= shape::count(s)
+            || shape::key_at(s, i) != key.bits()
+            || shape::details_at(s, i).attrs() & attr::ACCESSOR != 0
+        {
+            return None;
+        }
         let v = props::field_get(o, s, i);
         (v != HOLE).then(|| Self::local(v))
     }
@@ -353,6 +396,72 @@ mod tests {
         });
     }
 
+    /// `field_at` gives the value of the own data property, or nothing: for each key, at each place, after each
+    /// change of an object.
+    #[test]
+    fn a_field_in_its_place_is_the_own_data_property() {
+        with_cx(|cx| {
+            type Change = for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>);
+            // (with the places that must still answer, one bit each)
+            let changes: [(&str, u32, Change); 7] = [
+                ("nothing", 0b11_1111, |_, _| {}),
+                ("many more", 0b11_1111, |cx, o| {
+                    for i in 0..20 {
+                        let key = format!("more{i}");
+                        assert!(cx.set(o, key.as_str(), Local::int32(i), true).unwrap());
+                    }
+                }),
+                ("freeze", 0b11_1111, |cx, o| {
+                    let d = PropertyDescriptor {
+                        writable: Some(false),
+                        ..PropertyDescriptor::default()
+                    };
+                    cx.define_property_or_throw(o, "a", d).unwrap();
+                    assert!(cx.prevent_extensions(o).unwrap());
+                }),
+                ("another prototype", 0b11_1111, |cx, o| {
+                    assert!(cx.set_prototype_of(o, Local::null()).unwrap());
+                }),
+                ("getter", 0b11_1110, |cx, o| {
+                    let d = PropertyDescriptor {
+                        get: Some(Local::undefined()),
+                        ..PropertyDescriptor::default()
+                    };
+                    cx.define_property_or_throw(o, "a", d).unwrap();
+                }),
+                ("a prototype", 0, |cx, o| {
+                    let _ = cx.new_object_with_proto(o);
+                }),
+                ("delete", 0, |cx, o| {
+                    assert!(cx.delete(o, "b").unwrap());
+                    assert!(cx.set(o, "b", Local::int32(8), true).unwrap());
+                }),
+            ];
+            for (name, places, change) in changes {
+                let f = form(cx);
+                let values: [Local<'_>; N] = core::array::from_fn(|i| Local::int32(10 + i as i32));
+                let o = cx.new_object_from(f.like, &values).unwrap();
+                change(cx, o);
+                for (j, &key) in f.keys.iter().enumerate() {
+                    let own = match j == N - 1 {
+                        true => cx.private_get(o, key),
+                        false => cx.get_own_property(o, key).unwrap().and_then(|d| d.value),
+                    };
+                    for i in 0..N + 2 {
+                        let got = cx.field_at(o, key, i);
+                        assert!(
+                            got.is_some() || i != j || places & 1 << j == 0,
+                            "{name} {j}"
+                        );
+                        if let Some(v) = got {
+                            assert!(v.is_same_bits(&own.unwrap()), "{name} {j} {i}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// Any value can come as `o`: none of them has a field.
     #[test]
     fn other_values_have_no_field() {
@@ -372,6 +481,7 @@ mod tests {
             ];
             for v in values {
                 assert!(cx.field_of(v, f.like, 0).is_none());
+                assert!(cx.field_at(v, f.keys[0], 0).is_none());
                 assert!(!cx.set_field_of(v, f.like, 0, Local::null()));
                 assert!(!cx.private_set(v, f.slot, Local::null()));
             }

@@ -1,6 +1,6 @@
 // The MessagePort check of MessageEvent (map M4 W6 piece P2 EVT): `source` and `ports` take
-// MessagePort values only. `lib/worker_io.js` gives its class to `setMessagePort` of
-// K.mods['ep9:message_event']; here a stand-in class does it, so `lib/worker_io.js` does not run
+// MessagePort values only. `worker_threads/io.rs` gives its class to `setMessagePort` of
+// K.mods['ep9:message_event']; here a stand-in class does it, so `worker_threads/io.rs` does not run
 // (threads/events.js has the real one). node uses its own MessagePort.
 const K = globalThis[Symbol.for('ep9.rt')];
 let port;

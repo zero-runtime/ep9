@@ -396,6 +396,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn enqueue_job(&mut self, impl core::convert::I
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn error_note(&self, Local<'s>) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn evaluate_script(&mut self, &str, &str) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn evaluate_script_in(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &str, &str) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn field_at(&self, impl core::convert::Into<Local<'s>>, Local<'s, JsKey>, usize) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn field_key(&self, impl core::convert::Into<Local<'s, JsObject>>, usize) -> core::option::Option<Local<'s, JsKey>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn field_of(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsObject>>, usize) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn fill_buffer_bytes<R>(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, impl core::ops::function::FnOnce(&mut [u8]) -> R) -> ep9_value::JsResult<R>
