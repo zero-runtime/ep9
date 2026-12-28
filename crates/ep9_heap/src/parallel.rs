@@ -1033,6 +1033,15 @@ impl Claims {
         self.next.load(SeqCst) >= self.len
     }
 
+    /// Upper bound on pages not yet finished: unclaimed plus currently open on the sweeper.
+    /// Reads `next` before `open` (`claim_open` increments `open` before `next` with `SeqCst`),
+    /// so a page being claimed is never missed.
+    pub(crate) fn remaining(&self) -> usize {
+        let unclaimed = self.len.saturating_sub(self.next.load(SeqCst));
+        let open = self.open.load(SeqCst);
+        unclaimed + open
+    }
+
     /// No sweeper claim is open. Read after [`Claims::taken`] is true, a `true` here means
     /// the sweeper thread has finished every page it took (struct doc).
     pub(crate) fn settled(&self) -> bool {
@@ -1152,6 +1161,13 @@ mod sweeper {
         /// Takes the results of the pages the sweeper thread swept so far.
         pub(crate) fn take_done(&self, into: &mut Vec<(u32, Swept)>) {
             into.append(&mut lock(&self.done));
+        }
+
+        /// Upper bound on pages in this job whose results have not yet been taken by `take_done`.
+        /// Reads `claims` (`next`, then `open`) before `done.len()` so a page transitioning from
+        /// claimed to done is never missed.
+        pub(crate) fn unfiled_pages(&self) -> usize {
+            self.claims.remaining() + lock(&self.done).len()
         }
 
         /// Takes the sweeper thread's counts (freed cells, freed bytes, kept cells) and errors.

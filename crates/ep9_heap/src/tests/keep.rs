@@ -607,6 +607,247 @@ fn an_idle_heap_with_much_alive_gives_its_ranges_back() {
     heap.verify().expect("the heap is sound");
 }
 
+/// PAGE-BUDGET: the page cache holds the budget of the next GC, however large it is. An idle heap gives
+/// the free pages above 64 MiB back with no GC, once for each time that it works.
+#[test]
+#[cfg_attr(miri, ignore = "the stand-in reservation has 32 chunks")]
+fn an_idle_heap_gives_the_free_pages_of_a_large_budget_back() {
+    use crate::memory::{IDLE_CACHED_HEADROOM_PAGES, IDLE_CACHED_PAGES};
+    let budget = |first: usize| test_heap(|c| c.initial_budget = first * PAGE_SIZE);
+    let heap = budget(400);
+    heap.collect_auto_with_words(true, &[]);
+    assert_eq!(heap.inner.borrow().mem.max_cached_pages(), 400);
+
+    let heap = budget(32);
+    heap.inner.borrow_mut().mem.set_max_cached_pages(400);
+    for _ in 0..2 {
+        let work = |pages: usize| {
+            let mem = &mut heap.inner.borrow_mut().mem;
+            let pages: Vec<usize> = (0..pages)
+                .map(|_| mem.alloc_small_page().unwrap())
+                .collect();
+            pages.into_iter().for_each(|p| mem.free_small_page(p));
+            mem.cached_pages()
+        };
+        let edge = IDLE_CACHED_PAGES + IDLE_CACHED_HEADROOM_PAGES;
+        assert_eq!(work(edge), edge);
+        assert!(!heap.idle_trim_due(), "the next work takes them");
+        assert_eq!(work(edge + 1), edge + 1);
+        assert!(heap.idle_trim_due());
+        let gcs = heap.stats().collections;
+        heap.trim_idle();
+        assert_eq!(heap.inner.borrow().mem.cached_pages(), IDLE_CACHED_PAGES);
+        assert_eq!(heap.stats().collections, gcs, "no GC");
+        assert!(!heap.idle_trim_due(), "once");
+    }
+    heap.verify().expect("the heap is sound");
+}
+
+/// PAGE-BUDGET, IDLE-TRIM: the 8 MiB headroom above 64 MiB does not grow with `initial_budget`. Even an
+/// S0 heap (which has no idle full-GC fallback) with an unchanged 1 GiB `initial_budget` trims 75 MiB
+/// of swept cached small pages back down to 64 MiB with no GC.
+#[test]
+#[cfg_attr(miri, ignore = "allocates 75 MiB")]
+fn an_idle_heap_with_a_large_initial_budget_still_trims() {
+    use crate::memory::{IDLE_CACHED_HEADROOM_PAGES, IDLE_CACHED_PAGES};
+    for generational in [false, true] {
+        let heap = test_heap(|c| {
+            c.generational = generational;
+            c.initial_budget = 1 << 30;
+        });
+        while heap.stats().small_pages < 300 {
+            for _ in 0..500 {
+                new_node(&heap, 0, 200);
+            }
+        }
+        heap.collect_auto_with_words(false, &[]);
+        heap.finish_sweeping();
+        let cached = || heap.inner.borrow().mem.cached_pages();
+        assert_eq!(
+            heap.inner.borrow().mem.max_cached_pages(),
+            (1 << 30) / PAGE_SIZE,
+            "gen {generational}"
+        );
+        assert!(
+            cached() > IDLE_CACHED_PAGES + IDLE_CACHED_HEADROOM_PAGES,
+            "gen {generational}: {}",
+            cached()
+        );
+        let gcs = heap.stats().collections;
+        assert!(heap.idle_trim_due(), "gen {generational}");
+        heap.trim_idle();
+        assert_eq!(cached(), IDLE_CACHED_PAGES, "gen {generational}");
+        assert_eq!(heap.stats().collections, gcs, "gen {generational}: no GC");
+        assert!(!heap.idle_trim_due(), "gen {generational}: once");
+        heap.verify().expect("the heap is sound");
+    }
+}
+
+/// IDLE-TRIM: after an explicit `collect()` (`trim_cache()` resets `max_cached_pages` to 4 MiB and
+/// clears `keep_peak`), a live > 72 MiB heap with a lazy `sweep_queue` (0 helpers) cannot retain more
+/// than 4 MiB of cached pages, so `idle_trim_due()` must stay `false` instead of waking the event loop
+/// to sweep live pages for zero gain.
+#[test]
+#[cfg_attr(miri, ignore = "allocates 75 MiB")]
+fn an_explicit_gc_with_lazy_sweep_does_not_schedule_idle_trim() {
+    for generational in [false, true] {
+        let heap = test_heap(|c| {
+            c.generational = generational;
+            c.initial_budget = 400 * PAGE_SIZE;
+        });
+        let mut roots = Vec::new();
+        while heap.stats().small_pages < 300 {
+            let live = new_node(&heap, 1, 200);
+            roots.push(heap.new_global(live.to_value()));
+            for _ in 0..80 {
+                new_node(&heap, 0, 200);
+            }
+        }
+        crate::parallel::test_controls::with_helpers(0, || heap.collect_with_words(&[]));
+        assert!(heap.unswept_pages() >= 300, "gen {generational}");
+        assert!(!heap.sweeping_concurrently(), "gen {generational}");
+        assert!(
+            !heap.idle_trim_due(),
+            "gen {generational}: cache cap is 4 MiB after explicit GC, so sweeping cannot exceed 72 MiB"
+        );
+        heap.finish_sweeping();
+        heap.verify().expect("the heap is sound");
+        for r in roots {
+            heap.drop_global(r);
+        }
+    }
+}
+
+/// PAGE-BUDGET, IDLE-TRIM: with a large `initial_budget` (128 MiB, `major_limit` 256 MiB), an enlarged
+/// free cache (~120 MiB) on top of ~184 MiB of occupied pages pushes `committed_bytes` (~304 MiB) past
+/// `major_limit`, even though releasing the excess cache down to 64 MiB leaves ~248 MiB (`<= major_limit`).
+/// `trim_idle()` must release the cache with 0 GCs instead of running an avoidable major GC, while
+/// still running a major GC once occupied pages plus the 64 MiB idle floor genuinely pass `major_limit`.
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 300 MiB")]
+fn an_enlarged_free_cache_does_not_trigger_an_idle_major_gc() {
+    use crate::memory::IDLE_CACHED_PAGES;
+    const MIB: usize = 1 << 20;
+    let first = 128 * MIB;
+    let heap = test_heap(|c| {
+        c.generational = true;
+        c.initial_budget = first;
+    });
+    heap.register_kind(
+        TEXT,
+        CellKind {
+            name: "test-text",
+            size: CellSize::Dynamic(text_size),
+            trace: leaf_trace,
+        },
+    )
+    .unwrap();
+    heap.set_raw_text(TEXT);
+
+    // 184 MiB of live large objects -> promoted to old (major_limit stays 2 * first = 256 MiB).
+    let mut roots = Vec::with_capacity(184);
+    for _ in 0..184 {
+        let live = text(&heap, MIB - 4096);
+        roots.push(heap.new_global(live.to_value()));
+    }
+    heap.collect_auto_with_words(true, &[]);
+    heap.finish_sweeping();
+
+    // Build ~120 MiB of dead small pages (below the 128 MiB budget) so one automatic minor GC
+    // sweeps and caches them under the enlarged page-cache cap.
+    let target_pages = heap.stats().small_pages + 120 * 4;
+    while heap.stats().small_pages < target_pages {
+        for _ in 0..32 {
+            text(&heap, 8000);
+        }
+    }
+    heap.collect_auto_with_words(true, &[]);
+    heap.finish_sweeping();
+
+    let p = heap.policy_state();
+    let st = heap.stats();
+    let cached_bytes = heap.inner.borrow().mem.cached_bytes();
+    assert_eq!(p.major_limit, 2 * first, "{p:?}");
+    assert!(p.old_bytes <= 4 * first, "{p:?}");
+    assert!(st.allocated_bytes >= first as u64, "{st:?}");
+    assert!(cached_bytes >= 100 * MIB, "cached {cached_bytes}");
+    assert!(
+        st.committed_bytes > p.major_limit,
+        "committed {} must exceed major_limit {}",
+        st.committed_bytes,
+        p.major_limit
+    );
+    assert!(
+        st.committed_bytes - (cached_bytes - IDLE_CACHED_PAGES * PAGE_SIZE) <= p.major_limit,
+        "after trimming to 64 MiB committed must fit major_limit: {st:?} cached {cached_bytes} {p:?}"
+    );
+
+    assert!(heap.idle_trim_due());
+    let gcs = st.collections;
+    heap.trim_idle();
+    assert_eq!(
+        heap.stats().collections,
+        gcs,
+        "releasing excess cache clears major_limit with no major GC"
+    );
+    assert_eq!(heap.inner.borrow().mem.cached_pages(), IDLE_CACHED_PAGES);
+    assert!(heap.stats().committed_bytes <= p.major_limit);
+    assert!(!heap.idle_trim_due(), "nothing left to trim");
+
+    // Hysteresis band (64..=72 MiB cached): 190 MiB occupied + 68..70 MiB cached exceeds
+    // major_limit (256 MiB) while staying <= 72 MiB (`idle_ranges_due` is false). `trim_idle()`
+    // still releases the excess cache down to 64 MiB (254 MiB <= 256 MiB) with 0 GCs.
+    for _ in 0..6 {
+        let live = text(&heap, MIB - 4096);
+        roots.push(heap.new_global(live.to_value()));
+    }
+    let band_pages = heap.stats().small_pages + 68 * 4;
+    while heap.stats().small_pages < band_pages {
+        for _ in 0..32 {
+            text(&heap, 8000);
+        }
+    }
+    heap.collect_auto_with_words(true, &[]);
+    heap.finish_sweeping();
+    let band_cached = heap.inner.borrow().mem.cached_pages();
+    assert!(
+        band_cached > IDLE_CACHED_PAGES
+            && band_cached <= IDLE_CACHED_PAGES + crate::memory::IDLE_CACHED_HEADROOM_PAGES,
+        "cached pages {band_cached} must sit in the 64..=72 MiB band"
+    );
+    assert!(heap.stats().committed_bytes > p.major_limit);
+    assert!(heap.idle_trim_due());
+    let gcs = heap.stats().collections;
+    heap.trim_idle();
+    assert_eq!(
+        heap.stats().collections,
+        gcs,
+        "64..=72 MiB cache release clears major_limit with no major GC"
+    );
+    assert_eq!(heap.inner.borrow().mem.cached_pages(), IDLE_CACHED_PAGES);
+    assert!(heap.stats().committed_bytes <= p.major_limit);
+    assert!(!heap.idle_trim_due(), "nothing left to trim");
+
+    // Positive control: once occupied pages + remaining idle cache genuinely exceed major_limit,
+    // `trim_idle()` does run a major GC.
+    while heap.stats().committed_bytes <= p.major_limit {
+        text(&heap, MIB - 4096);
+    }
+    assert!(heap.idle_trim_due());
+    let gcs = heap.stats().collections;
+    heap.trim_idle();
+    assert_eq!(
+        heap.stats().collections,
+        gcs + 1,
+        "major GC when occupied passes limit"
+    );
+    assert!(!heap.stats().last_minor);
+    heap.verify().expect("the heap is sound");
+    for r in roots {
+        heap.drop_global(r);
+    }
+}
+
 // ---- raw text -------------------------------------------------------------------------------
 
 #[test]

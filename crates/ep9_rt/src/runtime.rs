@@ -1291,6 +1291,93 @@ mod tests {
         assert!(trims.contains(&true), "{trims:?}");
     }
 
+    /// PAGE-BUDGET, IDLE-TRIM: a heap with > 40 MiB of live small cells gets a 144 MiB GC budget, so
+    /// an automatic GC frees > 72 MiB of small pages into the concurrent (or lazy) sweep right before
+    /// the event loop parks. Even with `ClockKind::Test` (which checks `idle_trim_due` immediately,
+    /// before the sweeper finishes), the loop schedules the idle trim, finishes/files the sweep at the
+    /// deadline, releases the cached pages above 64 MiB with no GC, and does not stay due afterward.
+    #[test]
+    fn a_long_wait_gives_the_free_pages_of_a_large_budget_back() {
+        use core::cell::Cell;
+        use ep9_vm::{Args, Cx, JsResult, Local};
+
+        std::thread_local! {
+            static STOP_CHURN: Cell<bool> = const { Cell::new(false) };
+        }
+        fn stop_churn<'s>(
+            _cx: &mut Cx<'s>,
+            _this: Local<'s>,
+            _args: Args<'s>,
+            _nt: Local<'s>,
+        ) -> JsResult<Local<'s>> {
+            Ok(Local::boolean(STOP_CHURN.get()))
+        }
+
+        on_thread(move || {
+            STOP_CHURN.set(false);
+            // 12,000 live arrays of 500 elements (~48 MiB of old small-page cells -> 144 MiB S1 budget,
+            // above the 32 MiB idle-GC ceiling so no idle GC runs). Each `step` allocates ~16 MiB of
+            // dead small-page arrays until a full-budget GC fires, then arms an 11 s timer with no
+            // further allocations so the loop parks immediately with > 100 MiB in the sweep/cache.
+            let code = "\
+                const live = [];\
+                for (let i = 0; i < 12000; i++) live.push(new Array(500).fill(i));\
+                let x = 0;\
+                function step() {\
+                  if (__stopChurn()) { setTimeout(() => print(live.length, x > 0), 11000); return; }\
+                  for (let i = 0; i < 4000; i++) x += new Array(500).fill(i)[0];\
+                  setImmediate(step);\
+                }\
+                setImmediate(step);";
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut o = opts(code, &buf);
+            o.clock = ClockKind::Test;
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let _g = guard(&mut rt);
+            rt.isolate()
+                .register_host_function("__stopChurn", 0, stop_churn);
+            rt.run_entry().expect("the entry");
+            let mut prev_gcs = rt.isolate().gc_stats().collections;
+            let mut peak_before_gc = 0usize;
+            for _ in 0..40 {
+                assert_eq!(rt.run_loop(RunMode::Once), LoopState::Alive);
+                let st = rt.isolate().gc_stats();
+                if st.collections > prev_gcs {
+                    prev_gcs = st.collections;
+                    if peak_before_gc >= 140 << 20 {
+                        STOP_CHURN.set(true);
+                        break;
+                    }
+                    peak_before_gc = 0;
+                } else {
+                    peak_before_gc = peak_before_gc.max(st.committed_bytes);
+                }
+            }
+            assert!(
+                STOP_CHURN.get(),
+                "expected a large-budget GC (peak_before_gc={peak_before_gc})"
+            );
+            // One last `Once` runs `step` with `__stopChurn() == true` and arms the 11 s timer.
+            assert_eq!(rt.run_loop(RunMode::Once), LoopState::Alive);
+            let before = rt.isolate().gc_stats();
+            assert_eq!(rt.run_loop(RunMode::Default), LoopState::Done);
+            assert_eq!(text(&buf), "12000 true\n");
+            let after = rt.isolate().gc_stats();
+            assert_eq!(after.collections, before.collections, "no GC in idle trim");
+            let gone = before.committed_bytes.saturating_sub(after.committed_bytes);
+            assert!(
+                gone > 32 << 20,
+                "expected idle trim to release > 32 MiB of swept small pages, released {gone} ({before:?} -> {after:?})"
+            );
+            if HEAP_ALONE {
+                assert!(
+                    !rt.isolate().idle_trim_due(),
+                    "nothing is left to give back"
+                );
+            }
+        });
+    }
+
     /// Idle POLL waits release any kept lazy-eval parse state immediately via `VmHost::on_idle`
     /// (0 ms, without waiting for the worker's 2 s timeout), whereas non-blocking `setImmediate`
     /// keeps the parse state so the first call resumes from it. (`g`: the recognizer takes no text

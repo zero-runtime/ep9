@@ -8,6 +8,8 @@
 //! | `the_concurrent_sweep_frees_what_the_lazy_sweep_frees` | S0, S1 major, S1 minor, a shape space: the cells kept (the model), the freed cells and bytes, the pages and the committed bytes equal the lazy sweep's; the sweeper thread swept the pages |
 //! | `a_sweep_without_zap_frees_the_same_cells` | SWEEP-NO-DEAD-READ: a sweep that reads no dead cell (`zap` off, the release form) leaves the heap of a sweep with zap: the cells kept, the freed cells, the pages; it calls no size function of a dead cell |
 //! | `allocation_takes_the_pages_the_sweeper_swept` | the allocations file the sweeper's pages and reuse them: no new page |
+//! | `an_idle_heap_gives_back_what_the_sweeper_swept` | IDLE-TRIM: with no allocation after the GC the idle heap files the sweeper's pages itself, and those above 64 MiB go to the OS |
+//! | `an_idle_heap_waits_for_an_in_flight_sweep_and_trims_it` | IDLE-TRIM: `idle_trim_due` returns true while a sweep is still in flight (before results arrive, and for lazy `sweep_queue`), and `trim_idle` files/finishes the sweep and releases excess pages without running a GC when none are left |
 //! | `a_checked_sweep_on_the_sweeper_*` | the verify after a GC with a checked job: no false error, the kept count; a planted fault on a page the sweeper swept fails the verify |
 //! | `a_panic_in_a_size_function_on_the_sweeper_reaches_the_heaps_thread` | the panic comes out of `finish_sweeping`; the heap still works |
 //! | `a_panic_in_the_join_keeps_the_job_registered` | a panic of the heap's thread in the join leaves the job registered until the sweeper thread is done (Codex r1 GCPAR2 1): the next GC joins it, and the drop waits for it |
@@ -233,6 +235,237 @@ fn allocation_takes_the_pages_the_sweeper_swept() {
     heap.verify().expect("verifier");
     for g in keep {
         heap.drop_global(g);
+    }
+}
+
+/// PAGE-BUDGET, IDLE-TRIM: a GC finds 75 MiB of dead pages, and then the heap has nothing to do. No
+/// allocation files what the sweeper thread did, so the idle heap does it (also with an unchanged large
+/// `initial_budget`). Else the pages would stay until the next work.
+#[test]
+fn an_idle_heap_gives_back_what_the_sweeper_swept() {
+    use crate::layout::PAGE_SIZE;
+    use crate::memory::{IDLE_CACHED_HEADROOM_PAGES, IDLE_CACHED_PAGES};
+    let heap = test_heap(|c| c.initial_budget = 400 * PAGE_SIZE);
+    while heap.stats().small_pages < 300 {
+        for _ in 0..500 {
+            new_node(&heap, 0, 200);
+        }
+    }
+    test_controls::with_helpers(2, || {
+        test_controls::with_sweeper(1, false, || heap.collect_auto_with_words(true, &[]))
+    });
+    assert!(
+        heap.wait_for_sweeper(),
+        "the sweeper thread did not end in 10 s"
+    );
+    let cached = || heap.inner.borrow().mem.cached_pages();
+    assert!(cached() < IDLE_CACHED_PAGES, "nobody has filed them");
+    let gcs = heap.stats().collections;
+    assert!(heap.idle_trim_due());
+    assert!(!heap.sweeping_concurrently(), "retired once settled");
+    assert!(
+        cached() > IDLE_CACHED_PAGES + IDLE_CACHED_HEADROOM_PAGES,
+        "{}",
+        cached()
+    );
+    heap.trim_idle();
+    assert_eq!(cached(), IDLE_CACHED_PAGES);
+    assert_eq!(heap.stats().collections, gcs, "no GC");
+    assert!(!heap.idle_trim_due(), "once");
+    heap.finish_sweeping();
+    heap.verify().expect("verifier");
+}
+
+/// A kind whose size function pauses the sweeper thread on a gate (`IDLE_GATE_STATE`) so a test can
+/// call `idle_trim_due` deterministically while the concurrent sweep is still in flight.
+const IDLE_GATE: KindId = KindId::new(44).unwrap();
+static IDLE_GATE_STATE: std::sync::Mutex<(bool, bool)> = std::sync::Mutex::new((false, false));
+static IDLE_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
+
+fn idle_gate_size(_: CellPtr) -> usize {
+    if std::thread::current().name() == Some("ep9-gc-sweeper") {
+        let mut g = IDLE_GATE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0 {
+            g.1 = true;
+            IDLE_GATE_CV.notify_all();
+            let (guard, _) = IDLE_GATE_CV
+                .wait_timeout_while(g, std::time::Duration::from_secs(10), |s| s.0)
+                .unwrap_or_else(|e| e.into_inner());
+            drop(guard);
+        }
+    }
+    24
+}
+
+/// PAGE-BUDGET, IDLE-TRIM: an owner that checks `idle_trim_due` before the sweeper thread has finished
+/// sweeping still gets `true` (so the event loop schedules its trim timer instead of parking forever),
+/// and `trim_idle` at the deadline files the completed sweep and trims with no GC—both when > 72 MiB
+/// became free and when all pages stayed live. Also covers lazy `sweep_queue` (0 helpers).
+#[test]
+fn an_idle_heap_waits_for_an_in_flight_sweep_and_trims_it() {
+    use crate::layout::PAGE_SIZE;
+    use crate::memory::IDLE_CACHED_PAGES;
+
+    struct GateGuard;
+    impl GateGuard {
+        fn arm() -> Self {
+            let mut g = IDLE_GATE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            *g = (true, false);
+            GateGuard
+        }
+        fn wait_hit(&self) {
+            let g = IDLE_GATE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let (g, _) = IDLE_GATE_CV
+                .wait_timeout_while(g, std::time::Duration::from_secs(10), |s| !s.1)
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(g.1, "the sweeper thread did not reach the gate in 10 s");
+        }
+        fn release(&self) {
+            let mut g = IDLE_GATE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 = false;
+            IDLE_GATE_CV.notify_all();
+        }
+    }
+    impl Drop for GateGuard {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    let make_heap = || {
+        let heap = test_heap(|c| {
+            c.initial_budget = 400 * PAGE_SIZE;
+            c.zap = true;
+        });
+        heap.register_kind(
+            IDLE_GATE,
+            CellKind {
+                name: "test-idle-gate",
+                size: CellSize::Dynamic(idle_gate_size),
+                trace: no_trace,
+            },
+        )
+        .unwrap();
+        heap
+    };
+
+    // Case 1: 300 dead pages; `idle_trim_due` runs while the sweeper is blocked on page 0.
+    {
+        let heap = make_heap();
+        while heap.stats().small_pages < 300 {
+            heap.alloc(IDLE_GATE, 24).expect("alloc");
+            for _ in 0..150 {
+                new_node(&heap, 0, 200);
+            }
+        }
+        let cached = || heap.inner.borrow().mem.cached_pages();
+        let cached_before = cached();
+        assert!(cached_before < IDLE_CACHED_PAGES);
+        let gate = GateGuard::arm();
+        test_controls::with_helpers(2, || {
+            test_controls::with_sweeper(1, false, || heap.collect_auto_with_words(true, &[]))
+        });
+        gate.wait_hit();
+        assert_eq!(cached(), cached_before, "no page swept yet");
+        assert!(heap.sweeping_concurrently());
+        let gcs = heap.stats().collections;
+        assert!(
+            heap.idle_trim_due(),
+            "must schedule trim while sweep is still in flight"
+        );
+        // Sweeper finishes while the owner is parked waiting for the idle trim deadline.
+        gate.release();
+        assert!(
+            heap.wait_for_sweeper(),
+            "the sweeper thread did not end in 10 s"
+        );
+        assert_eq!(
+            cached(),
+            cached_before,
+            "results still wait to be filed at trim_idle"
+        );
+        heap.trim_idle();
+        assert_eq!(cached(), IDLE_CACHED_PAGES);
+        assert_eq!(heap.stats().collections, gcs, "no GC");
+        assert!(!heap.sweeping_concurrently());
+        assert!(!heap.idle_trim_due(), "stops waking once trimmed");
+        heap.verify().expect("verifier");
+    }
+
+    // Case 2: 300 pages, each holding a rooted live cell plus a dead gated cell; sweep frees 0 pages,
+    // so `trim_idle` must retire the sweep and return with no GC (and no further trim wakeups).
+    {
+        let heap = make_heap();
+        let mut roots = Vec::new();
+        while heap.stats().small_pages < 300 {
+            let live_small = heap.alloc(LEAF, 24).expect("alloc");
+            roots.push(heap.new_global(live_small.to_value()));
+            heap.alloc(IDLE_GATE, 24).expect("alloc");
+            for _ in 0..80 {
+                new_node(&heap, 0, 200);
+            }
+            let live = new_node(&heap, 1, 200);
+            roots.push(heap.new_global(live.to_value()));
+        }
+        let cached_before = heap.inner.borrow().mem.cached_pages();
+        assert!(cached_before < IDLE_CACHED_PAGES);
+        let gate = GateGuard::arm();
+        test_controls::with_helpers(2, || {
+            test_controls::with_sweeper(1, false, || heap.collect_auto_with_words(true, &[]))
+        });
+        gate.wait_hit();
+        let gcs = heap.stats().collections;
+        assert!(heap.idle_trim_due());
+        gate.release();
+        assert!(
+            heap.wait_for_sweeper(),
+            "the sweeper thread did not end in 10 s"
+        );
+        heap.trim_idle();
+        assert_eq!(heap.inner.borrow().mem.cached_pages(), cached_before);
+        assert_eq!(heap.stats().collections, gcs, "no unwanted GC");
+        assert!(!heap.sweeping_concurrently());
+        assert!(!heap.idle_trim_due(), "no busy-spin after sweep ends");
+        heap.verify().expect("verifier");
+        for r in roots {
+            heap.drop_global(r);
+        }
+    }
+
+    // Case 3: lazy sweep (`sweep_queue`, 0 helpers): `idle_trim_due` schedules trim and each
+    // `trim_idle` call sweeps a bounded batch (`IDLE_SWEEP_BATCH`) rather than draining the entire
+    // queue in one pause, converging in a few passes with 0 GCs.
+    {
+        let heap = make_heap();
+        while heap.stats().small_pages < 320 {
+            for _ in 0..500 {
+                new_node(&heap, 0, 200);
+            }
+        }
+        test_controls::with_helpers(0, || heap.collect_auto_with_words(true, &[]));
+        assert!(!heap.sweeping_concurrently());
+        let queued = heap.unswept_pages();
+        assert!(queued >= 320, "{queued}");
+        let gcs = heap.stats().collections;
+        assert!(heap.idle_trim_due());
+        heap.trim_idle();
+        assert!(
+            heap.unswept_pages() > 0 && heap.unswept_pages() < queued,
+            "first pass must sweep a bounded batch: {queued} -> {}",
+            heap.unswept_pages()
+        );
+        assert!(heap.idle_trim_due(), "remaining pages still need a pass");
+        let mut passes = 1;
+        while heap.idle_trim_due() {
+            heap.trim_idle();
+            passes += 1;
+            assert!(passes <= 4, "must converge in bounded passes");
+        }
+        assert_eq!(heap.unswept_pages(), 0);
+        assert_eq!(heap.inner.borrow().mem.cached_pages(), IDLE_CACHED_PAGES);
+        assert_eq!(heap.stats().collections, gcs, "no GC");
+        assert!(!heap.idle_trim_due(), "once");
+        heap.verify().expect("verifier");
     }
 }
 

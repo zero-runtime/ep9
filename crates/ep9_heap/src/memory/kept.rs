@@ -141,6 +141,9 @@ impl Memory {
             }
             committed = commit;
         }
+        if n < chunks {
+            self.note_bare(idx + n);
+        }
         for i in idx + n..idx + chunks {
             self.chunks[i] = Chunk::Free { committed: false };
             self.free.insert(i as u32);
@@ -192,6 +195,7 @@ impl Memory {
             // of them are the unused end of a chunk.
             unsafe { self.give_back(first * PAGE_SIZE, bytes) };
             self.committed -= run.iter().map(|r| r.1).sum::<usize>();
+            self.note_bare(first);
             for i in first..last + chunks {
                 self.chunks[i] = Chunk::Free { committed: false };
                 self.free.insert(i as u32);
@@ -236,6 +240,7 @@ impl Memory {
         // SAFETY: the range holds no object and nothing points into it.
         unsafe { self.give_back(idx * PAGE_SIZE, committed) };
         self.committed -= committed;
+        self.note_bare(idx);
         for i in idx..idx + chunks {
             self.chunks[i] = Chunk::Free { committed: false };
             self.free.insert(i as u32);
@@ -270,6 +275,9 @@ impl Memory {
             // SAFETY: the range holds no object, and this part of it stays free.
             unsafe { self.give_back((idx + whole) * PAGE_SIZE, rest) };
             self.committed -= rest;
+        }
+        if whole < chunks {
+            self.note_bare(idx + whole);
         }
         for i in idx..idx + chunks {
             let committed = i < idx + whole;
