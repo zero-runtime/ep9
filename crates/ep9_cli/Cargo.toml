@@ -31,9 +31,10 @@ serde_json = "=1.0.157"
 [dev-dependencies]
 ep9_mem = { path = "../ep9_mem" } # tests/unit_memory.rs
 
-# build_host_units.rs compiles the JS files of ep9_rt with the front end of this tree. The crate is in
-# [dependencies] too, so Cargo.lock does not change.
+# build_host_units.rs compiles the JS and TS files of ep9_rt with the front end of this tree. Both
+# crates are in [dependencies] too, so Cargo.lock does not change.
 [build-dependencies]
+ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 
 # The Fuzzilli REPRL mode (`ep9 --reprl`, src/reprl.rs): fds, shared memory and the sancov

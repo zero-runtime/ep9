@@ -920,40 +920,96 @@ impl Units {
     }
 }
 
-// ---- the JS files of the runtime as units --------------------------------------------------------
+// ---- the JS and TS files of the runtime as units -------------------------------------------------
 
-/// One JS file of the runtime that the build of the binary compiled (`node::run_lib` runs it).
+/// Compilation language and goal of a [`HostUnit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostKind {
+    /// Strict JavaScript script with a completion value (`*.js`).
+    JsScript,
+    /// JavaScript ES module (`*.mjs`).
+    JsModule,
+    /// Strict TypeScript script with a completion value (`*.ts`).
+    TsScript,
+    /// TypeScript ES module (`*.mts`).
+    TsModule,
+}
+
+impl HostKind {
+    pub(crate) const fn is_typescript(self) -> bool {
+        matches!(self, Self::TsScript | Self::TsModule)
+    }
+
+    pub(crate) const fn code_kind(self) -> ep9_bytecode::CodeKind {
+        match self {
+            Self::JsScript | Self::TsScript => ep9_bytecode::CodeKind::Script,
+            Self::JsModule | Self::TsModule => ep9_bytecode::CodeKind::Module,
+        }
+    }
+}
+
+/// One JS or TS file of the runtime that the build of the binary compiled (`node::run_lib`,
+/// `node::run_lib_ts` and `runtime.rs` run it).
 #[derive(Debug)]
 pub struct HostUnit {
     /// The length of its text in bytes.
     pub source_len: usize,
-    /// The unit as `CompiledUnit::to_bytes` writes it, with no source inside.
+    /// The language and goal the unit was compiled with (`*.js`, `*.mjs`, `*.ts`, `*.mts`).
+    pub kind: HostKind,
+    /// Binding digest ([`host_ts_digest`]) over the raw `.ts`/`.mts` source text and `bytes` when
+    /// `bytes` holds the unit's stripped JS source section (because erasing types changed the text,
+    /// so the unit's `source_hash` is of the stripped text rather than the raw text). `None` when
+    /// `bytes` has no source section and `source_hash` is of the raw text (`.js`/`.mjs`, or
+    /// `.ts`/`.mts` with no erased types).
+    pub raw_hash: Option<[u8; 32]>,
+    /// The unit as `CompiledUnit::to_bytes` writes it: with no source inside when `raw_hash` is
+    /// `None`, and with the stripped source inside when `raw_hash` is `Some`.
     pub bytes: &'static [u8],
 }
 
-/// The compiled JS files of the runtime. All runtimes of the process share them: a unit never changes,
-/// so its bytes are decoded, hashed and verified once, at its first use.
+/// SHA-256 binding a raw TypeScript source text to its serialized `CompiledUnit` bytes so a
+/// directory entry cannot be paired with another unit of the same source length.
+pub fn host_ts_digest(raw: &[u8], unit_bytes: &[u8]) -> [u8; 32] {
+    let mut h = ep9_bytecode::sha256::Sha256::new();
+    h.update(b"ep9-host-ts-v1\0");
+    h.update(&(raw.len() as u64).to_le_bytes());
+    h.update(raw);
+    h.update(unit_bytes);
+    h.finish()
+}
+
+/// A verified host unit cached after first open. For a stripped TypeScript unit (`raw_hash` is
+/// `Some`), `raw_source` keeps the verified raw text so warm lookups compare bytes directly
+/// without re-hashing `HostUnit::bytes`.
+struct OpenedHostUnit {
+    unit: VerifiedUnit,
+    raw_source: Option<Box<str>>,
+}
+
+/// The compiled JS and TS files of the runtime. All runtimes of the process share them: a unit
+/// never changes, so its bytes are decoded, hashed and verified once, at its first use.
 ///
 /// ```text
 ///  the thread that started the first isolate thread ([`AheadWork`]) ─┐ each unit: the thread that comes
 ///  the isolate thread, then each worker                             ─┘ first opens it, and another one
 ///                                                                      waits only while it is half done
 /// ```
-struct HostUnits(Vec<(HostUnit, Mutex<Option<VerifiedUnit>>)>);
+struct HostUnits(Vec<(HostUnit, Mutex<Option<OpenedHostUnit>>)>);
 
 static HOST_UNITS: OnceLock<HostUnits> = OnceLock::new();
 
-/// Gives the process the compiled JS files of the runtime, before the first runtime; a second call
-/// changes nothing. A binary that never calls it (`ep9rt`) compiles the texts.
+/// Gives the process the compiled JS and TS files of the runtime, before the first runtime; a
+/// second call changes nothing. A binary that never calls it (`ep9rt`) compiles the texts.
 pub fn set_host_units(units: Vec<HostUnit>) {
     let _ = HOST_UNITS.set(HostUnits::new(units));
 }
 
-/// The unit of the embedded text `source`, equal to the one that a compile gives; `None`: compile
-/// it. The unit passed every check of a unit from outside: its content hash and structure, the
-/// source hash against `source`, and the verifier.
-pub(crate) fn host_unit(source: &str) -> Option<VerifiedUnit> {
-    HOST_UNITS.get()?.open(source)
+/// The unit of the embedded text `source` compiled with `kind`, equal to the one that a compile
+/// gives; `None`: compile it. The unit passed every check of a unit from outside: its content hash
+/// and structure, its language and code kind, the source hash against `source` (or its binding
+/// raw-source digest for a stripped TypeScript file), and the verifier.
+pub(crate) fn host_unit(source: &str, kind: HostKind) -> Option<VerifiedUnit> {
+    HOST_UNITS.get()?.open(source, kind)
 }
 
 impl HostUnits {
@@ -962,18 +1018,53 @@ impl HostUnits {
     }
 
     /// [`host_unit`] in this table.
-    fn open(&self, source: &str) -> Option<VerifiedUnit> {
+    fn open(&self, source: &str, kind: HostKind) -> Option<VerifiedUnit> {
         // More than one file can have this length.
-        let same_length = |(u, _): &&(HostUnit, _)| u.source_len == source.len();
-        self.0.iter().filter(same_length).find_map(|(u, opened)| {
+        let matches = |(u, _): &&(HostUnit, _)| u.source_len == source.len() && u.kind == kind;
+        self.0.iter().filter(matches).find_map(|(u, opened)| {
             let mut opened = lock(opened);
             match &*opened {
-                Some(unit) => (unit.source.as_deref() == Some(source)).then(|| unit.clone()),
+                Some(entry) => {
+                    let same = if u.raw_hash.is_some() {
+                        entry.raw_source.as_deref() == Some(source)
+                    } else {
+                        entry.unit.source.as_deref() == Some(source)
+                    };
+                    same.then(|| entry.unit.clone())
+                }
                 None => {
+                    if let Some(want) = u.raw_hash
+                        && (!kind.is_typescript()
+                            || host_ts_digest(source.as_bytes(), u.bytes) != want)
+                    {
+                        return None;
+                    }
                     let mut unit = ep9_bytecode::decode_unit(u.bytes).ok()?;
-                    unit.source = Some(source.into());
-                    *opened = Some(ep9_bytecode::verify(unit).ok()?);
-                    opened.clone()
+                    if unit.header.typescript.is_some() != kind.is_typescript()
+                        || unit.header.code_kind != kind.code_kind()
+                    {
+                        return None;
+                    }
+                    match u.raw_hash {
+                        Some(_) => {
+                            if unit.source.as_deref().map(str::len) != Some(u.source_len) {
+                                return None;
+                            }
+                        }
+                        None => {
+                            if unit.source.is_some() {
+                                return None;
+                            }
+                            unit.source = Some(source.into());
+                        }
+                    }
+                    let verified = ep9_bytecode::verify(unit).ok()?;
+                    let raw_source = u.raw_hash.is_some().then(|| source.into());
+                    *opened = Some(OpenedHostUnit {
+                        unit: verified.clone(),
+                        raw_source,
+                    });
+                    Some(verified)
                 }
             }
         })
@@ -983,8 +1074,8 @@ impl HostUnits {
     /// entry is a file, so the boot script and the entry wrapper may run; `serve_main`: which wrapper.
     fn open_for_start(&self, file: bool, serve_main: bool) {
         if file {
-            self.open(crate::runtime::BOOT_SOURCE);
-            self.open(crate::module::wrap_source(serve_main));
+            self.open(crate::runtime::BOOT_SOURCE, HostKind::TsScript);
+            self.open(crate::module::wrap_source(serve_main), HostKind::TsModule);
         }
     }
 }
@@ -992,9 +1083,10 @@ impl HostUnits {
 /// The unit of the embedded text `source`: [`host_unit`], or else `compile`, which is counted.
 pub(crate) fn host_code<E>(
     source: &str,
+    kind: HostKind,
     compile: impl FnOnce(&str) -> Result<VerifiedUnit, E>,
 ) -> Result<VerifiedUnit, E> {
-    if let Some(unit) = host_unit(source) {
+    if let Some(unit) = host_unit(source, kind) {
         return Ok(unit);
     }
     count(Compile::Host);

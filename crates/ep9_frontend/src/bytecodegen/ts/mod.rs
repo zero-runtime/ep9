@@ -95,6 +95,29 @@ pub fn compile_typescript_wrapper(
     })
 }
 
+/// [`compile_script_with_completion`](super::compile_script_with_completion) for TypeScript:
+/// a Script whose function 0 returns its completion value, with `strictness` and `flags`.
+///
+/// # Errors
+///
+/// See [`CodegenError`].
+pub fn compile_typescript_script_with_completion(
+    source: &str,
+    strictness: Strictness,
+    flags: TsFlags,
+) -> Result<VerifiedUnit, CodegenError> {
+    with_typescript(
+        source,
+        Form::ScriptWithCompletion(strictness),
+        flags,
+        l1::WORKER,
+        |fe| {
+            let analysis = scope::analyze(fe)?;
+            generate(fe, &analysis, CompileOptions::default())
+        },
+    )
+}
+
 /// The early errors of the TypeScript text `source`, as
 /// [`check_early_errors`](crate::check_early_errors) finds them in JavaScript. `Ok`: the text
 /// without the types, which is what the unit has as its source.
@@ -130,6 +153,8 @@ pub(crate) enum Form {
     Module,
     /// A sloppy script that is one function expression, with a completion value.
     Wrapper,
+    /// A script with a completion value and explicit strictness (embedded TS library files).
+    ScriptWithCompletion(Strictness),
 }
 
 /// [`crate::with_front_end_at`] for TypeScript: the same layers of the depth guard, with the
@@ -160,6 +185,7 @@ where
         let opts = match form {
             Form::Module => SourceOpts::module(),
             Form::Script | Form::Wrapper => SourceOpts::script(Strictness::Sloppy),
+            Form::ScriptWithCompletion(strictness) => SourceOpts::script(strictness),
         };
         consumer(&FrontEnd {
             source,
@@ -250,10 +276,14 @@ fn lowered<'a>(
         names::lower(&mut program, step.enums, b);
         deeper = true;
     }
-    if form == Form::Wrapper {
+    if matches!(form, Form::Wrapper | Form::ScriptWithCompletion(_)) {
         if !crate::eval::rewrite_completion(&b.ast(), &mut program) {
             return Err(RangeError::stack_limit(source, None).into());
         }
+        deeper = true;
+    }
+    if form == Form::ScriptWithCompletion(Strictness::Strict) {
+        crate::force_strict(allocator, &mut program);
         deeper = true;
     }
     if deeper {

@@ -643,15 +643,49 @@ pub(crate) fn object_of<'s>(
     Ok(o)
 }
 
-/// Runs an embedded JS file: a strict script whose completion value is a function. The file
-/// name of its frames is `name`.
+/// Runs an embedded JS file: a strict script whose completion value is a function. The file name
+/// of its frames is `name`.
 pub(crate) fn run_lib<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
-    if let Some(unit) = load::host_unit(source) {
+    run_lib_with(cx, name, source, load::HostKind::JsScript)
+}
+
+/// Runs an embedded TypeScript file: a strict script whose completion value is a function. The
+/// file name of its frames is `name`. Cache lookup and cache-miss compilation both use TypeScript
+/// so syntax valid in both languages (e.g. `Array<number>(1)`) never diverges between `ep9` and
+/// `ep9rt`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the first users are the STD-RUST lanes that add lib/*.ts files (stream_iter.ts, \
+                  fs_lines.ts, stream_from.ts, timers_interval.ts)"
+    )
+)]
+pub(crate) fn run_lib_ts<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
+    run_lib_with(cx, name, source, load::HostKind::TsScript)
+}
+
+fn run_lib_with<'s>(
+    cx: &mut Cx<'s>,
+    name: &str,
+    source: &str,
+    kind: load::HostKind,
+) -> JsResult<Local<'s>> {
+    if let Some(unit) = load::host_unit(source, kind) {
         // The build compiled this text (every file of a build gives a function).
         return cx.run_script(unit, name);
     }
     load::count(Compile::Host);
-    let unit = match ep9_frontend::compile_script_with_completion(source, Strictness::Strict) {
+    let unit = if kind.is_typescript() {
+        ep9_frontend::compile_typescript_script_with_completion(
+            source,
+            Strictness::Strict,
+            ep9_bytecode::TsFlags::DEFAULT,
+        )
+    } else {
+        ep9_frontend::compile_script_with_completion(source, Strictness::Strict)
+    };
+    let unit = match unit {
         Ok(u) => u,
         Err(e) => {
             return Err(cx.throw_error(

@@ -81,7 +81,7 @@ pub(crate) const BOOT_NAME: &str = "[ep9rt boot]";
 /// empty namespace: a `then` export of the entry is not called (node runs the entry directly).
 pub(crate) const WRAP_NAME: &str = "[ep9rt entry wrapper]";
 
-/// The specifier of the entry in the wrapper's source (`lib/entry.mjs`); it resolves to the entry's
+/// The specifier of the entry in the wrapper's source (`lib/entry.mts`); it resolves to the entry's
 /// name, so no path goes into JS source text.
 pub(crate) const ENTRY_TOKEN: &str = "[ep9rt entry]";
 
@@ -90,9 +90,9 @@ pub(crate) const ENTRY_TOKEN: &str = "[ep9rt entry]";
 /// exports nothing.
 pub(crate) fn wrap_source(serve: bool) -> &'static str {
     if serve {
-        include_str!("lib/entry_serve.mjs")
+        include_str!("lib/entry_serve.mts")
     } else {
-        include_str!("lib/entry.mjs")
+        include_str!("lib/entry.mts")
     }
 }
 

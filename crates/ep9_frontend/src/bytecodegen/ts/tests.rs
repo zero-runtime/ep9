@@ -4,11 +4,14 @@
 use ep9_bytecode::{TsFlags, disassemble};
 
 use super::random::difference;
-use super::{check_typescript, compile_typescript, compile_typescript_wrapper};
+use super::{
+    check_typescript, compile_typescript, compile_typescript_script_with_completion,
+    compile_typescript_wrapper,
+};
 use crate::forms::FORMS;
 use crate::{
     CodegenError, CompileError, CompileOptions, Goal, SourceOpts, Strictness, check_early_errors,
-    compile,
+    compile, compile_script_with_completion,
 };
 
 fn error(source: &str, goal: Goal) -> String {
@@ -1211,3 +1214,31 @@ const NODE_MODULES: &[(&str, &str)] = &[
     ("let a; export { a, type B };",
      "let a; export { a,        };"),
 ];
+
+#[test]
+fn script_with_completion_matches_blanked_js_and_enforces_strictness() {
+    for strictness in [Strictness::Sloppy, Strictness::Strict] {
+        let source = "(function (s: string): Promise<object> { return import(s); })\n";
+        let blanked = "(function (s        )                  { return import(s); })\n";
+        let mut typed =
+            compile_typescript_script_with_completion(source, strictness, TsFlags::DEFAULT)
+                .expect("compiles")
+                .into_inner();
+        assert_eq!(typed.header.typescript.take(), Some(TsFlags::DEFAULT));
+        assert_eq!(typed.header.strict, strictness == Strictness::Strict);
+        let plain = compile_script_with_completion(blanked, strictness)
+            .expect("plain compiles")
+            .into_inner();
+        assert_eq!(typed, plain);
+    }
+    // Strict-mode early errors are enforced when Strictness::Strict is requested.
+    let bad_strict = "(function (a: number, a: number): number { return a; })";
+    assert!(
+        compile_typescript_script_with_completion(bad_strict, Strictness::Strict, TsFlags::DEFAULT)
+            .is_err()
+    );
+    assert!(
+        compile_typescript_script_with_completion(bad_strict, Strictness::Sloppy, TsFlags::DEFAULT)
+            .is_ok()
+    );
+}

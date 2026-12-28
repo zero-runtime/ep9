@@ -608,9 +608,10 @@ fn the_boot_script_imports_the_entry_unit_once() {
         CompileOptions::default(),
     )
     .expect("compiles");
-    let wrap = ep9_frontend::compile(
+    let wrap = ep9_frontend::compile_typescript(
         wrap_source(false),
-        SourceOpts::module(),
+        Goal::Module,
+        TsFlags::DEFAULT,
         CompileOptions::default(),
     )
     .expect("the wrapper compiles");
