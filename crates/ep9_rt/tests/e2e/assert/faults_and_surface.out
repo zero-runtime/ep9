@@ -1,0 +1,118 @@
+fault1 set_has true true
+fault1 map_get true true
+fault1 set_iter_next true true
+fault1 obj_proto_ctor false
+fault1 obj_proto_tag true false
+fault1 re_exec_primordial true
+fault2_ae_order message,operator,stackStartFn,details,stackStartFunction,diff,actual,expected full 1 2
+fault3_diff null simple
+fault3_Assert true true
+fault5_pst_count 1
+fault5_ro_limit true 5
+fault9_destructure full simple true
+fault9_new true true true
+fault9_proto_arr_str true true false
+fault10_late_proto true
+edge_small_set_mut false
+edge_partial_arr_mut ERR_ASSERTION
+edge_throws_re_reread ERR_ASSERTION 6
+edge_readonly_alias TypeError
+edge_arr_proto_size true
+edge_symbol_str AssertionError:Symbol(reason) 10 PASS ERR_ASSERTION
+edge_detached_dv TypeError
+edge_partial_arr_reread ERR_ASSERTION 3
+edge_small_set_next_live true
+edge_set_getter_inval_has false
+edge_vm_script_same_filename "The expression evaluated to a falsy value:\n\n  assert(false)\n" "The expression evaluated to a falsy value:\n\n  assert(0)\n"
+reg_b1_restore_throw RangeError:restore_boom 2
+reg_b2_error_memos true false
+reg_b3_iter set_ret false 1
+reg_b3_iter map_ret false 1
+reg_b3_iter obj_ret false 1
+reg_b3_iter iter_sym true true
+reg_b4_detached_ta TypeError ERR_ASSERTION OK
+reg_b5_op eq_nde 2 "Expected values not to be loosely deep-equal:\n\n1\n\nshould not loosely deep-equal\n\n1"
+reg_b5_op ne_nde 2 "Expected values not to be loosely deep-equal:\n\n1\n\nshould not loosely deep-equal\n\n2"
+reg_b5_op ne_de 3 "1 deepEqual 2"
+reg_b5_op ne_custom 3 "1 customOp 2"
+reg_b6_proxy_super TypeError:invalid_argument TypeError
+reg_c1_late_return map_late_ret false 1
+reg_c1_late_return map_late_throw RangeError:late_close
+reg_c1_late_return set_late_ret false 1
+reg_c2_partial_size PASS 2 PASS PASS
+reg_c3_details_shrink m0 false bi false
+reg_c3_proxy_and_bigint_set false PASS
+reg_c4_large_myers 1026 "a\u001b[39m\u001b[32ma\u001b[39m\u001b[31mb\u001b[39m\u001b[39m'\u001b[39m\n"
+reg_c4_large_myers 2100 "a\u001b[39m\u001b[32ma\u001b[39m\u001b[31mb\u001b[39m\u001b[39m'\u001b[39m\n"
+assert length false false true number
+assert name false false true string
+assert prototype true false false object
+assert AssertionError true true true fn:AssertionError:1:true:false
+assert ok true true true fn:ok:0:true:true
+assert fail true true true fn:fail:5:true:true
+assert equal true true true fn:equal:3:true:true
+assert notEqual true true true fn:notEqual:3:true:true
+assert deepEqual true true true fn:deepEqual:3:true:true
+assert notDeepEqual true true true fn:notDeepEqual:3:true:true
+assert deepStrictEqual true true true fn:deepStrictEqual:3:true:true
+assert notDeepStrictEqual true true true fn:notDeepStrictEqual:3:true:true
+assert strictEqual true true true fn:strictEqual:3:true:true
+assert notStrictEqual true true true fn:notStrictEqual:3:true:true
+assert partialDeepStrictEqual true true true fn:partialDeepStrictEqual:3:true:true
+assert match true true true fn:match:3:true:true
+assert doesNotMatch true true true fn:doesNotMatch:3:true:true
+assert throws true true true fn:throws:1:true:true
+assert rejects true true true fn:rejects:1:false:-
+assert doesNotThrow true true true fn:doesNotThrow:1:true:true
+assert doesNotReject true true true fn:doesNotReject:1:false:-
+assert ifError true true true fn:ifError:1:true:true
+assert strict true true true fn:strict:0:true:true
+assert Assert true true true fn:Assert:1:true:true
+strict length false false true number
+strict name false false true string
+strict prototype true false false object
+strict AssertionError true true true fn:AssertionError:1:true:false
+strict ok true true true fn:ok:0:true:true
+strict fail true true true fn:fail:5:true:true
+strict equal true true true fn:strictEqual:3:true:true
+strict notEqual true true true fn:notStrictEqual:3:true:true
+strict deepEqual true true true fn:deepStrictEqual:3:true:true
+strict notDeepEqual true true true fn:notDeepStrictEqual:3:true:true
+strict deepStrictEqual true true true fn:deepStrictEqual:3:true:true
+strict notDeepStrictEqual true true true fn:notDeepStrictEqual:3:true:true
+strict strictEqual true true true fn:strictEqual:3:true:true
+strict notStrictEqual true true true fn:notStrictEqual:3:true:true
+strict partialDeepStrictEqual true true true fn:partialDeepStrictEqual:3:true:true
+strict match true true true fn:match:3:true:true
+strict doesNotMatch true true true fn:doesNotMatch:3:true:true
+strict throws true true true fn:throws:1:true:true
+strict rejects true true true fn:rejects:1:false:-
+strict doesNotThrow true true true fn:doesNotThrow:1:true:true
+strict doesNotReject true true true fn:doesNotReject:1:false:-
+strict ifError true true true fn:ifError:1:true:true
+strict Assert true true true fn:Assert:1:true:true
+strict strict true true true fn:strict:0:true:true
+Assert.proto constructor true false true fn:Assert:1:true:true
+Assert.proto fail true true true fn:fail:5:true:true
+Assert.proto ok true true true fn:ok:0:true:true
+Assert.proto equal true true true fn:equal:3:true:true
+Assert.proto notEqual true true true fn:notEqual:3:true:true
+Assert.proto deepEqual true true true fn:deepEqual:3:true:true
+Assert.proto notDeepEqual true true true fn:notDeepEqual:3:true:true
+Assert.proto deepStrictEqual true true true fn:deepStrictEqual:3:true:true
+Assert.proto notDeepStrictEqual true true true fn:notDeepStrictEqual:3:true:true
+Assert.proto strictEqual true true true fn:strictEqual:3:true:true
+Assert.proto notStrictEqual true true true fn:notStrictEqual:3:true:true
+Assert.proto partialDeepStrictEqual true true true fn:partialDeepStrictEqual:3:true:true
+Assert.proto throws true true true fn:throws:1:true:true
+Assert.proto rejects true true true fn:rejects:1:false:-
+Assert.proto doesNotThrow true true true fn:doesNotThrow:1:true:true
+Assert.proto doesNotReject true true true fn:doesNotReject:1:false:-
+Assert.proto ifError true true true fn:ifError:1:true:true
+Assert.proto match true true true fn:match:3:true:true
+Assert.proto doesNotMatch true true true fn:doesNotMatch:3:true:true
+AE.proto constructor true false true fn:AssertionError:1:true:false
+AE.proto toString true false true fn:toString:0:false:-
+AE.proto Symbol(nodejs.util.inspect.custom) true false true fn:[nodejs.util.inspect.custom]:2:false:-
+identities true true true true true true true true true
+edge_async_microtask PASS ERR_ASSERTION 1 ERR_INVALID_ARG_TYPE RangeError:inner_then RangeError:override_ful SyntaxError:override_rej

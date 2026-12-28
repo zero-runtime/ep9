@@ -474,6 +474,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_detached_buffer(&self, impl core::convert
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_error(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_extensible(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_intrinsic(&self, impl core::convert::Into<Local<'s>>, IntrinsicId) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_loosely_equal(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_plain_spreadable(&self, impl core::convert::Into<Local<'s, JsObject>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_promise(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_proxy(&self, impl core::convert::Into<Local<'s>>) -> bool
@@ -2044,6 +2045,7 @@ ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn source(&self, &Cx<'s>) -> co
 ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn start_line_column(&self, &Cx<'s>) -> core::option::Option<(u32, u32)>
 ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn text(&self, &Cx<'s>) -> alloc::string::String
 ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn type_name(&self) -> core::option::Option<alloc::string::String>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn unit_index(&self, &Cx<'s>) -> core::option::Option<u32>
 ep9_vm::StackFrame :: impl<'s> core::clone::Clone for StackFrame<'s>
 ep9_vm::StackFrame :: impl<'s> core::clone::TrivialClone for StackFrame<'s>
 ep9_vm::StackFrame :: impl<'s> core::marker::Copy for StackFrame<'s>

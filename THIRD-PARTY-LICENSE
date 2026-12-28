@@ -689,7 +689,8 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           follow lib/internal/worker/js_transferable.js, lib/internal/webidl.js and
           src/node_messaging.cc of the same source.
           crates/ep9_rt/src/node/lib/util.js, lib/inspect.js and
-          lib/comparisons.js (node:util of ep9_rt, map M4 S4 RT-NODE-B), from
+          crates/ep9_rt/src/node/assert/compare.rs (node:util of ep9_rt, map M4
+          S4 RT-NODE-B), from
           lib/util.js, lib/internal/util.js, lib/internal/util/inspect.js,
           lib/internal/util/debuglog.js, lib/internal/util/comparisons.js,
           lib/internal/errors.js and lib/internal/validators.js, and the
@@ -729,8 +730,9 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           and system_error.rs (its sync functions and classes, from lib/fs.js,
           lib/internal/fs/utils.js, lib/internal/validators.js and
           lib/internal/errors.js; the texts of its errors: libuv, below);
-          lib/assert.js (node:assert; the file keeps the narwhal.js header of
-          node's lib/assert.js); lib/stream.js (node:stream; its part
+          crates/ep9_rt/src/node/assert/ (node:assert in Rust; mod.rs and
+          checks.rs keep the narwhal.js header of node's lib/assert.js);
+          lib/stream.js (node:stream; its part
           end-of-stream is by Mathias Buus); lib/readline.js (node:readline);
           abort.rs (AbortController and AbortSignal, in Rust);
           worker_threads/io.rs (in Rust) and lib/worker_threads.js

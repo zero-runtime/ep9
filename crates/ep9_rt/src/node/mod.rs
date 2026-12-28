@@ -13,7 +13,7 @@
 //! |---|---|---|
 //! | `node:process` (and the global `process`) | Rust host functions (`process.rs`) + `lib/process.js` on `node:events` | first use |
 //! | `node:buffer` (and the global `Buffer`) | Rust (`buffer/`, a port of node's, MIT) | first use |
-//! | `node:assert`, `node:assert/strict` | `lib/assert.js` (a port of node's, MIT) on `lib/comparisons.js`; `assert.rs` reads the source line of a failed `assert.ok` | first use |
+//! | `node:assert`, `node:assert/strict` | Rust (`assert/`, a port of node's, MIT) on `errors/`, `inspect.rs`, and `crate::flow` | first use |
 //! | `node:stream`, `node:stream/consumers`, `node:readline` | `lib/stream.js`, `lib/readline.js` (ports of parts of node's, MIT; `stream.rs`) | first use |
 //! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: hash functions, random values; a port of parts of node's, MIT) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop) + `lib/child_process.js` (a port of node's, MIT) | first use |
@@ -28,7 +28,7 @@
 //! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js`, `lib/colors.js` (ports of parts of node's, MIT) on `stdio.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
 //! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); for the JS files the records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
 //! | (what few programs use of `process`) | `lib/process_more.js` (a port of parts of node's, MIT), cached as `K.mods["ep9:process_more"]` | first use |
-//! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
+//! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`; `assert/compare.rs`: `isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
 //! | `node:module` | embedded JS (`lib/module*.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`; `source_map.rs`: the class `SourceMap`, a port of V8's) | first use |
 //! | (`error.stack`, `Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`) | Rust (`stack.rs`, on the frames of the VM), one per realm | the bootstrap; the class `CallSite` at its first object |

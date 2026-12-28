@@ -1591,6 +1591,7 @@ abi: impl<'s> StackFrame<'s> :: pub fn source(&self, &Cx<'s>) -> Option<String>
 abi: impl<'s> StackFrame<'s> :: pub fn start_line_column(&self, &Cx<'s>) -> Option<(u32, u32)>
 abi: impl<'s> StackFrame<'s> :: pub fn text(&self, &Cx<'s>) -> String
 abi: impl<'s> StackFrame<'s> :: pub fn type_name(&self) -> Option<String>
+abi: impl<'s> StackFrame<'s> :: pub fn unit_index(&self, &Cx<'s>) -> Option<u32>
 path: ep9_vm::StackFrame = abi::StackFrame
 path: ep9_vm::StackHooks = abi::StackHooks
 path: ep9_vm::abi::StackFrame
@@ -1671,6 +1672,7 @@ abi: impl<'s> Cx<'s> :: pub fn array_steps_are_known(&self) -> bool
 abi: impl<'s> Cx<'s> :: pub fn closure_model(&mut self, Local<'s, JsFunction>, Local<'s, JsKey>) -> Option<Local<'s, JsFunction>>
 abi: impl<'s> Cx<'s> :: pub fn field(&self, &Fields<'s>, usize) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn fields_like(&self, Local<'s>, Local<'s, JsObject>) -> Option<Fields<'s>>
+abi: impl<'s> Cx<'s> :: pub fn is_loosely_equal(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn kept_prop(&self, Local<'s>, Local<'s, JsKey>) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn new_closure_like(&mut self, Local<'s, JsFunction>, Local<'s>, Local<'s>) -> JsResult<Local<'s, JsFunction>>
 abi: impl<'s> Cx<'s> :: pub fn new_instance(&mut self, Local<'s>) -> Local<'s, JsObject>

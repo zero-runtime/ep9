@@ -155,6 +155,38 @@ pub(crate) fn out_of_range<'s>(
     thrown(cx, e)
 }
 
+/// Throws `ERR_MISSING_ARGS`: the arguments `names` must be specified.
+pub(crate) fn missing_args(cx: &mut Cx<'_>, names: &[&str]) -> Throw {
+    let groups: Vec<Vec<Word<'_>>> = names.iter().map(|&n| vec![n.into()]).collect();
+    let e = messages::missing_args(cx, &groups)
+        .and_then(|message| new_error(cx, Code::MissingArgs, message));
+    thrown(cx, e)
+}
+
+/// Throws `ERR_INVALID_RETURN_VALUE`: expected `input` to be returned from `"name"`, got `v`.
+pub(crate) fn invalid_return_value<'s>(
+    cx: &mut Cx<'s>,
+    input: &str,
+    name: &str,
+    v: Local<'s>,
+) -> Throw {
+    let mut text = Text::new();
+    text.push_all([
+        "Expected ",
+        input,
+        " to be returned from the \"",
+        name,
+        "\" function but got ",
+    ]);
+    match messages::push_type(cx, &mut text, v) {
+        Ok(()) => {
+            text.push(".");
+            throw(cx, Code::InvalidReturnValue, text)
+        }
+        Err(t) => t,
+    }
+}
+
 /// `ERR_INVALID_ARG_TYPE` for the argument `name` that must be a `want`: a type, a class, or words that
 /// stand as they are after "of type".
 pub(crate) fn arg_type_error<'s>(cx: &mut Cx<'s>, name: &str, want: &str, v: Local<'s>) -> Throw {

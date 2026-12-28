@@ -213,6 +213,11 @@ impl<'s> StackFrame<'s> {
         u.unit.source.as_deref().map(str::to_owned)
     }
 
+    /// The unique index of the frame's loaded unit in this isolate (`None` for a host frame).
+    pub fn unit_index(&self, cx: &Cx<'s>) -> Option<u32> {
+        Some(self.frame.unit(cx.rt())?.index)
+    }
+
     /// Line and column, from 1.
     pub fn line_column(&self, cx: &Cx<'s>) -> Option<(u32, u32)> {
         self.frame.line_column(cx.rt())

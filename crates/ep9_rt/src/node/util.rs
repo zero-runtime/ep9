@@ -1,13 +1,13 @@
 //! `node:util`, `node:util/types` and `node:sys` (map M4 S4 RT-NODE-B; lane L5 design
 //! section 8), with 2 records that are not module ids: `K.mods["ep9:inspect"]` (the options
 //! tables of `util.inspect`, `lib/inspect.js`) and `K.mods["ep9:comparisons"]` (node's deep
-//! compare, `lib/comparisons.js`).
+//! compare, `assert/compare.rs`).
 //!
 //! ```text
 //!  require("node:util") ─► get("node:util") ─► make_util: lib/util.js (n) ─► the exports
 //!       n.inspect, n.errors ◄─ record "ep9:inspect" ◄─ lib/inspect.js (n.inspect = util_inspect)
 //!       n.types             ◄─ get("node:util/types") ◄─ types_object (Rust host functions)
-//!       n.comparisons()     ─► record "ep9:comparisons" ◄─ lib/comparisons.js (n.types: a copy)
+//!       n.comparisons()     ─► record "ep9:comparisons" ◄─ assert/compare.rs (Rust host functions)
 //!  console.log(x) ─► inspect.rs ─► record "ep9:inspect" only for a custom inspect function or colors
 //! ```
 //!
@@ -126,17 +126,9 @@ pub(crate) fn make_inspect_record<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
     cx.call(f, Local::undefined(), &[n.into()])
 }
 
-/// The record of `lib/comparisons.js` (`K.mods["ep9:comparisons"]`).
+/// The record of `assert/compare.rs` (`K.mods["ep9:comparisons"]`).
 pub(crate) fn make_comparisons<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
-    let f = run_lib(
-        cx,
-        "node:internal/util/comparisons",
-        include_str!("lib/comparisons.js"),
-    )?;
-    let n = cx.new_object();
-    let types = types_object(cx)?;
-    cx.create_data_property_or_throw(n, "types", types)?;
-    cx.call(f, Local::undefined(), &[n.into()])
+    super::assert::make_comparisons(cx)
 }
 
 /// The exports of `node:util/types`: a new object of the 43 checks.
@@ -296,7 +288,7 @@ fn nothing<'s>(
     Ok(Local::undefined())
 }
 
-/// `n.comparisons()`: the record of `lib/comparisons.js`, made at the first call.
+/// `n.comparisons()`: the record of `assert/compare.rs`, made at the first call.
 pub(super) fn comparisons<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
