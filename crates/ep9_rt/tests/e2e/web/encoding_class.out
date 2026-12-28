@@ -1,0 +1,80 @@
+TextEncoder/0 constructor [length,name,prototype] w-c
+  constructor w-c TextEncoder/0 constructor [length,name,prototype]
+  encoding -ec get get encoding/0 no constructor [length,name] set undefined
+  encode wec encode/0 no constructor [length,name]
+  encodeInto wec encodeInto/2 no constructor [length,name]
+  Symbol(nodejs.util.inspect.custom) w-c [nodejs.util.inspect.custom]/2 no constructor [length,name]
+  Symbol(Symbol.toStringTag) --c TextEncoder
+call TypeError undefined Class constructor TextEncoder cannot be invoked without 'new'
+TextDecoder/0 constructor [length,name,prototype] w-c
+  constructor w-c TextDecoder/0 constructor [length,name,prototype]
+  decode wec decode/0 no constructor [length,name]
+  encoding -ec get get encoding/0 no constructor [length,name] set undefined
+  fatal -ec get get fatal/0 no constructor [length,name] set undefined
+  ignoreBOM -ec get get ignoreBOM/0 no constructor [length,name] set undefined
+  Symbol(nodejs.util.inspect.custom) w-c [nodejs.util.inspect.custom]/2 no constructor [length,name]
+  Symbol(Symbol.toStringTag) --c TextDecoder
+call TypeError undefined Class constructor TextDecoder cannot be invoked without 'new'
+null: encode TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+null: encoding of an encoder TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+null: decode TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+null: encoding TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+null: fatal TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+null: ignoreBOM TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+{}: encode TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+{}: encoding of an encoder TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+{}: decode TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+{}: encoding TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+{}: fatal TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+{}: ignoreBOM TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+encoder: encode "97,98"
+encoder: encoding of an encoder "utf-8"
+encoder: decode TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+encoder: encoding TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+encoder: fatal TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+encoder: ignoreBOM TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+decoder: encode TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+decoder: encoding of an encoder TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+decoder: decode "a"
+decoder: encoding "utf-16le"
+decoder: fatal true
+decoder: ignoreBOM true
+prototype: encode TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+prototype: encoding of an encoder TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+prototype: decode TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+prototype: encoding TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+prototype: fatal TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+prototype: ignoreBOM TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+proxy: encode TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+proxy: encoding of an encoder TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+proxy: decode "a"
+proxy: encoding "utf-16le"
+proxy: fatal true
+proxy: ignoreBOM true
+heir: encode TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+heir: encoding of an encoder TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder
+heir: decode "a"
+heir: encoding "utf-16le"
+heir: fatal true
+heir: ignoreBOM true
+60,97,62 utf-8 1 1:<b> utf-8 false false
+60,97,62 utf-8 1 2:<b> utf-8 false false
+60,97,62 utf-8 1 3:<b> utf-8 false false
+true [object TextDecoder] { encoding: 'utf-8' } Decoder { encoding: 'utf-8', fatal: false, ignoreBOM: false }
+true utf-16be b
+utf-8 false c a,b
+122
+utf-8 utf-16le
+utf-8 utf-16le
+utf-8 utf-16le
+mine mine utf-16le
+utf-8 utf-8
+own utf-8
+e true false label,fatal,ignoreBOM,ignoreBOM,fatal,stream
+text throws RangeError undefined mine
+undefinedundefined
+hi hi
+another realm TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder
+[TextEncoder] [Object]
+{ encoding: 'utf-8' } { a: [Object] }
+{ encoding: 'utf-8' } { a: { b: [TextDecoder] } }

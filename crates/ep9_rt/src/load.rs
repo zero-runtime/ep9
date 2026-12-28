@@ -257,7 +257,7 @@ enum Import {
 
 /// What the thread that started the isolate thread does for a run.
 pub(crate) struct AheadWork {
-    /// The entry is a file: the runtime also needs the units behind [`crate::web::START_SOURCES`].
+    /// The entry is a file: the runtime needs the units of [`HostUnits::open_for_start`].
     file: bool,
     serve_main: bool,
     /// For a run with a unit folder.
@@ -982,14 +982,9 @@ impl HostUnits {
     /// Opens the units that the first runtime needs, in the order in which it asks for them. `file`: the
     /// entry is a file, so the boot script and the entry wrapper may run; `serve_main`: which wrapper.
     fn open_for_start(&self, file: bool, serve_main: bool) {
-        let boot = file.then_some(crate::runtime::BOOT_SOURCE);
-        let wrap = file.then(|| crate::module::wrap_source(serve_main));
-        for text in crate::web::START_SOURCES
-            .into_iter()
-            .chain(boot)
-            .chain(wrap)
-        {
-            self.open(text);
+        if file {
+            self.open(crate::runtime::BOOT_SOURCE);
+            self.open(crate::module::wrap_source(serve_main));
         }
     }
 }

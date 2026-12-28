@@ -7,6 +7,7 @@
 //! ```text
 //! Cx::new_template(proto, fields)      the first object: the data properties and private fields, in order
 //! Cx::new_object_from(like, values)    another one with the shape of `like`
+//! Cx::new_object_below(proto, like, values)    the same with another prototype (a subclass)
 //! Cx::field_key(like, i)               the key of field i: for the [[Get]] and [[Set]] of the slow way
 //! Cx::field_of(o, like, i)             o[key i], if `o` still has the shape of `like`
 //! Cx::set_field_of(o, like, i, v)      o[key i] = v, if `o` still has the shape of `like`
@@ -29,7 +30,7 @@
 //! with [`Cx::field_key`]).
 
 use super::{Cx, JsKey, JsObject, Local};
-use crate::frame::HOLE;
+use crate::frame::{HOLE, NULL};
 use crate::ic::private;
 use crate::object::{self, attr};
 use crate::{key, kinds, props, shape, symbol};
@@ -44,6 +45,14 @@ fn form_of(like: u64) -> Option<u64> {
         && shape::is_extensible(s)
         && shape::count(s) <= usize::from(shape::capacity(s)))
     .then_some(s)
+}
+
+/// [`form_of`] if it has one plain data field for each of `values`.
+#[inline(always)]
+fn form_for(like: u64, values: &[Local<'_>]) -> Option<u64> {
+    let s = form_of(like)?;
+    let plain = |i| shape::details_at(s, i).attrs() & attr::ACCESSOR == 0;
+    (shape::count(s) == values.len() && (0..values.len()).all(plain)).then_some(s)
 }
 
 /// The shape of `o` if it is the one of `like` ([`form_of`]) and has the plain data field `i` with
@@ -119,11 +128,33 @@ impl<'s> Cx<'s> {
         like: impl Into<Local<'s, JsObject>>,
         values: &[Local<'s>],
     ) -> Option<Local<'s, JsObject>> {
-        let (rt, s) = (self.rt(), form_of(like.into().bits())?);
-        let plain = |i| shape::details_at(s, i).attrs() & attr::ACCESSOR == 0;
-        if shape::count(s) != values.len() || !(0..values.len()).all(plain) {
-            return None;
-        }
+        let s = form_for(like.into().bits(), values)?;
+        Some(self.fill_form(s, values))
+    }
+
+    /// [`Cx::new_object_from`] with the prototype `proto` (an object or null) in place of the one of
+    /// `like`: an instance of a subclass, or the first object of a form with no prototype. GC point.
+    pub fn new_object_below(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        like: impl Into<Local<'s, JsObject>>,
+        values: &[Local<'s>],
+    ) -> Option<Local<'s, JsObject>> {
+        let (rt, proto) = (self.rt(), proto.into().bits());
+        assert!(
+            proto == NULL || kinds::is_object(proto),
+            "a prototype is an object or null"
+        );
+        let s = form_for(like.into().bits(), values)?;
+        // GC points from here on: `proto`, `s` and the values live in Rust locals (CSS).
+        let s = shape::below_proto(rt, s, proto)?;
+        Some(self.fill_form(s, values))
+    }
+
+    /// A new object with the shape `s` and the values of its fields, of which there are as many. GC point.
+    #[inline(always)]
+    fn fill_form(&mut self, s: u64, values: &[Local<'s>]) -> Local<'s, JsObject> {
+        let rt = self.rt();
         // GC point: `s` and the values live in Rust locals (CSS).
         let o = object::alloc_from_shape(rt, kinds::OBJECT, s)
             .to_value()
@@ -131,7 +162,7 @@ impl<'s> Cx<'s> {
         for (i, v) in values.iter().enumerate() {
             props::field_init(rt, o, s, i, v.bits());
         }
-        Some(Self::local(o))
+        Self::local(o)
     }
 
     /// The key of field `i` of `like`, or `None` if it has no such field (or no fast shape any more).
@@ -338,6 +369,70 @@ mod tests {
         });
     }
 
+    /// The same with another prototype: also null, one that is a prototype already, and one with the same
+    /// keys. The object is the one that the steps make, with their shape.
+    #[test]
+    fn a_copy_below_another_prototype() {
+        with_cx(|cx| {
+            let f = form(cx);
+            let (first, second) = (cx.new_object(), cx.new_object());
+            let heir = cx.new_object_with_proto(first);
+            // (not `like` itself: a prototype has a shape of its own)
+            let twin = cx.new_object_from(f.like, &six(Local::null())).unwrap();
+            let above: [Local<'_>; 5] = [
+                Local::null(),
+                first.into(),
+                second.into(),
+                heir.into(),
+                twin.into(),
+            ];
+            for proto in above.into_iter().chain(above) {
+                let text = cx.new_string("text").unwrap();
+                let mut values = six(Local::number(0.5));
+                values[2] = text.into();
+                let o = cx.new_object_below(proto, f.like, &values).unwrap();
+                assert!(cx.get_prototype_of(o).unwrap().is_same_bits(&proto));
+                for (j, &k) in f.keys.iter().enumerate().take(N - 1) {
+                    let got = cx.get_own_property(o, k).unwrap().unwrap();
+                    assert!(got.value.unwrap().is_same_bits(&values[j]));
+                    let all = (got.writable, got.enumerable, got.configurable);
+                    assert_eq!(all, (Some(true), Some(true), Some(true)));
+                }
+                let slot = cx.private_get(o, f.slot).unwrap();
+                assert!(slot.is_same_bits(&values[N - 1]));
+                assert!(
+                    cx.field_of(o, f.like, 0).is_none(),
+                    "not the shape of `like`"
+                );
+                let mut fields = [(f.slot, Local::undefined()); N];
+                for (slot, (&k, &v)) in fields.iter_mut().zip(f.keys.iter().zip(&values)) {
+                    *slot = (k, v);
+                }
+                if let Some(proto) = proto.as_object() {
+                    let steps = cx.new_template(proto, &fields);
+                    assert!(cx.field_of(steps, o, 0).is_some(), "the shape of the steps");
+                }
+                let next = cx.new_object_from(o, &values).unwrap();
+                assert!(
+                    cx.field_of(next, o, 0).is_some(),
+                    "a model of the same form"
+                );
+            }
+            assert!(cx.new_object_below(first, f.like, &[]).is_none());
+            assert!(cx.set(f.like, "a", Local::null(), true).unwrap());
+            cx.delete(f.like, "b").unwrap();
+            // The model has one field less now: a copy needs one value less.
+            assert!(
+                cx.new_object_below(first, f.like, &six(Local::null()))
+                    .is_none()
+            );
+            let five = [Local::int32(5); N - 1];
+            let o = cx.new_object_below(first, f.like, &five).unwrap();
+            assert!(cx.get_own_property(o, "b").unwrap().is_none());
+            assert_eq!(cx.get(o, "c").unwrap().as_int32(), Some(5));
+        });
+    }
+
     /// Each change of an object ends its fast form: no read, no write, and the steps still work.
     #[test]
     fn a_changed_object_has_no_fast_field() {
@@ -388,6 +483,13 @@ mod tests {
                 change(cx, f.like);
                 if let Some(o) = cx.new_object_from(f.like, &values) {
                     assert_eq!(cx.get(o, "a").unwrap().as_int32(), Some(3), "{name}");
+                }
+                let proto = cx.new_object();
+                if let Some(o) = cx.new_object_below(proto, f.like, &values) {
+                    assert_eq!(cx.get(o, "a").unwrap().as_int32(), Some(3), "{name}");
+                    assert!(cx.set(o, "z", Local::null(), true).unwrap(), "{name}");
+                    // (a locked object has a fast shape too: no form)
+                    assert!(!matches!(name, "not extensible" | "getter"), "{name}");
                 }
                 let read = cx.field_of(f.like, f.like, 0);
                 assert!(name != "getter" || read.is_none());

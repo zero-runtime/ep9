@@ -5,6 +5,11 @@ crates/ep9_url) and of its speed read (section 10, phase U5c; "The speed read" b
 files: no cargo member (the root `Cargo.toml` lists `tools/url-ref` in `exclude`), never built in
 CI, never shipped.
 
+Since 2026-12-27 the classes of the URL are Rust code (`crates/ep9_rt/src/web/url/class.rs`, `url_params/`,
+`url_pattern/`). Where this file says `lib/url.js` it means the JS form before that day, which is in the
+git history: the reads, and the twins j1-j10 of `url-new.js`, are of that form. The modes loop, canparse, new,
+href and s1-s4 run on both forms.
+
 ```text
 crates/ep9_url/examples/urldiff.rs   the port side: JSON lines in (\uXXXX escapes; tabs, LF, CR
                                      and lone surrogates survive), one answer line out
@@ -474,8 +479,7 @@ never the Mac, never inside a gate window). The read is in "The A-1 read" at the
 The bench global. The cargo feature `url-bench` of ep9_rt (`crates/ep9_rt/Cargo.toml`) adds the
 global `ep9UrlBench` (`crates/ep9_rt/src/web/url/bench.rs`; writable, not enumerable,
 configurable, as `URL`). No shipped build, CI job or script turns the feature on. The default
-build has no such global, and the host object of `lib/url.js` keeps its 10 functions in both
-builds (the tests of `src/web/url/tests.rs`). The 9 modes of `url-new.js`:
+build has no such global. The 9 modes of `url-new.js`:
 
 ```text
  mode  each URL s                                 holds (a step: over the mode before it)

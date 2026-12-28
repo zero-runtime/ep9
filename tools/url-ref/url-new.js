@@ -1,5 +1,7 @@
 // ep9 code (research 38 section 10, aim S-B; phase U5c): the JS workload of the URL speed read.
 // ep9rt and node run it; tools/url-ref/speed.mjs runs it in paired rounds on the VM (never CI).
+// The twins j1-j10 copy the JS form that the class had until 2026-12-27 (crates/ep9_rt/src/web/lib/url.js,
+// only in the git history now); the class is Rust code since (crates/ep9_rt/src/web/url/class.rs).
 //
 //   ep9rt url-new.js <list> <mode> <passes>         node [--jitless] url-new.js <list> <mode> <passes>
 //   ep9rt url-new.js <list> dump                    one line per URL: its href, or "fail"

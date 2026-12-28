@@ -253,7 +253,7 @@ pub(super) fn host_stream_more<'s>(
 // ---- node:url ------------------------------------------------------------------------------------
 
 /// The places of the record that is the data of `Url` and of the functions of [`OLDER`]: `K`, the
-/// record of `web/lib/url.js`, the class `Url`, then `Url` of `lib/url_legacy.js` (it writes the
+/// functions of `web/url/node_url.rs`, the class `Url`, then `Url` of `lib/url_legacy.js` (it writes the
 /// fields) and the functions of that file in the order of [`OLDER`], undefined until it opens.
 const URL_RECORD: usize = 1;
 const URL_CLASS: usize = 2;
@@ -288,7 +288,8 @@ const OLDER_KEYS: [&str; 6] = [
     "fileURLToPathBuffer",
 ];
 
-/// The older half of `node:url`: each key with its value. `record` is the one of `web/lib/url.js`.
+/// The older half of `node:url`: each key with its value. `record` has the functions of
+/// `web/url/node_url.rs`.
 pub(crate) fn older_url<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,

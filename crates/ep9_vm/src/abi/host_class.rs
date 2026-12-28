@@ -73,7 +73,8 @@ impl From<WellKnownSymbol> for HostKey {
 pub trait HostForm {
     /// The result for the receiver `this`, or `None` with nothing changed: then the host function runs
     /// all steps. `a` and `b`: for a getter the closure data and undefined; for a method its first 2
-    /// arguments.
+    /// arguments. A form for no argument gets the closure data in `a` from a call instruction of T0, and
+    /// undefined from T1 code and from a call through a bound function or `call`: there it declines.
     fn answer<'s>(
         cx: &mut Cx<'s>,
         this: Local<'s>,
@@ -570,9 +571,10 @@ impl<'s> Cx<'s> {
                 self.throw_type_error(&format!("Super constructor {text} is not a constructor"))
             );
         }
-        let Some(new_target) = new_target.as_object() else {
+        if !new_target.is_object() {
             return Err(self.throw_type_error("ep9_vm: super() with no new.target"));
-        };
+        }
+        // (`new_target` as a plain `Local`, as the other callers give it: one copy of `construct`)
         self.construct(parent, args, new_target)
     }
 

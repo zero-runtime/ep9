@@ -84,6 +84,11 @@ const OWN_KEY: WellKnownSymbol = WellKnownSymbol::SEARCH;
 pub(crate) enum Own {
     /// The brand check of a URLSearchParams (`web/fetch/mod.rs` puts it there at the bootstrap).
     IsParams,
+    /// The private names that mark a URL, a URLSearchParams and a URLPattern (`web/url.rs` puts them there
+    /// at the bootstrap).
+    UrlBrands,
+    /// The function `fileURLToPath` of `node:url`, from the first load of that module on (`web/url.rs`).
+    FileUrlToPath,
     /// The record behind the functions of the fetch classes (`web/fetch/class.rs`).
     Fetch,
     /// The record of `Ep9.serve` (`serve/ep9.rs`).

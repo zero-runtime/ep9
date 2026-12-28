@@ -1926,6 +1926,8 @@ fn s17_a_sent_response_lets_go_of_its_body() {
 /// one connection, each with about 100 KB of garbage; also 4 of them in one write, which one task can run.
 /// (A GC that is due waits for 512 KB more, so each such task ends before it must run.) The handler makes
 /// no promise: between two jobs a GC can run without this hook (`Heap::quiet_point`).
+/// One GC may run in a request: at a poll of the loop that comes by chance right behind the allocation that
+/// spends the budget (3 of 240 runs with other counts of steps before the first request).
 #[test]
 fn s18_the_gcs_of_a_server_run_between_its_requests() {
     const N: usize = 400;
@@ -1958,7 +1960,10 @@ fn s18_the_gcs_of_a_server_run_between_its_requests() {
         assert_eq!(r.status, 0, "{}", r.out);
         let (all, between) = r.gcs;
         assert!(all >= 3, "{at_once} at once: {all} GCs");
-        assert_eq!(all, between, "{at_once} at once: a GC in a request");
+        assert!(
+            between + 1 >= all,
+            "{at_once} at once: {all} GCs, only {between} of them between two requests"
+        );
     }
 }
 

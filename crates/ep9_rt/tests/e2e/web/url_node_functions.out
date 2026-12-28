@@ -1,0 +1,468 @@
+Url,parse,resolve,resolveObject,format,URL,URLPattern,URLSearchParams,domainToASCII,domainToUnicode,pathToFileURL,fileURLToPath,fileURLToPathBuffer,urlToHttpOptions true true true
+domainToASCII domainToASCII 1 length,name,prototype wec w--
+domainToASCII() TypeError ERR_MISSING_ARGS The "domain" argument must be specified | code:wec,message:w-c undefined | true
+domainToASCII(undefined) 'undefined'
+domainToASCII(null) 'null'
+domainToASCII(1) '0.0.0.1'
+domainToASCII({}) ''
+domainToASCII([]) ''
+domainToASCII(Symbol(s)) TypeError undefined Cannot convert a Symbol value to a string | message:w-c undefined | true
+domainToASCII('file:///a b',{ windows: false }) ''
+domainToASCII(URL {,{ windows: false }) ''
+domainToASCII(URLSearchParams {}) ''
+new domainToASCII [ 'object', true, false ]
+domainToASCII of null 'string'
+domainToUnicode domainToUnicode 1 length,name,prototype wec w--
+domainToUnicode() TypeError ERR_MISSING_ARGS The "domain" argument must be specified | code:wec,message:w-c undefined | true
+domainToUnicode(undefined) 'undefined'
+domainToUnicode(null) 'null'
+domainToUnicode(1) '0.0.0.1'
+domainToUnicode({}) ''
+domainToUnicode([]) ''
+domainToUnicode(Symbol(s)) TypeError undefined Cannot convert a Symbol value to a string | message:w-c undefined | true
+domainToUnicode('file:///a b',{ windows: false }) ''
+domainToUnicode(URL {,{ windows: false }) ''
+domainToUnicode(URLSearchParams {}) ''
+new domainToUnicode [ 'object', true, false ]
+domainToUnicode of null 'string'
+pathToFileURL pathToFileURL 2 length,name,prototype wec w--
+pathToFileURL() TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received undefined | code:wec,message:w-c undefined | true
+pathToFileURL(undefined) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received undefined | code:wec,message:w-c undefined | true
+pathToFileURL(null) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received null | code:wec,message:w-c undefined | true
+pathToFileURL(1) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received type number (1) | code:wec,message:w-c undefined | true
+pathToFileURL({}) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received an instance of Object | code:wec,message:w-c undefined | true
+pathToFileURL([]) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received an instance of Array | code:wec,message:w-c undefined | true
+pathToFileURL(Symbol(s)) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received type symbol (Symbol(s)) | code:wec,message:w-c undefined | true
+pathToFileURL(URL {,{ windows: false }) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received an instance of URL | code:wec,message:w-c undefined | true
+pathToFileURL(URLSearchParams {}) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received an instance of URLSearchParams | code:wec,message:w-c undefined | true
+new pathToFileURL [ 'object', false, true ]
+pathToFileURL of null 'object'
+fileURLToPath fileURLToPath 1 length,name,prototype wec w--
+fileURLToPath() TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received undefined | code:wec,message:w-c undefined | true
+fileURLToPath(undefined) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received undefined | code:wec,message:w-c undefined | true
+fileURLToPath(null) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received null | code:wec,message:w-c undefined | true
+fileURLToPath(1) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received type number (1) | code:wec,message:w-c undefined | true
+fileURLToPath({}) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received an instance of Object | code:wec,message:w-c undefined | true
+fileURLToPath([]) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received an instance of Array | code:wec,message:w-c undefined | true
+fileURLToPath(Symbol(s)) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received type symbol (Symbol(s)) | code:wec,message:w-c undefined | true
+fileURLToPath('file:///a b',{ windows: false }) '/a b'
+fileURLToPath(URL {,{ windows: false }) '/x/y'
+fileURLToPath(URLSearchParams {}) TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received an instance of URLSearchParams | code:wec,message:w-c undefined | true
+new fileURLToPath [ 'object', true, false ]
+fileURLToPath of null 'string'
+urlToHttpOptions urlToHttpOptions 1 length,name,prototype wec w--
+urlToHttpOptions() TypeError ERR_INVALID_ARG_TYPE The "url" argument must be of type object. Received undefined | code:wec,message:w-c undefined | true
+urlToHttpOptions(undefined) TypeError ERR_INVALID_ARG_TYPE The "url" argument must be of type object. Received undefined | code:wec,message:w-c undefined | true
+urlToHttpOptions(null) TypeError ERR_INVALID_ARG_TYPE The "url" argument must be of type object. Received null | code:wec,message:w-c undefined | true
+urlToHttpOptions(1) TypeError ERR_INVALID_ARG_TYPE The "url" argument must be of type object. Received type number (1) | code:wec,message:w-c undefined | true
+urlToHttpOptions({}) [Object: null prototype] {
+  protocol: undefined,
+  hostname: undefined,
+  hash: undefined,
+  search: undefined,
+  pathname: undefined,
+  path: '',
+  href: undefined,
+  port: NaN
+}
+urlToHttpOptions([]) [Object: null prototype] {
+  protocol: undefined,
+  hostname: undefined,
+  hash: undefined,
+  search: undefined,
+  pathname: undefined,
+  path: '',
+  href: undefined,
+  port: NaN
+}
+urlToHttpOptions(Symbol(s)) TypeError ERR_INVALID_ARG_TYPE The "url" argument must be of type object. Received type symbol (Symbol(s)) | code:wec,message:w-c undefined | true
+urlToHttpOptions('file:///a b',{ windows: false }) TypeError ERR_INVALID_ARG_TYPE The "url" argument must be of type object. Received type string ('file:///a b') | code:wec,message:w-c undefined | true
+urlToHttpOptions(URL {,{ windows: false }) [Object: null prototype] {
+  protocol: 'file:',
+  hostname: '',
+  hash: '',
+  search: '',
+  pathname: '/x/y',
+  path: '/x/y',
+  href: 'file:///x/y'
+}
+urlToHttpOptions(URLSearchParams {}) [Object: null prototype] {
+  protocol: undefined,
+  hostname: undefined,
+  hash: undefined,
+  search: undefined,
+  pathname: undefined,
+  path: '',
+  href: undefined,
+  port: NaN
+}
+new urlToHttpOptions [ 'object', false, false ]
+urlToHttpOptions of null 'object'
+'ex.com' 'ex.com'
+'xn--fa-hia.example' 'faß.example'
+'xn--d-iga7r' 'ıíd'
+'' ''
+'' ''
+'' ''
+'[::1]' '[::1]'
+'xn--a' 'xn--a'
+'xn--6qq79v' '你好'
+'1.0.0.2' '1.0.0.2'
+'' ''
+to URL "c:/a b?c#d%e" true file:///c:/a%20b%3Fc%23d%25e
+to URL "\\\\srv\\share\\x" true file://srv/share/x
+to URL "\\\\srv" true TypeError ERR_INVALID_ARG_VALUE The argument 'path' Missing UNC resource path. Received '\\\\srv' | code:wec,message:w-c undefined | true
+to URL "\\\\" true TypeError ERR_INVALID_ARG_VALUE The argument 'path' Missing UNC resource path. Received '\\\\' | code:wec,message:w-c undefined | true
+to URL "\\\\ \\x" true TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec,base:wec '\\x' | true
+to URL "C:\\x\\" true file:///C:/x/
+to URL "c:/y/../z" true file:///c:/z
+to URL "c:/€/\ud800" true file:///c:/%E2%82%AC/%EF%BF%BD
+to URL "c:/a\nb\tc\rd" true file:///c:/a%0Ab%09c%0Dd
+to URL "c:/a\\b" true file:///c:/a/b
+to URL "c:/~[x]^|" true file:///c:/%7E%5Bx%5D%5E%7C
+to path file:///a%20b/c true TypeError ERR_INVALID_FILE_URL_PATH File URL path must be absolute | code:wec,input:wec,message:w-c URL {
+  href: 'file:///a%20b/c',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/a%20b/c',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path of a URL file:///a%20b/c true TypeError ERR_INVALID_FILE_URL_PATH File URL path must be absolute | code:wec,input:wec,message:w-c URL {
+  href: 'file:///a%20b/c',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/a%20b/c',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path file:/// true TypeError ERR_INVALID_FILE_URL_PATH File URL path must be absolute | code:wec,input:wec,message:w-c URL {
+  href: 'file:///',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path of a URL file:/// true TypeError ERR_INVALID_FILE_URL_PATH File URL path must be absolute | code:wec,input:wec,message:w-c URL {
+  href: 'file:///',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path file:///C:/a true 'C:\\a'
+to path of a URL file:///C:/a true 'C:\\a'
+to path file://h/a true '\\\\h\\a'
+to path of a URL file://h/a true '\\\\h\\a'
+to path file:///a%2Fb true TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded \ or / characters | code:wec,input:wec,message:w-c URL {
+  href: 'file:///a%2Fb',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/a%2Fb',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path of a URL file:///a%2Fb true TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded \ or / characters | code:wec,input:wec,message:w-c URL {
+  href: 'file:///a%2Fb',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/a%2Fb',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path file:///a%5cb true TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded \ or / characters | code:wec,input:wec,message:w-c URL {
+  href: 'file:///a%5cb',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/a%5cb',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path of a URL file:///a%5cb true TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded \ or / characters | code:wec,input:wec,message:w-c URL {
+  href: 'file:///a%5cb',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/a%5cb',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path file:///c:/% true URIError undefined URI malformed | message:w-c undefined | true
+to path of a URL file:///c:/% true URIError undefined URI malformed | message:w-c undefined | true
+to path file:///c:/%ff true URIError undefined URI malformed | message:w-c undefined | true
+to path of a URL file:///c:/%ff true URIError undefined URI malformed | message:w-c undefined | true
+to path file:///c:/a?q#h true 'c:\\a'
+to path of a URL file:///c:/a?q#h true 'c:\\a'
+to path http://h/ true TypeError ERR_INVALID_URL_SCHEME The URL must be of scheme file | code:wec,message:w-c undefined | true
+to path of a URL http://h/ true TypeError ERR_INVALID_URL_SCHEME The URL must be of scheme file | code:wec,message:w-c undefined | true
+to path nope true TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec 'nope' | true
+to path of a URL nope true TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec 'nope' | true
+to path file:///c|/x true 'c:\\x'
+to path of a URL file:///c|/x true 'c:\\x'
+to path file:///c:/%E2%82%AC true 'c:\\€'
+to path of a URL file:///c:/%E2%82%AC true 'c:\\€'
+to URL "/a b?c#d%e" false file:///a%20b%3Fc%23d%25e
+to URL "/€/\ud800" false file:///%E2%82%AC/%EF%BF%BD
+to URL "/a\nb\tc\rd" false file:///a%0Ab%09c%0Dd
+to URL "/a\\b" false file:///a%5Cb
+to URL "/~[x]^|" false file:///%7E%5Bx%5D%5E%7C
+to path file:///a%20b/c false '/a b/c'
+to path of a URL file:///a%20b/c false '/a b/c'
+to path file:/// false '/'
+to path of a URL file:/// false '/'
+to path file:///C:/a false '/C:/a'
+to path of a URL file:///C:/a false '/C:/a'
+to path file://h/a false TypeError ERR_INVALID_FILE_URL_HOST File URL host must be "localhost" or empty on <platform> | message:w-c,code:wec undefined | true
+to path of a URL file://h/a false TypeError ERR_INVALID_FILE_URL_HOST File URL host must be "localhost" or empty on <platform> | message:w-c,code:wec undefined | true
+to path file:///a%2Fb false TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded / characters | code:wec,input:wec,message:w-c URL {
+  href: 'file:///a%2Fb',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/a%2Fb',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path of a URL file:///a%2Fb false TypeError ERR_INVALID_FILE_URL_PATH File URL path must not include encoded / characters | code:wec,input:wec,message:w-c URL {
+  href: 'file:///a%2Fb',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/a%2Fb',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+} | true
+to path file:///a%5cb false '/a\\b'
+to path of a URL file:///a%5cb false '/a\\b'
+to path file:///c:/% false URIError undefined URI malformed | message:w-c undefined | true
+to path of a URL file:///c:/% false URIError undefined URI malformed | message:w-c undefined | true
+to path file:///c:/%ff false URIError undefined URI malformed | message:w-c undefined | true
+to path of a URL file:///c:/%ff false URIError undefined URI malformed | message:w-c undefined | true
+to path file:///c:/a?q#h false '/c:/a'
+to path of a URL file:///c:/a?q#h false '/c:/a'
+to path http://h/ false TypeError ERR_INVALID_URL_SCHEME The URL must be of scheme file | code:wec,message:w-c undefined | true
+to path of a URL http://h/ false TypeError ERR_INVALID_URL_SCHEME The URL must be of scheme file | code:wec,message:w-c undefined | true
+to path nope false TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec 'nope' | true
+to path of a URL nope false TypeError ERR_INVALID_URL Invalid URL | message:w-c,code:wec,input:wec 'nope' | true
+to path file:///c|/x false '/c:/x'
+to path of a URL file:///c|/x false '/c:/x'
+to path file:///c:/%E2%82%AC false '/c:/€'
+to path of a URL file:///c:/%E2%82%AC false '/c:/€'
+path of { href: 'x', protocol: 'file:', hostname: '', pathname: '/x' } '/x'
+options of { href: 'x', protocol: 'file:', hostname: '', pathname: '/x' } [Object: null prototype] {
+  href: 'x',
+  protocol: 'file:',
+  hostname: '',
+  pathname: '/x',
+  hash: undefined,
+  search: undefined,
+  path: '/x',
+  port: NaN
+}
+path of {
+  href: 'x',
+  protocol: 'file:',
+  hostname: '',
+  pathname: '/x',
+  auth: null
+} TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received an instance of Object | code:wec,message:w-c undefined | true
+options of {
+  href: 'x',
+  protocol: 'file:',
+  hostname: '',
+  pathname: '/x',
+  auth: null
+} [Object: null prototype] {
+  href: 'x',
+  protocol: 'file:',
+  hostname: '',
+  pathname: '/x',
+  auth: null,
+  hash: undefined,
+  search: undefined,
+  path: '/x',
+  port: NaN
+}
+path of { href: '', protocol: 'file:' } TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received an instance of Object | code:wec,message:w-c undefined | true
+options of { href: '', protocol: 'file:' } [Object: null prototype] {
+  href: '',
+  protocol: 'file:',
+  hostname: undefined,
+  hash: undefined,
+  search: undefined,
+  pathname: undefined,
+  path: '',
+  port: NaN
+}
+path of { href: 'x', protocol: 'http:' } TypeError ERR_INVALID_URL_SCHEME The URL must be of scheme file | code:wec,message:w-c undefined | true
+options of { href: 'x', protocol: 'http:' } [Object: null prototype] {
+  href: 'x',
+  protocol: 'http:',
+  hostname: undefined,
+  hash: undefined,
+  search: undefined,
+  pathname: undefined,
+  path: '',
+  port: NaN
+}
+options of http://u:p@h:81/p?q=1#f [
+  null,
+  [Object: null prototype] {
+    protocol: 'http:',
+    hostname: 'h',
+    hash: '#f',
+    search: '?q=1',
+    pathname: '/p',
+    path: '/p?q=1',
+    href: 'http://u:p@h:81/p?q=1#f',
+    port: 81,
+    auth: 'u:p'
+  }
+]
+options of http://[::1]:3000/ [
+  null,
+  [Object: null prototype] {
+    protocol: 'http:',
+    hostname: '::1',
+    hash: '',
+    search: '',
+    pathname: '/',
+    path: '/',
+    href: 'http://[::1]:3000/',
+    port: 3000
+  }
+]
+options of https://h [
+  null,
+  [Object: null prototype] {
+    protocol: 'https:',
+    hostname: 'h',
+    hash: '',
+    search: '',
+    pathname: '/',
+    path: '/',
+    href: 'https://h/'
+  }
+]
+options of http://a%40b:c%3Ad@h/ [
+  null,
+  [Object: null prototype] {
+    protocol: 'http:',
+    hostname: 'h',
+    hash: '',
+    search: '',
+    pathname: '/',
+    path: '/',
+    href: 'http://a%40b:c%3Ad@h/',
+    auth: 'a@b:c:d'
+  }
+]
+options of mailto:a [
+  null,
+  [Object: null prototype] {
+    protocol: 'mailto:',
+    hostname: '',
+    hash: '',
+    search: '',
+    pathname: 'a',
+    path: 'a',
+    href: 'mailto:a'
+  }
+]
+options of http://h/? [
+  null,
+  [Object: null prototype] {
+    protocol: 'http:',
+    hostname: 'h',
+    hash: '',
+    search: '',
+    pathname: '/',
+    path: '/',
+    href: 'http://h/?'
+  }
+]
+options of http://%zz:x@h/ URIError undefined URI malformed | message:w-c undefined | true
+options with more [Object: null prototype] {
+  extra: 1,
+  path: '/?a',
+  protocol: 'http:',
+  hostname: 'h',
+  hash: '',
+  search: '?a',
+  pathname: '/',
+  href: 'http://h:9/?a',
+  port: 9
+}
+options of a subclass [Object: null prototype] {
+  protocol: 'http:',
+  hostname: 'h',
+  hash: '',
+  search: '',
+  pathname: '/',
+  path: '/',
+  href: 'http://h/',
+  port: 16
+}
+options hostname [ '[abc]' ] [ '[abc]' ]
+options hostname { '0': '[foo', toString: [Function: toString] } { '0': '[foo', toString: [Function: toString] }
+options hostname { '0': '[', toString: [Function: toString] } 'abc'
+options hostname [String: '[abc]'] 'abc'

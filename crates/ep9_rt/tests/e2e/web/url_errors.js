@@ -78,7 +78,7 @@ for (const recv of wrongThis) {
     }
   }
 }
-// (undefined and null are out: V8 names the class in its message, ep9_vm writes #<brand>.)
+// (undefined and null are in url_short_calls.js.)
 for (const v of [1, 'http://a/']) {
   try {
     Object.getOwnPropertyDescriptor(URL.prototype, 'href').get.call(v);

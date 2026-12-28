@@ -6,4 +6,3 @@ accessor searchParamsModified http://a/?x=4#h ?x=4 http://a/?x=4#h "http://a/?x=
 accessor searchParamsModified: parse http://a/?x=5 null
 setter searchParams http://a/?x=6 ?x=6 http://a/?x=6 "http://a/?x=6" 6 1 setter calls 0
 getter searchParams false true http://a/?x=8 setter calls 0
-a write of node's state still reaches Object.prototype: number

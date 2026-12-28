@@ -512,6 +512,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_error_object(&mut self, impl core::conve
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_finalization_registry(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_host_class(&mut self, HostTableFn, impl core::convert::Into<Local<'s>>, core::option::Option<Local<'s, JsFunction>>) -> ep9_value::JsResult<Local<'s, JsFunction>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object(&mut self) -> Local<'s, JsObject>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_below(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>]) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_from(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>]) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_like(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_with_proto(&mut self, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>

@@ -1,6 +1,6 @@
 // URLSearchParams keeps working when user code patches the built-ins that node calls through
-// primordials (map M4 W7 piece P4a USP, owner policy RT-PRIMORDIALS): lib/url.js captures them
-// when it runs at the bootstrap. Each patch here is one that node's own results ignore too
+// primordials (map M4 W7 piece P4a USP, owner policy RT-PRIMORDIALS): the Rust code of ep9 has
+// no such call to patch. Each patch here is one that node's own results ignore too
 // (node calls Array.prototype.slice, String.prototype.indexOf / slice / replaceAll,
 // Array.prototype.push and Function.prototype.call on its values, so they are not here).
 const patches = [
