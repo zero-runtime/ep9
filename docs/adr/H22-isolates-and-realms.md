@@ -37,8 +37,8 @@ Isolate = one heap, one thread at a time; N realms; workers are isolates; only S
 | Fact | Where |
 |---|---|
 | `Isolate` = `Box<Cx>` + `Box<Runtime>`, not `Send` | `crates/ep9_vm/src/isolate.rs:247-258`; `Heap` holds `PhantomData<*mut ()>` (`crates/ep9_heap/src/heap.rs:287-311`) |
-| One heap per isolate, one 64 GiB cage per heap with no code range; one 128 MiB code range per process for JIT code and units of every isolate (`CodeRange::process`, H07-Q6) | `crates/ep9_heap/src/memory.rs:413`; `crates/ep9_platform/src/va.rs:54`, `crates/ep9_platform/src/va.rs:54`, `crates/ep9_platform/src/va.rs:739` |
-| The conservative scan finds only cells of its own cage | `Memory::contains` (`crates/ep9_heap/src/memory.rs:413-415`); `find_cell` (`crates/ep9_heap/src/trace.rs:1011-1012`) |
+| One heap per isolate, one 64 GiB cage per heap with no code range; one 128 MiB code range per process for JIT code and units of every isolate (`CodeRange::process`, H07-Q6) | `crates/ep9_heap/src/memory.rs:422`; `crates/ep9_platform/src/va.rs:54`, `crates/ep9_platform/src/va.rs:54`, `crates/ep9_platform/src/va.rs:739` |
+| The conservative scan finds only cells of its own cage | `Memory::contains` (`crates/ep9_heap/src/memory.rs:422-424`); `find_cell` (`crates/ep9_heap/src/trace.rs:1011-1012`) |
 | Roots and atoms are per isolate (`Shared.roots`) | `crates/ep9_vm/src/runtime.rs:185`, `crates/ep9_vm/src/runtime.rs:203` |
 | N realms per isolate (M0 month 3). A realm is a REALM record (global object, global lexical record, intrinsics list by `IntrinsicId`); the global object holds its record under a VM-internal private name (`Root::RealmKey`). The current realm's values are in the roots; a cross-realm call switches them | `Root` (`crates/ep9_vm/src/runtime.rs:58`); `realm::create`, `realm::switch` (`crates/ep9_vm/src/realm.rs:262`, `crates/ep9_vm/src/realm.rs:295`) |
 | `TerminateHandle` (`Arc<AtomicU32>`, the interrupt word `Runtime::terminate`; bit 0 = terminate) works from any thread | `crates/ep9_vm/src/isolate.rs:162-173`; test `crates/ep9_vm/src/tests/exceptions.rs:408` |

@@ -97,7 +97,7 @@ use crate::layout::{
     LINES_PER_PAGE, Large, MARK_BITS_OFFSET, MAX_LINE_CELL, MAX_SMALL_SIZE, PAGE_CELL_BYTES,
     PAGE_MASK, PAGE_SIZE, Page, VO_BITS_OFFSET, ZAP_WORD, cell_size_for,
 };
-use crate::memory::{Chunk, HeapError, MAX_ADAPTIVE_CACHED_PAGES, MIN_CACHED_FREE_PAGES, Memory};
+use crate::memory::{Chunk, HeapError, IDLE_CACHED_HEADROOM_PAGES, IDLE_CACHED_PAGES, Memory};
 use crate::quiet::{Now, QuietPolicy, Ran};
 use crate::remembered::GenerationalCage;
 use crate::roots::{GlobalHandle, Handles, RootId, RootStrength, Roots, ScratchRoots, WeakHandle};
@@ -380,6 +380,11 @@ pub(crate) unsafe fn fill_undefined(p: *mut u64, words: usize) {
     unsafe { core::slice::from_raw_parts_mut(p, words) }.fill(VALUE_UNDEFINED);
 }
 
+/// Pages swept at most in one [`Heap::trim_idle`] pass so an idle trim with a large unswept queue
+/// never delays timers or I/O past `TRIM_ROOM_MS` (50 ms). If more remain and can still push cached
+/// pages above the idle threshold, the owner polls between passes and calls `trim_idle` again.
+const IDLE_SWEEP_BATCH: usize = 256;
+
 /// The shortest run of free lines that the overflow TLAB takes in a page with old cells (SPARSE-PAGES).
 /// Measured against 4 KiB: less page faults with many arrays of doubles, the same pages in a server.
 const MEDIUM_RUN: usize = 16 << 10;
@@ -656,6 +661,11 @@ pub(crate) struct Inner {
     turn_bytes: usize,
     /// IDLE-TRIM ([`Heap::idle_trim_due`]): `stats.allocated_bytes` at the last GC that trimmed.
     trimmed_at: u64,
+    /// IDLE-TRIM: the last `idle_trim_due` returned true. `trim_idle` uses this to avoid falling
+    /// back to a full GC when a concurrent sweep settled in the meantime and cleared every trim
+    /// reason, while direct callers of `trim_idle` (which never scheduled via `idle_trim_due`)
+    /// still force a collection.
+    idle_due_seen: bool,
 }
 
 /// A part of the TLAB that gets a few cells ([`Heap::room_in_tlab`]). The part with no cell goes back
@@ -810,6 +820,7 @@ impl Heap {
                 turn_start: 0,
                 turn_bytes: 0,
                 trimmed_at: 0,
+                idle_due_seen: false,
             }),
             roots: RefCell::new(Roots::default()),
             handles: RefCell::new(Handles::default()),
@@ -1589,6 +1600,7 @@ impl Heap {
             inner.update_page_cache(req.trim, cache_budget);
             inner.allocated_since_gc = 0;
             inner.turn_start = 0;
+            inner.idle_due_seen = false;
             if req.trim {
                 inner.trimmed_at = inner.stats.allocated_bytes;
             }
@@ -2506,23 +2518,111 @@ impl Inner {
     fn idle_gc_due(&self) -> bool {
         let first = self.s.initial_budget;
         // `major_limit` is twice the live bytes of the last major GC, at least two first budgets.
+        // Cached free pages above 64 MiB can go back with no GC (PAGE-BUDGET), so they must not
+        // tip an idle heap into a full collection.
+        let committed = self
+            .mem
+            .committed_bytes()
+            .saturating_sub(self.mem.lasting_bytes())
+            .saturating_sub(self.idle_releasable_cached());
         self.s.generational
             && self.s.gc_stress == 0
-            && self
-                .mem
-                .committed_bytes()
-                .saturating_sub(self.mem.lasting_bytes())
-                > self.major_limit
+            && committed > self.major_limit
             && self.major_limit <= first.saturating_mul(4)
             && self.old_bytes <= first.saturating_mul(4)
             && self.stats.allocated_bytes - self.trimmed_at >= first as u64
     }
 
-    /// IDLE-TRIM: the ranges of LARGE-KEEP are more than a first budget (8 MiB) above the ones that stay
-    /// ([`Inner::idle_keep`]). So this is true once for each time that the owner works.
+    /// Excess cached free pages above [`IDLE_CACHED_PAGES`] (64 MiB) that an idle release
+    /// ([`Inner::idle_ranges_due`]) will return to the OS with no GC.
+    fn idle_releasable_cached(&self) -> usize {
+        let cached = self.mem.cached_bytes();
+        if cached > Self::idle_cached_limit() {
+            cached - IDLE_CACHED_PAGES * PAGE_SIZE
+        } else {
+            0
+        }
+    }
+
+    /// IDLE-TRIM: the ranges of LARGE-KEEP are more than a first budget above the ones that stay
+    /// ([`Inner::idle_keep`]), or the cached free pages are more than [`IDLE_CACHED_HEADROOM_PAGES`]
+    /// (8 MiB, independent of `initial_budget`) above [`IDLE_CACHED_PAGES`] (64 MiB). So this is
+    /// true once for each time that the owner works.
     fn idle_ranges_due(&self) -> bool {
+        let first = self.s.initial_budget;
         self.s.gc_stress == 0
-            && self.mem.kept_large_bytes() > self.idle_keep() + self.s.initial_budget
+            && (self.mem.kept_large_bytes() > self.idle_keep() + first
+                || self.mem.cached_bytes() > Self::idle_cached_limit())
+    }
+
+    const fn idle_cached_limit() -> usize {
+        (IDLE_CACHED_PAGES + IDLE_CACHED_HEADROOM_PAGES) * PAGE_SIZE
+    }
+
+    /// Files the pages that the sweeper thread has swept so far, and retires the job once the
+    /// sweeper has claimed and finished every page.
+    fn poll_concurrent_sweep(&mut self) {
+        let Some(job) = self.concurrent.0.clone() else {
+            return;
+        };
+        let finished = job.claims.taken() && job.claims.settled();
+        if finished {
+            self.concurrent.0 = None;
+            self.take_job_counts(&job, &mut Vec::new());
+        }
+        self.file_done(&job, false);
+    }
+
+    /// IDLE-TRIM: an unfinished sweep (concurrent sweeper or lazy `sweep_queue`) could still free
+    /// enough small pages into the cache (within `Memory::max_cacheable_bytes`) to pass
+    /// [`Inner::idle_cached_limit`].
+    fn idle_sweep_pending(&self) -> bool {
+        if self.s.gc_stress != 0 {
+            return false;
+        }
+        let unswept = if let Some(job) = &self.concurrent.0 {
+            job.unfiled_pages().min(self.mem.small_pages_count()) * PAGE_SIZE
+        } else {
+            self.sweep_queue.len() * PAGE_SIZE
+        };
+        let reachable = self
+            .mem
+            .cached_bytes()
+            .saturating_add(unswept)
+            .min(self.mem.max_cacheable_bytes());
+        unswept > 0 && reachable > Self::idle_cached_limit()
+    }
+
+    /// Sweeps at most [`IDLE_SWEEP_BATCH`] pages from an unfinished concurrent or lazy sweep so one
+    /// idle trim pass stays bounded (respecting the event loop's timer headroom), then files any
+    /// completed sweeper results.
+    fn sweep_idle_batch(&mut self) {
+        if let Some(job) = self.concurrent.0.clone() {
+            let mut left = IDLE_SWEEP_BATCH;
+            while left > 0 {
+                let Some(i) = job.claims.claim() else {
+                    break;
+                };
+                left -= 1;
+                let idx = job.pages[i] as usize;
+                if self.sweep_page_with::<false>(idx, &mut Vec::new(), &mut 0) == Swept::Recyclable
+                {
+                    self.file_recyclable(idx);
+                }
+            }
+            self.poll_concurrent_sweep();
+            return;
+        }
+        let mut left = IDLE_SWEEP_BATCH;
+        while left > 0 {
+            let Some(idx) = self.sweep_queue.pop() else {
+                break;
+            };
+            left -= 1;
+            if self.sweep_page_with::<false>(idx, &mut Vec::new(), &mut 0) == Swept::Recyclable {
+                self.recyclable.push(idx);
+            }
+        }
     }
 
     /// The bytes of ranges that stay in a wait: two first budgets (16 MiB). An owner that works a little
@@ -2532,7 +2632,7 @@ impl Inner {
     }
 
     /// Updates the small-page free cache cap from the new GC budget and the keep peak from the
-    /// bytes in use (automatic GCs), or trims the cache to [`MIN_CACHED_FREE_PAGES`] (explicit and
+    /// bytes in use (automatic GCs), or trims the cache to its floor of 4 MiB (explicit and
     /// limit/OOM recovery GCs). Runs before this GC's lazy or concurrent sweep frees empty pages
     /// so both cached and incoming pages obey the cap.
     ///
@@ -2546,8 +2646,7 @@ impl Inner {
             return;
         }
         self.mem.update_keep_peak();
-        let cap = (budget / PAGE_SIZE).clamp(MIN_CACHED_FREE_PAGES, MAX_ADAPTIVE_CACHED_PAGES);
-        self.mem.set_max_cached_pages(cap);
+        self.mem.set_max_cached_pages(budget / PAGE_SIZE);
     }
 
     pub(crate) fn finish_sweeping(&mut self) {
@@ -3464,7 +3563,7 @@ pub(crate) fn s1_budget(initial: usize, old_bytes: usize) -> usize {
 #[derive(Clone, Copy, Debug)]
 struct GcReq {
     kind: GcKind,
-    /// Trim the free small-page cache to [`MIN_CACHED_FREE_PAGES`] instead of adapting to `budget`.
+    /// Trim the free small-page cache to its floor of 4 MiB instead of adapting to `budget`.
     trim: bool,
     /// It runs at a quiet point ([`Heap::quiet_point`]).
     quiet: bool,
@@ -4293,21 +4392,58 @@ impl Heap {
     /// IDLE-TRIM: the owner waits for an event and has nothing to run. True if [`Heap::trim_idle`] would
     /// give pages back to the OS now, and not mark much for it: by a full GC (`Inner::idle_gc_due`), or
     /// with no GC, if the ranges that wait for the next large objects (LARGE-KEEP, `memory/kept.rs`) are
-    /// more than a first budget.
+    /// more than a first budget too many, if the free pages that wait for the next budget (PAGE-BUDGET)
+    /// are more than 8 MiB above 64 MiB, or if an unfinished sweep could still push cached free pages
+    /// above that bound (so the owner schedules its idle trim instead of parking indefinitely).
+    ///
+    /// Completed pages of the concurrent sweeper are filed here first (and the job is retired once all
+    /// pages are done), so the answer reflects everything the sweeper has finished so far.
     pub fn idle_trim_due(&self) -> bool {
-        let inner = self.inner.borrow();
-        inner.idle_gc_due() || inner.idle_ranges_due()
+        let mut inner = self.inner.borrow_mut();
+        inner.poll_concurrent_sweep();
+        let due = inner.idle_gc_due() || inner.idle_ranges_due() || inner.idle_sweep_pending();
+        inner.idle_due_seen = due;
+        due
     }
 
     /// Gives memory back for an idle owner ([`Heap::idle_trim_due`]): a major GC that sweeps every page at
     /// once (the lazy sweep would give no page back before the next allocation), or only the ranges of dead
-    /// large objects, if a GC would mark much. A GC point.
+    /// large objects and the free pages, if a GC would mark much or releasing the cache already clears the
+    /// GC condition. Any completed or still-pending sweep pages that could exceed the cached-page bound are
+    /// filed or swept in a bounded batch (`IDLE_SWEEP_BATCH`) before deciding what to release.
+    /// A GC point.
     pub fn trim_idle(&self) {
         let mut inner = self.inner.borrow_mut();
-        if !inner.idle_gc_due() && inner.idle_ranges_due() {
-            let keep = inner.idle_keep();
-            inner.mem.release_kept_down_to(keep);
-            return;
+        let due_seen = core::mem::take(&mut inner.idle_due_seen);
+        inner.poll_concurrent_sweep();
+        let mut did_sweep = false;
+        if inner.idle_sweep_pending() {
+            inner.sweep_idle_batch();
+            did_sweep = true;
+            if inner.idle_ranges_due() {
+                let keep = inner.idle_keep();
+                inner.mem.release_kept_down_to(keep);
+                inner.mem.release_cached_down_to(IDLE_CACHED_PAGES);
+            }
+            if inner.idle_sweep_pending() {
+                return;
+            }
+        }
+        if !inner.idle_gc_due() {
+            if inner.idle_ranges_due() {
+                let keep = inner.idle_keep();
+                inner.mem.release_kept_down_to(keep);
+                inner.mem.release_cached_down_to(IDLE_CACHED_PAGES);
+                return;
+            }
+            if did_sweep || due_seen {
+                return;
+            }
+        } else if inner.mem.cached_bytes() > IDLE_CACHED_PAGES * PAGE_SIZE {
+            inner.mem.release_cached_down_to(IDLE_CACHED_PAGES);
+            if !inner.idle_gc_due() {
+                return;
+            }
         }
         drop(inner);
         self.collect();

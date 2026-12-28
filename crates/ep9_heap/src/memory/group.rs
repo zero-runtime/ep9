@@ -128,6 +128,10 @@ impl Memory {
         }
         #[cfg(not(miri))]
         self.cage.heap().advise_huge(start * PAGE_SIZE, GROUP_BYTES);
+        // (the chunks before the group, if it lies behind the last known one)
+        if self.chunks.len() < start {
+            self.note_bare(self.chunks.len());
+        }
         while self.chunks.len() < start + GROUP {
             self.free.insert(self.chunks.len() as u32);
             self.chunks.push(Chunk::Free { committed: false });
