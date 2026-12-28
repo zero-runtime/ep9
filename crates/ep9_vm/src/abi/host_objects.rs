@@ -38,7 +38,7 @@ use crate::{key, kinds, props, shape, symbol};
 /// The shape of `like` if it is an ordinary object with all its fields in the object and a shape that
 /// other objects can have.
 #[inline]
-fn form_of(like: u64) -> Option<u64> {
+pub(super) fn form_of(like: u64) -> Option<u64> {
     let s = shape::shape_of(like);
     (kinds::cell_kind(like) == kinds::OBJECT.get()
         && shape::flags(s) & (shape::flag::DICTIONARY | shape::flag::UNIQUE) == 0

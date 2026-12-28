@@ -631,10 +631,10 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           tests of test/parallel at v24.22.1 (the same pin), with the requires
           changed to the helpers of tests/e2e/web/usp/; a file comment says no
           row is out.
-          crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
-          stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
-          reference node); the port has no recorded source commit (the file
-          comment names the parts that differ).
+          crates/ep9_rt/src/node/events/ (node:events of ep9_rt, in Rust), from
+          lib/events.js and lib/internal/events/abort_listener.js. Checked
+          against tag v24.22.1 (the e2e reference node); the port has no
+          recorded source commit (events/mod.rs names the parts that differ).
           Map M4 W6 piece P2 EVT, read from the sources in the node v24.22.1
           binary (no recorded source commit; each file comment names the parts
           and the changes): crates/ep9_rt/src/node/event_target/ (in Rust), from
@@ -644,11 +644,6 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           NodeError, SystemError, ErrnoException, UVException and AbortError of
           lib/internal/errors.js, checks of lib/internal/validators.js and the
           steps of lib/internal/error_serdes.js; in
-          lib/events.js the EventTarget links of node's lib/events.js and
-          lib/internal/events/abort_listener.js (once, on, getEventListeners,
-          getMaxListeners, setMaxListeners, addAbortListener),
-          warnMaxListenersExceeded and the FixedQueue of
-          lib/internal/fixed_queue.js (the queues of on); in
           crates/ep9_rt/src/node/lib/process.js, emitWarning and the default
           'warning' listener of lib/internal/process/warning.js.
           crates/ep9_rt/tests/e2e/web/test-*.js: node's tests of

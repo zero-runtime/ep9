@@ -1658,3 +1658,32 @@ embed (not core): pub const CX_LEAVE_SITE: usize
 embed (not core): pub const CX_SITE_REALMS: usize
 abi: impl<'s> Cx<'s> :: pub fn own_is_as(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl Into<Local<'s>>, bool) -> bool
 abi: impl<'s> Cx<'s> :: pub fn have_plain_view_members<const N: usize>(&mut self, [Local<'s>; N]) -> bool
+abi: #[derive(Clone, Copy, Debug)] pub struct Fields<'s> { .. }
+abi: #[derive(Clone, Copy, Debug)] pub struct Puts<'s> { .. }
+abi: #[derive(Debug)] pub struct ReadSite { .. }
+abi: impl ReadSite :: pub const fn new(u8, &'static str) -> ReadSite
+abi: impl<'s> Cx<'s> :: pub fn above(&self, &Puts<'s>, usize) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn array_steps_are_known(&self) -> bool
+abi: impl<'s> Cx<'s> :: pub fn closure_model(&mut self, Local<'s, JsFunction>, Local<'s, JsKey>) -> Option<Local<'s, JsFunction>>
+abi: impl<'s> Cx<'s> :: pub fn field(&self, &Fields<'s>, usize) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn fields_like(&self, Local<'s>, Local<'s, JsObject>) -> Option<Fields<'s>>
+abi: impl<'s> Cx<'s> :: pub fn kept_prop(&self, Local<'s>, Local<'s, JsKey>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn new_closure_like(&mut self, Local<'s, JsFunction>, Local<'s>, Local<'s>) -> JsResult<Local<'s, JsFunction>>
+abi: impl<'s> Cx<'s> :: pub fn new_instance(&mut self, Local<'s>) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn own_prop(&self, Local<'s>, Local<'s, JsKey>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn plan_puts(&mut self, Local<'s>, Local<'s, JsObject>, usize) -> Option<Puts<'s>>
+abi: impl<'s> Cx<'s> :: pub fn read_prop(&mut self, Local<'s>, Local<'s, JsKey>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn read_prop_here(&mut self, Local<'s>, Local<'s, JsKey>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn read_site(&mut self, &'static ReadSite, Local<'s>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn record_item(&self, Local<'s, JsArray>, usize) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn run_puts(&mut self, &Puts<'s>, &[Local<'s>]) -> bool
+abi: impl<'s> Cx<'s> :: pub fn set_field(&mut self, &Fields<'s>, usize, Local<'s>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn stored_prop(&self, Local<'s>, Local<'s, JsKey>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn write_prop(&mut self, Local<'s>, Local<'s, JsKey>, Local<'s>) -> JsResult<()>
+abi: impl<'s> Puts<'s> :: pub fn holder(&self) -> Option<Local<'s, JsObject>>
+path: ep9_vm::Fields = abi::Fields
+path: ep9_vm::Puts = abi::Puts
+path: ep9_vm::ReadSite = abi::ReadSite
+path: ep9_vm::abi::Fields
+path: ep9_vm::abi::Puts
+path: ep9_vm::abi::ReadSite

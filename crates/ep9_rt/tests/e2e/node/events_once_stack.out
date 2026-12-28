@@ -1,0 +1,3 @@
+emit: RangeError Maximum call stack size exceeded
+direct: RangeError Maximum call stack size exceeded
+after: 1

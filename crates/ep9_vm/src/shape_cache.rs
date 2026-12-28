@@ -301,6 +301,27 @@ pub(crate) fn lookup(rt: &Runtime, shape: u64, key: u64, how: Probe) -> Option<F
     miss(rt, e, id, shape, key, how)
 }
 
+/// The answer of [`lookup`] if the cache holds it, with no scan: `Some(None)` says that the objects of the fast
+/// shape `shape` do not have `key`. An entry has an atom or a symbol for its key and a fast shape, so a hit
+/// also tells that `key` and `shape` are these. Not a GC point.
+#[inline(always)]
+pub(crate) fn held(rt: &Runtime, shape: u64, key: u64) -> Option<Option<Found>> {
+    #[cfg(test)]
+    if OFF.with(Cell::get) {
+        return None;
+    }
+    let id = shape as u32;
+    let e = &rt.shape_cache.entries[index(id, key)];
+    if e.key.get() != key || e.shape.get() != id {
+        return None;
+    }
+    let r = e.res.get();
+    let hit = (r != ABSENT).then(|| shape::found_at(shape, r as usize));
+    #[cfg(debug_assertions)]
+    shadow(shape, key, Probe::Bits, hit);
+    Some(hit)
+}
+
 /// A miss: the scan, then the entry for (ShapeId `id`, `key`) holds its answer.
 #[inline]
 fn miss(rt: &Runtime, e: &Entry, id: u32, shape: u64, key: u64, how: Probe) -> Option<Found> {

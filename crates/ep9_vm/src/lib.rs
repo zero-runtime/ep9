@@ -320,3 +320,5 @@ pub fn regexp_code_made(iso: &Isolate) -> Option<u32> {
 pub use abi::{HostForm, HostKey, HostMember, HostTable, HostTableFn};
 // The steps of a host flow (HH-18, `abi/host_flow.rs`).
 pub use abi::HostStep;
+// The fields of an object behind one look at its shape (HH-10, `abi/host_props.rs`).
+pub use abi::{Fields, Puts, ReadSite};

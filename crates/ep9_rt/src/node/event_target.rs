@@ -20,15 +20,14 @@
 //!    fail.rs                    the errors, with the codes of errors/
 //!  K.mods["ep9:message_event"]  lib/message_event.js (a port of undici's MessageEvent, node's
 //!                               global) on the Event class of ep9:event_target
-//!  node:events                  lib/events.js gets `n` = { eventTarget, errors, process,
-//!                               queueMicrotask }
-//!                               (events.once/on/getEventListeners/... with an EventTarget)
+//!  node:events                  events/ (Rust) takes the record of ep9:event_target for an EventTarget
+//!                               (events.once/on/getEventListeners/...)
 //! ```
 //!
 //! The ids `ep9:*` are not module ids: `require` and `import` cannot load them (the built-in
 //! table of `module/builtin.rs` does not have them). CustomEvent and NodeEventTarget are made at the first
 //! read of their members: most programs with an EventTarget need neither. AbortSignal (`abort.rs`) and
-//! MessagePort (`worker_threads/io.rs`) use the record `Data` of `data.rs`; `lib/events.js` and
+//! MessagePort (`worker_threads/io.rs`) use the record `Data` of `data.rs`; `events/` and
 //! `lib/message_event.js` use the members of the records. A listener that throws is an uncaught exception on
 //! the next tick (node's `emitUncaughtException`): the process 'uncaughtException' rule of `turn.rs`.
 #![deny(
@@ -47,7 +46,7 @@ mod listener;
 pub(crate) mod target;
 
 use ep9_vm::{
-    Args, Cx, ErrorKind, HostFn, HostKey, HostTable, IntrinsicId, JsObject, JsResult, Local,
+    Args, Cx, HostFn, HostKey, HostTable, IntrinsicId, JsObject, JsResult, Local,
     PropertyDescriptor, WellKnownSymbol,
 };
 
@@ -265,7 +264,7 @@ fn make_classes<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'
     record_of(cx, d)
 }
 
-/// The members of node's `module.exports`, for the JS files that use them (`lib/events.js`,
+/// The members of node's `module.exports`, for the modules that use them (`events/`,
 /// `lib/message_event.js`, `lib/timers_promises.js`).
 fn record_of<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Local<'s>> {
     let record = cx.new_object_with_proto(Local::null());
@@ -328,22 +327,6 @@ pub(crate) fn data_of<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<D
         Some(d) => Ok(d),
         None => Err(cx.throw_type_error("ep9_rt: the record of the event classes is broken")),
     }
-}
-
-/// The `n` of `lib/events.js`: `eventTarget()` and `errors()` (the records, made at the first
-/// call), `process()` (the warning of a listener leak) and `queueMicrotask(f)` (a VM job, as
-/// node's internal queueMicrotask).
-pub(crate) fn events_host<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-) -> JsResult<Local<'s, JsObject>> {
-    let table: [(&str, u32, HostFn); 4] = [
-        ("eventTarget", 0, host_event_target),
-        ("errors", 0, host_errors),
-        ("process", 0, host_process),
-        ("queueMicrotask", 1, host_queue_microtask),
-    ];
-    object_of(cx, &table, k.into())
 }
 
 /// `record[name]`; a record that is not an object (user code can write `K.mods`) is a
@@ -576,25 +559,6 @@ pub(super) fn host_errors<'s>(
 ) -> JsResult<Local<'s>> {
     let k = k_of(cx, &args)?;
     get(cx, k, ERRORS)
-}
-
-/// `n.queueMicrotask(f)`: a job of the VM queue (as the global `queueMicrotask`, which user
-/// code can replace).
-fn host_queue_microtask<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let f = args.get(0);
-    if !f.is_callable() {
-        return Err(cx.throw_error(
-            ErrorKind::TypeError,
-            "ep9_rt: queueMicrotask needs a function",
-        ));
-    }
-    cx.enqueue_job(f, Local::undefined())?;
-    Ok(Local::undefined())
 }
 
 #[cfg(test)]

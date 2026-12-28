@@ -2233,21 +2233,21 @@ fn shift<'s>(
     Ok(first)
 }
 
-/// Array.prototype.slice ( start, end ) (§23.1.3.28).
-fn slice<'s>(
+#[inline(always)] // Array.prototype.slice ( start, end ) (§23.1.3.28); its two callers are at the end of the file.
+fn slice_steps<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
-    args: Args<'s>,
-    _new_target: Local<'s>,
+    start: Local<'s>,
+    end: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1. Let O be ? ToObject(this value).
     let o = cx.to_object(this)?;
     // 2. Let len be ? LengthOfArrayLike(O).
     let len = length_of_array_like(cx, o)?;
     // 3-5. Let relativeStart be ? ToIntegerOrInfinity(start); k from it.
-    let mut k = relative_index(cx, args.get(0), len, 0)?;
+    let mut k = relative_index(cx, start, len, 0)?;
     // 6-8. If end is undefined, let relativeEnd be len; final from it.
-    let final_ = relative_index(cx, args.get(1), len, len)?;
+    let final_ = relative_index(cx, end, len, len)?;
     // 9. Let count be max(final - k, 0).
     let count = final_.saturating_sub(k);
     // ARRAY-DENSE-COPY: steps 10-14 in one pass, when no step runs JS.
@@ -3696,4 +3696,21 @@ fn sync_close_quietly<'s>(cx: &mut Cx<'s>, iterator: Local<'s, JsObject>) -> JsR
         cx.catch_exception(t)?;
     }
     Ok(())
+}
+
+/// Array.prototype.slice, at the file end: no line above moves.
+fn slice<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _new_target: Local<'s>,
+) -> JsResult<Local<'s>> {
+    slice_steps(cx, this, args.get(0), args.get(1))
+}
+
+/// `list.slice()` with the steps of the builtin, also after a program has replaced the method: for modules of a
+/// host that are written in Rust. Runs JS. GC point.
+#[inline(never)]
+pub fn slice_all<'s>(cx: &mut Cx<'s>, list: Local<'s>) -> JsResult<Local<'s>> {
+    slice_steps(cx, list, Local::undefined(), Local::undefined())
 }

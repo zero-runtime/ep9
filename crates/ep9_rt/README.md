@@ -545,9 +545,9 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
   `package.json`), a file with no extension, and `-e` code run as CommonJS unless the text does
   not compile as CommonJS and compiles as a module; then they run as an ES module. A text that
   compiles as neither gives the error of the module if its first fault is an `import` or an `export`.
-- Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
-  `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
-  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os` and
+- Built-in modules are made at their first use and kept in `K.mods`: `node:process` and the `process`
+  object are embedded JS (`src/node/lib/`) on Rust host functions; `node:events` is Rust (`src/node/events/`,
+  its own section below); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os` and
   `console` are Rust; `node:module` has its own section above; the modules of M4 exit 3 have their own section below. `node:timers` holds the 6 timer globals. Under `import` a built-in module
   has its default export and one named export per property (copies until HH-3). Any other id of
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
@@ -877,6 +877,35 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   forms; long outputs are built as flat strings (node's V8 ropes: a 135M-unit output takes
   node 46 ms and ep9rt release 39 s).
 
+## node:events (lane SR-EVENTS)
+
+- `src/node/events/` is a port of node v24.22.1's `lib/events.js` (MIT: `THIRD-PARTY-LICENSE`) to Rust: the class
+  `EventEmitter`, its static members, the async iterator of `on`. No JS file is left.
+- An emitter has node's own properties, and nothing else holds its state: `_events`, `_eventsCount`, `[shapeMode]`,
+  `_maxListeners`, `[kCapture]`. So a program that reads, replaces or freezes them sees what it sees in node. Each
+  step reads them again after a call into JS.
+- A member that node calls by its public name (`this.on`, `target.removeListener`, `EventEmitter.init`) is read at
+  that step. If it is still the function of the module, its steps run with no call; if not, it is called. The same
+  for the 3 members of the builtins that node reaches in the open: `init.call`, `handler.apply`, `then.call`.
+- The speed is in 4 things of `ep9_vm` (`src/abi/host_props.rs`). Each guard has a test for its way out:
+  - a read and a write of a property that find its place in the shape lookup cache (`Cx::read_prop`, `Cx::write_prop`);
+  - a read site for each read that all calls make (`static INIT: ReadSite`, `Cx::read_site`): the place of the property
+    for the last shape, as an inline cache has it. The numbers 0 to 5 of the 32 sites belong to `emitter.rs`;
+  - all fields of a new emitter in one store of a shape (`Cx::plan_puts`), when no setter, proxy, read-only or true
+    inherited value can tell the difference;
+  - the function that `once` adds, as a copy of a model (`Cx::new_closure_like`).
+- A library function has the text `function on() { [native code] }`. The stack of an error has the line of the called
+  function (`at EventEmitter.on (node:events)`), not the lines of node's helpers (`checkListener`, `_addListener`).
+- Not there: `EventEmitterAsyncResource` (no `node:async_hooks` yet); the second part of the stack of an 'error' event
+  that nobody handles (`Emitted 'error' event at:`).
+- Tests: `tests/e2e/node/events_*.js` (against node, also with collections): `ways_out` (each way out of a short form),
+  `order` (the order of all reads, puts and traps of 122 operations), `replaced` (which replaced builtins are called),
+  `apply`, `statics`, `members`, `own_lists` (lists that a program made, long lists, many names), `given` (the functions
+  that a program gets: a `function` of node has a `prototype` and runs with `new`), `once_stack` (deeply nested
+  `once` wrappers throw a catchable `RangeError`), `worker_end` (a worker ends in the
+  middle of each loop); node's own `test-event-emitter-*.js` and `test-events-*.js` in `tests/e2e/web/`;
+  `crates/ep9_vm/src/abi/host_props/tests.rs`.
+
 ## EventTarget and the events links (map M4 W6, piece P2 EVT)
 
 - `src/node/event_target.rs` and `src/node/event_target/`: node's `lib/internal/event_target.js` in Rust, as
@@ -925,7 +954,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   of node's tests (`test-event-*.js`, `test-events-*.js`, `test-eventtarget*.js` of v26.14.0, on the helpers in
   `tests/e2e/web/lib/`). A program with `// node-flag: --expose-internals` reads node's
   internal modules in node and the same `K.mods` records in ep9rt. `tests/plain/` has
-  `events_on_rings.js` (`events.on` past many rings of node's FixedQueue): a test of
+  `events_on_rings.js` (`events.on` with more waiting events than one ring of node's FixedQueue holds): a test of
   `tests/e2e.rs` runs it in plain mode only (a `--gc-stress` run of it takes too long).
 - Gap (route `node:util`, stage 4): `console.log` of an Event or an EventTarget does not use
   their `util.inspect.custom` method (node/inspect.rs has no custom inspect), so the text

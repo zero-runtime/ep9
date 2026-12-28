@@ -1,0 +1,25 @@
+emit true true true,1,0|true,1,0|true,2 1
+off 1 true
+wrapper true true wrapper
+emit true true true,1,1|true,1,1|true,2 1
+off 1 true
+wrapper true true wrapper
+emit true true true,1,2|true,1,2|true,2 1
+off 1 true
+wrapper true true wrapper
+apply replaced there true apply of there|true,1
+no apply there TypeError undefined true handler.apply is not a function 
+apply again true true,1
+class true false _events,_eventsCount,_maxListeners,own 1 false
+ran
+function form _events,_eventsCount,_maxListeners true true
+no prototype true _events,_eventsCount,_maxListeners
+made there true null
+error TypeError ERR_INVALID_ARG_TYPE true The "listener" argument must be of type function. Received type number (1)
+error there false
+unhandled Error ERR_UNHANDLED_ERROR true Unhandled error. (Error: of there
+arrays true true
+list of there true one 5|two 5 2 true
+promise true false
+captured late false
+the same in a worker true
