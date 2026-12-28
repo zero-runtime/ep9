@@ -543,9 +543,6 @@ fn context_and_elements_stores_fire_the_gc_write_barrier() {
 
 #[test]
 fn form_t_class_construct_hits_cached_allocation_with_exact_t0_facts() {
-    if t1::control_here(Control::Threaded) != Control::Threaded {
-        return;
-    }
     guarded(|| {
         let src = "
             class Boxed { constructor(x) { this.x = x; this.y = x + 1; } }

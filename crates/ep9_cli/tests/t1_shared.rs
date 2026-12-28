@@ -81,7 +81,6 @@ fn ep9(file: &Path, args: &[&str]) -> String {
 
 /// False in a build where each handler keeps a native frame (opt-level 0): 100,000 turns of a loop
 /// then end the run with "ran out of native stack".
-#[cfg(unix)]
 fn handlers_jump() -> bool {
     Command::new(env!("CARGO_BIN_EXE_ep9"))
         .args(["--tier=interpreter", "--dispatch=sibling"])
@@ -92,12 +91,11 @@ fn handlers_jump() -> bool {
         .success()
 }
 
-/// Unix only: Windows runs form N code, where a construct of a function with code records each time
-/// (`t1_ic.rs` of ep9_tier, `same_fact`). The big stack: a sibling call of a debug build can be a
+/// Form T only: in form N a construct of a function with code records each time (`t1_ic.rs` of
+/// ep9_tier, `same_fact`). The big stack: a sibling call of a debug build can be a
 /// real call. A build without optimization keeps a native frame for each instruction, and no stack is
 /// big enough for these programs: the test says so and ends (the CI job `build + test` has the
 /// optimized debug profile and runs it).
-#[cfg(unix)]
 #[test]
 fn forced_t1_writes_the_facts_of_t0() {
     if !handlers_jump() {

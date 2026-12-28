@@ -6,7 +6,7 @@
 //! cargo run -p ep9_tier --release --example t1_round_trip -- arm=t0|r|k kernel=id|drive n=<N> [limit=<s>]
 //!   arm t0     T0 only (no hook)
 //!   arm r      T1 form N (the hook of tests/common/t1.rs, the default dispatch)
-//!   arm k      T1 form T (Control::Threaded, Dispatch::Sibling; refused on Windows: form N there)
+//!   arm k      T1 form T (Control::Threaded, Dispatch::Sibling)
 //!   kernel id     drive(n) calls id(i) n times:  s = (s + id(i)) | 0
 //!   kernel drive  the same loop with no call:    s = (s + i) | 0
 //!   limit      the time guard in seconds (default 600): after it the process exits with 124
@@ -71,9 +71,6 @@ fn main() {
             t1::isolate()
         }
         "k" => {
-            if t1::control_here(Control::Threaded) != Control::Threaded {
-                fail("arm k: this host makes form N, not form T".to_owned());
-            }
             t1::plan(Some(t1::Plan {
                 control: Control::Threaded,
                 ..t1::Plan::default()

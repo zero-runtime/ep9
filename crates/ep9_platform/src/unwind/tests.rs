@@ -169,30 +169,31 @@ fn win64_function_table() {
         end,
         unwind_info,
     };
-    let table = |text_len, pads: &[(u32, u32)]| {
+    let table = |text_len, pads: &[(u32, u32)], leaves: &[(u32, u32)]| {
         let pads: Vec<_> = pads.iter().map(|&(from, to)| from..to).collect();
-        let t = win64::function_table(0, text_len, &info, &pads)?;
+        let leaves: Vec<_> = leaves.iter().map(|&(from, to)| from..to).collect();
+        let t = win64::function_table(0, text_len, &info, &pads, &leaves)?;
         // The same table at another place of its range: each offset moves.
-        let (entries, data) = win64::function_table(0x40, text_len, &info, &pads)?;
+        let (entries, data) = win64::function_table(0x40, text_len, &info, &pads, &leaves)?;
         for (e, at0) in entries.iter().zip(&t.0) {
             let moved = entry(at0.begin + 0x40, at0.end + 0x40, at0.unwind_info + 0x40);
             assert_eq!(*e, moved);
         }
-        if !pads.is_empty() {
+        if !pads.is_empty() || !leaves.is_empty() {
             let first = [entries[0].begin, entries[0].end, entries[0].unwind_info];
             let words = first.iter().flat_map(|w| w.to_le_bytes());
             assert!(data[info.len() + 4..].iter().copied().eq(words));
         }
-        assert_eq!(t.1.len(), win64::data_len(&info, &pads));
+        assert_eq!(t.1.len(), win64::data_len(&info, &pads, &leaves));
         Some(t)
     };
     // 1 prologue: 1 entry, and the data is the info alone.
     assert_eq!(
-        table(61, &[]),
+        table(61, &[], &[]),
         Some((vec![entry(0, 61, 64)], info.to_vec()))
     );
 
-    let (entries, data) = table(100, &[(40, 44), (60, 64)]).expect("a table");
+    let (entries, data) = table(100, &[(40, 44), (60, 64)], &[]).expect("a table");
     assert_eq!(info.len(), 8);
     assert_eq!(
         entries,
@@ -210,15 +211,52 @@ fn win64_function_table() {
     let chained = [0x21, 0, 0, 5,  0, 0, 0, 0,  40, 0, 0, 0,  100, 0, 0, 0];
     assert_eq!(data[8..], chained);
 
+    // A leaf range alone, with cold blocks behind it, and at the end of the text.
+    assert_eq!(
+        table(100, &[], &[(40, 60)]).expect("leaf with tail").0,
+        [entry(0, 40, 100), entry(60, 100, 108)]
+    );
+    assert_eq!(
+        table(100, &[], &[(40, 100)]).expect("leaf at end").0,
+        [entry(0, 40, 100)]
+    );
+    // Pads and a leaf range together (including adjacent pad and leaf, and pads on both sides).
+    assert_eq!(
+        table(100, &[(20, 24)], &[(40, 60)]).expect("pad + leaf").0,
+        [
+            entry(0, 20, 100),
+            entry(20, 24, 100),
+            entry(24, 40, 108),
+            entry(60, 100, 108),
+        ]
+    );
+    assert_eq!(
+        table(100, &[(20, 24), (70, 74)], &[(40, 60)])
+            .expect("pad + leaf + pad")
+            .0,
+        [
+            entry(0, 20, 100),
+            entry(20, 24, 100),
+            entry(24, 40, 108),
+            entry(60, 70, 108),
+            entry(70, 74, 100),
+            entry(74, 100, 108),
+        ]
+    );
+    assert_eq!(
+        table(100, &[(20, 24)], &[(24, 60)]).expect("adjacent").0,
+        [entry(0, 20, 100), entry(20, 24, 100), entry(60, 100, 108)]
+    );
+
     // A pad with the first instruction of the prologue only.
     assert_eq!(
-        table(48, &[(40, 41)]).expect("a table").0,
+        table(48, &[(40, 41)], &[]).expect("a table").0,
         [entry(0, 40, 48), entry(40, 41, 48), entry(41, 48, 56)]
     );
 
     // No empty entry.
     assert_eq!(
-        table(48, &[(40, 44), (44, 48)]).expect("a table").0,
+        table(48, &[(40, 44), (44, 48)], &[]).expect("a table").0,
         [entry(0, 40, 48), entry(40, 44, 48), entry(44, 48, 48)]
     );
 
@@ -233,11 +271,26 @@ fn win64_function_table() {
         &[(20, 24), (8, 12)],
         &[(62, 66)],
     ] {
-        assert_eq!(table(64, pads), None, "{pads:?}");
+        assert_eq!(table(64, pads, &[]), None, "{pads:?}");
+    }
+    // Bad leaf ranges: inside prologue, empty, reversed, overlapping, out of order, leaving text,
+    // or overlapping a pad.
+    for (pads, leaves) in [
+        (&[][..], &[(0, 8)][..]),
+        (&[], &[(2, 8)]),
+        (&[], &[(8, 8)]),
+        (&[], &[(12, 8)]),
+        (&[], &[(8, 16), (12, 20)]),
+        (&[], &[(20, 28), (8, 16)]),
+        (&[], &[(60, 68)]),
+        (&[(20, 24)], &[(22, 30)]),
+        (&[(20, 24)], &[(16, 22)]),
+    ] {
+        assert_eq!(table(64, pads, leaves), None, "{pads:?} {leaves:?}");
     }
     let big = usize::try_from(u32::MAX).expect("64 bits");
     for text_len in [big - 1, big, big + 1] {
-        assert_eq!(table(text_len, &[]), None, "{text_len:#x}");
+        assert_eq!(table(text_len, &[], &[]), None, "{text_len:#x}");
     }
 }
 

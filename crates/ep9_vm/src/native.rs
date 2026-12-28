@@ -700,7 +700,7 @@ pub enum InstallError {
     NotNative,
     /// The code registry refused the range.
     Registry(RegistryError),
-    /// The kind or the target cannot run code of this form (`form_ok`; the T1 CALL car).
+    /// Code of the kind cannot have this form (`form_ok`; the T1 CALL car).
     Form(crate::tier::CodeForm),
 }
 #[cfg(feature = "spike-native")]
@@ -2585,14 +2585,13 @@ unsafe fn construct_run(cx: &mut Cx, fp: *mut u64, pc: *const u8, end: *const u8
 
 /// `Ok` if code of kind `kind` may have the form `form`; else `InstallError::Form(form)`.
 /// Form N: every kind that [`register_code`] takes. Form T: only [`DispatchKind::Baseline`]
-/// (unit code is form N until open item O-2), and not on Windows (no form T there).
+/// (unit code is form N until open item O-2), on every OS: on Windows x64 a text has 1 function-table
+/// entry and up to 2 more for each resume pad, with rbp as its frame register.
 pub(crate) fn form_ok(kind: DispatchKind, form: crate::tier::CodeForm) -> Result<(), InstallError> {
     use crate::tier::CodeForm;
     match form {
         CodeForm::Nested => Ok(()),
-        CodeForm::Threaded if cfg!(windows) || kind != DispatchKind::Baseline => {
-            Err(InstallError::Form(form))
-        }
+        CodeForm::Threaded if kind != DispatchKind::Baseline => Err(InstallError::Form(form)),
         CodeForm::Threaded => Ok(()),
     }
 }
@@ -4164,7 +4163,7 @@ pub(crate) fn count_call_frame(what: CallFrame) {
 
 /// The counts of [`count_call_frame`]: process totals.
 #[cfg(feature = "tier-stats")]
-static CALL_FRAMES: [core::sync::atomic::AtomicU64; 9] =
+pub(crate) static CALL_FRAMES: [core::sync::atomic::AtomicU64; 9] =
     [const { core::sync::atomic::AtomicU64::new(0) }; 9];
 
 /// The counts of entry 23 so far (`tier::call_frame_counts`): zeros without the feature.

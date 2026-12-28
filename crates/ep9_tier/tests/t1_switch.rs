@@ -112,7 +112,7 @@ fn run_with_driver(
     .map_err(|e| e.message)
 }
 
-/// Runs `install_unit` + `driver` across T0, T1 Form N (`Match`), T1 Form T (`Sibling`, unix),
+/// Runs `install_unit` + `driver` across T0, T1 Form N (`Match`), T1 Form T (`Sibling`),
 /// and GC stress, asserting identical results and that `sw` compiled in T1.
 fn assert_smi_switch_matches_t0(
     name: &str,
@@ -126,29 +126,22 @@ fn assert_smi_switch_matches_t0(
     let t0_res = run_with_driver(&mut t0_isolate(), install_unit.clone(), driver);
     assert_eq!(t0_res, Ok(want.to_string()), "{name}: T0");
 
-    let configs: &[(&str, Dispatch, Control, bool)] = if cfg!(unix) {
-        &[
-            ("Form N (Match)", Dispatch::Match, Control::Nested, false),
-            ("Form N (GC)", Dispatch::Match, Control::Nested, true),
-            (
-                "Form T (Sibling)",
-                Dispatch::Sibling,
-                Control::Threaded,
-                false,
-            ),
-            (
-                "Form T (Sibling GC)",
-                Dispatch::Sibling,
-                Control::Threaded,
-                true,
-            ),
-        ]
-    } else {
-        &[
-            ("Form N (Match)", Dispatch::Match, Control::Nested, false),
-            ("Form N (GC)", Dispatch::Match, Control::Nested, true),
-        ]
-    };
+    let configs: &[(&str, Dispatch, Control, bool)] = &[
+        ("Form N (Match)", Dispatch::Match, Control::Nested, false),
+        ("Form N (GC)", Dispatch::Match, Control::Nested, true),
+        (
+            "Form T (Sibling)",
+            Dispatch::Sibling,
+            Control::Threaded,
+            false,
+        ),
+        (
+            "Form T (Sibling GC)",
+            Dispatch::Sibling,
+            Control::Threaded,
+            true,
+        ),
+    ];
 
     for &(label, dispatch, control, gc_stress) in configs {
         plan(Some(Plan {
@@ -339,14 +332,10 @@ fn switch_on_smi_r1_leave_at_each_offset() {
 
     for insn in Instructions::new(&u.functions[1].bytecode) {
         let off = insn.expect("decodes").offset;
-        for (dispatch, control) in if cfg!(unix) {
-            vec![
-                (Dispatch::Match, Control::Nested),
-                (Dispatch::Sibling, Control::Threaded),
-            ]
-        } else {
-            vec![(Dispatch::Match, Control::Nested)]
-        } {
+        for (dispatch, control) in [
+            (Dispatch::Match, Control::Nested),
+            (Dispatch::Sibling, Control::Threaded),
+        ] {
             plan(Some(Plan {
                 only: Some(1),
                 leave_at: Some(off),
@@ -498,19 +487,12 @@ fn switch_on_generator_state_gv7_acc_and_malformed_misses_match_t0() {
             "bad state error: {want_s}"
         );
 
-        let configs: &[(&str, Dispatch, Control, bool)] = if cfg!(unix) {
-            &[
-                ("Form N", Dispatch::Match, Control::Nested, false),
-                ("Form N GC", Dispatch::Match, Control::Nested, true),
-                ("Form T", Dispatch::Sibling, Control::Threaded, false),
-                ("Form T GC", Dispatch::Sibling, Control::Threaded, true),
-            ]
-        } else {
-            &[
-                ("Form N", Dispatch::Match, Control::Nested, false),
-                ("Form N GC", Dispatch::Match, Control::Nested, true),
-            ]
-        };
+        let configs: &[(&str, Dispatch, Control, bool)] = &[
+            ("Form N", Dispatch::Match, Control::Nested, false),
+            ("Form N GC", Dispatch::Match, Control::Nested, true),
+            ("Form T", Dispatch::Sibling, Control::Threaded, false),
+            ("Form T GC", Dispatch::Sibling, Control::Threaded, true),
+        ];
 
         for &(label, dispatch, control, gc_stress) in configs {
             plan(Some(Plan {
@@ -554,14 +536,10 @@ fn switch_on_generator_state_oversized_falls_back_to_step1() {
             .starts_with("ok:777|ok:1777|err:"),
         "{want:?}"
     );
-    for (dispatch, control) in if cfg!(unix) {
-        vec![
-            (Dispatch::Match, Control::Nested),
-            (Dispatch::Sibling, Control::Threaded),
-        ]
-    } else {
-        vec![(Dispatch::Match, Control::Nested)]
-    } {
+    for (dispatch, control) in [
+        (Dispatch::Match, Control::Nested),
+        (Dispatch::Sibling, Control::Threaded),
+    ] {
         plan(Some(Plan {
             only: Some(1),
             control,

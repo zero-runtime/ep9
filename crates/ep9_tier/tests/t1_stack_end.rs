@@ -16,11 +16,10 @@
 //! | `a_call_at_the_end_of_the_stack_stays_in_its_memory` | with all slots of the stack open but the last one, each kind of call ends with a RangeError, and the process lives |
 //! | `one_slot_less_is_a_fault` | with exactly the slots of the call open too: 255, and 1 more for the receiver of a call that the assembly leaves to Rust (`f.apply` with a list of 255: 1 more again); with 1 slot less the process dies at the store, so the program reaches the exact end, and a site that writes 1 slot too many is seen |
 //!
-//! Each run is a child process. Not Windows: the VM refuses form T there (`native::form_ok`). Nothing in a
-//! build with no optimization, which has no threaded dispatch.
+//! Each run is a child process. Nothing in a build with no optimization, which has no threaded dispatch.
 #![cfg(all(
     feature = "jit",
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 
@@ -28,7 +27,6 @@
 #[path = "common/t1.rs"]
 mod t1;
 
-use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Output};
 
 use ep9_baseline::Control;
@@ -36,25 +34,73 @@ use ep9_vm::tier::TierStart;
 use ep9_vm::{Args, Cx, Dispatch, ExecOptions, Isolate, IsolateConfig, JsResult, Local};
 use t1::{Plan, plan, seen, sibling_is_a_tail_call};
 
-/// The slots of the VM stack of a run and the `open` ones past its end: whole pages on each system.
-const TO_THE_FENCE: usize = 8192;
+/// The slots of the VM stack of a run and the `open` ones past its end, about: they end at a page. The
+/// memory is pages of its own on each system. On Windows it is a block of the allocator, which gives a
+/// block of 1 MiB its own pages, but not from their first byte on.
+const TO_THE_FENCE: usize = FILLED + 8192;
 
-/// Takes the access from the page behind the slots of the VM stack of `iso` and `open` more.
-fn fence(iso: &Isolate, open: usize) {
-    let stack = ep9_vm::internals::vm_stack_addresses(iso);
+/// So many of them hold the arguments of the first call: the time of a run hangs on the others.
+const FILLED: usize = if cfg!(windows) { 1 << 17 } else { 0 };
+
+/// An isolate whose VM stack and the `open` slots past its end stop at the end of a page, and the
+/// address of that end.
+fn isolate_to_a_page(open: usize) -> (Isolate, usize) {
     let page = ep9_platform::page_size();
-    let fence = stack.start + 8 * TO_THE_FENCE;
-    assert!(fence.is_multiple_of(page), "the stack begins at a page");
-    assert!(
-        fence < stack.end,
-        "{open} slots: the page belongs to the stack"
+    let mut slots = TO_THE_FENCE;
+    for _ in 0..100 {
+        let config = IsolateConfig {
+            vm_stack_slots: slots - open,
+            builtins: Some(&ep9_builtins::TABLE),
+            dispatch: Dispatch::Sibling,
+            ..IsolateConfig::default()
+        };
+        let exec = ExecOptions::jit().tier_hooks(&t1::HOOKS, TierStart::FirstEntry);
+        let iso = Isolate::new_with(config, exec).expect("an isolate");
+        let stack = ep9_vm::internals::vm_stack_addresses(&iso);
+        let fence = stack.start + 8 * slots;
+        if fence.is_multiple_of(page) {
+            assert!(fence < stack.end, "{open} slots: the page is of the stack");
+            return (iso, fence);
+        }
+        // The next block of this size mostly begins at the same place in its page.
+        slots = TO_THE_FENCE - stack.start % page / 8;
+    }
+    panic!("no VM stack that ends at a page");
+}
+
+/// Takes the access from the page at `fence`, or gives it back.
+///
+/// # Safety
+/// The page is of the memory of a VM stack, behind all slots that hold something.
+unsafe fn set_access(fence: usize, access: bool) {
+    let (at, page) = (
+        core::ptr::with_exposed_provenance_mut(fence),
+        ep9_platform::page_size(),
     );
-    // SAFETY: a whole page of the memory of the stack, which `iso` owns and nothing has used yet.
-    let r = unsafe {
-        let fence = core::ptr::with_exposed_provenance_mut(fence);
-        libc::mprotect(fence, page, libc::PROT_NONE)
+    #[cfg(unix)]
+    let done = {
+        let read_write = libc::PROT_READ | libc::PROT_WRITE;
+        let new = if access { read_write } else { libc::PROT_NONE };
+        // SAFETY: the caller's contract.
+        unsafe { libc::mprotect(at, page, new) == 0 }
     };
-    assert_eq!(r, 0, "the fence");
+    #[cfg(windows)]
+    let done = {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn VirtualProtect(
+                at: *mut core::ffi::c_void,
+                len: usize,
+                new: u32,
+                old: *mut u32,
+            ) -> i32;
+        }
+        let (read_write, no_access, mut old) = (4, 1, 0);
+        let new = if access { read_write } else { no_access };
+        // SAFETY: the caller's contract; `old` lives for the call.
+        unsafe { VirtualProtect(at, page, new, &mut old) != 0 }
+    };
+    assert!(done, "the access of the fence");
 }
 
 /// The slots past the end of a VM stack.
@@ -121,11 +167,14 @@ fn program(call: &str) -> String {
           return down(n + 1) + 1;
         }}
         function start() {{ return down(0); }}
-        let list = [];
-        for (let k = 0; k < 320; k = k + 1) {{
-          try {{ start(...list); overflows = -1e6; }} catch (e) {{ if (!(e instanceof RangeError)) throw e; }}
-          list[k] = k;
+        const list = [];
+        function starts() {{
+          for (let k = 0; k < 320; k = k + 1) {{
+            try {{ start(...list); overflows = -1e6; }} catch (e) {{ if (!(e instanceof RangeError)) throw e; }}
+            list[k] = k;
+          }}
         }}
+        starts(...new Array({FILLED}).fill(0));
         overflows;"
     )
 }
@@ -155,25 +204,22 @@ fn child_run() {
         skip: Some(1),
         ..Plan::default()
     }));
-    let config = IsolateConfig {
-        vm_stack_slots: TO_THE_FENCE - open,
-        builtins: Some(&ep9_builtins::TABLE),
-        dispatch: Dispatch::Sibling,
-        ..IsolateConfig::default()
-    };
-    let exec = ExecOptions::jit().tier_hooks(&t1::HOOKS, TierStart::FirstEntry);
-    let mut iso = Isolate::new_with(config, exec).expect("an isolate");
-    fence(&iso, open);
+    let (mut iso, fence) = isolate_to_a_page(open);
+    // SAFETY: the page is of the stack of `iso`, and nothing has used it yet.
+    unsafe { set_access(fence, false) };
     iso.register_host_function("host", 0, host);
     let r = iso
         .with_cx(|cx| cx.run_script(unit, "t.js").map(|v| v.as_int32()))
         .map_err(|e| e.message);
+    // The allocator gets its block back with the access that it gave.
+    // SAFETY: as above; the run is over.
+    unsafe { set_access(fence, true) };
     let compiled = seen().iter().filter(|s| s.result.is_ok()).count();
     println!("child: {name}, {open} slots: {r:?}, {compiled} functions with T1 code");
     // The call at the last level of each `start` has no room for its frame.
     assert!(matches!(r, Ok(Some(n)) if n >= 300), "{r:?}");
-    // The script, `start`, `down`, and the callee if it is one of T1.
-    assert!(compiled >= 3, "{compiled}");
+    // The script, `starts`, `start`, `down`, and the callee if it is one of T1.
+    assert!(compiled >= 4, "{compiled}");
 }
 
 fn child(kind: usize, open: usize) -> Output {
@@ -215,9 +261,15 @@ fn one_slot_less_is_a_fault() {
     for (kind, (name, _, slots)) in KINDS.into_iter().enumerate() {
         passes(kind, slots);
         let out = child(kind, slots - 1);
-        let signal = out.status.signal();
+        #[cfg(unix)]
+        let fault = {
+            let signal = std::os::unix::process::ExitStatusExt::signal(&out.status);
+            signal == Some(libc::SIGSEGV) || signal == Some(libc::SIGBUS)
+        };
+        #[cfg(windows)]
+        let fault = out.status.code() == Some(0xC000_0005_u32 as i32);
         assert!(
-            signal == Some(libc::SIGSEGV) || signal == Some(libc::SIGBUS),
+            fault,
             "{name}, {} slots: {:?} {}",
             slots - 1,
             out.status,

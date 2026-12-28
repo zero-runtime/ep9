@@ -1,7 +1,7 @@
 //! T1 S6 code runs: the inline int32 paths and the inline named load. The hook of `common/t1.rs` translates each function
 //! at its offer under `TierStart::FirstEntry`, and the next calls of the function enter the code.
 //! Each script runs in 2 arms against T0: form N with the default dispatch, and form T with
-//! `Dispatch::Sibling` (Windows: the hook makes form N there).
+//! `Dispatch::Sibling`.
 //!
 //! | Test | It shows |
 //! |---|---|
@@ -39,7 +39,7 @@ mod t1;
 
 use ep9_baseline::Control;
 use ep9_vm::{Args, Cx, Dispatch, Feedback, Isolate, JsResult, Local};
-use t1::{Plan, control_here, isolate_of, plan, seen};
+use t1::{Plan, isolate_of, plan, seen};
 
 /// Runs `f` on a thread with a 512 MiB stack; fails the test if it has no result after `secs`
 /// seconds (the queue has no job time limit). A hung thread ends with the test process. A panic
@@ -382,7 +382,7 @@ fn the_inline_int32_op_is_what_runs() {
                 };
                 let same = format!("{real},{real},{real}");
                 assert_eq!(go(Plan::default()), Ok(same), "{what}");
-                let first = if control_here(control) == Control::Threaded {
+                let first = if control == Control::Threaded {
                     changed
                 } else {
                     real
@@ -726,7 +726,7 @@ fn same_fact(control: Control, allow_nested_construct_count: bool, g: &str, w: &
     if g == w {
         return true;
     }
-    if !allow_nested_construct_count || control_here(control) != Control::Nested {
+    if !allow_nested_construct_count || control != Control::Nested {
         return false;
     }
     const HEAD: &str = " Call(CallFacts { count: ";
@@ -2153,7 +2153,7 @@ fn head_3_facts_are_the_t0_facts() {
     guarded(|| {
         facts_are_the_t0_facts(|| {
             let mut runs = head_3_runs();
-            runs.retain(|((control, _), _)| control_here(*control) == Control::Threaded);
+            runs.retain(|((control, _), _)| *control == Control::Threaded);
             runs
         });
     });

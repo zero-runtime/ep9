@@ -293,8 +293,7 @@ pub enum UnwindRow {
         size: u32,
     },
     /// Win64 only: `reg` is the frame register from `at` on, and `reg - off` is the stack pointer
-    /// of this place (a prologue code). So the codes before this row hold wherever the stack
-    /// pointer is later, also in a shared routine. Form T only ([`Ops::enter_record_t`]).
+    /// of this place (a prologue code). Form T only ([`Ops::enter_record_t`]).
     Frame {
         /// The end offset of the instruction that sets the register.
         at: u32,
@@ -311,6 +310,16 @@ pub enum UnwindRow {
         /// The offset of P.
         at: u32,
         /// The end offset of its last instruction.
+        end: u32,
+    },
+    /// Win64 only: leaf routines from `at` to `end`, entered by [`Ops::near_call`] with a return
+    /// address on the native stack and exiting by [`Ops::near_ret`] with no frame of their own.
+    /// Excluded from the enclosing function's `RUNTIME_FUNCTION` table so the Win64 leaf rule pops
+    /// the return address back into the enclosing function before unwinding its frame.
+    Leaf {
+        /// The start offset of the leaf routines.
+        at: u32,
+        /// The end offset of the leaf routines.
         end: u32,
     },
 }

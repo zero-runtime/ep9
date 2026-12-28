@@ -39,7 +39,7 @@
 # | `t1` | sampled T1, form T, in the `tier-stress` build: code from the second sample on, so a function changes from T0 to T1 in the middle of a program; hot RegExp programs get machine code | `TIER=baseline DISPATCH=sibling` |
 # | `t1-force` | each function in T1 at its first call, form T; each RegExp program in machine code | `TIER=force DISPATCH=sibling` |
 # | `t1-force-gc` | the same with GC stress | `+ GC_STRESS=16` |
-# | `t1-nested` | the same with form N, the form that T1 has on Windows | `TIER=force DISPATCH=match GC_STRESS=16` |
+# | `t1-nested` | the same with form N, the form of T1 under the match loop | `TIER=force DISPATCH=match GC_STRESS=16` |
 #
 # All modes run a build of infra/fuzz/build-ep9.sh: debug assertions and overflow checks are on. `t1`
 # takes "$EP9-tier-stress" (`build-ep9.sh --tier-stress`), the others "$EP9".

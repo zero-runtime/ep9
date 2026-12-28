@@ -41,8 +41,10 @@
 //!   the hint bits of the pair are set already, or the T0 hit records nothing.
 //! - **No table call, no poll, no frame.** A routine is a leaf: the return address is in the link
 //!   register (aarch64; its caller value is in the native record) or in 1 native stack word
-//!   (x86-64). The unwind rows of the text have the native frame pointer as their base, so they
-//!   hold inside a routine too. So a routine is no GC point, and it needs no site of its own.
+//!   (x86-64). On unix, DWARF CFI has the native frame pointer as its CFA base, so it holds inside
+//!   a routine too; on Windows x64, the routines have an `UnwindRow::Leaf` gap so the leaf rule pops
+//!   their return address before unwinding the enclosing frame. So a routine is no GC point, and it
+//!   needs no site of its own.
 //! - **1 read of the frame.** A routine reads no register and no argument of the frame: a site gives
 //!   it each value in a machine register. Only the function word of the header is the same at every
 //!   site and has no writer in the text, so the routine of a megamorphic site reads the name through it.

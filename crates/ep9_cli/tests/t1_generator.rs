@@ -104,7 +104,7 @@ fn nests() -> bool {
 fn assert_same(name: &str, src: &str, stress: u32) -> String {
     let want = run(Dispatch::DEFAULT, None, 0, src);
     let mut forms = vec![Dispatch::Match];
-    if cfg!(unix) && !nests() {
+    if !nests() {
         forms.push(Dispatch::Sibling);
     }
     for dispatch in forms {

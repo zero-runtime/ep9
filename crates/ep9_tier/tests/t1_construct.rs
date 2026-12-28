@@ -15,7 +15,7 @@
 //! | `the_constructor_after_default_ones_is_sampled` | a construct that passes default constructors samples the constructor that runs, so it can get code; T0, no hook makes code here |
 //! | `form_t_text_constructs_directly` | entry 25 makes nearly each `new` of a program: a class, fields, a derived class, a plain function, 1 in dictionary mode. A count of the VM: only in a build with `--features ep9_vm/tier-stats` |
 //!
-//! Every test body runs on a worker thread with a time guard of 120 s. Windows makes form N.
+//! Every test body runs on a worker thread with a time guard of 120 s.
 #![cfg(all(
     feature = "jit",
     any(unix, windows),
@@ -135,8 +135,8 @@ fn same(src: &str, stress: bool) -> String {
 
 #[test]
 fn the_frames_of_a_construct_are_no_native_call() {
-    // Windows has form N only, and in a plain debug build the T0 handlers are native calls too.
-    if cfg!(windows) || cfg!(debug_assertions) {
+    // In a plain debug build the T0 handlers are native calls too.
+    if cfg!(debug_assertions) {
         return;
     }
     guarded(|| {
@@ -327,8 +327,8 @@ fn the_stack_trace_of_a_constructor() {
 
 #[test]
 fn form_t_text_constructs_directly() {
-    // Windows makes form N, and only a `tier-stats` build counts.
-    if cfg!(windows) || !ep9_vm::tier::STATS {
+    // Only a `tier-stats` build counts.
+    if !ep9_vm::tier::STATS {
         return;
     }
     guarded(|| {

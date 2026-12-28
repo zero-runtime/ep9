@@ -147,36 +147,46 @@ impl UnwindInfoBuilder {
 }
 
 /// The length of the unwind data that [`function_table`] gives.
-pub fn data_len(info: &[u8], pads: &[Range<u32>]) -> usize {
-    info.len() + if pads.is_empty() { 0 } else { CHAINED_LEN }
+pub fn data_len(info: &[u8], pads: &[Range<u32>], leaves: &[Range<u32>]) -> usize {
+    info.len()
+        + if pads.is_empty() && leaves.is_empty() {
+            0
+        } else {
+            CHAINED_LEN
+        }
 }
 
 /// The function table of 1 text of `text_len` bytes at the offset `at` (a multiple of 4) of the table's range,
 /// and the unwind data for the place behind it, at the next multiple of 4. `info` is the UNWIND_INFO of the
 /// prologue at offset 0. A jump from outside enters each of `pads` with the state of the entry, and the codes
 /// of `info` hold at the same distance from its start: it is the prologue again, or a shorter text for which
-/// they say the truth. The table counts from the start of its range, the picture from the text:
+/// they say the truth. Each range in `leaves` holds leaf routines (entered by `call` and exited by `ret` with
+/// no frame of their own) and gets no `RUNTIME_FUNCTION` entry, so the Win64 leaf rule pops the return address
+/// back into the enclosing function before unwinding its frame. The table counts from the start of its range,
+/// the picture from the text:
 ///
 /// ```text
 ///  0 .. P1           info        the prologue, then text with the whole frame
 ///  P1 .. Q1          info        a pad: exact between its instructions too
-///  Q1 .. P2          chained     text with the whole frame: all codes of the first entry
-///  P2 .. Q2          info
-///  Q2 .. text_len    chained
+///  Q1 .. L1          chained     text with the whole frame: all codes of the first entry
+///  L1 .. L2          (none)      leaf routines: Win64 leaf rule pops [RSP] into the enclosing frame
+///  L2 .. text_len    chained     cold blocks with the whole frame
 /// ```
 ///
 /// A chained entry is a part of the first one, so a jump between them is no end of a function for the
-/// unwinder. A jump into a pad would be one: no return address may stand in front of it.
-/// `None` if the pads are not in text order, overlap, leave the text, are empty or longer than the
-/// prologue, or if an offset has no 32 bits.
+/// unwinder. A jump into a pad or a leaf range would be one: no return address may stand in front of it.
+/// `None` if `pads` or `leaves` are not in text order, overlap, leave the text, are empty, a pad is longer
+/// than the prologue, a leaf starts inside the prologue, or an offset has no 32 bits.
 pub fn function_table(
     at: usize,
     text_len: usize,
     info: &[u8],
     pads: &[Range<u32>],
+    leaves: &[Range<u32>],
 ) -> Option<(Vec<RuntimeFunction>, Vec<u8>)> {
     let end = u32::try_from(text_len).ok()?;
     let at = u32::try_from(at).ok()?;
+    let prologue = u32::from(*info.get(1)?);
     let own = at.checked_add(end)?.checked_next_multiple_of(4)?;
     let chained = own.checked_add(u32::try_from(info.len()).ok()?)?;
     let part = |begin: u32, end: u32, unwind_info| RuntimeFunction {
@@ -184,22 +194,59 @@ pub fn function_table(
         end: at + end,
         unwind_info,
     };
-    let first = part(0, pads.first().map_or(end, |p| p.start), own);
-    let mut entries = vec![first];
-    for (i, pad) in pads.iter().enumerate() {
-        let next = pads.get(i + 1).map_or(end, |p| p.start);
-        let prologue = u32::from(*info.get(1)?);
-        let len = pad.end.checked_sub(pad.start)?;
-        if pad.start == 0 || pad.end > next || len == 0 || len > prologue {
+    #[derive(Clone, Copy)]
+    enum Special {
+        Pad,
+        Leaf,
+    }
+    let mut specials = Vec::with_capacity(pads.len() + leaves.len());
+    let (mut pi, mut li) = (0, 0);
+    while pi < pads.len() || li < leaves.len() {
+        let pick_pad = match (pads.get(pi), leaves.get(li)) {
+            (Some(p), Some(l)) => p.start <= l.start,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => unreachable!(),
+        };
+        let (r, kind) = if pick_pad {
+            let p = &pads[pi];
+            pi += 1;
+            (p, Special::Pad)
+        } else {
+            let l = &leaves[li];
+            li += 1;
+            (l, Special::Leaf)
+        };
+        let len = r.end.checked_sub(r.start)?;
+        if r.start == 0 || len == 0 || r.end > end {
             return None;
         }
-        entries.push(part(pad.start, pad.end, own));
-        if pad.end < next {
-            entries.push(part(pad.end, next, chained));
+        match kind {
+            Special::Pad if len > prologue => return None,
+            Special::Leaf if r.start < prologue => return None,
+            _ => {}
+        }
+        if let Some(&(_, prev_end, _)) = specials.last()
+            && r.start < prev_end
+        {
+            return None;
+        }
+        specials.push((r.start, r.end, kind));
+    }
+    let first_end = specials.first().map_or(end, |&(s, _, _)| s);
+    let first = part(0, first_end, own);
+    let mut entries = vec![first];
+    for (i, &(start, stop, kind)) in specials.iter().enumerate() {
+        let next = specials.get(i + 1).map_or(end, |&(s, _, _)| s);
+        if matches!(kind, Special::Pad) {
+            entries.push(part(start, stop, own));
+        }
+        if stop < next {
+            entries.push(part(stop, next, chained));
         }
     }
     let mut data = info.to_vec();
-    if !pads.is_empty() {
+    if !specials.is_empty() {
         // Version 1, no prologue and no code; the frame register as in the parent.
         data.extend_from_slice(&[1 | UNW_FLAG_CHAININFO << 3, 0, 0, *info.get(3)?]);
         for word in [first.begin, first.end, first.unwind_info] {

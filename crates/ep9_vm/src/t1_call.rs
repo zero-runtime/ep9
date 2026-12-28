@@ -369,17 +369,12 @@ macro_rules! push_site {
                 "cmp r8, r11",
                 "jb 4b",
                 #[cfg(feature = "tier-stats")]
-                "push r9
-                 push r10
-                 sub rsp, 8
-                 mov edi, r10d
-                 shr edi, 1
-                 and edi, 1
-                 call {count}
-                 add rsp, 8
-                 pop r10
-                 pop r9
-                 mov eax, {undefined}",
+                "lea r11, [rip + {counts}]
+                 mov edi, {count_direct}
+                 mov ecx, {count_t0}
+                 test r10b, 2
+                 cmovne edi, ecx
+                 lock add qword ptr [r11 + rdi], 1",
                 "mov r11, qword ptr [r9 + {entry}]",
                 "test r10b, 2",
                 "jne 41f",
@@ -481,7 +476,11 @@ macro_rules! push_site {
                 placed = sym $placed,
                 other = sym $other,
                 #[cfg(feature = "tier-stats")]
-                count = sym count_site,
+                counts = sym native::CALL_FRAMES,
+                #[cfg(feature = "tier-stats")]
+                count_direct = const (CallFrame::Direct as usize * size_of::<core::sync::atomic::AtomicU64>()),
+                #[cfg(feature = "tier-stats")]
+                count_t0 = const (CallFrame::T0 as usize * size_of::<core::sync::atomic::AtomicU64>()),
                 $($operands)*
             )
         }
@@ -1237,6 +1236,18 @@ thread_local! {
     pub(crate) static OTHER_CALLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
+/// The pure leaf stubs of this file (no stack move, no SEH record; the Win64 leaf rule holds at
+/// every instruction, including with `tier-stats`): [`call_site`], [`bound_site`] and
+/// [`call_site_realms`].
+#[cfg(all(test, windows))]
+pub(crate) fn leaf_stubs() -> [(&'static str, usize); 3] {
+    [
+        ("call_site", call_site as *const () as usize),
+        ("bound_site", bound_site as *const () as usize),
+        ("call_site_realms", call_site_realms as *const () as usize),
+    ]
+}
+
 /// The functions above that move the native stack: [`placed_site`], [`other_site`], [`leave_site`] and
 /// [`resume_site`].
 #[cfg(all(test, windows))]
@@ -1559,7 +1570,7 @@ site_fns! {
     ///
     /// # Safety
     /// None needed.
-    #[cfg(feature = "tier-stats")]
+    #[cfg(all(feature = "tier-stats", target_arch = "aarch64"))]
     unsafe fn count_site(t0: u32) {
         native::count_call_frame(if t0 != 0 { CallFrame::T0 } else { CallFrame::Direct });
     }

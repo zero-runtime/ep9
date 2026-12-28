@@ -7,7 +7,7 @@
 //! `ep9_tier::exec_options` (`src/t1.rs`), which `ep9 --force-tier=baseline` installs.
 //!
 //! The plan of a thread says which function ids to compile, the control form (form N, or form
-//! T of the CALL car: it runs only under `Dispatch::Sibling`, and Windows keeps form N), and the
+//! T of the CALL car: it runs only under `Dispatch::Sibling`), and the
 //! test controls: the R1 leave offset and a VM layout change (the negative control: code made
 //! with another int32 tag gives another result, so a result shows which tier ran).
 
@@ -60,7 +60,7 @@ pub struct Plan {
     /// The code counts each instruction (`Cx.tier_ops`). The library code does not, and only
     /// code that does not count has a compare that jumps for the `JumpIf` after it.
     pub count: bool,
-    /// The control form of the code (default: form N). Windows makes form N for either.
+    /// The control form of the code (default: form N).
     pub control: Control,
     /// Another number of the sites with an inline path (`IcFacts::sites_max`): the named accesses
     /// after them are the call of the shared routine.
@@ -90,16 +90,6 @@ impl Default for Plan {
             own_sites: None,
             as_sloppy: false,
         }
-    }
-}
-
-/// The control form that the hook makes for `asked`: form N on Windows (the VM refuses form T
-/// there, `native::form_ok`), else `asked`.
-pub fn control_here(asked: Control) -> Control {
-    if cfg!(windows) {
-        Control::Nested
-    } else {
-        asked
     }
 }
 
@@ -460,7 +450,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
     }
     lay.ic.sites_max = plan.sites_max.unwrap_or(lay.ic.sites_max);
     lay.shared.own_sites = plan.own_sites.unwrap_or(lay.shared.own_sites);
-    let control = control_here(plan.control);
+    let control = plan.control;
     let req = CompileRequest {
         bytecode: f.bytecode(),
         handlers: f.handlers(),

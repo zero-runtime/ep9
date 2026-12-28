@@ -18,12 +18,14 @@
 //! | `each_place_of_the_entry_and_of_a_pad_unwinds` | the 8 places between the instructions of the record of the entry seam, and the 2 of each resume pad P |
 //! | `each_call_of_the_text_unwinds` | each table call: its return address and the call itself, in the main text, in the cold blocks and behind a resume pad P |
 //! | `each_place_of_a_leave_unwinds` | the 6 places of the epilogue of each leave |
-//! | `a_shared_routine_unwinds` | the start of the routines (rsp is 8 lower) and a `ret`; with the codes of form N, which have no frame register, the same step gives another address |
+//! | `a_shared_routine_unwinds` | every byte of access and generator shared routines unwinds in 2 steps (leaf pop into body or cold block, then enclosing frame) restoring all nonvolatile registers (`rbp`, `r13` to `r15`, `rsp`, `rip`) in both form T and form N; stripping `UnwindRow::Leaf` breaks `r13` to `r15` |
 #![cfg(all(feature = "jit", windows, target_arch = "x86_64"))]
 
 #[allow(dead_code)]
 #[path = "common/t1.rs"]
 mod t1;
+
+use std::ops::Range;
 
 use ep9_baseline::ops::UnwindRow;
 use ep9_baseline::{CompileRequest, Control, DataReg, TestControls, Translation, translate};
@@ -32,11 +34,14 @@ use ep9_platform::CodeRange;
 use ep9_platform::unwind::{FrameRegisters, unwind_step};
 use ep9_tier::CodeSpace;
 
-/// A program with each kind of access, so that its text has shared routines and cold blocks.
+/// A program with each kind of access and of generator step, so that its text has shared routines,
+/// routines of the generator steps and cold blocks.
 const ACCESS: &str = "var g = 1;
     function get(o, k) { g = g + o.a; try { o.b = o.c + o[k]; } catch (e) { return e; } return o.b * 1.5; }
     function calls(f, o) { let s = 0; for (let i = 0; i < 9; i++) s += f(i) + o.m(i) + new f(i).x; return s; }
-    get({}, 'a'); calls(x => x, {});";
+    function* gen(a, b) { let c = a; for (;;) { c += yield c; yield* b; } }
+    async function wait(a, b) { for (const x of a) b += await x; return b; }
+    get({}, 'a'); calls(x => x, {}); gen(1, []); wait([], 1);";
 
 /// A text in the code space.
 struct Text {
@@ -55,11 +60,19 @@ impl Text {
         };
         self.t.unwind.iter().filter_map(row).collect()
     }
+
+    /// The leaf routine range, if any.
+    fn leaf(&self) -> Option<Range<usize>> {
+        self.t.unwind.iter().find_map(|r| match *r {
+            UnwindRow::Leaf { at, end } => Some(at as usize..end as usize),
+            _ => None,
+        })
+    }
 }
 
-/// The form T text of each function of the run tests, registered in `space`. `plain`: with the
-/// codes of form N.
-fn texts(space: &mut CodeSpace, plain: bool) -> Vec<Text> {
+/// The text of each function of the run tests in `control` form, registered in `space`.
+/// `drop_leaf`: drop `UnwindRow::Leaf` (negative test: what happens without leaf gaps).
+fn texts_for(space: &mut CodeSpace, control: Control, drop_leaf: bool) -> Vec<Text> {
     let mut out = Vec::new();
     for src in t1::SCRIPTS.iter().chain([&ACCESS]) {
         let unit = ep9_frontend::compile_script(src, ep9_frontend::Strictness::Sloppy)
@@ -76,18 +89,18 @@ fn texts(space: &mut CodeSpace, plain: bool) -> Vec<Text> {
                 has_vector: true,
                 debug: false,
                 arch: t1::HOST,
-                control: Control::Threaded,
+                control,
                 data: DataReg::Vector,
                 count: false,
                 layout: t1::layout(),
                 tests: TestControls::default(),
             })
             .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-            if plain {
-                t.unwind.retain(|r| !matches!(r, UnwindRow::Frame { .. }));
+            if drop_leaf {
+                t.unwind.retain(|r| !matches!(r, UnwindRow::Leaf { .. }));
             }
-            // SAFETY: the object gets the text of `t` below. With `plain` 1 row is missing: only
-            // `unwind_step` reads such an info, on a stack of this file.
+            // SAFETY: the object gets the text of `t` below. With `drop_leaf` the leaf gap is
+            // omitted intentionally: only `unwind_step` reads such an info, on a stack of this file.
             let info = unsafe { t1::unwind_spec(&t) };
             let r = space.reserve(t.desc.text.len(), info).expect("room");
             let at = r.addr();
@@ -105,6 +118,11 @@ fn texts(space: &mut CodeSpace, plain: bool) -> Vec<Text> {
         }
     }
     out
+}
+
+/// The form T text of each function of the run tests, registered in `space`.
+fn texts(space: &mut CodeSpace, drop_leaf: bool) -> Vec<Text> {
+    texts_for(space, Control::Threaded, drop_leaf)
 }
 
 fn space() -> CodeSpace {
@@ -196,6 +214,7 @@ fn the_unwind_info_is_the_record_with_rbp_as_its_base() {
     // One table covers the chunk, so its offsets count from the chunk, where the first text begins.
     let chunk = texts[0].at;
     let mut with_a_pad = 0;
+    let mut with_a_leaf = 0;
     for x in &texts {
         let at = (x.at + x.bytes.len()).next_multiple_of(4);
         // SAFETY: the object of the text ends with its unwind info, and `space` is alive.
@@ -209,23 +228,30 @@ fn the_unwind_info_is_the_record_with_rbp_as_its_base() {
             0x05, 0x50, // 5: push rbp
         ];
         assert_eq!(info, want, "{}", x.what);
-        // With a pad P: the info of the parts behind a pad. It names the entry that ends at the first P.
-        let Some(&pad) = x.pads().first() else {
+        // With a pad P or a leaf routine range: the chained info names the entry ending at the
+        // first special range (pad or leaf).
+        let pad = x.pads().first().copied();
+        let leaf = x.leaf().map(|r| r.start);
+        with_a_pad += usize::from(pad.is_some());
+        with_a_leaf += usize::from(leaf.is_some());
+        let Some(first_end) = [pad, leaf].into_iter().flatten().min() else {
             continue;
         };
-        with_a_pad += 1;
-        // SAFETY: as above; the object of a text with a pad has 16 bytes more.
+        // SAFETY: as above; the object of a text with a pad or leaf has 16 bytes more.
         let info = unsafe { ((at + 16) as *const [u32; 4]).read_unaligned() };
         let from = x.at - chunk;
         let want = [
             0x0500_0021,
             from as u32,
-            (from + pad) as u32,
+            (from + first_end) as u32,
             (at - chunk) as u32,
         ];
         assert_eq!(info, want, "{}", x.what);
     }
-    assert!(with_a_pad > 5, "{with_a_pad} texts with a pad");
+    assert!(
+        with_a_pad > 5 && with_a_leaf > 3,
+        "{with_a_pad} pads, {with_a_leaf} leaves"
+    );
 }
 
 #[test]
@@ -337,48 +363,97 @@ fn each_place_of_a_leave_unwinds() {
 fn a_shared_routine_unwinds() {
     let mut space = space();
     let mut stack = Stack::new();
-    let back = 0xca11_0006;
-    // The return address of the `call` of the routine.
-    stack.words[TOP - 6] = back;
     let in_routine = |stack: &Stack, rip| FrameRegisters {
         rsp: stack.at(48),
         ..stack.body(rip)
     };
-    let mut seen = 0;
-    for x in &texts(&mut space, false) {
-        let [start, end] = x.t.share.routines.map(|o| o as usize);
-        if start == end {
-            continue;
+    for control in [Control::Threaded, Control::Nested] {
+        let mut seen = [0; 2];
+        let mut cold_backs = 0;
+        let texts_c = texts_for(&mut space, control, false);
+        let ranges = |x: &Text| [x.t.share.routines, x.t.share.generator_routines];
+        let all = texts_c
+            .iter()
+            .flat_map(|x| ranges(x).into_iter().enumerate().map(move |r| (x, r)));
+        for (x, (kind, range)) in all {
+            let [start, end] = range.map(|o| o as usize);
+            if start == end {
+                continue;
+            }
+            assert_eq!(x.bytes[end - 1], 0xc3, "{}", x.what);
+            let leaf = x.leaf().expect("leaf row for shared routines");
+            assert!(
+                leaf.start <= start && end <= leaf.end,
+                "{}: {start}..{end} outside {leaf:?}",
+                x.what
+            );
+            // Return addresses in both the main body and (when present) the cold blocks after the
+            // leaf routines: both unwind in step 2 with every caller register intact.
+            let body_back =
+                x.t.calls
+                    .iter()
+                    .find(|c| (c.ret as usize) < leaf.start)
+                    .map_or(x.at + 18, |c| x.at + c.ret as usize);
+            let cold_back =
+                x.t.calls
+                    .iter()
+                    .find(|c| (c.ret as usize) >= leaf.end)
+                    .map(|c| x.at + c.ret as usize);
+            let mut backs = vec![body_back];
+            if let Some(cb) = cold_back {
+                backs.push(cb);
+                cold_backs += 1;
+            }
+            for back in backs {
+                // The return address of the `near_call` of the routine.
+                stack.words[TOP - 6] = back;
+                for off in start..end {
+                    let at = in_routine(&stack, x.at + off);
+                    // Step 1 (Win64 leaf rule): pops `back` into the body/cold block, keeping rbp
+                    // and r13-r15 untouched.
+                    let step1 = step(at);
+                    let want1 = FrameRegisters {
+                        rip: back,
+                        rsp: stack.at(40),
+                        ..at
+                    };
+                    assert_eq!(step1, want1, "{control:?} {} step 1 at {off}", x.what);
+                    // Step 2 (enclosing frame): restores ALL caller registers (rip, rsp, rbp,
+                    // r13, r14, r15) identically.
+                    let step2 = step(step1);
+                    assert_eq!(
+                        step2,
+                        stack.caller(),
+                        "{control:?} {} step 2 at {off}",
+                        x.what
+                    );
+                }
+            }
+            seen[kind] += 1;
         }
-        // The record gives rbp and the return address of the text; r13 to r15 are 1 word off, and
-        // no walk needs them.
-        let got = step(in_routine(&stack, x.at + start));
-        let want = stack.caller();
-        assert_eq!(
-            (got.rip, got.rsp, got.rbp),
-            (want.rip, want.rsp, want.rbp),
-            "{}",
-            x.what
+        assert!(
+            seen[0] > 3 && seen[1] > 1 && cold_backs > 3,
+            "{control:?}: {seen:?} texts with routines, {cold_backs} cold backs"
         );
-        // At its `ret` the routine is an own frame with no record.
-        assert_eq!(x.bytes[end - 1], 0xc3, "{}", x.what);
-        let at = in_routine(&stack, x.at + end - 1);
-        let want = FrameRegisters {
-            rip: back,
-            rsp: at.rsp + 8,
-            ..at
-        };
-        assert_eq!(step(at), want, "{}", x.what);
-        seen += 1;
     }
-    assert!(seen > 3, "{seen} texts with routines");
 
-    // Without the frame register the step takes the words 1 lower.
+    // Negative control: without `UnwindRow::Leaf`, the routine sits inside the enclosing
+    // RUNTIME_FUNCTION and reads r13 to r15 one word too low.
+    stack.words[TOP - 6] = 0xca11_0006;
+    let mut bad = 0;
     for x in &texts(&mut space, true) {
         let [start, end] = x.t.share.routines.map(|o| o as usize);
         if start != end {
             let got = step(in_routine(&stack, x.at + start));
-            assert_eq!((got.rip, got.rbp), (CALLER[1], CALLER[2]), "{}", x.what);
+            assert_eq!(
+                (got.r13, got.r14, got.r15),
+                (CALLER[3], CALLER[4], stack.words[TOP - 5]),
+                "{}",
+                x.what
+            );
+            assert_ne!(got, stack.caller(), "{}", x.what);
+            bad += 1;
         }
     }
+    assert!(bad > 3, "{bad}");
 }

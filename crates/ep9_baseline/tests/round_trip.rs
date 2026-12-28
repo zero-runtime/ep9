@@ -31,7 +31,8 @@ fn row_at(r: &UnwindRow) -> u32 {
         | UnwindRow::Push { at, .. }
         | UnwindRow::Alloc { at, .. }
         | UnwindRow::Frame { at, .. }
-        | UnwindRow::Pad { at, .. } => at,
+        | UnwindRow::Pad { at, .. }
+        | UnwindRow::Leaf { at, .. } => at,
     }
 }
 

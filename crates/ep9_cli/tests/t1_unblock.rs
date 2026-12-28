@@ -214,14 +214,12 @@ fn assert_matches_t0(name: &str, src: &str, want: &str, run_sampled: bool, run_g
         if run_gc {
             configs.push(("Form N force GC", Dispatch::Match, FORCE, true));
         }
-        if cfg!(unix) {
-            configs.push(("Form T force", Dispatch::Sibling, FORCE, false));
-            if run_sampled && !sibling_nests {
-                configs.push(("Form T sampled", Dispatch::Sibling, SAMPLED, false));
-            }
-            if run_gc {
-                configs.push(("Form T force GC", Dispatch::Sibling, FORCE, true));
-            }
+        configs.push(("Form T force", Dispatch::Sibling, FORCE, false));
+        if run_sampled && !sibling_nests {
+            configs.push(("Form T sampled", Dispatch::Sibling, SAMPLED, false));
+        }
+        if run_gc {
+            configs.push(("Form T force GC", Dispatch::Sibling, FORCE, true));
         }
 
         for (label, dispatch, flags, gc_stress) in configs {
@@ -611,14 +609,12 @@ fn lda_module_variable_depths_tla_and_tdz() {
             let t0 = run_mod_graph(Dispatch::Match, None, false, entry, mods);
             assert_eq!(t0, Ok(want.to_string()), "{name}: T0");
 
-            let mut configs = vec![
+            let configs = [
                 ("Form N force", Dispatch::Match, FORCE, false),
                 ("Form N GC", Dispatch::Match, FORCE, true),
+                ("Form T force", Dispatch::Sibling, FORCE, false),
+                ("Form T GC", Dispatch::Sibling, FORCE, true),
             ];
-            if cfg!(unix) {
-                configs.push(("Form T force", Dispatch::Sibling, FORCE, false));
-                configs.push(("Form T GC", Dispatch::Sibling, FORCE, true));
-            }
             for (label, dispatch, flags, gc_stress) in configs {
                 let before = report().compiled;
                 let got = run_mod_graph(dispatch, Some(flags), gc_stress, entry, mods);

@@ -71,7 +71,7 @@ use crate::ops::known::Known;
 use crate::ops::{
     Arg, Base, Cc, OpError, OpResult, Ops, R, STUB_CONSTRUCT, STUB_ENTER, STUB_RESUME, UnwindRow,
 };
-use crate::request::{CompileRequest, Control, DataReg, Refusal};
+use crate::request::{Arch, CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, Share, TextClass};
 use block::{Block, Facts};
 use generator::Generators;
@@ -706,12 +706,19 @@ impl<'r, 'a> Emitter<'r, 'a> {
         from = self.text_since(from, TextClass::Other, 0);
         let cold = std::mem::take(&mut self.cold);
         let text = std::mem::take(&mut self.cold_text);
-        let start = self.ops.asm().offset();
+        let leaf_start = self.ops.asm().offset();
         self.routines(&cold)?;
-        self.share.routines = [start, self.ops.asm().offset()];
-        let start = self.ops.asm().offset();
+        self.share.routines = [leaf_start, self.ops.asm().offset()];
+        let gen_start = self.ops.asm().offset();
         self.generator_routines()?;
-        self.share.generator_routines = [start, self.ops.asm().offset()];
+        let leaf_end = self.ops.asm().offset();
+        self.share.generator_routines = [gen_start, leaf_end];
+        if self.req.arch == Arch::X64 && leaf_start < leaf_end {
+            self.unwind.push(UnwindRow::Leaf {
+                at: leaf_start,
+                end: leaf_end,
+            });
+        }
         from = self.text_since(from, TextClass::Other, 2);
         let mut falls = false;
         for (c, class) in cold.into_iter().zip(text) {
