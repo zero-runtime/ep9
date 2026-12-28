@@ -1815,6 +1815,32 @@ pub(crate) fn next_element(rt: &Runtime, o: u64, from: u32, len: u32, most: u32)
     Some(next)
 }
 
+/// [`next_element`] the other way: an index `p` in `0..=to`, where a `[[HasProperty]]` of each index in `p..to`
+/// finds nothing and runs no JS. It is the one after the last element before `to`, own or of the prototype chain, or 0,
+/// or where the search ended. The rules and the bounds are those of [`next_element`]. Not a GC point.
+#[inline(never)]
+pub(crate) fn previous_element(rt: &Runtime, o: u64, to: u32, most: u32) -> Option<u32> {
+    if !crate::call::human_fast_paths(rt) {
+        return None;
+    }
+    let own = !crate::shape::proto_index_keys(rt);
+    let is_end = |p: u64| p == NULL || (p != o && (own || crate::fuse::no_index_key_from(rt, p)));
+    #[cfg(test)]
+    searches::start(most);
+    let (mut after, mut p) = (0, o);
+    while !is_end(p) {
+        #[cfg(test)]
+        searches::object();
+        if !is_searchable(p, most) {
+            return None;
+        }
+        after = previous_own_element(p, after, to, most);
+        p = object::proto_of(p);
+    }
+    crate::call::fast_hit!(41);
+    Some(after)
+}
+
 /// The elements of a dense store that [`next_element`] reads for each index of the run: a `[[Get]]` that
 /// finds nothing costs more than that.
 const HOLES_READ: u32 = 16;
@@ -1877,6 +1903,33 @@ fn is_searchable(o: u64, most: u32) -> bool {
         crate::key::array_index_of(object::own_entry(o, i).0).is_none()
     };
     places <= most && names <= most as usize && (0..names).all(is_name)
+}
+
+/// The index after the last own element of `o` in `from..to`, or `from`, or the start of what it reads: no index from it
+/// up to `to` has an element. `o` [`is_searchable`].
+fn previous_own_element(o: u64, from: u32, to: u32, most: u32) -> u32 {
+    if let Some(d) = crate::elements::dict_of(o) {
+        #[cfg(test)]
+        searches::note(
+            |s, n| s.places = s.places.max(n),
+            crate::elements::dict_buckets(d),
+        );
+        let entries = crate::elements::dict_entries(d);
+        let last = entries.iter().rev().find(|&&(i, _)| i < to);
+        return last.map_or(from, |&(i, _)| from.max(i + 1));
+    }
+    let end = object::dense_end(o).min(to);
+    let read = from.max(end.saturating_sub(most.saturating_mul(HOLES_READ)));
+    let found = (read..end)
+        .rev()
+        .find(|&i| object::element_get(o, i).is_some());
+    let after = found.map_or(read, |i| i + 1);
+    #[cfg(test)]
+    searches::note(
+        |s, n| s.elements = s.elements.max(n),
+        end.saturating_sub(after),
+    );
+    after.max(from)
 }
 
 /// The index of the first own element of `o` in `from..to`, or `to`, or the end of what it reads: no

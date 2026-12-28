@@ -238,6 +238,8 @@ pub(crate) enum At {
     IteratorIterator,
     /// `constructor` of the prototype of a TypedArray type (the last type that was asked for).
     TypedConstructor,
+    /// `@@species` on a TypedArray constructor (usually absent: the last type that was asked for).
+    TypedCtorSpecies,
     /// `%TypedArray%[@@species]`.
     TypedSpecies,
     /// `%TypedArray.prototype%[@@iterator]`.
@@ -256,8 +258,11 @@ pub(crate) enum At {
 }
 
 impl At {
-    const COUNT: usize = 19;
+    const COUNT: usize = 20;
 }
+
+/// Sentinel [`Field::place`] when the key is known absent on the fast shape `shape`.
+const FIELD_ABSENT: u32 = u32::MAX;
 
 /// The field of an own property in the object of one fast shape (0: empty). The shape says
 /// which keys its objects have, where, and with which attributes, so the shape is the whole test.
@@ -1625,6 +1630,20 @@ impl Ready {
             .is_some_and(|k| k.shape.get() == s && k.proto.get() == rt.root(Root::ArrayPrototype))
     }
 
+    /// [`Ready::is_array_shape`], and the shape is found first when none is kept (after a GC): a GC point only then.
+    #[inline(always)]
+    pub(crate) fn is_first_array_shape(&self, rt: &Runtime, s: u64, ek: u8) -> bool {
+        let Some(kept) = self.arrays.get(usize::from(ek)) else {
+            return false;
+        };
+        let proto = rt.root(Root::ArrayPrototype);
+        if kept.shape.get() == 0 {
+            // GC point: `s` lives in a Rust local (CSS).
+            return self.find_array_shape(rt, ek, proto) == s;
+        }
+        kept.shape.get() == s && kept.proto.get() == proto
+    }
+
     #[cold]
     #[inline(never)]
     fn find_array_shape(&self, rt: &Runtime, ek: u8, proto: u64) -> u64 {
@@ -1648,6 +1667,9 @@ impl Ready {
             return self.find_own(rt, at, o, key);
         }
         let place = f.place.get();
+        if place == FIELD_ABSENT {
+            return None;
+        }
         let c = object::cell(o);
         let holder = if place & 1 == 0 {
             c
@@ -1661,16 +1683,25 @@ impl Ready {
     #[inline(never)]
     fn find_own(&self, rt: &Runtime, at: At, o: u64, key: u64) -> Option<(u64, bool)> {
         let s = shape::shape_of(o);
-        if !shape::is_dictionary(s)
-            && let Some(found) = shape_cache::lookup(rt, s, key, Probe::Bits)
-        {
-            let (slots, off) = props::field_place(s, found.index);
-            let accessor = found.details.is_accessor();
+        if !shape::is_dictionary(s) {
             let f = &self.fields[at as usize];
-            f.shape.set(s);
-            f.place
-                .set(((off as u32) << 2) | (u32::from(accessor) << 1) | u32::from(slots));
-            self.used.set(true);
+            match shape_cache::lookup(rt, s, key, Probe::Bits) {
+                Some(found) => {
+                    let (slots, off) = props::field_place(s, found.index);
+                    let accessor = found.details.is_accessor();
+                    f.shape.set(s);
+                    f.place
+                        .set(((off as u32) << 2) | (u32::from(accessor) << 1) | u32::from(slots));
+                    self.used.set(true);
+                    return Some((props::field_get(o, s, found.index), accessor));
+                }
+                None => {
+                    f.shape.set(s);
+                    f.place.set(FIELD_ABSENT);
+                    self.used.set(true);
+                    return None;
+                }
+            }
         }
         props::own_get_with(rt, o, key, Probe::Bits).map(|(v, a)| (v, a & attr::ACCESSOR != 0))
     }

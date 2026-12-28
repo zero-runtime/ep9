@@ -84,10 +84,12 @@ use crate::runtime::{Atom, Root, Runtime};
 use crate::{accessor, call, conv, elements, interp, kinds, props, shape, string, symbol, words};
 
 mod late;
+mod run;
 mod scan;
 mod whole;
 pub use late::LateArray;
 
+pub(crate) use self::run::pair_of;
 pub(crate) use self::whole::{copy_of, copy_plain};
 
 /// The answer of a dense element loop ([`Cx::dense_index_of`], [`Cx::dense_last_index_of`],
@@ -1549,6 +1551,35 @@ impl<'s> Cx<'s> {
         Ok(lower)
     }
 
+    /// [`Cx::dense_reverse`] of an Array in one shot (no poll, no hole that a prototype may fill): true if the whole
+    /// reverse ran, false if nothing changed. Not a GC point; runs no JS.
+    pub fn dense_reverse_all(&mut self, o: impl Into<Local<'s, JsObject>>) -> bool {
+        let (rt, a) = (self.rt(), o.into().bits());
+        if !call::human_fast_paths(rt) || !kinds::is_array(a) {
+            return false;
+        }
+        let len = u64::from(object::array_len(a));
+        let middle = len / 2;
+        if middle == 0 {
+            return true;
+        }
+        if !self.has_units(middle) {
+            return false;
+        }
+        let Some(store) = shift_store(rt, a).filter(|s| u64::from(s.end) == len) else {
+            return false;
+        };
+        if !store.packed && holes_of(rt, a, Want::Bits(NULL), false, len - 1) != Holes::Absent {
+            return false;
+        }
+        for lower in 0..middle as u32 {
+            store.swap(rt, lower, len as u32 - 1 - lower);
+        }
+        call::fast_hit!(32);
+        self.cx.budget -= middle as i64;
+        true
+    }
+
     /// The `length` of `v` if it is an Array: LengthOfArrayLike (§7.3.18) with no property
     /// read, since `length` is an own data property whose value is a Number from 0 to 2^32 - 1.
     /// `None` for any other Value (a proxy too). Not a GC point; runs no JS.
@@ -1602,17 +1633,29 @@ impl<'s> Cx<'s> {
         {
             return false;
         }
-        let ready = ready::of(rt);
-        if ready.own(rt, At::ArrayConstructor, proto, constructor) != Some((ctor, false)) {
-            return false;
-        }
-        let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
-        matches!(
-            ready.own(rt, At::ArraySpecies, ctor, key),
-            Some((pair, true))
-                if ready.builtin(rt, Builtin::ArraySpecies, species) == Some(accessor::getter(pair))
-        )
+        array_species_unchanged(rt, species)
     }
+}
+
+/// The last 2 rules of [`Cx::array_species_is_intrinsic`], which ask nothing of the Array. Not a GC point; runs no JS.
+#[inline(always)]
+fn array_species_unchanged(rt: &Runtime, species: BuiltinId) -> bool {
+    let proto = rt.root(Root::ArrayPrototype);
+    let ctor = builtins::intrinsic(rt, IntrinsicId::Array);
+    if !kinds::is_object(ctor) {
+        return false;
+    }
+    // Atoms and symbols compare by bits (`key::probe`).
+    let (ready, constructor) = (ready::of(rt), rt.atom(Atom::Constructor));
+    if ready.own(rt, At::ArrayConstructor, proto, constructor) != Some((ctor, false)) {
+        return false;
+    }
+    let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
+    matches!(
+        ready.own(rt, At::ArraySpecies, ctor, key),
+        Some((pair, true))
+            if ready.builtin(rt, Builtin::ArraySpecies, species) == Some(accessor::getter(pair))
+    )
 }
 
 /// The Sets of [`Cx::dense_fill`] for the indices `run`, below `last` (where its caller ends): false, with
@@ -2101,7 +2144,9 @@ pub(crate) fn new_array_of(rt: &Runtime, ek: u8, n: u32, words: impl Iterator<It
     if n > 0 {
         let at = |i: u32| elems::DATA + 8 * i as usize;
         // GC point: `s` lives in a Rust local (CSS).
-        let c = rt.alloc(kinds::ELEMENTS, at(n));
+        // SAFETY: the capacity and each of the `n` words are written below, with no GC point (the contract of
+        // `words`).
+        let c = unsafe { rt.alloc_unfilled(kinds::ELEMENTS, at(n)) };
         let put = InitStores::new();
         put.init(c, elems::CAPACITY, int32_bits(n as i32));
         let mut i = 0;
@@ -2307,5 +2352,79 @@ mod tests {
             let room = |a: u64| Store::of(a).expect("a dense Array").capacity();
             assert_eq!(room(a), room(b));
         }
+    }
+
+    /// Public `Cx` ABI guards refuse non-Array objects, `human_fast_paths(false)`, invalid `turn` arguments,
+    /// overflow in `more`, and uninstalled TypedArray intrinsics without UB or panics.
+    #[test]
+    fn public_abi_guards_refuse_invalid_inputs() {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let iso: &mut Isolate = &mut iso;
+        let mut cx = Cx::new(&mut iso.cx);
+        let rt: &Runtime = &iso.rt;
+
+        // `dense_list` on a 24-byte empty OBJECT and a plain object with an int32 first field.
+        let empty = cx.new_object();
+        assert!(matches!(cx.dense_list(empty), Ok(None)));
+        cx.set(empty, "a", Local::int32(5), true).unwrap();
+        assert!(matches!(cx.dense_list(empty), Ok(None)));
+
+        // `dense_list` with `human_fast_paths(false)` returns None.
+        let a = object::new_array(rt, 0);
+        assert!(object::array_set(rt, a, 0, int32_bits(1)));
+        let arr: Local<'_, JsObject> = Local::from_bits(a);
+        cx.set_human_fast_paths(false);
+        assert!(matches!(cx.dense_list(arr), Ok(None)));
+        cx.set_human_fast_paths(true);
+        assert!(cx.dense_list(arr).unwrap().is_some());
+
+        // `dense_run_with` with `turn == true` and non-empty `items`/`tail` returns None instead of panicking.
+        assert!(
+            cx.dense_run_with(arr, 1, &[Local::int32(2)], (0, 0), true)
+                .is_none()
+        );
+        assert!(cx.dense_run_with(arr, 1, &[], (0, 1), true).is_none());
+
+        // `dense_replace_run` with overflowing `more` returns None cleanly.
+        assert!(cx.dense_replace_run(arr, 0, 0, &[], u64::MAX).is_none());
+
+        // `typed_with_plain` and `typed_slice_plain` with uninstalled intrinsics return None cleanly.
+        let obj_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+        let buf = cx
+            .allocate_array_buffer(obj_proto, 4, None)
+            .expect("buffer");
+        let view = cx
+            .new_typed_array(obj_proto, 1, buf, 0, Some(4))
+            .expect("view");
+        assert!(
+            cx.typed_with_plain(
+                view,
+                0,
+                Local::int32(7),
+                IntrinsicId::Uint8ArrayPrototype,
+                16
+            )
+            .is_none()
+        );
+        assert!(
+            cx.typed_slice_plain(
+                view,
+                0,
+                2,
+                IntrinsicId::Uint8Array,
+                IntrinsicId::Uint8ArrayPrototype,
+                BuiltinId::new(1, 0),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "an Array")]
+    fn quiet_element_panics_on_non_array() {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let mut cx = Cx::new(&mut iso.cx);
+        let empty = cx.new_object();
+        let _ = cx.quiet_element(empty, 0);
     }
 }

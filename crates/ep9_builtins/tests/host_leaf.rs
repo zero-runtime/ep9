@@ -155,8 +155,10 @@ fn the_forms_equal_the_builtins() {
         ("obj", include_str!("host_leaf/obj.js")),
         ("pat", include_str!("host_leaf/pat.js")),
         ("prom", include_str!("host_leaf/prom.js")),
+        ("run", include_str!("host_leaf/run.js")),
         ("rx", include_str!("host_leaf/rx.js")),
         ("str", include_str!("host_leaf/str.js")),
+        ("view", include_str!("host_leaf/view.js")),
         ("wide", wide.as_str()),
     ];
     std::thread::scope(|s| {
@@ -962,6 +964,8 @@ fn each_form_of_the_other_functions_takes_its_calls() {
                 "u.slice(0, 1)",
                 "a.splice(1, 1, 7)",
                 "a.splice(1, 1, 7).length",
+                "a.reverse()",
+                "[1, , 3].reverse()",
                 "a.toReversed()",
                 "a.toSpliced(1, 1)",
                 "a.with(0, 5)",
@@ -1018,6 +1022,8 @@ fn each_form_of_the_other_functions_takes_its_calls() {
                 "y.slice(1)",
                 "f.slice(0, 1)",
                 "y.subarray(1, 3)",
+                "y.with(1, 9)",
+                "f.with(-1, 2.5)",
                 "ArrayBuffer.isView(y)",
             ],
         ),
@@ -1166,6 +1172,7 @@ fn each_way_out_of_the_other_functions_takes_no_form() {
             "a.concat(3).length",
         ),
         ("var a = [1, , 3]; Array.prototype[1] = 'p';", "a.slice()"),
+        ("var a = [1, , 3]; Array.prototype[1] = 'p';", "a.reverse()"),
         ("var a = ['a'], t = 'x'.repeat(65);", "a.includes(t)"),
         ("var o = { length: 2, 0: 1, at: [].at };", "o.at(0)"),
         (
@@ -1188,6 +1195,23 @@ fn each_way_out_of_the_other_functions_takes_no_form() {
             "class U extends Uint8Array {} var y = new U(2);",
             "y.slice(1) instanceof U",
         ),
+        (
+            "var y = new Uint8Array(2); Object.defineProperty(Uint8Array, Symbol.species, { value: Uint8Array, configurable: true });",
+            "typeof y.slice(1)",
+        ),
+        (
+            "var y = new Uint8Array(2); Object.defineProperty(Uint8Array, Symbol.species, { value: Uint8Array, configurable: true });",
+            "typeof y.subarray(1)",
+        ),
+        (
+            "var y = new Uint8Array(2); function no(f) { try { return f(); } catch (e) { return e.name; } }",
+            "no(() => y.with(9, 1))",
+        ),
+        (
+            "var y = new Uint8Array(2), o = { valueOf() { return 7; } };",
+            "y.with(0, o)[0]",
+        ),
+        ("var y = new BigInt64Array(2);", "y.with(0, 1n)[0]"),
         (
             throws,
             "no(() => new DataView(new ArrayBuffer(1)).getInt32(0))",

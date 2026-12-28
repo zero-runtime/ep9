@@ -385,3 +385,34 @@ print(new Date(0).setMilliseconds(-1e100), new Date(0).setDate(-1e100), new Date
         lines(&["NaN NaN", "NaN NaN", "NaN NaN NaN", "NaN NaN NaN"])
     );
 }
+
+/// The setters of the date fields keep the date of the last day that one of them made (BUILTIN-3): with 1, 2 and 10
+/// Dates in turn each field is right after each call, and at both ends of the range.
+#[test]
+fn date_setters_with_many_dates_in_turn() {
+    assert_eq!(
+        run(
+            r#"
+var seed = 7; function rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; }
+var sum = 0, wrong = 0; function add(v) { sum = (sum * 31 + (v === v ? v % 1000003 : 5)) % 1000003; }
+for (var count of [1, 2, 10]) { var ds = []; for (var i = 0; i < count; i++) ds.push(new Date(rnd(2 ** 30) * 8000 - 2 ** 42));
+  for (var i = 0; i < 1200; i++) { var d = ds[i % count], n = rnd(80) - 20, was = new Date(d.getTime());
+    switch (i % 6) {
+      case 0: add(d.setUTCDate(n)); break; case 1: add(d.setUTCMonth(n)); break; case 2: add(d.setUTCMonth(n, rnd(40) - 5)); break;
+      case 3: add(d.setUTCFullYear(1900 + rnd(300))); break; case 4: add(d.setUTCFullYear(1900 + rnd(300), n)); break; case 5: add(d.setDate(n)); if (d.getTime() !== new Date(was.getFullYear(), was.getMonth(), n, was.getHours(), was.getMinutes(), was.getSeconds(), was.getMilliseconds()).getTime()) wrong++; add(d.setUTCDate(1)); break; }
+    add(d.getUTCDate()); add(d.getUTCMonth()); add(d.getUTCFullYear()); add(d.getUTCDay()); if (Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()) !== d.getTime()) wrong++; } }
+print(wrong);
+var e = new Date(8.64e15); print(e.setUTCDate(13), e.getTime(), e.setUTCDate(1)); e = new Date(8.64e15); print(e.setUTCDate(12), e.getUTCDate(), e.setUTCFullYear(275760, 8, 14), e.getUTCMonth(), e.setUTCFullYear(2020)); e = new Date(-8.64e15); print(e.setUTCDate(19), e.setUTCDate(19)); e = new Date(0); print(e.setUTCDate(1e300), e.setUTCFullYear(1970), e.setUTCDate(-1e9), e.setUTCDate(4e9), e.setUTCMonth(1e15), e.setUTCMonth(3)); e = new Date(0); print(e.setUTCDate(28), e.getUTCDate(), e.setUTCDate(29), e.getUTCDate(), e.setUTCDate(0), e.getUTCMonth(), e.getUTCDate(), e.setUTCDate(2.9), e.setUTCDate(NaN));
+"#,
+            false
+        ),
+        lines(&[
+            "0",
+            "8640000000000000 8640000000000000 8639998963200000",
+            "8639999913600000 12 NaN NaN 1577836800000",
+            "NaN NaN",
+            "NaN 0 NaN NaN NaN NaN",
+            "2332800000 28 2419200000 29 -86400000 11 31 -2592000000 NaN",
+        ])
+    );
+}

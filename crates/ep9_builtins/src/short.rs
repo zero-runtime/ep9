@@ -62,6 +62,9 @@ pub(crate) fn array_slice<'s>(
     let (o, len) = an_array(cx, this)?;
     let from = index(a, len, 0)?;
     let count = index(b, len, len)?.saturating_sub(from);
+    if let Some(a) = cx.dense_run(o, from, count, array::SPECIES) {
+        return Some(a.value());
+    }
     if !cx.has_units(count) {
         return None;
     }
@@ -109,9 +112,15 @@ pub(crate) fn array_splice<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: &[Local<'
     if !cx.has_units(len - from + items.len() as u64 + count) {
         return None;
     }
-    let gone = cx.dense_slice(o, from, count, array::SPECIES).ok()??;
+    let more = count.saturating_sub(items.len() as u64);
+    let gone = match cx.dense_run(o, from, count, array::SPECIES) {
+        Some(gone) => gone,
+        None => cx.dense_slice(o, from, count, array::SPECIES).ok()??,
+    };
     // (the slice before it changed nothing that JS can see)
-    cx.dense_replace_list(o, from, count, items).ok()??;
+    if cx.dense_replace_run(o, from, count, items, more).is_none() {
+        cx.dense_replace_list(o, from, count, items).ok()??;
+    }
     Some(gone.value())
 }
 
@@ -127,10 +136,22 @@ pub(crate) fn array_to_spliced<'s>(
         return None;
     }
     let tail = (from + count, len - from - count);
-    let items = items.iter().copied();
-    cx.dense_rebuild(o, from, items, tail, false)
+    if let Some(a) = cx.dense_run_with(o, from, items, tail, false) {
+        return Some(a.value());
+    }
+    cx.dense_rebuild(o, from, items.iter().copied(), tail, false)
         .ok()?
         .map(|a| a.value())
+}
+
+/// Array.prototype.reverse ( ) of an Array with no hole that a prototype may fill.
+pub(crate) fn array_reverse<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    _: Local<'s>,
+    _: Local<'s>,
+) -> Answer<'s> {
+    cx.dense_reverse_all(this.as_object()?).then_some(this)
 }
 
 /// Array.prototype.shift ( ) of an Array with no hole.
@@ -143,6 +164,12 @@ pub(crate) fn array_shift<'s>(
     let len = cx.dense_length(this)?;
     if !cx.has_units(len) {
         return None;
+    }
+    if len > 0 {
+        let first = cx.dense_slot(this.as_object()?, 0)??;
+        if cx.dense_replace_run(this, 0, 1, &[], 0).is_some() {
+            return Some(first);
+        }
     }
     match cx.dense_shift(this.as_object()?).ok()?? {
         ep9_vm::DenseShift::Done(first) => Some(first),
@@ -161,6 +188,9 @@ pub(crate) fn array_unshift<'s>(
     if !cx.has_units(len) {
         return None;
     }
+    if let Some(n) = cx.dense_replace_run(o, 0, 0, &[item], 0) {
+        return Some(number(n));
+    }
     cx.dense_replace_one(o, 0, 0, Some(item)).ok()?.map(number)
 }
 
@@ -178,10 +208,12 @@ pub(crate) fn array_from<'s>(
     let Some((o, len)) = an_array(cx, items) else {
         return array_from_walk(cx, items);
     };
-    if !cx.has_units(len) {
+    if !cx.has_units(len) || !cx.iterates_as_made(items) {
         return None;
     }
-    cx.walk(items, &crate::collections::WALK)?;
+    if let Some(a) = cx.dense_list(o).ok()? {
+        return Some(a.value());
+    }
     cx.dense_rebuild(o, len, core::iter::empty(), (0, 0), false)
         .ok()?
         .map(|a| a.value())
@@ -217,6 +249,9 @@ pub(crate) fn array_with<'s>(
         return None;
     }
     let tail = (at + 1, len - at - 1);
+    if let Some(a) = cx.dense_run_with(o, at, &[v], tail, false) {
+        return Some(a.value());
+    }
     cx.dense_rebuild(o, at, core::iter::once(v), tail, false)
         .ok()?
         .map(|a| a.value())
@@ -232,6 +267,9 @@ pub(crate) fn array_to_reversed<'s>(
     let (o, len) = an_array(cx, this)?;
     if !cx.has_units(len) {
         return None;
+    }
+    if let Some(a) = cx.dense_run_with(o, len, &[], (0, 0), true) {
+        return Some(a.value());
     }
     cx.dense_rebuild(o, len, core::iter::empty(), (0, 0), true)
         .ok()?
@@ -404,8 +442,18 @@ pub(crate) fn typed_slice<'s>(
     if count > MOST {
         return None;
     }
-    let made = typed_array::same_type(cx, o, count)?;
-    (count == 0 || cx.typed_move(made, 0, o, from, count)).then(|| made.value())
+    typed_array::slice_plain(cx, o, from, count).map(|a| a.value())
+}
+
+/// %TypedArray%.prototype.with ( index, value ).
+pub(crate) fn typed_with<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    i: Local<'s>,
+    v: Local<'s>,
+) -> Answer<'s> {
+    let i = i.as_int32()?;
+    typed_array::with_plain(cx, this, i, v, MOST).map(|a| a.value())
 }
 
 /// %TypedArray%.prototype.subarray ( start, end ) of a view with a fixed length.
@@ -458,7 +506,11 @@ pub(crate) fn typed_set<'s>(
         return Some(Local::undefined());
     }
     let (source, n) = a_view(cx, source)?;
-    cx.typed_move(this, to, source, 0, n).then(Local::undefined)
+    if n > MOST {
+        return None;
+    }
+    cx.typed_move_short(this, to, source, 0, n)
+        .then(Local::undefined)
 }
 
 /// %TypedArray%.prototype.fill ( value ) with a Number.

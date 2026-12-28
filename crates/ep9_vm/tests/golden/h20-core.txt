@@ -1725,3 +1725,15 @@ path: ep9_vm::WeakId = abi::WeakId
 path: ep9_vm::abi::GlobalId
 path: ep9_vm::abi::HANDLE_STACK_SLOTS
 path: ep9_vm::abi::WeakId
+abi: impl<'s> Cx<'s> :: pub fn dense_list(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn dense_replace_run(&mut self, impl Into<Local<'s>>, u64, u64, &[Local<'s>], u64) -> Option<u64>
+abi: impl<'s> Cx<'s> :: pub fn dense_reverse_all(&mut self, impl Into<Local<'s, JsObject>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn dense_run(&mut self, Local<'s, JsObject>, u64, u64, BuiltinId) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn dense_run_with(&mut self, Local<'s, JsObject>, u64, &[Local<'s>], (u64, u64), bool) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn is_quiet_array(&self, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn iterates_as_made(&self, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn previous_element(&self, impl Into<Local<'s, JsObject>>, u32, u32) -> Option<u32>
+abi: impl<'s> Cx<'s> :: pub fn quiet_element(&self, impl Into<Local<'s, JsObject>>, u64) -> Local<'s>
+abi: impl<'s> Cx<'s> :: pub fn typed_move_short(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>, u64, u64) -> bool
+abi: impl<'s> Cx<'s> :: pub fn typed_slice_plain(&mut self, impl Into<Local<'s>>, u64, u64, IntrinsicId, IntrinsicId, BuiltinId) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn typed_with_plain(&mut self, impl Into<Local<'s>>, i32, Local<'s>, IntrinsicId, u64) -> Option<Local<'s, JsObject>>

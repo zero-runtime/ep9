@@ -97,7 +97,12 @@ thread_local! {
 
 /// The date of the time value `t`.
 fn civil_of(t: f64) -> Civil {
-    let day = ms_of(t).div_euclid(DAY);
+    civil_of_day(ms_of(t).div_euclid(DAY))
+}
+
+/// [`civil`] of the day `day`, or the date that is kept for it.
+#[inline]
+fn civil_of_day(day: i64) -> Civil {
     let (last, c) = LAST.get();
     if last == day {
         return c;
@@ -235,7 +240,8 @@ pub(crate) enum Whole {
 /// in both.
 pub(crate) fn with_fields(t: f64, new: Whole) -> Option<f64> {
     let t = ms_of(t);
-    let (day, time) = (t.div_euclid(DAY), t.rem_euclid(DAY));
+    let day = t.div_euclid(DAY);
+    let time = t - day * DAY;
     let made = match new {
         Whole::Time([hour, min, sec, ms]) => {
             // (each field that stays is cut out of the time, with no division for the others)
@@ -246,9 +252,25 @@ pub(crate) fn with_fields(t: f64, new: Whole) -> Option<f64> {
             day * DAY + hour * 3_600_000 + min * 60_000 + sec * 1_000 + ms
         }
         Whole::Date([year, month, date]) => {
-            let old = civil(day);
-            let (year, month) = (year.unwrap_or(old.year), month.unwrap_or(old.month));
-            whole_day(year, month, date.unwrap_or(old.date))? * DAY + time
+            let old = civil_of_day(day);
+            let date = date.unwrap_or(old.date);
+            // (another date of the same month: no year to count)
+            let (year, month, first) = if year.is_none() && month.is_none() {
+                (old.year, old.month, day - (old.date - 1))
+            } else {
+                let (year, month) = (year.unwrap_or(old.year), month.unwrap_or(old.month));
+                let (year, month) = (year + month.div_euclid(12), month.rem_euclid(12));
+                if year.abs() > MAX_YEAR as i64 {
+                    return None;
+                }
+                (year, month, first_of_month(year, month as usize))
+            };
+            let day = first + date - 1;
+            // Each month has these dates, so this is [`civil`] of the new day: the next getter or setter needs it.
+            if (1..=28).contains(&date) {
+                LAST.set((day, Civil { year, month, date }));
+            }
+            day * DAY + time
         }
     };
     Some(made as f64)

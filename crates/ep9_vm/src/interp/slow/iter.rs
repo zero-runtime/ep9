@@ -488,7 +488,7 @@ fn array_of(rt: &Runtime, shape: u64, n: u32, value: impl Fn(u32) -> u64) -> u64
 /// in one block (`abi::dense::copy_plain`, or `abi::dense::copy_elements`: up to a hole; no JS
 /// runs in it). GC point.
 fn copy_array(cx: &mut Cx, v: u64) -> Res<u64> {
-    if let Some(a) = copy_plain::<true>(cx, v) {
+    if let Some(a) = copy_plain::<true>(cx, v)? {
         return Ok(a);
     }
     let rt = cx.rt();
