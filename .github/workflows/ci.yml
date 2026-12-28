@@ -51,8 +51,8 @@
 #   perf-ci-v0 ....... cachegrind counts of 7 workloads (1 JSON file)  (Linux x64)
 #   snapshot ......... ep9 with its startup snapshot inside: ep9_cli tests  (Linux x64)
 #   sp-tsrs-win ...... tsrs_cli on Windows: recorded, not blocking   (Windows x64)
-#   fuzz-smoke ....... cargo-fuzz, 60 s per target (front end, unit  (Linux x64)
-#                      loader); prints only the crash count and hashes (V9-A17)
+#   fuzz-smoke ....... cargo-fuzz, 60 s per target; crash count and hashes only (V9-A17) (Linux x64)
+#   lib-types ........ cargo xtask lib-types: ep9_rt TS lib files via ep9-typecheck (Linux x64)
 #   rt ............... ep9_rt, ep9_inspector, ep9_url, ep9_http, ep9_os, ep9_napi, tsc and prettier (4 targets, 3 or 4 jobs each)
 #   rx1 .............. RX1 against RX0                               (Linux x64, 2 jobs)
 #   bench-set ........ the bench mode (inputs bench_base, bench_head): (Linux x64,
@@ -62,7 +62,7 @@
 #                      JetStream M2 list per platform; the windows Path B M2 set  Linux arm64,
 #                      on 4 runners; else one "off" leg                           Windows x64)
 #
-# A push or a pull request has 155 jobs (28 on macOS): ci-guard.mjs (the lint job) counts them, and
+# A push or a pull request has 156 jobs (28 on macOS): ci-guard.mjs (the lint job) counts them, and
 # it fails when this line is wrong or when there are more than 220 jobs or 28 on macOS (GitHub runs
 # 500 jobs at the same time for us, 50 of them on macOS, for all branches together).
 # CI-SPLIT (2026-12-23): a pull request must be done in 25 min, so a job longer than that is split
@@ -2612,3 +2612,41 @@ jobs:
           EP9_SNAPSHOT_FILE: ${{ github.workspace }}/target/dev-opt/startup.snapshot
           EP9_SNAPSHOT: check
         run: cargo test --profile dev-opt --locked -p ep9_cli && target/dev-opt/ep9 snapshot check
+
+  # STD-RUST section 8: the embedded TypeScript files of ep9_rt (`crates/ep9_rt/src/tsconfig.lib.json`)
+  # must have 0 type errors and 0 `any` share under tools/ep9-typecheck (`cargo xtask lib-types`).
+  lib-types:
+    name: lib-types (linux-x64)
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Sync tsrs and generate ep9-typecheck lock
+        run: |
+          set -euo pipefail
+          sync_tsrs() {
+            bash -euo pipefail -c 'root="$PWD"; . scripts/sync-lib.sh; sync_dep tsrs https://github.com/oxc-project/tsrs.git'
+          }
+          sync_tsrs || {
+            echo "::warning::the tsrs sync failed; one retry in 20 s"
+            sleep 20
+            sync_tsrs
+          }
+          chan="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' third_party/tsrs/rust-toolchain.toml)"
+          [ -n "$chan" ] || { echo "no channel in third_party/tsrs/rust-toolchain.toml" >&2; exit 1; }
+          rustup toolchain install "$chan" --profile minimal --no-self-update
+          cp third_party/tsrs/Cargo.lock tools/ep9-typecheck/Cargo.lock
+          (cd tools/ep9-typecheck && CARGO_TARGET_DIR="$PWD/target" cargo "+$chan" update --workspace)
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: tools/ep9-typecheck -> target
+      - name: Build ep9-typecheck
+        run: |
+          set -euo pipefail
+          chan="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' third_party/tsrs/rust-toolchain.toml)"
+          (cd tools/ep9-typecheck && CARGO_TARGET_DIR="$PWD/target" cargo "+$chan" build --release --locked)
+      - name: Check ep9_rt TypeScript lib files (cargo xtask lib-types)
+        run: cargo xtask lib-types

@@ -690,7 +690,10 @@ pub use file::{
     FileKind, MIN_FILE, compile_file, compile_file_lazy, compile_whole_if, set_lazy_files,
 };
 // TypeScript (H03).
-pub use bytecodegen::ts::{check_typescript, compile_typescript, compile_typescript_wrapper};
+pub use bytecodegen::ts::{
+    check_typescript, compile_typescript, compile_typescript_script_with_completion,
+    compile_typescript_wrapper,
+};
 // The scopes and spans for a debugger: made from the text again, on demand.
 mod debug_info;
 pub use debug_info::{DebugGoal, debug_info};

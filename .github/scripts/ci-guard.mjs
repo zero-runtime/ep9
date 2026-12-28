@@ -249,6 +249,13 @@ export const JOBS = {
         " run: cargo test --profile dev-opt --locked -p ep9_cli && target/dev-opt/ep9 snapshot check",
     ],
   },
+  // STD-RUST section 8: ep9_rt embedded TypeScript lib files must pass ep9-typecheck with 0 errors and 0 any.
+  "lib-types": {
+    head: `name: lib-types (linux-x64) ${CODE_RUN} runs-on: ubuntu-24.04`,
+    steps: [
+      "- name: Check ep9_rt TypeScript lib files (cargo xtask lib-types) run: cargo xtask lib-types",
+    ],
+  },
   miri: {
     head: `name: Miri (linux-x64, \${{ matrix.lanes }}) ${CODE_RUN} strategy: fail-fast: false matrix: lanes: [ep9_url, all but ep9_url] runs-on: ubuntu-24.04 env:`,
     steps: [

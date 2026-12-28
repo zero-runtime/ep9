@@ -54,7 +54,7 @@ pub(crate) const EVAL_MODULE_NAME: &str = "[eval1]";
 /// The host script of a module entry: its completion value is a function that imports its
 /// argument (`module::WRAP_NAME`, the entry wrapper; the loader resolves it from
 /// `module::BOOT_NAME`).
-pub(crate) const BOOT_SOURCE: &str = include_str!("module/lib/boot.js");
+pub(crate) const BOOT_SOURCE: &str = include_str!("module/lib/boot.ts");
 
 /// The phase trace of `EP9_RT_TRACE=startup` (`cli.rs` has its own one, for its phases).
 pub(crate) struct Trace(Option<Instant>);
@@ -709,15 +709,28 @@ impl Runtime {
                             .map_err(|e| self.entry_compile_error(&file, &e, false))?
                     }
                 };
-                let boot = load::host_code(BOOT_SOURCE, |text| {
-                    ep9_frontend::compile_script_with_completion(text, Strictness::Strict)
+                let boot = load::host_code(BOOT_SOURCE, load::HostKind::TsScript, |text| {
+                    ep9_frontend::compile_typescript_script_with_completion(
+                        text,
+                        Strictness::Strict,
+                        ep9_bytecode::TsFlags::DEFAULT,
+                    )
                 })
                 .map_err(|e| {
                     RtError::Isolate(format!("the boot script does not compile: {e:?}"))
                 })?;
-                let wrap = load::host_code(wrap_source(self.serve_main), |text| {
-                    ep9_frontend::compile(text, SourceOpts::module(), CompileOptions::default())
-                })
+                let wrap = load::host_code(
+                    wrap_source(self.serve_main),
+                    load::HostKind::TsModule,
+                    |text| {
+                        ep9_frontend::compile_typescript(
+                            text,
+                            ep9_frontend::Goal::Module,
+                            ep9_bytecode::TsFlags::DEFAULT,
+                            CompileOptions::default(),
+                        )
+                    },
+                )
                 .map_err(|e| {
                     RtError::Isolate(format!("the entry wrapper does not compile: {e:?}"))
                 })?;

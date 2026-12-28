@@ -251,6 +251,7 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
     ["snapshot", " && target/dev-opt/ep9 snapshot check\n", "\n"],
     ["snapshot", "          EP9_SNAPSHOT: check\n", "          EP9_SNAPSHOT: off\n"],
     ["snapshot", "run: cargo xtask snapshot --profile dev-opt --locked\n", "run: cargo build -p ep9_cli --profile dev-opt --locked\n"],
+    ["lib-types", "run: cargo xtask lib-types\n", "run: cargo xtask lib-types || true\n"],
   ]) {
     const faults = check(broken("ci", from, to)).filter((f) => f.startsWith("jobs: "));
     assert.equal(faults.length, 1, faults.join("\n"));
