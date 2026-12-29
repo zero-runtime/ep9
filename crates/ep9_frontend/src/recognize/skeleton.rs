@@ -14,11 +14,13 @@
 
 use std::cell::Cell;
 
+use ep9_mem::HugeParseBlocks;
 use oxc_ast::ast::Program;
 use oxc_ast_visit::VisitMut;
 use oxc_span::Span;
 
 use super::{FnFacts, Recognized};
+use crate::buffers::{PVec, pvec};
 
 /// The shortest blank that is a comment.
 const COMMENT_FROM: usize = 64;
@@ -54,6 +56,13 @@ pub(crate) fn with_wrapped<R>(
     after: &str,
     job: impl FnOnce(&str) -> R,
 ) -> R {
+    let total = before[0].len() + before[1].len() + text.len() + after.len();
+    if total > KEPT_BYTES {
+        let mut out = Vec::with_capacity_in(total, HugeParseBlocks);
+        wrapped_bytes(&mut out, before, text, r, after);
+        let skeleton = std::str::from_utf8(&out).expect("skeleton is UTF-8");
+        return job(skeleton);
+    }
     // A skeleton inside `job` finds an empty string here, and so does the one after a panic.
     let mut out = KEPT.take();
     wrapped(&mut out, before, text, r, after);
@@ -73,8 +82,29 @@ pub(crate) fn with_short<R>(text: &str, r: &Recognized, job: impl FnOnce(&str, &
     if text.len() <= KEPT_BYTES || long.sum::<usize>() < text.len() / 8 * 7 {
         return with(text, r, |skeleton| job(skeleton, &Cuts::default()));
     }
-    let (skeleton, cuts) = short(text, r, COMMENT_FROM);
-    job(&skeleton, &cuts)
+    let (count, bytes) = r
+        .functions
+        .iter()
+        .map(blank)
+        .filter(|&b| b >= COMMENT_FROM)
+        .fold((0, 0), |(n, sum), b| (n + 1, sum + b - 1));
+    let short_len = text.len() - bytes;
+    let mut cuts = Vec::with_capacity_in(count, HugeParseBlocks);
+    if short_len <= KEPT_BYTES {
+        let mut out = KEPT.take();
+        out.reserve(short_len);
+        fill_short_str(&mut out, &mut cuts, text, r, COMMENT_FROM);
+        let made = job(&out, &Cuts(cuts));
+        if out.capacity() <= KEPT_BYTES {
+            out.clear();
+            KEPT.set(out);
+        }
+        return made;
+    }
+    let mut out = Vec::with_capacity_in(short_len, HugeParseBlocks);
+    fill_short_bytes(&mut out, &mut cuts, text, r, COMMENT_FROM);
+    let skeleton = std::str::from_utf8(&out).expect("short skeleton is UTF-8");
+    job(skeleton, &Cuts(cuts))
 }
 
 /// The bytes of a body that the skeleton does not have.
@@ -83,8 +113,13 @@ fn blank(f: &FnFacts) -> usize {
 }
 
 /// The text that a short skeleton does not have (S4).
-#[derive(Default)]
-pub(crate) struct Cuts(Vec<Cut>);
+pub(crate) struct Cuts(PVec<Cut>);
+
+impl Default for Cuts {
+    fn default() -> Self {
+        Self(pvec())
+    }
+}
 
 /// From the offset `from` of the skeleton on, a byte stands `by` bytes further on in the text.
 #[derive(Clone, Copy)]
@@ -97,7 +132,9 @@ impl Cuts {
     /// Test only: a cut that moves nothing, so that [`Cuts::restore`] walks (T-PASS of `probe.rs`).
     #[cfg(test)]
     pub(crate) fn one() -> Cuts {
-        Cuts(vec![Cut { from: 1, by: 0 }])
+        let mut cuts = pvec();
+        cuts.push(Cut { from: 1, by: 0 });
+        Cuts(cuts)
     }
 
     /// Gives each span of `program`, the parse of the skeleton, its place in `text`, and the program
@@ -141,11 +178,17 @@ impl<'a> VisitMut<'a> for Restore<'_> {
 
 /// The skeleton of `text` with one space for each blank of `long` bytes or more (S4). `long`: at
 /// least 1.
+#[cfg(test)]
 pub(super) fn short(text: &str, r: &Recognized, long: usize) -> (String, Cuts) {
     let cut = r.functions.iter().map(blank).filter(|&b| b >= long);
     let (count, bytes) = cut.fold((0, 0), |(n, sum), b| (n + 1, sum + b - 1));
     let mut out = String::with_capacity(text.len() - bytes);
-    let mut cuts = Vec::with_capacity(count);
+    let mut cuts = Vec::with_capacity_in(count, HugeParseBlocks);
+    fill_short_str(&mut out, &mut cuts, text, r, long);
+    (out, Cuts(cuts))
+}
+
+fn fill_short_str(out: &mut String, cuts: &mut PVec<Cut>, text: &str, r: &Recognized, long: usize) {
     let mut from = 0;
     for f in &r.functions {
         let close = f.body_close as usize;
@@ -157,12 +200,36 @@ pub(super) fn short(text: &str, r: &Recognized, long: usize) -> (String, Cuts) {
                 by: (close - out.len()) as u32,
             });
         } else {
-            push_blanks(&mut out, blank(f));
+            push_blanks(out, blank(f));
         }
         from = close;
     }
     out.push_str(&text[from..]);
-    (out, Cuts(cuts))
+}
+
+fn fill_short_bytes(
+    out: &mut PVec<u8>,
+    cuts: &mut PVec<Cut>,
+    text: &str,
+    r: &Recognized,
+    long: usize,
+) {
+    let mut from = 0;
+    for f in &r.functions {
+        let close = f.body_close as usize;
+        out.extend_from_slice(&text.as_bytes()[from..f.keep_to as usize]);
+        if blank(f) >= long {
+            out.push(b' ');
+            cuts.push(Cut {
+                from: out.len() as u32,
+                by: (close - out.len()) as u32,
+            });
+        } else {
+            push_blanks_bytes(out, blank(f));
+        }
+        from = close;
+    }
+    out.extend_from_slice(&text.as_bytes()[from..]);
 }
 
 /// Test only: the bytes that this thread keeps.
@@ -189,6 +256,21 @@ fn wrapped(out: &mut String, before: [&str; 2], text: &str, r: &Recognized, afte
     out.push_str(after);
 }
 
+fn wrapped_bytes(out: &mut PVec<u8>, before: [&str; 2], text: &str, r: &Recognized, after: &str) {
+    let start = before[0].len() + before[1].len();
+    out.extend_from_slice(before[0].as_bytes());
+    out.extend_from_slice(before[1].as_bytes());
+    let mut from = 0;
+    for f in &r.functions {
+        let (keep_to, close) = (f.keep_to as usize - start, f.body_close as usize - start);
+        out.extend_from_slice(&text.as_bytes()[from..keep_to]);
+        push_blanks_bytes(out, close - keep_to);
+        from = close;
+    }
+    out.extend_from_slice(&text.as_bytes()[from..]);
+    out.extend_from_slice(after.as_bytes());
+}
+
 fn push_blanks(out: &mut String, mut blanks: usize) {
     let comment = blanks >= COMMENT_FROM;
     if comment {
@@ -202,5 +284,21 @@ fn push_blanks(out: &mut String, mut blanks: usize) {
     }
     if comment {
         out.push_str(COMMENT.1);
+    }
+}
+
+fn push_blanks_bytes(out: &mut PVec<u8>, mut blanks: usize) {
+    let comment = blanks >= COMMENT_FROM;
+    if comment {
+        out.extend_from_slice(COMMENT.0.as_bytes());
+        blanks -= COMMENT.0.len() + COMMENT.1.len();
+    }
+    while blanks > 0 {
+        let n = blanks.min(SPACES.len());
+        out.extend_from_slice(&SPACES.as_bytes()[..n]);
+        blanks -= n;
+    }
+    if comment {
+        out.extend_from_slice(COMMENT.1.as_bytes());
     }
 }

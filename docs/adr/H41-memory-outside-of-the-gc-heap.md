@@ -29,6 +29,7 @@
    | Type | For | Bytes | `Send` / `Sync` |
    |---|---|---|---|
    | `Blocks`, `HugeBlocks` | one large table, the chunks of a parser arena; below 64 KiB: the global allocator | 0 | yes / yes |
+   | `ParseBlocks`, `HugeParseBlocks` | as above without `Limits::max_bytes` (exempt pool blocks via `take_if_unbounded`; host below 64 KiB / 256 KiB) | 0 | yes / yes |
    | `&Arena` | all memory of one job, freed as one | 8 | no / no |
    | `Kept` | data that dies with its unit or its isolate, never scratch data | 0 | yes / yes |
    | `Room` | one buffer that grows to an unknown size with no copy | 48 | yes / no |
@@ -118,6 +119,32 @@
      producer holds its pointer) and return to the pool on the next ordinary slab allocation, `stats`, `set_limits` or `trim`. Drop-only
      threads publish frees directly; `trim_bytes` includes the caller's empty slab and retired bytes; an empty 2 MiB slab drops back to
      64 KiB on rollover.
+10. **The tables of a compile** (`buffers.rs`, `scope/**`, `bytecodegen/**`, `recognize/{skeleton,names,mod,ahead}.rs`,
+   `ep9_bytecode/{builder,intern}.rs`).
+   - **Compile arena (`COMPILE_ARENA`).** Each compile thread keeps one `Arena::no_host_limit` (`buffers::with_compile_arena`) for short-lived
+     scratch of the scope pass and bytecode generation (`AVec`/`AMap`: `private_ids`, `private_skips`, `heritage_walks`, `eval_sites`,
+     `heritage_of`, `Conflicts`, `FnGen::{jobs, control}`, `ObjectNames`, boilerplate and template scratch). After each job `Arena::reset`
+     (inline fast path when only the first 64 KiB chunk is live) returns all extra chunks and large blocks to the pool; the kept 64 KiB
+     first chunk lives on the host allocator (`ParseBlocks::free_host` frees it lock-free on drop).
+   - **Megabyte compile tables (`HugeParseBlocks`, `MIN_BLOCK = 256 KiB`).** The large growable tables of recognition, scope analysis and
+     bytecode building (`ScopeAnalysis` tables, `Names::Tables`, `Facts::functions`, `skeleton` buffer above 256 KiB and `Cuts`, `StringPool`,
+     `IdMap`, `BuilderScratch` tables, `Record::{events, labels}`, `Work::{handler_top, ranges}`, `UnitTables::needs_hole`) use
+     `Vec<T, HugeParseBlocks>`. Below 256 KiB they stay on the global allocator so TLS scratch stays warm without pinning pool blocks; from
+     256 KiB to 1 MiB they use small pool pages; from 2 MiB on huge pages. Pool-backed buffers (`>= 256 KiB`) return to the pool via
+     `release_pool` at unit end (`Scratch::give_back` releases per-function buffers before `UnitBuilder::finish` so `Kept` works in their
+     warm pages), and oversized host-backed scratch (`>= 64 KiB`) drops via `release_host` / `Known::release_large`. Speculative
+     pre-reservations are capped and fallible (`try_reserve` / `pvec_reserve`), and `Names::new` sizes the helper's name table by its slice
+     instead of the whole file.
+   - **Host limits.** A compile has no error for "no memory", so `ParseBlocks` and `HugeParseBlocks` admit blocks via
+     `Pool::take_if_unbounded` (checking `Limits::max_bytes == usize::MAX` atomically under the pool lock) as lifetime-exempt
+     (`no_limit = true`), matching `Kept`: lowering `max_bytes` mid-compile never blocks budgeted callers or aborts a compile, already-live
+     pool slots grow in place, and new allocations or cross-class grows while `max_bytes` is finite fall back to the host
+     (`Outside::NoLimit`). `Pool::free` and `Pool::owns` fast-path lock-free via `has_own()` for host pointers when no own ranges are live.
+   - **Front-end heap helpers (`buffers.rs`).** `make_room` skips texts at or above 256 KiB (whose megabyte tables now live in `ep9_mem`,
+     preventing glibc's mmap threshold from climbing and trapping peak/idle memory) and byte-budgets smaller jobs up to `STEP` (120 KiB),
+     dropping `many small evals` `mprotect` calls from 442 to 166. `long_room` stays for 64 to 256 KiB eval texts: removing it regressed
+     `evals of 100 KB` by 3.0 to 3.9% and `octane-code-load` First to 1.036 on arm64 (above the 1.02 Stop 1 line), because `< 256 KiB`
+     compile scratch and VM/text allocations remain on glibc's heap.
 
 ## Rules
 
@@ -133,6 +160,7 @@
 | The owner of memory reports it to the GC, never an allocator | review | the crate |
 | `Limits::max_bytes` ends no parse: what is above it comes from the global allocator | `crates/ep9_frontend/tests/pool.rs` (limits of 0 and 3 MiB), `the_maximum` in `ep9_mem` | mem-pool |
 | `Limits::max_bytes` ends no compile of a RegExp, even if lowered mid-compile, and idle RegExp arenas consume none of that budget | `crates/ep9_rx1/tests/limit.rs`, `crates/ep9_mem/tests/no_host_limit.rs` | mem-regexp |
+| `Limits::max_bytes` ends no JS compile (`ParseBlocks`, `HugeParseBlocks`, `COMPILE_ARENA`), speculative pre-reservations are capped and fallible, and idle compiler threads pin no pool blocks or oversized scratch | `crates/ep9_mem/tests/no_host_limit.rs`, `crates/ep9_frontend/tests/pool.rs`, `bytecodegen::regopt::tests::a_thread_keeps_no_large_buffers`, `builder::tests::release_pool_drops_oversized_host_scratch` | mem-compile |
 | A block has one owner at a time; no cell of the heap holds the address of a block but as an `ExternalRef` (H25) | review; the model test for the first half | the crate |
 | The sizes, the keep limit and the ways back are tuning: a change needs a new table, no rewrite | the kit of the lane | mem-pool |
 
@@ -165,18 +193,23 @@ What finds a block that is used after it went back:
 - **Gains and costs of the unit tables.** Evals of 100 KB take 0.91 to 0.97 on Linux and 0.94 on Windows of the time, many small evals
   0.89 to 0.93 on AMD and arm64 (1.01 wall / 0.97 cpu on Xeon 6973P-C, 0.98 on Windows), and about half of the page faults. After an eval of
   3 MB the process has 68 MB in place of 98. The costs:
-  - The peak of the eval of 3 MB is 1.05 (176 in place of 168 MB on Linux; 1.00 on Windows) of the one before, at the end of the compile:
-    malloc gave the unit the freed lists of the scope pass, `Kept` cannot. With the 3% of the pool this is about 8% above malloc, so more
-    than the 5% under "Reopens if". It is accepted until those lists are in the pool too (lane mem-compile). If the row is above 5% after
-    that lane, this ADR opens again.
+  - The peak of the eval of 3 MB was 1.05 (176 in place of 168 MB on Linux; 1.00 on Windows) after lane mem-units; lane mem-compile brings
+    it back down to 173 MB (`0.98` of lane 4, about `+3%` over pre-lane-1 malloc, inside the 5% gate under "Reopens if").
   - The first load of a program with much code (octane-code-load, First) is 1.02 to 1.05 on Linux (0.96 to 0.97 on Windows): its tables have
     pages of their own, about 130, each one a page fault. Before they lay in a huge page of the heap of malloc that the front end had made.
     Worst and Average of the same program are 0.95 to 1.00 and 0.95 to 0.98.
-  - So the two helpers of the front end for the heap of glibc stay (`make_room`, `long_room`): without them First is 1.03 to 1.10. They go
-    with the lane mem-compile, `make_room` first: it gives nothing any more.
+  - So `long_room` stays for 64 to 256 KiB eval texts (deleting it in mem-compile still regressed `evals of 100 KB` by 3 to 4% and
+    `octane-code-load` First to 1.036 on arm64), while `make_room` skips texts >= 256 KiB and byte-budgets smaller jobs (decision 10).
+- **Gains and costs of the compile tables.** Growth copies in the 2 MB eval drop from 96.25 MB to 8.63 MB (`0.09x`, 0.00 MB in `ep9_mem`;
+  40.15 -> 3.40 MB on `big.js`). The 3 MB eval takes 0.910 to 0.920 on x64, 0.930 to 0.947 on arm64, 0.957 to 0.959 on Windows, and 0.936 to
+  1.004 on macOS (about one third fewer page faults on Linux: 31.2k -> 21.2k), and `tsc -p` without code cache takes 0.987 to 0.988 on x64
+  and 0.978 to 0.992 on arm64 with 25% fewer faults. Peaks drop on Linux (`eval of 3 MB` 175.8 -> 172.9 MB, `tsc -p` 225.7 -> 216.6 MB,
+  idle `tsc` -3 to -13 MB), and `mprotect` in many small evals drops from 442 to 166. Costs: each compile thread keeps one 64 KiB host
+  chunk for `COMPILE_ARENA`; Windows `eval of 3 MB` peak commit rises by 2.2% (248 -> 253.4 MB) and `many small evals` by 3.6%; EPYC 7763
+  `many small evals` runs at 1.041 (EPYC 9V45 1.003, arm64 1.004 to 1.009); with THP `never`, `eval of 3 MB` takes 1.031 (x64) / 1.008
+  (arm64) while cutting peak by 6% (-10 MB).
 - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay on the global allocator.
-- **Follow-ups.** mem-vm (tables of the GC), mem-compile (the lists of a compile; the kept buffers and the two heap helpers of the front end go
-  then).
+- **Follow-ups.** mem-vm (tables of the GC and the last `mallopt` call).
 
 ## Evidence
 
@@ -286,6 +319,37 @@ macOS = Apple M1 (2). 31 runs per program.
 - **Extra costs (ordinary programs):** one module of 300 KB peak 22.0 in place of 20.2 MB (1.09, time 0.96 to 0.99); many modules 33.2
   vs 31.6 MB (1.05, time 0.95 to 0.97); long texts of other sizes 255 vs 243 MB (1.05); idle program 25 to 26 vs 24 MB (1.04 to 1.11).
 
+### The tables of a compile
+
+The lane mem-compile against its base (`fe747eeb63`, `origin/m3/m18`, after lane 4 mem-units), base and new in turn on the same machine, T0,
+2026-12-28. Goal in brackets. x64 = AMD EPYC 9V45, AMD EPYC 7763 (2 machines; THP on EPYC 9V45); arm64 = Neoverse-V3, Neoverse-N2 (2);
+Windows = AMD EPYC (2; First/Worst/Average on 1); macOS = Apple M1 (2). 31 runs per program, 9 for `tsc -p`, 150 for `start`.
+
+| New / base (`fe747eeb63`) | linux-x64 | linux-arm64 | windows-x64 | macos-arm64 |
+|---|---|---|---|---|
+| eval of 3 MB, time (0.95, 0.95, 0.97, 1.03) | 0.910, 0.920 | 0.947, 0.930 | 0.959, 0.957 | 1.004, 0.936 |
+| bytes copied by growth, eval of 2 MB (92 to <= 30 MB) | 96.25 -> 8.63 MB (`big.js` 40.15 -> 3.40 MB) | | | |
+| page faults, eval of 3 MB (base -> new) | 0.680 (31.2k -> 21.2k) | 0.673, 0.669 (31.6k -> 21.2k) | 0.857 (73.2k -> 62.7k) | 0.964, 0.975 |
+| `tsc -p` nocache, time (0.99, 0.97, 1.00, 1.03) | 0.988, 0.987 (flt 0.744) | **0.992, 0.978** (flt 0.744) | 0.999, 0.998 (flt 0.982) | 0.972, 0.925 |
+| `tsc -p` cached, time | 1.006, 1.001 | 1.008, 0.992 | 0.896, 0.918 | 0.948, **1.107** |
+| evals of 100 KB, time (vs post-lane-4; cum. 0.97/0.97/0.95/1.03) | 1.006, 1.003 | 1.009, 1.014 | 1.014, 0.990 | 0.963, 0.983 |
+| many small evals, time | 1.003, **1.041** | 1.009, 1.004 (cyc:u 0.997) | **1.036, 1.036** | 1.003, 0.972 |
+| `mprotect` calls, many small evals (lane 4 goal <= 300) | 442 -> 166 | 428 -> 170 | | |
+| mobx-startup First (1.00, 1.00, 1.00, 1.03) | 0.994, 1.000 | **1.003**, 1.000 | **1.012** | 1.006, 0.999 |
+| octane-code-load First / Worst / Average | 1.000–1.006 / 0.994–1.011 / 1.004–1.008 | 1.010–1.019 / 1.002–1.011 / 1.010–1.016 | 1.003 / 1.019 / 1.004 | 0.995–1.012 / 1.058–1.088 / 1.006–1.021 |
+| peak, eval of 3 MB / `tsc -p` (<= 1.05) | 0.98 (175.8 -> 172.9 MB) / 0.96 (225.7 -> 216.6 MB) | 0.98 (175.8 -> 172.8 MB) / 0.96 (225.6 -> 216.3 MB) | commit 1.022 / 1.014 | rss 0.966 / 0.997 |
+| idle after 5 s, eval of 3 MB / `tsc` (MB, base -> new) | 67.4 -> 67.1 / 262.8 -> 257.4 | 67.5 -> 67.0 / 262.1 -> 258.7 | commit 72.5 -> 74.1 / 250.0 -> 251.9 | footprint 63, 67 -> 68, 69 / 244, 242 -> 250, 244 |
+| start, empty.js (ins <= 1.01; time 1.01, mac 1.02) | 1.000, 1.003 | 1.002, 0.999 (ins:u 1.001) | 1.000, 1.000 | 1.006, 1.022 |
+| T0 scores, 34 programs (108 machines; octane / mobx) | -0.2% (0/0*; +0.0% / +1.3%) | -0.2% (1/4*; -1.4% / -0.4%) | -0.1% (0/0*; +0.2% / -0.2%) | -0.9% (0/0*; -1.7% / -0.3%) |
+
+- **All 34 JetStream programs >= 1.0 vs `node --jitless`** on all 4 systems (`fastscores.sh`, 108 machines): x64 geomean 1.575, arm64 1.687,
+  macOS 1.595, Windows 1.553. The 4 worse* rows on arm64 (`Air` -0.6%, `json-stringify-inspector` -2.1%, `multi-inspector-code-load` -0.5%,
+  `json-parse-inspector` -1.1%) do not repeat on any other system (`json-stringify-inspector` +1.9% on x64; `json-parse-inspector` +4.6% on
+  macOS).
+- **Huge pages `always` / `never`** (EPYC 9V45, Neoverse-N2): `eval of 3 MB` 0.969 / 0.957 (`always`, faults 0.78 / 0.73, peak 0.98), 1.031 /
+  1.008 (`never`, peak 0.94 = -10 MB); `octane-code-load` Avg 0.995 / 0.997 (`always`), 0.987 / 1.023 (`never`); `mobx-startup` First 0.994 /
+  0.992 (`always`), 1.005 / 0.998 (`never`).
+
 ## Validation
 
 - `ep9_mem`: 1 million random steps for each type against a map of the blocks in use, with little memory and with pages of 64 KiB; threads;
@@ -303,6 +367,13 @@ macOS = Apple M1 (2). 31 runs per program.
   tables across `set_limits` and `Source::Host` (`tests/process.rs`); whole isolates on 4 threads, with a lowered limit and with
   `Source::Host` (`crates/ep9_cli/tests/unit_memory.rs`).
 - `crates/ep9_heap/tests/pool_trim.rs`: the trim at a GC, for each order of minor and major. `crates/ep9_vm/tests/pool_trim.rs`: the idle trim.
+- `mem-compile`: `ParseBlocks` / `HugeParseBlocks` under mid-job `max_bytes` drops, in-place grow after cap drop, alignment changes across
+  `HUGE_PAGE`, `Source::Host`, and atomic `take_if_unbounded` (`crates/ep9_mem/tests/no_host_limit.rs`, `pool/tests.rs`,
+  `blocks::tests::own_range_shrunk_below_max_block_frees_to_pool`, also under Miri strict-provenance/Tree Borrows, ASan and TSan);
+  pool-buffer release before `UnitBuilder::finish`, host-scratch and `Known` release (`>= 64 KiB`), and empty/import-only speculative-reserve
+  bounds (`bytecodegen::regopt::tests::{a_thread_keeps_no_large_buffers, large_buffers_are_freed_before_the_unit_is_finished}`,
+  `builder::tests::release_pool_drops_oversized_host_scratch`); nested-in-cold body counting (`recognize::tests`); `long_room.rs` and
+  `pool.rs`; 54,522-file `bytecodegen::corpus` bit-for-bit determinism digest (0 diff).
 
 ## Open questions
 
@@ -315,7 +386,7 @@ macOS = Apple M1 (2). 31 runs per program.
 ## Reopens if
 
 - A program of the table under Evidence has a peak more than 5% above the one with malloc, or another one costs more than the bytes
-  under Costs. The eval of 3 MB has about 8% until the lane mem-compile (Costs).
+  under Costs. (With lane mem-compile, `eval of 3 MB` peak dropped from 176 back to 173 MB, about 3% above pre-lane-1 malloc.)
 - Rust changes the stable form of `core::alloc::Allocator`.
 
 ## Change log
@@ -327,6 +398,7 @@ macOS = Apple M1 (2). 31 runs per program.
 | 2026-12-28 | fill (mem-regexp; was `draft`, kind proposed again at the Accept on 2026-12-28: README §3.3 lists no `draft` kind; H41 was Draft: G8 0) | The compile of a RegExp takes one arena per thread (decision 7), with its price and one rule more for `max_bytes`; the row about `try_reserve` does not name RegExp any more: a compile never had an error for "no memory" | the fix step of the lane mem-regexp (Claude, Opus) |
 | 2026-12-28 | fill (mem-text; was `draft`, kind proposed again at the Accept on 2026-12-28: README §3.3 lists no `draft` kind; H41 was Draft: G8 0) | Row 8 and the type `Text`: a long JSON text grows at its place. `Room`: 48 bytes (was 32), its first 512 KiB are small pages, huge ones only from there. Two rules, the costs and the table of long texts | the builder and the fix step of the lane mem-text (Claude, Opus) |
 | 2026-12-28 | fill (proposed; the Accept, Draft -> Accepted; H41 was Draft: G8 0) | MEM-UNITS: Decision 9 (`Kept` and its slabs), who is in it, its gains and costs, its evidence; the point of the freeze. The two heap helpers of the front end stay until mem-compile: the first load of much code would be 3 to 10% slower without them | the builder of the lane mem-units (Claude, Opus) |
+| 2026-12-28 | fill (proposed; Accepted path; G8 0) | MEM-COMPILE: Decision 10 (`COMPILE_ARENA`, megabyte compile tables on `HugeParseBlocks` `>= 256 KiB`, atomic `Pool::take_if_unbounded` exemption, `make_room` skipping `>= 256 KiB` with byte-budgeted `STEP`, `long_room` kept for 64–256 KiB texts), Decision 1 table, Rules, Consequences, Evidence and Validation | the builder of the lane mem-compile (Claude, Opus) |
 
 ## Review record
 
@@ -357,3 +429,8 @@ macOS = Apple M1 (2). 31 runs per program.
 | 3 Verifier (MEM-UNITS: the 2026-12-28 fill row, the Accept) | the independent reviewer of the mem-units lane (Mem-Units Reviewer; README §3.1 (3); wrote none of the code, tests or fixes) | **All (b) findings from row 1 and row 2 rounds 1–3 verified and fixed with regression tests (r3 #3 cross-thread idle slab revocation rejected as (c) scope drift):** (1) `retiring` SeqCst quiescence counter in `retire`/`retire_own`/`drain` prevents ABA and stale provenance (`retire_and_drain_concurrent_no_aba`); (2) lock-free `retire`/`retire_own`, lock-free `State::Over` host alloc/resize, nonblocking `Pool::try_free` with `< UNIT` host fast path, and lock-free `Outside::NoLimit` prevent deadlock across all 6 TLS teardown cases (`thread_exit_does_not_block_on_pool_lock`); (3) `Record::no_limit`/`Own::no_limit` keep `Kept` outside `max_bytes` across `set_limits` and `resize` (`unbounded_blocks_do_not_count_for_max_bytes`, `kept_and_max_bytes`, `unit_memory.rs`); (4) `Source::Host` detaches/drops slabs and allocates individual host blocks (`host_source_retires_slabs_and_keeps_none`, `kept_with_source_host`); (5) `leave_empty` + immediate `held` decrement in `retire` ensure 64 KiB rollover even under busy pool (`empty_big_slab_returns_to_small_without_trim`, `empty_big_slab_rollover_under_busy_pool`); (6) `kept::empty_bytes()` in `trim_bytes()` (`trim_bytes_counts_empty_kept_slab`); (7) `State` enum for drop-only direct publish (`drop_only_hand_publishes_directly`, `drop_only_threads_and_tls_teardown`) and `(*live).load(Acquire)` for TSan | `crates/ep9_mem/src/kept.rs`, `crates/ep9_mem/src/pool.rs`, `crates/ep9_mem/src/stats.rs` |
 | 4 Data (MEM-UNITS: the 2026-12-28 fill row, the Accept) | the builder of the lane mem-units (Claude, Opus); its own runs (README §3.1 (4)) | **Gate output**, runs of the builder on the code of this commit (joined on a24b57ab62; originally measured against 5f7507ec4): full suites in debug on 4 systems and release on 4 systems (`ep9_builtins` release on 3; macOS timed out at 90 min compiling, debug passed), noopt on linux-x64, Miri (`mem` lane + `-Zmiri-strict-provenance` + `-Zmiri-tree-borrows`), ASan, TSan (0 races), fuzz build, test262 T0/T1/eager/lazy/parse/GC-stress (0 new), tsc/prettier/rolldown T0/T1 (0 diff), full feature matrix, lint on 3 systems, clean merge and `EP9_SNAPSHOT=self` on `m3/m18` (5b778f3d6); full benchmark table on 4 systems and `fastscores.sh` (104 machines, 34/34 >= 1.0) | "The tables of a unit" under Evidence; the section "Tests" of the pull request text |
 | Approval (MEM-UNITS: the 2026-12-28 fill row, the Accept) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-28; M6-ORCH-3576). Kind: fill (Draft -> Accepted); G8 0. Row 1 and row 3 (Mem-Units Reviewer) and row 2 (Codex `gpt-6.2-sol` r1–r3) reviewed the code and records; every (b) finding is fixed and verified in rows 3 and 4 (r3 #3 rejected as (c) scope drift). Another agent wrote this row before the merge: it counts from the merge by the orchestrator on | M6-ORCH-3576 |
+| 1 Reviewer (MEM-COMPILE: the 2026-12-28 fill row, decision 10) | the independent reviewer of the mem-compile lane (Mem-Compile Reviewer; README §3.1 (1); wrote no code, test or ADR text of the lane) | **APPROVE (fill of Accepted H41; G8 0; 0 `(a)`/`(b)` defects).** Audited `ep9_mem` (`ParseBlocks`/`HugeParseBlocks` `FROM` partition, `Pool::take_if_unbounded` lock/TOCTOU/accounting, `has_own()` Acquire/Relaxed ordering, `Arena::reset` & `Drop` TLS teardown), `ep9_bytecode`/`ep9_frontend` (`COMPILE_ARENA` re-entrancy & unwind safety, `PVec`/`POOL_UNIT` partition, `Scratch::function_released`, `make_room`/`long_room`, `expr.rs::array` equivalence), zero Frozen prose diffs in `H01`/`H02`/`H05`/`H24`/`H35`, raw logs matching reported tables, and `citecheck`/`leakscan`/`dep-guards` | the commit of the lane |
+| 2 Codex (MEM-COMPILE: the 2026-12-28 fill row, decision 10) | Codex `gpt-6.2-sol` (`adversarial-review --base fe747eeb63`); row text by the builder of the lane mem-compile (Claude, Opus; README §3.1 (2)) | 8 rounds against `fe747eeb63`. Rounds 1–6 found 10 `(b)` defects (all fixed and verified in row 3): r1 #1 `Parse::free_slow` skipping `POOL.free` for shrunk own ranges, r1 #2 & r3 #1 speculative `reserve_large_fn` on empty/import statements, r1 #3 unbounded `Known` in TLS `Scratch`, r2 #1 oversized host scratch vectors retained in TLS, r4 #1 `tables.declared` reserve on small scopes, r4 #2 `grow_slow` skipping in-place `POOL.resize` for exempt blocks under cap, r5 #1 infallible speculative `params`/`nested_vars` reserves, r5 #2 `expr.rs::array` `computed` alignment gap in `Arena`, r6 #1 `Facts::bodies` over-reserving for nested functions inside cold bodies, r6 #2 `has_max()` race before `take_unbounded`. Round 7: #1 padded empty blocks (sorted `(c)`, synthetic adversarial input), #2 `ParseBlocks` in-place grow under lowered cap (direct conflict with Round 4; kept Round 4/6 atomic `take_if_unbounded` + lifetime-exempt in-place grow, matching `Kept`). Round 8 (after hot-path polish): 0 defects on v6 changes or `ep9_mem`; 2 `(c)` findings (4 MiB whitespace-padded uninitialized `var` statements; 128 MiB eval under <56 MiB commit headroom) | Codex rounds 1–8 of the lane |
+| 3 Verifier (MEM-COMPILE: the 2026-12-28 fill row, decision 10) | the independent reviewer of the mem-compile lane (Mem-Compile Reviewer; README §3.1 (3); wrote none of the code, tests or fixes) | **All 10 `(b)` findings from Codex rounds 1–6 verified fixed with regression tests; Round 7 #1 & Round 8 #1/#2 verified `(c)`; Round 7 #2 resolved in favor of Round 4/6:** (1) `Parse::free_slow` always probes `POOL.free` + `ParseBlocks::free_host` for idle arena chunk (`blocks::tests::own_range_shrunk_below_max_block_frees_to_pool`); (2) `speculative_stmt_count` filters no-op decls, caps at `(span_len / 128).min(32_768)`, and uses fallible `pvec_reserve` / `try_reserve` (`regopt::tests::a_thread_keeps_no_large_buffers`); (3) `Known::release_large` (`>= 64 KiB`) + `release_host` (`>= 64 KiB`) + `BuilderScratch::capacity` (`builder::tests::release_pool_drops_oversized_host_scratch`, `regopt::tests::a_thread_keeps_no_large_buffers`); (4) `tables.declared` moved to `visit_program` when `body.len() > 64`, capped and fallible; (5) `params`/`nested_vars` capped at `65_536` and fallible; (6) `FunctionBuilder::computed_element` removes `computed` vec and drops `consts`/`seen`/`entries` right after `*_boilerplate`; (7) `Facts::bodies` counts exact top-level skipped bodies via `n.next` jump (`recognize::tests`); (8) `Admit::IfUnbounded` / `Pool::take_if_unbounded` atomically checks `max_bytes == usize::MAX` under pool lock and marks blocks `no_limit = true` (`pool::tests::unbounded_blocks_do_not_count_for_max_bytes`, `no_host_limit.rs`) | `crates/ep9_mem/src/{blocks,pool,arena}.rs`, `crates/ep9_bytecode/src/{builder,intern}.rs`, `crates/ep9_frontend/src/{buffers,recognize,scope,bytecodegen}/` |
+| 4 Data (MEM-COMPILE: the 2026-12-28 fill row, decision 10) | the builder of the lane mem-compile (Claude, Opus); its own runs (README §3.1 (4)) | **Gate output** on the code of this commit (parent `fe747eeb63`): debug (`ci-debug-fast.toml`) and release suites for all touched crates (`ep9_mem` + `--features check`, `ep9_bytecode`, `ep9_frontend`, `ep9_vm`, `ep9_cli`, `ep9_rt`) on all 4 systems; no-opt on linux-x64; `feature-matrix --slow skip` (`default`, `jitless`, `aot`, `ep9c`); Miri (`scripts/miri.sh --only mem` + `-Zmiri-strict-provenance` + `-Zmiri-tree-borrows`), ASan (`--features check`), TSan (`kept`, `no_host_limit`, `stress`, `lib`, 0 races); test262 parse, T0, forced T1, and CI GC-stress major (+ `eval-code`/`Function`) (0 new); `bytecodegen::corpus` 54,522-file bit-for-bit determinism digest (0 diff); `tsc` (376/376), `prettier` (100/100), `rolldown-gate` & `rolldown-native` T0/T1 (0 diff); `fmt`, `clippy` on 3 systems, `rustdoc`, `gc-lint`, `gc-lint crates/ep9_rt/src` (0 findings), `dep-guards`, `adr-lint --base m0-exit`; 4-system benchmark table, growth copies (`96.25 -> 8.63 MB`), THP `always`/`never`, and `fastscores.sh` (108 machines, 34/34 >= 1.0) | "The tables of a compile" under Evidence; the section "Tests" of the pull request text |
+| Approval (MEM-COMPILE: the 2026-12-28 fill row, decision 10) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-28; M6-ORCH-3577). Kind: fill (Accepted path; G8 0). Another agent wrote this row before the merge: it counts from the merge by the orchestrator on | M6-ORCH-3577 |

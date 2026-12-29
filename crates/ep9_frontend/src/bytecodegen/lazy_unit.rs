@@ -38,19 +38,19 @@
 //! | L11 | In a module the notes name the cell of each exported `let`, `const` and class that the function uses, with its hole check, and that of an `import * as`, which has none | The records of the module say which name has which cell, and not what the name is |
 //! | L10 | The two hidden functions of a class (its fields and its static elements), a default constructor, and the constructor of a class with an instance initializer compile with the class | The first three have no text of their own, and the last one calls the initializer: alone it does not see that there is one |
 
-use std::collections::VecDeque;
-
 use ep9_bytecode::{
     BLANK_NAME, CodeKind, CompiledUnit, Constant, FunctionCode, FunctionId, FunctionMeta,
     Instructions, Opcode, OpcodeFlags, RuntimeId, ScopeId, StringId, UnitBuilder, UnitString,
     VariableMode, VerifiedUnit, is_stub,
 };
+use ep9_mem::AVec;
 
 use super::regopt::Scratch;
 use super::{
     CodegenError, CompileOptions, Job, Parsed, UnitCtx, build_error, function_meta, gen_job,
     gen_with_meta, job_meta, nameless_meta,
 };
+use crate::buffers::with_compile_arena;
 use crate::scope::{
     BindingKind, BindingLocation, FunctionInfo, FunctionKind, Resolution, ScopeAnalysis,
 };
@@ -152,19 +152,22 @@ pub(crate) fn generate_lazy(
 /// either (H-CALL in `Auto`) queues its child jobs and returns `false`, so the caller's loop
 /// makes the eager unit, or sets every other function ([`then_stubs`]) and returns `true` (the
 /// queue is empty and `done` all true).
-pub(super) fn program_then_stubs<'a>(
-    cx: &UnitCtx<'_>,
+pub(super) fn program_then_stubs<'a, 's>(
+    cx: &'s UnitCtx<'s>,
     parsed: Parsed<'a>,
     unit: &mut UnitBuilder,
-    queue: &mut VecDeque<Job<'a>>,
+    queue: &mut AVec<'s, Job<'a>>,
+    head: &mut usize,
     done: &mut [bool],
     lazy: Lazy<'_>,
 ) -> Result<bool, CodegenError> {
-    let Some(job) = queue.pop_front() else {
+    if *head >= queue.len() {
         return Err(CodegenError::Internal(
             "lazy unit: no function 0 job".into(),
         ));
-    };
+    }
+    let job = queue[*head];
+    *head += 1;
     let (id, code, jobs) = gen_job(cx, parsed, job).map_err(|e| *e)?;
     if id.0 != 0 {
         return Err(CodegenError::Internal(format!(
@@ -186,18 +189,21 @@ pub(super) fn program_then_stubs<'a>(
 /// Sets the functions that `done` lacks. `jobs` are those that the code of the unit makes so far:
 /// each one in `eager` is compiled, and so are its functions in `eager`; every other one gets a
 /// stub.
-fn then_stubs<'a>(
-    cx: &UnitCtx<'_>,
+fn then_stubs<'a, 's>(
+    cx: &'s UnitCtx<'s>,
     parsed: Parsed<'a>,
     unit: &mut UnitBuilder,
-    jobs: Vec<Job<'a>>,
+    mut jobs: AVec<'s, Job<'a>>,
     done: &mut [bool],
     eager: &[u32],
 ) -> Result<(), CodegenError> {
     let sa = cx.sa;
     let notes = Notes::of(cx);
-    let mut jobs = VecDeque::from(jobs);
-    while let Some(job) = jobs.pop_front() {
+    let mut head = 0usize;
+    let mut note_buf: AVec<'s, f64> = Vec::new_in(cx.arena);
+    while head < jobs.len() {
+        let job = jobs[head];
+        head += 1;
         let (id, start) = match &job {
             Job::Program => {
                 return Err(CodegenError::Internal(
@@ -227,7 +233,9 @@ fn then_stubs<'a>(
             jobs.extend(children);
             code
         } else {
-            FunctionCode::stub(job_meta(cx, &job), &notes.for_function(sa, id))
+            note_buf.clear();
+            notes.for_function(sa, id, &mut note_buf);
+            FunctionCode::stub(job_meta(cx, &job), &note_buf)
         };
         unit.set_function(FunctionId(id.0), code);
     }
@@ -261,15 +269,15 @@ fn has_initializer(sa: &ScopeAnalysis, f: &FunctionInfo) -> bool {
 /// and what the tables of the unit do not say. They are numbers in the constant pool of the stub:
 /// `-flags`, or a slot as `scope * 2^32 + slot`: one whose mode shows no TDZ and that has one, or
 /// with [`NOTE_NO_CHECK`] one whose mode shows a TDZ and that the function uses with no hole check.
-struct Notes<'c> {
-    cx: &'c UnitCtx<'c>,
+struct Notes<'c, 's> {
+    cx: &'c UnitCtx<'s>,
     /// The context slots whose mode is `Var` and that have a TDZ, in the order of the scopes.
-    tdz: Vec<(ScopeId, u32)>,
+    tdz: AVec<'s, (ScopeId, u32)>,
     /// L9, in a file: the function, and a context slot with a TDZ that it uses with no hole check.
     /// Sorted.
-    no_check: Vec<(u32, ScopeId, u32)>,
+    no_check: AVec<'s, (u32, ScopeId, u32)>,
     /// L11, in a module: the function, and the note of a cell that it uses. Sorted.
-    cells: Vec<(u32, u64)>,
+    cells: AVec<'s, (u32, u64)>,
 }
 
 /// The function is a function expression with a name: it has a scope for that name.
@@ -345,23 +353,25 @@ pub(crate) fn read_notes(constants: &[Constant], mut note: impl FnMut(Note)) -> 
     flags
 }
 
-impl<'c> Notes<'c> {
-    fn of(cx: &'c UnitCtx<'c>) -> Self {
+impl<'c, 's> Notes<'c, 's> {
+    fn of(cx: &'c UnitCtx<'s>) -> Self {
         let sa = cx.sa;
-        let mut tdz: Vec<_> = sa
-            .bindings()
-            .iter()
-            .filter(|b| b.tdz && super::variable_mode(b.kind) == VariableMode::Var)
-            .filter_map(|b| match b.location {
-                BindingLocation::Context { scope, slot } => Some((ScopeId(scope.0), slot)),
-                _ => None,
-            })
-            .collect();
+        let arena = cx.arena;
+        let mut tdz: AVec<'s, _> = Vec::new_in(arena);
+        tdz.extend(
+            sa.bindings()
+                .iter()
+                .filter(|b| b.tdz && super::variable_mode(b.kind) == VariableMode::Var)
+                .filter_map(|b| match b.location {
+                    BindingLocation::Context { scope, slot } => Some((ScopeId(scope.0), slot)),
+                    _ => None,
+                }),
+        );
         tdz.sort_unstable();
-        let (mut no_check, mut cells) = (Vec::new(), Vec::new());
+        let (mut no_check, mut cells) = (Vec::new_in(arena), Vec::new_in(arena));
         // For each binding, once with no hole check and once with it: a function that has the note,
         // as every function has that is around it, plus 1. 0: none.
-        let mut noted: Vec<u32> = Vec::new();
+        let mut noted: AVec<'s, u32> = Vec::new_in(arena);
         if cx.code != CodeKind::Eval {
             for r in sa.references() {
                 let Resolution::Binding {
@@ -436,9 +446,13 @@ impl<'c> Notes<'c> {
         }
     }
 
-    fn for_function(&self, sa: &ScopeAnalysis, id: crate::scope::FunctionId) -> Vec<f64> {
+    fn for_function(
+        &self,
+        sa: &ScopeAnalysis,
+        id: crate::scope::FunctionId,
+        out: &mut AVec<'s, f64>,
+    ) {
         let info = sa.function(id);
-        let mut out = Vec::new();
         let mut flags = 0;
         if info.name_scope.is_some() {
             flags |= NOTE_NAMED;
@@ -490,7 +504,6 @@ impl<'c> Notes<'c> {
         if flags != 0 {
             out.push(-f64::from(flags));
         }
-        out
     }
 
     /// The arrow function does not stand in the constructor of a class with an instance
@@ -541,67 +554,70 @@ pub(crate) fn generate_one(
     sa: &ScopeAnalysis,
     mut one: OneJob<'_, '_>,
 ) -> Result<Option<(VerifiedUnit, Box<Scratch>)>, CodegenError> {
-    let code = one.code;
-    let mut tables = std::mem::take(&mut one.scratch.tables);
-    tables.fill(sa);
-    let cx = UnitCtx {
-        source: parsed.source,
-        sa,
-        module: code == CodeKind::Module,
-        code,
-        depth: sa.depths(),
-        needs_hole: tables.needs_hole,
-        needs_entry_ctx: tables.needs_entry_ctx,
-        cells: cells_of(sa, one.cells),
-        script_ctx_scope: None,
-        lines: std::cell::OnceCell::new(),
-        source_texts: super::SourceTexts::of(parsed, sa),
-        regopt: super::regopt::DEFAULT,
-        scratch: std::cell::Cell::new(None),
-        base: one.base,
-    };
-    let found = nameless_meta(&cx, &one.job);
-    let meta = FunctionMeta {
-        parent: found.parent,
-        outer_scope: found.outer_scope,
-        name: None,
-        ..one.stub
-    };
-    if meta != found {
-        return Ok(None);
-    }
-    let meta = FunctionMeta {
-        name: one.stub.name,
-        ..meta
-    };
+    with_compile_arena(|arena| {
+        let code = one.code;
+        let mut tables = std::mem::take(&mut one.scratch.tables);
+        tables.fill(sa);
+        let cx = UnitCtx {
+            arena,
+            source: parsed.source,
+            sa,
+            module: code == CodeKind::Module,
+            code,
+            depth: sa.depths(),
+            needs_hole: tables.needs_hole,
+            needs_entry_ctx: tables.needs_entry_ctx,
+            cells: cells_of(sa, one.cells),
+            script_ctx_scope: None,
+            lines: std::cell::OnceCell::new(),
+            source_texts: super::SourceTexts::of(parsed, sa),
+            regopt: super::regopt::DEFAULT,
+            scratch: std::cell::Cell::new(None),
+            base: one.base,
+        };
+        let found = nameless_meta(&cx, &one.job);
+        let meta = FunctionMeta {
+            parent: found.parent,
+            outer_scope: found.outer_scope,
+            name: None,
+            ..one.stub
+        };
+        if meta != found {
+            return Ok(None);
+        }
+        let meta = FunctionMeta {
+            name: one.stub.name,
+            ..meta
+        };
 
-    let mut unit = one.unit;
-    super::add_scopes(&mut unit, sa, code, one.around);
-    cx.scratch.set(Some(one.scratch.for_unit(&mut unit)));
-    let entry = FunctionMeta::entry(code, one.strict, unit.source_len());
-    unit.set_function(FunctionId(0), FunctionCode::stub(entry, &[]));
-    let mut done = tables.done;
-    done[0] = true;
-    let (id, code, jobs) = gen_with_meta(&cx, parsed, one.job, meta).map_err(|e| *e)?;
-    if id.0 != 1 {
-        return Err(CodegenError::Internal(format!(
-            "one function: its id is {}",
-            id.0
-        )));
-    }
-    unit.set_function(FunctionId(1), code);
-    done[1] = true;
-    then_stubs(&cx, parsed, &mut unit, jobs, &mut done, one.eager)?;
-    let mut scratch = cx.scratch.take().unwrap_or_default();
-    scratch.give_back(&mut unit);
-    scratch.tables = super::UnitTables {
-        needs_hole: cx.needs_hole,
-        needs_entry_ctx: cx.needs_entry_ctx,
-        done,
-    };
-    let (unit, builder) = unit.finish_scratch();
-    scratch.keep_builder(builder);
-    Ok(Some((unit.map_err(build_error)?, scratch)))
+        let mut unit = one.unit;
+        super::add_scopes(&mut unit, sa, code, one.around);
+        cx.scratch.set(Some(one.scratch.for_unit(&mut unit)));
+        let entry = FunctionMeta::entry(code, one.strict, unit.source_len());
+        unit.set_function(FunctionId(0), FunctionCode::stub(entry, &[]));
+        let mut done = tables.done;
+        done[0] = true;
+        let (id, code, jobs) = gen_with_meta(&cx, parsed, one.job, meta).map_err(|e| *e)?;
+        if id.0 != 1 {
+            return Err(CodegenError::Internal(format!(
+                "one function: its id is {}",
+                id.0
+            )));
+        }
+        unit.set_function(FunctionId(1), code);
+        done[1] = true;
+        then_stubs(&cx, parsed, &mut unit, jobs, &mut done, one.eager)?;
+        let mut scratch = cx.scratch.take().unwrap_or_default();
+        scratch.give_back(&mut unit);
+        scratch.tables = super::UnitTables {
+            needs_hole: cx.needs_hole,
+            needs_entry_ctx: cx.needs_entry_ctx,
+            done,
+        };
+        let (unit, builder) = unit.finish_scratch();
+        scratch.keep_builder(builder);
+        Ok(Some((unit.map_err(build_error)?, scratch)))
+    })
 }
 
 /// [`UnitCtx::cells`]: the cell of each binding, with 0 for one that has none.

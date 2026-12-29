@@ -84,26 +84,32 @@ fn a_long_eval_text_begins_in_a_huge_page() {
     small_jobs_here();
     let long = library(128 << 10);
     // A text that is too long, and a short one, get no room. The short one also fills the tables that a
-    // thread keeps.
+    // thread keeps. A 300 KiB compile with ~2,800 functions has a >1 MiB `ScopeInfo` table in
+    // `HugeParseBlocks`, which advises one 2 MiB pool block (`ep9_mem::stats().huge`); `long_room`
+    // itself advises nothing outside the pool.
     elsewhere(library(300 << 10));
     let mut kept = vec![compile(&library(60 << 10))];
-    assert_eq!(advised(), (0, 0));
+    let pool_huge = ep9_mem::stats().huge;
+    assert_eq!(advised().0, pool_huge);
+    ep9_mem::trim(0);
+    assert_eq!(advised(), (pool_huge, 0));
 
     let before = faults();
     kept.push(compile(&long));
     let first = faults() - before;
     let (all, huge) = advised();
+    let (room_all, room_huge) = (all - pool_huge, huge);
     // Another thread gets small pages.
     let small = elsewhere(long.clone());
-    println!("advised {all} bytes, {huge} in huge pages");
+    println!("advised {room_all} bytes (+ {pool_huge} pool), {room_huge} in huge pages");
     println!("{first} page faults; {small} on another thread");
     assert_eq!(advised().0, all);
     if !ep9_platform::has_huge_pages() {
-        assert_eq!((all, huge), (0, 0));
+        assert_eq!((room_all, room_huge), (0, 0));
         return;
     }
-    assert!(all >= 2 * HUGE_PAGE, "no advice");
-    assert!(huge >= HUGE_PAGE || !system_gives_huge_pages());
+    assert!(room_all >= 2 * HUGE_PAGE, "no advice");
+    assert!(room_huge >= HUGE_PAGE || !system_gives_huge_pages());
 
     // The next ones go on in the room, or get a new one.
     let before = faults();

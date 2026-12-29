@@ -12,9 +12,10 @@ use super::{
     BindingId, BindingKind, BindingLocation, ContextReason, EvalKind, FrameSlot, FunctionId,
     ImplicitRef, NONE, NameId, RefId, RefKind, Resolution, ScopeId, ScopeKind,
 };
+use crate::buffers::pvec;
 use crate::bytecodegen::EVAL_RESULT;
 
-impl Builder<'_> {
+impl Builder<'_, '_> {
     /// Rules that need the whole function: run when the walk leaves it.
     pub(super) fn finish_function(&mut self, f: FunctionId) {
         let info = &self.functions[f.index()];
@@ -426,20 +427,27 @@ impl Builder<'_> {
                 continue;
             }
             let kind = self.functions[nf.index()].kind;
-            let mut used = vec![self.pseudo(nf, ImplicitRef::This)];
+            let mut used = [BindingId(0); 5];
+            let mut n_used = 0;
+            used[n_used] = self.pseudo(nf, ImplicitRef::This);
+            n_used += 1;
             if kind.has_new_target() {
-                used.push(self.pseudo(nf, ImplicitRef::NewTarget));
+                used[n_used] = self.pseudo(nf, ImplicitRef::NewTarget);
+                n_used += 1;
             }
             if kind.has_home_object() {
-                used.push(self.pseudo(nf, ImplicitRef::HomeObject));
+                used[n_used] = self.pseudo(nf, ImplicitRef::HomeObject);
+                n_used += 1;
             }
             if kind.is_derived_constructor() {
-                used.push(self.pseudo(nf, ImplicitRef::Callee));
+                used[n_used] = self.pseudo(nf, ImplicitRef::Callee);
+                n_used += 1;
             }
             if self.fn_extra[nf.index()].arguments_needed {
-                used.push(self.arguments_binding(nf));
+                used[n_used] = self.arguments_binding(nf);
+                n_used += 1;
             }
-            for b in used {
+            for &b in &used[..n_used] {
                 let binding = &mut self.bindings[b.index()];
                 binding.referenced = true;
                 binding.captured |= nf != function;
@@ -518,7 +526,7 @@ impl Builder<'_> {
             info.mapped_arguments = used.is_some() && !info.strict && info.simple_params;
         }
         // Per binding: its place in a simple parameter list, or NONE.
-        let mut param_slot = std::mem::take(&mut self.param_slots);
+        let mut param_slot = std::mem::replace(&mut self.param_slots, pvec());
         param_slot.resize(self.bindings.len(), NONE);
         for info in &self.functions {
             if info.simple_params {
@@ -546,6 +554,7 @@ impl Builder<'_> {
         }
         // Contexts from the root down to each scope (inclusive). Parents have smaller ids.
         let depth = &mut self.depths;
+        depth.reserve(self.scopes.len());
         for s in &self.scopes {
             let parent = s.parent.map_or(0, |p| depth[p.index()]);
             depth.push(parent + u32::from(s.needs_context));

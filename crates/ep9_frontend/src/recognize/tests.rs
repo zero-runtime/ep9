@@ -1713,8 +1713,9 @@ fn a_thread_keeps_the_memory_of_small_texts() {
         let large = (0..20_000).map(|i| format!("function f{i}() {{ return g{i}; }}\n"));
         let large = large.collect::<String>();
         for _ in 0..3 {
-            let (_, _, text, table) = keeps(&large);
-            assert_eq!((text, table), (0, 0));
+            let (_, _, kept_text, kept_table) = keeps(&large);
+            // A large skeleton takes a pool block of its own and leaves the small kept string untouched.
+            assert_eq!((kept_text, kept_table), (text, 0));
             let again = keeps(small);
             assert_eq!(format!("{:?}", again.0), format!("{facts:?}"));
             assert_eq!(again.1, skeleton);
@@ -1725,6 +1726,20 @@ fn a_thread_keeps_the_memory_of_small_texts() {
             assert_eq!(keeps("function g() { a }").1, "function g() {   }");
             assert_eq!(outer, skeleton);
         });
+        // One cold body with many nested functions must not reserve capacity for all descendants.
+        let nested_in_cold = format!(
+            "function outer() {{ {} }}",
+            (0..500)
+                .map(|i| format!("function f{i}() {{ return {i}; }}"))
+                .collect::<String>()
+        );
+        let nested_facts = recognize(&nested_in_cold, Code::Script).expect("valid nested");
+        assert_eq!(nested_facts.functions.len(), 1);
+        assert!(
+            nested_facts.functions.capacity() < 64,
+            "reserved too much: {}",
+            nested_facts.functions.capacity()
+        );
     };
     on_worker(job);
 }

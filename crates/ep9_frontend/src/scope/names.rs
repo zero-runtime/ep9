@@ -3,13 +3,23 @@
 use ep9_bytecode::intern::{HashKeys, IdMap};
 
 use super::NameId;
+use crate::buffers::{PVec, pvec, pvec_reserve, release_pool};
 
 /// The texts of the names, one after the other in one string.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Names {
     text: String,
     /// Per name: the end of its text.
-    ends: Vec<u32>,
+    ends: PVec<u32>,
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            ends: pvec(),
+        }
+    }
 }
 
 impl Names {
@@ -33,10 +43,29 @@ impl Names {
         self.ends.len()
     }
 
+    pub(super) fn reserve(&mut self, count: usize) {
+        let capped = count.min(65_536);
+        pvec_reserve(&mut self.ends, capped);
+        let text_bytes = capped.saturating_mul(12);
+        if self.text.is_empty() && self.text.capacity() < text_bytes {
+            let mut s = String::new();
+            if s.try_reserve(text_bytes).is_ok() {
+                self.text = s;
+            }
+        } else {
+            let _ = self.text.try_reserve(text_bytes);
+        }
+    }
+
     /// Drops every name and keeps the buffers.
     pub(crate) fn clear(&mut self) {
         self.text.clear();
         self.ends.clear();
+    }
+
+    pub(crate) fn release_pool(&mut self) {
+        self.text.clear();
+        release_pool(&mut self.ends);
     }
 
     pub(crate) fn buffer_bytes(&self) -> usize {
@@ -57,8 +86,14 @@ pub(crate) struct NameIndex {
 
 impl NameIndex {
     /// Room for `n` names, if there is none yet.
+    #[cfg(test)]
     pub(super) fn reserve(&mut self, n: usize) {
         self.ids.reserve(n);
+    }
+
+    /// Best-effort room for `n` names, if there is none yet.
+    pub(super) fn try_reserve(&mut self, n: usize) {
+        self.ids.try_reserve(n);
     }
 
     /// The id of `text`, if [`NameIndex::find_or_add`] had it.
@@ -94,6 +129,10 @@ impl NameIndex {
     /// Drops every name and keeps the buffer. The time does not depend on its size.
     pub(crate) fn clear(&mut self) {
         self.ids.clear();
+    }
+
+    pub(crate) fn release_pool(&mut self) {
+        self.ids.release_pool();
     }
 
     pub(crate) fn buffer_bytes(&self) -> usize {

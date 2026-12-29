@@ -157,7 +157,29 @@ impl Arena {
 
     /// Ends the job: all blocks are gone. The first chunk stays for the next job (64 KiB, or 2 MiB with huge
     /// pages), the others go to the pool.
+    #[inline]
     pub fn reset(&mut self) {
+        if self.large.get().is_none() && self.past.get() == 0 && !cfg!(debug_assertions) {
+            let Some(chunk) = self.chunk.get() else {
+                return;
+            };
+            // SAFETY: the head of the single chunk of this arena; `&mut self` means nothing uses it.
+            let Chunk { older, size, .. } = unsafe { chunk.read() };
+            let usual = match self.parent {
+                Parent::Huge => HUGE,
+                _ => FIRST,
+            };
+            if older.is_none() && size == usual {
+                self.cursor.set(data(chunk));
+                return;
+            }
+        }
+        self.reset_slow();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reset_slow(&mut self) {
         self.retire();
         while let Some(large) = self.large.get() {
             // SAFETY: a large block of this arena. `&mut self`: nothing uses a block of the arena.
@@ -181,7 +203,9 @@ impl Arena {
             }
             self.chunk.set(older);
             // SAFETY: a chunk of this arena, with the size of its allocation; no block is in use.
-            unsafe { self.free_chunk(chunk, size) };
+            // `reset_slow` breaks above when `older.is_none() && size == usual`, so this chunk is
+            // never the kept host-backed first chunk of `NoHostLimit`.
+            unsafe { self.free_chunk(chunk, size, false) };
         }
         if self.chunk.get().is_none() {
             self.cursor.set(ptr::null_mut());
@@ -378,10 +402,17 @@ impl Arena {
 
     /// # Safety
     /// A chunk of this arena that has `size` bytes and is out of its list. No block of it is in use.
-    unsafe fn free_chunk(&self, chunk: NonNull<Chunk>, size: usize) {
+    /// `first_host` is true iff this chunk was allocated by [`ParseBlocks::take_host`].
+    unsafe fn free_chunk(&self, chunk: NonNull<Chunk>, size: usize, first_host: bool) {
         if let Some(layout) = chunk_layout(size) {
-            // SAFETY: the caller's; the chunk was allocated with this layout.
-            unsafe { self.parent_free(chunk.cast(), layout) };
+            if first_host {
+                // SAFETY: `take_chunk` allocated the first `FIRST`-sized `NoHostLimit` chunk via
+                // `ParseBlocks::take_host(layout)`.
+                unsafe { ParseBlocks::free_host(chunk.cast(), layout) };
+            } else {
+                // SAFETY: the caller's; the chunk was allocated with `parent_take(layout)`.
+                unsafe { self.parent_free(chunk.cast(), layout) };
+            }
         }
     }
 
@@ -616,7 +647,9 @@ impl Drop for Arena {
             unsafe {
                 let Chunk { older, size, .. } = chunk.read();
                 self.chunk.set(older);
-                self.free_chunk(chunk, size);
+                let first_host =
+                    self.parent == Parent::NoHostLimit && older.is_none() && size == FIRST;
+                self.free_chunk(chunk, size, first_host);
             }
         }
     }

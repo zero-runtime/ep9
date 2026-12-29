@@ -52,7 +52,7 @@ mod stats;
 mod tests;
 
 pub use arena::{AMap, AVec, Arena};
-pub use blocks::{BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks};
+pub use blocks::{BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks, HugeParseBlocks, ParseBlocks};
 pub use kept::{CollectKept, KBox, KVec, Kept, kvec, kvec_from};
 pub use room::{Room, Text};
 pub use stats::{

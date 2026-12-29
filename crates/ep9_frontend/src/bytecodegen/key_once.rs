@@ -39,10 +39,9 @@
 //!
 //! Callers: `expr.rs` (`get_prepared`, for `assignment` and `update`; `assignment`).
 
-use std::collections::HashSet;
-
 use ep9_bytecode::Register;
 use ep9_bytecode::intern::HashKeys;
+use ep9_mem::{Arena, hashbrown::HashSet};
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, AssignmentTarget,
     BinaryOperator, BindingPattern, CatchParameter, Class, Expression, ForInStatement,
@@ -266,8 +265,8 @@ impl<'a> FnGen<'a, '_> {
         let sa = self.sa;
         let name = sa.name(b.name);
         if self.object_names.is_none() {
-            let scanned =
-                ObjectNames::scan(self.key_root).map_err(|at| stack_limit(self.cx.source, at))?;
+            let scanned = ObjectNames::scan(self.key_root, self.cx.arena)
+                .map_err(|at| stack_limit(self.cx.source, at))?;
             self.object_names = Some(scanned);
         }
         Ok(self
@@ -278,22 +277,22 @@ impl<'a> FnGen<'a, '_> {
 }
 
 /// The names that some write in a function may set to an object (module doc).
-pub(crate) struct ObjectNames<'a> {
+pub(crate) struct ObjectNames<'a, 's> {
     /// No AST to scan: every name.
     all: bool,
-    names: HashSet<&'a str, HashKeys>,
+    names: HashSet<&'a str, HashKeys, &'s Arena>,
 }
 
-impl<'a> ObjectNames<'a> {
-    fn scan(root: KeyRoot<'a>) -> Result<Self, u32> {
+impl<'a, 's> ObjectNames<'a, 's> {
+    fn scan(root: KeyRoot<'a>, arena: &'s Arena) -> Result<Self, u32> {
         if matches!(root, KeyRoot::None) {
             return Ok(Self {
                 all: true,
-                names: HashSet::default(),
+                names: HashSet::with_hasher_in(HashKeys::default(), arena),
             });
         }
         let mut s = ObjectNamesScan {
-            names: HashSet::default(),
+            names: HashSet::with_hasher_in(HashKeys::default(), arena),
             depth: 0,
             stopped: None,
         };
@@ -326,14 +325,14 @@ impl<'a> ObjectNames<'a> {
     }
 }
 
-struct ObjectNamesScan<'a> {
-    names: HashSet<&'a str, HashKeys>,
+struct ObjectNamesScan<'a, 's> {
+    names: HashSet<&'a str, HashKeys, &'s Arena>,
     depth: u32,
     /// Layer-1 backstop stopped the walk at this byte offset (`l1.rs`).
     stopped: Option<u32>,
 }
 
-impl<'a> ObjectNamesScan<'a> {
+impl<'a, 's> ObjectNamesScan<'a, 's> {
     #[inline]
     fn enter(&mut self, span: Span) -> bool {
         if self.stopped.is_some() {
@@ -363,7 +362,7 @@ impl<'a> ObjectNamesScan<'a> {
     }
 
     /// Every name bound or written inside `f` (a pattern or a target).
-    fn all_in(&mut self, f: impl FnOnce(&mut NamesIn<'a, '_>)) {
+    fn all_in(&mut self, f: impl FnOnce(&mut NamesIn<'a, '_, 's>)) {
         if self.stopped.is_some() {
             return;
         }
@@ -375,7 +374,7 @@ impl<'a> ObjectNamesScan<'a> {
     }
 }
 
-impl<'a> Visit<'a> for ObjectNamesScan<'a> {
+impl<'a> Visit<'a> for ObjectNamesScan<'a, '_> {
     // Cycle points: layer-1 backstop (l1.rs).
 
     fn visit_expression(&mut self, it: &Expression<'a>) {
@@ -510,7 +509,7 @@ impl<'a> Visit<'a> for ObjectNamesScan<'a> {
     }
 }
 
-impl<'a> ObjectNamesScan<'a> {
+impl<'a> ObjectNamesScan<'a, '_> {
     /// A for-in or for-of head: every name for for-of; for for-in only the names of a pattern.
     fn head(&mut self, left: &ForStatementLeft<'a>, any: bool) {
         if let ForStatementLeft::VariableDeclaration(d) = left {
@@ -532,13 +531,13 @@ impl<'a> ObjectNamesScan<'a> {
 
 /// Collects every identifier of a pattern or target, read or bound (a default value's names
 /// too: more names, never fewer).
-struct NamesIn<'a, 'n> {
-    names: &'n mut HashSet<&'a str, HashKeys>,
+struct NamesIn<'a, 'n, 's> {
+    names: &'n mut HashSet<&'a str, HashKeys, &'s Arena>,
     depth: &'n mut u32,
     stopped: &'n mut Option<u32>,
 }
 
-impl NamesIn<'_, '_> {
+impl NamesIn<'_, '_, '_> {
     #[inline]
     fn enter(&mut self, span: Span) -> bool {
         if self.stopped.is_some() {
@@ -558,7 +557,7 @@ impl NamesIn<'_, '_> {
     }
 }
 
-impl<'a> Visit<'a> for NamesIn<'a, '_> {
+impl<'a> Visit<'a> for NamesIn<'a, '_, '_> {
     fn visit_expression(&mut self, it: &Expression<'a>) {
         if self.enter(it.span()) {
             walk::walk_expression(self, it);

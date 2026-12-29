@@ -17,8 +17,10 @@
 //! - A thread keeps at most [`ARENA_KEPT`] and [`ANALYSIS_KEPT`] bytes, until it ends. The limits are
 //!   on what is allocated, not on what the last job used.
 //! - [`make_room`] and [`long_room`] are about the heap itself: it grows in larger steps, and in huge
-//!   pages for the eval texts of one thread. The lists of a compile are there, the tables of its unit are
-//!   not (`ep9_mem::Kept`). Both go when those lists have memory of their own too.
+//!   pages for 64 to 256 KiB eval texts of one thread. Megabyte compile tables (>= 256 KiB) and the
+//!   unit tables (`ep9_mem::Kept`) live in `ep9_mem`; smaller compile scratch and VM/text allocations
+//!   stay on the host heap, so `make_room` skips texts >= 256 KiB (byte-budgeted for smaller jobs) and
+//!   `long_room` stays for 64 to 256 KiB eval texts.
 //! - The thread is that of the isolate, or its front-end worker when the isolate's stack has no room
 //!   (`l1::LimitScope::small_here`). Isolates of one thread share them.
 //! - The parse for the text of a TypeError (`site_text.rs`) is no small job. It uses the arena too,
@@ -30,11 +32,102 @@ use std::hint::black_box;
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ep9_mem::{BLOCKS, HUGE_BLOCKS};
+use ep9_mem::{Arena, BLOCKS, HUGE_BLOCKS, HugeParseBlocks};
 use ep9_platform::va::HUGE_PAGE;
 use oxc_allocator::Allocator;
 
 use crate::scope::ScopeAnalysis;
+
+/// Pool threshold (`HugeParseBlocks::MIN_BLOCK`, 256 KiB): buffers at or above this live in the
+/// pool and return there when cleared for TLS reuse so idle threads pin no pool blocks.
+pub(crate) const POOL_UNIT: usize = HugeParseBlocks::MIN_BLOCK;
+
+/// Compile-time table backed by [`HugeParseBlocks`]: host allocator below 256 KiB, small pool pages
+/// from 256 KiB to 2 MiB, huge pool pages from 2 MiB on; exempt from `Limits::max_bytes`.
+pub(crate) type PVec<T> = Vec<T, HugeParseBlocks>;
+
+#[inline]
+pub(crate) fn pvec<T>() -> PVec<T> {
+    Vec::new_in(HugeParseBlocks)
+}
+
+pub(crate) fn pvec_filled<T: Clone>(value: T, len: usize) -> PVec<T> {
+    let mut v = Vec::with_capacity_in(len, HugeParseBlocks);
+    v.resize(len, value);
+    v
+}
+
+/// Threshold above which host-backed scratch buffers are dropped before caching `Scratch` in TLS.
+const HOST_KEPT: usize = 64 << 10;
+
+#[inline]
+pub(crate) fn pvec_reserve<T>(v: &mut PVec<T>, n: usize) {
+    if n <= v.capacity() - v.len() {
+        return;
+    }
+    pvec_reserve_slow(v, n);
+}
+
+#[cold]
+#[inline(never)]
+fn pvec_reserve_slow<T>(v: &mut PVec<T>, n: usize) {
+    if v.is_empty() {
+        let mut fresh = pvec();
+        if fresh.try_reserve_exact(n).is_ok() {
+            *v = fresh;
+        }
+    } else {
+        let _ = v.try_reserve(n);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn drop_pvec<T>(v: &mut PVec<T>) {
+    *v = pvec();
+}
+
+#[cold]
+#[inline(never)]
+fn drop_vec<T>(v: &mut Vec<T>) {
+    *v = Vec::new();
+}
+
+#[inline]
+pub(crate) fn release_pool<T>(v: &mut PVec<T>) {
+    v.clear();
+    if v.capacity().saturating_mul(size_of::<T>()) >= POOL_UNIT {
+        drop_pvec(v);
+    }
+}
+
+/// Drops host-backed scratch buffers at or above 64 KiB while keeping small TLS buffers warm.
+#[inline]
+pub(crate) fn release_host<T>(v: &mut Vec<T>) {
+    v.clear();
+    if v.capacity().saturating_mul(size_of::<T>()) >= HOST_KEPT {
+        drop_vec(v);
+    }
+}
+
+thread_local! {
+    /// The compile arena of this thread, empty while no scope pass or codegen job runs.
+    static COMPILE_ARENA: Cell<Option<Arena>> = const { Cell::new(None) };
+}
+
+/// Runs `job` with an empty thread-local compile arena ([`Arena::no_host_limit`]). Nested jobs get
+/// an arena of their own; on return (or panic) all pool chunks and large blocks go back to the pool.
+pub(crate) fn with_compile_arena<R>(job: impl FnOnce(&Arena) -> R) -> R {
+    let mut arena = COMPILE_ARENA
+        .try_with(Cell::take)
+        .ok()
+        .flatten()
+        .unwrap_or_else(Arena::no_host_limit);
+    let result = job(&arena);
+    arena.reset();
+    let _ = COMPILE_ARENA.try_with(|place| place.set(Some(arena)));
+    result
+}
 
 /// The largest arena that a thread keeps, in bytes.
 const ARENA_KEPT: usize = 1 << 20;
@@ -93,8 +186,8 @@ pub(crate) fn with<R>(bytes: usize, job: impl FnOnce(&Allocator, &mut ScopeAnaly
 const STEP: usize = 120 << 10;
 /// What the unit of a first call left in the heap when it was there. [`take_long`] still counts so.
 const FIRST_CALL: usize = 8 << 10;
-/// One block of [`STEP`] is for this many first calls.
-const JOBS: u32 = 8;
+/// Minimum estimated heap bytes counted per small job for [`make_room`].
+const SMALL_JOB: usize = 1 << 10;
 /// The most room for an eval that is shorter. With 4 MB nothing was faster, and the first call of one
 /// function of 600 KB took 4 MB more.
 const MOST: usize = 1 << 20;
@@ -103,38 +196,48 @@ const MOST: usize = 1 << 20;
 /// `eval`: of an eval or of one function at its first call.
 ///
 /// glibc only. A job leaves many small blocks that stay: its text, and what the VM keeps for its functions
-/// (the tables of its unit are not in this heap). The heap grows by what one block needs, and in
-/// every thread but the first one each growth is a system call: one for each 4 KB of small blocks. One
-/// larger block, free again at once, makes them one call for its size. Nothing touches it, so it takes
-/// no memory of its own.
+/// (the tables of its unit and large compile tables are not in this heap). The heap grows by what one
+/// block needs, and in every thread but the first one each growth is a system call: one for each 4 KB of
+/// small blocks. One larger block, free again at once, makes them one call for its size. Nothing touches
+/// it, so it takes no memory of its own.
 ///
-/// But it also moves a limit. glibc maps a block by itself, with fresh pages each time, if it is larger
-/// than all such blocks that were free again before. The block here is never smaller than the text, so
-/// the copies of the next text of that size do not get fresh pages. All large blocks below its size are
-/// then in the heap too, small ones that stay come to lie behind them, and that memory does not go back
-/// to the system. So
-/// - the block comes after the compile, never before: the tables of the first long text of a program are
-///   mapped by themselves. With the block before it, one eval of 6,000 small functions took 28 MB in
-///   place of 20 MB ([`long_room`] pays a part of that for huge pages, in one thread);
-/// - only an `eval`, whose text comes again and again, gets more than its size.
+/// Texts at or above [`POOL_UNIT`] (256 KiB) put their large compile tables in `ep9_mem` and skip
+/// `make_room`, so glibc's mmap threshold does not climb into megabytes and trap peak/idle memory.
+/// Small jobs accumulate estimated heap bytes up to [`STEP`] before growing the heap in one step.
 pub(crate) fn make_room(bytes: usize, eval: bool) {
     thread_local! {
-        static JOB: Cell<u32> = const { Cell::new(0) };
+        static BUDGET: Cell<usize> = const { Cell::new(STEP) };
     }
-    if GLIBC && !take_long(bytes) {
-        let job = JOB.replace(JOB.get().wrapping_add(1));
-        if let Some(room) = room(bytes, eval, job) {
+    if GLIBC && bytes < POOL_UNIT && !take_long(bytes) {
+        let mut budget = BUDGET.get();
+        let make = room(bytes, eval, &mut budget);
+        BUDGET.set(budget);
+        if let Some(room) = make {
             drop(black_box(Vec::<u8>::with_capacity(room)));
         }
     }
 }
 
-/// The block of [`make_room`] for job number `job` of the thread. A unit has some 8 bytes for each byte
-/// of its text, and the sizes are those that were measured when it was in this heap.
-fn room(bytes: usize, eval: bool, job: u32) -> Option<usize> {
+/// The block of [`make_room`] for a job of `bytes` bytes, updating the accumulated small-job `budget`.
+fn room(bytes: usize, eval: bool, budget: &mut usize) -> Option<usize> {
+    if bytes >= POOL_UNIT {
+        return None;
+    }
     let unit = bytes.saturating_mul(8);
     let most = if eval { MOST } else { STEP };
-    (unit > STEP || job.is_multiple_of(JOBS)).then(|| unit.clamp(STEP, most).max(bytes))
+    if unit > STEP {
+        *budget = 0;
+        Some(unit.min(most))
+    } else {
+        let next = budget.saturating_add(unit.max(SMALL_JOB));
+        if next >= STEP {
+            *budget = 0;
+            Some(STEP)
+        } else {
+            *budget = next;
+            None
+        }
+    }
 }
 
 const GLIBC: bool = cfg!(all(target_os = "linux", target_env = "gnu"));
@@ -325,24 +428,30 @@ mod tests {
         assert!(kept_bytes().is_some());
     }
 
-    /// A long text has room of its own; short ones share it.
+    /// Medium texts have room of their own up to `MOST`; large texts (`>= POOL_UNIT`) use the pool
+    /// instead of raising glibc's mmap threshold; short ones accumulate up to `STEP`.
     #[test]
     fn the_room_has_a_limit() {
-        for job in 0..=JOBS {
-            let shared = (job % JOBS == 0).then_some(STEP);
-            for eval in [false, true] {
-                for short in [0, STEP / 8] {
-                    assert_eq!(room(short, eval, job), shared);
-                }
-                assert_eq!(room(MOST + 1, eval, job), Some(MOST + 1));
-                assert_eq!(room(usize::MAX, eval, job), Some(usize::MAX));
+        for eval in [false, true] {
+            let mut budget = STEP;
+            assert_eq!(room(0, eval, &mut budget), Some(STEP));
+            assert_eq!(budget, 0);
+            for _ in 1..STEP / SMALL_JOB {
+                assert_eq!(room(0, eval, &mut budget), None);
             }
-            assert_eq!(room(STEP / 2, false, job), Some(STEP));
-            assert_eq!(room(STEP / 2, true, job), Some(4 * STEP));
-            assert_eq!(room(MOST - 1, false, job), Some(MOST - 1));
-            assert_eq!(room(MOST - 1, true, job), Some(MOST));
+            assert_eq!(room(0, eval, &mut budget), Some(STEP));
+            assert_eq!(budget, 0);
+
+            assert_eq!(room(POOL_UNIT, eval, &mut budget), None);
+            assert_eq!(room(usize::MAX, eval, &mut budget), None);
         }
+        let mut budget = 0;
+        assert_eq!(room(STEP / 2, false, &mut budget), Some(STEP));
+        assert_eq!(room(STEP / 2, true, &mut budget), Some(4 * STEP));
+        assert_eq!(room(POOL_UNIT - 1, false, &mut budget), Some(STEP));
+        assert_eq!(room(POOL_UNIT - 1, true, &mut budget), Some(MOST));
         make_room(0, false);
+        make_room(POOL_UNIT - 1, true);
         make_room(MOST, true);
     }
 
@@ -433,15 +542,34 @@ mod tests {
         assert!(!take_long(usize::MAX));
     }
 
-    /// The limit of the analysis counts the tables that only the scope pass has.
+    /// Pool-backed analysis tables (`>= 64 KiB`) return to the pool when cleared, and total kept
+    /// analysis buffers stay bounded by `ANALYSIS_KEPT`.
     #[test]
     fn a_large_analysis_is_freed() {
-        for (room, kept) in [(ANALYSIS_KEPT, ANALYSIS_KEPT), (ANALYSIS_KEPT + 4, 0)] {
+        for (room, kept) in [(POOL_UNIT - 4, POOL_UNIT - 4), (POOL_UNIT, 0)] {
             with(0, |_, analysis| {
                 *analysis = ScopeAnalysis::with_table_room(room);
             });
             assert_eq!(kept_bytes().map(|(_, analysis)| analysis), Some(kept));
         }
+    }
+
+    #[test]
+    fn compile_arena_resets_and_handles_nesting() {
+        with_compile_arena(|outer| {
+            assert_eq!(outer.used_bytes(), 0);
+            let mut v = Vec::new_in(outer);
+            v.extend_from_slice(&[1u32, 2, 3]);
+            let inner_sum = with_compile_arena(|inner| {
+                assert_eq!(inner.used_bytes(), 0);
+                let mut w = Vec::new_in(inner);
+                w.extend_from_slice(&[10u32; 100]);
+                w.iter().sum::<u32>()
+            });
+            assert_eq!(inner_sum, 1000);
+            assert_eq!(&v[..], &[1, 2, 3]);
+        });
+        with_compile_arena(|arena| assert_eq!(arena.used_bytes(), 0));
     }
 
     /// The limit is on what the arena has after its reset.
