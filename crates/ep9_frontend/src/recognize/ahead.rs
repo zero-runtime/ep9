@@ -179,7 +179,7 @@ impl Ahead {
     fn new(shared: Arc<Shared>) -> Self {
         Self {
             bases: vec![OVER; shared.blocks.len()],
-            names: Vec::new(),
+            names: Vec::with_capacity(shared.blocks.len().saturating_mul(8)),
             shared,
         }
     }
@@ -215,6 +215,7 @@ impl Ahead {
         for id in free.iter_mut().filter(|id| **id & FAR != 0) {
             *id = (*id & !FAR) + base;
         }
+        names.reserve(self.names.len());
         names.append(&mut self.names);
     }
 }
@@ -253,6 +254,7 @@ fn read(shared: &Shared, text: &str, at: usize) -> Option<Block> {
     }
     let mut p = Parser::<false>::new(
         text,
+        shared.size,
         Code::Script,
         Literals::Unknown,
         shared.size / 64 + 4,

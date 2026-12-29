@@ -15,6 +15,7 @@ use ep9_bytecode::{
     ConstIndex, FeedbackSlot, FeedbackSlotKind, FunctionCode, FunctionMeta, HandlerKind, Label,
     Register, RegisterList, RuntimeId, intern::IdMap,
 };
+use ep9_mem::AVec;
 use oxc_ast::ast::{
     ArrowFunctionExpression, BindingPattern, Class, FormalParameters, Function, Program, Statement,
 };
@@ -86,12 +87,12 @@ pub(crate) struct FnGen<'a, 's> {
     pub(crate) info: &'s FunctionInfo,
     /// The builder, through the register optimizer (`regopt.rs`).
     pub(crate) b: Emitter,
-    pub(crate) jobs: Vec<Job<'a>>,
+    pub(crate) jobs: AVec<'s, Job<'a>>,
     /// The current analysis scope.
     pub(crate) scope: ScopeId,
     pub(crate) contexts: Vec<Pushed>,
     pub(crate) entry_ctx: Option<Register>,
-    pub(crate) control: Vec<Control<'a>>,
+    pub(crate) control: AVec<'s, Control<'a>>,
     pub(crate) loop_depth: i32,
     /// Target of a short-circuit in the current optional chain.
     pub(crate) chain_end: Option<Label>,
@@ -118,7 +119,7 @@ pub(crate) struct FnGen<'a, 's> {
     /// The AST of this function, for the key scan (`key_once.rs`); set by `gen_job`.
     pub(crate) key_root: super::key_once::KeyRoot<'a>,
     /// The key scan of this function, made at its first use (`key_once.rs`).
-    pub(crate) object_names: Option<super::key_once::ObjectNames<'a>>,
+    pub(crate) object_names: Option<super::key_once::ObjectNames<'a, 's>>,
 }
 
 impl<'a, 's> FnGen<'a, 's> {
@@ -148,16 +149,17 @@ impl<'a, 's> FnGen<'a, 's> {
             b.lda_current_context().star(r);
             r
         });
+        let arena = cx.arena;
         Self {
             cx,
             sa: cx.sa,
             info,
             b,
-            jobs: Vec::new(),
+            jobs: Vec::new_in(arena),
             scope: info.outer_scope.unwrap_or(info.scope),
             contexts,
             entry_ctx,
-            control: Vec::new(),
+            control: Vec::new_in(arena),
             loop_depth: 0,
             chain_end: None,
             pending_labels: Vec::new(),
@@ -173,7 +175,7 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
-    pub(crate) fn finish(mut self) -> Gen<(FunctionCode, Vec<Job<'a>>)> {
+    pub(crate) fn finish(mut self) -> Gen<(FunctionCode, AVec<'s, Job<'a>>)> {
         self.b.give_generator(GenScratch {
             contexts: self.contexts,
             spans: self.spans,
@@ -1103,7 +1105,7 @@ impl<'a, 's> FnGen<'a, 's> {
     /// (`ContextReason::MappedArguments`). The VM reads the list from M3-P2 (VM-ARGS).
     fn set_mapped_parameters(&mut self, fs: ScopeId) -> Gen {
         let params = self.sa.params(self.info);
-        let mut slots = Vec::with_capacity(params.len());
+        let mut slots = Vec::with_capacity_in(params.len(), self.cx.arena);
         for p in params {
             slots.push(match p.binding.map(|b| self.binding(b).location) {
                 None => None,
@@ -1116,7 +1118,7 @@ impl<'a, 's> FnGen<'a, 's> {
             });
         }
         let unit_scope = self.cx.unit_scope(fs);
-        self.b.set_mapped_parameters(unit_scope, slots);
+        self.b.set_mapped_parameters(unit_scope, &slots);
         Ok(())
     }
 

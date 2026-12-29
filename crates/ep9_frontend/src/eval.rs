@@ -2973,8 +2973,17 @@ mod tests {
             // name that is longer than the limit; and too many references.
             let many = |n: usize| format!("{} function f() {{}}", "a;".repeat(n));
             let long_name = format!("{} = 1; function f() {{}}", "a".repeat(limit + 1));
-            for (text, kept) in [(many(30_000), 0), (many(40_000), arena), (long_name, arena)] {
-                assert_eq!(after(&text), (kept, 0));
+            for (text, kept, max_analysis) in [
+                (many(30_000), 0, buffers::POOL_UNIT),
+                (many(40_000), arena, buffers::POOL_UNIT),
+                (long_name, arena, 0),
+            ] {
+                let (got_arena, got_analysis) = after(&text);
+                assert_eq!(got_arena, kept);
+                assert!(
+                    got_analysis <= max_analysis,
+                    "{got_analysis} > {max_analysis}"
+                );
                 assert_eq!(after(small).0, arena);
             }
         });

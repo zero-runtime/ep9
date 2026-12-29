@@ -50,6 +50,7 @@ use self::ahead::Ahead;
 use self::lex::{ArrowScan, Lexer};
 pub(crate) use self::module::Code;
 use self::names::{NameId, Names};
+use crate::buffers::{PVec, pvec, pvec_reserve, release_pool};
 use crate::bytecodegen::LazyMode;
 use crate::regex_check::Literals;
 
@@ -315,6 +316,29 @@ impl Facts {
             None if cold == NO_COLD => 0..u32::MAX,
             None => 0..0,
         };
+        if cold == NO_COLD && part.len() > 64 {
+            // Count only top-level skipped bodies (jumping over nested descendants via `n.next`)
+            // so one cold function with many nested functions reserves 1 slot, not `part.len()`.
+            let mut count = 0usize;
+            let mut late = 0usize;
+            let mut i = part.start;
+            while i < part.end {
+                let n = &self.nodes[i];
+                let joins = (n.joined || n.end - n.start <= small)
+                    && i >= late
+                    && goal_range.contains(&n.start);
+                if i == goal || n.cold == cold || joins {
+                    i += 1;
+                } else if n.arrow {
+                    late = late.max(n.next as usize);
+                    i += 1;
+                } else {
+                    count += 1;
+                    i = n.next as usize;
+                }
+            }
+            pvec_reserve(&mut out.functions, count);
+        }
         // The first node after the last arrow function that is no eager one: a function in that is
         // no part of the compile.
         let mut late = 0;
@@ -410,10 +434,18 @@ impl Facts {
 }
 
 /// What [`Facts::bodies`] gives.
-#[derive(Default)]
 pub(crate) struct Bodies {
-    functions: Vec<FnFacts>,
+    functions: PVec<FnFacts>,
     eager: Vec<u32>,
+}
+
+impl Default for Bodies {
+    fn default() -> Self {
+        Self {
+            functions: pvec(),
+            eager: Vec::new(),
+        }
+    }
 }
 
 impl Bodies {
@@ -448,7 +480,7 @@ fn later_bytes(nodes: &[Node], eager: impl Fn(&Node) -> bool) -> usize {
 #[derive(Debug)]
 pub(crate) struct Recognized {
     /// In the order of the text, which is the order in which the scope pass meets them.
-    pub(crate) functions: Vec<FnFacts>,
+    pub(crate) functions: PVec<FnFacts>,
     /// The functions that compile together with the code around them, in the order of the text:
     /// the `{` of an eager body, or the start of an arrow function.
     pub(crate) eager: Vec<u32>,
@@ -501,7 +533,7 @@ impl Recognized {
 
     /// Empty lists with the memory of these.
     pub(crate) fn into_lists(mut self) -> Bodies {
-        self.functions.clear();
+        release_pool(&mut self.functions);
         self.eager.clear();
         Bodies {
             functions: self.functions,
@@ -530,6 +562,11 @@ pub(crate) struct Skipped<'t> {
 impl<'t> Skipped<'t> {
     pub(crate) fn new(text: &'t str, facts: &'t Recognized) -> Self {
         Self::part(text, facts, 0..u32::MAX)
+    }
+
+    /// How many skipped bodies remain untaken (initially the total in this range).
+    pub(crate) fn count(&self) -> usize {
+        self.left.get()
     }
 
     /// The bodies in the range `part`: the scope pass sees that part of the AST only.
@@ -876,9 +913,9 @@ fn scan_with<const FILE: bool>(
             at: 0,
         });
     }
-    // Code has a function in some 200 to 400 bytes.
-    let functions = text.len() / 256 + 4;
-    let mut p = Parser::<FILE>::new(text, code, literals, functions, limits, arrows);
+    // Code has a function in some 150 to 400 bytes.
+    let functions = text.len() / 128 + 4;
+    let mut p = Parser::<FILE>::new(text, text.len(), code, literals, functions, limits, arrows);
     if let Some(goal) = goal {
         p.goal = goal;
         // The goal sets its own.
@@ -910,9 +947,11 @@ fn scan_with<const FILE: bool>(
 }
 
 impl<'s, const FILE: bool> Parser<'s, FILE> {
-    /// The parser at the start of `text`, with room for `functions` functions.
+    /// The parser at the start of `text`, with room for `functions` functions. `hint`: length of
+    /// the slice being scanned (for sizing the name hash table).
     fn new(
         text: &'s str,
+        hint: usize,
         code: Code,
         literals: Literals,
         functions: usize,
@@ -921,7 +960,7 @@ impl<'s, const FILE: bool> Parser<'s, FILE> {
     ) -> Self {
         Self {
             lx: Lexer::new(text),
-            names: Names::new(text),
+            names: Names::new(text, hint),
             arrows,
             cx: Context {
                 strict: false,

@@ -162,6 +162,18 @@ pub(crate) enum Outside {
     NoLimit = 2,
 }
 
+/// How a [`Pool::take`] request interacts with [`Limits::max_bytes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Admit {
+    /// Counted against [`Limits::max_bytes`]; fails with [`Full::Limit`] when over budget.
+    Limited,
+    /// Exempt from [`Limits::max_bytes`] for its whole lifetime (`Kept`).
+    Unbounded,
+    /// Exempt if [`Limits::max_bytes`] is unset under the pool lock; otherwise returns [`Full::Host`] so
+    /// the caller falls back to the host (`ParseBlocks`, `HugeParseBlocks`).
+    IfUnbounded,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     /// The place belongs to the block before it, or is not cut yet.
@@ -512,7 +524,7 @@ impl<S: System> Pool<S> {
     /// A block of `size` bytes, rounded up to whole units: all of them can be used. `align`: a power of two,
     /// at most [`HUGE_PAGE`]. `size` is not 0 and at most `isize::MAX`.
     pub(crate) fn take(&self, size: usize, align: usize, huge: bool) -> Result<NonNull<u8>, Full> {
-        self.take_inner(size, align, huge, true)
+        self.take_inner(size, align, huge, Admit::Limited)
     }
 
     /// As [`Pool::take`], for a caller whose blocks are exempt from [`Limits::max_bytes`] for their whole
@@ -523,7 +535,18 @@ impl<S: System> Pool<S> {
         align: usize,
         huge: bool,
     ) -> Result<NonNull<u8>, Full> {
-        self.take_inner(size, align, huge, false)
+        self.take_inner(size, align, huge, Admit::Unbounded)
+    }
+
+    /// As [`Pool::take_unbounded`], but fails with [`Full::Host`] if [`Limits::max_bytes`] is set when the
+    /// pool lock is taken (`ParseBlocks`, `HugeParseBlocks`).
+    pub(crate) fn take_if_unbounded(
+        &self,
+        size: usize,
+        align: usize,
+        huge: bool,
+    ) -> Result<NonNull<u8>, Full> {
+        self.take_inner(size, align, huge, Admit::IfUnbounded)
     }
 
     fn take_inner(
@@ -531,15 +554,19 @@ impl<S: System> Pool<S> {
         size: usize,
         align: usize,
         huge: bool,
-        limited: bool,
+        admit: Admit,
     ) -> Result<NonNull<u8>, Full> {
         let asked = size.next_multiple_of(UNIT);
         // A block starts at a multiple of its size, up to `HUGE_PAGE`.
         let Some(kind) = kind_of(asked.max(align), huge) else {
-            return self.take_own(asked, huge, limited);
+            return self.take_own(asked, huge, admit);
         };
+        let limited = matches!(admit, Admit::Limited);
         let mut book = self.lock();
         if book.limits.source == Source::Host {
+            return Err(Full::Host);
+        }
+        if matches!(admit, Admit::IfUnbounded) && book.limits.max_bytes != usize::MAX {
             return Err(Full::Host);
         }
         if limited && !self.has_room(&book, asked) {
@@ -720,7 +747,8 @@ impl<S: System> Pool<S> {
     /// True if the block in use at `ptr` is of this pool.
     pub(crate) fn owns(&self, ptr: NonNull<u8>) -> bool {
         let addr = ptr.addr().get();
-        self.region_of(addr).is_some() || self.position(&self.lock(), addr).is_some()
+        self.region_of(addr).is_some()
+            || (self.has_own() && self.position(&self.lock(), addr).is_some())
     }
 
     /// Takes a block back. False: it is not of this pool.
@@ -730,6 +758,9 @@ impl<S: System> Pool<S> {
     pub(crate) unsafe fn free(&self, ptr: NonNull<u8>) -> bool {
         let addr = ptr.addr().get();
         let Some(index) = self.region_of(addr) else {
+            if !self.has_own() {
+                return false;
+            }
             return self.free_own(self.lock(), addr);
         };
         self.free_in_region(self.lock(), index, ptr);
@@ -903,9 +934,13 @@ impl<S: System> Pool<S> {
         Resize::Done
     }
 
-    fn take_own(&self, asked: usize, huge: bool, limited: bool) -> Result<NonNull<u8>, Full> {
+    fn take_own(&self, asked: usize, huge: bool, admit: Admit) -> Result<NonNull<u8>, Full> {
+        let limited = matches!(admit, Admit::Limited);
         let mut book = self.lock();
         if book.limits.source == Source::Host {
+            return Err(Full::Host);
+        }
+        if matches!(admit, Admit::IfUnbounded) && book.limits.max_bytes != usize::MAX {
             return Err(Full::Host);
         }
         if limited && !self.has_room(&book, asked) {

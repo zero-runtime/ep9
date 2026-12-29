@@ -23,6 +23,7 @@
 use std::cell::Cell;
 
 use super::Reason;
+use crate::buffers::{PVec, pvec, pvec_filled, pvec_reserve, release_pool};
 
 /// A name: its index in [`Names::records`].
 pub(super) type NameId = u32;
@@ -83,14 +84,26 @@ pub(super) struct Closed {
 }
 
 /// The tables of [`Names`]. A thread keeps them for its next text, up to [`KEPT_BYTES`].
-#[derive(Default)]
 struct Tables {
-    table: Vec<u32>,
-    records: Vec<Record>,
-    refs: Vec<NameId>,
-    undo: Vec<(NameId, u32)>,
-    vars: Vec<NameId>,
-    hoists: Vec<(NameId, u32)>,
+    table: PVec<u32>,
+    records: PVec<Record>,
+    refs: PVec<NameId>,
+    undo: PVec<(NameId, u32)>,
+    vars: PVec<NameId>,
+    hoists: PVec<(NameId, u32)>,
+}
+
+impl Default for Tables {
+    fn default() -> Self {
+        Self {
+            table: pvec(),
+            records: pvec(),
+            refs: pvec(),
+            undo: pvec(),
+            vars: pvec(),
+            hoists: pvec(),
+        }
+    }
 }
 
 /// Room for the names of a text of some 300 KB.
@@ -113,12 +126,12 @@ impl Tables {
 
     fn keep(mut self) {
         if self.bytes() <= KEPT_BYTES {
-            self.table.clear();
-            self.records.clear();
-            self.refs.clear();
-            self.undo.clear();
-            self.vars.clear();
-            self.hoists.clear();
+            release_pool(&mut self.table);
+            release_pool(&mut self.records);
+            release_pool(&mut self.refs);
+            release_pool(&mut self.undo);
+            release_pool(&mut self.vars);
+            release_pool(&mut self.hoists);
             KEPT.set(Some(self));
         }
     }
@@ -135,14 +148,13 @@ pub(super) fn kept_bytes() -> usize {
 
 impl Drop for Names<'_> {
     fn drop(&mut self) {
-        let take = |v: &mut Vec<NameId>| std::mem::take(v);
         Tables {
-            table: take(&mut self.table),
-            records: std::mem::take(&mut self.records),
-            refs: take(&mut self.refs),
-            undo: std::mem::take(&mut self.undo),
-            vars: take(&mut self.vars),
-            hoists: std::mem::take(&mut self.hoists),
+            table: std::mem::replace(&mut self.table, pvec()),
+            records: std::mem::replace(&mut self.records, pvec()),
+            refs: std::mem::replace(&mut self.refs, pvec()),
+            undo: std::mem::replace(&mut self.undo, pvec()),
+            vars: std::mem::replace(&mut self.vars, pvec()),
+            hoists: std::mem::replace(&mut self.hoists, pvec()),
         }
         .keep();
     }
@@ -151,14 +163,14 @@ impl Drop for Names<'_> {
 pub(super) struct Names<'s> {
     src: &'s [u8],
     /// Open addressing: a name id, or [`NONE`]. The length is a power of 2.
-    table: Vec<u32>,
-    records: Vec<Record>,
-    refs: Vec<NameId>,
-    undo: Vec<(NameId, u32)>,
+    table: PVec<u32>,
+    records: PVec<Record>,
+    refs: PVec<NameId>,
+    undo: PVec<(NameId, u32)>,
     /// The names of [`Names::declare_var`], in the order of the text.
-    vars: Vec<NameId>,
+    vars: PVec<NameId>,
     /// The names of [`Names::declare_block_function`], each with the serial of its block.
-    hoists: Vec<(NameId, u32)>,
+    hoists: PVec<(NameId, u32)>,
     scope: Scope,
     /// The next serial.
     next: u32,
@@ -176,13 +188,23 @@ impl<'s> Names<'s> {
         hoists: 0,
     };
 
-    /// The names of `text`, with the scope of the program open.
-    pub(super) fn new(text: &'s str) -> Self {
+    /// The names of `text`, with the scope of the program open. `hint`: the slice length this pass
+    /// scans (whole `text.len()`, or one block of `ahead.rs`).
+    pub(super) fn new(text: &'s str, hint: usize) -> Self {
         // A name and what stands around it take some 8 bytes; `grow` helps a denser text.
-        let size = (text.len() / 4).next_power_of_two().clamp(1 << 6, 1 << 10);
+        // Large scans start with a larger table so megabyte files do not rehash 6 times from 4 KiB.
+        let size = if hint >= 64 << 10 {
+            (hint / 64).next_power_of_two().clamp(1 << 10, 1 << 16)
+        } else {
+            (hint / 4).next_power_of_two().clamp(1 << 6, 1 << 10)
+        };
         let mut t = KEPT.take().unwrap_or_default();
-        t.table.resize(size, NONE);
-        t.records.reserve(size / 2 + 1);
+        if t.table.capacity() < size {
+            t.table = pvec_filled(NONE, size);
+        } else {
+            t.table.resize(size, NONE);
+        }
+        pvec_reserve(&mut t.records, size / 2 + 1);
         let mut names = Self {
             src: text.as_bytes(),
             table: t.table,
@@ -289,8 +311,7 @@ impl<'s> Names<'s> {
     #[inline(never)]
     fn grow(&mut self) {
         let len = self.table.len() * 4;
-        self.table.clear();
-        self.table.resize(len, NONE);
+        self.table = pvec_filled(NONE, len);
         for id in 0..self.records.len() {
             let r = self.records[id];
             let h = if r.start == NONE {

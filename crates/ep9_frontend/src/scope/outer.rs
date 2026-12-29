@@ -260,30 +260,32 @@ pub(crate) fn analyze_one<'a>(
     buffers: ScopeAnalysis,
 ) -> Option<ScopeAnalysis> {
     let eval = matches!(outer.scopes.first(), Some(s) if s.kind == ScopeKind::Eval);
-    let mut builder = collect::Builder::new(ids, false, AST_CAP, Some(skipped), buffers);
-    builder.one_is_declared = outer.declared;
-    builder.outer_scopes(outer);
-    builder.one(one);
-    if builder.too_deep.is_some() {
-        return None;
-    }
-    debug_assert!(
-        builder.redeclared("").is_ok(),
-        "the recognizer took a redeclaration"
-    );
-    builder.resolve(eval.then_some(EvalKind::Indirect));
-    builder.allocate();
-    let mut analysis = builder.finish();
-    let same = |(a, b): (&OuterScope, &super::ScopeInfo)| {
-        let cells = match a.kind {
-            ScopeKind::Module => outer.cells.len(),
-            _ => 0,
+    crate::buffers::with_compile_arena(|arena| {
+        let mut builder = collect::Builder::new(arena, ids, false, AST_CAP, Some(skipped), buffers);
+        builder.one_is_declared = outer.declared;
+        builder.outer_scopes(outer);
+        builder.one(one);
+        if builder.too_deep.is_some() {
+            return None;
+        }
+        debug_assert!(
+            builder.redeclared("").is_ok(),
+            "the recognizer took a redeclaration"
+        );
+        builder.resolve(eval.then_some(EvalKind::Indirect));
+        builder.allocate();
+        let mut analysis = builder.finish();
+        let same = |(a, b): (&OuterScope, &super::ScopeInfo)| {
+            let cells = match a.kind {
+                ScopeKind::Module => outer.cells.len(),
+                _ => 0,
+            };
+            a.end - a.start + cells == b.bindings.len()
         };
-        a.end - a.start + cells == b.bindings.len()
-    };
-    if !outer.scopes.iter().zip(&analysis.scopes).all(same) {
-        return None;
-    }
-    analysis.index_class_slots();
-    Some(analysis)
+        if !outer.scopes.iter().zip(&analysis.scopes).all(same) {
+            return None;
+        }
+        analysis.index_class_slots();
+        Some(analysis)
+    })
 }

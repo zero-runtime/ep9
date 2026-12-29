@@ -7,9 +7,12 @@ use ep9_bytecode::EvalContext;
 use ep9_frontend::{CompileOptions, SourceOpts, compile, compile_eval};
 use ep9_mem::{Blocks, Huge, Limits, Source, set_limits, stats, trim};
 
+const KIB: usize = 1 << 10;
 const MIB: usize = 1 << 20;
-/// What the two threads of a compile keep of their small jobs (`buffers.rs`, `ARENA_KEPT`).
+/// What a compile thread keeps of its small jobs: one `Kept` slab (up to 2 MiB on the worker)
+/// plus the 64 KiB first chunk of `COMPILE_ARENA` on at most two threads (`buffers.rs`).
 const KEPT: usize = 2 * MIB;
+const COMPILE_ARENA_KEPT: usize = 2 * 64 * KIB;
 
 fn library(bytes: usize) -> String {
     let mut text = String::from("(function () { var lib = {};\n");
@@ -74,7 +77,13 @@ fn a_compile_gives_its_blocks_back() {
             for (text, want) in texts.iter().zip(&want) {
                 assert!(units(text) == *want);
                 let now = stats();
-                assert!(now.in_use <= KEPT, "{now:?}");
+                let slabs = now.kept_slabs * (64 * KIB);
+                assert_eq!(now.kept_in_use, 0, "{now:?}");
+                assert!(slabs <= KEPT, "{now:?}");
+                assert!(
+                    now.in_use.saturating_sub(slabs) <= COMPILE_ARENA_KEPT,
+                    "{now:?}"
+                );
                 assert!(now.free_warm <= limits.keep_bytes, "{now:?}");
             }
         }

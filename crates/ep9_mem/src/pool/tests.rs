@@ -888,6 +888,24 @@ fn unbounded_blocks_do_not_count_for_max_bytes() {
         assert_eq!(pool.stats().in_use, 0);
         assert_eq!(pool.lock().no_limit, 0);
     }
+
+    // `take_if_unbounded` checks `max_bytes` atomically under the pool lock (for both regions and
+    // own ranges), returning `Err(Full::Host)` when any finite cap is active, while keeping
+    // already-admitted blocks exempt after a later cap drop.
+    with(&pool, |limits| limits.max_bytes = usize::MAX);
+    let parse_blk = pool.take_if_unbounded(UNIT, 1, false).unwrap();
+    with(&pool, |limits| limits.max_bytes = 2 * MIB);
+    assert_eq!(pool.take_if_unbounded(UNIT, 1, false), Err(Full::Host));
+    if !cfg!(miri) {
+        assert_eq!(pool.take_if_unbounded(100 * MIB, 1, false), Err(Full::Host));
+    }
+    // Budgeted caller still gets the full 2 MiB despite `parse_blk` being live in the pool.
+    let budgeted = take(&pool, 2 * MIB);
+    free(&pool, budgeted);
+    free(&pool, parse_blk);
+    pool.trim(0);
+    assert_eq!(pool.stats().in_use, 0);
+    assert_eq!(pool.lock().no_limit, 0);
 }
 
 #[test]

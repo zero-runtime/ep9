@@ -53,6 +53,9 @@ use ep9_bytecode::{
 
 use super::known::Known;
 use super::{CodegenError, build_error};
+#[cfg(test)]
+use crate::buffers::POOL_UNIT;
+use crate::buffers::{PVec, pvec, pvec_reserve, release_host, release_pool};
 
 /// One operand of a typed emitter.
 #[derive(Clone, Copy, Debug)]
@@ -340,8 +343,6 @@ pub(crate) struct Emitter {
     top: u32,
     /// No instruction yet since the last statement position.
     statement_open: bool,
-    /// The bindings that a hole check has passed (`known.rs`), and the number of labels.
-    known: Known,
     labels: usize,
 }
 
@@ -355,6 +356,9 @@ pub(crate) struct Scratch {
     generator: GenScratch,
     rec: Record,
     work: Work,
+    known: Known,
+    /// True after [`Scratch::give_back`] released per-function scratch until the next emitter starts.
+    function_released: bool,
     /// Of the unit, not of a function.
     pub(crate) tables: super::UnitTables,
 }
@@ -363,9 +367,9 @@ thread_local! {
     /// The buffers of the last unit on this thread.
     static KEPT: Cell<Option<Box<Scratch>>> = const { Cell::new(None) };
 }
-/// A thread keeps buffers with room for at most this many events of 32 bytes: the others are
-/// smaller. A function of several 10 KB has that many, or one of 6 KB that is full of `try` and
-/// `for-of`.
+/// A thread keeps buffers with room for at most this many events of 32 bytes; individual
+/// pool-backed vectors (`>= 256 KiB`) go back to the pool via `release_pool` so idle threads pin
+/// no pool blocks.
 const EVENTS_KEPT: usize = 1 << 14;
 
 impl Scratch {
@@ -374,13 +378,29 @@ impl Scratch {
         KEPT.take().unwrap_or_default()
     }
 
-    /// Keeps the buffers for the next unit on this thread, if they are not large: here those of
-    /// the builder and of the unit, which it needed to its end ([`Scratch::give_back`] has the others).
-    pub(crate) fn keep(self: Box<Self>) {
+    /// Keeps the small buffers (`< 256 KiB`) for the next unit on this thread; returns any
+    /// pool-backed buffer (`>= 256 KiB`) to the pool immediately so idle threads pin none.
+    pub(crate) fn keep(mut self: Box<Self>) {
+        if let Some(builder) = &mut self.builder {
+            builder.release_pool();
+        }
+        if !self.function_released {
+            self.release_function_pool();
+        }
+        self.tables.release_pool();
         let builder = self.builder.as_ref().map_or(0, |b| b.capacity());
-        if builder.max(self.tables.capacity() / size_of::<Event>()) <= EVENTS_KEPT {
+        let extra = (self.tables.capacity() + self.known.capacity_bytes()) / size_of::<Event>();
+        if builder.max(extra) <= EVENTS_KEPT {
             KEPT.set(Some(self));
         }
+    }
+
+    fn release_function_pool(&mut self) {
+        self.generator.release_pool();
+        self.rec.release_pool();
+        self.work.release_pool();
+        self.known.release_large();
+        self.function_released = true;
     }
 
     /// The buffers for the functions of `unit`: they share its strings.
@@ -399,13 +419,12 @@ impl Scratch {
         self.builder = builder;
     }
 
-    /// After the last function: the unit gets its strings. Large buffers are freed now and not in
-    /// [`Scratch::keep`], so the end of the unit works in their memory and not in new pages.
+    /// After the last function: the unit gets its strings. Pool-backed function buffers go back to
+    /// the pool now and not in [`Scratch::keep`], so the end of the unit (`Kept`) works in their
+    /// warm pages.
     pub(crate) fn give_back(&mut self, unit: &mut UnitBuilder) {
         unit.give_scratch(self.take_builder());
-        if self.rec.events.capacity() > EVENTS_KEPT {
-            *self = Self::default();
-        }
+        self.release_function_pool();
     }
 
     /// The string `id` of the unit.
@@ -422,12 +441,20 @@ pub(crate) struct GenScratch {
     pub(super) global_slots: IdMap,
 }
 
+impl GenScratch {
+    fn release_pool(&mut self) {
+        release_host(&mut self.contexts);
+        release_host(&mut self.spans);
+        self.global_slots.release_pool();
+    }
+}
+
 /// What the emitter records.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Record {
-    events: Vec<Event>,
+    events: PVec<Event>,
     /// Per label ([`Label::index`]): [`USED`], [`START`] and [`END`].
-    labels: Vec<u8>,
+    labels: PVec<u8>,
     handlers: Vec<Handler>,
     /// Keys of the parameters and the receiver that an instruction writes (O4; a key may repeat).
     written: Vec<u32>,
@@ -438,12 +465,36 @@ struct Record {
     bad_list: Option<Opcode>,
 }
 
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            events: pvec(),
+            labels: pvec(),
+            handlers: Vec::new(),
+            written: Vec::new(),
+            locals: 0,
+            params: 0,
+            bad_list: None,
+        }
+    }
+}
+
 impl Record {
     fn clear(&mut self) {
         self.events.clear();
         self.labels.clear();
         self.handlers.clear();
         self.written.clear();
+        self.locals = 0;
+        self.params = 0;
+        self.bad_list = None;
+    }
+
+    fn release_pool(&mut self) {
+        release_pool(&mut self.events);
+        release_pool(&mut self.labels);
+        release_host(&mut self.handlers);
+        release_host(&mut self.written);
         self.locals = 0;
         self.params = 0;
         self.bad_list = None;
@@ -473,6 +524,8 @@ impl Emitter {
         mut s: Box<Scratch>,
     ) -> Self {
         s.rec.clear();
+        s.known.clear();
+        s.function_released = false;
         let mut e = Self {
             b: FunctionBuilder::with_scratch(meta, s.builder.take().unwrap_or_default()),
             mode,
@@ -484,7 +537,6 @@ impl Emitter {
             instructions: 0,
             top: 0,
             statement_open: false,
-            known: Known::default(),
             labels: 0,
         };
         if named > 0 {
@@ -496,6 +548,26 @@ impl Emitter {
     /// The offsets of the three position calls count from `base` (`UnitCtx::base`).
     pub(crate) fn set_base(&mut self, base: u32) {
         self.base = base;
+    }
+
+    /// Pre-reserves room in the event buffer for a large function.
+    pub(crate) fn reserve_events(&mut self, count: usize) {
+        if self.mode != Mode::Plain {
+            pvec_reserve(&mut self.s.rec.events, count);
+        }
+    }
+
+    /// Pre-reserves underlying `FunctionBuilder` scratch buffers for a large function.
+    pub(crate) fn reserve_function(
+        &mut self,
+        code: usize,
+        constants: usize,
+        positions: usize,
+        feedback: usize,
+        const_index: usize,
+    ) {
+        self.b
+            .reserve_scratch(code, constants, positions, feedback, const_index);
     }
 
     /// The buffers for the generator of this function, empty.
@@ -519,8 +591,8 @@ impl Emitter {
     }
 
     /// See [`FunctionBuilder::set_mapped_parameters`].
-    pub(crate) fn set_mapped_parameters(&mut self, scope: ScopeId, slots: Vec<Option<u32>>) {
-        self.b.set_mapped_parameters(scope, slots);
+    pub(crate) fn set_mapped_parameters(&mut self, scope: ScopeId, slots: &[Option<u32>]) {
+        self.b.set_mapped_parameters_slice(scope, slots);
     }
 
     // ---- Registers ----
@@ -590,6 +662,11 @@ impl Emitter {
         self.b.known_constant(id)
     }
 
+    /// See [`FunctionBuilder::computed_element`].
+    pub(crate) fn computed_element(&self, k: ConstIndex, i: usize) -> bool {
+        self.b.computed_element(k, i)
+    }
+
     /// See [`FunctionBuilder::computed_property`].
     pub(crate) fn computed_property(&self, k: ConstIndex, i: usize) -> Option<TextId> {
         self.b.computed_property(k, i)
@@ -620,22 +697,22 @@ impl Emitter {
         self.b.oddball_constant(v)
     }
 
-    pub(crate) fn array_boilerplate(&mut self, elements: Vec<Option<ConstIndex>>) -> ConstIndex {
-        self.b.array_boilerplate(elements)
+    pub(crate) fn array_boilerplate(&mut self, elements: &[Option<ConstIndex>]) -> ConstIndex {
+        self.b.array_boilerplate_slice(elements)
     }
 
     pub(crate) fn object_boilerplate(
         &mut self,
-        properties: Vec<(ConstIndex, Option<ConstIndex>)>,
+        properties: &[(ConstIndex, Option<ConstIndex>)],
     ) -> ConstIndex {
-        self.b.object_boilerplate(properties)
+        self.b.object_boilerplate_slice(properties)
     }
 
     pub(crate) fn template_object(
         &mut self,
-        strings: Vec<(UnitString, Option<UnitString>)>,
+        strings: impl IntoIterator<Item = (UnitString, Option<UnitString>)>,
     ) -> ConstIndex {
-        self.b.template_object(strings)
+        self.b.template_object_iter(strings)
     }
 
     /// A jump table; a switch uses each of its labels.
@@ -644,7 +721,7 @@ impl Emitter {
         for &l in &labels {
             self.s.rec.mark_label(l.index(), USED);
             self.labels = l.index() + 1;
-            self.known.jump(l);
+            self.s.known.jump(l);
         }
         #[cfg(test)]
         let labels = if self.mode == Mode::Mutant(8) && len == 2 {
@@ -670,7 +747,7 @@ impl Emitter {
     /// Binds `label` to the next instruction (see [`FunctionBuilder::bind`]). Each jump to it
     /// is made already (but a `JumpLoop`), and so is the handler or the jump table with it.
     pub(crate) fn bind(&mut self, label: Label) {
-        self.known.bind(label);
+        self.s.known.bind(label);
         self.event(Ev::Bind(label));
     }
 
@@ -682,12 +759,12 @@ impl Emitter {
 
     /// Whether `binding` (a `BindingId`) is surely initialized here (`known.rs`).
     pub(crate) fn known(&self, binding: u32) -> bool {
-        self.known.has(binding)
+        self.s.known.has(binding)
     }
 
     /// `binding` is initialized from here on: its hole check has passed.
     pub(crate) fn set_known(&mut self, binding: u32) {
-        self.known.add(binding, self.labels);
+        self.s.known.add(binding, self.labels);
     }
 
     /// A new label bound to the next instruction.
@@ -707,7 +784,7 @@ impl Emitter {
         context: Register,
         kind: HandlerKind,
     ) {
-        self.known.handler(start, target);
+        self.s.known.handler(start, target);
         let rec = &mut self.s.rec;
         rec.mark_label(start.index(), START);
         rec.mark_label(end.index(), END);
@@ -783,7 +860,7 @@ impl Emitter {
         if shape.label {
             rec.mark_label(words[0] as usize, USED);
             if op != Opcode::JumpLoop {
-                self.known.jump_to(words[0] as usize);
+                self.s.known.jump_to(words[0] as usize);
             }
         }
         self.event(Ev::Insn {
@@ -1080,7 +1157,7 @@ struct Key {
 }
 
 /// The state of a replay that lives in the [`Scratch`] of the emitter.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Work {
     keys: Vec<Key>,
     /// Keys that may be unmaterialized (a key may repeat; `reset` reads them).
@@ -1091,11 +1168,37 @@ struct Work {
     free: Vec<u32>,
     /// Per event: the local count at the start of the innermost handler range around it
     /// (O7), or `u32::MAX`; empty when the function has no handler.
-    handler_top: Vec<u32>,
+    handler_top: PVec<u32>,
     /// For `handler_tops`.
     ranges: Ranges,
     /// For `save_where`.
     todo: Vec<u32>,
+}
+
+impl Default for Work {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            unmat: Vec::new(),
+            sets: Vec::new(),
+            free: Vec::new(),
+            handler_top: pvec(),
+            ranges: Ranges::default(),
+            todo: Vec::new(),
+        }
+    }
+}
+
+impl Work {
+    fn release_pool(&mut self) {
+        release_host(&mut self.keys);
+        release_host(&mut self.unmat);
+        release_host(&mut self.sets);
+        release_host(&mut self.free);
+        release_pool(&mut self.handler_top);
+        self.ranges.release_pool();
+        release_host(&mut self.todo);
+    }
 }
 
 struct Replay<'b> {
@@ -2026,20 +2129,38 @@ impl Replay<'_> {
 }
 
 /// The buffers of [`handler_tops`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Ranges {
     /// Per label of a handler range: the event of its last `Bind` and the local count there.
-    binds: Vec<Option<(u32, u32)>>,
+    binds: PVec<Option<(u32, u32)>>,
     /// The start (`false`) and the end (`true`) of each range: its event, and the local count at
     /// the start.
-    edges: Vec<(u32, bool, u32)>,
+    edges: PVec<(u32, bool, u32)>,
     /// The local counts of the ranges around an event.
-    open: Vec<u32>,
+    open: PVec<u32>,
+}
+
+impl Default for Ranges {
+    fn default() -> Self {
+        Self {
+            binds: pvec(),
+            edges: pvec(),
+            open: pvec(),
+        }
+    }
+}
+
+impl Ranges {
+    fn release_pool(&mut self) {
+        release_pool(&mut self.binds);
+        release_pool(&mut self.edges);
+        release_pool(&mut self.open);
+    }
 }
 
 /// O7: per event, the local count at the start of the innermost (largest) handler range
 /// around it, or `u32::MAX`. Empty when the function has no handler.
-fn handler_tops(rec: &Record, r: &mut Ranges, out: &mut Vec<u32>) {
+fn handler_tops(rec: &Record, r: &mut Ranges, out: &mut PVec<u32>) {
     out.clear();
     if rec.handlers.is_empty() {
         return;
@@ -2166,7 +2287,7 @@ mod tests {
             (seed % u64::from(n)) as u32
         };
         let meta = FunctionMeta::entry(ep9_bytecode::CodeKind::Script, false, 0);
-        let (mut r, mut tops, mut old) = (Ranges::default(), Vec::new(), Vec::new());
+        let (mut r, mut tops, mut old) = (Ranges::default(), pvec(), Vec::new());
         let mut covered = 0;
         for _ in 0..2_000 {
             let mut e = Emitter::new(meta.clone(), random(3), Mode::Plain);
@@ -2236,18 +2357,69 @@ mod tests {
                 "{events} {builder}"
             );
         }
-        // The tables of the unit count in bytes.
-        let limit = EVENTS_KEPT * size_of::<Event>();
-        for (room, stays) in [(limit, true), (limit + size_of::<Event>(), false)] {
+        // Pool-backed tables (`>= 64 KiB`) return to the pool; small ones stay warm.
+        for (room, stays) in [(POOL_UNIT - 1, true), (POOL_UNIT, false)] {
             KEPT.set(None);
             let mut scratch = Box::<Scratch>::default();
             scratch.tables = crate::bytecodegen::UnitTables::with_room(room);
             scratch.keep();
-            assert_eq!(KEPT.take().is_some(), stays, "{room}");
+            let kept = KEPT.take().expect("small scratch kept");
+            assert_eq!(kept.tables.capacity() >= room, stays, "{room}");
         }
+
+        // Oversized `Known` hole-check tables are dropped before caching `Scratch` in TLS.
+        KEPT.set(None);
+        let mut scratch = Box::<Scratch>::default();
+        scratch.known.add(0, 20_000);
+        assert!(scratch.known.capacity_bytes() >= 64 << 10);
+        scratch.keep();
+        let kept = KEPT.take().expect("small scratch kept after known release");
+        assert_eq!(kept.known.capacity_bytes(), 0);
+
+        // Branch-heavy function triggering jump relaxation (`BuilderScratch::growth`) must not
+        // leave megabytes of host-backed scratch cached in TLS.
+        let branches = format!(
+            "function f(a) {{ var s = 0; if (a) {{ {} }} return s; }}",
+            "if (a) s += 1; ".repeat(4_000)
+        );
+        let (events, builder) = room_after(branches);
+        assert!(
+            events <= EVENTS_KEPT && builder <= EVENTS_KEPT,
+            "branches kept: {events} {builder}"
+        );
+
+        // Many empty statements and large import-only modules must trigger zero speculative
+        // codegen reservation (even when padded to >128 source bytes per statement).
+        let empty = ";".repeat(100_000);
+        crate::with_front_end(
+            &empty,
+            crate::SourceOpts::script(crate::Strictness::Sloppy),
+            |fe| {
+                assert_eq!(
+                    crate::bytecodegen::speculative_stmt_count(
+                        &fe.program.body,
+                        0,
+                        fe.source.len()
+                    ),
+                    (0, 0)
+                );
+                Ok(())
+            },
+        )
+        .expect("empty statements parse");
+
+        let imports = format!("import 'a';{}\n", " ".repeat(140)).repeat(2_000);
+        crate::with_front_end(&imports, crate::SourceOpts::module(), |fe| {
+            assert_eq!(
+                crate::bytecodegen::speculative_stmt_count(&fe.program.body, 0, fe.source.len()),
+                (0, 0)
+            );
+            Ok(())
+        })
+        .expect("import-only module parses");
     }
 
-    /// Large buffers are gone before the unit is finished; the others stay.
+    /// Pool-backed buffers (`>= 64 KiB`) are gone before the unit is finished; small ones stay.
     #[test]
     fn large_buffers_are_freed_before_the_unit_is_finished() {
         let opts = ep9_bytecode::UnitOptions {
@@ -2257,14 +2429,25 @@ mod tests {
             engine_build_id: [0; 16],
             embed_source: true,
         };
-        for (room, stays) in [(EVENTS_KEPT, true), (EVENTS_KEPT + 1, false)] {
-            let mut unit = UnitBuilder::new("", opts);
-            let mut scratch = Box::<Scratch>::default().for_unit(&mut unit);
-            scratch.rec.events.reserve_exact(room);
-            scratch.work.handler_top.reserve_exact(room);
-            scratch.give_back(&mut unit);
-            assert_eq!(scratch.rec.events.capacity() >= room, stays, "{room}");
-            assert_eq!(scratch.work.handler_top.capacity() >= room, stays, "{room}");
-        }
+        let mut unit = UnitBuilder::new("", opts);
+        let mut scratch = Box::<Scratch>::default().for_unit(&mut unit);
+        let small_ev = POOL_UNIT / size_of::<Event>() - 1;
+        let small_ht = POOL_UNIT / size_of::<u32>() - 1;
+        scratch.rec.events.reserve_exact(small_ev);
+        scratch.work.handler_top.reserve_exact(small_ht);
+        scratch.give_back(&mut unit);
+        assert!(scratch.rec.events.capacity() >= small_ev);
+        assert!(scratch.work.handler_top.capacity() >= small_ht);
+
+        let mut unit = UnitBuilder::new("", opts);
+        let mut scratch = Box::<Scratch>::default().for_unit(&mut unit);
+        scratch.rec.events.reserve_exact(small_ev + 1);
+        scratch
+            .work
+            .handler_top
+            .reserve_exact(POOL_UNIT / size_of::<u32>());
+        scratch.give_back(&mut unit);
+        assert_eq!(scratch.rec.events.capacity(), 0);
+        assert_eq!(scratch.work.handler_top.capacity(), 0);
     }
 }

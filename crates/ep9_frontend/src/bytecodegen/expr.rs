@@ -698,17 +698,13 @@ impl<'a, 's> FnGen<'a, 's> {
     }
 
     fn tagged_template(&mut self, t: &'a TaggedTemplateExpression<'a>) -> Gen {
-        let parts = t
-            .quasi
-            .quasis
-            .iter()
-            .map(|q| {
-                (
-                    UnitString::new(&literal::template_raw(q.value.raw.as_str())),
-                    literal::template_cooked(&q.value),
-                )
-            })
-            .collect();
+        let mut parts = Vec::with_capacity_in(t.quasi.quasis.len(), self.cx.arena);
+        for q in &t.quasi.quasis {
+            parts.push((
+                UnitString::new(&literal::template_raw(q.value.raw.as_str())),
+                literal::template_cooked(&q.value),
+            ));
+        }
         let m = self.mark();
         let callee = self.temp();
         let n = 1 + t.quasi.expressions.len() as u32;
@@ -762,7 +758,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 )
             }
             Expression::ArrayExpression(a) if depth < 4 => {
-                let mut elems = Vec::with_capacity(a.elements.len());
+                let mut elems = Vec::with_capacity_in(a.elements.len(), self.cx.arena);
                 for el in &a.elements {
                     let v = match el {
                         ArrayExpressionElement::Elision(_) => {
@@ -773,10 +769,10 @@ impl<'a, 's> FnGen<'a, 's> {
                     };
                     elems.push(Some(v));
                 }
-                Some(self.b.array_boilerplate(elems))
+                Some(self.b.array_boilerplate(&elems))
             }
             Expression::ObjectExpression(o) if depth < 4 => {
-                let mut props = Vec::with_capacity(o.properties.len());
+                let mut props = Vec::with_capacity_in(o.properties.len(), self.cx.arena);
                 let mut seen = SeenKeys::new(o.properties.len());
                 for p in &o.properties {
                     // A method, getter, setter or spread gives no boilerplate.
@@ -797,7 +793,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     let k = self.b.id_constant(key);
                     props.push((k, Some(v)));
                 }
-                Some(self.b.object_boilerplate(props))
+                Some(self.b.object_boilerplate(&props))
             }
             _ => None,
         }
@@ -820,10 +816,10 @@ impl<'a, 's> FnGen<'a, 's> {
             .iter()
             .position(|e| matches!(e, ArrayExpressionElement::SpreadElement(_)))
             .unwrap_or(elems.len());
-        let mut consts = Vec::with_capacity(first_spread);
-        let mut computed = Vec::new();
+        let mut consts = Vec::with_capacity_in(first_spread, self.cx.arena);
+        let mut has_computed = false;
         let mut nested = false;
-        for (i, el) in elems[..first_spread].iter().enumerate() {
+        for el in &elems[..first_spread] {
             match el {
                 ArrayExpressionElement::Elision(_) => {
                     consts.push(Some(self.b.oddball_constant(Oddball::Hole)));
@@ -836,18 +832,17 @@ impl<'a, 's> FnGen<'a, 's> {
                             e,
                             Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
                         );
-                    if v.is_none() {
-                        computed.push(i);
-                    }
+                    has_computed |= v.is_none();
                     consts.push(v);
                 }
             }
         }
-        let k = self.b.array_boilerplate(consts);
+        let k = self.b.array_boilerplate(&consts);
+        drop(consts);
         let s = self.slot(FeedbackSlotKind::Literal);
         self.expr_pos(a.span.start);
         self.b.create_array_literal(k, s, u8::from(!nested));
-        if computed.is_empty() && first_spread == elems.len() {
+        if !has_computed && first_spread == elems.len() {
             return Ok(());
         }
         let m = self.mark();
@@ -855,11 +850,15 @@ impl<'a, 's> FnGen<'a, 's> {
         let idx = self.temp();
         self.b.star(arr);
         let store = self.slot(FeedbackSlotKind::StoreInArrayLiteral);
-        for i in computed {
-            self.smi(i as i32);
-            self.b.star(idx);
-            self.expr(elems[i].to_expression())?;
-            self.b.sta_in_array_literal(arr, idx, store);
+        if has_computed {
+            for i in 0..first_spread {
+                if self.b.computed_element(k, i) {
+                    self.smi(i as i32);
+                    self.b.star(idx);
+                    self.expr(elems[i].to_expression())?;
+                    self.b.sta_in_array_literal(arr, idx, store);
+                }
+            }
         }
         if first_spread < elems.len() {
             self.smi(first_spread as i32);
@@ -926,7 +925,7 @@ impl<'a, 's> FnGen<'a, 's> {
         }
         // The boilerplate: a prefix of plain properties and methods with distinct static keys
         // (a method is a deferred entry: its closure is made after the literal).
-        let mut entries: Vec<(ConstIndex, Option<ConstIndex>)> = Vec::with_capacity(props.len());
+        let mut entries = Vec::with_capacity_in(props.len(), self.cx.arena);
         let mut deferred = 0;
         let mut seen = SeenKeys::new(props.len());
         let mut nested = false;
@@ -962,8 +961,10 @@ impl<'a, 's> FnGen<'a, 's> {
             entries.push((self.b.id_constant(key), v));
             i += 1;
         }
+        drop(seen);
         if !entries.is_empty() && deferred == 0 && i == props.len() {
-            let k = self.b.object_boilerplate(entries);
+            let k = self.b.object_boilerplate(&entries);
+            drop(entries);
             let s = self.slot(FeedbackSlotKind::Literal);
             self.expr_pos(o.span.start);
             self.b.create_object_literal(k, s, u8::from(!nested));
@@ -975,6 +976,7 @@ impl<'a, 's> FnGen<'a, 's> {
         let plain = entries.len();
         let mut boilerplate = None;
         if entries.is_empty() {
+            drop(entries);
             if let ObjectPropertyKind::SpreadProperty(sp) = &props[0] {
                 let src = self.expr_to_temp(&sp.argument)?;
                 let s = self.slot(FeedbackSlotKind::CloneObject);
@@ -985,7 +987,8 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.b.create_empty_object_literal().star(obj);
             }
         } else {
-            let k = self.b.object_boilerplate(entries);
+            let k = self.b.object_boilerplate(&entries);
+            drop(entries);
             let s = self.slot(FeedbackSlotKind::Literal);
             self.b
                 .create_object_literal(k, s, u8::from(!nested))
