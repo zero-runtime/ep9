@@ -547,6 +547,47 @@ fn capture_of<'s>(cx: &mut Cx<'s>, opts: Local<'s>) -> Capture {
     }
 }
 
+/// Returns `(kShapeMode, kCapture)` symbols from `EventEmitter`'s closure record for `node:stream`
+/// instance templates (once per realm).
+#[cold]
+pub(in crate::node) fn stream_symbols<'s>(
+    cx: &Cx<'s>,
+    ee_class: Local<'s>,
+) -> Option<(Local<'s, JsKey>, Local<'s, JsKey>)> {
+    let ee_fn = ee_class.as_function()?;
+    let d = Data::try_from(cx.closure_data(ee_fn))?;
+    Some((
+        cx.as_key(d.item(cx, Item::ShapeMode))?,
+        cx.as_key(d.item(cx, Item::Capture))?,
+    ))
+}
+
+/// Verifies `EventEmitter.init` and `Function.prototype.call` are untouched and returns the
+/// `[kCapture]` value for a fresh stream instance, or `None` if JS steps must run instead.
+#[inline]
+pub(in crate::node) fn fast_stream_init_capture<'s>(
+    cx: &mut Cx<'s>,
+    ee_class: Local<'s>,
+    capture_on: bool,
+) -> Option<Local<'s>> {
+    let ee_fn = ee_class.as_function()?;
+    let d = Data::try_from(cx.closure_data(ee_fn))?;
+    let f = cx.read_site(&INIT, ee_class)?;
+    if !cx.runs_host(f, init) {
+        return None;
+    }
+    let call = cx.read_site(&CALL, f)?;
+    if !cx.is_intrinsic(call, IntrinsicId::FunctionPrototypeCall) {
+        return None;
+    }
+    if capture_on {
+        return Some(Local::boolean(true));
+    }
+    let proto = cx.read_site(&PROTOTYPE, ee_class)?;
+    let key = cx.as_key(d.item(cx, Item::Capture))?;
+    cx.kept_prop(proto, key)
+}
+
 /// The steps of `init` for a new object, if none of them runs JS: the fields go in at once. False: nothing is done.
 fn init_fields<'s>(
     cx: &mut Cx<'s>,

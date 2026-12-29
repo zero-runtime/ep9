@@ -1,0 +1,10 @@
+no-new true a null
+old-sub true true old from-old
+reflect-sub true true true
+reflect-unrelated true false true
+proto-setter function function
+wrap-proxy bound:true:ok true
+wrap-reads c1 c2
+from f1,f2,f3 10,20
+modern-seq construct,read,data:m1,end,destroy:null,close
+wrap-events legacy.pause,legacy.pause,legacy.resume,legacy.destroy:stop,wrapped.err:stop

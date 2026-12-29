@@ -45,6 +45,9 @@ pub(super) const R_HAS_FLOWING: u32 = 1 << 23;
 pub(super) const R_FLOWING: u32 = 1 << 24;
 pub(super) const R_HAS_PAUSED: u32 = 1 << 25;
 pub(super) const R_PAUSED: u32 = 1 << 26;
+pub(super) const R_DATA_LISTENING: u32 = 1 << 27;
+pub(super) const R_END_SCHEDULED: u32 = 1 << 28;
+pub(super) const R_EOF_READABLE_PENDING: u32 = 1 << 29;
 
 // ---- WritableState kState bits (lib/internal/streams/writable.js) ------------------------------
 
@@ -84,7 +87,7 @@ pub(super) const W_FAST_MASK: u32 = W_FAST_READY
     | W_BUFFERED
     | W_NEED_DRAIN;
 
-// ---- ReadSites (indices 6..=22; 0..=5 belong to node/events/) ----------------------------------
+// ---- ReadSites (indices 6..=25; 0..=5 belong to node/events/) ----------------------------------
 
 pub(super) static SITE_WRITABLE_STATE: ReadSite = ReadSite::new(6, "_writableState");
 pub(super) static SITE_UNDER_WRITE: ReadSite = ReadSite::new(7, "_write");
@@ -102,6 +105,10 @@ pub(super) static SITE_UNDER_DESTROY: ReadSite = ReadSite::new(18, "_destroy");
 pub(super) static SITE_UNDER_CONSTRUCT: ReadSite = ReadSite::new(19, "_construct");
 pub(super) static SITE_DESTROY: ReadSite = ReadSite::new(20, "destroy");
 pub(super) static SITE_ARRAY_PUSH: ReadSite = ReadSite::new(21, "push");
+pub(super) static SITE_UNDER_READ: ReadSite = ReadSite::new(22, "_read");
+pub(super) static SITE_READ: ReadSite = ReadSite::new(23, "read");
+pub(super) static SITE_RESUME: ReadSite = ReadSite::new(24, "resume");
+pub(super) static SITE_PAUSE: ReadSite = ReadSite::new(25, "pause");
 
 // ---- StreamData record layout ------------------------------------------------------------------
 
@@ -123,6 +130,8 @@ pub(super) enum StreamItem {
     KFastFile,
     KDecoderVal,
     KEncodingVal,
+    KShapeMode,
+    KCapture,
 
     // Symbols (Symbol.for)
     KRejection,
@@ -208,6 +217,34 @@ pub(super) enum StreamItem {
     KeyUtf8,
     KeyBufferStr,
     KeyEmptyStr,
+    KeyUnderRead,
+    KeyRead,
+    KeyResume,
+    KeyPause,
+    KeyData,
+    KeyEnd,
+    KeyUnpipe,
+    KeyPipe,
+    KeyRemoveAllListeners,
+    KeyHasUnpiped,
+    KeyAllocUnsafe,
+    KeySet,
+    KeySlice,
+    KeyUnshift,
+    KeySplice,
+    KeyAllowHalfOpen,
+    KeyWritableEnded,
+    KeyWritableNeedDrain,
+    KeyReadableEnded,
+    KeyFlowing,
+    KeyDecoder,
+    KeyNeedDrain,
+    KeyConstruct,
+    KeySignal,
+    KeyMaxListeners,
+    KeyCaptureRejections,
+    KeyCall,
+    KeyApply,
 
     // External modules, classes & intrinsics
     Keep,
@@ -232,6 +269,9 @@ pub(super) enum StreamItem {
     ReadableStateClass,
     ReadableStateProto,
     ReadableClass,
+    ReadableProto,
+    ReadableFromImpl,
+    CreateAsyncIteratorFn,
     DuplexClass,
     DuplexProto,
     TransformClass,
@@ -257,6 +297,13 @@ pub(super) enum StreamItem {
     ConstructNtFn,
     EmitCloseLegacyFn,
     EmitErrorCloseLegacyFn,
+    EmitReadableNtFn,
+    MaybeReadMoreNtFn,
+    UpdateReadableListeningNtFn,
+    NReadingNtFn,
+    ResumeNtFn,
+    EndReadableNtFn,
+    EndWritableNtFn,
 
     // Model templates & prototype-epoch caches
     WStateLike,
@@ -264,7 +311,12 @@ pub(super) enum StreamItem {
     WStateFreeEpoch,
     RStateLike,
     RStateFreeEpoch,
+    RInstReadLike,
+    RInstBareLike,
+    RInstFreeEpoch,
     WEventsLike,
+    REventsLike,
+    UnpipeInfoLike,
     TickInfoLike,
     FastTickLike,
     BufEntryLike,
@@ -945,6 +997,28 @@ pub(super) fn throw_code_error(cx: &mut Cx<'_>, code: Code, arg: Option<&str>) -
         Some(word) => errors::throw_with(cx, code, &[word]),
         None => errors::throw_with(cx, code, &[]),
     }
+}
+
+/// Constructs (does not throw) `ERR_INVALID_ARG_TYPE`.
+#[cold]
+#[inline(never)]
+pub(super) fn make_arg_type_error<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    name: &str,
+    expected: &[&str],
+    actual: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let k = d.object(cx, StreamItem::Keep)?;
+    let rec = get(cx, k, event_target::ERRORS)?;
+    let f = read_name(cx, rec, "invalidArgType")?;
+    let name_s = cx.new_string(name)?;
+    let list = cx.new_array();
+    for (i, &w) in expected.iter().enumerate() {
+        let s = cx.new_string(w)?;
+        cx.create_data_property_index_or_throw(list, i as u64, s)?;
+    }
+    cx.call(f, Local::undefined(), &[name_s.into(), list.into(), actual])
 }
 
 #[cold]

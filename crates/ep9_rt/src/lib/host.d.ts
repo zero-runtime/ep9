@@ -20,3 +20,42 @@ type Ep9Global = typeof globalThis & {
 declare module "[ep9rt entry]" {
   export {};
 }
+
+/** Readable stream surface inspected by `node/lib/stream_iter.ts`. */
+interface Ep9AsyncIterReadableState {
+  readonly autoDestroy: boolean;
+}
+
+/** Stream passed into `createAsyncIterator` (`node/lib/stream_iter.ts`). */
+interface Ep9AsyncIterStream {
+  readonly destroyed?: boolean;
+  readonly allowHalfOpen?: boolean;
+  readonly writable?: boolean;
+  readonly writableEnded?: boolean;
+  readonly _readableState: Ep9AsyncIterReadableState;
+  on(event: string, listener: (this: unknown) => void): unknown;
+  off(event: string, listener: (this: unknown) => void): unknown;
+  read(): unknown;
+}
+
+/** Options accepted by `Readable.prototype.iterator(options)` (`node/lib/stream_iter.ts`). */
+interface Ep9StreamIterOptions {
+  readonly destroyOnReturn?: boolean;
+}
+
+/** Host helpers supplied by `node/stream/readable.rs` to `node/lib/stream_iter.ts`. */
+interface Ep9StreamIterHost {
+  readonly nop: () => void;
+  readonly eos: (
+    stream: Ep9AsyncIterStream,
+    options: { readonly writable: boolean },
+    callback: (err?: unknown) => void,
+  ) => () => void;
+  readonly aggregateTwoErrors: (inner: unknown, outer: unknown) => unknown;
+  readonly destroyer: (stream: Ep9AsyncIterStream, err: null) => void;
+}
+
+type Ep9CreateAsyncIterator = (
+  stream: Ep9AsyncIterStream,
+  options?: Ep9StreamIterOptions,
+) => AsyncGenerator<unknown, void, undefined>;

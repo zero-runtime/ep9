@@ -77,6 +77,11 @@ impl<'s> Data<'s> {
     }
 
     #[inline(always)]
+    pub(super) fn try_from(v: Local<'s>) -> Option<Data<'s>> {
+        v.as_array().map(Data)
+    }
+
+    #[inline(always)]
     pub(super) fn from(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Data<'s>> {
         match v.as_array() {
             Some(data) => Ok(Data(data)),

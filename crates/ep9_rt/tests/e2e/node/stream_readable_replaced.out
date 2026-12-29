@@ -1,0 +1,9 @@
+proto-hooks sp.on:foo,sp.rm:foo,sp.rma:1
+buf-hooks Buffer.from:utf8,isAbv,u8ToBuf,Buffer.allocUnsafe:4,read:abcd
+nt-replaced true
+wrap-push wrap.push:w1,wrap.push:null
+ctor-guards ee-init:1,cap:false,true,true,max:false:undefined,proto-om:true,cap-err:ERR_INVALID_ARG_TYPE,null-opts:true:3,rs-proto:42
+fn-call-hooks w:ping,cb,left:0,rma-apply:1
+r-log custom-resume,custom-read:1,custom-_read:number,emit:resume,custom-read:0,emit:data,data:hi,custom-read:0,custom-read:1,emit:readable,custom-read:0,emit:end,end-cb,custom-destroy,emit:close
+pipe-log dest.write:p1,dest.end,src.unpipe
+stream-call-log stream-call:true,stream-call:true,handled:sc-e1,handled:sc-e2
