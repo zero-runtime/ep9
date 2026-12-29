@@ -28,7 +28,7 @@
 //! Not here: `Blob`, `File` and `resolveObjectURL` (the runtime has no Blob).
 
 mod binding;
-pub(in crate::node) mod check;
+pub(crate) mod check;
 mod class;
 mod codec;
 mod exports;

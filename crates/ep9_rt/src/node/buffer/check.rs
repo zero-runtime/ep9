@@ -18,8 +18,7 @@ use crate::node::errors::{self, Code, Text, Word, throw_code};
 // ---- functions of the old kind -------------------------------------------------------------------
 
 /// The steps of a function of node's JS that also runs with `new` (`function f() {}`).
-pub(in crate::node) type Steps =
-    for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>) -> JsResult<Local<'s>>;
+pub(crate) type Steps = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>) -> JsResult<Local<'s>>;
 
 /// Host functions with the given steps, for [`ep9_vm::HostMember::constructs`].
 macro_rules! old_kind {
@@ -37,12 +36,12 @@ macro_rules! old_kind {
         }
     )*};
 }
-pub(in crate::node) use old_kind;
+pub(crate) use old_kind;
 
 /// `new f(..)`: a new object is the `this` of the steps, and the result when they give no object.
 #[cold]
 #[inline(never)]
-pub(in crate::node) fn run_by_new<'s>(
+pub(crate) fn run_by_new<'s>(
     cx: &mut Cx<'s>,
     args: Args<'s>,
     new_target: Local<'s>,

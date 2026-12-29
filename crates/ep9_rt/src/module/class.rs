@@ -1,6 +1,6 @@
 //! What each module object of `require` shares with node's class `Module`: the prototype, the keys, the
-//! extensions and the parents. The class itself is `node/lib/module.js`, which a program opens with
-//! `node:module` or with a read of a property that only the class has.
+//! extensions and the parents. The class itself is `node/module/` (Rust `HostTable`), which a program
+//! opens with `node:module` or with a read of a property that only the class has.
 //!
 //! ```text
 //!  K.loader, a list made with the first module object:
@@ -14,8 +14,8 @@
 //!    FOLDERS      the name of a folder ─► the list `module.paths` of a file in it, which no program sees
 //!    LIKE         2 module objects that no program sees, one of `require` and one of `import`: the next one
 //!                 is made from it
-//!    HOOKS        the functions of the open class that this loader calls ([`Hook`]), then the class and its
-//!                 first `_load` and `require`
+//!    MODULE_DATA  the `ModuleData` record of `node/module/`, then the `link` hook host function, then the
+//!                 class `Module`, its first `_load`, `require`, `_resolveFilename` and their keys
 //! ```
 //!
 //! A program that changes no step of `require` pays for these objects and for 2 questions at a
@@ -31,8 +31,8 @@
 use std::path::Path;
 
 use ep9_vm::{
-    Args, Cx, DenseFind, IntrinsicId, JsArray, JsKey, JsObject, JsResult, JsSymbol, Local,
-    ObjectClass, PropertyDescriptor,
+    Args, Cx, DenseFind, HostTable, IntrinsicId, JsArray, JsKey, JsObject, JsResult, JsSymbol,
+    Local, ObjectClass, PropertyDescriptor,
 };
 
 use super::Format;
@@ -53,8 +53,13 @@ const KEYS: usize = PROTO + 1;
 const PARENTS: usize = KEYS + SYMBOLS.len();
 const FOLDERS: usize = PARENTS + 1;
 const LIKE: usize = FOLDERS + 1;
-const HOOKS: usize = LIKE + 2;
-const FIRST_KEYS: usize = HOOKS + HOOK_NAMES.len();
+const MODULE_DATA: usize = LIKE + 2;
+const LINK_HOST: usize = MODULE_DATA + 1;
+const MODULE_CTOR: usize = LINK_HOST + 1;
+const FIRST_LOAD: usize = MODULE_CTOR + 1;
+const FIRST_REQUIRE: usize = FIRST_LOAD + 1;
+const FIRST_RESOLVE: usize = FIRST_REQUIRE + 1;
+const FIRST_KEYS: usize = FIRST_RESOLVE + 1;
 const LEN: usize = FIRST_KEYS + FIRST.len();
 
 /// The keys of the functions in `Module._extensions`, in node's order.
@@ -99,48 +104,17 @@ const SYMBOLS: [&str; 5] = [
     "kIsExecuting",
 ];
 
-/// A function that `node/lib/module.js` gives to this loader.
+/// A hook that `module/custom.rs` or `module/meta.rs` calls on the open class.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Hook {
-    /// `enter(module, request, changed)`: `require(request)`, or `enter` itself for the way in Rust.
-    Enter,
-    /// The same for `require.resolve(request, options)`.
-    Resolve,
-    /// `require.resolve.paths(request)`.
-    Paths,
-    /// The same for a CommonJS file under `import`.
-    Imported,
     /// `import()` with hooks: runs them for the graph.
     Link,
-    /// `import.meta.resolve(specifier)`, or `enter`.
+    /// `import.meta.resolve(specifier)`, or `None` for the way in Rust.
     MetaResolve,
-    LoadJs,
-    LoadJson,
-    LoadAddon,
-    /// (No function to call: the class `Module`. Behind it come the functions that `Module._load`,
-    /// `Module.prototype.require` and `Module._resolveFilename` are at first: [`loads_as_first`].)
-    Module,
 }
 
-/// The keys that [`loads_as_first`] reads, behind the hooks (strings, from the time the class is open).
+/// The keys that [`loads_as_first`] reads (strings, from the time the class is open).
 const FIRST: [&str; 4] = ["_load", "_cache", "require", "_resolveFilename"];
-
-/// The names of [`Hook`] in the record that `module.js` gives, then those of the 3 first functions.
-const HOOK_NAMES: [&str; 13] = [
-    "enter",
-    "resolve",
-    "paths",
-    "imported",
-    "link",
-    "metaResolve",
-    "loadJS",
-    "loadJSON",
-    "loadAddon",
-    "Module",
-    "load",
-    "require",
-    "resolveFilename",
-];
 
 /// `K.loader`: the list, and what each `require` reads of it.
 pub(crate) struct Class<'s> {
@@ -191,7 +165,25 @@ impl<'s> Class<'s> {
     }
 
     pub(crate) fn hook(&self, cx: &mut Cx<'s>, hook: Hook) -> JsResult<Local<'s>> {
-        self.at(cx, HOOKS + hook as usize)
+        match hook {
+            Hook::Link => self.at(cx, LINK_HOST),
+            Hook::MetaResolve => Ok(Local::undefined()),
+        }
+    }
+
+    pub(crate) fn proto(&self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+        match self.at(cx, PROTO)?.as_object() {
+            Some(proto) => Ok(proto),
+            None => Err(cx.throw_type_error("ep9_rt keep table: K.loader has no prototype")),
+        }
+    }
+
+    pub(crate) fn parents(&self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        self.at(cx, PARENTS)
+    }
+
+    pub(crate) fn module_data(&self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        self.at(cx, MODULE_DATA)
     }
 }
 
@@ -232,11 +224,12 @@ fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsArr
     }
     put(PROTO, proto.into());
     let extensions = cx.new_object_with_proto(Local::null());
+    let k_val: Local<'s> = k.into();
+    cx.define_host_members(extensions, ext_handlers, k_val)?;
     for (i, name) in HANDLED.into_iter().enumerate() {
-        let f = cx.new_builtin_closure(handle, "", 2, Local::int32(i as i32));
         let name = cx.key(name);
-        cx.create_data_property_or_throw(extensions, name, f)?;
-        put(HANDLERS + i, f.into());
+        let f = cx.get(extensions, name)?;
+        put(HANDLERS + i, f);
         put(NAMES + i, name.into());
     }
     put(EXTENSIONS, extensions.into());
@@ -470,7 +463,7 @@ impl<'s> Class<'s> {
         paths_of(cx, from)
     }
 
-    fn symbol(&self, cx: &mut Cx<'s>, i: usize) -> JsResult<Local<'s, JsSymbol>> {
+    pub(crate) fn symbol(&self, cx: &mut Cx<'s>, i: usize) -> JsResult<Local<'s, JsSymbol>> {
         match self.at(cx, KEYS + i)?.as_symbol() {
             Some(key) => Ok(key),
             None => Err(cx.throw_type_error("ep9_rt keep table: K.loader has no symbol")),
@@ -674,16 +667,29 @@ pub(crate) fn open<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Clas
     of(cx, k)
 }
 
-/// The class is open: `record` is what `module.js` gave.
+/// The class is open: `node/module/` registers its record, link host function, constructor and
+/// first functions for fast-path checks.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn opened<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
-    record: Local<'s, JsObject>,
+    module_data: Local<'s>,
+    link_host: Local<'s>,
+    module_ctor: Local<'s>,
+    first_load: Local<'s>,
+    first_require: Local<'s>,
+    first_resolve: Local<'s>,
 ) -> JsResult<()> {
     let class = of(cx, k)?;
-    for (i, name) in HOOK_NAMES.into_iter().enumerate() {
-        let f = cx.get(record, name)?;
-        cx.set_index(class.list, (HOOKS + i) as u64, f, true)?;
+    for (slot, val) in [
+        (MODULE_DATA, module_data),
+        (LINK_HOST, link_host),
+        (MODULE_CTOR, module_ctor),
+        (FIRST_LOAD, first_load),
+        (FIRST_REQUIRE, first_require),
+        (FIRST_RESOLVE, first_resolve),
+    ] {
+        cx.set_index(class.list, slot as u64, val, true)?;
     }
     for (i, name) in FIRST.into_iter().enumerate() {
         let key = cx.key(name);
@@ -693,34 +699,6 @@ pub(crate) fn opened<'s>(
     Ok(())
 }
 
-/// `n.loader()`: `{ prototype, cache, extensions, parents, keys }`, which exist already.
-pub(crate) fn host_loader<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = node::k_of(cx, &args)?;
-    let class = of(cx, k)?;
-    let cache = keep::cjs_cache(cx, k)?;
-    let o = cx.new_object();
-    let keys = cx.new_array();
-    for i in 0..SYMBOLS.len() {
-        let key = class.at(cx, KEYS + i)?;
-        cx.create_data_property_index_or_throw(keys, i as u64, key)?;
-    }
-    for (name, v) in [
-        ("prototype", class.at(cx, PROTO)?),
-        ("cache", cache),
-        ("extensions", class.extensions()),
-        ("parents", class.at(cx, PARENTS)?),
-        ("keys", keys.into()),
-    ] {
-        cx.create_data_property_or_throw(o, name, v)?;
-    }
-    Ok(o.into())
-}
-
 /// The call of `hook` of the open class with `args`: its answer, or `None` for the way in Rust.
 pub(crate) fn ask<'s>(
     cx: &mut Cx<'s>,
@@ -728,10 +706,17 @@ pub(crate) fn ask<'s>(
     hook: Hook,
     args: &[Local<'s>],
 ) -> JsResult<Option<Local<'s>>> {
-    let hook = class.hook(cx, hook)?;
-    let answer = cx.call(hook, Local::undefined(), args)?;
-    let enter = class.hook(cx, Hook::Enter)?;
-    Ok((!answer.is_same_bits(&enter)).then_some(answer))
+    match hook {
+        Hook::MetaResolve => {
+            if !shared(cx)?.module_hooks.get() {
+                return Ok(None);
+            }
+            let referrer = args.first().copied().unwrap_or(Local::undefined());
+            let spec = args.get(1).copied().unwrap_or(Local::undefined());
+            node::module::meta_resolve(cx, class, referrer, spec)
+        }
+        Hook::Link => Ok(None),
+    }
 }
 
 /// With the class open: are the steps that node takes for a specifier that `module` asked for before still the
@@ -751,7 +736,7 @@ pub(crate) fn loads_as_first<'s>(
     }
     // The class, the first 3 functions, then the keys: one read of the list.
     let mut items = [Local::undefined(); 4 + FIRST.len()];
-    let at = (HOOKS + Hook::Module as usize) as u64;
+    let at = MODULE_CTOR as u64;
     let read = cx.dense_items(class.list, at, &mut items);
     let [of, first_load, first_require, first_resolve, keys @ ..] = items;
     let [load, table, require, resolve] = keys.map(|key| cx.as_key(key));
@@ -788,9 +773,8 @@ pub(crate) fn is_cached(cx: &mut Cx<'_>, rt: &Shared, name: &str) -> JsResult<bo
     let cache = keep::cjs_cache(cx, k)?;
     if is_open(rt) {
         // `Module._cache` of the program: what this loader knows is not from there.
-        let at = |i: usize| (HOOKS + i) as u64;
         let mut module = [Local::undefined()];
-        cx.dense_items(class.list, at(Hook::Module as usize), &mut module);
+        cx.dense_items(class.list, MODULE_CTOR as u64, &mut module);
         let [module] = module;
         let key = cx.key("_cache");
         if !module.as_object().is_some_and(|m| cx.own_is(m, key, cache)) {
@@ -862,18 +846,53 @@ fn lazy_set<'s>(
     Ok(Local::undefined())
 }
 
-/// A function of `Module._extensions`: `handler(module, filename)` of the open class.
-fn handle<'s>(
+fn ext_handlers(t: &mut HostTable) {
+    t.file("node:internal/modules/cjs/loader");
+    t.method(".js", 2, handle_js)
+        .enumerable()
+        .named("")
+        .constructs();
+    t.method(".json", 2, handle_json)
+        .enumerable()
+        .named("")
+        .constructs();
+    t.method(".node", 2, handle_addon)
+        .enumerable()
+        .named("")
+        .constructs();
+}
+
+fn ext_open<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<Class<'s>> {
+    let k = match cx.closure_data(args.callee()).as_object() {
+        Some(k) => k,
+        None => keep::of_global(cx)?,
+    };
+    open(cx, k)
+}
+
+crate::node::buffer::check::old_kind! {
+    handle_js => handle_js_steps;
+    handle_json => handle_json_steps;
+    handle_addon => handle_addon_steps;
+}
+
+fn handle_js_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
+    let class = ext_open(cx, &args)?;
+    node::module::load_js(cx, &class, args.get(0), args.get(1))
+}
+
+fn handle_json_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
+    let class = ext_open(cx, &args)?;
+    node::module::load_json(cx, &class, args.get(0), args.get(1))
+}
+
+fn handle_addon_steps<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
-    _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let hook = named(cx, &args, &[Hook::LoadJs, Hook::LoadJson, Hook::LoadAddon])?;
-    let k = keep::of_global(cx)?;
-    let class = open(cx, k)?;
-    let hook = class.hook(cx, hook)?;
-    cx.call(hook, Local::undefined(), &[args.get(0), args.get(1)])
+    let class = ext_open(cx, &args)?;
+    node::module::load_addon(cx, &class, args.get(0), args.get(1))
 }
 
 #[cfg(test)]

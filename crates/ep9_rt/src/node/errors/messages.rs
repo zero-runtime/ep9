@@ -35,8 +35,15 @@ impl Text {
         }
     }
 
-    pub(super) fn push_all<const N: usize>(&mut self, parts: [&str; N]) {
-        parts.iter().for_each(|part| self.push(part));
+    #[inline(never)]
+    fn push_slice(&mut self, parts: &[&str]) {
+        for part in parts {
+            self.push(part);
+        }
+    }
+
+    pub(crate) fn push_all<const N: usize>(&mut self, parts: [&str; N]) {
+        self.push_slice(&parts);
     }
 
     pub(crate) fn push_units(&mut self, more: &[u16]) {

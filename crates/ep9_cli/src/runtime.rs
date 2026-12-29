@@ -254,7 +254,7 @@ mod tests {
         let rt = concat!(env!("CARGO_MANIFEST_DIR"), "/../ep9_rt/src");
         find_host_libs(rt.as_ref(), &mut libs);
         libs.sort_by(|a, b| a.0.cmp(&b.0));
-        assert!(libs.len() >= 19, "{} files", libs.len());
+        assert!(libs.len() >= 7, "{} files", libs.len());
         assert!(
             libs.iter()
                 .any(|(_, _, k)| matches!(k, LibKind::Mjs | LibKind::Mts))

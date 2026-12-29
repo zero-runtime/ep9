@@ -400,16 +400,17 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
  require("x") ── the same text again? ──► node's relativeResolveCache (cjs.rs `again`)
       │ did the program change a step of the load (Module._load, an extension, a hook, …)?
       ├─ no ──► the loader in Rust (src/module/cjs.rs)
-      └─ yes ─► node's own steps in src/node/lib/module.js, from then on for each module
+      └─ yes ─► node's own steps in src/node/module/ (`load.rs`, `resolve.rs`), from then on for each module
  import … ───── hooks? ─► HH-13 (`Isolate::set_import_hook`): lib/module_hooks.js runs the hooks for the
                           whole graph first and gives the answers and the texts to src/module/custom.rs;
                           then the VM walks the graph and runs no JS (rule G-5)
 ```
 
 - `src/module/class.rs` holds what each module object needs: `Module.prototype`, `Module._extensions`, the
-  symbols, `module.paths`, `module.children`. The class itself (`src/node/lib/module.js`, a port of node's
-  loader) loads when a program imports `node:module` or reads a property that only the class has
-  (`module.constructor`, `module.require`, ...).
+  symbols, `module.paths`, `module.children`. The class itself (`src/node/module/`, Rust `HostTable` port
+  of node's loader and `package.json` resolver) loads when a program imports `node:module` or reads a
+  property that only the class has (`module.constructor`, `module.require`, ...). Only
+  `Module.registerHooks` loads `src/node/lib/module_hooks.js` lazily (`src/node/module/hooks_bridge.rs`).
 - A CommonJS entry whose code does not name `module` or `require` runs with no module object
   (`src/module/cjs.rs` `run_alone`): the first `require` or `node:module` of another module makes it.
 - `Module.registerHooks` runs its hooks for `require`, `import` and `import()`, in node's order. A built-in
@@ -421,7 +422,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   with another query. HH-14 (`Isolate::set_module_load_hook`) asks before each load (`src/module/mod.rs`
   `load_hook`, `src/module/facade.rs` `Loader::settle`). A file that `import` scanned and that never ran is
   read again at the next `import`; node keeps the first scan.
-- `createRequire` of a plain path or `file:` URL is one step in Rust (`src/node/module.rs` `create_require`).
+- `createRequire` of a plain path or `file:` URL is one step in Rust (`src/node/module/mod.rs`
+  `create_require_steps`).
 - `Module.register`, `Module.stripTypeScriptTypes` and `Module.setSourceMapsSupport(true)` throw
   `ERR_METHOD_NOT_IMPLEMENTED`.
 - `Module.enableCompileCache()`, `getCompileCacheDir()` and `flushCompileCache()` are the front of the code

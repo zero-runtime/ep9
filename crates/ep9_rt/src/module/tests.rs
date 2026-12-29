@@ -980,6 +980,28 @@ fn a_file_next_door_is_the_one_that_a_search_finds() {
         assert!(round == 0 || short.get() == before + 2 * hits.len());
     }
 
+    // Plain absolute paths hit `near` too (on Windows, for `require` only; `import` rejects drive paths).
+    let abs_a = name(&plain(
+        std::fs::canonicalize(d.path().join("app/a.mjs")).expect("canonical"),
+    ));
+    let abs_c = name(&plain(
+        std::fs::canonicalize(d.path().join("app/c.cjs")).expect("canonical"),
+    ));
+    for round in 0..2 {
+        let before = short.get();
+        same(&mut kept, &abs_a, Kind::Require, &from[0]);
+        same(&mut kept, &abs_c, Kind::Require, &from[0]);
+        same(&mut kept, &abs_a, Kind::Import, &from[0]);
+        if round > 0 {
+            let expected = if cfg!(windows) { 2 } else { 3 };
+            assert_eq!(short.get(), before + expected);
+        }
+    }
+    let abs_bad = format!("{abs_a}/../c.cjs");
+    let before = short.get();
+    same(&mut kept, &abs_bad, Kind::Require, &from[0]);
+    assert_eq!(short.get(), before);
+
     // The files change: a file goes, another one is a folder now, or a link. An `import` sees that at
     // once, a `require` can see it after the next miss, as with the search alone.
     let app = d.path().join("app");

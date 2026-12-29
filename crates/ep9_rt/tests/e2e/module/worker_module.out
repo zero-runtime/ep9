@@ -1,0 +1,3 @@
+worker {"isBuiltin":true,"loaded":"one","virt":"worker","frozen":true}
+parent-isolated MODULE_NOT_FOUND
+vm one,true,true
