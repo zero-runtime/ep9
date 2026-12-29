@@ -721,7 +721,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
 | `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` | the ports and the Worker (their sections below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs` | all but the transfer to another thread |
-| `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `lib/colors.js` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
+| `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `util/colors.rs` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
 | `node:os` | `os.rs`, `sys.rs` | all |
 | `node:process`, the global `process` | `process.rs`, `process/`, `signals.rs`, `sys.rs`, `errors/system.rs` | all but the parts below |
 
@@ -847,12 +847,12 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 
 - `node:util`, `node:util/types` and `node:sys` (DEP0025) are made at their first use (no cost
-  at startup). `src/node/util.rs` holds the Rust parts (the `util.types` checks, `format`,
-  `formatWithOptions`, `markPromiseAsHandled`), and `src/node/assert/compare.rs` holds
-  `isDeepStrictEqual` in Rust (a port of `lib/internal/util/comparisons.js`, MIT:
-  `THIRD-PARTY-LICENSE`); `src/node/lib/util.js` (a port of node's `lib/util.js` and its
-  internal files) and `lib/inspect.js` (inspect options, colors, styles) are embedded JS. Each one
-  takes the built-ins that it calls when it runs (a later user patch does not change it).
+  at startup). `src/node/util.rs`, `src/node/util/` (`colors.rs`, `inspect_glue.rs`,
+  `text.rs`, `types.rs`, `wrap.rs`), and `src/node/assert/compare.rs` (`isDeepStrictEqual`,
+  loaded lazily on the first deep compare) are Rust host functions on `HostTable` (ports of
+  node's `lib/util.js`, `lib/internal/util*.js`, `lib/internal/util/comparisons.js`,
+  `lib/internal/tty.js`, MIT: `THIRD-PARTY-LICENSE`). Built-in primordials are taken from
+  `ep9_builtins::TABLE` (a later or earlier user patch does not change them).
 - `src/node/inspect.rs` is node's `formatValue` in Rust for `util.inspect`, `console.log`,
   `util.format` and the `%o`/`%O`/`%s` directives: all 12 options, `inspect.defaultOptions`,
   `util.inspect.custom` (called as node calls it: depth, node's options object with

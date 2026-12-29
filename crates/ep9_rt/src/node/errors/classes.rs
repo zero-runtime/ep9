@@ -66,13 +66,6 @@ const MAKERS: [(&str, u32, HostFn); 4] = [
     ("codeError", 4, code_error),
 ];
 
-/// An object with the functions `invalidArgType`, `invalidArgValue`, `outOfRange` and `codeError` alone.
-pub(crate) fn makers<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
-    let o = cx.new_object();
-    super::define_functions(cx, o, &MAKERS)?;
-    Ok(o)
-}
-
 // ---- codes.ERR_X ------------------------------------------------------------------------------------
 
 /// The object `codes`.

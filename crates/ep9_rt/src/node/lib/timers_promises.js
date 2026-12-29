@@ -63,9 +63,9 @@
 
   const kScheduler = Symbol('kScheduler');
 
-  function cancelListenerHandler(clear, reject, signal) {
-    if (!this._destroyed) {
-      clear(this);
+  function cancelTimer(timer, clear, reject, signal) {
+    if (!timer._destroyed) {
+      clear(timer);
       reject(new (errors().AbortError)(undefined, { cause: signal?.reason }));
     }
   }
@@ -100,11 +100,11 @@
     const timeout = startTimeout(resolve, after, value);
     if (!ref) n.unref(timeout);
     if (signal) {
-      oncancel = cancelListenerHandler.bind(timeout, clearTimeout, reject, signal);
+      oncancel = () => cancelTimer(timeout, clearTimeout, reject, signal);
       signal.addEventListener('abort', oncancel, { __proto__: null, [n.eventTarget().kResistStopPropagation]: true });
     }
     return oncancel !== undefined ?
-      promise.finally(() => signal.removeEventListener('abort', oncancel)) : promise;
+      n.finally(promise, () => signal.removeEventListener('abort', oncancel)) : promise;
   }
 
   function setImmediate(value, options = kEmptyObject) {
@@ -133,11 +133,11 @@
     const immediate = startImmediate(resolve, value);
     if (!ref) immediate.unref();
     if (signal) {
-      oncancel = cancelListenerHandler.bind(immediate, clearImmediate, reject, signal);
+      oncancel = () => cancelTimer(immediate, clearImmediate, reject, signal);
       signal.addEventListener('abort', oncancel, { __proto__: null, [n.eventTarget().kResistStopPropagation]: true });
     }
     return oncancel !== undefined ?
-      promise.finally(() => signal.removeEventListener('abort', oncancel)) : promise;
+      n.finally(promise, () => signal.removeEventListener('abort', oncancel)) : promise;
   }
 
   async function* setInterval(after, value, options = kEmptyObject) {

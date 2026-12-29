@@ -26,9 +26,9 @@
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | Rust host classes (`event_target.rs`, `event_target/`, a port of node's, MIT; `message_event.rs`, a port of undici's, MIT), cached as `K.mods["ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`, `sys.rs`: a port of node's `lib/os.js`, MIT) | first use |
-//! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js`, `lib/colors.js` (ports of parts of node's, MIT) on `stdio.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
+//! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js` (port of parts of node's, MIT) on `stdio.rs` + `util/colors.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
 //! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); for the JS files the records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
-//! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`; `assert/compare.rs`: `isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`): ports of node's, MIT | first use |
+//! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`, `util/`: `HostTable`; `inspect.rs`: `util.inspect`, cached as `K.mods["ep9:inspect"]`; `assert/compare.rs`: `isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
 //! | `node:module` | embedded JS (`lib/module*.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`; `source_map.rs`: the class `SourceMap`, a port of V8's) | first use |
 //! | (`error.stack`, `Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`) | Rust (`stack.rs`, on the frames of the VM), one per realm | the bootstrap; the class `CallSite` at its first object |
@@ -508,7 +508,7 @@ const VM: &[&str] = &[
     "constants",
 ];
 
-/// The named exports of `node:util` (and `node:sys`): the keys that `lib/util.js` returns.
+/// The named exports of `node:util` (and `node:sys`): the keys that `util.rs` defines.
 const UTIL: &[&str] = &[
     "_extend",
     "callbackify",

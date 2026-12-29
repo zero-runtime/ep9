@@ -41,7 +41,7 @@ use ep9_vm::{
     JsString, JsSymbol, Local, PropertyDescriptor, Throw, WellKnownSymbol,
 };
 
-pub(crate) use classes::{make, makers};
+pub(crate) use classes::make;
 pub(crate) use codes::Code;
 pub(crate) use messages::{Text, Word};
 pub(crate) use serdes::make_serdes;

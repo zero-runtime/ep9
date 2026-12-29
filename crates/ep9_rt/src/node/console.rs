@@ -230,8 +230,8 @@ fn number_no_color<'s>(
 /// message line of the cycle error (node finds it once by a stringify of `a = {}; a.a = a`;
 /// ep9 at each throw), then `err.name` (a property read: a TypeError for null and
 /// undefined), and only for the name `'TypeError'` the first line of `err.message`: the same
-/// line gives `[Circular]`, else `err` is thrown again. `JSONStringify` is the one that
-/// `lib/inspect.js` took when it ran.
+/// line gives `[Circular]`, else `err` is thrown again. `JSONStringify` is the primordial
+/// captured by `node/util/inspect_glue.rs`.
 fn try_stringify<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     let f = inspect::primordial(cx, "JSONStringify")?;
     match cx.call(f, Local::undefined(), &[v]) {

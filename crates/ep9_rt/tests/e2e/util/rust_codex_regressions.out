@@ -1,0 +1,54 @@
+inspect stylize lone: 'hi'\ud800
+inspect id stylize ffff: 'a\uffffd800'
+inspect mixed ffff+lone: {\u000a  fn: [Function: \uffffd800],\u000a  loneObj: \ud800,\u000a  err: [Error: \uffffd800],\u000a  rx: /\uffffd800/,\u000a  boxed: [String: '\uffffd800']\u000a}
+inspect sorted mixed: true true
+inspect break32: T\ud800 false Object [T\ud800] { a: 1 }
+inspect break33: T\ud800 false Object [T\ud800] { a: 1 }
+inspect break34: T\ud800 false Object [T\ud800] { a: 1 }
+inspect break32: T\uffff false Object [T\uffff] { a: 1 }
+inspect break33: T\uffff false Object [T\uffff] { a: 1 }
+inspect break34: T\uffff false Object [T\uffff] { a: 1 }
+inspect sym standalone: "Symbol(a\ud800)"
+inspect sym key: "{ Symbol(a\\ud800): 1 }"
+inspect sym sorted: "{ Symbol(a\\ud800): 2, Symbol(az): 1 }"
+array proto setter: 0 oneCallbackified 2 true
+callbackify getter: name-getter-boom origRan: 0
+callbackify proxy traps: gopd:length,get:length,get:name origRan2: 1
+inherits 2nd read null: 2 null
+inherits 2nd read throw: 2 second-proto-throw true
+inherits undef 2nd throw: 2 undef-second-throw
+colorize 2nd getter: 0 "x" 2
+colorize bigint: "\u001b[31mx\u001b[39m" "x"
+inspect err lone hex: Error: \ud800\u000a    at foo (x.js:1:1) {\u000a  message: 'd800',\u000a  name: 'd800'\u000a}
+inspect err lone real: Error: \ud800\u000a    at foo (x.js:1:1)
+inspect err lone long miss: true 20049
+inspect chunk boundary: aa\ud801\ud83d\ude00 true
+inspect chunk boundary tag: 16392 true aa\ud801\ud83d\ude00 {}
+styleText large eq: true true true true
+styleText scalar slow iter: "\u001b[31mx\u001b[39m"
+styleText revoked format: TypeError colorsRead: 0
+inspect periodic escape-tail: true 60067
+styleText null colors: TypeError TypeError toStrCalled: 0 closed: 1
+dep ctor reads: 2 p2
+inspect null colors: TypeError primCalls: 0
+styleText reentrant getter: 1 "\u001b[90mouter\u001b[39m"
+debuglog long near-miss: false
+debuglog many-star linear: true
+styleText proxy ownKeys: 1 "\u001b[31mok\u001b[39m"
+utf16 ascii slices: 8 true "x" "\u001b[38;2;255;0;170mx\u001b[39m"
+styleText code order: get0,val0,get1,val1 "\u001b[31mz\u001b[39m"
+styleText custom # keys: {"sAbc":"\u001b[91mx\u001b[39m","aAbc":"\u001b[38;2;170;187;204mx\u001b[39m","sAlert":"\u001b[92mx\u001b[39m","aAlertErr":"ERR_INVALID_ARG_VALUE"}
+debuglog legacy ci fold: [false,false,false,false,false,false,true] [true,true]
+dep ctor throw: 1 proto-boom warnings: 1
+dep ctor revoke: TypeError warnings: 1
+promisify timers no-finally: ok-to ok-im removed: 1 1
+promisify timers cleanup: cleanup-exp-boom 1 cleanup-ab-boom 1 th-val then,resolve-thenable,cleanup
+promisify timers async cleanup: to-exp-ful:ok:val-to to-ab-ful:err:ABORT_ERR to-exp-rej:err:async-clean-to-exp to-ab-rej:err:async-clean-to-ab im-exp-ful:ok:val-im im-ab-ful:err:ABORT_ERR im-exp-rej:err:async-clean-im-exp im-ab-rej:err:async-clean-im-ab
+promisify timers own-then: to-exp:own-then-to-exp to-ab:own-then-to-ab im-exp:own-then-im-exp im-ab:own-then-im-ab
+promisify timers patched-then: patched-ok
+debuglog enabled ctor: {"name":"debug","len":0,"keys":["length","name","prototype","enabled"],"protoWEC":[true,false,false],"instOf":true,"protoMatch":true,"wroteCount":2}
+win 4-part color depth: 24
+deprecate proto opt: 2 true false false
+worker custom env case: false
+win release recover: {"e1":"rel-boom","e2":"TypeError","d1":24,"d2":24,"calls":3,"tsCalls":1}
+debuglog worker terminate: 1
