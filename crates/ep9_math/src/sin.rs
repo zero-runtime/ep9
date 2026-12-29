@@ -149,7 +149,7 @@ fn reduce_large(x: f64) -> (u64, f64) {
 }
 
 /// 128 entries `{sh, sl, ch, cl}`: sin(j*pi/2^7) and cos(j*pi/2^7) as double-doubles.
-static U1: [[f64; 4]; 128] = [
+pub(crate) static U1: [[f64; 4]; 128] = [
     [hf("0x0p+0"), hf("0x0p+0"), hf("0x1p+0"), hf("0x0p+0")],
     [
         hf("0x1.92155f7a3667ep-6"),
@@ -911,7 +911,7 @@ static U1: [[f64; 4]; 128] = [
 ];
 
 /// 128 entries `{sh, sl, ch, cl}`: sin(j*pi/2^14) and cos(j*pi/2^14) as double-doubles.
-static U2: [[f64; 4]; 128] = [
+pub(crate) static U2: [[f64; 4]; 128] = [
     [hf("0x0p+0"), hf("0x0p+0"), hf("0x1p+0"), hf("0x0p+0")],
     [
         hf("0x1.921fb51aeb57cp-13"),
@@ -1677,8 +1677,8 @@ static U2: [[f64; 4]; 128] = [
     ],
 ];
 
-const PIH: f64 = hf("-0x1.921fb54442d18p-13");
-const PIL: f64 = hf("-0x1.1a62633145c07p-67");
+pub(crate) const PIH: f64 = hf("-0x1.921fb54442d18p-13");
+pub(crate) const PIL: f64 = hf("-0x1.1a62633145c07p-67");
 
 /// The reduction for the accurate path: `(k, r, neg)` with x/(2pi) mod 1 = k/2^13 + r/2^128
 /// + eps, |r/2^128| <= 2^-14, 0 <= eps < 2^-127.999; `neg` = 1 when r < 0 (`r` holds |r|).

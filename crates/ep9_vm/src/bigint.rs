@@ -56,6 +56,7 @@ pub(crate) mod bf {
     pub const SIGN: u32 = 1 << 31;
 }
 
+#[inline(always)]
 fn len_word(c: CellPtr) -> u32 {
     // SAFETY: `c` is a live BIGINT cell (callers check the kind or hold a BigInt Value); +8 is
     // inside its 16-byte minimum size.
@@ -103,6 +104,35 @@ pub(crate) fn alloc_literal(rt: &Runtime, neg: bool, digits: &[u64]) -> u64 {
     c.to_value().to_bits()
 }
 
+/// A new BIGINT cell for `0n`. GC point.
+#[inline(always)]
+fn alloc_zero(rt: &Runtime) -> u64 {
+    let c = rt.alloc(kinds::BIGINT, bf::DATA);
+    // SAFETY: the new cell has room for the +8 and +12 words; nothing else reads it before this
+    // returns.
+    unsafe {
+        c.field::<u32>(bf::LEN).write(0);
+        c.field::<u32>(bf::HASH).write(0);
+    }
+    c.to_value().to_bits()
+}
+
+/// A new BIGINT cell with one canonical non-zero digit `d` and sign `neg`. GC point.
+#[inline(always)]
+fn alloc_one(rt: &Runtime, neg: bool, d: u64) -> u64 {
+    debug_assert!(d != 0);
+    let c = rt.alloc(kinds::BIGINT, bf::DATA + 8);
+    // SAFETY: the new cell has room for the +8 and +12 words and one u64 digit at +16; nothing
+    // else reads it before this returns.
+    unsafe {
+        c.field::<u32>(bf::LEN)
+            .write(1 | if neg { bf::SIGN } else { 0 });
+        c.field::<u32>(bf::HASH).write(0);
+        c.field::<u64>(bf::DATA).write(d);
+    }
+    c.to_value().to_bits()
+}
+
 /// [`alloc_literal`] of the first `n` of the digits `low`, `high`. GC point.
 #[inline(always)]
 fn alloc_short(rt: &Runtime, neg: bool, n: u32, low: u64, high: u64) -> u64 {
@@ -121,6 +151,60 @@ fn alloc_short(rt: &Runtime, neg: bool, n: u32, low: u64, high: u64) -> u64 {
         }
     }
     c.to_value().to_bits()
+}
+
+/// A new BIGINT cell of `n` canonical digits written in place by `fill` (`n < 2^31`, no `-0n`,
+/// and `fill` writes a non-zero top digit when `n > 0`). GC point before `fill`, none in it:
+/// `fill` may take fresh views of live BigInts.
+#[inline(always)]
+pub(super) fn alloc_digits_with(
+    rt: &Runtime,
+    neg: bool,
+    n: usize,
+    fill: impl FnOnce(&mut [u64]),
+) -> u64 {
+    debug_assert!(n < (1 << 31) && !(neg && n == 0));
+    let c = rt.alloc(kinds::BIGINT, bf::DATA + 8 * n);
+    let word = n as u32 | if neg { bf::SIGN } else { 0 };
+    // SAFETY: the new cell has room for the +8 and +12 words and `n` aligned, initialized `u64`
+    // digits at +16 (`rt.alloc` initializes cell storage); no other reference exists yet.
+    let dst = unsafe {
+        c.field::<u32>(bf::LEN).write(word);
+        c.field::<u32>(bf::HASH).write(0);
+        core::slice::from_raw_parts_mut(c.field::<u64>(bf::DATA), n)
+    };
+    fill(dst);
+    debug_assert!(dst.last() != Some(&0));
+    c.to_value().to_bits()
+}
+
+/// A new BIGINT cell copied from a short canonical digit slice (`digits.len() < 2^31`), with
+/// inline word stores for `<= 4` digits and no out-of-line call or general length check. GC point.
+#[inline(always)]
+pub(super) fn alloc_short_slice(rt: &Runtime, neg: bool, digits: &[u64]) -> u64 {
+    debug_assert!(
+        digits.len() < (1 << 31) && digits.last() != Some(&0) && !(neg && digits.is_empty())
+    );
+    alloc_digits_with(rt, neg, digits.len(), |dst| match (dst, digits) {
+        ([], []) => {}
+        ([d0], [s0]) => *d0 = *s0,
+        ([d0, d1], [s0, s1]) => {
+            *d0 = *s0;
+            *d1 = *s1;
+        }
+        ([d0, d1, d2], [s0, s1, s2]) => {
+            *d0 = *s0;
+            *d1 = *s1;
+            *d2 = *s2;
+        }
+        ([d0, d1, d2, d3], [s0, s1, s2, s3]) => {
+            *d0 = *s0;
+            *d1 = *s1;
+            *d2 = *s2;
+            *d3 = *s3;
+        }
+        (dst, src) => dst.copy_from_slice(src),
+    })
 }
 
 /// A new BIGINT cell for `b`. GC point.
@@ -299,11 +383,99 @@ pub(crate) fn string_to_big(cx: &mut Cx, s: u64) -> Res<Option<Big>> {
 
 /// `a OP b` on two BigInts (§6.1.6.2). `>>>` is a TypeError. GC point (the result).
 /// It takes the budget units of the operands first, and `**` polls in its steps.
+#[inline]
 pub(crate) fn binary(cx: &mut Cx, op: BinOp, a: u64, b: u64) -> Res<u64> {
-    let (x, y) = (view(&a), view(&b));
-    if let Some(r) = small::binary(cx.rt(), op, x, y) {
-        return Ok(r);
+    debug_assert!(is_bigint(a) && is_bigint(b));
+    let (ca, cb) = (cell(a), cell(b));
+    let (wa, wb) = (len_word(ca), len_word(cb));
+    if ((wa ^ 1) | (wb ^ 1)) == 0 {
+        // SAFETY: `ca` and `cb` are live BIGINT cells with `len_word == 1` (positive, 1 canonical
+        // non-zero digit), so both hold a `u64` digit at `bf::DATA` (+16). Read before allocating.
+        let (da, db) = unsafe {
+            (
+                ca.field::<u64>(bf::DATA).read(),
+                cb.field::<u64>(bf::DATA).read(),
+            )
+        };
+        let fast = match op {
+            BinOp::Add => {
+                let (sum, carry) = da.overflowing_add(db);
+                Some((false, sum, u64::from(carry)))
+            }
+            BinOp::Sub => Some(if da >= db {
+                (false, da - db, 0)
+            } else {
+                (true, db - da, 0)
+            }),
+            BinOp::BitXor => Some((false, da ^ db, 0)),
+            BinOp::BitAnd => Some((false, da & db, 0)),
+            BinOp::BitOr => Some((false, da | db, 0)),
+            BinOp::Mul => {
+                let m = u128::from(da) * u128::from(db);
+                Some((false, m as u64, (m >> 64) as u64))
+            }
+            BinOp::Div => Some((false, da / db, 0)),
+            BinOp::Mod => Some((false, da % db, 0)),
+            _ => None,
+        };
+        if let Some((neg, lo, hi)) = fast {
+            let rt = cx.rt();
+            return Ok(if hi == 0 {
+                if lo != 0 {
+                    alloc_one(rt, neg, lo)
+                } else {
+                    alloc_zero(rt)
+                }
+            } else {
+                alloc_short(rt, neg, 2, lo, hi)
+            });
+        }
     }
+    let len_a = (wa & !bf::SIGN) as usize;
+    let len_b = (wb & !bf::SIGN) as usize;
+    // Zero-operand identities (no allocation). Guarded by `MOST_LINEAR` so oversized unit literals
+    // above `MAX_BITS` still fall through to `binary_general` and throw `RangeError`.
+    if wb == 0 && len_a <= small::MOST_LINEAR {
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::BitOr | BinOp::BitXor => return Ok(a),
+            BinOp::Mul | BinOp::BitAnd => return Ok(b),
+            _ => {}
+        }
+    }
+    if wa == 0 && len_b <= small::MOST_LINEAR {
+        match op {
+            BinOp::Add | BinOp::BitOr | BinOp::BitXor => return Ok(b),
+            BinOp::Mul | BinOp::BitAnd => return Ok(a),
+            _ => {}
+        }
+    }
+    if matches!(
+        op,
+        BinOp::Add | BinOp::Sub | BinOp::BitOr | BinOp::BitXor | BinOp::BitAnd
+    ) && len_a <= small::MOST_LINEAR
+        && len_b <= small::MOST_LINEAR
+    {
+        if len_a + len_b >= digits::POLL_WORDS as usize {
+            charge(cx, len_a + len_b)?;
+        }
+        return Ok(small::binary_linear(cx.rt(), op, a, b));
+    }
+    if len_a <= small::MOST && len_b <= small::MOST {
+        if op == BinOp::Mul {
+            return Ok(small::binary_mul(cx.rt(), a, b));
+        }
+        if let Some(r) = small::binary_wide(cx.rt(), op, a, b) {
+            return Ok(r);
+        }
+    }
+    binary_general(cx, op, a, b)
+}
+
+/// The `ep9_bigint` fallback of [`binary`] for wide operands, `**`, and error cases. GC point.
+#[cold]
+#[inline(never)]
+fn binary_general(cx: &mut Cx, op: BinOp, a: u64, b: u64) -> Res<u64> {
+    let (x, y) = (view(&a), view(&b));
     charge(cx, x.digits.len() + y.digits.len())?;
     let r = match op {
         BinOp::Add => digits::add(x, y),
@@ -340,10 +512,10 @@ pub(crate) enum UnaryOp {
 /// `OP a` on a BigInt: `a + 1n`, `a - 1n`, `-a`, `~a`. Takes the budget units of the operand
 /// first. GC point (the result).
 pub(crate) fn unary(cx: &mut Cx, op: UnaryOp, a: u64) -> Res<u64> {
-    let x = view(&a);
-    if let Some(r) = small::unary(cx.rt(), op, x) {
+    if let Some(r) = small::unary(cx.rt(), op, a) {
         return Ok(r);
     }
+    let x = view(&a);
     charge(cx, x.digits.len())?;
     let one = Big {
         neg: false,

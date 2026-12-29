@@ -51,10 +51,25 @@ pub enum Parsed {
     Local(f64),
 }
 
-/// [`parse`] of a text in the form that `toISOString` and most programs write: `YYYY-MM-DD`, or that with
-/// `THH:mm`, `THH:mm:ss` or `THH:mm:ss.sss` and at most a `Z` behind it. `None`: another form, or a field that is
-/// out of its range (the day of a short month too, and hour 24): [`parse`] says what that is.
+/// [`parse`] of a text in the form that `toISOString`, `toUTCString`, RFC-2822 or `toString`
+/// (without a zone comment) writes: `YYYY-MM-DD[THH:mm[:ss[.sss]][Z]]`,
+/// `Www, DD Mmm YYYY HH:MM:SS ZZZ`, `Www, D Mmm YYYY HH:MM:SS ZZZ` or
+/// `Www Mmm DD YYYY HH:MM:SS GMT±HHMM`. `None`: another form, or a field that is out of its
+/// range (the day of a short month for ISO, hour 24, or a low year `< 100` for RFC): [`parse`]
+/// says what that is.
 pub fn parse_plain(s: &[u8]) -> Option<Parsed> {
+    if let Some(p) = parse_iso_plain(s) {
+        return Some(p);
+    }
+    if s.first().is_some_and(u8::is_ascii_alphabetic) {
+        return parse_rfc_plain(s);
+    }
+    None
+}
+
+/// Fast path for ISO-8601 `YYYY-MM-DD[THH:mm[:ss[.sss]][Z]]`.
+#[inline(always)]
+fn parse_iso_plain(s: &[u8]) -> Option<Parsed> {
     let two = |at: usize| match s.get(at..at + 2)? {
         &[a @ b'0'..=b'9', b @ b'0'..=b'9'] => Some(i32::from(a - b'0') * 10 + i32::from(b - b'0')),
         _ => None,
@@ -97,6 +112,212 @@ pub fn parse_plain(s: &[u8]) -> Option<Parsed> {
     }
 }
 
+/// Packs 3 ASCII bytes into a `u32` for fast `match` dispatch.
+const fn pack3(b: &[u8; 3]) -> u32 {
+    (b[0] as u32) | ((b[1] as u32) << 8) | ((b[2] as u32) << 16)
+}
+
+/// Packs `s[at..at + 3]` with ASCII letters folded to lower case (`b | 0x20` maps only ASCII
+/// letters into `b'a'..=b'z'`, never another byte).
+#[inline(always)]
+fn pack3_lower(s: &[u8], at: usize) -> u32 {
+    u32::from(s[at] | 0x20)
+        | (u32::from(s[at + 1] | 0x20) << 8)
+        | (u32::from(s[at + 2] | 0x20) << 16)
+}
+
+/// Parses 2 ASCII digits at `s[at..at + 2]` (caller checks `s.len()`).
+#[inline(always)]
+fn two_digits(s: &[u8], at: usize) -> Option<i32> {
+    let a = s[at].wrapping_sub(b'0');
+    let b = s[at + 1].wrapping_sub(b'0');
+    if a < 10 && b < 10 {
+        Some(i32::from(a) * 10 + i32::from(b))
+    } else {
+        None
+    }
+}
+
+/// True if `s[at..at + 3]` is one of the 7 three-letter weekday names (ASCII case-insensitive).
+/// Rejects keywords like `Jan` or `GMT` so V8 parity is exact.
+#[inline(always)]
+fn is_weekday3(s: &[u8], at: usize) -> bool {
+    const SUN: u32 = pack3(b"sun");
+    const MON: u32 = pack3(b"mon");
+    const TUE: u32 = pack3(b"tue");
+    const WED: u32 = pack3(b"wed");
+    const THU: u32 = pack3(b"thu");
+    const FRI: u32 = pack3(b"fri");
+    const SAT: u32 = pack3(b"sat");
+    matches!(pack3_lower(s, at), SUN | MON | TUE | WED | THU | FRI | SAT)
+}
+
+/// 3-letter month name at `s[at..at + 3]` (ASCII case-insensitive) as `1..=12`.
+#[inline(always)]
+fn month3(s: &[u8], at: usize) -> Option<i32> {
+    const JAN: u32 = pack3(b"jan");
+    const FEB: u32 = pack3(b"feb");
+    const MAR: u32 = pack3(b"mar");
+    const APR: u32 = pack3(b"apr");
+    const MAY: u32 = pack3(b"may");
+    const JUN: u32 = pack3(b"jun");
+    const JUL: u32 = pack3(b"jul");
+    const AUG: u32 = pack3(b"aug");
+    const SEP: u32 = pack3(b"sep");
+    const OCT: u32 = pack3(b"oct");
+    const NOV: u32 = pack3(b"nov");
+    const DEC: u32 = pack3(b"dec");
+    Some(match pack3_lower(s, at) {
+        JAN => 1,
+        FEB => 2,
+        MAR => 3,
+        APR => 4,
+        MAY => 5,
+        JUN => 6,
+        JUL => 7,
+        AUG => 8,
+        SEP => 9,
+        OCT => 10,
+        NOV => 11,
+        DEC => 12,
+        _ => return None,
+    })
+}
+
+/// 3-letter time zone name at `s[at..at + 3]` (ASCII case-insensitive) as an offset in hours.
+#[inline(always)]
+fn zone3_hours(s: &[u8], at: usize) -> Option<i32> {
+    const GMT: u32 = pack3(b"gmt");
+    const UTC: u32 = pack3(b"utc");
+    const EDT: u32 = pack3(b"edt");
+    const EST: u32 = pack3(b"est");
+    const CDT: u32 = pack3(b"cdt");
+    const CST: u32 = pack3(b"cst");
+    const MDT: u32 = pack3(b"mdt");
+    const MST: u32 = pack3(b"mst");
+    const PDT: u32 = pack3(b"pdt");
+    const PST: u32 = pack3(b"pst");
+    Some(match pack3_lower(s, at) {
+        GMT | UTC => 0,
+        EDT => -4,
+        EST | CDT => -5,
+        CST | MDT => -6,
+        MST | PDT => -7,
+        PST => -8,
+        _ => return None,
+    })
+}
+
+/// Fast path for RFC-2822 / `toUTCString` (`29` or `28` bytes) and `toString` without a zone
+/// comment (`33` bytes). Only handles years `>= 100` (so V8's 2-digit year rule and
+/// `is_formatted_low_year` never apply) and standard field ranges; everything else returns `None`
+/// and falls through to [`parse`].
+fn parse_rfc_plain(s: &[u8]) -> Option<Parsed> {
+    match s.len() {
+        29 => {
+            // "Www, DD Mmm YYYY HH:MM:SS ZZZ"
+            if !(s[3] == b','
+                && s[4] == b' '
+                && s[7] == b' '
+                && s[11] == b' '
+                && s[16] == b' '
+                && s[19] == b':'
+                && s[22] == b':'
+                && s[25] == b' '
+                && is_weekday3(s, 0))
+            {
+                return None;
+            }
+            let day = two_digits(s, 5)?;
+            let month = month3(s, 8)?;
+            let year = two_digits(s, 12)? * 100 + two_digits(s, 14)?;
+            let hour = two_digits(s, 17)?;
+            let minute = two_digits(s, 20)?;
+            let second = two_digits(s, 23)?;
+            let tz_hours = zone3_hours(s, 26)?;
+            if !((1..=31).contains(&day) && year >= 100 && hour < 24 && minute < 60 && second < 60)
+            {
+                return None;
+            }
+            let tv = time_of_fields([year, month - 1, day, hour, minute, second, 0].map(i64::from));
+            Some(Parsed::Utc(tv - f64::from(tz_hours) * 3_600_000.0))
+        }
+        28 => {
+            // "Www, D Mmm YYYY HH:MM:SS ZZZ"
+            if !(s[3] == b','
+                && s[4] == b' '
+                && s[6] == b' '
+                && s[10] == b' '
+                && s[15] == b' '
+                && s[18] == b':'
+                && s[21] == b':'
+                && s[24] == b' '
+                && is_weekday3(s, 0))
+            {
+                return None;
+            }
+            let d = s[5].wrapping_sub(b'0');
+            if !(1..=9).contains(&d) {
+                return None;
+            }
+            let day = i32::from(d);
+            let month = month3(s, 7)?;
+            let year = two_digits(s, 11)? * 100 + two_digits(s, 13)?;
+            let hour = two_digits(s, 16)?;
+            let minute = two_digits(s, 19)?;
+            let second = two_digits(s, 22)?;
+            let tz_hours = zone3_hours(s, 25)?;
+            if !(year >= 100 && hour < 24 && minute < 60 && second < 60) {
+                return None;
+            }
+            let tv = time_of_fields([year, month - 1, day, hour, minute, second, 0].map(i64::from));
+            Some(Parsed::Utc(tv - f64::from(tz_hours) * 3_600_000.0))
+        }
+        33 => {
+            // "Www Mmm DD YYYY HH:MM:SS GMT±HHMM" (or UTC±HHMM)
+            if !(s[3] == b' '
+                && s[7] == b' '
+                && s[10] == b' '
+                && s[15] == b' '
+                && s[18] == b':'
+                && s[21] == b':'
+                && s[24] == b' '
+                && is_weekday3(s, 0)
+                && zone3_hours(s, 25) == Some(0))
+            {
+                return None;
+            }
+            let month = month3(s, 4)?;
+            let day = two_digits(s, 8)?;
+            let year = two_digits(s, 11)? * 100 + two_digits(s, 13)?;
+            let hour = two_digits(s, 16)?;
+            let minute = two_digits(s, 19)?;
+            let second = two_digits(s, 22)?;
+            let sign = match s[28] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let off_h = two_digits(s, 29)?;
+            let off_m = two_digits(s, 31)?;
+            if !((1..=31).contains(&day)
+                && year >= 100
+                && hour < 24
+                && minute < 60
+                && second < 60
+                && off_h < 24
+                && off_m < 60)
+            {
+                return None;
+            }
+            let tv = time_of_fields([year, month - 1, day, hour, minute, second, 0].map(i64::from));
+            let off_ms = f64::from(sign * (off_h * 3600 + off_m * 60)) * 1000.0;
+            Some(Parsed::Utc(tv - off_ms))
+        }
+        _ => None,
+    }
+}
+
 /// Parses `s`: `None` if neither V8's parser nor the legacy forms take it.
 pub fn parse(s: &str) -> Option<Parsed> {
     // §21.4.3.2: Date.parse(x.toString()) and Date.parse(x.toUTCString()) give x. For a year
@@ -118,11 +339,16 @@ pub fn parse(s: &str) -> Option<Parsed> {
 /// word after it: "Www, DD Mmm 00YY ..." or "Www Mmm DD 00YY ..." (the forms of format.rs).
 fn is_formatted_low_year(s: &str) -> bool {
     use super::format::DAY_NAMES;
-    // (most texts have no such word)
-    if !s.as_bytes().windows(3).any(|w| w == b" 00") {
+    let trimmed = s.trim_start_matches(' ');
+    let b = trimmed.as_bytes();
+    if b.is_empty() || !b[0].is_ascii_alphabetic() {
         return false;
     }
-    let mut words = s.split(' ').filter(|w| !w.is_empty());
+    // (most texts have no such word)
+    if !b.windows(3).any(|w| w == b" 00") {
+        return false;
+    }
+    let mut words = trimmed.split(' ').filter(|w| !w.is_empty());
     let Some(day) = words.next() else {
         return false;
     };
@@ -150,61 +376,74 @@ enum Kw {
     AmPm,
 }
 
-/// V8 KeywordTable: a 3-letter prefix (lower case, 0-padded), the kind and the value. A word
-/// longer than 3 units matches only a month name.
-const KEYWORDS: [([u8; 3], Kw, i32); 27] = [
-    (*b"jan", Kw::MonthName, 1),
-    (*b"feb", Kw::MonthName, 2),
-    (*b"mar", Kw::MonthName, 3),
-    (*b"apr", Kw::MonthName, 4),
-    (*b"may", Kw::MonthName, 5),
-    (*b"jun", Kw::MonthName, 6),
-    (*b"jul", Kw::MonthName, 7),
-    (*b"aug", Kw::MonthName, 8),
-    (*b"sep", Kw::MonthName, 9),
-    (*b"oct", Kw::MonthName, 10),
-    (*b"nov", Kw::MonthName, 11),
-    (*b"dec", Kw::MonthName, 12),
-    (*b"am\0", Kw::AmPm, 0),
-    (*b"pm\0", Kw::AmPm, 12),
-    (*b"ut\0", Kw::TimeZoneName, 0),
-    (*b"utc", Kw::TimeZoneName, 0),
-    (*b"z\0\0", Kw::TimeZoneName, 0),
-    (*b"gmt", Kw::TimeZoneName, 0),
-    (*b"cdt", Kw::TimeZoneName, -5),
-    (*b"cst", Kw::TimeZoneName, -6),
-    (*b"edt", Kw::TimeZoneName, -4),
-    (*b"est", Kw::TimeZoneName, -5),
-    (*b"mdt", Kw::TimeZoneName, -6),
-    (*b"mst", Kw::TimeZoneName, -7),
-    (*b"pdt", Kw::TimeZoneName, -7),
-    (*b"pst", Kw::TimeZoneName, -8),
-    (*b"t\0\0", Kw::TimeSeparator, 0),
-];
-
 /// The first 3 units of a word in one number.
 const fn packed(pre: [u32; 3]) -> u64 {
     pre[0] as u64 | (pre[1] as u64) << 21 | (pre[2] as u64) << 42
 }
 
-/// The prefixes of [`KEYWORDS`] as [`packed`] has them.
-const PREFIXES: [u64; KEYWORDS.len()] = {
-    let mut all = [0; KEYWORDS.len()];
-    let mut i = 0;
-    while i < all.len() {
-        let name = KEYWORDS[i].0;
-        all[i] = packed([name[0] as u32, name[1] as u32, name[2] as u32]);
-        i += 1;
-    }
-    all
-};
+/// Packs a 3-byte lower-case keyword prefix (0-padded) for [`keyword`].
+const fn pack_kw(b: &[u8; 3]) -> u64 {
+    packed([b[0] as u32, b[1] as u32, b[2] as u32])
+}
 
 /// KeywordTable::Lookup: the kind and value of a word with the prefix `pre` and `len` units.
+/// A word longer than 3 units matches only a month name.
 fn keyword(pre: [u32; 3], len: usize) -> (Kw, i32) {
-    let word = packed(pre);
-    match PREFIXES.iter().position(|&p| p == word) {
-        Some(i) if len <= 3 || KEYWORDS[i].1 == Kw::MonthName => (KEYWORDS[i].1, KEYWORDS[i].2),
-        _ => (Kw::Invalid, 0),
+    const JAN: u64 = pack_kw(b"jan");
+    const FEB: u64 = pack_kw(b"feb");
+    const MAR: u64 = pack_kw(b"mar");
+    const APR: u64 = pack_kw(b"apr");
+    const MAY: u64 = pack_kw(b"may");
+    const JUN: u64 = pack_kw(b"jun");
+    const JUL: u64 = pack_kw(b"jul");
+    const AUG: u64 = pack_kw(b"aug");
+    const SEP: u64 = pack_kw(b"sep");
+    const OCT: u64 = pack_kw(b"oct");
+    const NOV: u64 = pack_kw(b"nov");
+    const DEC: u64 = pack_kw(b"dec");
+    const AM: u64 = pack_kw(b"am\0");
+    const PM: u64 = pack_kw(b"pm\0");
+    const UT: u64 = pack_kw(b"ut\0");
+    const UTC: u64 = pack_kw(b"utc");
+    const Z: u64 = pack_kw(b"z\0\0");
+    const GMT: u64 = pack_kw(b"gmt");
+    const CDT: u64 = pack_kw(b"cdt");
+    const CST: u64 = pack_kw(b"cst");
+    const EDT: u64 = pack_kw(b"edt");
+    const EST: u64 = pack_kw(b"est");
+    const MDT: u64 = pack_kw(b"mdt");
+    const MST: u64 = pack_kw(b"mst");
+    const PDT: u64 = pack_kw(b"pdt");
+    const PST: u64 = pack_kw(b"pst");
+    const T: u64 = pack_kw(b"t\0\0");
+    let (kind, value) = match packed(pre) {
+        JAN => (Kw::MonthName, 1),
+        FEB => (Kw::MonthName, 2),
+        MAR => (Kw::MonthName, 3),
+        APR => (Kw::MonthName, 4),
+        MAY => (Kw::MonthName, 5),
+        JUN => (Kw::MonthName, 6),
+        JUL => (Kw::MonthName, 7),
+        AUG => (Kw::MonthName, 8),
+        SEP => (Kw::MonthName, 9),
+        OCT => (Kw::MonthName, 10),
+        NOV => (Kw::MonthName, 11),
+        DEC => (Kw::MonthName, 12),
+        AM => (Kw::AmPm, 0),
+        PM => (Kw::AmPm, 12),
+        UT | UTC | Z | GMT => (Kw::TimeZoneName, 0),
+        CDT | EST => (Kw::TimeZoneName, -5),
+        CST | MDT => (Kw::TimeZoneName, -6),
+        EDT => (Kw::TimeZoneName, -4),
+        MST | PDT => (Kw::TimeZoneName, -7),
+        PST => (Kw::TimeZoneName, -8),
+        T => (Kw::TimeSeparator, 0),
+        _ => return (Kw::Invalid, 0),
+    };
+    if len <= 3 || kind == Kw::MonthName {
+        (kind, value)
+    } else {
+        (Kw::Invalid, 0)
     }
 }
 
@@ -263,16 +502,33 @@ impl Tok {
 }
 
 /// ECMAScript WhiteSpace (V8 IsWhiteSpace: TAB, VT, FF, ZWNBSP and the Zs category).
+#[inline(always)]
 fn is_white_space(c: u32) -> bool {
+    if c < 0x80 {
+        return matches!(c, 0x20 | 0x09 | 0x0B | 0x0C);
+    }
     matches!(
         c,
-        0x09 | 0x0B | 0x0C | 0x20 | 0xA0 | 0x1680 | 0x202F | 0x205F | 0x3000 | 0xFEFF
-    ) || (0x2000..=0x200A).contains(&c)
+        0xA0 | 0x1680 | 0x2000..=0x200A | 0x202F | 0x205F | 0x3000 | 0xFEFF
+    )
 }
 
 /// WhiteSpace or LineTerminator (V8 IsWhiteSpaceOrLineTerminator).
+#[inline(always)]
 fn is_white_space_or_line_end(c: u32) -> bool {
-    is_white_space(c) || matches!(c, 0x0A | 0x0D | 0x2028 | 0x2029)
+    if c < 0x80 {
+        return matches!(c, 0x20 | 0x09..=0x0D);
+    }
+    matches!(
+        c,
+        0xA0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF
+    )
+}
+
+/// V8 word character (`>= 'A'` and not WhiteSpace; no ASCII char `>= 'A'` is whitespace).
+#[inline(always)]
+fn is_word_unit(c: u32) -> bool {
+    c >= u32::from(b'A') && (c < 0x80 || !is_white_space(c))
 }
 
 fn is_digit(c: u32) -> bool {
@@ -344,19 +600,22 @@ impl<'a, T: Copy + Into<u32>> Scanner<'a, T> {
             }
             return Tok::Number(n, self.i - start);
         }
-        for c in *b":-+.)" {
-            if ch == u32::from(c) {
-                self.i += 1;
-                return Tok::Symbol(c);
-            }
+        if matches!(ch, 0x29 | 0x2B | 0x2D | 0x2E | 0x3A) {
+            // One of `) + - . :`.
+            self.i += 1;
+            return Tok::Symbol(ch as u8);
         }
-        if ch >= u32::from(b'A') && !is_white_space(ch) {
+        if is_word_unit(ch) {
             // ReadWord: the lower-case prefix (V8 `c | 0x20`; only ASCII letters can match).
             let mut pre = [0u32; 3];
             let mut len = 0;
-            while self.ch() >= u32::from(b'A') && !is_white_space(self.ch()) {
+            loop {
+                let c = self.ch();
+                if !is_word_unit(c) {
+                    break;
+                }
                 if len < 3 {
-                    pre[len] = self.ch() | 0x20;
+                    pre[len] = c | 0x20;
                 }
                 len += 1;
                 self.i += 1;
@@ -1410,5 +1669,121 @@ mod tests {
             Some(Parsed::Local(978_307_200_000.0))
         );
         assert_eq!(parse_v8(&[0xD800, u16::from(b'1')]), None);
+    }
+
+    /// Whenever [`parse_plain`] takes a string from the 6,391-entry node golden, it matches
+    /// [`parse`].
+    #[test]
+    fn plain_matches_parse_on_node_golden() {
+        let text = include_str!("../../tests/golden/date-parse-node.txt");
+        let mut n = 0;
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            let (_want, input) = line.split_once('\t').expect("two columns");
+            let units = unescape(input);
+            if units.iter().all(|&u| u < 0x80) {
+                let bytes: Vec<u8> = units.iter().map(|&u| u as u8).collect();
+                if let Some(p) = parse_plain(&bytes) {
+                    let s = core::str::from_utf8(&bytes).expect("ASCII");
+                    assert_eq!(Some(p), parse(s), "{s:?}");
+                }
+            }
+            n += 1;
+        }
+        assert_eq!(n, 6391);
+    }
+
+    /// RFC-2822, `toUTCString` and `toString` fast paths in [`parse_plain`] agree with [`parse`]
+    /// and fall back on invalid weekdays, low years, and out-of-range fields.
+    #[test]
+    fn rfc_plain_forms() {
+        let accepted = [
+            "Thu, 01 Jan 1970 00:00:00 GMT",
+            "Wed, 15 Jul 2026 12:34:56 GMT",
+            "Wed, 15 Jul 2026 12:34:56 UTC",
+            "Sun, 1 Feb 2026 01:02:03 GMT",
+            "Mon, 9 Mar 0100 23:59:59 UTC",
+            "Tue, 15 Apr 2026 12:34:56 EST",
+            "Wed, 15 May 2026 12:34:56 EDT",
+            "Thu, 15 Jun 2026 12:34:56 CST",
+            "Fri, 15 Aug 2026 12:34:56 CDT",
+            "Sat, 15 Sep 2026 12:34:56 MST",
+            "Sun, 15 Oct 2026 12:34:56 MDT",
+            "Mon, 15 Nov 2026 12:34:56 PST",
+            "Tue, 15 Dec 2026 12:34:56 PDT",
+            "wed, 15 jul 2026 12:34:56 gmt",
+            "WED, 5 JUL 2026 12:34:56 pst",
+            // Month rollover matches V8 MakeDay.
+            "Wed, 30 Feb 2026 12:34:56 GMT",
+            "Wed, 31 Apr 2026 12:34:56 GMT",
+            // toString() without comment (33 bytes).
+            "Thu Jan 01 1970 00:00:00 GMT+0000",
+            "Thu Jan 01 1970 07:30:00 GMT+0730",
+            "Thu Jan 01 1970 00:00:00 GMT-0500",
+            "Wed Jul 15 2026 12:34:56 UTC+0530",
+            "wed jul 15 2026 12:34:56 gmt-0000",
+        ];
+        for s in accepted {
+            let fast = parse_plain(s.as_bytes());
+            assert!(fast.is_some(), "expected fast path for {s:?}");
+            assert_eq!(fast, parse(s), "{s:?}");
+        }
+        // Invalid weekdays, low years (< 100), and out-of-range fields must fall back (`None`).
+        let fallback = [
+            "Jan, 15 Jul 2026 12:34:56 GMT",
+            "GMT, 15 Jul 2026 12:34:56 GMT",
+            "Foo, 15 Jul 2026 12:34:56 GMT",
+            "Jan Jul 15 2026 12:34:56 GMT+0000",
+            "Thu, 01 Jan 0099 00:00:00 GMT",
+            "Thu, 1 Jan 0000 00:00:00 GMT",
+            "Thu Jan 01 0099 00:00:00 GMT+0000",
+            "Wed, 00 Jul 2026 12:34:56 GMT",
+            "Wed, 0 Jul 2026 12:34:56 GMT",
+            "Wed, 32 Jul 2026 12:34:56 GMT",
+            "Wed, 15 Jul 2026 24:00:00 GMT",
+            "Wed, 15 Jul 2026 12:60:00 GMT",
+            "Wed, 15 Jul 2026 12:34:60 GMT",
+            "Wed, 15 Jul 2026 12:34:56 XYZ",
+            "Wed Jul 15 2026 12:34:56 GMT+2400",
+            "Wed Jul 15 2026 12:34:56 GMT+0060",
+            "Wed Jul 15 2026 12:34:56 EST+0500",
+        ];
+        for s in fallback {
+            assert_eq!(
+                parse_plain(s.as_bytes()),
+                None,
+                "expected fallback for {s:?}"
+            );
+        }
+        // Leading spaces must preserve the low-year (00YY) handler and never shift by 1900 years.
+        for (plain, padded) in [
+            (
+                "Thu, 01 Jan 0099 00:00:00 GMT",
+                " Thu, 01 Jan 0099 00:00:00 GMT",
+            ),
+            (
+                "Thu, 01 Jan 0099 00:00:00 GMT",
+                "   Thu, 01 Jan 0099 00:00:00 GMT",
+            ),
+            (
+                "Thu Jan 01 0099 00:00:00 GMT+0000",
+                " Thu Jan 01 0099 00:00:00 GMT+0000",
+            ),
+            (
+                "Sat, 01 Jan 0000 00:00:00 GMT",
+                "  Sat, 01 Jan 0000 00:00:00 GMT",
+            ),
+            ("Mon Jan 1 0001", " Mon Jan 1 0001"),
+        ] {
+            let unpadded = parse(plain);
+            assert!(unpadded.is_some(), "{plain:?}");
+            assert_eq!(parse(padded), unpadded, "{padded:?} vs {plain:?}");
+            assert_ne!(
+                parse(padded),
+                parse("Fri, 01 Jan 1999 00:00:00 GMT"),
+                "must not shift 0099 to 1999 for {padded:?}"
+            );
+        }
+        assert!(is_formatted_low_year("Mon Jan 1 0001"));
+        assert!(is_formatted_low_year(" Mon Jan 1 0001"));
     }
 }

@@ -694,3 +694,794 @@ fn the_process_body_is_the_forced_one_and_matches_the_scalar_body() {
     let hay: Vec<u16> = (0..300).map(|_| [0x61, 0x62, 0x63][r.below(3)]).collect();
     check_search(&ks, &hay, &[0x62, 0x63]);
 }
+
+/// Every body gives the scalar pair result for one Latin-1 haystack.
+fn check_pair_u8(ks: &[Kernel], hay: &[u8], cand_len: usize, first: u8, last: u8, offset: usize) {
+    let want = (0..cand_len).find(|&i| hay[i] == first && hay[i + offset] == last);
+    assert_eq!(
+        search::scalar_find_pair_u8(hay, cand_len, first, last, offset),
+        want
+    );
+    for &k in ks {
+        assert_eq!(
+            k.find_pair_u8(hay, cand_len, first, last, offset),
+            want,
+            "{:?} cand_len {cand_len} hay_len {} offset {offset} pair ({first:#x}, {last:#x})",
+            k.path(),
+            hay.len()
+        );
+    }
+}
+
+/// Every body gives the scalar pair result for one UTF-16 haystack.
+fn check_pair_u16(
+    ks: &[Kernel],
+    hay: &[u16],
+    cand_len: usize,
+    first: u16,
+    last: u16,
+    offset: usize,
+) {
+    let want = (0..cand_len).find(|&i| hay[i] == first && hay[i + offset] == last);
+    assert_eq!(
+        search::scalar_find_pair_u16(hay, cand_len, first, last, offset),
+        want
+    );
+    for &k in ks {
+        assert_eq!(
+            k.find_pair_u16(hay, cand_len, first, last, offset),
+            want,
+            "{:?} cand_len {cand_len} hay_len {} offset {offset} pair ({first:#x}, {last:#x})",
+            k.path(),
+            hay.len()
+        );
+    }
+}
+
+#[test]
+fn every_pair_body_finds_each_position_at_every_alignment() {
+    let ks = kernels();
+    let offsets = [1, 2, 7, 12, 31, 63];
+    // Every alignment 0..32 (u8) and 0..16 (u16), every length 0..=64 + LONG, every offset,
+    // including false first-unit matches, false last-unit matches, true pair matches, and a
+    // match just past `cand_len` (which must not be reported).
+    let mut buf8 = vec![b'a'; 4099 + 64 + 40];
+    for &(fill, first, last) in &[
+        (b'a', b'b', b'c'),
+        (b'a', b'z', b'z'),
+        (0x00, 0xFF, 0x80),
+        (0xFF, 0x00, 0x7F),
+    ] {
+        buf8.fill(fill);
+        for &offset in &offsets {
+            for off in 0..32 {
+                for cand_len in (0..=64).chain([100, 127, 128, 255, 256, 257]) {
+                    // Leave 4 extra bytes past `cand_len + offset` to verify the scan stops at
+                    // `cand_len` even when a pair sits right at `cand_len`.
+                    let hay = &mut buf8[off..off + cand_len + offset + 4];
+                    hay[cand_len] = first;
+                    hay[cand_len + offset] = last;
+                    check_pair_u8(&ks, hay, cand_len, first, last, offset);
+                    hay[cand_len] = fill;
+                    hay[cand_len + offset] = fill;
+
+                    let spots = [
+                        0,
+                        1,
+                        15,
+                        16,
+                        31,
+                        32,
+                        63,
+                        64,
+                        cand_len / 2,
+                        cand_len.saturating_sub(1),
+                    ];
+                    for at in spots {
+                        if at >= cand_len {
+                            continue;
+                        }
+                        // False first-unit match only.
+                        hay[at] = first;
+                        check_pair_u8(&ks, hay, cand_len, first, last, offset);
+                        hay[at] = fill;
+                        // False last-unit match only.
+                        hay[at + offset] = last;
+                        check_pair_u8(&ks, hay, cand_len, first, last, offset);
+                        // True pair match, plus a second match at the last candidate.
+                        hay[at] = first;
+                        check_pair_u8(&ks, hay, cand_len, first, last, offset);
+                        if at + 1 < cand_len {
+                            hay[cand_len - 1] = first;
+                            hay[cand_len - 1 + offset] = last;
+                            check_pair_u8(&ks, hay, cand_len, first, last, offset);
+                            hay[cand_len - 1] = fill;
+                            hay[cand_len - 1 + offset] = fill;
+                        }
+                        hay[at] = fill;
+                        hay[at + offset] = fill;
+                    }
+                }
+            }
+        }
+        // Full every-position sweep at representative alignments, including LONG lengths.
+        for &offset in &[1, 2, 7, 31, 63] {
+            for off in [0, 1, 7, 15, 31] {
+                for cand_len in (0..=64).chain([127, 128, 256, 257]) {
+                    let hay = &mut buf8[off..off + cand_len + offset];
+                    for at in 0..cand_len {
+                        hay[at] = first;
+                        check_pair_u8(&ks, hay, cand_len, first, last, offset);
+                        hay[at + offset] = last;
+                        check_pair_u8(&ks, hay, cand_len, first, last, offset);
+                        hay[at] = fill;
+                        check_pair_u8(&ks, hay, cand_len, first, last, offset);
+                        hay[at + offset] = fill;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut buf16 = vec![0x0061u16; 4099 + 64 + 24];
+    for &(fill, first, last) in &[
+        (0x0061u16, 0x0062, 0x0063),
+        (0x0061, 0xD800, 0xD800),
+        (0xD800, 0xDC00, 0xFFFF),
+        (0xFFFF, 0x0000, 0x00FF),
+    ] {
+        buf16.fill(fill);
+        for &offset in &offsets {
+            for off in 0..16 {
+                for cand_len in (0..=64).chain([100, 127, 128, 255, 256, 257]) {
+                    let hay = &mut buf16[off..off + cand_len + offset + 2];
+                    hay[cand_len] = first;
+                    hay[cand_len + offset] = last;
+                    check_pair_u16(&ks, hay, cand_len, first, last, offset);
+                    hay[cand_len] = fill;
+                    hay[cand_len + offset] = fill;
+
+                    let spots = [
+                        0,
+                        1,
+                        7,
+                        8,
+                        15,
+                        16,
+                        31,
+                        32,
+                        cand_len / 2,
+                        cand_len.saturating_sub(1),
+                    ];
+                    for at in spots {
+                        if at >= cand_len {
+                            continue;
+                        }
+                        hay[at] = first;
+                        check_pair_u16(&ks, hay, cand_len, first, last, offset);
+                        hay[at] = fill;
+                        hay[at + offset] = last;
+                        check_pair_u16(&ks, hay, cand_len, first, last, offset);
+                        hay[at] = first;
+                        check_pair_u16(&ks, hay, cand_len, first, last, offset);
+                        if at + 1 < cand_len {
+                            hay[cand_len - 1] = first;
+                            hay[cand_len - 1 + offset] = last;
+                            check_pair_u16(&ks, hay, cand_len, first, last, offset);
+                            hay[cand_len - 1] = fill;
+                            hay[cand_len - 1 + offset] = fill;
+                        }
+                        hay[at] = fill;
+                        hay[at + offset] = fill;
+                    }
+                }
+            }
+        }
+        for &offset in &[1, 2, 7, 31, 63] {
+            for off in [0, 1, 7, 15] {
+                for cand_len in (0..=64).chain([127, 128, 256, 257]) {
+                    let hay = &mut buf16[off..off + cand_len + offset];
+                    for at in 0..cand_len {
+                        hay[at] = first;
+                        check_pair_u16(&ks, hay, cand_len, first, last, offset);
+                        hay[at + offset] = last;
+                        check_pair_u16(&ks, hay, cand_len, first, last, offset);
+                        hay[at] = fill;
+                        check_pair_u16(&ks, hay, cand_len, first, last, offset);
+                        hay[at + offset] = fill;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_pair_body_matches_scalar_on_random_input() {
+    let ks = kernels();
+    let mut r = Rng(0x5eed_0003);
+    let offsets = [1, 2, 3, 7, 12, 16, 31, 32, 63];
+    for _ in 0..10_000 {
+        let cand_len = if r.below(8) == 0 {
+            65 + r.below(400)
+        } else {
+            r.below(65)
+        };
+        let offset = offsets[r.below(offsets.len())];
+        let extra = r.below(8);
+        let len = cand_len + offset + extra;
+        let hay8: Vec<u8> = (0..len).map(|_| b'a' + r.below(4) as u8).collect();
+        let f8 = b'a' + r.below(5) as u8;
+        let l8 = b'a' + r.below(5) as u8;
+        check_pair_u8(&ks, &hay8, cand_len, f8, l8, offset);
+
+        let pick = |r: &mut Rng| [0x61u16, 0x62, 0x63, 0xFF, 0xD800, 0xDC00, 0xFFFF][r.below(7)];
+        let hay16: Vec<u16> = (0..len).map(|_| pick(&mut r)).collect();
+        let (f16, l16) = (pick(&mut r), pick(&mut r));
+        check_pair_u16(&ks, &hay16, cand_len, f16, l16, offset);
+    }
+}
+
+#[test]
+fn units_eq_checks_every_length_and_differing_index() {
+    for off in 0..8 {
+        for n in 0..=32 {
+            let mut a8 = vec![0u8; off + n];
+            let mut b8 = vec![0u8; off + n];
+            for i in 0..n {
+                let v = (i as u8).wrapping_mul(37).wrapping_add(0x11);
+                a8[off + i] = v;
+                b8[off + i] = v;
+            }
+            let a16: Vec<u16> = a8[off..].iter().map(|&c| u16::from(c)).collect();
+            let mut b16 = a16.clone();
+
+            assert!(search::units_eq(&a8[off..], &b8[off..]));
+            assert!(search::units_eq(a16.as_slice(), b16.as_slice()));
+            assert!(search::units_eq(&a8[off..], b16.as_slice()));
+            assert!(search::units_eq(a16.as_slice(), &b8[off..]));
+
+            for j in 0..n {
+                for mask in [0x01u8, 0x80] {
+                    b8[off + j] ^= mask;
+                    assert!(
+                        !search::units_eq(&a8[off..], &b8[off..]),
+                        "u8/u8 n={n} j={j}"
+                    );
+                    assert!(
+                        !search::units_eq(a16.as_slice(), &b8[off..]),
+                        "u16/u8 n={n} j={j}"
+                    );
+                    b8[off + j] ^= mask;
+                }
+                for mask in [0x0001u16, 0x0100, 0x8000] {
+                    b16[j] ^= mask;
+                    assert!(
+                        !search::units_eq(a16.as_slice(), b16.as_slice()),
+                        "u16/u16 n={n} j={j} mask={mask:#x}"
+                    );
+                    assert!(
+                        !search::units_eq(&a8[off..], b16.as_slice()),
+                        "u8/u16 n={n} j={j} mask={mask:#x}"
+                    );
+                    b16[j] ^= mask;
+                }
+            }
+        }
+    }
+}
+
+/// Runs [`search::index_of_budgeted`] with `avail_polls` per round, returning `(result,
+/// total_polls_consumed, poll_yields)`.
+fn run_budgeted<H: search::Unit, N: search::Unit>(
+    k: Kernel,
+    hay: &[H],
+    needle: &[N],
+    start: usize,
+    avail_polls: usize,
+) -> (Option<usize>, usize, usize) {
+    let mut c = Cursor::new(start);
+    let mut total_polls = 0;
+    let mut yields = 0;
+    loop {
+        let (step, used) = search::index_of_budgeted(k, hay, needle, &mut c, avail_polls);
+        assert!(
+            used <= avail_polls,
+            "used {used} exceeded avail_polls {avail_polls}"
+        );
+        total_polls += used;
+        match step {
+            Step::Found(i) => return (Some(i), total_polls, yields),
+            Step::NotFound => return (None, total_polls, yields),
+            Step::Poll => {
+                // Caller's poll consumes one additional poll unit.
+                total_polls += 1;
+                yields += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn index_of_budgeted_matches_step_result_and_poll_count() {
+    let ks = kernels();
+    // 1. char_miss_1b: 264-byte miss completes in ONE budgeted pass with 1 poll unit and 0 yields.
+    let miss_264 = vec![b'a'; 264];
+    for &k in &ks {
+        assert_eq!(
+            run_budgeted(k, miss_264.as_slice(), b"z".as_slice(), 0, 9_999),
+            (None, 1, 0)
+        );
+        assert_eq!(
+            run_steps(k, miss_264.as_slice(), b"z".as_slice(), 0, Dir::Forward),
+            (None, 1)
+        );
+    }
+
+    // 2. 10,000-byte miss: exact 39 polls in ONE pass with large budget, and exact match at
+    // every budget size including avail_polls == 0.
+    let miss_10k = vec![b'a'; 10_000];
+    for &k in &ks {
+        let want = run_steps(k, miss_10k.as_slice(), b"z".as_slice(), 0, Dir::Forward);
+        assert_eq!(want, (None, 10_000 / 256));
+        for avail in [0, 1, 2, 7, 38, 39, 10_000] {
+            let (res, polls, yields) =
+                run_budgeted(k, miss_10k.as_slice(), b"z".as_slice(), 0, avail);
+            assert_eq!((res, polls), want, "{:?} avail={avail}", k.path());
+            if avail >= 39 {
+                assert_eq!(yields, 0);
+            }
+        }
+    }
+
+    // 3. Exact boundary lengths around POLL_UNITS (255, 256, 257, 511, 512, 513), hits & misses.
+    for len in [1, 255, 256, 257, 511, 512, 513] {
+        let mut hay = vec![b'a'; len];
+        for &k in &ks {
+            let want = run_steps(k, hay.as_slice(), b"z".as_slice(), 0, Dir::Forward);
+            for avail in [0, 1, 2, 10] {
+                let (res, polls, _) = run_budgeted(k, hay.as_slice(), b"z".as_slice(), 0, avail);
+                assert_eq!((res, polls), want, "miss len={len} avail={avail}");
+            }
+            for hit in [0, len / 2, len - 1] {
+                hay[hit] = b'z';
+                let want = run_steps(k, hay.as_slice(), b"z".as_slice(), 0, Dir::Forward);
+                for avail in [0, 1, 2, 10] {
+                    let (res, polls, _) =
+                        run_budgeted(k, hay.as_slice(), b"z".as_slice(), 0, avail);
+                    assert_eq!((res, polls), want, "hit len={len} hit={hit} avail={avail}");
+                }
+                hay[hit] = b'a';
+            }
+        }
+    }
+
+    // 4. Pair-prefilter needles (2..=PAIR_MAX) with dense false pair matches across all encodings.
+    for m in [2, 3, 16, search::PAIR_MAX] {
+        let mut hay8 = vec![b'a'; 800];
+        let mut needle8 = vec![b'a'; m];
+        if m >= 3 {
+            needle8[m / 2] = b'b';
+        } else {
+            needle8[1] = b'b';
+        }
+        // Place a real match near the end on one run and none on another.
+        for with_hit in [false, true] {
+            if with_hit {
+                let pos = 700;
+                hay8[pos..pos + m].copy_from_slice(&needle8);
+            }
+            let hay16: Vec<u16> = hay8.iter().map(|&b| u16::from(b)).collect();
+            let needle16: Vec<u16> = needle8.iter().map(|&b| u16::from(b)).collect();
+            for &k in &ks {
+                let w88 = run_steps(k, hay8.as_slice(), needle8.as_slice(), 0, Dir::Forward);
+                let w1616 = run_steps(k, hay16.as_slice(), needle16.as_slice(), 0, Dir::Forward);
+                let w816 = run_steps(k, hay8.as_slice(), needle16.as_slice(), 0, Dir::Forward);
+                let w168 = run_steps(k, hay16.as_slice(), needle8.as_slice(), 0, Dir::Forward);
+                for avail in [0, 1, 2, 5, 50, 10_000] {
+                    let (r, p, _) = run_budgeted(k, hay8.as_slice(), needle8.as_slice(), 0, avail);
+                    assert_eq!((r, p), w88, "8/8 m={m} hit={with_hit} avail={avail}");
+                    let (r, p, _) =
+                        run_budgeted(k, hay16.as_slice(), needle16.as_slice(), 0, avail);
+                    assert_eq!((r, p), w1616, "16/16 m={m} hit={with_hit} avail={avail}");
+                    let (r, p, _) = run_budgeted(k, hay8.as_slice(), needle16.as_slice(), 0, avail);
+                    assert_eq!((r, p), w816, "8/16 m={m} hit={with_hit} avail={avail}");
+                    let (r, p, _) = run_budgeted(k, hay16.as_slice(), needle8.as_slice(), 0, avail);
+                    assert_eq!((r, p), w168, "16/8 m={m} hit={with_hit} avail={avail}");
+                }
+            }
+            hay8.fill(b'a');
+        }
+    }
+
+    // 5. Long needle (> PAIR_MAX, 1000 units) takes chunked path with exact poll count.
+    let mut hay_long = vec![0x61u16; 3_000];
+    hay_long[2_999] = 0x62;
+    let mut needle_long = vec![0x61u16; 1_000];
+    needle_long[999] = 0x62;
+    let k = Kernel::detect();
+    let want_long = run_steps(
+        k,
+        hay_long.as_slice(),
+        needle_long.as_slice(),
+        0,
+        Dir::Forward,
+    );
+    assert_eq!(want_long.0, Some(2_000));
+    for avail in [0, 1, 5, 100, 100_000] {
+        let (r, p, _) = run_budgeted(k, hay_long.as_slice(), needle_long.as_slice(), 0, avail);
+        assert_eq!((r, p), want_long, "long avail={avail}");
+    }
+
+    // 6. Cx::string_index_of consumes exact interrupt budget and handles termination when budget=1.
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    iso.cx.budget = 10_000;
+    let r = iso
+        .with_cx(|cx| {
+            let h264 = cx.new_string(&"a".repeat(264))?;
+            let z = cx.new_string("z")?;
+            cx.string_index_of(h264, z, 0)
+        })
+        .unwrap();
+    assert_eq!(r, None);
+    assert_eq!(iso.cx.budget, 10_000 - 1);
+
+    iso.cx.budget = 10_000;
+    let r = iso
+        .with_cx(|cx| {
+            let h10k = cx.new_string(&"a".repeat(10_000))?;
+            let z = cx.new_string("z")?;
+            cx.string_index_of(h10k, z, 0)
+        })
+        .unwrap();
+    assert_eq!(r, None);
+    assert_eq!(iso.cx.budget, 10_000 - 39);
+
+    // With budget == 1 and termination requested, forward search stops at the first poll.
+    iso.terminate_handle().terminate();
+    iso.cx.budget = 1;
+    let term = iso.with_cx(|cx| {
+        let h300 = cx.new_string(&"a".repeat(300))?;
+        let z = cx.new_string("z")?;
+        cx.string_index_of(h300, z, 0)
+    });
+    assert!(matches!(term, Err(e) if e.terminated));
+}
+
+fn check_splice<'s>(
+    cx: &mut crate::Cx<'s>,
+    s: Local<'s, JsString>,
+    spans: &[(u32, u32)],
+    with: &[Local<'s, JsString>],
+    want: (&str, bool),
+    ctx: &str,
+) -> ep9_value::JsResult<()> {
+    let (want_text, want_latin1) = want;
+    let r = cx.string_splice(s, spans, with)?;
+    assert_eq!(cx.to_rust_string(r)?, want_text, "{ctx}");
+    let flat = cx.flatten(r)?;
+    if !want_text.is_empty() {
+        assert_eq!(
+            matches!(cx.string_units(flat), crate::JsStr::Latin1(_)),
+            want_latin1,
+            "encoding mismatch for {want_text:?} ({ctx})"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cx_string_splice_covers_latin1_utf16_narrowing_empty_and_boundaries() {
+    let _one = super::calls::RUN_HOST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for stress in [false, true] {
+        let mut iso = isolate(config(Dispatch::DEFAULT, stress));
+        for fast in [true, false] {
+            let ctx = format!("fast={fast} stress={stress}");
+            iso.with_cx(|cx| {
+                cx.set_human_fast_paths(fast);
+
+                // 1. 1-span Latin-1 -> Latin-1 (start, middle, end, full, shorter/longer).
+                let s = cx.new_string("hello world")?;
+                let w = cx.new_string("rust")?;
+                let empty = cx.new_string("")?;
+                check_splice(cx, s, &[(0, 5)], &[w], ("rust world", true), &ctx)?;
+                check_splice(cx, s, &[(6, 11)], &[w], ("hello rust", true), &ctx)?;
+                check_splice(cx, s, &[(5, 6)], &[w], ("hellorustworld", true), &ctx)?;
+                check_splice(cx, s, &[(0, 11)], &[w], ("rust", true), &ctx)?;
+                check_splice(cx, s, &[(0, 11)], &[empty], ("", true), &ctx)?;
+
+                // 2. Multi-span Latin-1 -> Latin-1 (one=true and one=false).
+                let ms = cx.new_string("a1b2c3d")?;
+                let dash = cx.new_string("--")?;
+                let x = cx.new_string("X")?;
+                let yy = cx.new_string("YY")?;
+                let zzz = cx.new_string("ZZZ")?;
+                check_splice(
+                    cx,
+                    ms,
+                    &[(1, 2), (3, 4), (5, 6)],
+                    &[dash],
+                    ("a--b--c--d", true),
+                    &ctx,
+                )?;
+                check_splice(
+                    cx,
+                    ms,
+                    &[(1, 2), (3, 4), (5, 6)],
+                    &[x, yy, zzz],
+                    ("aXbYYcZZZd", true),
+                    &ctx,
+                )?;
+                check_splice(cx, ms, &[(0, 4), (4, 7)], &[empty], ("", true), &ctx)?;
+
+                // 3. Latin-1 + wide replacement -> UTF-16 (1-span and multi-span).
+                let tokyo = cx.new_string("\u{6771}\u{4EAC}!")?;
+                let suffix_wide = cx.new_string("ab\u{2603}")?;
+                check_splice(
+                    cx,
+                    s,
+                    &[(6, 11)],
+                    &[tokyo],
+                    ("hello \u{6771}\u{4EAC}!", false),
+                    &ctx,
+                )?;
+                check_splice(
+                    cx,
+                    ms,
+                    &[(1, 2), (3, 4)],
+                    &[tokyo],
+                    ("a\u{6771}\u{4EAC}!b\u{6771}\u{4EAC}!c3d", false),
+                    &ctx,
+                )?;
+                check_splice(
+                    cx,
+                    ms,
+                    &[(1, 2), (5, 6)],
+                    &[x, suffix_wide],
+                    ("aXb2cab\u{2603}d", false),
+                    &ctx,
+                )?;
+
+                // 4. UTF-16 staying UTF-16 (wide char in preserved prefix, middle, or suffix).
+                let u_pre = cx.new_string("\u{4e2d}hello")?;
+                let u_mid = cx.new_string("a1\u{4e2d}2b")?;
+                let u_end = cx.new_string("hello\u{4e2d}")?;
+                check_splice(cx, u_pre, &[(1, 6)], &[w], ("\u{4e2d}rust", false), &ctx)?;
+                check_splice(
+                    cx,
+                    u_mid,
+                    &[(1, 2), (3, 4)],
+                    &[x],
+                    ("aX\u{4e2d}Xb", false),
+                    &ctx,
+                )?;
+                check_splice(cx, u_end, &[(0, 5)], &[w], ("rust\u{4e2d}", false), &ctx)?;
+
+                // 5. UTF-16 narrowing to Latin-1 when all wide chars are replaced.
+                let only_wide = cx.new_string("a\u{4e2d}b")?;
+                check_splice(cx, only_wide, &[(1, 2)], &[x], ("aXb", true), &ctx)?;
+                let two_wide = cx.new_string("a\u{4e2d}b\u{6771}c")?;
+                check_splice(
+                    cx,
+                    two_wide,
+                    &[(1, 2), (3, 4)],
+                    &[dash],
+                    ("a--b--c", true),
+                    &ctx,
+                )?;
+                check_splice(
+                    cx,
+                    two_wide,
+                    &[(1, 2), (3, 4)],
+                    &[x, yy],
+                    ("aXbYYc", true),
+                    &ctx,
+                )?;
+                check_splice(cx, two_wide, &[(0, 5)], &[w], ("rust", true), &ctx)?;
+                check_splice(cx, only_wide, &[(0, 3)], &[empty], ("", true), &ctx)?;
+
+                // 6. Boundary lengths around the old FEW_UNITS (64): 1, 63, 64, 65, 100.
+                for target_len in [1usize, 63, 64, 65, 100] {
+                    // Latin-1 + wide replacement at index 0.
+                    let base = cx.new_string(&"a".repeat(target_len))?;
+                    let wide1 = cx.new_string("\u{4e2d}")?;
+                    let want_w = format!("\u{4e2d}{}", "a".repeat(target_len - 1));
+                    check_splice(cx, base, &[(0, 1)], &[wide1], (&want_w, false), &ctx)?;
+                    // UTF-16 narrowing to Latin-1 of length `target_len`.
+                    let base_w = cx.new_string(&want_w)?;
+                    let ascii1 = cx.new_string("b")?;
+                    let want_l1 = format!("b{}", "a".repeat(target_len - 1));
+                    check_splice(cx, base_w, &[(0, 1)], &[ascii1], (&want_l1, true), &ctx)?;
+                }
+
+                // 7. Rope (CONS) inputs for both `s` and `with`.
+                let p1 = cx.new_string("0123456789abc")?;
+                let p2 = cx.new_string("def0123456789")?;
+                let rope_s = cx.string_concat(p1, p2)?;
+                let w1 = cx.new_string("東京_______")?;
+                let w2 = cx.new_string("________!")?;
+                let rope_w = cx.string_concat(w1, w2)?;
+                check_splice(
+                    cx,
+                    rope_s,
+                    &[(10, 21)],
+                    &[rope_w],
+                    ("0123456789東京_______________!56789", false),
+                    &ctx,
+                )?;
+
+                cx.set_human_fast_paths(true);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn scalar_find_u8_swar_edges() {
+    for len in 0..=40 {
+        for target in [0x00u8, 0x01, 0x20, 0x7F, 0x80, 0x81, 0xFE, 0xFF] {
+            let fill = target.wrapping_add(1);
+            let mut buf = vec![fill; len];
+            assert_eq!(
+                search::scalar_find_u8(&buf, target),
+                None,
+                "miss len={len} target={target:#x}"
+            );
+            // Near-match bytes that differ only in bit 0 or bit 7 must not trigger false hits.
+            if len >= 8 {
+                buf[0] = target ^ 1;
+                buf[len - 1] = target ^ 0x80;
+                assert_eq!(
+                    search::scalar_find_u8(&buf, target),
+                    None,
+                    "near len={len} target={target:#x}"
+                );
+                buf.fill(fill);
+            }
+            for pos in 0..len {
+                buf[pos] = target;
+                assert_eq!(
+                    search::scalar_find_u8(&buf, target),
+                    Some(pos),
+                    "single len={len} pos={pos} target={target:#x}"
+                );
+                // Second match later in the buffer must still return the earliest index.
+                if pos + 1 < len {
+                    buf[len - 1] = target;
+                    assert_eq!(
+                        search::scalar_find_u8(&buf, target),
+                        Some(pos),
+                        "multi len={len} pos={pos} target={target:#x}"
+                    );
+                    buf[len - 1] = fill;
+                }
+                buf[pos] = fill;
+            }
+        }
+    }
+}
+
+#[test]
+fn adaptive_utf16_search_and_poll_parity() {
+    let ks = kernels();
+    // 1. Natural Japanese text (0 false hits on first unit), hit and miss.
+    let jp_unit: Vec<u16> = "東京大阪京都名古屋札幌福岡仙台広島神戸横浜"
+        .encode_utf16()
+        .collect();
+    let mut jp_hit = Vec::new();
+    for _ in 0..8 {
+        jp_hit.extend_from_slice(&jp_unit);
+    }
+    let target_hit: Vec<u16> = "日本語".encode_utf16().collect();
+    let tail: Vec<u16> = "日本語検索対象テスト".encode_utf16().collect();
+    let jp_hit_at = jp_hit.len();
+    jp_hit.extend_from_slice(&tail);
+    let target_miss: Vec<u16> = "漢字".encode_utf16().collect();
+
+    // 2. 1 false hit then match, 2 false hits then switch to pair filter, and adversarial
+    // repeated prefix crossing multiple POLL_UNITS boundaries.
+    let mut one_false: Vec<u16> = vec![0x3042; 300];
+    one_false[50] = 0x65E5; // '日' false hit
+    one_false[51] = 0x3044;
+    one_false[200] = 0x65E5;
+    one_false[201] = 0x672C;
+    one_false[202] = 0x8A9E;
+
+    let mut adv: Vec<u16> = vec![0x3042; 900];
+    adv[899] = 0x3044;
+    let adv_needle: [u16; 2] = [0x3042, 0x3044];
+
+    type U16Case<'a> = (&'a str, &'a [u16], &'a [u16], Option<usize>);
+    let cases: &[U16Case<'_>] = &[
+        ("jp_hit", &jp_hit, &target_hit, Some(jp_hit_at)),
+        ("jp_miss", &jp_hit, &target_miss, None),
+        ("one_false", &one_false, &target_hit, Some(200)),
+        ("adversarial", &adv, &adv_needle, Some(898)),
+    ];
+    for &(label, hay, needle, expected) in cases {
+        let want = run_steps(Kernel::scalar(), hay, needle, 0, Dir::Forward);
+        assert_eq!(want.0, expected, "{label}");
+        for &k in &ks {
+            assert_eq!(
+                run_steps(k, hay, needle, 0, Dir::Forward),
+                want,
+                "{label} {:?}",
+                k.path()
+            );
+            for avail in [0usize, 1, 2, 5, 100] {
+                let (res, polls, _) = run_budgeted(k, hay, needle, 0, avail);
+                assert_eq!((res, polls), want, "{label} {:?} avail={avail}", k.path());
+            }
+        }
+    }
+}
+
+#[test]
+fn single_byte_fast_path_budget_parity() {
+    let _one = super::calls::RUN_HOST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    for len in [1usize, 15, 16, 63, 64, 255, 256, 257, 511, 512, 513, 800] {
+        let text = "a".repeat(len);
+        for from in [0usize, 1, 7] {
+            if from >= len {
+                continue;
+            }
+            let want_miss = ((len - from - 1) / search::POLL_UNITS) as i64;
+            for fast in [true, false] {
+                iso.cx.budget = 10_000;
+                let got = iso
+                    .with_cx(|cx| {
+                        cx.set_human_fast_paths(fast);
+                        let hay = cx.new_string(&text)?;
+                        let needle = cx.new_string("Z")?;
+                        cx.string_index_of(hay, needle, from)
+                    })
+                    .unwrap();
+                assert_eq!(got, None);
+                assert_eq!(
+                    10_000 - iso.cx.budget,
+                    want_miss,
+                    "miss fast={fast} len={len} from={from}"
+                );
+            }
+        }
+        // Hit at boundary offsets 0, 255, 256, 257.
+        for hit in [0usize, 255, 256, 257] {
+            if hit >= len {
+                continue;
+            }
+            let mut bytes = vec![b'a'; len];
+            bytes[hit] = b'Z';
+            let text_hit = core::str::from_utf8(&bytes).unwrap();
+            let want_hit = (hit / search::POLL_UNITS) as i64;
+            for fast in [true, false] {
+                iso.cx.budget = 10_000;
+                let got = iso
+                    .with_cx(|cx| {
+                        cx.set_human_fast_paths(fast);
+                        let hay = cx.new_string(text_hit)?;
+                        let needle = cx.new_string("Z")?;
+                        cx.string_index_of(hay, needle, 0)
+                    })
+                    .unwrap();
+                assert_eq!(got, Some(hit));
+                assert_eq!(
+                    10_000 - iso.cx.budget,
+                    want_hit,
+                    "hit fast={fast} len={len} hit={hit}"
+                );
+            }
+        }
+    }
+    iso.with_cx(|cx| {
+        cx.set_human_fast_paths(true);
+        Ok(())
+    })
+    .unwrap();
+}

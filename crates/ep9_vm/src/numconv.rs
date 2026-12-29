@@ -47,11 +47,16 @@ impl<const N: usize> AsciiBuf<'_, N> {
         self.len += n;
     }
 
-    /// The decimal digits of `v`, most significant first.
-    fn push_u64(&mut self, v: u64) {
-        let mut tmp = [0u8; 20];
-        let at = digits_before(v, &mut tmp);
-        self.push_bytes(&tmp[at..]);
+    /// Writes a decimal exponent `e` (`e < 1000` for any finite `f64`).
+    fn push_exp(&mut self, e: u32) {
+        if e >= 100 {
+            self.push(b'0' + (e / 100) as u8);
+            self.push_bytes(&PAIRS[(e % 100) as usize]);
+        } else if e >= 10 {
+            self.push_bytes(&PAIRS[e as usize]);
+        } else {
+            self.push(b'0' + e as u8);
+        }
     }
 }
 
@@ -67,28 +72,33 @@ static PAIRS: [[u8; 2]; 100] = {
 };
 
 /// Writes the decimal digits of `v` at the end of `buf` and gives the index of the first one.
-fn digits_before(mut v: u64, buf: &mut [u8; 20]) -> usize {
+#[inline(always)]
+fn write_u64_back(mut v: u64, buf: &mut [u8]) -> usize {
     let mut at = buf.len();
-    let mut pair = |n: usize| {
-        at -= 2;
-        buf[at..at + 2].copy_from_slice(&PAIRS[n]);
-        at
-    };
     // Eight digits per 64-bit division, then 32-bit ones.
     while v > u64::from(u32::MAX) {
         let mut low = (v % 100_000_000) as u32;
         v /= 100_000_000;
         for _ in 0..4 {
-            pair((low % 100) as usize);
+            at -= 2;
+            buf[at..at + 2].copy_from_slice(&PAIRS[(low % 100) as usize]);
             low /= 100;
         }
     }
     let mut v = v as u32;
     while v >= 100 {
-        pair((v % 100) as usize);
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[(v % 100) as usize]);
         v /= 100;
     }
-    pair(v as usize) + usize::from(v < 10)
+    if v >= 10 {
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[v as usize]);
+    } else {
+        at -= 1;
+        buf[at] = b'0' + v as u8;
+    }
+    at
 }
 
 /// Number::toString(x) in radix 10, written into `buf` with no heap allocation. Returns the
@@ -99,6 +109,25 @@ pub fn number_to_ascii(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &str {
 
 /// [`number_to_ascii`] as bytes, all of them ASCII.
 fn number_text(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &[u8] {
+    // Fast path for finite integers below 2^53 (including ±0.0): format directly backwards into
+    // `buf`, avoiding an extra stack buffer and copy.
+    let abs = x.abs();
+    if abs < 9_007_199_254_740_992.0 {
+        let i = abs as u64;
+        if i as f64 == abs {
+            if i == 0 {
+                buf[0] = b'0';
+                return &buf[..1];
+            }
+            let mut at = write_u64_back(i, buf);
+            if x < 0.0 {
+                at -= 1;
+                buf[at] = b'-';
+            }
+            debug_assert!(buf.len() - at <= 25);
+            return &buf[at..];
+        }
+    }
     let len = {
         let mut out = AsciiBuf { buf, len: 0 };
         write_number(x, &mut out);
@@ -141,18 +170,10 @@ fn write_number(mut x: f64, out: &mut AsciiBuf<'_, NUMBER_TEXT_CAP>) {
         out.push_bytes(b"Infinity");
         return;
     }
-    // An integer below 2^53 is its own text (k digits, zeros at the end too, and n = k).
-    if x < 9_007_199_254_740_992.0 {
-        let i = x as u64;
-        if i as f64 == x {
-            out.push_u64(i);
-            return;
-        }
-    }
     // Step 5: x = s × 10^(n - k), k digits in s.
     let (s, exp) = ep9_math::shortest_decimal(x);
     let mut dbuf = [0u8; 20];
-    let at = digits_before(s, &mut dbuf);
+    let at = write_u64_back(s, &mut dbuf);
     let digits = &dbuf[at..];
     let k = digits.len() as i32;
     let n = exp + k;
@@ -175,7 +196,7 @@ fn write_number(mut x: f64, out: &mut AsciiBuf<'_, NUMBER_TEXT_CAP>) {
         }
         out.push(b'e');
         out.push(if n > 0 { b'+' } else { b'-' });
-        out.push_u64(u64::from((n - 1).unsigned_abs()));
+        out.push_exp((n - 1).unsigned_abs());
     }
 }
 
