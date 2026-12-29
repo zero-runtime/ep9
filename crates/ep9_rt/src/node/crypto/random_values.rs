@@ -157,6 +157,11 @@ fn fill<'s>(cx: &mut Cx<'s>, place: BytesAt<'s>, offset: f64, size: f64) -> JsRe
     if !is_count || offset.saturating_add(size) > len {
         return Err(cx.throw_range_error("ep9_rt: a random fill past the end of the buffer"));
     }
+    let direct_os = size >= random::DIRECT_OS_LIMIT as u64;
+    if !cx.is_shared_array_buffer(buffer) && !direct_os {
+        let res = cx.fill_buffer_bytes(buffer, start + offset, size, random::fill)?;
+        return res.map_err(|e| no_random(cx, &e));
+    }
     let mut few = [0u8; 1024];
     let mut many: Vec<u8> = Vec::new();
     let piece: &mut [u8] = if size <= few.len() as u64 {
@@ -169,7 +174,12 @@ fn fill<'s>(cx: &mut Cx<'s>, place: BytesAt<'s>, offset: f64, size: f64) -> JsRe
     while at < size {
         let count = (size - at).min(piece.len() as u64);
         let part = piece.get_mut(..count as usize).unwrap_or_default();
-        if let Err(e) = ep9_os::random::fill(part) {
+        let filled = if direct_os {
+            ep9_os::random::fill(part)
+        } else {
+            random::fill(part)
+        };
+        if let Err(e) = filled {
             return Err(no_random(cx, &e));
         }
         cx.write_buffer_bytes(buffer, start + offset + at, part)?;
@@ -195,7 +205,7 @@ fn random_bytes<'s>(
     }
     // (node: a Buffer with an ArrayBuffer of its own)
     let made = buffer::filled_buffer(cx, k, size as u64, |bytes| {
-        ep9_os::random::fill(bytes).map(|()| bytes.len())
+        random::fill(bytes).map(|()| bytes.len())
     })?;
     let made = match made {
         Ok(made) => made,
