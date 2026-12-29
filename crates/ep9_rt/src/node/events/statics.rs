@@ -5,13 +5,23 @@
 
 use ep9_vm::{
     Args, Cx, HostKey, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, ObjectClass,
-    PromiseCapability, PropAttrs, PropertyDescriptor, Rest, WellKnownSymbol,
+    PromiseCapability, PropAttrs, PropertyDescriptor, ReadSite, Rest, WellKnownSymbol,
 };
 
 use super::data::{Data, Item};
 use super::emitter::{call, closure, invoke, max_of, new_this, old_closure, read};
 use super::errors;
 use crate::node::event_target;
+
+/// Read site for `target.listeners` in `events.getEventListeners` (index 22; 0..=5 belong to
+/// `emitter.rs`, 6..=21 to `node/stream/data.rs`).
+static SITE_LISTENERS: ReadSite = ReadSite::new(22, "listeners");
+
+// `node/event_target/target.rs` reads `Item::DefaultMax` from `node:events`'s closure record
+// when `EventEmitter.defaultMaxListeners` is untouched; keep these indices in sync.
+const _: () = assert!(Item::Class as usize == 29);
+const _: () = assert!(Item::DefaultMax as usize == 30);
+const _: () = assert!(super::data::ITEMS == 36);
 
 const EITHER: [&str; 2] = ["EventEmitter", "EventTarget"];
 
@@ -90,7 +100,19 @@ pub(super) fn get_event_listeners_body<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     let (target, ty) = (args.get(0), args.get(1));
-    if has_method(cx, target, "listeners")? {
+    if let Some(f) = cx.read_site(&SITE_LISTENERS, target) {
+        if f.is_callable() {
+            return cx.call(f, target, &[ty]);
+        }
+        let keep = d.item(cx, Item::Keep);
+        match event_target::target::get_event_listeners_fast(cx, keep, target, ty)? {
+            event_target::target::FastListeners::Done(list) => return Ok(list),
+            event_target::target::FastListeners::Resume(list, handler) => {
+                return finish_event_listeners(cx, list, handler);
+            }
+            event_target::target::FastListeners::Fallback => {}
+        }
+    } else if has_method(cx, target, "listeners")? {
         let key = cx.key("listeners");
         return invoke(cx, target, key, "emitterOrTarget.listeners", &[ty]);
     }
@@ -99,7 +121,16 @@ pub(super) fn get_event_listeners_body<'s>(
     };
     let root = root_of(cx, record, target, ty)?;
     let list = cx.new_array();
-    let mut handler = get_if(cx, root, "next")?;
+    let handler = get_if(cx, root, "next")?;
+    finish_event_listeners(cx, list, handler)
+}
+
+#[inline(never)]
+fn finish_event_listeners<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    mut handler: Local<'s>,
+) -> JsResult<Local<'s>> {
     while !get_if(cx, handler, "listener")?.is_undefined() {
         cx.poll_interrupt()?;
         // (a weak listener is held by a WeakRef)
