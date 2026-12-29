@@ -200,11 +200,26 @@ fn the_state_outside_of_the_cells_is_that_of_the_bootstrap() {
     type Words = BTreeMap<String, rust_memory::Word>;
     // The first isolate of a process fills tables of the process, and leaves other old words on the stack.
     drop(start(usual, (0, None)));
+    let changed_bytes = |before: Option<&rust_memory::Word>, after: Option<&rust_memory::Word>| {
+        let (Some(&rust_memory::Word::Bits(b)), Some(&rust_memory::Word::Bits(a))) =
+            (before, after)
+        else {
+            return None;
+        };
+        let mut mask = 0u64;
+        for shift in (0..64).step_by(8) {
+            if ((b ^ a) >> shift) & 0xff != 0 {
+                mask |= 0xff << shift;
+            }
+        }
+        Some((a, mask))
+    };
     for exec in [usual, far] {
         // All 4 live at one time, so an address of one is no address of another.
         let made =
             [(1, None), (2, Some(image)), (3, None), (4, Some(image))].map(|x| start(exec, x));
-        let [a, x, b, y] = made.each_ref().map(|(_, _, after)| after);
+        let [(a_b, a), (x_b, x), (b_b, b), (y_b, y)] =
+            made.each_ref().map(|(_, before, after)| (before, after));
         let changed = |(_, before, after): &(Isolate, Words, Words)| {
             let places = after.iter().filter(|(p, w)| before.get(*p) != Some(w));
             places.map(|(p, _)| p.clone()).collect::<BTreeSet<_>>()
@@ -213,7 +228,24 @@ fn the_state_outside_of_the_cells_is_that_of_the_bootstrap() {
         assert!(places.len() > 300, "{} words changed", places.len());
         let differ: Vec<String> = places
             .iter()
-            .filter(|&p| a.get(p) == b.get(p) && x.get(p) == y.get(p) && a.get(p) != x.get(p))
+            .filter(|&p| {
+                // Only bytes that actually changed during `Isolate::start` belong to the
+                // comparison: a 32-bit field like `ShapeState::proto_epoch` sits next to 4 bytes
+                // of untouched struct padding inside the same 64-bit word.
+                if let (Some((va, ma)), Some((vx, mx)), Some((vb, mb)), Some((vy, my))) = (
+                    changed_bytes(a_b.get(p), a.get(p)),
+                    changed_bytes(x_b.get(p), x.get(p)),
+                    changed_bytes(b_b.get(p), b.get(p)),
+                    changed_bytes(y_b.get(p), y.get(p)),
+                ) {
+                    let mask = ma | mx | mb | my;
+                    (va & mask) == (vb & mask)
+                        && (vx & mask) == (vy & mask)
+                        && (va & mask) != (vx & mask)
+                } else {
+                    a.get(p) == b.get(p) && x.get(p) == y.get(p) && a.get(p) != x.get(p)
+                }
+            })
             .map(|p| format!("{p}: {:x?}, from the image {:x?}", a.get(p), x.get(p)))
             .collect();
         assert!(differ.is_empty(), "{:#?}", &differ[..differ.len().min(40)]);
