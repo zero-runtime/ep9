@@ -40,8 +40,8 @@ use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local, ScratchList};
 use super::ctor::{element_size, is_bigint_row};
 use super::from_of::validate_typed_array;
 use super::species::{
-    typed_array_create_same_type, typed_array_species_create, typed_array_species_create_hidden,
-    typed_array_species_create_view,
+    part_of, typed_array_create_same_type, typed_array_species_create,
+    typed_array_species_create_hidden, typed_array_species_create_view,
 };
 
 /// The `[[LittleEndian]]` value of the agent: an element copy reads and writes with the same
@@ -54,6 +54,7 @@ const OUT_OF_BOUNDS: &str =
 
 /// The this value of a method after ValidateTypedArray(O, seq-cst) (`sec-validatetypedarray`),
 /// and its TypedArrayLength.
+#[inline(always)]
 fn validated<'s>(cx: &mut Cx<'s>, this: Local<'s>) -> JsResult<(Local<'s, JsObject>, u64)> {
     let len = validate_typed_array(cx, this)?;
     let o = this.as_object().expect("a TypedArray is an object");
@@ -81,10 +82,24 @@ fn number<'s>(k: u64) -> Local<'s> {
 /// The relative index steps of `copyWithin`, `fill`, `slice` and `subarray` (for example
 /// `sec-%typedarray%.prototype.slice` steps 4-7): ToIntegerOrInfinity(`v`) taken from the end
 /// when negative, clamped to [0, len]. `v` undefined gives `default` (no conversion runs).
+#[inline(always)]
 fn relative_index<'s>(cx: &mut Cx<'s>, v: Local<'s>, len: u64, default: u64) -> JsResult<u64> {
     if v.is_undefined() {
         return Ok(default);
     }
+    if let Some(i) = v.as_int32() {
+        return Ok(if i < 0 {
+            len.saturating_sub(u64::from(i.unsigned_abs()))
+        } else {
+            (i as u64).min(len)
+        });
+    }
+    relative_index_slow(cx, v, len)
+}
+
+#[cold]
+#[inline(never)]
+fn relative_index_slow<'s>(cx: &mut Cx<'s>, v: Local<'s>, len: u64) -> JsResult<u64> {
     let rel = cx.to_integer_or_infinity(v)?;
     let len_f = len as f64;
     Ok(if rel == f64::NEG_INFINITY {
@@ -98,9 +113,12 @@ fn relative_index<'s>(cx: &mut Cx<'s>, v: Local<'s>, len: u64, default: u64) -> 
 
 /// The value of `v` converted for an element of row `r`: ToBigInt for `[[ContentType]]`
 /// bigint, else ToNumber (`fill` steps 4-5, `with` steps 7-8).
+#[inline]
 fn to_element_value<'s>(cx: &mut Cx<'s>, v: Local<'s>, r: u8) -> JsResult<Local<'s>> {
     if is_bigint_row(r) {
         cx.to_bigint(v)
+    } else if v.is_number() {
+        Ok(v)
     } else {
         Ok(Local::number(cx.to_number(v)?))
     }
@@ -118,10 +136,19 @@ fn length_again<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<u64> {
 /// The elements that a host block copy moves between interrupt polls (matches `abi::typed_bulk::CHUNK`).
 const CHUNK: u64 = 1 << 16;
 
+/// Largest element count that uses byte-scaled interrupt units (`1 + bytes / MOVE_UNIT`), matching
+/// `short.rs::MOST` and `abi::typed_bulk::MOVE_UNIT`. Above this, per-element polling runs so a
+/// single large call responds to termination immediately.
+const SHORT_BULK: u64 = 1 << 12;
+
+/// Bytes per interrupt unit for `<= SHORT_BULK` SIMD bulk operations (matches `typed_bulk::MOVE_UNIT`).
+const MOVE_UNIT: u64 = 64;
+
 /// Copies `count` elements from `src[src_at..]` to `dst[dst_at..]` via `Cx::typed_move` in [`CHUNK`] blocks,
 /// polling after each block. `backwards`: true when `dst` and `src` share a buffer and the target starts after the
 /// source (`to_byte > from_byte`). Returns `Ok(false)` with nothing done if the range is out of bounds or the first
 /// `typed_move` declines.
+#[inline]
 fn move_chunked<'s>(
     cx: &mut Cx<'s>,
     dst: Local<'s, JsObject>,
@@ -141,6 +168,20 @@ fn move_chunked<'s>(
         cx.typed_poll(count)?;
         return Ok(true);
     }
+    move_chunked_large(cx, dst, dst_at, src, src_at, count, backwards)
+}
+
+#[cold]
+#[inline(never)]
+fn move_chunked_large<'s>(
+    cx: &mut Cx<'s>,
+    dst: Local<'s, JsObject>,
+    dst_at: u64,
+    src: Local<'s, JsObject>,
+    src_at: u64,
+    count: u64,
+    backwards: bool,
+) -> JsResult<bool> {
     // Check both bounds up front so chunk 0 never mutates `dst` before a later chunk declines.
     let (Some(dst_len), Some(src_len)) = (cx.typed_array_length(dst)?, cx.typed_array_length(src)?)
     else {
@@ -234,9 +275,12 @@ pub(super) fn copy_within<'s>(
         .saturating_sub(start_index)
         .min(len - target_index);
     // 17. If count > 0, then
-    // (`count` elements in CHUNK blocks, if they are all still there)
-    if count > 0
-        && !move_chunked(
+    if count > 0 {
+        if count <= SHORT_BULK && cx.typed_move_short(o, target_index, o, start_index, count) {
+            return Ok(this);
+        }
+        // (`count` elements in CHUNK blocks, if they are all still there)
+        if !move_chunked(
             cx,
             o,
             target_index,
@@ -244,43 +288,43 @@ pub(super) fn copy_within<'s>(
             start_index,
             count,
             target_index > start_index,
-        )?
-    {
-        // b. Let buffer be O.[[ViewedArrayBuffer]].
-        let buffer = cx.typed_array_buffer(o)?;
-        // c-d. Set taRecord to MakeTypedArrayWithBufferWitnessRecord(O, seq-cst); if
-        //      IsTypedArrayOutOfBounds(taRecord), throw a TypeError exception.
-        // e. Set len to TypedArrayLength(taRecord).
-        let len = length_again(cx, o)?;
-        // f-g. elementSize, byteOffset.
-        let size = element_size(row(cx, o));
-        let byte_offset = cx.typed_array_byte_offset(o)?;
-        // h. Let bufferByteLimit be (len × elementSize) + byteOffset.
-        let limit = len * size + byte_offset;
-        // i-k. toByteIndex, fromByteIndex, countBytes.
-        let to_byte = target_index * size + byte_offset;
-        let from_byte = start_index * size + byte_offset;
-        // l-n. The bytes are copied one by one (backwards when the target overlaps the end of
-        //      the source) while both indices are below bufferByteLimit: a shrink in a
-        //      conversion cuts the count to the bytes below the limit. That is one copy of
-        //      min(countBytes, limit - fromByteIndex, limit - toByteIndex) bytes, as if
-        //      through a temporary copy (CopyDataBlockBytes on one store keeps an overlap
-        //      right; shared bytes go through the shared-memory accessors).
-        let count_bytes = (count * size)
-            .min(limit.saturating_sub(from_byte))
-            .min(limit.saturating_sub(to_byte));
-        let actual = count_bytes / size;
-        if actual > 0 {
-            copy_bytes_chunked(
-                cx,
-                buffer,
-                to_byte,
-                buffer,
-                from_byte,
-                actual,
-                size,
-                to_byte > from_byte,
-            )?;
+        )? {
+            // b. Let buffer be O.[[ViewedArrayBuffer]].
+            let buffer = cx.typed_array_buffer(o)?;
+            // c-d. Set taRecord to MakeTypedArrayWithBufferWitnessRecord(O, seq-cst); if
+            //      IsTypedArrayOutOfBounds(taRecord), throw a TypeError exception.
+            // e. Set len to TypedArrayLength(taRecord).
+            let len = length_again(cx, o)?;
+            // f-g. elementSize, byteOffset.
+            let size = element_size(row(cx, o));
+            let byte_offset = cx.typed_array_byte_offset(o)?;
+            // h. Let bufferByteLimit be (len × elementSize) + byteOffset.
+            let limit = len * size + byte_offset;
+            // i-k. toByteIndex, fromByteIndex, countBytes.
+            let to_byte = target_index * size + byte_offset;
+            let from_byte = start_index * size + byte_offset;
+            // l-n. The bytes are copied one by one (backwards when the target overlaps the end of
+            //      the source) while both indices are below bufferByteLimit: a shrink in a
+            //      conversion cuts the count to the bytes below the limit. That is one copy of
+            //      min(countBytes, limit - fromByteIndex, limit - toByteIndex) bytes, as if
+            //      through a temporary copy (CopyDataBlockBytes on one store keeps an overlap
+            //      right; shared bytes go through the shared-memory accessors).
+            let count_bytes = (count * size)
+                .min(limit.saturating_sub(from_byte))
+                .min(limit.saturating_sub(to_byte));
+            let actual = count_bytes / size;
+            if actual > 0 {
+                copy_bytes_chunked(
+                    cx,
+                    buffer,
+                    to_byte,
+                    buffer,
+                    from_byte,
+                    actual,
+                    size,
+                    to_byte > from_byte,
+                )?;
+            }
         }
     }
     // 18. Return O.
@@ -295,6 +339,24 @@ pub(super) fn fill<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // Fast path for `ta.fill(number)` with omitted start/end: no JS conversion runs, so a single
+    // length check suffices and `<= SHORT_BULK` SIMD fills use byte-scaled interrupt units.
+    let val_arg = args.get(0);
+    if args.len() <= 1
+        && val_arg.is_number()
+        && let Some(r) = cx.typed_array_element(this)
+        && !is_bigint_row(r)
+    {
+        let o = this.as_object().expect("a TypedArray is an object");
+        let len = length_again(cx, o)?;
+        if len == 0 {
+            return Ok(this);
+        }
+        if len <= SHORT_BULK && cx.typed_fill(o, 0, len, val_arg) == len {
+            cx.typed_poll(1 + (len * element_size(r)) / MOVE_UNIT)?;
+            return Ok(this);
+        }
+    }
     // 1-3. O, ValidateTypedArray, len.
     let (o, len) = validated(cx, this)?;
     // 4. If O.[[ContentType]] is bigint, set value to ? ToBigInt(value).
@@ -341,11 +403,16 @@ pub(super) fn reverse<'s>(
     let (o, len) = validated(cx, this)?;
     // 4. Let middle be floor(len / 2).
     //    (all of it at once: no step below runs JS)
+    let middle = len / 2;
     if cx.typed_reverse(o, len) {
-        cx.typed_poll(len)?;
+        let units = if len <= SHORT_BULK {
+            1 + (len * element_size(row(cx, o))) / MOVE_UNIT
+        } else {
+            middle
+        };
+        cx.typed_poll(units)?;
         return Ok(this);
     }
-    let middle = len / 2;
     // 5. Let lower be 0.
     // 6. Repeat, while lower ≠ middle,
     for lower in 0..middle {
@@ -483,7 +550,25 @@ pub(super) fn set<'s>(
     }
     let target = this.as_object().expect("a TypedArray is an object");
     // 4. Let targetOffset be ? ToIntegerOrInfinity(offset).
-    let target_offset = cx.to_integer_or_infinity(args.get(1))?;
+    let off_arg = args.get(1);
+    if (off_arg.is_undefined() || off_arg.as_int32().is_some_and(|i| i >= 0))
+        && cx.typed_array_element(source).is_some()
+    {
+        let to = off_arg.as_int32().map_or(0u64, |i| i as u64);
+        if let Some(n) = cx.typed_array_length(source)?
+            && n <= SHORT_BULK
+            && cx.typed_move_short(target, to, source, 0, n)
+        {
+            return Ok(Local::undefined());
+        }
+    }
+    let target_offset = if off_arg.is_undefined() {
+        0.0
+    } else if let Some(i) = off_arg.as_int32() {
+        f64::from(i)
+    } else {
+        cx.to_integer_or_infinity(off_arg)?
+    };
     // 5. If targetOffset < 0, throw a RangeError exception.
     if target_offset < 0.0 {
         return Err(cx.throw_range_error("offset is out of bounds"));
@@ -650,11 +735,17 @@ fn set_from_array_like<'s>(
 ) -> JsResult<()> {
     // 1-3. targetRecord (seq-cst); a TypeError if out of bounds; targetLength.
     let target_length = length_again(cx, target)?;
-    // 4. Let src be ? ToObject(source).
-    let src = cx.to_object(source)?;
-    // 5. Let srcLength be ? LengthOfArrayLike(src).
-    let src_length = cx.get(src, "length")?;
-    let src_length = cx.to_length(src_length)?;
+    // 4-5. Let src be ? ToObject(source); let srcLength be ? LengthOfArrayLike(src).
+    // For a plain Array (never a Proxy), `length` is an own non-configurable data property in
+    // [0, 2^32 - 1], so reading it runs no JS.
+    let (src, src_length) = if let Some(len) = cx.array_length(source) {
+        (source.as_object().expect("an Array is an object"), len)
+    } else {
+        let src = cx.to_object(source)?;
+        let src_length = cx.get(src, "length")?;
+        let src_length = cx.to_length(src_length)?;
+        (src, src_length)
+    };
     // 6-7. The RangeErrors of the offset.
     let target_offset = checked_offset(cx, target_offset, src_length, target_length)?;
     // 8-9. Repeat, while k < srcLength,
@@ -812,6 +903,22 @@ pub(super) fn subarray<'s>(
         return Err(cx.throw_type_error("this is not a typed array."));
     }
     let o = this.as_object().expect("a TypedArray is an object");
+    // Fast path for a fixed-length view with int32/undefined bounds and intrinsic species:
+    // no JS conversion runs, and `part_of` checks fixed-length non-resizable plain shape.
+    let start_arg = args.get(0);
+    let end_arg = args.get(1);
+    if (start_arg.is_undefined() || start_arg.as_int32().is_some())
+        && (end_arg.is_undefined() || end_arg.as_int32().is_some())
+        && let Some(src_length) = cx.typed_array_fixed_length(o)?
+        && src_length > 0
+    {
+        let start_index = relative_index(cx, start_arg, src_length, 0)?;
+        let end_index = relative_index(cx, end_arg, src_length, src_length)?;
+        let count = end_index.saturating_sub(start_index);
+        if let Some(r) = part_of(cx, o, start_index, count) {
+            return Ok(r.value());
+        }
+    }
     // 4. Let buffer be O.[[ViewedArrayBuffer]].
     let buffer = cx.typed_array_buffer(o)?;
     // 5-7. srcRecord (seq-cst); srcLength is 0 when IsTypedArrayOutOfBounds, else
@@ -889,10 +996,11 @@ fn sort_into<'s>(
     len: u64,
     comparefn: Local<'s>,
     dest: Local<'s, JsObject>,
+    in_place: bool,
 ) -> JsResult<()> {
     // (With no comparator no step runs JS: a copy, and a sort in place.)
     if comparefn.is_undefined() {
-        let copied = cx.same_value(obj, dest) || copy_all(cx, dest, obj, len)?;
+        let copied = in_place || copy_all(cx, dest, obj, len)?;
         if copied && cx.typed_sort(dest, len) {
             return cx.typed_poll(len);
         }
@@ -1010,7 +1118,7 @@ pub(super) fn sort<'s>(
     // 2-4. obj, ValidateTypedArray, len.
     let (obj, len) = validated(cx, this)?;
     // 5-9. SortIndexedProperties, then the writes into obj.
-    sort_into(cx, obj, len, comparefn, obj)?;
+    sort_into(cx, obj, len, comparefn, obj, true)?;
     // 10. Return obj.
     Ok(this)
 }
@@ -1031,7 +1139,7 @@ pub(super) fn to_sorted<'s>(
     let a = typed_array_create_same_type(cx, o, len)?;
     // 6-10. SortIndexedProperties(O, len, SortCompare, read-through-holes), then the writes
     //       into A.
-    sort_into(cx, o, len, comparefn, a)?;
+    sort_into(cx, o, len, comparefn, a, false)?;
     // 11. Return A.
     Ok(a.value())
 }

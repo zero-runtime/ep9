@@ -86,6 +86,7 @@ fn same_content_type<'s>(
 
 /// True if the species of `o` is the constructor of its own type, with no step that can be seen
 /// (`Cx::typed_species_is_intrinsic`).
+#[inline(always)]
 fn is_plain<'s>(cx: &Cx<'s>, o: Local<'s, JsObject>) -> bool {
     let (ctor, proto, ..) = VIEWS[usize::from(row(cx, o))];
     cx.typed_species_is_intrinsic(o, ctor, proto, super::MODULE.id(super::def::SPECIES))
@@ -124,6 +125,7 @@ pub(crate) fn with_plain<'s>(
 
 /// The view of `subarray`: `length` elements from `start` on of `o`, on its buffer, under the condition of
 /// [`is_plain`].
+#[inline(always)]
 pub(crate) fn part_of<'s>(
     cx: &mut Cx<'s>,
     o: Local<'s, JsObject>,

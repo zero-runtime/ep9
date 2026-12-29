@@ -21,6 +21,7 @@
 //! a Number or a BigInt). Two views can share bytes, so no reference to elements lives longer than one
 //! loop over one view; a copy from one view to another goes through a buffer on the stack.
 
+use ep9_heap::Slot;
 use ep9_value::JsResult;
 
 use super::ready::{self, At, Builtin};
@@ -28,9 +29,15 @@ use super::{Cx, JsArray, JsObject, Local};
 use crate::array_buffer as ab;
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::frame::UNDEFINED;
-use crate::runtime::Runtime;
+use crate::key::Probe;
+use crate::object::{self, obj};
+use crate::runtime::{Root, Runtime};
+#[cfg(any(target_arch = "x86_64", test))]
+use crate::string::search::{Kernel, Path};
 use crate::typed_array as ta;
-use crate::{accessor, atoms::Atom, bigint, call, conv, kinds, object, shape, symbol};
+use crate::{
+    accessor, atoms::Atom, bigint, call, conv, elements, kinds, props, shape, shape_cache, symbol,
+};
 
 /// The most elements of one call: between two of them the caller polls.
 const CHUNK: usize = 1 << 16;
@@ -109,6 +116,8 @@ trait Element: Copy + PartialEq {
     fn load(self) -> f64;
     /// NumericToRawBytes (§25.1.3.17) of a Number.
     fn store(x: f64) -> Self;
+    /// NumericToRawBytes (§25.1.3.17) of an int32 Number without going through f64.
+    fn from_i32(x: i32) -> Self;
 }
 
 /// ToInt32 with the fast case first: a truncation modulo 2^32.
@@ -133,6 +142,10 @@ macro_rules! integers {
             fn store(x: f64) -> $t {
                 low_bits(x) as $t
             }
+            #[inline(always)]
+            fn from_i32(x: i32) -> $t {
+                x as $t
+            }
         }
     )*};
 }
@@ -153,6 +166,10 @@ impl Element for Clamped {
     fn store(x: f64) -> Clamped {
         Clamped(ab::number_to_raw(2, x) as u8)
     }
+    #[inline(always)]
+    fn from_i32(x: i32) -> Clamped {
+        Clamped(x.clamp(0, 255) as u8)
+    }
 }
 
 /// The bits of a Float16Array element.
@@ -169,6 +186,10 @@ impl Element for Half {
     fn store(x: f64) -> Half {
         Half(ep9_math::f16::to_bits(x))
     }
+    #[inline(always)]
+    fn from_i32(x: i32) -> Half {
+        Half(ep9_math::f16::to_bits(f64::from(x)))
+    }
 }
 
 impl Element for f32 {
@@ -181,6 +202,12 @@ impl Element for f32 {
         // One NaN for each type.
         if x.is_nan() { f32::NAN } else { x as f32 }
     }
+    #[inline(always)]
+    fn from_i32(x: i32) -> f32 {
+        // Every i32 is exact in f64, so `x as f32` performs the exact same single rounding as
+        // `f64::from(x) as f32`.
+        x as f32
+    }
 }
 
 impl Element for f64 {
@@ -191,6 +218,10 @@ impl Element for f64 {
     #[inline(always)]
     fn store(x: f64) -> f64 {
         if x.is_nan() { f64::NAN } else { x }
+    }
+    #[inline(always)]
+    fn from_i32(x: i32) -> f64 {
+        f64::from(x)
     }
 }
 
@@ -335,6 +366,266 @@ fn store_numbers<const B: usize>(rt: &Runtime, d: Span, a: u64, from: u64) -> us
     done
 }
 
+/// The dense element slots of the Array `a` from `from` (up to `max_len` elements) and whether
+/// its backing cell is `ELEMENTS_DOUBLE`. `None` for non-Arrays, dictionary elements, or `from`
+/// at or past the populated dense range. Not a GC point.
+#[inline(always)]
+fn dense_words<'a>(a: u64, from: u64, max_len: usize) -> Option<(&'a [Slot], bool)> {
+    if !kinds::is_array(a) {
+        return None;
+    }
+    let kind = elements::kind_of(a);
+    match elements::storage(kind) {
+        Some(elements::Storage::Values | elements::Storage::Doubles) => {}
+        _ => return None,
+    }
+    let e = object::rd(object::cell(a), obj::ELEMENTS);
+    if e == UNDEFINED {
+        return None;
+    }
+    let cell = object::cell(e);
+    // SAFETY: `cell` is the live elements cell of `a` (ELEMENTS or ELEMENTS_DOUBLE).
+    let doubles = unsafe { cell.header() }.kind() == kinds::ELEMENTS_DOUBLE.get();
+    let cap = object::rd_i32(cell, object::elems::CAPACITY) as u32;
+    let end = object::array_len(a).min(cap);
+    let start = u32::try_from(from).ok()?;
+    if start >= end {
+        return None;
+    }
+    let n = ((end - start) as usize).min(max_len);
+    const _: () = assert!(object::elems::DATA == object::delems::DATA);
+    // SAFETY: `[start, start + n)` lies inside the live elements cell (`cap >= end`).
+    let words = unsafe { cell.slots(object::elems::DATA + 8 * start as usize, n) };
+    Some((words, doubles))
+}
+
+/// Direct `ELEMENTS` (`Slot`) -> `T` loop: validates 8 int32 words at a time via a single
+/// bitwise AND with `NUMBER_TAG`, falling back per-word for doubles and bailing on holes or
+/// non-numbers.
+#[inline(always)]
+fn store_dense_values<T: Element>(dst: &mut [T], words: &[Slot]) -> usize {
+    const TAG: u64 = ep9_value::encoding::NUMBER_TAG;
+    let n = dst.len().min(words.len());
+    let mut i = 0;
+    while i < n {
+        if i + 8 <= n {
+            let w0 = words[i].bits();
+            let w1 = words[i + 1].bits();
+            let w2 = words[i + 2].bits();
+            let w3 = words[i + 3].bits();
+            let w4 = words[i + 4].bits();
+            let w5 = words[i + 5].bits();
+            let w6 = words[i + 6].bits();
+            let w7 = words[i + 7].bits();
+            if (w0 & w1 & w2 & w3 & w4 & w5 & w6 & w7 & TAG) == TAG {
+                dst[i] = T::from_i32(w0 as i32);
+                dst[i + 1] = T::from_i32(w1 as i32);
+                dst[i + 2] = T::from_i32(w2 as i32);
+                dst[i + 3] = T::from_i32(w3 as i32);
+                dst[i + 4] = T::from_i32(w4 as i32);
+                dst[i + 5] = T::from_i32(w5 as i32);
+                dst[i + 6] = T::from_i32(w6 as i32);
+                dst[i + 7] = T::from_i32(w7 as i32);
+                i += 8;
+                continue;
+            }
+        }
+        let stop = (i + 8).min(n);
+        while i < stop {
+            let w = words[i].bits();
+            if (w & TAG) == TAG {
+                dst[i] = T::from_i32(w as i32);
+            } else if let Some(x) = conv::as_number(w) {
+                dst[i] = T::store(x);
+            } else {
+                return i;
+            }
+            i += 1;
+        }
+    }
+    n
+}
+
+/// Direct `ELEMENTS_DOUBLE` -> `T` loop, bailing on `delems::HOLE`.
+#[inline(always)]
+fn store_dense_doubles<T: Element>(dst: &mut [T], words: &[Slot]) -> usize {
+    let n = dst.len().min(words.len());
+    for i in 0..n {
+        let w = words[i].bits();
+        if w == object::delems::HOLE {
+            return i;
+        }
+        dst[i] = T::store(f64::from_bits(w));
+    }
+    n
+}
+
+/// Stores the Numbers of the dense Array `a` from `from` directly into `d` with no intermediate
+/// `[f64; B]` buffer. Returns the count of elements stored. Not a GC point.
+fn store_dense(d: Span, a: u64, from: u64) -> usize {
+    let Some((words, doubles)) = dense_words(a, from, d.len) else {
+        return 0;
+    };
+    with_type!(
+        d.t,
+        T => {
+            // SAFETY: `d` is a live non-shared TypedArray span; `words` belongs to a separate
+            // JS Array elements cell, so the two memory ranges cannot alias.
+            let dst = unsafe { d.all::<T>() };
+            if doubles {
+                store_dense_doubles(dst, words)
+            } else {
+                store_dense_values(dst, words)
+            }
+        },
+        0
+    )
+}
+
+/// True when NEON SIMD kernels should run on aarch64: unconditionally true in production
+/// builds (`target_feature = "neon"` is architectural on aarch64), and respects `with_path` in
+/// unit tests so tests can compare SIMD against scalar.
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline(always)]
+fn use_neon() -> bool {
+    #[cfg(test)]
+    {
+        Kernel::detect().path() == Path::Neon
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+/// Copies `n` bytes from `src` to `dst` (overlapping allowed). Uses cache-line-aligned wide
+/// SIMD loops for medium non-overlapping spans (AVX-512 256B/iter or AVX2 128B/iter on x86-64;
+/// NEON 128B/iter on aarch64), falling back to `crate::block::copy` otherwise.
+///
+/// # Safety
+/// As `core::ptr::copy`.
+#[inline]
+unsafe fn copy_bytes_fast(src: *const u8, dst: *mut u8, n: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if (128..1 << 20).contains(&n)
+        && src.addr().abs_diff(dst.addr()) >= n
+        && Kernel::detect().path() == Path::Avx2
+    {
+        if ep9_platform::simd::has(ep9_platform::simd::AVX512_POPCNT) {
+            // SAFETY: CPU has AVX-512F (`AVX512_POPCNT`), ranges are valid and disjoint, `n >= 128`.
+            return unsafe { simd_x86::copy_avx512(src, dst, n) };
+        }
+        // SAFETY: CPU has AVX2 (`Kernel::detect`), ranges are valid and disjoint, `n >= 128`.
+        return unsafe { simd_x86::copy_avx2(src, dst, n) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if (128..1 << 20).contains(&n) && src.addr().abs_diff(dst.addr()) >= n && use_neon() {
+        // SAFETY: NEON is enabled for this build, ranges are valid and disjoint, `n >= 128`.
+        return unsafe { simd_arm::copy_neon(src, dst, n) };
+    }
+    // SAFETY: caller contract.
+    unsafe { crate::block::copy(src, dst, n) };
+}
+
+/// Fills `s` with the low `elem_size(s.t)` bytes of `raw` repeated across all `s.len` elements.
+/// Uses cache-line-aligned wide SIMD loops for medium spans to avoid slow `rep stosb` / PLT
+/// `memset` overhead and cache-line store splits.
+///
+/// # Safety
+/// `s` is a valid exclusive span inside a live non-shared buffer store, aligned to `elem_size(s.t)`.
+#[inline]
+unsafe fn fill_span_fast(s: Span, raw: u64) {
+    let elem_sz = ab::elem_size(s.t);
+    let bytes = s.len * elem_sz;
+    #[cfg(target_arch = "x86_64")]
+    if (128..1 << 20).contains(&bytes) && Kernel::detect().path() == Path::Avx2 {
+        if ep9_platform::simd::has(ep9_platform::simd::AVX512_POPCNT) {
+            // SAFETY: CPU has AVX-512F, `s` has `bytes >= 128` aligned to `elem_sz`.
+            return unsafe { simd_x86::fill_avx512(s.at, bytes, elem_sz, raw) };
+        }
+        // SAFETY: CPU has AVX2 (`Kernel::detect`), `s` has `bytes >= 128` aligned to `elem_sz`.
+        return unsafe { simd_x86::fill_avx2(s.at, bytes, elem_sz, raw) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if (64..1 << 20).contains(&bytes) && use_neon() {
+        // SAFETY: NEON is enabled, `s` has `bytes >= 64` aligned to `elem_sz`.
+        return unsafe { simd_arm::fill_neon(s.at, bytes, elem_sz, raw) };
+    }
+    // SAFETY: caller contract; no other reference to these bytes exists.
+    unsafe {
+        match elem_sz {
+            1 => bytes_of::<u8>(s).fill(raw as u8),
+            2 => bytes_of::<u16>(s).fill(raw as u16),
+            4 => bytes_of::<u32>(s).fill(raw as u32),
+            _ => bytes_of::<u64>(s).fill(raw),
+        }
+    }
+}
+
+/// Resolves the byte pointers and byte count for a same-type `typed_move` between `target` and
+/// `source`, reading `span` only once when `target == source` (`copyWithin`). Not a GC point.
+#[inline(always)]
+fn move_ranges(
+    rt: &Runtime,
+    target: u64,
+    to: u64,
+    source: u64,
+    from: u64,
+    n: u64,
+) -> Option<(*const u8, *mut u8, usize)> {
+    if n == 0 || !cfg!(target_endian = "little") || !call::human_fast_paths(rt) {
+        return None;
+    }
+    if target == source {
+        let s = span(rt, target)?;
+        let len = s.len as u64;
+        if to.checked_add(n).is_none_or(|e| e > len) || from.checked_add(n).is_none_or(|e| e > len)
+        {
+            return None;
+        }
+        let esz = ab::elem_size(s.t);
+        let src = s.at.wrapping_add(from as usize * esz).cast_const();
+        let dst = s.at.wrapping_add(to as usize * esz);
+        return Some((src, dst, n as usize * esz));
+    }
+    if !kinds::is_view(target) || !kinds::is_view(source) {
+        return None;
+    }
+    let tk = kinds::cell_kind(target);
+    if tk != kinds::cell_kind(source) {
+        return None;
+    }
+    if ab::is_shared(ta::buffer_of(target)) || ab::is_shared(ta::buffer_of(source)) {
+        return None;
+    }
+    let d_len = ta::length(rt, target)?;
+    let s_len = ta::length(rt, source)?;
+    if to.checked_add(n).is_none_or(|e| e > d_len) || from.checked_add(n).is_none_or(|e| e > s_len)
+    {
+        return None;
+    }
+    let (d_at, s_at) = (ta::data_of(target), ta::data_of(source));
+    if d_at.is_null() || s_at.is_null() {
+        return None;
+    }
+    let esz = ab::elem_size(tk - kinds::INT8_VIEW.get());
+    let src = s_at.wrapping_add(from as usize * esz).cast_const();
+    let dst = d_at.wrapping_add(to as usize * esz);
+    Some((src, dst, n as usize * esz))
+}
+
 /// The bytes that [`Cx::typed_move_short`] moves for one interrupt unit: a few times 1 ns, as an instruction of the
 /// interpreter.
 const MOVE_UNIT: u64 = 64;
@@ -406,6 +697,7 @@ impl<'s> Cx<'s> {
     ///     .unwrap();
     /// assert_eq!(n, 0);
     /// ```
+    #[inline]
     pub fn typed_fill(
         &mut self,
         o: impl Into<Local<'s>>,
@@ -421,22 +713,15 @@ impl<'s> Cx<'s> {
             return 0;
         };
         let s = s.chunk();
-        // SAFETY: the one reference to these bytes, up to the end of the arm; the size of the type is
-        // that of the element.
-        unsafe {
-            match ab::elem_size(s.t) {
-                1 => bytes_of::<u8>(s).fill(raw as u8),
-                2 => bytes_of::<u16>(s).fill(raw as u16),
-                4 => bytes_of::<u32>(s).fill(raw as u32),
-                _ => bytes_of::<u64>(s).fill(raw),
-            }
-        }
+        // SAFETY: `s` is an exclusive live non-shared span; no other reference exists.
+        unsafe { fill_span_fast(s, raw) };
         s.len as u64
     }
 
     /// Copies the elements `from..from + n` of `source` to `target` from its index `to` on, as if through a
     /// temporary copy: the bytes of two views of one element type. False: nothing is done, and the caller
     /// takes its steps. Not a GC point.
+    #[inline]
     pub fn typed_move(
         &self,
         target: impl Into<Local<'s>>,
@@ -445,20 +730,13 @@ impl<'s> Cx<'s> {
         from: u64,
         n: u64,
     ) -> bool {
-        let part = |o: u64, at: u64| {
-            let end = at.checked_add(n)?;
-            span(self.rt(), o).and_then(|s| s.part(at, end))
-        };
         let (target, source) = (target.into().bits(), source.into().bits());
-        let (Some(d), Some(s)) = (part(target, to), part(source, from)) else {
+        let Some((src, dst, bytes)) = move_ranges(self.rt(), target, to, source, from, n) else {
             return false;
         };
-        if d.t != s.t {
-            return false;
-        }
-        // SAFETY: both ranges are inside live stores that no other thread sees (`span`, `part`); `copy` takes
-        // ranges that overlap, and no reference to the bytes exists.
-        unsafe { crate::block::copy(s.at, d.at, n as usize * ab::elem_size(s.t)) };
+        // SAFETY: both ranges are inside live non-shared stores (`move_ranges`); `copy_bytes_fast`
+        // handles overlap safely, and no Rust reference to the bytes exists.
+        unsafe { copy_bytes_fast(src, dst, bytes) };
         true
     }
 
@@ -474,18 +752,18 @@ impl<'s> Cx<'s> {
         from: u64,
         n: u64,
     ) -> bool {
-        let source = source.into();
-        let o = source.bits();
-        if !kinds::is_view(o) {
+        let (target, source) = (target.into().bits(), source.into().bits());
+        let Some((src, dst, bytes)) = move_ranges(self.rt(), target, to, source, from, n) else {
+            return false;
+        };
+        let units = 1 + (bytes as u64) / MOVE_UNIT;
+        if !self.has_units(units) {
             return false;
         }
-        let bytes = n.saturating_mul(ab::elem_size(ta::element_type(o)) as u64);
-        let units = 1 + bytes / MOVE_UNIT;
-        let done = self.has_units(units) && self.typed_move(target, to, source, from, n);
-        if done {
-            self.cx.budget -= units as i64;
-        }
-        done
+        // SAFETY: as `typed_move`.
+        unsafe { copy_bytes_fast(src, dst, bytes) };
+        self.cx.budget -= units as i64;
+        true
     }
 
     /// The first (`up`) or the last element of `from..to` that is equal to `v`: by SameValueZero with
@@ -543,6 +821,7 @@ impl<'s> Cx<'s> {
     }
 
     /// Reverses the elements of `o` if its length is `len`: false if nothing was done. Not a GC point.
+    #[inline]
     pub fn typed_reverse(&mut self, o: impl Into<Local<'s>>, len: u64) -> bool {
         let Some(s) = span(self.rt(), o.into().bits()).filter(|s| s.len as u64 == len) else {
             return false;
@@ -550,10 +829,10 @@ impl<'s> Cx<'s> {
         // SAFETY: as `typed_fill`.
         unsafe {
             match ab::elem_size(s.t) {
-                1 => bytes_of::<u8>(s).reverse(),
-                2 => bytes_of::<u16>(s).reverse(),
-                4 => bytes_of::<u32>(s).reverse(),
-                _ => bytes_of::<u64>(s).reverse(),
+                1 => reverse_u8(bytes_of::<u8>(s)),
+                2 => reverse_u16(bytes_of::<u16>(s)),
+                4 => reverse_u32(bytes_of::<u32>(s)),
+                _ => reverse_u64(bytes_of::<u64>(s)),
             }
         }
         true
@@ -561,6 +840,7 @@ impl<'s> Cx<'s> {
 
     /// Sorts the elements of `o` as %TypedArray%.prototype.sort with no comparator does (§23.2.4.7: by
     /// value, -0 before +0, NaN last) if its length is `len`: false if nothing was done. Not a GC point.
+    #[inline]
     pub fn typed_sort(&mut self, o: impl Into<Local<'s>>, len: u64) -> bool {
         let Some(s) = span(self.rt(), o.into().bits()).filter(|s| s.len as u64 == len) else {
             return false;
@@ -570,24 +850,25 @@ impl<'s> Cx<'s> {
             match s.t {
                 0 => sort_bytes(bytes_of::<u8>(s), 0x80),
                 1 | 2 => sort_bytes(bytes_of::<u8>(s), 0),
-                3 => s.all::<i16>().sort_unstable(),
-                4 => s.all::<u16>().sort_unstable(),
-                5 => s.all::<i32>().sort_unstable(),
-                6 => s.all::<u32>().sort_unstable(),
+                3 => sort_u16::<true>(bytes_of::<u16>(s)),
+                4 => sort_u16::<false>(bytes_of::<u16>(s)),
+                5 => sort_u32::<true>(bytes_of::<u32>(s)),
+                6 => sort_u32::<false>(bytes_of::<u32>(s)),
                 7 => bytes_of::<i64>(s).sort_unstable(),
                 8 => bytes_of::<u64>(s).sort_unstable(),
                 9 => {
                     let nan = Half::store(f64::NAN).0;
-                    sort_keys(
+                    sort_keys_with(
                         bytes_of::<u16>(s),
                         |x| {
                             let x = if x & 0x7FFF > 0x7C00 { nan } else { x };
                             x ^ if x >> 15 == 1 { 0xFFFF } else { 0x8000 }
                         },
                         |k| k ^ if k >> 15 == 1 { 0x8000 } else { 0xFFFF },
+                        sort_u16::<false>,
                     );
                 }
-                10 => sort_keys(
+                10 => sort_keys_with(
                     bytes_of::<u32>(s),
                     |x| {
                         let x = if f32::from_bits(x).is_nan() {
@@ -598,6 +879,7 @@ impl<'s> Cx<'s> {
                         x ^ if x >> 31 == 1 { u32::MAX } else { 1 << 31 }
                     },
                     |k| k ^ if k >> 31 == 1 { 1 << 31 } else { u32::MAX },
+                    sort_u32::<false>,
                 ),
                 _ => sort_keys(
                     bytes_of::<u64>(s),
@@ -643,7 +925,7 @@ impl<'s> Cx<'s> {
         };
         if s.t == d.t {
             // SAFETY: two buffers, so two stores; `part` checked both ranges.
-            unsafe { crate::block::copy(s.at, d.at, s.len * ab::elem_size(s.t)) };
+            unsafe { copy_bytes_fast(s.at, d.at, s.len * ab::elem_size(s.t)) };
             return s.len as u64;
         }
         if ab::is_bigint_elem(s.t) || ab::is_bigint_elem(d.t) {
@@ -651,7 +933,7 @@ impl<'s> Cx<'s> {
                 return 0;
             }
             // SAFETY: as above; both have 8 bytes, and the conversion keeps them.
-            unsafe { crate::block::copy(s.at, d.at, s.len * 8) };
+            unsafe { copy_bytes_fast(s.at, d.at, s.len * 8) };
             return s.len as u64;
         }
         let mut block = [0.0; BLOCK];
@@ -670,6 +952,7 @@ impl<'s> Cx<'s> {
 
     /// Stores the elements `a[from..to]` of the dense Array `a` to `o[at..]` as long as they are Numbers:
     /// the count of the elements that are done (0 for a BigInt type). Not a GC point.
+    #[inline]
     pub fn typed_store_numbers(
         &mut self,
         o: impl Into<Local<'s>>,
@@ -689,11 +972,16 @@ impl<'s> Cx<'s> {
         if ab::is_bigint_elem(d.t) {
             return 0;
         }
-        // (a block is filled with 0 first, which a few elements would pay for)
-        let done = if d.len <= FEW {
-            store_numbers::<FEW>(rt, d, a, from)
+        // Float16 converts through f64 regardless; all other Number element types store directly
+        // from the dense Array backing cells without an intermediate `[f64; B]` bounce.
+        let done = if d.t == 9 {
+            if d.len <= FEW {
+                store_numbers::<FEW>(rt, d, a, from)
+            } else {
+                store_numbers::<BLOCK>(rt, d, a, from)
+            }
         } else {
-            store_numbers::<BLOCK>(rt, d, a, from)
+            store_dense(d, a, from)
         };
         done as u64
     }
@@ -763,6 +1051,7 @@ impl<'s> Cx<'s> {
     ///
     /// Read at each call (as `Cx::array_species_is_intrinsic`). False with the human fast paths off. Not a
     /// GC point; runs no JS.
+    #[inline]
     pub fn typed_species_is_intrinsic(
         &self,
         o: impl Into<Local<'s>>,
@@ -774,32 +1063,26 @@ impl<'s> Cx<'s> {
         if !call::human_fast_paths(rt) || !kinds::is_view(o) {
             return false;
         }
-        let (ctor, proto) = (
-            builtins::intrinsic(rt, ctor),
-            builtins::intrinsic(rt, proto),
-        );
-        let base = builtins::intrinsic(rt, IntrinsicId::TypedArray);
-        let s = shape::shape_of(o);
-        if shape::is_dictionary(s) || shape::count(s) != 0 || shape::proto(s) != proto {
-            return false;
+        let t = usize::from(ta::element_type(o));
+        let realm = rt.root(Root::Realm);
+        let ids = pack_species_ids(ctor, proto, species);
+        // SAFETY: `SpeciesSlots` is isolate-thread-only (`Rc`), cleared only inside the GC weak
+        // source, and written only in `typed_species_is_intrinsic_slow` below (never re-entrantly).
+        let hit = unsafe {
+            let c = &(*rt.buffers.species.slots.get())[t];
+            c.realm == realm
+                && c.ids == ids
+                && cell_shape_id(o) == c.view_sid
+                && cell_shape_id(c.proto) == c.proto_sid
+                && read_place(c.proto, c.proto_ctor_place) == c.ctor
+                && cell_shape_id(c.ctor) == c.ctor_sid
+                && cell_shape_id(c.base) == c.base_sid
+                && read_place(c.base, c.base_species_place) == c.species_pair
+        };
+        if hit {
+            return true;
         }
-        if !kinds::is_object(ctor) || !kinds::is_object(base) || object::proto_of(ctor) != base {
-            return false;
-        }
-        let ready = ready::of(rt);
-        let constructor = rt.atom(Atom::Constructor);
-        if ready.own(rt, At::TypedConstructor, proto, constructor) != Some((ctor, false)) {
-            return false;
-        }
-        let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
-        if ready.own(rt, At::TypedCtorSpecies, ctor, key).is_some() {
-            return false;
-        }
-        matches!(
-            ready.own(rt, At::TypedSpecies, base, key),
-            Some((pair, true))
-                if ready.builtin(rt, Builtin::TypedSpecies, species) == Some(accessor::getter(pair))
-        )
+        typed_species_is_intrinsic_slow(rt, o, t, realm, ids, ctor, proto, species)
     }
 
     /// `%TypedArray%.prototype.slice` of a non-shared view whose species is intrinsic, in one step: allocates the
@@ -837,13 +1120,14 @@ impl<'s> Cx<'s> {
             return None;
         }
         // GC point: `o` lives in a Rust local (CSS); no JS runs, so `o` stays in bounds.
-        let made = ta::new_of_length(rt, buf_proto, view_proto, t, count).ok()?;
+        let made = ab::allocate_typed_array(rt, buf_proto, view_proto, t, count).ok()?;
         if bytes > 0 {
             let (src, dst) = (ta::data_of(o), ta::data_of(made));
             debug_assert!(!src.is_null() && !dst.is_null());
-            // SAFETY: both ranges are inside live, non-shared ArrayBuffers (`ta::length` and `new_of_length`).
+            // SAFETY: both ranges are inside live, non-shared ArrayBuffers (`ta::length` and
+            // `allocate_typed_array`).
             unsafe {
-                crate::block::copy(
+                copy_bytes_fast(
                     src.wrapping_add((from * size) as usize),
                     dst,
                     bytes as usize,
@@ -897,12 +1181,13 @@ impl<'s> Cx<'s> {
             return None;
         }
         // GC point: `o` and `value` live in Rust locals (CSS); no JS runs, so `o` stays in bounds.
-        let made = ta::new_of_length(rt, buf_proto, view_proto, t, len).ok()?;
+        let made = ab::allocate_typed_array(rt, buf_proto, view_proto, t, len).ok()?;
         if bytes > 0 {
             let (src, dst) = (ta::data_of(o), ta::data_of(made));
             debug_assert!(!src.is_null() && !dst.is_null());
-            // SAFETY: both ranges are inside live, non-shared ArrayBuffers (`ta::length` and `new_of_length`).
-            unsafe { crate::block::copy(src, dst, bytes as usize) };
+            // SAFETY: both ranges are inside live, non-shared ArrayBuffers (`ta::length` and
+            // `allocate_typed_array`).
+            unsafe { copy_bytes_fast(src, dst, bytes as usize) };
         }
         let ok = ta::plain_set(made, at, value.bits());
         debug_assert!(ok);
@@ -1000,20 +1285,1412 @@ fn sort_bytes(s: &mut [u8], flip: u8) {
     }
     let mut at = 0;
     for (b, &n) in counts.iter().enumerate() {
-        s[at..at + n].fill(b as u8 ^ flip);
-        at += n;
+        if n == 1 {
+            s[at] = b as u8 ^ flip;
+            at += 1;
+        } else if n > 0 {
+            s[at..at + n].fill(b as u8 ^ flip);
+            at += n;
+        }
+    }
+}
+
+/// Sorts floats by an integer key in place of each one using `sort`.
+#[inline(always)]
+fn sort_keys_with<T: Copy>(
+    s: &mut [T],
+    key: impl Fn(T) -> T,
+    back: impl Fn(T) -> T,
+    sort: impl FnOnce(&mut [T]),
+) {
+    for x in &mut *s {
+        *x = key(*x);
+    }
+    sort(s);
+    for x in s {
+        *x = back(*x);
     }
 }
 
 /// Sorts floats by an integer key in place of each one.
 #[inline(always)]
 fn sort_keys<T: Copy + Ord>(s: &mut [T], key: impl Fn(T) -> T, back: impl Fn(T) -> T) {
-    for x in &mut *s {
-        *x = key(*x);
+    sort_keys_with(s, key, back, |s| s.sort_unstable());
+}
+
+/// Packs `(ctor, proto, species)` into a single `u64` key for [`ab::SpeciesCache`].
+#[inline(always)]
+fn pack_species_ids(ctor: IntrinsicId, proto: IntrinsicId, species: BuiltinId) -> u64 {
+    u64::from(ctor as u16) | (u64::from(proto as u16) << 16) | (u64::from(species.bits()) << 32)
+}
+
+/// Raw 32-bit `ShapeId` from word0 of live cell `o` (avoids cage-base masking of `shape::shape_of`).
+#[inline(always)]
+fn cell_shape_id(o: u64) -> u32 {
+    // SAFETY: `o` is a live cell (validated view or GC-cleared cached intrinsic object).
+    unsafe { object::cell(o).header() }.shape_id().get()
+}
+
+/// Reads an own non-dictionary field at `place = ((off as u32) << 1) | in_slots`.
+#[inline(always)]
+fn read_place(o: u64, place: u32) -> u64 {
+    let c = object::cell(o);
+    let holder = if place & 1 == 0 {
+        c
+    } else {
+        object::cell(object::rd(c, obj::SLOTS))
+    };
+    object::rd(holder, (place >> 1) as usize)
+}
+
+/// Slow path of [`Cx::typed_species_is_intrinsic`]: validates every step and populates the
+/// GC-flushed per-element-type [`ab::SpeciesCache`] when all three holder shapes are non-dictionary.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn typed_species_is_intrinsic_slow(
+    rt: &Runtime,
+    o: u64,
+    t: usize,
+    realm: u64,
+    ids: u64,
+    ctor_id: IntrinsicId,
+    proto_id: IntrinsicId,
+    species_id: BuiltinId,
+) -> bool {
+    let (ctor, proto) = (
+        builtins::intrinsic(rt, ctor_id),
+        builtins::intrinsic(rt, proto_id),
+    );
+    let base = builtins::intrinsic(rt, IntrinsicId::TypedArray);
+    let view_shape = shape::shape_of(o);
+    if shape::is_dictionary(view_shape)
+        || shape::count(view_shape) != 0
+        || shape::proto(view_shape) != proto
+    {
+        return false;
     }
-    s.sort_unstable();
-    for x in s {
-        *x = back(*x);
+    if !kinds::is_object(ctor) || !kinds::is_object(base) || object::proto_of(ctor) != base {
+        return false;
+    }
+    let ready = ready::of(rt);
+    let constructor = rt.atom(Atom::Constructor);
+    if ready.own(rt, At::TypedConstructor, proto, constructor) != Some((ctor, false)) {
+        return false;
+    }
+    let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
+    if ready.own(rt, At::TypedCtorSpecies, ctor, key).is_some() {
+        return false;
+    }
+    let Some((pair, true)) = ready.own(rt, At::TypedSpecies, base, key) else {
+        return false;
+    };
+    if ready.builtin(rt, Builtin::TypedSpecies, species_id) != Some(accessor::getter(pair)) {
+        return false;
+    }
+    // Populate the GC-flushed per-type cache when all three shapes are fast (non-dictionary).
+    let (proto_shape, ctor_shape, base_shape) = (
+        shape::shape_of(proto),
+        shape::shape_of(ctor),
+        shape::shape_of(base),
+    );
+    if !shape::is_dictionary(proto_shape)
+        && !shape::is_dictionary(ctor_shape)
+        && !shape::is_dictionary(base_shape)
+        && let Some(f_ctor) = shape_cache::lookup(rt, proto_shape, constructor, Probe::Bits)
+        && let Some(f_sp) = shape_cache::lookup(rt, base_shape, key, Probe::Bits)
+    {
+        let (p_slots, p_off) = props::field_place(proto_shape, f_ctor.index);
+        let (b_slots, b_off) = props::field_place(base_shape, f_sp.index);
+        // SAFETY: isolate-thread-only; no GC point follows and no reference into `slots` is live.
+        unsafe {
+            (*rt.buffers.species.slots.get())[t] = ab::SpeciesCache {
+                realm,
+                ids,
+                view_sid: cell_shape_id(o),
+                proto_sid: cell_shape_id(proto),
+                ctor_sid: cell_shape_id(ctor),
+                base_sid: cell_shape_id(base),
+                proto_ctor_place: ((p_off as u32) << 1) | u32::from(p_slots),
+                base_species_place: ((b_off as u32) << 1) | u32::from(b_slots),
+                proto,
+                ctor,
+                base,
+                species_pair: pair,
+            };
+        }
+        rt.buffers.species.any.set(true);
+    }
+    true
+}
+
+// ---- SIMD reverse (NEON / scalar-rev on aarch64, AVX2 on x86-64) ----------------------------
+
+#[inline]
+fn reverse_u8(s: &mut [u8]) {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if s.len() >= 32 && use_neon() {
+        // SAFETY: NEON is enabled for this build.
+        return unsafe { simd_arm::reverse_u8_neon(s) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    if s.len() >= 64 && Kernel::detect().path() == Path::Avx2 {
+        // SAFETY: CPU has AVX2 (`Kernel::detect`).
+        return unsafe { simd_x86::reverse_u8_avx2(s) };
+    }
+    s.reverse();
+}
+
+#[inline]
+fn reverse_u16(s: &mut [u16]) {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if s.len() >= 16 && use_neon() {
+        // SAFETY: NEON is enabled for this build.
+        return unsafe { simd_arm::reverse_u16_neon(s) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    if s.len() >= 32 && Kernel::detect().path() == Path::Avx2 {
+        // SAFETY: CPU has AVX2 (`Kernel::detect`).
+        return unsafe { simd_x86::reverse_u16_avx2(s) };
+    }
+    s.reverse();
+}
+
+#[inline]
+fn reverse_u32(s: &mut [u32]) {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if s.len() >= 8 && use_neon() {
+        // SAFETY: NEON is enabled for this build.
+        return unsafe { simd_arm::reverse_u32_neon(s) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    if s.len() >= 16 && Kernel::detect().path() == Path::Avx2 {
+        // SAFETY: CPU has AVX2 (`Kernel::detect`).
+        return unsafe { simd_x86::reverse_u32_avx2(s) };
+    }
+    s.reverse();
+}
+
+#[inline]
+fn reverse_u64(s: &mut [u64]) {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if s.len() >= 4 && use_neon() {
+        // SAFETY: NEON is enabled for this build.
+        return unsafe { simd_arm::reverse_u64_neon(s) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    if s.len() >= 8 && Kernel::detect().path() == Path::Avx2 {
+        // SAFETY: CPU has AVX2 (`Kernel::detect`).
+        return unsafe { simd_x86::reverse_u64_avx2(s) };
+    }
+    s.reverse();
+}
+
+// ---- Range-adaptive counting + LSD radix sort for 16-bit and 32-bit integers ----------------
+
+/// Stack scratch capacity (elements) for LSD radix sort without heap allocation.
+const RADIX_STACK: usize = 512;
+
+/// Maximum element count that may allocate a temporary heap scratch buffer in LSD radix sort
+/// (at most 512 KiB for `u16` or 1 MiB for `u32`). Larger spans use the allocation-free in-place
+/// `sort_unstable` fallback so sorting a multi-hundred-MiB TypedArray never doubles its memory.
+const MAX_RADIX_HEAP: usize = 1 << 18;
+
+/// Sorts `s` in ascending order (`i16` order when `SIGNED`, `u16` order otherwise).
+/// One scan finds `min`, `max`, and sortedness:
+/// - already sorted or constant: returns immediately;
+/// - `max - min <= 255` (`n >= 32`): 1-pass counting sort with zero scratch buffer;
+/// - `n >= 256`: 2-pass 8-bit LSD radix sort;
+/// - otherwise: `sort_unstable`.
+fn sort_u16<const SIGNED: bool>(s: &mut [u16]) {
+    let n = s.len();
+    if n < 32 {
+        sort_u16_fallback::<SIGNED>(s);
+        return;
+    }
+    let (mut min, mut max) = (s[0], s[0]);
+    let mut sorted = true;
+    let mut prev = s[0];
+    if SIGNED {
+        for &x in &*s {
+            let xi = x as i16;
+            sorted &= (prev as i16) <= xi;
+            prev = x;
+            if xi < (min as i16) {
+                min = x;
+            }
+            if xi > (max as i16) {
+                max = x;
+            }
+        }
+    } else {
+        for &x in &*s {
+            sorted &= prev <= x;
+            prev = x;
+            if x < min {
+                min = x;
+            }
+            if x > max {
+                max = x;
+            }
+        }
+    }
+    if sorted || min == max {
+        return;
+    }
+    let range = max.wrapping_sub(min);
+    if range <= 255 {
+        if n <= usize::from(u16::MAX) {
+            counting_sort_u16::<u16>(s, min, usize::from(range));
+        } else {
+            counting_sort_u16::<usize>(s, min, usize::from(range));
+        }
+        return;
+    }
+    if !(256..=MAX_RADIX_HEAP).contains(&n) {
+        sort_u16_fallback::<SIGNED>(s);
+        return;
+    }
+    if n <= usize::from(u16::MAX) {
+        radix_sort_u16::<SIGNED, u16>(s);
+    } else {
+        radix_sort_u16::<SIGNED, usize>(s);
+    }
+}
+
+#[inline]
+fn sort_u16_fallback<const SIGNED: bool>(s: &mut [u16]) {
+    if SIGNED {
+        s.sort_unstable_by_key(|&x| x as i16);
+    } else {
+        s.sort_unstable();
+    }
+}
+
+/// 1-pass counting sort for `u16`/`i16` values with `max - min <= 255` (exact unsigned delta
+/// via wrapping subtraction from `min`).
+fn counting_sort_u16<C: RadixCount>(s: &mut [u16], min: u16, range: usize) {
+    let mut counts = [C::ZERO; 256];
+    for &x in &*s {
+        counts[usize::from(x.wrapping_sub(min) & 0xFF)].inc();
+    }
+    let mut at = 0;
+    for (d, &cnt) in counts[..=range].iter().enumerate() {
+        let k = cnt.as_usize();
+        if k == 1 {
+            s[at] = min.wrapping_add(d as u16);
+            at += 1;
+        } else if k > 0 {
+            s[at..at + k].fill(min.wrapping_add(d as u16));
+            at += k;
+        }
+    }
+}
+
+/// Sorts `s` in ascending order (`i32` order when `SIGNED`, `u32` order otherwise).
+/// One scan finds `min`, `max`, and sortedness:
+/// - already sorted or constant: returns immediately;
+/// - `max - min <= 255` (`n >= 32`): 1-pass counting sort with zero scratch buffer;
+/// - `max - min <= 65535` (`n >= 128`): 2-pass 8-bit LSD radix sort on `x.wrapping_sub(min)`;
+/// - `n >= 2048`: 4-pass 8-bit LSD radix sort;
+/// - otherwise (`range > 65535 && n < 2048`): `sort_unstable`.
+fn sort_u32<const SIGNED: bool>(s: &mut [u32]) {
+    let n = s.len();
+    if n < 32 {
+        sort_u32_fallback::<SIGNED>(s);
+        return;
+    }
+    let (mut min, mut max) = (s[0], s[0]);
+    let mut sorted = true;
+    let mut prev = s[0];
+    if SIGNED {
+        for &x in &*s {
+            let xi = x as i32;
+            sorted &= (prev as i32) <= xi;
+            prev = x;
+            if xi < (min as i32) {
+                min = x;
+            }
+            if xi > (max as i32) {
+                max = x;
+            }
+        }
+    } else {
+        for &x in &*s {
+            sorted &= prev <= x;
+            prev = x;
+            if x < min {
+                min = x;
+            }
+            if x > max {
+                max = x;
+            }
+        }
+    }
+    if sorted || min == max {
+        return;
+    }
+    let range = max.wrapping_sub(min);
+    if range <= 255 {
+        if n <= usize::from(u16::MAX) {
+            counting_sort_u32::<u16>(s, min, range as usize);
+        } else {
+            counting_sort_u32::<usize>(s, min, range as usize);
+        }
+        return;
+    }
+    if range <= 0xFFFF && (128..=MAX_RADIX_HEAP).contains(&n) {
+        if n <= usize::from(u16::MAX) {
+            radix2_sort_u32::<SIGNED, u16>(s, min);
+        } else {
+            radix2_sort_u32::<SIGNED, usize>(s, min);
+        }
+        return;
+    }
+    if !(2048..=MAX_RADIX_HEAP).contains(&n) {
+        sort_u32_fallback::<SIGNED>(s);
+        return;
+    }
+    if n <= usize::from(u16::MAX) {
+        radix4_sort_u32::<SIGNED, u16>(s);
+    } else {
+        radix4_sort_u32::<SIGNED, usize>(s);
+    }
+}
+
+#[inline]
+fn sort_u32_fallback<const SIGNED: bool>(s: &mut [u32]) {
+    if SIGNED {
+        s.sort_unstable_by_key(|&x| x as i32);
+    } else {
+        s.sort_unstable();
+    }
+}
+
+/// 1-pass counting sort for `u32`/`i32` values with `max - min <= 255` (exact unsigned delta
+/// via wrapping subtraction from `min`, covering all `i32::MIN..=i32::MAX` offsets).
+fn counting_sort_u32<C: RadixCount>(s: &mut [u32], min: u32, range: usize) {
+    let mut counts = [C::ZERO; 256];
+    for &x in &*s {
+        counts[(x.wrapping_sub(min) & 0xFF) as usize].inc();
+    }
+    let mut at = 0;
+    for (d, &cnt) in counts[..=range].iter().enumerate() {
+        let k = cnt.as_usize();
+        if k == 1 {
+            s[at] = min.wrapping_add(d as u32);
+            at += 1;
+        } else if k > 0 {
+            s[at..at + k].fill(min.wrapping_add(d as u32));
+            at += k;
+        }
+    }
+}
+
+trait RadixCount: Copy {
+    const ZERO: Self;
+    fn inc(&mut self);
+    fn as_usize(self) -> usize;
+    fn wrapping_add(self, other: Self) -> Self;
+}
+
+impl RadixCount for u16 {
+    const ZERO: Self = 0;
+    #[inline(always)]
+    fn inc(&mut self) {
+        *self = self.wrapping_add(1);
+    }
+    #[inline(always)]
+    fn as_usize(self) -> usize {
+        usize::from(self)
+    }
+    #[inline(always)]
+    fn wrapping_add(self, other: Self) -> Self {
+        u16::wrapping_add(self, other)
+    }
+}
+
+impl RadixCount for usize {
+    const ZERO: Self = 0;
+    #[inline(always)]
+    fn inc(&mut self) {
+        *self = self.wrapping_add(1);
+    }
+    #[inline(always)]
+    fn as_usize(self) -> usize {
+        self
+    }
+    #[inline(always)]
+    fn wrapping_add(self, other: Self) -> Self {
+        usize::wrapping_add(self, other)
+    }
+}
+
+#[inline(always)]
+fn prefix_sum<C: RadixCount>(counts: &mut [C; 256]) {
+    let mut sum = C::ZERO;
+    for c in counts.iter_mut() {
+        let v = *c;
+        *c = sum;
+        sum = sum.wrapping_add(v);
+    }
+}
+
+fn radix_sort_u16<const SIGNED: bool, C: RadixCount>(s: &mut [u16]) {
+    let n = s.len();
+    let flip = if SIGNED { 0x80u8 } else { 0 };
+    let mut c0 = [C::ZERO; 256];
+    let mut c1 = [C::ZERO; 256];
+    for &x in &*s {
+        c0[(x & 0xFF) as usize].inc();
+        c1[((x >> 8) as u8 ^ flip) as usize].inc();
+    }
+    let mut stack = [0u16; RADIX_STACK];
+    let mut heap = Vec::new();
+    let tmp: &mut [u16] = if n <= RADIX_STACK {
+        &mut stack[..n]
+    } else {
+        if heap.try_reserve_exact(n).is_err() {
+            sort_u16_fallback::<SIGNED>(s);
+            return;
+        }
+        heap.resize(n, 0);
+        &mut heap[..]
+    };
+    prefix_sum(&mut c0);
+    for &x in &*s {
+        let b = (x & 0xFF) as usize;
+        let pos = c0[b].as_usize();
+        c0[b].inc();
+        tmp[pos] = x;
+    }
+    prefix_sum(&mut c1);
+    for &x in &*tmp {
+        let b = ((x >> 8) as u8 ^ flip) as usize;
+        let pos = c1[b].as_usize();
+        c1[b].inc();
+        s[pos] = x;
+    }
+}
+
+/// 2-pass 8-bit LSD radix sort for `u32`/`i32` values whose unsigned span `max - min <= 65535`.
+fn radix2_sort_u32<const SIGNED: bool, C: RadixCount>(s: &mut [u32], min: u32) {
+    let n = s.len();
+    let mut c0 = [C::ZERO; 256];
+    let mut c1 = [C::ZERO; 256];
+    for &x in &*s {
+        let d = x.wrapping_sub(min);
+        c0[(d & 0xFF) as usize].inc();
+        c1[((d >> 8) & 0xFF) as usize].inc();
+    }
+    let mut stack = [0u32; RADIX_STACK];
+    let mut heap = Vec::new();
+    let tmp: &mut [u32] = if n <= RADIX_STACK {
+        &mut stack[..n]
+    } else {
+        if heap.try_reserve_exact(n).is_err() {
+            sort_u32_fallback::<SIGNED>(s);
+            return;
+        }
+        heap.resize(n, 0);
+        &mut heap[..]
+    };
+    prefix_sum(&mut c0);
+    for &x in &*s {
+        let d = x.wrapping_sub(min);
+        let b = (d & 0xFF) as usize;
+        let pos = c0[b].as_usize();
+        c0[b].inc();
+        tmp[pos] = x;
+    }
+    prefix_sum(&mut c1);
+    for &x in &*tmp {
+        let d = x.wrapping_sub(min);
+        let b = ((d >> 8) & 0xFF) as usize;
+        let pos = c1[b].as_usize();
+        c1[b].inc();
+        s[pos] = x;
+    }
+}
+
+fn radix4_sort_u32<const SIGNED: bool, C: RadixCount>(s: &mut [u32]) {
+    let n = s.len();
+    let flip = if SIGNED { 0x80u8 } else { 0 };
+    let mut c0 = [C::ZERO; 256];
+    let mut c1 = [C::ZERO; 256];
+    let mut c2 = [C::ZERO; 256];
+    let mut c3 = [C::ZERO; 256];
+    for &x in &*s {
+        c0[(x & 0xFF) as usize].inc();
+        c1[((x >> 8) & 0xFF) as usize].inc();
+        c2[((x >> 16) & 0xFF) as usize].inc();
+        c3[((x >> 24) as u8 ^ flip) as usize].inc();
+    }
+    let first = s[0];
+    let p0 = c0[(first & 0xFF) as usize].as_usize() != n;
+    let p1 = c1[((first >> 8) & 0xFF) as usize].as_usize() != n;
+    let p2 = c2[((first >> 16) & 0xFF) as usize].as_usize() != n;
+    let p3 = c3[((first >> 24) as u8 ^ flip) as usize].as_usize() != n;
+    let mut heap = Vec::new();
+    if heap.try_reserve_exact(n).is_err() {
+        sort_u32_fallback::<SIGNED>(s);
+        return;
+    }
+    heap.resize(n, 0);
+    let tmp = &mut heap[..];
+    let mut in_tmp = false;
+    if p0 {
+        prefix_sum(&mut c0);
+        for &x in &*s {
+            let b = (x & 0xFF) as usize;
+            let pos = c0[b].as_usize();
+            c0[b].inc();
+            tmp[pos] = x;
+        }
+        in_tmp = true;
+    }
+    if p1 {
+        prefix_sum(&mut c1);
+        let (src, dst): (&[u32], &mut [u32]) = if in_tmp { (tmp, s) } else { (s, tmp) };
+        for &x in src {
+            let b = ((x >> 8) & 0xFF) as usize;
+            let pos = c1[b].as_usize();
+            c1[b].inc();
+            dst[pos] = x;
+        }
+        in_tmp = !in_tmp;
+    }
+    if p2 {
+        prefix_sum(&mut c2);
+        let (src, dst): (&[u32], &mut [u32]) = if in_tmp { (tmp, s) } else { (s, tmp) };
+        for &x in src {
+            let b = ((x >> 16) & 0xFF) as usize;
+            let pos = c2[b].as_usize();
+            c2[b].inc();
+            dst[pos] = x;
+        }
+        in_tmp = !in_tmp;
+    }
+    if p3 {
+        prefix_sum(&mut c3);
+        let (src, dst): (&[u32], &mut [u32]) = if in_tmp { (tmp, s) } else { (s, tmp) };
+        for &x in src {
+            let b = ((x >> 24) as u8 ^ flip) as usize;
+            let pos = c3[b].as_usize();
+            c3[b].inc();
+            dst[pos] = x;
+        }
+        in_tmp = !in_tmp;
+    }
+    if in_tmp {
+        s.copy_from_slice(tmp);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod simd_x86 {
+    use core::arch::x86_64::{
+        __m256i, __m512i, _mm256_loadu_si256, _mm256_permute4x64_epi64, _mm256_set1_epi8,
+        _mm256_set1_epi16, _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_setr_epi8,
+        _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_store_si256, _mm256_storeu_si256,
+        _mm512_alignr_epi64, _mm512_load_si512, _mm512_loadu_si512, _mm512_set1_epi8,
+        _mm512_set1_epi16, _mm512_set1_epi32, _mm512_set1_epi64, _mm512_store_si512,
+        _mm512_storeu_si512,
+    };
+
+    /// AVX-512 split-free copy loop for qword-aligned relative offset `K * 8` bytes (`K in 1..=7`):
+    /// aligns BOTH loads and stores to 64-byte cache lines via `VALIGNQ`.
+    ///
+    /// # Safety
+    /// CPU has AVX-512F; `at >= 64`; `dst.add(at)` is 64B-aligned; `(src.add(at).addr() & 63) == 8 * K`;
+    /// `[src, src + n)` and `[dst, dst + n)` are valid and disjoint; `at + 320 - 8 * K <= n`.
+    #[target_feature(enable = "avx512f")]
+    #[inline]
+    unsafe fn copy_avx512_alignq<const K: i32>(
+        src: *const u8,
+        dst: *mut u8,
+        mut at: usize,
+        n: usize,
+    ) -> usize {
+        let shift = (K as usize) * 8;
+        let stop = n - (320 - shift);
+        // SAFETY: `at >= 64 > shift` so `src.add(at - shift) >= src` and is 64B-aligned;
+        // `at <= stop` implies `at - shift + 320 <= n`, so all 5 loads stay inside `[src, src + n)`.
+        unsafe {
+            let mut prev = _mm512_load_si512(src.add(at - shift).cast::<__m512i>());
+            while at <= stop {
+                let f = src.add(at - shift).cast::<__m512i>();
+                let t = dst.add(at).cast::<__m512i>();
+                let c0 = _mm512_load_si512(f.add(1));
+                let c1 = _mm512_load_si512(f.add(2));
+                let c2 = _mm512_load_si512(f.add(3));
+                let c3 = _mm512_load_si512(f.add(4));
+                _mm512_store_si512(t, _mm512_alignr_epi64::<K>(c0, prev));
+                _mm512_store_si512(t.add(1), _mm512_alignr_epi64::<K>(c1, c0));
+                _mm512_store_si512(t.add(2), _mm512_alignr_epi64::<K>(c2, c1));
+                _mm512_store_si512(t.add(3), _mm512_alignr_epi64::<K>(c3, c2));
+                prev = c3;
+                at += 256;
+            }
+        }
+        at
+    }
+
+    /// AVX-512 cache-line-aligned non-overlapping byte copy (256 bytes/iter). Uses split-free
+    /// aligned loads + `VALIGNQ` when `src` and `dst` differ by a non-zero qword offset mod 64.
+    ///
+    /// # Safety
+    /// CPU has AVX-512F; `n >= 128`; `[src, src + n)` and `[dst, dst + n)` are valid and disjoint.
+    #[target_feature(enable = "avx512f")]
+    pub(super) unsafe fn copy_avx512(src: *const u8, dst: *mut u8, n: usize) {
+        // Leading unaligned 64B copy, then advance `at` to a 64-byte-aligned `dst` address.
+        // SAFETY: `n >= 128 >= 64` and ranges are disjoint.
+        unsafe {
+            let v = _mm512_loadu_si512(src.cast::<__m512i>());
+            _mm512_storeu_si512(dst.cast::<__m512i>(), v);
+        }
+        let mut at = 64 - (dst.addr() & 63);
+        let rel = src.addr().wrapping_add(at) & 63;
+        if rel != 0 && (rel & 7) == 0 && n >= 384 {
+            if at < 64 {
+                // Ensure `at >= 64` so `src.add(at - rel) >= src` is strictly in bounds.
+                // SAFETY: `n >= 384`, so `at + 64 <= 127 < n`; `dst.add(at)` is 64B-aligned.
+                unsafe {
+                    let v = _mm512_loadu_si512(src.add(at).cast::<__m512i>());
+                    _mm512_store_si512(dst.add(at).cast::<__m512i>(), v);
+                }
+                at += 64;
+            }
+            if at + (320 - rel) <= n {
+                // SAFETY: `at >= 64`, `dst.add(at)` is 64B-aligned, `rel == 8 * K`, and bounds checked.
+                at = unsafe {
+                    match rel >> 3 {
+                        1 => copy_avx512_alignq::<1>(src, dst, at, n),
+                        2 => copy_avx512_alignq::<2>(src, dst, at, n),
+                        3 => copy_avx512_alignq::<3>(src, dst, at, n),
+                        4 => copy_avx512_alignq::<4>(src, dst, at, n),
+                        5 => copy_avx512_alignq::<5>(src, dst, at, n),
+                        6 => copy_avx512_alignq::<6>(src, dst, at, n),
+                        _ => copy_avx512_alignq::<7>(src, dst, at, n),
+                    }
+                };
+            }
+        } else {
+            while at + 256 <= n {
+                // SAFETY: `[at, at + 256)` is inside both disjoint ranges; `dst.add(at)` is 64B-aligned.
+                unsafe {
+                    let f = src.add(at).cast::<__m512i>();
+                    let t = dst.add(at).cast::<__m512i>();
+                    let v0 = _mm512_loadu_si512(f);
+                    let v1 = _mm512_loadu_si512(f.add(1));
+                    let v2 = _mm512_loadu_si512(f.add(2));
+                    let v3 = _mm512_loadu_si512(f.add(3));
+                    _mm512_store_si512(t, v0);
+                    _mm512_store_si512(t.add(1), v1);
+                    _mm512_store_si512(t.add(2), v2);
+                    _mm512_store_si512(t.add(3), v3);
+                }
+                at += 256;
+            }
+        }
+        while at + 64 <= n {
+            // SAFETY: `[at, at + 64)` is inside both disjoint ranges; `dst.add(at)` is 64B-aligned.
+            unsafe {
+                let v = _mm512_loadu_si512(src.add(at).cast::<__m512i>());
+                _mm512_store_si512(dst.add(at).cast::<__m512i>(), v);
+            }
+            at += 64;
+        }
+        if at < n {
+            // SAFETY: `n >= 128 >= 64` and ranges are disjoint; copies the final 64 bytes.
+            unsafe {
+                let v = _mm512_loadu_si512(src.add(n - 64).cast::<__m512i>());
+                _mm512_storeu_si512(dst.add(n - 64).cast::<__m512i>(), v);
+            }
+        }
+    }
+
+    /// AVX-512 cache-line-aligned fill of `bytes` (`>= 128`, multiple of `elem_sz`) with `raw`.
+    ///
+    /// # Safety
+    /// CPU has AVX-512F; `[dst, dst + bytes)` is exclusively writable and `dst` is aligned to `elem_sz`.
+    #[target_feature(enable = "avx512f")]
+    pub(super) unsafe fn fill_avx512(dst: *mut u8, bytes: usize, elem_sz: usize, raw: u64) {
+        debug_assert!(dst.addr().is_multiple_of(elem_sz));
+        let v: __m512i = match elem_sz {
+            1 => _mm512_set1_epi8(raw as i8),
+            2 => _mm512_set1_epi16(raw as i16),
+            4 => _mm512_set1_epi32(raw as i32),
+            _ => _mm512_set1_epi64(raw as i64),
+        };
+        // SAFETY: `bytes >= 128 >= 64`; `at = 64 - (dst & 63)` stays a multiple of `elem_sz`.
+        unsafe { _mm512_storeu_si512(dst.cast::<__m512i>(), v) };
+        let mut at = 64 - (dst.addr() & 63);
+        while at + 256 <= bytes {
+            // SAFETY: `[at, at + 256)` is inside `[dst, dst + bytes)` and 64B-aligned.
+            unsafe {
+                let t = dst.add(at).cast::<__m512i>();
+                _mm512_store_si512(t, v);
+                _mm512_store_si512(t.add(1), v);
+                _mm512_store_si512(t.add(2), v);
+                _mm512_store_si512(t.add(3), v);
+            }
+            at += 256;
+        }
+        while at + 64 <= bytes {
+            // SAFETY: `[at, at + 64)` is inside `[dst, dst + bytes)` and 64B-aligned.
+            unsafe { _mm512_store_si512(dst.add(at).cast::<__m512i>(), v) };
+            at += 64;
+        }
+        if at < bytes {
+            // SAFETY: `bytes >= 128 >= 64`; both `bytes` and `64` are multiples of `elem_sz`.
+            unsafe { _mm512_storeu_si512(dst.add(bytes - 64).cast::<__m512i>(), v) };
+        }
+    }
+
+    /// AVX2 32-byte-aligned non-overlapping byte copy (128 bytes/iter, zero store cache-line splits).
+    ///
+    /// # Safety
+    /// CPU has AVX2; `n >= 128`; `[src, src + n)` and `[dst, dst + n)` are valid and disjoint.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn copy_avx2(src: *const u8, dst: *mut u8, n: usize) {
+        // SAFETY: `n >= 128 >= 32` and ranges are disjoint.
+        unsafe {
+            let v = _mm256_loadu_si256(src.cast::<__m256i>());
+            _mm256_storeu_si256(dst.cast::<__m256i>(), v);
+        }
+        let mut at = 32 - (dst.addr() & 31);
+        while at + 128 <= n {
+            // SAFETY: `[at, at + 128)` is inside both disjoint ranges; `dst.add(at)` is 32B-aligned.
+            unsafe {
+                let f = src.add(at).cast::<__m256i>();
+                let t = dst.add(at).cast::<__m256i>();
+                let v0 = _mm256_loadu_si256(f);
+                let v1 = _mm256_loadu_si256(f.add(1));
+                let v2 = _mm256_loadu_si256(f.add(2));
+                let v3 = _mm256_loadu_si256(f.add(3));
+                _mm256_store_si256(t, v0);
+                _mm256_store_si256(t.add(1), v1);
+                _mm256_store_si256(t.add(2), v2);
+                _mm256_store_si256(t.add(3), v3);
+            }
+            at += 128;
+        }
+        while at + 32 <= n {
+            // SAFETY: `[at, at + 32)` is inside both disjoint ranges; `dst.add(at)` is 32B-aligned.
+            unsafe {
+                let v = _mm256_loadu_si256(src.add(at).cast::<__m256i>());
+                _mm256_store_si256(dst.add(at).cast::<__m256i>(), v);
+            }
+            at += 32;
+        }
+        if at < n {
+            // SAFETY: `n >= 128 >= 32` and ranges are disjoint; copies the final 32 bytes.
+            unsafe {
+                let v = _mm256_loadu_si256(src.add(n - 32).cast::<__m256i>());
+                _mm256_storeu_si256(dst.add(n - 32).cast::<__m256i>(), v);
+            }
+        }
+    }
+
+    /// AVX2 32-byte-aligned fill of `bytes` (`>= 128`, multiple of `elem_sz`) with `raw`.
+    ///
+    /// # Safety
+    /// CPU has AVX2; `[dst, dst + bytes)` is exclusively writable and `dst` is aligned to `elem_sz`.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn fill_avx2(dst: *mut u8, bytes: usize, elem_sz: usize, raw: u64) {
+        debug_assert!(dst.addr().is_multiple_of(elem_sz));
+        let v = match elem_sz {
+            1 => _mm256_set1_epi8(raw as i8),
+            2 => _mm256_set1_epi16(raw as i16),
+            4 => _mm256_set1_epi32(raw as i32),
+            _ => _mm256_set1_epi64x(raw as i64),
+        };
+        // SAFETY: `bytes >= 128 >= 32`; `at = 32 - (dst & 31)` stays a multiple of `elem_sz`.
+        unsafe { _mm256_storeu_si256(dst.cast::<__m256i>(), v) };
+        let mut at = 32 - (dst.addr() & 31);
+        while at + 128 <= bytes {
+            // SAFETY: `[at, at + 128)` is inside `[dst, dst + bytes)` and 32B-aligned.
+            unsafe {
+                let t = dst.add(at).cast::<__m256i>();
+                _mm256_store_si256(t, v);
+                _mm256_store_si256(t.add(1), v);
+                _mm256_store_si256(t.add(2), v);
+                _mm256_store_si256(t.add(3), v);
+            }
+            at += 128;
+        }
+        while at + 32 <= bytes {
+            // SAFETY: `[at, at + 32)` is inside `[dst, dst + bytes)` and 32B-aligned.
+            unsafe { _mm256_store_si256(dst.add(at).cast::<__m256i>(), v) };
+            at += 32;
+        }
+        if at < bytes {
+            // SAFETY: `bytes >= 128 >= 32`; both `bytes` and `32` are multiples of `elem_sz`,
+            // so `bytes - 32` is aligned to `elem_sz` and repeating `v` writes exact elements.
+            unsafe { _mm256_storeu_si256(dst.add(bytes - 32).cast::<__m256i>(), v) };
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn rev_bytes(v: __m256i, shuf: __m256i) -> __m256i {
+        let r = _mm256_shuffle_epi8(v, shuf);
+        _mm256_permute4x64_epi64::<0x4E>(r)
+    }
+
+    /// AVX2 in-place byte reverse (128 bytes/iter).
+    ///
+    /// # Safety
+    /// CPU has AVX2.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn reverse_u8_avx2(s: &mut [u8]) {
+        let shuf = _mm256_setr_epi8(
+            15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8, 7,
+            6, 5, 4, 3, 2, 1, 0,
+        );
+        let p = s.as_mut_ptr();
+        let (mut lo, mut hi) = (0, s.len());
+        while lo + 128 <= hi {
+            // SAFETY: `[lo, lo+64)` and `[hi-64, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a0 = _mm256_loadu_si256(p.add(lo).cast::<__m256i>());
+                let a1 = _mm256_loadu_si256(p.add(lo + 32).cast::<__m256i>());
+                let b0 = _mm256_loadu_si256(p.add(hi - 32).cast::<__m256i>());
+                let b1 = _mm256_loadu_si256(p.add(hi - 64).cast::<__m256i>());
+                _mm256_storeu_si256(p.add(lo).cast::<__m256i>(), rev_bytes(b0, shuf));
+                _mm256_storeu_si256(p.add(lo + 32).cast::<__m256i>(), rev_bytes(b1, shuf));
+                _mm256_storeu_si256(p.add(hi - 32).cast::<__m256i>(), rev_bytes(a0, shuf));
+                _mm256_storeu_si256(p.add(hi - 64).cast::<__m256i>(), rev_bytes(a1, shuf));
+            }
+            lo += 64;
+            hi -= 64;
+        }
+        if lo + 64 <= hi {
+            // SAFETY: `[lo, lo+32)` and `[hi-32, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a = _mm256_loadu_si256(p.add(lo).cast::<__m256i>());
+                let b = _mm256_loadu_si256(p.add(hi - 32).cast::<__m256i>());
+                _mm256_storeu_si256(p.add(lo).cast::<__m256i>(), rev_bytes(b, shuf));
+                _mm256_storeu_si256(p.add(hi - 32).cast::<__m256i>(), rev_bytes(a, shuf));
+            }
+            lo += 32;
+            hi -= 32;
+        }
+        s[lo..hi].reverse();
+    }
+
+    /// AVX2 in-place `u16` reverse (64 elements / 128 bytes per iter).
+    ///
+    /// # Safety
+    /// CPU has AVX2.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn reverse_u16_avx2(s: &mut [u16]) {
+        let shuf = _mm256_setr_epi8(
+            14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1, 14, 15, 12, 13, 10, 11, 8, 9, 6,
+            7, 4, 5, 2, 3, 0, 1,
+        );
+        let p = s.as_mut_ptr();
+        let (mut lo, mut hi) = (0, s.len());
+        while lo + 64 <= hi {
+            // SAFETY: `[lo, lo+32)` and `[hi-32, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a0 = _mm256_loadu_si256(p.add(lo).cast::<__m256i>());
+                let a1 = _mm256_loadu_si256(p.add(lo + 16).cast::<__m256i>());
+                let b0 = _mm256_loadu_si256(p.add(hi - 16).cast::<__m256i>());
+                let b1 = _mm256_loadu_si256(p.add(hi - 32).cast::<__m256i>());
+                _mm256_storeu_si256(p.add(lo).cast::<__m256i>(), rev_bytes(b0, shuf));
+                _mm256_storeu_si256(p.add(lo + 16).cast::<__m256i>(), rev_bytes(b1, shuf));
+                _mm256_storeu_si256(p.add(hi - 16).cast::<__m256i>(), rev_bytes(a0, shuf));
+                _mm256_storeu_si256(p.add(hi - 32).cast::<__m256i>(), rev_bytes(a1, shuf));
+            }
+            lo += 32;
+            hi -= 32;
+        }
+        if lo + 32 <= hi {
+            // SAFETY: `[lo, lo+16)` and `[hi-16, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a = _mm256_loadu_si256(p.add(lo).cast::<__m256i>());
+                let b = _mm256_loadu_si256(p.add(hi - 16).cast::<__m256i>());
+                _mm256_storeu_si256(p.add(lo).cast::<__m256i>(), rev_bytes(b, shuf));
+                _mm256_storeu_si256(p.add(hi - 16).cast::<__m256i>(), rev_bytes(a, shuf));
+            }
+            lo += 16;
+            hi -= 16;
+        }
+        s[lo..hi].reverse();
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn rev_u32(v: __m256i) -> __m256i {
+        let r = _mm256_shuffle_epi32::<0x1B>(v);
+        _mm256_permute4x64_epi64::<0x4E>(r)
+    }
+
+    /// AVX2 in-place `u32` reverse (32 elements / 128 bytes per iter).
+    ///
+    /// # Safety
+    /// CPU has AVX2.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn reverse_u32_avx2(s: &mut [u32]) {
+        let p = s.as_mut_ptr();
+        let (mut lo, mut hi) = (0, s.len());
+        while lo + 32 <= hi {
+            // SAFETY: `[lo, lo+16)` and `[hi-16, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a0 = _mm256_loadu_si256(p.add(lo).cast::<__m256i>());
+                let a1 = _mm256_loadu_si256(p.add(lo + 8).cast::<__m256i>());
+                let b0 = _mm256_loadu_si256(p.add(hi - 8).cast::<__m256i>());
+                let b1 = _mm256_loadu_si256(p.add(hi - 16).cast::<__m256i>());
+                _mm256_storeu_si256(p.add(lo).cast::<__m256i>(), rev_u32(b0));
+                _mm256_storeu_si256(p.add(lo + 8).cast::<__m256i>(), rev_u32(b1));
+                _mm256_storeu_si256(p.add(hi - 8).cast::<__m256i>(), rev_u32(a0));
+                _mm256_storeu_si256(p.add(hi - 16).cast::<__m256i>(), rev_u32(a1));
+            }
+            lo += 16;
+            hi -= 16;
+        }
+        if lo + 16 <= hi {
+            // SAFETY: `[lo, lo+8)` and `[hi-8, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a = _mm256_loadu_si256(p.add(lo).cast::<__m256i>());
+                let b = _mm256_loadu_si256(p.add(hi - 8).cast::<__m256i>());
+                _mm256_storeu_si256(p.add(lo).cast::<__m256i>(), rev_u32(b));
+                _mm256_storeu_si256(p.add(hi - 8).cast::<__m256i>(), rev_u32(a));
+            }
+            lo += 8;
+            hi -= 8;
+        }
+        s[lo..hi].reverse();
+    }
+
+    /// AVX2 in-place `u64` reverse (16 elements / 128 bytes per iter).
+    ///
+    /// # Safety
+    /// CPU has AVX2.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn reverse_u64_avx2(s: &mut [u64]) {
+        let p = s.as_mut_ptr();
+        let (mut lo, mut hi) = (0, s.len());
+        while lo + 16 <= hi {
+            // SAFETY: `[lo, lo+8)` and `[hi-8, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a0 = _mm256_loadu_si256(p.add(lo).cast::<__m256i>());
+                let a1 = _mm256_loadu_si256(p.add(lo + 4).cast::<__m256i>());
+                let b0 = _mm256_loadu_si256(p.add(hi - 4).cast::<__m256i>());
+                let b1 = _mm256_loadu_si256(p.add(hi - 8).cast::<__m256i>());
+                _mm256_storeu_si256(
+                    p.add(lo).cast::<__m256i>(),
+                    _mm256_permute4x64_epi64::<0x1B>(b0),
+                );
+                _mm256_storeu_si256(
+                    p.add(lo + 4).cast::<__m256i>(),
+                    _mm256_permute4x64_epi64::<0x1B>(b1),
+                );
+                _mm256_storeu_si256(
+                    p.add(hi - 4).cast::<__m256i>(),
+                    _mm256_permute4x64_epi64::<0x1B>(a0),
+                );
+                _mm256_storeu_si256(
+                    p.add(hi - 8).cast::<__m256i>(),
+                    _mm256_permute4x64_epi64::<0x1B>(a1),
+                );
+            }
+            lo += 8;
+            hi -= 8;
+        }
+        if lo + 8 <= hi {
+            // SAFETY: `[lo, lo+4)` and `[hi-4, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a = _mm256_loadu_si256(p.add(lo).cast::<__m256i>());
+                let b = _mm256_loadu_si256(p.add(hi - 4).cast::<__m256i>());
+                _mm256_storeu_si256(
+                    p.add(lo).cast::<__m256i>(),
+                    _mm256_permute4x64_epi64::<0x1B>(b),
+                );
+                _mm256_storeu_si256(
+                    p.add(hi - 4).cast::<__m256i>(),
+                    _mm256_permute4x64_epi64::<0x1B>(a),
+                );
+            }
+            lo += 4;
+            hi -= 4;
+        }
+        s[lo..hi].reverse();
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod simd_arm {
+    use core::arch::aarch64::{
+        uint8x16_t, vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vdupq_n_u64, vextq_u8, vextq_u16,
+        vextq_u32, vextq_u64, vld1q_u8, vld1q_u16, vld1q_u32, vld1q_u64, vqtbl1q_u8,
+        vreinterpretq_u8_u16, vreinterpretq_u8_u32, vreinterpretq_u8_u64, vrev64q_u8, vrev64q_u16,
+        vrev64q_u32, vst1q_u8, vst1q_u16, vst1q_u32, vst1q_u64,
+    };
+
+    /// NEON cache-line-aligned non-overlapping byte copy (128 bytes/iter).
+    ///
+    /// # Safety
+    /// NEON is enabled; `n >= 128`; `[src, src + n)` and `[dst, dst + n)` are valid and disjoint.
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn copy_neon(src: *const u8, dst: *mut u8, n: usize) {
+        // Leading 64B copy, then align `dst` to 64B cache-line boundary.
+        // SAFETY: `n >= 128 >= 64` and ranges are disjoint.
+        unsafe {
+            let v0 = vld1q_u8(src);
+            let v1 = vld1q_u8(src.add(16));
+            let v2 = vld1q_u8(src.add(32));
+            let v3 = vld1q_u8(src.add(48));
+            vst1q_u8(dst, v0);
+            vst1q_u8(dst.add(16), v1);
+            vst1q_u8(dst.add(32), v2);
+            vst1q_u8(dst.add(48), v3);
+        }
+        let mut at = 64 - (dst.addr() & 63);
+        while at + 128 <= n {
+            // SAFETY: `[at, at + 128)` is inside both disjoint ranges.
+            unsafe {
+                let f = src.add(at);
+                let t = dst.add(at);
+                let v0 = vld1q_u8(f);
+                let v1 = vld1q_u8(f.add(16));
+                let v2 = vld1q_u8(f.add(32));
+                let v3 = vld1q_u8(f.add(48));
+                let v4 = vld1q_u8(f.add(64));
+                let v5 = vld1q_u8(f.add(80));
+                let v6 = vld1q_u8(f.add(96));
+                let v7 = vld1q_u8(f.add(112));
+                vst1q_u8(t, v0);
+                vst1q_u8(t.add(16), v1);
+                vst1q_u8(t.add(32), v2);
+                vst1q_u8(t.add(48), v3);
+                vst1q_u8(t.add(64), v4);
+                vst1q_u8(t.add(80), v5);
+                vst1q_u8(t.add(96), v6);
+                vst1q_u8(t.add(112), v7);
+            }
+            at += 128;
+        }
+        while at + 16 <= n {
+            // SAFETY: `[at, at + 16)` is inside both disjoint ranges.
+            unsafe {
+                let v = vld1q_u8(src.add(at));
+                vst1q_u8(dst.add(at), v);
+            }
+            at += 16;
+        }
+        if at < n {
+            // SAFETY: `n >= 128 >= 16` and ranges are disjoint; copies the final 16 bytes.
+            unsafe {
+                let v = vld1q_u8(src.add(n - 16));
+                vst1q_u8(dst.add(n - 16), v);
+            }
+        }
+    }
+
+    /// NEON cache-line-aligned fill of `bytes` (`>= 64`, multiple of `elem_sz`) with `raw`.
+    ///
+    /// # Safety
+    /// NEON is enabled; `[dst, dst + bytes)` is exclusively writable and `dst` is aligned to `elem_sz`.
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn fill_neon(dst: *mut u8, bytes: usize, elem_sz: usize, raw: u64) {
+        debug_assert!(dst.addr().is_multiple_of(elem_sz));
+        let v = match elem_sz {
+            1 => vdupq_n_u8(raw as u8),
+            2 => vreinterpretq_u8_u16(vdupq_n_u16(raw as u16)),
+            4 => vreinterpretq_u8_u32(vdupq_n_u32(raw as u32)),
+            _ => vreinterpretq_u8_u64(vdupq_n_u64(raw)),
+        };
+        // Leading 64B store, then align `dst` to 64B (`at` stays a multiple of `elem_sz`).
+        // SAFETY: `bytes >= 64`.
+        unsafe {
+            vst1q_u8(dst, v);
+            vst1q_u8(dst.add(16), v);
+            vst1q_u8(dst.add(32), v);
+            vst1q_u8(dst.add(48), v);
+        }
+        let mut at = 64 - (dst.addr() & 63);
+        while at + 128 <= bytes {
+            // SAFETY: `[at, at + 128)` is inside `[dst, dst + bytes)`.
+            unsafe {
+                let t = dst.add(at);
+                vst1q_u8(t, v);
+                vst1q_u8(t.add(16), v);
+                vst1q_u8(t.add(32), v);
+                vst1q_u8(t.add(48), v);
+                vst1q_u8(t.add(64), v);
+                vst1q_u8(t.add(80), v);
+                vst1q_u8(t.add(96), v);
+                vst1q_u8(t.add(112), v);
+            }
+            at += 128;
+        }
+        if at + 64 <= bytes {
+            // SAFETY: `[at, at + 64)` is inside `[dst, dst + bytes)`.
+            unsafe {
+                let t = dst.add(at);
+                vst1q_u8(t, v);
+                vst1q_u8(t.add(16), v);
+                vst1q_u8(t.add(32), v);
+                vst1q_u8(t.add(48), v);
+            }
+            at += 64;
+        }
+        if at < bytes {
+            // SAFETY: `bytes >= 64`; both `bytes` and `64` are multiples of `elem_sz`.
+            unsafe {
+                let t = dst.add(bytes - 64);
+                vst1q_u8(t, v);
+                vst1q_u8(t.add(16), v);
+                vst1q_u8(t.add(32), v);
+                vst1q_u8(t.add(48), v);
+            }
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    unsafe fn rev_u8_ext(v: uint8x16_t) -> uint8x16_t {
+        let r = vrev64q_u8(v);
+        vextq_u8::<8>(r, r)
+    }
+
+    /// NEON + integer hybrid in-place `u8` reverse (128 bytes/iter, 64B-aligned front).
+    /// Aligns the front cursor to a 64B cache line to eliminate cross-iteration partial-line
+    /// store-load hazards, then reverses 4 vectors via NEON `vqtbl1q_u8` (V0 + V1 store-data)
+    /// in parallel with 4 vectors via 8x `u64::swap_bytes` (integer `rev` + `ldp`/`stp`, zero
+    /// V0/V1 usage) so Neoverse-N2 reaches full load/store bandwidth without V-pipe saturation.
+    ///
+    /// # Safety
+    /// NEON is enabled.
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn reverse_u8_neon(s: &mut [u8]) {
+        const IDX: [u8; 16] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+        // SAFETY: `IDX` has 16 bytes.
+        let idx = unsafe { vld1q_u8(IDX.as_ptr()) };
+        let p = s.as_mut_ptr();
+        let (mut lo, mut hi) = (0, s.len());
+        // Peel 16B pairs to 64B-align `p.add(lo)` when `p` is 16B-aligned (e.g. BYTES_DATA = cell + 16).
+        if (p.addr() & 15) == 0 {
+            while lo + 32 <= hi && (p.addr().wrapping_add(lo) & 63) != 0 {
+                // SAFETY: `[lo, lo+16)` and `[hi-16, hi)` are disjoint and inside `s`.
+                unsafe {
+                    let a = vld1q_u8(p.add(lo));
+                    let b = vld1q_u8(p.add(hi - 16));
+                    vst1q_u8(p.add(lo), vqtbl1q_u8(b, idx));
+                    vst1q_u8(p.add(hi - 16), vqtbl1q_u8(a, idx));
+                }
+                lo += 16;
+                hi -= 16;
+            }
+        }
+        while lo + 128 <= hi {
+            // SAFETY: `[lo, lo+64)` and `[hi-64, hi)` are disjoint and inside `s`.
+            unsafe {
+                let fp = p.add(lo);
+                let bp = p.add(hi - 64);
+                let a0 = vld1q_u8(fp);
+                let a1 = vld1q_u8(fp.add(16));
+                let a2_lo = fp.add(32).cast::<u64>().read_unaligned();
+                let a2_hi = fp.add(40).cast::<u64>().read_unaligned();
+                let a3_lo = fp.add(48).cast::<u64>().read_unaligned();
+                let a3_hi = fp.add(56).cast::<u64>().read_unaligned();
+                let b3_hi = bp.cast::<u64>().read_unaligned();
+                let b3_lo = bp.add(8).cast::<u64>().read_unaligned();
+                let b2_hi = bp.add(16).cast::<u64>().read_unaligned();
+                let b2_lo = bp.add(24).cast::<u64>().read_unaligned();
+                let b1 = vld1q_u8(bp.add(32));
+                let b0 = vld1q_u8(bp.add(48));
+                vst1q_u8(fp, vqtbl1q_u8(b0, idx));
+                vst1q_u8(fp.add(16), vqtbl1q_u8(b1, idx));
+                fp.add(32).cast::<u64>().write_unaligned(b2_lo.swap_bytes());
+                fp.add(40).cast::<u64>().write_unaligned(b2_hi.swap_bytes());
+                fp.add(48).cast::<u64>().write_unaligned(b3_lo.swap_bytes());
+                fp.add(56).cast::<u64>().write_unaligned(b3_hi.swap_bytes());
+                bp.cast::<u64>().write_unaligned(a3_hi.swap_bytes());
+                bp.add(8).cast::<u64>().write_unaligned(a3_lo.swap_bytes());
+                bp.add(16).cast::<u64>().write_unaligned(a2_hi.swap_bytes());
+                bp.add(24).cast::<u64>().write_unaligned(a2_lo.swap_bytes());
+                vst1q_u8(bp.add(32), vqtbl1q_u8(a1, idx));
+                vst1q_u8(bp.add(48), vqtbl1q_u8(a0, idx));
+            }
+            lo += 64;
+            hi -= 64;
+        }
+        while lo + 64 <= hi {
+            // SAFETY: `[lo, lo+32)` and `[hi-32, hi)` are disjoint and inside `s`.
+            unsafe {
+                let fp = p.add(lo);
+                let bp = p.add(hi - 32);
+                let a0 = vld1q_u8(fp);
+                let a1 = vld1q_u8(fp.add(16));
+                let b1 = vld1q_u8(bp);
+                let b0 = vld1q_u8(bp.add(16));
+                vst1q_u8(fp, vqtbl1q_u8(b0, idx));
+                vst1q_u8(fp.add(16), rev_u8_ext(b1));
+                vst1q_u8(bp, rev_u8_ext(a1));
+                vst1q_u8(bp.add(16), vqtbl1q_u8(a0, idx));
+            }
+            lo += 32;
+            hi -= 32;
+        }
+        if lo + 32 <= hi {
+            // SAFETY: `[lo, lo+16)` and `[hi-16, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a = vld1q_u8(p.add(lo));
+                let b = vld1q_u8(p.add(hi - 16));
+                vst1q_u8(p.add(lo), vqtbl1q_u8(b, idx));
+                vst1q_u8(p.add(hi - 16), rev_u8_ext(a));
+            }
+            lo += 16;
+            hi -= 16;
+        }
+        s[lo..hi].reverse();
+    }
+
+    /// NEON in-place `u16` reverse using 2/cycle `vrev64q_u16` + `vextq_u16` (64 bytes/iter).
+    ///
+    /// # Safety
+    /// NEON is enabled.
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn reverse_u16_neon(s: &mut [u16]) {
+        let p = s.as_mut_ptr();
+        let (mut lo, mut hi) = (0, s.len());
+        while lo + 32 <= hi {
+            // SAFETY: `[lo, lo+16)` and `[hi-16, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a0 = vld1q_u16(p.add(lo));
+                let a1 = vld1q_u16(p.add(lo + 8));
+                let b1 = vld1q_u16(p.add(hi - 16));
+                let b0 = vld1q_u16(p.add(hi - 8));
+                let rb0 = vrev64q_u16(b0);
+                let rb1 = vrev64q_u16(b1);
+                let ra0 = vrev64q_u16(a0);
+                let ra1 = vrev64q_u16(a1);
+                vst1q_u16(p.add(lo), vextq_u16::<4>(rb0, rb0));
+                vst1q_u16(p.add(lo + 8), vextq_u16::<4>(rb1, rb1));
+                vst1q_u16(p.add(hi - 16), vextq_u16::<4>(ra1, ra1));
+                vst1q_u16(p.add(hi - 8), vextq_u16::<4>(ra0, ra0));
+            }
+            lo += 16;
+            hi -= 16;
+        }
+        if lo + 16 <= hi {
+            // SAFETY: `[lo, lo+8)` and `[hi-8, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a = vld1q_u16(p.add(lo));
+                let b = vld1q_u16(p.add(hi - 8));
+                let rb = vrev64q_u16(b);
+                let ra = vrev64q_u16(a);
+                vst1q_u16(p.add(lo), vextq_u16::<4>(rb, rb));
+                vst1q_u16(p.add(hi - 8), vextq_u16::<4>(ra, ra));
+            }
+            lo += 8;
+            hi -= 8;
+        }
+        s[lo..hi].reverse();
+    }
+
+    /// NEON in-place `u32` reverse using 2/cycle `vrev64q_u32` + `vextq_u32` (64 bytes/iter).
+    ///
+    /// # Safety
+    /// NEON is enabled.
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn reverse_u32_neon(s: &mut [u32]) {
+        let p = s.as_mut_ptr();
+        let (mut lo, mut hi) = (0, s.len());
+        while lo + 16 <= hi {
+            // SAFETY: `[lo, lo+8)` and `[hi-8, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a0 = vld1q_u32(p.add(lo));
+                let a1 = vld1q_u32(p.add(lo + 4));
+                let b1 = vld1q_u32(p.add(hi - 8));
+                let b0 = vld1q_u32(p.add(hi - 4));
+                let rb0 = vrev64q_u32(b0);
+                let rb1 = vrev64q_u32(b1);
+                let ra0 = vrev64q_u32(a0);
+                let ra1 = vrev64q_u32(a1);
+                vst1q_u32(p.add(lo), vextq_u32::<2>(rb0, rb0));
+                vst1q_u32(p.add(lo + 4), vextq_u32::<2>(rb1, rb1));
+                vst1q_u32(p.add(hi - 8), vextq_u32::<2>(ra1, ra1));
+                vst1q_u32(p.add(hi - 4), vextq_u32::<2>(ra0, ra0));
+            }
+            lo += 8;
+            hi -= 8;
+        }
+        if lo + 8 <= hi {
+            // SAFETY: `[lo, lo+4)` and `[hi-4, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a = vld1q_u32(p.add(lo));
+                let b = vld1q_u32(p.add(hi - 4));
+                let rb = vrev64q_u32(b);
+                let ra = vrev64q_u32(a);
+                vst1q_u32(p.add(lo), vextq_u32::<2>(rb, rb));
+                vst1q_u32(p.add(hi - 4), vextq_u32::<2>(ra, ra));
+            }
+            lo += 4;
+            hi -= 4;
+        }
+        s[lo..hi].reverse();
+    }
+
+    /// NEON in-place `u64` reverse using `vextq_u64::<1>` (8 elems / 64B per iter).
+    ///
+    /// # Safety
+    /// NEON is enabled.
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn reverse_u64_neon(s: &mut [u64]) {
+        let p = s.as_mut_ptr();
+        let (mut lo, mut hi) = (0, s.len());
+        while lo + 8 <= hi {
+            // SAFETY: `[lo, lo+4)` and `[hi-4, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a0 = vld1q_u64(p.add(lo));
+                let a1 = vld1q_u64(p.add(lo + 2));
+                let b1 = vld1q_u64(p.add(hi - 4));
+                let b0 = vld1q_u64(p.add(hi - 2));
+                vst1q_u64(p.add(lo), vextq_u64::<1>(b0, b0));
+                vst1q_u64(p.add(lo + 2), vextq_u64::<1>(b1, b1));
+                vst1q_u64(p.add(hi - 4), vextq_u64::<1>(a1, a1));
+                vst1q_u64(p.add(hi - 2), vextq_u64::<1>(a0, a0));
+            }
+            lo += 4;
+            hi -= 4;
+        }
+        if lo + 4 <= hi {
+            // SAFETY: `[lo, lo+2)` and `[hi-2, hi)` are disjoint and inside `s`.
+            unsafe {
+                let a = vld1q_u64(p.add(lo));
+                let b = vld1q_u64(p.add(hi - 2));
+                vst1q_u64(p.add(lo), vextq_u64::<1>(b, b));
+                vst1q_u64(p.add(hi - 2), vextq_u64::<1>(a, a));
+            }
+            lo += 2;
+            hi -= 2;
+        }
+        s[lo..hi].reverse();
     }
 }
 
@@ -1118,6 +2795,306 @@ mod tests {
             sort_bytes(&mut a, 0x80);
             b.sort_by_key(|&x| x as i8);
             assert_eq!(a, b);
+        }
+    }
+
+    /// `Element::from_i32` matches `ab::number_to_raw(t, f64::from(x))` for every Number element
+    /// type across boundary i32 values.
+    #[test]
+    fn from_i32_matches_number_to_raw() {
+        let xs = [
+            i32::MIN,
+            i32::MIN + 1,
+            -65536,
+            -32769,
+            -32768,
+            -129,
+            -128,
+            -1,
+            0,
+            1,
+            127,
+            128,
+            255,
+            256,
+            32767,
+            32768,
+            65535,
+            65536,
+            16_777_215,
+            16_777_216,
+            16_777_217,
+            i32::MAX - 1,
+            i32::MAX,
+        ];
+        for t in 0..12u8 {
+            for x in xs {
+                let raw = with_type!(t, T => {
+                    let e = <T as Element>::from_i32(x);
+                    let mut b = [0u8; 8];
+                    // SAFETY: `e` is a Copy element of size 1, 2, 4 or 8 bytes.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            (&raw const e).cast::<u8>(),
+                            b.as_mut_ptr(),
+                            size_of::<T>(),
+                        );
+                    }
+                    u64::from_le_bytes(b)
+                }, continue);
+                let size = ab::elem_size(t);
+                let mask = if size == 8 {
+                    u64::MAX
+                } else {
+                    (1 << (8 * size)) - 1
+                };
+                assert_eq!(
+                    raw,
+                    ab::number_to_raw(t, f64::from(x)) & mask,
+                    "type {t}, i32 {x}"
+                );
+            }
+        }
+    }
+
+    /// SIMD reverse across all 4 element widths, lengths, and unaligned sub-slices (both SIMD and
+    /// forced scalar paths).
+    #[test]
+    fn simd_reverse_all_widths_and_lengths() {
+        use crate::string::search::with_path;
+        let lengths: Vec<usize> = (0..=260)
+            .chain([383, 384, 385, 511, 512, 1024, 4096, 4097])
+            .collect();
+        for path in [Path::Scalar, Kernel::detect().path()] {
+            let _ = with_path(path, || {
+                for &n in &lengths {
+                    let mut a: Vec<u8> = (0..n).map(|i| (i * 37 + 11) as u8).collect();
+                    let mut want = a.clone();
+                    want.reverse();
+                    reverse_u8(&mut a);
+                    assert_eq!(a, want, "u8 n={n} path={path:?}");
+
+                    let mut a16: Vec<u16> = (0..n).map(|i| (i * 257 + 13) as u16).collect();
+                    let mut want16 = a16.clone();
+                    want16.reverse();
+                    reverse_u16(&mut a16);
+                    assert_eq!(a16, want16, "u16 n={n} path={path:?}");
+
+                    let mut a32: Vec<u32> = (0..n)
+                        .map(|i| (i as u32).wrapping_mul(2654435761))
+                        .collect();
+                    let mut want32 = a32.clone();
+                    want32.reverse();
+                    reverse_u32(&mut a32);
+                    assert_eq!(a32, want32, "u32 n={n} path={path:?}");
+
+                    let mut a64: Vec<u64> = (0..n)
+                        .map(|i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                        .collect();
+                    let mut want64 = a64.clone();
+                    want64.reverse();
+                    reverse_u64(&mut a64);
+                    assert_eq!(a64, want64, "u64 n={n} path={path:?}");
+                }
+                // Unaligned slice offsets.
+                let mut buf: Vec<u8> = (0..260).map(|i| i as u8).collect();
+                for off in 1..16 {
+                    let mut sub = buf[off..off + 193].to_vec();
+                    let mut want = sub.clone();
+                    want.reverse();
+                    reverse_u8(&mut buf[off..off + 193]);
+                    assert_eq!(&buf[off..off + 193], &want[..], "unaligned off={off}");
+                    buf[off..off + 193].copy_from_slice(&sub);
+                    sub.clear();
+                }
+            });
+        }
+    }
+
+    /// SIMD copy and fill across all widths, lengths, and disjoint/overlapping ranges.
+    #[test]
+    fn simd_copy_and_fill_all_widths_and_lengths() {
+        use crate::string::search::with_path;
+        let sizes = [
+            0usize, 1, 7, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 132, 160, 255, 256, 257, 512,
+            2048, 4096, 4100,
+        ];
+        for path in [Path::Scalar, Kernel::detect().path()] {
+            let _ = with_path(path, || {
+                for &n in &sizes {
+                    let src: Vec<u8> = (0..n).map(|i| (i * 73 + 5) as u8).collect();
+                    let mut dst = vec![0xAAu8; n + 16];
+                    if n > 0 {
+                        // SAFETY: disjoint slices, dst[3..3+n] is in bounds.
+                        unsafe { copy_bytes_fast(src.as_ptr(), dst.as_mut_ptr().add(3), n) };
+                    }
+                    assert_eq!(&dst[..3], &[0xAA; 3]);
+                    assert_eq!(&dst[3..3 + n], &src[..], "copy n={n} path={path:?}");
+                    assert_eq!(&dst[3 + n..], &vec![0xAA; 13][..]);
+                }
+                // Exercise every qword/byte relative alignment pair (covering AVX-512 VALIGNQ K=1..7).
+                let src_big: Vec<u8> = (0..5000).map(|i| (i * 131 + 17) as u8).collect();
+                let mut dst_big = vec![0x55u8; 5000];
+                for &so in &[0usize, 1, 8, 16, 24, 32, 40, 48, 56, 63] {
+                    for &doff in &[0usize, 1, 8, 16, 24, 32, 40, 48, 56, 63] {
+                        for &n in &[128usize, 256, 384, 512, 768, 4096] {
+                            dst_big[doff..doff + n].fill(0x55);
+                            // SAFETY: disjoint slices, offsets + n < 5000.
+                            unsafe {
+                                copy_bytes_fast(
+                                    src_big.as_ptr().add(so),
+                                    dst_big.as_mut_ptr().add(doff),
+                                    n,
+                                );
+                            }
+                            assert_eq!(
+                                &dst_big[doff..doff + n],
+                                &src_big[so..so + n],
+                                "aligned copy so={so} doff={doff} n={n} path={path:?}"
+                            );
+                        }
+                    }
+                }
+                // Fill across 1B, 2B, 4B, 8B element types (rows 1, 4, 6, 8).
+                for &(t, raw) in &[
+                    (1u8, 0x5Au64),
+                    (4u8, 0x1234u64),
+                    (6u8, 0xDEAD_BEEFu64),
+                    (8u8, 0x0123_4567_89AB_CDEFu64),
+                ] {
+                    let esz = ab::elem_size(t);
+                    for &elems in &[1usize, 7, 16, 31, 32, 33, 64, 65, 128, 129, 256, 1024, 4096] {
+                        let words = (elems * esz).div_ceil(8);
+                        let mut backing = vec![0u64; words];
+                        let buf_ptr = backing.as_mut_ptr().cast::<u8>();
+                        let s = Span {
+                            at: buf_ptr,
+                            len: elems,
+                            t,
+                        };
+                        // SAFETY: `backing` is 8-byte aligned and holds >= `elems * esz` bytes.
+                        unsafe { fill_span_fast(s, raw) };
+                        // SAFETY: `backing` holds at least `elems * esz` initialized bytes.
+                        let buf = unsafe { core::slice::from_raw_parts(buf_ptr, elems * esz) };
+                        let pat = raw.to_le_bytes();
+                        for i in 0..elems {
+                            assert_eq!(
+                                &buf[i * esz..(i + 1) * esz],
+                                &pat[..esz],
+                                "fill t={t} elems={elems} at {i} path={path:?}"
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// LSD radix sort for `u16`/`i16` and `u32`/`i32` across sizes (including stack/heap and
+    /// `u16::MAX` count boundaries) and value distributions.
+    #[test]
+    fn radix_sort_matches_std_sort() {
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let sizes: &[usize] = if cfg!(miri) {
+            &[0, 1, 2, 64, 128, 256]
+        } else {
+            &[
+                0, 1, 2, 31, 32, 33, 63, 64, 65, 127, 128, 129, 256, 511, 512, 513, 1024, 2500,
+                65535, 65536,
+            ]
+        };
+        for &n in sizes {
+            // u32 / i32 full-range random
+            let base32: Vec<u32> = (0..n).map(|_| next() as u32).collect();
+            let (mut a, mut b) = (base32.clone(), base32.clone());
+            sort_u32::<false>(&mut a);
+            b.sort_unstable();
+            assert_eq!(a, b, "u32 random n={n}");
+
+            let (mut a, mut b) = (base32.clone(), base32.clone());
+            sort_u32::<true>(&mut a);
+            b.sort_unstable_by_key(|&x| x as i32);
+            assert_eq!(a, b, "i32 random n={n}");
+
+            // u16 / i16 full-range random
+            let base16: Vec<u16> = (0..n).map(|_| next() as u16).collect();
+            let (mut a, mut b) = (base16.clone(), base16.clone());
+            sort_u16::<false>(&mut a);
+            b.sort_unstable();
+            assert_eq!(a, b, "u16 random n={n}");
+
+            let (mut a, mut b) = (base16.clone(), base16.clone());
+            sort_u16::<true>(&mut a);
+            b.sort_unstable_by_key(|&x| x as i16);
+            assert_eq!(a, b, "i16 random n={n}");
+        }
+        // Edge distributions at n = 256 and n = 600: constant, sorted, reverse, 1-byte/2-byte/3-byte
+        // ranges, and signed extremes (i32::MIN, -1, 0, 1, i32::MAX).
+        for n in [256usize, 600] {
+            let dists: Vec<Vec<u32>> = vec![
+                vec![42; n],
+                (0..n as u32).collect(),
+                (0..n as u32).rev().collect(),
+                (0..n).map(|i| (i * 7 % 200) as u32).collect(),
+                // Narrow signed range straddling 0 (`-128..=127`) and near `i32::MIN` / `i32::MAX`.
+                (0..n)
+                    .map(|i| (((i * 73 + 19) & 255) as i32 - 128) as u32)
+                    .collect(),
+                (0..n)
+                    .map(|i| i32::MIN.wrapping_add(((i * 73) % 200) as i32) as u32)
+                    .collect(),
+                (0..n)
+                    .map(|i| i32::MAX.wrapping_sub(((i * 73) % 200) as i32) as u32)
+                    .collect(),
+                // 16-bit signed range straddling 0 (`-20000..=20000`).
+                (0..n)
+                    .map(|i| (((i * 131) % 40001) as i32 - 20000) as u32)
+                    .collect(),
+                (0..n).map(|i| ((i * 131) & 0xFFFF) as u32).collect(),
+                (0..n).map(|i| ((i * 9973) & 0xFF_FFFF) as u32).collect(),
+                (0..n)
+                    .map(|i| match i % 6 {
+                        0 => i32::MIN as u32,
+                        1 => (-1i32) as u32,
+                        2 => 0,
+                        3 => 1,
+                        4 => i32::MAX as u32,
+                        _ => ((i as i32) - (n as i32 / 2)) as u32,
+                    })
+                    .collect(),
+            ];
+            for (di, d) in dists.iter().enumerate() {
+                let (mut a, mut b) = (d.clone(), d.clone());
+                sort_u32::<false>(&mut a);
+                b.sort_unstable();
+                assert_eq!(a, b, "u32 dist={di} n={n}");
+                let (mut a, mut b) = (d.clone(), d.clone());
+                sort_u32::<true>(&mut a);
+                b.sort_unstable_by_key(|&x| x as i32);
+                assert_eq!(a, b, "i32 dist={di} n={n}");
+            }
+        }
+        // Above `MAX_RADIX_HEAP`, both 16-bit and 32-bit radix paths fall back to allocation-free
+        // in-place sorting.
+        if !cfg!(miri) {
+            let big_n = MAX_RADIX_HEAP + 7;
+            let mut a32: Vec<u32> = (0..big_n).map(|_| next() as u32).collect();
+            let mut b32 = a32.clone();
+            sort_u32::<true>(&mut a32);
+            b32.sort_unstable_by_key(|&x| x as i32);
+            assert_eq!(a32, b32, "i32 above MAX_RADIX_HEAP");
+
+            let mut a16: Vec<u16> = (0..big_n).map(|_| next() as u16).collect();
+            let mut b16 = a16.clone();
+            sort_u16::<false>(&mut a16);
+            b16.sort_unstable();
+            assert_eq!(a16, b16, "u16 above MAX_RADIX_HEAP");
         }
     }
 }

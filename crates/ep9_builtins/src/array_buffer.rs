@@ -212,7 +212,19 @@ pub const MODULE: BuiltinModule = BuiltinModule {
 
 /// ToIndex (§7.1.22): an integer in [0, 2^53 - 1], else a RangeError with the text `what`, with the
 /// value in place of "{}".
+#[inline]
 pub(crate) fn to_index<'s>(cx: &mut Cx<'s>, v: Local<'s>, what: &str) -> JsResult<u64> {
+    if let Some(n) = v.as_int32()
+        && n >= 0
+    {
+        return Ok(n as u64);
+    }
+    to_index_slow(cx, v, what)
+}
+
+#[cold]
+#[inline(never)]
+fn to_index_slow<'s>(cx: &mut Cx<'s>, v: Local<'s>, what: &str) -> JsResult<u64> {
     // 1. Let integer be ? ToIntegerOrInfinity(value).
     let integer = cx.to_integer_or_infinity(v)?;
     // 2. If integer is not in the inclusive interval from 0 to 2^53 - 1, throw a RangeError.
@@ -364,6 +376,19 @@ fn array_buffer_ctor<'s>(
     args: Args<'s>,
     new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // Fast path: `new ArrayBuffer(n)` with non-negative int32 `n`, no options, and intrinsic
+    // `%ArrayBuffer%` (whose `prototype` property is non-writable and non-configurable).
+    if args.len() <= 1
+        && cx.is_intrinsic(new_target, IntrinsicId::ArrayBuffer)
+        && let Some(n) = if args.is_empty() {
+            Some(0i32)
+        } else {
+            args.get(0).as_int32().filter(|&n| n >= 0)
+        }
+    {
+        let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
+        return Ok(cx.allocate_array_buffer(proto, n as u64, None)?.value());
+    }
     // 1. If NewTarget is undefined, throw a TypeError exception.
     let Some(nt) = new_target.as_object() else {
         return Err(requires_new(cx, "ArrayBuffer"));
@@ -628,6 +653,21 @@ fn shared_array_buffer_ctor<'s>(
     args: Args<'s>,
     new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // Fast path: `new SharedArrayBuffer(n)` with non-negative int32 `n`, no options, and
+    // intrinsic `%SharedArrayBuffer%` (whose `prototype` is non-writable and non-configurable).
+    if args.len() <= 1
+        && cx.is_intrinsic(new_target, IntrinsicId::SharedArrayBuffer)
+        && let Some(n) = if args.is_empty() {
+            Some(0i32)
+        } else {
+            args.get(0).as_int32().filter(|&n| n >= 0)
+        }
+    {
+        let proto = cx.intrinsic(IntrinsicId::SharedArrayBufferPrototype);
+        return Ok(cx
+            .allocate_shared_array_buffer(proto, n as u64, None)?
+            .value());
+    }
     // 1. If NewTarget is undefined, throw a TypeError exception.
     let Some(nt) = new_target.as_object() else {
         return Err(requires_new(cx, "SharedArrayBuffer"));
