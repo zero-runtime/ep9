@@ -41,6 +41,7 @@
 //!
 //! A program can write each byte of the state (`decoder.lastChar[0] = 1`), so no place in it is trusted.
 
+use ep9_platform::simd_codec;
 use ep9_vm::{Args, Cx, HostForm, HostTable, JsObject, JsResult, Local, PropAttrs};
 
 use super::buffer::check::{self, old_kind};
@@ -327,32 +328,46 @@ fn write_chunk<'s>(
     if chunk.is_string() {
         return Ok(chunk);
     }
-    if !process::is_view(cx, chunk) {
+    let is_uint8 = cx.typed_array_element(chunk) == Some(UINT8);
+    if is_uint8 && let Some(res) = fast_utf8_write(cx, lib, this, chunk)? {
+        return Ok(res);
+    }
+    if !is_uint8 && !process::is_view(cx, chunk) {
         let kinds = ["Buffer", "TypedArray", "DataView"];
         return Err(check::invalid_type(cx, "buf", &kinds, chunk));
     }
-    if let Some(text) = plain_text(cx, lib, this, chunk)? {
-        return Ok(text);
-    }
     let state = match quiet_state(cx, this, lib.record) {
-        Some(state) => state,
+        Some(state) => DecoderState::read_uint8(cx, state)?,
         None => {
             // `if (!this[kNativeDecoder])`, then `decode(this[kNativeDecoder], buf)`
             let state = lib.state(cx, this)?;
             if !cx.to_boolean(state) {
                 return Err(invalid_this(cx));
             }
-            lib.state(cx, this)?
+            let state = lib.state(cx, this)?;
+            DecoderState::read(cx, state)?
         }
     };
-    match DecoderState::read(cx, state)? {
-        Some(state) => decode(cx, state, chunk),
-        None => Err(invalid_this(cx)),
-    }
+    let Some(state) = state else {
+        return Err(invalid_this(cx));
+    };
+    // Capture input bounds only after the last `this[kNativeDecoder]` getter has returned,
+    // since a getter may resize or detach `chunk`'s backing ArrayBuffer.
+    let span = if is_uint8 {
+        match ViewBytes::of_uint8(cx, chunk)? {
+            Some(span) => span,
+            None => ViewBytes::of(cx, chunk)?,
+        }
+    } else {
+        ViewBytes::of(cx, chunk)?
+    };
+    decode(cx, lib, state, span)
 }
 
-/// The text of a small ASCII chunk for a utf8 decoder with no open character: the state stays as it is.
-fn plain_text<'s>(
+/// Fast path for a quiet UTF-8 `StringDecoder` given a small (`<= SMALL`) Uint8Array chunk:
+/// reads/writes only the needed state bytes directly via `typed_element`/`typed_put` and uses
+/// right-sized stack buffers (8B / 64B / 512B) with zero heap allocation or `string_concat`.
+fn fast_utf8_write<'s>(
     cx: &mut Cx<'s>,
     lib: Lib<'s>,
     this: Local<'s>,
@@ -361,21 +376,211 @@ fn plain_text<'s>(
     let Some(state) = quiet_state(cx, this, lib.record) else {
         return Ok(None);
     };
-    let is = |i: usize, n| cx.typed_element(state, i as u64).as_int32() == Some(n);
-    if !is(NUMBER, UTF8) || !is(MISSING, 0) {
+    // `NUMBER == 6`: a valid int32 proves `state` is non-detached with length >= 7.
+    if cx.typed_element(state, NUMBER as u64).as_int32() != Some(UTF8) {
         return Ok(None);
     }
-    let Some(span) = ViewBytes::of_uint8(cx, chunk)?.filter(|s| (1..=SMALL).contains(&s.room()))
-    else {
+    let len = cx.typed_array_length(chunk)?.unwrap_or(0);
+    if len == 0 {
+        return Ok(Some(lib.slot(cx, NOTHING)?));
+    }
+    if len > SMALL as u64 {
         return Ok(None);
+    }
+    let len = len as usize;
+    if len <= 8 {
+        let mut tiny = [0u8; 8];
+        for (k, dst) in tiny.iter_mut().take(len).enumerate() {
+            *dst = cx.typed_element(chunk, k as u64).as_int32().unwrap_or(0) as u8;
+        }
+        return fast_utf8_bytes(cx, lib, state, tiny.get(..len).unwrap_or_default()).map(Some);
+    }
+    let buffer = cx.typed_array_buffer(chunk)?;
+    let offset = cx.typed_array_byte_offset(chunk)?;
+    if !cx.is_shared_array_buffer(buffer) {
+        if len <= 64 {
+            let mut mid = [0u8; 64];
+            if cx.typed_element(state, MISSING as u64).as_int32() == Some(0) {
+                let ascii = cx.fill_buffer_bytes(buffer, offset, len as u64, |src| {
+                    let dst = mid.get_mut(..len).unwrap_or_default();
+                    let n = simd_codec::copy_if_ascii(src, dst);
+                    if n == len {
+                        true
+                    } else {
+                        if let (Some(rem_src), Some(rem_dst)) = (src.get(n..), dst.get_mut(n..)) {
+                            rem_dst.copy_from_slice(rem_src);
+                        }
+                        false
+                    }
+                })?;
+                let bytes = mid.get(..len).unwrap_or_default();
+                if ascii {
+                    return Ok(Some(cx.new_string_latin1(bytes)?.into()));
+                }
+                return fast_utf8_open_and_decode(cx, lib, state, bytes).map(Some);
+            }
+            cx.fill_buffer_bytes(buffer, offset, len as u64, |src| {
+                if let Some(dst) = mid.get_mut(..len) {
+                    dst.copy_from_slice(src);
+                }
+            })?;
+            return fast_utf8_bytes(cx, lib, state, mid.get(..len).unwrap_or_default()).map(Some);
+        }
+        let mut buf = [0u8; SMALL];
+        cx.fill_buffer_bytes(buffer, offset, len as u64, |src| {
+            if let Some(dst) = buf.get_mut(..len) {
+                dst.copy_from_slice(src);
+            }
+        })?;
+        return fast_utf8_bytes(cx, lib, state, buf.get(..len).unwrap_or_default()).map(Some);
+    }
+    let mut shared: Vec<u8> = Vec::with_capacity(len);
+    cx.read_buffer_bytes(buffer, offset, len as u64, &mut shared)?;
+    fast_utf8_bytes(cx, lib, state, &shared).map(Some)
+}
+
+/// Handles a non-ASCII UTF-8 chunk (`1..=SMALL`) when `state[MISSING] == 0`.
+fn fast_utf8_open_and_decode<'s>(
+    cx: &mut Cx<'s>,
+    lib: Lib<'s>,
+    state: Local<'s>,
+    bytes: &[u8],
+) -> JsResult<Local<'s>> {
+    let (open, misses) = open_at_end(bytes, Enc::Utf8);
+    let end = bytes.len() - open;
+    if open > 0 {
+        let tail = bytes.get(end..).unwrap_or_default();
+        for (k, &b) in tail.iter().enumerate() {
+            cx.typed_put(state, k as u64, Local::int32(i32::from(b)))?;
+        }
+        cx.typed_put(state, MISSING as u64, Local::int32(misses as i32))?;
+        cx.typed_put(state, BUFFERED as u64, Local::int32(open as i32))?;
+    }
+    let body = bytes.get(..end).unwrap_or_default();
+    if body.is_empty() {
+        return lib.slot(cx, NOTHING);
+    }
+    decode_utf8_head_body(cx, &[], body)
+}
+
+/// Decodes `bytes` (`1..=SMALL`) for a UTF-8 `quiet_state` Uint8Array with minimal state I/O.
+fn fast_utf8_bytes<'s>(
+    cx: &mut Cx<'s>,
+    lib: Lib<'s>,
+    state: Local<'s>,
+    bytes: &[u8],
+) -> JsResult<Local<'s>> {
+    let missing_i32 = cx
+        .typed_element(state, MISSING as u64)
+        .as_int32()
+        .unwrap_or(0);
+    if missing_i32 == 0 {
+        if simd_codec::is_ascii(bytes) {
+            return Ok(cx.new_string_latin1(bytes)?.into());
+        }
+        return fast_utf8_open_and_decode(cx, lib, state, bytes);
+    }
+
+    let mut missing = usize::try_from(missing_i32).unwrap_or(0);
+    let next = bytes.iter().take(missing);
+    if let Some(i) = next.copied().position(|b| b & 0xC0 != 0x80) {
+        missing = i;
+    }
+    let part = bytes.get(..missing).unwrap_or(bytes);
+    let at = part.len();
+    missing -= at;
+
+    let mut have = cx
+        .typed_element(state, BUFFERED as u64)
+        .as_int32()
+        .unwrap_or(0) as u8;
+    let mut head_buf = [0u8; 4];
+    let prior = usize::from(have).min(4);
+    for (k, dst) in head_buf.iter_mut().take(prior).enumerate() {
+        *dst = cx.typed_element(state, k as u64).as_int32().unwrap_or(0) as u8;
+    }
+    for &b in part {
+        let idx = usize::from(have);
+        if let Some(slot) = head_buf.get_mut(idx) {
+            *slot = b;
+            cx.typed_put(state, idx as u64, Local::int32(i32::from(b)))?;
+        }
+        have = have.saturating_add(1);
+    }
+    let head_len = if missing == 0 {
+        let n = usize::from(have).min(4);
+        have = 0;
+        n
+    } else {
+        0
     };
-    let mut small = [0u8; SMALL];
-    let bytes = small.get_mut(..span.room()).unwrap_or_default();
-    span.copy_to(cx, bytes)?;
-    if !bytes.is_ascii() {
-        return Ok(None);
+    let rest = bytes.get(at..).unwrap_or_default();
+    let (body_end, new_missing, new_have) = if rest.is_empty() {
+        (at, missing, have)
+    } else {
+        let (open, misses) = open_at_end(rest, Enc::Utf8);
+        let end = bytes.len() - open;
+        if open > 0 {
+            let tail = bytes.get(end..).unwrap_or_default();
+            for (k, &b) in tail.iter().enumerate() {
+                cx.typed_put(state, k as u64, Local::int32(i32::from(b)))?;
+            }
+            (end, misses, open as u8)
+        } else {
+            (end, missing, have)
+        }
+    };
+    cx.typed_put(state, MISSING as u64, Local::int32(new_missing as i32))?;
+    cx.typed_put(state, BUFFERED as u64, Local::int32(i32::from(new_have)))?;
+
+    let head = head_buf.get(..head_len).unwrap_or_default();
+    let body = bytes.get(at..body_end).unwrap_or_default();
+    if head.is_empty() && body.is_empty() {
+        return lib.slot(cx, NOTHING);
     }
-    Ok(Some(cx.new_string_latin1(bytes)?.into()))
+    decode_utf8_head_body(cx, head, body)
+}
+
+/// Decodes UTF-8 `head` (`0..=4` bytes) followed by `body` (`0..=SMALL` bytes) into one JS string
+/// using a right-sized stack UTF-16 buffer (16 / 68 / 516 code units).
+fn decode_utf8_head_body<'s>(cx: &mut Cx<'s>, head: &[u8], body: &[u8]) -> JsResult<Local<'s>> {
+    if head.is_empty() && simd_codec::is_ascii(body) {
+        return Ok(cx.new_string_latin1(body)?.into());
+    }
+    let total = head.len() + body.len();
+    if total <= 16 {
+        let mut out = [0u16; 16];
+        let n = decode_two_utf8(head, body, &mut out);
+        return Ok(cx
+            .new_string_utf16(out.get(..n).unwrap_or_default())?
+            .into());
+    }
+    if total <= 68 {
+        let mut out = [0u16; 68];
+        let n = decode_two_utf8(head, body, &mut out);
+        return Ok(cx
+            .new_string_utf16(out.get(..n).unwrap_or_default())?
+            .into());
+    }
+    let mut out = [0u16; SMALL + 4];
+    let n = decode_two_utf8(head, body, &mut out);
+    Ok(cx
+        .new_string_utf16(out.get(..n).unwrap_or_default())?
+        .into())
+}
+
+#[inline]
+fn decode_two_utf8(head: &[u8], body: &[u8], out: &mut [u16]) -> usize {
+    let mut n = 0;
+    if !head.is_empty() {
+        n = simd_codec::utf8_to_utf16_lossy_slice(head, out);
+    }
+    if !body.is_empty()
+        && let Some(rest) = out.get_mut(n..)
+    {
+        n += simd_codec::utf8_to_utf16_lossy_slice(body, rest);
+    }
+    n
 }
 
 /// `ERR_INVALID_THIS`: also for a state that is no view of 7 bytes, with which node ends the process.
@@ -549,6 +754,20 @@ struct DecoderState<'s> {
 }
 
 impl<'s> DecoderState<'s> {
+    /// The state in `v` when `v` is already known to be a Uint8Array.
+    fn read_uint8(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<DecoderState<'s>>> {
+        let Some(at) = ViewBytes::of_uint8(cx, v)? else {
+            return Ok(None);
+        };
+        let at = at.part(0, SIZE as u64);
+        if at.room() < SIZE {
+            return Ok(None);
+        }
+        let mut now = [0u8; SIZE];
+        at.copy_to(cx, &mut now)?;
+        Ok(Some(DecoderState { at, now, old: now }))
+    }
+
     /// The state in the value `v`; `None` if it is no view of 7 bytes.
     fn read(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<DecoderState<'s>>> {
         if !process::is_view(cx, v) {
@@ -691,14 +910,18 @@ const SMALL: usize = 512;
 
 fn decode<'s>(
     cx: &mut Cx<'s>,
+    lib: Lib<'s>,
     mut state: DecoderState<'s>,
-    chunk: Local<'s>,
+    span: ViewBytes<'s>,
 ) -> JsResult<Local<'s>> {
-    let span = ViewBytes::of(cx, chunk)?;
     let enc = state.enc();
-    if span.room() > SMALL {
+    let room = span.room();
+    if room == 0 {
+        return lib.slot(cx, NOTHING);
+    }
+    if room > SMALL {
         span.check_text(cx, enc)?;
-        let mut bytes = span.read(cx)?;
+        let mut bytes: Vec<u8> = span.read(cx)?;
         let (head, n, body) = state.step(&bytes);
         state.write_back(cx)?;
         bytes.truncate(body.end);
@@ -709,15 +932,23 @@ fn decode<'s>(
         return joined(cx, head.get(..n).unwrap_or(&head), body, enc);
     }
     let mut small = [0u8; SMALL];
-    let bytes = small.get_mut(..span.room()).unwrap_or_default();
+    let bytes = small.get_mut(..room).unwrap_or_default();
     span.copy_to(cx, bytes)?;
-    if bytes.is_empty() {
-        return Ok(cx.new_string("")?.into());
-    }
     let (head, n, body) = state.step(bytes);
     state.write_back(cx)?;
-    let body = small_text(cx, bytes.get(body).unwrap_or_default(), enc)?;
-    joined(cx, head.get(..n).unwrap_or(&head), body, enc)
+    let head = head.get(..n).unwrap_or_default();
+    let body = bytes.get(body).unwrap_or_default();
+    if head.is_empty() && body.is_empty() {
+        return lib.slot(cx, NOTHING);
+    }
+    if enc == Enc::Utf8 {
+        return decode_utf8_head_body(cx, head, body);
+    }
+    if enc == Enc::Latin1 && head.is_empty() {
+        return Ok(cx.new_string_latin1(body)?.into());
+    }
+    let body = small_text(cx, body, enc)?;
+    joined(cx, head, body, enc)
 }
 
 /// The text of `head`, then `body`.
@@ -734,8 +965,144 @@ fn joined<'s>(cx: &mut Cx<'s>, head: &[u8], body: Local<'s>, enc: Enc) -> JsResu
 
 /// The text of a few bytes.
 fn small_text<'s>(cx: &mut Cx<'s>, bytes: &[u8], enc: Enc) -> JsResult<Local<'s>> {
-    if enc == Enc::Latin1 || enc == Enc::Utf8 && bytes.is_ascii() {
+    if enc == Enc::Latin1 || enc == Enc::Utf8 && simd_codec::is_ascii(bytes) {
         return Ok(cx.new_string_latin1(bytes)?.into());
     }
+    if enc == Enc::Utf8 && bytes.len() <= 8 {
+        let mut out_u16 = [0u16; 8];
+        let n = simd_codec::utf8_to_utf16_lossy_slice(bytes, &mut out_u16);
+        return Ok(cx
+            .new_string_utf16(out_u16.get(..n).unwrap_or_default())?
+            .into());
+    }
     bytes_text(cx, bytes.to_vec(), enc)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use crate::{Entry, EntryKind, RuntimeOptions, Stdio};
+
+    /// A `[kNativeDecoder]` getter that grows, shrinks, makes OOB, or detaches the input view's
+    /// backing ArrayBuffer must be observed before `write()` captures input bounds (matching Node).
+    #[test]
+    fn state_getter_mutates_chunk_buffer() {
+        const CODE: &str = r#"
+const { StringDecoder } = process.getBuiltinModule('node:string_decoder');
+const sym = (d) => Object.getOwnPropertySymbols(d)[0];
+
+// 1. Grow resizable ArrayBuffer on second getter read.
+{
+  const d = new StringDecoder('utf8');
+  const k = sym(d), real = d[k];
+  const ab = new ArrayBuffer(3, { maxByteLength: 8 });
+  const u = new Uint8Array(ab);
+  u.set([97, 98, 99]);
+  let calls = 0;
+  Object.defineProperty(d, k, {
+    get() {
+      calls++;
+      if (calls === 2) { ab.resize(4); u[3] = 88; }
+      return real;
+    },
+    configurable: true,
+  });
+  console.log('grow', JSON.stringify(d.write(u)), calls);
+}
+
+// 2. Shrink length-tracking Uint8Array on second getter read.
+{
+  const d = new StringDecoder('utf8');
+  const k = sym(d), real = d[k];
+  const ab = new ArrayBuffer(4, { maxByteLength: 8 });
+  const u = new Uint8Array(ab);
+  u.set([97, 98, 99, 100]);
+  let calls = 0;
+  Object.defineProperty(d, k, {
+    get() {
+      calls++;
+      if (calls === 2) ab.resize(2);
+      return real;
+    },
+    configurable: true,
+  });
+  console.log('shrink', JSON.stringify(d.write(u)), calls);
+}
+
+// 3. Shrink fixed-length Uint8Array out-of-bounds on second getter read.
+{
+  const d = new StringDecoder('utf8');
+  const k = sym(d), real = d[k];
+  const ab = new ArrayBuffer(4, { maxByteLength: 8 });
+  const u = new Uint8Array(ab, 0, 4);
+  u.set([97, 98, 99, 100]);
+  let calls = 0;
+  Object.defineProperty(d, k, {
+    get() {
+      calls++;
+      if (calls === 2) ab.resize(2);
+      return real;
+    },
+    configurable: true,
+  });
+  console.log('oob', JSON.stringify(d.write(u)), calls);
+}
+
+// 4. Detach backing ArrayBuffer on second getter read.
+{
+  const d = new StringDecoder('utf8');
+  const k = sym(d), real = d[k];
+  const ab = new ArrayBuffer(4);
+  const u = new Uint8Array(ab);
+  u.set([97, 98, 99, 100]);
+  let calls = 0;
+  Object.defineProperty(d, k, {
+    get() {
+      calls++;
+      if (calls === 2) ab.transfer();
+      return real;
+    },
+    configurable: true,
+  });
+  console.log('detach', JSON.stringify(d.write(u)), calls);
+}
+
+// 5. Non-view input throws ERR_INVALID_ARG_TYPE before touching getter.
+{
+  const d = new StringDecoder('utf8');
+  const k = sym(d);
+  let calls = 0;
+  Object.defineProperty(d, k, {
+    get() { calls++; return null; },
+    configurable: true,
+  });
+  let code = '';
+  try { d.write(123); } catch (e) { code = e.code; }
+  console.log('nonview', code, calls);
+}
+"#;
+        let out = Arc::<Mutex<Vec<u8>>>::default();
+        let options = RuntimeOptions {
+            entry: Entry::Eval {
+                code: CODE.into(),
+                kind: EntryKind::Script,
+            },
+            stdio: Stdio::Capture(Arc::clone(&out)),
+            ..RuntimeOptions::default()
+        };
+        let status = crate::run(options);
+        let text = out
+            .lock()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let want = "\
+grow \"abcX\" 2
+shrink \"ab\" 2
+oob \"\" 2
+detach \"\" 2
+nonview ERR_INVALID_ARG_TYPE 0
+";
+        assert_eq!((status, text), (0, want.to_string()));
+    }
 }
