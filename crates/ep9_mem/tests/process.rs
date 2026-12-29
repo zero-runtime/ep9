@@ -5,7 +5,7 @@
 use std::alloc::{Allocator, GlobalAlloc, Layout};
 
 use ep9_mem::{
-    AVec, Arena, BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks, Kept, Limits, Room, Source, Stats,
+    AVec, Arena, BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks, Kept, Limits, Pages, Room, Source, Stats,
     limits, set_limits, stats, trim, trim_bytes, trim_unused,
 };
 
@@ -48,6 +48,7 @@ fn the_process() {
     flags_of_linux();
     kept_and_max_bytes();
     kept_with_source_host();
+    pages_in_the_process();
 }
 
 fn numbers() {
@@ -404,4 +405,388 @@ fn flags_of_linux() {
         assert!(!has(&plain, "nh") && !has(&plain, "hg"));
         assert!(!has(&huge, "nh") && has(&huge, "hg"));
     }
+}
+
+/// Process-wide [`Pages`] cache: reuse, zeroing, `trim`, `trim_unused`, shared `keep_bytes` /
+/// `max_bytes` with `Blocks`, `Source::Host`, and Linux `MADV_NOHUGEPAGE` prefix.
+fn pages_in_the_process() {
+    set_limits(Limits::default());
+    trim(0);
+    let base_reserved = stats().reserved;
+
+    // Fresh mapping is zeroed and recycled cleanly in release builds.
+    let p = Pages::new(4 * MIB, 8, 256 << 10).expect("pages");
+    let addr = p.as_ptr().addr().get();
+    assert!(p.len() >= 4 * MIB);
+    #[cfg(not(windows))]
+    assert!(stats().reserved >= base_reserved + (4 * MIB));
+    #[cfg(target_os = "linux")]
+    if ep9_platform::has_huge_pages() {
+        let vm_flags = |target: usize| {
+            let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+            let mut inside = false;
+            for line in maps.lines() {
+                let first = line.split(' ').next().unwrap();
+                if let Some((from, to)) = first.split_once('-') {
+                    let hex = |text| usize::from_str_radix(text, 16).unwrap();
+                    inside = (hex(from)..hex(to)).contains(&target);
+                } else if inside && let Some(f) = line.strip_prefix("VmFlags:") {
+                    return f.split_whitespace().map(String::from).collect::<Vec<_>>();
+                }
+            }
+            panic!("no mapping at {target:#x}");
+        };
+        assert!(vm_flags(addr).iter().any(|f| f == "nh"));
+        assert!(!vm_flags(addr + (256 << 10)).iter().any(|f| f == "nh"));
+    }
+    // Write 128 KiB and recycle via `zero_nonzero_prefix_and_recycle`.
+    // SAFETY: sole owner of `p`; 128 KiB <= 4 MiB.
+    unsafe {
+        let words =
+            core::slice::from_raw_parts_mut(p.as_ptr().as_ptr().cast::<u64>(), (128 << 10) / 8);
+        words.fill(0xDEAD_BEEF_CAFE_BABEu64);
+        p.zero_nonzero_prefix_and_recycle();
+    }
+    let expected_warm = if !WARM {
+        0
+    } else if cfg!(windows) {
+        4 * MIB
+    } else {
+        128 << 10
+    };
+    assert_eq!(stats().free_warm, expected_warm);
+    assert_eq!(trim_bytes(), expected_warm);
+
+    // Next allocation of the same size reuses the same address and reads as all zero.
+    let p2 = Pages::new(4 * MIB, 8, 256 << 10).expect("pages 2");
+    if WARM {
+        assert_eq!(p2.as_ptr().addr().get(), addr);
+        assert_eq!(stats().free_warm, 0);
+    }
+    // SAFETY: readable 4 MiB owned allocation.
+    let slice = unsafe { core::slice::from_raw_parts(p2.as_ptr().as_ptr(), p2.len()) };
+    assert!(slice.iter().all(|&b| b == 0));
+    // Recycle with 2 MiB dirty; `trim_unused` keeps on 1st call and evicts on 2nd.
+    // SAFETY: sole owner of `p2`.
+    unsafe {
+        p2.as_ptr().as_ptr().write_bytes(0x5A, 2 * MIB);
+        p2.clear_and_recycle(2 * MIB);
+    }
+    assert_eq!(trim_unused(), 0);
+    let evicted = trim_unused();
+    if WARM {
+        assert!(evicted >= 2 * MIB);
+    }
+    assert_eq!(stats().free_warm, 0);
+
+    // Shared `keep_bytes` / `max_bytes` with `Blocks`.
+    let p3 = Pages::new(4 * MIB, 8, 0).expect("pages 3");
+    // SAFETY: sole owner of `p3`.
+    unsafe {
+        p3.as_ptr().as_ptr().write_bytes(0x33, 2 * MIB);
+        p3.clear_and_recycle(2 * MIB);
+    }
+    if WARM {
+        assert!(stats().free_warm >= 2 * MIB);
+    }
+    // Allocating > `keep_bytes` (36 MiB) evicts cached `Pages` too.
+    let huge = table(Blocks, 36);
+    assert_eq!(stats().free_warm, 0);
+    drop(huge);
+    trim(0);
+
+    // Tight `max_bytes`: `Blocks` growth evicts warm `Pages` so `in_use + free_warm <= max_bytes`.
+    set_limits(Limits {
+        max_bytes: 8 * MIB,
+        ..Limits::default()
+    });
+    let hold = table(Blocks, 6);
+    // Lower `max_bytes` while 6 MiB is live, then free `hold` and verify `Pages` can cache up to 8 MiB again.
+    set_limits(Limits {
+        max_bytes: 8 * MIB,
+        ..Limits::default()
+    });
+    drop(hold);
+    trim(0);
+    let p4 = Pages::new(4 * MIB, 8, 0).expect("pages 4");
+    // SAFETY: sole owner of `p4`.
+    unsafe {
+        p4.as_ptr().as_ptr().write_bytes(0x77, 4 * MIB);
+        p4.clear_and_recycle(4 * MIB);
+    }
+    assert_eq!(stats().free_warm, if WARM { 4 * MIB } else { 0 });
+    let blocks = table(Blocks, 6);
+    assert!(
+        stats().in_use + stats().free_warm <= 8 * MIB,
+        "in_use + free_warm exceeded max_bytes: {:?}",
+        stats()
+    );
+    drop(blocks);
+
+    // `Source::Host` evicts cached `Pages` and caches nothing while active.
+    set_limits(Limits::default());
+    let p5 = Pages::new(2 * MIB, 8, 0).expect("pages 5");
+    // SAFETY: sole owner of `p5`.
+    unsafe {
+        p5.as_ptr().as_ptr().write_bytes(0x11, MIB);
+        p5.clear_and_recycle(MIB);
+    }
+    set_limits(Limits {
+        source: Source::Host,
+        ..Limits::default()
+    });
+    assert_eq!(stats().free_warm, 0);
+    let p_host = Pages::new(2 * MIB, 8, 0).expect("host pages");
+    // SAFETY: sole owner of `p_host`.
+    unsafe {
+        p_host.as_ptr().as_ptr().write_bytes(0x22, MIB);
+        p_host.clear_and_recycle(MIB);
+    }
+    assert_eq!(stats().free_warm, 0);
+
+    // Concurrent `Pages` recycle vs `Blocks` growth under tight `max_bytes = 8 MiB`:
+    // after both threads settle, `in_use + free_warm` must never exceed `max_bytes`.
+    set_limits(Limits {
+        max_bytes: 8 * MIB,
+        ..Limits::default()
+    });
+    for _ in 0..32 {
+        trim(0);
+        let p = Pages::new(4 * MIB, 8, 0).expect("race pages");
+        // SAFETY: sole owner of `p`.
+        unsafe { p.as_ptr().as_ptr().write_bytes(0x42, 4 * MIB) };
+        let go = std::sync::Barrier::new(2);
+        let held_block = std::thread::scope(|s| {
+            let h1 = s.spawn(|| {
+                go.wait();
+                // SAFETY: sole owner of `p`; zeroes all 4 MiB and recycles.
+                unsafe { p.clear_and_recycle(4 * MIB) };
+            });
+            let h2 = s.spawn(|| {
+                go.wait();
+                table(Blocks, 6)
+            });
+            h1.join().unwrap();
+            h2.join().unwrap()
+        });
+        let st = stats();
+        assert!(
+            st.in_use + st.free_warm <= 8 * MIB,
+            "concurrent recycle exceeded max_bytes: {st:?}"
+        );
+        drop(held_block);
+    }
+
+    // Concurrent overlapping `Source::Host` and `Source::Own` limit setters: after settling on
+    // `Source::Own`, `Pages` caching must remain enabled (never stuck at stale Host cap).
+    for _ in 0..32 {
+        let go = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                go.wait();
+                set_limits(Limits {
+                    source: Source::Host,
+                    ..Limits::default()
+                });
+            });
+            s.spawn(|| {
+                go.wait();
+                set_limits(Limits::default());
+            });
+        });
+        if limits().source == Source::Own {
+            trim(0);
+            let p = Pages::new(2 * MIB, 8, 0).expect("own pages");
+            // SAFETY: sole owner of `p`.
+            unsafe {
+                p.as_ptr().as_ptr().write_bytes(0x99, 2 * MIB);
+                p.clear_and_recycle(2 * MIB);
+            }
+            assert_eq!(
+                stats().free_warm,
+                if WARM { 2 * MIB } else { 0 },
+                "stale Host limit disabled Pages cache while limits().source == Own"
+            );
+        }
+    }
+
+    // `Pages::recycle_clean` accounts for existing `CACHE.warm_bytes()` when computing `want_pool`,
+    // so recycling a small mapping right after a large one trims `POOL` instead of evicting the
+    // large cached mapping.
+    set_limits(Limits {
+        keep_bytes: 16 * MIB,
+        ..Limits::default()
+    });
+    trim(0);
+    {
+        let b_pool = table(Blocks, 8);
+        drop(b_pool);
+        if WARM {
+            assert_eq!(stats().free_warm, 8 * MIB);
+        }
+        let big_len = 8 * MIB - (64 << 10);
+        let p_big = Pages::new(big_len, 8, 0).expect("big pages");
+        let p_small = Pages::new(128 << 10, 8, 0).expect("small pages");
+        let big_addr = p_big.as_ptr().addr().get();
+        // SAFETY: sole owner of `p_big` and `p_small`; full lengths written and cleared.
+        unsafe {
+            p_big.as_ptr().as_ptr().write_bytes(0x55, big_len);
+            p_small.as_ptr().as_ptr().write_bytes(0x66, 128 << 10);
+            p_big.clear_and_recycle(big_len);
+            p_small.clear_and_recycle(128 << 10);
+        }
+        let p_big_2 = Pages::new(big_len, 8, 0).expect("big pages 2");
+        if WARM {
+            assert_eq!(
+                p_big_2.as_ptr().addr().get(),
+                big_addr,
+                "small recycle evicted large cached Pages instead of trimming POOL"
+            );
+        }
+        drop(p_big_2);
+    }
+    trim(0);
+
+    // When `PagesCache` already holds `MAX_CACHED` (8) entries, recycling a 9th entry accounts
+    // for the mandatory oldest-entry eviction so an unrelated warm `POOL` block is preserved.
+    set_limits(Limits {
+        keep_bytes: 16 * MIB,
+        ..Limits::default()
+    });
+    trim(0);
+    {
+        let b_pool = table(Blocks, 8);
+        drop(b_pool);
+        if WARM {
+            assert_eq!(stats().free_warm, 8 * MIB);
+        }
+        let mut live: Vec<Pages> = (0..9)
+            .map(|_| Pages::new(MIB, 8, 0).expect("1m pages"))
+            .collect();
+        for p in &live {
+            // SAFETY: sole owner of `p`; 1 MiB written.
+            unsafe { p.as_ptr().as_ptr().write_bytes(0x33, MIB) };
+        }
+        for p in live.drain(..) {
+            // SAFETY: sole owner of `p`; zeroes all 1 MiB and recycles.
+            unsafe { p.clear_and_recycle(MIB) };
+        }
+        if WARM {
+            assert_eq!(
+                stats().free_warm,
+                16 * MIB,
+                "9th Pages recycle at MAX_CACHED unnecessarily evicted warm 8 MiB POOL block"
+            );
+        }
+    }
+    trim(0);
+
+    // Mixed-size eviction at `MAX_CACHED`: when admitting an 8 MiB entry must evict two oldest
+    // entries (1 MiB + 8 MiB) leaving 11 MiB in `PagesCache`, an existing 4 MiB warm `POOL` block
+    // still fits inside 16 MiB and must not be flushed.
+    set_limits(Limits {
+        keep_bytes: 16 * MIB,
+        ..Limits::default()
+    });
+    trim(0);
+    {
+        let b_pool = table(Blocks, 4);
+        drop(b_pool);
+        let sizes = [
+            MIB,
+            8 * MIB,
+            512 << 10,
+            512 << 10,
+            512 << 10,
+            512 << 10,
+            512 << 10,
+            512 << 10,
+            8 * MIB,
+        ];
+        let mut live: Vec<(Pages, usize)> = sizes
+            .iter()
+            .map(|&sz| (Pages::new(sz, 8, 0).expect("mixed pages"), sz))
+            .collect();
+        for (p, sz) in &live {
+            // SAFETY: sole owner of `p`; `*sz` bytes written.
+            unsafe { p.as_ptr().as_ptr().write_bytes(0x2A, *sz) };
+        }
+        for (p, sz) in live.drain(..) {
+            // SAFETY: sole owner of `p`; zeroes all `sz` bytes and recycles.
+            unsafe { p.clear_and_recycle(sz) };
+        }
+        if WARM {
+            // 11 MiB in `PagesCache` (6 x 512 KiB + 8 MiB) + 4 MiB retained in `POOL` = 15 MiB.
+            assert_eq!(
+                stats().free_warm,
+                15 * MIB,
+                "mixed-size Pages admission flushed 4 MiB POOL block that still fit"
+            );
+        }
+    }
+    trim(0);
+
+    // `Pool::free_in_region` compares against `keep - pages_warm` so freeing an oversized pool
+    // block goes straight to `State::Leaves` instead of pushing out existing warm pool blocks.
+    set_limits(Limits {
+        keep_bytes: 8 * MIB,
+        ..Limits::default()
+    });
+    trim(0);
+    {
+        let p6 = Pages::new(6 * MIB, 8, 0).expect("6m pages");
+        // SAFETY: sole owner of `p6`.
+        unsafe {
+            p6.as_ptr().as_ptr().write_bytes(0x44, 6 * MIB);
+            p6.clear_and_recycle(6 * MIB);
+        }
+        let b2 = table(Blocks, 2);
+        let b4 = table(Blocks, 4);
+        drop(b2);
+        if WARM {
+            assert_eq!(stats().free_warm, 8 * MIB);
+        }
+        drop(b4);
+        if WARM {
+            assert_eq!(
+                stats().free_warm,
+                8 * MIB,
+                "freeing oversized 4 MiB block evicted existing 2 MiB warm pool block"
+            );
+        }
+    }
+    trim(0);
+
+    // `zero_nonzero_prefix_and_recycle` skips scanning/caching when `resident > keep`, and
+    // dropping a `Source::Host` mapping after switching back to `Source::Own` does not trim `POOL`.
+    #[cfg(not(windows))]
+    {
+        set_limits(Limits {
+            source: Source::Host,
+            ..Limits::default()
+        });
+        let p_host_owned = Pages::new(2 * MIB, 8, 0).expect("host-backed pages");
+        set_limits(Limits {
+            keep_bytes: 3 * MIB,
+            ..Limits::default()
+        });
+        let b2 = table(Blocks, 2);
+        drop(b2);
+        let warm_before = stats().free_warm;
+        if WARM {
+            assert_eq!(warm_before, 2 * MIB);
+        }
+        // SAFETY: sole owner of `p_host_owned`; bytes are still zero.
+        unsafe { p_host_owned.recycle_clean(2 * MIB) };
+        assert_eq!(
+            stats().free_warm,
+            warm_before,
+            "dropping a Host-backed Pages mapping must not spuriously trim POOL"
+        );
+    }
+
+    set_limits(Limits::default());
+    trim(0);
+    assert_eq!(stats().free_warm, 0);
+    assert_eq!(stats().reserved, base_reserved);
 }

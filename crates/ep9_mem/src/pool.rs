@@ -269,6 +269,9 @@ struct Own<R> {
 
 struct Book<R> {
     limits: Limits,
+    /// Monotonic generation incremented on every `set_limits` call so concurrent updates to
+    /// `pages` apply in `POOL` lock order and stale updates are ignored.
+    limit_gen: u64,
     /// In the order of [`Pool::ranges`].
     regions: Vec<Region>,
     /// The region to cut from, for each side.
@@ -406,6 +409,9 @@ pub(crate) struct Pool<S: System> {
     host: AtomicBool,
     /// Number of live ranges in `book.own` (lock-free read for `Kept`).
     own_count: AtomicUsize,
+    /// Whether this pool shares `keep_bytes` and `max_bytes` with the process-wide [`crate::pages`] cache
+    /// (`true` for `blocks::POOL`, `false` for standalone test pools).
+    count_pages: bool,
     book: Mutex<Book<S::Range>>,
     /// [`Limits::max_bytes`] is set. For who asks often, without the lock.
     has_max: AtomicBool,
@@ -427,8 +433,10 @@ impl<S: System> Pool<S> {
             outside: [const { AtomicUsize::new(0) }; 3],
             host: AtomicBool::new(false),
             own_count: AtomicUsize::new(0),
+            count_pages: false,
             book: Mutex::new(Book {
                 limits: Limits::new(),
+                limit_gen: 0,
                 regions: Vec::new(),
                 newest: [None; 2],
                 lists: [none; LISTS],
@@ -441,6 +449,35 @@ impl<S: System> Pool<S> {
                 warm: 0,
             }),
             has_max: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) const fn with_pages_cache(mut self) -> Self {
+        self.count_pages = true;
+        self
+    }
+
+    #[inline]
+    fn pages_warm(&self) -> usize {
+        if self.count_pages {
+            crate::pages::warm_bytes()
+        } else {
+            0
+        }
+    }
+
+    /// Trims the process-wide `pages` cache outside `POOL`'s lock so `pool.warm + pages.warm <= keep`.
+    fn trim_pages_outside_lock(&self, keep: usize) {
+        if !self.count_pages {
+            return;
+        }
+        let pw = crate::pages::warm_bytes();
+        if pw == 0 {
+            return;
+        }
+        let left = keep.saturating_sub(self.warm_bytes());
+        if pw > left {
+            crate::pages::trim(left);
         }
     }
 
@@ -509,7 +546,7 @@ impl<S: System> Pool<S> {
     }
 
     fn above_keep(&self, book: &mut Book<S::Range>) -> Option<Id> {
-        let keep = self.keep(book);
+        let keep = self.keep(book).saturating_sub(self.pages_warm());
         book.leaves(|book, _| book.warm > keep)
     }
     /// The range of a region. It is there for each `Id` that the pool made.
@@ -598,7 +635,10 @@ impl<S: System> Pool<S> {
             book.no_limit += asked;
         }
         let keep = self.keep_beside(&book, asked);
-        let crowded = book.warm > keep;
+        let pages_warm = self.pages_warm();
+        let pool_keep = keep.saturating_sub(pages_warm);
+        let crowded = book.warm > pool_keep;
+        let pages_over = pages_warm > keep.saturating_sub(book.warm.min(pool_keep));
         drop(book);
 
         // The block is ours now, so the system can work without the lock.
@@ -623,7 +663,10 @@ impl<S: System> Pool<S> {
             self.system.populate(range, at, asked.min(HUGE_PAGE));
         }
         if crowded {
-            self.trim(keep);
+            self.trim(pool_keep);
+        }
+        if pages_over {
+            self.trim_pages_outside_lock(keep);
         }
         self.pointer(range, at).ok_or(Full::Host)
     }
@@ -816,7 +859,7 @@ impl<S: System> Pool<S> {
             return;
         }
         let mut this = None;
-        if touched as usize > self.keep(&book) {
+        if touched as usize > self.keep(&book).saturating_sub(self.pages_warm()) {
             // It would push out all others and then go itself.
             book.record(id).state = State::Leaves;
             this = Some(id);
@@ -928,8 +971,17 @@ impl<S: System> Pool<S> {
         if old.no_limit {
             book.no_limit = book.no_limit - before + asked;
         }
-        if book.warm > self.keep(&book) {
+        let keep = self.keep(&book);
+        let pages_warm = self.pages_warm();
+        let pool_keep = keep.saturating_sub(pages_warm);
+        let pages_over = pages_warm > keep.saturating_sub(book.warm.min(pool_keep));
+        if book.warm > pool_keep {
             self.send_back(book, |book| self.above_keep(book));
+        } else {
+            drop(book);
+        }
+        if pages_over {
+            self.trim_pages_outside_lock(keep);
         }
         Resize::Done
     }
@@ -965,8 +1017,16 @@ impl<S: System> Pool<S> {
             book.own.push(own);
             self.own_count.fetch_add(1, Ordering::Relaxed);
             let keep = self.keep_beside(&book, asked);
-            if book.warm > keep {
-                self.send_back(book, |book| book.leaves(|book, _| book.warm > keep));
+            let pages_warm = self.pages_warm();
+            let pool_keep = keep.saturating_sub(pages_warm);
+            let pages_over = pages_warm > keep.saturating_sub(book.warm.min(pool_keep));
+            if book.warm > pool_keep {
+                self.send_back(book, |book| book.leaves(|book, _| book.warm > pool_keep));
+            } else {
+                drop(book);
+            }
+            if pages_over {
+                self.trim_pages_outside_lock(keep);
             }
             return Ok(ptr);
         }
@@ -1079,8 +1139,17 @@ impl<S: System> Pool<S> {
         if no_limit {
             book.no_limit = book.no_limit - before + asked;
         }
-        if book.warm > self.keep(&book) {
+        let keep = self.keep(&book);
+        let pages_warm = self.pages_warm();
+        let pool_keep = keep.saturating_sub(pages_warm);
+        let pages_over = pages_warm > keep.saturating_sub(book.warm.min(pool_keep));
+        if book.warm > pool_keep {
             self.send_back(book, |book| self.above_keep(book));
+        } else {
+            drop(book);
+        }
+        if pages_over {
+            self.trim_pages_outside_lock(keep);
         }
         Resize::Done
     }
@@ -1096,8 +1165,17 @@ impl<S: System> Pool<S> {
             return false;
         }
         self.outside[what as usize].fetch_add(bytes, Ordering::Relaxed);
-        if book.warm > self.keep(&book) {
+        let keep = self.keep(&book);
+        let pages_warm = self.pages_warm();
+        let pool_keep = keep.saturating_sub(pages_warm);
+        let pages_over = pages_warm > keep.saturating_sub(book.warm.min(pool_keep));
+        if book.warm > pool_keep {
             self.send_back(book, |book| self.above_keep(book));
+        } else {
+            drop(book);
+        }
+        if pages_over {
+            self.trim_pages_outside_lock(keep);
         }
         true
     }
@@ -1121,14 +1199,18 @@ impl<S: System> Pool<S> {
         self.has_max.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn set_limits(&self, limits: Limits) {
+    pub(crate) fn set_limits(&self, limits: Limits) -> (u64, usize) {
         let mut book = self.lock();
         book.limits = limits;
+        book.limit_gen += 1;
+        let limit_gen = book.limit_gen;
+        let keep = self.keep(&book);
         self.has_max
             .store(limits.max_bytes != usize::MAX, Ordering::Relaxed);
         self.host
             .store(limits.source == Source::Host, Ordering::Relaxed);
         self.send_back(book, |book| self.above_keep(book));
+        (limit_gen, keep)
     }
 
     /// Gives warm blocks back, the oldest first, until at most `keep` bytes are left. Returns the bytes that
@@ -1143,6 +1225,29 @@ impl<S: System> Pool<S> {
         let now = book.clock;
         let mark = std::mem::replace(&mut book.mark, now);
         self.send_back(book, |book| book.leaves(|_, oldest| oldest.stamp <= mark))
+    }
+
+    /// Nonblocking snapshot of `(keep_limit, pool_warm)` for [`crate::pages`]; `None` if the lock
+    /// is currently held (so teardown never blocks).
+    pub(crate) fn try_keep_and_warm(&self) -> Option<(usize, usize)> {
+        let book = self.try_lock()?;
+        Some((self.keep(&book), book.warm))
+    }
+
+    /// Nonblocking entry to [`Pool::trim`]: returns 0 without waiting if the pool lock is currently
+    /// held (e.g. killed thread during Windows `ExitProcess` TLS teardown; once the initial
+    /// `try_lock` succeeds during `ExitProcess`, no other thread is alive to contend with
+    /// `send_back`).
+    pub(crate) fn try_trim(&self, keep: usize) -> usize {
+        let Some(book) = self.try_lock() else {
+            return 0;
+        };
+        self.send_back(book, |book| book.leaves(|book, _| book.warm > keep))
+    }
+
+    pub(crate) fn keep_limit(&self) -> usize {
+        let book = self.lock();
+        self.keep(&book)
     }
 
     pub(crate) fn warm_bytes(&self) -> usize {

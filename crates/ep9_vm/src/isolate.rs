@@ -367,7 +367,7 @@ impl Isolate {
         let mut cx = Box::new(Cx {
             table: *config.dispatch.table(crate::exec::feedback_mode(&rt)),
             rt: &*rt,
-            stack_limit: rt.stack().end(),
+            stack_limit: rt.stack().limit(),
             budget: BUDGET,
             global_this: rt.global(),
             out_fp: core::ptr::null_mut(),

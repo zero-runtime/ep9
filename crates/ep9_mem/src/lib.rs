@@ -1,14 +1,15 @@
-//! The memory of the engine outside of the GC heap (H41). A call site picks one of five kinds by the type of
-//! its `Vec` or `Box`; all of them are allocators of `core::alloc::Allocator`.
+//! The memory of the engine outside of the GC heap (H41). A `Vec` or `Box` call site picks one of five
+//! allocator kinds (`core::alloc::Allocator`), and fixed-size zeroed VM mappings (`VmStack`, `StubCache`)
+//! use [`Pages`].
 //!
 //! ```text
-//!  Vec<T, Kept>  Vec<T, &Arena>  AMap      Vec<u8, Room>    Vec<T, Blocks>  parser arena (&BLOCKS)
-//!       |              |          |              |                |               |
-//!       |          chunks 64 KiB to 1 MiB   own range           blocks          chunks       all others:
-//!       |              +----------+--------------|----------------+---------------+          the global
-//!       |                         |              |                                           allocator of
-//!       v                         v              v                                           the process
-//!  slabs 64 KiB, 2 MiB -->  pool of blocks (1 for the process)  -->  ep9_platform::Reservation
+//!  Vec<T, Kept>  Vec<T, &Arena>  AMap      Vec<u8, Room>    Vec<T, Blocks>  parser arena (&BLOCKS)   Pages (fixed VM mappings)
+//!       |              |          |              |                |               |                       |
+//!       |          chunks 64 KiB to 1 MiB   own range           blocks          chunks                    v
+//!       |              +----------+--------------|----------------+---------------+                 PagesCache (clean zeroed,
+//!       |                         |              |                                                  shares keep/max/trim)
+//!       v                         v              v                                                        |
+//!  slabs 64 KiB, 2 MiB -->  pool of blocks (1 for the process)  -->  ep9_platform::Reservation  <---------+
 //! ```
 //!
 //! | Type | For | Size | `Send` | `Sync` |
@@ -18,6 +19,7 @@
 //! | [`Kept`] | data that dies with its unit or its isolate, never scratch data | 0 | yes | yes |
 //! | [`Room`] | one buffer that grows to an unknown size with no copy | 48 | yes | no |
 //! | [`Text`] | a text of unknown length: malloc up to 64 KiB, then a [`Room`] of its own | 0 | yes | yes |
+//! | [`Pages`] | fixed-size zeroed mappings recycled across isolates (`VmStack`, `StubCache`) | <= 64 | yes | yes |
 //!
 //! Rules (H41):
 //! - No method of an allocator panics, unwinds or runs a GC. No memory is an `Err`; `Vec::try_reserve` gives
@@ -44,6 +46,7 @@ mod blocks;
 mod kept;
 #[cfg(test)]
 mod model;
+mod pages;
 mod pool;
 mod raw;
 mod room;
@@ -54,6 +57,7 @@ mod tests;
 pub use arena::{AMap, AVec, Arena};
 pub use blocks::{BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks, HugeParseBlocks, ParseBlocks};
 pub use kept::{CollectKept, KBox, KVec, Kept, kvec, kvec_from};
+pub use pages::Pages;
 pub use room::{Room, Text};
 pub use stats::{
     Huge, Limits, Source, Stats, limits, set_limits, stats, trim, trim_bytes, trim_unused,

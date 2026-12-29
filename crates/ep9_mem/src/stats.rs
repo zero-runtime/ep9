@@ -1,7 +1,7 @@
 //! What a host of the engine sees of the memory here, and what it can set (H40, HH-15).
 
 use crate::blocks::POOL;
-use crate::{kept, room};
+use crate::{kept, pages, room};
 
 /// Bytes, but for `kept_slabs`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,17 +81,24 @@ impl Default for Limits {
 
 pub fn stats() -> Stats {
     kept::drain_process();
+    let pool = POOL.stats();
     Stats {
+        reserved: pool.reserved + pages::reserved_bytes(),
+        free_warm: pool.free_warm + pages::warm_bytes(),
         kept_in_use: kept::in_use(),
         kept_slabs: kept::slabs(),
-        ..POOL.stats()
+        ..pool
     }
 }
 
 /// What [`trim`]`(0)` would give back in this thread now. Much cheaper than [`stats`]: an event loop asks before
 /// each wait.
 pub fn trim_bytes() -> usize {
-    room::kept_bytes() + kept::empty_bytes() + kept::retired_bytes() + POOL.warm_bytes()
+    room::kept_bytes()
+        + kept::empty_bytes()
+        + kept::retired_bytes()
+        + pages::warm_bytes()
+        + POOL.warm_bytes()
 }
 
 pub fn limits() -> Limits {
@@ -101,31 +108,53 @@ pub fn limits() -> Limits {
 /// Holds from now on, for all threads. Free blocks above a lower `keep_bytes` go back at once; memory that is
 /// in use stays, also above a lower `max_bytes`.
 pub fn set_limits(limits: Limits) {
-    POOL.set_limits(limits);
+    let (limit_gen, keep_now) = POOL.set_limits(limits);
     if limits.source == Source::Host {
         kept::drop_empty();
+    }
+    let static_cap = match limits.source {
+        Source::Host => 0,
+        Source::Own => limits.keep_bytes.min(limits.max_bytes),
+    };
+    pages::set_limit(limit_gen, static_cap, keep_now);
+    // Re-enforce `POOL` warm cap after `pages::set_limit` in case `POOL` still exceeds `keep - pages`.
+    let left = POOL.keep_limit().saturating_sub(pages::warm_bytes());
+    if POOL.warm_bytes() > left {
+        POOL.trim(left);
     }
     kept::drain_process();
 }
 
 /// Gives free blocks back to the system, the oldest first, until at most `keep` bytes are left. With 0 also
-/// what this thread keeps: its room ([`crate::Room::keep`]), and its slab of [`crate::Kept`] if nothing in it is
-/// in use. Returns the bytes that went back. For the idle time of a program.
+/// what this thread keeps: its room ([`crate::Room::keep`]), its slab of [`crate::Kept`] if nothing in it is
+/// in use, and the cached clean mappings ([`crate::Pages`]). Returns the bytes that went back. For the idle
+/// time of a program.
 pub fn trim(keep: usize) -> usize {
-    let mut room = 0;
+    let mut back = 0;
     if keep == 0 {
-        room = room::drop_kept();
+        back += room::drop_kept();
         // To the pool, which counts it.
         kept::drop_empty();
+        back += pages::trim(0);
     }
     kept::drain_process();
-    room + POOL.trim(keep)
+    back += POOL.trim(keep);
+    if keep > 0 {
+        let left = keep.saturating_sub(POOL.warm_bytes());
+        back += pages::trim(left);
+    }
+    back
 }
 
 /// Gives the free blocks back that nobody took since the last call. For the end of a GC of any kind: what no job
 /// needed between two of them is too much. With no such block it only takes the lock once. Returns the bytes
 /// that went back.
+///
+/// Kept out of line (`#[inline(never)]`) because `ep9_heap::Heap::collect_kind` calls this right
+/// after `with_spilled_registers`: inlining it would grow `collect_kind`'s stack frame before the
+/// conservative native-stack scan captures `sp`, sweeping uninitialized words from returned frames.
+#[inline(never)]
 pub fn trim_unused() -> usize {
     kept::drain_process();
-    POOL.trim_unused()
+    pages::trim_unused() + POOL.trim_unused()
 }

@@ -31,7 +31,8 @@ pub static BLOCKS: Blocks = Blocks;
 pub static HUGE_BLOCKS: HugeBlocks = HugeBlocks;
 
 /// The pool of the process.
-pub(crate) static POOL: Pool<Os> = Pool::new(Os, cfg!(debug_assertions), cfg!(windows));
+pub(crate) static POOL: Pool<Os> =
+    Pool::new(Os, cfg!(debug_assertions), cfg!(windows)).with_pages_cache();
 
 /// The operating system, through `ep9_platform`.
 pub(crate) struct Os;
