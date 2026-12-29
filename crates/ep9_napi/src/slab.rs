@@ -31,7 +31,15 @@ pub(crate) enum Kind {
 pub(crate) type SlabId = u64;
 
 const GENERATIONS: u32 = 1 << 20;
-const NUMBER_BITS: u32 = 52;
+pub(crate) const NUMBER_BITS: u32 = 52;
+
+impl Kind {
+    /// The high-bit kind prefix of a [`SlabId`].
+    #[inline(always)]
+    pub(crate) const fn prefix(self) -> SlabId {
+        (self as u64) << NUMBER_BITS
+    }
+}
 
 /// The part of `id` that fits a JS number exactly.
 pub(crate) fn number_of(id: SlabId) -> f64 {

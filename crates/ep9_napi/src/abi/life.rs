@@ -1,40 +1,46 @@
 //! Scopes, references, finalizers, instance data, hooks at the end.
 
-use crate::call::{basic, basic_cx, plain};
-use crate::env::{Escape, Scope, id_ptr, need_id, ptr_id};
+use crate::call::{basic, basic_cx, plain, plain_st};
+use crate::env::{self, Escape, Scope, id_ptr, need_id, ptr_id};
 use crate::fail::{Fail, Res, ensure};
 use crate::refs::{self, Carried, Owner};
-use crate::slab::{Kind, SlabId, id_of};
+use crate::slab::{Kind, SlabId};
 use crate::types::{AsyncCleanupHook, CleanupHook, Data, EnvPtr, Finalize, Id, Out, Status, Value};
 
 // ---- handle scopes ------------------------------------------------------------------------------
 //
 // The id of a scope: its depth, and a number that tells it from an older scope at the same depth.
 
+#[inline(always)]
 fn scope_id(depth: usize, number: u32) -> SlabId {
-    id_of(Kind::Scope, 0.0) | u64::from(number & 0xf_ffff) << 32 | depth as u64
+    Kind::Scope.prefix() | u64::from(number & 0xf_ffff) << 32 | depth as u64
 }
 
 fn open(env: EnvPtr, result: Out<Id>, escapable: bool) -> Status {
-    plain(env, |cx, env| {
+    plain_st(env, |cx, st, _| {
         let place = result.need()?;
         if escapable {
             // The slot of the value that leaves: it belongs to the scope outside.
-            cx.handle_push(ep9_vm::Local::undefined())
-                .ok_or(Fail::FULL)?;
+            st.handle(cx, ep9_vm::Local::undefined())?;
         }
-        let st = env.st();
         let number = st.scope_count.get().wrapping_add(1);
         st.scope_count.set(number);
-        let mut scopes = st.scopes.borrow_mut();
-        scopes.push(Scope {
-            top: cx.handle_top(),
-            escape: escapable.then_some(Escape::Open),
-            number,
-        });
-        place.set(id_ptr(scope_id(scopes.len(), number)));
+        let top = st.handle_top(cx);
+        // SAFETY: single-threaded runtime; `st.scopes` is only accessed in `open`, `close`, and
+        // `napi_escape_handle`, none of which re-enter.
+        let scopes = unsafe { &mut *st.scopes.get() };
+        scopes.push(Scope::new(top, number, escapable));
+        let depth = scopes.len();
+        st.scope_depth.set(depth as u32);
+        place.set(id_ptr(scope_id(depth, number)));
         Ok(())
     })
+}
+
+#[cold]
+#[inline(never)]
+fn open_handle_scope_slow(env: EnvPtr, result: Out<Id>) -> Status {
+    open(env, result, false)
 }
 
 /// The answer of node for a close with no open scope, which leaves the last error as it was; also for a
@@ -42,26 +48,78 @@ fn open(env: EnvPtr, result: Out<Id>, escapable: bool) -> Status {
 const MISMATCH: Fail = Fail::Silent(Status::HANDLE_SCOPE_MISMATCH);
 
 fn close(env: EnvPtr, scope: Id, escapable: bool) -> Status {
-    plain(env, |cx, env| {
+    plain_st(env, |cx, st, _| {
         let id = need_id(scope)?;
-        let mut scopes = env.st().scopes.borrow_mut();
+        // SAFETY: single-threaded runtime; `st.scopes` is never re-entrantly borrowed.
+        let scopes = unsafe { &mut *st.scopes.get() };
         let depth = scopes.len();
-        let inner =
-            scopes.pop_if(|s| scope_id(depth, s.number) == id && s.escape.is_some() == escapable);
-        let s = inner.ok_or(MISMATCH)?;
-        cx.handle_cut(s.top);
+        let s = scopes
+            .pop_if(|s| scope_id(depth, s.number()) == id && s.is_escapable() == escapable)
+            .ok_or(MISMATCH)?;
+        st.scope_depth.set((depth - 1) as u32);
+        st.handle_cut(cx, s.top);
         Ok(())
     })
 }
 
+#[cold]
+#[inline(never)]
+fn close_handle_scope_slow(env: EnvPtr, scope: Id) -> Status {
+    close(env, scope, false)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn napi_open_handle_scope(env: EnvPtr, result: Out<Id>) -> Status {
-    open(env, result, false)
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Some(place) = result.get()
+    {
+        // SAFETY: single-threaded runtime; `st.scopes` is never re-entrantly borrowed.
+        let scopes = unsafe { &mut *st.scopes.get() };
+        let len = scopes.len();
+        if len < scopes.capacity() {
+            let number = st.scope_count.get().wrapping_add(1);
+            st.scope_count.set(number);
+            let top = st.handle_top(cx);
+            // SAFETY: `len < scopes.capacity()`, so `as_mut_ptr().add(len)` is valid for one write
+            // and `set_len(len + 1)` publishes the initialized `Scope`.
+            unsafe {
+                scopes
+                    .as_mut_ptr()
+                    .add(len)
+                    .write(Scope::new(top, number, false));
+                scopes.set_len(len + 1);
+            }
+            let depth = len + 1;
+            st.scope_depth.set(depth as u32);
+            e.last_error.set(Status::OK);
+            place.set(id_ptr(scope_id(depth, number)));
+            return Status::OK;
+        }
+    }
+    open_handle_scope_slow(env, result)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn napi_close_handle_scope(env: EnvPtr, scope: Id) -> Status {
-    close(env, scope, false)
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Ok(id) = need_id(scope)
+    {
+        // SAFETY: single-threaded runtime; `st.scopes` is never re-entrantly borrowed.
+        let scopes = unsafe { &mut *st.scopes.get() };
+        let depth = scopes.len();
+        if let Some(&s) = scopes.last()
+            && scope_id(depth, s.number()) == id
+            && !s.is_escapable()
+        {
+            // SAFETY: `scopes.last()` was `Some`, so `depth >= 1`, and `Scope` is `Copy`.
+            unsafe { scopes.set_len(depth - 1) };
+            st.scope_depth.set((depth - 1) as u32);
+            st.handle_cut(cx, s.top);
+            e.last_error.set(Status::OK);
+            return Status::OK;
+        }
+    }
+    close_handle_scope_slow(env, scope)
 }
 
 #[unsafe(no_mangle)]
@@ -81,27 +139,28 @@ pub unsafe extern "C" fn napi_escape_handle(
     escapee: Value,
     result: Out<Value>,
 ) -> Status {
-    plain(env, |cx, env| {
+    plain_st(env, |cx, st, _| {
         let id = need_id(scope)?;
-        let v = env.value(cx, escapee)?;
+        let v = st.value(cx, escapee)?;
         let place = result.need()?;
-        let mut scopes = env.st().scopes.borrow_mut();
         // Any open scope: an addon can escape from an outer one.
         let depth = (id & 0xffff_ffff) as usize;
+        // SAFETY: single-threaded runtime; `st.scopes` is never re-entrantly borrowed.
+        let scopes = unsafe { &mut *st.scopes.get() };
         let s = depth
             .checked_sub(1)
             .and_then(|i| scopes.get_mut(i))
-            .filter(|s| scope_id(depth, s.number) == id)
+            .filter(|s| scope_id(depth, s.number()) == id)
             .ok_or(Fail::ARG)?;
-        match s.escape {
+        match s.escape_state() {
             Some(Escape::Open) => {}
             Some(Escape::Called) => return Err(Status::ESCAPE_CALLED_TWICE.into()),
             None => return Err(Fail::ARG),
         }
-        s.escape = Some(Escape::Called);
+        s.mark_escaped();
         let slot = s.top - 1;
-        ensure(cx.handle_set(slot, v), Status::GENERIC_FAILURE)?;
-        place.set(env.st().address(slot));
+        ensure(st.handle_set(cx, slot, v), Status::GENERIC_FAILURE)?;
+        place.set(st.address(slot));
         Ok(())
     })
 }

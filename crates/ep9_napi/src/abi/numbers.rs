@@ -2,7 +2,8 @@
 
 use ep9_vm::{IntrinsicId, Local, ObjectClass};
 
-use crate::call::{basic, js, plain};
+use crate::call::{basic_st, js, plain, plain_st};
+use crate::env;
 use crate::fail::ensure;
 use crate::types::{EnvPtr, In, Out, Status, Value};
 
@@ -12,26 +13,46 @@ const NULL: u32 = 1;
 const TRUE: u32 = 2;
 const FALSE: u32 = 3;
 
+#[inline(always)]
 fn fixed(env: EnvPtr, result: Out<Value>, i: u32) -> Status {
-    basic(env, |env| {
-        result.need()?.set(env.st().address(i));
+    if let Some((st, e)) = env::current_env_fast::<'static>(env)
+        && let Some(place) = result.get()
+    {
+        e.last_error.set(Status::OK);
+        place.set(st.address(i));
+        return Status::OK;
+    }
+    fixed_slow(env, result, i)
+}
+
+#[cold]
+#[inline(never)]
+fn fixed_slow(env: EnvPtr, result: Out<Value>, i: u32) -> Status {
+    basic_st(env, |st, _| {
+        result.need()?.set(st.address(i));
         Ok(())
     })
 }
 
 #[inline(always)]
 fn number(env: EnvPtr, v: f64, result: Out<Value>) -> Status {
-    plain(env, |cx, env| env.give(cx, result, Local::number(v)))
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Some(place) = result.get()
+        && let Some(h) = st.handle_fast(cx, Local::number(v))
+    {
+        e.last_error.set(Status::OK);
+        place.set(h);
+        return Status::OK;
+    }
+    create_number_slow(env, v, result)
 }
 
-/// The number that `value` is: no conversion of another type.
-#[inline(always)]
-fn read<T>(env: EnvPtr, value: Value, result: Out<T>, of: impl FnOnce(f64) -> T) -> Status {
-    plain(env, |cx, env| {
-        let v = env.value(cx, value)?;
+#[cold]
+#[inline(never)]
+fn create_number_slow(env: EnvPtr, v: f64, result: Out<Value>) -> Status {
+    plain_st(env, |cx, st, _| {
         let place = result.need()?;
-        let n = v.as_number().ok_or(Status::NUMBER_EXPECTED)?;
-        place.set(of(n));
+        place.set(st.handle(cx, Local::number(v))?);
         Ok(())
     })
 }
@@ -58,7 +79,25 @@ pub unsafe extern "C" fn napi_create_double(env: EnvPtr, value: f64, result: Out
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn napi_create_int32(env: EnvPtr, value: i32, result: Out<Value>) -> Status {
-    plain(env, |cx, env| env.give(cx, result, Local::int32(value)))
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Some(place) = result.get()
+        && let Some(h) = st.handle_fast(cx, Local::int32(value))
+    {
+        e.last_error.set(Status::OK);
+        place.set(h);
+        return Status::OK;
+    }
+    create_int32_slow(env, value, result)
+}
+
+#[cold]
+#[inline(never)]
+fn create_int32_slow(env: EnvPtr, value: i32, result: Out<Value>) -> Status {
+    plain_st(env, |cx, st, _| {
+        let place = result.need()?;
+        place.set(st.handle(cx, Local::int32(value))?);
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -78,7 +117,28 @@ pub unsafe extern "C" fn napi_get_value_double(
     value: Value,
     result: Out<f64>,
 ) -> Status {
-    read(env, value, result, |n| n)
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Some(v) = st.value_fast(cx, value)
+        && let Some(place) = result.get()
+        && let Some(n) = v.as_number()
+    {
+        e.last_error.set(Status::OK);
+        place.set(n);
+        return Status::OK;
+    }
+    get_value_double_slow(env, value, result)
+}
+
+#[cold]
+#[inline(never)]
+fn get_value_double_slow(env: EnvPtr, value: Value, result: Out<f64>) -> Status {
+    plain_st(env, |cx, st, _| {
+        let v = st.value(cx, value)?;
+        let place = result.need()?;
+        let n = v.as_number().ok_or(Status::NUMBER_EXPECTED)?;
+        place.set(n);
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -87,8 +147,23 @@ pub unsafe extern "C" fn napi_get_value_int32(
     value: Value,
     result: Out<i32>,
 ) -> Status {
-    plain(env, |cx, env| {
-        let v = env.value(cx, value)?;
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Some(v) = st.value_fast(cx, value)
+        && let Some(place) = result.get()
+        && let Some(i) = v.as_int32()
+    {
+        e.last_error.set(Status::OK);
+        place.set(i);
+        return Status::OK;
+    }
+    get_value_int32_slow(env, value, result)
+}
+
+#[cold]
+#[inline(never)]
+fn get_value_int32_slow(env: EnvPtr, value: Value, result: Out<i32>) -> Status {
+    plain_st(env, |cx, st, _| {
+        let v = st.value(cx, value)?;
         let place = result.need()?;
         ensure(v.is_number(), Status::NUMBER_EXPECTED)?;
         // ToInt32 of a number runs no JS.
@@ -103,8 +178,23 @@ pub unsafe extern "C" fn napi_get_value_uint32(
     value: Value,
     result: Out<u32>,
 ) -> Status {
-    plain(env, |cx, env| {
-        let v = env.value(cx, value)?;
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Some(v) = st.value_fast(cx, value)
+        && let Some(place) = result.get()
+        && let Some(i) = v.as_int32()
+    {
+        e.last_error.set(Status::OK);
+        place.set(i.cast_unsigned());
+        return Status::OK;
+    }
+    get_value_uint32_slow(env, value, result)
+}
+
+#[cold]
+#[inline(never)]
+fn get_value_uint32_slow(env: EnvPtr, value: Value, result: Out<u32>) -> Status {
+    plain_st(env, |cx, st, _| {
+        let v = st.value(cx, value)?;
         let place = result.need()?;
         ensure(v.is_number(), Status::NUMBER_EXPECTED)?;
         place.set(cx.to_uint32(v)?);
@@ -119,12 +209,28 @@ pub unsafe extern "C" fn napi_get_value_int64(
     result: Out<i64>,
 ) -> Status {
     // IntegerValue of V8: the cut part, at most the range of an int64; NaN and the infinities give 0.
-    read(
-        env,
-        value,
-        result,
-        |n| if n.is_finite() { n as i64 } else { 0 },
-    )
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Some(v) = st.value_fast(cx, value)
+        && let Some(place) = result.get()
+        && let Some(n) = v.as_number()
+    {
+        e.last_error.set(Status::OK);
+        place.set(if n.is_finite() { n as i64 } else { 0 });
+        return Status::OK;
+    }
+    get_value_int64_slow(env, value, result)
+}
+
+#[cold]
+#[inline(never)]
+fn get_value_int64_slow(env: EnvPtr, value: Value, result: Out<i64>) -> Status {
+    plain_st(env, |cx, st, _| {
+        let v = st.value(cx, value)?;
+        let place = result.need()?;
+        let n = v.as_number().ok_or(Status::NUMBER_EXPECTED)?;
+        place.set(if n.is_finite() { n as i64 } else { 0 });
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -133,8 +239,23 @@ pub unsafe extern "C" fn napi_get_value_bool(
     value: Value,
     result: Out<bool>,
 ) -> Status {
-    plain(env, |cx, env| {
-        let v = env.value(cx, value)?;
+    if let Some((st, e, cx)) = env::current_fast::<'static>(env)
+        && let Some(v) = st.value_fast(cx, value)
+        && let Some(place) = result.get()
+        && let Some(b) = v.as_bool()
+    {
+        e.last_error.set(Status::OK);
+        place.set(b);
+        return Status::OK;
+    }
+    get_value_bool_slow(env, value, result)
+}
+
+#[cold]
+#[inline(never)]
+fn get_value_bool_slow(env: EnvPtr, value: Value, result: Out<bool>) -> Status {
+    plain_st(env, |cx, st, _| {
+        let v = st.value(cx, value)?;
         let place = result.need()?;
         place.set(v.as_bool().ok_or(Status::BOOLEAN_EXPECTED)?);
         Ok(())

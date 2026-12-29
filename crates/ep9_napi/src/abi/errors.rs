@@ -95,7 +95,7 @@ pub unsafe extern "C" fn napi_get_last_error_info(
     env: EnvPtr,
     result: Out<*const ErrorInfo>,
 ) -> Status {
-    let Some(e) = crate::env::current_env(env) else {
+    let Some((_, e)) = crate::env::current_env(env) else {
         return Status::INVALID_ARG;
     };
     // The one function that keeps the last error, also when it fails itself.

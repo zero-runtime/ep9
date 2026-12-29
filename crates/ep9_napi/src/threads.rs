@@ -525,7 +525,7 @@ pub fn closed(handle: u32) -> Option<Job> {
 
 /// Runs `job` in a turn. `Err`: the program ends.
 pub fn run(cx: &mut Cx<'_>, job: Job) -> JsResult<()> {
-    let Some(st) = AddonState::current() else {
+    let Some(st) = AddonState::current_for(cx) else {
         return Ok(());
     };
     match job.0 {
@@ -544,11 +544,11 @@ fn call<'s>(cx: &mut Cx<'s>, st: &AddonState, handle: u32, data: Data) -> JsResu
         (s.env, s.call, s.func, s.f.context.0)
     };
     let func = func.and_then(|g| cx.global_value(g));
-    let top = cx.handle_top();
+    let top = st.handle_top(cx);
     let thrown = match call_js {
         Some(f) => {
             let handle = match func {
-                Some(func) => env.handle(cx, func).unwrap_or(core::ptr::null_mut()),
+                Some(func) => st.handle(cx, func).unwrap_or(core::ptr::null_mut()),
                 None => core::ptr::null_mut(),
             };
             // SAFETY: the function pointer that the addon gave, with its context and its data, on the thread
@@ -562,7 +562,7 @@ fn call<'s>(cx: &mut Cx<'s>, st: &AddonState, handle: u32, data: Data) -> JsResu
             _ => Ok(None),
         },
     };
-    cx.handle_cut(top);
+    st.handle_cut(cx, top);
     match thrown? {
         Some(e) => report(cx, env, e),
         None => Ok(()),
@@ -643,11 +643,11 @@ fn complete(cx: &mut Cx<'_>, st: &AddonState, id: SlabId, status: Status) -> JsR
     };
     let mut thrown = Ok(None);
     if let Some(f) = f {
-        let top = cx.handle_top();
+        let top = st.handle_top(cx);
         // SAFETY: the function pointer that the addon gave with its data, on the thread of the env.
         let done = into_module(cx, env, |env| unsafe { f(env, status, data) });
         thrown = done.map(|((), thrown)| thrown);
-        cx.handle_cut(top);
+        st.handle_cut(cx, top);
     }
     let mut works = threads.works.borrow_mut();
     if works.get(id).is_some_and(|w| w.deleted && !w.queued) {
