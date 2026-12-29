@@ -59,7 +59,7 @@ mod stream;
 pub(super) mod webcrypto;
 
 use ep9_vm::{
-    Args, Cx, ErrorKind, HostTable, IntrinsicId, JsObject, JsResult, Local, PropAttrs,
+    Args, Cx, ErrorKind, HostForm, HostTable, IntrinsicId, JsObject, JsResult, Local, PropAttrs,
     PropertyDescriptor,
 };
 
@@ -137,7 +137,9 @@ fn list(t: &mut HostTable, names: &'static str) {
         match name {
             "createHash" => t.method(name, 2, hash::create_hash),
             "getHashes" => t.method(name, 0, hash::get_hashes),
-            "timingSafeEqual" => t.method(name, 0, timing_safe_equal),
+            "timingSafeEqual" => t
+                .method(name, 0, timing_safe_equal)
+                .short::<TimingSafeEqual>(2),
             "getFips" => t.method(name, 0, get_fips),
             "Hash" => t.item(name, Item::Hash as u32),
             _ => t.method(name, 0, absent),
@@ -487,13 +489,104 @@ fn each_piece<'s>(
     Ok(())
 }
 
-/// Copies the bytes of a place to `to`, which has its length.
-fn copy_bytes<'s>(cx: &mut Cx<'s>, place: BytesAt<'s>, mut to: &mut [u8]) -> JsResult<()> {
-    each_piece(cx, place, &mut |bytes| {
-        let (now, rest) = std::mem::take(&mut to).split_at_mut(bytes.len());
-        now.copy_from_slice(bytes);
-        to = rest;
-    })
+/// Element byte sizes for Table 71 TypedArray kinds (0..12).
+const ELEMENT_SIZE: [u64; 12] = [1, 1, 1, 2, 2, 4, 4, 8, 8, 2, 4, 8];
+
+/// Non-shared `(buffer, byte_offset, byte_length)` for `v` without throwing. Returns `None` for
+/// non-buffers, SharedArrayBuffers, or detached/out-of-bounds views so the full host function runs.
+#[inline(always)]
+fn fast_non_shared_source<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> Option<BytesAt<'s>> {
+    if let Some(e) = cx.typed_array_element(v) {
+        let size = *ELEMENT_SIZE.get(usize::from(e))?;
+        let n = cx.typed_array_length(v).ok()??;
+        let buf = cx.typed_array_buffer(v).ok()?;
+        if cx.is_shared_array_buffer(buf) {
+            return None;
+        }
+        let off = cx.typed_array_byte_offset(v).ok()?;
+        let len = n.checked_mul(size)?;
+        return Some((buf, off, len));
+    }
+    if cx.is_array_buffer(v) {
+        let o = v.as_object()?;
+        let len = cx.array_buffer_byte_length(o).ok()?;
+        return Some((o, 0, len));
+    }
+    if cx.is_data_view(v) {
+        let buf = cx.data_view_buffer(v).ok()?;
+        if cx.is_shared_array_buffer(buf) {
+            return None;
+        }
+        let len = cx.data_view_byte_length(v).ok()??;
+        let off = cx.data_view_byte_offset(v).ok()??;
+        return Some((buf, off, len));
+    }
+    None
+}
+
+/// Constant-time comparison of two equal-length ranges (> 64 B) in non-shared ArrayBuffers.
+#[inline(never)]
+fn compare_non_shared_large<'s>(cx: &mut Cx<'s>, a: BytesAt<'s>, b: BytesAt<'s>) -> JsResult<bool> {
+    let (buf_a, off_a, len) = a;
+    let (buf_b, off_b, _) = b;
+    let mut chunk = [0u8; 1024];
+    let mut at = 0u64;
+    let mut differs = 0u64;
+    while at < len {
+        let count = (len - at).min(chunk.len() as u64);
+        let part = chunk.get_mut(..count as usize).unwrap_or_default();
+        cx.fill_buffer_bytes(buf_a, off_a + at, count, |bytes| {
+            part.copy_from_slice(bytes);
+        })?;
+        differs |= cx.fill_buffer_bytes(buf_b, off_b + at, count, |bytes| {
+            random::difference(part, bytes)
+        })?;
+        at += count;
+    }
+    Ok(std::hint::black_box(differs) == 0)
+}
+
+/// Constant-time comparison of two equal-length ranges in non-shared ArrayBuffers with zero heap
+/// allocation.
+#[inline(always)]
+fn compare_non_shared<'s>(cx: &mut Cx<'s>, a: BytesAt<'s>, b: BytesAt<'s>) -> JsResult<bool> {
+    let (buf_a, off_a, len) = a;
+    let (buf_b, off_b, _) = b;
+    if len == 0 {
+        return Ok(true);
+    }
+    if let Ok(n) = usize::try_from(len)
+        && n <= 64
+    {
+        let mut first = [0u8; 64];
+        let first = first.get_mut(..n).unwrap_or_default();
+        cx.fill_buffer_bytes(buf_a, off_a, len, |bytes| first.copy_from_slice(bytes))?;
+        let differs =
+            cx.fill_buffer_bytes(buf_b, off_b, len, |bytes| random::difference(first, bytes))?;
+        return Ok(differs == 0);
+    }
+    compare_non_shared_large(cx, a, b)
+}
+
+/// Leaf form for `timingSafeEqual(a, b)` on two equal-length non-shared buffers.
+struct TimingSafeEqual;
+
+impl HostForm for TimingSafeEqual {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        a: Local<'s>,
+        b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let a = fast_non_shared_source(cx, a)?;
+        let b = fast_non_shared_source(cx, b)?;
+        if a.2 != b.2 {
+            return None;
+        }
+        let eq = compare_non_shared(cx, a, b).ok()?;
+        Some(Local::boolean(eq))
+    }
 }
 
 /// `timingSafeEqual(a, b)` (`src/crypto/crypto_timing.cc`): whether 2 buffers of the same length have the
@@ -528,23 +621,125 @@ fn timing_safe_equal<'s>(
         let code = "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH";
         return Err(throw_code(cx, ErrorKind::RangeError, text, code));
     }
-    // The bytes of the first one are copied: only one buffer can be read in its place at a time.
-    let mut few = [0u8; 64];
-    let mut many: Vec<u8> = Vec::new();
-    let first = match few.get_mut(..a.2 as usize) {
-        Some(first) => first,
-        None => {
-            many.resize(a.2 as usize, 0);
-            &mut many
+    let eq = if !cx.is_shared_array_buffer(a.0) && !cx.is_shared_array_buffer(b.0) {
+        compare_non_shared(cx, a, b)?
+    } else {
+        let mut ca: Vec<u8> = Vec::new();
+        let mut cb: Vec<u8> = Vec::new();
+        let mut at = 0u64;
+        let mut differs = 0u64;
+        while at < a.2 {
+            let count = (a.2 - at).min(PIECE);
+            ca.clear();
+            cb.clear();
+            cx.read_buffer_bytes(a.0, a.1 + at, count, &mut ca)?;
+            cx.read_buffer_bytes(b.0, b.1 + at, count, &mut cb)?;
+            differs |= random::difference(&ca, &cb);
+            at += count;
         }
+        std::hint::black_box(differs) == 0
     };
-    copy_bytes(cx, a, first)?;
-    let mut rest = &*first;
-    let mut differs = 0u64;
-    each_piece(cx, b, &mut |bytes| {
-        let (now, later) = rest.split_at(bytes.len());
-        differs |= random::difference(now, bytes);
-        rest = later;
-    })?;
-    old_kind(cx, nt, Local::boolean(differs == 0))
+    old_kind(cx, nt, Local::boolean(eq))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
+    use crate::runtime::Runtime;
+
+    /// `TimingSafeEqual` and `randomBytes`/`randomFillSync`/`getRandomValues` give identical
+    /// behavior with `Cx::set_human_fast_paths` on and off.
+    #[test]
+    fn crypto_matches_with_human_fast_paths_off() {
+        let code = r#"
+globalThis.process; globalThis.Buffer;
+const c = require('node:crypto');
+__setFast();
+const out = [];
+for (const len of [0, 1, 7, 8, 31, 32, 33, 63, 64, 65, 256, 4096]) {
+  const a = Buffer.alloc(len, 0x42);
+  const b = Buffer.alloc(len, 0x42);
+  out.push(c.timingSafeEqual(a, b));
+  if (len > 0) {
+    const d0 = Buffer.from(a);
+    d0[0] ^= 1;
+    const dLast = Buffer.from(a);
+    dLast[len - 1] ^= 0x80;
+    out.push(c.timingSafeEqual(a, d0), c.timingSafeEqual(a, dLast));
+  }
+}
+const backing = new ArrayBuffer(64);
+new Uint8Array(backing).fill(0x33);
+out.push(c.timingSafeEqual(new Uint8Array(backing, 0, 32), new Uint8Array(backing, 32, 32)));
+out.push(c.timingSafeEqual(new DataView(backing, 0, 32), new Uint8Array(backing, 32, 32)));
+out.push(c.timingSafeEqual(backing, backing.slice(0)));
+const sab1 = new SharedArrayBuffer(32);
+const sab2 = new SharedArrayBuffer(32);
+new Uint8Array(sab1).fill(0x77);
+new Uint8Array(sab2).fill(0x77);
+out.push(c.timingSafeEqual(sab1, sab2));
+new Uint8Array(sab2)[31] ^= 1;
+out.push(c.timingSafeEqual(sab1, sab2));
+try { c.timingSafeEqual(Buffer.alloc(4), Buffer.alloc(5)); } catch (e) { out.push(e.code); }
+try { c.timingSafeEqual('abcd', Buffer.alloc(4)); } catch (e) { out.push(e.code); }
+out.push(typeof new c.timingSafeEqual(Buffer.alloc(4), Buffer.alloc(4)));
+const det = new ArrayBuffer(16);
+const detView = new Uint8Array(det);
+structuredClone(det, { transfer: [det] });
+out.push(c.timingSafeEqual(det, Buffer.alloc(0)), c.timingSafeEqual(detView, Buffer.alloc(0)));
+const rb = c.randomBytes(4096);
+out.push(rb instanceof Buffer, rb.length, rb.buffer.byteLength);
+const rf = Buffer.alloc(64);
+out.push(c.randomFillSync(rf, 8, 48) === rf, rf.subarray(0, 8).every((x) => x === 0), rf.subarray(56).every((x) => x === 0));
+const gv = new Uint8Array(32);
+out.push(c.getRandomValues(gv) === gv);
+print(JSON.stringify(out));
+"#;
+        let run = |on: bool| -> (u8, String) {
+            let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+            let opts = RuntimeOptions {
+                entry: Entry::Eval {
+                    code: code.to_string(),
+                    kind: EntryKind::Auto,
+                },
+                stdio: Stdio::Capture(Arc::clone(&buf)),
+                clock: ClockKind::Test,
+                ..RuntimeOptions::default()
+            };
+            let status = std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn(move || {
+                    let mut rt = Runtime::new(opts).ok()?;
+                    let toggle: ep9_vm::HostFn = if on {
+                        |cx, _, _, _| {
+                            cx.set_human_fast_paths(true);
+                            Ok(ep9_vm::Local::undefined())
+                        }
+                    } else {
+                        |cx, _, _, _| {
+                            cx.set_human_fast_paths(false);
+                            Ok(ep9_vm::Local::undefined())
+                        }
+                    };
+                    rt.isolate().register_host_function("__setFast", 0, toggle);
+                    Some(rt.run_main())
+                })
+                .ok()
+                .and_then(|t| t.join().ok())
+                .flatten()
+                .unwrap_or(u8::MAX);
+            let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned();
+            (status, out)
+        };
+        let (s_on, out_on) = run(true);
+        let (s_off, out_off) = run(false);
+        assert_eq!(s_on, 0, "fast=true failed: {out_on}");
+        assert_eq!(s_off, 0, "fast=false failed: {out_off}");
+        assert_eq!(out_on, out_off);
+        assert!(out_on.contains("ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH"));
+        assert!(out_on.contains("ERR_INVALID_ARG_TYPE"));
+    }
 }

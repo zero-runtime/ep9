@@ -266,6 +266,113 @@ fn every_sha256_body_matches_scalar_at_every_length_and_split() {
             assert_eq!(h.finish(), whole, "body {} split {split}", b.name());
         }
     }
+    // Multi-block large payloads (64B, 128B, 64 KiB, 1 MiB) match scalar on every body.
+    for size in [64usize, 128, 65_536, 1_048_576] {
+        let big = r.bytes(size);
+        let want = digest(simd::sha256_scalar, &big);
+        for (b, f) in &bodies[1..] {
+            assert_eq!(digest(*f, &big), want, "body {} len {size}", b.name());
+        }
+    }
+}
+
+// ---- ChaCha20 (RFC 8439 §2.3.2 & §2.4.2) --------------------------------------------------
+
+#[test]
+fn chacha20_matches_rfc8439_vectors_and_scalar() {
+    // RFC 8439 §2.3.2 test vector for the ChaCha20 block function.
+    let key_bytes: [u8; 32] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
+        0x1e, 0x1f,
+    ];
+    let mut key = [0u32; 8];
+    for (w, b) in key.iter_mut().zip(key_bytes.as_chunks::<4>().0) {
+        *w = u32::from_le_bytes(*b);
+    }
+    let nonce_232 = [0x0900_0000u32, 0x4a00_0000, 0x0000_0000];
+    let want_232: [u8; 64] = [
+        0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71,
+        0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4,
+        0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2, 0xd7, 0x05, 0xd9,
+        0x8b, 0x02, 0xa2, 0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9, 0xcb, 0xd0, 0x83, 0xe8,
+        0xa2, 0x50, 0x3c, 0x4e,
+    ];
+    let mut out_scalar = [[0u8; 64]; 1];
+    let mut out_simd = [[0u8; 64]; 1];
+    simd::chacha20_blocks_scalar(&key, &nonce_232, 1, &mut out_scalar);
+    simd::chacha20_blocks(&key, &nonce_232, 1, &mut out_simd);
+    assert_eq!(out_scalar[0], want_232);
+    assert_eq!(out_simd[0], want_232);
+
+    // RFC 8439 §2.4.2 test vector: keystream XOR plaintext == ciphertext (114 bytes, 2 blocks).
+    let nonce_242 = [0x0000_0000u32, 0x4a00_0000, 0x0000_0000];
+    let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    let want_ct: [u8; 114] = [
+        0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80, 0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d, 0x69,
+        0x81, 0xe9, 0x7e, 0x7a, 0xec, 0x1d, 0x43, 0x60, 0xc2, 0x0a, 0x27, 0xaf, 0xcc, 0xfd, 0x9f,
+        0xae, 0x0b, 0xf9, 0x1b, 0x65, 0xc5, 0x52, 0x47, 0x33, 0xab, 0x8f, 0x59, 0x3d, 0xab, 0xcd,
+        0x62, 0xb3, 0x57, 0x16, 0x39, 0xd6, 0x24, 0xe6, 0x51, 0x52, 0xab, 0x8f, 0x53, 0x0c, 0x35,
+        0x9f, 0x08, 0x61, 0xd8, 0x07, 0xca, 0x0d, 0xbf, 0x50, 0x0d, 0x6a, 0x61, 0x56, 0xa3, 0x8e,
+        0x08, 0x8a, 0x22, 0xb6, 0x5e, 0x52, 0xbc, 0x51, 0x4d, 0x16, 0xcc, 0xf8, 0x06, 0x81, 0x8c,
+        0xe9, 0x1a, 0xb7, 0x79, 0x37, 0x36, 0x5a, 0xf9, 0x0b, 0xbf, 0x74, 0xa3, 0x5b, 0xe6, 0xb4,
+        0x0b, 0x8e, 0xed, 0xf2, 0x78, 0x5e, 0x42, 0x87, 0x4d,
+    ];
+    let mut ks_scalar = [[0u8; 64]; 2];
+    let mut ks_simd = [[0u8; 64]; 2];
+    simd::chacha20_blocks_scalar(&key, &nonce_242, 1, &mut ks_scalar);
+    simd::chacha20_blocks(&key, &nonce_242, 1, &mut ks_simd);
+    assert_eq!(ks_scalar, ks_simd);
+    let ct: Vec<u8> = plaintext
+        .iter()
+        .zip(ks_simd.as_flattened())
+        .map(|(p, k)| p ^ k)
+        .collect();
+    assert_eq!(ct.as_slice(), &want_ct);
+
+    // SIMD and scalar agree for all block counts 0..=25 and across 32-bit counter wrap-around.
+    let mut r = Rng(0x5eed_c4ac_4a20_0001);
+    let k2 = [0u32; 8].map(|_| r.next() as u32);
+    let n2 = [0u32; 3].map(|_| r.next() as u32);
+    for ctr in [0u32, 1, 7, u32::MAX - 5, u32::MAX - 1, u32::MAX] {
+        for count in 0..=25usize {
+            let mut a = vec![[0u8; 64]; count];
+            let mut b = vec![[0u8; 64]; count];
+            simd::chacha20_blocks_scalar(&k2, &n2, ctr, &mut a);
+            simd::chacha20_blocks(&k2, &n2, ctr, &mut b);
+            assert_eq!(a, b, "chacha20 ctr={ctr} count={count}");
+        }
+    }
+
+    // Fast-key-erasure single-pass output matches generating block 0..=count with zero nonce.
+    for count in (0usize..=25).chain([59, 60, 63, 64, 65]) {
+        let mut all = vec![[0u8; 64]; 1 + count];
+        simd::chacha20_blocks_scalar(&k2, &[0, 0, 0], 0, &mut all);
+        let mut want_key = [0u32; 8];
+        for (dst, chunk) in want_key.iter_mut().zip(all[0].as_chunks::<4>().0) {
+            *dst = u32::from_le_bytes(*chunk);
+        }
+
+        let mut got_key_scalar = [0u32; 8];
+        let mut got_blocks_scalar = vec![[0u8; 64]; count];
+        simd::chacha20_fke_blocks_scalar(&k2, &mut got_key_scalar, &mut got_blocks_scalar);
+        assert_eq!(got_key_scalar, want_key, "fke scalar key count={count}");
+        assert_eq!(
+            got_blocks_scalar.as_slice(),
+            &all[1..],
+            "fke scalar blocks count={count}"
+        );
+
+        let mut got_key = [0u32; 8];
+        let mut got_blocks = vec![[0u8; 64]; count];
+        simd::chacha20_fke_blocks(&k2, &mut got_key, &mut got_blocks);
+        assert_eq!(got_key, want_key, "fke simd key count={count}");
+        assert_eq!(
+            got_blocks.as_slice(),
+            &all[1..],
+            "fke simd blocks count={count}"
+        );
+    }
 }
 
 #[test]
