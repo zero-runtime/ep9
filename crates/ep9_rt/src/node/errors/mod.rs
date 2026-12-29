@@ -204,6 +204,36 @@ pub(crate) fn invalid_return_value<'s>(
     }
 }
 
+/// Throws `ERR_INVALID_RETURN_PROPERTY_VALUE`: expected `input` to be returned for `"prop"` from
+/// the `"name"` hook, got `v`.
+#[cold]
+#[inline(never)]
+pub(crate) fn invalid_return_property_value<'s>(
+    cx: &mut Cx<'s>,
+    input: &str,
+    name: &str,
+    prop: &str,
+    v: Local<'s>,
+) -> Throw {
+    let mut text = Text::new();
+    text.push_all([
+        "Expected ",
+        input,
+        " to be returned for the \"",
+        prop,
+        "\" from the \"",
+        name,
+        "\" hook but got ",
+    ]);
+    match messages::push_type(cx, &mut text, v) {
+        Ok(()) => {
+            text.push(".");
+            throw(cx, Code::InvalidReturnPropertyValue, text)
+        }
+        Err(t) => t,
+    }
+}
+
 /// `ERR_INVALID_ARG_TYPE` for the argument `name` that must be a `want`: a type, a class, or words that
 /// stand as they are after "of type".
 pub(crate) fn arg_type_error<'s>(cx: &mut Cx<'s>, name: &str, want: &str, v: Local<'s>) -> Throw {
@@ -296,16 +326,6 @@ pub(crate) fn new_error<'s>(
     let e = cx.new_thrown_error(proto, Some(message));
     set_code(cx, e, name)?;
     Ok(e)
-}
-
-/// Like [`new_error`], for a JS error class constructor (`new ERR_X(..)`): omits the constructor
-/// frame itself from `error.stack`.
-pub(crate) fn new_class_error<'s>(
-    cx: &mut Cx<'s>,
-    code: Code,
-    message: Local<'s, JsString>,
-) -> JsResult<Local<'s, JsObject>> {
-    classes::class_error(cx, code, message)
 }
 
 /// The own `code`, and the mark for the head of the stack: `TypeError [ERR_X]: message`.

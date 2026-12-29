@@ -40,7 +40,7 @@ use ep9_vm::{
 
 use super::{
     FLAG_CHANGED_ONCE, FLAG_PATCHED, ModuleItem, can_be_required_by_users,
-    can_be_required_without_scheme, emit_warning, has_flag, hooks_bridge, is_non_callable_object,
+    can_be_required_without_scheme, emit_warning, has_flag, hooks, is_non_callable_object,
     is_plain, is_relative, k_of, lazy_process, make_require_function, normalize_requirable_id,
     path_basename, path_basename_val, path_dirname, path_dirname_val, path_is_absolute,
     path_is_absolute_val, path_normalize, path_resolve, path_resolve_val, path_sep,
@@ -59,7 +59,7 @@ use crate::node::{self, run_lib_ts, shared};
 
 // ---- `fieldsOf` WeakMap -------------------------------------------------------------------------
 
-/// Per-module hidden state `{ lastParent, source, exported, visited }`, shared with `module_hooks.js`.
+/// Per-module hidden state `{ lastParent, source, exported, visited }`, shared with `hooks.rs`.
 pub(super) fn fields_of<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
@@ -1112,7 +1112,6 @@ pub(super) struct CjsResolveResult<'s> {
     pub(super) format: Local<'s>,
     pub(super) filename: String,
     pub(super) filename_js: Local<'s, JsString>,
-    pub(super) parent_url: Local<'s>,
 }
 
 fn wrap_resolve_filename<'s>(
@@ -1141,7 +1140,6 @@ fn wrap_resolve_filename<'s>(
         format: Local::undefined(),
         filename,
         filename_js,
-        parent_url: Local::undefined(),
     })
 }
 
@@ -1167,7 +1165,6 @@ fn default_resolve_impl_for_cjs_loading<'s>(
                 format: builtin_fmt.into(),
                 filename,
                 filename_js,
-                parent_url: Local::undefined(),
             });
         }
     }
@@ -1183,7 +1180,7 @@ pub(super) fn resolve_for_cjs_with_hooks<'s>(
     require_resolve_options: Local<'s>,
     should_skip_module_hooks: bool,
 ) -> JsResult<CjsResolveResult<'s>> {
-    let has_hooks = !should_skip_module_hooks && hooks_bridge::has_resolve_hooks(cx, data)?;
+    let has_hooks = !should_skip_module_hooks && hooks::has_resolve_hooks(cx, data);
     if !has_hooks {
         return if cx.to_boolean(require_resolve_options) {
             wrap_resolve_filename(
@@ -1205,7 +1202,7 @@ pub(super) fn resolve_for_cjs_with_hooks<'s>(
             )
         };
     }
-    hooks_bridge::resolve_for_cjs_with_hooks(
+    hooks::resolve_for_cjs_with_hooks(
         cx,
         data,
         specifier,
@@ -1215,7 +1212,7 @@ pub(super) fn resolve_for_cjs_with_hooks<'s>(
     )
 }
 
-/// Used by `hooks_bridge.rs` for the `defaultResolve` callback passed to `resolveWithHooks`.
+/// Used by `hooks.rs` for the `defaultResolve` step of CJS `resolveWithHooks`.
 pub(super) fn default_resolve_step<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
@@ -1252,10 +1249,10 @@ pub(super) fn convert_cjs_filename_to_url<'s>(
     Ok(filename.to_owned())
 }
 
-pub(super) fn default_load_impl<'s>(
+pub(super) fn default_load_impl_val<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
-    filename: &str,
+    filename_v: Local<'s>,
     format: Option<&str>,
 ) -> JsResult<Local<'s>> {
     match format {
@@ -1271,16 +1268,26 @@ pub(super) fn default_load_impl<'s>(
             let k = k_of(cx, data)?;
             let fs_mod = node::get(cx, k, "node:fs")?;
             let read_fn = get_prop(cx, fs_mod, "readFileSync")?;
-            let f_js = js_str(cx, filename)?;
             let utf8 = js_str(cx, "utf8")?;
-            call_js(cx, read_fn, fs_mod, &[f_js.into(), utf8.into()])
+            call_js(cx, read_fn, fs_mod, &[filename_v, utf8.into()])
         }
         Some("builtin") => Ok(Local::null()),
         Some(other) => {
-            let url = convert_cjs_filename_to_url(cx, data, filename)?;
+            let filename = rust_str(cx, filename_v)?;
+            let url = convert_cjs_filename_to_url(cx, data, &filename)?;
             Err(throw_unknown_module_format(cx, other, &url))
         }
     }
+}
+
+pub(super) fn default_load_impl<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    filename: &str,
+    format: Option<&str>,
+) -> JsResult<Local<'s>> {
+    let f_js = js_str(cx, filename)?;
+    default_load_impl_val(cx, data, f_js.into(), format)
 }
 
 fn load_builtin_with_hooks<'s>(
@@ -1290,7 +1297,7 @@ fn load_builtin_with_hooks<'s>(
     url: Local<'s>,
     format: Local<'s>,
 ) -> JsResult<(Option<Local<'s>>, Option<Local<'s, JsObject>>)> {
-    if hooks_bridge::has_load_hooks(cx, data)? {
+    if hooks::has_load_hooks(cx, data) {
         let url_js = if url.is_string() {
             url
         } else {
@@ -1306,7 +1313,7 @@ fn load_builtin_with_hooks<'s>(
         } else {
             "builtin"
         };
-        let result = hooks_bridge::load_builtin_with_hooks(cx, data, id, url_js, fmt)?;
+        let result = hooks::load_builtin_with_hooks(cx, data, id, url_js, fmt)?;
         let res_fmt = get_prop(cx, result.into(), "format")?;
         if cx.to_boolean(res_fmt) {
             let res_fmt_str = rust_str(cx, res_fmt)?;
@@ -1435,7 +1442,6 @@ fn module_load_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> J
             format: fmt_v,
             filename: rust_str(cx, filename_js.into())?,
             filename_js,
-            parent_url: Local::undefined(),
         }
     } else {
         let req_res_opts = get_prop(cx, internal_options, "requireResolveOptions")?;
@@ -1989,8 +1995,8 @@ fn load_esm_from_cjs<'s>(
         Some(f) => get_prop(cx, f.into(), "lastParent")?,
         None => Local::undefined(),
     };
-    if hooks_bridge::has_resolve_hooks(cx, data)? || hooks_bridge::has_load_hooks(cx, data)? {
-        hooks_bridge::link_required(cx, data, filename, source, typescript)?;
+    if hooks::has_resolve_hooks(cx, data) || hooks::has_load_hooks(cx, data) {
+        hooks::link_required(cx, data, filename, source, typescript)?;
     }
     let mod_obj = cx.to_object(module)?;
     let parent_name = optional_filename(cx, parent)?;
@@ -2113,7 +2119,7 @@ pub(super) fn load_source<'s>(
         let cur_fmt = cx.get_v(module, k_format)?;
         return Ok((existing, cur_fmt));
     }
-    if !hooks_bridge::has_load_hooks(cx, data)? {
+    if !hooks::has_load_hooks(cx, data) {
         let fmt_opt = if format_v.is_undefined_or_null() {
             None
         } else {
@@ -2122,7 +2128,7 @@ pub(super) fn load_source<'s>(
         let source = default_load_impl(cx, data, filename, fmt_opt.as_deref())?;
         return Ok((source, format_v));
     }
-    hooks_bridge::load_source_with_hooks(cx, data, module, own, filename)
+    hooks::load_source_with_hooks(cx, data, module, own, filename)
 }
 
 fn package_type<'s>(cx: &mut Cx<'s>, data: Data<'s>, filename: &str) -> JsResult<Option<String>> {
@@ -2266,29 +2272,23 @@ pub(super) fn imported<'s>(
     if changed {
         set_flag(cx, data, FLAG_CHANGED_ONCE, true)?;
     }
-    let known = hooks_bridge::translated(cx, data, name)?;
+    let known = hooks::translated(cx, data, name)?;
     if known.is_none() && is_plain(cx, data)? {
         return Ok(None);
     }
     let filename_owned: String;
-    let effective_file = if let Some(k_obj) = known {
-        let f_v = get_prop(cx, k_obj.into(), "filename")?;
-        if !f_v.is_undefined_or_null() {
-            filename_owned = rust_str(cx, f_v)?;
-            filename_owned.as_str()
-        } else {
-            filename
-        }
+    let effective_file = if let Some(ref tr) = known
+        && !tr.filename.is_undefined_or_null()
+    {
+        filename_owned = rust_str(cx, tr.filename)?;
+        filename_owned.as_str()
     } else {
         filename
     };
-    let module = if let Some(k_obj) = known {
-        let m_v = get_prop(cx, k_obj.into(), "module")?;
-        if let Some(m) = m_v.as_object() {
-            m
-        } else {
-            emplace(cx, data, effective_file)?
-        }
+    let module = if let Some(ref tr) = known
+        && let Some(m) = tr.module.as_object()
+    {
+        m
     } else {
         emplace(cx, data, effective_file)?
     };
@@ -2297,33 +2297,20 @@ pub(super) fn imported<'s>(
     if !cx.to_boolean(loaded_v) {
         let options = cx.new_object_with_proto(Local::null());
         set_own_property(cx, options, "shouldSkipModuleHooks", Local::boolean(true))?;
-        let known_resolved = match known {
-            Some(k_obj) => {
-                let rv = get_prop(cx, k_obj.into(), "resolved")?;
-                cx.to_boolean(rv)
-            }
-            None => false,
-        };
-        if let Some(k_obj) = known
-            && known_resolved
+        if let Some(ref tr) = known
+            && tr.resolved
         {
             let resolved = cx.new_object_with_proto(Local::null());
             let f_js = js_str(cx, effective_file)?;
-            let fmt = get_prop(cx, k_obj.into(), "format")?;
-            let url = get_prop(cx, k_obj.into(), "url")?;
             set_own_property(cx, resolved, "filename", f_js.into())?;
-            set_own_property(cx, resolved, "format", fmt)?;
-            set_own_property(cx, resolved, "url", url)?;
+            set_own_property(cx, resolved, "format", tr.format)?;
+            set_own_property(cx, resolved, "url", tr.url)?;
             set_own_property(cx, options, "resolved", resolved.into())?;
-            let is_addon = match fmt.as_string() {
+            let is_addon = match tr.format.as_string() {
                 Some(s) => rust_str(cx, s.into())? == "addon",
                 None => false,
             };
-            let src = if is_addon {
-                Local::null()
-            } else {
-                get_prop(cx, k_obj.into(), "source")?
-            };
+            let src = if is_addon { Local::null() } else { tr.source };
             set_own_property(cx, options, "source", src)?;
         } else if (effective_file.ends_with(".ts") || effective_file.ends_with(".cts"))
             && get_prop(cx, own.into(), "source")?.is_undefined_or_null()

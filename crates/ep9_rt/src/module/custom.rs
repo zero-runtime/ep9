@@ -1,13 +1,13 @@
-//! The loader's side of `module.registerHooks()` (`node/lib/module_hooks.js`): the answers and the
+//! The loader's side of `module.registerHooks()` (`node/module/hooks.rs`): the answers and the
 //! modules that the hooks of a program gave, until the VM asks for them.
 //!
 //! ```text
-//!  import(x) ─► the VM's import hook (HH-13) ─► module_hooks.js walks the graph: its hooks run
-//!       n.answer(R, "x", N)       the module R asked for "x" and gets N; n.answerImport for the import()
-//!       n.giveModule(N, …) ─► its requests (the unit is compiled here, once)
-//!       n.giveCommonJS(N, names), n.giveText(N, type, text), n.giveBuiltin(N)
+//!  import(x) ─► the VM's import hook (HH-13) ─► node/module/hooks.rs walks the graph: its hooks run
+//!       custom::answer(R, "x", N)       the module R asked for "x" and gets N; answer_import for import()
+//!       custom::give_module(N, …) ─► its requests (the unit is compiled here, once)
+//!       custom::give_commonjs(N, names), give_text(N, type, text), give_builtin(N), give_addon(N, url)
 //!  then the VM loads the graph: Loader::resolve, load_plan and Hooks::text look here first. No JS code
-//!  runs in that walk (rule G-5)
+//!  runs in that walk (rule G-5).
 //! ```
 //!
 //! The name of a module in the VM's map: the path of a `file:` URL with no query and no fragment, as
@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use ep9_bytecode::{CompiledUnit, TsFlags, UnitString, VerifiedUnit};
-use ep9_vm::{Args, Cx, HostFn, JsArray, JsResult, Local};
+use ep9_vm::{Cx, JsResult};
 
 use super::error::BadText;
 use super::typescript::Found;
@@ -35,11 +35,34 @@ use super::{cjs, class};
 use crate::keep;
 use crate::load::Compile;
 use crate::node::buffer::MAX_STRING;
-use crate::node::{shared, string_arg};
+use crate::node::shared;
 use crate::state::Shared;
 
 /// In front of the id of a built-in module: the name of the module that a hook gave for it.
 const OTHER: &str = "[ep9rt hooked] ";
+
+/// One static import request `(specifier, [(attr_key, attr_value), ...])` extracted from a
+/// compiled ES module unit.
+pub(crate) type ModuleRequest = (String, Vec<(String, String)>);
+
+/// Outcome of running `node/module/hooks.rs` for an `import()` hook invocation.
+pub(crate) enum LinkOutcome {
+    /// No resolve or load hooks are currently registered.
+    NoHooks,
+    /// Active hooks exist, but the call originated in a `node:vm` context.
+    InContextRefused,
+    /// Hooks ran and supplied the graph; carries the resolved module's `type` attribute if any.
+    Linked(Option<String>),
+}
+
+/// Entry in [`Custom::seen`] for one `(url, type)` pair seen during a hook graph walk.
+/// Holds only Rust strings and integer ids (no JS values, H40 rule 4).
+pub(crate) struct SeenEntry {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) ty: Option<String>,
+    pub(crate) needs: Vec<u64>,
+}
 
 /// What the hooks gave. Empty in a program with no hook.
 #[derive(Default)]
@@ -56,6 +79,13 @@ pub(crate) struct Custom {
     commonjs: HashSet<String>,
     /// The JSON and text modules that the VM has.
     typed: HashSet<(String, String)>,
+    /// `url\0type` ─► module seen by the hooks graph walk.
+    seen: HashMap<String, SeenEntry>,
+    /// Monotonic id for [`SeenEntry::id`] (unique identity across re-entrant walks).
+    next_seen_id: u64,
+    /// CJS filename ─► `(url, converted_filename)` cache for `convertCJSFilenameToURL` /
+    /// `convertURLToCJSFilename`.
+    conversions: HashMap<String, (String, Option<String>)>,
 }
 
 impl Custom {
@@ -122,7 +152,7 @@ pub(crate) fn file_of(name: &str) -> Cow<'_, str> {
 }
 
 /// The name of the module of `url`; `other`: a hook gave a text for it (this file, module docs).
-fn name_of(url: &str, other: bool) -> String {
+pub(crate) fn name_of(url: &str, other: bool) -> String {
     if other && url.starts_with("node:") {
         return format!("{OTHER}{url}");
     }
@@ -218,29 +248,32 @@ impl Loader {
         Ok((url, format))
     }
 
-    /// The format of the file `path` with the text `source` (`None`: node names none).
-    fn text_format(
-        &mut self,
-        path: &Path,
-        source: &str,
-    ) -> Result<Option<&'static str>, ResolveError> {
-        let name = path.display().to_string();
+    /// Resolves the format of `path` from its extension and `package.json` alone; returns `None`
+    /// only when source text is needed for syntax detection (`.js` / `.ts` with no `"type"`).
+    fn path_format(&mut self, path: &Path) -> Result<Option<Option<&'static str>>, ResolveError> {
         let format = match self.resolver.import_format(path)? {
             Format::Other => return Err(super::unknown_extension(path)),
-            Format::Detect if typescript::is(&name) => {
-                match typescript::commonjs_entry(&name, source, TsFlags::DEFAULT, true) {
-                    Ok(Found::Module(_)) => Format::Esm,
-                    _ => Format::Cjs,
-                }
-            }
-            Format::Detect => match super::detect::esm_syntax(source, Compile::File) {
-                true => Format::Esm,
-                false => Format::Cjs,
-            },
+            Format::Detect => return Ok(None),
             format => format,
         };
-        Ok(format_name(format, &name))
+        let name = path.display().to_string();
+        Ok(Some(format_name(format, &name)))
     }
+}
+
+/// Detects the format of `path` from its decoded `source` text when [`format_by_path`] needed it.
+pub(crate) fn detect_format_from_source(path: &str, source: &str) -> Option<&'static str> {
+    let format = if typescript::is(path) {
+        match typescript::commonjs_entry(path, source, TsFlags::DEFAULT, true) {
+            Ok(Found::Module(_)) => Format::Esm,
+            _ => Format::Cjs,
+        }
+    } else if super::detect::esm_syntax(source, Compile::File) {
+        Format::Esm
+    } else {
+        Format::Cjs
+    };
+    format_name(format, path)
 }
 
 /// node's name of the format of the file `name`.
@@ -258,97 +291,6 @@ fn format_name(format: Format, name: &str) -> Option<&'static str> {
     })
 }
 
-/// The functions of `n` for `module_hooks.js`.
-pub(crate) const HOST: [(&str, u32, HostFn); 17] = [
-    ("resolveImport", 3, resolve_import),
-    ("formatOf", 2, format_of),
-    ("urlOf", 1, url_of),
-    ("nameOf", 2, host_name_of),
-    ("loaded", 2, loaded),
-    ("answer", 3, answer),
-    ("answerImport", 3, answer_import),
-    ("withoutTypes", 2, without_types),
-    ("scan", 1, scan),
-    ("giveModule", 4, give_module),
-    ("giveCommonJS", 3, give_commonjs),
-    ("giveAddon", 2, give_addon),
-    ("giveText", 4, give_text),
-    ("giveBuiltin", 1, give_builtin),
-    ("setType", 3, set_type),
-    ("forget", 1, forget),
-    ("dataBytes", 1, data_bytes),
-];
-
-fn strings<'s>(cx: &mut Cx<'s>, list: Local<'s>) -> JsResult<Vec<String>> {
-    let Some(list) = list.as_array() else {
-        return Err(cx.throw_type_error("ep9_rt: not an array of strings"));
-    };
-    let count = cx.array_length(list).unwrap_or(0);
-    (0..count)
-        .map(|i| {
-            let v = cx.get_index(list, i)?;
-            cx.to_rust_string(v)
-        })
-        .collect()
-}
-
-fn array_of<'s>(cx: &mut Cx<'s>, items: &[String]) -> JsResult<Local<'s, JsArray>> {
-    let list = cx.new_array();
-    for (i, item) in items.iter().enumerate() {
-        let item = cx.new_string(item)?;
-        cx.create_data_property_index_or_throw(list, i as u64, item)?;
-    }
-    Ok(list)
-}
-
-fn optional<'s>(cx: &mut Cx<'s>, text: Option<&str>, or: Local<'s>) -> JsResult<Local<'s>> {
-    match text {
-        Some(text) => Ok(cx.new_string(text)?.into()),
-        None => Ok(or),
-    }
-}
-
-/// `n.resolveImport(specifier, parentURL, conditions)`: `[url, format]`; the format is null for a file
-/// that the text decides, and undefined where node gives none.
-fn resolve_import<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let specifier = string_arg(cx, args.get(0), "specifier")?;
-    check_specifier(cx, &specifier)?;
-    let parent = match args.get(1) {
-        v if v.is_undefined() => None,
-        v => Some(string_arg(cx, v, "parentURL")?),
-    };
-    let conditions = match args.get(2) {
-        v if v.is_undefined() => None,
-        v => Some(strings(cx, v)?),
-    };
-    let rt = shared(cx)?;
-    let found = {
-        let mut loader = rt.loader.borrow_mut();
-        loader.default_import(&specifier, parent.as_deref(), conditions)
-    };
-    let (url, format) = match found {
-        Ok(found) => found,
-        Err(e) => return Err(e.throw(cx)),
-    };
-    let list = cx.new_array();
-    let detect = url.starts_with("file:");
-    let v = cx.new_string(&url)?;
-    cx.create_data_property_index_or_throw(list, 0, v)?;
-    let or = if detect && known_extension(&url) {
-        Local::null()
-    } else {
-        Local::undefined()
-    };
-    let format = optional(cx, format, or)?;
-    cx.create_data_property_index_or_throw(list, 1, format)?;
-    Ok(list.into())
-}
-
 /// Has the file of `url` an extension that node knows, or none?
 fn known_extension(url: &str) -> bool {
     let path = path_of(url).unwrap_or_default();
@@ -356,192 +298,141 @@ fn known_extension(url: &str) -> bool {
     matches!(extension, None | Some("js" | "ts"))
 }
 
-/// `n.formatOf(path, text)`.
-fn format_of<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = string_arg(cx, args.get(0), "path")?;
-    let source = string_arg(cx, args.get(1), "source")?;
+// ---- direct Rust entry points for `node/module/{hooks,resolve}.rs` ------------------------------
+
+/// Resolves an ESM `import` specifier without hooks: `(url, format, null_format_if_none)`.
+/// `null_format_if_none` is true when `format` is `None` and the file has an extension whose
+/// format is determined from source text (`null` in node, vs `undefined` elsewhere).
+pub(crate) fn resolve_import(
+    cx: &mut Cx<'_>,
+    specifier: &str,
+    parent: Option<&str>,
+    conditions: Option<Vec<String>>,
+) -> JsResult<(String, Option<&'static str>, bool)> {
+    check_specifier(cx, specifier)?;
     let rt = shared(cx)?;
-    let format = rt
-        .loader
-        .borrow_mut()
-        .text_format(Path::new(&path), &source);
+    let found = {
+        let mut loader = rt.loader.borrow_mut();
+        loader.default_import(specifier, parent, conditions)
+    };
+    let (url, format) = match found {
+        Ok(found) => found,
+        Err(e) => return Err(e.throw(cx)),
+    };
+    let null_if_none = url.starts_with("file:") && known_extension(&url);
+    Ok((url, format, null_if_none))
+}
+
+/// Resolves the format of `path` from extension/`package.json` alone; returns `Ok(None)` when
+/// source text must be decoded for syntax detection.
+pub(crate) fn format_by_path(
+    cx: &mut Cx<'_>,
+    path: &str,
+) -> JsResult<Option<Option<&'static str>>> {
+    let rt = shared(cx)?;
+    let format = rt.loader.borrow_mut().path_format(Path::new(path));
     match format {
-        Ok(format) => optional(cx, format, Local::undefined()),
+        Ok(format) => Ok(format),
         Err(e) => Err(e.throw(cx)),
     }
 }
 
-/// `n.urlOf(name)`: the URL of a module of the VM.
-fn url_of<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = string_arg(cx, args.get(0), "name")?;
+/// The URL of a module of the VM (`name`).
+pub(crate) fn url_of(cx: &mut Cx<'_>, name: &str) -> JsResult<String> {
     let rt = shared(cx)?;
-    let url = {
-        let mut loader = rt.loader.borrow_mut();
-        // `-e` code and a script are files too (node: `[eval1]`, the file of the script).
-        let id = loader.referrer(&name);
-        let file = loader.file_name(id).unwrap_or_default();
-        match Loader::own_url(&name) {
-            Some(url) => url.to_string(),
-            None => file_url(&file, cfg!(windows)).unwrap_or(name),
-        }
-    };
-    Ok(cx.new_string(&url)?.into())
+    let mut loader = rt.loader.borrow_mut();
+    // `-e` code and a script are files too (node: `[eval1]`, the file of the script).
+    let id = loader.referrer(name);
+    let file = loader.file_name(id).unwrap_or_default();
+    Ok(match Loader::own_url(name) {
+        Some(url) => url.to_string(),
+        None => file_url(&file, cfg!(windows)).unwrap_or_else(|| name.to_string()),
+    })
 }
 
-/// `n.dataBytes(url)`: the bytes of a `data:` URL as a string with a character for each, or undefined for a
-/// bad URL.
-fn data_bytes<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let url = string_arg(cx, args.get(0), "url")?;
-    let bytes = super::data_url::body(&url);
-    let text = bytes.map(|bytes| bytes.into_iter().map(char::from).collect::<String>());
-    optional(cx, text.as_deref(), Local::undefined())
+/// The bytes of a `data:` URL, or `None` for a bad URL.
+pub(crate) fn data_bytes(url: &str) -> Option<Vec<u8>> {
+    super::data_url::body(url)
 }
 
-/// `n.nameOf(url, other)`.
-fn host_name_of<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let url = string_arg(cx, args.get(0), "url")?;
-    let other = args.get(1).as_bool() == Some(true);
-    Ok(cx.new_string(&name_of(&url, other))?.into())
-}
-
-/// `n.loaded(url, type)`: the name of a module that is there, or undefined.
-fn loaded<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let url = string_arg(cx, args.get(0), "url")?;
-    let ty = match args.get(1) {
-        v if v.is_undefined() => None,
-        v => Some(cx.to_rust_string(v)?),
-    };
+/// The name of a module that is already loaded or given, or `None`.
+pub(crate) fn loaded(cx: &mut Cx<'_>, url: &str, ty: Option<&str>) -> JsResult<Option<String>> {
     let rt = shared(cx)?;
     // (A path is no URL: the default load refuses it.)
-    let known = Loader::own_url(&url).and_then(|url| rt.loader.borrow().known(url, ty.as_deref()));
-    optional(cx, known.as_deref(), Local::undefined())
+    Ok(Loader::own_url(url).and_then(|url| rt.loader.borrow().known(url, ty)))
 }
 
-/// The arguments of `n.answer`.
-fn answer_args<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<(String, String, String)> {
-    Ok((
-        string_arg(cx, args.get(0), "referrer")?,
-        string_arg(cx, args.get(1), "specifier")?,
-        string_arg(cx, args.get(2), "name")?,
-    ))
-}
-
-/// `n.answer(referrer, specifier, name)`.
-fn answer<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (referrer, specifier, name) = answer_args(cx, &args)?;
+/// Records an answer `(referrer, specifier) -> name` for a static import request.
+pub(crate) fn answer(cx: &mut Cx<'_>, referrer: &str, specifier: &str, name: &str) -> JsResult<()> {
     let rt = shared(cx)?;
     let mut loader = rt.loader.borrow_mut();
-    // A hook that ran for the module can have loaded it in the middle: the VM asks no more for it, and a later
-    // `import()` in it may not take the answer.
-    if let Some(id) = loader.graph.id_of(&referrer)
+    // A hook that ran for the module can have loaded it in the middle: the VM asks no more for it,
+    // and a later `import()` in it may not take the answer.
+    if let Some(id) = loader.graph.id_of(referrer)
         && loader.graph.loaded(id)
     {
-        return Ok(Local::undefined());
+        return Ok(());
     }
-    let names = loader.custom.answers.entry((referrer, specifier));
-    names.or_default().push_back(name);
-    Ok(Local::undefined())
+    loader
+        .custom
+        .answers
+        .entry((referrer.to_string(), specifier.to_string()))
+        .or_default()
+        .push_back(name.to_string());
+    Ok(())
 }
 
-/// `n.answerImport(referrer, specifier, name)`: the answer for the `import()` that runs now.
-fn answer_import<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let given = answer_args(cx, &args)?;
-    shared(cx)?.loader.borrow_mut().custom.import = Some(given);
-    Ok(Local::undefined())
+/// Records the answer for the `import()` that runs now.
+pub(crate) fn answer_import(
+    cx: &mut Cx<'_>,
+    referrer: &str,
+    specifier: &str,
+    name: &str,
+) -> JsResult<()> {
+    shared(cx)?.loader.borrow_mut().custom.import = Some((
+        referrer.to_string(),
+        specifier.to_string(),
+        name.to_string(),
+    ));
+    Ok(())
 }
 
-/// `n.withoutTypes(text, filename)`: the CommonJS text of a TypeScript file with white space in the place of
-/// its types. A text that does not compile stays: its error comes when it runs.
-fn without_types<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let source = string_arg(cx, args.get(0), "source")?;
-    let name = string_arg(cx, args.get(1), "filename")?;
+/// The CommonJS text of a TypeScript file with white space in the place of its types, or `None`
+/// if the text does not compile (so the original source stays and its error comes when it runs).
+pub(crate) fn without_types(
+    cx: &mut Cx<'_>,
+    filename: &str,
+    source: &str,
+) -> JsResult<Option<String>> {
     let rt = shared(cx)?;
-    let unit = cjs::unit_of(&rt, &name, &source, true, false).ok();
+    let unit = cjs::unit_of(&rt, filename, source, true, false).ok();
     let typed = unit.and_then(|unit| unit.source.clone());
-    match typed.as_deref().and_then(cjs::unwrap) {
-        Some(text) => Ok(cx.new_string(text)?.into()),
-        None => Ok(args.get(0)),
-    }
+    Ok(typed.as_deref().and_then(cjs::unwrap).map(str::to_owned))
 }
 
-/// `n.scan(text)`: `[names, reexports]` of a CommonJS text.
-fn scan<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let source = string_arg(cx, args.get(0), "source")?;
-    let found = super::names::scan(&source);
-    let (names, reexports) = (
-        array_of(cx, &found.exports)?,
-        array_of(cx, &found.reexports)?,
-    );
-    Ok(cx.new_record(&[names.into(), reexports.into()]).into())
+/// Scans a CommonJS text for its static export names and re-exports.
+pub(crate) fn scan_cjs(source: &str) -> super::names::Names {
+    super::names::scan(source)
 }
 
-/// `n.giveModule(name, url, text, typescript)`: compiles the ES module; its requests: `[specifier,
-/// attributes, …]`.
-fn give_module<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = string_arg(cx, args.get(0), "name")?;
-    let url = string_arg(cx, args.get(1), "url")?;
-    let source = string_arg(cx, args.get(2), "source")?;
+/// Compiles the ES module `source` and registers its unit; returns its static import requests.
+pub(crate) fn give_module(
+    cx: &mut Cx<'_>,
+    name: &str,
+    url: &str,
+    source: &str,
+    types: bool,
+) -> JsResult<Vec<ModuleRequest>> {
     let rt = shared(cx)?;
-    let types = args.get(3).as_bool() == Some(true);
-    let unit = compile_given(cx, &rt, &name, &url, &source, types)?;
-    let requests = requests_of(cx, &unit)?;
+    let unit = compile_given(cx, &rt, name, url, source, types)?;
+    let requests = requests_of(&unit);
     let mut loader = rt.loader.borrow_mut();
-    let id = loader.given_node(&name, &url, Format::Esm);
+    let id = loader.given_node(name, url, Format::Esm);
     // (A hook that ran for the module can have loaded it in the middle.)
     if !loader.graph.loaded(id) {
-        loader.custom.units.insert(name, unit);
+        loader.custom.units.insert(name.to_string(), unit);
     }
-    Ok(requests.into())
+    Ok(requests)
 }
 
 /// Compiles the ES module `source` of the file `name` for a `require`, if the VM does not have the module.
@@ -583,25 +474,23 @@ fn compile_given(
     unit.map_err(|e| BadText::new(url, source, &e, 0).throw(cx))
 }
 
-fn requests_of<'s>(cx: &mut Cx<'s>, unit: &CompiledUnit) -> JsResult<Local<'s, JsArray>> {
-    let list = cx.new_array();
+fn requests_of(unit: &CompiledUnit) -> Vec<ModuleRequest> {
     let Some(records) = &unit.module_records else {
-        return Ok(list);
+        return Vec::new();
     };
-    let mut at = 0;
-    for request in &records.requested_modules {
-        let specifier = cx.new_string(&text_of(unit.string(request.specifier)))?;
-        cx.create_data_property_index_or_throw(list, at, specifier)?;
-        let attributes = cx.new_object_with_proto(Local::null());
-        for (key, value) in &request.attributes {
-            let value = cx.new_string(&text_of(unit.string(*value)))?;
-            let key = text_of(unit.string(*key));
-            cx.create_data_property_or_throw(attributes, &*key, value)?;
-        }
-        cx.create_data_property_index_or_throw(list, at + 1, attributes)?;
-        at += 2;
-    }
-    Ok(list)
+    records
+        .requested_modules
+        .iter()
+        .map(|request| {
+            let specifier = text_of(unit.string(request.specifier));
+            let attributes = request
+                .attributes
+                .iter()
+                .map(|(k, v)| (text_of(unit.string(*k)), text_of(unit.string(*v))))
+                .collect();
+            (specifier, attributes)
+        })
+        .collect()
 }
 
 /// The text of a string of a unit, as the VM gives it to the module host.
@@ -612,30 +501,24 @@ fn text_of(s: &UnitString) -> String {
         .collect()
 }
 
-/// `n.setType(name, index, type)`: request `index` of the module `name` gives a module of `type`
-/// (undefined: JavaScript). A hook can give another format than the import attributes say.
-fn set_type<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = string_arg(cx, args.get(0), "name")?;
-    let index = args.get(1).as_number().unwrap_or(-1.0) as usize;
-    let ty = match args.get(2) {
-        v if v.is_undefined() => None,
-        v => Some(cx.to_rust_string(v)?),
-    };
+/// Updates request `index` of module `name` to expect module type `ty` (`None` for JavaScript).
+/// A hook can give another format than the import attributes say.
+pub(crate) fn set_type(
+    cx: &mut Cx<'_>,
+    name: &str,
+    index: usize,
+    ty: Option<&str>,
+) -> JsResult<()> {
     let rt = shared(cx)?;
     let mut loader = rt.loader.borrow_mut();
     let units = &mut loader.custom.units;
-    if let Some(unit) = units.remove(&name) {
-        match with_type(unit, index, ty.as_deref()) {
-            Some(unit) => units.insert(name, unit),
+    if let Some(unit) = units.remove(name) {
+        match with_type(unit, index, ty) {
+            Some(unit) => units.insert(name.to_string(), unit),
             None => return Err(cx.throw_type_error("ep9_rt: no such request")),
         };
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
 fn with_type(unit: VerifiedUnit, index: usize, ty: Option<&str>) -> Option<VerifiedUnit> {
@@ -673,106 +556,237 @@ fn with_type(unit: VerifiedUnit, index: usize, ty: Option<&str>) -> Option<Verif
     ep9_bytecode::verify(unit).ok()
 }
 
-/// `n.giveCommonJS(name, url, names)`.
-fn give_commonjs<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = string_arg(cx, args.get(0), "name")?;
-    let url = string_arg(cx, args.get(1), "url")?;
-    let names = strings(cx, args.get(2))?;
+/// Registers a CommonJS module with its pre-parsed export `names`.
+pub(crate) fn give_commonjs(
+    cx: &mut Cx<'_>,
+    name: &str,
+    url: &str,
+    names: Vec<String>,
+) -> JsResult<()> {
     let rt = shared(cx)?;
     let mut loader = rt.loader.borrow_mut();
-    let id = loader.given_node(&name, &url, Format::Cjs);
+    let id = loader.given_node(name, url, Format::Cjs);
     let walk = loader.walk;
     // The module object of the file keeps them: another URL of the file has the same names.
-    if let Some(path) = path_of(&url).filter(|_| url.contains(['?', '#'])) {
+    if let Some(path) = path_of(url).filter(|_| url.contains(['?', '#'])) {
         let file = path.display().to_string();
         let file = loader.graph.intern(&file, Some(path), Format::Script);
         loader.facades.set_names(file, names.clone(), walk);
     }
     loader.facades.set_names(id, names, walk);
-    loader.custom.commonjs.insert(name);
-    Ok(Local::undefined())
+    loader.custom.commonjs.insert(name.to_string());
+    Ok(())
 }
 
-/// `n.giveAddon(name, url)`: a native addon loaded through hooks.
-fn give_addon<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = string_arg(cx, args.get(0), "name")?;
-    let url = string_arg(cx, args.get(1), "url")?;
+/// Registers a native addon loaded through hooks.
+pub(crate) fn give_addon(cx: &mut Cx<'_>, name: &str, url: &str) -> JsResult<()> {
     let rt = shared(cx)?;
     let mut loader = rt.loader.borrow_mut();
-    let id = loader.custom_node(&name, &url, Format::Addon);
+    let id = loader.custom_node(name, url, Format::Addon);
     let walk = loader.walk;
-    if let Some(path) = path_of(&url).filter(|_| url.contains(['?', '#'])) {
+    if let Some(path) = path_of(url).filter(|_| url.contains(['?', '#'])) {
         let file = path.display().to_string();
         let file = loader.graph.intern(&file, Some(path), Format::Addon);
         loader.facades.set_names(file, Vec::new(), walk);
     }
     loader.facades.set_names(id, Vec::new(), walk);
-    loader.custom.commonjs.insert(name);
-    Ok(Local::undefined())
+    loader.custom.commonjs.insert(name.to_string());
+    Ok(())
 }
 
-/// `n.giveText(name, url, type, text)`: a JSON or text module.
-fn give_text<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = string_arg(cx, args.get(0), "name")?;
-    let url = string_arg(cx, args.get(1), "url")?;
-    let ty = string_arg(cx, args.get(2), "type")?;
-    let text = string_arg(cx, args.get(3), "text")?;
+/// Registers a JSON or text module supplied by hooks.
+pub(crate) fn give_text(
+    cx: &mut Cx<'_>,
+    name: &str,
+    url: &str,
+    ty: &str,
+    text: &str,
+) -> JsResult<()> {
     let rt = shared(cx)?;
     let mut loader = rt.loader.borrow_mut();
-    if loader.graph.id_of(&name).is_none() {
-        loader.custom_node(&name, &url, Format::Json);
+    if loader.graph.id_of(name).is_none() {
+        loader.custom_node(name, url, Format::Json);
     }
-    loader.custom.texts.insert((name, ty), text);
-    Ok(Local::undefined())
+    loader
+        .custom
+        .texts
+        .insert((name.to_string(), ty.to_string()), text.to_string());
+    Ok(())
 }
 
-/// `n.giveBuiltin(name)`: the built-in module is loaded as with no hooks.
-fn give_builtin<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = string_arg(cx, args.get(0), "name")?;
+/// Registers a built-in module loaded as with no hooks.
+pub(crate) fn give_builtin(cx: &mut Cx<'_>, name: &str) -> JsResult<()> {
     let rt = shared(cx)?;
-    if let builtin::Builtin::Known(name) = builtin::lookup(&name) {
+    if let builtin::Builtin::Known(name) = builtin::lookup(name) {
         let mut loader = rt.loader.borrow_mut();
         loader.graph.intern(&name, None, Format::Builtin);
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
-/// `n.forget(name)`: the graph of the module is not complete.
-fn forget<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = string_arg(cx, args.get(0), "name")?;
+/// Forgets the incomplete module `name` from the custom loader tables.
+pub(crate) fn forget(cx: &mut Cx<'_>, name: &str) -> JsResult<()> {
     let rt = shared(cx)?;
     let mut loader = rt.loader.borrow_mut();
-    loader.custom.units.remove(&name);
+    loader.custom.units.remove(name);
     loader
         .custom
         .answers
         .retain(|(referrer, _), _| *referrer != name);
-    Ok(Local::undefined())
+    Ok(())
+}
+
+// ---- `seen` and `conversions` tables in `Custom` (pure Rust strings/ids, no JS values) ----------
+
+/// Looks up `key` (`"url\0type"`) in `Custom::seen`.
+pub(crate) fn seen_get(
+    cx: &mut Cx<'_>,
+    key: &str,
+) -> JsResult<Option<(u64, String, Option<String>)>> {
+    let rt = shared(cx)?;
+    let loader = rt.loader.borrow();
+    Ok(loader
+        .custom
+        .seen
+        .get(key)
+        .map(|e| (e.id, e.name.clone(), e.ty.clone())))
+}
+
+/// Inserts a newly translated module into `Custom::seen` and returns its unique id.
+pub(crate) fn seen_insert(
+    cx: &mut Cx<'_>,
+    key: String,
+    name: String,
+    ty: Option<String>,
+) -> JsResult<u64> {
+    let rt = shared(cx)?;
+    let mut loader = rt.loader.borrow_mut();
+    let id = loader.custom.next_seen_id;
+    loader.custom.next_seen_id = id.wrapping_add(1);
+    loader.custom.seen.insert(
+        key,
+        SeenEntry {
+            id,
+            name,
+            ty,
+            needs: Vec::new(),
+        },
+    );
+    Ok(id)
+}
+
+/// Records that the module at `parent_key` (with `parent_id`) depends on `child_id` during an
+/// active walk.
+pub(crate) fn seen_add_need(
+    cx: &mut Cx<'_>,
+    parent_key: &str,
+    parent_id: u64,
+    child_id: u64,
+) -> JsResult<()> {
+    let rt = shared(cx)?;
+    let mut loader = rt.loader.borrow_mut();
+    if let Some(entry) = loader.custom.seen.get_mut(parent_key)
+        && entry.id == parent_id
+    {
+        entry.needs.push(child_id);
+    }
+    Ok(())
+}
+
+/// Clears transient `needs` edges after a walk finishes cleanly.
+pub(crate) fn seen_clear_needs(cx: &mut Cx<'_>, given: &[(String, u64, String)]) -> JsResult<()> {
+    let rt = shared(cx)?;
+    let mut loader = rt.loader.borrow_mut();
+    for (key, id, _) in given {
+        if let Some(entry) = loader.custom.seen.get_mut(key)
+            && entry.id == *id
+        {
+            entry.needs.clear();
+        }
+    }
+    Ok(())
+}
+
+/// Forgets every module in `given` that is in `open_ids` or transitively imports one of them
+/// in O(V + E) time using a reverse-dependency worklist and a single pass over `answers`.
+pub(crate) fn forget_walk(
+    cx: &mut Cx<'_>,
+    given: &[(String, u64, String)],
+    open_ids: &[u64],
+) -> JsResult<()> {
+    let rt = shared(cx)?;
+    let mut loader = rt.loader.borrow_mut();
+    let mut rev: HashMap<u64, Vec<u64>> = HashMap::new();
+    for (key, id, _) in given {
+        if let Some(entry) = loader.custom.seen.get(key)
+            && entry.id == *id
+        {
+            for &to in &entry.needs {
+                rev.entry(to).or_default().push(*id);
+            }
+        }
+    }
+    let mut again: HashSet<u64> = open_ids.iter().copied().collect();
+    let mut queue: VecDeque<u64> = open_ids.iter().copied().collect();
+    while let Some(cur) = queue.pop_front() {
+        if let Some(parents) = rev.get(&cur) {
+            for &parent in parents {
+                if again.insert(parent) {
+                    queue.push_back(parent);
+                }
+            }
+        }
+    }
+    let mut dead_names: HashSet<&str> = HashSet::new();
+    for (key, id, name) in given {
+        if again.contains(id) {
+            if loader.custom.seen.get(key).is_some_and(|e| e.id == *id) {
+                loader.custom.seen.remove(key);
+            }
+            loader.custom.units.remove(name);
+            dead_names.insert(name.as_str());
+        }
+    }
+    if !dead_names.is_empty() {
+        loader
+            .custom
+            .answers
+            .retain(|(referrer, _), _| !dead_names.contains(referrer.as_str()));
+    }
+    Ok(())
+}
+
+/// Reads the cached `(url, converted_filename)` for `filename`.
+pub(crate) fn conversion_get(
+    cx: &mut Cx<'_>,
+    filename: &str,
+) -> JsResult<Option<(String, Option<String>)>> {
+    let rt = shared(cx)?;
+    Ok(rt.loader.borrow().custom.conversions.get(filename).cloned())
+}
+
+/// Stores `(url, None)` for `filename` in the conversions cache.
+pub(crate) fn conversion_put(cx: &mut Cx<'_>, filename: String, url: String) -> JsResult<()> {
+    let rt = shared(cx)?;
+    rt.loader
+        .borrow_mut()
+        .custom
+        .conversions
+        .insert(filename, (url, None));
+    Ok(())
+}
+
+/// Caches the reverse `converted_filename` for an existing conversion entry of `filename`.
+pub(crate) fn conversion_set_filename(
+    cx: &mut Cx<'_>,
+    filename: &str,
+    converted: String,
+) -> JsResult<()> {
+    let rt = shared(cx)?;
+    if let Some(entry) = rt.loader.borrow_mut().custom.conversions.get_mut(filename) {
+        entry.1 = Some(converted);
+    }
+    Ok(())
 }
 
 // ---- import() ------------------------------------------------------------------------------------
@@ -806,34 +820,20 @@ pub(crate) fn import_hook(
     }
     let k = keep::of_global(cx)?;
     let class = class::of(cx, k)?;
-    let given = cx.new_object_with_proto(Local::null());
-    for (key, value) in attributes.iter() {
-        let value = cx.new_string(value)?;
-        cx.create_data_property_or_throw(given, &**key, value)?;
+    match crate::node::module::link_import(cx, &class, referrer, specifier, attributes)? {
+        LinkOutcome::NoHooks => check_specifier(cx, specifier),
+        LinkOutcome::InContextRefused => Err(cx.throw_type_error(
+            "import() from a node:vm context is not supported yet while a hook of \
+             module.registerHooks() is registered",
+        )),
+        LinkOutcome::Linked(ty) => {
+            attributes.clear();
+            if let Some(ty) = ty
+                && !ty.is_empty()
+            {
+                attributes.push(("type".to_string(), ty));
+            }
+            Ok(())
+        }
     }
-    let args = [
-        cx.new_string(referrer)?.into(),
-        cx.new_string(specifier)?.into(),
-        given.into(),
-        Local::boolean(keep::in_context(cx)?),
-    ];
-    let link = class.hook(cx, class::Hook::Link)?;
-    let ty = cx.call(link, Local::undefined(), &args)?;
-    if ty.is_undefined() {
-        return check_specifier(cx, specifier);
-    }
-    if ty.is_null() {
-        // The modules of a context are its own, and what the hooks give is for those of the main one.
-        return Err(cx.throw_type_error(
-            "import() from a node:vm context is not supported yet while a hook of module.registerHooks() \
-             is registered",
-        ));
-    }
-    // A hook ran: the type is that of the module that it gave ("" for JavaScript).
-    let ty = cx.to_rust_string(ty)?;
-    attributes.clear();
-    if !ty.is_empty() {
-        attributes.push(("type".to_string(), ty));
-    }
-    Ok(())
 }
