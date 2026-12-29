@@ -200,11 +200,8 @@ impl<'s> Cx<'s> {
         let (rt, e) = (self.rt(), r.at.bits());
         // GC points: `e` and the shape live in Rust locals (CSS).
         let s = ready::of(rt).array_shape(rt, r.kind);
-        let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
-        // E2: `a` is new, and no GC point follows.
-        object::init(a, obj::ELEMENTS, e);
-        object::init(a, object::arr::LENGTH, int32_bits(r.end as i32));
+        let a = run::new_plain(rt, s, e, r.end);
         call::fast_hit!(32);
-        Self::local(a.to_value().to_bits())
+        Self::local(a)
     }
 }

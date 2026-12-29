@@ -373,9 +373,20 @@ impl<'s> Cx<'s> {
         if !kinds::is_array(a) || !call::human_fast_paths(self.rt()) {
             return None;
         }
-        let n = object::array_len(a);
-        let store = Store::of(a)?;
-        (store.packed && store.end >= n).then_some(u64::from(n))
+        let kind = elements::kind_of(a);
+        if kind & elements::kind::HOLEY_BIT != 0 || kind >= elements::kind::DICTIONARY {
+            return None;
+        }
+        let n = object::array_len_dense(a);
+        if n == 0 {
+            return Some(0);
+        }
+        let e = object::rd(object::cell(a), obj::ELEMENTS);
+        if e == UNDEFINED {
+            return None;
+        }
+        let cap = object::rd_i32(object::cell(e), elems::CAPACITY) as u32;
+        (cap >= n).then_some(u64::from(n))
     }
 
     /// The poll for the next index of a dense loop, whose unit uses the budget up (the budget
@@ -460,6 +471,31 @@ pub(crate) fn find_in_short(
 /// The search of [`find_in_short`].
 #[inline(never)]
 fn short_hit(rt: &Runtime, a: u64, v: u64, includes: bool) -> Option<Option<u64>> {
+    // Fast path for the common case: PACKED_INT32 Array + int32 search value.
+    // Avoids `Store::of`, `Want::of` (`int32 -> f64 -> int32`), hole checks, and `holes_of`.
+    if call::human_fast_paths(rt)
+        && kinds::is_array(a)
+        && elements::kind_of(a) == elements::kind::PACKED_INT32
+        && crate::runtime::val(v).is_int32()
+    {
+        let len = object::array_len_dense(a);
+        if len == 0 {
+            return Some(None);
+        }
+        if u64::from(len) <= SHORT {
+            let e = object::rd(object::cell(a), obj::ELEMENTS);
+            if e != UNDEFINED {
+                let cell = object::cell(e);
+                let cap = object::rd_i32(cell, elems::CAPACITY) as u32;
+                if cap >= len {
+                    // SAFETY: `cell` is a live ELEMENTS cell of a PACKED_INT32 array with
+                    // `len <= cap`.
+                    let words = unsafe { cell.slots(elems::DATA, len as usize) };
+                    return Some(scan::first_of(words, [v]).map(|i| i as u64));
+                }
+            }
+        }
+    }
     let store = search_store(rt, a)?;
     let len = u64::from(object::array_len_dense(a));
     // (the compares of a long text can take long)
@@ -709,11 +745,13 @@ impl Store {
         match self.look(want) {
             Look::None if self.packed => None,
             Look::One(a) if self.packed => scan::first_of(words, [a]),
+            Look::Two(a, b) if self.packed => scan::first_of(words, [a, b]),
+            Look::Three(a, b, c) if self.packed => scan::first_of(words, [a, b, c]),
             Look::None => scan::first_of(words, [hole]),
             Look::One(a) => scan::first_of(words, [a, hole]),
             Look::Two(a, b) => scan::first_of(words, [a, b, hole]),
             Look::Three(a, b, c) => scan::first_of(words, [a, b, c, hole]),
-            Look::Text(t) => text_place(words, t, true, false),
+            Look::Text(t) => text_place(words, t, !self.packed, false),
         }
     }
 
@@ -743,11 +781,15 @@ impl Store {
     fn last(&self, want: Want, words: &[Slot]) -> Option<usize> {
         let hole = self.hole();
         match self.look(want) {
+            Look::None if self.packed => None,
+            Look::One(a) if self.packed => scan::last_of(words, [a]),
+            Look::Two(a, b) if self.packed => scan::last_of(words, [a, b]),
+            Look::Three(a, b, c) if self.packed => scan::last_of(words, [a, b, c]),
             Look::None => scan::last_of(words, [hole]),
             Look::One(a) => scan::last_of(words, [a, hole]),
             Look::Two(a, b) => scan::last_of(words, [a, b, hole]),
             Look::Three(a, b, c) => scan::last_of(words, [a, b, c, hole]),
-            Look::Text(t) => text_place(words, t, true, true),
+            Look::Text(t) => text_place(words, t, !self.packed, true),
         }
     }
 
@@ -844,19 +886,31 @@ impl Store {
     /// state and marks a card per slot) or in a GC, and there is no GC point here. So the words
     /// go through `wr` for as long as the host would fire, and the others need no barrier (none
     /// of a store of int32 Values does). Not a GC point.
+    #[inline(always)]
     fn move_words(&self, rt: &Runtime, from: u32, to: u32, n: u32) {
         let at = |i: usize| elems::DATA + 8 * i;
         let (from, to, n) = (from as usize, to as usize, n as usize);
         assert!(from.max(to) + n <= self.capacity() as usize);
         if self.doubles {
             // SAFETY: both ranges are data words inside the capacity (asserted above) of the
-            // live DOUBLE cell; its words are no Values.
-            unsafe { move_block(self.cell, at(from), at(to), n) };
+            // live DOUBLE cell; its words are raw f64 bits that the GC never reads.
+            unsafe { move_block(self.cell, at(from), at(to), n, true) };
+            return;
+        }
+        let threshold = rt.heap.barrier().threshold();
+        // Vectorized word move is sound when no concurrent marker is running (`threshold < MARKING`,
+        // i.e., S0/S1 stop-the-world GC); under S2b concurrent marking, fall back to pure Relaxed
+        // AtomicU64 accesses (H11).
+        let simd = threshold < ep9_heap::threshold::MARKING;
+        if self.ints {
+            // Fast path: int32-only stores hold no heap pointers, so no write barrier can fire.
+            // SAFETY: both ranges are data words inside the capacity of the live ELEMENTS cell.
+            unsafe { move_block(self.cell, at(from), at(to), n, simd) };
             return;
         }
         // SAFETY: `cell` is live (crate invariant).
         let header = unsafe { self.cell.header() };
-        let fires = || !self.ints && header.gc_state() <= rt.heap.barrier().threshold();
+        let fires = || header.gc_state() <= threshold;
         let word = |i: usize| {
             let v = object::rd(self.cell, at(from + i));
             object::wr(&rt.heap, self.cell, at(to + i), v);
@@ -877,20 +931,21 @@ impl Store {
         // SAFETY: both ranges are data words inside the capacity (asserted above) of the live
         // ELEMENTS cell. The words are Values of this cell, and no store of them would fire
         // (the loop above), so a store with no barrier is the store of `Slot::set`.
-        unsafe { move_block(self.cell, at(from + lo), at(to + lo), n) };
+        unsafe { move_block(self.cell, at(from + lo), at(to + lo), n, simd) };
     }
 
     /// Writes a hole into the elements `from..to`, inside the capacity. A hole is no cell: no
     /// barrier (E1). Not a GC point.
     #[inline(always)]
-    fn clear(&self, rt: &Runtime, from: u32, to: u32) {
-        assert!(to <= self.capacity());
+    fn clear(&self, _rt: &Runtime, from: u32, to: u32) {
+        debug_assert!(to <= self.capacity());
         for i in from..to {
             let off = elems::DATA + 8 * i as usize;
             if self.doubles {
                 object::raw_set(self.cell, off, delems::HOLE);
             } else {
-                object::wr(&rt.heap, self.cell, off, HOLE);
+                // SAFETY: `HOLE` is not a cell (E1: no barrier) and `i < to <= capacity`.
+                unsafe { store_non_cell(self.cell, off, HOLE) };
             }
         }
     }
@@ -902,41 +957,60 @@ impl Store {
         let off = elems::DATA + 8 * i as usize;
         if self.doubles {
             object::raw_set(self.cell, off, object::double_bits(v));
+        } else if self.ints {
+            // SAFETY: `self.ints` holds only int32 values (E1: not a cell, no barrier), and `i`
+            // is inside the capacity.
+            unsafe { store_non_cell(self.cell, off, v) };
         } else {
             object::wr(&rt.heap, self.cell, off, v);
         }
     }
 }
 
-/// Copies `n` words of the cell `src.0` from byte `src.1` on to the cell `dst.0` from byte `dst.1`
-/// on, ascending. Each word is one Relaxed load and one Relaxed store (H11: every access of a heap
-/// slot is atomic), with no barrier. 4 words per step: the loads of a step come before its stores,
-/// so a copy down in one cell by less than a step reads no word that the step wrote. Not a GC
-/// point.
+/// Stores a non-cell Value `v` (e.g. int32 or `HOLE`) into a live cell's slot at `off` with a
+/// Relaxed atomic store, skipping the write barrier (H11 rule E1).
 ///
 /// # Safety
-/// Both ranges are inside their live cells, and no word of them needs a barrier. In one cell,
-/// `dst.1` is at most `src.1`.
+/// `c` is a live cell, `off` is an 8-byte aligned Value slot inside `c`, and `v` is not a heap
+/// cell (`!kinds::is_cell_bits(v)`).
+#[inline(always)]
+unsafe fn store_non_cell(c: CellPtr, off: usize, v: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    debug_assert!(!kinds::is_cell_bits(v));
+    // SAFETY: caller contract.
+    unsafe { (*c.field::<AtomicU64>(off)).store(v, Relaxed) };
+}
+
+/// Shortest word run that dispatches to a SIMD word-copy body (`scan::copy_disjoint` /
+/// `move_overlap` / `copy_rev`): shorter runs stay inline without the feature-table load.
+const SIMD_WORDS: usize = 8;
+
+/// Copies `n` words of the cell `src.0` from byte `src.1` on to the distinct cell `dst.0` from
+/// byte `dst.1` on, with no barrier. Uses the detected SIMD body (`scan::copy_disjoint`) for runs
+/// longer than [`SIMD_WORDS`] into a brand-new unpublished cell. Not a GC point.
+///
+/// # Safety
+/// Both ranges are inside distinct live cells, no word of them needs a barrier, and no concurrent
+/// marker accesses `dst` (`dst` is a brand-new unpublished cell or the GC threshold is below
+/// `MARKING`).
 #[inline(always)]
 unsafe fn copy_block(src: (CellPtr, usize), dst: (CellPtr, usize), n: usize) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     if n == 0 {
         return;
     }
-    // SAFETY: both offsets are inside the live cells (the contract, with `n` above 0).
+    // SAFETY: both offsets are inside distinct live cells (`n > 0`).
     let (src, dst) = unsafe {
         (
             src.0.field::<AtomicU64>(src.1),
             dst.0.field::<AtomicU64>(dst.1),
         )
     };
-    if n > words::LONG {
+    if n > SIMD_WORDS {
         // SAFETY: caller contract.
-        return unsafe { words::up(src, dst, n) };
+        return unsafe { scan::copy_disjoint(src, dst, n) };
     }
-    // Each use below has `i` below `n`. A word is 8-byte aligned, and every access of it is a
-    // Relaxed atomic.
-    // SAFETY: the word `i` is inside a range of a live cell (the contract).
+    // SAFETY: `i < n` lies inside the ranges of the live cells (caller contract).
     let get = |i: usize| unsafe { (*src.add(i)).load(Relaxed) };
     // SAFETY: as above.
     let set = |i: usize, w: u64| unsafe { (*dst.add(i)).store(w, Relaxed) };
@@ -953,6 +1027,36 @@ unsafe fn copy_block(src: (CellPtr, usize), dst: (CellPtr, usize), n: usize) {
     while i < n {
         set(i, get(i));
         i += 1;
+    }
+}
+
+/// Copies `n` words from `src` to `dst` in reverse order (`dst[k] = src[n - 1 - k]`), with no
+/// barrier. Uses the detected SIMD reverse body (`scan::copy_rev`) for runs longer than
+/// [`SIMD_WORDS`]. Not a GC point.
+///
+/// # Safety
+/// Both ranges of `n` words are inside distinct live cells, no word needs a barrier, and `dst` is
+/// a brand-new unpublished cell.
+#[inline(always)]
+unsafe fn copy_reverse(src: (CellPtr, usize), dst: (CellPtr, usize), n: usize) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    if n == 0 {
+        return;
+    }
+    // SAFETY: both offsets are inside distinct live cells (`n > 0`).
+    let (src, dst) = unsafe {
+        (
+            src.0.field::<AtomicU64>(src.1),
+            dst.0.field::<AtomicU64>(dst.1),
+        )
+    };
+    if n > SIMD_WORDS {
+        // SAFETY: caller contract.
+        return unsafe { scan::copy_rev(src, dst, n) };
+    }
+    for i in 0..n {
+        // SAFETY: `i` and `n - 1 - i` lie inside the `n`-word ranges.
+        unsafe { (*dst.add(i)).store((*src.add(n - 1 - i)).load(Relaxed), Relaxed) };
     }
 }
 
@@ -988,24 +1092,49 @@ pub(crate) fn elements_copy(rt: &Runtime, from: u64, n: usize) -> u64 {
 }
 
 /// Copies `n` words of the cell `c` from byte `from` to byte `to`, with the result of a copy
-/// through a buffer: ascending if `to` is below `from` ([`copy_block`]), else descending. Not a GC
-/// point.
+/// through a buffer: ascending if `to` is below `from`, else descending (`scan::move_overlap`). Not
+/// a GC point.
 ///
 /// # Safety
-/// Both ranges are inside the live cell `c`, and no word of them needs a barrier.
+/// Both ranges are inside the live cell `c`, and no word of them needs a barrier. When `simd` is
+/// true, no concurrent marker reads `c`.
 #[inline(always)]
-unsafe fn move_block(c: CellPtr, from: usize, to: usize, n: usize) {
+unsafe fn move_block(c: CellPtr, from: usize, to: usize, n: usize, simd: bool) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    if n == 0 {
-        return;
-    }
-    if to <= from {
-        // SAFETY: the contract, and `to` is at most `from`.
-        unsafe { copy_block((c, from), (c, to), n) };
+    if n == 0 || to == from {
         return;
     }
     // SAFETY: both offsets are inside the live cell (the contract, with `n` above 0).
     let (src, dst) = unsafe { (c.field::<AtomicU64>(from), c.field::<AtomicU64>(to)) };
+    if simd && n > SIMD_WORDS {
+        // SAFETY: caller contract; no concurrent marker reads `c`.
+        return unsafe { scan::move_overlap(src, dst, n) };
+    }
+    if to < from {
+        if n > words::LONG {
+            // SAFETY: caller contract, and `to` is below `from`.
+            return unsafe { words::up(src, dst, n) };
+        }
+        // SAFETY: each `i < n` lies inside the live cell (caller contract).
+        let get = |i: usize| unsafe { (*src.add(i)).load(Relaxed) };
+        // SAFETY: as above.
+        let set = |i: usize, w: u64| unsafe { (*dst.add(i)).store(w, Relaxed) };
+        let whole = n & !3;
+        let mut i = 0;
+        while i < whole {
+            let w = (get(i), get(i + 1), get(i + 2), get(i + 3));
+            set(i, w.0);
+            set(i + 1, w.1);
+            set(i + 2, w.2);
+            set(i + 3, w.3);
+            i += 4;
+        }
+        while i < n {
+            set(i, get(i));
+            i += 1;
+        }
+        return;
+    }
     if n > words::LONG {
         // SAFETY: the contract, and `to` is above `from`.
         return unsafe { words::down(src, dst, n) };
@@ -1031,6 +1160,136 @@ unsafe fn move_block(c: CellPtr, from: usize, to: usize, n: usize) {
     }
 }
 
+/// Scans `words` for a string equal to `t` (with flat Latin-1 bytes of length `len32`) or `HOLE`
+/// (when `HOLE_STOPS`). Checks `SEQ_LATIN1` elements inline with a single header read + atom
+/// identity rejection + length + `eq_data` check; falls back to `string::equals(t, v)` for
+/// UTF-16/CONS/SLICED/THIN strings.
+#[inline(always)]
+fn scan_seq_latin1<const HOLE_STOPS: bool, const REV: bool>(
+    words: &[Slot],
+    t: u64,
+    len32: u32,
+    t_atom: bool,
+    eq_data: impl Fn(CellPtr) -> bool,
+) -> Option<usize> {
+    let check = |w: &Slot| {
+        let v = w.bits();
+        if v == t {
+            return true;
+        }
+        if HOLE_STOPS && v == HOLE {
+            return true;
+        }
+        if !kinds::is_cell_bits(v) {
+            return false;
+        }
+        let c = object::cell(v);
+        // SAFETY: `v` is a live cell Value (crate invariant).
+        let h = unsafe { c.header() };
+        let kind = h.kind();
+        if kind == kinds::SEQ_LATIN1.get() {
+            if t_atom && h.flags() & kinds::FLAG_ATOM != 0 {
+                return false;
+            }
+            // SAFETY: live SEQ_LATIN1 cell stores its u32 code-unit length at `strf::LENGTH`.
+            let len_eq = unsafe { c.field::<u32>(string::strf::LENGTH).read() == len32 };
+            len_eq && eq_data(c)
+        } else if (1..=7).contains(&kind) {
+            !(t_atom && h.flags() & kinds::FLAG_ATOM != 0) && string::equals(t, v)
+        } else {
+            false
+        }
+    };
+    if REV {
+        words.iter().rposition(check)
+    } else {
+        words.iter().position(check)
+    }
+}
+
+/// Dispatches [`scan_seq_latin1`] on the flat Latin-1 byte length outside the scan loop so each
+/// candidate `SEQ_LATIN1` element checks length + tail/head word(s) with no branch on length class.
+#[inline(never)]
+fn text_place_latin1<const HOLE_STOPS: bool, const REV: bool>(
+    words: &[Slot],
+    t: u64,
+    bytes: &[u8],
+) -> Option<usize> {
+    use string::strf::DATA;
+    let len = bytes.len();
+    let len32 = len as u32;
+    let t_atom = string::is_atom(t);
+    match len {
+        0 => scan_seq_latin1::<HOLE_STOPS, REV>(words, t, 0, t_atom, |_| true),
+        1 => {
+            let want0 = bytes[0];
+            scan_seq_latin1::<HOLE_STOPS, REV>(words, t, 1, t_atom, |c| {
+                // SAFETY: live SEQ_LATIN1 cell with length 1 has byte 0 at `DATA`.
+                unsafe { c.field::<u8>(DATA).read() == want0 }
+            })
+        }
+        2..=3 => {
+            let want_head = u16::from_ne_bytes([bytes[0], bytes[1]]);
+            let last_off = len - 1;
+            let want_last = bytes[last_off];
+            scan_seq_latin1::<HOLE_STOPS, REV>(words, t, len32, t_atom, |c| {
+                // SAFETY: live SEQ_LATIN1 cell with length `len` (2 or 3) covers `[0..2)` and `last_off`.
+                unsafe {
+                    c.field::<u8>(DATA + last_off).read() == want_last
+                        && c.field::<u16>(DATA).read_unaligned() == want_head
+                }
+            })
+        }
+        4..=8 => {
+            let tail_off = len - 4;
+            let want_tail = u32::from_ne_bytes([
+                bytes[tail_off],
+                bytes[tail_off + 1],
+                bytes[tail_off + 2],
+                bytes[tail_off + 3],
+            ]);
+            let want_head = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            scan_seq_latin1::<HOLE_STOPS, REV>(words, t, len32, t_atom, |c| {
+                // SAFETY: live SEQ_LATIN1 cell with length `len` in 4..=8 covers `[0..4)` and
+                // `[tail_off..len)`, which together cover every byte of `0..len`.
+                unsafe {
+                    c.field::<u32>(DATA + tail_off).read_unaligned() == want_tail
+                        && c.field::<u32>(DATA).read_unaligned() == want_head
+                }
+            })
+        }
+        9..=16 => {
+            let tail_off = len - 8;
+            let want_tail = u64::from_ne_bytes(bytes[tail_off..len].try_into().expect("8 bytes"));
+            let want_head = u64::from_ne_bytes(bytes[0..8].try_into().expect("8 bytes"));
+            scan_seq_latin1::<HOLE_STOPS, REV>(words, t, len32, t_atom, |c| {
+                // SAFETY: live SEQ_LATIN1 cell with length `len` in 9..=16 covers `[0..8)` and
+                // `[tail_off..len)`, which together cover every byte of `0..len`.
+                unsafe {
+                    c.field::<u64>(DATA + tail_off).read_unaligned() == want_tail
+                        && c.field::<u64>(DATA).read_unaligned() == want_head
+                }
+            })
+        }
+        _ => {
+            let tail_off = len - 8;
+            let want_tail = u64::from_ne_bytes(bytes[tail_off..len].try_into().expect("8 bytes"));
+            let want_head = u64::from_ne_bytes(bytes[0..8].try_into().expect("8 bytes"));
+            let want_mid = &bytes[8..tail_off];
+            scan_seq_latin1::<HOLE_STOPS, REV>(words, t, len32, t_atom, |c| {
+                // SAFETY: live SEQ_LATIN1 cell with length `len > 16` covers `[0..8)`,
+                // `[8..tail_off)`, and `[tail_off..len)`.
+                unsafe {
+                    c.field::<u64>(DATA + tail_off).read_unaligned() == want_tail
+                        && c.field::<u64>(DATA).read_unaligned() == want_head
+                        && core::slice::from_raw_parts(c.field::<u8>(DATA + 8), tail_off - 8)
+                            == want_mid
+                }
+            })
+        }
+    }
+}
+
 /// The first (`from_end`: the last) of `words` that is equal (IsStrictlyEqual) to the string or BigInt `t`, or a
 /// hole if `hole_stops`. A loop for each of the two types: an element of another type goes after one test.
 #[inline(always)]
@@ -1043,13 +1302,33 @@ fn text_place(words: &[Slot], t: u64, hole_stops: bool, from_end: bool) -> Optio
             words.iter().position(|w| hit(w.bits()))
         }
     }
-    let hole = |v: u64| v == HOLE && hole_stops;
     if object::is_string(t) {
+        let t_cmp = string::thin_target(t).unwrap_or(t);
+        let latin1: Option<&[u8]> = if kinds::cell_kind(t_cmp) == kinds::SEQ_LATIN1.get() {
+            let c = object::cell(t_cmp);
+            let len = string::str_len(t_cmp);
+            // SAFETY: `c` is a live SEQ_LATIN1 cell holding `len` bytes at `strf::DATA`.
+            Some(unsafe { core::slice::from_raw_parts(c.field::<u8>(string::strf::DATA), len) })
+        } else if string::is_flat(t_cmp) {
+            string::one_byte_cell(t_cmp).map(|(_, b)| b)
+        } else {
+            None
+        };
+        if let Some(bytes) = latin1 {
+            return match (hole_stops, from_end) {
+                (false, false) => text_place_latin1::<false, false>(words, t_cmp, bytes),
+                (true, false) => text_place_latin1::<true, false>(words, t_cmp, bytes),
+                (false, true) => text_place_latin1::<false, true>(words, t_cmp, bytes),
+                (true, true) => text_place_latin1::<true, true>(words, t_cmp, bytes),
+            };
+        }
+        let hole = |v: u64| v == HOLE && hole_stops;
         let wanted = string::Wanted::new(t);
         place(words, from_end, |v| {
             hole(v) || object::is_string(v) && wanted.equals(v)
         })
     } else {
+        let hole = |v: u64| v == HOLE && hole_stops;
         place(words, from_end, |v| {
             hole(v) || kinds::is_bigint(v) && (v == t || crate::bigint::equals(t, v))
         })
@@ -1345,8 +1624,14 @@ fn put_run(rt: &Runtime, a: u64, to: u32, src: &Store, from: u32, n: u32, room: 
             // this frame.
             let (put, words) = (InitStores::new(), src.words(from, n));
             put.init(c, elems::CAPACITY, int32_bits(cap as i32));
-            for i in 0..kept {
-                put.init(c, at(i), object::rd(old.cell, at(i)));
+            let blocks = !ep9_heap::e2_check_on();
+            if blocks && kept > 0 {
+                // SAFETY: `0..kept` lies inside live `old.cell` and brand-new unpublished `c`.
+                unsafe { copy_block((old.cell, elems::DATA), (c, elems::DATA), kept as usize) };
+            } else {
+                for i in 0..kept {
+                    put.init(c, at(i), object::rd(old.cell, at(i)));
+                }
             }
             for i in kept..to {
                 put.init(c, at(i), HOLE);
@@ -1355,6 +1640,10 @@ fn put_run(rt: &Runtime, a: u64, to: u32, src: &Store, from: u32, n: u32, room: 
                 for (i, w) in words.iter().enumerate() {
                     put.init(c, at(to) + 8 * i, object::double_value(w.bits()));
                 }
+            } else if blocks {
+                // SAFETY: `from..from + n` lies inside live `src.cell` and `to..end` lies inside
+                // brand-new unpublished `c`.
+                unsafe { copy_block((src.cell, at(from)), (c, at(to)), n as usize) };
             } else {
                 for (i, w) in words.iter().enumerate() {
                     put.init(c, at(to) + 8 * i, w.bits());
@@ -2068,14 +2357,21 @@ impl Replace {
             let c = rt.alloc(kinds::ELEMENTS, at(cap));
             // No GC point from here to the store of `c` (E2). The old cell lived in this frame.
             let put = InitStores::new();
+            let blocks = !ep9_heap::e2_check_on();
             put.init(c, elems::CAPACITY, int32_bits(cap as i32));
             let mut done = 0;
             for (from, to, n) in runs {
                 for i in done..to {
                     put.init(c, at(i), HOLE);
                 }
-                for i in 0..n {
-                    put.init(c, at(to + i), object::rd(old.cell, at(from + i)));
+                if blocks && n > 0 {
+                    // SAFETY: `from..from + n` lies in live `old.cell` and `to..to + n` lies in
+                    // brand-new unpublished `c`.
+                    unsafe { copy_block((old.cell, at(from)), (c, at(to)), n as usize) };
+                } else {
+                    for i in 0..n {
+                        put.init(c, at(to + i), object::rd(old.cell, at(from + i)));
+                    }
                 }
                 done = to + n;
             }
@@ -2149,28 +2445,67 @@ pub(crate) fn new_array_of(rt: &Runtime, ek: u8, n: u32, words: impl Iterator<It
         let c = unsafe { rt.alloc_unfilled(kinds::ELEMENTS, at(n)) };
         let put = InitStores::new();
         put.init(c, elems::CAPACITY, int32_bits(n as i32));
-        let mut i = 0;
-        for v in words.take(n as usize) {
-            debug_assert!(if v == HOLE {
-                elements::holey(ek) == ek
-            } else {
-                elements::join(ek, elements::value_kind(v)) == ek
-            });
-            put.init(c, at(i), v);
-            i += 1;
+        #[cfg(not(miri))]
+        if !ep9_heap::e2_check_on() {
+            // SAFETY: `c` is a brand-new unfilled cell of capacity `n` not yet published to any
+            // object or root; `words` has no GC point (caller contract).
+            let out = unsafe {
+                core::slice::from_raw_parts_mut(
+                    c.field::<core::mem::MaybeUninit<u64>>(elems::DATA),
+                    n as usize,
+                )
+            };
+            let mut written = 0usize;
+            for (slot, v) in out.iter_mut().zip(words) {
+                debug_assert!(if v == HOLE {
+                    elements::holey(ek) == ek
+                } else {
+                    elements::join(ek, elements::value_kind(v)) == ek
+                });
+                slot.write(v);
+                written += 1;
+            }
+            debug_assert_eq!(written, n as usize);
+            for slot in &mut out[written..] {
+                slot.write(HOLE);
+            }
+        } else {
+            let mut i = 0;
+            for v in words.take(n as usize) {
+                debug_assert!(if v == HOLE {
+                    elements::holey(ek) == ek
+                } else {
+                    elements::join(ek, elements::value_kind(v)) == ek
+                });
+                put.init(c, at(i), v);
+                i += 1;
+            }
+            debug_assert_eq!(i, n);
+            for i in i..n {
+                put.init(c, at(i), HOLE);
+            }
         }
-        debug_assert_eq!(i, n);
-        for i in i..n {
-            put.init(c, at(i), HOLE);
+        #[cfg(miri)]
+        {
+            let mut i = 0;
+            for v in words.take(n as usize) {
+                debug_assert!(if v == HOLE {
+                    elements::holey(ek) == ek
+                } else {
+                    elements::join(ek, elements::value_kind(v)) == ek
+                });
+                put.init(c, at(i), v);
+                i += 1;
+            }
+            debug_assert_eq!(i, n);
+            for i in i..n {
+                put.init(c, at(i), HOLE);
+            }
         }
         e = c.to_value().to_bits();
     }
     // GC point: `s` and `e` live in Rust locals (CSS).
-    let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
-    // E2: `a` is new, and no GC point follows.
-    object::init(a, obj::ELEMENTS, e);
-    object::init(a, object::arr::LENGTH, int32_bits(n as i32));
-    a.to_value().to_bits()
+    run::new_plain(rt, s, e, n)
 }
 
 /// [`new_array_of`] for a kind `ek` with a DOUBLE store: each of the `n` words is a Number. GC point.
@@ -2189,11 +2524,7 @@ pub(crate) fn new_array_of_numbers(
         object::raw_set(c, delems::DATA + 8 * i, object::double_bits(v));
     }
     let e = c.to_value().to_bits();
-    let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
-    // E2: `a` is new, and no GC point follows.
-    object::init(a, obj::ELEMENTS, e);
-    object::init(a, object::arr::LENGTH, int32_bits(n as i32));
-    a.to_value().to_bits()
+    run::new_plain(rt, s, e, n)
 }
 
 /// One item `v` of Array.prototype.push (§23.1.3.23 step 5) on the Array `a`, in place: the new
@@ -2211,10 +2542,10 @@ pub(crate) fn push_in_place(rt: &Runtime, a: u64, v: u64) -> Option<u32> {
     }
     let x = crate::runtime::val(v);
     // A holey kind takes what its packed kind takes; the new element is at `length`: no hole.
-    let doubles = match shape::elements_kind(s) & !HOLEY_BIT {
-        PACKED_ELEMENTS => false,
-        PACKED_INT32 if x.is_int32() => false,
-        PACKED_DOUBLE if x.is_number() => true,
+    let (doubles, ints) = match shape::elements_kind(s) & !HOLEY_BIT {
+        PACKED_ELEMENTS => (false, false),
+        PACKED_INT32 if x.is_int32() => (false, true),
+        PACKED_DOUBLE if x.is_number() => (true, false),
         _ => return None,
     };
     let e = object::rd(object::cell(a), obj::ELEMENTS);
@@ -2230,16 +2561,18 @@ pub(crate) fn push_in_place(rt: &Runtime, a: u64, v: u64) -> Option<u32> {
         cell,
         doubles,
         packed: false,
-        ints: false,
+        ints,
         end: len,
     };
     store.put(rt, len, v);
-    object::wr(
-        &rt.heap,
-        object::cell(a),
-        object::arr::LENGTH,
-        int32_bits(len as i32 + 1),
-    );
+    // SAFETY: `len < capacity <= i32::MAX`, so `int32_bits(len + 1)` is a non-cell (E1).
+    unsafe {
+        store_non_cell(
+            object::cell(a),
+            object::arr::LENGTH,
+            int32_bits(len as i32 + 1),
+        )
+    };
     Some(len + 1)
 }
 
@@ -2426,5 +2759,291 @@ mod tests {
         let mut cx = Cx::new(&mut iso.cx);
         let empty = cx.new_object();
         let _ = cx.quiet_element(empty, 0);
+    }
+
+    /// `text_place` (via `dense_index_of`, `dense_last_index_of`, `dense_includes`, and
+    /// `find_in_short`) across every length bucket (0..=80), Latin-1, UTF-16, ropes (CONS),
+    /// SLICED, packed vs holey arrays, mixed values, and BigInts.
+    #[test]
+    fn text_place_handles_all_string_lengths_and_representations() {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let iso: &mut Isolate = &mut iso;
+        let mut cx = Cx::new(&mut iso.cx);
+        let rt: &Runtime = &iso.rt;
+
+        let samples: &[&str] = &[
+            "",
+            "a",
+            "ab",
+            "abc",
+            "abcd",
+            "abcde",
+            "abcdef",
+            "item_87",
+            "12345678",
+            "123456789",
+            "0123456789abcde",
+            "0123456789abcdef",
+            "0123456789abcdefg",
+            "the_quick_brown_fox_jumps_over_0",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ];
+
+        for &s in samples {
+            let arr = object::new_array(rt, 0);
+            // Mix non-strings, near-miss strings (same prefix/suffix/len), and target.
+            assert!(object::array_set(rt, arr, 0, int32_bits(42)));
+            let mut prefix_diff = s.as_bytes().to_vec();
+            if let Some(first) = prefix_diff.first_mut() {
+                *first = if *first == b'z' { b'y' } else { b'z' };
+            }
+            let mut suffix_diff = s.as_bytes().to_vec();
+            if let Some(last) = suffix_diff.last_mut() {
+                *last = if *last == b'z' { b'y' } else { b'z' };
+            }
+            let mut mid_diff = s.as_bytes().to_vec();
+            if !mid_diff.is_empty() {
+                let mid = mid_diff.len() / 2;
+                mid_diff[mid] = if mid_diff[mid] == b'z' { b'y' } else { b'z' };
+            }
+            let d1 = string::new_string_latin1(rt, &prefix_diff);
+            let d2 = string::new_string_latin1(rt, &suffix_diff);
+            let d3 = string::new_string_latin1(rt, &mid_diff);
+            let hit1 = string::new_string_latin1(rt, s.as_bytes());
+            let hit2 = string::new_string_latin1(rt, s.as_bytes());
+            assert!(object::array_set(rt, arr, 1, d1));
+            assert!(object::array_set(rt, arr, 2, d2));
+            assert!(object::array_set(rt, arr, 3, d3));
+            assert!(object::array_set(rt, arr, 4, hit1));
+            assert!(object::array_set(rt, arr, 5, UNDEFINED));
+            assert!(object::array_set(rt, arr, 6, hit2));
+
+            let arr_local: Local<'_, JsObject> = Local::from_bits(arr);
+            let needle_bits = string::new_string_latin1(rt, s.as_bytes());
+            let needle: Local<'_> = Local::from_bits(needle_bits);
+            // For empty string, d1/d2/d3 are also empty, so index 1 matches first.
+            let expected_first = if s.is_empty() { 1 } else { 4 };
+            let expected_last = 6;
+            assert_eq!(
+                cx.dense_index_of(arr_local, needle, 0, 7).unwrap(),
+                DenseFind::Found(expected_first),
+                "indexOf len={}",
+                s.len()
+            );
+            assert_eq!(
+                cx.dense_last_index_of(arr_local, needle, 6).unwrap(),
+                DenseFind::Found(expected_last),
+                "lastIndexOf len={}",
+                s.len()
+            );
+            assert_eq!(
+                cx.dense_includes(arr_local, needle, 0, 7).unwrap(),
+                DenseFind::Found(expected_first),
+                "includes len={}",
+                s.len()
+            );
+            if s.len() <= SHORT_TEXT {
+                assert_eq!(
+                    find_in_short(cx.cx, arr, needle_bits, false),
+                    Some(Some(expected_first)),
+                    "find_in_short len={}",
+                    s.len()
+                );
+            }
+            // UTF-16 needle with same Latin-1 code units must still match SEQ_LATIN1 element.
+            let utf16_units: Vec<u16> = s.bytes().map(u16::from).collect();
+            let utf16_bits = string::testing::new_utf16_cell(rt, &utf16_units);
+            let utf16_needle: Local<'_> = Local::from_bits(utf16_bits);
+            assert_eq!(
+                cx.dense_index_of(arr_local, utf16_needle, 0, 7).unwrap(),
+                DenseFind::Found(expected_first),
+                "utf16 needle len={}",
+                s.len()
+            );
+            // Missing string of same length must not match.
+            let missing_bytes: Vec<u8> = vec![b'!'; s.len().max(1)];
+            let missing: Local<'_> =
+                Local::from_bits(string::new_string_latin1(rt, &missing_bytes));
+            assert_eq!(
+                cx.dense_index_of(arr_local, missing, 0, 7).unwrap(),
+                DenseFind::Absent,
+                "missing len={}",
+                s.len()
+            );
+        }
+
+        // Holey array with a hole before the target: `dense_index_of` skips hole when no
+        // prototype has index keys, and stops at hole when a prototype has index keys.
+        let holey = crate::natives::new_array_of_holes(rt, 5);
+        let t_bits = string::new_string_latin1(rt, b"item_87");
+        assert!(object::array_set(
+            rt,
+            holey,
+            0,
+            string::new_string_latin1(rt, b"item_00")
+        ));
+        assert!(object::array_set(rt, holey, 3, t_bits));
+        let holey_local: Local<'_, JsObject> = Local::from_bits(holey);
+        let search: Local<'_> = Local::from_bits(string::new_string_latin1(rt, b"item_87"));
+        assert_eq!(
+            cx.dense_index_of(holey_local, search, 0, 5).unwrap(),
+            DenseFind::Found(3)
+        );
+        assert_eq!(
+            cx.dense_last_index_of(holey_local, search, 4).unwrap(),
+            DenseFind::Found(3)
+        );
+    }
+
+    /// Hole-free `HOLEY` dense arrays take `dense_run_with`, `dense_replace_run`, and
+    /// `copy_plain` directly (producing packed results on copy/rebuild) and decline cleanly when an
+    /// actual hole is present. Also exercises old-gen (post-GC) shifting of heap-pointer elements.
+    #[test]
+    fn hole_free_holey_dense_fast_paths_and_old_gen_move() {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let iso: &mut Isolate = &mut iso;
+        let mut cx = Cx::new(&mut iso.cx);
+        let rt: &Runtime = &iso.rt;
+
+        // 1. Hole-free HOLEY_INT32 (as `new Array(100)` filled with 0..100).
+        let h_int = crate::natives::new_array_of_holes(rt, 100);
+        for i in 0..100u32 {
+            assert!(object::array_set(rt, h_int, i, int32_bits(i as i32)));
+        }
+        assert_eq!(elements::kind_of(h_int), elements::kind::HOLEY_INT32);
+        let h_obj: Local<'_, JsObject> = Local::from_bits(h_int);
+
+        // `dense_run_with` (toSpliced / with / toReversed) succeeds and produces PACKED_INT32.
+        let spliced = cx
+            .dense_run_with(h_obj, 50, &[Local::int32(999)], (51, 49), false)
+            .expect("hole-free HOLEY_INT32 toSpliced");
+        assert_eq!(
+            elements::kind_of(spliced.bits()),
+            elements::kind::PACKED_INT32
+        );
+        assert_eq!(object::array_len(spliced.bits()), 100);
+        assert_eq!(object::array_get(spliced.bits(), 49), Some(int32_bits(49)));
+        assert_eq!(object::array_get(spliced.bits(), 50), Some(int32_bits(999)));
+        assert_eq!(object::array_get(spliced.bits(), 51), Some(int32_bits(51)));
+
+        let rev = cx
+            .dense_run_with(h_obj, 100, &[], (0, 0), true)
+            .expect("hole-free HOLEY_INT32 toReversed");
+        assert_eq!(elements::kind_of(rev.bits()), elements::kind::PACKED_INT32);
+        assert_eq!(object::array_get(rev.bits(), 0), Some(int32_bits(99)));
+        assert_eq!(object::array_get(rev.bits(), 99), Some(int32_bits(0)));
+
+        // `copy_plain` on hole-free HOLEY_INT32 produces PACKED_INT32.
+        let copied = copy_plain::<false>(cx.cx, h_int)
+            .unwrap()
+            .expect("hole-free HOLEY_INT32 copy_plain");
+        assert_eq!(elements::kind_of(copied), elements::kind::PACKED_INT32);
+        assert_eq!(object::array_get(copied, 99), Some(int32_bits(99)));
+
+        // `dense_replace_run` on hole-free HOLEY_INT32: same-length replace and shift.
+        assert_eq!(
+            cx.dense_replace_run(h_obj, 50, 1, &[Local::int32(777)], 0),
+            Some(100)
+        );
+        assert_eq!(object::array_get(h_int, 50), Some(int32_bits(777)));
+        assert_eq!(cx.dense_replace_run(h_obj, 0, 1, &[], 0), Some(99));
+        assert_eq!(object::array_get(h_int, 0), Some(int32_bits(1)));
+        assert_eq!(object::array_get(h_int, 49), Some(int32_bits(777)));
+
+        // Introduce an actual hole: `dense_run_with` and `dense_replace_run` decline, while
+        // `dense_rebuild` and `copy_plain` turn the hole into `undefined`.
+        assert!(object::array_set(rt, h_int, 10, HOLE));
+        assert!(
+            cx.dense_run_with(h_obj, 20, &[Local::int32(5)], (21, 78), false)
+                .is_none()
+        );
+        assert!(cx.dense_replace_run(h_obj, 0, 1, &[], 0).is_none());
+        assert!(
+            cx.dense_replace_run(h_obj, 10, 1, &[Local::int32(5)], 0)
+                .is_none()
+        );
+
+        // Replacing the sole hole itself (`with(10, 55)`) still succeeds via single-pass copy +
+        // overwrite and produces a PACKED_INT32 array with zero holes.
+        let patched_hole = cx
+            .dense_run_with(h_obj, 10, &[Local::int32(55)], (11, 88), false)
+            .expect("replacing the sole hole produces a packed array");
+        assert_eq!(
+            elements::kind_of(patched_hole.bits()),
+            elements::kind::PACKED_INT32
+        );
+        assert_eq!(
+            object::array_get(patched_hole.bits(), 10),
+            Some(int32_bits(55))
+        );
+        assert_eq!(
+            object::array_get(patched_hole.bits(), 9),
+            Some(int32_bits(10))
+        );
+        assert_eq!(
+            object::array_get(patched_hole.bits(), 11),
+            Some(int32_bits(12))
+        );
+
+        let rebuilt = cx
+            .dense_rebuild(
+                h_obj,
+                20,
+                core::iter::once(Local::int32(5)),
+                (21, 78),
+                false,
+            )
+            .unwrap()
+            .expect("holey dense_rebuild");
+        assert_eq!(object::array_get(rebuilt.bits(), 10), Some(UNDEFINED));
+        assert_eq!(object::array_get(rebuilt.bits(), 20), Some(int32_bits(5)));
+        let spread = copy_plain::<false>(cx.cx, h_int)
+            .unwrap()
+            .expect("holey copy_plain");
+        assert_eq!(object::array_get(spread, 10), Some(UNDEFINED));
+
+        // 2. Old-gen array holding young heap-pointer elements: move_words must fire barrier and
+        // pass both minor GC (across a card boundary) and major GC heap verification.
+        let old_arr = object::new_array(rt, 256);
+        for i in 0..256u32 {
+            let s = string::new_string_latin1(rt, format!("old_{i}").as_bytes());
+            assert!(object::array_set(rt, old_arr, i, s));
+        }
+        // Promote `old_arr` and its elements cell to old gen via major GC.
+        rt.heap.collect();
+        // Put a young string into index 130 inside a helper frame so it does not linger in this
+        // frame, then shift down by 64 slots across a 512-byte card boundary into index 66.
+        #[inline(never)]
+        fn store_young_at(rt: &Runtime, arr: u64, idx: u32) {
+            let young = string::new_string_latin1(rt, b"young_cell_value");
+            assert!(object::array_set(rt, arr, idx, young));
+        }
+        store_young_at(rt, old_arr, 130);
+        let old_local: Local<'_, JsObject> = Local::from_bits(old_arr);
+        assert_eq!(cx.dense_replace_run(old_local, 0, 64, &[], 0), Some(192));
+        // Run a minor GC first (exercises card marking on the moved young reference), then a
+        // major GC, and verify the young string survived at index 66.
+        rt.heap.collect_minor();
+        let at66_minor = object::array_get(old_arr, 66).expect("element 66 after minor GC");
+        assert!(string::is_latin1_text(at66_minor, b"young_cell_value"));
+        rt.heap.collect();
+        let at66_major = object::array_get(old_arr, 66).expect("element 66 after major GC");
+        assert!(string::is_latin1_text(at66_major, b"young_cell_value"));
+
+        // 3. Interned Latin-1 atoms with identical 8-byte prefix and suffix reject in O(1) via
+        // atom identity while matching identical atoms and equal non-atom strings.
+        let atom_a = crate::atoms::intern_latin1(rt, b"prefix_0_middle_AAAA_suffix_0");
+        let atom_b = crate::atoms::intern_latin1(rt, b"prefix_0_middle_BBBB_suffix_0");
+        let non_atom_a = string::new_string_latin1(rt, b"prefix_0_middle_AAAA_suffix_0");
+        let keys = object::new_array(rt, 2);
+        assert!(object::array_set(rt, keys, 0, atom_b));
+        assert!(object::array_set(rt, keys, 1, non_atom_a));
+        let keys_store = Store::of(keys).expect("dense keys");
+        let words = keys_store.words(0, 2);
+        // Atom needle rejects distinct `atom_b` and matches equal non-atom `non_atom_a` at index 1.
+        assert_eq!(text_place(words, atom_a, false, false), Some(1));
+        assert_eq!(text_place(words, atom_b, false, false), Some(0));
+        let atom_miss = crate::atoms::intern_latin1(rt, b"prefix_0_middle_CCCC_suffix_0");
+        assert_eq!(text_place(words, atom_miss, false, false), None);
     }
 }

@@ -308,6 +308,66 @@ impl Fill {
             self.put(HOLE);
         }
     }
+
+    /// The `n` indices from `from` on of the store of `a`, turning any hole (or index past the
+    /// end of the store) into `undefined`. Copies contiguous non-hole spans in blocks when both
+    /// stores hold Values and E2 check is off.
+    #[inline(always)]
+    fn indices_or_undef(&mut self, a: u64, store: &Store, from: u32, n: u32, room: u32) {
+        let n = n.min(room - self.at);
+        if n == 0 {
+            return;
+        }
+        let there = n.min(store.end.saturating_sub(from));
+        if there > 0 {
+            if !store.doubles && !self.doubles && self.blocks {
+                let mut at = from;
+                let end = from + there;
+                while at < end {
+                    let words = store.words(at, end - at);
+                    match scan::first_of(words, [HOLE]) {
+                        None => {
+                            self.indices(a, at, end - at, room);
+                            at = end;
+                        }
+                        Some(hole_off) => {
+                            if hole_off > 0 {
+                                self.indices(a, at, hole_off as u32, room);
+                            }
+                            self.put(UNDEFINED);
+                            at += hole_off as u32 + 1;
+                        }
+                    }
+                }
+            } else {
+                for i in from..from + there {
+                    self.put(store.at(i).unwrap_or(UNDEFINED));
+                }
+            }
+        }
+        for _ in there..n {
+            self.put(UNDEFINED);
+        }
+    }
+
+    /// The `n` words from `from..from + n` of the hole-free store of `a` in reverse order.
+    #[inline(always)]
+    fn reverse_packed(&mut self, store: &Store, from: u32, n: u32, room: u32) {
+        assert!(from + n <= store.end && self.at + n <= room && store.doubles == self.doubles);
+        if self.blocks || self.doubles {
+            let source = (store.cell, elems::DATA + 8 * from as usize);
+            let to = (self.cell, elems::DATA + 8 * self.at as usize);
+            // SAFETY: `from..from + n` is inside the live source cell and `at..at + n` is inside
+            // the brand-new unpublished cell (asserted), two distinct cells with the same form of
+            // words. The stores are init stores into the newest cell (E2): no barrier.
+            unsafe { copy_reverse(source, to, n as usize) };
+            self.at += n;
+        } else {
+            for i in (from..from + n).rev() {
+                self.put(store.at(i).expect("hole-free run"));
+            }
+        }
+    }
 }
 
 /// The new Array of `p` in this realm; `fill` puts exactly `p.room` elements. GC point: what
@@ -341,11 +401,7 @@ fn build(rt: &Runtime, p: Plan, fill: impl FnOnce(&mut Fill, u32)) -> u64 {
         assert!(f.at == room, "a result with words that nobody wrote");
         e = cell.to_value().to_bits();
     }
-    let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
-    // E2: `a` is new, and no GC point follows.
-    object::init(a, obj::ELEMENTS, e);
-    object::init(a, object::arr::LENGTH, int32_bits(len as i32));
-    a.to_value().to_bits()
+    run::new_plain(rt, s, e, len)
 }
 
 impl<'s> Cx<'s> {
@@ -564,17 +620,26 @@ impl<'s> Cx<'s> {
             let store = Store::of(o.bits()).expect("a dense Array");
             let get = |i: u64| store.at(i as u32).unwrap_or(UNDEFINED);
             if turn {
-                (tail.0..tail.0 + tail.1).rev().for_each(|i| f.put(get(i)));
-                items.clone().rev().for_each(|v| f.put(v.bits()));
-                (0..head).rev().for_each(|i| f.put(get(i)));
+                if tail.1 == 0
+                    && items.clone().next().is_none()
+                    && store.doubles == f.doubles
+                    && u64::from(store.end) >= head
+                    && (store.packed || store.full(0, head as u32) == head as u32)
+                {
+                    f.reverse_packed(&store, 0, head as u32, room);
+                } else {
+                    (tail.0..tail.0 + tail.1).rev().for_each(|i| f.put(get(i)));
+                    items.clone().rev().for_each(|v| f.put(v.bits()));
+                    (0..head).rev().for_each(|i| f.put(get(i)));
+                }
             } else if store.packed && u64::from(store.end) >= head.max(tail.0 + tail.1) {
                 f.indices(o.bits(), 0, head as u32, room);
                 items.clone().for_each(|v| f.put(v.bits()));
                 f.indices(o.bits(), tail.0 as u32, tail.1 as u32, room);
             } else {
-                (0..head).for_each(|i| f.put(get(i)));
+                f.indices_or_undef(o.bits(), &store, 0, head as u32, room);
                 items.clone().for_each(|v| f.put(v.bits()));
-                (tail.0..tail.0 + tail.1).for_each(|i| f.put(get(i)));
+                f.indices_or_undef(o.bits(), &store, tail.0 as u32, tail.1 as u32, room);
             }
         });
         call::fast_hit!(32);
@@ -676,22 +741,23 @@ pub(crate) fn copy_of(rt: &Runtime, v: u64) -> u64 {
     copy_short(rt, v, p)
 }
 
-/// The kind of the result of [`copy_plain`], and its `length`. `None`: that function does not copy `v`. Not a GC point.
+/// The kind of the result of [`copy_plain`], its `length`, and whether the source kind is holey.
+/// `None`: that function does not copy `v`. Not a GC point.
 #[inline(always)]
-fn plain_kind(rt: &Runtime, v: u64) -> Option<(u8, u32)> {
+fn plain_kind(rt: &Runtime, v: u64) -> Option<(u8, u32, bool)> {
     let n = object::array_len(v);
-    let kind = match elements::kind_of(v) {
-        have @ (ek::PACKED_INT32 | ek::PACKED_DOUBLE | ek::PACKED_ELEMENTS) => have,
-        ek::HOLEY_INT32 | ek::HOLEY_ELEMENTS
+    let (kind, holey) = match elements::kind_of(v) {
+        have @ (ek::PACKED_INT32 | ek::PACKED_DOUBLE | ek::PACKED_ELEMENTS) => (have, false),
+        ek::HOLEY_INT32 | ek::HOLEY_DOUBLE | ek::HOLEY_ELEMENTS
             if object::proto_of(v) == rt.root(Root::ArrayPrototype)
                 && (!shape::proto_index_keys(rt)
                     || shape::read_ends_at(rt, rt.root(Root::ArrayPrototype))) =>
         {
-            ek::PACKED_ELEMENTS
+            (ek::PACKED_ELEMENTS, true)
         }
         _ => return None,
     };
-    Some((kind, n))
+    Some((kind, n, holey))
 }
 
 /// The longest Array that [`copy_plain`] copies at once when polls are due.
@@ -709,7 +775,7 @@ pub(crate) fn copy_plain<const SPREAD: bool>(cx: &mut interp::Cx, v: u64) -> JsR
     if !call::human_fast_paths(rt) {
         return Ok(None);
     }
-    let Some((mut kind, mut n)) = plain_kind(rt, v) else {
+    let Some((mut kind, mut n, mut holey)) = plain_kind(rt, v) else {
         return Ok(None);
     };
     if u64::from(n) <= free_units(cx) {
@@ -720,11 +786,10 @@ pub(crate) fn copy_plain<const SPREAD: bool>(cx: &mut interp::Cx, v: u64) -> JsR
         Cx::new(cx).take_units(u64::from(n))?;
         // (a poll can change the Array)
         match plain_kind(rt, v) {
-            Some(now) if now.1 <= n => (kind, n) = now,
+            Some(now) if now.1 <= n => (kind, n, holey) = now,
             _ => return Ok(None),
         }
     }
-    let holey = elements::kind_of(v) & ek::HOLEY_BIT != 0;
     if !holey && let Some(a) = run::copy_packed(rt, v, kind, n) {
         return Ok(Some(a));
     }
@@ -756,18 +821,22 @@ fn copy_short(rt: &Runtime, v: u64, p: Plan) -> u64 {
     })
 }
 
-/// The build of [`copy_plain`] for a long store that can have holes: most have none. GC point: `v` lives in a Rust
-/// local (CSS).
+/// The build of [`copy_plain`] for a long store that can have holes: most have none. If the store
+/// is actually hole-free, copy directly into the packed counterpart of its kind (so a hole-free
+/// `HOLEY_INT32` stays `PACKED_INT32`). Otherwise copy contiguous non-hole spans in blocks and
+/// turn each hole into `undefined`. GC point: `v` lives in a Rust local (CSS).
 #[inline(never)]
 fn copy_holey(rt: &Runtime, v: u64, p: Plan) -> u64 {
     let n = p.len as u32;
+    let store = Store::of(v).expect("a dense Array");
+    if store.end >= n && scan::first_of(store.words(0, n), [store.hole()]).is_none() {
+        let packed_kind = elements::kind_of(v) & !ek::HOLEY_BIT;
+        if let Some(a) = run::copy_packed(rt, v, packed_kind, n) {
+            return a;
+        }
+    }
     build(rt, p, |f, room| {
         let store = Store::of(v).expect("a dense Array");
-        if store.end >= n && scan::first_of(store.words(0, n), [HOLE]).is_none() {
-            return f.indices(v, 0, n, room);
-        }
-        for i in 0..n {
-            f.put(store.at(i).unwrap_or(UNDEFINED));
-        }
+        f.indices_or_undef(v, &store, 0, n, room);
     })
 }

@@ -331,10 +331,24 @@ fn set_length<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, len: u64) -> JsResult
 /// The relative index of `slice`, `fill`, `copyWithin`, `splice` and the others (for
 /// example §23.1.3.28 steps 3-5): ToIntegerOrInfinity(`v`) taken from the end when
 /// negative, clamped to [0, len]. `v` undefined gives `default`.
+#[inline(always)]
 fn relative_index<'s>(cx: &mut Cx<'s>, v: Local<'s>, len: u64, default: u64) -> JsResult<u64> {
     if v.is_undefined() {
         return Ok(default);
     }
+    if let Some(i) = v.as_int32() {
+        let i = i64::from(i);
+        return Ok(if i < 0 {
+            len.saturating_sub(i.unsigned_abs())
+        } else {
+            len.min(i as u64)
+        });
+    }
+    relative_index_slow(cx, v, len)
+}
+
+#[inline(never)]
+fn relative_index_slow<'s>(cx: &mut Cx<'s>, v: Local<'s>, len: u64) -> JsResult<u64> {
     let rel = cx.to_integer_or_infinity(v)?;
     let len_f = len as f64;
     Ok(if rel == f64::NEG_INFINITY {
@@ -1054,10 +1068,17 @@ fn from<'s>(
     }
     // WALK: %Array% as C, and items that iterate with the realm's own functions
     // (`Cx::walk`): steps 4-5 make no iterator object and no result objects.
-    if (c.is_undefined() || cx.is_intrinsic(c, IntrinsicId::Array))
-        && let Some(walk) = cx.walk(items, &crate::collections::WALK)
-    {
-        return from_walk(cx, walk, mapping.then_some((mapper, this_arg)));
+    if c.is_undefined() || cx.is_intrinsic(c, IntrinsicId::Array) {
+        if !mapping
+            && let Some(o) = items.as_object()
+            && cx.iterates_as_made(items)
+            && let Some(a) = cx.dense_list(o)?
+        {
+            return Ok(a.value());
+        }
+        if let Some(walk) = cx.walk(items, &crate::collections::WALK) {
+            return from_walk(cx, walk, mapping.then_some((mapper, this_arg)));
+        }
     }
     // 4. Let usingIterator be ? GetMethod(items, %Symbol.iterator%).
     let iterator_symbol = well_known(cx, WellKnownSymbol::ITERATOR)?;
@@ -1077,10 +1098,10 @@ fn from<'s>(
     if let Some(method) = using_iterator {
         // a. If IsConstructor(C) is true, let A be ? Construct(C).
         // b. Else, let A be ! ArrayCreate(0).
-        let a = if cx.is_constructor(c) {
-            cx.construct(c, &[], c)?
-        } else {
+        let a = if cx.is_intrinsic(c, IntrinsicId::Array) || !cx.is_constructor(c) {
             array_create(cx, 0)?
+        } else {
+            cx.construct(c, &[], c)?
         };
         // c. Let iteratorRecord be ? GetIteratorFromMethod(items, usingIterator).
         let mut iterator_record = cx.get_iterator_from_method(items, method)?;
@@ -1132,11 +1153,33 @@ fn from<'s>(
     let len = length_of_array_like(cx, array_like)?;
     // 9. If IsConstructor(C) is true, let A be ? Construct(C, « 𝔽(len) »).
     // 10. Else, let A be ? ArrayCreate(len).
-    let a = if cx.is_constructor(c) {
-        cx.construct(c, &[number(len)], c)?
-    } else {
-        array_create(cx, len)?
-    };
+    // When C is the current realm's %Array% (or not a constructor), A is unreachable until
+    // Array.from returns: check the array-length bound upfront (matching ArrayCreate / Array(len))
+    // and build a packed Array sequentially instead of creating a permanently HOLEY store via
+    // cx.construct. Seed capacity at `len.min(4)` so a throwing early getter/mapper never
+    // pre-allocates the full `len` buffer.
+    if cx.is_intrinsic(c, IntrinsicId::Array) || !cx.is_constructor(c) {
+        if len > MAX_ARRAY_LENGTH {
+            return Err(cx.throw_range_error("Invalid array length"));
+        }
+        if len == 0 {
+            return Ok(cx.new_array().value());
+        }
+        let a = cx.new_array_of_length(0);
+        let room = len.min(4);
+        let f = mapping.then(|| cx.callback(mapper, this_arg));
+        for k in 0..len {
+            cx.poll_interrupt()?;
+            let k_value = cx.get_index(array_like, k)?;
+            let mapped_value = match &f {
+                Some(f) => cx.call_back(f, [k_value, number(k)])?,
+                None => k_value,
+            };
+            cx.put_element(a, k, mapped_value, room)?;
+        }
+        return Ok(a.value());
+    }
+    let a = cx.construct(c, &[number(len)], c)?;
     // 11. Let k be 0.
     // 12. Repeat, while k < len,
     for k in 0..len {
@@ -1205,13 +1248,28 @@ fn of<'s>(
     // 2. Let lenNumber be 𝔽(len).
     // 3. Let C be the this value.
     let c = this;
+    // 4-9. Fast packed path when C is %Array% (or not a constructor): avoids cx.construct
+    // (which makes a HOLEY store) and per-element CreateDataPropertyOrThrow.
+    if cx.is_intrinsic(c, IntrinsicId::Array) || !cx.is_constructor(c) {
+        let n = args.len();
+        if n == 0 {
+            return Ok(cx.new_array().value());
+        }
+        if n <= 32 {
+            let mut buf = [Local::undefined(); 32];
+            for (slot, item) in buf.iter_mut().zip(args.iter()) {
+                *slot = item;
+            }
+            return Ok(cx.create_array_from_list(&buf[..n])?.value());
+        }
+        let a = cx.new_array_of_length(0);
+        for (k, item) in args.iter().enumerate() {
+            cx.put_element(a, k as u64, item, len)?;
+        }
+        return Ok(a.value());
+    }
     // 4. If IsConstructor(C) is true, let A be ? Construct(C, « lenNumber »).
-    // 5. Else, let A be ? ArrayCreate(len).
-    let a = if cx.is_constructor(c) {
-        cx.construct(c, &[number(len)], c)?
-    } else {
-        array_create(cx, len)?
-    };
+    let a = cx.construct(c, &[number(len)], c)?;
     // 6. Let k be 0.
     // 7. Repeat, while k < len,
     for (k, item) in args.iter().enumerate() {
@@ -2251,7 +2309,11 @@ fn slice_steps<'s>(
     // 9. Let count be max(final - k, 0).
     let count = final_.saturating_sub(k);
     // ARRAY-DENSE-COPY: steps 10-14 in one pass, when no step runs JS.
-    if let Some(a) = cx.dense_slice(o, k, count, MODULE.id(def::SPECIES))? {
+    let species = MODULE.id(def::SPECIES);
+    if let Some(a) = cx.dense_run(o, k, count, species) {
+        return Ok(a.value());
+    }
+    if let Some(a) = cx.dense_slice(o, k, count, species)? {
         return Ok(a.value());
     }
     // 10. Let A be ? ArraySpeciesCreate(O, count).
@@ -2357,6 +2419,7 @@ fn sort<'s>(
 
 /// The actual start and skip count of `splice` and `toSpliced` (§23.1.3.31 steps 3-10,
 /// §23.1.3.35 steps 3-10).
+#[inline(always)]
 fn splice_range<'s>(cx: &mut Cx<'s>, args: Args<'s>, len: u64) -> JsResult<(u64, u64)> {
     // 3-6. Let relativeStart be ? ToIntegerOrInfinity(start); actualStart from it.
     let actual_start = relative_index(cx, args.get(0), len, 0)?;
@@ -2367,11 +2430,20 @@ fn splice_range<'s>(cx: &mut Cx<'s>, args: Args<'s>, len: u64) -> JsResult<(u64,
         1 => len - actual_start,
         // 10. Else,
         _ => {
-            // a. Let sc be ? ToIntegerOrInfinity(skipCount).
-            let sc = cx.to_integer_or_infinity(args.get(1))?;
-            // b. Let actualSkipCount be the result of clamping sc between 0 and
-            //    len - actualStart.
-            sc.clamp(0.0, (len - actual_start) as f64) as u64
+            let arg1 = args.get(1);
+            if let Some(sc) = arg1.as_int32() {
+                if sc <= 0 {
+                    0
+                } else {
+                    (sc as u64).min(len - actual_start)
+                }
+            } else {
+                // a. Let sc be ? ToIntegerOrInfinity(skipCount).
+                let sc = cx.to_integer_or_infinity(arg1)?;
+                // b. Let actualSkipCount be the result of clamping sc between 0 and
+                //    len - actualStart.
+                sc.clamp(0.0, (len - actual_start) as f64) as u64
+            }
         }
     };
     Ok((actual_start, actual_skip))
@@ -2433,18 +2505,45 @@ fn splice<'s>(
     }
     // 12-15. A: the deleted elements (ARRAY-DENSE-COPY: in one pass, when no step runs JS).
     let species = MODULE.id(def::SPECIES);
-    let a = match cx.dense_slice(o, actual_start, actual_delete_count, species)? {
-        Some(a) => a.into(),
-        None => splice_deleted(cx, o, actual_start, actual_delete_count)?,
-    };
+    let a: Local<'s, JsObject> =
+        if let Some(a) = cx.dense_run(o, actual_start, actual_delete_count, species) {
+            a.into()
+        } else if let Some(a) = cx.dense_slice(o, actual_start, actual_delete_count, species)? {
+            a.into()
+        } else {
+            splice_deleted(cx, o, actual_start, actual_delete_count)?
+        };
     // ARRAY-DENSE-MOVE: steps 16-20 in one block move, on a dense Array with no hole from
-    // actualStart on. (The steps before can run JS, so `length` must still be len.)
-    if cx.array_length(o) == Some(len)
-        && cx
+    // actualStart on. (Steps 3-10 `splice_range` or steps 12-15 can run JS and change `length`,
+    // so `length` must still be `len`.)
+    if cx.array_length(o) == Some(len) {
+        let more = actual_delete_count.saturating_sub(item_count);
+        let replaced = match items.len() {
+            0 => cx
+                .dense_replace_run(o, actual_start, actual_delete_count, &[], more)
+                .is_some(),
+            1 => cx
+                .dense_replace_run(o, actual_start, actual_delete_count, &[items.get(0)], more)
+                .is_some(),
+            n if n <= 4 => {
+                let mut buf = [Local::undefined(); 4];
+                for (slot, item) in buf.iter_mut().zip(items.iter()) {
+                    *slot = item;
+                }
+                cx.dense_replace_run(o, actual_start, actual_delete_count, &buf[..n], more)
+                    .is_some()
+            }
+            _ => false,
+        };
+        if replaced {
+            return Ok(a.value());
+        }
+        if cx
             .dense_replace(o, actual_start, actual_delete_count, items)?
             .is_some()
-    {
-        return Ok(a.value());
+        {
+            return Ok(a.value());
+        }
     }
     // 16. If itemCount < actualDeleteCount, then
     if item_count < actual_delete_count {
@@ -2680,6 +2779,9 @@ fn to_reversed<'s>(
     // 2. Let len be ? LengthOfArrayLike(O).
     let len = length_of_array_like(cx, o)?;
     // (3-6 at once where no step can run JS)
+    if let Some(a) = cx.dense_run_with(o, len, &[], (0, 0), true) {
+        return Ok(a.value());
+    }
     if let Some(a) = cx.dense_rebuild(o, len, core::iter::empty(), (0, 0), true)? {
         return Ok(a.value());
     }
@@ -2716,7 +2818,10 @@ fn to_sorted<'s>(
     // 3. Let len be ? LengthOfArrayLike(O).
     let len = length_of_array_like(cx, o)?;
     // 4. Let A be ? ArrayCreate(len).
-    let a = array_create(cx, len)?;
+    // Check length bound before step 6 (SortIndexedProperties), then build a packed Array.
+    if len > MAX_ARRAY_LENGTH {
+        return Err(cx.throw_range_error("Invalid array length"));
+    }
     // 5. Let SortCompare be a new Abstract Closure ... (sorted_order).
     // 6. Let sortedList be ? SortIndexedProperties(O, len, SortCompare, read-through-holes).
     let items = cx.scratch_list();
@@ -2724,10 +2829,11 @@ fn to_sorted<'s>(
     let order = sorted_order(cx, &items, comparefn)?;
     // 7. Let j be 0.
     // 8. Repeat, while j < len,
+    let a = cx.new_array_of_length(0);
     for j in 0..order.len() {
         cx.poll_interrupt()?;
         // a. Perform ! CreateDataPropertyOrThrow(A, ! ToString(𝔽(j)), sortedList[j]).
-        create_index(cx, a, j as u64, items.get(order.get(j)))?;
+        cx.put_element(a, j as u64, items.get(order.get(j)), len)?;
         // b. Set j to j + 1.
     }
     // 9. Return A.
@@ -2758,6 +2864,27 @@ fn to_spliced<'s>(
     }
     // (13-20 at once where no step can run JS)
     let after = actual_start + actual_skip_count;
+    let rebuilt = match items.len() {
+        0 => cx.dense_run_with(o, actual_start, &[], (after, len - after), false),
+        1 => cx.dense_run_with(
+            o,
+            actual_start,
+            &[items.get(0)],
+            (after, len - after),
+            false,
+        ),
+        n if n <= 8 => {
+            let mut buf = [Local::undefined(); 8];
+            for (slot, item) in buf.iter_mut().zip(items.iter()) {
+                *slot = item;
+            }
+            cx.dense_run_with(o, actual_start, &buf[..n], (after, len - after), false)
+        }
+        _ => None,
+    };
+    if let Some(a) = rebuilt {
+        return Ok(a.value());
+    }
     let all = (0..items.len()).map(move |i| items.get(i));
     if let Some(a) = cx.dense_rebuild(o, actual_start, all, (after, len - after), false)? {
         return Ok(a.value());
@@ -2824,6 +2951,20 @@ fn unshift<'s>(
             return Err(cx.throw_type_error("Array.prototype.unshift: the result is too long"));
         }
         // ARRAY-DENSE-MOVE: steps 4.b-5 in one block move, on a dense Array with no hole.
+        let replaced = match args.len() {
+            1 => cx.dense_replace_run(o, 0, 0, &[args.get(0)], 0),
+            n if n <= 4 => {
+                let mut buf = [Local::undefined(); 4];
+                for (slot, item) in buf.iter_mut().zip(args.iter()) {
+                    *slot = item;
+                }
+                cx.dense_replace_run(o, 0, 0, &buf[..n], 0)
+            }
+            _ => None,
+        };
+        if let Some(new_len) = replaced {
+            return Ok(number(new_len));
+        }
         if let Some(new_len) = cx.dense_replace(o, 0, 0, args.rest(0))? {
             return Ok(number(new_len));
         }
@@ -2860,26 +3001,46 @@ fn with<'s>(
     let o = cx.to_object(this)?;
     // 2. Let len be ? LengthOfArrayLike(O).
     let len = length_of_array_like(cx, o)?;
-    // 3. Let relativeIndex be ? ToIntegerOrInfinity(index).
-    let relative_index = cx.to_integer_or_infinity(args.get(0))?;
-    // 4. If relativeIndex ≥ 0, let actualIndex be relativeIndex.
-    // 5. Else, let actualIndex be len + relativeIndex.
-    let actual_index = if relative_index >= 0.0 {
-        relative_index
+    // 3-6. relativeIndex, actualIndex, RangeError check (fast-path int32 index).
+    let actual_index = if let Some(i) = args.get(0).as_int32() {
+        let i64_idx = i64::from(i);
+        let at = if i64_idx >= 0 {
+            Some(i64_idx as u64)
+        } else {
+            len.checked_sub(i64_idx.unsigned_abs())
+        };
+        match at {
+            Some(at) if at < len => at,
+            _ => {
+                let message = format!("Invalid index : {}", cx.shown(Local::int32(i)));
+                return Err(cx.throw_range_error(&message));
+            }
+        }
     } else {
-        len as f64 + relative_index
+        // 3. Let relativeIndex be ? ToIntegerOrInfinity(index).
+        let relative_index = cx.to_integer_or_infinity(args.get(0))?;
+        // 4. If relativeIndex ≥ 0, let actualIndex be relativeIndex.
+        // 5. Else, let actualIndex be len + relativeIndex.
+        let actual_index = if relative_index >= 0.0 {
+            relative_index
+        } else {
+            len as f64 + relative_index
+        };
+        // 6. If actualIndex ≥ len or actualIndex < 0, throw a RangeError exception.
+        if actual_index >= len as f64 || actual_index < 0.0 {
+            let message = format!(
+                "Invalid index : {}",
+                cx.shown(Local::number(relative_index))
+            );
+            return Err(cx.throw_range_error(&message));
+        }
+        actual_index as u64
     };
-    // 6. If actualIndex ≥ len or actualIndex < 0, throw a RangeError exception.
-    if actual_index >= len as f64 || actual_index < 0.0 {
-        let message = format!(
-            "Invalid index : {}",
-            cx.shown(Local::number(relative_index))
-        );
-        return Err(cx.throw_range_error(&message));
-    }
-    let actual_index = actual_index as u64;
     // (7-10 at once where no step can run JS)
     let after = actual_index + 1;
+    if let Some(a) = cx.dense_run_with(o, actual_index, &[value], (after, len - after), false) {
+        return Ok(a.value());
+    }
     let one = core::iter::once(value);
     if let Some(a) = cx.dense_rebuild(o, actual_index, one, (after, len - after), false)? {
         return Ok(a.value());
@@ -3753,4 +3914,65 @@ fn slice<'s>(
 #[inline(never)]
 pub fn slice_all<'s>(cx: &mut Cx<'s>, list: Local<'s>) -> JsResult<Local<'s>> {
     slice_steps(cx, list, Local::undefined(), Local::undefined())
+}
+
+#[cfg(test)]
+mod tests {
+    use ep9_frontend::{CompileOptions, SourceOpts, Strictness, compile};
+    use ep9_heap::HeapConfig;
+    use ep9_vm::{Isolate, IsolateConfig};
+
+    fn run_unit(iso: &mut Isolate, expr: &str) -> String {
+        let src = format!("globalThis.__r = ({expr});");
+        let unit = compile(
+            &src,
+            SourceOpts::script(Strictness::Sloppy),
+            CompileOptions::default(),
+        )
+        .expect("script compiles");
+        iso.with_cx(|cx| {
+            cx.run_script(unit, "array_test.js")?;
+            let global = cx.global();
+            let key = cx.new_string("__r")?;
+            let v = cx.get(global, key)?;
+            cx.to_rust_string(v)
+        })
+        .unwrap_or_else(|e| panic!("script threw: {}", e.message))
+    }
+
+    #[test]
+    fn array_from_throwing_second_getter_does_not_preallocate_full_length() {
+        let mut iso = Isolate::new(IsolateConfig {
+            builtins: Some(&crate::TABLE),
+            heap: HeapConfig {
+                max_heap_bytes: 32 << 20,
+                ..HeapConfig::default()
+            },
+            ..IsolateConfig::default()
+        })
+        .expect("isolate");
+        // Warm up script compilation/intrinsics so the measurement isolates `Array.from`.
+        assert_eq!(run_unit(&mut iso, "Array.from([1, 2]).length"), "2");
+        let before = iso.gc_stats().allocated_bytes;
+        let got = run_unit(
+            &mut iso,
+            "(() => {\
+                const src = {\
+                    length: 1000000,\
+                    get 0() { return 1; },\
+                    get 1() { throw new RangeError('boom'); }\
+                };\
+                try { Array.from(src); return 'ok'; } catch (e) { return e.name + ':' + e.message; }\
+            })()",
+        );
+        let after = iso.gc_stats().allocated_bytes;
+        assert_eq!(got, "RangeError:boom");
+        // A 65,536-slot pre-allocation would consume > 512 KiB on the first write; growing from 4
+        // slots uses well under 64 KiB total for the whole script call.
+        assert!(
+            after.saturating_sub(before) < 64 * 1024,
+            "Array.from allocated {} bytes before second getter threw",
+            after.saturating_sub(before)
+        );
+    }
 }
