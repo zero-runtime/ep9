@@ -4,7 +4,7 @@
 //! alive and nobody detaches it, as in node. In a buffer on bytes of the addon ([`external`]) JS reads and
 //! writes them in place.
 
-use ep9_vm::{Cx, IntrinsicId, JsObject, Local};
+use ep9_vm::{Cx, IntrinsicId, JsObject, Local, ObjectClass};
 
 use crate::call::{js, plain};
 use crate::env::{Env, without_cx};
@@ -68,6 +68,7 @@ fn is(
 }
 
 /// The address and the count of the bytes of `v`, which is a buffer or a view.
+#[inline(always)]
 fn bytes<'s>(cx: &Cx<'s>, v: impl Into<Local<'s>>) -> Res<(Data, usize)> {
     let (data, count) = cx.buffer_data(v).ok_or(Fail::ARG)?;
     Ok((data.cast(), count))
@@ -145,9 +146,13 @@ pub unsafe extern "C" fn napi_get_arraybuffer_info(
 ) -> Status {
     plain(env, |cx, env| {
         let v = env.value(cx, arraybuffer)?;
-        let buffer = cx.is_array_buffer(v) || cx.is_shared_array_buffer(v);
-        ensure(buffer, Status::INVALID_ARG)?;
         let (at, count) = bytes(cx, v)?;
+        // `buffer_data` already verified engine-object ownership; reject views (TypedArray/DataView).
+        let buffer = matches!(
+            cx.object_class(v),
+            Some(ObjectClass::ArrayBuffer | ObjectClass::SharedArrayBuffer)
+        );
+        ensure(buffer, Status::INVALID_ARG)?;
         data.give(at);
         byte_length.give(count);
         Ok(())
@@ -309,8 +314,12 @@ pub unsafe extern "C" fn napi_get_dataview_info(
 ) -> Status {
     plain(env, |cx, env| {
         let v = env.value(cx, dataview)?;
-        ensure(cx.is_data_view(v), Status::INVALID_ARG)?;
         let (at, count) = bytes(cx, v)?;
+        // `buffer_data` already verified engine-object ownership; require DataView.
+        ensure(
+            cx.object_class(v) == Some(ObjectClass::DataView),
+            Status::INVALID_ARG,
+        )?;
         byte_length.give(count);
         data.give(at);
         if !arraybuffer.is_null() {
@@ -417,9 +426,15 @@ pub unsafe extern "C" fn napi_get_buffer_info(
 ) -> Status {
     plain(env, |cx, env| {
         let v = env.value(cx, value)?;
-        let view = cx.typed_array_element(v).is_some() || cx.is_data_view(v);
-        ensure(view, Status::INVALID_ARG)?;
         let (at, count) = bytes(cx, v)?;
+        // `buffer_data` accepts TypedArray, DataView, ArrayBuffer, and SharedArrayBuffer; reject
+        // raw ArrayBuffer/SharedArrayBuffer without re-checking TypedArray/DataView ownership.
+        if matches!(
+            cx.object_class(v),
+            Some(ObjectClass::ArrayBuffer | ObjectClass::SharedArrayBuffer)
+        ) {
+            return Err(Fail::ARG);
+        }
         data.give(at);
         length.give(count);
         Ok(())

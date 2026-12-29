@@ -21,9 +21,9 @@ use std::collections::VecDeque;
 use std::ffi::CString;
 use std::rc::Rc;
 
-use ep9_vm::{Cx, GlobalId, JsFunction, JsKey, JsObject, Local, Throw};
+use ep9_vm::{Args, Cx, GlobalId, JsFunction, JsKey, JsObject, Local, Throw};
 
-use crate::call::{CallInfo, NativeFn};
+use crate::call::{CallInfo, FnTable};
 use crate::fail::{Fail, Res};
 use crate::refs::Reference;
 use crate::seam::Host;
@@ -36,27 +36,46 @@ thread_local! {
 }
 
 /// The addons of one runtime. It lives on the runtime's thread, from the first load to `seam::end`.
+///
+/// `#[repr(C)]` keeps every field touched by `trampoline`, `into_module`, `env::current`, and leaf
+/// `napi_*` calls in the first 64-byte cache line (`cx`..`stopped`), with `scopes` and `functions.hot`
+/// immediately following in cache line 1.
+#[repr(C)]
 pub(crate) struct AddonState {
     /// The `Cx` of the innermost call into an addon; NULL: no code of an addon runs for JS now. Set only
     /// by [`AddonState::with_cx`], whose caller has the `Cx` borrowed and does not touch it meanwhile.
     cx: Cell<*mut Cx<'static>>,
+    /// The env that was found last: most programs have one addon. NULL: none, and NULL is never a valid env.
+    last: Cell<*const Env>,
+    /// Cached pointer to this isolate's `ep9_vm` handle-stack `Block`, eliminating the 6-hop
+    /// `Cx -> Runtime -> OnceCell -> Block` chase on every `value()`/`handle()`/`trampoline`.
+    /// Valid while the isolate is alive; only dereferenced with a live `Cx` of this isolate.
+    pub(crate) block: *const (),
     /// The address of slot 0 of the handle stack.
     pub(crate) base: usize,
-    /// The env that was found last: most programs have one addon. NULL: none, and NULL is no env ([`AddonState::is_last`]).
-    last: Cell<*const Env>,
-    /// A finalizer of the kind that may not touch the heap runs ([`AddonState::as_basic`]).
-    basic: Cell<bool>,
-    envs: RefCell<Vec<&'static Env>>,
-    pub(crate) host: Rc<dyn Host>,
     /// The innermost running callback of an addon.
     pub(crate) info: Cell<*const CallInfo>,
     /// Counts the calls of functions of addons (`CallInfo::number`).
     pub(crate) calls: Cell<usize>,
-    /// The open handle scopes of all envs, innermost last.
-    pub(crate) scopes: RefCell<Vec<Scope>>,
+    /// Cached length of `scopes`, maintained in lockstep by `abi/life.rs` so `into_module` checks
+    /// handle-scope balance with a plain `u32` load instead of two `RefCell` borrows.
+    pub(crate) scope_depth: Cell<u32>,
     pub(crate) scope_count: Cell<u32>,
+    /// `can_call_into_js` of node: false once the runtime ends or was told to stop.
+    pub(crate) js_allowed: Cell<bool>,
+    /// A finalizer of the kind that may not touch the heap runs ([`AddonState::as_basic`]).
+    basic: Cell<bool>,
+    /// The runtime was told to stop while JS ran below an addon. No JS code can catch that, and the addon does
+    /// not see it: it goes on when the addon returns ([`into_module`](crate::call::into_module)).
+    pub(crate) stopped: Cell<Option<Throw>>,
+    /// The open handle scopes of all envs, innermost last. Single-threaded, never borrowed across
+    /// addon or JS calls; accessed only in `abi/life.rs` (and debug assertions in `into_module`).
+    pub(crate) scopes: UnsafeCell<Vec<Scope>>,
+    /// Addon JS functions: power-of-2 hot table + cold weak/generation metadata.
+    pub(crate) functions: FnTable,
+    envs: RefCell<Vec<&'static Env>>,
+    pub(crate) host: Rc<dyn Host>,
     pub(crate) names: Names,
-    pub(crate) functions: RefCell<Slab<NativeFn>>,
     pub(crate) refs: RefCell<Slab<Reference>>,
     pub(crate) deferred: RefCell<Slab<GlobalId>>,
     /// References whose value died and finalizers that were posted: `refs::drain` runs them.
@@ -67,11 +86,6 @@ pub(crate) struct AddonState {
     pub(crate) order: Cell<u64>,
     /// The next brand of a class with methods (`call::ClassBrand`).
     pub(crate) brands: Cell<i32>,
-    /// `can_call_into_js` of node: false once the runtime ends or was told to stop.
-    pub(crate) js_allowed: Cell<bool>,
-    /// The runtime was told to stop while JS ran below an addon. No JS code can catch that, and the addon does
-    /// not see it: it goes on when the addon returns ([`into_module`](crate::call::into_module)).
-    pub(crate) stopped: Cell<Option<Throw>>,
     pub(crate) life: crate::life::Life,
     pub(crate) threads: crate::threads::Threads,
     /// Async contexts and open callback scopes: only their ids say something.
@@ -79,13 +93,62 @@ pub(crate) struct AddonState {
     pub(crate) callback_scopes: RefCell<Slab<()>>,
 }
 
-/// An open handle scope: everything from `top` on ends with it.
+/// Packed 8-byte open handle scope: everything from `top` on ends with it.
+///
+/// `meta` packs: low 20 bits = `number & 0xf_ffff` (tells this scope from an older one at the same
+/// depth), bits 20..22 = escape state (`0` = plain, `1` = escapable open, `2` = escapable called).
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Scope {
     pub(crate) top: u32,
-    /// The slot below `top` for the value that leaves an escapable scope.
-    pub(crate) escape: Option<Escape>,
-    /// Tells this scope from an older one at the same depth.
-    pub(crate) number: u32,
+    meta: u32,
+}
+
+const _: () = assert!(size_of::<Scope>() == 8);
+
+const SCOPE_NUMBER_MASK: u32 = 0xf_ffff;
+const SCOPE_ESCAPE_SHIFT: u32 = 20;
+const SCOPE_ESCAPE_NONE: u32 = 0;
+const SCOPE_ESCAPE_OPEN: u32 = 1;
+const SCOPE_ESCAPE_CALLED: u32 = 2;
+
+impl Scope {
+    #[inline(always)]
+    pub(crate) fn new(top: u32, number: u32, escapable: bool) -> Scope {
+        let esc = if escapable {
+            SCOPE_ESCAPE_OPEN
+        } else {
+            SCOPE_ESCAPE_NONE
+        };
+        Scope {
+            top,
+            meta: (number & SCOPE_NUMBER_MASK) | (esc << SCOPE_ESCAPE_SHIFT),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn number(self) -> u32 {
+        self.meta & SCOPE_NUMBER_MASK
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_escapable(self) -> bool {
+        (self.meta >> SCOPE_ESCAPE_SHIFT) != SCOPE_ESCAPE_NONE
+    }
+
+    #[inline(always)]
+    pub(crate) fn escape_state(self) -> Option<Escape> {
+        match self.meta >> SCOPE_ESCAPE_SHIFT {
+            SCOPE_ESCAPE_OPEN => Some(Escape::Open),
+            SCOPE_ESCAPE_CALLED => Some(Escape::Called),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn mark_escaped(&mut self) {
+        self.meta = (self.meta & SCOPE_NUMBER_MASK) | (SCOPE_ESCAPE_CALLED << SCOPE_ESCAPE_SHIFT);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,11 +172,13 @@ pub(crate) struct Names {
 pub struct Env {
     /// The state it belongs to. Valid while the env is in its list: [`current`] tests that first.
     st: Cell<*const AddonState>,
+    /// Cached handle-stack block pointer of `st`, cleared in [`AddonState::forget`].
+    block: Cell<*const ()>,
     pub(crate) last_error: Cell<Status>,
+    pub(crate) callback_scopes: Cell<u32>,
     /// The exception that an addon has not taken and that JS has not seen yet.
     pub(crate) pending: Cell<Option<GlobalId>>,
     pub(crate) version: i32,
-    pub(crate) callback_scopes: Cell<u32>,
     /// The `Reference` that carries the instance data; 0: none.
     pub(crate) instance_data: Cell<SlabId>,
     /// The thread-safe functions of the env. It ends after the last one (`Ref`, `Unref` of node).
@@ -133,8 +198,9 @@ impl AddonState {
         cx: &mut Cx<'_>,
         host: Rc<dyn Host>,
     ) -> Result<&'static AddonState, Fail> {
+        let block = cx.handle_block();
         let base = cx.handle_base();
-        if base == 0 {
+        if block.is_null() || base == 0 {
             return Err(Fail::FULL);
         }
         let now = CURRENT.get();
@@ -142,6 +208,7 @@ impl AddonState {
         // taken back.
         if let Some(st) = unsafe { now.as_ref() }
             && st.base == base
+            && st.block == block
         {
             return Ok(st);
         }
@@ -154,25 +221,27 @@ impl AddonState {
         };
         let st: &'static AddonState = Box::leak(Box::new(AddonState {
             cx: Cell::new(ptr::null_mut()),
-            base,
             last: Cell::new(ptr::null()),
-            basic: Cell::new(false),
-            envs: RefCell::default(),
-            host,
+            block,
+            base,
             info: Cell::new(ptr::null()),
             calls: Cell::new(0),
-            scopes: RefCell::default(),
+            scope_depth: Cell::new(0),
             scope_count: Cell::new(0),
+            js_allowed: Cell::new(true),
+            basic: Cell::new(false),
+            stopped: Cell::new(None),
+            scopes: UnsafeCell::new(Vec::new()),
+            functions: FnTable::new(),
+            envs: RefCell::default(),
+            host,
             names,
-            functions: RefCell::new(Slab::new(Kind::Function)),
             refs: RefCell::new(Slab::new(Kind::Ref)),
             deferred: RefCell::new(Slab::new(Kind::Deferred)),
             finalizers: RefCell::default(),
             drain_asked: Cell::new(false),
             order: Cell::new(0),
             brands: Cell::new(0),
-            js_allowed: Cell::new(true),
-            stopped: Cell::new(None),
             life: crate::life::Life::default(),
             threads: crate::threads::Threads::default(),
             contexts: RefCell::new(Slab::new(Kind::AsyncContext)),
@@ -190,11 +259,20 @@ impl AddonState {
         unsafe { CURRENT.get().as_ref() }
     }
 
+    /// The state of the calling thread, if it belongs to the isolate of `cx`.
+    #[inline]
+    pub(crate) fn current_for<'a>(cx: &mut Cx<'_>) -> Option<&'a AddonState> {
+        let st = AddonState::current()?;
+        let block = cx.handle_block();
+        (!block.is_null() && st.block == block).then_some(st)
+    }
+
     /// Ends the state: no env of this runtime is valid any more.
     pub(crate) fn close(cx: &mut Cx<'_>) {
-        let Some(st) = AddonState::current() else {
+        let Some(st) = AddonState::current_for(cx) else {
             return;
         };
+        st.functions.drop_weaks(cx);
         for g in [st.names.wrap, st.names.brand, st.names.tag] {
             cx.drop_global(g);
         }
@@ -209,6 +287,7 @@ impl AddonState {
         st.life.clear_async_hooks();
         for env in st.envs.take() {
             env.st.set(ptr::null());
+            env.block.set(ptr::null());
         }
         let old = CURRENT.replace(ptr::null()).cast_mut();
         // SAFETY: `of_runtime` made it with `Box::leak`; CURRENT was its only name and is NULL now, and
@@ -221,10 +300,11 @@ impl AddonState {
         // Never freed: an addon can keep the address for ever (the head of this file).
         let env: &'static Env = Box::leak(Box::new(Env {
             st: Cell::new(self),
+            block: Cell::new(self.block),
             last_error: Cell::new(Status::OK),
+            callback_scopes: Cell::new(0),
             pending: Cell::new(None),
             version,
-            callback_scopes: Cell::new(0),
             instance_data: Cell::new(0),
             users: Cell::new(0),
             ended: Cell::new(false),
@@ -239,17 +319,6 @@ impl AddonState {
         self.envs.borrow_mut().push(env);
         self.last.set(env);
         env
-    }
-
-    /// An addon can give NULL as its env, and `last` is NULL behind a finalizer of [`AddonState::as_basic`].
-    #[inline(always)]
-    fn is_last(&self, env: *const Env) -> bool {
-        ptr::eq(env, self.last.get()) && !env.is_null()
-    }
-
-    #[inline(always)]
-    fn knows(&self, env: *const Env) -> bool {
-        self.is_last(env) || self.finds(env)
     }
 
     /// Runs `f`, a finalizer of a module of the experimental version. node runs it inside the GC, where most
@@ -276,6 +345,8 @@ impl AddonState {
     /// Runs `f`, code of an addon, with `cx` as the one that its calls of Node-API use.
     #[inline(always)]
     pub(crate) fn with_cx<R>(&self, cx: &mut Cx<'_>, f: impl FnOnce() -> R) -> R {
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(self.block, cx.handle_block());
         let outer = self.cx.replace(ptr::from_mut(cx).cast());
         let r = crate::call::guarded(f);
         self.cx.set(outer);
@@ -286,6 +357,81 @@ impl AddonState {
     #[inline(always)]
     pub(crate) fn address(&self, i: u32) -> Value {
         ptr::without_provenance_mut(self.base + 8 * i as usize)
+    }
+
+    /// Reads handle `v` through the cached handle-stack block of this isolate (`None` if invalid).
+    #[inline(always)]
+    pub(crate) fn value_fast<'s>(&self, cx: &Cx<'s>, v: Value) -> Option<Local<'s>> {
+        // SAFETY: `self.block` is the non-null `HandleBlock` of `cx`'s isolate (`of_runtime`).
+        unsafe { cx.handle_get_at(self.block, v.addr()) }
+    }
+
+    /// Reads handle `v` through the cached handle-stack block of this isolate.
+    #[inline(always)]
+    pub(crate) fn value<'s>(&self, cx: &Cx<'s>, v: Value) -> Res<Local<'s>> {
+        self.value_fast(cx, v).ok_or(Fail::ARG)
+    }
+
+    /// Fast-path handle push into committed capacity (zero calls; `None` if block needs to grow).
+    #[inline(always)]
+    pub(crate) fn handle_fast<'s>(
+        &self,
+        cx: &mut Cx<'s>,
+        v: impl Into<Local<'s>>,
+    ) -> Option<Value> {
+        // SAFETY: `self.block` is the non-null `HandleBlock` of `cx`'s isolate (`of_runtime`).
+        unsafe { cx.handle_push_at(self.block, v) }.map(ptr::without_provenance_mut)
+    }
+
+    /// Pushes `v` through the cached handle-stack block of this isolate, growing on demand.
+    #[inline(always)]
+    pub(crate) fn handle<'s>(&self, cx: &mut Cx<'s>, v: impl Into<Local<'s>>) -> Res<Value> {
+        let v = v.into();
+        match self.handle_fast(cx, v) {
+            Some(h) => Ok(h),
+            None => self.handle_grow(cx, v),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_grow<'s>(&self, cx: &mut Cx<'s>, v: Local<'s>) -> Res<Value> {
+        let i = cx.handle_push(v).ok_or(Fail::FULL)?;
+        Ok(self.address(i))
+    }
+
+    /// Reads the current handle-stack top through the cached block.
+    #[inline(always)]
+    pub(crate) fn handle_top(&self, cx: &Cx<'_>) -> u32 {
+        // SAFETY: `self.block` is the non-null `HandleBlock` of `cx`'s isolate (`of_runtime`).
+        unsafe { cx.handle_top_at(self.block) }
+    }
+
+    /// Cuts the handle stack back to `top` through the cached block.
+    #[inline(always)]
+    pub(crate) fn handle_cut(&self, cx: &mut Cx<'_>, top: u32) {
+        // SAFETY: `self.block` is the non-null `HandleBlock` of `cx`'s isolate (`of_runtime`).
+        unsafe { cx.handle_cut_at(self.block, top) };
+    }
+
+    /// Writes `v` into an active non-fixed slot `i` through the cached block.
+    #[inline(always)]
+    pub(crate) fn handle_set<'s>(&self, cx: &mut Cx<'s>, i: u32, v: impl Into<Local<'s>>) -> bool {
+        // SAFETY: `self.block` is the non-null `HandleBlock` of `cx`'s isolate (`of_runtime`).
+        unsafe { cx.handle_set_at(self.block, i, v) }
+    }
+
+    /// Bulk-pushes `this`, `args`, and optional `new_target` in one capacity check and `top` update.
+    #[inline(always)]
+    pub(crate) fn handle_push_call<'s>(
+        &self,
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        args: Args<'s>,
+        new_target: Option<Local<'s>>,
+    ) -> Option<u32> {
+        // SAFETY: `self.block` is the non-null `HandleBlock` of `cx`'s isolate (`of_runtime`).
+        unsafe { cx.handle_push_call(self.block, this, args, new_target) }
     }
 
     pub(crate) fn next_order(&self) -> u64 {
@@ -314,43 +460,99 @@ fn name(cx: &mut Cx<'_>, text: &str) -> GlobalId {
     cx.new_global(k)
 }
 
-/// The env of `env` and the `Cx` of the running call, if `env` is one of the calling thread's runtime
-/// and code of an addon runs for JS.
+/// Zero-call fast path of [`current`]: succeeds when `env` matches the single-entry `st.last`
+/// cache and a live `Cx` is active. Leaf `napi_*` functions use this so their fast path has zero
+/// calls and needs no stack frame or callee-saved register spills.
+#[inline(always)]
+pub(crate) fn current_fast<'a>(env: EnvPtr) -> Option<(&'a AddonState, &'a Env, &'a mut Cx<'a>)> {
+    if env.is_null() {
+        return None;
+    }
+    let st = AddonState::current()?;
+    if !ptr::eq(env, st.last.get()) {
+        return None;
+    }
+    // SAFETY: a pointer that is not NULL is the live `Cx` of `with_cx`.
+    let cx = unsafe { st.cx.get().cast::<Cx<'a>>().as_mut()? };
+    // SAFETY: `env` equals `st.last` (non-null), which is in `st.envs` and never freed.
+    Some((st, unsafe { &*env }, cx))
+}
+
+/// Zero-call fast path of [`current_env`].
+#[inline(always)]
+pub(crate) fn current_env_fast<'a>(env: EnvPtr) -> Option<(&'a AddonState, &'a Env)> {
+    if env.is_null() {
+        return None;
+    }
+    let st = AddonState::current()?;
+    if !ptr::eq(env, st.last.get()) {
+        return None;
+    }
+    // SAFETY: `env` equals `st.last` (non-null), which is in `st.envs` and never freed.
+    Some((st, unsafe { &*env }))
+}
+
+/// The state, env of `env`, and `Cx` of the running call, if `env` is one of the calling thread's
+/// runtime and code of an addon runs for JS.
 ///
 /// The `Cx` is the one that [`AddonState::with_cx`] has borrowed. Its owner is suspended inside the addon, so
 /// nothing else uses it until this call returns; the functions of the C API never call each other.
 #[inline(always)]
-pub(crate) fn current<'a>(env: EnvPtr) -> Option<(&'a Env, &'a mut Cx<'a>)> {
+pub(crate) fn current<'a>(env: EnvPtr) -> Option<(&'a AddonState, &'a Env, &'a mut Cx<'a>)> {
+    // Reject NULL once up front so `ptr::eq(env, st.last.get())` never matches a NULL `st.last`.
+    if env.is_null() {
+        return None;
+    }
     let st = AddonState::current()?;
-    if !st.is_last(env) {
-        if !st.finds(env) {
-            return None;
-        }
-        if st.basic.get() {
-            crate::call::heap_in_finalizer();
-        }
+    if !ptr::eq(env, st.last.get()) && !current_slow(st, env) {
+        return None;
     }
     // SAFETY: see above; a pointer that is not NULL is the live `Cx` of `with_cx`.
     let cx = unsafe { st.cx.get().cast::<Cx<'a>>().as_mut()? };
-    // SAFETY: the address is in the list of the envs, and their blocks are never freed.
-    Some((unsafe { &*env }, cx))
+    // SAFETY: `env` equals `st.last` (non-null) or was found in `st.envs`, whose blocks are never freed.
+    Some((st, unsafe { &*env }, cx))
+}
+
+#[cold]
+#[inline(never)]
+fn current_slow(st: &AddonState, env: EnvPtr) -> bool {
+    if !st.finds(env) {
+        return false;
+    }
+    if st.basic.get() {
+        crate::call::heap_in_finalizer();
+    }
+    true
 }
 
 /// [`current`] for a function that a finalizer inside a GC may call (`node_api_basic_env`).
-pub(crate) fn current_basic<'a>(env: EnvPtr) -> Option<(&'a Env, &'a mut Cx<'a>)> {
+#[inline(always)]
+pub(crate) fn current_basic<'a>(env: EnvPtr) -> Option<(&'a AddonState, &'a Env, &'a mut Cx<'a>)> {
+    if env.is_null() {
+        return None;
+    }
     let st = AddonState::current()?;
-    if !st.knows(env) {
+    if !ptr::eq(env, st.last.get()) && !st.finds(env) {
         return None;
     }
     // SAFETY: as in `current`.
-    unsafe { Some((&*env, st.cx.get().cast::<Cx<'a>>().as_mut()?)) }
+    let cx = unsafe { st.cx.get().cast::<Cx<'a>>().as_mut()? };
+    // SAFETY: as in `current`.
+    Some((st, unsafe { &*env }, cx))
 }
 
-/// The env of `env` for a function that needs no `Cx` (`node_api_basic_env`).
+/// The state and env of `env` for a function that needs no `Cx` (`node_api_basic_env`).
 #[inline(always)]
-pub(crate) fn current_env<'a>(env: EnvPtr) -> Option<&'a Env> {
+pub(crate) fn current_env<'a>(env: EnvPtr) -> Option<(&'a AddonState, &'a Env)> {
+    if env.is_null() {
+        return None;
+    }
+    let st = AddonState::current()?;
+    if !ptr::eq(env, st.last.get()) && !st.finds(env) {
+        return None;
+    }
     // SAFETY: as in `current`.
-    AddonState::current()?.knows(env).then(|| unsafe { &*env })
+    Some((st, unsafe { &*env }))
 }
 
 impl Env {
@@ -369,19 +571,18 @@ impl Env {
     /// use (a scope that closed, a made-up number).
     #[inline(always)]
     pub(crate) fn value<'s>(&self, cx: &Cx<'s>, v: Value) -> Res<Local<'s>> {
-        let off = v.addr().wrapping_sub(self.st().base);
-        if off & 7 != 0 || off >> 3 > u32::MAX as usize {
-            return Err(Fail::ARG);
-        }
-        cx.handle_get((off >> 3) as u32).ok_or(Fail::ARG)
+        // SAFETY: `self.block` is the live `HandleBlock` of `self`'s isolate (validated by `current`).
+        unsafe { cx.handle_get_at(self.block.get(), v.addr()) }.ok_or(Fail::ARG)
     }
 
     /// A handle for `v` in the innermost scope.
     #[inline(always)]
     pub(crate) fn handle<'s>(&self, cx: &mut Cx<'s>, v: impl Into<Local<'s>>) -> Res<Value> {
-        match cx.handle_push(v) {
-            Some(i) => Ok(self.st().address(i)),
-            None => Err(Fail::FULL),
+        let v = v.into();
+        // SAFETY: `self.block` is the live `HandleBlock` of `self`'s isolate (validated by `current`).
+        match unsafe { cx.handle_push_at(self.block.get(), v) } {
+            Some(addr) => Ok(ptr::without_provenance_mut(addr)),
+            None => self.st().handle_grow(cx, v),
         }
     }
 
@@ -400,19 +601,17 @@ impl Env {
 
     /// CHECK_TO_OBJECT of node: ToObject, and `napi_object_expected` with a pending TypeError for
     /// `undefined` and `null`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn object<'s>(&self, cx: &mut Cx<'s>, v: Value) -> Res<Local<'s, JsObject>> {
         let v = self.value(cx, v)?;
         match v.as_object() {
             Some(o) => Ok(o),
-            None => cx
-                .to_object(v)
-                .map_err(Fail::threw(Status::OBJECT_EXPECTED)),
+            None => to_object_slow(cx, v),
         }
     }
 
     /// CHECK_TO_FUNCTION of node.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn function<'s>(&self, cx: &Cx<'s>, v: Value) -> Res<Local<'s, JsFunction>> {
         self.value(cx, v)?.as_function().ok_or(Fail::ARG)
     }
@@ -424,20 +623,23 @@ impl Env {
             .ok_or(Fail::FULL)
     }
 
-    /// NAPI_PREAMBLE of node: why a function that can run JS does not run now.
-    #[inline(always)]
-    pub(crate) fn refuses(&self) -> Option<Status> {
-        if self.pending.get().is_some() {
-            return Some(Status::PENDING_EXCEPTION);
-        }
-        if !self.st().js_allowed.get() {
-            return Some(if self.version >= 10 {
+    /// Cold path of NAPI_PREAMBLE: records and returns the refusal status when an exception is
+    /// pending or JS is no longer allowed to run.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn refused(&self, st: &AddonState) -> Status {
+        let s = if self.pending.get().is_some() {
+            Status::PENDING_EXCEPTION
+        } else {
+            debug_assert!(!st.js_allowed.get());
+            if self.version >= 10 {
                 Status::CANNOT_RUN_JS
             } else {
                 Status::PENDING_EXCEPTION
-            });
-        }
-        None
+            }
+        };
+        self.last_error.set(s);
+        s
     }
 
     /// Catches the throw `t`: the exception stays with the env until the addon takes it, or the callback
@@ -459,9 +661,16 @@ impl Env {
         }
     }
 
-    /// Takes the pending exception.
+    /// Takes the pending exception, avoiding a write and global lookup on the common `None` path.
     #[inline(always)]
     pub(crate) fn take_pending<'s>(&self, cx: &mut Cx<'s>) -> Option<Local<'s>> {
+        self.pending.get()?;
+        self.take_pending_slow(cx)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn take_pending_slow<'s>(&self, cx: &mut Cx<'s>) -> Option<Local<'s>> {
         let g = self.pending.take()?;
         let v = cx.global_value(g);
         cx.drop_global(g);
@@ -498,6 +707,13 @@ impl Env {
         unsafe { self.info.get().write(info) };
         self.info.get().cast_const()
     }
+}
+
+#[cold]
+#[inline(never)]
+fn to_object_slow<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> Res<Local<'s, JsObject>> {
+    cx.to_object(v)
+        .map_err(Fail::threw(Status::OBJECT_EXPECTED))
 }
 
 /// A pointer for the id `id`. Nothing is behind it.

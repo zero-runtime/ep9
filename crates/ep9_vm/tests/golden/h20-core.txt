@@ -1739,3 +1739,10 @@ abi: impl<'s> Cx<'s> :: pub fn quiet_element(&self, impl Into<Local<'s, JsObject
 abi: impl<'s> Cx<'s> :: pub fn typed_move_short(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>, u64, u64) -> bool
 abi: impl<'s> Cx<'s> :: pub fn typed_slice_plain(&mut self, impl Into<Local<'s>>, u64, u64, IntrinsicId, IntrinsicId, BuiltinId) -> Option<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn typed_with_plain(&mut self, impl Into<Local<'s>>, i32, Local<'s>, IntrinsicId, u64) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn handle_block(&mut self) -> *const ()
+abi: impl<'s> Cx<'s> :: pub unsafe fn handle_cut_at(&mut self, *const (), u32)
+abi: impl<'s> Cx<'s> :: pub unsafe fn handle_get_at(&self, *const (), usize) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub unsafe fn handle_push_at(&mut self, *const (), impl Into<Local<'s>>) -> Option<usize>
+abi: impl<'s> Cx<'s> :: pub unsafe fn handle_push_call(&mut self, *const (), Local<'s>, Args<'s>, Option<Local<'s>>) -> Option<u32>
+abi: impl<'s> Cx<'s> :: pub unsafe fn handle_set_at(&mut self, *const (), u32, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub unsafe fn handle_top_at(&self, *const ()) -> u32

@@ -443,6 +443,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn global(&self) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn global_binding(&mut self, &str) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn global_value(&self, GlobalId) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_base(&mut self) -> usize
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_block(&mut self) -> *const ()
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_cut(&mut self, u32)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_get(&self, u32) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_push(&mut self, impl core::convert::Into<Local<'s>>) -> core::option::Option<u32>
@@ -817,6 +818,12 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn with_module_text_host<R>(&mut self, &mut dyn
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn with_realm<R>(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnOnce(&mut Self) -> ep9_value::JsResult<R>) -> ep9_value::JsResult<R>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn write_buffer_bytes(&mut self, impl core::convert::Into<Local<'s>>, u64, &[u8]) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn write_prop(&mut self, Local<'s>, Local<'s, JsKey>, Local<'s>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_cut_at(&mut self, *const (), u32)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_get_at(&self, *const (), usize) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_push_at(&mut self, *const (), impl core::convert::Into<Local<'s>>) -> core::option::Option<usize>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_push_call(&mut self, *const (), Local<'s>, Args<'s>, core::option::Option<Local<'s>>) -> core::option::Option<u32>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_set_at(&mut self, *const (), u32, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_top_at(&self, *const ()) -> u32
 ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn new_array_buffer_on(&mut self, impl core::convert::Into<Local<'s>>, *mut u8, usize) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn new_shared_array_buffer_on(&mut self, impl core::convert::Into<Local<'s>>, *mut u8, usize, alloc::boxed::Box<dyn core::ops::function::FnOnce() + core::marker::Send>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn run_script_installing_unit_code(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &[u8], &[u8], &[u8], u8, u64, &[(u32, [u8; 16], &[(u8, u8, u32, u32, u64, &[u32])])]) -> (alloc::vec::Vec<(&'static str, u32)>, ep9_value::JsResult<Local<'s>>)

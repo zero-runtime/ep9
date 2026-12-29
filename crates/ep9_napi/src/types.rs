@@ -175,6 +175,11 @@ pub struct Out<T>(*mut T);
 pub(crate) struct Place<T>(NonNull<T>);
 
 impl<T> Out<T> {
+    #[cfg(test)]
+    pub(crate) fn from_raw(p: *mut T) -> Out<T> {
+        Out(p)
+    }
+
     /// CHECK_ARG of node: NULL is an invalid argument.
     #[inline(always)]
     pub(crate) fn need(&self) -> Result<Place<T>, Fail> {
@@ -195,12 +200,18 @@ impl<T> Out<T> {
         }
     }
 
+    #[inline(always)]
     pub(crate) fn is_null(&self) -> bool {
         self.0.is_null()
     }
 }
 
 impl<T> Place<T> {
+    #[inline(always)]
+    pub(crate) fn as_ptr(&self) -> *mut T {
+        self.0.as_ptr()
+    }
+
     #[inline(always)]
     pub(crate) fn set(&self, v: T) {
         // SAFETY: the contract of the C API (`Out`): not NULL here, so valid for one write.
@@ -212,6 +223,7 @@ impl<T> Place<T> {
     /// # Safety
     /// The addon said that `len` values of `T` fit at this address, and nothing else reads or writes
     /// them while the slice lives.
+    #[inline(always)]
     pub(crate) unsafe fn slice<'a>(&self, len: usize) -> &'a mut [T] {
         // SAFETY: caller contract.
         unsafe { core::slice::from_raw_parts_mut(self.0.as_ptr(), len) }
@@ -220,6 +232,7 @@ impl<T> Place<T> {
 
 impl<T: Copy> Place<T> {
     /// What stands there, for a parameter that goes both ways.
+    #[inline(always)]
     pub(crate) fn read(&self) -> T {
         // SAFETY: the contract of the C API: an [in-out] pointer is valid for a read too.
         unsafe { self.0.read() }
@@ -248,11 +261,13 @@ impl<T> In<T> {
 }
 
 impl<T: Copy> In<T> {
+    #[inline(always)]
     pub(crate) fn is_null(&self) -> bool {
         self.0.is_null()
     }
 
     /// The `len` values. NULL with a `len` above 0 is an invalid argument.
+    #[inline(always)]
     pub(crate) fn slice<'a>(&self, len: usize) -> Result<&'a [T], Fail> {
         if len == 0 {
             return Ok(&[]);
@@ -286,23 +301,52 @@ impl Unit for u16 {
 impl<T: Unit> In<T> {
     /// The text: `len` units, or up to the first 0 for [`AUTO_LENGTH`]. NULL gives an empty text only
     /// for a `len` of 0; a length above `INT_MAX` is an invalid argument (node's checks).
+    #[inline(always)]
     pub(crate) fn text<'a>(&self, len: usize) -> Result<&'a [T], Fail> {
         if len == AUTO_LENGTH {
-            if self.0.is_null() {
-                return Err(Fail::ARG);
-            }
-            let mut n = 0;
-            // SAFETY: the contract of the C API: a text of automatic length ends with a 0, so each unit
-            // up to it is valid for reads.
-            while unsafe { *self.0.add(n) } != T::END {
-                n += 1;
-            }
-            return self.slice(n);
+            return self.text_auto();
         }
         if len > i32::MAX as usize {
             return Err(Fail::ARG);
         }
         self.slice(len)
+    }
+
+    #[inline(never)]
+    fn text_auto<'a>(&self) -> Result<&'a [T], Fail> {
+        if self.0.is_null() {
+            return Err(Fail::ARG);
+        }
+        let mut n = 0;
+        // SAFETY: the contract of the C API: a text of automatic length ends with a 0, so each unit
+        // up to it is valid for reads.
+        while unsafe { *self.0.add(n) } != T::END {
+            n += 1;
+        }
+        self.slice(n)
+    }
+}
+
+impl In<u8> {
+    /// Reads a NUL-terminated byte string in a single pass, returning `(bytes, is_ascii)`.
+    #[inline]
+    pub(crate) fn c_bytes_ascii<'a>(&self) -> Result<(&'a [u8], bool), Fail> {
+        if self.0.is_null() {
+            return Err(Fail::ARG);
+        }
+        let mut n = 0usize;
+        let mut hi = 0u8;
+        loop {
+            // SAFETY: the contract of the C API: a NUL-terminated text is valid for reads up to its
+            // terminating 0 byte.
+            let b = unsafe { *self.0.add(n) };
+            if b == 0 {
+                break;
+            }
+            hi |= b;
+            n += 1;
+        }
+        Ok((self.slice(n)?, hi < 0x80))
     }
 }
 

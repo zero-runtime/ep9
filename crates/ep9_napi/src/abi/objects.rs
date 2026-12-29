@@ -242,10 +242,11 @@ pub unsafe extern "C" fn napi_get_property(
 ) -> Status {
     js(env, |cx, env| {
         let key = env.value(cx, key)?;
-        result.need()?;
+        let place = result.need()?;
         let (o, k) = object_and_key(cx, env, object, key)?;
         let v = cx.get(o, k)?;
-        env.give(cx, result, v)
+        place.set(env.handle(cx, v)?);
+        Ok(())
     })
 }
 
@@ -323,11 +324,12 @@ pub unsafe extern "C" fn napi_get_named_property(
     result: Out<Value>,
 ) -> Status {
     js(env, |cx, env| {
-        result.need()?;
+        let place = result.need()?;
         let k = super::strings::c_key(cx, &utf8name)?;
         let o = env.object(cx, object)?;
         let v = cx.get(o, k)?;
-        env.give(cx, result, v)
+        place.set(env.handle(cx, v)?);
+        Ok(())
     })
 }
 
@@ -369,10 +371,11 @@ pub unsafe extern "C" fn napi_get_element(
     result: Out<Value>,
 ) -> Status {
     js(env, |cx, env| {
-        result.need()?;
+        let place = result.need()?;
         let o = env.object(cx, object)?;
         let v = cx.get_index(o, u64::from(index))?;
-        env.give(cx, result, v)
+        place.set(env.handle(cx, v)?);
+        Ok(())
     })
 }
 

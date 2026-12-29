@@ -20,7 +20,7 @@ use ep9_vm::{Cx, GlobalId, JsResult, Local, WeakId};
 use crate::call::into_module;
 use crate::env::{AddonState, Env};
 use crate::fail::{Fail, Res};
-use crate::slab::{Kind, SlabId, id_of, number_of};
+use crate::slab::{Kind, NUMBER_BITS, SlabId, id_of, number_of};
 use crate::types::{Data, Finalize, Status};
 
 #[derive(Clone, Copy)]
@@ -233,7 +233,7 @@ pub(crate) fn take_dead(cx: &mut Cx<'_>) {
     if cx.dead_weak_count() == 0 {
         return;
     }
-    let Some(st) = AddonState::current() else {
+    let Some(st) = AddonState::current_for(cx) else {
         return;
     };
     let mut dead = Vec::new();
@@ -242,13 +242,14 @@ pub(crate) fn take_dead(cx: &mut Cx<'_>) {
     let mut list = st.finalizers.borrow_mut();
     for id in dead {
         // A JS function of an addon needs no code of the addon.
-        let function = st.functions.borrow_mut().remove(id);
-        match function.and_then(|f| f.weak) {
-            Some(w) => {
+        if (id >> NUMBER_BITS) == Kind::Function as u64 {
+            if let Some(w) = st.functions.remove(id) {
                 cx.drop_weak(w);
             }
-            None if is_basic(st, id) => basic.push(id),
-            None => list.push_back(id),
+        } else if is_basic(st, id) {
+            basic.push(id);
+        } else {
+            list.push_back(id);
         }
     }
     let waits = !list.is_empty();
@@ -272,7 +273,7 @@ fn is_basic(st: &AddonState, id: SlabId) -> bool {
 /// Runs the finalizers whose turn has come. An exception of one goes to the runtime as an uncaught one;
 /// `Err`: the program ends, the rest stays in the list.
 pub(crate) fn drain(cx: &mut Cx<'_>) -> JsResult<()> {
-    let Some(st) = AddonState::current() else {
+    let Some(st) = AddonState::current_for(cx) else {
         return Ok(());
     };
     st.drain_asked.set(false);
@@ -338,10 +339,11 @@ pub(crate) fn finalizer_in<'s>(
     data: Data,
     hint: Data,
 ) -> JsResult<Option<Local<'s>>> {
-    let top = cx.handle_top();
+    let st = env.st();
+    let top = st.handle_top(cx);
     // SAFETY: the function pointer that the addon gave with `data` and `hint`, on the thread of the env.
     let done = into_module(cx, env, |env| unsafe { f(env, data, hint) });
-    cx.handle_cut(top);
+    st.handle_cut(cx, top);
     done.map(|((), thrown)| thrown)
 }
 

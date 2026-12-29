@@ -114,10 +114,16 @@ fn load_in<'s>(
     request: &Request<'_, 's>,
 ) -> Result<(), LoadError> {
     let open = || loader::open(request.file, request.flags);
-    // The constructors of the library are code of an addon: they can know the env of another one.
-    let found = match AddonState::current() {
+    // The constructors of the library are code of an addon: they can know the env of another one
+    // in the SAME isolate. If a different isolate owns `CURRENT`, clear its `Cx` during `open` so
+    // a constructor cannot pair this isolate's `Cx` with the other isolate's handle block.
+    let found = match AddonState::current_for(cx) {
         Some(st) => st.with_cx(cx, open),
-        None => crate::call::guarded(open),
+        None => {
+            let mut out = None;
+            crate::env::without_cx(|| out = Some(open()));
+            out.expect("loader::open completed")
+        }
     };
     // The constructors of the library ran in this thread.
     fp::restore();
@@ -197,7 +203,7 @@ pub fn gone() {
 /// runs in this runtime. Call it on the thread of the runtime, outside of every turn; a runtime without
 /// addons has nothing to do.
 pub fn end(cx: &mut Cx<'_>) {
-    if let Some(st) = AddonState::current() {
+    if let Some(st) = AddonState::current_for(cx) {
         life::end(cx, st);
         AddonState::close(cx);
     }

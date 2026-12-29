@@ -144,6 +144,157 @@ fn the_handle_stack_is_a_root_up_to_its_top() {
 }
 
 #[test]
+fn handle_block_direct_access_and_bulk_push_across_growth() {
+    with_cx(|cx| {
+        let block = cx.handle_block();
+        assert!(!block.is_null());
+        let base = cx.handle_base();
+        // SAFETY: `block` was obtained from `cx.handle_block()` for this live isolate.
+        unsafe {
+            assert_eq!(cx.handle_top_at(block), 4);
+            // Invalid addresses: NULL, misaligned, below base, at/past top.
+            for bad in [
+                0usize,
+                1,
+                base.wrapping_sub(8),
+                base + 1,
+                base + 7,
+                base + 4 * 8,
+                base + 100 * 8,
+            ] {
+                assert!(cx.handle_get_at(block, bad).is_none(), "bad={bad:#x}");
+            }
+            // Fixed handles 0..4 decode directly.
+            assert!(cx.handle_get_at(block, base).unwrap().is_undefined());
+            assert!(cx.handle_get_at(block, base + 8).unwrap().is_null());
+            assert_eq!(
+                cx.handle_get_at(block, base + 16).unwrap().as_bool(),
+                Some(true)
+            );
+            assert_eq!(
+                cx.handle_get_at(block, base + 24).unwrap().as_bool(),
+                Some(false)
+            );
+
+            // Push > 9,000 handles to cross the 64 KiB (8,192-slot) commit boundary, then verify GC survival.
+            let start_top = cx.handle_top_at(block);
+            let count = 9_000usize;
+            let mut addrs = Vec::with_capacity(count);
+            let mut grew = 0usize;
+            for i in 0..count {
+                let v: Local<'_> = if i % 256 == 0 {
+                    numbered(cx, i as i32)
+                } else {
+                    Local::int32(i as i32)
+                };
+                let addr = match cx.handle_push_at(block, v) {
+                    Some(addr) => addr,
+                    None => {
+                        grew += 1;
+                        assert_eq!(cx.handle_top_at(block), start_top + i as u32);
+                        let slot = cx.handle_push(v).unwrap();
+                        base + slot as usize * 8
+                    }
+                };
+                assert_eq!(addr, base + (start_top as usize + i) * 8);
+                addrs.push(addr);
+            }
+            assert!(grew >= 1, "expected at least one commit-boundary fallback");
+            cx.collect_garbage();
+            for (i, &addr) in addrs.iter().enumerate() {
+                let v = cx.handle_get_at(block, addr).unwrap();
+                if i % 256 == 0 {
+                    assert_eq!(number(cx, v), Some(i as i32));
+                } else {
+                    assert_eq!(v.as_int32(), Some(i as i32));
+                }
+            }
+            assert!(cx.handle_set_at(block, start_top, Local::int32(777)));
+            assert!(!cx.handle_set_at(block, 0, Local::int32(777)));
+            assert_eq!(
+                cx.handle_get_at(block, addrs[0]).unwrap().as_int32(),
+                Some(777)
+            );
+            cx.handle_cut_at(block, start_top);
+            assert_eq!(cx.handle_top_at(block), start_top);
+            assert!(cx.handle_get_at(block, addrs[0]).is_none());
+            // Cutting below 4 or above top is a no-op.
+            cx.handle_cut_at(block, 2);
+            cx.handle_cut_at(block, 999);
+            assert_eq!(cx.handle_top_at(block), start_top);
+        }
+    });
+}
+
+#[test]
+fn handle_push_call_bulk_pushes_many_args_across_commit_step() {
+    fn host_bulk<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        args: crate::Args<'s>,
+        new_target: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        let block = cx.handle_block();
+        let base = cx.handle_base();
+        let construct = args.is_construct_call();
+        // SAFETY: `block` belongs to `cx`'s live isolate.
+        unsafe {
+            let before = cx.handle_top_at(block);
+            let first = cx
+                .handle_push_call(block, this, args, construct.then_some(new_target))
+                .expect("bulk push fits");
+            assert_eq!(first, before + 1);
+            let argc = args.len();
+            assert_eq!(
+                cx.handle_top_at(block),
+                before + 1 + argc as u32 + u32::from(construct)
+            );
+            cx.collect_garbage();
+            assert_eq!(
+                number(
+                    cx,
+                    cx.handle_get_at(block, base + (first as usize - 1) * 8)
+                        .unwrap()
+                ),
+                Some(42)
+            );
+            for i in 0..argc {
+                let v = cx
+                    .handle_get_at(block, base + (first as usize + i) * 8)
+                    .unwrap();
+                assert_eq!(v.as_int32(), Some(i as i32));
+            }
+            if construct {
+                let nt = cx
+                    .handle_get_at(block, base + (first as usize + argc) * 8)
+                    .unwrap();
+                assert!(nt.is_same_bits(&new_target));
+            }
+            cx.handle_cut_at(block, before);
+            assert_eq!(cx.handle_top_at(block), before);
+        }
+        Ok(Local::int32(args.len() as i32))
+    }
+
+    with_cx(|cx| {
+        let f = cx.new_host_function(host_bulk, Local::undefined());
+        let recv = numbered(cx, 42);
+        // Push close to the 64 KiB commit boundary (8,192 slots) so bulk push forces `grow_to`.
+        let top = cx.handle_top();
+        while cx.handle_top() < 8_180 {
+            cx.handle_push(Local::int32(0)).unwrap();
+        }
+        let mut ab = cx.args_builder();
+        for i in 0..64 {
+            ab.push(cx, Local::int32(i)).unwrap();
+        }
+        let r = cx.call_built(f, recv, ab).unwrap();
+        assert_eq!(r.as_int32(), Some(64));
+        cx.handle_cut(top);
+    });
+}
+
+#[test]
 fn a_full_handle_stack_refuses() {
     let mut iso = isolate(config(Dispatch::DEFAULT, false));
     let iso: &mut Isolate = &mut iso;

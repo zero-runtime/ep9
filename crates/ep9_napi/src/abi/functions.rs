@@ -2,8 +2,8 @@
 
 use ep9_vm::{Cx, JsFunction, JsObject, JsResult, Local, ObjectClass};
 
-use crate::call::{ClassBrand, call_info, js, new_function, plain};
-use crate::env::{Env, id_ptr};
+use crate::call::{ClassBrand, call_info, call_info_fast, js, new_function, plain, plain_st};
+use crate::env::{self, Env, id_ptr};
 use crate::fail::{Fail, Res, ensure};
 use crate::refs::{self, Carried, Owner};
 use crate::types::{
@@ -16,7 +16,7 @@ const FEW: usize = 8;
 
 /// Runs `f` with the values of `list` as the arguments of a call. A handle that is none is an invalid
 /// argument.
-#[inline]
+#[inline(always)]
 fn call_with<'s>(
     cx: &mut Cx<'s>,
     env: &Env,
@@ -24,13 +24,37 @@ fn call_with<'s>(
     few: impl FnOnce(&mut Cx<'s>, &[Local<'s>]) -> JsResult<Local<'s>>,
     many: impl FnOnce(&mut Cx<'s>, ep9_vm::ArgsBuilder<'s>) -> JsResult<Local<'s>>,
 ) -> Res<JsResult<Local<'s>>> {
-    if list.len() <= FEW {
-        let mut args = [Local::undefined(); FEW];
-        for (a, v) in args.iter_mut().zip(list) {
-            *a = env.value(cx, *v)?;
+    match list {
+        [] => return Ok(few(cx, &[])),
+        [a0] => {
+            let v0 = env.value(cx, *a0)?;
+            return Ok(few(cx, &[v0]));
         }
-        return Ok(few(cx, &args[..list.len()]));
+        [a0, a1] => {
+            let v0 = env.value(cx, *a0)?;
+            let v1 = env.value(cx, *a1)?;
+            return Ok(few(cx, &[v0, v1]));
+        }
+        _ if list.len() <= FEW => {
+            let mut args = [Local::undefined(); FEW];
+            for (a, v) in args.iter_mut().zip(list) {
+                *a = env.value(cx, *v)?;
+            }
+            return Ok(few(cx, &args[..list.len()]));
+        }
+        _ => {}
     }
+    call_with_many(cx, env, list, many)
+}
+
+#[cold]
+#[inline(never)]
+fn call_with_many<'s>(
+    cx: &mut Cx<'s>,
+    env: &Env,
+    list: &[Value],
+    many: impl FnOnce(&mut Cx<'s>, ep9_vm::ArgsBuilder<'s>) -> JsResult<Local<'s>>,
+) -> Res<JsResult<Local<'s>>> {
     let mut args = cx.args_builder();
     for v in list {
         let v = env.value(cx, *v)?;
@@ -109,24 +133,105 @@ pub unsafe extern "C" fn napi_get_cb_info(
     this_arg: Out<Value>,
     data: Out<Data>,
 ) -> Status {
-    plain(env, |cx, env| {
-        let info = call_info(env, cbinfo)?;
+    if let Some((st, e, _)) = env::current_fast::<'static>(env)
+        && let Some(info) = call_info_fast(st, cbinfo)
+    {
+        // Hoist all `CallInfo` fields into locals before writing through C out pointers so the
+        // compiler knows stores to `argv`/`argc`/`this_arg`/`data` cannot alias `info`.
+        let n = info.argc;
+        let first = info.first;
+        let this = info.this;
+        let cb_data = info.data;
+        if let Some(argv_place) = argv.get() {
+            let Some(argc_place) = argc.get() else {
+                return get_cb_info_slow(env, cbinfo, argc, argv, this_arg, data);
+            };
+            let room = argc_place.read();
+            if room > 4 {
+                return get_cb_info_slow(env, cbinfo, argc, argv, this_arg, data);
+            }
+            // Straight-line unrolled stores for `room <= 4` so LLVM never emits NEON/SSE vector
+            // setup or spills callee-saved registers on the hot 1..4 argument path.
+            let p = argv_place.as_ptr();
+            let copy = room.min(n);
+            // SAFETY: the contract of the C API: `argv` holds `room` (`<= 4`) writable slots.
+            unsafe {
+                if copy >= 1 {
+                    p.write(first);
+                    if copy >= 2 {
+                        p.add(1).write(first.wrapping_byte_add(8));
+                        if copy >= 3 {
+                            p.add(2).write(first.wrapping_byte_add(16));
+                            if copy == 4 {
+                                p.add(3).write(first.wrapping_byte_add(24));
+                            }
+                        }
+                    }
+                }
+                if copy < room {
+                    // The fixed handle of `undefined`.
+                    let undef = st.address(0);
+                    if copy == 0 {
+                        p.write(undef);
+                    }
+                    if copy <= 1 && room >= 2 {
+                        p.add(1).write(undef);
+                    }
+                    if copy <= 2 && room >= 3 {
+                        p.add(2).write(undef);
+                    }
+                    if room == 4 {
+                        p.add(3).write(undef);
+                    }
+                }
+            }
+            argc_place.set(n);
+        } else {
+            argc.give(n);
+        }
+        this_arg.give(this);
+        data.give(cb_data);
+        e.last_error.set(Status::OK);
+        return Status::OK;
+    }
+    get_cb_info_slow(env, cbinfo, argc, argv, this_arg, data)
+}
+
+#[cold]
+#[inline(never)]
+fn get_cb_info_slow(
+    env: EnvPtr,
+    cbinfo: InfoPtr,
+    argc: Out<usize>,
+    argv: Out<Value>,
+    this_arg: Out<Value>,
+    data: Out<Data>,
+) -> Status {
+    plain_st(env, |_, st, _| {
+        let info = call_info(st, cbinfo)?;
+        let n = info.argc;
+        let first = info.first;
+        let this = info.this;
+        let cb_data = info.data;
         if let Some(argv) = argv.get() {
-            let room = argc.need()?.read();
+            let argc_place = argc.need()?;
+            let room = argc_place.read();
             // SAFETY: the contract of the C API: `argv` holds `*argc` values.
             let out = unsafe { argv.slice(room) };
-            for (i, a) in out.iter_mut().enumerate() {
-                *a = match i < info.argc {
-                    true => info.arg(i),
-                    // The fixed handle of `undefined`.
-                    false => env.st().address(0),
-                };
+            let copy = room.min(n);
+            for (i, a) in out[..copy].iter_mut().enumerate() {
+                *a = first.wrapping_byte_add(8 * i);
             }
+            if copy < room {
+                // The fixed handle of `undefined`.
+                out[copy..].fill(st.address(0));
+            }
+            argc_place.set(n);
+        } else {
+            argc.give(n);
         }
-        argc.give(info.argc);
-        this_arg.give(info.this);
-        data.give(info.data);
-        let _ = cx;
+        this_arg.give(this);
+        data.give(cb_data);
         Ok(())
     })
 }
@@ -137,14 +242,15 @@ pub unsafe extern "C" fn napi_get_new_target(
     cbinfo: InfoPtr,
     result: Out<Value>,
 ) -> Status {
-    plain(env, |_, env| {
-        let info = call_info(env, cbinfo)?;
+    plain_st(env, |_, st, _| {
+        let info = call_info(st, cbinfo)?;
         result.need()?.set(info.new_target);
         Ok(())
     })
 }
 
 /// The call of `napi_call_function` and `napi_make_callback`.
+#[inline(always)]
 pub(super) fn call<'s>(
     cx: &mut Cx<'s>,
     env: &Env,
@@ -176,10 +282,10 @@ pub unsafe extern "C" fn napi_call_function(
         let list = argv.slice(argc)?;
         let f = env.function(cx, func)?;
         let v = call(cx, env, f, this, list)?;
-        if result.is_null() {
-            return Ok(());
+        if let Some(place) = result.get() {
+            place.set(env.handle(cx, v)?);
         }
-        env.give(cx, result, v)
+        Ok(())
     })
 }
 

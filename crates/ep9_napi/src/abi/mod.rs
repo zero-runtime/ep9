@@ -25,14 +25,14 @@
 )]
 #![allow(clippy::missing_safety_doc)] // The contract above is the one of all.
 
-mod buffers;
+pub(crate) mod buffers;
 mod errors;
-mod functions;
-mod life;
-mod numbers;
-mod objects;
+pub(crate) mod functions;
+pub(crate) mod life;
+pub(crate) mod numbers;
+pub(crate) mod objects;
 mod promises;
 mod runtime;
-mod strings;
+pub(crate) mod strings;
 mod threads;
 mod values;
