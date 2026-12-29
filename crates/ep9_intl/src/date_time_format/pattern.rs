@@ -33,6 +33,7 @@ use icu_decimal::preferences::DecimalFormatterPreferences;
 use icu_locale_core::Locale;
 use icu_time::zone::models::AtTime;
 use icu_time::{TimeZoneInfo, ZonedDateTime};
+use writeable::Writeable;
 
 use super::{
     Components, HOUR_CYCLES, Resolved, StyleCut, c, formatter_for, is_year_lost, part_type,
@@ -105,11 +106,37 @@ fn items(p: &str) -> Vec<(Option<(char, usize)>, String)> {
     items
 }
 
+/// The count of the first field matching any letter in `letters` of the UTS 35 pattern `p`,
+/// if it has one (zero-allocation scanner).
+fn field_count_of(p: &str, letters: &[char]) -> Option<usize> {
+    let mut chars = p.chars().peekable();
+    let mut quoted = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\'' {
+            if chars.peek() == Some(&'\'') {
+                chars.next();
+            } else {
+                quoted = !quoted;
+            }
+            continue;
+        }
+        if !quoted && ch.is_ascii_alphabetic() {
+            let mut n = 1;
+            while chars.peek() == Some(&ch) {
+                chars.next();
+                n += 1;
+            }
+            if letters.contains(&ch) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
 /// The count of the first field `ch` of the UTS 35 pattern `p`, if it has one.
 pub(super) fn field_count(p: &str, ch: char) -> Option<usize> {
-    items(p)
-        .into_iter()
-        .find_map(|(f, _)| f.filter(|(x, _)| *x == ch).map(|(_, n)| n))
+    field_count_of(p, &[ch])
 }
 
 /// Whether the field (UTS 35 `letter`, `count`) is always written in digits: a year, a day,
@@ -140,7 +167,7 @@ fn starts_numeric(s: &str) -> bool {
 /// does not explain is a literal.
 pub(super) fn pieces(s: &str, p: &str) -> Vec<Piece> {
     let items = items(p);
-    let mut out: Vec<Piece> = Vec::new();
+    let mut out: Vec<Piece> = Vec::with_capacity(items.len());
     let mut rest = s;
     for (i, (field, literal)) in items.iter().enumerate() {
         match field {
@@ -441,7 +468,7 @@ fn wanted_text_width(r: &Resolved, ch: char) -> Option<usize> {
 pub(super) fn with_long_month(r: &Resolved) -> Option<Resolved> {
     let cs = &r.components.0;
     let short = cs[c::YEAR] != 0 && matches!(cs[c::MONTH], 3 | 4);
-    if !short || !cldr::month_name_lost(&tag::remove_unicode_extension(&r.locale)) {
+    if !short || !cldr::month_name_lost(&tag::without_unicode_extension(&r.locale)) {
         return None;
     }
     let mut long = r.clone();
@@ -490,7 +517,7 @@ fn cldr_widths(r: &Resolved, bits: u16, nu: &str, pieces: &mut [Piece]) {
                 // the one with a short weekday, made from yMMMEd), nor about a month name if it is
                 // "y-MM-dd".
                 let digits_only = || {
-                    let locale = tag::remove_unicode_extension(&r.locale);
+                    let locale = tag::without_unicode_extension(&r.locale);
                     let digits = cldr::date_style_of_digits(&locale, true).is_some();
                     digits && !cldr::month_name_lost(&locale)
                 };
@@ -630,8 +657,12 @@ fn text_in_width(
         r2.components.0[c::DAY] = 2;
     }
     let f = formatter_for(&r2, input)?;
-    let formatted = f.format(input);
-    let ps = pieces(&formatted.to_string(), &formatted.pattern().to_string());
+    let formatted = f.formatter.format(input);
+    let mut text = String::with_capacity(64);
+    let _ = formatted.write_to(&mut text);
+    let mut pat = String::with_capacity(32);
+    let _ = formatted.pattern().write_to(&mut pat);
+    let ps = pieces(&text, &pat);
     let same =
         |x: char| x == ch || matches!((x, ch), ('E', 'c') | ('c', 'E') | ('M', 'L') | ('L', 'M'));
     ps.into_iter()
@@ -694,7 +725,7 @@ fn narrow_text(
     } else {
         NARROW
     };
-    let locale = DataLocale::from(&tag::icu_locale(&tag::remove_unicode_extension(&r.locale)));
+    let locale = DataLocale::from(&tag::icu_locale(&tag::without_unicode_extension(&r.locale)));
     let req = DataRequest {
         id: DataIdentifierBorrowed::for_marker_attributes_and_locale(attributes, &locale),
         ..Default::default()
@@ -832,6 +863,7 @@ pub(super) struct Clock {
 /// format: ICU4X writes the full year far from the present, ICU4C the pattern's "yy").
 pub(super) fn adjust(
     r: &Resolved,
+    data_locale: &str,
     input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
     clock: &Clock,
     reference_year_is_two_digit: bool,
@@ -856,7 +888,6 @@ pub(super) fn adjust(
             }
         }
     }
-    let data_locale = tag::remove_unicode_extension(&r.locale);
     let styles = r.styles.date_style.is_some() || r.styles.time_style.is_some();
     let year_is_two_digit = if styles {
         reference_year_is_two_digit
@@ -873,7 +904,7 @@ pub(super) fn adjust(
             }
         }
     }
-    let one_digit = cldr::one_digit(&data_locale);
+    let one_digit = cldr::one_digit(data_locale);
     if let Some(bits) = one_digit {
         cldr_widths(r, bits, nu, &mut pieces);
     }
@@ -890,7 +921,7 @@ pub(super) fn adjust(
         return pieces;
     }
     let cs = r.components;
-    let original = pieces.clone();
+    let original = (cs.0[c::DAY_PERIOD] != 0).then(|| pieces.clone());
     let mut pieces = drop_unrequested(r, pieces);
 
     // dayPeriod: the flexible day period in place of the AM/PM field.
@@ -903,7 +934,7 @@ pub(super) fn adjust(
         let has = |ch: char| pieces.iter().any(|p| p.letter() == Some(ch));
         let minute = if has('m') { clock.minute } else { 0 };
         let second = if has('s') { clock.second } else { 0 };
-        if let Some(name) = flexible_day_period(&data_locale, width, clock.hour, minute, second) {
+        if let Some(name) = flexible_day_period(data_locale, width, clock.hour, minute, second) {
             let count = [3, 5, 4][width];
             if let Some(p) = pieces
                 .iter_mut()
@@ -919,7 +950,9 @@ pub(super) fn adjust(
                 });
             }
         }
-        if pieces.is_empty() {
+        if pieces.is_empty()
+            && let Some(original) = original
+        {
             // No rule and no AM/PM field left: the ICU4X output.
             return original;
         }
@@ -971,16 +1004,11 @@ pub(super) fn adjust(
         && (cs.0[c::ERA] == 0 || r.request.0[c::ERA] == 0)
         && numeric(c::MONTH)
         && (!d || numeric(c::DAY))
-        && let Some(cldr_pattern) = cldr::numeric_date_pattern(&data_locale, skeleton)
+        && let Some(cldr_pattern) = cldr::numeric_date_pattern(data_locale, skeleton)
     {
-        let count = |letters: &[char]| {
-            items(cldr_pattern)
-                .iter()
-                .find_map(|(f, _)| f.filter(|(ch, _)| letters.contains(ch)).map(|(_, n)| n))
-        };
         let width_of = |i: usize, letters: &[char]| match cs.0[i] {
             1 => Some(2),
-            _ => count(letters).filter(|n| *n <= 2),
+            _ => field_count_of(cldr_pattern, letters).filter(|n| *n <= 2),
         };
         let month_width = width_of(c::MONTH, &['M', 'L']);
         let day_width = width_of(c::DAY, &['d']);
@@ -1037,7 +1065,7 @@ pub(super) fn adjust(
         // formatter keys are below 2^33).
         let key = format!("{data_locale} {nu}");
         let sign = cache::get_or_make(Service::DateTimeFormat, &key, u64::MAX, || {
-            Some(decimal_sign(&data_locale, nu))
+            Some(decimal_sign(data_locale, nu))
         });
         if let Some(sign) = sign {
             pieces[i - 1].text = sign.as_ref().clone();

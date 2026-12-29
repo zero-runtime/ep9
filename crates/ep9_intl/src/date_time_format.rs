@@ -8,7 +8,7 @@
 //!                    resolvedOptions, formatToParts {w, c}, get format {c},
 //!                    formatRange, formatRangeToParts {w, c} (range.rs; INTL W5),
 //!                    [@@toStringTag] "Intl.DateTimeFormat" {c}
-//! slots (ObjectClass::IntlDateTimeFormat, SLOTS = 7):
+//! slots (ObjectClass::IntlDateTimeFormat, SLOTS = 8):
 //!   0 [[Locale]]           a String ("ca", "hc", "nu" are its Unicode extension keys)
 //!   1 [[Calendar]]         a String
 //!   2 [[NumberingSystem]]  a String
@@ -22,6 +22,7 @@
 //!                          time), so that the Temporal formats read the request
 //!   5 components           an int32: the Table 16 values (Components)
 //!   6 [[BoundFormat]]      undefined or the bound format function
+//!   7 cache_idx            an int32: index in DTF_CACHE (0..64), or -1 if unset
 //! new Intl.DateTimeFormat(locales, options) ─ initialize (CreateDateTimeFormat, 11.1.2)
 //!   ─> Resolved in the slots (no ICU4X object)
 //! format(date) ─ a Temporal object: the Temporal format of its kind (temporal_format, the
@@ -47,7 +48,7 @@
 //! Ids are append-only: definition `i` of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by
 //! `crates/ep9_builtins/tests/golden/ids-date_time_format.txt`.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use ep9_temporal::intl_view::{self, Kind};
@@ -68,6 +69,7 @@ use icu_locale_core::Locale;
 use icu_time::zone::models::AtTime;
 use icu_time::zone::{IanaParser, TimeZone, UtcOffset};
 use icu_time::{DateTime, TimeZoneInfo, ZonedDateTime};
+use writeable::Writeable;
 
 mod pattern;
 mod range;
@@ -106,8 +108,10 @@ pub const SLOT_STYLES: usize = 4;
 pub const SLOT_COMPONENTS: usize = 5;
 /// Slot 6: `[[BoundFormat]]` (undefined or a function).
 pub const SLOT_BOUND_FORMAT: usize = 6;
+/// Slot 7: cached index in `DTF_CACHE` (`0..64`, or `-1` if unset).
+pub const SLOT_CACHE_IDX: usize = 7;
 /// The slot count of an Intl.DateTimeFormat object.
-pub const SLOTS: usize = 7;
+pub const SLOTS: usize = 8;
 
 /// Definition indices.
 mod def {
@@ -512,30 +516,85 @@ fn system_time_zone(cx: &mut Cx<'_>) -> String {
         .map_or_else(|| "UTC".to_string(), |(_, primary)| primary.to_string())
 }
 
-/// The ICU4X zone and the offset in seconds at the epoch milliseconds `ms` of the
-/// `[[TimeZone]]` `tz` (an unknown zone: UTC; an offset: no zone, but Etc/GMT for +00:00).
-fn zone_at(tz: &str, ms: i64) -> (TimeZone, i32) {
-    if let Some(m) = parse_offset_minutes(tz) {
-        // The offset 0 is the zone Etc/GMT, as ICU4C has it: its names are the names of
-        // that zone ("GMT" in en, not "GMT+0"; test262 Temporal ZonedDateTime
-        // `toLocaleString/offset-time-zones.js`). Another offset has no names.
-        if m == 0 {
-            return (IanaParser::new().parse("Etc/GMT"), 0);
+/// Pre-resolved time zone cached inside [`CachedDtf`] so repeated calls avoid
+/// `available::named_time_zone`, `tzdb::zone`, and `IanaParser::parse`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ResolvedZone {
+    /// Fixed UTC (offset 0 always): `"UTC"`, `"Etc/UTC"`, `"Etc/GMT"`, `"GMT"`, `"+00:00"`, etc.
+    FixedUtc(TimeZone),
+    /// Fixed non-zero UTC offset (`±HH:MM`).
+    FixedOffset {
+        icu_zone: TimeZone,
+        offset_secs: i32,
+    },
+    /// Named IANA zone with pre-resolved `tzdb::Zone` and ICU4X `TimeZone`.
+    Iana {
+        icu_zone: TimeZone,
+        zone: ep9_temporal::tzdb::Zone,
+    },
+    /// Fallback when the zone is unknown (offset 0, `TimeZone::UNKNOWN`).
+    Unknown,
+}
+
+impl ResolvedZone {
+    /// Resolves `tz` once into a [`ResolvedZone`].
+    pub(super) fn resolve(tz: &str) -> ResolvedZone {
+        if matches!(tz, "UTC" | "Etc/UTC" | "Etc/GMT" | "GMT") {
+            return ResolvedZone::FixedUtc(IanaParser::new().parse("UTC"));
         }
-        return (TimeZone::UNKNOWN, m * 60);
+        if let Some(m) = parse_offset_minutes(tz) {
+            // The offset 0 is the zone Etc/GMT, as ICU4C has it: its names are the names of
+            // that zone ("GMT" in en, not "GMT+0"; test262 Temporal ZonedDateTime
+            // `toLocaleString/offset-time-zones.js`). Another offset has no names.
+            if m == 0 {
+                return ResolvedZone::FixedUtc(IanaParser::new().parse("Etc/GMT"));
+            }
+            return ResolvedZone::FixedOffset {
+                icu_zone: TimeZone::UNKNOWN,
+                offset_secs: m * 60,
+            };
+        }
+        let Some((_, primary)) = available::named_time_zone(tz) else {
+            return ResolvedZone::Unknown;
+        };
+        let icu_zone = IanaParser::new().parse(primary);
+        if primary == "UTC" {
+            return ResolvedZone::FixedUtc(icu_zone);
+        }
+        match ep9_temporal::tzdb::zone(primary) {
+            Some(zone) => ResolvedZone::Iana { icu_zone, zone },
+            None => ResolvedZone::FixedUtc(icu_zone),
+        }
     }
-    let Some((_, primary)) = available::named_time_zone(tz) else {
-        return (TimeZone::UNKNOWN, 0);
-    };
-    let offset = ep9_temporal::tzdb::offset_at(primary, i128::from(ms) * 1_000_000)
-        .map_or(0, |(secs, _)| secs);
-    (IanaParser::new().parse(primary), offset)
+
+    /// The ICU4X zone and UTC offset in seconds at the epoch milliseconds `ms`.
+    #[inline]
+    fn zone_at(self, ms: i64) -> (TimeZone, i32) {
+        match self {
+            ResolvedZone::FixedUtc(icu_zone) => (icu_zone, 0),
+            ResolvedZone::FixedOffset {
+                icu_zone,
+                offset_secs,
+            } => (icu_zone, offset_secs),
+            ResolvedZone::Iana { icu_zone, zone } => {
+                let secs = ms.div_euclid(1_000);
+                (icu_zone, zone.offset_at(secs).0)
+            }
+            ResolvedZone::Unknown => (TimeZone::UNKNOWN, 0),
+        }
+    }
+
+    /// The ICU4X input of the time value `ms` in this pre-resolved zone.
+    #[inline]
+    fn zoned(self, ms: i64) -> ZonedDateTime<Iso, TimeZoneInfo<AtTime>> {
+        let (zone, secs) = self.zone_at(ms);
+        zoned_at(zone, secs, ms)
+    }
 }
 
 /// The ICU4X input of the time value `ms` (an integer in the TimeClip range) in the zone `tz`.
 fn zoned(tz: &str, ms: i64) -> ZonedDateTime<Iso, TimeZoneInfo<AtTime>> {
-    let (zone, secs) = zone_at(tz, ms);
-    zoned_at(zone, secs, ms)
+    ResolvedZone::resolve(tz).zoned(ms)
 }
 
 /// The ICU4X input of the epoch milliseconds `ms` (any `i64`) in `zone` at the UTC offset
@@ -845,7 +904,245 @@ fn store<'s>(cx: &mut Cx<'s>, dtf: Local<'s, JsObject>, r: &Resolved) -> JsResul
     )?;
     let comps = Local::int32(r.components.pack() as i32);
     cx.set_slot(dtf, CLASS, SLOT_COMPONENTS, comps)?;
+    cx.set_slot(dtf, CLASS, SLOT_CACHE_IDX, Local::int32(-1))?;
     Ok(())
+}
+
+/// Calls on a cached [`CachedDtf`] before spending ICU4X sample formats to learn a
+/// [`template::Template`]. Requiring sustained reuse avoids training on 1-2-shot or churning
+/// formatters (e.g., start/end pairs across > [`DTF_CACHE_CAP`] configurations).
+const TEMPLATE_TRAIN_THRESHOLD: u8 = 8;
+
+/// Cooldown (in warming calls) applied after evicting a learned template from [`DTF_CACHE`],
+/// bounding template-training work under sustained cache churn.
+const TEMPLATE_CHURN_COOLDOWN: u32 = 256;
+
+/// Cached template state for an `Intl.DateTimeFormat` instance.
+enum TemplateSlot {
+    Warming(u8),
+    Learned(Option<template::Template>),
+}
+
+/// Pre-resolved immutable data for an `Intl.DateTimeFormat`, cached in [`DTF_CACHE`] and
+/// referenced by `SLOT_CACHE_IDX` (validated against all 6 immutable JS slots on every hit).
+pub(super) struct CachedDtf {
+    styles_slot: i32,
+    comps_slot: i32,
+    pub(super) resolved: Resolved,
+    data_locale: String,
+    prefs_tag: String,
+    pub(super) zone_cache: ResolvedZone,
+    template: RefCell<TemplateSlot>,
+}
+
+impl CachedDtf {
+    fn new(styles_slot: i32, comps_slot: i32, resolved: Resolved) -> CachedDtf {
+        let data_locale = tag::remove_unicode_extension(&resolved.locale);
+        let prefs_tag = prefs_tag_of(&data_locale, &resolved);
+        let zone_cache = ResolvedZone::resolve(&resolved.time_zone);
+        let template = if template::can_template(&resolved) {
+            TemplateSlot::Warming(0)
+        } else {
+            TemplateSlot::Learned(None)
+        };
+        CachedDtf {
+            styles_slot,
+            comps_slot,
+            resolved,
+            data_locale,
+            prefs_tag,
+            zone_cache,
+            template: RefCell::new(template),
+        }
+    }
+}
+
+/// Fixed capacity of [`DTF_CACHE`].
+const DTF_CACHE_CAP: usize = 64;
+
+struct DtfCache {
+    entries: Vec<Rc<CachedDtf>>,
+    next: usize,
+    /// Remaining warming calls before another template may train after a learned-template eviction.
+    train_cooldown: u32,
+}
+
+impl DtfCache {
+    const fn new() -> DtfCache {
+        DtfCache {
+            entries: Vec::new(),
+            next: 0,
+            train_cooldown: 0,
+        }
+    }
+}
+
+thread_local! {
+    static DTF_CACHE: RefCell<DtfCache> = const { RefCell::new(DtfCache::new()) };
+}
+
+/// Slot-cached lookup of [`CachedDtf`] for `o` (performs `RequireInternalSlot`).
+/// On hit: 1 class check, 2 int32 compares, 4 flat ASCII slice compares; 0 allocs, 0 GC.
+fn cached_dtf<'s>(cx: &mut Cx<'s>, o: Local<'s>) -> JsResult<Rc<CachedDtf>> {
+    let Some(slots) = cx.slots(o, CLASS) else {
+        return Err(
+            cx.throw_type_error("Intl.DateTimeFormat method called on incompatible receiver")
+        );
+    };
+    let idx = slots.get(SLOT_CACHE_IDX).as_int32().unwrap_or(-1);
+    let styles_slot = slots.get(SLOT_STYLES).as_int32().unwrap_or(0);
+    let comps_slot = slots.get(SLOT_COMPONENTS).as_int32().unwrap_or(0);
+    if (0..DTF_CACHE_CAP as i32).contains(&idx) {
+        let hit = DTF_CACHE.with_borrow(|cache| {
+            let entry = cache.entries.get(idx as usize)?;
+            if entry.styles_slot == styles_slot
+                && entry.comps_slot == comps_slot
+                && intl::slot_str_eq(cx, slots.get(SLOT_LOCALE), &entry.resolved.locale)
+                && intl::slot_str_eq(cx, slots.get(SLOT_CALENDAR), &entry.resolved.calendar)
+                && intl::slot_str_eq(
+                    cx,
+                    slots.get(SLOT_NUMBERING_SYSTEM),
+                    &entry.resolved.numbering_system,
+                )
+                && intl::slot_str_eq(cx, slots.get(SLOT_TIME_ZONE), &entry.resolved.time_zone)
+            {
+                Some(Rc::clone(entry))
+            } else {
+                None
+            }
+        });
+        if let Some(entry) = hit {
+            return Ok(entry);
+        }
+    }
+    cached_dtf_miss(cx, o, styles_slot, comps_slot)
+}
+
+#[inline(never)]
+fn cached_dtf_miss<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s>,
+    styles_slot: i32,
+    comps_slot: i32,
+) -> JsResult<Rc<CachedDtf>> {
+    let resolved = read(cx, o)?;
+    let existing = DTF_CACHE.with_borrow(|cache| {
+        cache.entries.iter().enumerate().find_map(|(i, e)| {
+            (e.styles_slot == styles_slot
+                && e.comps_slot == comps_slot
+                && e.resolved.locale == resolved.locale
+                && e.resolved.calendar == resolved.calendar
+                && e.resolved.numbering_system == resolved.numbering_system
+                && e.resolved.time_zone == resolved.time_zone)
+                .then(|| (i, Rc::clone(e)))
+        })
+    });
+    let (new_idx, entry) = match existing {
+        Some(pair) => pair,
+        None => {
+            let made = Rc::new(CachedDtf::new(styles_slot, comps_slot, resolved));
+            let idx = DTF_CACHE.with_borrow_mut(|cache| {
+                if cache.entries.len() < DTF_CACHE_CAP {
+                    let i = cache.entries.len();
+                    cache.entries.push(Rc::clone(&made));
+                    i
+                } else {
+                    let i = cache.next;
+                    if matches!(
+                        *cache.entries[i].template.borrow(),
+                        TemplateSlot::Learned(Some(_))
+                    ) {
+                        cache.train_cooldown = TEMPLATE_CHURN_COOLDOWN;
+                    }
+                    cache.entries[i] = Rc::clone(&made);
+                    cache.next = (cache.next + 1) % DTF_CACHE_CAP;
+                    i
+                }
+            });
+            (idx, made)
+        }
+    };
+    if let Some(slots) = cx.slots(o, CLASS) {
+        cx.put_slot(&slots, SLOT_CACHE_IDX, Local::int32(new_idx as i32));
+    }
+    Ok(entry)
+}
+
+#[inline(never)]
+fn advance_template_slot(cached: &CachedDtf) {
+    let ready = {
+        let mut slot = cached.template.borrow_mut();
+        match *slot {
+            TemplateSlot::Warming(n) => {
+                let next = n.saturating_add(1);
+                if next < TEMPLATE_TRAIN_THRESHOLD {
+                    *slot = TemplateSlot::Warming(next);
+                    false
+                } else {
+                    true
+                }
+            }
+            TemplateSlot::Learned(_) => false,
+        }
+    };
+    if !ready {
+        return;
+    }
+    let allowed = DTF_CACHE.with_borrow_mut(|cache| {
+        if cache.train_cooldown > 0 {
+            cache.train_cooldown -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    if allowed {
+        // Runs with no RefCell borrow held on `cached.template` or `DTF_CACHE`.
+        let learned = template::Template::learn_cached(cached);
+        *cached.template.borrow_mut() = TemplateSlot::Learned(learned);
+    }
+}
+
+fn cached_template_format<'s>(
+    cx: &mut Cx<'s>,
+    cached: &CachedDtf,
+    ms: i64,
+) -> JsResult<Option<Local<'s>>> {
+    {
+        let slot = cached.template.borrow();
+        match &*slot {
+            TemplateSlot::Learned(Some(t)) => return t.format_to_js(cx, ms),
+            TemplateSlot::Learned(None) => return Ok(None),
+            TemplateSlot::Warming(_) => {}
+        }
+    }
+    advance_template_slot(cached);
+    let slot = cached.template.borrow();
+    match &*slot {
+        TemplateSlot::Learned(Some(t)) => t.format_to_js(cx, ms),
+        _ => Ok(None),
+    }
+}
+
+fn cached_template_format_to_parts<'s>(
+    cx: &mut Cx<'s>,
+    cached: &CachedDtf,
+    ms: i64,
+) -> JsResult<Option<Local<'s>>> {
+    {
+        let slot = cached.template.borrow();
+        match &*slot {
+            TemplateSlot::Learned(Some(t)) => return t.format_to_parts_js(cx, ms),
+            TemplateSlot::Learned(None) => return Ok(None),
+            TemplateSlot::Warming(_) => {}
+        }
+    }
+    advance_template_slot(cached);
+    let slot = cached.template.borrow();
+    match &*slot {
+        TemplateSlot::Learned(Some(t)) => t.format_to_parts_js(cx, ms),
+        _ => Ok(None),
+    }
 }
 
 /// The internal slots of the date-time format `o` (TypeError if `o` is not an
@@ -1051,11 +1348,14 @@ fn field_set_with(r: &Resolved, year_style: Option<YearStyle>) -> CompositeField
     CompositeFieldSet::Date(DateFieldSet::YMD(YMD::medium()))
 }
 
-/// The ICU4X preferences tag of `r`: the data locale of `[[Locale]]` with the resolved "ca",
-/// "hc" (h24 as h23: ICU4X has no h24; `pattern::adjust` writes 24 for hour 0) and "nu".
-fn prefs_tag(r: &Resolved) -> String {
-    let data_locale = tag::remove_unicode_extension(&r.locale);
-    let mut t = format!("{data_locale}-u-ca-{}", r.calendar);
+/// The ICU4X preferences tag of `r` given its pre-computed `data_locale`: the data locale
+/// with the resolved "ca", "hc" (h24 as h23: ICU4X has no h24; `pattern::adjust` writes 24
+/// for hour 0) and "nu".
+fn prefs_tag_of(data_locale: &str, r: &Resolved) -> String {
+    let mut t = String::with_capacity(data_locale.len() + 32);
+    t.push_str(data_locale);
+    t.push_str("-u-ca-");
+    t.push_str(&r.calendar);
     if let Some(h) = r.styles.hour_cycle {
         let h = if HOUR_CYCLES[h] == "h24" {
             "h23"
@@ -1068,6 +1368,12 @@ fn prefs_tag(r: &Resolved) -> String {
     t.push_str("-nu-");
     t.push_str(&r.numbering_system);
     t
+}
+
+/// The ICU4X preferences tag of `r`.
+fn prefs_tag(r: &Resolved) -> String {
+    let data_locale = tag::without_unicode_extension(&r.locale);
+    prefs_tag_of(&data_locale, r)
 }
 
 /// Whether the calendar of `r` has the eras of the Gregorian calendar.
@@ -1093,12 +1399,39 @@ fn year_style(r: &Resolved, input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>) ->
 /// with a year and an era: "MMMM 'de Y' G" in Portuguese (that of Portugal has one, and so have the
 /// other calendars). ICU4X takes the digits of a format from that pattern, so without the year it has
 /// ASCII digits only, in each numbering system, and it stops a debug build.
+fn is_year_lost_locale(r: &Resolved, data_locale: &str) -> bool {
+    has_ad_eras(r) && matches!(data_locale, "pt" | "pt-BR" | "pt-Latn" | "pt-Latn-BR")
+}
+
 fn is_year_lost(r: &Resolved) -> bool {
-    if !has_ad_eras(r) {
-        return false;
+    is_year_lost_locale(r, &tag::without_unicode_extension(&r.locale))
+}
+
+/// Cached ICU4X formatter plus lazily initialized `two_digit_year` flag at [`REFERENCE_MS`].
+pub(super) struct CachedFormatter {
+    pub(super) formatter: DateTimeFormatter<CompositeFieldSet>,
+    two_digit_year: OnceCell<bool>,
+}
+
+impl CachedFormatter {
+    fn new(formatter: DateTimeFormatter<CompositeFieldSet>) -> CachedFormatter {
+        CachedFormatter {
+            formatter,
+            two_digit_year: OnceCell::new(),
+        }
     }
-    let locale = tag::remove_unicode_extension(&r.locale);
-    matches!(locale.as_str(), "pt" | "pt-BR" | "pt-Latn" | "pt-Latn-BR")
+
+    /// Whether this formatter's pattern at [`REFERENCE_MS`] (2000-01-01T12:00:00Z, year 2000 in
+    /// every time zone) uses a 2-digit year (`yy`). Computed at most once per cached formatter.
+    fn is_two_digit_year(&self) -> bool {
+        *self.two_digit_year.get_or_init(|| {
+            let at = zoned_at(TimeZone::UNKNOWN, 0, REFERENCE_MS);
+            let reference = self.formatter.format(&at);
+            let mut pat = String::with_capacity(32);
+            let _ = reference.pattern().write_to(&mut pat);
+            pattern::field_count(&pat, 'y') == Some(2)
+        })
+    }
 }
 
 /// The cached ICU4X formatter of `r` for the date `input` (`None` if ICU4X has no data, not the
@@ -1106,32 +1439,42 @@ fn is_year_lost(r: &Resolved) -> bool {
 fn formatter_for(
     r: &Resolved,
     input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
-) -> Option<Rc<DateTimeFormatter<CompositeFieldSet>>> {
-    let key = prefs_tag(r);
+) -> Option<Rc<CachedFormatter>> {
+    let data_locale = tag::without_unicode_extension(&r.locale);
+    let key = prefs_tag_of(&data_locale, r);
+    formatter_for_key(r, &data_locale, &key, input)
+}
+
+fn formatter_for_key(
+    r: &Resolved,
+    data_locale: &str,
+    key: &str,
+    input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
+) -> Option<Rc<CachedFormatter>> {
     let year_style = year_style(r, input);
     let bits = u64::from(r.components.pack())
         | u64::from(r.styles.pack()) << 24
         | (r.cut as u64) << 33
         | u64::from(year_style.is_some()) << 39;
-    cache::get_or_make(Service::DateTimeFormat, &key, bits, || {
+    cache::get_or_make(Service::DateTimeFormat, key, bits, || {
         let mut fs = field_set_with(r, year_style);
         if let CompositeFieldSet::CalendarPeriod(CalendarPeriodFieldSet::YM(ym)) = &mut fs
             && ym.length == Length::Long
-            && is_year_lost(r)
+            && is_year_lost_locale(r, data_locale)
         {
             // The pattern of the short month; `format_pieces_at` puts the long name in.
             ym.length = Length::Medium;
         }
-        let locale = Locale::try_from_str(&key).unwrap_or(Locale::UNKNOWN);
+        let locale = Locale::try_from_str(key).unwrap_or(Locale::UNKNOWN);
         DateTimeFormatter::try_new(DateTimeFormatterPreferences::from(&locale), fs)
             .or_else(|_| {
                 // A numbering system with no ICU4X digits: the locale's own.
-                let data_locale = tag::remove_unicode_extension(&r.locale);
                 let base = format!("{data_locale}-u-ca-{}", r.calendar);
                 let locale = Locale::try_from_str(&base).unwrap_or(Locale::UNKNOWN);
                 DateTimeFormatter::try_new(DateTimeFormatterPreferences::from(&locale), fs)
             })
             .ok()
+            .map(CachedFormatter::new)
     })
 }
 
@@ -1161,6 +1504,18 @@ fn format_pieces(r: &Resolved, ms: i64) -> Option<Vec<pattern::Piece>> {
     format_pieces_at(r, &zoned(&r.time_zone, ms), false)
 }
 
+/// [`format_pieces`] using the pre-resolved zone, data locale and prefs tag of `cached`.
+fn format_pieces_cached(cached: &CachedDtf, ms: i64) -> Option<Vec<pattern::Piece>> {
+    let input = cached.zone_cache.zoned(ms);
+    format_pieces_at_with(
+        &cached.resolved,
+        &cached.data_locale,
+        Some(&cached.prefs_tag),
+        &input,
+        false,
+    )
+}
+
 /// The text behind the last field of the date alone in the ICU4X format of `r`: "日" in Japanese.
 fn date_end(r: &Resolved, input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>) -> String {
     let mut date = r.clone();
@@ -1172,8 +1527,12 @@ fn date_end(r: &Resolved, input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>) -> S
     let Some(f) = formatter_for(&date, input) else {
         return String::new();
     };
-    let formatted = f.format(input);
-    let pieces = pattern::pieces(&formatted.to_string(), &formatted.pattern().to_string());
+    let formatted = f.formatter.format(input);
+    let mut text = String::with_capacity(64);
+    let _ = formatted.write_to(&mut text);
+    let mut pat = String::with_capacity(32);
+    let _ = formatted.pattern().write_to(&mut pat);
+    let pieces = pattern::pieces(&text, &pat);
     let end = pieces.last().filter(|p| p.is_literal());
     end.map(|p| p.text.clone()).unwrap_or_default()
 }
@@ -1185,23 +1544,46 @@ fn format_pieces_at(
     input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
     is_in_range: bool,
 ) -> Option<Vec<pattern::Piece>> {
+    let data_locale = tag::without_unicode_extension(&r.locale);
+    format_pieces_at_with(r, &data_locale, None, input, is_in_range)
+}
+
+fn format_pieces_at_with(
+    r: &Resolved,
+    data_locale: &str,
+    prefs_key: Option<&str>,
+    input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
+    is_in_range: bool,
+) -> Option<Vec<pattern::Piece>> {
     let long = pattern::with_long_month(r);
-    let f = formatter_for(long.as_ref().unwrap_or(r), input)?;
-    let formatted = f.format(input);
-    let p = formatted.pattern().to_string();
-    let mut pieces = pattern::pieces(&formatted.to_string(), &p);
+    let f = match (&long, prefs_key) {
+        (None, Some(key)) => formatter_for_key(r, data_locale, key, input)?,
+        _ => formatter_for(long.as_ref().unwrap_or(r), input)?,
+    };
+    let formatted = f.formatter.format(input);
+    let mut text = String::with_capacity(64);
+    let _ = formatted.write_to(&mut text);
+    let mut p = String::with_capacity(32);
+    let _ = formatted.pattern().write_to(&mut p);
+    let mut pieces = pattern::pieces(&text, &p);
     if long.is_some() && r.components.0[c::HOUR] != 0 {
-        let medium = formatter_for(r, input)?;
-        let formatted = medium.format(input);
-        let short = pattern::pieces(&formatted.to_string(), &formatted.pattern().to_string());
+        let medium = match prefs_key {
+            Some(key) => formatter_for_key(r, data_locale, key, input)?,
+            None => formatter_for(r, input)?,
+        };
+        let formatted = medium.formatter.format(input);
+        let mut short_text = String::with_capacity(64);
+        let _ = formatted.write_to(&mut short_text);
+        let mut short_pat = String::with_capacity(32);
+        let _ = formatted.pattern().write_to(&mut short_pat);
+        let short = pattern::pieces(&short_text, &short_pat);
         let ends = [long.as_ref().unwrap_or(r), r].map(|r| date_end(r, input));
         pattern::take_joining_text(&mut pieces, &short, (&ends[0], &ends[1]));
     }
     let digits = match r.styles.date_style {
-        Some(length @ (2 | 3)) if r.calendar == "gregory" => crate::cldr::date_style_of_digits(
-            &tag::remove_unicode_extension(&r.locale),
-            length == 2,
-        ),
+        Some(length @ (2 | 3)) if r.calendar == "gregory" => {
+            crate::cldr::date_style_of_digits(data_locale, length == 2)
+        }
         _ => None,
     };
     // (the locales with no interval formats have those of the root, and so has its date)
@@ -1213,23 +1595,28 @@ fn format_pieces_at(
         pattern::with_date_pattern(&mut pieces, want, year, &r.numbering_system, end)
     });
     // A date style writes the year with the width of the locale pattern ("M/d/yy" in en
-    // short); ICU4X writes the full year for a year far from the present: read the width at
-    // the reference date.
+    // short); ICU4X writes the full year for a year far from the present: read the cached
+    // width at the reference date.
     let two_digit_year = !has_digits
         && r.styles.date_style.is_some()
-        && pattern::field_count(&p, 'y').is_some_and(|n| n != 2)
+        && pieces
+            .iter()
+            .find_map(|piece| match piece.field {
+                Some(('y', n)) => Some(n),
+                _ => None,
+            })
+            .is_some_and(|n| n != 2)
         && {
-            let at = zoned(&r.time_zone, REFERENCE_MS);
-            // (the pattern with the era of `range::with_eras` has the full year)
-            let has_era = r.components.0[c::ERA] != 0;
-            let plain = has_era.then(|| {
+            let ref_f = if r.components.0[c::ERA] != 0 {
+                // (the pattern with the era of `range::with_eras` has the full year)
+                let at = zoned_at(TimeZone::UNKNOWN, 0, REFERENCE_MS);
                 let mut plain = r.clone();
                 plain.components.0[c::ERA] = 0;
-                formatter_for(&plain, &at)
-            });
-            let f = plain.flatten().unwrap_or(f);
-            let reference = f.format(&at);
-            pattern::field_count(&reference.pattern().to_string(), 'y') == Some(2)
+                formatter_for(&plain, &at).unwrap_or(f)
+            } else {
+                f
+            };
+            ref_f.is_two_digit_year()
         };
     let clock = pattern::Clock {
         hour: input.time.hour.number(),
@@ -1237,7 +1624,14 @@ fn format_pieces_at(
         second: input.time.second.number(),
         is_in_range,
     };
-    Some(pattern::adjust(r, input, &clock, two_digit_year, pieces))
+    Some(pattern::adjust(
+        r,
+        data_locale,
+        input,
+        &clock,
+        two_digit_year,
+        pieces,
+    ))
 }
 
 /// The components that resolvedOptions reports (11.3.7 step 5 reads `[[DateTimeFormat]]`, the
@@ -1331,11 +1725,16 @@ pub fn to_locale_string<'s>(
         None => Rc::new(initialize(cx, locales, options, required, defaults)?),
     };
     // 4. Return ! FormatDateTime(dateFormat, x).
-    if let Some(s) = time_clip(tv).and_then(|ms| template::format(&r, ms)) {
-        return Ok(cx.new_string(&s)?.into());
+    let Some(ms) = time_clip(tv) else {
+        return Err(cx.throw_range_error("Invalid time value"));
+    };
+    if let Some(s) = template::format_to_js(cx, &r, ms)? {
+        return Ok(s);
     }
-    let s = format_date_time(cx, &r, tv)?;
-    Ok(cx.new_string(&join(&s))?.into())
+    let Some(pieces) = format_pieces(&r, ms) else {
+        return Err(cx.throw_type_error("Intl.DateTimeFormat: no date-time data"));
+    };
+    Ok(cx.new_string(&join_pieces(&pieces))?.into())
 }
 
 /// What the resolved format of a call with no options depends on: `required` and `defaults`, the locale if
@@ -1389,24 +1788,38 @@ fn plain_format<'s>(
 
 /// The string of `parts`.
 fn join(parts: &[(&'static str, String)]) -> String {
-    parts.iter().map(|(_, v)| v.as_str()).collect()
+    let cap = parts.iter().map(|(_, v)| v.len()).sum();
+    let mut out = String::with_capacity(cap);
+    for (_, v) in parts {
+        out.push_str(v);
+    }
+    out
 }
 
-/// FormatDateTimeToParts ( dateTimeFormat, x ) (11.5.7) of `r`: the parts (a RangeError for
-/// a time value that TimeClip makes NaN); FormatDateTime (11.5.6) is their string.
-fn format_date_time(
-    cx: &mut Cx<'_>,
-    r: &Resolved,
-    x: f64,
-) -> JsResult<Vec<(&'static str, String)>> {
-    // PartitionDateTimePattern 1-2. Let x be TimeClip(x); NaN: a RangeError.
-    let Some(ms) = time_clip(x) else {
-        return Err(cx.throw_range_error("Invalid time value"));
-    };
-    match format_ms(r, ms) {
-        Some(sp) => Ok(sp),
-        None => Err(cx.throw_type_error("Intl.DateTimeFormat: no date-time data")),
+/// The string of `pieces` (single allocation; skips the `pattern::parts` clone).
+fn join_pieces(pieces: &[pattern::Piece]) -> String {
+    let cap = pieces.iter().map(|p| p.text.len()).sum();
+    let mut out = String::with_capacity(cap);
+    for p in pieces {
+        out.push_str(&p.text);
     }
+    out
+}
+
+/// Builds a JS array of `{ type, value }` objects using the realm-scoped part template and
+/// `LateArray` (the fallback path for ICU4X and Temporal `formatToParts`).
+fn parts_to_js_array<'s>(cx: &mut Cx<'s>, parts: &[(&'static str, String)]) -> JsResult<Local<'s>> {
+    let tmpl = intl::part_template(cx)?;
+    let len = parts.len() as u64;
+    let mut arr = cx.late_array(len);
+    for (i, (t, v)) in parts.iter().enumerate() {
+        cx.poll_interrupt()?;
+        let tk = cx.key(t).value();
+        let vv = cx.new_string(v)?.value();
+        let o = intl::make_part_object(cx, tmpl, tk, vv)?;
+        cx.put_late(&mut arr, i as u64, o.into())?;
+    }
+    Ok(cx.end_late_array(arr, len).into())
 }
 
 /// The time value of the `date` argument of a format function: Date.now() for undefined,
@@ -1658,23 +2071,6 @@ fn format_temporal<'s>(
     }
 }
 
-/// The parts of the `date` argument of a format function or of formatToParts (steps 3-5:
-/// Date.now() for undefined; a Temporal object other than a Duration by its fields
-/// (ToDateTimeFormattable); else ? ToNumber and TimeClip).
-fn format_value<'s>(
-    cx: &mut Cx<'s>,
-    r: &Resolved,
-    date: Local<'s>,
-) -> JsResult<Vec<(&'static str, String)>> {
-    if let Some(kind) = intl_view::kind(cx, date)
-        && kind != Kind::Duration
-    {
-        return format_temporal(cx, r, kind, date, false);
-    }
-    let x = date_value(cx, date)?;
-    format_date_time(cx, r, x)
-}
-
 /// Temporal.*Type*.prototype.toLocaleString ( [ locales [ , options ] ] ) (ECMA-402 with
 /// Temporal) of the Temporal value `v` of the kind `kind` (not a Duration):
 /// CreateDateTimeFormat(%Intl.DateTimeFormat%, locales, options, required, defaults) with
@@ -1756,6 +2152,16 @@ fn get_format<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // Fast path: `this` directly holds the internal slots (no legacy fallback unwrap needed).
+    if let Some(slots) = cx.slots(this, CLASS) {
+        let bound = slots.get(SLOT_BOUND_FORMAT);
+        if !bound.is_undefined() {
+            return Ok(bound);
+        }
+        let f = cx.new_builtin_closure(date_time_format_function, "", 1, this);
+        cx.put_slot(&slots, SLOT_BOUND_FORMAT, f);
+        return Ok(f.into());
+    }
     // 1-3. Let dtf be ? UnwrapDateTimeFormat(this value) (then RequireInternalSlot).
     let dtf = unwrap(cx, this)?;
     let bound = cx.slot(dtf, CLASS, SLOT_BOUND_FORMAT)?;
@@ -1781,20 +2187,27 @@ fn date_time_format_function<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Let dtf be F.[[DateTimeFormat]].
     let dtf = cx.closure_data(args.callee());
-    let r = read(cx, dtf)?;
+    let cached = cached_dtf(cx, dtf)?;
     // 3-4. x: Date.now() for undefined, else ? ToDateTimeFormattable(date).
     // 5. Return ? FormatDateTime(dtf, x).
     let date = args.get(0);
-    let s = if intl_view::kind(cx, date).is_none_or(|k| k == Kind::Duration) {
-        let x = date_value(cx, date)?;
-        match time_clip(x).and_then(|ms| template::format(&r, ms)) {
-            Some(s) => s,
-            None => join(&format_date_time(cx, &r, x)?),
-        }
-    } else {
-        join(&format_value(cx, &r, date)?)
+    if let Some(kind) = intl_view::kind(cx, date)
+        && kind != Kind::Duration
+    {
+        let parts = format_temporal(cx, &cached.resolved, kind, date, false)?;
+        return Ok(cx.new_string(&join(&parts))?.into());
+    }
+    let x = date_value(cx, date)?;
+    let Some(ms) = time_clip(x) else {
+        return Err(cx.throw_range_error("Invalid time value"));
     };
-    Ok(cx.new_string(&s)?.into())
+    if let Some(s) = cached_template_format(cx, &cached, ms)? {
+        return Ok(s);
+    }
+    let Some(pieces) = format_pieces_cached(&cached, ms) else {
+        return Err(cx.throw_type_error("Intl.DateTimeFormat: no date-time data"));
+    };
+    Ok(cx.new_string(&join_pieces(&pieces))?.into())
 }
 
 /// Intl.DateTimeFormat.prototype.formatToParts ( date ) (11.3.4).
@@ -1805,21 +2218,28 @@ fn format_to_parts<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-2. Let dtf be the this value; ? RequireInternalSlot(dtf, [[InitializedDateTimeFormat]]).
-    let r = read(cx, this)?;
+    let cached = cached_dtf(cx, this)?;
     // 3-4. x: Date.now() for undefined, else ? ToDateTimeFormattable(date).
     // 5. Return ? FormatDateTimeToParts(dtf, x) (11.5.7).
-    let parts = format_value(cx, &r, args.get(0))?;
-    let array = cx.new_array();
-    for (i, (t, v)) in parts.iter().enumerate() {
-        cx.poll_interrupt()?;
-        let o = cx.new_object();
-        let t = cx.new_string(t)?;
-        cx.create_data_property_or_throw(o, "type", t)?;
-        let v = cx.new_string(v)?;
-        cx.create_data_property_or_throw(o, "value", v)?;
-        cx.create_data_property_index_or_throw(array, i as u64, o)?;
+    let date = args.get(0);
+    if let Some(kind) = intl_view::kind(cx, date)
+        && kind != Kind::Duration
+    {
+        let parts = format_temporal(cx, &cached.resolved, kind, date, false)?;
+        return parts_to_js_array(cx, &parts);
     }
-    Ok(array.into())
+    let x = date_value(cx, date)?;
+    let Some(ms) = time_clip(x) else {
+        return Err(cx.throw_range_error("Invalid time value"));
+    };
+    if let Some(arr) = cached_template_format_to_parts(cx, &cached, ms)? {
+        return Ok(arr);
+    }
+    let Some(pieces) = format_pieces_cached(&cached, ms) else {
+        return Err(cx.throw_type_error("Intl.DateTimeFormat: no date-time data"));
+    };
+    let parts = pattern::parts(&pieces);
+    parts_to_js_array(cx, &parts)
 }
 
 /// Intl.DateTimeFormat.prototype.resolvedOptions ( ) (11.3.7).
@@ -1962,5 +2382,247 @@ mod tests {
         assert_eq!(time_clip(8.64e15 + 1.0), None);
         assert_eq!(time_clip(f64::NAN), None);
         assert_eq!(time_clip(f64::NEG_INFINITY), None);
+    }
+
+    fn test_resolved(locale: &str, tz: &str, ds: Option<usize>, ts: Option<usize>) -> Resolved {
+        let hc = index_of(&HOUR_CYCLES, &default_hour_cycle(locale)) as usize;
+        Resolved {
+            locale: locale.to_string(),
+            calendar: "gregory".to_string(),
+            numbering_system: "latn".to_string(),
+            time_zone: tz.to_string(),
+            styles: Styles {
+                hour_cycle: ts.map(|_| hc),
+                date_style: ds,
+                time_style: ts,
+            },
+            components: Components::default(),
+            hc,
+            request: Components::default(),
+            cut: StyleCut::None,
+        }
+    }
+
+    /// Cached `two_digit_year` on `CachedFormatter` produces identical results for
+    /// short/medium/long/full dates across years 1900, 1950, 2000, 2026, 2049, 2050, 2150.
+    #[test]
+    fn two_digit_year_cache_matches_across_years() {
+        let years = [1900i32, 1950, 2000, 2026, 2049, 2050, 2150];
+        for locale in ["en-US", "en-GB", "de", "fr", "ja", "es"] {
+            for ds in 0..4usize {
+                let r = test_resolved(locale, "UTC", Some(ds), None);
+                for y in years {
+                    let ms = epoch_days(y, 7, 15) * 86_400_000 + 12 * 3_600_000;
+                    let first = format_ms(&r, ms).expect("first format_ms");
+                    let second = format_ms(&r, ms).expect("cached format_ms");
+                    assert_eq!(first, second, "{locale} ds={ds} y={y}");
+                    if locale == "en-US" {
+                        let year_part = first
+                            .iter()
+                            .find(|(t, _)| *t == "year")
+                            .map(|(_, v)| v.as_str())
+                            .expect("year part");
+                        if ds == 3 {
+                            assert_eq!(
+                                year_part,
+                                format!("{:02}", y.rem_euclid(100)),
+                                "en-US short must use 2-digit year for {y}"
+                            );
+                        } else {
+                            assert_eq!(
+                                year_part,
+                                y.to_string(),
+                                "en-US style {ds} must use 4-digit year for {y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `ResolvedZone` resolves fixed UTC, fixed offsets, IANA zones (including DST), and
+    /// unknown zones identically to `format_pieces`.
+    #[test]
+    fn resolved_zone_matches_expected_offsets_and_formats() {
+        assert!(matches!(
+            ResolvedZone::resolve("UTC"),
+            ResolvedZone::FixedUtc(_)
+        ));
+        assert!(matches!(
+            ResolvedZone::resolve("Etc/UTC"),
+            ResolvedZone::FixedUtc(_)
+        ));
+        assert!(matches!(
+            ResolvedZone::resolve("Etc/GMT"),
+            ResolvedZone::FixedUtc(_)
+        ));
+        assert!(matches!(
+            ResolvedZone::resolve("GMT"),
+            ResolvedZone::FixedUtc(_)
+        ));
+        assert!(matches!(
+            ResolvedZone::resolve("+00:00"),
+            ResolvedZone::FixedUtc(_)
+        ));
+        assert!(matches!(
+            ResolvedZone::resolve("-00:00"),
+            ResolvedZone::FixedUtc(_)
+        ));
+        assert!(matches!(
+            ResolvedZone::resolve("+05:30"),
+            ResolvedZone::FixedOffset {
+                offset_secs: 19_800,
+                ..
+            }
+        ));
+        assert!(matches!(
+            ResolvedZone::resolve("America/New_York"),
+            ResolvedZone::Iana { .. }
+        ));
+        assert!(matches!(
+            ResolvedZone::resolve("Not/A_Zone"),
+            ResolvedZone::Unknown
+        ));
+
+        let jan = epoch_days(2024, 1, 15) * 86_400_000 + 12 * 3_600_000;
+        let jul = epoch_days(2024, 7, 15) * 86_400_000 + 12 * 3_600_000;
+        let ny = ResolvedZone::resolve("America/New_York");
+        assert_eq!(ny.zone_at(jan).1, -5 * 3600);
+        assert_eq!(ny.zone_at(jul).1, -4 * 3600);
+
+        for tz in [
+            "UTC",
+            "Etc/UTC",
+            "GMT",
+            "+00:00",
+            "+05:30",
+            "America/New_York",
+        ] {
+            let r = test_resolved("en-US", tz, Some(0), Some(1));
+            let styles_slot = (r.styles.pack() | pack_extra(&r)) as i32;
+            let comps_slot = r.components.pack() as i32;
+            let cached = CachedDtf::new(styles_slot, comps_slot, r.clone());
+            for ms in [jan, jul] {
+                let via_cached = format_pieces_cached(&cached, ms).expect("cached pieces");
+                let via_plain = format_pieces(&r, ms).expect("plain pieces");
+                assert_eq!(via_cached, via_plain, "tz={tz} ms={ms}");
+            }
+        }
+    }
+
+    /// `CachedDtf` slot caching (including ring-buffer eviction past 64 entries) and
+    /// `Template::format_to_js` (ASCII, Latin-1 non-ASCII like French/German, and Unicode like
+    /// Japanese/Russian) produce exact JS strings matching `format_ms`.
+    #[test]
+    fn slot_cached_dtf_and_template_js_strings_match_icu() {
+        use ep9_vm::{Isolate, IsolateConfig};
+
+        let mut iso = Isolate::new(IsolateConfig::default()).expect("isolate");
+        iso.with_cx(|cx| {
+            let proto = cx.new_object();
+            // Test ASCII, Latin-1 (é/ä), and Unicode (CJK/Cyrillic) through `format_to_js`.
+            let cases = [
+                ("en-US", "UTC", Some(0), Some(1)),
+                ("en-US", "UTC", Some(2), Some(2)),
+                ("fr", "UTC", Some(0), Some(1)),
+                ("de", "UTC", Some(1), Some(2)),
+                ("ja", "UTC", Some(0), Some(1)),
+                ("ru", "UTC", Some(0), Some(1)),
+            ];
+            let dates = [
+                epoch_days(2024, 2, 15) * 86_400_000 + 9 * 3_600_000 + 5 * 60_000 + 3 * 1000,
+                epoch_days(2024, 3, 19) * 86_400_000 + 15 * 3_600_000 + 42 * 60_000 + 59 * 1000,
+                epoch_days(2024, 12, 31) * 86_400_000,
+            ];
+            for (locale, tz, ds, ts) in cases {
+                let r = test_resolved(locale, tz, ds, ts);
+                let dtf = cx.new_object_with_slots(proto, CLASS, SLOTS);
+                store(cx, dtf, &r)?;
+                // 1st lookup misses DTF_CACHE and populates SLOT_CACHE_IDX; 2nd hits.
+                let c1 = cached_dtf(cx, dtf.into())?;
+                let c2 = cached_dtf(cx, dtf.into())?;
+                assert!(Rc::ptr_eq(&c1, &c2));
+                // Calls 1..(TEMPLATE_TRAIN_THRESHOLD - 1) warm without training; call
+                // TEMPLATE_TRAIN_THRESHOLD learns Template and formats via it.
+                for _ in 1..TEMPLATE_TRAIN_THRESHOLD {
+                    assert!(cached_template_format(cx, &c1, dates[0])?.is_none());
+                }
+                for ms in dates {
+                    let js_s = cached_template_format(cx, &c1, ms)?
+                        .expect("template must format valid 2024 date");
+                    let got = cx.to_rust_string(js_s)?;
+                    let want = join(&format_ms(&r, ms).expect("ICU4X parts"));
+                    assert_eq!(got, want, "{locale} {tz} {ds:?} {ts:?} {ms}");
+                }
+            }
+
+            // Codex r4 F1: two `formatToParts` calls per configuration across > DTF_CACHE_CAP
+            // configurations must never trigger template training while churning the cache.
+            let churn_count = DTF_CACHE_CAP + 4;
+            let mut churn_dtfs = Vec::with_capacity(churn_count);
+            for i in 0..churn_count {
+                let tz = format_offset_minutes((i as i32) * 15 - 600);
+                let r = test_resolved("en-US", &tz, Some(2), Some(2));
+                let dtf = cx.new_object_with_slots(proto, CLASS, SLOTS);
+                store(cx, dtf, &r)?;
+                churn_dtfs.push((dtf, tz));
+            }
+            for _pass in 0..3 {
+                for (dtf, tz) in &churn_dtfs {
+                    let cached = cached_dtf(cx, (*dtf).into())?;
+                    assert_eq!(cached.resolved.time_zone, *tz);
+                    // Start + end formatToParts calls per config stay in Warming(2), never Learned.
+                    assert!(cached_template_format_to_parts(cx, &cached, dates[0])?.is_none());
+                    assert!(cached_template_format_to_parts(cx, &cached, dates[1])?.is_none());
+                    assert!(
+                        matches!(*cached.template.borrow(), TemplateSlot::Warming(2)),
+                        "churning 2-shot config {tz} must not train template"
+                    );
+                }
+            }
+
+            // Exercise ring-buffer eviction past DTF_CACHE_CAP (64) and verify stale
+            // `SLOT_CACHE_IDX` entries never collide after eviction.
+            let first_tz = "-11:00";
+            let first_r = test_resolved("en-US", first_tz, Some(2), Some(2));
+            let first_dtf = cx.new_object_with_slots(proto, CLASS, SLOTS);
+            store(cx, first_dtf, &first_r)?;
+            let first_cached = cached_dtf(cx, first_dtf.into())?;
+            assert_eq!(first_cached.resolved.time_zone, first_tz);
+
+            for i in 0..(DTF_CACHE_CAP + 16) {
+                let tz = format_offset_minutes((i as i32) * 15 - 600);
+                let r = test_resolved("en-US", &tz, Some(2), Some(2));
+                let dtf = cx.new_object_with_slots(proto, CLASS, SLOTS);
+                store(cx, dtf, &r)?;
+                let cached = cached_dtf(cx, dtf.into())?;
+                assert_eq!(cached.resolved.time_zone, tz);
+            }
+            // `first_dtf`'s original cache slot was evicted; re-lookup must detect mismatch
+            // via `slot_str_eq` and reload `first_tz` cleanly.
+            let reloaded = cached_dtf(cx, first_dtf.into())?;
+            assert_eq!(reloaded.resolved.time_zone, first_tz);
+
+            // Codex r6 F1: fixed offsets beyond ICU4X's ±18:00 `UtcOffset` range (e.g. `+23:00`)
+            // must not learn a mismatched template clock that flips the month after warmup.
+            let mut month_only = test_resolved("en-US", "+23:00", None, None);
+            month_only.components.set(c::MONTH, "long");
+            month_only.request.set(c::MONTH, "long");
+            let dtf_23 = cx.new_object_with_slots(proto, CLASS, SLOTS);
+            store(cx, dtf_23, &month_only)?;
+            let cached_23 = cached_dtf(cx, dtf_23.into())?;
+            let jan31_noon = epoch_days(2024, 1, 31) * 86_400_000 + 12 * 3_600_000;
+            let want_23 = join(&format_ms(&month_only, jan31_noon).expect("ICU4X parts"));
+            for _ in 0..(usize::from(TEMPLATE_TRAIN_THRESHOLD) + 4) {
+                assert!(cached_template_format(cx, &cached_23, jan31_noon)?.is_none());
+                assert!(cached_template_format_to_parts(cx, &cached_23, jan31_noon)?.is_none());
+                let pieces =
+                    format_pieces_cached(&cached_23, jan31_noon).expect("ICU4X cached pieces");
+                assert_eq!(join_pieces(&pieces), want_23);
+            }
+            Ok(())
+        })
+        .expect("isolate test passes");
     }
 }

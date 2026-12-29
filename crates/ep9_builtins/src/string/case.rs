@@ -13,17 +13,18 @@
 //! so [`new_in_18`] keeps the mapping of 17. No new dependency.
 //!
 //! ```text
-//! code units ──> runs of valid code points, split at each lone surrogate and `new_in_18`
-//!   run ──> String ──> str::to_lowercase / to_uppercase ──> UTF-16
-//!   lone surrogate ──> copied as it is (the spec maps code points; a lone surrogate has no
-//!                      case mapping, §6.1.4)
+//! Latin-1 (lower) ──> branchless byte map (unchanged returns S; no widening)
+//! Latin-1 (upper) ──> direct table lookup into UTF-16 buffer (no temp Vec<u16>)
+//! UTF-16          ──> 16-unit ASCII chunks, else table (< 0x590) / no-case blocks / map_one;
+//!                     U+03A3 in lower case checks Final_Sigma inline on the UTF-16 slice;
+//!                     lone surrogates and `new_in_18` code points copy as-is and break context
 //! ```
 //!
-//! Splitting at a lone surrogate keeps Final_Sigma exact: a surrogate code point is neither
-//! Cased nor Case_Ignorable (General_Category Cs), so the context of a Σ never reaches past
-//! one, and std sees the end of a run where the context stops. A one-byte string of ASCII only
-//! maps in the VM (`Cx::string_ascii_case`): no copy into Rust, and the string itself when no
-//! letter changes.
+//! Stopping the Final_Sigma context scan at a lone surrogate or `new_in_18` lower code point
+//! keeps Final_Sigma exact: a surrogate code point is neither Cased nor Case_Ignorable
+//! (General_Category Cs), so the context of a Σ never reaches past one. A one-byte string of
+//! ASCII only maps in the VM (`Cx::string_ascii_case`): no copy into Rust, and the string itself
+//! when no letter changes.
 
 use ep9_intl::casemap::{self, TargetCase};
 use ep9_vm::{Args, Cx, JsResult, JsStr, JsString, Local};
@@ -100,12 +101,179 @@ fn table(case: Case) -> &'static [u16; TABLE_END] {
     TABLES[usize::from(matches!(case, Case::Upper))].get_or_init(|| {
         Box::new(core::array::from_fn(|u| {
             let u = u as u16;
-            if u == 0x3A3 {
+            if matches!(case, Case::Lower) && u == 0x3A3 {
                 return LOOK;
             }
             map_one(u, case).unwrap_or(LOOK)
         }))
     })
+}
+
+/// How a code point behaves in the Final_Sigma context rule (Unicode §3.13, Table 3-17).
+/// Every code point falls into one of these three disjoint classes: `Case_Ignorable` takes
+/// precedence over `Cased` (e.g. U+0345, U+02B0, U+1D2C are skipped when scanning before and
+/// after `Σ`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SigmaClass {
+    /// Neither Cased nor Case_Ignorable (also lone surrogates and [`new_in_18`] lower chars):
+    /// stops a Final_Sigma scan with `false` before `Σ` or `true` after `Σ`.
+    Other,
+    /// `Case_Ignorable` (including code points that are also `Cased`): skipped when scanning.
+    Ignorable,
+    /// `Cased` and not `Case_Ignorable`: stops a Final_Sigma scan with `true` before `Σ` or
+    /// `false` after `Σ`.
+    Cased,
+}
+
+/// The Final_Sigma class of one scalar value, probed through std's `str::to_lowercase` so it
+/// matches the Unicode tables of [`map_one`] and [`map_char`], with [`new_in_18`] held to 17.
+fn sigma_class_slow(c: char) -> SigmaClass {
+    if new_in_18(c, Case::Lower) {
+        return SigmaClass::Other;
+    }
+    // UTF-8 of U+0391 ('Α') and U+03A3 ('Σ').
+    const ALPHA: [u8; 2] = [0xCE, 0x91];
+    const SIGMA: [u8; 2] = [0xCE, 0xA3];
+    let mut buf = [0u8; 8];
+    let n = c.encode_utf8(&mut buf).len();
+    buf[n..n + 2].copy_from_slice(&SIGMA);
+    if core::str::from_utf8(&buf[..n + 2])
+        .expect("valid UTF-8")
+        .to_lowercase()
+        .ends_with('\u{3C2}')
+    {
+        return SigmaClass::Cased;
+    }
+    buf[..2].copy_from_slice(&ALPHA);
+    let n = c.encode_utf8(&mut buf[2..]).len();
+    buf[2 + n..4 + n].copy_from_slice(&SIGMA);
+    if core::str::from_utf8(&buf[..4 + n])
+        .expect("valid UTF-8")
+        .to_lowercase()
+        .ends_with('\u{3C2}')
+    {
+        SigmaClass::Ignorable
+    } else {
+        SigmaClass::Other
+    }
+}
+
+/// The Final_Sigma class of each code unit below [`TABLE_END`], built at first use.
+fn sigma_table() -> &'static [SigmaClass; TABLE_END] {
+    static TABLE: std::sync::OnceLock<Box<[SigmaClass; TABLE_END]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        Box::new(core::array::from_fn(|u| {
+            let c = char::from_u32(u as u32).expect("TABLE_END is below surrogates");
+            sigma_class_slow(c)
+        }))
+    })
+}
+
+/// Maximum uncached `sigma_class_slow` probes per [`map_alone`] call before falling back to
+/// [`map_runs`] (prevents pathological strings of distinct `>= TABLE_END` `Case_Ignorable` chars
+/// adjacent to `Σ` from causing per-character allocations).
+const MAX_SLOW_SIGMA_PROBES: usize = 16;
+
+/// Classifies a scalar value `>= TABLE_END` using a 4-entry stack cache (`slow_cache`) and a
+/// bounded miss budget (`slow_budget`). Returns `None` once the budget is exhausted so callers
+/// fall back to whole-run [`map_runs`].
+#[inline]
+fn classify_sigma_slow(
+    c: char,
+    slow_cache: &mut [(u32, SigmaClass); 4],
+    slow_budget: &mut usize,
+) -> Option<SigmaClass> {
+    let cp = u32::from(c);
+    for &(k, cls) in slow_cache.iter() {
+        if k == cp {
+            return Some(cls);
+        }
+    }
+    if *slow_budget == 0 {
+        return None;
+    }
+    *slow_budget -= 1;
+    let cls = sigma_class_slow(c);
+    slow_cache[*slow_budget & 3] = (cp, cls);
+    Some(cls)
+}
+
+/// Whether the `U+03A3` (`Σ`) at `s[pos]` is in Final_Sigma context (Unicode §3.13, Table 3-17):
+/// preceded by a [`SigmaClass::Cased`] code point (skipping [`SigmaClass::Ignorable`]) and not
+/// followed by one. Lone surrogates and [`new_in_18`] lower code points are [`SigmaClass::Other`].
+/// Returns `None` if `slow_budget` runs out on uncached `>= TABLE_END` characters.
+fn is_final_sigma(
+    s: &[u16],
+    pos: usize,
+    slow_cache: &mut [(u32, SigmaClass); 4],
+    slow_budget: &mut usize,
+) -> Option<bool> {
+    let table = sigma_table();
+    let mut before_cased = false;
+    let mut i = pos;
+    while i > 0 {
+        i -= 1;
+        let u = s[i];
+        let class = if let Some(&class) = table.get(usize::from(u)) {
+            class
+        } else if (0xDC00..=0xDFFF).contains(&u) {
+            if i > 0 && (0xD800..=0xDBFF).contains(&s[i - 1]) {
+                i -= 1;
+                let high = (u32::from(s[i]) - 0xD800) << 10;
+                let c = char::from_u32(0x10000 + high + (u32::from(u) - 0xDC00))
+                    .expect("a pair of surrogates");
+                classify_sigma_slow(c, slow_cache, slow_budget)?
+            } else {
+                SigmaClass::Other
+            }
+        } else if (0xD800..=0xDBFF).contains(&u) {
+            SigmaClass::Other
+        } else {
+            let c = char::from_u32(u32::from(u)).expect("non-surrogate BMP");
+            classify_sigma_slow(c, slow_cache, slow_budget)?
+        };
+        match class {
+            SigmaClass::Ignorable => continue,
+            SigmaClass::Cased => {
+                before_cased = true;
+                break;
+            }
+            SigmaClass::Other => return Some(false),
+        }
+    }
+    if !before_cased {
+        return Some(false);
+    }
+    let mut j = pos + 1;
+    while j < s.len() {
+        let u = s[j];
+        j += 1;
+        let class = if let Some(&class) = table.get(usize::from(u)) {
+            class
+        } else if (0xD800..=0xDBFF).contains(&u) {
+            if let Some(&low @ 0xDC00..=0xDFFF) = s.get(j) {
+                j += 1;
+                let high = (u32::from(u) - 0xD800) << 10;
+                let c = char::from_u32(0x10000 + high + (u32::from(low) - 0xDC00))
+                    .expect("a pair of surrogates");
+                classify_sigma_slow(c, slow_cache, slow_budget)?
+            } else {
+                SigmaClass::Other
+            }
+        } else if (0xDC00..=0xDFFF).contains(&u) {
+            SigmaClass::Other
+        } else {
+            let c = char::from_u32(u32::from(u)).expect("non-surrogate BMP");
+            classify_sigma_slow(c, slow_cache, slow_budget)?
+        };
+        match class {
+            SigmaClass::Ignorable => continue,
+            SigmaClass::Cased => return Some(false),
+            SigmaClass::Other => return Some(true),
+        }
+    }
+    Some(true)
 }
 
 /// The mapping of the code point `u` if it is one code unit.
@@ -143,14 +311,17 @@ fn has_no_case(u: u16) -> bool {
     matches!(u, 0x590..=0x109F | 0x2E80..=0xA63F | 0xAC00..=0xD7FF)
 }
 
-/// [`map_case`] of a text whose code points map each on its own: all of them but U+03A3 in lower case,
-/// whose mapping needs its context (Final_Sigma). False for a text with one.
+/// [`map_case`] directly on a UTF-16 slice, handling Final_Sigma inline via [`is_final_sigma`].
+/// Returns `false` if [`is_final_sigma`] exhausts [`MAX_SLOW_SIGMA_PROBES`] uncached characters
+/// so the caller falls back to whole-run [`map_runs`].
 fn map_alone(s: &[u16], case: Case, out: &mut Vec<u16>) -> bool {
     /// The units that are mapped at once.
     const BLOCK: usize = 16;
     out.reserve(s.len());
     let mut at = 0;
     let table = table(case);
+    let mut slow_cache = [(u32::MAX, SigmaClass::Other); 4];
+    let mut slow_budget = MAX_SLOW_SIGMA_PROBES;
     let first = match case {
         Case::Lower => u16::from(b'A'),
         Case::Upper => u16::from(b'a'),
@@ -187,8 +358,17 @@ fn map_alone(s: &[u16], case: Case, out: &mut Vec<u16>) -> bool {
             if at == end {
                 break;
             }
-            // A unit that is not mapped to one unit.
+            // A unit that is not mapped to one unit (or U+03A3 in lower case).
             let u = s[at];
+            if matches!(case, Case::Lower) && u == 0x03A3 {
+                let Some(is_final) = is_final_sigma(s, at, &mut slow_cache, &mut slow_budget)
+                else {
+                    return false;
+                };
+                out.push(if is_final { 0x03C2 } else { 0x03C3 });
+                at += 1;
+                continue;
+            }
             at += 1;
             let c = match (char::from_u32(u32::from(u)), s.get(at)) {
                 (Some(c), _) => c,
@@ -204,16 +384,61 @@ fn map_alone(s: &[u16], case: Case, out: &mut Vec<u16>) -> bool {
                     continue;
                 }
             };
-            if matches!(case, Case::Lower) && c == '\u{3A3}' {
-                return false;
-            }
             map_char(c, case, out);
         }
     }
     true
 }
 
-/// [`map_case`] by whole runs of valid code points, so the std applies Final_Sigma.
+/// Maps one Latin-1 byte to lower case (every Latin-1 code point maps to one Latin-1 byte:
+/// `A-Z`, `0xC0..=0xD6`, and `0xD8..=0xDE` set bit 5).
+#[inline(always)]
+fn lower_latin1_byte(b: u8) -> u8 {
+    let upper = b.wrapping_sub(b'A') < 26 || (b.wrapping_sub(0xC0) < 31 && b != 0xD7);
+    b | (u8::from(upper) << 5)
+}
+
+/// Maps a Latin-1 slice to lower case into `dst` (same length). Returns `true` if any byte changed.
+fn lower_latin1_slice(src: &[u8], dst: &mut [u8]) -> bool {
+    let mut diff = 0u8;
+    for (to, &c) in dst.iter_mut().zip(src) {
+        let m = lower_latin1_byte(c);
+        diff |= c ^ m;
+        *to = m;
+    }
+    diff != 0
+}
+
+/// [`map_case`] of a Latin-1 slice directly into `out` (every byte is `< TABLE_END`,
+/// never a surrogate and never `U+03A3`).
+fn map_latin1_to(s: &[u8], case: Case, out: &mut Vec<u16>) {
+    const BLOCK: usize = 16;
+    out.reserve(s.len());
+    let table = table(case);
+    let mut at = 0;
+    while at < s.len() {
+        let end = s.len().min(at + BLOCK);
+        let mut block = [0u16; BLOCK];
+        let mut n = 0;
+        for (to, &b) in block.iter_mut().zip(&s[at..end]) {
+            let mapped = table[usize::from(b)];
+            if mapped == LOOK {
+                break;
+            }
+            *to = mapped;
+            n += 1;
+        }
+        out.extend_from_slice(&block[..n]);
+        at += n;
+        if at < end {
+            map_char(char::from(s[at]), case, out);
+            at += 1;
+        }
+    }
+}
+
+/// Whole-run fallback: [`map_case`] by valid UTF-16 runs via std `str::to_lowercase` /
+/// `to_uppercase`. Used when [`map_alone`] hits [`MAX_SLOW_SIGMA_PROBES`] and as test oracle.
 fn map_runs(s: &[u16], case: Case, out: &mut Vec<u16>) {
     let mut run = String::new();
     let flush = |run: &mut String, out: &mut Vec<u16>| {
@@ -252,25 +477,80 @@ const KEPT: usize = 4096;
 
 thread_local! {
     static BUFFER: core::cell::Cell<Vec<u16>> = const { core::cell::Cell::new(Vec::new()) };
+    static LATIN1_BUFFER: core::cell::Cell<Vec<u8>> = const { core::cell::Cell::new(Vec::new()) };
+}
+
+/// Result produced while borrowing a flat string's units in [`mapped`].
+enum MappedOut {
+    Unchanged,
+    Latin1Short(usize),
+    Latin1Long(Vec<u8>),
+    Utf16(Vec<u16>),
 }
 
 /// The string of [`map_case`] of the string `s`.
 fn mapped<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, case: Case) -> JsResult<Local<'s>> {
     let flat = cx.flatten(s)?;
-    let mut out = BUFFER.take();
-    out.clear();
-    match cx.json_units(flat) {
-        JsStr::Utf16(u) => map_case_to(u, case, &mut out),
-        JsStr::Latin1(b) => {
-            let units: Vec<u16> = b.iter().map(|&c| c.into()).collect();
-            map_case_to(&units, case, &mut out);
+    let mut short = [0u8; 256];
+    let result = match (cx.json_units(flat), case) {
+        (JsStr::Latin1(b), Case::Lower) => {
+            if let Some(dst) = short.get_mut(..b.len()) {
+                if lower_latin1_slice(b, dst) {
+                    MappedOut::Latin1Short(b.len())
+                } else {
+                    MappedOut::Unchanged
+                }
+            } else {
+                let mut bytes = LATIN1_BUFFER.take();
+                bytes.clear();
+                bytes.reserve(b.len());
+                let mut changed = false;
+                for chunk in b.chunks(short.len()) {
+                    let dst = &mut short[..chunk.len()];
+                    changed |= lower_latin1_slice(chunk, dst);
+                    bytes.extend_from_slice(dst);
+                }
+                if changed {
+                    MappedOut::Latin1Long(bytes)
+                } else {
+                    if bytes.capacity() <= KEPT {
+                        LATIN1_BUFFER.set(bytes);
+                    }
+                    MappedOut::Unchanged
+                }
+            }
+        }
+        (JsStr::Latin1(b), Case::Upper) => {
+            let mut out = BUFFER.take();
+            out.clear();
+            map_latin1_to(b, Case::Upper, &mut out);
+            MappedOut::Utf16(out)
+        }
+        (JsStr::Utf16(u), _) => {
+            let mut out = BUFFER.take();
+            out.clear();
+            map_case_to(u, case, &mut out);
+            MappedOut::Utf16(out)
+        }
+    };
+    match result {
+        MappedOut::Unchanged => Ok(s.value()),
+        MappedOut::Latin1Short(len) => Ok(cx.new_string_latin1(&short[..len])?.value()),
+        MappedOut::Latin1Long(bytes) => {
+            let made = cx.new_string_latin1(&bytes);
+            if bytes.capacity() <= KEPT {
+                LATIN1_BUFFER.set(bytes);
+            }
+            Ok(made?.value())
+        }
+        MappedOut::Utf16(out) => {
+            let made = new_str(cx, &out);
+            if out.capacity() <= KEPT {
+                BUFFER.set(out);
+            }
+            made
         }
     }
-    let made = new_str(cx, &out);
-    if out.capacity() <= KEPT {
-        BUFFER.set(out);
-    }
-    made
 }
 
 /// Steps 1-2 and the mapping of the four methods.
@@ -362,9 +642,10 @@ pub(super) fn to_upper_case<'s>(
 mod tests {
     use super::{Case, map_case, to_lowercase};
 
-    fn alone(s: &[u16], case: Case) -> Option<Vec<u16>> {
+    fn alone(s: &[u16], case: Case) -> Vec<u16> {
         let mut out = Vec::new();
-        super::map_alone(s, case, &mut out).then_some(out)
+        assert!(super::map_alone(s, case, &mut out));
+        out
     }
 
     fn runs(s: &[u16], case: Case) -> Vec<u16> {
@@ -419,15 +700,12 @@ mod tests {
     fn each_unit_alone() {
         for u in 0..=u16::MAX {
             for case in [Case::Lower, Case::Upper] {
-                match alone(&[u], case) {
-                    Some(alone) => assert_eq!(alone, runs(&[u], case), "{u:#x}"),
-                    None => assert_eq!(u, 0x3A3),
-                }
+                assert_eq!(alone(&[u], case), runs(&[u], case), "{u:#x}");
             }
         }
     }
 
-    /// The two ways give the same text, also with lone surrogates.
+    /// The two ways give the same text, also with lone surrogates and Final_Sigma.
     #[test]
     fn alone_and_in_runs() {
         let texts: [&[u16]; 6] = [
@@ -440,12 +718,146 @@ mod tests {
         ];
         for t in texts {
             for case in [Case::Lower, Case::Upper] {
-                if let Some(alone) = alone(t, case) {
-                    assert_eq!(alone, runs(t, case), "{t:x?}");
-                }
+                assert_eq!(alone(t, case), runs(t, case), "{t:x?}");
             }
         }
-        assert_eq!(alone(texts[5], Case::Lower), None);
+    }
+
+    /// Final_Sigma edge cases: position, repeated sigmas, Cased+Case_Ignorable chars, combining
+    /// marks/punctuation, lone surrogates, supplementary chars and `new_in_18` chars.
+    #[test]
+    fn final_sigma_edge_cases() {
+        let strings = [
+            "Σ",
+            "ΣΑ",
+            "ΑΣ",
+            "ΟΣ",
+            "AΣ",
+            "ΑΣΑ",
+            "ΟΣΟΣ",
+            "ΣΣ",
+            "ΣΣΣ",
+            "ΑΣΣ",
+            "ΑΣΣΑ",
+            "ΣΑΣ",
+            "Σ'Σ",
+            "Α'ΣΣ'",
+            // Both Cased and Case_Ignorable: Case_Ignorable takes precedence.
+            "\u{345}Σ",
+            "\u{2B0}Σ",
+            "\u{1D2C}Σ",
+            "Α\u{345}Σ",
+            "Α\u{2B0}Σ",
+            "Α\u{1D2C}Σ",
+            "ΑΣ\u{345}Α",
+            "ΑΣ\u{2B0}Α",
+            "ΑΣ\u{1D2C}Α",
+            "ΑΣ\u{345}",
+            "ΑΣ\u{2B0}",
+            "ΑΣ\u{1D2C}",
+            "Α\u{345}Σ\u{345}",
+            "Α\u{345}Σ\u{345}Α",
+            // Combining mark and apostrophes (< TABLE_END and >= TABLE_END).
+            "\u{301}Σ",
+            "'Σ",
+            "Α\u{301}Σ",
+            "ΑΣ\u{301}",
+            "ΑΣ\u{301}Α",
+            "Α'Σ",
+            "ΑΣ'Α",
+            "ΑΣ'",
+            "Α\u{2019}Σ",
+            "ΑΣ\u{2019}Α",
+            "ΑΣ\u{2019}",
+            // Supplementary Cased (U+10400 Deseret Capital Letter Long I) and Case_Ignorable (U+1DA00).
+            "\u{10400}Σ",
+            "\u{10400}\u{301}Σ",
+            "ΑΣ\u{10400}",
+            "ΑΣ\u{301}\u{10400}",
+            "Α\u{1DA00}Σ",
+            "ΑΣ\u{1DA00}Α",
+            "ΑΣ\u{1DA00}",
+            "\u{1DA00}Σ",
+            // new_in_18 lower code points (both < TABLE_END and >= TABLE_END) break context.
+            "Α\u{A7DD}Σ",
+            "ΑΣ\u{A7DD}Α",
+            "Α\u{1ADE}Σ",
+            "ΑΣ\u{1ADE}Α",
+            "Α\u{558}Σ",
+            "ΑΣ\u{558}Α",
+            "Α\u{58B}Σ",
+            "ΑΣ\u{58B}Α",
+        ];
+        for s in strings {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            for case in [Case::Lower, Case::Upper] {
+                assert_eq!(alone(&units, case), runs(&units, case), "{s:?}");
+            }
+        }
+        // Surrogates (lone high, lone low, and lone adjacent to valid supplementary pairs).
+        let surrogate_cases: &[&[u16]] = &[
+            &[0xD800, 0x03A3],
+            &[0xDC00, 0x03A3],
+            &[0x0391, 0xD800, 0x03A3],
+            &[0x0391, 0xDC00, 0x03A3],
+            &[0x0391, 0x03A3, 0xD800, 0x0391],
+            &[0x0391, 0x03A3, 0xDC00, 0x0391],
+            &[0x0391, 0xD800, 0x0301, 0x03A3],
+            &[0x0391, 0x03A3, 0x0301, 0xD800, 0x0391],
+            // Lone high before valid supplementary Cased U+10400 before Σ -> final.
+            &[0x0391, 0xD801, 0xD801, 0xDC00, 0x03A3],
+            // Valid supplementary Cased U+10400 after Σ -> non-final.
+            &[0x0391, 0x03A3, 0xD801, 0xDC00],
+            // Lone low between Σ and U+10400 -> final.
+            &[0x0391, 0x03A3, 0xDC00, 0xD801, 0xDC00],
+            // Lone high before valid supplementary Case_Ignorable U+1DA00 (0xD836, 0xDE00) before Σ -> non-final.
+            &[0x0391, 0xD800, 0xD836, 0xDE00, 0x03A3],
+            // Valid supplementary Case_Ignorable U+1DA00 followed by lone low before Σ -> non-final.
+            &[0x0391, 0xD836, 0xDE00, 0xDC00, 0x03A3],
+        ];
+        for t in surrogate_cases {
+            for case in [Case::Lower, Case::Upper] {
+                assert_eq!(alone(t, case), runs(t, case), "{t:x?}");
+            }
+        }
+    }
+
+    /// Direct Latin-1 paths (`lower_latin1_byte`, `lower_latin1_slice`, `map_latin1_to`) match `runs`.
+    #[test]
+    fn latin1_direct_matches_runs() {
+        let all: Vec<u8> = (0..=u8::MAX).collect();
+        let all_u16: Vec<u16> = all.iter().map(|&b| u16::from(b)).collect();
+        for b in 0..=u8::MAX {
+            let want_lower = runs(&[u16::from(b)], Case::Lower);
+            assert_eq!(
+                want_lower,
+                [u16::from(super::lower_latin1_byte(b))],
+                "{b:#x}"
+            );
+            for case in [Case::Lower, Case::Upper] {
+                let mut out = Vec::new();
+                super::map_latin1_to(&[b], case, &mut out);
+                assert_eq!(out, runs(&[u16::from(b)], case), "{b:#x}");
+            }
+        }
+        let mut lowered = vec![0u8; all.len()];
+        assert!(super::lower_latin1_slice(&all, &mut lowered));
+        assert_eq!(
+            lowered.iter().map(|&b| u16::from(b)).collect::<Vec<_>>(),
+            runs(&all_u16, Case::Lower)
+        );
+        // Already-lowercase Latin-1 reports unchanged.
+        let mut again = vec![0u8; lowered.len()];
+        assert!(!super::lower_latin1_slice(&lowered, &mut again));
+        assert_eq!(again, lowered);
+        // Whole 256-byte slice and a slice > 256 bytes (multi-block + 'ß'/'µ'/'ÿ') in Upper.
+        let long: Vec<u8> = all.iter().copied().cycle().take(600).collect();
+        let long_u16: Vec<u16> = long.iter().map(|&b| u16::from(b)).collect();
+        for case in [Case::Lower, Case::Upper] {
+            let mut out = Vec::new();
+            super::map_latin1_to(&long, case, &mut out);
+            assert_eq!(out, runs(&long_u16, case));
+        }
     }
 
     /// Texts longer than a block, with every kind of unit at every place of a block.
@@ -499,5 +911,46 @@ mod tests {
         assert_eq!(to_lowercase("Α\u{1ADE}Σ"), "α\u{1ADE}σ");
         // U+0277 is a letter of 17: it stays Cased.
         assert_eq!(to_lowercase("\u{277}Σ"), "\u{277}ς");
+    }
+
+    /// Codex r3 F2: long runs of repeating variation selectors after `Σ` hit the stack cache
+    /// (single slow probe, zero per-selector allocations), while > MAX_SLOW_SIGMA_PROBES distinct
+    /// uncached `Case_Ignorable` chars bail out of `map_alone` to whole-run `map_runs`.
+    #[test]
+    fn final_sigma_slow_probes_are_cached_and_bounded() {
+        // Long run of U+FE0F after AΣ: only 1 slow probe for all 10,000 variation selectors.
+        let mut units = vec![b'A' as u16, 0x03A3];
+        units.extend(std::iter::repeat_n(0xFE0Fu16, 10_000));
+        let mut cache = [(u32::MAX, super::SigmaClass::Other); 4];
+        let mut budget = super::MAX_SLOW_SIGMA_PROBES;
+        assert_eq!(
+            super::is_final_sigma(&units, 1, &mut cache, &mut budget),
+            Some(true)
+        );
+        assert_eq!(budget, super::MAX_SLOW_SIGMA_PROBES - 1);
+        assert_eq!(map_case(&units, Case::Lower), runs(&units, Case::Lower));
+
+        // Same run followed by a cased letter: non-final, still only 1 slow probe.
+        units.push(b'b' as u16);
+        let mut cache = [(u32::MAX, super::SigmaClass::Other); 4];
+        let mut budget = super::MAX_SLOW_SIGMA_PROBES;
+        assert_eq!(
+            super::is_final_sigma(&units, 1, &mut cache, &mut budget),
+            Some(false)
+        );
+        assert_eq!(budget, super::MAX_SLOW_SIGMA_PROBES - 1);
+        assert_eq!(map_case(&units, Case::Lower), runs(&units, Case::Lower));
+
+        // More than MAX_SLOW_SIGMA_PROBES distinct >= TABLE_END Case_Ignorable characters
+        // (U+FE00..=U+FE0F + U+200C..=U+200D = 18 distinct) bail out to `map_runs`.
+        let mut distinct = vec![b'A' as u16, 0x03A3];
+        distinct.extend(0xFE00u16..=0xFE0F);
+        distinct.extend([0x200Cu16, 0x200Du16, b'b' as u16]);
+        let mut out = Vec::new();
+        assert!(!super::map_alone(&distinct, Case::Lower, &mut out));
+        assert_eq!(
+            map_case(&distinct, Case::Lower),
+            runs(&distinct, Case::Lower)
+        );
     }
 }

@@ -330,18 +330,18 @@ pub struct Format<'a> {
 // ---- the ICU4X objects (crate::cache) ---------------------------------------------------------
 
 /// The ICU4X data of one (data locale, numbering system, compact display).
-struct Icu {
+pub(super) struct Icu {
     /// The symbols of the locale (and of the numbering system if the data has them).
     symbols: DataPayload<DecimalSymbolsV1>,
     /// A decimal formatter with no grouping (only to split the compact pattern).
     plain: Option<DecimalFormatter>,
     /// The compact formatter, no grouping (compact notation only).
-    compact: Option<CompactDecimalFormatter>,
+    pub(super) compact: Option<CompactDecimalFormatter>,
     /// The CLDR T1 row (NaN, infinity) of the locale and numbering system ([`t1_symbols`]:
     /// a walk of the locale fallback chain, made once here, not at each format).
     t1: Option<&'static cldr::NumberSymbols>,
     /// The symbols of the one-pass format ([`super::plain`]), if they fit there.
-    one_pass: Option<super::plain::Symbols>,
+    pub(super) one_pass: Option<super::plain::Symbols>,
 }
 
 /// The preferences of `data_locale` with the numbering system `nu` (if ICU4X reads it).
@@ -394,7 +394,7 @@ pub fn default_numbering_system(data_locale: &str) -> String {
 }
 
 /// The cached ICU4X data of `f`.
-fn icu_for(f: &Format<'_>) -> Option<Rc<Icu>> {
+pub(super) fn icu_for(f: &Format<'_>) -> Option<Rc<Icu>> {
     let key = format!("{}|{}", f.data_locale, f.numbering_system);
     let options = match f.compact {
         None => 0,
@@ -712,7 +712,7 @@ fn compact_round<D: DecimalValue>(
 /// exponent `e` (the ICU4X compact text split around the plain number text). `y` is the
 /// [`DecimalValue::plural_decimal`] of the significand: the pattern depends only on the
 /// magnitude and the plural category.
-fn compact_affixes(icu: &Icu, y: &Decimal, e: u8) -> Option<(String, String)> {
+pub(super) fn compact_affixes(icu: &Icu, y: &Decimal, e: u8) -> Option<(String, String)> {
     let (c, plain) = (icu.compact.as_ref()?, icu.plain.as_ref()?);
     let mut abs = y.clone();
     abs.sign = Sign::None;

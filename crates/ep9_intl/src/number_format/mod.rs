@@ -10,7 +10,7 @@
 //!                                [@@toStringTag] "Intl.NumberFormat" {c}
 //! slots (ObjectClass::IntlNumberFormat): 0 [[Locale]], 1 the packed options, 2 the packed
 //!   digit options, 3 [[RoundingIncrement]], 4 [[NumberingSystem]], 5 [[Currency]],
-//!   6 [[Unit]], 7 [[BoundFormat]]
+//!   6 [[Unit]], 7 [[BoundFormat]], 8 cache index into NF_CACHE
 //! format(x) ─ ToIntlMathematicalValue ─ FormatNumeric ─ partition_numeric ─ scientific,
 //!   currency, unit or decimal ::partition (ICU4X data through crate::cache at the first
 //!   format; no ICU4X object in a slot, INTL-I1-D7)
@@ -40,9 +40,10 @@ pub mod unit;
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
     IntrinsicValue, JsObject, JsResult, Local, ObjectClass, ObjectProps, PropAttrs, PropDef,
-    PropKey, WellKnownSymbol,
+    PropKey, SlotsOf, WellKnownSymbol,
 };
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use icu_plurals::PluralOperands;
@@ -85,8 +86,10 @@ pub const SLOT_CURRENCY: usize = 5;
 pub const SLOT_UNIT: usize = 6;
 /// Slot 7: `[[BoundFormat]]` (undefined until the first `format` get).
 pub const SLOT_BOUND_FORMAT: usize = 7;
+/// Slot 8: cache index into the thread-local `NF_CACHE` (`-1` until cached).
+pub const SLOT_CACHE_IDX: usize = 8;
 /// The slot count of an Intl.NumberFormat object.
-pub const SLOTS: usize = 8;
+pub const SLOTS: usize = 9;
 
 /// Definition indices.
 mod def {
@@ -348,35 +351,38 @@ fn store<'s>(cx: &mut Cx<'s>, nf: Local<'s, JsObject>, r: &Resolved) -> JsResult
         let u = cx.new_string(u)?;
         cx.set_slot(nf, CLASS, SLOT_UNIT, u)?;
     }
+    cx.set_slot(nf, CLASS, SLOT_CACHE_IDX, Local::int32(-1))?;
     Ok(())
 }
 
-/// The resolved options of the NumberFormat `nf` (TypeError if `nf` is not one:
-/// RequireInternalSlot(nf, `[[InitializedNumberFormat]]`)).
-fn read<'s>(cx: &mut Cx<'s>, nf: Local<'s>) -> JsResult<Resolved> {
-    let locale = cx.slot(nf, CLASS, SLOT_LOCALE)?;
-    let locale = cx.to_rust_string(locale)?;
-    let o = cx.slot(nf, CLASS, SLOT_OPTIONS)?.as_int32().unwrap_or(0) as u32;
-    let d = cx.slot(nf, CLASS, SLOT_DIGITS)?.as_int32().unwrap_or(0) as u32;
-    let increment = cx.slot(nf, CLASS, SLOT_INCREMENT)?.as_int32().unwrap_or(1);
-    let nu = cx.slot(nf, CLASS, SLOT_NUMBERING_SYSTEM)?;
-    let numbering_system = cx.to_rust_string(nu)?;
-    let currency = cx.slot(nf, CLASS, SLOT_CURRENCY)?;
+/// Unpacks the resolved options from the validated internal slots of a NumberFormat.
+fn read_from_slots<'s>(
+    cx: &mut Cx<'s>,
+    slots: &SlotsOf<'s>,
+) -> JsResult<(i32, i32, i32, Resolved)> {
+    let options_slot = slots.get(SLOT_OPTIONS).as_int32().unwrap_or(0);
+    let digits_slot = slots.get(SLOT_DIGITS).as_int32().unwrap_or(0);
+    let increment_slot = slots.get(SLOT_INCREMENT).as_int32().unwrap_or(1);
+    let locale = cx.to_rust_string(slots.get(SLOT_LOCALE))?;
+    let numbering_system = cx.to_rust_string(slots.get(SLOT_NUMBERING_SYSTEM))?;
+    let currency = slots.get(SLOT_CURRENCY);
     let currency = if currency.is_undefined() {
         None
     } else {
         Some(cx.to_rust_string(currency)?)
     };
-    let unit = cx.slot(nf, CLASS, SLOT_UNIT)?;
+    let unit = slots.get(SLOT_UNIT);
     let unit = if unit.is_undefined() {
         None
     } else {
         Some(cx.to_rust_string(unit)?)
     };
+    let o = options_slot as u32;
+    let d = digits_slot as u32;
     let field = |shift: u32, bits: u32| (o >> shift) & ((1 << bits) - 1);
     let dfield = |shift: u32, bits: u32| ((d >> shift) & ((1 << bits) - 1)) as u8;
     let pick = |i: u32, n: usize| (i as usize).min(n - 1);
-    Ok(Resolved {
+    let resolved = Resolved {
         locale,
         numbering_system,
         style: field(0, 2),
@@ -391,7 +397,7 @@ fn read<'s>(cx: &mut Cx<'s>, nf: Local<'s>) -> JsResult<Resolved> {
             maximum_fraction_digits: dfield(12, 7),
             minimum_significant_digits: dfield(19, 5),
             maximum_significant_digits: dfield(24, 5),
-            rounding_increment: increment as u16,
+            rounding_increment: increment_slot as u16,
             rounding_mode: ROUNDING_MODES[pick(field(15, 4), 9)],
             rounding_type: ROUNDING_TYPES[pick(field(19, 2), 4)],
             computed_rounding_priority: PRIORITIES[pick(field(21, 2), 3)],
@@ -401,7 +407,139 @@ fn read<'s>(cx: &mut Cx<'s>, nf: Local<'s>) -> JsResult<Resolved> {
         compact_display: field(9, 1),
         grouping: GROUPINGS[pick(field(10, 2), 4)],
         sign_display: SIGNS[pick(field(12, 3), 5)],
-    })
+    };
+    Ok((options_slot, digits_slot, increment_slot, resolved))
+}
+
+/// The resolved options of the NumberFormat `nf` (TypeError if `nf` is not one:
+/// RequireInternalSlot(nf, `[[InitializedNumberFormat]]`)).
+fn read<'s>(cx: &mut Cx<'s>, nf: Local<'s>) -> JsResult<Resolved> {
+    let Some(slots) = cx.slots(nf, CLASS) else {
+        let _ = cx.slot(nf, CLASS, SLOT_LOCALE)?;
+        return Err(cx.throw_type_error("Receiver is not an Intl.NumberFormat object"));
+    };
+    Ok(read_from_slots(cx, &slots)?.3)
+}
+
+/// Number of cached NumberFormat handles per thread.
+const NF_CACHE_CAP: usize = 64;
+
+/// Cached resolved NumberFormat options and pre-built fast-path plan.
+struct CachedNf {
+    options_slot: i32,
+    digits_slot: i32,
+    increment_slot: i32,
+    resolved: Resolved,
+    data_locale: String,
+    plain_plan: Option<plain::PlainPlan>,
+}
+
+impl CachedNf {
+    /// Zero-allocation exact validation against the JS object's internal slots.
+    #[inline]
+    fn matches_slots(&self, cx: &Cx<'_>, slots: &SlotsOf<'_>) -> bool {
+        slots.get(SLOT_OPTIONS).as_int32() == Some(self.options_slot)
+            && slots.get(SLOT_DIGITS).as_int32() == Some(self.digits_slot)
+            && slots.get(SLOT_INCREMENT).as_int32() == Some(self.increment_slot)
+            && crate::intl::slot_str_eq(cx, slots.get(SLOT_LOCALE), &self.resolved.locale)
+            && crate::intl::slot_str_eq(
+                cx,
+                slots.get(SLOT_NUMBERING_SYSTEM),
+                &self.resolved.numbering_system,
+            )
+            && crate::intl::slot_opt_str_eq(
+                cx,
+                slots.get(SLOT_CURRENCY),
+                self.resolved.currency.as_deref(),
+            )
+            && crate::intl::slot_opt_str_eq(cx, slots.get(SLOT_UNIT), self.resolved.unit.as_deref())
+    }
+
+    fn matches_resolved(
+        &self,
+        options_slot: i32,
+        digits_slot: i32,
+        increment_slot: i32,
+        r: &Resolved,
+    ) -> bool {
+        self.options_slot == options_slot
+            && self.digits_slot == digits_slot
+            && self.increment_slot == increment_slot
+            && self.resolved.locale == r.locale
+            && self.resolved.numbering_system == r.numbering_system
+            && self.resolved.currency == r.currency
+            && self.resolved.unit == r.unit
+    }
+}
+
+struct NfCache {
+    entries: [Option<Rc<CachedNf>>; NF_CACHE_CAP],
+    next: usize,
+}
+
+impl NfCache {
+    const fn new() -> Self {
+        Self {
+            entries: [const { None }; NF_CACHE_CAP],
+            next: 0,
+        }
+    }
+}
+
+thread_local! {
+    static NF_CACHE: RefCell<NfCache> = const { RefCell::new(NfCache::new()) };
+}
+
+/// Returns the cached NumberFormat handle for `nf` with zero heap allocations on hit.
+fn cached_nf<'s>(cx: &mut Cx<'s>, nf: Local<'s>) -> JsResult<Rc<CachedNf>> {
+    let Some(slots) = cx.slots(nf, CLASS) else {
+        let _ = cx.slot(nf, CLASS, SLOT_LOCALE)?;
+        return Err(cx.throw_type_error("Receiver is not an Intl.NumberFormat object"));
+    };
+    let idx = slots.get(SLOT_CACHE_IDX).as_int32().unwrap_or(-1);
+    if (0..NF_CACHE_CAP as i32).contains(&idx)
+        && let Some(hit) = NF_CACHE.with(|c| {
+            c.borrow().entries[idx as usize]
+                .as_ref()
+                .filter(|entry| entry.matches_slots(cx, &slots))
+                .cloned()
+        })
+    {
+        return Ok(hit);
+    }
+    let (options_slot, digits_slot, increment_slot, resolved) = read_from_slots(cx, &slots)?;
+    let existing = NF_CACHE.with(|c| {
+        let cache = c.borrow();
+        cache.entries.iter().enumerate().find_map(|(i, slot)| {
+            let entry = slot.as_ref()?;
+            entry
+                .matches_resolved(options_slot, digits_slot, increment_slot, &resolved)
+                .then(|| (i, Rc::clone(entry)))
+        })
+    });
+    if let Some((i, entry)) = existing {
+        cx.put_slot(&slots, SLOT_CACHE_IDX, Local::int32(i as i32));
+        return Ok(entry);
+    }
+    let data_locale = tag::remove_unicode_extension(&resolved.locale);
+    let plain_plan = plain::PlainPlan::build(&resolved, &data_locale);
+    let entry = Rc::new(CachedNf {
+        options_slot,
+        digits_slot,
+        increment_slot,
+        resolved,
+        data_locale,
+        plain_plan,
+    });
+    let new_idx = NF_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        let idx = cache.next;
+        cache.next = (idx + 1) % NF_CACHE_CAP;
+        cache.entries[idx] = Some(Rc::clone(&entry));
+        idx
+    });
+    cx.put_slot(&slots, SLOT_CACHE_IDX, Local::int32(new_idx as i32));
+    Ok(entry)
 }
 
 // ---- InitializeNumberFormat (in Intl.NumberFormat, 16.1.1) ------------------------------------
@@ -692,6 +830,24 @@ pub fn partition_numeric(r: &Resolved, x: &IntlMv, work: &mut Work) -> Result<Pa
     partition_numeric_as(r, x, None, work)
 }
 
+/// [`partition_numeric`] with a pre-stripped `data_locale` and optional range `plural`.
+fn partition_numeric_with_locale(
+    r: &Resolved,
+    data_locale: &str,
+    x: &IntlMv,
+    plural: Option<PluralOperands>,
+    work: &mut Work,
+) -> Result<Parts, Interrupted> {
+    let mut f = r.format(data_locale);
+    f.plural = plural;
+    match (STYLES[r.style as usize], NOTATIONS[r.notation as usize]) {
+        (_, "scientific" | "engineering") => scientific::partition(r, f, x, work),
+        ("percent" | "currency", _) => currency::partition(r, f, x, work),
+        ("unit", _) => unit::partition(r, f, x, work),
+        _ => decimal::partition(&f, x, work),
+    }
+}
+
 /// [`partition_numeric`] with the unit or currency name pattern of the plural operands
 /// `plural` (`None`: of the rounded value of `x`): the range category of a number range
 /// ([`range`]).
@@ -702,14 +858,7 @@ fn partition_numeric_as(
     work: &mut Work,
 ) -> Result<Parts, Interrupted> {
     let data_locale = tag::remove_unicode_extension(&r.locale);
-    let mut f = r.format(&data_locale);
-    f.plural = plural;
-    match (STYLES[r.style as usize], NOTATIONS[r.notation as usize]) {
-        (_, "scientific" | "engineering") => scientific::partition(r, f, x, work),
-        ("percent" | "currency", _) => currency::partition(r, f, x, work),
-        ("unit", _) => unit::partition(r, f, x, work),
-        _ => decimal::partition(&f, x, work),
-    }
+    partition_numeric_with_locale(r, &data_locale, x, plural, work)
 }
 
 /// FormatNumeric ( numberFormat, x ) (16.5.5), with a text-only [`Work::text_sink`]. The
@@ -717,6 +866,21 @@ fn partition_numeric_as(
 pub fn format_numeric(cx: &mut Cx<'_>, r: &Resolved, x: &IntlMv) -> JsResult<String> {
     polled(cx, |w| {
         decimal::join(&partition_numeric(r, x, w.text_sink())?, w)
+    })
+}
+
+/// [`format_numeric`] using a pre-stripped `data_locale`.
+fn format_numeric_with_locale(
+    cx: &mut Cx<'_>,
+    r: &Resolved,
+    data_locale: &str,
+    x: &IntlMv,
+) -> JsResult<String> {
+    polled(cx, |w| {
+        decimal::join(
+            &partition_numeric_with_locale(r, data_locale, x, None, w.text_sink())?,
+            w,
+        )
     })
 }
 
@@ -836,6 +1000,16 @@ fn get_format<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // Fast path: `this` is already an Intl.NumberFormat with internal slots.
+    if let Some(slots) = cx.slots(this, CLASS) {
+        let bound = slots.get(SLOT_BOUND_FORMAT);
+        if !bound.is_undefined() {
+            return Ok(bound);
+        }
+        let f = cx.new_builtin_closure(number_format_function, "", 1, this);
+        cx.put_slot(&slots, SLOT_BOUND_FORMAT, f);
+        return Ok(f.into());
+    }
     // 1-3. Let nf be ? UnwrapNumberFormat(this value) (then RequireInternalSlot).
     let nf = unwrap(cx, this)?;
     let bound = cx.slot(nf, CLASS, SLOT_BOUND_FORMAT)?;
@@ -861,14 +1035,21 @@ fn number_format_function<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Let nf be F.[[NumberFormat]].
     let nf = cx.closure_data(args.callee());
-    let r = read(cx, nf)?;
+    let cached = cached_nf(cx, nf)?;
     // 3-4. Let x be ? ToIntlMathematicalValue(value).
     if let Some(x) = args.get(0).as_number() {
-        return format_number(cx, &r, x);
+        if let Some(plan) = &cached.plain_plan
+            && let Some(s) = plan.format(cx, x)?
+        {
+            return Ok(s);
+        }
+        let x = decimal::mv_of_number(cx, x)?;
+        let s = format_numeric_with_locale(cx, &cached.resolved, &cached.data_locale, &x)?;
+        return Ok(cx.new_string(&s)?.into());
     }
     let x = decimal::to_intl_mv(cx, args.get(0))?;
     // 5. Return FormatNumeric(nf, x).
-    let s = format_numeric(cx, &r, &x)?;
+    let s = format_numeric_with_locale(cx, &cached.resolved, &cached.data_locale, &x)?;
     Ok(cx.new_string(&s)?.into())
 }
 
@@ -880,23 +1061,24 @@ fn format_to_parts<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-2. Let nf be the this value; ? RequireInternalSlot(nf, [[InitializedNumberFormat]]).
-    let r = read(cx, this)?;
+    let cached = cached_nf(cx, this)?;
     // 3. Let x be ? ToIntlMathematicalValue(value).
     let x = decimal::to_intl_mv(cx, args.get(0))?;
     // 4. Return FormatNumericToParts(nf, x) (16.5.6). One budget unit per part (H23: a
     //    pass of a builtin loop).
-    let parts = polled(cx, |w| partition_numeric(&r, &x, w))?;
-    let array = cx.new_array();
+    let parts = polled(cx, |w| {
+        partition_numeric_with_locale(&cached.resolved, &cached.data_locale, &x, None, w)
+    })?;
+    let tmpl = crate::intl::part_template(cx)?;
+    let mut array = cx.late_array(parts.len() as u64);
     for (i, (t, value)) in parts.iter().enumerate() {
         cx.poll_interrupt()?;
-        let o = cx.new_object();
-        let t = cx.new_string(t.name())?;
-        cx.create_data_property_or_throw(o, "type", t)?;
+        let t = cx.key(t.name()).value();
         let v = cx.new_string(value)?;
-        cx.create_data_property_or_throw(o, "value", v)?;
-        cx.create_data_property_index_or_throw(array, i as u64, o)?;
+        let o = crate::intl::make_part_object(cx, tmpl, t, v.into())?;
+        cx.put_late(&mut array, i as u64, o.into())?;
     }
-    Ok(array.into())
+    Ok(cx.end_late_array(array, parts.len() as u64).into())
 }
 
 /// The steps of Intl.NumberFormat.prototype.formatRange and formatRangeToParts before
@@ -908,7 +1090,7 @@ fn range_parts<'s>(
     args: Args<'s>,
 ) -> JsResult<range::RangeParts> {
     // 1-2. Let nf be the this value; ? RequireInternalSlot(nf, [[InitializedNumberFormat]]).
-    let r = read(cx, this)?;
+    let cached = cached_nf(cx, this)?;
     // 3. If start is undefined or end is undefined, throw a TypeError exception.
     let (start, end) = (args.get(0), args.get(1));
     if start.is_undefined() || end.is_undefined() {
@@ -923,7 +1105,7 @@ fn range_parts<'s>(
     if matches!(x, IntlMv::NaN) || matches!(y, IntlMv::NaN) {
         return Err(cx.throw_range_error("start and end must not be NaN"));
     }
-    polled(cx, |w| range::partition(&r, &x, &y, w))
+    polled(cx, |w| range::partition(&cached.resolved, &x, &y, w))
 }
 
 /// Intl.NumberFormat.prototype.formatRange ( start, end ) (16.3.4).
