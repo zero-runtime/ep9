@@ -25,33 +25,89 @@ use ep9_math::shortest_decimal;
 /// The longest text here: a sign, 21 digits before the point, the point, 21 places, `e+308`.
 const CAP: usize = 64;
 
-/// A text in a stack buffer.
+/// The two decimal digits of each number below 100.
+static PAIRS: [[u8; 2]; 100] = {
+    let mut t = [[0u8; 2]; 100];
+    let mut i = 0;
+    while i < 100 {
+        t[i] = [b'0' + i as u8 / 10, b'0' + i as u8 % 10];
+        i += 1;
+    }
+    t
+};
+
+/// The two lower-case hex digits of each byte.
+static HEX_PAIRS: [[u8; 2]; 256] = {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut t = [[0u8; 2]; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = [HEX[i >> 4], HEX[i & 15]];
+        i += 1;
+    }
+    t
+};
+
+/// A text in a stack buffer (bytes live in `buf[start..end]`).
 pub(crate) struct Text {
     buf: [u8; CAP],
-    len: usize,
+    start: usize,
+    end: usize,
 }
 
 impl Text {
     fn new() -> Text {
         Text {
             buf: [0; CAP],
-            len: 0,
+            start: 0,
+            end: 0,
+        }
+    }
+
+    fn from_end() -> Text {
+        Text {
+            buf: [0; CAP],
+            start: CAP,
+            end: CAP,
         }
     }
 
     /// The bytes (ASCII).
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.buf[..self.len]
+        &self.buf[self.start..self.end]
     }
 
     fn push(&mut self, b: u8) {
-        self.buf[self.len] = b;
-        self.len += 1;
+        self.buf[self.end] = b;
+        self.end += 1;
     }
 
     fn zeros(&mut self, n: usize) {
-        self.buf[self.len..self.len + n].fill(b'0');
-        self.len += n;
+        self.buf[self.end..self.end + n].fill(b'0');
+        self.end += n;
+    }
+
+    #[inline(always)]
+    fn push_front(&mut self, b: u8) {
+        self.start -= 1;
+        self.buf[self.start] = b;
+    }
+
+    #[inline(always)]
+    fn push_front_pair(&mut self, n: usize) {
+        self.start -= 2;
+        self.buf[self.start..self.start + 2].copy_from_slice(&PAIRS[n]);
+    }
+
+    #[inline(always)]
+    fn push_front_hex_pair(&mut self, n: usize) {
+        self.start -= 2;
+        self.buf[self.start..self.start + 2].copy_from_slice(&HEX_PAIRS[n]);
+    }
+
+    fn push_front_zeros(&mut self, n: usize) {
+        self.start -= n;
+        self.buf[self.start..self.start + n].fill(b'0');
     }
 
     /// The decimal digits of `n` in at least `least` places, with zeros in front.
@@ -63,29 +119,47 @@ impl Text {
         while high > u128::from(u64::MAX) {
             let mut low = (high % 1_000_000_000_000_000_000) as u64;
             high /= 1_000_000_000_000_000_000;
-            for _ in 0..18 {
-                at -= 1;
-                tmp[at] = b'0' + (low % 10) as u8;
-                low /= 10;
+            for _ in 0..9 {
+                at -= 2;
+                tmp[at..at + 2].copy_from_slice(&PAIRS[(low % 100) as usize]);
+                low /= 100;
             }
         }
         let mut v = high as u64;
-        while v > 0 {
+        while v > u64::from(u32::MAX) {
+            let mut low = (v % 100_000_000) as u32;
+            v /= 100_000_000;
+            for _ in 0..4 {
+                at -= 2;
+                tmp[at..at + 2].copy_from_slice(&PAIRS[(low % 100) as usize]);
+                low /= 100;
+            }
+        }
+        let mut v = v as u32;
+        while v >= 100 {
+            at -= 2;
+            tmp[at..at + 2].copy_from_slice(&PAIRS[(v % 100) as usize]);
+            v /= 100;
+        }
+        if v >= 10 {
+            at -= 2;
+            tmp[at..at + 2].copy_from_slice(&PAIRS[v as usize]);
+        } else if v > 0 {
             at -= 1;
-            tmp[at] = b'0' + (v % 10) as u8;
-            v /= 10;
+            tmp[at] = b'0' + v as u8;
         }
         let at = at.min(tmp.len() - least);
-        self.buf[self.len..self.len + tmp.len() - at].copy_from_slice(&tmp[at..]);
-        self.len += tmp.len() - at;
+        let len = tmp.len() - at;
+        self.buf[self.end..self.end + len].copy_from_slice(&tmp[at..]);
+        self.end += len;
     }
 
     /// Puts a point before the last `places` bytes.
     fn point_before(&mut self, places: usize) {
-        let at = self.len - places;
-        self.buf.copy_within(at..self.len, at + 1);
+        let at = self.end - places;
+        self.buf.copy_within(at..self.end, at + 1);
         self.buf[at] = b'.';
-        self.len += 1;
+        self.end += 1;
     }
 
     /// `e+12`, `e-7`.
@@ -94,6 +168,116 @@ impl Text {
         self.push(if e < 0 { b'-' } else { b'+' });
         self.number(u128::from(e.unsigned_abs()), 1);
     }
+}
+
+#[inline(always)]
+fn write_u32_backwards(out: &mut Text, mut v: u32) {
+    while v >= 100 {
+        out.push_front_pair((v % 100) as usize);
+        v /= 100;
+    }
+    if v >= 10 {
+        out.push_front_pair(v as usize);
+    } else {
+        out.push_front(b'0' + v as u8);
+    }
+}
+
+#[inline(always)]
+fn write_u64_backwards(out: &mut Text, mut v: u64) {
+    while v > u64::from(u32::MAX) {
+        let mut low = (v % 100_000_000) as u32;
+        v /= 100_000_000;
+        for _ in 0..4 {
+            out.push_front_pair((low % 100) as usize);
+            low /= 100;
+        }
+    }
+    write_u32_backwards(out, v as u32);
+}
+
+fn write_u128_backwards(out: &mut Text, mut high: u128) {
+    while high > u128::from(u64::MAX) {
+        let mut low = (high % 1_000_000_000_000_000_000) as u64;
+        high /= 1_000_000_000_000_000_000;
+        for _ in 0..9 {
+            out.push_front_pair((low % 100) as usize);
+            low /= 100;
+        }
+    }
+    write_u64_backwards(out, high as u64);
+}
+
+/// Formats `scaled / 10^f` (`f <= 20`) with optional leading `'-'` directly backwards into `Text`.
+fn format_fixed_u128(scaled: u128, f: usize, neg: bool) -> Text {
+    let mut out = Text::from_end();
+    if scaled <= u128::from(u32::MAX) {
+        let mut v = scaled as u32;
+        if f > 0 {
+            let mut rem = f;
+            while rem >= 2 {
+                out.push_front_pair((v % 100) as usize);
+                v /= 100;
+                rem -= 2;
+            }
+            if rem == 1 {
+                out.push_front(b'0' + (v % 10) as u8);
+                v /= 10;
+            }
+            out.push_front(b'.');
+        }
+        write_u32_backwards(&mut out, v);
+    } else if scaled <= u128::from(u64::MAX) {
+        let mut v = scaled as u64;
+        if f > 0 {
+            let mut rem = f;
+            while rem >= 2 {
+                out.push_front_pair((v % 100) as usize);
+                v /= 100;
+                rem -= 2;
+            }
+            if rem == 1 {
+                out.push_front(b'0' + (v % 10) as u8);
+                v /= 10;
+            }
+            out.push_front(b'.');
+        }
+        write_u64_backwards(&mut out, v);
+    } else if f == 0 {
+        write_u128_backwards(&mut out, scaled);
+    } else if f <= 19 {
+        let div = u128::from(POW10[f]);
+        let int_part = scaled / div;
+        let mut frac = (scaled % div) as u64;
+        let mut rem = f;
+        while rem >= 2 {
+            out.push_front_pair((frac % 100) as usize);
+            frac /= 100;
+            rem -= 2;
+        }
+        if rem == 1 {
+            out.push_front(b'0' + (frac % 10) as u8);
+        }
+        out.push_front(b'.');
+        write_u128_backwards(&mut out, int_part);
+    } else {
+        // f == 20
+        const POW10_20: u128 = 100_000_000_000_000_000_000;
+        let int_part = scaled / POW10_20;
+        let frac = scaled % POW10_20;
+        out.push_front_pair((frac % 100) as usize);
+        let mut hi = (frac / 100) as u64;
+        for _ in 0..9 {
+            out.push_front_pair((hi % 100) as usize);
+            hi /= 100;
+        }
+        out.push_front(b'.');
+        write_u128_backwards(&mut out, int_part);
+    }
+    if neg {
+        out.push_front(b'-');
+    }
+    out
 }
 
 const POW10: [u64; 20] = {
@@ -121,8 +305,10 @@ fn parts(x: f64) -> (u64, i32) {
 }
 
 /// The number of decimal digits of `d` (at least 1).
+#[inline(always)]
 fn count(d: u64) -> i32 {
-    POW10.iter().skip(1).take_while(|&&p| d >= p).count() as i32 + 1
+    let est = (((64 - d.leading_zeros()) * 1233) >> 12) as usize;
+    (est + usize::from(d >= POW10[est])).max(1) as i32
 }
 
 /// The digits of a double above 0: `x` is about `0.d x 10^point`, `d` with `n` digits.
@@ -211,22 +397,40 @@ pub(crate) fn fixed(x: f64, f: u32) -> Option<Text> {
     if f > 20 {
         return None;
     }
-    let mut out = Text::new();
-    if x < 0.0 {
-        out.push(b'-');
+    let neg = x < 0.0;
+    let abs = x.abs();
+    if abs == 0.0 {
+        let mut out = Text::from_end();
+        if f > 0 {
+            out.push_front_zeros(f as usize);
+            out.push_front(b'.');
+        }
+        out.push_front(b'0');
+        return Some(out);
     }
-    let x = x.abs();
-    let n = if x == 0.0 {
-        0
+    // Exact round_half_up(|x| * 10^f) in 128 bits, bypassing shortest_decimal.
+    let (m, q) = parts(abs);
+    let n = if f <= 19 {
+        u128::from(m) * u128::from(POW10[f as usize])
     } else {
-        let s = Shortest::of(x);
-        s.rounded(s.point + f as i32)?
+        (u128::from(m) * u128::from(POW10[19])) * 10
     };
-    out.number(n, f as usize + 1);
-    if f > 0 {
-        out.point_before(f as usize);
-    }
-    Some(out)
+    let scaled = if q >= 0 {
+        let sh = q as u32;
+        if sh < n.leading_zeros() {
+            n << sh
+        } else {
+            return None;
+        }
+    } else {
+        let sh = (-q) as u32;
+        if sh >= 128 {
+            0
+        } else {
+            (n >> sh) + ((n >> (sh - 1)) & 1)
+        }
+    };
+    Some(format_fixed_u128(scaled, f as usize, neg))
 }
 
 /// The `p` digits of `x` (> 0, 1 <= `p` <= 21) rounded half up, and the exponent of the first one.
@@ -321,35 +525,45 @@ pub(crate) fn radix_integer(x: f64, radix: u32) -> Option<Text> {
     }
     const CHARS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut v = abs as u64;
-    let mut tmp = [0u8; 53];
-    let mut at = tmp.len();
-    let shift = radix.trailing_zeros();
-    loop {
-        at -= 1;
-        // A division only for a radix that is no power of 2; 32 bits when they are enough.
-        let digit = if radix.is_power_of_two() {
-            let digit = v & u64::from(radix - 1);
-            v >>= shift;
-            digit
-        } else if let Ok(small) = u32::try_from(v) {
-            v = u64::from(small / radix);
-            u64::from(small % radix)
+    let mut out = Text::from_end();
+    if radix == 16 {
+        while v >= 256 {
+            out.push_front_hex_pair((v & 0xff) as usize);
+            v >>= 8;
+        }
+        if v >= 16 {
+            out.push_front_hex_pair(v as usize);
         } else {
-            let digit = v % u64::from(radix);
-            v /= u64::from(radix);
-            digit
-        };
-        tmp[at] = CHARS[digit as usize];
-        if v == 0 {
-            break;
+            out.push_front(CHARS[v as usize]);
+        }
+    } else if radix.is_power_of_two() {
+        let shift = radix.trailing_zeros();
+        let mask = u64::from(radix - 1);
+        loop {
+            out.push_front(CHARS[(v & mask) as usize]);
+            v >>= shift;
+            if v == 0 {
+                break;
+            }
+        }
+    } else {
+        let r = u64::from(radix);
+        while v > u64::from(u32::MAX) {
+            out.push_front(CHARS[(v % r) as usize]);
+            v /= r;
+        }
+        let mut small = v as u32;
+        loop {
+            out.push_front(CHARS[(small % radix) as usize]);
+            small /= radix;
+            if small == 0 {
+                break;
+            }
         }
     }
-    let mut out = Text::new();
     if x < 0.0 {
-        out.push(b'-');
+        out.push_front(b'-');
     }
-    out.buf[out.len..out.len + tmp.len() - at].copy_from_slice(&tmp[at..]);
-    out.len += tmp.len() - at;
     Some(out)
 }
 
@@ -431,6 +645,48 @@ mod tests {
             check(x);
             check(-x);
         }
+        assert_eq!(text(&fixed(-0.0, 2).unwrap()), "0.00");
+        assert_eq!(text(&fixed(-0.001, 2).unwrap()), "-0.00");
+        assert_eq!(text(&fixed(-0.5, 0).unwrap()), "-1");
+        assert_eq!(text(&fixed(1e18, 20).unwrap()), fixed_string(1e18, 20));
+        assert!(fixed(1e20, 20).is_none());
+    }
+
+    #[test]
+    fn digit_count_and_radix_integer() {
+        assert_eq!(count(0), 1);
+        assert_eq!(count(u64::MAX), 20);
+        for (i, &p) in POW10.iter().enumerate() {
+            if p > 1 {
+                assert_eq!(count(p - 1), i as i32, "p-1 for 10^{i}");
+            }
+            assert_eq!(count(p), i as i32 + 1, "10^{i}");
+            assert_eq!(count(p + 1), i as i32 + 1, "10^{i}+1");
+        }
+        let cases: &[(f64, u32, &str)] = &[
+            (0.0, 16, "0"),
+            (-0.0, 16, "0"),
+            (15.0, 16, "f"),
+            (16.0, 16, "10"),
+            (255.0, 16, "ff"),
+            (256.0, 16, "100"),
+            (-(0xdead_beef_u64 as f64), 16, "-deadbeef"),
+            (9_007_199_254_740_991.0, 16, "1fffffffffffff"),
+            (
+                9_007_199_254_740_991.0,
+                2,
+                "11111111111111111111111111111111111111111111111111111",
+            ),
+            (-42.0, 8, "-52"),
+            (4_294_967_296.0, 3, "102002022201221111211"),
+            (9_007_199_254_740_991.0, 36, "2gosa7pa2gv"),
+        ];
+        for &(x, r, want) in cases {
+            assert_eq!(text(&radix_integer(x, r).unwrap()), want, "{x} radix {r}");
+        }
+        assert!(radix_integer(9_007_199_254_740_992.0, 16).is_none());
+        assert!(radix_integer(1.5, 16).is_none());
+        assert!(radix_integer(f64::NAN, 16).is_none());
     }
 
     #[test]

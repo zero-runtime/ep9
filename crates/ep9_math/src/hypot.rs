@@ -20,6 +20,29 @@
 /// `sqrt(Σ (|v|/max)^2) * max` with Kahan summation, as V8 computes it.
 #[inline(never)]
 pub fn hypot_js(values: &[f64]) -> f64 {
+    if let &[x, y, z] = values {
+        let (a, b, c) = (x.abs(), y.abs(), z.abs());
+        if a < f64::INFINITY && b < f64::INFINITY && c < f64::INFINITY {
+            let max = if a > b {
+                if a > c { a } else { c }
+            } else if b > c {
+                b
+            } else {
+                c
+            };
+            if max == 0.0 {
+                return 0.0;
+            }
+            // Exact Kahan summation in (a, b, c) order (same operations as the loop below).
+            let (n0, n1, n2) = (a / max, b / max, c / max);
+            let s0 = n0 * n0;
+            let s1 = n1 * n1;
+            let p1 = s0 + s1;
+            let comp = (p1 - s0) - s1;
+            let s2 = n2 * n2 - comp;
+            return (p1 + s2).sqrt() * max;
+        }
+    }
     let mut one_arg_is_nan = false;
     let mut max = 0.0f64;
     for &value in values {
@@ -138,5 +161,91 @@ mod tests {
         assert_eq!(hypot_js(&[1.0, 2.0, 3.0]), 3.741657386773941);
         assert_eq!(hypot_js(&[0.1, 0.2, 0.3, 0.4]), 0.5477225575051662);
         assert_eq!(hypot_js(&[1.0, 1.0, 1.0]), 1.7320508075688772);
+    }
+
+    /// The unrolled 3-argument fast path produces the exact bits of the general loop.
+    #[test]
+    fn hypot_of_three_has_the_same_bits() {
+        fn hypot_loop(values: &[f64]) -> f64 {
+            let mut one_arg_is_nan = false;
+            let mut max = 0.0f64;
+            for &value in values {
+                if value.is_nan() {
+                    one_arg_is_nan = true;
+                } else {
+                    let abs_value = value.abs();
+                    if abs_value > max {
+                        max = abs_value;
+                    }
+                }
+            }
+            if max == f64::INFINITY {
+                return f64::INFINITY;
+            } else if one_arg_is_nan {
+                return f64::NAN;
+            } else if max == 0.0 {
+                return 0.0;
+            }
+            let mut sum = 0.0f64;
+            let mut compensation = 0.0f64;
+            for &value in values {
+                let n = value.abs() / max;
+                let summand = n * n - compensation;
+                let preliminary = sum + summand;
+                compensation = (preliminary - sum) - summand;
+                sum = preliminary;
+            }
+            sum.sqrt() * max
+        }
+        let special = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            5e-324,
+            1e308,
+            0.1,
+        ];
+        for &x in &special {
+            for &y in &special {
+                for &z in &special {
+                    let (want, got) = (hypot_loop(&[x, y, z]), hypot_js(&[x, y, z]));
+                    assert!(
+                        want.to_bits() == got.to_bits() || want.is_nan() && got.is_nan(),
+                        "{x} {y} {z}: {want} {got}"
+                    );
+                }
+            }
+        }
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let runs = if cfg!(miri) { 200 } else { 50_000 };
+        for i in 0..runs {
+            let x = f64::from_bits(next());
+            let y = f64::from_bits(next());
+            let z = f64::from_bits(next());
+            let near =
+                |v: f64| f64::from_bits((x.to_bits() >> 52 << 52) | (v.to_bits() << 12 >> 12));
+            let (y, z) = if i & 1 == 0 {
+                (y, z)
+            } else {
+                (near(y), near(z))
+            };
+            let (want, got) = (hypot_loop(&[x, y, z]), hypot_js(&[x, y, z]));
+            assert!(
+                want.to_bits() == got.to_bits() || want.is_nan() && got.is_nan(),
+                "{x} {y} {z}: {want} {got}"
+            );
+        }
     }
 }
