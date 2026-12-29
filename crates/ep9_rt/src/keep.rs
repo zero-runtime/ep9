@@ -93,9 +93,11 @@ pub(crate) enum Own {
     Fetch,
     /// The record of `Ep9.serve` (`serve/ep9.rs`).
     Serve,
+    /// Original `Array.prototype.join` captured at realm bootstrap (`node/module`).
+    ArrayJoin,
 }
 
-const OWN: usize = Own::Serve as usize + 1;
+const OWN: usize = Own::ArrayJoin as usize + 1;
 
 /// Makes `K` and defines it on the global object (bootstrap; no user code ran yet).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
@@ -128,7 +130,13 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
 /// Puts `K` and a new private record at the hidden places of the current realm. A `node:vm` context has `K`
 /// there only: the loader finds it, and no JS code does.
 pub(crate) fn hide<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    let own = cx.new_record(&[Local::undefined(); OWN]);
+    let arr_proto = cx.intrinsic(IntrinsicId::ArrayPrototype);
+    let arr_join = cx.get(arr_proto, "join")?;
+    let mut items = [Local::undefined(); OWN];
+    if let Some(slot) = items.get_mut(Own::ArrayJoin as usize) {
+        *slot = arr_join;
+    }
+    let own = cx.new_record(&items);
     for (key, v) in [(HIDDEN_KEY, k.into()), (OWN_KEY, own.into())] {
         let fixed = PropertyDescriptor::data(v, false, false, false);
         let hidden = cx.intrinsic(HIDDEN);

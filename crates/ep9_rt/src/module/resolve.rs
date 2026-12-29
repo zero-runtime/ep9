@@ -249,6 +249,33 @@ pub(crate) fn by_text(base: &Path, spec: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// The path that an absolute specifier `spec` names by its text, if every segment is plain (same
+/// character rules as [`by_text`]). On Windows, only `Kind::Require` accepts drive paths (under
+/// `import`, a drive letter is an unknown URL scheme).
+fn by_text_abs(spec: &str, kind: Kind) -> Option<&Path> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.@+~$=,()[]".contains(&b);
+    let named = |name: &str| !matches!(name, "" | "." | "..") && !name.ends_with('.');
+    if cfg!(windows) {
+        if kind != Kind::Require {
+            return None;
+        }
+        let b = spec.as_bytes();
+        if b.len() < 4 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+            return None;
+        }
+        let rest = spec.get(3..)?;
+        if !rest.bytes().all(|b| b == b'\\' || plain(b)) || !rest.split('\\').all(named) {
+            return None;
+        }
+    } else {
+        let rest = spec.strip_prefix('/')?;
+        if !rest.bytes().all(|b| b == b'/' || plain(b)) || !rest.split('/').all(named) {
+            return None;
+        }
+    }
+    Some(Path::new(spec))
+}
+
 /// The conditions of `exports` and `imports` next to `default`. `module-sync`: an ES module for both, as
 /// `require` can run it. `node-addons` if the runtime loads addons.
 fn conditions(kind: Kind, addons: bool) -> &'static [&'static str] {
@@ -302,23 +329,37 @@ impl NodeResolver {
         }
     }
 
-    /// The file of the relative specifier `spec` from `base` with no search, if it is the one that
-    /// the search gives (module text).
+    /// The file of the relative or absolute specifier `spec` from `base` with no search, if it is
+    /// the one that the search gives (module text).
     pub(super) fn near(&mut self, base: &Path, spec: &str, kind: Kind) -> Option<Resolved> {
+        let sep = if cfg!(windows) {
+            ['/', '\\']
+        } else {
+            ['/', '/']
+        };
         // `require("./a")` is `./a.js` in most programs: that needs the search.
-        if !spec.rsplit('/').next()?.contains('.') {
+        if !spec.rsplit(sep).next()?.contains('.') {
             return None;
         }
-        // A folder of `folders` is a real path, so its parent by the text is its parent. `base` can
-        // be the same path in another text (`a//b`, `a/./b`, `a/b` on Windows): the search gives the
-        // text of the real path, and so does this.
-        let (base, _) = self.folders.get_key_value(base)?;
-        let path = by_text(base, spec)?;
+        let owned: PathBuf;
+        let path: &Path = if let Some(abs) = by_text_abs(spec, kind) {
+            abs
+        } else {
+            // A folder of `folders` is a real path, so its parent by the text is its parent. `base` can
+            // be the same path in another text (`a//b`, `a/./b`, `a/b` on Windows): the search gives the
+            // text of the real path, and so does this.
+            let (base, _) = self.folders.get_key_value(base)?;
+            owned = by_text(base, spec)?;
+            &owned
+        };
         let dir = path.parent()?;
         let folder = self.folders.get_mut(dir)?;
         let same = |(e, _): &&(Option<OsString>, Format)| e.as_deref() == path.extension();
         let format = folder.formats.iter().find(same)?.1;
-        is_real_file(&path, dir, &mut folder.seen, kind).then_some(Resolved { path, format })
+        is_real_file(path, dir, &mut folder.seen, kind).then(|| Resolved {
+            path: path.to_path_buf(),
+            format,
+        })
     }
 
     /// Notes that the search found the file with the real path `real` and gave it `format`.

@@ -1,0 +1,30 @@
+call-no-this TypeError undefined
+call-on-obj undefined /x/y.js /x id,path,exports,filename,loaded,children true
+subclass true true /sub/a.js /sub sub
+reflect true /rc/b.js /rc
+prim-parent undefined
+prim-parent-set TypeError undefined
+isPreloading false false
+proto-ctor true
+proto-req-main true
+path.dirname /patched/dir /patched/dir/file.js
+fs-patch from-fs-patch 1
+pathCache <dir>/lib/child.cjs
+_stat <dir>/lib/value.js value.js
+_readPackage true
+addon-ext {"addon":"value.js"}
+wrapper-defineProp from-defineProp
+_debug undefined
+_preload-empty undefined undefined
+enableCC-bad-type TypeError ERR_INVALID_ARG_TYPE cacheDir should be a string
+enableCC-bad-dir TypeError ERR_INVALID_ARG_TYPE cacheDir should be a string
+enableCC-traps TypeError ERR_INVALID_ARG_TYPE cacheDir should be a string
+enableCC-trap-order dir,port
+flushCC-bad TypeError ERR_INVALID_ARG_TYPE keepDeserializedCache should be a boolean
+setSM-bad-bool TypeError ERR_INVALID_ARG_TYPE The "enabled" argument must be of type boolean. Received type number (1)
+setSM-bad-opts TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+setSM-bad-nm TypeError ERR_INVALID_ARG_TYPE The "options.nodeModules" property must be of type boolean. Received type number (1)
+setSM-bad-gc TypeError ERR_INVALID_ARG_TYPE The "options.generatedCode" property must be of type boolean. Received type number (1)
+getSM {"enabled":false,"nodeModules":true,"generatedCode":true} true
+getSM-reset {"enabled":false,"nodeModules":false,"generatedCode":false}
+runMain true .

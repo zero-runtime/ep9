@@ -53,7 +53,7 @@ use ep9_vm::{
     RequiredModule, Throw,
 };
 
-use super::class::{self, Atom, Class, Hook, Made, Origin};
+use super::class::{self, Atom, Class, Made, Origin};
 use super::error::{BadText, Prop};
 use super::facade::{self, Kept};
 use super::units::{self, UnitKey, UnitKind};
@@ -455,7 +455,16 @@ pub(super) fn unit_of(
     }
 }
 
-/// The wrapper function of the CommonJS text `source` of the file `name` that `node/lib/module.js` gives;
+/// The CommonJS text of a TypeScript file with whitespace in place of its types, or `None` if it
+/// does not compile (so the error is reported when it runs).
+pub(crate) fn without_types(cx: &mut Cx<'_>, name: &str, source: &str) -> JsResult<Option<String>> {
+    let rt = shared(cx)?;
+    let unit = unit_of(&rt, name, source, true, false).ok();
+    let typed = unit.and_then(|unit| unit.source.clone());
+    Ok(typed.as_deref().and_then(unwrap).map(str::to_owned))
+}
+
+/// The wrapper function of the CommonJS text `source` of the file `name` that `node/module/` gives;
 /// `types`: it is TypeScript, whatever the name says. With `detect`, undefined for a text that is an ES
 /// module.
 pub(crate) fn compile_text<'s>(
@@ -1029,8 +1038,8 @@ fn require<'s>(
         if changed {
             class = class::open(cx, k)?;
         }
-        let args = [asks.module.into(), given, Local::boolean(changed)];
-        if let Some(exports) = class::ask(cx, &class, Hook::Enter, &args)? {
+        if let Some(exports) = crate::node::module::enter(cx, &class, asks.module, given, changed)?
+        {
             return Ok(exports);
         }
     }
@@ -1084,8 +1093,9 @@ fn require_resolve<'s>(
         if changed {
             class = class::open(cx, k)?;
         }
-        let args = [asks.module.into(), given, options, Local::boolean(changed)];
-        if let Some(name) = class::ask(cx, &class, Hook::Resolve, &args)? {
+        if let Some(name) =
+            crate::node::module::resolve_require(cx, &class, asks.module, given, options, changed)?
+        {
             return Ok(name);
         }
     }
@@ -1116,9 +1126,7 @@ fn resolve_paths<'s>(
     let data = Data::of(cx, &args)?;
     let class = class::open(cx, data.k)?;
     let module = data.asks(cx, &class)?.module;
-    let given = [module.into(), args.get(0)];
-    let hook = class.hook(cx, Hook::Paths)?;
-    cx.call(hook, Local::undefined(), &given)
+    crate::node::module::resolve_paths(cx, &class, module, args.get(0))
 }
 
 /// `K.req(id)`: the exports of the built-in module `id` (the facade modules of `import`; mod.rs), or
@@ -1157,10 +1165,9 @@ fn load_imported<'s>(
                         class = class::open(cx, k)?;
                     }
                     let file = path.map_or_else(|| name.clone(), |p| p.display().to_string());
-                    let name = cx.new_string(&name)?.into();
-                    let file = cx.new_string(&file)?.into();
-                    let args = [name, file, Local::boolean(changed)];
-                    if let Some(exports) = class::ask(cx, &class, Hook::Imported, &args)? {
+                    if let Some(exports) =
+                        crate::node::module::imported(cx, &class, &name, &file, changed)?
+                    {
                         return Ok(exports);
                     }
                 }

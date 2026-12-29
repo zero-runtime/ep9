@@ -1,0 +1,32 @@
+cold-patched-join Error:MODULE_NOT_FOUND:cold-parent.js
+findPath-live <tmp>/d2/t.js 2 false
+findPath-huge TypeError
+repl-cwd-throw <tmp>/d1/t.js <tmp>/d1/t.js <tmp>/d1/t.js boom-cwd-getter false
+stat-null-fallback <tmp>/d1/t.js false
+ctor-setters path:/a,mid-path:/c /a/b.js false /c/d.js false
+preload-dynamic A,C
+bigstar RangeError
+hook-null-fmt null-fmt-ok null 0
+hook-json-surrogate 1 d800
+hook-surrogate-req d800 d801 d800 d800,d801
+ctor-null-proto true false
+virtual-surrogate-cache d800 d801 exp-d800 exp-d801 exp-d800
+preload-eval-order orig:first,patched:second
+resolve-trunc-paths <tmp>/trunc-pkg/node_modules/tiny-trunc/index.js 1
+b1-ext-construct true 41 true 41 true 42
+b2-preload-flag false MODULE_NOT_FOUND true false
+b3-path-cache TypeError <tmp>/ext-b1.js
+b4-at-exports at-scope at-scope-dot at-slash-pkg
+b5-fn-options ERR_INVALID_ARG_TYPE MODULE_NOT_FOUND
+b6-cache-cleanup TypeError TypeError
+b7-reqstack MODULE_NOT_FOUND 1 undefined "Cannot find module 'missing-b7'\nRequire stack:\n- "
+b7-reqstack-surrogate d800 d800
+b8-findPath TypeError:ERR_INVALID_ARG_TYPE:The "path" argument must be of type string. Received type number (123) TypeError:ERR_INVALID_ARG_TYPE:The "path" argument must be of type string. Received null
+b9-rlp TypeError::String.prototype.startsWith called on null or undefined TypeError::String.prototype.startsWith called on null or undefined
+b15-readPkg-load TypeError:ERR_INVALID_ARG_TYPE:The "paths[0]" argument must be of type string. Received type number (123) TypeError:ERR_INVALID_ARG_TYPE:The "path" argument must be of type string. Received type number (123)
+b10-resolve-opts Error:MODULE_NOT_FOUND Error:MODULE_NOT_FOUND Error:MODULE_NOT_FOUND Error:ERR_UNKNOWN_BUILTIN_MODULE:No such built-in module: node:nope Error:ERR_UNKNOWN_BUILTIN_MODULE:No such built-in module: node:nope Error:ERR_UNKNOWN_BUILTIN_MODULE:No such built-in module: node:nope Error:MODULE_NOT_FOUND
+b11-dedup 5 d800 d801 number string true
+b12-reinit-parent true true
+b13-runMain-esm true true true 0 true true true true true TypeError 0 boom-fp-b13 0 0
+b14-reexport-null-fmt 888 null
+b16-hook-stack RangeError:ERR_UNKNOWN_MODULE_FORMAT:false RangeError:ERR_UNKNOWN_MODULE_FORMAT

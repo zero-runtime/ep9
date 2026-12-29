@@ -770,8 +770,9 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           source commit. The file keeps the Joyent header of lib/timers.js.
           node:module, read from the sources in the node v24.22.1 binary (each
           file comment names its source files and the parts that differ):
-          crates/ep9_rt/src/node/lib/module.js, lib/module_hooks.js,
-          lib/module_resolve.js, and crates/ep9_rt/src/node/source_map.rs (V8's
+          crates/ep9_rt/src/node/module/ (mod.rs, load.rs, resolve.rs,
+          hooks_bridge.rs, in Rust), lib/module_hooks.js,
+          and crates/ep9_rt/src/node/source_map.rs (V8's
           SourceMap.js with node's changes, in Rust; it keeps V8's header). The programs
           of crates/ep9_rt/tests/e2e/module are ep9's own.
           For the tools that start programs, read the same way:
@@ -787,7 +788,7 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           fs-extra's copy: its entry is below), and the steps of src/node_file.cc
           in Rust (crates/ep9_rt/src/node/fs/cp.rs, ops.rs).
 Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
-          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, lib/module*.js, lib/url.js,
+          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, lib/module_hooks.js, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each

@@ -69,7 +69,7 @@ mod fs;
 pub(crate) mod inspect;
 mod lazy_global;
 mod message_event;
-mod module;
+pub(crate) mod module;
 mod more;
 mod net_names;
 mod os;
@@ -658,14 +658,6 @@ pub(crate) fn run_lib<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult
 /// file name of its frames is `name`. Cache lookup and cache-miss compilation both use TypeScript
 /// so syntax valid in both languages (e.g. `Array<number>(1)`) never diverges between `ep9` and
 /// `ep9rt`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the first users are the STD-RUST lanes that add lib/*.ts files (stream_iter.ts, \
-                  fs_lines.ts, stream_from.ts, timers_interval.ts)"
-    )
-)]
 pub(crate) fn run_lib_ts<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
     run_lib_with(cx, name, source, load::HostKind::TsScript)
 }

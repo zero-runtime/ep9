@@ -298,6 +298,16 @@ pub(crate) fn new_error<'s>(
     Ok(e)
 }
 
+/// Like [`new_error`], for a JS error class constructor (`new ERR_X(..)`): omits the constructor
+/// frame itself from `error.stack`.
+pub(crate) fn new_class_error<'s>(
+    cx: &mut Cx<'s>,
+    code: Code,
+    message: Local<'s, JsString>,
+) -> JsResult<Local<'s, JsObject>> {
+    classes::class_error(cx, code, message)
+}
+
 /// The own `code`, and the mark for the head of the stack: `TypeError [ERR_X]: message`.
 fn set_code<'s>(cx: &mut Cx<'s>, e: Local<'s, JsObject>, code: Local<'s>) -> JsResult<()> {
     define(cx, e, "code", code)?;
