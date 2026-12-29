@@ -613,6 +613,31 @@ fn from_array_like<'s>(
     Ok(o)
 }
 
+/// Fast entry for `new <T>Array(n)` (non-negative int32 `n`, or no arguments) when
+/// `new_target` is the realm's intrinsic `<T>Array` constructor (whose `prototype` property is
+/// non-writable and non-configurable, so `GetPrototypeFromConstructor` runs no JS).
+#[inline(always)]
+fn construct_fast<'s, const ROW: u8>(
+    cx: &mut Cx<'s>,
+    args: Args<'s>,
+    new_target: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (ctor_id, proto_id, ..) = VIEWS[usize::from(ROW)];
+    if let Some(n) = if args.is_empty() {
+        Some(0i32)
+    } else {
+        args.get(0).as_int32().filter(|&n| n >= 0)
+    } && cx.is_intrinsic(new_target, ctor_id)
+    {
+        let ab_proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
+        let view_proto = cx.intrinsic(proto_id);
+        return Ok(cx
+            .new_typed_array_of(ab_proto, view_proto, ROW, n as u64)?
+            .value());
+    }
+    construct(cx, args, new_target, ROW)
+}
+
 /// The constructor of row `r` of [`VIEWS`].
 macro_rules! views {
     ($($f:ident $r:literal),*) => {
@@ -624,7 +649,7 @@ macro_rules! views {
                 args: Args<'s>,
                 new_target: Local<'s>,
             ) -> JsResult<Local<'s>> {
-                construct(cx, args, new_target, $r)
+                construct_fast::<$r>(cx, args, new_target)
             }
         )*
     };

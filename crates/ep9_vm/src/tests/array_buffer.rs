@@ -261,8 +261,10 @@ fn the_external_bytes_go_up_and_down() {
             assert_eq!(ext(&iso), 2 * page, "detach drops the store's bytes");
             let entries = iso.rt.buffers.live_entries();
             // Buffers that die: the weak source removes their bytes and frees their entries.
+            // 4 resizable buffers commit `page` each; 4 fixed SABs (100..=103 bytes) report their
+            // exact byte lengths.
             let cells = below_a_pad(|| dead_buffers(&mut iso));
-            assert_eq!(ext(&iso), 2 * page + 8 * page);
+            assert_eq!(ext(&iso), 2 * page + 4 * page + (100 + 101 + 102 + 103));
             assert_eq!(iso.rt.buffers.live_entries(), entries + 8);
             scrub_stack();
             if minor {
@@ -1681,4 +1683,248 @@ fn a_caller_object_of_a_buffer_class_is_the_callers() {
         assert_eq!(cx.array_buffer_byte_length(rab).unwrap(), 16);
         assert_eq!(cx.array_buffer_byte_length(sab).unwrap(), 16);
     });
+}
+
+/// Fixed-length SharedArrayBuffers cover all three backing representations: `Empty` (0 bytes),
+/// `Inline` (1..=64 bytes, 8-byte aligned inside `Arc<SharedBlock>`), and `Heap` (> 64 bytes,
+/// 8-byte aligned heap allocation). Verifies zero-init, 8-byte alignment, exact external bytes,
+/// length caps, cross-thread `Atomics` (32-bit and 64-bit), and `adopt_shared`.
+#[test]
+fn fixed_shared_buffers_empty_inline_and_heap() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    const DEADLINE: Duration = Duration::from_secs(120);
+
+    each(|cx| {
+        let rt = cx.rt();
+        let page = ep9_platform::va::page_size();
+        let base_ext = rt.heap.external_bytes();
+        let mut expected_ext = base_ext;
+        const LENS: [usize; 9] = [0, 1, 7, 8, 64, 65, 128, 4096, 128 << 10];
+        // Keep all buffers in a stack array so CSS roots them across every allocation (even under GC stress).
+        let mut live = [UNDEFINED; LENS.len()];
+        for (idx, &len) in LENS.iter().enumerate() {
+            let s = shared(rt, len as u64, None);
+            live[idx] = s;
+            assert_eq!(ab::byte_length(rt, s), len);
+            assert!(!ab::is_resizable(s));
+            assert_eq!(ab::max_byte_length(s), None);
+            expected_ext += if len > (64 << 10) {
+                len.next_multiple_of(page)
+            } else {
+                len
+            };
+            assert_eq!(rt.heap.external_bytes(), expected_ext, "len={len}");
+            let ptr = ab::data_base(rt, s);
+            if len == 0 {
+                assert!(ptr.is_null());
+            } else {
+                assert!(!ptr.is_null());
+                assert_eq!(ptr.addr() % 8, 0, "8-byte aligned for len={len}");
+                if len > (64 << 10) {
+                    assert_eq!(
+                        ptr.addr() % page,
+                        0,
+                        "large fixed SAB (> 64 KiB) uses demand-paged page-aligned VA"
+                    );
+                    // Sample start, middle, and end without faulting every page.
+                    for i in [0usize, len / 2, len - 1] {
+                        let b = ab::get_value(rt, s, i as u64, 1, true).unwrap();
+                        assert_eq!(n(b), 0.0, "zero-initialized byte {i} of {len}");
+                    }
+                } else {
+                    for i in 0..len {
+                        let b = ab::get_value(rt, s, i as u64, 1, true).unwrap();
+                        assert_eq!(n(b), 0.0, "zero-initialized byte {i} of {len}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            ab::allocate_shared(rt, NULL, ab::MAX_RESERVATION + 1, None),
+            Err(Fail::Range("Array buffer allocation failed"))
+        );
+        // Zero-length SAB: Atomics out of bounds is RangeError.
+        assert!(matches!(
+            ab::atomic_load(rt, live[0], 0, 5),
+            Err(Fail::Range(_))
+        ));
+        black_box(&live);
+    });
+
+    // Cross-thread Atomics (Int32 and BigInt64) + adopt_shared on empty (0B), inline (64B),
+    // heap (128B), and demand-paged VA (128 KiB) fixed SharedArrayBuffers.
+    for &len in &[0u64, 64, 128, 128 << 10] {
+        on_big_stack(move || {
+            let mut iso = isolate(config(Dispatch::DEFAULT, false));
+            let mut cx = crate::abi::Cx::new(&mut iso.cx);
+            let p = cx.new_object();
+            let sab = cx.allocate_shared_array_buffer(p, len, None).unwrap();
+            let block = cx.shared_array_buffer_block(sab).unwrap();
+            if len == 0 {
+                let adopted = cx.new_shared_array_buffer_on_block(p, &block).unwrap();
+                assert_eq!(cx.array_buffer_byte_length(adopted).unwrap(), 0);
+                assert!(cx.is_same_shared_block(sab, adopted));
+                return;
+            }
+            cx.atomic_store(sab, 0, 5, Local::int32(10)).unwrap();
+            let bi_val = cx.bigint_from_i128(0x0102_0304_0506_0708).unwrap();
+            cx.atomic_store(sab, 8, 7, bi_val).unwrap();
+            let (to_main, from_worker) = mpsc::channel::<(i32, i128)>();
+            let worker = std::thread::Builder::new()
+                .stack_size(512 << 20)
+                .spawn(move || {
+                    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+                    let mut cx = crate::abi::Cx::new(&mut iso.cx);
+                    let p = cx.new_object();
+                    let s = cx.new_shared_array_buffer_on_block(p, &block).unwrap();
+                    let seen32 = cx.atomic_load(s, 0, 5).unwrap().as_int32().unwrap();
+                    let v64 = cx.atomic_load(s, 8, 7).unwrap();
+                    let seen64 = cx.bigint_to_i128(v64).unwrap();
+                    cx.atomic_read_modify_write(s, 0, 5, 0, Local::int32(32))
+                        .unwrap();
+                    let inc64 = cx.bigint_from_i128(1).unwrap();
+                    cx.atomic_read_modify_write(s, 8, 7, 0, inc64).unwrap();
+                    to_main.send((seen32, seen64)).unwrap();
+                    black_box(s);
+                })
+                .unwrap();
+            let (seen32, seen64) = from_worker.recv_timeout(DEADLINE).expect("worker ran");
+            worker.join().unwrap();
+            assert_eq!(seen32, 10);
+            assert_eq!(seen64, 0x0102_0304_0506_0708);
+            assert_eq!(cx.atomic_load(sab, 0, 5).unwrap().as_int32(), Some(42));
+            let got64 = cx.atomic_load(sab, 8, 7).unwrap();
+            assert_eq!(cx.bigint_to_i128(got64), Some(0x0102_0304_0506_0709));
+            black_box((p, sab));
+        });
+    }
+}
+
+/// Fast `subarray` creation (`ab::new_typed_part`) drains deferred dead backing stores queued by
+/// earlier GCs, matching `ta::new_part` -> `ab::add_view`.
+#[test]
+fn fast_subarray_drains_dead_stores() {
+    on_big_stack(|| {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let view = ab::allocate_typed_array(&iso.rt, NULL, NULL, 1, 16).unwrap();
+        let _ = below_a_pad(|| dead_buffers(&mut iso));
+        scrub_stack();
+        iso.collect_garbage();
+        assert!(
+            iso.rt.buffers.dead_stores() > 0,
+            "GC must queue dead off-heap stores"
+        );
+        let sub = ab::new_typed_part(&iso.rt, view, 2, 8).expect("fast subarray");
+        assert_eq!(
+            iso.rt.buffers.dead_stores(),
+            0,
+            "fast subarray must drain deferred dead stores"
+        );
+        black_box((view, sub));
+    });
+}
+
+/// An oversized TypedArray request with a fresh custom prototype under a tight heap limit returns
+/// RangeError from the fallible backing-byte allocation before any shape allocation can abort,
+/// with human fast paths both on and off.
+#[test]
+fn oversized_typed_array_with_fresh_proto_returns_range_error_near_limit() {
+    let _one = super::calls::RUN_HOST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for fast in [true, false] {
+        on_big_stack(move || {
+            let committed = {
+                let iso = isolate(config(Dispatch::DEFAULT, false));
+                iso.gc_stats().committed_bytes
+            };
+            let mut c = config(Dispatch::DEFAULT, false);
+            c.heap.max_heap_bytes = committed + (4 << 20);
+            let mut iso = isolate(c);
+            let mut cx = crate::abi::Cx::new(&mut iso.cx);
+            cx.set_human_fast_paths(fast);
+            let ab_proto = cx.new_object();
+            let custom_proto = cx.new_object();
+            let oversized = (committed + (8 << 20)) as u64;
+            let err = cx
+                .new_typed_array_of(ab_proto, custom_proto, 1, oversized)
+                .unwrap_err();
+            let exc = cx.catch_exception(err).unwrap();
+            assert!(
+                !exc.is_undefined(),
+                "pending RangeError must be set (fast={fast})"
+            );
+            // Also verify ArrayBuffer fixed allocation returns RangeError before shape alloc,
+            // and that a near-limit request (leaving room for metadata but not metadata + bytes)
+            // still returns RangeError rather than aborting.
+            let err_ab = cx
+                .allocate_array_buffer(custom_proto, oversized, None)
+                .unwrap_err();
+            let _ = cx.catch_exception(err_ab).unwrap();
+            let custom_proto2 = cx.new_object();
+            let near_limit = (committed + (4 << 20) - (64 << 10)) as u64;
+            let err_near = cx
+                .allocate_array_buffer(custom_proto2, near_limit, None)
+                .unwrap_err();
+            let _ = cx.catch_exception(err_near).unwrap();
+            let custom_proto3 = cx.new_object();
+            let err_near_ta = cx
+                .new_typed_array_of(ab_proto, custom_proto3, 1, near_limit)
+                .unwrap_err();
+            let _ = cx.catch_exception(err_near_ta).unwrap();
+            // Warm `ab_proto`'s buffer shape, then pin remaining heap below both the requested
+            // backing store and a fresh shape page: a fresh view prototype must return RangeError
+            // from the fallible backing-byte allocation before view-shape allocation runs.
+            let warmed = cx.allocate_array_buffer(ab_proto, 16, None).unwrap();
+            let custom_proto4 = cx.new_object();
+            let hold_size = 3 << 20;
+            let holder = cx.allocate_array_buffer(ab_proto, hold_size, None).unwrap();
+            let err_tight_ta = cx
+                .new_typed_array_of(ab_proto, custom_proto4, 1, 2 << 20)
+                .unwrap_err();
+            let _ = cx.catch_exception(err_tight_ta).unwrap();
+            black_box((warmed, holder));
+            cx.set_human_fast_paths(true);
+        });
+    }
+}
+
+/// Fixed-length views on growable SharedArrayBuffers must be rejected by `typed_part` (and
+/// `ab::new_typed_part`) so `subarray` takes `new_view` and executes the SeqCst
+/// `ArrayBufferByteLength` read required by InitializeTypedArrayFromArrayBuffer.
+#[test]
+fn typed_part_rejects_growable_shared_array_buffer() {
+    let _one = super::calls::RUN_HOST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for fast in [true, false] {
+        on_big_stack(move || {
+            let mut iso = isolate(config(Dispatch::DEFAULT, false));
+            let mut cx = crate::abi::Cx::new(&mut iso.cx);
+            cx.set_human_fast_paths(fast);
+            let p = cx.new_object();
+            let gsab = cx.allocate_shared_array_buffer(p, 8, Some(32)).unwrap();
+            let fixed_view_on_gsab = cx.new_typed_array(p, 1, gsab, 0, Some(4)).unwrap();
+            assert!(
+                cx.typed_part(fixed_view_on_gsab, 0, 2).is_none(),
+                "growable SAB fixed-length view must decline typed_part (fast={fast})"
+            );
+            let fsab = cx.allocate_shared_array_buffer(p, 8, None).unwrap();
+            let fixed_view_on_fsab = cx.new_typed_array(p, 1, fsab, 0, Some(4)).unwrap();
+            let sub_fsab = cx
+                .typed_part(fixed_view_on_fsab, 1, 2)
+                .expect("fixed-length SAB allows typed_part");
+            assert_eq!(cx.typed_array_byte_offset(sub_fsab).unwrap(), 1);
+            assert_eq!(cx.typed_array_length(sub_fsab).unwrap(), Some(2));
+            let fab = cx.allocate_array_buffer(p, 8, None).unwrap();
+            let fixed_view_on_fab = cx.new_typed_array(p, 1, fab, 0, Some(4)).unwrap();
+            let sub_fab = cx
+                .typed_part(fixed_view_on_fab, 1, 2)
+                .expect("fixed-length AB allows typed_part");
+            assert_eq!(cx.typed_array_byte_offset(sub_fab).unwrap(), 1);
+            assert_eq!(cx.typed_array_length(sub_fab).unwrap(), Some(2));
+            cx.set_human_fast_paths(true);
+        });
+    }
 }

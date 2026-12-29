@@ -462,6 +462,7 @@ impl<'s> Cx<'s> {
     /// `length` zero elements of the type `element` (a Table 71 row), on a new ArrayBuffer with prototype
     /// `buffer_proto`. The object that [`Cx::allocate_array_buffer`] and [`Cx::new_typed_array`] make, and
     /// their RangeError.
+    #[inline]
     pub fn new_typed_array_of(
         &mut self,
         buffer_proto: impl Into<Local<'s>>,
@@ -471,13 +472,19 @@ impl<'s> Cx<'s> {
     ) -> JsResult<Local<'s, JsObject>> {
         let t = Self::element_row(element);
         let (b, p) = (proto_bits(buffer_proto.into()), proto_bits(proto.into()));
-        let r = ta::new_of_length(self.rt(), b, p, t, length);
+        let r = if crate::call::human_fast_paths(self.rt()) {
+            ab::allocate_typed_array(self.rt(), b, p, t, length)
+        } else {
+            ta::new_of_length(self.rt(), b, p, t, length)
+        };
         self.buffer_result(r).map(Self::local)
     }
 
     /// The `length` elements from `start` on of the TypedArray `ta` as a new TypedArray on its buffer, with
     /// its type and prototype (the last step of %TypedArray%.prototype.subarray with the species of the type).
-    /// `None`: `ta` has a property of its own, no fixed length or fewer elements, or its buffer is detached.
+    /// `None`: `ta` has a property of its own, no fixed length or fewer elements, or its buffer is detached
+    /// or resizable/growable (so growable SharedArrayBuffers take the SeqCst `new_view` path).
+    #[inline]
     pub fn typed_part(
         &mut self,
         ta: impl Into<Local<'s>>,
@@ -488,12 +495,21 @@ impl<'s> Cx<'s> {
         if !kinds::is_view(o) {
             return None;
         }
-        ta::new_part(self.rt(), o, start, length).map(Self::local)
+        let made = if crate::call::human_fast_paths(self.rt()) {
+            ab::new_typed_part(self.rt(), o, start, length)
+        } else {
+            if ab::is_resizable(ta::buffer_of(o)) {
+                return None;
+            }
+            ta::new_part(self.rt(), o, start, length)
+        };
+        made.map(Self::local)
     }
 
     /// The element type (a Table 71 row) of `v` if it is a TypedArray (its
     /// `[[TypedArrayName]]`; rows 7 and 8 have `[[ContentType]]` bigint), else `None`. Never
     /// throws.
+    #[inline]
     pub fn typed_array_element(&self, v: impl Into<Local<'s>>) -> Option<u8> {
         let b = v.into().bits();
         kinds::is_view(b).then(|| ta::element_type(b))
@@ -501,6 +517,7 @@ impl<'s> Cx<'s> {
 
     /// `[[ViewedArrayBuffer]]` of the TypedArray `ta` (also when it is detached). A TypeError if
     /// `ta` is not a TypedArray.
+    #[inline]
     pub fn typed_array_buffer(
         &mut self,
         ta: impl Into<Local<'s>>,
@@ -512,6 +529,7 @@ impl<'s> Cx<'s> {
     /// `[[ByteOffset]]` of the TypedArray `ta` as stored (the `byteOffset` getter gives 0 when
     /// `ta` is out of bounds: the caller tests [`Cx::typed_array_length`] first). A TypeError
     /// if `ta` is not a TypedArray.
+    #[inline]
     pub fn typed_array_byte_offset(&mut self, ta: impl Into<Local<'s>>) -> JsResult<u64> {
         let o = self.typed_array_bits(ta.into())?;
         Ok(ta::byte_offset(o))
@@ -521,6 +539,7 @@ impl<'s> Cx<'s> {
     /// length-tracking view). A detached fixed-length view gives `Some(0)` (design §5.2: its
     /// length field is its bound); IsTypedArrayOutOfBounds is [`Cx::typed_array_length`]'s. A
     /// TypeError if `ta` is not a TypedArray.
+    #[inline]
     pub fn typed_array_fixed_length(&mut self, ta: impl Into<Local<'s>>) -> JsResult<Option<u64>> {
         let o = self.typed_array_bits(ta.into())?;
         Ok(ta::fixed_length(o))
@@ -529,6 +548,7 @@ impl<'s> Cx<'s> {
     /// TypedArrayLength (sec-typedarraylength) of MakeTypedArrayWithBufferWitnessRecord(`ta`,
     /// seq-cst): `Some(length)`, or `None` when IsTypedArrayOutOfBounds (a detached buffer
     /// included). A TypeError if `ta` is not a TypedArray.
+    #[inline]
     pub fn typed_array_length(&mut self, ta: impl Into<Local<'s>>) -> JsResult<Option<u64>> {
         let o = self.typed_array_bits(ta.into())?;
         Ok(ta::length(self.rt(), o))

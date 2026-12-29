@@ -1460,3 +1460,143 @@ fn chunked_block_moves_stop_mid_copy_and_preserve_overlaps() {
         }
     });
 }
+
+/// Regression tests for `SpeciesCache` invalidation on `subarray`/`slice`, direct dense-Array
+/// `set` across all Number TypedArrays (int32, double, holey, mixed), SIMD `reverse`/`fill`/
+/// `copyWithin`, and LSD radix `sort` across signed/unsigned/float edge cases.
+#[test]
+fn species_cache_invalidation_and_bulk_fast_paths() {
+    // 1. SpeciesCache invalidation on every possible mutation.
+    let got = common::run_both(
+        "var a = new Uint8Array([1, 2, 3, 4, 5, 6]);
+         // Warm the cache.
+         print(a.subarray(1, 4).join(','), a.subarray(2, 5).join(','));
+         // Own property on the view must bypass the cache.
+         var calls = 0;
+         var Custom = function(buf, off, len) { calls++; return new Uint8Array(buf, off, len); };
+         Custom[Symbol.species] = Custom;
+         a.constructor = Custom;
+         a.subarray(0, 2);
+         delete a.constructor;
+         print('own:' + calls);
+         // Mutating prototype.constructor in place (same shape!) must invalidate.
+         var origCtor = Uint8Array.prototype.constructor;
+         Uint8Array.prototype.constructor = Custom;
+         a.subarray(0, 2);
+         Uint8Array.prototype.constructor = origCtor;
+         print('proto:' + calls);
+         // Defining @@species on Uint8Array must invalidate.
+         Object.defineProperty(Uint8Array, Symbol.species, { configurable: true, get() { return Custom; } });
+         a.subarray(0, 2);
+         delete Uint8Array[Symbol.species];
+         print('ctor_sp:' + calls);
+         // Redefining @@species on %TypedArray% (replaces ACCESSOR_PAIR) must invalidate.
+         var TA = Object.getPrototypeOf(Uint8Array);
+         var origDesc = Object.getOwnPropertyDescriptor(TA, Symbol.species);
+         Object.defineProperty(TA, Symbol.species, { configurable: true, get() { return Custom; } });
+         a.subarray(0, 2);
+         Object.defineProperty(TA, Symbol.species, origDesc);
+         print('base_sp:' + calls);
+         // Subclass must not hit Uint8Array's cached view shape.
+         class Sub extends Uint8Array {}
+         var sub = new Sub([10, 20, 30, 40]);
+         var s2 = sub.subarray(1, 3);
+         print('sub:' + (s2 instanceof Sub) + ':' + s2.join(','));",
+    );
+    assert_eq!(
+        got,
+        lines(&[
+            "2,3,4 3,4,5",
+            "own:1",
+            "proto:2",
+            "ctor_sp:3",
+            "base_sp:4",
+            "sub:true:20,30",
+        ])
+    );
+
+    // 2. Direct dense-Array `set` across all 10 Number TypedArrays (int32, doubles, holes, mixed).
+    let got = common::run_both(
+        "var ints = [];
+         for (var i = 0; i < 100; i++) ints.push((i - 50) * 10);
+         var out = [];
+         for (var C of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+                        Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array]) {
+             var t = new C(100);
+             t.set(ints);
+             out.push(t[0] + ',' + t[50] + ',' + t[99]);
+         }
+         print(out.join('|'));
+         // Mixed int32 + double + object with valueOf + hole.
+         var mixed = [1, 2, 3, 4, 5, 6, 7, 8, 9.5, -1, 300, { valueOf() { return 42; } }, , 7];
+         var uc = new Uint8ClampedArray(mixed.length);
+         uc.set(mixed);
+         print(uc.join(','));
+         // Dense doubles array.
+         var dbls = [0.5, 1.5, 2.5, 3.5, 254.5, 255.5, -0.5, NaN, Infinity, -Infinity];
+         var uc2 = new Uint8ClampedArray(dbls.length);
+         uc2.set(dbls);
+         print(uc2.join(','));",
+    );
+    assert_eq!(
+        got,
+        lines(&[
+            "12,0,-22|12,0,234|0,0,255|-500,0,490|65036,0,490|-500,0,490|4294966796,0,490|-500,0,490|-500,0,490|-500,0,490",
+            "1,2,3,4,5,6,7,8,10,0,255,42,0,7",
+            "0,2,2,4,254,255,0,0,255,0",
+        ])
+    );
+
+    // 3. SIMD reverse, fill, copyWithin, and radix sort (signed, unsigned, float edge cases).
+    let got = common::run_both(
+        "var ok = true;
+         for (var C of [Uint8Array, Uint16Array, Int32Array, Float64Array]) {
+             for (var n of [0, 1, 7, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 257, 385]) {
+                 var t = new C(n);
+                 for (var i = 0; i < n; i++) t[i] = i;
+                 var before = Array.from(t);
+                 t.reverse();
+                 for (var i = 0; i < n; i++) if (t[i] !== before[n - 1 - i]) ok = false;
+             }
+         }
+         var f32 = new Float32Array(260);
+         for (var i = 0; i < 256; i++) f32[i] = (i % 2 === 0 ? -1 : 1) * (256 - i);
+         f32[256] = NaN; f32[257] = +0; f32[258] = -0; f32[259] = -Infinity;
+         f32.sort();
+         var zneg = 1 / f32[129] === -Infinity;
+         var zpos = 1 / f32[130] === Infinity;
+         var nanLast = Number.isNaN(f32[259]);
+         var i32 = new Int32Array(260);
+         for (var i = 0; i < 256; i++) i32[i] = ((i * 1103515245 + 12345) | 0);
+         i32[256] = -2147483648; i32[257] = 2147483647; i32[258] = -1; i32[259] = 0;
+         i32.sort();
+         var sorted = true;
+         for (var i = 1; i < i32.length; i++) if (i32[i - 1] > i32[i]) sorted = false;
+         print(ok, f32[0] === -Infinity, zneg, zpos, nanLast, sorted, i32[0], i32[259]);",
+    );
+    assert_eq!(
+        got,
+        lines(&["true true true true true true -2147483648 2147483647"])
+    );
+
+    // 4. Fixed-length view on a growable SharedArrayBuffer takes the SeqCst new_view path via
+    // both direct subarray() and Reflect.apply(Uint8Array.prototype.subarray, ...).
+    let got = common::run_both(
+        "var gsab = new SharedArrayBuffer(4, { maxByteLength: 16 });
+         var v = new Uint8Array(gsab, 0, 3);
+         v.set([10, 20, 30]);
+         var s1 = v.subarray(1, 3);
+         var s2 = Reflect.apply(Uint8Array.prototype.subarray, v, [0, 2]);
+         gsab.grow(12);
+         var s3 = v.subarray(1, 2);
+         var s4 = Reflect.apply(Uint8Array.prototype.subarray, v, [1, 3]);
+         s4[0] = 99;
+         print(s1.buffer === gsab, s1.byteOffset, s1.length, s1.join(','),
+               s2.buffer === gsab, s2.byteOffset, s2.length, s2.join(','),
+               s3.length, s3[0], s4.join(','), v.join(','));",
+    );
+    assert_eq!(
+        got,
+        lines(&["true 1 2 99,30 true 0 2 10,99 1 99 99,30 10,99,30"])
+    );
+}
