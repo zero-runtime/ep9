@@ -23,19 +23,20 @@
 // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-//! `node:module`: the class `Module` and node's CommonJS loader and `package.json` resolver in Rust
-//! (`HostTable`, plan `STD-RUST`, lane `sr-module`). Only `module.registerHooks` loads
-//! `lib/module_hooks.js` lazily (`hooks_bridge.rs`, owned by lane `sr-module-hooks`).
+//! `node:module`: the class `Module`, node's CommonJS loader, `package.json` resolver, and
+//! synchronous module hooks (`Module.registerHooks`) in Rust (`HostTable`, plan `STD-RUST`, lanes
+//! `sr-module` and `sr-module-hooks`).
 //!
 //! ```text
 //!  make ─► Module (HostTable) + Module.prototype + ModuleData record ─► class::opened
 //!  require / require.resolve / import ─► unchanged? cjs.rs : load.rs (reads replaced members)
 //!  Module._findPath / findPackageJSON ─► resolve.rs (exports, imports, package.json caches)
-//!  Module.registerHooks ─► hooks_bridge.rs ─► lib/module_hooks.js (lazy)
+//!  Module.registerHooks ─► hooks.rs (lazy HooksData, chains, ESM graph walk)
 //! ```
 //!
-//! Every JS value lives in `ModuleData` (`Data<'s>`) or `K.loader`; Rust keeps no JS value between
-//! calls (H40 rule 4) and holds no `RefCell` borrow across a call into JS (H40 rule 12).
+//! Every JS value lives in `ModuleData` (`Data<'s>`), `HooksData`, or `K.loader`; Rust keeps no
+//! JS value between calls (H40 rule 4) and holds no `RefCell` borrow across a call into JS
+//! (H40 rule 12).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -44,7 +45,7 @@
     clippy::unreachable
 )]
 
-mod hooks_bridge;
+mod hooks;
 mod load;
 mod resolve;
 
@@ -128,7 +129,7 @@ pub(super) enum ModuleItem {
     CjsConditionsArray,
     /// CJS conditions `Set`.
     CjsConditionsSet,
-    /// Lazy `module_hooks.js` exports object (undefined until `registerHooks` is called).
+    /// Lazy `HooksData` record (undefined until `registerHooks` is called).
     Hooks,
     /// Lazy `Map`: `jsonPath -> { data, exists: true, path }`.
     Packages,
@@ -136,8 +137,6 @@ pub(super) enum ModuleItem {
     Nearest,
     /// Lazy `Set`: emitted `DEP0155` warning keys.
     EmittedWarnings,
-    /// Lazy `custom::HOST` `resolveImport` closure (for `findPackageJSON` / `#imports`).
-    ResolveImportFn,
     /// Int32 bitmask: `FLAG_PATCHED | FLAG_IS_PRELOADING | FLAG_CHANGED_ONCE`.
     Flags,
     /// Initial functions for `is_unchanged`.
@@ -868,12 +867,10 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         put_item(cx, data, item, val)?;
     }
 
-    let link_host = cx.new_builtin_closure(hooks_bridge::host_link, "link", 4, data.value());
     class::opened(
         cx,
         k,
         data.value(),
-        link_host.into(),
         module_ctor.into(),
         first_load,
         first_proto_require,
@@ -1114,7 +1111,7 @@ fn statics_3(t: &mut HostTable) {
 // ---- initial static objects ---------------------------------------------------------------------
 
 #[inline(never)]
-fn freeze_object<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>) -> JsResult<()> {
+pub(super) fn freeze_object<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>) -> JsResult<()> {
     if cx.set_own_integrity(obj, true)? {
         return Ok(());
     }
@@ -1135,7 +1132,7 @@ fn freeze_object<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>) -> JsResult<()> 
 }
 
 #[inline(never)]
-fn freeze_array<'s>(cx: &mut Cx<'s>, arr: Local<'s, JsArray>) -> JsResult<()> {
+pub(super) fn freeze_array<'s>(cx: &mut Cx<'s>, arr: Local<'s, JsArray>) -> JsResult<()> {
     cx.prevent_extensions(arr)?;
     cx.set_elements_integrity(arr, true);
     let non_writable = PropertyDescriptor {
@@ -1865,7 +1862,7 @@ fn register_hooks_steps<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     let data = Data::of(cx, &args)?;
-    hooks_bridge::register_hooks(cx, data, args.get(0))
+    hooks::register_hooks(cx, data, args.get(0))
 }
 
 fn run_main_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
@@ -2252,7 +2249,7 @@ fn is_unchanged<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<bool> {
     {
         return Ok(false);
     }
-    if hooks_bridge::has_resolve_hooks(cx, data)? || hooks_bridge::has_load_hooks(cx, data)? {
+    if hooks::has_resolve_hooks(cx, data) || hooks::has_load_hooks(cx, data) {
         return Ok(false);
     }
     Ok(true)
@@ -2365,6 +2362,19 @@ pub(crate) fn imported<'s>(
     load::imported(cx, data, name, filename, changed)
 }
 
+/// `import()` hook when `registerHooks` is active (called from `module/custom.rs::import_hook`).
+#[inline(never)]
+pub(crate) fn link_import<'s>(
+    cx: &mut Cx<'s>,
+    class: &Class<'s>,
+    referrer: &str,
+    specifier: &str,
+    attributes: &[(String, String)],
+) -> JsResult<crate::module::custom::LinkOutcome> {
+    let data = data_of_class(cx, class)?;
+    hooks::link_import(cx, data, referrer, specifier, attributes)
+}
+
 /// `import.meta.resolve(specifier)` when `registerHooks` has resolve hooks: `Ok(None)` for Rust.
 #[inline(never)]
 pub(crate) fn meta_resolve<'s>(
@@ -2374,7 +2384,7 @@ pub(crate) fn meta_resolve<'s>(
     specifier: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
     let data = data_of_class(cx, class)?;
-    hooks_bridge::meta_resolve(cx, data, referrer, specifier)
+    hooks::meta_resolve(cx, data, referrer, specifier)
 }
 
 /// Extension handlers called directly from `class.rs`'s `Module._extensions`.

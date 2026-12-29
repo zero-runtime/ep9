@@ -1,0 +1,51 @@
+reg-getter-order ERR TypeError ERR_INVALID_ARG_TYPE The "hooks.resolve" property must be of type function. Received type number (123)
+reg-getter-log get-resolve,get-load
+hook-shape true resolve,load 3 symbol false true false ModuleHooks 2 deregister 0 undefined undefined false 0
+dereg-null ERR TypeError undefined Cannot read properties of null (reading 'Symbol(kModuleHooksIdKey)')
+dereg-undef ERR TypeError undefined Cannot read properties of undefined (reading 'Symbol(kModuleHooksIdKey)')
+direct-ctor 1
+proxy-val 77 r:shortCircuit,r:url,r:format,r:importAttributes,l:shortCircuit,l:source,l:format,l:source,l:format,l:source,l:format,l:format,l:format,l:source
+proxy-throw-sc ERR RangeError undefined boom-sc
+proxy-throw-url ERR RangeError undefined boom-url
+proxy-bad-ctor ERR RangeError undefined boom-ctor
+merge-res 99 inner:42:yes:|outer-after:42:yes:
+catch-next 101
+multi-next function
+ret-undef-after ERR TypeError undefined Cannot destructure property 'url' of 'result' as it is undefined.
+ret-null-after ERR TypeError undefined Cannot destructure property 'url' of 'result' as it is null.
+ret-prim-no ERR TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+ret-prim-after ERR TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "resolve" hook but got undefined.
+load-frozen-buf ERR TypeError undefined Cannot assign to read only property 'source' of object '#<Object>'
+load-undef-after ERR TypeError undefined Cannot destructure property 'source' of 'result' as it is undefined.
+load-null-no ERR TypeError undefined Cannot read properties of null (reading 'shortCircuit')
+load-prim-after ERR TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got undefined.
+reentrant re:first late:second outer:first,inner:first,load-late:re:first,late:second,load-late:late:second
+bin-sources 11,12,13,14 3 fffd
+data-upper OK 21
+data-utf8 OK 22
+data-json OK {"v":23}
+data-plain ERR TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "load" hook but got null.
+data-bad-b64 ERR TypeError ERR_INVALID_URL Invalid URL
+data-plain-resonly ERR RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: text/plain for URL data:text/plain,hello2
+meta-bad-parent ERR TypeError ERR_INVALID_ARG_TYPE The "parentURL" argument must be of type string or an instance of URL. Received type number (123)
+meta-bad-conds ERR TypeError ERR_INVALID_ARG_VALUE The argument 'conditions' expected an array. Received 'not-array'
+meta-custom-err ERR RangeError undefined meta-boom
+monkey-patch 41,55 3 0
+vm-hook 123
+cond-iter mine imp
+boxed-esc 314
+patched-isabs true,true,true,true
+utf16-eq file:///recovered-utf16 9
+dereg-builtin true true true false
+boxed-builtin 2 function function
+getter-dereg v:getter-dereg 1
+cjs-load-null ERR TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received null
+cjs-load-obj ERR TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+cjs-load-boxed-file ERR TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of URL. Received an instance of String
+cjs-load-url-inst OK 55
+cjs-load-num ERR RangeError undefined spy-stop
+cjs-load-num-arg number:123
+attr-desc-throw ERR RangeError undefined second-desc-boom
+attr-desc-log get:type
+cond-order mine spec true
+worker-hook from-worker

@@ -14,8 +14,8 @@
 //!    FOLDERS      the name of a folder ─► the list `module.paths` of a file in it, which no program sees
 //!    LIKE         2 module objects that no program sees, one of `require` and one of `import`: the next one
 //!                 is made from it
-//!    MODULE_DATA  the `ModuleData` record of `node/module/`, then the `link` hook host function, then the
-//!                 class `Module`, its first `_load`, `require`, `_resolveFilename` and their keys
+//!    MODULE_DATA  the `ModuleData` record of `node/module/`, then the class `Module`, its first
+//!                 `_load`, `require`, `_resolveFilename` and their keys
 //! ```
 //!
 //! A program that changes no step of `require` pays for these objects and for 2 questions at a
@@ -54,8 +54,7 @@ const PARENTS: usize = KEYS + SYMBOLS.len();
 const FOLDERS: usize = PARENTS + 1;
 const LIKE: usize = FOLDERS + 1;
 const MODULE_DATA: usize = LIKE + 2;
-const LINK_HOST: usize = MODULE_DATA + 1;
-const MODULE_CTOR: usize = LINK_HOST + 1;
+const MODULE_CTOR: usize = MODULE_DATA + 1;
 const FIRST_LOAD: usize = MODULE_CTOR + 1;
 const FIRST_REQUIRE: usize = FIRST_LOAD + 1;
 const FIRST_RESOLVE: usize = FIRST_REQUIRE + 1;
@@ -104,11 +103,9 @@ const SYMBOLS: [&str; 5] = [
     "kIsExecuting",
 ];
 
-/// A hook that `module/custom.rs` or `module/meta.rs` calls on the open class.
+/// A hook that `module/meta.rs` calls on the open class.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Hook {
-    /// `import()` with hooks: runs them for the graph.
-    Link,
     /// `import.meta.resolve(specifier)`, or `None` for the way in Rust.
     MetaResolve,
 }
@@ -161,13 +158,6 @@ impl<'s> Class<'s> {
             Some(key) => Ok(key),
             // (The list of a program that wrote to `K`.)
             None => Ok(cx.key(ATOM_NAMES.get(i).copied().unwrap_or_default())),
-        }
-    }
-
-    pub(crate) fn hook(&self, cx: &mut Cx<'s>, hook: Hook) -> JsResult<Local<'s>> {
-        match hook {
-            Hook::Link => self.at(cx, LINK_HOST),
-            Hook::MetaResolve => Ok(Local::undefined()),
         }
     }
 
@@ -667,14 +657,13 @@ pub(crate) fn open<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Clas
     of(cx, k)
 }
 
-/// The class is open: `node/module/` registers its record, link host function, constructor and
-/// first functions for fast-path checks.
+/// The class is open: `node/module/` registers its record, constructor and first functions for
+/// fast-path checks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn opened<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     module_data: Local<'s>,
-    link_host: Local<'s>,
     module_ctor: Local<'s>,
     first_load: Local<'s>,
     first_require: Local<'s>,
@@ -683,7 +672,6 @@ pub(crate) fn opened<'s>(
     let class = of(cx, k)?;
     for (slot, val) in [
         (MODULE_DATA, module_data),
-        (LINK_HOST, link_host),
         (MODULE_CTOR, module_ctor),
         (FIRST_LOAD, first_load),
         (FIRST_REQUIRE, first_require),
@@ -715,7 +703,6 @@ pub(crate) fn ask<'s>(
             let spec = args.get(1).copied().unwrap_or(Local::undefined());
             node::module::meta_resolve(cx, class, referrer, spec)
         }
-        Hook::Link => Ok(None),
     }
 }
 

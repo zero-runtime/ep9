@@ -69,44 +69,12 @@ fn kept_set<'s>(
 
 fn resolve_import_call<'s>(
     cx: &mut Cx<'s>,
-    data: Data<'s>,
     specifier: &str,
     parent_url: &str,
-    conditions: Option<Local<'s>>,
+    conditions: Option<Vec<String>>,
 ) -> JsResult<Local<'s>> {
-    let f = if let Some(existing) = data.item(cx, ModuleItem::ResolveImportFn).as_object() {
-        existing.into()
-    } else {
-        let host = custom::HOST
-            .iter()
-            .find(|(name, _, _)| *name == "resolveImport")
-            .map(|(_, len, f)| (*len, *f));
-        let Some((len, func)) = host else {
-            return Err(cx.throw_type_error("ep9_rt: resolveImport not found"));
-        };
-        let k = k_of(cx, data)?;
-        let closure: Local<'s> = cx.new_builtin_closure(func, "resolveImport", len, k).into();
-        data.put(cx, ModuleItem::ResolveImportFn, closure)?;
-        closure
-    };
-    let spec_js = js_str(cx, specifier)?;
-    let parent_js = js_str(cx, parent_url)?;
-    let res = if let Some(conds) = conditions {
-        call_js(
-            cx,
-            f,
-            Local::undefined(),
-            &[spec_js.into(), parent_js.into(), conds],
-        )?
-    } else {
-        call_js(
-            cx,
-            f,
-            Local::undefined(),
-            &[spec_js.into(), parent_js.into()],
-        )?
-    };
-    super::get_idx(cx, res, 0)
+    let (url, _, _) = custom::resolve_import(cx, specifier, Some(parent_url), conditions)?;
+    Ok(js_str(cx, &url)?.into())
 }
 
 // ---- URL helpers via `node:url` -----------------------------------------------------------------
@@ -530,7 +498,7 @@ fn find_package_json_steps<'s>(
     }
 
     let parent_str = rust_str(cx, parent_url)?;
-    let resolved_target = match resolve_import_call(cx, data, &specifier, &parent_str, None) {
+    let resolved_target = match resolve_import_call(cx, &specifier, &parent_str, None) {
         Ok(v) => v,
         Err(t) => {
             let e = cx.catch_exception(t)?;
@@ -1008,16 +976,14 @@ fn conditions_has<'s>(cx: &mut Cx<'s>, conditions: Local<'s>, key: &str) -> JsRe
     Ok(cx.to_boolean(out))
 }
 
-fn conditions_to_array<'s>(cx: &mut Cx<'s>, conditions: Local<'s>) -> JsResult<Local<'s>> {
+fn conditions_to_vec<'s>(cx: &mut Cx<'s>, conditions: Local<'s>) -> JsResult<Vec<String>> {
     let mut iter = cx.get_iterator(conditions)?;
-    let out = cx.new_array();
-    let mut idx = 0u64;
+    let mut out: Vec<String> = Vec::new();
     while let Some(v) = cx.iterator_step_value(&mut iter)? {
         cx.poll_interrupt()?;
-        cx.create_data_property_index_or_throw(out, idx, v)?;
-        idx += 1;
+        out.push(rust_str(cx, v)?);
     }
-    Ok(out.into())
+    Ok(out)
 }
 
 /// Expands `*` in `template` to `subpath` (either all occurrences or only the first), checking
@@ -1106,9 +1072,9 @@ fn resolve_package_target_string<'s>(
                 concat2(target, subpath)
             };
             let base_str = rust_str(cx, pjson_url.into())?;
-            let cond_arr = conditions_to_array(cx, conditions)?;
+            let cond_vec = conditions_to_vec(cx, conditions)?;
             let resolved_url_str =
-                resolve_import_call(cx, data, &export_target, &base_str, Some(cond_arr))?;
+                resolve_import_call(cx, &export_target, &base_str, Some(cond_vec))?;
             return new_url(cx, data, resolved_url_str, None).map(Into::into);
         }
         return Err(throw_invalid_package_target(
