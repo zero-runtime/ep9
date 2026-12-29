@@ -1,0 +1,19 @@
+duplex-proxy-order objectMode,readableObjectMode,highWaterMark,readableHighWaterMark,emitClose,autoDestroy,defaultEncoding,encoding,objectMode,writableObjectMode,highWaterMark,writableHighWaterMark,decodeStrings,emitClose,autoDestroy,defaultEncoding,allowHalfOpen,readable,writable,read,read,write,write,writev,writev,destroy,destroy,final,final,construct,signal,captureRejections
+transform0-order get:highWaterMark,get:readableHighWaterMark,ownKeys,get:readableHighWaterMark,get:writableHighWaterMark,get:transform,get:flush,get:writableHighWaterMark 0 32
+dest-proxy-get false obj.get:_readableState,obj.get:_writableState,obj.get:_readableState,r.get,obj.get:_writableState,w.get
+dest-proxy-set obj.get:_readableState,obj.get:_writableState,obj.get:_readableState,r.set:true,obj.get:_writableState,w.set:true
+replaced-states 2 2
+replaced-ctors 3 2 1 3
+replaced-on prefinish
+obj-proto-opt false 123
+hooks-pt AB! tf:ab,push:AB,flush,push:!,push:null
+hooks-nt true
+hooks-wr w:z,r
+hooks-destroy d-err
+hooks-td ok 0 2
+pt-proto-on-after-duplex prefinish
+replaced-stream-proto prefinish
+temp-buf-replace 0 first,second
+masked-stream-call 1
+self-replacing-kcb 1 true
+replaced-final-call body,trailer,flush

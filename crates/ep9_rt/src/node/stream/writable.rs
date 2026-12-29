@@ -15,24 +15,28 @@ use ep9_vm::{
 
 use super::data::{
     K_AUTO_DESTROY, K_CLOSE_EMITTED, K_CLOSED, K_CONSTRUCTED, K_DESTROYED, K_ERROR_EMITTED,
-    K_ERRORED, K_OBJECT_MODE, SITE_DESTROY, SITE_PROTOTYPE, SITE_READABLE_STATE,
-    SITE_UNDER_CONSTRUCT, SITE_UNDER_FINAL, SITE_UNDER_WRITE, SITE_UNDER_WRITEV,
-    SITE_WRITABLE_STATE, StreamData, StreamItem, W_AFTER_WRITE_PENDING, W_AFTER_WRITE_TICK_INFO,
-    W_ALL_BUFFERS, W_ALL_NOOP, W_BUFFER_PROCESSING, W_BUFFERED, W_CORKED, W_DECODE_STRINGS,
-    W_DEFAULT_UTF8_ENCODING, W_ENDED, W_ENDING, W_EXPECT_WRITE_CB, W_FAST, W_FAST_MASK,
-    W_FAST_READY, W_FINAL_CALLED, W_FINISHED, W_HAS_WRITABLE, W_NEED_DRAIN, W_ON_FINISHED,
-    W_PREFINISHED, W_SYNC, W_WRITABLE, W_WRITE_CB, W_WRITING, add_i32, add_vals, array_push,
-    buffer_from, buffer_is_encoding, call_method, emit, invoke_key, invoke_name, is_abv,
-    is_buffer_instance, is_str_eq, is_zero, make_code_error, make_literal, new_abort_error,
-    new_this, next_tick, num_key, read_key, read_name, read_site_cold, read_site_or,
-    set_state_bits, state_bits, stream_old_members, sub_vals, throw_arg_type, throw_code_error,
-    truthy_key, truthy_name, u8_to_buffer, write_key,
+    K_ERRORED, K_OBJECT_MODE, R_END_EMITTED, SITE_PROTOTYPE, SITE_READABLE_STATE, SITE_UNDER_WRITE,
+    SITE_UNDER_WRITEV, SITE_WRITABLE_STATE, StreamData, StreamItem, W_AFTER_WRITE_PENDING,
+    W_AFTER_WRITE_TICK_INFO, W_ALL_BUFFERS, W_ALL_NOOP, W_BUFFER_PROCESSING, W_BUFFERED, W_CORKED,
+    W_DECODE_STRINGS, W_DEFAULT_UTF8_ENCODING, W_ENDED, W_ENDING, W_EXPECT_WRITE_CB, W_FAST,
+    W_FAST_MASK, W_FAST_READY, W_FINAL_CALLED, W_FINISHED, W_HAS_WRITABLE, W_NEED_DRAIN,
+    W_ON_FINISHED, W_PREFINISHED, W_SYNC, W_WRITABLE, W_WRITE_CB, W_WRITING, add_i32, add_vals,
+    anon_method, array_push, buffer_from, buffer_is_encoding, call_method, closure_state, emit,
+    invoke_key, invoke_name, is_abv, is_buffer_instance, is_str_eq, is_zero, make_code_error,
+    make_literal, new_abort_error, new_this, next_tick, num_key, old_method, read_destroy,
+    read_key, read_name, read_rstate, read_site_cold, read_site_or, read_under_construct,
+    read_under_final, read_wstate, set_state_bits, shared_fn, slot, state_bits, stream_old_members,
+    sub_vals, throw_arg_type, throw_code_error, truthy_key, truthy_name, u8_to_buffer, write_key,
 };
-use super::destroy::{construct_stream, error_or_destroy, stream_destroy_steps};
+use super::destroy::{
+    call_destroy_noargs, construct_stream, error_or_destroy, stream_destroy_steps,
+};
+use super::duplex;
 use super::eos;
 use super::state::{
-    WF_AFTER_TICK_VAL, WF_BUFFERED_VAL, WF_CORKED, WF_HWM, WF_LENGTH, WF_ONWRITE, WF_PENDINGCB,
-    WF_WRITECB_VAL, WF_WRITELEN, WState, attach_accessor, create_writable_state, inherit_fn,
+    RState, WF_AFTER_TICK_VAL, WF_BUFFERED_VAL, WF_CORKED, WF_HWM, WF_LENGTH, WF_ONWRITE,
+    WF_PENDINGCB, WF_WRITECB_VAL, WF_WRITELEN, WState, attach_closure_accessor,
+    attach_short_accessor, create_writable_state, inherit_fn,
 };
 use super::utils::add_abort_signal;
 use crate::flow::{self, Flow, FlowState, Got, Next};
@@ -48,31 +52,14 @@ fn writable_class(t: &mut HostTable) {
     t.file(FILE);
     t.function_class("Writable", 1, writable_ctor);
     let all = PropAttrs::ALL;
-    t.method("pipe", 0, w_pipe)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("write", 3, w_write)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("cork", 0, w_cork)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("uncork", 0, w_uncork)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("setDefaultEncoding", 1, w_set_default_encoding)
-        .attrs(all)
-        .constructs();
-    t.method("_write", 3, w_under_write)
-        .named("")
-        .attrs(all)
-        .constructs();
+    anon_method(t, "pipe", 0, w_pipe);
+    anon_method(t, "write", 3, w_write);
+    anon_method(t, "cork", 0, w_cork);
+    anon_method(t, "uncork", 0, w_uncork);
+    old_method(t, "setDefaultEncoding", 1, w_set_default_encoding);
+    anon_method(t, "_write", 3, w_under_write);
     t.item("_writev", StreamItem::NullSlot as u32).attrs(all);
-    t.method("end", 3, w_end).named("").attrs(all).constructs();
+    anon_method(t, "end", 3, w_end);
 
     t.on_class();
     t.item("WritableState", StreamItem::WritableStateClass as u32)
@@ -174,14 +161,6 @@ fn writable_proto_pair_getters(t: &mut HostTable) {
     t.getter("destroyed", get_w_destroyed)
         .named("get")
         .short_getter_gc::<WProtoBit<K_DESTROYED, K_DESTROYED>>();
-    t.getter("writable", get_w_writable).named("get");
-}
-
-#[cold]
-fn writable_proto_pair_setters(t: &mut HostTable) {
-    t.file(FILE);
-    t.method("destroyed", 1, set_w_destroyed).named("set");
-    t.method("writable", 1, set_w_writable).named("set");
 }
 
 #[cold]
@@ -263,16 +242,14 @@ pub(super) fn make_writable<'s>(
     };
     cx.define_host_members(proto_obj, writable_proto_closed, d.value())?;
     let parts_get = cx.new_object();
-    let parts_set = cx.new_object();
     cx.define_host_members(parts_get, writable_proto_pair_getters, d.value())?;
-    cx.define_host_members(parts_set, writable_proto_pair_setters, d.value())?;
-    attach_accessor(cx, proto_obj, parts_get, parts_set, "destroyed")?;
-    attach_accessor(cx, proto_obj, parts_get, parts_set, "writable")?;
+    attach_short_accessor(cx, proto_obj, parts_get, d, "destroyed", set_w_destroyed)?;
+    attach_closure_accessor(cx, proto_obj, d, "writable", get_w_writable, set_w_writable)?;
     cx.define_host_members(proto_obj, writable_proto_rest_getters, d.value())?;
     cx.define_host_members(proto_obj, writable_proto_tail, d.value())?;
 
     let write_fn = cx.get(proto_obj, "write")?;
-    d.put(cx, StreamItem::WritableClass, class)?;
+    d.put(cx, StreamItem::WritableClass, class.into())?;
     d.put(cx, StreamItem::WritableProto, proto)?;
     d.put(cx, StreamItem::WritableWriteFn, write_fn)?;
     Ok(())
@@ -368,13 +345,7 @@ fn writable_ctor<'s>(
     let stream_ctor = d.item(cx, StreamItem::StreamClass);
     cx.call(stream_ctor, target_this, &[options])?;
 
-    let under_construct = read_site_cold(
-        cx,
-        d,
-        &SITE_UNDER_CONSTRUCT,
-        target_this,
-        StreamItem::KeyUnderConstruct,
-    )?;
+    let under_construct = read_under_construct(cx, d, target_this)?;
     if !under_construct.is_undefined_or_null() {
         let state = cx.new_record(&[d.value(), target_this]);
         let cb: Local<'s> = cx
@@ -396,18 +367,11 @@ fn writable_on_constructed_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(s, 0).unwrap_or(Local::undefined()))?;
-    let stream = cx.dense_element(s, 1).unwrap_or(Local::undefined());
-    let ws = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        stream,
-        StreamItem::KeyWritableState,
-    )?;
+    let stream = slot(cx, s, 1);
+    let ws = read_wstate(cx, d, stream)?;
     invoke_key(
         cx,
         d,
@@ -442,13 +406,7 @@ fn writable_has_instance<'s>(
     } else if !cx.to_boolean(instance) {
         instance
     } else {
-        let ws = read_site_cold(
-            cx,
-            d,
-            &SITE_WRITABLE_STATE,
-            instance,
-            StreamItem::KeyWritableState,
-        )?;
+        let ws = read_wstate(cx, d, instance)?;
         let ws_class = d.item(cx, StreamItem::WritableStateClass);
         Local::boolean(cx.instance_of(ws, ws_class)?)
     };
@@ -591,7 +549,10 @@ fn internal_write<'s>(
 
         if chunk.is_string() {
             let buf_str = d.item(cx, StreamItem::KeyBufferStr);
-            if encoding.is_same_bits(&buf_str) || is_str_eq(cx, encoding, "buffer")? {
+            let utf8_str = d.item(cx, StreamItem::KeyUtf8);
+            if encoding.is_same_bits(&buf_str)
+                || (!encoding.is_same_bits(&utf8_str) && is_str_eq(cx, encoding, "buffer")?)
+            {
                 return Err(buffer::check::unknown_encoding(cx, encoding));
             }
             if js_ran {
@@ -773,13 +734,17 @@ fn write_or_buffer<'s>(
         ws.set_bits(cx, d, bits)?;
         let onwrite = ws.get(cx, d, WF_ONWRITE, StreamItem::KeyOnwrite)?;
         let f = read_site_or(cx, d, &SITE_UNDER_WRITE, stream, StreamItem::KeyUnderWrite)?;
-        call_method(
-            cx,
-            f,
-            stream,
-            "stream._write",
-            &[req.chunk, req.encoding, onwrite],
-        )?;
+        if cx.runs_host(f, duplex::t_under_write) {
+            duplex::t_write_steps(cx, d, stream, req.chunk, req.encoding, onwrite)?;
+        } else {
+            call_method(
+                cx,
+                f,
+                stream,
+                "stream._write",
+                &[req.chunk, req.encoding, onwrite],
+            )?;
+        }
 
         // Re-open state: user `_write` may have called `onwrite` synchronously or mutated shape.
         ws = WState::open(cx, d, ws.obj);
@@ -816,7 +781,7 @@ fn write_or_buffer<'s>(
 }
 
 #[inline(always)]
-fn lt_vals<'s>(cx: &mut Cx<'s>, a: Local<'s>, b: Local<'s>) -> JsResult<bool> {
+pub(super) fn lt_vals<'s>(cx: &mut Cx<'s>, a: Local<'s>, b: Local<'s>) -> JsResult<bool> {
     if let (Some(x), Some(y)) = (a.as_number(), b.as_number()) {
         return Ok(x < y);
     }
@@ -933,17 +898,16 @@ pub(super) fn make_onwrite_cb<'s>(
     cx.new_builtin_closure(onwrite_cb, "", 1, pair).into()
 }
 
-fn onwrite_cb<'s>(
+pub(super) fn onwrite_cb<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(pair) = cx.closure_data(args.callee()).as_array() else {
+    let Some((pair, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(pair, 0).unwrap_or(Local::undefined()))?;
-    let stream = cx.dense_element(pair, 1).unwrap_or(Local::undefined());
+    let stream = slot(cx, pair, 1);
     onwrite(cx, d, stream, args.get(0))?;
     Ok(Local::undefined())
 }
@@ -980,7 +944,7 @@ fn onwrite_error<'s>(
 }
 
 /// `onwrite(stream, er)` (writable.js:3399-3490).
-fn onwrite<'s>(
+pub(super) fn onwrite<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
     stream: Local<'s>,
@@ -1045,7 +1009,14 @@ fn onwrite<'s>(
 
             if is_nop {
                 if (bits & W_AFTER_WRITE_PENDING) == 0 && need_tick {
-                    let f = d.item(cx, StreamItem::AfterWriteFn);
+                    let f = shared_fn(
+                        cx,
+                        d,
+                        StreamItem::AfterWriteFn,
+                        "afterWrite",
+                        4,
+                        host_after_write,
+                    )?;
                     next_tick(cx, d, f, &[stream, state, Local::int32(1), cb])?;
                     bits = ws.bits(cx, d)? | W_AFTER_WRITE_PENDING;
                     ws.set_bits(cx, d, bits)?;
@@ -1114,7 +1085,14 @@ fn onwrite_failed<'s>(
         write_key(cx, d, r_state, StreamItem::KeyErrored, er)?;
     }
     if sync {
-        let f = d.item(cx, StreamItem::OnwriteErrorFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::OnwriteErrorFn,
+            "onwriteError",
+            4,
+            host_onwrite_error,
+        )?;
         next_tick(cx, d, f, &[stream, ws.obj, er, cb])
     } else {
         onwrite_error(cx, d, stream, ws.obj, er, cb)
@@ -1142,7 +1120,14 @@ fn schedule_after_write_tick<'s>(
         StreamItem::KAfterWriteTickInfoVal,
         info.into(),
     )?;
-    let f = d.item(cx, StreamItem::AfterWriteTickFn);
+    let f = shared_fn(
+        cx,
+        d,
+        StreamItem::AfterWriteTickFn,
+        "afterWriteTick",
+        1,
+        host_after_write_tick,
+    )?;
     next_tick(cx, d, f, &[info.into()])?;
     ws = WState::open(cx, d, ws.obj);
     let next_bits = ws.bits(cx, d)? | W_AFTER_WRITE_PENDING | W_AFTER_WRITE_TICK_INFO;
@@ -1348,7 +1333,14 @@ fn after_fast_write<'s>(
             &[Local::int32(1), cb, stream, state, file],
         )?;
         write_key(cx, d, file, StreamItem::KeyTick, next_tick_obj.into())?;
-        let f = d.item(cx, StreamItem::AfterFastTickFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::AfterFastTickFn,
+            "afterFastTick",
+            1,
+            host_after_fast_tick,
+        )?;
         next_tick(cx, d, f, &[next_tick_obj.into()])?;
     }
     Ok(())
@@ -1369,7 +1361,14 @@ pub(super) fn host_after_fast_tick<'s>(
     write_key(cx, d, file, StreamItem::KeyTick, Local::undefined())?;
 
     if (state_bits(cx, d, state)? & (W_AFTER_WRITE_PENDING | W_NEED_DRAIN)) != 0 {
-        let f = d.item(cx, StreamItem::AfterWriteTickFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::AfterWriteTickFn,
+            "afterWriteTick",
+            1,
+            host_after_write_tick,
+        )?;
         return cx.call(f, Local::undefined(), &[tick]);
     }
     let raw_count = read_key(cx, d, tick, StreamItem::KeyCount)?;
@@ -1399,7 +1398,7 @@ pub(super) fn make_fast_writes<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResu
     let k_fast_ready = Local::int32(W_FAST_READY as i32);
     cx.create_data_property_or_throw(o, "kFastMask", k_fast_mask)?;
     cx.create_data_property_or_throw(o, "kFastReady", k_fast_ready)?;
-    d.put(cx, StreamItem::FastWritesObj, o)?;
+    d.put(cx, StreamItem::FastWritesObj, o.into())?;
     Ok(o.into())
 }
 
@@ -1425,13 +1424,7 @@ fn fast_writes_set<'s>(
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
     let (stream, write_fn) = (args.get(0), args.get(1));
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        stream,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, stream)?;
     if write_fn.is_undefined() {
         let bits = state_bits(cx, d, state)? & !W_FAST;
         set_state_bits(cx, d, state, bits)?;
@@ -1761,15 +1754,11 @@ fn writev_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(s, 0).unwrap_or(Local::undefined()))?;
-    let buffered = cx.dense_element(s, 1).unwrap_or(Local::undefined());
-    let start = cx
-        .dense_element(s, 2)
-        .and_then(|v| v.as_number())
-        .unwrap_or(0.0) as u64;
+    let buffered = slot(cx, s, 1);
+    let start = slot(cx, s, 2).as_number().unwrap_or(0.0) as u64;
     let err = args.get(0);
     let mut n = start;
     loop {
@@ -1805,10 +1794,11 @@ const NEED_FINISH_MASK: u32 = W_ENDING
     | W_BUFFERED;
 
 fn need_finish<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, state: Local<'s>) -> JsResult<bool> {
-    if (state_bits(cx, d, state)? & NEED_FINISH_MASK) != (W_ENDING | K_CONSTRUCTED) {
+    let ws = WState::open(cx, d, state);
+    if (ws.bits(cx, d)? & NEED_FINISH_MASK) != (W_ENDING | K_CONSTRUCTED) {
         return Ok(false);
     }
-    let len = read_key(cx, d, state, StreamItem::KeyLength)?;
+    let len = ws.get(cx, d, WF_LENGTH, StreamItem::KeyLength)?;
     Ok(is_zero(len))
 }
 
@@ -1819,7 +1809,8 @@ fn on_finish_steps<'s>(
     state: Local<'s>,
     err: Local<'s>,
 ) -> JsResult<()> {
-    let bits = state_bits(cx, d, state)?;
+    let ws = WState::open(cx, d, state);
+    let bits = ws.bits(cx, d)?;
     if (bits & W_PREFINISHED) != 0 {
         let e = if err.is_undefined_or_null() {
             make_code_error(cx, Code::MultipleCallback, None)?
@@ -1828,22 +1819,24 @@ fn on_finish_steps<'s>(
         };
         return error_or_destroy(cx, d, stream, e, false);
     }
-    let p = read_key(cx, d, state, StreamItem::KeyPendingcb)?;
+    let p = ws.get(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb)?;
     let np = add_i32(cx, p, -1)?;
-    write_key(cx, d, state, StreamItem::KeyPendingcb, np)?;
+    ws.set(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb, np)?;
     if cx.to_boolean(err) {
         call_finished_callbacks(cx, d, state, err)?;
         let sync = (state_bits(cx, d, state)? & W_SYNC) != 0;
         error_or_destroy(cx, d, stream, err, sync)?;
     } else if need_finish(cx, d, state)? {
-        let next = state_bits(cx, d, state)? | W_PREFINISHED;
-        set_state_bits(cx, d, state, next)?;
+        let ws = WState::open(cx, d, state);
+        let next = ws.bits(cx, d)? | W_PREFINISHED;
+        ws.set_bits(cx, d, next)?;
         let pre = d.item(cx, StreamItem::KeyPrefinish);
         emit(cx, d, stream, &[pre])?;
-        let p2 = read_key(cx, d, state, StreamItem::KeyPendingcb)?;
+        let ws = WState::open(cx, d, state);
+        let p2 = ws.get(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb)?;
         let np2 = add_i32(cx, p2, 1)?;
-        write_key(cx, d, state, StreamItem::KeyPendingcb, np2)?;
-        let f = d.item(cx, StreamItem::FinishFn);
+        ws.set(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb, np2)?;
+        let f = shared_fn(cx, d, StreamItem::FinishFn, "finish", 2, host_finish)?;
         next_tick(cx, d, f, &[stream, state])?;
     }
     Ok(())
@@ -1855,13 +1848,10 @@ fn final_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(s, 0).unwrap_or(Local::undefined()))?;
-    let stream = cx.dense_element(s, 1).unwrap_or(Local::undefined());
-    let state = cx.dense_element(s, 2).unwrap_or(Local::undefined());
-    on_finish_steps(cx, d, stream, state, args.get(0))?;
+    on_finish_steps(cx, d, slot(cx, s, 1), slot(cx, s, 2), args.get(0))?;
     Ok(Local::undefined())
 }
 
@@ -1875,22 +1865,43 @@ fn prefinish<'s>(
     if (bits & (W_PREFINISHED | W_FINAL_CALLED)) != 0 {
         return Ok(());
     }
-    let under_final = read_site_cold(cx, d, &SITE_UNDER_FINAL, stream, StreamItem::KeyUnderFinal)?;
-    let bits = state_bits(cx, d, state)?;
+    let under_final = read_under_final(cx, d, stream)?;
+    let ws = WState::open(cx, d, state);
+    let bits = ws.bits(cx, d)?;
     if under_final.is_callable() && (bits & K_DESTROYED) == 0 {
-        set_state_bits(cx, d, state, bits | W_FINAL_CALLED | W_SYNC)?;
-        let p = read_key(cx, d, state, StreamItem::KeyPendingcb)?;
+        ws.set_bits(cx, d, bits | W_FINAL_CALLED | W_SYNC)?;
+        let p = ws.get(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb)?;
         let np = add_i32(cx, p, 1)?;
-        write_key(cx, d, state, StreamItem::KeyPendingcb, np)?;
-        let cb_state = cx.new_record(&[d.value(), stream, state]);
-        let cb: Local<'s> = cx.new_builtin_closure(final_cb, "", 1, cb_state).into();
-        let call_res = (|| {
-            let f = read_site_cold(cx, d, &SITE_UNDER_FINAL, stream, StreamItem::KeyUnderFinal)?;
-            call_method(cx, f, stream, "stream._final", &[cb])
-        })();
-        if let Err(t) = call_res {
-            let err = cx.catch_exception(t)?;
-            on_finish_steps(cx, d, stream, state, err)?;
+        ws.set(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb, np)?;
+        let k_final = d.key_here(cx, StreamItem::KeyUnderFinal)?;
+        let k_flush = d.key_here(cx, StreamItem::KeyUnderFlush)?;
+        if cx.runs_host(under_final, duplex::t_final)
+            && cx
+                .kept_prop(stream, k_final)
+                .is_some_and(|f| f.is_same_bits(&under_final))
+            && cx
+                .kept_prop(stream, k_flush)
+                .is_some_and(|f| !f.is_callable())
+        {
+            let res = (|| {
+                duplex::call_push(cx, d, stream, Local::null())?;
+                on_finish_steps(cx, d, stream, state, Local::undefined())
+            })();
+            if let Err(t) = res {
+                let err = cx.catch_exception(t)?;
+                on_finish_steps(cx, d, stream, state, err)?;
+            }
+        } else {
+            let cb_state = cx.new_record(&[d.value(), stream, state]);
+            let cb: Local<'s> = cx.new_builtin_closure(final_cb, "", 1, cb_state).into();
+            let call_res = (|| {
+                let f = read_under_final(cx, d, stream)?;
+                call_method(cx, f, stream, "stream._final", &[cb])
+            })();
+            if let Err(t) = call_res {
+                let err = cx.catch_exception(t)?;
+                on_finish_steps(cx, d, stream, state, err)?;
+            }
         }
         let after = state_bits(cx, d, state)? & !W_SYNC;
         set_state_bits(cx, d, state, after)?;
@@ -1912,16 +1923,25 @@ pub(super) fn finish_maybe<'s>(
 ) -> JsResult<()> {
     if need_finish(cx, d, state)? {
         prefinish(cx, d, stream, state)?;
-        let p = read_key(cx, d, state, StreamItem::KeyPendingcb)?;
+        let ws = WState::open(cx, d, state);
+        let p = ws.get(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb)?;
         if is_zero(p) {
             if sync {
                 let np = add_i32(cx, p, 1)?;
-                write_key(cx, d, state, StreamItem::KeyPendingcb, np)?;
-                let f = d.item(cx, StreamItem::FinishMaybeNtFn);
+                ws.set(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb, np)?;
+                let f = shared_fn(
+                    cx,
+                    d,
+                    StreamItem::FinishMaybeNtFn,
+                    "finishMaybeNT",
+                    2,
+                    host_finish_maybe_nt,
+                )?;
                 next_tick(cx, d, f, &[stream, state])?;
             } else if need_finish(cx, d, state)? {
+                let ws = WState::open(cx, d, state);
                 let np = add_i32(cx, p, 1)?;
-                write_key(cx, d, state, StreamItem::KeyPendingcb, np)?;
+                ws.set(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb, np)?;
                 finish(cx, d, stream, state)?;
             }
         }
@@ -1964,11 +1984,12 @@ fn finish<'s>(
     stream: Local<'s>,
     state: Local<'s>,
 ) -> JsResult<()> {
-    let p = read_key(cx, d, state, StreamItem::KeyPendingcb)?;
+    let ws = WState::open(cx, d, state);
+    let p = ws.get(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb)?;
     let np = add_i32(cx, p, -1)?;
-    write_key(cx, d, state, StreamItem::KeyPendingcb, np)?;
-    let bits = state_bits(cx, d, state)? | W_FINISHED;
-    set_state_bits(cx, d, state, bits)?;
+    ws.set(cx, d, WF_PENDINGCB, StreamItem::KeyPendingcb, np)?;
+    let bits = ws.bits(cx, d)? | W_FINISHED;
+    ws.set_bits(cx, d, bits)?;
 
     call_finished_callbacks(cx, d, state, Local::null())?;
 
@@ -1976,23 +1997,30 @@ fn finish<'s>(
     emit(cx, d, stream, &[fin])?;
 
     if (state_bits(cx, d, state)? & K_AUTO_DESTROY) != 0 {
-        let r_state = read_site_cold(
-            cx,
-            d,
-            &SITE_READABLE_STATE,
-            stream,
-            StreamItem::KeyReadableState,
-        )?;
+        let r_state = read_rstate(cx, d, stream)?;
         let auto_destroy = if !cx.to_boolean(r_state) {
             true
+        } else if let Some(rb) = RState::exact_bits(cx, d, r_state) {
+            if (rb & K_AUTO_DESTROY) == 0 {
+                false
+            } else if (rb & R_END_EMITTED) != 0 {
+                true
+            } else {
+                let readable_key = d.key_here(cx, StreamItem::KeyReadable)?;
+                match cx.stored_prop(r_state, readable_key) {
+                    Some(rv) => rv.as_bool() == Some(false),
+                    None => {
+                        read_key(cx, d, r_state, StreamItem::KeyReadable)?.as_bool() == Some(false)
+                    }
+                }
+            }
         } else {
             truthy_key(cx, d, r_state, StreamItem::KeyAutoDestroy)?
                 && (truthy_key(cx, d, r_state, StreamItem::KeyEndEmitted)?
                     || read_key(cx, d, r_state, StreamItem::KeyReadable)?.as_bool() == Some(false))
         };
         if auto_destroy {
-            let f = read_site_cold(cx, d, &SITE_DESTROY, stream, StreamItem::KeyDestroy)?;
-            call_method(cx, f, stream, "stream.destroy", &[])?;
+            call_destroy_noargs(cx, d, stream)?;
         }
     }
     Ok(())
@@ -2040,8 +2068,8 @@ stream_old_members! {
     w_set_default_encoding = w_set_default_encoding_body;
     w_under_write = w_under_write_body;
     w_end = w_end_body;
-    w_destroy = w_destroy_body;
-    w_under_destroy = w_under_destroy_body;
+    pub(super) w_destroy = w_destroy_body;
+    pub(super) w_under_destroy = w_under_destroy_body;
     w_rejection = w_rejection_body;
 }
 
@@ -2062,13 +2090,7 @@ fn w_cork_body<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     let bits = state_bits(cx, d, state)? | W_CORKED;
     set_state_bits(cx, d, state, bits)?;
     let corked = read_key(cx, d, state, StreamItem::KeyCorked)?;
@@ -2083,13 +2105,7 @@ fn w_uncork_body<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     let corked = read_key(cx, d, state, StreamItem::KeyCorked)?;
     if cx.to_boolean(corked) {
         let next = add_i32(cx, corked, -1)?;
@@ -2118,13 +2134,7 @@ fn w_set_default_encoding_body<'s>(
     if !buffer_is_encoding(cx, d, encoding)? {
         return Err(buffer::check::unknown_encoding(cx, encoding));
     }
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     write_key(cx, d, state, StreamItem::KeyDefaultEncoding, encoding)?;
     Ok(this)
 }
@@ -2160,13 +2170,7 @@ fn w_end_body<'s>(
     this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     let mut chunk = args.get(0);
     let mut encoding = args.get(1);
     let mut cb = args.get(2);
@@ -2189,12 +2193,14 @@ fn w_end_body<'s>(
         }
     }
 
-    if (state_bits(cx, d, state)? & W_CORKED) != 0 {
-        write_key(cx, d, state, StreamItem::KeyCorked, Local::int32(1))?;
+    let ws = WState::open(cx, d, state);
+    let mut bits = ws.bits(cx, d)?;
+    if (bits & W_CORKED) != 0 {
+        ws.set(cx, d, WF_CORKED, StreamItem::KeyCorked, Local::int32(1))?;
         invoke_key(cx, d, this, StreamItem::KeyUncork, "this.uncork", &[])?;
+        bits = state_bits(cx, d, state)?;
     }
 
-    let bits = state_bits(cx, d, state)?;
     if err.is_some() {
         // Do nothing.
     } else if (bits & (W_ENDING | K_ERRORED)) == 0 {
@@ -2237,25 +2243,37 @@ fn w_end_body<'s>(
     Ok(this)
 }
 
+pub(super) fn w_destroy_steps<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    this: Local<'s>,
+    err: Local<'s>,
+    cb: Local<'s>,
+) -> JsResult<()> {
+    let state = read_wstate(cx, d, this)?;
+    let bits = state_bits(cx, d, state)?;
+    if (bits & (W_BUFFERED | W_ON_FINISHED)) != 0 && (bits & K_DESTROYED) == 0 {
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::ErrorBufferFn,
+            "errorBuffer",
+            1,
+            host_error_buffer,
+        )?;
+        next_tick(cx, d, f, &[state])?;
+    }
+    stream_destroy_steps(cx, d, this, err, cb)?;
+    Ok(())
+}
+
 fn w_destroy_body<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
     this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
-    let bits = state_bits(cx, d, state)?;
-    if (bits & (W_BUFFERED | W_ON_FINISHED)) != 0 && (bits & K_DESTROYED) == 0 {
-        let f = d.item(cx, StreamItem::ErrorBufferFn);
-        next_tick(cx, d, f, &[state])?;
-    }
-    stream_destroy_steps(cx, d, this, args.get(0), args.get(1))?;
+    w_destroy_steps(cx, d, this, args.get(0), args.get(1))?;
     Ok(this)
 }
 
@@ -2276,7 +2294,7 @@ fn w_rejection_body<'s>(
     this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let f = read_site_cold(cx, d, &SITE_DESTROY, this, StreamItem::KeyDestroy)?;
+    let f = read_destroy(cx, d, this)?;
     call_method(cx, f, this, "this.destroy", &[args.get(0)])?;
     Ok(Local::undefined())
 }
@@ -2304,7 +2322,7 @@ impl Flow for WritableAsyncDispose {
                     } else {
                         new_abort_error(cx, d, None)?
                     };
-                    let f = read_site_cold(cx, d, &SITE_DESTROY, this, StreamItem::KeyDestroy)?;
+                    let f = read_destroy(cx, d, this)?;
                     call_method(cx, f, this, "this.destroy", &[error])?;
                 }
                 let p_ctor: Local<'s, JsObject> = cx.intrinsic(IntrinsicId::Promise);
@@ -2371,13 +2389,7 @@ fn w_proto_bit_get<'s>(
     want: u32,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     if !cx.to_boolean(state) {
         return Ok(Local::boolean(false));
     }
@@ -2409,13 +2421,7 @@ fn set_w_destroyed<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     if !cx.to_boolean(state) {
         return Ok(Local::undefined());
     }
@@ -2436,13 +2442,7 @@ fn get_w_writable<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let w = read_wstate(cx, d, this)?;
     if !cx.to_boolean(w) {
         return Ok(Local::boolean(false));
     }
@@ -2462,13 +2462,7 @@ fn set_w_writable<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let w = read_wstate(cx, d, this)?;
     if cx.to_boolean(w) {
         let v = Local::boolean(cx.to_boolean(args.get(0)));
         write_key(cx, d, w, StreamItem::KeyWritable, v)?;
@@ -2501,13 +2495,7 @@ fn get_w_buffer<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     if !cx.to_boolean(state) {
         return Ok(state);
     }
@@ -2547,13 +2535,7 @@ fn w_proto_field_get<'s>(
     zero_when_falsy: bool,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     if zero_when_falsy {
         if !cx.to_boolean(state) {
             return Ok(Local::int32(0));
@@ -2598,13 +2580,7 @@ fn get_w_errored<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     if !cx.to_boolean(state) {
         return Ok(Local::null());
     }
@@ -2623,13 +2599,7 @@ fn get_w_aborted<'s>(
         None => this,
         Some(target) => new_this(cx, target)?,
     };
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let state = read_wstate(cx, d, this)?;
     let bits = state_bits(cx, d, state)?;
     let aborted = (bits & (W_HAS_WRITABLE | W_WRITABLE)) != W_HAS_WRITABLE
         && (bits & (K_DESTROYED | K_ERRORED)) != 0

@@ -18,7 +18,7 @@
       if (this === stream) {
         callback(undefined); // ep9: explicit void arg for strict typing
         callback = nop;
-      } else if (resolve !== undefined) {
+      } else if (resolve !== undefined) { // ep9: guard optional resolve for strict typing
         callback = resolve;
       }
     }

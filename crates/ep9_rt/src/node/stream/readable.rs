@@ -21,21 +21,27 @@ use super::data::{
     R_DEFAULT_UTF8_ENCODING, R_EMITTED_READABLE, R_ENCODING, R_END_EMITTED, R_END_SCHEDULED,
     R_ENDED, R_EOF_READABLE_PENDING, R_FLOWING, R_HAS_FLOWING, R_HAS_PAUSED, R_MULTI_AWAIT_DRAIN,
     R_NEED_READABLE, R_PAUSED, R_READABLE_LISTENING, R_READING, R_READING_MORE, R_RESUME_SCHEDULED,
-    R_SYNC, SITE_DESTROY, SITE_PAUSE, SITE_PROTOTYPE, SITE_READ, SITE_READABLE_STATE, SITE_RESUME,
-    SITE_UNDER_CONSTRUCT, SITE_UNDER_READ, SITE_WRITABLE_STATE, StreamData, StreamItem, add_vals,
-    array_push, buffer_from, call_method, clear_state_bits, emit, invoke_key, invoke_name, is_abv,
+    R_SYNC, SITE_PROTOTYPE, SITE_READ, SITE_READABLE_STATE, SITE_UNDER_READ, StreamData,
+    StreamItem, W_FINISHED, W_HAS_WRITABLE, W_WRITABLE, add_vals, anon_method, array_push,
+    buffer_ctor, buffer_from, call_method, clear_state_bits, closure_state, copy_data_properties,
+    emit, ensure_literal_template, fast_buffer, invoke_key, invoke_name, is_abv,
     is_buffer_instance, is_str_eq, is_template_free, is_zero, make_arg_type_error, make_code_error,
-    make_literal, new_abort_error, new_this, next_tick, num_key, or_state_bits, read_key,
-    read_name, read_site_cold, read_site_or, set_slot, set_state_bits, state_bits,
-    stream_old_members, sub_vals, throw_code_error, truthy_key, u8_to_buffer, write_key,
+    make_literal, new_abort_error, new_this, next_tick, num_key, or_state_bits, read_destroy,
+    read_key, read_name, read_pause, read_read, read_resume, read_rstate, read_site_cold,
+    read_site_or, read_under_construct, read_wstate, set_slot, set_state_bits, shared_fn, slot,
+    state_bits, stream_old_members, sub_vals, template_of, throw_code_error, truthy_key,
+    u8_to_buffer, write_key,
 };
-use super::destroy::{construct_stream, destroyer_steps, error_or_destroy, host_stream_destroy};
+use super::destroy::{
+    call_destroy_noargs, construct_stream, destroyer_steps, error_or_destroy, host_stream_destroy,
+};
+use super::duplex;
 use super::eos;
 use super::prepend_listener_steps;
 use super::state::{
-    RF_AWAIT_DRAIN, RF_BUFFER, RF_BUFFER_INDEX, RF_HWM, RF_LENGTH, RF_STATE, RState,
-    attach_accessor, create_readable_state, ctor_proto, fast_valid_hwm, get_default_hwm,
-    new_string_decoder,
+    RF_AWAIT_DRAIN, RF_BUFFER, RF_BUFFER_INDEX, RF_HWM, RF_LENGTH, RF_STATE, RState, WState,
+    attach_accessor, attach_closure_accessor, attach_short_accessor, create_readable_state,
+    ctor_proto, ensure_rstate_like, fast_valid_hwm, get_default_hwm, new_string_decoder,
 };
 use super::utils::add_abort_signal;
 use super::writable::chunk_len;
@@ -60,81 +66,30 @@ fn readable_class(t: &mut HostTable) {
         .constructs();
     t.item("_undestroy", StreamItem::UndestroyFn as u32)
         .attrs(all);
-    t.method("_destroy", 2, r_under_destroy)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("push", 2, r_push)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("unshift", 2, r_unshift)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("isPaused", 0, r_is_paused)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("setEncoding", 1, r_set_encoding)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("read", 1, r_read)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("_read", 1, r_under_read)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("pipe", 2, r_pipe)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("unpipe", 1, r_unpipe)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("on", 2, r_on).named("").attrs(all).constructs();
+    anon_method(t, "_destroy", 2, r_under_destroy);
+    anon_method(t, "push", 2, r_push);
+    anon_method(t, "unshift", 2, r_unshift);
+    anon_method(t, "isPaused", 0, r_is_paused);
+    anon_method(t, "setEncoding", 1, r_set_encoding);
+    anon_method(t, "read", 1, r_read);
+    anon_method(t, "_read", 1, r_under_read);
+    anon_method(t, "pipe", 2, r_pipe);
+    anon_method(t, "unpipe", 1, r_unpipe);
+    anon_method(t, "on", 2, r_on);
     t.same("addListener", "on").attrs(all);
-    t.method("removeListener", 2, r_remove_listener)
-        .named("")
-        .attrs(all)
-        .constructs();
+    anon_method(t, "removeListener", 2, r_remove_listener);
     t.same("off", "removeListener").attrs(all);
-    t.method("removeAllListeners", 1, r_remove_all_listeners)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("resume", 0, r_resume)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("pause", 0, r_pause)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("wrap", 1, r_proto_wrap)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("iterator", 1, r_iterator)
-        .named("")
-        .attrs(all)
-        .constructs();
+    anon_method(t, "removeAllListeners", 1, r_remove_all_listeners);
+    anon_method(t, "resume", 0, r_resume);
+    anon_method(t, "pause", 0, r_pause);
+    anon_method(t, "wrap", 1, r_proto_wrap);
+    anon_method(t, "iterator", 1, r_iterator);
 
     t.on_class();
     t.item("ReadableState", StreamItem::ReadableStateClass as u32)
         .attrs(all);
-    t.method("from", 2, r_from)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("wrap", 2, r_wrap)
-        .named("")
-        .attrs(all)
-        .constructs();
+    anon_method(t, "from", 2, r_from);
+    anon_method(t, "wrap", 2, r_wrap);
 }
 
 /// Zero-frame T0 `short_getter` for `Readable.prototype` bitmask properties.
@@ -225,7 +180,6 @@ impl<const SLOT: usize, const KEY_ITEM: usize, const OPT_CHAIN: bool> HostForm
 #[cold]
 fn readable_proto_pair_getters(t: &mut HostTable) {
     t.file(FILE);
-    t.getter("readable", get_r_readable).named("get");
     // Node defines `readableFlowing: { get: function() {}, set: function(state) {} }` (constructible).
     t.getter("readableFlowing", get_r_flowing)
         .named("get")
@@ -238,11 +192,9 @@ fn readable_proto_pair_getters(t: &mut HostTable) {
 #[cold]
 fn readable_proto_pair_setters(t: &mut HostTable) {
     t.file(FILE);
-    t.method("readable", 1, set_r_readable).named("set");
     t.method("readableFlowing", 1, set_r_flowing)
         .named("set")
         .constructs();
-    t.method("destroyed", 1, set_r_destroyed).named("set");
 }
 
 #[cold]
@@ -350,50 +302,63 @@ pub(super) fn make_readable<'s>(
     cx.define_host_members(parts_set, readable_proto_pair_setters, d.value())?;
 
     // Exact Node 24.22.1 own-key order on Readable.prototype
-    attach_accessor(cx, proto_obj, parts_get, parts_set, "readable")?;
+    attach_closure_accessor(cx, proto_obj, d, "readable", get_r_readable, set_r_readable)?;
     cx.define_host_members(proto_obj, readable_proto_mid_getters, d.value())?;
     attach_accessor(cx, proto_obj, parts_get, parts_set, "readableFlowing")?;
     cx.define_host_members(proto_obj, readable_proto_tail_getters, d.value())?;
-    attach_accessor(cx, proto_obj, parts_get, parts_set, "destroyed")?;
+    attach_short_accessor(cx, proto_obj, parts_get, d, "destroyed", set_r_destroyed)?;
     cx.define_host_members(proto_obj, readable_proto_ended_and_syms, d.value())?;
 
-    d.put(cx, StreamItem::ReadableClass, class)?;
+    d.put(cx, StreamItem::ReadableClass, class.into())?;
     d.put(cx, StreamItem::ReadableProto, proto)?;
-
-    if let (Some(k_shape_mode), Some(k_capture)) = (
-        cx.as_key(d.item(cx, StreamItem::KShapeMode)),
-        cx.as_key(d.item(cx, StreamItem::KCapture)),
-    ) {
-        let u = Local::undefined();
-        let k_events = d.key(cx, StreamItem::KeyEvents)?;
-        let k_rs = d.key(cx, StreamItem::KeyReadableState)?;
-        let k_under_read = d.key(cx, StreamItem::KeyUnderRead)?;
-        let k_max = d.key(cx, StreamItem::KeyMaxListeners)?;
-        let inst_read = cx.new_template(
-            proto_obj,
-            &[
-                (k_events, u),
-                (k_rs, u),
-                (k_under_read, u),
-                (k_shape_mode, Local::boolean(true)),
-                (k_max, u),
-                (k_capture, Local::boolean(false)),
-            ],
-        );
-        let inst_bare = cx.new_template(
-            proto_obj,
-            &[
-                (k_events, u),
-                (k_rs, u),
-                (k_shape_mode, Local::boolean(true)),
-                (k_max, u),
-                (k_capture, Local::boolean(false)),
-            ],
-        );
-        d.put(cx, StreamItem::RInstReadLike, inst_read)?;
-        d.put(cx, StreamItem::RInstBareLike, inst_bare)?;
-    }
     Ok(())
+}
+
+/// Lazily builds `RInstBareLike` and `RInstReadLike` on first fast `new Readable`.
+#[cold]
+#[inline(never)]
+fn ensure_r_inst_likes<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    proto_obj: Local<'s, JsObject>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    if let Some(like) = d.item(cx, StreamItem::RInstBareLike).as_object() {
+        return Ok(Some(like));
+    }
+    if !d.item(cx, StreamItem::KShapeMode).is_symbol() {
+        return Ok(None);
+    }
+    let u = Local::undefined();
+    let yes = Local::boolean(true);
+    let no = Local::boolean(false);
+    let inst_read = template_of(
+        cx,
+        d,
+        proto_obj,
+        &[
+            (StreamItem::KeyEvents, u),
+            (StreamItem::KeyReadableState, u),
+            (StreamItem::KeyUnderRead, u),
+            (StreamItem::KShapeMode, yes),
+            (StreamItem::KeyMaxListeners, u),
+            (StreamItem::KCapture, no),
+        ],
+    )?;
+    let inst_bare = template_of(
+        cx,
+        d,
+        proto_obj,
+        &[
+            (StreamItem::KeyEvents, u),
+            (StreamItem::KeyReadableState, u),
+            (StreamItem::KShapeMode, yes),
+            (StreamItem::KeyMaxListeners, u),
+            (StreamItem::KCapture, no),
+        ],
+    )?;
+    d.put(cx, StreamItem::RInstReadLike, inst_read.into())?;
+    d.put(cx, StreamItem::RInstBareLike, inst_bare.into())?;
+    Ok(Some(inst_bare))
 }
 
 // ---- Readable constructor ----------------------------------------------------------------------
@@ -528,7 +493,14 @@ fn try_fast_new_readable<'s>(
     let Some(r_proto_obj) = expected_proto.as_object() else {
         return Ok(None);
     };
-    let Some(like_bare) = d.item(cx, StreamItem::RInstBareLike).as_object() else {
+    let like_bare = match d.item(cx, StreamItem::RInstBareLike).as_object() {
+        Some(l) => l,
+        None => match ensure_r_inst_likes(cx, d, r_proto_obj)? {
+            Some(l) => l,
+            None => return Ok(None),
+        },
+    };
+    let Some(r_state_like) = ensure_rstate_like(cx, d)? else {
         return Ok(None);
     };
     if cx.known_instance(like_bare, readable_class) != Some(true)
@@ -648,11 +620,9 @@ fn try_fast_new_readable<'s>(
     let Some(capture) = crate::node::events::fast_stream_init_capture(cx, ee, capture_on) else {
         return Ok(None);
     };
-    let Some(r_events_like) = d.item(cx, StreamItem::REventsLike).as_object() else {
-        return Ok(None);
-    };
-    let Some(r_state_like) = d.item(cx, StreamItem::RStateLike).as_object() else {
-        return Ok(None);
+    let r_events_like = match d.item(cx, StreamItem::REventsLike).as_object() {
+        Some(l) => l,
+        None => ensure_literal_template(cx, d, StreamItem::REventsLike)?,
     };
     let u = Local::undefined();
     let Some(events) = cx.new_object_from(r_events_like, &[u, u, u, u, u]) else {
@@ -702,7 +672,7 @@ fn try_fast_new_readable<'s>(
 /// Uses `kept_prop` to avoid double reads when no getter exists; falls back to Node's exact
 /// double-read order on getters/proxies.
 #[inline]
-fn copy_opt_fn<'s>(
+pub(super) fn copy_opt_fn<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
     options: Local<'s>,
@@ -842,13 +812,7 @@ fn readable_ctor<'s>(
         Some(d.item(cx, StreamItem::EventEmitter)),
     )?;
 
-    let under_construct = read_site_cold(
-        cx,
-        d,
-        &SITE_UNDER_CONSTRUCT,
-        target_this,
-        StreamItem::KeyUnderConstruct,
-    )?;
+    let under_construct = read_under_construct(cx, d, target_this)?;
     if !under_construct.is_undefined_or_null() {
         let state = cx.new_record(&[d.value(), target_this]);
         let cb: Local<'s> = cx
@@ -870,18 +834,11 @@ fn readable_on_constructed_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(s, 0).unwrap_or(Local::undefined()))?;
-    let stream = cx.dense_element(s, 1).unwrap_or(Local::undefined());
-    let rs = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
+    let stream = slot(cx, s, 1);
+    let rs = read_rstate(cx, d, stream)?;
     invoke_key(
         cx,
         d,
@@ -912,7 +869,7 @@ fn r_rejection_body<'s>(
     this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let f = read_site_cold(cx, d, &SITE_DESTROY, this, StreamItem::KeyDestroy)?;
+    let f = read_destroy(cx, d, this)?;
     call_method(cx, f, this, "this.destroy", &[args.get(0)])?;
     Ok(Local::undefined())
 }
@@ -938,7 +895,7 @@ impl Flow for ReadableAsyncDispose {
                     } else {
                         new_abort_error(cx, d, None)?
                     };
-                    let f = read_site_cold(cx, d, &SITE_DESTROY, this, StreamItem::KeyDestroy)?;
+                    let f = read_destroy(cx, d, this)?;
                     call_method(cx, f, this, "this.destroy", &[error])?;
                 }
                 let p_ctor: Local<'s, JsObject> = cx.intrinsic(IntrinsicId::Promise);
@@ -1044,21 +1001,15 @@ fn read_state_encoding<'s>(
     Ok((read_key(cx, d, state, StreamItem::KeyEncoding)?, true))
 }
 
-/// `Readable.prototype.push(chunk, encoding)` (readable.js:186-193).
-fn r_push<'s>(
+/// Core of `Readable.prototype.push(chunk, encoding)` (readable.js:186-193).
+pub(super) fn push_steps<'s>(
     cx: &mut Cx<'s>,
+    d: StreamData<'s>,
     this: Local<'s>,
-    args: Args<'s>,
-    new_target: Local<'s>,
-) -> JsResult<Local<'s>> {
+    chunk: Local<'s>,
+    encoding: Local<'s>,
+) -> JsResult<bool> {
     cx.check_native_stack()?;
-    let d = StreamData::of(cx, &args)?;
-    let nt = new_target.as_object();
-    let this = match nt {
-        None => this,
-        Some(target) => new_this(cx, target)?,
-    };
-    let (chunk, encoding) = (args.get(0), args.get(1));
     let state = read_site_or(
         cx,
         d,
@@ -1067,11 +1018,27 @@ fn r_push<'s>(
         StreamItem::KeyReadableState,
     )?;
     let bits = state_bits(cx, d, state)?;
-    let more = if (bits & K_OBJECT_MODE) == 0 {
-        add_chunk_push_byte_mode(cx, d, this, state, chunk, encoding)?
+    if (bits & K_OBJECT_MODE) == 0 {
+        add_chunk_push_byte_mode(cx, d, this, state, chunk, encoding)
     } else {
-        add_chunk_push_object_mode(cx, d, this, state, chunk, encoding)?
+        add_chunk_push_object_mode(cx, d, this, state, chunk, encoding)
+    }
+}
+
+/// `Readable.prototype.push(chunk, encoding)` (readable.js:186-193).
+pub(super) fn r_push<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    new_target: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let d = StreamData::of(cx, &args)?;
+    let nt = new_target.as_object();
+    let this = match nt {
+        None => this,
+        Some(target) => new_this(cx, target)?,
     };
+    let more = push_steps(cx, d, this, args.get(0), args.get(1))?;
     Ok(if nt.is_some() {
         this
     } else {
@@ -1088,13 +1055,7 @@ fn r_unshift_body<'s>(
 ) -> JsResult<Local<'s>> {
     cx.check_native_stack()?;
     let (chunk, encoding) = (args.get(0), args.get(1));
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, this)?;
     let bits = state_bits(cx, d, state)?;
     let more = if (bits & K_OBJECT_MODE) == 0 {
         add_chunk_unshift_byte_mode(cx, d, this, state, chunk, encoding)?
@@ -1439,7 +1400,7 @@ fn add_chunk<'s>(
     maybe_read_more(cx, d, stream, state)
 }
 
-#[inline(always)]
+#[inline(never)]
 fn num_to_local<'s>(n: f64) -> Local<'s> {
     if n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) && (n as i32) as f64 == n {
         Local::int32(n as i32)
@@ -1489,13 +1450,7 @@ fn r_is_paused_body<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, this)?;
     let bits = state_bits(cx, d, state)?;
     Ok(Local::boolean(
         (bits & R_PAUSED) != 0 || (bits & (R_HAS_FLOWING | R_FLOWING)) == R_HAS_FLOWING,
@@ -1510,13 +1465,7 @@ fn r_set_encoding_body<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     let enc = args.get(0);
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, this)?;
     let decoder = new_string_decoder(cx, d, enc)?;
 
     write_key(cx, d, state, StreamItem::KeyDecoder, decoder)?;
@@ -1688,15 +1637,28 @@ fn r_read<'s>(
     args: Args<'s>,
     new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    cx.check_native_stack()?;
     let d = StreamData::of(cx, &args)?;
     let nt = new_target.as_object();
     let this = match nt {
         None => this,
         Some(target) => new_this(cx, target)?,
     };
+    let ret = r_read_steps(cx, d, this, args.get(0))?;
+    Ok(if nt.is_some() && !ret.is_object() {
+        this
+    } else {
+        ret
+    })
+}
 
-    let mut n = parse_read_n(cx, args.get(0))?;
+fn r_read_steps<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    this: Local<'s>,
+    n_arg: Local<'s>,
+) -> JsResult<Local<'s>> {
+    cx.check_native_stack()?;
+    let mut n = parse_read_n(cx, n_arg)?;
     let state = read_site_or(
         cx,
         d,
@@ -1752,7 +1714,7 @@ fn r_read<'s>(
             } else {
                 emit_readable(cx, d, this)?;
             }
-            return Ok(if nt.is_some() { this } else { Local::null() });
+            return Ok(Local::null());
         }
     }
 
@@ -1764,7 +1726,7 @@ fn r_read<'s>(
         if is_zero(rs.get(cx, d, RF_LENGTH, StreamItem::KeyLength)?) {
             end_readable(cx, d, this)?;
         }
-        return Ok(if nt.is_some() { this } else { Local::null() });
+        return Ok(Local::null());
     }
 
     let mut do_read = (bits & R_NEED_READABLE) != 0;
@@ -1801,7 +1763,12 @@ fn r_read<'s>(
             let f = read_site_or(cx, d, &SITE_UNDER_READ, this, StreamItem::KeyUnderRead)?;
             let hwm_arg =
                 RState::open(cx, d, state).get(cx, d, RF_HWM, StreamItem::KeyHighWaterMark)?;
-            call_method(cx, f, this, "this._read", &[hwm_arg])
+            if cx.runs_host(f, duplex::t_under_read) {
+                duplex::t_read_steps(cx, d, this)?;
+                Ok(Local::undefined())
+            } else {
+                call_method(cx, f, this, "this._read", &[hwm_arg])
+            }
         })();
         if let Err(t) = call_res {
             let err = cx.catch_exception(t)?;
@@ -1874,17 +1841,13 @@ fn r_read<'s>(
         }
     }
 
-    Ok(if nt.is_some() && !ret.is_object() {
-        this
-    } else {
-        ret
-    })
+    Ok(ret)
 }
 
 /// Allocates an uninitialized Buffer via `Buffer.allocUnsafe(size)` (respecting user replacement).
 #[inline(never)]
 fn buffer_alloc_unsafe<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, size: f64) -> JsResult<Local<'s>> {
-    let buf_ctor = d.item(cx, StreamItem::BufferCtor);
+    let buf_ctor = buffer_ctor(cx, d)?;
     invoke_key(
         cx,
         d,
@@ -1907,7 +1870,7 @@ fn slice_fast_buffer<'s>(
     let backing = read_key(cx, d, data, StreamItem::KeyBuffer)?;
     let byte_off_v = read_name(cx, data, "byteOffset")?;
     let byte_off = cx.to_number(byte_off_v)?;
-    let fast = d.item(cx, StreamItem::FastBuffer);
+    let fast = fast_buffer(cx, d)?;
     Ok(cx
         .construct(
             fast,
@@ -1963,7 +1926,7 @@ fn from_list<'s>(
             }
             acc.into()
         } else if len <= idx {
-            let fast = d.item(cx, StreamItem::FastBuffer);
+            let fast = fast_buffer(cx, d)?;
             cx.construct(fast, &[], fast)?.into()
         } else if len - idx == 1 {
             let v = get_buf_elem(cx, buf, idx)?;
@@ -2218,18 +2181,19 @@ fn on_eof_chunk<'s>(
 /// `emitReadable(stream)` (readable.js:632-639).
 #[inline(never)]
 fn emit_readable<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, stream: Local<'s>) -> JsResult<()> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, stream)?;
     let rs = RState::open(cx, d, state);
     let bits = rs.bits(cx, d)? & !R_NEED_READABLE;
     if (bits & R_EMITTED_READABLE) == 0 {
         rs.set_bits(cx, d, bits | R_EMITTED_READABLE)?;
-        let f = d.item(cx, StreamItem::EmitReadableNtFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::EmitReadableNtFn,
+            "emitReadable_",
+            1,
+            host_emit_readable_nt,
+        )?;
         next_tick(cx, d, f, &[stream])?;
     } else {
         rs.set_bits(cx, d, bits)?;
@@ -2251,13 +2215,7 @@ pub(super) fn host_emit_readable_nt<'s>(
 
 #[inline(never)]
 fn emit_readable_steps<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, stream: Local<'s>) -> JsResult<()> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, stream)?;
     let mut rs = RState::open(cx, d, state);
     let bits = rs.bits(cx, d)?;
     if (bits & (K_DESTROYED | K_ERRORED)) == 0 {
@@ -2298,7 +2256,14 @@ pub(super) fn maybe_read_more<'s>(
     let bits = rs.bits(cx, d)?;
     if (bits & (R_READING_MORE | R_READING | K_CONSTRUCTED)) == K_CONSTRUCTED {
         rs.set_bits(cx, d, bits | R_READING_MORE)?;
-        let f = d.item(cx, StreamItem::MaybeReadMoreNtFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::MaybeReadMoreNtFn,
+            "maybeReadMore_",
+            2,
+            host_maybe_read_more_nt,
+        )?;
         next_tick(cx, d, f, &[stream, state])?;
     }
     Ok(())
@@ -2340,18 +2305,19 @@ pub(super) fn host_maybe_read_more_nt<'s>(
 /// `endReadable(stream)` (readable.js:1456-1463).
 #[inline(never)]
 fn end_readable<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, stream: Local<'s>) -> JsResult<()> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, stream)?;
     let rs = RState::open(cx, d, state);
     let bits = rs.bits(cx, d)?;
     if (bits & (R_END_EMITTED | R_END_SCHEDULED)) == 0 {
         rs.set_bits(cx, d, bits | R_ENDED | R_END_SCHEDULED)?;
-        let f = d.item(cx, StreamItem::EndReadableNtFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::EndReadableNtFn,
+            "endReadableNT",
+            2,
+            host_end_readable_nt,
+        )?;
         next_tick(cx, d, f, &[state, stream])?;
     }
     Ok(())
@@ -2385,27 +2351,37 @@ pub(super) fn host_end_readable_nt<'s>(
         if truthy_key(cx, d, stream, StreamItem::KeyWritable)?
             && read_key(cx, d, stream, StreamItem::KeyAllowHalfOpen)?.as_bool() == Some(false)
         {
-            let f = d.item(cx, StreamItem::EndWritableNtFn);
-            next_tick(cx, d, f, &[stream])?;
-        } else if truthy_key(cx, d, state, StreamItem::KeyAutoDestroy)? {
-            let w_state = read_site_cold(
+            let f = shared_fn(
                 cx,
                 d,
-                &SITE_WRITABLE_STATE,
-                stream,
-                StreamItem::KeyWritableState,
+                StreamItem::EndWritableNtFn,
+                "endWritableNT",
+                1,
+                host_end_writable_nt,
             )?;
-            let auto_destroy = if !cx.to_boolean(w_state) {
-                true
-            } else {
-                truthy_key(cx, d, w_state, StreamItem::KeyAutoDestroy)?
-                    && (truthy_key(cx, d, w_state, StreamItem::KeyFinished)?
-                        || read_key(cx, d, w_state, StreamItem::KeyWritable)?.as_bool()
-                            == Some(false))
+            next_tick(cx, d, f, &[stream])?;
+        } else {
+            let r_auto = match RState::exact_bits(cx, d, state) {
+                Some(rb) => (rb & K_AUTO_DESTROY) != 0,
+                None => truthy_key(cx, d, state, StreamItem::KeyAutoDestroy)?,
             };
-            if auto_destroy {
-                let f = read_site_cold(cx, d, &SITE_DESTROY, stream, StreamItem::KeyDestroy)?;
-                call_method(cx, f, stream, "stream.destroy", &[])?;
+            if r_auto {
+                let w_state = read_wstate(cx, d, stream)?;
+                let auto_destroy = if !cx.to_boolean(w_state) {
+                    true
+                } else if let Some(wb) = WState::exact_bits(cx, d, w_state) {
+                    (wb & K_AUTO_DESTROY) != 0
+                        && ((wb & W_FINISHED) != 0
+                            || (wb & (W_HAS_WRITABLE | W_WRITABLE)) == W_HAS_WRITABLE)
+                } else {
+                    truthy_key(cx, d, w_state, StreamItem::KeyAutoDestroy)?
+                        && (truthy_key(cx, d, w_state, StreamItem::KeyFinished)?
+                            || read_key(cx, d, w_state, StreamItem::KeyWritable)?.as_bool()
+                                == Some(false))
+                };
+                if auto_destroy {
+                    call_destroy_noargs(cx, d, stream)?;
+                }
             }
         }
     }
@@ -2433,13 +2409,7 @@ pub(super) fn host_end_writable_nt<'s>(
 /// `flow(stream)` (readable.js:1043-1046).
 #[inline(never)]
 fn flow_stream<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, stream: Local<'s>) -> JsResult<()> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, stream)?;
     loop {
         cx.poll_interrupt()?;
         if (state_bits(cx, d, state)? & R_FLOWING) == 0 {
@@ -2487,11 +2457,7 @@ mod rpipe_st {
     pub(super) const SLOTS: usize = 13;
 }
 
-#[inline(always)]
-fn rpslot<'s>(cx: &Cx<'s>, s: Local<'s, JsArray>, i: u64) -> Local<'s> {
-    cx.dense_element(s, i).unwrap_or(Local::undefined())
-}
-
+#[inline(never)]
 fn rpipe_remove_listener<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
@@ -2521,13 +2487,7 @@ fn r_pipe_body<'s>(
     let src = this;
     let dest = args.get(0);
     let pipe_opts = args.get(1);
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        src,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, src)?;
 
     let pipes = read_key(cx, d, state, StreamItem::KeyPipes)?;
     let pipes_len = read_key(cx, d, pipes, StreamItem::KeyLength)?;
@@ -2657,7 +2617,7 @@ fn r_pipe_body<'s>(
     if read_key(cx, d, dest, StreamItem::KeyWritableNeedDrain)?.as_bool() == Some(true) {
         rpipe_pause_steps(cx, d, st)?;
     } else if (state_bits(cx, d, state)? & R_FLOWING) == 0 {
-        let f = read_site_cold(cx, d, &SITE_RESUME, src, StreamItem::KeyResume)?;
+        let f = read_resume(cx, d, src)?;
         call_method(cx, f, src, "src.resume", &[])?;
     }
 
@@ -2670,22 +2630,22 @@ fn rpipe_cleanup_steps<'s>(
     d: StreamData<'s>,
     st: Local<'s, JsArray>,
 ) -> JsResult<()> {
-    let src = rpslot(cx, st, rpipe_st::SRC);
-    let dest = rpslot(cx, st, rpipe_st::DEST);
-    let state = rpslot(cx, st, rpipe_st::STATE);
-    let onunpipe = rpslot(cx, st, rpipe_st::ONUNPIPE);
-    let onend = rpslot(cx, st, rpipe_st::ONEND);
-    let ondata = rpslot(cx, st, rpipe_st::ONDATA);
-    let onerror = rpslot(cx, st, rpipe_st::ONERROR);
-    let onclose = rpslot(cx, st, rpipe_st::ONCLOSE);
-    let onfinish = rpslot(cx, st, rpipe_st::ONFINISH);
-    let unpipe = rpslot(cx, st, rpipe_st::UNPIPE);
+    let src = slot(cx, st, rpipe_st::SRC);
+    let dest = slot(cx, st, rpipe_st::DEST);
+    let state = slot(cx, st, rpipe_st::STATE);
+    let onunpipe = slot(cx, st, rpipe_st::ONUNPIPE);
+    let onend = slot(cx, st, rpipe_st::ONEND);
+    let ondata = slot(cx, st, rpipe_st::ONDATA);
+    let onerror = slot(cx, st, rpipe_st::ONERROR);
+    let onclose = slot(cx, st, rpipe_st::ONCLOSE);
+    let onfinish = slot(cx, st, rpipe_st::ONFINISH);
+    let unpipe = slot(cx, st, rpipe_st::UNPIPE);
 
     rpipe_remove_listener(cx, d, dest, StreamItem::KeyClose, onclose)?;
     rpipe_remove_listener(cx, d, dest, StreamItem::KeyFinish, onfinish)?;
     // Re-read `ondrain` after removing `close`/`finish`: a `removeListener` handler can
     // synchronously push a chunk whose `dest.write() === false` installs `ondrain` mid-cleanup.
-    let ondrain = rpslot(cx, st, rpipe_st::ONDRAIN);
+    let ondrain = slot(cx, st, rpipe_st::ONDRAIN);
     if cx.to_boolean(ondrain) {
         rpipe_remove_listener(cx, d, dest, StreamItem::KeyDrain, ondrain)?;
     }
@@ -2697,15 +2657,9 @@ fn rpipe_cleanup_steps<'s>(
 
     set_slot(cx, st, rpipe_st::CLEANED_UP, Local::boolean(true))?;
 
-    let ondrain = rpslot(cx, st, rpipe_st::ONDRAIN);
+    let ondrain = slot(cx, st, rpipe_st::ONDRAIN);
     if cx.to_boolean(ondrain) && truthy_key(cx, d, state, StreamItem::KeyAwaitDrainWriters)? {
-        let ws = read_site_cold(
-            cx,
-            d,
-            &SITE_WRITABLE_STATE,
-            dest,
-            StreamItem::KeyWritableState,
-        )?;
+        let ws = read_wstate(cx, d, dest)?;
         if !cx.to_boolean(ws) || truthy_key(cx, d, ws, StreamItem::KeyNeedDrain)? {
             call_method(cx, ondrain, Local::undefined(), "ondrain", &[])?;
         }
@@ -2719,11 +2673,11 @@ fn rpipe_pause_steps<'s>(
     d: StreamData<'s>,
     st: Local<'s, JsArray>,
 ) -> JsResult<()> {
-    let src = rpslot(cx, st, rpipe_st::SRC);
-    let dest = rpslot(cx, st, rpipe_st::DEST);
-    let state = rpslot(cx, st, rpipe_st::STATE);
+    let src = slot(cx, st, rpipe_st::SRC);
+    let dest = slot(cx, st, rpipe_st::DEST);
+    let state = slot(cx, st, rpipe_st::STATE);
 
-    if rpslot(cx, st, rpipe_st::CLEANED_UP).as_bool() != Some(true) {
+    if slot(cx, st, rpipe_st::CLEANED_UP).as_bool() != Some(true) {
         let pipes = read_key(cx, d, state, StreamItem::KeyPipes)?;
         let plen = num_key(cx, d, pipes, StreamItem::KeyLength)?;
         if plen == 1.0 {
@@ -2739,11 +2693,11 @@ fn rpipe_pause_steps<'s>(
                 invoke_name(cx, aw, "add", "state.awaitDrainWriters.add", &[dest])?;
             }
         }
-        let f = read_site_cold(cx, d, &SITE_PAUSE, src, StreamItem::KeyPause)?;
+        let f = read_pause(cx, d, src)?;
         call_method(cx, f, src, "src.pause", &[])?;
     }
 
-    if !cx.to_boolean(rpslot(cx, st, rpipe_st::ONDRAIN)) {
+    if !cx.to_boolean(slot(cx, st, rpipe_st::ONDRAIN)) {
         let drain_st = cx.new_record(&[d.value(), src, dest]);
         let ondrain: Local<'s> = cx
             .new_builtin_closure(
@@ -2773,11 +2727,10 @@ fn rpipe_onunpipe<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, rpipe_st::DATA))?;
-    let src = rpslot(cx, st, rpipe_st::SRC);
+    let src = slot(cx, st, rpipe_st::SRC);
     let readable = args.get(0);
     let unpipe_info = args.get(1);
     if cx.is_strictly_equal(readable, src)
@@ -2802,11 +2755,10 @@ fn rpipe_onend<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, rpipe_st::DATA))?;
-    let dest = rpslot(cx, st, rpipe_st::DEST);
+    let dest = slot(cx, st, rpipe_st::DEST);
     invoke_key(cx, d, dest, StreamItem::KeyEnd, "dest.end", &[])?;
     Ok(Local::undefined())
 }
@@ -2817,11 +2769,10 @@ fn rpipe_ondata<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, rpipe_st::DATA))?;
-    let dest = rpslot(cx, st, rpipe_st::DEST);
+    let dest = slot(cx, st, rpipe_st::DEST);
     let chunk = args.get(0);
     let res = (|| -> JsResult<()> {
         let ret = invoke_key(cx, d, dest, StreamItem::KeyWrite, "dest.write", &[chunk])?;
@@ -2832,7 +2783,7 @@ fn rpipe_ondata<'s>(
     })();
     if let Err(t) = res {
         let err = cx.catch_exception(t)?;
-        let f = read_site_cold(cx, d, &SITE_DESTROY, dest, StreamItem::KeyDestroy)?;
+        let f = read_destroy(cx, d, dest)?;
         call_method(cx, f, dest, "dest.destroy", &[err])?;
     }
     Ok(Local::undefined())
@@ -2844,13 +2795,12 @@ fn rpipe_onerror<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, rpipe_st::DATA))?;
-    let src = rpslot(cx, st, rpipe_st::SRC);
-    let dest = rpslot(cx, st, rpipe_st::DEST);
-    let onerror = rpslot(cx, st, rpipe_st::ONERROR);
+    let src = slot(cx, st, rpipe_st::SRC);
+    let dest = slot(cx, st, rpipe_st::DEST);
+    let onerror = slot(cx, st, rpipe_st::ONERROR);
     let er = args.get(0);
 
     invoke_key(cx, d, src, StreamItem::KeyUnpipe, "src.unpipe", &[dest])?;
@@ -2866,23 +2816,11 @@ fn rpipe_onerror<'s>(
         &[err_ev],
     )?;
     if is_zero(cnt) {
-        let ws = read_site_cold(
-            cx,
-            d,
-            &SITE_WRITABLE_STATE,
-            dest,
-            StreamItem::KeyWritableState,
-        )?;
+        let ws = read_wstate(cx, d, dest)?;
         let s = if cx.to_boolean(ws) {
             ws
         } else {
-            read_site_cold(
-                cx,
-                d,
-                &SITE_READABLE_STATE,
-                dest,
-                StreamItem::KeyReadableState,
-            )?
+            read_rstate(cx, d, dest)?
         };
         if cx.to_boolean(s) && !truthy_key(cx, d, s, StreamItem::KeyErrorEmitted)? {
             error_or_destroy(cx, d, dest, er, false)?;
@@ -2899,13 +2837,12 @@ fn rpipe_onclose<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, rpipe_st::DATA))?;
-    let src = rpslot(cx, st, rpipe_st::SRC);
-    let dest = rpslot(cx, st, rpipe_st::DEST);
-    let onfinish = rpslot(cx, st, rpipe_st::ONFINISH);
+    let src = slot(cx, st, rpipe_st::SRC);
+    let dest = slot(cx, st, rpipe_st::DEST);
+    let onfinish = slot(cx, st, rpipe_st::ONFINISH);
     rpipe_remove_listener(cx, d, dest, StreamItem::KeyFinish, onfinish)?;
     invoke_key(cx, d, src, StreamItem::KeyUnpipe, "src.unpipe", &[dest])?;
     Ok(Local::undefined())
@@ -2917,13 +2854,12 @@ fn rpipe_onfinish<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, rpipe_st::DATA))?;
-    let src = rpslot(cx, st, rpipe_st::SRC);
-    let dest = rpslot(cx, st, rpipe_st::DEST);
-    let onclose = rpslot(cx, st, rpipe_st::ONCLOSE);
+    let src = slot(cx, st, rpipe_st::SRC);
+    let dest = slot(cx, st, rpipe_st::DEST);
+    let onclose = slot(cx, st, rpipe_st::ONCLOSE);
     rpipe_remove_listener(cx, d, dest, StreamItem::KeyClose, onclose)?;
     invoke_key(cx, d, src, StreamItem::KeyUnpipe, "src.unpipe", &[dest])?;
     Ok(Local::undefined())
@@ -2935,12 +2871,11 @@ fn rpipe_unpipe_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, rpipe_st::DATA))?;
-    let src = rpslot(cx, st, rpipe_st::SRC);
-    let dest = rpslot(cx, st, rpipe_st::DEST);
+    let src = slot(cx, st, rpipe_st::SRC);
+    let dest = slot(cx, st, rpipe_st::DEST);
     invoke_key(cx, d, src, StreamItem::KeyUnpipe, "src.unpipe", &[dest])?;
     Ok(Local::undefined())
 }
@@ -2952,19 +2887,12 @@ fn pipe_on_drain_result<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, 0))?;
-    let src = rpslot(cx, st, 1);
-    let dest = rpslot(cx, st, 2);
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        src,
-        StreamItem::KeyReadableState,
-    )?;
+    let src = slot(cx, st, 1);
+    let dest = slot(cx, st, 2);
+    let state = read_rstate(cx, d, src)?;
 
     let aw = read_key(cx, d, state, StreamItem::KeyAwaitDrainWriters)?;
     if cx.is_strictly_equal(aw, dest) {
@@ -2986,7 +2914,7 @@ fn pipe_on_drain_result<'s>(
         is_zero(read_name(cx, aw, "size")?)
     };
     if no_writers && (state_bits(cx, d, state)? & R_DATA_LISTENING) != 0 {
-        let f = read_site_cold(cx, d, &SITE_RESUME, src, StreamItem::KeyResume)?;
+        let f = read_resume(cx, d, src)?;
         call_method(cx, f, src, "src.resume", &[])?;
     }
     Ok(Local::undefined())
@@ -3000,13 +2928,7 @@ fn r_unpipe_body<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     let dest = args.get(0);
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, this)?;
     let unpipe_info = make_literal(cx, d, StreamItem::UnpipeInfoLike, &[Local::boolean(false)])?;
 
     let pipes = read_key(cx, d, state, StreamItem::KeyPipes)?;
@@ -3019,7 +2941,7 @@ fn r_unpipe_body<'s>(
         let dests = pipes;
         let fresh = cx.new_array().into();
         write_key(cx, d, state, StreamItem::KeyPipes, fresh)?;
-        let pause_fn = read_site_cold(cx, d, &SITE_PAUSE, this, StreamItem::KeyPause)?;
+        let pause_fn = read_pause(cx, d, this)?;
         call_method(cx, pause_fn, this, "this.pause", &[])?;
 
         let mut i = 0u64;
@@ -3052,7 +2974,7 @@ fn r_unpipe_body<'s>(
     )?;
     let pipes_after = read_key(cx, d, state, StreamItem::KeyPipes)?;
     if is_zero(read_key(cx, d, pipes_after, StreamItem::KeyLength)?) {
-        let pause_fn = read_site_cold(cx, d, &SITE_PAUSE, this, StreamItem::KeyPause)?;
+        let pause_fn = read_pause(cx, d, this)?;
         call_method(cx, pause_fn, this, "this.pause", &[])?;
     }
 
@@ -3066,7 +2988,7 @@ fn r_unpipe_body<'s>(
 /// unmodified `%Function.prototype.call%`. When `direct_target` is `Some(t)`, calls `t` directly
 /// on the fast path instead of `f` (used by `Stream.call` -> `EventEmitter`).
 #[inline(never)]
-fn call_via_fn_call<'s>(
+pub(super) fn call_via_fn_call<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
     f: Local<'s>,
@@ -3112,7 +3034,11 @@ fn r_on_body<'s>(
 ) -> JsResult<Local<'s>> {
     let (ev, fn_val) = (args.get(0), args.get(1));
     let stream_proto = read_stream_proto(cx, d)?;
-    let super_on = read_key(cx, d, stream_proto, StreamItem::KeyOn)?;
+    let k_on = d.key_here(cx, StreamItem::KeyOn)?;
+    let super_on = match cx.kept_prop(stream_proto, k_on) {
+        Some(f) => f,
+        None => cx.read_prop(stream_proto, k_on)?,
+    };
     let res = call_via_fn_call(
         cx,
         d,
@@ -3122,15 +3048,13 @@ fn r_on_body<'s>(
         &[ev, fn_val],
         None,
     )?;
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, this)?;
 
-    if is_str_eq(cx, ev, "data")? {
+    if ev.is_same_bits(&d.item(cx, StreamItem::KeyEnd)) {
+        return Ok(res);
+    }
+
+    if ev.is_same_bits(&d.item(cx, StreamItem::KeyData)) || is_str_eq(cx, ev, "data")? {
         or_state_bits(cx, d, state, R_DATA_LISTENING)?;
         let r_ev = d.item(cx, StreamItem::KeyReadable);
         let cnt = invoke_key(
@@ -3147,10 +3071,16 @@ fn r_on_body<'s>(
             set_state_bits(cx, d, state, bits)?;
         }
         if (bits & (R_HAS_FLOWING | R_FLOWING)) != R_HAS_FLOWING {
-            let f = read_site_cold(cx, d, &SITE_RESUME, this, StreamItem::KeyResume)?;
-            call_method(cx, f, this, "this.resume", &[])?;
+            let f = read_resume(cx, d, this)?;
+            if cx.runs_host(f, r_resume) {
+                r_resume_steps(cx, d, this)?;
+            } else {
+                call_method(cx, f, this, "this.resume", &[])?;
+            }
         }
-    } else if is_str_eq(cx, ev, "readable")? {
+    } else if ev.is_same_bits(&d.item(cx, StreamItem::KeyReadable))
+        || is_str_eq(cx, ev, "readable")?
+    {
         let mut bits = state_bits(cx, d, state)?;
         if (bits & (R_END_EMITTED | R_READABLE_LISTENING)) == 0 {
             bits = (bits | R_READABLE_LISTENING | R_NEED_READABLE | R_HAS_FLOWING)
@@ -3164,7 +3094,14 @@ fn r_on_body<'s>(
                     emit_readable(cx, d, this)?;
                 }
                 if (state_bits(cx, d, state)? & R_READING) == 0 {
-                    let f = d.item(cx, StreamItem::NReadingNtFn);
+                    let f = shared_fn(
+                        cx,
+                        d,
+                        StreamItem::NReadingNtFn,
+                        "nReadingNextTick",
+                        1,
+                        host_n_reading_nt,
+                    )?;
                     next_tick(cx, d, f, &[this])?;
                 }
             }
@@ -3182,13 +3119,7 @@ fn r_remove_listener_body<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     let (ev, fn_val) = (args.get(0), args.get(1));
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, this)?;
     let stream_proto = read_stream_proto(cx, d)?;
     let super_rm = read_key(cx, d, stream_proto, StreamItem::KeyRemoveListener)?;
     let res = call_via_fn_call(
@@ -3202,7 +3133,14 @@ fn r_remove_listener_body<'s>(
     )?;
 
     if is_str_eq(cx, ev, "readable")? {
-        let f = d.item(cx, StreamItem::UpdateReadableListeningNtFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::UpdateReadableListeningNtFn,
+            "updateReadableListening",
+            1,
+            host_update_readable_listening_nt,
+        )?;
         next_tick(cx, d, f, &[this])?;
     } else if is_str_eq(cx, ev, "data")? {
         let data_ev = d.item(cx, StreamItem::KeyData);
@@ -3259,7 +3197,14 @@ fn r_remove_all_listeners_body<'s>(
     };
 
     if ev.is_undefined() || is_str_eq(cx, ev, "readable")? {
-        let f = d.item(cx, StreamItem::UpdateReadableListeningNtFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::UpdateReadableListeningNtFn,
+            "updateReadableListening",
+            1,
+            host_update_readable_listening_nt,
+        )?;
         next_tick(cx, d, f, &[this])?;
     }
     Ok(res)
@@ -3274,13 +3219,7 @@ pub(super) fn host_update_readable_listening_nt<'s>(
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
     let self_stream = args.get(0);
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        self_stream,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, self_stream)?;
 
     let r_ev = d.item(cx, StreamItem::KeyReadable);
     let cnt = invoke_key(
@@ -3304,7 +3243,7 @@ pub(super) fn host_update_readable_listening_nt<'s>(
     {
         set_state_bits(cx, d, state, bits | R_HAS_FLOWING | R_FLOWING)?;
     } else if (bits & R_DATA_LISTENING) != 0 {
-        let f = read_site_cold(cx, d, &SITE_RESUME, self_stream, StreamItem::KeyResume)?;
+        let f = read_resume(cx, d, self_stream)?;
         call_method(cx, f, self_stream, "self.resume", &[])?;
     } else if (bits & R_READABLE_LISTENING) == 0 {
         set_state_bits(cx, d, state, bits & !(R_HAS_FLOWING | R_FLOWING))?;
@@ -3321,25 +3260,13 @@ pub(super) fn host_n_reading_nt<'s>(
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
     let self_stream = args.get(0);
-    let f = read_site_cold(cx, d, &SITE_READ, self_stream, StreamItem::KeyRead)?;
+    let f = read_read(cx, d, self_stream)?;
     call_method(cx, f, self_stream, "self.read", &[Local::int32(0)])?;
     Ok(Local::undefined())
 }
 
-/// `Readable.prototype.resume()` (readable.js:998-1013).
-fn r_resume_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    this: Local<'s>,
-    _args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+fn r_resume_steps<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, this: Local<'s>) -> JsResult<()> {
+    let state = read_rstate(cx, d, this)?;
     let rs = RState::open(cx, d, state);
     let mut bits = rs.bits(cx, d)?;
     if (bits & R_FLOWING) == 0 {
@@ -3352,13 +3279,35 @@ fn r_resume_body<'s>(
         rs.set_bits(cx, d, bits)?;
         if (bits & R_RESUME_SCHEDULED) == 0 {
             rs.set_bits(cx, d, bits | R_RESUME_SCHEDULED)?;
-            let f = d.item(cx, StreamItem::ResumeNtFn);
+            let f = shared_fn(cx, d, StreamItem::ResumeNtFn, "resume_", 2, host_resume_nt)?;
             next_tick(cx, d, f, &[this, state])?;
         }
     }
     let bits = state_bits(cx, d, state)?;
     set_state_bits(cx, d, state, (bits | R_HAS_PAUSED) & !R_PAUSED)?;
+    Ok(())
+}
+
+/// `Readable.prototype.resume()` (readable.js:998-1013).
+fn r_resume_body<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    this: Local<'s>,
+    _args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    r_resume_steps(cx, d, this)?;
     Ok(this)
+}
+
+#[inline]
+fn call_read_zero<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, stream: Local<'s>) -> JsResult<()> {
+    let f = read_read(cx, d, stream)?;
+    if cx.runs_host(f, r_read) {
+        r_read_steps(cx, d, stream, Local::int32(0))?;
+        return Ok(());
+    }
+    call_method(cx, f, stream, "stream.read", &[Local::int32(0)])?;
+    Ok(())
 }
 
 /// `resume_(stream, state)` (readable.js:1022-1031).
@@ -3371,16 +3320,14 @@ pub(super) fn host_resume_nt<'s>(
     let d = StreamData::of(cx, &args)?;
     let (stream, state) = (args.get(0), args.get(1));
     if (state_bits(cx, d, state)? & R_READING) == 0 {
-        let f = read_site_cold(cx, d, &SITE_READ, stream, StreamItem::KeyRead)?;
-        call_method(cx, f, stream, "stream.read", &[Local::int32(0)])?;
+        call_read_zero(cx, d, stream)?;
     }
     clear_state_bits(cx, d, state, R_RESUME_SCHEDULED)?;
     let resume_ev = d.item(cx, StreamItem::KeyResume);
     emit(cx, d, stream, &[resume_ev])?;
     flow_stream(cx, d, stream)?;
     if (state_bits(cx, d, state)? & (R_FLOWING | R_READING)) == R_FLOWING {
-        let f = read_site_cold(cx, d, &SITE_READ, stream, StreamItem::KeyRead)?;
-        call_method(cx, f, stream, "stream.read", &[Local::int32(0)])?;
+        call_read_zero(cx, d, stream)?;
     }
     Ok(Local::undefined())
 }
@@ -3392,13 +3339,7 @@ fn r_pause_body<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let state = read_rstate(cx, d, this)?;
     let bits = state_bits(cx, d, state)?;
     if (bits & (R_HAS_FLOWING | R_FLOWING)) != R_HAS_FLOWING {
         set_state_bits(cx, d, state, (bits | R_HAS_FLOWING) & !R_FLOWING)?;
@@ -3542,12 +3483,11 @@ fn wrap_on_data<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, 0))?;
-    let this = rpslot(cx, st, 1);
-    let stream = rpslot(cx, st, 2);
+    let this = slot(cx, st, 1);
+    let stream = slot(cx, st, 2);
     let pushed = invoke_key(
         cx,
         d,
@@ -3557,10 +3497,10 @@ fn wrap_on_data<'s>(
         &[args.get(0)],
     )?;
     if !cx.to_boolean(pushed) {
-        let pause_fn = read_site_cold(cx, d, &SITE_PAUSE, stream, StreamItem::KeyPause)?;
+        let pause_fn = read_pause(cx, d, stream)?;
         if cx.to_boolean(pause_fn) {
             set_slot(cx, st, 3, Local::boolean(true))?;
-            let pause_fn = read_site_cold(cx, d, &SITE_PAUSE, stream, StreamItem::KeyPause)?;
+            let pause_fn = read_pause(cx, d, stream)?;
             call_method(cx, pause_fn, stream, "stream.pause", &[])?;
         }
     }
@@ -3573,11 +3513,10 @@ fn wrap_on_end<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, 0))?;
-    let this = rpslot(cx, st, 1);
+    let this = slot(cx, st, 1);
     invoke_key(
         cx,
         d,
@@ -3595,11 +3534,10 @@ fn wrap_on_error<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, 0))?;
-    let this = rpslot(cx, st, 1);
+    let this = slot(cx, st, 1);
     error_or_destroy(cx, d, this, args.get(0), false)?;
     Ok(Local::undefined())
 }
@@ -3610,12 +3548,11 @@ fn wrap_on_close<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, 0))?;
-    let this = rpslot(cx, st, 1);
-    let f = read_site_cold(cx, d, &SITE_DESTROY, this, StreamItem::KeyDestroy)?;
+    let this = slot(cx, st, 1);
+    let f = read_destroy(cx, d, this)?;
     call_method(cx, f, this, "this.destroy", &[])?;
     Ok(Local::undefined())
 }
@@ -3626,16 +3563,15 @@ fn wrap_under_read<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, 0))?;
-    let stream = rpslot(cx, st, 2);
-    if rpslot(cx, st, 3).as_bool() == Some(true) {
-        let resume_fn = read_site_cold(cx, d, &SITE_RESUME, stream, StreamItem::KeyResume)?;
+    let stream = slot(cx, st, 2);
+    if slot(cx, st, 3).as_bool() == Some(true) {
+        let resume_fn = read_resume(cx, d, stream)?;
         if cx.to_boolean(resume_fn) {
             set_slot(cx, st, 3, Local::boolean(false))?;
-            let resume_fn = read_site_cold(cx, d, &SITE_RESUME, stream, StreamItem::KeyResume)?;
+            let resume_fn = read_resume(cx, d, stream)?;
             call_method(cx, resume_fn, stream, "stream.resume", &[])?;
         }
     }
@@ -3664,24 +3600,7 @@ fn r_wrap_body<'s>(
         }
     };
     cx.create_data_property_or_throw(opts, "objectMode", om)?;
-
-    // Exact `{ ...options }` CopyDataProperties semantics.
-    if !options.is_undefined_or_null() {
-        let from = cx.to_object(options)?;
-        let keys = cx.own_property_keys(from)?;
-        let len = cx.array_length(keys).unwrap_or(0);
-        for i in 0..len {
-            cx.poll_interrupt()?;
-            let k = cx.get_index(keys, i)?;
-            let pk = cx.to_property_key(k)?;
-            if let Some(desc) = cx.get_own_property(from, pk)?
-                && desc.enumerable == Some(true)
-            {
-                let v = cx.read_prop(options, pk)?;
-                cx.create_data_property_or_throw(opts, pk, v)?;
-            }
-        }
-    }
+    copy_data_properties(cx, opts, options)?;
 
     let destroy_st = cx.new_record(&[d.value(), src]);
     let destroy_fn: Local<'s> = cx
@@ -3700,11 +3619,10 @@ fn static_wrap_destroy<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(st) = cx.closure_data(args.callee()).as_array() else {
+    let Some((st, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, rpslot(cx, st, 0))?;
-    let src = rpslot(cx, st, 1);
+    let src = slot(cx, st, 1);
     let (err, cb) = (args.get(0), args.get(1));
     destroyer_steps(cx, d, src, err)?;
     call_method(cx, cb, Local::undefined(), "callback", &[err])?;
@@ -3718,14 +3636,7 @@ fn r_from_body<'s>(
     _this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let f = d.item(cx, StreamItem::ReadableFromImpl);
-    call_method(
-        cx,
-        f,
-        Local::undefined(),
-        "Readable.from",
-        &[args.get(0), args.get(1)],
-    )
+    super::call_more_from(cx, d, args.get(0), args.get(1))
 }
 
 /// `Readable.prototype[Symbol.asyncIterator]()` (readable.js:1104-1106).
@@ -3761,7 +3672,7 @@ fn stream_to_async_iterator<'s>(
     mut stream: Local<'s>,
     options: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    if !read_site_cold(cx, d, &SITE_READ, stream, StreamItem::KeyRead)?.is_callable() {
+    if !read_read(cx, d, stream)?.is_callable() {
         let opts = cx.new_object();
         cx.create_data_property_or_throw(opts, "objectMode", Local::boolean(true))?;
         let readable = d.item(cx, StreamItem::ReadableClass);
@@ -3804,13 +3715,7 @@ fn get_r_readable<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     if !cx.to_boolean(r) {
         return Ok(Local::boolean(false));
     }
@@ -3839,13 +3744,7 @@ fn set_r_readable<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     if cx.to_boolean(r) {
         let b = Local::boolean(cx.to_boolean(args.get(0)));
         write_key(cx, d, r, StreamItem::KeyReadable, b)?;
@@ -3860,13 +3759,7 @@ fn r_state_req_key<'s>(
     this: Local<'s>,
     prop: StreamItem,
 ) -> JsResult<Local<'s>> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     read_key(cx, d, r, prop)
 }
 
@@ -3876,13 +3769,7 @@ fn get_r_did_read_body<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     read_name(cx, r, "dataEmitted")
 }
 
@@ -3892,13 +3779,7 @@ fn get_r_aborted_body<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     let readable_key = d.key_here(cx, StreamItem::KeyReadable)?;
     if let Some(bits) = RState::exact_bits(cx, d, r)
         && let Some(rv) = cx.stored_prop(r, readable_key)
@@ -3932,13 +3813,7 @@ fn get_r_buffer_body<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     if r.is_undefined_or_null() {
         return Ok(Local::undefined());
     }
@@ -3960,13 +3835,7 @@ fn set_r_flowing_body<'s>(
     this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     if cx.to_boolean(r) {
         write_key(cx, d, r, StreamItem::KeyFlowing, args.get(0))?;
     }
@@ -3992,13 +3861,7 @@ fn r_state_opt_get<'s>(
     fallback: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     if !cx.to_boolean(r) {
         return Ok(fallback);
     }
@@ -4069,13 +3932,7 @@ fn set_r_destroyed<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
     if !cx.to_boolean(r) {
         return Ok(Local::undefined());
     }
@@ -4101,7 +3958,7 @@ fn get_r_ended<'s>(
 // ---- constructible method thunks ---------------------------------------------------------------
 
 stream_old_members! {
-    r_under_destroy = r_under_destroy_body;
+    pub(super) r_under_destroy = r_under_destroy_body;
     r_rejection = r_rejection_body;
     r_unshift = r_unshift_body;
     r_is_paused = r_is_paused_body;
@@ -4109,7 +3966,7 @@ stream_old_members! {
     r_under_read = r_under_read_body;
     r_pipe = r_pipe_body;
     r_unpipe = r_unpipe_body;
-    r_on = r_on_body;
+    pub(super) r_on = r_on_body;
     r_remove_listener = r_remove_listener_body;
     r_remove_all_listeners = r_remove_all_listeners_body;
     r_resume = r_resume_body;

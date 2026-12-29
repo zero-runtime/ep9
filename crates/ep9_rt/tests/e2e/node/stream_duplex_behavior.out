@@ -1,0 +1,18 @@
+d-off false false true true false true true
+d-construct R construct,constructed,write:W,final,read,destroy:null
+d-halfopen end,finish,close
+d-signal ABORT_ERR boom true
+d-modes true false 4 32
+d-writev aa+bb
+t-hwm0 0 0 0 64 0 0 0 0 0 0
+t-bp t:a|mid:false,false,1,2|t:b|cb:a|r1:A|cb:b|r2:B
+t-falsy 0,"",false pushed-null,after-cb-sync,stop-cb
+t-err t-boom true
+t-flush-err flush-boom true
+t-custom-final t:A,data:A,final,flush,data:F,end,finish
+t-custom-final-err cf-flush-err true
+t-default-err Error ERR_METHOD_NOT_IMPLEMENTED The _transform() method is not implemented
+pt-chain hello world
+pt-prefinish-throw prefinish,end-returned,err:pf-boom,close,endcb:pf-boom
+duplex-proto-readable-false finish,close true
+pt-destroy-cb-throw swallowed true

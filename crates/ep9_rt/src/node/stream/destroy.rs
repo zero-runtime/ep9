@@ -8,10 +8,10 @@ use ep9_vm::{Args, Cx, JsResult, Local};
 
 use super::data::{
     K_AUTO_DESTROY, K_CLOSE_EMITTED, K_CLOSED, K_CONSTRUCTED, K_DESTROYED, K_EMIT_CLOSE,
-    K_ERROR_EMITTED, K_ERRORED, SITE_DESTROY, SITE_READABLE_STATE, SITE_UNDER_CONSTRUCT,
-    SITE_UNDER_DESTROY, SITE_WRITABLE_STATE, StreamData, StreamItem, aggregate_two_errors,
-    call_method, emit, invoke_key, invoke_name, make_code_error, new_abort_error, next_tick,
-    or_state_bits, read_key, read_name, read_site_cold, set_slot, state_bits, stream_old_members,
+    K_ERROR_EMITTED, K_ERRORED, StreamData, StreamItem, aggregate_two_errors, call_method,
+    closure_state, emit, invoke_key, invoke_name, make_code_error, new_abort_error, next_tick,
+    or_state_bits, read_destroy, read_key, read_name, read_rstate, read_under_construct,
+    read_under_destroy, read_wstate, set_slot, shared_fn, slot, state_bits, stream_old_members,
     truthy_key, truthy_name, write_key,
 };
 use super::utils::{is_destroyed_opt, is_finished_opt, is_server_request};
@@ -46,20 +46,8 @@ pub(super) fn stream_destroy_steps<'s>(
     err: Local<'s>,
     cb: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
+    let w = read_wstate(cx, d, this)?;
     let has_w = cx.to_boolean(w);
     let has_r = cx.to_boolean(r);
     let s = if has_w { w } else { r };
@@ -108,12 +96,11 @@ fn deferred_destroy_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(state) = cx.closure_data(args.callee()).as_array() else {
+    let Some((state, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(state, 0).unwrap_or(Local::undefined()))?;
-    let err = cx.dense_element(state, 1).unwrap_or(Local::undefined());
-    let cb = cx.dense_element(state, 2).unwrap_or(Local::undefined());
+    let err = slot(cx, state, 1);
+    let cb = slot(cx, state, 2);
     let agg = aggregate_two_errors(cx, args.get(0), err)?;
     call_under_destroy(cx, d, this, agg, cb)?;
     Ok(Local::undefined())
@@ -127,30 +114,40 @@ fn call_under_destroy<'s>(
     err: Local<'s>,
     cb: Local<'s>,
 ) -> JsResult<()> {
-    let state = cx.new_record(&[d.value(), self_stream, cb, Local::boolean(false)]);
-    let on_destroy: Local<'s> = cx
-        .new_builtin_closure(on_destroy_cb, "onDestroy", 1, state)
-        .into();
     let arg_err = if cx.to_boolean(err) {
         err
     } else {
         Local::null()
     };
-    let call_res = (|| {
-        let f = read_site_cold(
-            cx,
-            d,
-            &SITE_UNDER_DESTROY,
-            self_stream,
-            StreamItem::KeyUnderDestroy,
-        )?;
-        call_method(cx, f, self_stream, "self._destroy", &[arg_err, on_destroy])
-    })();
-    if let Err(t) = call_res {
-        let thrown = cx.catch_exception(t)?;
-        on_destroy_steps(cx, d, state, thrown)?;
+    match read_under_destroy(cx, d, self_stream) {
+        Ok(f)
+            if cx.runs_host(f, super::readable::r_under_destroy)
+                || cx.runs_host(f, super::writable::w_under_destroy) =>
+        {
+            // Default `_destroy(err, cb)` simply invokes `cb(err)`; mirror `try { _destroy } catch`
+            // semantics where any JS throw inside `onDestroy` (after `called = true`) is caught.
+            if let Err(t) = on_destroy_direct(cx, d, self_stream, cb, arg_err) {
+                let _ = cx.catch_exception(t)?;
+            }
+            Ok(())
+        }
+        Ok(f) => {
+            let state = cx.new_record(&[d.value(), self_stream, cb, Local::boolean(false)]);
+            let on_destroy: Local<'s> = cx
+                .new_builtin_closure(on_destroy_cb, "onDestroy", 1, state)
+                .into();
+            if let Err(t) = call_method(cx, f, self_stream, "self._destroy", &[arg_err, on_destroy])
+            {
+                let thrown = cx.catch_exception(t)?;
+                on_destroy_steps(cx, d, state, thrown)?;
+            }
+            Ok(())
+        }
+        Err(t) => {
+            let thrown = cx.catch_exception(t)?;
+            on_destroy_direct(cx, d, self_stream, cb, thrown)
+        }
     }
-    Ok(())
 }
 
 fn on_destroy_cb<'s>(
@@ -159,10 +156,9 @@ fn on_destroy_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(state) = cx.closure_data(args.callee()).as_array() else {
+    let Some((state, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(state, 0).unwrap_or(Local::undefined()))?;
     on_destroy_steps(cx, d, state, args.get(0))?;
     Ok(Local::undefined())
 }
@@ -173,27 +169,25 @@ fn on_destroy_steps<'s>(
     state: Local<'s, ep9_vm::JsArray>,
     err: Local<'s>,
 ) -> JsResult<()> {
-    if cx.dense_element(state, 3).and_then(|v| v.as_bool()) == Some(true) {
+    if slot(cx, state, 3).as_bool() == Some(true) {
         return Ok(());
     }
     set_slot(cx, state, 3, Local::boolean(true))?;
-    let self_stream = cx.dense_element(state, 1).unwrap_or(Local::undefined());
-    let cb = cx.dense_element(state, 2).unwrap_or(Local::undefined());
+    let self_stream = slot(cx, state, 1);
+    let cb = slot(cx, state, 2);
+    on_destroy_direct(cx, d, self_stream, cb, err)
+}
 
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        self_stream,
-        StreamItem::KeyReadableState,
-    )?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        self_stream,
-        StreamItem::KeyWritableState,
-    )?;
+#[inline(never)]
+fn on_destroy_direct<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    self_stream: Local<'s>,
+    cb: Local<'s>,
+    err: Local<'s>,
+) -> JsResult<()> {
+    let r = read_rstate(cx, d, self_stream)?;
+    let w = read_wstate(cx, d, self_stream)?;
     let has_w = cx.to_boolean(w);
     let has_r = cx.to_boolean(r);
 
@@ -211,10 +205,24 @@ fn on_destroy_steps<'s>(
     }
 
     if cx.to_boolean(err) {
-        let f = d.item(cx, StreamItem::EmitErrorCloseNtFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::EmitErrorCloseNtFn,
+            "emitErrorCloseNT",
+            2,
+            emit_error_close_nt,
+        )?;
         next_tick(cx, d, f, &[self_stream, err])?;
     } else {
-        let f = d.item(cx, StreamItem::EmitCloseNtFn);
+        let f = shared_fn(
+            cx,
+            d,
+            StreamItem::EmitCloseNtFn,
+            "emitCloseNT",
+            1,
+            emit_close_nt,
+        )?;
         next_tick(cx, d, f, &[self_stream])?;
     }
     Ok(())
@@ -251,20 +259,8 @@ fn emit_close_nt_steps<'s>(
     d: StreamData<'s>,
     self_stream: Local<'s>,
 ) -> JsResult<()> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        self_stream,
-        StreamItem::KeyReadableState,
-    )?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        self_stream,
-        StreamItem::KeyWritableState,
-    )?;
+    let r = read_rstate(cx, d, self_stream)?;
+    let w = read_wstate(cx, d, self_stream)?;
     let has_w = cx.to_boolean(w);
     let has_r = cx.to_boolean(r);
 
@@ -306,20 +302,8 @@ fn emit_error_nt_steps<'s>(
     self_stream: Local<'s>,
     err: Local<'s>,
 ) -> JsResult<()> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        self_stream,
-        StreamItem::KeyReadableState,
-    )?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        self_stream,
-        StreamItem::KeyWritableState,
-    )?;
+    let r = read_rstate(cx, d, self_stream)?;
+    let w = read_wstate(cx, d, self_stream)?;
     let has_w = cx.to_boolean(w);
     let has_r = cx.to_boolean(r);
 
@@ -346,20 +330,8 @@ fn undestroy_body<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        this,
-        StreamItem::KeyReadableState,
-    )?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        this,
-        StreamItem::KeyWritableState,
-    )?;
+    let r = read_rstate(cx, d, this)?;
+    let w = read_wstate(cx, d, this)?;
     let yes = Local::boolean(true);
     let no = Local::boolean(false);
     let null = Local::null();
@@ -426,20 +398,8 @@ pub(super) fn error_or_destroy<'s>(
     err: Local<'s>,
     sync: bool,
 ) -> JsResult<()> {
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        stream,
-        StreamItem::KeyWritableState,
-    )?;
+    let r = read_rstate(cx, d, stream)?;
+    let w = read_wstate(cx, d, stream)?;
     let has_w = cx.to_boolean(w);
     let has_r = cx.to_boolean(r);
 
@@ -450,7 +410,7 @@ pub(super) fn error_or_destroy<'s>(
     if (has_r && (state_bits(cx, d, r)? & K_AUTO_DESTROY) != 0)
         || (has_w && (state_bits(cx, d, w)? & K_AUTO_DESTROY) != 0)
     {
-        let f = read_site_cold(cx, d, &SITE_DESTROY, stream, StreamItem::KeyDestroy)?;
+        let f = read_destroy(cx, d, stream)?;
         call_method(cx, f, stream, "stream.destroy", &[err])?;
     } else if cx.to_boolean(err) {
         let _ = read_name(cx, err, "stack")?;
@@ -461,7 +421,14 @@ pub(super) fn error_or_destroy<'s>(
             write_key(cx, d, r, StreamItem::KeyErrored, err)?;
         }
         if sync {
-            let f = d.item(cx, StreamItem::EmitErrorNtFn);
+            let f = shared_fn(
+                cx,
+                d,
+                StreamItem::EmitErrorNtFn,
+                "emitErrorNT",
+                2,
+                emit_error_nt,
+            )?;
             next_tick(cx, d, f, &[stream, err])?;
         } else {
             emit_error_nt_steps(cx, d, stream, err)?;
@@ -477,30 +444,12 @@ pub(super) fn construct_stream<'s>(
     stream: Local<'s>,
     cb: Local<'s>,
 ) -> JsResult<()> {
-    let under_c = read_site_cold(
-        cx,
-        d,
-        &SITE_UNDER_CONSTRUCT,
-        stream,
-        StreamItem::KeyUnderConstruct,
-    )?;
+    let under_c = read_under_construct(cx, d, stream)?;
     if !under_c.is_callable() {
         return Ok(());
     }
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        stream,
-        StreamItem::KeyWritableState,
-    )?;
+    let r = read_rstate(cx, d, stream)?;
+    let w = read_wstate(cx, d, stream)?;
     if cx.to_boolean(r) {
         super::data::clear_state_bits(cx, d, r, K_CONSTRUCTED)?;
     }
@@ -530,7 +479,14 @@ pub(super) fn construct_stream<'s>(
         return Ok(());
     }
 
-    let f = d.item(cx, StreamItem::ConstructNtFn);
+    let f = shared_fn(
+        cx,
+        d,
+        StreamItem::ConstructNtFn,
+        "constructNT",
+        1,
+        construct_nt,
+    )?;
     next_tick(cx, d, f, &[stream])
 }
 
@@ -553,13 +509,7 @@ pub(super) fn construct_nt<'s>(
         .into();
 
     let call_res = (|| {
-        let f = read_site_cold(
-            cx,
-            d,
-            &SITE_UNDER_CONSTRUCT,
-            stream,
-            StreamItem::KeyUnderConstruct,
-        )?;
+        let f = read_under_construct(cx, d, stream)?;
         call_method(cx, f, stream, "stream._construct", &[user_cb])
     })();
     if let Err(t) = call_res {
@@ -575,11 +525,10 @@ fn construct_user_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(state) = cx.closure_data(args.callee()).as_array() else {
+    let Some((state, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(state, 0).unwrap_or(Local::undefined()))?;
-    let on_construct = cx.dense_element(state, 1).unwrap_or(Local::undefined());
+    let on_construct = slot(cx, state, 1);
     next_tick(cx, d, on_construct, &[args.get(0)])?;
     Ok(Local::undefined())
 }
@@ -590,13 +539,12 @@ fn on_construct_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(state) = cx.closure_data(args.callee()).as_array() else {
+    let Some((state, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(state, 0).unwrap_or(Local::undefined()))?;
-    let stream = cx.dense_element(state, 1).unwrap_or(Local::undefined());
+    let stream = slot(cx, state, 1);
     let err = args.get(0);
-    if cx.dense_element(state, 2).and_then(|v| v.as_bool()) == Some(true) {
+    if slot(cx, state, 2).as_bool() == Some(true) {
         let e = if err.is_undefined_or_null() {
             make_code_error(cx, Code::MultipleCallback, None)?
         } else {
@@ -607,20 +555,8 @@ fn on_construct_cb<'s>(
     }
     set_slot(cx, state, 2, Local::boolean(true))?;
 
-    let r = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
-    let w = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        stream,
-        StreamItem::KeyWritableState,
-    )?;
+    let r = read_rstate(cx, d, stream)?;
+    let w = read_wstate(cx, d, stream)?;
     let has_w = cx.to_boolean(w);
     let has_r = cx.to_boolean(r);
     let s = if has_w { w } else { r };
@@ -676,7 +612,14 @@ pub(super) fn emit_error_close_legacy<'s>(
     let (stream, err) = (args.get(0), args.get(1));
     let ev = d.item(cx, StreamItem::KeyError);
     emit(cx, d, stream, &[ev, err])?;
-    let f = d.item(cx, StreamItem::EmitCloseLegacyFn);
+    let f = shared_fn(
+        cx,
+        d,
+        StreamItem::EmitCloseLegacyFn,
+        "emitCloseLegacy",
+        1,
+        emit_close_legacy,
+    )?;
     next_tick(cx, d, f, &[stream])?;
     Ok(Local::undefined())
 }
@@ -698,7 +641,7 @@ pub(super) fn destroyer_steps<'s>(
 
     if is_server_request(cx, stream)? {
         cx.put(stream, "socket", Local::null())?;
-        let f = read_site_cold(cx, d, &SITE_DESTROY, stream, StreamItem::KeyDestroy)?;
+        let f = read_destroy(cx, d, stream)?;
         call_method(cx, f, stream, "stream.destroy", &[err])?;
     } else if is_request(cx, stream)? {
         invoke_name(cx, stream, "abort", "stream.abort", &[])?;
@@ -706,18 +649,30 @@ pub(super) fn destroyer_steps<'s>(
         let req = read_name(cx, stream, "req")?;
         if is_request(cx, req)? {
             invoke_name(cx, req, "abort", "stream.req.abort", &[])?;
-        } else if read_site_cold(cx, d, &SITE_DESTROY, stream, StreamItem::KeyDestroy)?
-            .is_callable()
-        {
-            let f = read_site_cold(cx, d, &SITE_DESTROY, stream, StreamItem::KeyDestroy)?;
+        } else if read_destroy(cx, d, stream)?.is_callable() {
+            let f = read_destroy(cx, d, stream)?;
             call_method(cx, f, stream, "stream.destroy", &[err])?;
         } else if read_name(cx, stream, "close")?.is_callable() {
             invoke_name(cx, stream, "close", "stream.close", &[])?;
         } else if cx.to_boolean(err) {
-            let f = d.item(cx, StreamItem::EmitErrorCloseLegacyFn);
+            let f = shared_fn(
+                cx,
+                d,
+                StreamItem::EmitErrorCloseLegacyFn,
+                "emitErrorCloseLegacy",
+                2,
+                emit_error_close_legacy,
+            )?;
             next_tick(cx, d, f, &[stream, err])?;
         } else {
-            let f = d.item(cx, StreamItem::EmitCloseLegacyFn);
+            let f = shared_fn(
+                cx,
+                d,
+                StreamItem::EmitCloseLegacyFn,
+                "emitCloseLegacy",
+                1,
+                emit_close_legacy,
+            )?;
             next_tick(cx, d, f, &[stream])?;
         }
     }
@@ -734,13 +689,34 @@ pub(super) fn destroyer_steps<'s>(
     Ok(())
 }
 
+/// Calls `stream.destroy()` directly in Rust when `stream.destroy` is unmodified
+/// `Writable.prototype.destroy` (`Duplex.prototype.destroy`) or `Readable.prototype.destroy`,
+/// avoiding a JS->host roundtrip on `autoDestroy`.
+#[inline]
+pub(super) fn call_destroy_noargs<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    stream: Local<'s>,
+) -> JsResult<()> {
+    let f = read_destroy(cx, d, stream)?;
+    if cx.runs_host(f, super::writable::w_destroy) {
+        super::writable::w_destroy_steps(cx, d, stream, Local::undefined(), Local::undefined())?;
+        return Ok(());
+    }
+    if cx.runs_host(f, host_stream_destroy) {
+        stream_destroy_steps(cx, d, stream, Local::undefined(), Local::undefined())?;
+        return Ok(());
+    }
+    call_method(cx, f, stream, "stream.destroy", &[])?;
+    Ok(())
+}
+
 // ---- exported host functions -------------------------------------------------------------------
 
 stream_old_members! {
     pub(super) host_stream_destroy = stream_destroy_body;
     pub(super) host_undestroy = undestroy_body;
     pub(super) host_destroyer = destroyer_body;
-    pub(super) host_construct = construct_body;
 }
 
 fn stream_destroy_body<'s>(
@@ -759,15 +735,5 @@ fn destroyer_body<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     destroyer_steps(cx, d, args.get(0), args.get(1))?;
-    Ok(Local::undefined())
-}
-
-fn construct_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    construct_stream(cx, d, args.get(0), args.get(1))?;
     Ok(Local::undefined())
 }

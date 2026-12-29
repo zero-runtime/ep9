@@ -1,0 +1,16 @@
+text-bufs hello world ab
+text-multibyte €😀 20ac,1f600
+text-incomplete 1 fffd
+text-mixed 58,20ac
+text-sync foo-bar
+text-sync-p p1p2
+text-empty ""
+text-non-iter false TypeError
+text-close ERR_INVALID_ARG_TYPE 1
+text-close-both-throw ERR_INVALID_ARG_TYPE 1
+text-non-str VOVO
+from-text from-ok
+pipeline-cb A,B
+pipeline-promise c,d
+pipeline-promisify e
+finished-promisify true true
