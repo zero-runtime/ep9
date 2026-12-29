@@ -20,14 +20,14 @@ use super::data::{
     K_ERROR_EMITTED, K_ERRORED, K_OBJECT_MODE, R_DATA_EMITTED, R_DECODER, R_DEFAULT_UTF8_ENCODING,
     R_EMITTED_READABLE, R_ENCODING, R_END_EMITTED, R_ENDED, R_FLOWING, R_HAS_FLOWING, R_HAS_PAUSED,
     R_MULTI_AWAIT_DRAIN, R_NEED_READABLE, R_PAUSED, R_READABLE_LISTENING, R_READING,
-    R_READING_MORE, R_RESUME_SCHEDULED, R_SYNC, SITE_PROTOTYPE, StreamData, StreamItem,
-    W_AFTER_WRITE_TICK_INFO, W_ALL_BUFFERS, W_ALL_NOOP, W_BUFFER_PROCESSING, W_BUFFERED,
-    W_DECODE_STRINGS, W_DEFAULT_UTF8_ENCODING, W_ENDED, W_ENDING, W_FINAL_CALLED, W_FINISHED,
-    W_HAS_WRITABLE, W_NEED_DRAIN, W_PREFINISHED, W_SYNC, W_WRITABLE, W_WRITE_CB, W_WRITING,
-    buffer_is_encoding, invoke_name, is_str_eq, is_template_free, read_key, read_name,
-    set_state_bits, state_bits, stream_old_members, sub_vals, throw_arg_value, truthy_key,
-    write_key,
+    R_READING_MORE, R_RESUME_SCHEDULED, R_SYNC, StreamData, StreamItem, W_AFTER_WRITE_TICK_INFO,
+    W_ALL_BUFFERS, W_ALL_NOOP, W_BUFFER_PROCESSING, W_BUFFERED, W_DECODE_STRINGS,
+    W_DEFAULT_UTF8_ENCODING, W_ENDED, W_ENDING, W_FINAL_CALLED, W_FINISHED, W_HAS_WRITABLE,
+    W_NEED_DRAIN, W_PREFINISHED, W_SYNC, W_WRITABLE, W_WRITE_CB, W_WRITING, buffer_is_encoding,
+    invoke_name, is_str_eq, is_template_free, read_key, read_name, set_state_bits, state_bits,
+    stream_old_members, sub_vals, throw_arg_value, truthy_key, write_key,
 };
+use super::readable;
 use super::writable;
 use crate::node::errors::validate;
 use crate::node::{buffer, get};
@@ -134,6 +134,114 @@ impl<'s> WState<'s> {
         let v = Local::int32(bits as i32);
         if let Some(f) = &self.fields
             && cx.set_field(f, WF_STATE, v)
+        {
+            return Ok(());
+        }
+        write_key(cx, d, self.obj, StreamItem::KState, v)
+    }
+}
+
+// ---- RState: fast access to ReadableState's own fields -----------------------------------------
+
+pub(super) const RF_STATE: usize = 0;
+pub(super) const RF_HWM: usize = 1;
+pub(super) const RF_BUFFER: usize = 2;
+pub(super) const RF_BUFFER_INDEX: usize = 3;
+pub(super) const RF_LENGTH: usize = 4;
+pub(super) const RF_AWAIT_DRAIN: usize = 6;
+
+/// Fast field handle over a `ReadableState` object. Falls back to `read_prop`/`write_prop` if the
+/// object does not match `RStateLike` or if user JS alters its shape mid-operation.
+#[derive(Clone, Copy)]
+pub(super) struct RState<'s> {
+    pub(super) obj: Local<'s>,
+    fields: Option<Fields<'s>>,
+}
+
+impl<'s> RState<'s> {
+    #[inline]
+    pub(super) fn open(cx: &Cx<'s>, d: StreamData<'s>, obj: Local<'s>) -> RState<'s> {
+        let like = d.item(cx, StreamItem::RStateLike).as_object();
+        let fields = like.and_then(|l| cx.fields_like(obj, l));
+        RState { obj, fields }
+    }
+
+    #[inline(always)]
+    pub(super) fn is_fast(self) -> bool {
+        self.fields.is_some()
+    }
+
+    /// Returns `Some(bits)` ONLY when `obj` has the exact shape AND prototype of `RStateLike`
+    /// (zero extra own properties, unmodified `ReadableState.prototype`). Safe for bypassing
+    /// non-configurable prototype accessors (`destroyed`, `encoding`, `defaultEncoding`, etc.).
+    #[inline]
+    pub(super) fn exact_bits(cx: &Cx<'s>, d: StreamData<'s>, obj: Local<'s>) -> Option<u32> {
+        let like = d.item(cx, StreamItem::RStateLike).as_object()?;
+        let v = cx.field_of(obj, like, RF_STATE)?;
+        v.as_int32().map(|n| n as u32)
+    }
+
+    #[inline(never)]
+    pub(super) fn get(
+        self,
+        cx: &mut Cx<'s>,
+        d: StreamData<'s>,
+        slot: usize,
+        key: StreamItem,
+    ) -> JsResult<Local<'s>> {
+        if let Some(f) = &self.fields
+            && let Some(v) = cx.field(f, slot)
+        {
+            return Ok(v);
+        }
+        read_key(cx, d, self.obj, key)
+    }
+
+    #[inline(never)]
+    pub(super) fn num(
+        self,
+        cx: &mut Cx<'s>,
+        d: StreamData<'s>,
+        slot: usize,
+        key: StreamItem,
+    ) -> JsResult<f64> {
+        let v = self.get(cx, d, slot, key)?;
+        cx.to_number(v)
+    }
+
+    #[inline(never)]
+    pub(super) fn set(
+        self,
+        cx: &mut Cx<'s>,
+        d: StreamData<'s>,
+        slot: usize,
+        key: StreamItem,
+        v: Local<'s>,
+    ) -> JsResult<()> {
+        if let Some(f) = &self.fields
+            && cx.set_field(f, slot, v)
+        {
+            return Ok(());
+        }
+        write_key(cx, d, self.obj, key, v)
+    }
+
+    #[inline(never)]
+    pub(super) fn bits(self, cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<u32> {
+        if let Some(f) = &self.fields
+            && let Some(v) = cx.field(f, RF_STATE)
+            && let Some(n) = v.as_int32()
+        {
+            return Ok(n as u32);
+        }
+        state_bits(cx, d, self.obj)
+    }
+
+    #[inline(never)]
+    pub(super) fn set_bits(self, cx: &mut Cx<'s>, d: StreamData<'s>, bits: u32) -> JsResult<()> {
+        let v = Local::int32(bits as i32);
+        if let Some(f) = &self.fields
+            && cx.set_field(f, RF_STATE, v)
         {
             return Ok(());
         }
@@ -886,12 +994,14 @@ fn wstate_on_constructed_body<'s>(
 }
 
 /// Reads `target.prototype` once, falling back to `target`'s realm `%Object.prototype%`.
-fn ctor_proto<'s>(
+#[inline(never)]
+pub(super) fn ctor_proto<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
     target: Local<'s, JsObject>,
 ) -> JsResult<Local<'s>> {
-    match cx.read_site(&SITE_PROTOTYPE, target.into()) {
+    let proto_key = d.key_here(cx, StreamItem::KeyPrototype)?;
+    match cx.kept_prop(target.into(), proto_key) {
         Some(p) if p.is_object() => Ok(p),
         _ => {
             let p = read_key(cx, d, target.into(), StreamItem::KeyPrototype)?;
@@ -907,7 +1017,7 @@ fn ctor_proto<'s>(
 /// Pure no-JS option probe for `WritableState`/`ReadableState`: returns `Some(hwm)` when `raw`
 /// is nullish or a valid non-negative finite integer, else `None` (caller falls back to step order).
 #[inline]
-fn fast_valid_hwm<'s>(
+pub(super) fn fast_valid_hwm<'s>(
     cx: &Cx<'s>,
     d: StreamData<'s>,
     raw: Local<'s>,
@@ -923,7 +1033,7 @@ fn fast_valid_hwm<'s>(
     Some(Local::number(n.floor()))
 }
 
-/// Pure no-JS option read via `Cx::stored_prop` (returns `None` on getter, proxy, or primitive).
+/// Pure no-JS option read via `Cx::kept_prop` (returns `None` on getter, proxy, or primitive).
 #[inline]
 fn stored_opt<'s>(
     cx: &mut Cx<'s>,
@@ -932,7 +1042,7 @@ fn stored_opt<'s>(
     item: StreamItem,
 ) -> JsResult<Option<Local<'s>>> {
     let key = d.key_here(cx, item)?;
-    Ok(cx.stored_prop(options, key))
+    Ok(cx.kept_prop(options, key))
 }
 
 /// Evaluates `WritableState` options with ZERO JS execution. Returns `Ok(None)` if any consulted
@@ -1323,8 +1433,20 @@ fn rstate_pipes_count(t: &mut HostTable) {
         .named("get");
 }
 
+#[cold]
+fn rstate_tail(t: &mut HostTable) {
+    t.file(FILE_READABLE);
+    t.method(
+        HostKey::Item(StreamItem::KOnConstructed as u32),
+        1,
+        rstate_on_constructed,
+    )
+    .attrs(PropAttrs::ALL)
+    .named("onConstructed")
+    .constructs();
+}
+
 /// Builds `ReadableState` and its model template, storing them in `d`.
-/// (`ReadableState.prototype[kOnConstructed]` is installed by `lib/stream.js` until `sr-stream-2`.)
 #[cold]
 pub(super) fn make_readable_state<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<()> {
     let class = cx.new_host_class(rstate_class, d.value(), None)?;
@@ -1341,6 +1463,7 @@ pub(super) fn make_readable_state<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsR
     }
     cx.define_host_members(proto_obj, rstate_pipes_count, d.value())?;
     attach_accessor(cx, proto_obj, parts_get, parts_set, "paused")?;
+    cx.define_host_members(proto_obj, rstate_tail, d.value())?;
     d.put(cx, StreamItem::ReadableStateClass, class)?;
     d.put(cx, StreamItem::ReadableStateProto, proto)?;
 
@@ -1527,6 +1650,68 @@ fn try_fast_rstate_opts<'s>(
     Ok(Some((bits, hwm)))
 }
 
+stream_old_members! {
+    rstate_on_constructed = rstate_on_constructed_body;
+}
+
+fn rstate_on_constructed_body<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    let stream = args.get(0);
+    if (state_bits(cx, d, this)? & R_NEED_READABLE) != 0 {
+        readable::maybe_read_more(cx, d, stream, this)?;
+    }
+    Ok(Local::undefined())
+}
+
+/// `new ReadableState(options, stream, isDuplex)` fast path (used directly by `Readable` and
+/// `ReadableState` constructor).
+pub(super) fn create_readable_state<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    options: Local<'s>,
+    is_duplex: bool,
+    new_target: Option<Local<'s, JsObject>>,
+) -> JsResult<Local<'s>> {
+    let rs_class = d.item(cx, StreamItem::ReadableStateClass);
+    let target = match new_target {
+        Some(nt) => nt,
+        None => d.object(cx, StreamItem::ReadableStateClass)?,
+    };
+    let proto = ctor_proto(cx, d, target)?;
+    let expected = d.item(cx, StreamItem::ReadableStateProto);
+    if target.value().is_same_bits(&rs_class)
+        && proto.is_same_bits(&expected)
+        && let Some(like) = d.item(cx, StreamItem::RStateLike).as_object()
+        && is_template_free(cx, d, StreamItem::RStateFreeEpoch, like)
+        && let Some((bits, hwm)) = try_fast_rstate_opts(cx, d, options, is_duplex)?
+    {
+        let zero = Local::int32(0);
+        let buffer = cx.new_array().into();
+        let pipes = cx.new_array().into();
+        let values = [
+            Local::int32(bits as i32),
+            hwm,
+            buffer,
+            zero,
+            zero,
+            pipes,
+            Local::null(),
+        ];
+        if let Some(o) = cx.new_object_from(like, &values) {
+            return Ok(o.into());
+        }
+    }
+
+    let has_opts = cx.to_boolean(options);
+    let obj: Local<'s> = cx.new_instance(proto).into();
+    init_rstate_steps(cx, d, obj, options, has_opts, is_duplex)?;
+    Ok(obj)
+}
+
 /// `ReadableState(options, stream, isDuplex)` constructor / call entry.
 fn readable_state_ctor<'s>(
     cx: &mut Cx<'s>,
@@ -1536,40 +1721,12 @@ fn readable_state_ctor<'s>(
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
     let (options, is_duplex) = (args.get(0), cx.to_boolean(args.get(2)));
-    let has_opts = cx.to_boolean(options);
 
     if let Some(nt) = new_target.as_object() {
-        let rs_class = d.item(cx, StreamItem::ReadableStateClass);
-        let proto = ctor_proto(cx, d, nt)?;
-        let expected = d.item(cx, StreamItem::ReadableStateProto);
-        if nt.value().is_same_bits(&rs_class)
-            && proto.is_same_bits(&expected)
-            && let Some(like) = d.item(cx, StreamItem::RStateLike).as_object()
-            && is_template_free(cx, d, StreamItem::RStateFreeEpoch, like)
-            && let Some((bits, hwm)) = try_fast_rstate_opts(cx, d, options, is_duplex)?
-        {
-            let zero = Local::int32(0);
-            let buffer = cx.new_array().into();
-            let pipes = cx.new_array().into();
-            let values = [
-                Local::int32(bits as i32),
-                hwm,
-                buffer,
-                zero,
-                zero,
-                pipes,
-                Local::null(),
-            ];
-            if let Some(o) = cx.new_object_from(like, &values) {
-                return Ok(o.into());
-            }
-        }
-
-        let obj: Local<'s> = cx.new_instance(proto).into();
-        init_rstate_steps(cx, d, obj, options, has_opts, is_duplex)?;
-        return Ok(obj);
+        return create_readable_state(cx, d, options, is_duplex, Some(nt));
     }
 
+    let has_opts = cx.to_boolean(options);
     init_rstate_steps(cx, d, this, options, has_opts, is_duplex)?;
     Ok(Local::undefined())
 }
@@ -1649,6 +1806,20 @@ fn init_rstate_steps<'s>(
     Ok(())
 }
 
+/// Constructs `new (require('node:string_decoder').StringDecoder)(enc)` lazily on demand.
+#[cold]
+#[inline(never)]
+pub(super) fn new_string_decoder<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    enc: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let k = d.object(cx, StreamItem::Keep)?;
+    let sd_mod = get(cx, k, "node:string_decoder")?;
+    let sd_ctor = read_name(cx, sd_mod, "StringDecoder")?;
+    Ok(cx.construct(sd_ctor, &[enc], sd_ctor)?.into())
+}
+
 #[cold]
 #[inline(never)]
 fn set_readable_decoder<'s>(
@@ -1657,11 +1828,8 @@ fn set_readable_decoder<'s>(
     state: Local<'s>,
     options: Local<'s>,
 ) -> JsResult<()> {
-    let k = d.object(cx, StreamItem::Keep)?;
-    let sd_mod = get(cx, k, "node:string_decoder")?;
-    let sd_ctor = read_name(cx, sd_mod, "StringDecoder")?;
     let dec_enc = read_key(cx, d, options, StreamItem::KeyEncoding)?;
-    let decoder = cx.construct(sd_ctor, &[dec_enc], sd_ctor)?;
+    let decoder = new_string_decoder(cx, d, dec_enc)?;
     cx.put(state, "decoder", decoder)?;
     let prop_enc = read_key(cx, d, options, StreamItem::KeyEncoding)?;
     write_key(cx, d, state, StreamItem::KeyEncoding, prop_enc)?;

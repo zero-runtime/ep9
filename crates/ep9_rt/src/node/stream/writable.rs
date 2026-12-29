@@ -719,7 +719,7 @@ fn migrate_fast_tick<'s>(
 /// Computes `chunk.length` without running JS for strings and plain TypedArrays/Buffers.
 /// Returns `(length, js_may_have_run)`.
 #[inline(always)]
-fn chunk_len<'s>(
+pub(super) fn chunk_len<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
     chunk: Local<'s>,

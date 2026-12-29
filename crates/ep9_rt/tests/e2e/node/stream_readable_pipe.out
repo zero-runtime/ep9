@@ -1,0 +1,17 @@
+1:pipe:true
+1:unpipe:true
+1:done:a,b,c:ptrue:rtrue
+2:multi:2:true
+2:paused:true:true:2
+2:afterA:true:1
+2:afterB:false:0
+2:afterUnpipe1:1
+2:afterUnpipeAll:0:true:x:x
+3:needDrain:true
+3:pausedOnPipe:true
+4:err:boom-write:true
+5:err:dest-err:unpiped=true
+6:extra:u1,u2:pipes=0
+7:late-finish
+8:duplex-finish:true:true
+9:unpipe-reentrant:drain=0:paused=true:g1=mid:g2=mid:buf=1

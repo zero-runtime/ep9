@@ -1,0 +1,12 @@
+vm-sub true false vm vm-data
+vm-old true true old-data
+vm-bare true true
+vm-make true mk
+vm-err ERR_OUT_OF_RANGE:false
+hwm 19
+iter w1,w2 true
+pipe p1
+disposed true true
+worker-hwm-isolated true
+worker-rest-same true
+parseint-getter-load ok:function

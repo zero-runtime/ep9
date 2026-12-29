@@ -44,6 +44,7 @@ use ep9_vm::{
 
 use self::data::{Data, Item};
 use self::emitter::cold_members;
+pub(in crate::node) use self::emitter::{fast_stream_init_capture, stream_symbols};
 
 /// What a stack trace names for the functions, as node.
 const FILE: &str = "node:events";

@@ -1,0 +1,109 @@
+-- Readable
+length --c 1
+name --c Readable
+prototype w-- object
+ReadableState wec function "ReadableState" 3 [length,name,prototype]
+from wec function "" 2 [length,name,prototype]
+wrap wec function "" 2 [length,name,prototype]
+-- Readable.prototype
+constructor w-c function "Readable" 1 [length,name,prototype,ReadableState,from,wrap]
+destroy wec function "destroy" 2 [length,name,prototype]
+_undestroy wec function "undestroy" 0 [length,name,prototype]
+_destroy wec function "" 2 [length,name,prototype]
+push wec function "" 2 [length,name,prototype]
+unshift wec function "" 2 [length,name,prototype]
+isPaused wec function "" 0 [length,name,prototype]
+setEncoding wec function "" 1 [length,name,prototype]
+read wec function "" 1 [length,name,prototype]
+_read wec function "" 1 [length,name,prototype]
+pipe wec function "" 2 [length,name,prototype]
+unpipe wec function "" 1 [length,name,prototype]
+on wec function "" 2 [length,name,prototype]
+addListener wec function "" 2 [length,name,prototype]
+removeListener wec function "" 2 [length,name,prototype]
+off wec function "" 2 [length,name,prototype]
+removeAllListeners wec function "" 1 [length,name,prototype]
+resume wec function "" 0 [length,name,prototype]
+pause wec function "" 0 [length,name,prototype]
+wrap wec function "" 1 [length,name,prototype]
+iterator wec function "" 1 [length,name,prototype]
+readable --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+readableDidRead --- get function "get" 0 [length,name,prototype] set undefined
+readableAborted --- get function "get" 0 [length,name,prototype] set undefined
+readableHighWaterMark --- get function "get" 0 [length,name,prototype] set undefined
+readableBuffer --- get function "get" 0 [length,name,prototype] set undefined
+readableFlowing --- get function "get" 0 [length,name,prototype] set function "set" 1 [length,name,prototype]
+readableLength --- get no constructor "get" 0 [length,name] set undefined
+readableObjectMode --- get no constructor "get" 0 [length,name] set undefined
+readableEncoding --- get no constructor "get" 0 [length,name] set undefined
+errored --- get no constructor "get" 0 [length,name] set undefined
+closed --- get no constructor "get" 0 [length,name] set undefined
+destroyed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+readableEnded --- get no constructor "get" 0 [length,name] set undefined
+Symbol(nodejs.rejection) wec function "" 1 [length,name,prototype]
+Symbol(Symbol.asyncDispose) wec no constructor "" 0 [length,name]
+Symbol(Symbol.asyncIterator) wec function "" 0 [length,name,prototype]
+-- new Readable()
+_events wec object
+_readableState wec object
+_read wec no constructor "read" 0 [length,name]
+_maxListeners wec undefined
+Symbol(shapeMode) wec true
+Symbol(kCapture) wec false
+-- r._events
+close wec undefined
+error wec undefined
+data wec undefined
+end wec undefined
+readable wec undefined
+-- r._readableState
+highWaterMark wec DEFAULT_HWM
+buffer wec object
+bufferIndex wec 0
+length wec 0
+pipes wec object
+awaitDrainWriters wec null
+Symbol(kState) wec 1052940
+-- rEnc._readableState
+highWaterMark wec DEFAULT_HWM
+buffer wec object
+bufferIndex wec 0
+length wec 0
+pipes wec object
+awaitDrainWriters wec null
+Symbol(kState) wec 7344396
+Symbol(kDecoderValue) wec object
+Symbol(kEncodingValue) wec utf8
+identities true true true true true true true true close,error,data,end,readable
+bare readable false
+bare readableDidRead ERR:TypeError
+bare readableAborted ERR:TypeError
+bare readableHighWaterMark ERR:TypeError
+bare readableBuffer undefined
+bare readableFlowing ERR:TypeError
+bare readableLength ERR:TypeError
+bare readableObjectMode false
+bare readableEncoding null
+bare errored null
+bare closed false
+bare destroyed false
+bare readableEnded false
+bare-after-set false false
+custom readable true
+custom readableDidRead "yes"
+custom readableAborted true
+custom readableHighWaterMark 77
+custom readableBuffer ["x"]
+custom readableFlowing "flow"
+custom readableLength 9
+custom readableObjectMode "om"
+custom readableEncoding "hex"
+custom errored "e1"
+custom closed "cl"
+custom destroyed false
+custom readableEnded false
+custom-after-set false false 1
+mutated-state true 3 true false false false false false
+shadow-destroyed true false
+proto-swap true true true true
+construct-accessors true true

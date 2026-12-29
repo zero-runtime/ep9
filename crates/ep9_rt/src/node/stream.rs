@@ -1,21 +1,23 @@
 //! `node:stream` and `node:stream/consumers`: Rust implementation of legacy
 //! `Stream`, `utils`, `addAbortSignal`, `state`, `WritableState`, `ReadableState`, `destroy`,
-//! `finished` (`eos`), `Writable` and `fastWrites` (ports of Node.js v24.22.1
+//! `finished` (`eos`), `Writable`, `fastWrites`, and `Readable` (with lazy TypeScript
+//! `lib/stream_iter.ts` for `createAsyncIterator`, ports of Node.js v24.22.1
 //! `lib/internal/streams/*`, MIT: `THIRD-PARTY-LICENSE`), wired with the remaining JS classes
-//! (`Readable`, `Duplex`, `Transform`, `PassThrough`, `pipeline`, `promises`, `text`) in
-//! `lib/stream.js`.
+//! (`Duplex`, `Transform`, `PassThrough`, `pipeline`, `promises`, `text`) in `lib/stream.js`.
 //!
 //! ```text
 //!  make ─► StreamData record (data.rs) = closure data of all host functions
-//!       ─► Stream (legacy) -> WritableState, ReadableState -> Writable, fastWrites
-//!       ─► lib/stream.js   -> Readable, Duplex, Transform, PassThrough, pipeline, promises, text
+//!       ─► Stream (legacy) -> WritableState, ReadableState -> Writable, fastWrites, Readable
+//!       ─► lib/stream.js   -> Duplex, Transform, PassThrough, pipeline, promises, text
 //!       ─► Stream statics in exact Node 24.22.1 key order
 //! ```
 //!
 //! All observable state lives in the properties Node exposes (`_writableState`, `_readableState`,
 //! `_events`, `[kState]`, etc.) and every replaceable member (`_write`, `_writev`, `_final`,
-//! `_destroy`, `_construct`, `emit`, `destroy`, `uncork`, `process.nextTick`, `Buffer.isEncoding`,
-//! `Buffer.from`, `Stream._isArrayBufferView`, `Stream._uint8ArrayToBuffer`) is read dynamically.
+//! `_read`, `read`, `_destroy`, `_construct`, `emit`, `on`, `once`, `removeListener`, `pause`,
+//! `resume`, `pipe`, `unpipe`, `destroy`, `uncork`, `process.nextTick`, `Buffer.isEncoding`,
+//! `Buffer.from`, `Buffer.allocUnsafe`, `Stream._isArrayBufferView`, `Stream._uint8ArrayToBuffer`)
+//! is read dynamically.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -27,6 +29,7 @@
 mod data;
 mod destroy;
 mod eos;
+mod readable;
 mod state;
 mod utils;
 mod writable;
@@ -37,9 +40,9 @@ use ep9_vm::{
 };
 
 use self::data::{
-    SITE_DESTROY, SITE_PROTOTYPE, StreamData, StreamItem, array_push, call_method, emit,
-    invoke_key, invoke_name, is_zero, num_key, read_key, read_name, read_site_cold, set_slot,
-    stream_old_members, truthy_key, truthy_name, uint8_array_to_buffer_steps,
+    SITE_DESTROY, StreamData, StreamItem, array_push, call_method, emit, invoke_key, invoke_name,
+    is_zero, num_key, read_key, read_name, read_site_cold, set_slot, stream_old_members,
+    truthy_key, truthy_name, uint8_array_to_buffer_steps,
 };
 use super::{event_target, get, host_load, more, object_of, run_lib};
 use crate::keep;
@@ -87,17 +90,7 @@ fn stream_ctor<'s>(
     let opts = args.get(0);
     let ee = d.item(cx, StreamItem::EventEmitter);
     if let Some(nt) = new_target.as_object() {
-        let proto = match cx.read_site(&SITE_PROTOTYPE, nt.into()) {
-            Some(p) if p.is_object() => p,
-            _ => {
-                let p = read_key(cx, d, nt.into(), StreamItem::KeyPrototype)?;
-                if p.is_object() {
-                    p
-                } else {
-                    cx.try_function_realm_intrinsic(nt, IntrinsicId::ObjectPrototype)?
-                }
-            }
-        };
+        let proto = state::ctor_proto(cx, d, nt)?;
         let inst: Local<'s> = cx.new_instance(proto).into();
         cx.call(ee, inst, &[opts])?;
         return Ok(inst);
@@ -450,15 +443,6 @@ fn event_names_body<'s>(
     Ok(names.into())
 }
 
-fn prepend_listener_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    prepend_listener_steps(cx, d, args.get(0), args.get(1), args.get(2))
-}
-
 fn uint8_array_to_buffer_body<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
@@ -471,7 +455,6 @@ fn uint8_array_to_buffer_body<'s>(
 stream_old_members! {
     stream_pipe = pipe_body;
     stream_event_names = event_names_body;
-    host_prepend_listener = prepend_listener_body;
     host_uint8_array_to_buffer = uint8_array_to_buffer_body;
 }
 
@@ -603,14 +586,6 @@ fn stream_statics(t: &mut HostTable) {
 fn stream_bridge_methods(t: &mut HostTable) {
     t.file(FILE_STREAM);
     let all = PropAttrs::ALL;
-    t.method("streamDestroy", 2, destroy::host_stream_destroy)
-        .attrs(all)
-        .constructs();
-    t.item("undestroy", StreamItem::UndestroyFn as u32)
-        .attrs(all);
-    t.method("errorOrDestroy", 3, destroy::host_error_or_destroy)
-        .attrs(all)
-        .constructs();
     t.method("construct", 2, destroy::host_construct)
         .attrs(all)
         .constructs();
@@ -621,13 +596,7 @@ fn stream_bridge_methods(t: &mut HostTable) {
     t.method("addAbortSignal", 2, utils::host_add_abort_signal)
         .attrs(all)
         .constructs();
-    t.method("prependListener", 3, host_prepend_listener)
-        .attrs(all)
-        .constructs();
     t.method("getHighWaterMark", 4, state::host_get_high_water_mark)
-        .attrs(all)
-        .constructs();
-    t.method("getDefaultHighWaterMark", 1, state::host_get_default_hwm)
         .attrs(all)
         .constructs();
     t.method("inherit", 2, state::inherit_fn)
@@ -664,27 +633,10 @@ fn stream_bridge_methods(t: &mut HostTable) {
     t.item("Stream", StreamItem::StreamClass as u32).attrs(all);
     t.item("Writable", StreamItem::WritableClass as u32)
         .attrs(all);
-    t.item("WritableState", StreamItem::WritableStateClass as u32)
+    t.item("Readable", StreamItem::ReadableClass as u32)
         .attrs(all);
-    t.item("ReadableState", StreamItem::ReadableStateClass as u32)
-        .attrs(all);
-    t.item("kState", StreamItem::KState as u32).attrs(all);
     t.item("kOnConstructed", StreamItem::KOnConstructed as u32)
         .attrs(all);
-    t.item("kDecoderValue", StreamItem::KDecoderVal as u32)
-        .attrs(all);
-    t.item("kErroredValue", StreamItem::KErroredVal as u32)
-        .attrs(all);
-    t.item(
-        "kDefaultEncodingValue",
-        StreamItem::KDefaultEncodingVal as u32,
-    )
-    .attrs(all);
-    t.item("kEncodingValue", StreamItem::KEncodingVal as u32)
-        .attrs(all);
-    t.item("kRejection", StreamItem::KRejection as u32)
-        .attrs(all);
-    t.item("nop", StreamItem::NopFn as u32).attrs(all);
 }
 
 #[cold]
@@ -757,7 +709,7 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
     }
 
     // Interned string keys
-    let keys: [(StreamItem, &str); 70] = [
+    let keys: [(StreamItem, &str); 98] = [
         (StreamItem::KeyWritableState, "_writableState"),
         (StreamItem::KeyReadableState, "_readableState"),
         (StreamItem::KeyHighWaterMark, "highWaterMark"),
@@ -828,6 +780,34 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
         (StreamItem::KeyFinish, "finish"),
         (StreamItem::KeyDrain, "drain"),
         (StreamItem::KeyUtf8, "utf8"),
+        (StreamItem::KeyUnderRead, "_read"),
+        (StreamItem::KeyRead, "read"),
+        (StreamItem::KeyResume, "resume"),
+        (StreamItem::KeyPause, "pause"),
+        (StreamItem::KeyData, "data"),
+        (StreamItem::KeyEnd, "end"),
+        (StreamItem::KeyUnpipe, "unpipe"),
+        (StreamItem::KeyPipe, "pipe"),
+        (StreamItem::KeyRemoveAllListeners, "removeAllListeners"),
+        (StreamItem::KeyHasUnpiped, "hasUnpiped"),
+        (StreamItem::KeyAllocUnsafe, "allocUnsafe"),
+        (StreamItem::KeySet, "set"),
+        (StreamItem::KeySlice, "slice"),
+        (StreamItem::KeyUnshift, "unshift"),
+        (StreamItem::KeySplice, "splice"),
+        (StreamItem::KeyAllowHalfOpen, "allowHalfOpen"),
+        (StreamItem::KeyWritableEnded, "writableEnded"),
+        (StreamItem::KeyWritableNeedDrain, "writableNeedDrain"),
+        (StreamItem::KeyReadableEnded, "readableEnded"),
+        (StreamItem::KeyFlowing, "flowing"),
+        (StreamItem::KeyDecoder, "decoder"),
+        (StreamItem::KeyNeedDrain, "needDrain"),
+        (StreamItem::KeyConstruct, "construct"),
+        (StreamItem::KeySignal, "signal"),
+        (StreamItem::KeyMaxListeners, "_maxListeners"),
+        (StreamItem::KeyCaptureRejections, "captureRejections"),
+        (StreamItem::KeyCall, "call"),
+        (StreamItem::KeyApply, "apply"),
     ];
     for (item, name) in keys {
         let key = cx.key(name);
@@ -842,6 +822,10 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
     d.put(cx, StreamItem::Keep, k)?;
     let ee = get(cx, k, "node:events")?;
     d.put(cx, StreamItem::EventEmitter, ee)?;
+    if let Some((shape_mode, k_capture)) = super::events::stream_symbols(cx, ee) {
+        d.put(cx, StreamItem::KShapeMode, shape_mode)?;
+        d.put(cx, StreamItem::KCapture, k_capture)?;
+    }
     let add_abort = cx.get_v(ee, "addAbortListener")?;
     d.put(cx, StreamItem::AddAbortListener, add_abort)?;
 
@@ -877,7 +861,7 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
     d.put(cx, StreamItem::NullSlot, Local::null())?;
 
     // Shared nextTick / callback host functions
-    let shared_fns: [(StreamItem, &str, u32, HostFn); 14] = [
+    let shared_fns: [(StreamItem, &str, u32, HostFn); 21] = [
         (StreamItem::NopFn, "", 0, data::nop_fn),
         (
             StreamItem::AfterWriteFn,
@@ -952,6 +936,48 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
             2,
             destroy::emit_error_close_legacy,
         ),
+        (
+            StreamItem::EmitReadableNtFn,
+            "emitReadable_",
+            1,
+            readable::host_emit_readable_nt,
+        ),
+        (
+            StreamItem::MaybeReadMoreNtFn,
+            "maybeReadMore_",
+            2,
+            readable::host_maybe_read_more_nt,
+        ),
+        (
+            StreamItem::UpdateReadableListeningNtFn,
+            "updateReadableListening",
+            1,
+            readable::host_update_readable_listening_nt,
+        ),
+        (
+            StreamItem::NReadingNtFn,
+            "nReadingNextTick",
+            1,
+            readable::host_n_reading_nt,
+        ),
+        (
+            StreamItem::ResumeNtFn,
+            "resume_",
+            2,
+            readable::host_resume_nt,
+        ),
+        (
+            StreamItem::EndReadableNtFn,
+            "endReadableNT",
+            2,
+            readable::host_end_readable_nt,
+        ),
+        (
+            StreamItem::EndWritableNtFn,
+            "endWritableNT",
+            1,
+            readable::host_end_writable_nt,
+        ),
     ];
     for (item, name, len, f) in shared_fns {
         let fun = cx.new_builtin_closure(f, name, len, d.array());
@@ -990,6 +1016,25 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
         ],
     );
     d.put(cx, StreamItem::WEventsLike, w_events)?;
+
+    let k_data = d.key(cx, StreamItem::KeyData)?;
+    let k_end = d.key(cx, StreamItem::KeyEnd)?;
+    let k_readable = d.key(cx, StreamItem::KeyReadable)?;
+    let r_events = cx.new_template(
+        obj_proto,
+        &[
+            (k_close, undef),
+            (k_error, undef),
+            (k_data, undef),
+            (k_end, undef),
+            (k_readable, undef),
+        ],
+    );
+    d.put(cx, StreamItem::REventsLike, r_events)?;
+
+    let k_has_unpiped = d.key(cx, StreamItem::KeyHasUnpiped)?;
+    let unpipe_info = cx.new_template(obj_proto, &[(k_has_unpiped, Local::boolean(false))]);
+    d.put(cx, StreamItem::UnpipeInfoLike, unpipe_info)?;
 
     let k_count = d.key(cx, StreamItem::KeyCount)?;
     let k_cb = d.key(cx, StreamItem::KeyCb)?;
@@ -1051,13 +1096,14 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let stream_fn = cx.new_host_class(stream_class, d.value(), Some(ee_fn))?;
     d.put(cx, StreamItem::StreamClass, stream_fn)?;
 
-    // Build WritableState, ReadableState, Writable, fastWrites
+    // Build WritableState, ReadableState, Writable, fastWrites, Readable
     state::make_writable_state(cx, d)?;
     state::make_readable_state(cx, d)?;
     writable::make_writable(cx, d, stream_fn)?;
     let fast_writes = writable::make_fast_writes(cx, d)?;
+    readable::make_readable(cx, d, stream_fn)?;
 
-    // Bridge object `n` for the remaining JS parts in lib/stream.js (sr-stream-2 / sr-stream-3)
+    // Bridge object `n` for the remaining JS parts in lib/stream.js (sr-stream-3)
     let n = object_of(cx, &HOST, k.into())?;
     let types = get(cx, k, "node:util/types")?;
     cx.create_data_property_or_throw(n, "types", types)?;
@@ -1071,7 +1117,6 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let f = run_lib(cx, "node:stream", include_str!("lib/stream.js"))?;
     let record = cx.call(f, Local::undefined(), &[n.into()])?;
 
-    let readable = cx.get_v(record, "Readable")?;
     let duplex = cx.get_v(record, "Duplex")?;
     let duplex_proto = cx.get_v(duplex, "prototype")?;
     let transform = cx.get_v(record, "Transform")?;
@@ -1079,8 +1124,9 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let pipeline = cx.get_v(record, "pipeline")?;
     let promises = cx.get_v(record, "promises")?;
     let text = cx.get_v(record, "text")?;
+    let readable_from = cx.get_v(record, "readableFrom")?;
 
-    d.put(cx, StreamItem::ReadableClass, readable)?;
+    d.put(cx, StreamItem::ReadableFromImpl, readable_from)?;
     d.put(cx, StreamItem::DuplexClass, duplex)?;
     d.put(cx, StreamItem::DuplexProto, duplex_proto)?;
     d.put(cx, StreamItem::TransformClass, transform)?;
@@ -1178,6 +1224,7 @@ mod tests {
 const events = require('node:events');
 const { Buffer } = require('node:buffer');
 require('node:util/types');
+require('node:string_decoder');
 {
   const warmAc = new AbortController();
   const d = events.addAbortListener(warmAc.signal, () => {});
@@ -1186,12 +1233,14 @@ require('node:util/types');
 const bufA = Buffer.from('a');
 const bufB = Buffer.from('b');
 const bufC = Buffer.from('c');
+const bufHello = Buffer.from('hello');
+const bufWorld = Buffer.from('world');
 globalThis.__setFastPaths(globalThis.__fastFlag);
 
 const Stream = require('node:stream');
-const { Writable, finished, setDefaultHighWaterMark, getDefaultHighWaterMark } = Stream;
+const { Writable, Readable, finished, setDefaultHighWaterMark, getDefaultHighWaterMark } = Stream;
 const { WritableState } = Writable;
-const { ReadableState } = Stream.Readable;
+const { ReadableState } = Readable;
 
 const out = [];
 const prevBytes = getDefaultHighWaterMark(false);
@@ -1241,7 +1290,53 @@ const ws = new WritableState({ highWaterMark: 128 }, {}, false);
 const rs = new ReadableState({ objectMode: true }, {}, false);
 out.push('states:' + ws.highWaterMark + ',' + rs.highWaterMark);
 
-setTimeout(() => console.log(out.join('|')), 30);
+// Readable fast-path vs slow-path shape parity (ownKeys & descriptors)
+const rFastRead = new Readable({ read() {}, objectMode: true, highWaterMark: 4 });
+const rFastBare = new Readable();
+out.push('rkeys:' + Reflect.ownKeys(rFastRead).map(String).join(',') + ';' + Reflect.ownKeys(rFastBare).map(String).join(','));
+
+// Readable push / unshift / read / setEncoding / pipe / unpipe / wrap / asyncIterator / asyncDispose
+const r1 = new Readable({
+  construct(cb) { seen.push('r-construct'); setImmediate(cb); },
+  read() {},
+});
+r1.push(bufWorld);
+r1.unshift(bufHello);
+r1.setEncoding('utf8');
+out.push('r1:' + r1.read(5) + '+' + r1.read());
+r1.push(null);
+
+const r2 = new Readable({ objectMode: true, read() {} });
+const w2Out = [];
+const w2 = new Writable({ objectMode: true, write(c, _e, cb) { w2Out.push(c); cb(); } });
+r2.pipe(w2);
+r2.push('x');
+r2.push('y');
+r2.push(null);
+w2.on('finish', () => out.push('rpipe:' + w2Out.join(',')));
+
+const legacySrc = new events.EventEmitter();
+const wrapped = new Readable({ objectMode: true }).wrap(legacySrc);
+const wrapOut = [];
+wrapped.on('data', (c) => wrapOut.push(c));
+wrapped.on('end', () => out.push('rwrap:' + wrapOut.join(',')));
+legacySrc.emit('data', 'w1');
+legacySrc.emit('end');
+
+const rIter = new Readable({ objectMode: true, read() {} });
+rIter.push('i1');
+rIter.push('i2');
+rIter.push(null);
+(async () => {
+  const got = [];
+  for await (const ch of rIter) got.push(ch);
+  out.push('riter:' + got.join(','));
+  const rDisp = new Readable({ read() {} });
+  await rDisp[Symbol.asyncDispose]();
+  out.push('rdisp:' + rDisp.destroyed);
+})();
+
+setTimeout(() => console.log(out.join('|')), 50);
 "#;
         let (out_on, status_on) = run_stream_with_fast_paths(code, true);
         let (out_off, status_off) = run_stream_with_fast_paths(code, false);
@@ -1256,6 +1351,23 @@ setTimeout(() => console.log(out.join('|')), 30);
         );
         assert!(
             out_off.contains("pipe:p1,END"),
+            "unexpected output: {out_off}"
+        );
+        assert!(
+            out_off.contains("r1:hello+world"),
+            "unexpected output: {out_off}"
+        );
+        assert!(
+            out_off.contains("rpipe:x,y"),
+            "unexpected output: {out_off}"
+        );
+        assert!(out_off.contains("rwrap:w1"), "unexpected output: {out_off}");
+        assert!(
+            out_off.contains("riter:i1,i2"),
+            "unexpected output: {out_off}"
+        );
+        assert!(
+            out_off.contains("rdisp:true"),
             "unexpected output: {out_off}"
         );
     }

@@ -740,7 +740,6 @@ stream_old_members! {
     pub(super) host_stream_destroy = stream_destroy_body;
     pub(super) host_undestroy = undestroy_body;
     pub(super) host_destroyer = destroyer_body;
-    pub(super) host_error_or_destroy = error_or_destroy_body;
     pub(super) host_construct = construct_body;
 }
 
@@ -760,16 +759,6 @@ fn destroyer_body<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     destroyer_steps(cx, d, args.get(0), args.get(1))?;
-    Ok(Local::undefined())
-}
-
-fn error_or_destroy_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    error_or_destroy(cx, d, args.get(0), args.get(1), cx.to_boolean(args.get(2)))?;
     Ok(Local::undefined())
 }
 
