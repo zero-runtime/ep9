@@ -125,12 +125,12 @@ fn deprecated<'s>(
 
 /// `isUtf8(input)` (lib/buffer.js 1429-1435).
 fn is_utf8<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
-    all_bytes(cx, args.get(0), |bytes| std::str::from_utf8(bytes).is_ok())
+    all_bytes(cx, args.get(0), ep9_platform::simd_codec::is_utf8)
 }
 
 /// `isAscii(input)` (lib/buffer.js 1437-1443).
 fn is_ascii<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
-    all_bytes(cx, args.get(0), <[u8]>::is_ascii)
+    all_bytes(cx, args.get(0), ep9_platform::simd_codec::is_ascii)
 }
 
 /// What `test` says of the bytes of a TypedArray or a buffer. A detached one has no bytes.
@@ -139,22 +139,35 @@ fn all_bytes<'s>(
     v: Local<'s>,
     test: impl FnOnce(&[u8]) -> bool,
 ) -> JsResult<Local<'s>> {
-    let is_view = cx.typed_array_element(v).is_some();
-    let span = match v.as_object() {
-        Some(_) if is_view => ViewBytes::of(cx, v)?,
-        Some(buffer) if cx.is_array_buffer(v) || cx.is_shared_array_buffer(v) => ViewBytes {
-            buffer,
-            offset: 0,
-            len: if cx.is_detached_buffer(v) {
-                0
-            } else {
-                cx.array_buffer_byte_length(v)?
-            },
-        },
-        _ => {
-            let kinds = ["ArrayBuffer", "Buffer", "TypedArray"];
-            return Err(check::invalid_type(cx, "input", &kinds, v));
+    let span = match cx.typed_array_element(v) {
+        Some(super::UINT8) => {
+            let buffer = cx.typed_array_buffer(v)?;
+            let (offset, len) = match cx.typed_array_length(v)? {
+                Some(len) => (cx.typed_array_byte_offset(v)?, len),
+                None => (0, 0),
+            };
+            ViewBytes {
+                buffer,
+                offset,
+                len,
+            }
         }
+        Some(_) => ViewBytes::of(cx, v)?,
+        None => match v.as_object() {
+            Some(buffer) if cx.is_array_buffer(v) || cx.is_shared_array_buffer(v) => ViewBytes {
+                buffer,
+                offset: 0,
+                len: if cx.is_detached_buffer(v) {
+                    0
+                } else {
+                    cx.array_buffer_byte_length(v)?
+                },
+            },
+            _ => {
+                let kinds = ["ArrayBuffer", "Buffer", "TypedArray"];
+                return Err(check::invalid_type(cx, "input", &kinds, v));
+            }
+        },
     };
     let is = if cx.is_shared_array_buffer(span.buffer) {
         test(&span.read(cx)?)

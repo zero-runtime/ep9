@@ -92,6 +92,35 @@ impl State {
         self.pending.get(..n).unwrap_or_default()
     }
 
+    /// Whether the first scalar of this stream has already been emitted (BOM rule ran).
+    pub(crate) fn bom_seen(&self) -> bool {
+        self.bom_seen
+    }
+
+    /// Next state on a fatal error: drops pending bytes; preserves `bom_seen` when streaming.
+    pub(crate) fn on_fatal(self, stream: bool) -> State {
+        if stream {
+            State {
+                bom_seen: self.bom_seen,
+                ..State::default()
+            }
+        } else {
+            State::default()
+        }
+    }
+
+    /// Next state after a successful UTF-8 decode step.
+    pub(crate) fn finish_utf8(self, pending: &[u8], bom_seen: bool, stream: bool) -> State {
+        if stream {
+            State {
+                bom_seen,
+                ..self.with_pending(pending)
+            }
+        } else {
+            State::default()
+        }
+    }
+
     fn with_pending(mut self, bytes: &[u8]) -> State {
         let n = bytes.len().min(3);
         self.pending = [0; 3];
@@ -311,20 +340,8 @@ fn utf16(
 /// `encodeInto`: the UTF-8 bytes of the scalars of `units` (a lone surrogate is U+FFFD) that
 /// fit in `room` bytes, and the count of code units they use (`read`).
 pub(crate) fn encode_into_prefix(units: &[u16], room: usize) -> (usize, Vec<u8>) {
-    let mut out: Vec<u8> = Vec::with_capacity(room.min(units.len().saturating_mul(3)));
-    let mut read = 0;
-    for r in char::decode_utf16(units.iter().copied()) {
-        let (c, n) = match r {
-            Ok(c) => (c, c.len_utf16()),
-            Err(_) => ('\u{FFFD}', 1),
-        };
-        if out.len() + c.len_utf8() > room {
-            break;
-        }
-        let mut b = [0; 4];
-        out.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
-        read += n;
-    }
+    let mut out = Vec::new();
+    let read = ep9_platform::simd_codec::utf16_to_utf8_lossy(units, room, &mut out);
     (read, out)
 }
 

@@ -21,6 +21,7 @@
 //! Every length is checked before a byte is written, and no function panics on any input (the
 //! lints of `node/mod.rs`; the random test of this file against a slow form of each rule).
 
+use ep9_platform::simd_codec;
 use ep9_vm::JsStr;
 
 /// An encoding of `Buffer`.
@@ -184,10 +185,18 @@ pub(crate) fn encode(text: JsStr<'_>, enc: Enc, room: usize) -> Vec<u8> {
             }
             out
         }
-        (Enc::Hex, JsStr::Latin1(b)) => hex_to_bytes(b, room),
-        (Enc::Hex, JsStr::Utf16(u)) => hex_to_bytes(u, room),
-        (Enc::Base64 | Enc::Base64url, JsStr::Latin1(b)) => base64_to_bytes(b, room),
-        (Enc::Base64 | Enc::Base64url, JsStr::Utf16(u)) => base64_to_bytes(u, room),
+        (Enc::Hex, JsStr::Latin1(b)) => {
+            let mut out: Vec<u8> = Vec::new();
+            simd_codec::hex_decode_vec(b, room, &mut out);
+            out
+        }
+        (Enc::Hex, JsStr::Utf16(u)) => hex_to_bytes_utf16(u, room),
+        (Enc::Base64 | Enc::Base64url, JsStr::Latin1(b)) => {
+            let mut out: Vec<u8> = Vec::new();
+            simd_codec::base64_decode_node_vec(b, room, &mut out);
+            out
+        }
+        (Enc::Base64 | Enc::Base64url, JsStr::Utf16(u)) => base64_to_bytes_utf16(u, room),
     }
 }
 
@@ -196,22 +205,20 @@ fn head<T>(s: &[T], n: usize) -> &[T] {
     s.get(..n).unwrap_or(s)
 }
 
-/// The UTF-8 bytes of the chars that fit in `room` (the transcoder of the URL code, which has a
-/// fast form for ASCII).
+/// The UTF-8 bytes of the chars that fit in `room` (single-pass SIMD).
 fn to_utf8(text: JsStr<'_>, room: usize) -> Vec<u8> {
-    // Each unit has at least 1 byte, so the units behind `room` are never read.
-    let near = match text {
-        JsStr::Latin1(b) => JsStr::Latin1(head(b, room)),
-        JsStr::Utf16(u) => JsStr::Utf16(head(u, room)),
-    };
-    let mut buf: Vec<u8> = Vec::new();
-    let (bytes, same) = crate::web::utf8_of(near, &mut buf);
-    let (fits, same) = (bytes.len() <= room, same.then(|| bytes.to_vec()));
-    match (fits, same, near) {
-        (true, Some(bytes), _) => bytes,
-        (true, None, _) => buf,
-        (false, _, JsStr::Latin1(b)) => latin1_to_utf8(b, room),
-        (false, _, JsStr::Utf16(u)) => crate::web::encode_into_prefix(u, room).1,
+    if room == 0 {
+        return Vec::new();
+    }
+    match text {
+        JsStr::Latin1(b) => {
+            let b = head(b, room);
+            if simd_codec::is_ascii(b) {
+                return b.to_vec();
+            }
+            latin1_to_utf8(b, room)
+        }
+        JsStr::Utf16(u) => crate::web::encode_into_prefix(head(u, room), room).1,
     }
 }
 
@@ -271,7 +278,7 @@ fn value_in(table: &[u8; 256], c: impl Into<u32>) -> u8 {
     table.get(usize::from(c as u8)).copied().unwrap_or(NONE)
 }
 
-fn hex_to_bytes<T: Copy + Into<u32>>(text: &[T], room: usize) -> Vec<u8> {
+fn hex_to_bytes_utf16(text: &[u16], room: usize) -> Vec<u8> {
     let (pairs, _) = text.as_chunks::<2>();
     let pairs = head(pairs, room);
     let mut out: Vec<u8> = Vec::with_capacity(pairs.len());
@@ -286,8 +293,8 @@ fn hex_to_bytes<T: Copy + Into<u32>>(text: &[T], room: usize) -> Vec<u8> {
     out
 }
 
-/// node's base64 decode (see the table of the module docs).
-fn base64_to_bytes<T: Copy + Into<u32>>(text: &[T], room: usize) -> Vec<u8> {
+/// node's base64 decode over UTF-16 code units (low byte of each unit).
+fn base64_to_bytes_utf16(text: &[u16], room: usize) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(room.min(text.len() / 4 * 3 + 3));
     let (quads, _) = text.as_chunks::<4>();
     let mut done = 0;
@@ -367,63 +374,30 @@ pub(crate) fn decode(bytes: Vec<u8>, enc: Enc) -> Text {
             )
         }
         Enc::Hex => {
-            let mut out: Vec<u8> = vec![0; bytes.len() * 2];
-            let digit = |v: u8| v + b'0' + if v > 9 { b'a' - b'0' - 10 } else { 0 };
-            for (d, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(&bytes) {
-                *d = [digit(b >> 4), digit(b & 15)];
-            }
+            let mut out: Vec<u8> = Vec::new();
+            simd_codec::hex_encode_vec(&bytes, &mut out);
             Text::Latin1(out)
         }
-        Enc::Base64 => Text::Latin1(bytes_to_base64(&bytes, BASE64, true)),
-        Enc::Base64url => Text::Latin1(bytes_to_base64(&bytes, BASE64URL, false)),
+        Enc::Base64 => {
+            let mut out: Vec<u8> = Vec::new();
+            simd_codec::base64_encode_vec(&bytes, false, true, &mut out);
+            Text::Latin1(out)
+        }
+        Enc::Base64url => {
+            let mut out: Vec<u8> = Vec::new();
+            simd_codec::base64_encode_vec(&bytes, true, false, &mut out);
+            Text::Latin1(out)
+        }
     }
 }
 
 fn utf8_to_text(bytes: Vec<u8>) -> Text {
-    if bytes.is_ascii() {
+    if simd_codec::is_ascii(&bytes) {
         return Text::Latin1(bytes);
     }
-    // `encode_utf16` of the lossy text: a bad part is U+FFFD, as in the standard's decoder.
-    let text = String::from_utf8_lossy(&bytes);
-    let mut out: Vec<u16> = Vec::with_capacity(text.len());
-    out.extend(text.encode_utf16());
+    let mut out: Vec<u16> = Vec::new();
+    simd_codec::utf8_to_utf16_lossy(&bytes, &mut out);
     Text::Utf16(out)
-}
-
-fn bytes_to_base64(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> Vec<u8> {
-    let digit = |word: u32, shift: u32| {
-        let i = (word >> shift & 63) as usize;
-        alphabet.get(i).copied().unwrap_or(b'A')
-    };
-    let (threes, rest) = bytes.as_chunks::<3>();
-    let mut out: Vec<u8> = vec![0; threes.len() * 4];
-    for (d, &[a, b, c]) in out.as_chunks_mut::<4>().0.iter_mut().zip(threes) {
-        let word = u32::from(a) << 16 | u32::from(b) << 8 | u32::from(c);
-        *d = [
-            digit(word, 18),
-            digit(word, 12),
-            digit(word, 6),
-            digit(word, 0),
-        ];
-    }
-    match *rest {
-        [a] => {
-            let word = u32::from(a) << 16;
-            out.extend_from_slice(&[digit(word, 18), digit(word, 12)]);
-            if pad {
-                out.extend_from_slice(b"==");
-            }
-        }
-        [a, b] => {
-            let word = u32::from(a) << 16 | u32::from(b) << 8;
-            out.extend_from_slice(&[digit(word, 18), digit(word, 12), digit(word, 6)]);
-            if pad {
-                out.push(b'=');
-            }
-        }
-        _ => {}
-    }
-    out
 }
 
 #[cfg(test)]
