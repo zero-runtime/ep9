@@ -967,6 +967,11 @@ impl Ops for A64 {
     }
 
     fn near_call(&mut self, l: Label) -> OpResult {
+        if let Some(id) = super::stub_label_id(l) {
+            return Ok(self
+                .asm
+                .a64(e::bl(0)?, Form::A64Branch26, Target::Stub(id))?);
+        }
         // `adr` and not `bl`: the text check of a unit has no `bl` to a local label. x30 is in the
         // native record, so it is free here.
         self.asm

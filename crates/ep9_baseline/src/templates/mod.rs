@@ -55,7 +55,7 @@ mod ic;
 mod inline;
 mod number;
 mod seam;
-mod shared;
+pub(crate) mod shared;
 mod step;
 mod store;
 mod switch;
@@ -309,6 +309,9 @@ pub(crate) struct Emitter<'r, 'a> {
     last: Option<Opcode>,
     /// The shared routines that a site calls, with their labels (`templates/shared.rs`).
     near: Vec<(Near, Label)>,
+    /// True when [`Emitter::near`] emits external `RelocKind::Stub` calls to a shared routines
+    /// slab instead of duplicating `Near` routines inside this function.
+    shared_stubs: bool,
     /// The routines of the generator steps (`templates/generator.rs`).
     generators: Generators,
     /// What the bytecode says about each instruction (`templates/block.rs`), and about this one.
@@ -334,6 +337,14 @@ impl From<OpError> for Refusal {
 
 impl<'r, 'a> Emitter<'r, 'a> {
     pub(crate) fn new(req: &'r CompileRequest<'a>) -> Emitter<'r, 'a> {
+        Self::with_shared(req, false)
+    }
+
+    pub(crate) fn new_shared(req: &'r CompileRequest<'a>) -> Emitter<'r, 'a> {
+        Self::with_shared(req, true)
+    }
+
+    fn with_shared(req: &'r CompileRequest<'a>, shared_stubs: bool) -> Emitter<'r, 'a> {
         let mut ops = crate::ops::new(req.arch);
         let epilogue = ops.asm().new_label();
         let ret_exit = ops.asm().new_label();
@@ -362,6 +373,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             own_sites: [0; 4],
             last: None,
             near: Vec::new(),
+            shared_stubs,
             generators: Generators::default(),
             block: Block::new(req),
             facts: Facts::default(),

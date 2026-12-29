@@ -360,6 +360,8 @@ fn large(dispatch: Dispatch, name: &str, extra: &str) -> String {
     let form_t = control_for(dispatch) == Control::Threaded;
     let loads = if form_t && cfg!(target_arch = "x86_64") {
         460
+    } else if !form_t && cfg!(target_arch = "aarch64") {
+        760
     } else {
         700
     };

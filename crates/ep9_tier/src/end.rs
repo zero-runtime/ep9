@@ -110,6 +110,9 @@ pub(crate) struct Piece {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Chunk {
     pub range: Range<usize>,
+    /// Length of the hot region whose `CodeRegistry` entries `pieces` covers (`range.len()` when
+    /// unsplit, `cold_base` when split), used for the 1/4 active-code threshold.
+    pub hot_len: usize,
     /// A round looked at it, and it is not the newest one.
     pub may_go: bool,
 }
@@ -135,7 +138,7 @@ pub(crate) fn plan(chunks: &[Chunk], pieces: &[Piece], cap: usize, need: usize) 
             continue;
         }
         let ran = inside.iter().filter(|p| p.ran).map(|p| p.range.len()).sum();
-        if ran < chunk.range.len() / 4 {
+        if ran < chunk.hot_len / 4 {
             can.push((ran, i));
         }
     }
@@ -176,6 +179,7 @@ mod tests {
         (0..n)
             .map(|i| Chunk {
                 range: i * 64 * K..(i + 1) * 64 * K,
+                hot_len: 64 * K,
                 may_go: i + 1 != n,
             })
             .collect()
@@ -302,5 +306,22 @@ mod tests {
         }
         // 32 + 64 + ... + 2,048 samples, then one compile per 2,048 samples (20 million units).
         assert_eq!(compiles, 1 + 6 + (1_000_000 - 1 - 2_016) / 2_048);
+    }
+
+    #[test]
+    fn split_chunk_uses_hot_len_for_quarter_threshold() {
+        // A 64 KiB split chunk has 32 KiB hot: 8 KiB ran is 1/4 of hot, so it must stay even
+        // though 8 KiB is only 1/8 of the full 64 KiB chunk.
+        let mut cs = chunks(4);
+        for c in &mut cs {
+            c.hot_len = 32 * K;
+        }
+        let pieces: Vec<_> = (0..4).map(|c| piece(c, 0, 8, true, false)).collect();
+        assert_eq!(plan(&cs, &pieces, 4 * 64 * K, 64 * K), [0; 0]);
+        // Below 1/4 of hot (7 KiB < 8 KiB): chunk 0 can go when above 3/4 of cap.
+        let cooler: Vec<_> = (0..4)
+            .map(|c| piece(c, 0, if c == 0 { 7 } else { 8 }, true, false))
+            .collect();
+        assert_eq!(plan(&cs, &cooler, 4 * 64 * K, 64 * K), [0]);
     }
 }
