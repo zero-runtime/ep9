@@ -52,10 +52,10 @@ use crate::plural_rules;
 use crate::tag::icu_locale;
 
 /// The mark of the number (`{0}`) in a pattern text.
-const NUMBER: char = '\u{E000}';
+pub(super) const NUMBER: char = '\u{E000}';
 /// The mark of the currency (`{1}` of a currency pattern) or of the sign (`{1}` of the
 /// signed percent pattern) in a pattern text.
-const OTHER: char = '\u{E001}';
+pub(super) const OTHER: char = '\u{E001}';
 /// The values that a two-placeholder pattern interpolates to its marked text.
 const MARKS: [&str; 2] = ["\u{E000}", "\u{E001}"];
 
@@ -111,9 +111,9 @@ where
 /// The marked texts of one currency sign (`[[CurrencySign]]`): the positive pattern and the
 /// negative one of the data, if it has one.
 #[derive(Default)]
-struct Signed {
-    positive: String,
-    negative: Option<String>,
+pub(super) struct Signed {
+    pub(super) positive: String,
+    pub(super) negative: Option<String>,
 }
 
 /// The names of a currency (`currencyDisplay: "name"`).
@@ -127,12 +127,12 @@ struct Names {
 
 /// The currency data of one data locale, numbering system, currency and
 /// `[[CurrencyDisplay]]`.
-struct CurrencyData {
+pub(super) struct CurrencyData {
     /// The text of the "currency" part (empty: no part).
-    text: String,
+    pub(super) text: String,
     /// "standard" and "accounting" (code, symbol and narrowSymbol).
-    standard: Signed,
-    accounting: Signed,
+    pub(super) standard: Signed,
+    pub(super) accounting: Signed,
     /// The names (name only; then `standard` and `accounting` are not read).
     names: Option<Names>,
     /// The ISO code (the name if the data has none).
@@ -140,6 +140,10 @@ struct CurrencyData {
 }
 
 impl CurrencyData {
+    /// Whether this currency display uses pluralized currency names (`currencyDisplay: "name"`).
+    pub(super) fn has_names(&self) -> bool {
+        self.names.is_some()
+    }
     /// The data of `data_locale`, `nu`, the upper case code `code` and the display
     /// `display` (a value of `CURRENCY_DISPLAYS`).
     fn new(data_locale: &str, nu: &str, code: &str, display: &str) -> Option<CurrencyData> {
@@ -263,7 +267,7 @@ impl CurrencyData {
 }
 
 /// The cached currency data of `f` and `r`.
-fn currency_data(f: &Format<'_>, r: &Resolved) -> Option<Rc<CurrencyData>> {
+pub(super) fn currency_data(f: &Format<'_>, r: &Resolved) -> Option<Rc<CurrencyData>> {
     let code = r.currency.as_deref()?;
     let display = CURRENCY_DISPLAYS.get(r.currency_display as usize)?;
     let key = format!("cur|{}|{}|{}", f.data_locale, f.numbering_system, code);
@@ -277,15 +281,15 @@ fn currency_data(f: &Format<'_>, r: &Resolved) -> Option<Rc<CurrencyData>> {
 
 /// The percent patterns of one data locale (the ICU4X data has no percent pattern per
 /// numbering system).
-struct PercentData {
+pub(super) struct PercentData {
     /// The pattern with the sign: `{0}` the number, `{1}` the sign.
-    signed: String,
+    pub(super) signed: String,
     /// The pattern with no sign.
-    unsigned: String,
+    pub(super) unsigned: String,
 }
 
 /// The cached percent data of `f`.
-fn percent_data(f: &Format<'_>) -> Option<Rc<PercentData>> {
+pub(super) fn percent_data(f: &Format<'_>) -> Option<Rc<PercentData>> {
     let key = format!("pct|{}", f.data_locale);
     cache::get_or_make(Service::NumberFormat, &key, 0, || {
         let locale = DataLocale::from(&icu_locale(f.data_locale));

@@ -14,9 +14,9 @@
 //! `crates/ep9_builtins/tests/golden/ids-intl.txt`.
 
 use ep9_vm::{
-    Args, BuiltinDef, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId, IntrinsicValue,
-    JsObject, JsResult, JsSymbol, Local, ObjectProps, PropAttrs, PropDef, PropKey,
-    PropertyDescriptor, WellKnownSymbol,
+    Args, BuiltinDef, BuiltinModule, ConstValue, Cx, FlatStr, IntrinsicDef, IntrinsicId,
+    IntrinsicValue, JsObject, JsResult, JsStr, JsSymbol, Local, ObjectProps, PropAttrs, PropDef,
+    PropKey, PropertyDescriptor, WellKnownSymbol,
 };
 
 use crate::available;
@@ -233,5 +233,139 @@ pub fn unwrap_legacy_constructed<'s>(
         return cx.get(object, symbol);
     }
     // 3. Return o.
+    Ok(o)
+}
+
+// ---- internal fast-path helpers (slot string compare & realm-scoped templates) ---------------
+
+/// Returns true if the JS value `v` is a flat string whose contents equal `expected` (ASCII).
+/// No allocation and no GC point; returns `false` for ropes or non-strings so callers fall back.
+#[inline]
+pub(crate) fn slot_str_eq(cx: &Cx<'_>, v: Local<'_>, expected: &str) -> bool {
+    if !expected.is_ascii() {
+        return false;
+    }
+    let Some(flat) = v.downcast::<FlatStr>() else {
+        return false;
+    };
+    match cx.json_units(flat) {
+        JsStr::Latin1(bytes) => bytes == expected.as_bytes(),
+        JsStr::Utf16(units) => {
+            units.len() == expected.len()
+                && units
+                    .iter()
+                    .zip(expected.bytes())
+                    .all(|(&u, b)| u == u16::from(b))
+        }
+    }
+}
+
+/// Returns true if an optional JS string slot matches `expected`: `undefined` matches `None`,
+/// otherwise a flat ASCII string matching `Some(s)`.
+#[inline]
+pub(crate) fn slot_opt_str_eq(cx: &Cx<'_>, v: Local<'_>, expected: Option<&str>) -> bool {
+    match expected {
+        None => v.is_undefined(),
+        Some(s) => slot_str_eq(cx, v, s),
+    }
+}
+
+/// Lazily reads or creates a realm-scoped object template on `%IntlFallbackSymbolHolder%`.
+/// The holder is unreachable from script, so the template keeps its fast shape forever.
+fn holder_template<'s>(
+    cx: &mut Cx<'s>,
+    holder_key: &str,
+    fields: &[&str],
+) -> JsResult<Local<'s, JsObject>> {
+    let holder = cx.intrinsic(IntrinsicId::IntlFallbackSymbolHolder);
+    let key = cx.key(holder_key);
+    if let Some(o) = cx.own_prop(holder.into(), key).and_then(|v| v.as_object()) {
+        return Ok(o);
+    }
+    if let Some(o) = cx.get(holder, key)?.as_object() {
+        return Ok(o);
+    }
+    let proto = cx
+        .intrinsic(IntrinsicId::ObjectPrototype)
+        .as_object()
+        .expect("Object.prototype is an object");
+    let undef = Local::undefined();
+    let tmpl = match fields {
+        [a, b] => {
+            let (ka, kb) = (cx.key(a), cx.key(b));
+            cx.new_template(proto, &[(ka, undef), (kb, undef)])
+        }
+        [a, b, c] => {
+            let (ka, kb, kc) = (cx.key(a), cx.key(b), cx.key(c));
+            cx.new_template(proto, &[(ka, undef), (kb, undef), (kc, undef)])
+        }
+        [a, b, c, d] => {
+            let (ka, kb, kc, kd) = (cx.key(a), cx.key(b), cx.key(c), cx.key(d));
+            cx.new_template(proto, &[(ka, undef), (kb, undef), (kc, undef), (kd, undef)])
+        }
+        _ => unreachable!("unsupported template field count"),
+    };
+    cx.create_data_property_or_throw(holder, key, tmpl)?;
+    Ok(tmpl)
+}
+
+/// Realm-scoped template `{ type, value }` for `formatToParts`.
+pub(crate) fn part_template<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+    holder_template(cx, "partTemplate", &["type", "value"])
+}
+
+/// Realm-scoped template `{ type, value, unit }` for `RelativeTimeFormat.prototype.formatToParts`.
+pub(crate) fn unit_part_template<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+    holder_template(cx, "unitPartTemplate", &["type", "value", "unit"])
+}
+
+/// Realm-scoped template `{ segment, index, input }` or `{ segment, index, input, isWordLike }`
+/// for `Intl.Segmenter`.
+pub(crate) fn segment_template<'s>(cx: &mut Cx<'s>, word: bool) -> JsResult<Local<'s, JsObject>> {
+    if word {
+        holder_template(
+            cx,
+            "segWordTemplate",
+            &["segment", "index", "input", "isWordLike"],
+        )
+    } else {
+        holder_template(cx, "segPlainTemplate", &["segment", "index", "input"])
+    }
+}
+
+/// Builds a `{ type, value }` object using `template` (falling back to ordinary property defines
+/// only if `new_object_from` returns `None`).
+#[inline]
+pub(crate) fn make_part_object<'s>(
+    cx: &mut Cx<'s>,
+    template: Local<'s, JsObject>,
+    part_type: Local<'s>,
+    value: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
+    if let Some(o) = cx.new_object_from(template, &[part_type, value]) {
+        return Ok(o);
+    }
+    let o = cx.new_object();
+    cx.create_data_property_or_throw(o, "type", part_type)?;
+    cx.create_data_property_or_throw(o, "value", value)?;
+    Ok(o)
+}
+
+/// Builds a `{ type, value, unit }` object using `template`.
+#[inline]
+pub(crate) fn make_unit_part_object<'s>(
+    cx: &mut Cx<'s>,
+    template: Local<'s, JsObject>,
+    part_type: Local<'s>,
+    value: Local<'s>,
+    unit: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
+    if let Some(o) = cx.new_object_from(template, &[part_type, value, unit]) {
+        return Ok(o);
+    }
+    let o = cx.new_object();
+    cx.create_data_property_or_throw(o, "type", part_type)?;
+    cx.create_data_property_or_throw(o, "value", value)?;
+    cx.create_data_property_or_throw(o, "unit", unit)?;
     Ok(o)
 }

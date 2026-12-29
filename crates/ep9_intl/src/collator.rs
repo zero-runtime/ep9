@@ -9,15 +9,16 @@
 //!                                                            resolvedOptions {w, c},
 //!                                                            compare (get, {c}),
 //!                                                            [@@toStringTag] "Intl.Collator" {c}
-//! slots (ObjectClass::IntlCollator, SLOTS = 3):
+//! slots (ObjectClass::IntlCollator, SLOTS = 4):
 //!   0 [[Locale]]        a String ("de-u-co-phonebk")
 //!   1 options           an int32 (Packed): [[Usage]], [[Sensitivity]], [[IgnorePunctuation]],
 //!                       [[Numeric]], [[CaseFirst]], [[Collation]]
 //!   2 [[BoundCompare]]  undefined, or the compare function (made by the first `compare` get)
-//! compare(x, y) ─ ToString both ─ cache::get_or_make(Service::Collator, data locale,
-//!                                  packed) ─> Rc<Collator>  ─ compare_utf16
-//! a.localeCompare(b) ─ two flat printable ASCII strings, a default locale with the root
-//!                      collation ─> a weight table (`locale_compare_ascii`), no ICU4X call
+//!   3 cache slot        an int32: bits 0-1 root_ascii state (0 unknown, 1 no, 2 yes),
+//!                       bits 2-8 COLLATOR_CACHE index hint (0 none, 1..=64 slot index + 1)
+//! compare(x, y) ─ ToString both ─ root fast path (if root_ascii) ─ else COLLATOR_CACHE
+//!                                  (direct O(1) slot hint) ─ compare_latin1 / compare_utf16
+//! a.localeCompare(b) ─ root fast path (`locale_compare_ascii`), else DEFAULT_COLLATOR OnceCell
 //! ```
 //!
 //! Locale data (§10.2.3): `co` comes from the ICU4X tailoring data (a collation type is
@@ -25,7 +26,7 @@
 //! `kf` and `ignorePunctuation` defaults come from [`UPPER_FIRST`] and [`SHIFTED`], which a
 //! test checks against the ICU4X data for every available locale. No ICU4X object is in a
 //! slot (INTL-I1-D7, plan rule 8): the constructor checks the options and resolves the locale
-//! with no ICU4X object; the first compare makes one through `crate::cache`.
+//! with no ICU4X object; the first compare makes one through a thread-local cache.
 //!
 //! `usage: "search"` (`[[SearchLocaleData]]`): the compiled data has no search tailoring, so a
 //! search collator reads the search table of `cldr::collator_search` through `search`
@@ -34,10 +35,9 @@
 //! Ids are append-only: definition `i` of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by
 //! `crates/ep9_builtins/tests/golden/ids-collator.txt`.
 
-use core::cell::{Cell, OnceCell};
+use core::cell::{OnceCell, RefCell};
 use core::cmp::Ordering;
 use std::borrow::Cow;
-use std::rc::Rc;
 
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, FlatStr, IntrinsicDef, IntrinsicId,
@@ -53,13 +53,13 @@ use icu_normalizer::properties::{
     Decomposed,
 };
 
-use crate::cache::{self, Service};
 use crate::locale::is_unicode_type;
 use crate::options::{POLL_UNITS, units};
 use crate::options::{
-    coerce_options_to_object, get_boolean_option, get_locale_matcher, get_string_option,
+    coerce_options_to_object, get_boolean_option, get_enum_option, get_locale_matcher,
+    get_string_option,
 };
-use crate::resolve::{self, KeyData};
+use crate::resolve;
 use crate::tag;
 use crate::tag::icu_locale;
 
@@ -75,8 +75,10 @@ pub const SLOT_LOCALE: usize = 0;
 pub const SLOT_OPTIONS: usize = 1;
 /// Slot 2: `[[BoundCompare]]` (undefined until the first `compare` get).
 pub const SLOT_BOUND_COMPARE: usize = 2;
+/// Slot 3: packed fast-path state (`root_ascii` bits 0-1, `COLLATOR_CACHE` hint bits 2-8).
+pub const SLOT_CACHE_IDX: usize = 3;
 /// The slot count of an Intl.Collator object.
-pub const SLOTS: usize = 3;
+pub const SLOTS: usize = 4;
 
 /// Definition indices.
 mod def {
@@ -260,8 +262,16 @@ impl Packed {
         }
     }
 
+    /// Whether the options alone allow the root-collation fast path (non-search, non-shifted,
+    /// default caseFirst, default collation).
+    #[inline(always)]
+    fn is_root_candidate(self) -> bool {
+        self == Packed::new(false, self.level(), false, self.numeric(), 0, 0)
+    }
+
     /// The cache key: the options that change the ICU4X collator (all of them; the usage
     /// picks the search data).
+    #[cfg(test)]
     fn key(self) -> u64 {
         u64::from(self.0)
     }
@@ -348,35 +358,381 @@ pub fn collations_of(data_locale: &str) -> Vec<&'static str> {
     v
 }
 
-/// `localeData.[[<locale>]].[[<key>]]` (§10.2.3) for the relevant keys "co", "kf" and "kn",
-/// default first. The null of "co" is "". `search`: the `[[SearchLocaleData]]` (its "co" is
-/// « null »; INTL-I1 §5.3 row 12).
-fn key_data(data_locale: &str, key: &str, search: bool) -> KeyData {
-    match key {
-        "co" => {
-            let mut v = vec![String::new()];
-            if !search {
-                v.extend(collations_of(data_locale).into_iter().map(str::to_string));
+/// Resolves the relevant extension keys `"co"`, `"kf"`, and `"kn"` for `found` (`data_locale`)
+/// and its requested `-u-` keywords `ext`, matching `resolve::resolve_locale` without calling
+/// [`collations_of`] (which probes all 13 collation types) or allocating `KeyData` vectors.
+///
+/// Only calls [`has_collation`] when a `"co"` keyword or `options.collation` is actually given,
+/// matches `COLLATION_TYPES`, and `!search`.
+fn resolve_collator_keys(
+    cx: &mut Cx<'_>,
+    found: String,
+    ext: &[(String, String)],
+    search: bool,
+    opt_collation: Option<&str>,
+    opt_numeric: Option<bool>,
+    opt_case_first: Option<u32>,
+) -> JsResult<(String, String, u32, bool, u32)> {
+    let mut supported: Vec<(String, String)> = Vec::new();
+
+    // 1. Key "co": default is "" (index 0, "default"). Only probe ICU4X when requested.
+    let mut co_idx: u32 = 0;
+    let mut co_supported: Option<(String, String)> = None;
+    if !search {
+        if let Some((_, req)) = ext.iter().find(|(k, _)| k == "co")
+            && !req.is_empty()
+            && let Some(i) = COLLATION_TYPES.iter().position(|c| *c == req.as_str())
+            && has_collation(&found, COLLATION_TYPES[i])
+        {
+            co_idx = i as u32 + 1;
+            co_supported = Some(("co".to_string(), COLLATION_TYPES[i].to_string()));
+        }
+        if let Some(opt_co) = opt_collation {
+            let lower: Cow<'_, str> = if opt_co.bytes().all(|b| !b.is_ascii_uppercase()) {
+                Cow::Borrowed(opt_co)
+            } else {
+                Cow::Owned(opt_co.to_ascii_lowercase())
+            };
+            let v = tag::canonicalize_unicode_value_ref("co", &lower);
+            if let Some(i) = COLLATION_TYPES.iter().position(|c| *c == v) {
+                let idx = i as u32 + 1;
+                if idx != co_idx && has_collation(&found, COLLATION_TYPES[i]) {
+                    co_idx = idx;
+                    co_supported = None;
+                }
             }
-            v
         }
-        "kf" => {
-            let first = default_case_first(data_locale);
-            let mut v = vec![first.to_string()];
-            v.extend(
-                ["false", "lower", "upper"]
-                    .iter()
-                    .filter(|s| **s != first)
-                    .map(|s| (*s).to_string()),
-            );
-            v
+    }
+    if let Some(kw) = co_supported {
+        supported.push(kw);
+    }
+
+    // 2. Key "kf": default from UPPER_FIRST; allowed values are CASE_FIRSTS ("false", "lower", "upper").
+    let mut kf_idx: u32 = if in_locale_list(UPPER_FIRST, &found) {
+        2
+    } else {
+        0
+    };
+    let mut kf_supported: Option<(String, String)> = None;
+    if let Some((_, req)) = ext.iter().find(|(k, _)| k == "kf")
+        && !req.is_empty()
+        && let Some(i) = CASE_FIRSTS.iter().position(|c| *c == req.as_str())
+    {
+        kf_idx = i as u32;
+        kf_supported = Some(("kf".to_string(), CASE_FIRSTS[i].to_string()));
+    }
+    if let Some(opt_kf) = opt_case_first
+        && opt_kf != kf_idx
+    {
+        kf_idx = opt_kf;
+        kf_supported = None;
+    }
+    if let Some(kw) = kf_supported {
+        supported.push(kw);
+    }
+
+    // 3. Key "kn": default "false"; allowed values are "false" and "true" ("" in -u- means "true").
+    let mut kn_val = false;
+    let mut kn_supported: Option<(String, String)> = None;
+    if let Some((_, req)) = ext.iter().find(|(k, _)| k == "kn") {
+        if req.is_empty() {
+            kn_val = true;
+            kn_supported = Some(("kn".to_string(), String::new()));
+        } else if req == "false" || req == "true" {
+            kn_val = req == "true";
+            kn_supported = Some(("kn".to_string(), req.clone()));
         }
-        "kn" => vec!["false".to_string(), "true".to_string()],
-        _ => Vec::new(),
+    }
+    if let Some(opt_kn) = opt_numeric
+        && opt_kn != kn_val
+    {
+        kn_val = opt_kn;
+        kn_supported = None;
+    }
+    if let Some(kw) = kn_supported {
+        supported.push(kw);
+    }
+
+    let locale = if supported.is_empty() {
+        found.clone()
+    } else {
+        match resolve::insert_unicode_extension(&found, &supported) {
+            Ok(l) => l,
+            Err(e) => return Err(cx.throw_range_error(&e.message())),
+        }
+    };
+    Ok((locale, found, co_idx, kn_val, kf_idx))
+}
+
+// ---- InitializeCollator (10.1.2) and thread-local init cache ----------------------------------
+
+const INIT_CACHE_CAP: usize = 32;
+
+struct InitCacheEntry {
+    input: String,
+    resolved: Resolved,
+    is_root_ascii: bool,
+    input_eq_locale: bool,
+}
+
+struct InitCache {
+    entries: Vec<InitCacheEntry>,
+    next_evict: usize,
+}
+
+impl InitCache {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            next_evict: 0,
+        }
+    }
+
+    fn insert(&mut self, entry: InitCacheEntry) {
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.input == entry.input) {
+            *existing = entry;
+            return;
+        }
+        if self.entries.len() < INIT_CACHE_CAP {
+            self.entries.push(entry);
+        } else {
+            self.entries[self.next_evict] = entry;
+            self.next_evict = (self.next_evict + 1) % INIT_CACHE_CAP;
+        }
     }
 }
 
-// ---- InitializeCollator (10.1.2) --------------------------------------------------------------
+/// The default packed options of `locale` (an available locale, no extension) when `options`
+/// is undefined.
+fn default_options_for(locale: &str) -> Packed {
+    let case_first = CASE_FIRSTS
+        .iter()
+        .position(|c| *c == default_case_first(locale))
+        .unwrap_or(0) as u32;
+    Packed::new(
+        false,
+        3,
+        default_ignore_punctuation(locale),
+        false,
+        case_first,
+        0,
+    )
+}
+
+/// Cached `(default_locale, default_options, is_root_ascii)` for `locales = undefined` and
+/// `options = undefined`. `resolve::default_locale_str` is process-global (`OnceLock`), so
+/// this never changes after first initialization.
+#[inline]
+fn default_init(cx: &mut Cx<'_>) -> (&'static str, Packed, bool) {
+    DEFAULT_INIT.with(|cell| {
+        *cell.get_or_init(|| {
+            let locale = resolve::default_locale_str(cx);
+            let options = default_options_for(locale);
+            let is_root = has_root_ascii_order(locale, options);
+            (locale, options, is_root)
+        })
+    })
+}
+
+/// Resolves a single canonical tag `canon` with `options = undefined`, returning
+/// `(Resolved, is_root_ascii)`.
+fn resolve_canonical_default_options(cx: &mut Cx<'_>, canon: &str) -> JsResult<(Resolved, bool)> {
+    let no_ext = tag::without_unicode_extension(canon);
+    let has_u = matches!(no_ext, Cow::Owned(_));
+    let (found, ext) = match resolve::best_available_locale(&no_ext) {
+        Some(locale) => (
+            locale,
+            if has_u {
+                tag::unicode_keywords(canon)
+            } else {
+                Vec::new()
+            },
+        ),
+        None => (resolve::default_locale(cx), Vec::new()),
+    };
+    let (locale, data_locale, collation, numeric, case_first) =
+        resolve_collator_keys(cx, found, &ext, false, None, None, None)?;
+    let options = Packed::new(
+        false,
+        3,
+        default_ignore_punctuation(&data_locale),
+        numeric,
+        case_first,
+        collation,
+    );
+    let is_root = has_root_ascii_order(&data_locale, options);
+    Ok((Resolved { locale, options }, is_root))
+}
+
+/// Fast path for `new Intl.Collator(flat_str)` with `options = undefined`: consults
+/// `COLLATOR_INIT_CACHE` directly on Latin-1 bytes and reuses `flat` as `SLOT_LOCALE` when
+/// `input == resolved.locale` (zero JS string allocation, zero Rust heap allocation on hit).
+fn initialize_flat_default_options<'s>(
+    cx: &mut Cx<'s>,
+    flat: Local<'s, FlatStr>,
+) -> JsResult<(Local<'s>, Packed, i32)> {
+    enum Lookup {
+        HitSame(Packed, i32),
+        HitInline([u8; 64], u8, Packed, i32),
+        HitAlloc(String, Packed, i32),
+        Invalid(tag::TagError),
+        Utf16,
+        Miss {
+            canon: String,
+            raw_small: Option<String>,
+        },
+    }
+    let lookup = match cx.json_units(flat) {
+        JsStr::Latin1(bytes) => {
+            let cached = COLLATOR_INIT_CACHE.with(|cache| {
+                let cache = cache.borrow();
+                cache
+                    .entries
+                    .iter()
+                    .find(|e| e.input.as_bytes() == bytes)
+                    .map(|e| {
+                        let rs = root_state_of(e.is_root_ascii);
+                        if e.input_eq_locale {
+                            Lookup::HitSame(e.resolved.options, rs)
+                        } else if e.resolved.locale.len() <= 64 {
+                            let mut buf = [0u8; 64];
+                            let len = e.resolved.locale.len();
+                            buf[..len].copy_from_slice(e.resolved.locale.as_bytes());
+                            Lookup::HitInline(buf, len as u8, e.resolved.options, rs)
+                        } else {
+                            Lookup::HitAlloc(e.resolved.locale.clone(), e.resolved.options, rs)
+                        }
+                    })
+            });
+            if let Some(hit) = cached {
+                hit
+            } else if bytes.is_empty() || !bytes.is_ascii() {
+                Lookup::Invalid(tag::TagError::Invalid)
+            } else if bytes.len() > tag::MAX_TAG_LEN {
+                Lookup::Invalid(tag::TagError::TooLong(bytes.len()))
+            } else {
+                match core::str::from_utf8(bytes) {
+                    Ok(s) => match tag::canonicalize_tag(s) {
+                        Ok(canon) => Lookup::Miss {
+                            canon,
+                            raw_small: (s.len() <= 64).then(|| s.to_string()),
+                        },
+                        Err(e) => Lookup::Invalid(e),
+                    },
+                    Err(_) => Lookup::Invalid(tag::TagError::Invalid),
+                }
+            }
+        }
+        JsStr::Utf16(_) => Lookup::Utf16,
+    };
+    match lookup {
+        Lookup::HitSame(packed, rs) => Ok((flat.into(), packed, rs)),
+        Lookup::HitInline(buf, len, packed, rs) => {
+            let s = core::str::from_utf8(&buf[..usize::from(len)]).unwrap_or("und");
+            let v = cx.new_string(s)?;
+            Ok((v.into(), packed, rs))
+        }
+        Lookup::HitAlloc(locale, packed, rs) => {
+            let v = cx.new_string(&locale)?;
+            Ok((v.into(), packed, rs))
+        }
+        Lookup::Invalid(e) => Err(cx.throw_range_error(&e.message())),
+        Lookup::Utf16 => {
+            let r = initialize(cx, flat.into(), Local::undefined())?;
+            let v = cx.new_string(&r.locale)?;
+            Ok((v.into(), r.options, ROOT_UNKNOWN))
+        }
+        Lookup::Miss { canon, raw_small } => {
+            let (resolved, is_root) = resolve_canonical_default_options(cx, &canon)?;
+            let input_eq_locale = raw_small.as_deref() == Some(resolved.locale.as_str());
+            let locale_val: Local<'s> = if input_eq_locale {
+                flat.into()
+            } else {
+                cx.new_string(&resolved.locale)?.into()
+            };
+            let packed = resolved.options;
+            if let Some(input) = raw_small {
+                COLLATOR_INIT_CACHE.with(|cache| {
+                    cache.borrow_mut().insert(InitCacheEntry {
+                        input,
+                        resolved,
+                        is_root_ascii: is_root,
+                        input_eq_locale,
+                    });
+                });
+            }
+            Ok((locale_val, packed, root_state_of(is_root)))
+        }
+    }
+}
+
+/// Fast path for [`initialize`] when `locales` is a flat Latin-1 string and `options` is
+/// `undefined`. Returns `Ok(None)` for UTF-16 strings so the caller falls through cleanly.
+fn resolve_flat_default_options<'s>(
+    cx: &mut Cx<'s>,
+    flat: Local<'s, FlatStr>,
+) -> JsResult<Option<Resolved>> {
+    enum Lookup {
+        Hit(Resolved),
+        Invalid(tag::TagError),
+        Utf16,
+        Miss {
+            canon: String,
+            raw_small: Option<String>,
+        },
+    }
+    let lookup = match cx.json_units(flat) {
+        JsStr::Latin1(bytes) => {
+            let cached = COLLATOR_INIT_CACHE.with(|cache| {
+                cache
+                    .borrow()
+                    .entries
+                    .iter()
+                    .find(|e| e.input.as_bytes() == bytes)
+                    .map(|e| Lookup::Hit(e.resolved.clone()))
+            });
+            if let Some(hit) = cached {
+                hit
+            } else if bytes.is_empty() || !bytes.is_ascii() {
+                Lookup::Invalid(tag::TagError::Invalid)
+            } else if bytes.len() > tag::MAX_TAG_LEN {
+                Lookup::Invalid(tag::TagError::TooLong(bytes.len()))
+            } else {
+                match core::str::from_utf8(bytes) {
+                    Ok(s) => match tag::canonicalize_tag(s) {
+                        Ok(canon) => Lookup::Miss {
+                            canon,
+                            raw_small: (s.len() <= 64).then(|| s.to_string()),
+                        },
+                        Err(e) => Lookup::Invalid(e),
+                    },
+                    Err(_) => Lookup::Invalid(tag::TagError::Invalid),
+                }
+            }
+        }
+        JsStr::Utf16(_) => Lookup::Utf16,
+    };
+    match lookup {
+        Lookup::Hit(r) => Ok(Some(r)),
+        Lookup::Invalid(e) => Err(cx.throw_range_error(&e.message())),
+        Lookup::Utf16 => Ok(None),
+        Lookup::Miss { canon, raw_small } => {
+            let (resolved, is_root) = resolve_canonical_default_options(cx, &canon)?;
+            if let Some(input) = raw_small {
+                let input_eq_locale = input == resolved.locale;
+                COLLATOR_INIT_CACHE.with(|cache| {
+                    cache.borrow_mut().insert(InitCacheEntry {
+                        input,
+                        resolved: resolved.clone(),
+                        is_root_ascii: is_root,
+                        input_eq_locale,
+                    });
+                });
+            }
+            Ok(Some(resolved))
+        }
+    }
+}
 
 /// InitializeCollator steps 4-32 (10.1.1; the object creation of step 3 is the caller's): the
 /// `[[Locale]]` and the packed options of a collator for `locales` and `options`, in the spec
@@ -386,13 +742,51 @@ pub fn initialize<'s>(
     locales: Local<'s>,
     options: Local<'s>,
 ) -> JsResult<Resolved> {
+    if options.is_undefined() {
+        if locales.is_undefined() {
+            let (locale, options, _) = default_init(cx);
+            return Ok(Resolved {
+                locale: locale.to_string(),
+                options,
+            });
+        }
+        if let Some(s) = locales.as_string() {
+            let flat = match s.downcast::<FlatStr>() {
+                Some(f) => f,
+                None => cx.flatten(s)?,
+            };
+            if let Some(res) = resolve_flat_default_options(cx, flat)? {
+                return Ok(res);
+            }
+        }
+        // 4. Let requestedLocales be ? CanonicalizeLocaleList(locales).
+        let requested = tag::canonicalize_locale_list(cx, locales)?;
+        // 5-32 with options undefined: all option reads see a fresh null-prototype object
+        // (zero observable JS side effects).
+        let (found, ext) = match resolve::lookup_matching_locale(&requested) {
+            Some(m) => (m.locale, m.extension),
+            None => (resolve::default_locale(cx), Vec::new()),
+        };
+        let (locale, data_locale, collation, numeric, case_first) =
+            resolve_collator_keys(cx, found, &ext, false, None, None, None)?;
+        return Ok(Resolved {
+            locale,
+            options: Packed::new(
+                false,
+                3,
+                default_ignore_punctuation(&data_locale),
+                numeric,
+                case_first,
+                collation,
+            ),
+        });
+    }
     // 4. Let requestedLocales be ? CanonicalizeLocaleList(locales).
     let requested = tag::canonicalize_locale_list(cx, locales)?;
     // 5. Set options to ? CoerceOptionsToObject(options).
     let options = coerce_options_to_object(cx, options)?;
     // 6. Let usage be ? GetOption(options, "usage", string, « "sort", "search" », "sort").
-    let usage = get_string_option(cx, options, "usage", &["sort", "search"], Some("sort"))?;
-    let search = usage.as_deref() == Some("search");
+    let search = get_enum_option(cx, options, "usage", &["sort", "search"], Some(0))? == Some(1);
     // 9-11. Let matcher be ? GetOption(options, "localeMatcher", ...).
     get_locale_matcher(cx, options)?;
     // 12. Let collation be ? GetOption(options, "collation", string, empty, undefined).
@@ -404,52 +798,38 @@ pub fn initialize<'s>(
     {
         return Err(cx.throw_range_error(&format!("Invalid collation : {c}")));
     }
-    // 15-16. Let numeric be ? GetOption(options, "numeric", boolean, empty, undefined); if
-    //        it is not undefined, set it to ! ToString(numeric).
-    let numeric = get_boolean_option(cx, options, "numeric", None)?.map(|b| b.to_string());
+    // 15-16. Let numeric be ? GetOption(options, "numeric", boolean, empty, undefined).
+    let numeric = get_boolean_option(cx, options, "numeric", None)?;
     // 18. Let caseFirst be ? GetOption(options, "caseFirst", string, « "upper", "lower",
     //     "false" », undefined).
     let case_first =
-        get_string_option(cx, options, "caseFirst", &["upper", "lower", "false"], None)?;
-    // 20-21. Let r be ResolveLocale(%Intl.Collator%.[[AvailableLocales]], requestedLocales,
-    //        opt, « "co", "kf", "kn" », localeData).
-    let opt = [("co", collation), ("kn", numeric), ("kf", case_first)];
-    let r = resolve::resolve_locale(cx, &requested, &opt, &["co", "kf", "kn"], &|l, k| {
-        key_data(l, k, search)
-    })?;
-    let keyword = |k: &str| {
-        r.keywords
-            .iter()
-            .find(|(key, _)| key == k)
-            .map_or("", |(_, v)| v.as_str())
+        get_enum_option(cx, options, "caseFirst", &CASE_FIRSTS, None)?.map(|i| i as u32);
+    // 20-26. ResolveLocale(%Intl.Collator%.[[AvailableLocales]], requestedLocales, opt,
+    //        « "co", "kf", "kn" », localeData).
+    let (found, ext) = match resolve::lookup_matching_locale(&requested) {
+        Some(m) => (m.locale, m.extension),
+        None => (resolve::default_locale(cx), Vec::new()),
     };
-    // 23-24. Let collation be r.[[co]]; null is "default".
-    let collation = COLLATION_TYPES
-        .iter()
-        .position(|c| *c == keyword("co"))
-        .map_or(0, |i| i as u32 + 1);
-    // 25. [[Numeric]] is SameValue(r.[[kn]], "true").
-    let numeric = keyword("kn") == "true";
-    // 26. [[CaseFirst]] is r.[[kf]].
-    let case_first = CASE_FIRSTS
-        .iter()
-        .position(|c| *c == keyword("kf"))
-        .unwrap_or(0) as u32;
+    let (locale, data_locale, collation, numeric, case_first) = resolve_collator_keys(
+        cx,
+        found,
+        &ext,
+        search,
+        collation.as_deref(),
+        numeric,
+        case_first,
+    )?;
     // 28-29. [[Sensitivity]]: ? GetOption(options, "sensitivity", string, « "base",
     //        "accent", "case", "variant" », "variant") (the search default is "variant"
     //        too).
     let sensitivity =
-        get_string_option(cx, options, "sensitivity", &SENSITIVITIES, Some("variant"))?;
-    let sensitivity = SENSITIVITIES
-        .iter()
-        .position(|s| Some(*s) == sensitivity.as_deref())
-        .unwrap_or(3) as u32;
+        get_enum_option(cx, options, "sensitivity", &SENSITIVITIES, Some(3))?.unwrap_or(3) as u32;
     // 30-32. [[IgnorePunctuation]]: ? GetOption(options, "ignorePunctuation", boolean,
     //        empty, undefined), else the locale data.
     let ignore_punctuation = get_boolean_option(cx, options, "ignorePunctuation", None)?
-        .unwrap_or_else(|| default_ignore_punctuation(&r.data_locale));
+        .unwrap_or_else(|| default_ignore_punctuation(&data_locale));
     Ok(Resolved {
-        locale: r.locale,
+        locale,
         options: Packed::new(
             search,
             sensitivity,
@@ -510,46 +890,138 @@ fn make_collator(data_locale: &str, options: Packed) -> Option<Collator> {
         .map(CollatorBorrowed::static_to_owned)
 }
 
-/// A collator of the cache, with what the compare function knows of its order.
-struct Kept {
-    collator: Collator,
-    /// True after the first compare: a collator with one compare is not asked for its order.
-    compared: Cell<bool>,
-    /// [`has_root_ascii_order`] of the collator, once it was asked.
-    root_ascii: OnceCell<bool>,
+/// Packing of [`SLOT_CACHE_IDX`] (an int32):
+///   bits 0-1: `root_ascii` state (`0` = unknown, `1` = no, `2` = yes)
+///   bits 2-8: `COLLATOR_CACHE` slot hint (`0` = none, `1..=64` = entry index + 1)
+const ROOT_UNKNOWN: i32 = 0;
+const ROOT_NO: i32 = 1;
+const ROOT_YES: i32 = 2;
+
+const COLLATOR_CACHE_CAP: usize = 64;
+
+#[inline(always)]
+fn root_state_of(is_root: bool) -> i32 {
+    if is_root { ROOT_YES } else { ROOT_NO }
 }
 
-impl Kept {
-    /// [`root_order`] of the texts `x` and `y`, if this collator of `locale` and `options` has it: from its second
-    /// compare on.
-    fn root_order(&self, locale: &str, options: Packed, x: &[u8], y: &[u8]) -> Option<Ordering> {
-        let root = self.compared.replace(true)
-            && *self.root_ascii.get_or_init(|| {
-                has_root_ascii_order(&tag::without_unicode_extension(locale), options)
-            });
-        if !root {
-            return None;
+#[inline(always)]
+fn pack_cache_slot(root_state: i32, cache_idx: Option<usize>) -> i32 {
+    let hint = match cache_idx {
+        Some(i) if i < COLLATOR_CACHE_CAP => (i as i32) + 1,
+        _ => 0,
+    };
+    (root_state & 3) | (hint << 2)
+}
+
+#[inline(always)]
+fn unpack_root_state(slot: i32) -> i32 {
+    slot & 3
+}
+
+#[inline(always)]
+fn unpack_cache_idx(slot: i32) -> Option<usize> {
+    let hint = (slot >> 2) & 0x7F;
+    (hint > 0 && (hint as usize) <= COLLATOR_CACHE_CAP).then(|| (hint - 1) as usize)
+}
+
+/// One cached ICU4X collator with its precomputed `shifted` flag (so compares never call
+/// `resolved_options()` on the hot path).
+struct CachedCollator {
+    locale: String,
+    options: Packed,
+    collator: Collator,
+    shifted: bool,
+}
+
+struct CollatorCache {
+    entries: Vec<CachedCollator>,
+    next_evict: usize,
+}
+
+impl CollatorCache {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            next_evict: 0,
         }
-        if options.numeric() {
-            root_order::<true>(x, y, options.level())
+    }
+
+    fn find(&self, locale: &str, options: Packed) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|e| e.options == options && e.locale == locale)
+    }
+
+    fn insert(&mut self, entry: CachedCollator) -> usize {
+        if let Some(i) = self.find(&entry.locale, entry.options) {
+            self.entries[i] = entry;
+            return i;
+        }
+        if self.entries.len() < COLLATOR_CACHE_CAP {
+            let idx = self.entries.len();
+            self.entries.push(entry);
+            idx
         } else {
-            root_order::<false>(x, y, options.level())
+            let idx = self.next_evict;
+            self.entries[idx] = entry;
+            self.next_evict = (idx + 1) % COLLATOR_CACHE_CAP;
+            idx
         }
     }
 }
 
-/// The cached ICU4X collator of `locale` (a `[[Locale]]`) and `options` (crate::cache; the
-/// "und" data if the locale has none).
-fn collator_for(locale: &str, options: Packed) -> Option<Rc<Kept>> {
+thread_local! {
+    /// Cached `(default_locale, default_options, is_root_ascii)` for `locales` and `options`
+    /// undefined.
+    static DEFAULT_INIT: OnceCell<(&'static str, Packed, bool)> = const { OnceCell::new() };
+    /// Direct thread-local default ICU4X collator + `shifted` flag for `localeCompare` with
+    /// `locales` and `options` undefined (no `RefCell`, `Rc::clone`, or `Any::downcast`).
+    static DEFAULT_COLLATOR: OnceCell<Option<(Collator, bool)>> = const { OnceCell::new() };
+    /// Direct 64-entry thread-local ICU4X collator cache for `Intl.Collator.compare` and
+    /// `compare_strings` (immutable `RefCell::borrow()` on hit: no `Rc`, `Any`, or LRU rotate).
+    static COLLATOR_CACHE: RefCell<CollatorCache> = const { RefCell::new(CollatorCache::new()) };
+    /// 32-entry thread-local cache for `new Intl.Collator(tag)` with `options` undefined.
+    static COLLATOR_INIT_CACHE: RefCell<InitCache> = const { RefCell::new(InitCache::new()) };
+}
+
+/// Returns the index in `COLLATOR_CACHE` for `(locale, options)`, creating and inserting the
+/// ICU4X collator on a miss (`None` only if the data has none).
+fn ensure_cached_collator(locale: &str, options: Packed) -> Option<usize> {
+    if let Some(idx) = COLLATOR_CACHE.with(|c| c.borrow().find(locale, options)) {
+        return Some(idx);
+    }
     let data_locale = tag::without_unicode_extension(locale);
-    cache::get_or_make(Service::Collator, &data_locale, options.key(), || {
-        let made = make_collator(&data_locale, options).or_else(|| make_collator("und", options));
-        made.map(|collator| Kept {
+    let collator =
+        make_collator(&data_locale, options).or_else(|| make_collator("und", options))?;
+    let shifted =
+        collator.as_borrowed().resolved_options().alternate_handling == AlternateHandling::Shifted;
+    let idx = COLLATOR_CACHE.with(|c| {
+        c.borrow_mut().insert(CachedCollator {
+            locale: locale.to_string(),
+            options,
             collator,
-            compared: Cell::new(false),
-            root_ascii: OnceCell::new(),
+            shifted,
         })
-    })
+    });
+    Some(idx)
+}
+
+/// Ensures `DEFAULT_COLLATOR` is initialized for this thread.
+#[inline]
+fn ensure_default_collator(cx: &mut Cx<'_>) {
+    DEFAULT_COLLATOR.with(|cell| {
+        if cell.get().is_none() {
+            let (locale, options, _) = default_init(cx);
+            let made = make_collator(locale, options)
+                .or_else(|| make_collator("und", options))
+                .map(|collator| {
+                    let shifted = collator.as_borrowed().resolved_options().alternate_handling
+                        == AlternateHandling::Shifted;
+                    (collator, shifted)
+                });
+            let _ = cell.set(made);
+        }
+    });
 }
 
 /// The most non-starters in a row that the collator gets (UAX #15 §13, Stream-Safe Text
@@ -591,10 +1063,13 @@ fn nfd_run(c: char, run: &mut usize) -> bool {
 }
 
 /// False if the NFD of `s` has no run of more than [`MAX_NON_STARTERS`] non-starters: a quick test for most
-/// text. The code units of the ranges below (Latin, Greek and Cyrillic letters, the ideographs, the Hangul
-/// syllables) start with a starter and have at most 3 non-starters behind it, and any other code point has at
-/// most 4 of them (`tests::the_quick_test_of_a_run`), so 7 other units in a row are too few.
+/// text. The code units of the ranges in [`starts_with_a_starter`] start with a starter and have at most 3
+/// non-starters behind it, and any other code point has at most 4 of them (`tests::the_quick_test_of_a_run`),
+/// so 6 or fewer other units in a row are too few.
 fn may_have_a_long_run(s: &[u16]) -> bool {
+    if s.len() < 7 {
+        return false;
+    }
     let mut others = 0;
     s.iter().any(|&u| {
         others = if starts_with_a_starter(u) {
@@ -653,10 +1128,11 @@ fn stream_safe(s: &[u16]) -> Cow<'_, [u16]> {
 }
 
 /// The common prefix length (code units) of the two stream-safe inputs above which
-/// [`icu_compare`] compares sort keys, not `compare_utf16`.
+/// [`icu_compare_with_shifted`] compares sort keys, not `compare_utf16`.
 const LONG_PREFIX: usize = 1024;
 
-/// The ICU4X compare of the stream-safe forms of `x` and `y` ([`stream_safe`]).
+/// The ICU4X compare of the stream-safe forms of `x` and `y` ([`stream_safe`]), using the
+/// precomputed `shifted` flag (whether alternate handling is `Shifted`).
 ///
 /// It compares their sort keys (`write_sort_key_utf16_to`) instead in two cases. UTS #10
 /// defines the order as the binary order of the sort keys (S3, S4), and a sort key is built
@@ -682,14 +1158,33 @@ const LONG_PREFIX: usize = 1024;
 ///   identical-prefix step, and `compare_utf16` equals the sort keys.
 ///
 /// The keys are Rust vectors that live only in this call (no GC slot).
-fn icu_compare(c: &CollatorBorrowed<'_>, x: &[u16], y: &[u16]) -> Ordering {
+fn icu_compare_with_shifted(
+    c: &CollatorBorrowed<'_>,
+    shifted: bool,
+    x: &[u16],
+    y: &[u16],
+) -> Ordering {
+    if shifted {
+        if x == y {
+            return Ordering::Equal;
+        }
+        return icu_compare_all(c, true, x, y);
+    }
+    if x.len().min(y.len()) <= 32 {
+        return icu_compare_all(c, false, x, y);
+    }
     let shared = common_prefix(x, y);
     if shared == x.len() && shared == y.len() {
         return Ordering::Equal;
     }
+    let from = boundary(x, shared);
+    icu_compare_all(c, false, &x[from..], &y[from..])
+}
+
+#[cfg(test)]
+fn icu_compare(c: &CollatorBorrowed<'_>, x: &[u16], y: &[u16]) -> Ordering {
     let shifted = c.resolved_options().alternate_handling == AlternateHandling::Shifted;
-    let from = if shifted { 0 } else { boundary(x, shared) };
-    icu_compare_all(c, shifted, &x[from..], &y[from..])
+    icu_compare_with_shifted(c, shifted, x, y)
 }
 
 /// The number of code units that `x` and `y` have in common at their start.
@@ -706,8 +1201,9 @@ fn common_prefix(x: &[u16], y: &[u16]) -> usize {
     at + rest.take_while(|(a, b)| a == b).count()
 }
 
-/// The last place in the first `shared` units of `x` where [`icu_compare`] can start: behind a SPACE and before a
-/// unit that is a starter, or is one after its decomposition, and that is in the shared part too. 0 if there is none.
+/// The last place in the first `shared` units of `x` where [`icu_compare_with_shifted`] can start:
+/// behind a SPACE and before a unit that is a starter, or is one after its decomposition, and that
+/// is in the shared part too. 0 if there is none.
 ///
 /// A SPACE starts no contraction, ends none and is in no prefix rule, and it has a collation element of its own in
 /// each collation of the data. So the elements of the two texts are those of the shared part, which are the same,
@@ -724,23 +1220,141 @@ fn boundary(x: &[u16], shared: usize) -> usize {
         .map_or(0, |i| i + 1)
 }
 
-/// A unit of the most used scripts whose code point starts with a starter: Latin, Greek and Cyrillic letters, the
-/// ideographs and the Hangul syllables.
+/// A unit of the most used scripts whose code point starts with a starter and has at most 3
+/// non-starters in NFD: Latin, Latin Extended Additional, Greek and Cyrillic letters,
+/// Hiragana (excluding combining voiced marks U+3099..=U+309A), Katakana, CJK ideographs,
+/// and Hangul syllables (`tests::the_quick_test_of_a_run`).
+#[inline(always)]
 fn starts_with_a_starter(u: u16) -> bool {
-    matches!(u, 0..0x300 | 0x370..0x483 | 0x3400..0xA000 | 0xAC00..0xD7A4)
+    matches!(
+        u,
+        0..0x300
+            | 0x370..0x483
+            | 0x1E00..0x1F00
+            | 0x3041..0x3099
+            | 0x30A0..0x3100
+            | 0x3400..0xA000
+            | 0xAC00..0xD7A4
+    )
 }
 
-/// [`icu_compare`] of the whole of `x` and `y`.
-fn icu_compare_all(c: &CollatorBorrowed<'_>, shifted: bool, x: &[u16], y: &[u16]) -> Ordering {
-    let (x, y) = (stream_safe(x), stream_safe(y));
-    let prefix = common_prefix(&x, &y);
+/// [`icu_compare_with_shifted`] on inputs that are already stream-safe.
+fn icu_compare_stream_safe(
+    c: &CollatorBorrowed<'_>,
+    shifted: bool,
+    x: &[u16],
+    y: &[u16],
+) -> Ordering {
+    let prefix = common_prefix(x, y);
     if prefix <= LONG_PREFIX && !(shifted && prefix > 0) {
-        return c.compare_utf16(&x, &y);
+        return c.compare_utf16(x, y);
     }
     if prefix == x.len() && prefix == y.len() {
         return Ordering::Equal;
     }
-    sort_key(c, &x).cmp(&sort_key(c, &y))
+    sort_key(c, x).cmp(&sort_key(c, y))
+}
+
+/// [`icu_compare_with_shifted`] of the whole of `x` and `y`.
+fn icu_compare_all(c: &CollatorBorrowed<'_>, shifted: bool, x: &[u16], y: &[u16]) -> Ordering {
+    let (x, y) = (stream_safe(x), stream_safe(y));
+    icu_compare_stream_safe(c, shifted, &x, &y)
+}
+
+/// Direct ICU4X compare of two Latin-1 slices (each `<= FLAT_UNITS == LONG_PREFIX`).
+/// Every Latin-1 byte has CCC=0 and NFD non-starter run <= 1, so `stream_safe` is a no-op.
+#[inline]
+fn compare_latin1_icu(c: &CollatorBorrowed<'_>, shifted: bool, a: &[u8], b: &[u8]) -> Ordering {
+    if !shifted || a.first() != b.first() {
+        return c.compare_latin1(a, b);
+    }
+    if a == b {
+        return Ordering::Equal;
+    }
+    let (mut ba, mut bb) = ([0u16; WIDENED], [0u16; WIDENED]);
+    let (wa, wb) = (widen_latin1(a, &mut ba), widen_latin1(b, &mut bb));
+    sort_key(c, &wa).cmp(&sort_key(c, &wb))
+}
+
+/// Direct ICU4X compare of a Latin-1 slice and a UTF-16 slice (each `<= FLAT_UNITS == LONG_PREFIX`).
+#[inline]
+fn compare_latin1_utf16_icu(
+    c: &CollatorBorrowed<'_>,
+    shifted: bool,
+    a: &[u8],
+    b: &[u16],
+) -> Ordering {
+    let sb = stream_safe(b);
+    if matches!(sb, Cow::Borrowed(_))
+        && (!shifted || a.first().copied().map(u16::from) != b.first().copied())
+    {
+        return c.compare_latin1_utf16(a, b);
+    }
+    let mut buf = [0u16; WIDENED];
+    let wa = widen_latin1(a, &mut buf);
+    icu_compare_stream_safe(c, shifted, &wa, &sb)
+}
+
+/// Direct ICU4X compare of two UTF-16 slices (each `<= FLAT_UNITS == LONG_PREFIX`), skipping
+/// redundant `common_prefix` calls before ICU4X's own `split_prefix_u16`.
+#[inline]
+fn compare_utf16_short_icu(
+    c: &CollatorBorrowed<'_>,
+    shifted: bool,
+    a: &[u16],
+    b: &[u16],
+) -> Ordering {
+    if !shifted {
+        let (a, b) = if a.len().min(b.len()) > 32 {
+            let shared = common_prefix(a, b);
+            if shared == a.len() && shared == b.len() {
+                return Ordering::Equal;
+            }
+            let from = boundary(a, shared);
+            (&a[from..], &b[from..])
+        } else {
+            (a, b)
+        };
+        let (sa, sb) = (stream_safe(a), stream_safe(b));
+        if matches!((&sa, &sb), (Cow::Borrowed(_), Cow::Borrowed(_))) {
+            return c.compare_utf16(a, b);
+        }
+        return icu_compare_stream_safe(c, false, &sa, &sb);
+    }
+    if a.first() != b.first() {
+        let (sa, sb) = (stream_safe(a), stream_safe(b));
+        if matches!((&sa, &sb), (Cow::Borrowed(_), Cow::Borrowed(_))) {
+            return c.compare_utf16(a, b);
+        }
+        return icu_compare_stream_safe(c, true, &sa, &sb);
+    }
+    if a == b {
+        return Ordering::Equal;
+    }
+    icu_compare_all(c, true, a, b)
+}
+
+/// Compares two flat strings of at most [`FLAT_UNITS`] code units directly via ICU4X
+/// (`compare_latin1`, `compare_latin1_utf16`, `compare_utf16`), avoiding widening buffers and
+/// redundant prefix scans. Returns `None` if either string is longer than [`FLAT_UNITS`].
+#[inline]
+fn compare_flat_icu<'s>(
+    cx: &Cx<'s>,
+    c: &CollatorBorrowed<'_>,
+    shifted: bool,
+    x: Local<'s, FlatStr>,
+    y: Local<'s, FlatStr>,
+) -> Option<Ordering> {
+    let (xu, yu) = (cx.json_units(x), cx.json_units(y));
+    if xu.len() > FLAT_UNITS || yu.len() > FLAT_UNITS {
+        return None;
+    }
+    Some(match (xu, yu) {
+        (JsStr::Latin1(a), JsStr::Latin1(b)) => compare_latin1_icu(c, shifted, a, b),
+        (JsStr::Latin1(a), JsStr::Utf16(b)) => compare_latin1_utf16_icu(c, shifted, a, b),
+        (JsStr::Utf16(a), JsStr::Latin1(b)) => compare_latin1_utf16_icu(c, shifted, b, a).reverse(),
+        (JsStr::Utf16(a), JsStr::Utf16(b)) => compare_utf16_short_icu(c, shifted, a, b),
+    })
 }
 
 /// The ICU4X sort key of `s` (a stream-safe form).
@@ -837,9 +1451,216 @@ fn all_known(s: &[u8]) -> bool {
 /// The most digits of a number in [`root_order`]. (ICU sorts more than 254 of them as several numbers.)
 const MOST_DIGITS: usize = 200;
 
+/// Single-pass root collation order for two Latin-1 slices (non-numeric, non-shifted,
+/// no case-first) at sensitivity `level` (0..=3).
+///
+/// Capped at [`FLAT_UNITS`] so longer inputs reach the polled `units()` path (H23).
+/// Skips any exact matching byte prefix and returns `Some(o)` as soon as a primary difference
+/// is found between two `WEIGHTS` bytes, without scanning the remainder of either string
+/// (proven exhaustively by `tests::root_leading_primary_soundness`).
+#[inline]
+fn root_order_fast_latin1(x: &[u8], y: &[u8], level: u32) -> Option<Ordering> {
+    if x.len() > FLAT_UNITS || y.len() > FLAT_UNITS {
+        return None;
+    }
+    let min_len = x.len().min(y.len());
+    let mut i = 0;
+    if min_len >= 32 {
+        let blocks = |s| <[u8]>::as_chunks::<32>(s).0;
+        let same = blocks(x)
+            .iter()
+            .zip(blocks(y))
+            .take_while(|(a, b)| a == b)
+            .count();
+        i = 32 * same;
+    }
+    i += x[i..]
+        .iter()
+        .zip(&y[i..])
+        .take_while(|(a, b)| a == b)
+        .count();
+    if i == min_len {
+        if x.len() == y.len() {
+            return Some(Ordering::Equal);
+        }
+        let next = if x.len() > y.len() {
+            x[min_len]
+        } else {
+            y[min_len]
+        };
+        return (WEIGHTS[usize::from(next)] != 0).then(|| x.len().cmp(&y.len()));
+    }
+    let (mut accent, mut case) = (Ordering::Equal, Ordering::Equal);
+    for (&a, &b) in x[i..].iter().zip(&y[i..]) {
+        if a == b {
+            if WEIGHTS[usize::from(a)] == 0 {
+                return None;
+            }
+            continue;
+        }
+        let (p, q) = (WEIGHTS[usize::from(a)], WEIGHTS[usize::from(b)]);
+        if p == 0 || q == 0 {
+            return None;
+        }
+        if (p >> 8) != (q >> 8) {
+            return Some(p.cmp(&q));
+        }
+        accent = accent.then((p & 0xE).cmp(&(q & 0xE)));
+        case = case.then((p & 1).cmp(&(q & 1)));
+    }
+    if x.len() != y.len() {
+        let next = if x.len() > y.len() {
+            x[min_len]
+        } else {
+            y[min_len]
+        };
+        if WEIGHTS[usize::from(next)] == 0 {
+            return None;
+        }
+        return Some(x.len().cmp(&y.len()));
+    }
+    Some(at_level(level, accent, case))
+}
+
+/// Primary-only root collator (`"und"`, `Strength::Primary`, `CaseLevel::Off`,
+/// `AlternateHandling::NonIgnorable`), used when two UTF-16 strings share an equal-primary
+/// leading `WEIGHTS` prefix and continue with safe starters (e.g. `"café_naïve_京都"` vs
+/// `"cafe_naive_札幌"`). Avoids re-scanning the Latin prefix and overflowing ICU4X's 8-CE
+/// `SmallVec` when the tail already decides at the primary level.
+fn root_primary_compare_utf16(x: &[u16], y: &[u16]) -> Option<Ordering> {
+    thread_local! {
+        static ROOT_PRIMARY: OnceCell<Option<Collator>> = const { OnceCell::new() };
+    }
+    if x.len() > LONG_PREFIX
+        || y.len() > LONG_PREFIX
+        || may_have_a_long_run(x)
+        || may_have_a_long_run(y)
+    {
+        return None;
+    }
+    ROOT_PRIMARY.with(|cell| {
+        let c = cell
+            .get_or_init(|| {
+                let prefs = CollatorPreferences::from(&icu_locale("und"));
+                let mut o = CollatorOptions::default();
+                o.strength = Some(Strength::Primary);
+                o.case_level = Some(CaseLevel::Off);
+                o.alternate_handling = Some(AlternateHandling::NonIgnorable);
+                Collator::try_new(prefs, o)
+                    .ok()
+                    .map(CollatorBorrowed::static_to_owned)
+            })
+            .as_ref()?;
+        let ord = c.as_borrowed().compare_utf16(x, y);
+        (ord != Ordering::Equal).then_some(ord)
+    })
+}
+
+/// CJK Unified Ideographs (`0x3400..0xA000`, Extension A + Main block) and Hangul Syllables
+/// (`0xAC00..0xD7A4`): proven directly against `CollationRootV1::trie` to have CCC=0 NFD starters
+/// and no contraction or prefix rules in CLDR root collation (unlike e.g. Greek `U+0387` -> `U+00B7`
+/// which has a root prefix rule after `'l'`/`'L'`).
+#[inline(always)]
+fn is_safe_tail_starter(u: u16) -> bool {
+    matches!(u, 0x3400..0xA000 | 0xAC00..0xD7A4)
+}
+
+/// Leading-Latin1 primary-diff fast path for two UTF-16 slices in root collation
+/// (non-numeric, non-shifted, no case-first, any sensitivity level).
+///
+/// Capped at [`FLAT_UNITS`] so longer UTF-16 inputs go through the polled `units()` path (H23).
+/// Decides immediately when:
+/// 1. A primary difference occurs between two leading `WEIGHTS` code units and neither
+///    differing unit is followed by a code unit `>= 0x0300` (which could be a combining mark,
+///    contraction, or canonical-reordering character); or
+/// 2. Both strings share an equal-primary leading `WEIGHTS` prefix `0..i` (`i >= 1`) followed
+///    by safe non-combining starters (`is_safe_tail_starter`) whose primary comparison under
+///    the root collator is non-equal.
+#[inline]
+fn root_leading_primary_utf16(x: &[u16], y: &[u16]) -> Option<Ordering> {
+    if x.len() > FLAT_UNITS || y.len() > FLAT_UNITS {
+        return None;
+    }
+    for (i, (&u, &v)) in x.iter().zip(y).enumerate() {
+        if u >= 0x100 || v >= 0x100 {
+            if i > 0 && is_safe_tail_starter(u) && is_safe_tail_starter(v) {
+                return root_primary_compare_utf16(&x[i..], &y[i..]);
+            }
+            return None;
+        }
+        let (p, q) = (WEIGHTS[usize::from(u)], WEIGHTS[usize::from(v)]);
+        if p == 0 || q == 0 {
+            return None;
+        }
+        if (p >> 8) != (q >> 8) {
+            if x.get(i + 1).is_none_or(|&n| n < 0x300) && y.get(i + 1).is_none_or(|&n| n < 0x300) {
+                return Some(p.cmp(&q));
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Leading-Latin1 primary-diff fast path for a Latin-1 slice and a UTF-16 slice in root
+/// collation (non-numeric, non-shifted, no case-first, any sensitivity level).
+/// Capped at [`FLAT_UNITS`] so longer inputs reach the polled path (H23).
+#[inline]
+fn root_leading_primary_latin1_utf16(x: &[u8], y: &[u16]) -> Option<Ordering> {
+    if x.len() > FLAT_UNITS || y.len() > FLAT_UNITS {
+        return None;
+    }
+    for (i, (&u, &v)) in x.iter().zip(y).enumerate() {
+        if v >= 0x100 {
+            return None;
+        }
+        let (p, q) = (WEIGHTS[usize::from(u)], WEIGHTS[usize::from(v)]);
+        if p == 0 || q == 0 {
+            return None;
+        }
+        if (p >> 8) != (q >> 8) {
+            if y.get(i + 1).is_none_or(|&n| n < 0x300) {
+                return Some(p.cmp(&q));
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Root-collation fast path for two flat strings (Latin-1 or leading-Latin1 UTF-16).
+#[inline]
+fn root_compare_flat<'s>(
+    cx: &Cx<'s>,
+    options: Packed,
+    flat_x: Local<'s, FlatStr>,
+    flat_y: Local<'s, FlatStr>,
+) -> Option<Ordering> {
+    match (cx.json_units(flat_x), cx.json_units(flat_y)) {
+        (JsStr::Latin1(a), JsStr::Latin1(b)) => {
+            if options.numeric() {
+                root_order::<true>(a, b, options.level())
+            } else {
+                root_order_fast_latin1(a, b, options.level())
+            }
+        }
+        (JsStr::Utf16(a), JsStr::Utf16(b)) if !options.numeric() => {
+            root_leading_primary_utf16(a, b)
+        }
+        (JsStr::Latin1(a), JsStr::Utf16(b)) if !options.numeric() => {
+            root_leading_primary_latin1_utf16(a, b)
+        }
+        (JsStr::Utf16(a), JsStr::Latin1(b)) if !options.numeric() => {
+            root_leading_primary_latin1_utf16(b, a).map(Ordering::reverse)
+        }
+        _ => None,
+    }
+}
+
 /// The order of two one-byte strings by the root collation with non-ignorable variables, no case level and no
 /// case-first, at the sensitivity `level` (an index in SENSITIVITIES), and with numbers by their value if `NUMERIC`.
-/// `None` if one has a character that [`WEIGHTS`] does not have.
+/// `None` if one has a character that [`WEIGHTS`] does not have (for `!NUMERIC`, only checked up to the first
+/// deciding primary difference).
 ///
 /// ```text
 /// each of these characters has one primary weight of its own (the root has no contraction
@@ -852,6 +1673,12 @@ const MOST_DIGITS: usize = 200;
 /// NUMERIC      a run of digits is one number: with no zeros at its start, more digits are greater
 /// ```
 fn root_order<const NUMERIC: bool>(x: &[u8], y: &[u8], level: u32) -> Option<Ordering> {
+    if x.len() > FLAT_UNITS || y.len() > FLAT_UNITS {
+        return None;
+    }
+    if !NUMERIC {
+        return root_order_fast_latin1(x, y, level);
+    }
     let blocks = |s| <[u8]>::as_chunks::<32>(s).0;
     let same = blocks(x)
         .iter()
@@ -860,16 +1687,13 @@ fn root_order<const NUMERIC: bool>(x: &[u8], y: &[u8], level: u32) -> Option<Ord
         .count();
     let mut at = 32 * same;
     // (a number has to be read from its first digit)
-    while NUMERIC && at > 0 && x[at - 1].is_ascii_digit() {
+    while at > 0 && x[at - 1].is_ascii_digit() {
         at -= 1;
     }
     // (one look at the shared part)
     let (all, rest) = (x, &y[at..]);
     if !(is_printable_ascii(all) && is_printable_ascii(rest) || all_known(all) && all_known(rest)) {
         return None;
-    }
-    if !NUMERIC {
-        return Some(order_of_known(&x[at..], rest, level));
     }
     let (mut accent, mut case) = (Ordering::Equal, Ordering::Equal);
     let (mut i, mut j) = (at, at);
@@ -909,24 +1733,6 @@ fn root_order<const NUMERIC: bool>(x: &[u8], y: &[u8], level: u32) -> Option<Ord
     Some(primary.then(lengths).then(at_level(level, accent, case)))
 }
 
-/// [`root_order`] of two texts of characters that [`WEIGHTS`] has, with no look at numbers.
-#[inline(always)]
-fn order_of_known(x: &[u8], y: &[u8], level: u32) -> Ordering {
-    let (mut accent, mut case) = (Ordering::Equal, Ordering::Equal);
-    for (&a, &b) in x.iter().zip(y) {
-        if a == b {
-            continue;
-        }
-        let (p, q) = (WEIGHTS[usize::from(a)], WEIGHTS[usize::from(b)]);
-        if p >> 8 != q >> 8 {
-            return p.cmp(&q);
-        }
-        accent = accent.then((p & 0xE).cmp(&(q & 0xE)));
-        case = case.then((p & 1).cmp(&(q & 1)));
-    }
-    x.len().cmp(&y.len()).then(at_level(level, accent, case))
-}
-
 /// The secondary and the tertiary order `accent` and `case` as far as the sensitivity `level` counts them.
 #[inline(always)]
 fn at_level(level: u32, accent: Ordering, case: Ordering) -> Ordering {
@@ -944,7 +1750,7 @@ fn at_level(level: u32, accent: Ordering, case: Ordering) -> Ordering {
 fn has_root_ascii_order(data_locale: &str, options: Packed) -> bool {
     use icu_collator::provider::{Baked, CollationMetadataV1};
     use icu_provider::prelude::*;
-    if options != Packed::new(false, options.level(), false, options.numeric(), 0, 0) {
+    if !options.is_root_candidate() {
         return false;
     }
     let prefs = CollatorPreferences::from(&icu_locale(data_locale));
@@ -957,39 +1763,29 @@ fn has_root_ascii_order(data_locale: &str, options: Packed) -> bool {
         .is_ok_and(|r| r.payload.get().bits & !0b11 == 0)
 }
 
-thread_local! {
-    /// Whether the default collator of this thread (the cache makes it once) has the order of
-    /// [`ASCII_ORDER`]; `None` before the first compare.
-    static DEFAULT_IS_ROOT_ASCII: Cell<Option<bool>> = const { Cell::new(None) };
-}
-
 /// The result of [`locale_compare`] with `locales` and `options` undefined for two flat strings,
-/// if both are printable ASCII and the collation of the default locale is the root one; else
-/// `None`, and the caller runs [`locale_compare`]. No copy of the text and no ICU4X object. Not a
-/// GC point, no JS.
+/// when they are identical or the default locale sorts by the root collation and the table /
+/// leading-Latin1 primary-diff fast path decides; else `None`, and the caller falls through.
+/// No copy of the text and no ICU4X object. Not a GC point, no JS.
 pub fn locale_compare_ascii<'s>(
     cx: &mut Cx<'s>,
     s: Local<'s, FlatStr>,
     that: Local<'s, FlatStr>,
 ) -> Option<Ordering> {
-    let root = DEFAULT_IS_ROOT_ASCII.get().unwrap_or_else(|| {
-        let r = default_resolved(&resolve::default_locale(cx));
-        let root = has_root_ascii_order(&r.locale, r.options);
-        DEFAULT_IS_ROOT_ASCII.set(Some(root));
-        root
-    });
+    if s.is_same_bits(&that) {
+        return Some(Ordering::Equal);
+    }
+    let (_, _, root) = default_init(cx);
     if !root {
         return None;
     }
     match (cx.json_units(s), cx.json_units(that)) {
-        // (names: too short to look for a shared part)
-        (JsStr::Latin1(x), JsStr::Latin1(y))
-            if x.len().min(y.len()) < 32 && is_printable_ascii(x) && is_printable_ascii(y) =>
-        {
-            Some(order_of_known(x, y, 3))
+        (JsStr::Latin1(x), JsStr::Latin1(y)) => root_order_fast_latin1(x, y, 3),
+        (JsStr::Utf16(x), JsStr::Utf16(y)) => root_leading_primary_utf16(x, y),
+        (JsStr::Latin1(x), JsStr::Utf16(y)) => root_leading_primary_latin1_utf16(x, y),
+        (JsStr::Utf16(x), JsStr::Latin1(y)) => {
+            root_leading_primary_latin1_utf16(y, x).map(Ordering::reverse)
         }
-        (JsStr::Latin1(x), JsStr::Latin1(y)) => root_order::<false>(x, y, 3),
-        _ => None,
     }
 }
 
@@ -998,16 +1794,19 @@ pub fn locale_compare_ascii<'s>(
 /// whose NFD has a run of more than 30 non-starters is compared in its stream-safe form
 /// (`stream_safe`).
 pub fn compare_strings(locale: &str, options: Packed, x: &[u16], y: &[u16]) -> Ordering {
-    compare_with(collator_for(locale, options).as_deref(), x, y)
-}
-
-/// [`compare_strings`] with the collator `c`.
-fn compare_with(c: Option<&Kept>, x: &[u16], y: &[u16]) -> Ordering {
-    match c {
-        Some(c) => icu_compare(&c.collator.as_borrowed(), x, y),
+    let Some(idx) = ensure_cached_collator(locale, options) else {
         // No data at all (not the case with the compiled data): the code-unit order.
-        None => x.cmp(y),
-    }
+        return x.cmp(y);
+    };
+    COLLATOR_CACHE.with(|c| {
+        let c = c.borrow();
+        match c.entries.get(idx) {
+            Some(entry) => {
+                icu_compare_with_shifted(&entry.collator.as_borrowed(), entry.shifted, x, y)
+            }
+            None => x.cmp(y),
+        }
+    })
 }
 
 /// -1, 0 or 1 for `o` (the result of a compare function).
@@ -1024,7 +1823,7 @@ fn ordering_value(o: Ordering) -> i32 {
 /// Construct(%Intl.Collator%, « locales, options ») makes it. The construct is not
 /// observable, so no JS object is made; with `locales` and `options` undefined the
 /// resolution is the same each time (its option reads see a new null-prototype object), and
-/// the default collator of the cache serves it.
+/// the thread-local default collator serves it.
 pub fn locale_compare<'s>(
     cx: &mut Cx<'s>,
     s: &[u16],
@@ -1032,87 +1831,65 @@ pub fn locale_compare<'s>(
     locales: Local<'s>,
     options: Local<'s>,
 ) -> JsResult<Ordering> {
-    if locales.is_undefined()
-        && options.is_undefined()
-        && let Some(c) = default_collator(cx)
-    {
-        return Ok(icu_compare(&c.as_borrowed(), s, that));
+    if locales.is_undefined() && options.is_undefined() {
+        ensure_default_collator(cx);
+        let ord = DEFAULT_COLLATOR.with(|cell| {
+            let (c, shifted) = cell.get()?.as_ref()?;
+            Some(icu_compare_with_shifted(
+                &c.as_borrowed(),
+                *shifted,
+                s,
+                that,
+            ))
+        });
+        if let Some(ord) = ord {
+            return Ok(ord);
+        }
     }
     let r = initialize(cx, locales, options)?;
     Ok(compare_strings(&r.locale, r.options, s, that))
 }
 
-/// [`locale_compare`] with `locales` and `options` undefined for two flat strings of at most [`POLL_UNITS`] units,
-/// with no copy of a two-byte text; `None` for longer ones.
+/// [`locale_compare`] with `locales` and `options` undefined for two flat strings of at most
+/// `FLAT_UNITS` units, with no copy of the text; `None` for longer ones.
 pub fn locale_compare_flat<'s>(
     cx: &mut Cx<'s>,
     s: Local<'s, FlatStr>,
     that: Local<'s, FlatStr>,
 ) -> Option<Ordering> {
-    let c = default_collator(cx)?;
-    compare_flat(cx, s, that, |x, y| icu_compare(&c.as_borrowed(), x, y))
+    ensure_default_collator(cx);
+    DEFAULT_COLLATOR.with(|cell| {
+        let (c, shifted) = cell.get()?.as_ref()?;
+        compare_flat_icu(cx, &c.as_borrowed(), *shifted, s, that)
+    })
 }
 
-/// The most units of a text in [`compare_flat`]: the compare polls for no interrupt.
+/// The most units of a text in [`compare_flat_icu`]: the compare polls for no interrupt.
 const FLAT_UNITS: usize = 4 * POLL_UNITS;
 
-/// `compare` with the units of two flat strings of at most [`FLAT_UNITS`] units; `None` for longer ones. No GC
-/// point.
-fn compare_flat<'s>(
-    cx: &Cx<'s>,
-    x: Local<'s, FlatStr>,
-    y: Local<'s, FlatStr>,
-    compare: impl FnOnce(&[u16], &[u16]) -> Ordering,
-) -> Option<Ordering> {
-    let (x, y) = (cx.json_units(x), cx.json_units(y));
-    if x.len() > FLAT_UNITS || y.len() > FLAT_UNITS {
-        return None;
-    }
-    let (mut a, mut b) = ([0; WIDENED], [0; WIDENED]);
-    let (a, b) = (widened(x, &mut a), widened(y, &mut b));
-    Some(compare(&a, &b))
-}
-
-/// The most units of a one-byte text that [`widened`] puts into the buffer of the caller.
+/// The most units of a one-byte text that [`widen_latin1`] puts into the buffer of the caller.
 const WIDENED: usize = 64;
 
-/// The units of `text`, with those of a one-byte text in `buffer` or in a vector.
-fn widened<'a>(text: JsStr<'a>, buffer: &'a mut [u16; WIDENED]) -> Cow<'a, [u16]> {
-    match text {
-        JsStr::Utf16(u) => Cow::Borrowed(u),
-        JsStr::Latin1(t) if t.len() <= WIDENED => {
-            buffer.iter_mut().zip(t).for_each(|(u, &b)| *u = b.into());
-            Cow::Borrowed(&buffer[..t.len()])
-        }
-        JsStr::Latin1(t) => Cow::Owned(t.iter().map(|&b| b.into()).collect()),
+/// Widens a Latin-1 slice into `buffer` (or a `Vec<u16>` when longer than [`WIDENED`]).
+fn widen_latin1<'a>(text: &[u8], buffer: &'a mut [u16; WIDENED]) -> Cow<'a, [u16]> {
+    if text.len() <= WIDENED {
+        buffer
+            .iter_mut()
+            .zip(text)
+            .for_each(|(u, &b)| *u = b.into());
+        Cow::Borrowed(&buffer[..text.len()])
+    } else {
+        Cow::Owned(text.iter().map(|&b| b.into()).collect())
     }
-}
-
-/// The collator of [`locale_compare`] with `locales` and `options` undefined.
-fn default_collator(cx: &mut Cx<'_>) -> Option<Rc<Collator>> {
-    cache::get_or_make_default(Service::Collator, || {
-        let r = default_resolved(&resolve::default_locale(cx));
-        make_collator(&r.locale, r.options).or_else(|| make_collator("und", r.options))
-    })
 }
 
 /// The resolution of InitializeCollator with `locales` and `options` undefined and the
 /// default locale `locale` (an available locale, no extension).
+#[cfg(test)]
 fn default_resolved(locale: &str) -> Resolved {
-    let case_first = CASE_FIRSTS
-        .iter()
-        .position(|c| *c == default_case_first(locale))
-        .unwrap_or(0) as u32;
     Resolved {
         locale: locale.to_string(),
-        options: Packed::new(
-            false,
-            3,
-            default_ignore_punctuation(locale),
-            false,
-            case_first,
-            0,
-        ),
+        options: default_options_for(locale),
     }
 }
 
@@ -1137,15 +1914,40 @@ fn constructor<'s>(
     let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::IntlCollatorPrototype)?;
     let collator = cx.new_object_with_slots(proto, CLASS, SLOTS);
     // 4-32. InitializeCollator.
-    let r = initialize(cx, args.get(0), args.get(1))?;
-    let locale = cx.new_string(&r.locale)?;
-    cx.set_slot(collator, CLASS, SLOT_LOCALE, locale)?;
-    cx.set_slot(
-        collator,
-        CLASS,
-        SLOT_OPTIONS,
-        Local::int32(r.options.0 as i32),
-    )?;
+    let locales = args.get(0);
+    let options = args.get(1);
+    let (locale_val, packed, root_state) = if options.is_undefined() {
+        if locales.is_undefined() {
+            let (locale_str, packed, is_root) = default_init(cx);
+            let locale_val = cx.new_string(locale_str)?;
+            (locale_val.into(), packed, root_state_of(is_root))
+        } else if let Some(s) = locales.as_string() {
+            let flat = match s.downcast::<FlatStr>() {
+                Some(f) => f,
+                None => cx.flatten(s)?,
+            };
+            initialize_flat_default_options(cx, flat)?
+        } else {
+            let r = initialize(cx, locales, options)?;
+            let locale_val = cx.new_string(&r.locale)?;
+            (locale_val.into(), r.options, ROOT_UNKNOWN)
+        }
+    } else {
+        let r = initialize(cx, locales, options)?;
+        let locale_val = cx.new_string(&r.locale)?;
+        (locale_val.into(), r.options, ROOT_UNKNOWN)
+    };
+    if let Some(slots) = cx.slots(collator, CLASS) {
+        cx.put_slot(&slots, SLOT_LOCALE, locale_val);
+        cx.put_slot(&slots, SLOT_OPTIONS, Local::int32(packed.0 as i32));
+        if root_state != ROOT_UNKNOWN {
+            cx.put_slot(
+                &slots,
+                SLOT_CACHE_IDX,
+                Local::int32(pack_cache_slot(root_state, None)),
+            );
+        }
+    }
     // 33. Return collator.
     Ok(collator.into())
 }
@@ -1164,15 +1966,6 @@ fn supported_locales_of<'s>(
     resolve::supported_locales(cx, &requested, args.get(1))
 }
 
-/// The `[[Locale]]` text and the packed options of the collator `o` (TypeError if `o` is not
-/// an Intl.Collator: RequireInternalSlot(collator, `[[InitializedCollator]]`)).
-fn read<'s>(cx: &mut Cx<'s>, o: Local<'s>) -> JsResult<(String, Packed)> {
-    let locale = cx.slot(o, CLASS, SLOT_LOCALE)?;
-    let options = cx.slot(o, CLASS, SLOT_OPTIONS)?;
-    let locale = cx.to_rust_string(locale)?;
-    Ok((locale, Packed(options.as_int32().unwrap_or(0) as u32)))
-}
-
 /// get Intl.Collator.prototype.compare (10.3.3).
 fn get_compare<'s>(
     cx: &mut Cx<'s>,
@@ -1182,14 +1975,20 @@ fn get_compare<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Let collator be the this value; ? RequireInternalSlot(collator,
     //      [[InitializedCollator]]).
-    let bound = cx.slot(this, CLASS, SLOT_BOUND_COMPARE)?;
+    let Some(slots) = cx.slots(this, CLASS) else {
+        let _ = cx.slot(this, CLASS, SLOT_BOUND_COMPARE)?;
+        unreachable!();
+    };
+    let bound = slots.get(SLOT_BOUND_COMPARE);
     // 3. If collator.[[BoundCompare]] is undefined, then
     if bound.is_undefined() {
         // a-b. Let F be a new built-in function object as defined in 10.3.3.1 (length 2,
         //      name ""), with F.[[Collator]] collator (the closure data).
         let f = cx.new_builtin_closure(compare_function, "", 2, this);
         // c. Set collator.[[BoundCompare]] to F.
-        cx.set_slot(this, CLASS, SLOT_BOUND_COMPARE, f)?;
+        if let Some(slots) = cx.slots(this, CLASS) {
+            cx.put_slot(&slots, SLOT_BOUND_COMPARE, f);
+        }
         return Ok(f.into());
     }
     // 4. Return collator.[[BoundCompare]].
@@ -1208,39 +2007,171 @@ fn compare_function<'s>(
     // 3-6. Let X be ? ToString(x); let Y be ? ToString(y).
     let x = cx.to_string(args.get(0))?;
     let y = cx.to_string(args.get(1))?;
-    let locale = cx.slot(collator, CLASS, SLOT_LOCALE)?;
-    let locale = cx.to_string(locale)?;
-    let options = cx.slot(collator, CLASS, SLOT_OPTIONS)?;
-    let options = Packed(options.as_int32().unwrap_or(0) as u32);
-    // GC points: the strings live in this frame.
-    let (flat_x, flat_y): (Local<'s, FlatStr>, Local<'s, FlatStr>) =
-        (cx.flatten(x)?, cx.flatten(y)?);
-    let locale = cx.flatten(locale)?;
-    // (a locale is ASCII text)
-    let locale = match cx.json_units(locale) {
-        JsStr::Latin1(t) => core::str::from_utf8(t).unwrap_or("und"),
-        JsStr::Utf16(_) => "und",
+    // Identical string cell is always equal.
+    if x.is_same_bits(&y) {
+        return Ok(Local::int32(0));
+    }
+    // Flatten only when not already flat (GC points: strings live in this frame).
+    let flat_x = match x.downcast::<FlatStr>() {
+        Some(f) => f,
+        None => cx.flatten(x)?,
     };
-    let c = collator_for(locale, options);
-    if let Some(kept) = &c {
-        if let (JsStr::Latin1(x), JsStr::Latin1(y)) = (cx.json_units(flat_x), cx.json_units(flat_y))
-            && let Some(o) = kept.root_order(locale, options, x, y)
+    let flat_y = match y.downcast::<FlatStr>() {
+        Some(f) => f,
+        None => cx.flatten(y)?,
+    };
+    // Single class check to read all slots (after GC points).
+    let Some(slots) = cx.slots(collator, CLASS) else {
+        let _ = cx.slot(collator, CLASS, SLOT_LOCALE)?;
+        unreachable!();
+    };
+    let locale_val = slots.get(SLOT_LOCALE);
+    let options = Packed(slots.get(SLOT_OPTIONS).as_int32().unwrap_or(0) as u32);
+    let cache_slot = slots.get(SLOT_CACHE_IDX).as_int32().unwrap_or(0);
+    let mut root_state = unpack_root_state(cache_slot);
+    let cache_idx = unpack_cache_idx(cache_slot);
+
+    // Compute root_ascii once per collator if not already populated at construct time.
+    if root_state == ROOT_UNKNOWN {
+        let is_root = if options.is_root_candidate()
+            && let Some(flat_loc) = locale_val.downcast::<FlatStr>()
+            && let JsStr::Latin1(t) = cx.json_units(flat_loc)
         {
-            return Ok(Local::int32(ordering_value(o)));
-        }
-        let compare = |x: &[u16], y: &[u16]| icu_compare(&kept.collator.as_borrowed(), x, y);
-        if let Some(o) = compare_flat(cx, flat_x, flat_y, compare) {
-            return Ok(Local::int32(ordering_value(o)));
+            core::str::from_utf8(t).is_ok_and(|loc| {
+                has_root_ascii_order(&tag::without_unicode_extension(loc), options)
+            })
+        } else {
+            false
+        };
+        root_state = root_state_of(is_root);
+        cx.put_slot(
+            &slots,
+            SLOT_CACHE_IDX,
+            Local::int32(pack_cache_slot(root_state, cache_idx)),
+        );
+    }
+
+    // Ultra-fast root-ASCII / leading-Latin1 path: no cache lookup, no RefCell, no ICU4X.
+    if root_state == ROOT_YES
+        && let Some(o) = root_compare_flat(cx, options, flat_x, flat_y)
+    {
+        return Ok(Local::int32(ordering_value(o)));
+    }
+
+    // Direct O(1) slot hit in COLLATOR_CACHE (immutable RefCell::borrow, zero alloc).
+    if let Some(idx) = cache_idx {
+        let hit = COLLATOR_CACHE.with(|c| {
+            let c = c.borrow();
+            let entry = c.entries.get(idx)?;
+            if entry.options != options || !crate::intl::slot_str_eq(cx, locale_val, &entry.locale)
+            {
+                return None;
+            }
+            Some(compare_flat_icu(
+                cx,
+                &entry.collator.as_borrowed(),
+                entry.shifted,
+                flat_x,
+                flat_y,
+            ))
+        });
+        if let Some(maybe_ord) = hit {
+            if let Some(o) = maybe_ord {
+                return Ok(Local::int32(ordering_value(o)));
+            }
+            let x_units = units(cx, flat_x.into())?;
+            let y_units = units(cx, flat_y.into())?;
+            let ord = COLLATOR_CACHE.with(|c| {
+                let c = c.borrow();
+                let entry = c.entries.get(idx)?;
+                if entry.options != options
+                    || !crate::intl::slot_str_eq(cx, locale_val, &entry.locale)
+                {
+                    return None;
+                }
+                Some(icu_compare_with_shifted(
+                    &entry.collator.as_borrowed(),
+                    entry.shifted,
+                    &x_units,
+                    &y_units,
+                ))
+            });
+            if let Some(o) = ord {
+                return Ok(Local::int32(ordering_value(o)));
+            }
         }
     }
-    let x = units(cx, x)?;
-    let y = units(cx, y)?;
-    // 7. Return CompareStrings(collator, X, Y).
-    Ok(Local::int32(ordering_value(compare_with(
-        c.as_deref(),
-        &x,
-        &y,
-    ))))
+
+    // Cache hint miss: resolve locale, ensure entry in COLLATOR_CACHE, update SLOT_CACHE_IDX.
+    let flat_loc = match locale_val.downcast::<FlatStr>() {
+        Some(f) => f,
+        None => {
+            let s = cx.to_string(locale_val)?;
+            cx.flatten(s)?
+        }
+    };
+    let idx = {
+        let loc_str = match cx.json_units(flat_loc) {
+            JsStr::Latin1(t) => core::str::from_utf8(t).unwrap_or("und"),
+            JsStr::Utf16(_) => "und",
+        };
+        ensure_cached_collator(loc_str, options)
+    };
+    if let Some(idx) = idx {
+        if let Some(slots) = cx.slots(collator, CLASS) {
+            cx.put_slot(
+                &slots,
+                SLOT_CACHE_IDX,
+                Local::int32(pack_cache_slot(root_state, Some(idx))),
+            );
+        }
+        let maybe_ord = COLLATOR_CACHE.with(|c| {
+            let c = c.borrow();
+            let entry = c.entries.get(idx)?;
+            compare_flat_icu(
+                cx,
+                &entry.collator.as_borrowed(),
+                entry.shifted,
+                flat_x,
+                flat_y,
+            )
+        });
+        if let Some(o) = maybe_ord {
+            return Ok(Local::int32(ordering_value(o)));
+        }
+        let x_units = units(cx, flat_x.into())?;
+        let y_units = units(cx, flat_y.into())?;
+        // Re-validate after `units()` (which polls interrupts and may let an embedder callback
+        // evict `idx` from `COLLATOR_CACHE`); re-lookup via `compare_strings` if evicted.
+        let ord = COLLATOR_CACHE.with(|c| {
+            let c = c.borrow();
+            let entry = c.entries.get(idx)?;
+            if entry.options != options || !crate::intl::slot_str_eq(cx, locale_val, &entry.locale)
+            {
+                return None;
+            }
+            Some(icu_compare_with_shifted(
+                &entry.collator.as_borrowed(),
+                entry.shifted,
+                &x_units,
+                &y_units,
+            ))
+        });
+        if let Some(o) = ord {
+            return Ok(Local::int32(ordering_value(o)));
+        }
+        let loc_str = match cx.json_units(flat_loc) {
+            JsStr::Latin1(t) => core::str::from_utf8(t).unwrap_or("und"),
+            JsStr::Utf16(_) => "und",
+        };
+        return Ok(Local::int32(ordering_value(compare_strings(
+            loc_str, options, &x_units, &y_units,
+        ))));
+    }
+    // 7. Return CompareStrings(collator, X, Y) (fallback if no ICU4X data at all).
+    let x_units = units(cx, flat_x.into())?;
+    let y_units = units(cx, flat_y.into())?;
+    Ok(Local::int32(ordering_value(x_units.cmp(&y_units))))
 }
 
 /// Intl.Collator.prototype.resolvedOptions ( ) (10.3.4).
@@ -1252,12 +2183,16 @@ fn resolved_options<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Let collator be the this value; ? RequireInternalSlot(collator,
     //      [[InitializedCollator]]).
-    let (locale, p) = read(cx, this)?;
+    let Some(slots) = cx.slots(this, CLASS) else {
+        let _ = cx.slot(this, CLASS, SLOT_LOCALE)?;
+        unreachable!();
+    };
+    let locale = slots.get(SLOT_LOCALE);
+    let p = Packed(slots.get(SLOT_OPTIONS).as_int32().unwrap_or(0) as u32);
     // 3. Let options be OrdinaryObjectCreate(%Object.prototype%).
     let o = cx.new_object();
     // 4. For each row of Table 4, in table order: CreateDataPropertyOrThrow(options, p, v).
-    let v = cx.new_string(&locale)?;
-    cx.create_data_property_or_throw(o, "locale", v)?;
+    cx.create_data_property_or_throw(o, "locale", locale)?;
     for (key, value) in [("usage", p.usage()), ("sensitivity", p.sensitivity())] {
         let v = cx.new_string(value)?;
         cx.create_data_property_or_throw(o, key, v)?;
@@ -1601,9 +2536,12 @@ mod tests {
     /// The sign of the sort-key order of the stream-safe forms of `x` and `y` (the UTS #10
     /// order, S3 and S4) with the "en" collator of `p`.
     fn key_order(p: Packed, x: &[u16], y: &[u16]) -> Ordering {
-        let c = collator_for("en", p).unwrap();
-        let c = c.collator.as_borrowed();
-        sort_key(&c, &stream_safe(x)).cmp(&sort_key(&c, &stream_safe(y)))
+        let idx = ensure_cached_collator("en", p).unwrap();
+        COLLATOR_CACHE.with(|cache| {
+            let cache = cache.borrow();
+            let c = cache.entries[idx].collator.as_borrowed();
+            sort_key(&c, &stream_safe(x)).cmp(&sort_key(&c, &stream_safe(y)))
+        })
     }
 
     /// `x` and `y` with 1,025 'b' in front of each (a common prefix past [`LONG_PREFIX`]).
@@ -2201,18 +3139,264 @@ mod tests {
             (b"a", b"\x7f"),
             (b"a\tb", b"a b"),
             (b"caf\xe6", b"cafe"),
-            (b"b", b"a\xad"),
+            (b"a", b"a\xad"),
             (b"l\xb7", b"l"),
             (b"\xdf", b"ss"),
         ] {
             assert_eq!(root_ascii_order(x, y), None);
             assert_eq!(root_ascii_order(y, x), None);
         }
+        // Single-pass primary-diff fast path decides before trailing unknown/ignorable bytes.
+        assert_eq!(root_ascii_order(b"b", b"a\xad"), Some(Ordering::Greater));
+        assert_eq!(root_ascii_order(b"a\xad", b"b"), Some(Ordering::Less));
+        assert_eq!(
+            root_ascii_order(b"\xfcber_stra\xdfe", b"unter_strasse"),
+            Some(Ordering::Less)
+        );
         assert_eq!(root_ascii_order(b"", b""), Some(Ordering::Equal));
         assert_eq!(root_ascii_order(b"", b"a"), Some(Ordering::Less));
         assert_eq!(root_ascii_order(b"ab", b"AC"), Some(Ordering::Less));
         assert_eq!(root_ascii_order(b"aB", b"Ab"), Some(Ordering::Less));
         assert_eq!(root_ascii_order(b"Ab", b"ab "), Some(Ordering::Less));
+    }
+
+    /// Exhaustive soundness proof for [`root_order_fast_latin1`], [`root_leading_primary_utf16`],
+    /// and [`root_leading_primary_latin1_utf16`] against the ICU4X root (`und`) collator:
+    /// 1. Every `(c1 with WEIGHTS[c1] != 0, c2 in 0..0x300)` pair preserves `c1`'s primary weight
+    ///    strictly between its neighboring primary classes (no contraction or reordering).
+    /// 2. Every Latin-1 prefix byte `0..=255` preserves the total order of all 148 `WEIGHTS`
+    ///    bytes at all 4 sensitivity levels and satisfies `[prev, w] > [prev]` at primary level.
+    /// 3. Direct spot checks on tricky Latin-1, UTF-16, and mixed pairs (ignorables, soft hyphen,
+    ///    `l·`, `ß`, `þ`, `æ`, `œ`, combining marks, CJK tails).
+    #[test]
+    fn root_leading_primary_soundness() {
+        let known: Vec<u8> = (0..=255)
+            .filter(|&b| WEIGHTS[usize::from(b)] != 0)
+            .collect();
+        assert_eq!(known.len(), 95 + 53);
+
+        let c_base = make_collator("und", Packed::new(false, 0, false, false, 0, 0)).unwrap();
+        let cb = c_base.as_borrowed();
+
+        // 1. Primary-weight invariance for every (c1 in WEIGHTS) x (c2 in 0..0x300).
+        let mut reps: Vec<u8> = Vec::new();
+        for &b in &known {
+            let p = WEIGHTS[usize::from(b)] >> 8;
+            if !reps.iter().any(|&r| (WEIGHTS[usize::from(r)] >> 8) == p) {
+                reps.push(b);
+            }
+        }
+        reps.sort_by_key(|&r| WEIGHTS[usize::from(r)] >> 8);
+        for &w in &known {
+            let p = WEIGHTS[usize::from(w)] >> 8;
+            let idx = reps
+                .iter()
+                .position(|&r| (WEIGHTS[usize::from(r)] >> 8) == p)
+                .unwrap();
+            let prev = (idx > 0).then(|| [u16::from(reps[idx - 1]), u16::from(b'z')]);
+            let next = (idx + 1 < reps.len()).then(|| [u16::from(reps[idx + 1])]);
+            for u in 0u16..0x300 {
+                let pair = [u16::from(w), u];
+                if let Some(prev) = prev {
+                    assert_eq!(
+                        cb.compare_utf16(&prev, &pair),
+                        Ordering::Less,
+                        "prev failed for w=0x{w:02X}, u=0x{u:04X}"
+                    );
+                }
+                if let Some(next) = next {
+                    assert_eq!(
+                        cb.compare_utf16(&pair, &next),
+                        Ordering::Less,
+                        "next failed for w=0x{w:02X}, u=0x{u:04X}"
+                    );
+                }
+            }
+        }
+
+        // 2. Prefix invariance after every Latin-1 byte 0..=255 at all 4 sensitivity levels.
+        for prev in 0u16..=255 {
+            for &w in &known {
+                assert_eq!(
+                    cb.compare_utf16(&[prev, u16::from(w)], &[prev]),
+                    Ordering::Greater,
+                    "prefix length failed for prev=0x{prev:02X}, w=0x{w:02X}"
+                );
+            }
+        }
+        for level in 0..4u32 {
+            let col = make_collator("und", Packed::new(false, level, false, false, 0, 0)).unwrap();
+            let c = col.as_borrowed();
+            let mut sorted = known.clone();
+            sorted.sort_by(|&a, &b| c.compare_utf16(&[u16::from(a)], &[u16::from(b)]));
+            for prev in 0u16..=255 {
+                for pair in sorted.windows(2) {
+                    let (a, b) = (u16::from(pair[0]), u16::from(pair[1]));
+                    let want = c.compare_utf16(&[a], &[b]);
+                    let got = c.compare_utf16(&[prev, a], &[prev, b]);
+                    assert_eq!(
+                        got, want,
+                        "level={level} prev=0x{prev:02X} a=0x{a:02X} b=0x{b:02X}"
+                    );
+                }
+            }
+        }
+
+        // 3. Direct spot checks on Latin-1, UTF-16, and mixed pairs at all 4 sensitivity levels.
+        let latin1_cases: &[(&[u8], &[u8])] = &[
+            (b"ab", b"ab\x00"),
+            (b"ab", b"ab\xad"),
+            (b"a\x00b", b"ac"),
+            (b"b", b"a\xad"),
+            (b"l\xb7", b"l"),
+            (b"l\xb7", b"L"),
+            (b"l\xb7a", b"lb"),
+            (b"\xdf", b"ss"),
+            (b"\xfe", b"th"),
+            (b"\xe6", b"ae"),
+            (b"\xfcber_stra\xdfe", b"unter_strasse"),
+            (b"stra\xdfe_a", b"stra\xdfe_b"),
+            (b"stra\xdfe", b"stra\xdfe"),
+            (b"L\xb7", b"l\xb7"),
+            (b"Ab", b"a"),
+            (b"A\x00", b"a"),
+        ];
+        for level in 0..4u32 {
+            let col = make_collator("und", Packed::new(false, level, false, false, 0, 0)).unwrap();
+            let c = col.as_borrowed();
+            for &(x, y) in latin1_cases {
+                let wx: Vec<u16> = x.iter().map(|&b| u16::from(b)).collect();
+                let wy: Vec<u16> = y.iter().map(|&b| u16::from(b)).collect();
+                let want = icu_compare(&c, &wx, &wy);
+                if let Some(got) = root_order_fast_latin1(x, y, level) {
+                    assert_eq!(got, want, "latin1 level={level} {x:x?} vs {y:x?}");
+                }
+                if let Some(got) = root_order_fast_latin1(y, x, level) {
+                    assert_eq!(
+                        got,
+                        want.reverse(),
+                        "latin1 rev level={level} {y:x?} vs {x:x?}"
+                    );
+                }
+            }
+        }
+
+        let u_cases = [
+            (
+                "\u{fc}ber_stra\u{df}e_\u{6771}\u{4eac}",
+                "unter_strasse_\u{5927}\u{962a}",
+                Some(Ordering::Less),
+            ),
+            ("a\u{0301}", "b", None),
+            ("a", "b\u{0301}", None),
+            ("ab\u{0301}", "ac", None),
+            ("a\u{0301}b", "ac", None),
+            // Equal-primary prefix + distinct safe CJK starters takes the tail primary shortcut.
+            (
+                "caf\u{e9}_\u{6771}\u{4eac}",
+                "cafe_\u{5927}\u{962a}",
+                Some(Ordering::Greater),
+            ),
+            // Equal-primary prefix + equal CJK tail falls back so accents are compared.
+            ("caf\u{e9}_\u{6771}\u{4eac}", "cafe_\u{6771}\u{4eac}", None),
+            ("\u{153}uvre", "oeuvre", None),
+        ];
+        let c_var = make_collator("und", Packed::new(false, 3, false, false, 0, 0)).unwrap();
+        let cv = c_var.as_borrowed();
+        for (xs, ys, expected_fast) in u_cases {
+            let (xu, yu) = (u16s(xs), u16s(ys));
+            let fast = root_leading_primary_utf16(&xu, &yu);
+            assert_eq!(fast, expected_fast, "utf16 fast {xs:?} vs {ys:?}");
+            if let Some(got) = fast {
+                assert_eq!(
+                    got,
+                    icu_compare(&cv, &xu, &yu),
+                    "utf16 match {xs:?} vs {ys:?}"
+                );
+            }
+        }
+        // Mixed Latin-1 vs UTF-16.
+        let yu = u16s("\u{fc}ber_stra\u{df}e_\u{6771}\u{4eac}");
+        assert_eq!(
+            root_leading_primary_latin1_utf16(b"unter_strasse", &yu),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            root_leading_primary_latin1_utf16(b"a", &u16s("b\u{0301}")),
+            None
+        );
+    }
+
+    /// Direct ICU4X helpers (`compare_latin1_icu`, `compare_latin1_utf16_icu`,
+    /// `compare_utf16_short_icu`) match `sort_key` across shifted/non-shifted, empty/identical,
+    /// combining runs > 30, and expanded starter scripts.
+    #[test]
+    fn compare_latin1_and_mixed_match_sort_keys() {
+        for shifted in [false, true] {
+            for level in [0u32, 1, 2, 3] {
+                let p = Packed::new(false, level, shifted, false, 0, 0);
+                let col = make_collator("en", p).unwrap();
+                let c = col.as_borrowed();
+                let l1: &[&[u8]] = &[
+                    b"",
+                    b" ",
+                    b"-",
+                    b"-a",
+                    b"-b",
+                    b"a",
+                    b"a\x00",
+                    b"a\xad",
+                    b"l\xb7",
+                    b"stra\xdfe",
+                    b"strasse",
+                    b"\xe9",
+                ];
+                let u16_list: Vec<Vec<u16>> = vec![
+                    u16s(""),
+                    u16s("-\u{34f}a"),
+                    u16s("-\u{34f}\u{301}a"),
+                    u16s(&format!("-{}a", "\u{301}".repeat(32))),
+                    u16s(&format!("-{}a", "\u{301}".repeat(33))),
+                    u16s("\u{fc}ber_stra\u{df}e_\u{6771}\u{4eac}"),
+                    u16s("unter_strasse_\u{5927}\u{962a}"),
+                    u16s("\u{3042}\u{304c}\u{30a2}\u{30ac}\u{1e00}\u{1ef9}"),
+                    u16s("e\u{301}"),
+                ];
+                for &a in l1 {
+                    let wa: Vec<u16> = a.iter().map(|&b| u16::from(b)).collect();
+                    for &b in l1 {
+                        let wb: Vec<u16> = b.iter().map(|&x| u16::from(x)).collect();
+                        let want = sort_key(&c, &wa).cmp(&sort_key(&c, &wb));
+                        assert_eq!(
+                            compare_latin1_icu(&c, shifted, a, b),
+                            want,
+                            "l1 shifted={shifted} level={level} {a:x?} {b:x?}"
+                        );
+                    }
+                    for b in &u16_list {
+                        let sb = stream_safe(b);
+                        let want = sort_key(&c, &wa).cmp(&sort_key(&c, &sb));
+                        assert_eq!(
+                            compare_latin1_utf16_icu(&c, shifted, a, b),
+                            want,
+                            "mixed shifted={shifted} level={level} {a:x?} {b:x?}"
+                        );
+                    }
+                }
+                for a in &u16_list {
+                    let sa = stream_safe(a);
+                    for b in &u16_list {
+                        let sb = stream_safe(b);
+                        let want = sort_key(&c, &sa).cmp(&sort_key(&c, &sb));
+                        assert_eq!(
+                            compare_utf16_short_icu(&c, shifted, a, b),
+                            want,
+                            "u16 shifted={shifted} level={level} {a:x?} {b:x?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The facts that [`may_have_a_long_run`] counts with.
@@ -2226,7 +3410,7 @@ mod tests {
                 run = if CCC.get_u8(d) == 0 { 0 } else { run + 1 };
             }
             let u = u32::from(c);
-            if matches!(u, 0..0x300 | 0x370..0x483 | 0x3400..0xA000 | 0xAC00..0xD7A4) {
+            if u < 0x10000 && starts_with_a_starter(u as u16) {
                 assert!(first == 0 && run <= 3, "U+{u:04X}");
             }
             assert!(run <= 4, "U+{u:04X}");
@@ -2323,6 +3507,127 @@ mod tests {
             ),
             1
         );
-        assert!(cache::len(Service::Collator) > 0);
+        assert!(COLLATOR_CACHE.with(|c| !c.borrow().entries.is_empty()));
+    }
+
+    /// Equal-primary leading `WEIGHTS` prefix followed by safe tail starters delegates to the
+    /// primary-only root collator and matches full ICU4X root collation across all 4 sensitivities,
+    /// proven directly against the baked `CollationRootV1` trie (no prefix/contraction rules).
+    #[test]
+    fn root_tail_primary_shortcut_matches_icu4x() {
+        use icu_collator::provider::{Baked, CollationRootV1};
+        use icu_provider::prelude::*;
+
+        // Prove against the actual baked root trie that:
+        // 1. No WEIGHTS char (or any char in its NFD) has a Contraction (9) or Prefix (8) tag.
+        // 2. No `is_safe_tail_starter` char (or its NFD) has a Prefix (8) or Contraction (9) tag
+        //    or nonzero leading CCC.
+        let root_data = DataProvider::<CollationRootV1>::load(&Baked, Default::default())
+            .expect("root collation data")
+            .payload;
+        let trie = &root_data.get().trie;
+        let has_context_tag = |c: char| -> bool {
+            let ce32 = trie.get(c);
+            (ce32 & 0xFF) >= 0xC0 && matches!(ce32 & 0xF, 8 | 9)
+        };
+        for b in 0u8..=255 {
+            if WEIGHTS[usize::from(b)] == 0 {
+                continue;
+            }
+            let c = char::from(b);
+            assert!(!has_context_tag(c), "WEIGHTS char {b:#x} has context tag");
+            for d in NFD.normalize_iter(core::iter::once(c)) {
+                assert!(
+                    !has_context_tag(d),
+                    "NFD({b:#x}) char {d:?} has context tag"
+                );
+            }
+        }
+        for u in 0u16..=u16::MAX {
+            if !is_safe_tail_starter(u) {
+                continue;
+            }
+            let c = char::from_u32(u32::from(u)).expect("BMP scalar");
+            assert_eq!(CCC.get_u8(c), 0, "{u:#x} has nonzero CCC");
+            assert!(!has_context_tag(c), "{u:#x} has context tag");
+            let mut nfd = NFD.normalize_iter(core::iter::once(c));
+            let first = nfd.next().expect("non-empty NFD");
+            assert_eq!(CCC.get_u8(first), 0, "NFD({u:#x})[0] has nonzero CCC");
+            assert!(
+                !has_context_tag(first),
+                "NFD({u:#x})[0] {first:?} has context tag"
+            );
+        }
+
+        let pairs = [
+            ("café_naïve_京都", "cafe_naive_札幌"),
+            ("cafe_naive_札幌", "café_naïve_京都"),
+            ("café_naïve_京都", "cafe_naive_京都"),
+            ("über_straße_東京", "unter_strasse_大阪"),
+            ("Äpfel_αβγ", "apfel_δεζ"),
+            ("Äpfel_αβγ", "apfel_αβγ"),
+            ("naïve_あいう", "naive_かきく"),
+            ("naïve_한글", "naive_가나"),
+            ("test_啟", "test_啠"),
+            ("test_戰", "test_戱"),
+            // Codex r1 F1: U+0387 -> U+00B7 has a root prefix rule after 'l'/'L'.
+            ("l\u{0387}", "l\u{037E}"),
+            ("l\u{00B7}", "l\u{037E}"),
+            ("L\u{0387}", "L\u{037E}"),
+            ("L\u{00B7}", "L\u{037E}"),
+            ("l\u{0387}", "l\u{00B7}"),
+        ];
+        for level in 0u32..4 {
+            let opts = Packed::new(false, level, false, false, 0, 0);
+            let col = make_collator("und", opts).expect("root collator");
+            for (a, b) in pairs {
+                let xa: Vec<u16> = a.encode_utf16().collect();
+                let xb: Vec<u16> = b.encode_utf16().collect();
+                let want = icu_compare(&col.as_borrowed(), &xa, &xb);
+                if let Some(got) = root_leading_primary_utf16(&xa, &xb) {
+                    assert_eq!(got, want, "level={level} a={a:?} b={b:?}");
+                }
+            }
+        }
+        // Codex r1 F1: both canonical spellings of l· must sort identically (< l\u037E) and
+        // must NOT take the suffix-only shortcut.
+        let l_ano: Vec<u16> = "l\u{0387}".encode_utf16().collect();
+        let l_dot: Vec<u16> = "l\u{00B7}".encode_utf16().collect();
+        let l_q: Vec<u16> = "l\u{037E}".encode_utf16().collect();
+        assert_eq!(root_leading_primary_utf16(&l_ano, &l_q), None);
+        assert_eq!(root_leading_primary_utf16(&l_dot, &l_q), None);
+        let variant = Packed::new(false, 3, false, false, 0, 0);
+        assert_eq!(compare_strings("en", variant, &l_ano, &l_q), Ordering::Less);
+        assert_eq!(compare_strings("en", variant, &l_dot, &l_q), Ordering::Less);
+        assert_eq!(
+            compare_strings("en", variant, &l_ano, &l_dot),
+            Ordering::Equal
+        );
+
+        // Confirm the CJK-differing pair actually takes the shortcut, while equal-tail falls back.
+        let a: Vec<u16> = "café_naïve_京都".encode_utf16().collect();
+        let b: Vec<u16> = "cafe_naive_札幌".encode_utf16().collect();
+        let c: Vec<u16> = "cafe_naive_京都".encode_utf16().collect();
+        assert!(root_leading_primary_utf16(&a, &b).is_some());
+        assert_eq!(root_leading_primary_utf16(&a, &c), None);
+
+        // Codex r1 F2 + r2 F1: inputs longer than FLAT_UNITS bail out of all unpolled root
+        // shortcuts (Latin-1 and UTF-16) so callers reach the polled `units()` path.
+        let mut long_a = vec![b'a' as u16; FLAT_UNITS];
+        let mut long_b = vec![b'a' as u16; FLAT_UNITS];
+        long_a.push(0x4EAC);
+        long_b.push(0x672D);
+        assert_eq!(root_leading_primary_utf16(&long_a, &long_b), None);
+        let long_latin1 = vec![b'a'; FLAT_UNITS + 1];
+        assert_eq!(
+            root_leading_primary_latin1_utf16(&long_latin1, &long_b),
+            None
+        );
+        let mut sharp_a = vec![0xDFu8; FLAT_UNITS];
+        let mut sharp_b = vec![0xDFu8; FLAT_UNITS];
+        sharp_a.push(b'a');
+        sharp_b.push(b'b');
+        assert_eq!(root_order_fast_latin1(&sharp_a, &sharp_b, 3), None);
+        assert_eq!(root_order::<true>(&sharp_a, &sharp_b, 3), None);
     }
 }
