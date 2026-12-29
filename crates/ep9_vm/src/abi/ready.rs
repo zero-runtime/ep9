@@ -885,7 +885,12 @@ impl Ready {
         let mut p = o;
         loop {
             let (k, s) = (kinds::cell_kind(p), shape::shape_of(p));
-            if crate::exotic::is_hooked(k) || shape::is_dictionary(s) {
+            if crate::exotic::is_routed(k)
+                || (crate::exotic::is_hooked(k)
+                    && kinds::is_string(key)
+                    && crate::typed_array::canonical_numeric(key).is_some())
+                || shape::is_dictionary(s)
+            {
                 return None;
             }
             if let Some(found) = shape_cache::lookup(rt, s, key, Probe::Bits) {

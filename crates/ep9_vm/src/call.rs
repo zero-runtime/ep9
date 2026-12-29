@@ -2879,29 +2879,35 @@ pub(crate) fn call_accessor(cx: &mut Cx, f: u64, this: u64, arg: Option<u64>) ->
         {
             return run_accessor(cx, f, fi, pc, this, arg);
         }
-        if fi.leaf_key == crate::leaf::GETTER {
-            return form_accessor(cx, f, fi, this, arg);
+        if arg.is_none()
+            && (fi.leaf_key == crate::leaf::GETTER
+                || (fi.leaf_key == crate::leaf::GETTER_GC && object::function_realm(f) == cx.realm))
+        {
+            return form_accessor(cx, f, fi, this);
         }
     }
     call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
 }
 
-/// [`call_accessor`] of a getter like `size` of a Map: the form of the getter (`leaf.rs`), which runs no JS,
-/// throws nothing and reads nothing of a realm. (As a setter it does the same: nobody reads its result.) A
-/// stack with no room for the host frame throws in the host call. Out of line: other accessors save no
-/// register for it.
+/// [`call_accessor`] of a getter like `size` of a Map or a `short_getter_gc` host getter: runs the
+/// leaf form of the getter (`leaf.rs`), which runs no JS and throws nothing. A stack with no room
+/// for the host frame throws in the host call. Out of line: other accessors save no register for it.
 #[inline(never)]
-fn form_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64, arg: Option<u64>) -> u64 {
+fn form_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64) -> u64 {
     let base = top_of(cx, cx.rt().stack().fp());
     if let Some(r) = getter_form(cx, fi, base, this, function_context(f)) {
         return r;
     }
-    call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
+    call_function(cx, f, this, &[]).unwrap_or(0)
 }
 
-/// The answer of the leaf form of the getter `fi` (its key is `leaf::GETTER`) for the receiver `this`, with
-/// `base` as the first free slot of the VM stack and `data` as the closure data of the getter (the first
-/// argument of the form); `None`, with nothing changed: the host call.
+/// The answer of the leaf form of the getter `fi` (its key is `leaf::GETTER` or `leaf::GETTER_GC`)
+/// for the receiver `this`, with `base` as the first free slot of the VM stack and `data` as the
+/// closure data of the getter (the first argument of the form); `None`, with nothing changed: the
+/// host call.
+///
+/// For `leaf::GETTER_GC`, the caller has already checked `function_realm(g) == cx.realm` and
+/// published the caller's frame (or calls [`getter_leaf`] / [`try_getter_leaf`] which do both).
 #[inline(always)]
 pub(crate) fn getter_form(
     cx: &mut Cx,
@@ -2920,6 +2926,63 @@ pub(crate) fn getter_form(
     }
     fast_hit!(39);
     Some(r)
+}
+
+/// [`getter_form`] for a getter `g` (its info `fi`, key `leaf::GETTER` or `leaf::GETTER_GC`) called
+/// from the live top frame `fp` at bytecode offset `off`: checks the realm and publishes `fp` with
+/// `off` before running a `GETTER_GC` form.
+///
+/// # Safety
+/// `fp` is the live top frame and `off` lies in its bytecode.
+#[inline(always)]
+pub(crate) unsafe fn getter_leaf(
+    cx: &mut Cx,
+    fp: *mut u64,
+    off: impl FnOnce() -> u32,
+    g: u64,
+    fi: &FunctionInfo,
+    base: *mut u64,
+    this: u64,
+) -> Option<u64> {
+    let form = fi.leaf?;
+    let gc = fi.leaf_key == crate::leaf::GETTER_GC;
+    if !human_fast_paths(cx.rt())
+        || (gc && object::function_realm(g) != cx.realm)
+        || !leaf_stack_fits(cx, base, 0)
+    {
+        return None;
+    }
+    if gc {
+        cx.rt().stack().set_fp(fp);
+        // SAFETY: caller contract: `fp` is the live top frame.
+        unsafe { *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(off() as i32) };
+    }
+    let r = form(cx, this, function_context(g), UNDEFINED);
+    if r == crate::leaf::DECLINE {
+        return None;
+    }
+    fast_hit!(39);
+    Some(r)
+}
+
+/// Out-of-line entry to [`getter_leaf`] for `interp::access_short::getter`: keeps the indirect call
+/// to `form` out of the `GetNamedProperty` tail-handler chain (`disasm-check` forbids `blr`/`call r`).
+/// Returns `0` when the form does not apply or declines; otherwise the result Value bits.
+///
+/// # Safety
+/// `fp` is the live top frame and `pc` lies in its bytecode.
+#[inline(never)]
+pub(crate) unsafe fn try_getter_leaf(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    g: u64,
+    fi: &FunctionInfo,
+    this: u64,
+) -> u64 {
+    let off = || (pc.addr() - FrameRef(fp).info().code.addr()) as u32;
+    // SAFETY: caller contract.
+    unsafe { getter_leaf(cx, fp, off, g, fi, frame_top(fp), this) }.unwrap_or(0)
 }
 
 /// The usual accessor of [`call_accessor`]; `pc` is its start ([`start_pc`]).

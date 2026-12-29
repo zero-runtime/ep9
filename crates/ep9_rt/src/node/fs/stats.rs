@@ -16,7 +16,7 @@
 //! Copyright Joyent, Inc. and other Node contributors (the header of node's `lib/fs.js`; MIT:
 //! `THIRD-PARTY-LICENSE`).
 use ep9_vm::{
-    Args, Cx, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, ObjectClass,
+    Args, Cx, HostForm, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, ObjectClass,
     PropertyDescriptor, ToPrimitiveHint,
 };
 
@@ -87,16 +87,22 @@ fn base(t: &mut HostTable) {
     t.file(FILE);
     t.function_class("StatsBase", 10, new_base);
     // (node writes `StatsBase.prototype.isFile = function() { .. }`: a function of the old kind with no name)
-    let mut kind = |name, f| {
-        t.method(name, 0, f).enumerable().named("").constructs();
-    };
-    kind("isDirectory", is_kind::<S_IFDIR>);
-    kind("isFile", is_kind::<S_IFREG>);
-    kind("isBlockDevice", is_kind::<S_IFBLK>);
-    kind("isCharacterDevice", is_kind::<S_IFCHR>);
-    kind("isSymbolicLink", is_kind::<S_IFLNK>);
-    kind("isFIFO", is_kind::<S_IFIFO>);
-    kind("isSocket", is_kind::<S_IFSOCK>);
+    macro_rules! kind_method {
+        ($name:literal, $k:ident) => {
+            t.method($name, 0, is_kind::<$k>)
+                .enumerable()
+                .named("")
+                .constructs()
+                .short::<IsKind<$k>>(0);
+        };
+    }
+    kind_method!("isDirectory", S_IFDIR);
+    kind_method!("isFile", S_IFREG);
+    kind_method!("isBlockDevice", S_IFBLK);
+    kind_method!("isCharacterDevice", S_IFCHR);
+    kind_method!("isSymbolicLink", S_IFLNK);
+    kind_method!("isFIFO", S_IFIFO);
+    kind_method!("isSocket", S_IFSOCK);
 }
 
 fn stats(t: &mut HostTable) {
@@ -146,13 +152,18 @@ fn dirent(t: &mut HostTable) {
 /// The methods of an entry; their data is the symbol of its kind.
 fn dirent_methods(t: &mut HostTable) {
     t.file(FILE);
-    t.method("isDirectory", 0, is_entry::<2>);
-    t.method("isFile", 0, is_entry::<1>);
-    t.method("isBlockDevice", 0, is_entry::<7>);
-    t.method("isCharacterDevice", 0, is_entry::<6>);
-    t.method("isSymbolicLink", 0, is_entry::<3>);
-    t.method("isFIFO", 0, is_entry::<4>);
-    t.method("isSocket", 0, is_entry::<5>);
+    t.method("isDirectory", 0, is_entry::<2>)
+        .short::<IsEntry<2>>(0);
+    t.method("isFile", 0, is_entry::<1>).short::<IsEntry<1>>(0);
+    t.method("isBlockDevice", 0, is_entry::<7>)
+        .short::<IsEntry<7>>(0);
+    t.method("isCharacterDevice", 0, is_entry::<6>)
+        .short::<IsEntry<6>>(0);
+    t.method("isSymbolicLink", 0, is_entry::<3>)
+        .short::<IsEntry<3>>(0);
+    t.method("isFIFO", 0, is_entry::<4>).short::<IsEntry<4>>(0);
+    t.method("isSocket", 0, is_entry::<5>)
+        .short::<IsEntry<5>>(0);
 }
 
 // ---- the records ---------------------------------------------------------------------------------
@@ -552,6 +563,20 @@ fn is_kind<'s, const KIND: i32>(
     ask(cx, this, args, nt, KIND)
 }
 
+struct IsKind<const KIND: i32>;
+
+impl<const KIND: i32> HostForm for IsKind<KIND> {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        usual_kind(cx, data, this, KIND).map(Local::boolean)
+    }
+}
+
 /// The answer for a stat as it was made, if `Stats.prototype` has the `_checkModeProperty` of node.
 #[inline]
 fn usual_kind<'s>(cx: &mut Cx<'s>, record: Local<'s>, this: Local<'s>, kind: i32) -> Option<bool> {
@@ -670,6 +695,26 @@ fn check_big_mode<'s>(
     };
     let is = cx.bigint_to_i128(property) == Some(bits);
     Ok(result(this, nt, Local::boolean(is)))
+}
+
+struct IsEntry<const KIND: i32>;
+
+impl<const KIND: i32> HostForm for IsEntry<KIND> {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let key = cx.as_key(data)?;
+        let kind = cx.stored_prop(this, key)?;
+        let same = match kind.as_int32() {
+            Some(n) => n == KIND,
+            None => kind.as_number() == Some(f64::from(KIND)),
+        };
+        Some(Local::boolean(same))
+    }
 }
 
 /// `Dirent.prototype.isFile` and its friends: `this[kType] === KIND`.

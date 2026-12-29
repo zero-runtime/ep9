@@ -4,8 +4,8 @@
 //! at that step; when it is still the function of this file, its steps run here with no call.
 
 use ep9_vm::{
-    Args, Cx, Fields, HostFn, HostForm, HostTableFn, IntrinsicId, JsArray, JsKey, JsObject,
-    JsResult, Local, OwnKind, Puts, ReadSite, Rest,
+    Args, Cx, Fields, HostDataForm, HostFn, HostForm, HostTableFn, IntrinsicId, JsArray, JsKey,
+    JsObject, JsResult, Local, OwnKind, Puts, ReadSite, Rest,
 };
 
 use super::data::{Data, Item};
@@ -20,6 +20,7 @@ static PROTOTYPE: ReadSite = ReadSite::new(2, "prototype");
 static CAPTURE_REJECTIONS: ReadSite = ReadSite::new(3, "captureRejections");
 static APPLY: ReadSite = ReadSite::new(4, "apply");
 static EVENTS: ReadSite = ReadSite::new(5, "_events");
+static LISTENER: ReadSite = ReadSite::new(22, "listener");
 
 // ---- small steps ---------------------------------------------------------------------------------------
 
@@ -1364,6 +1365,72 @@ fn prepend_once_listener_body<'s>(
 }
 
 // ---- removeListener ----------------------------------------------------------------------------------------
+
+/// Zero-frame short form for `off(type, listener)` / `removeListener(type, listener)`:
+/// - returns `this` when no event or no matching single listener is present, and
+/// - removes a matching single listener directly when `_eventsCount === 1`, `!shapeMode`, and no
+///   `removeListener` listener is registered on `_events`.
+pub(super) struct OffShort;
+
+impl HostDataForm for OffShort {
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        data: Local<'s>,
+        this: Local<'s>,
+        ty: Local<'s>,
+        listener: Local<'s>,
+    ) -> Option<Local<'s>> {
+        if !listener.is_callable() {
+            return None;
+        }
+        let name = cx.as_key(ty)?;
+        let d = data.as_array().map(Data::from_array);
+        let fields = d.and_then(|d| {
+            let like = d.item(cx, Item::Like).as_object()?;
+            cx.fields_like(this, like)
+        });
+        let events = match &fields {
+            Some(fields) => cx.field(fields, Item::Events as usize)?,
+            None => cx.read_site(&EVENTS, this)?,
+        };
+        if events.is_undefined() {
+            return Some(this);
+        }
+        if !events.is_object() {
+            return None;
+        }
+        let handler = cx.stored_prop(events, name)?;
+        if handler.is_undefined() {
+            return Some(this);
+        }
+        if is_same(cx, handler, listener) {
+            let d = d?;
+            let fields = fields?;
+            if cx.field(&fields, Item::Count as usize)?.as_int32() == Some(1)
+                && cx.field(&fields, Item::ShapeMode as usize)?.as_bool() == Some(false)
+            {
+                let rm_key = cx.as_key(d.item(cx, Item::KeyRemoveListener))?;
+                if cx.stored_prop(events, rm_key)?.is_undefined() {
+                    let fresh = no_events(cx);
+                    if cx.set_field(&fields, Item::Count as usize, Local::int32(0)) {
+                        if cx.set_field(&fields, Item::Events as usize, fresh) {
+                            return Some(this);
+                        }
+                        let _ = cx.set_field(&fields, Item::Count as usize, Local::int32(1));
+                    }
+                }
+            }
+            return None;
+        }
+        if handler.is_callable() {
+            let inner = cx.read_site(&LISTENER, handler)?;
+            if !is_same(cx, inner, listener) {
+                return Some(this);
+            }
+        }
+        None
+    }
+}
 
 fn remove_listener_body<'s>(
     cx: &mut Cx<'s>,

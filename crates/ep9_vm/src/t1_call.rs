@@ -1459,28 +1459,34 @@ site_fns! {
         }
         // SAFETY: caller contract: `cx` came from `&mut Cx`, whose borrow is not used while native code
         // runs. The borrow ends here.
-        let (quiet, fits, same_realm) = unsafe {
+        let (quiet, same_realm) = unsafe {
             let cx = &*cx.cast::<Cx>();
-            let argc = argc_of(at);
-            let fits = argc <= 2 && leaf_fits(cx, nfp, argc);
-            (quiet(cx), fits, object::function_realm(callee) == cx.realm)
+            (quiet(cx), object::function_realm(callee) == cx.realm)
         };
-        if quiet {
-            if fits && let Some(form) = fi.leaf {
+        if quiet && same_realm {
+            if let Some(form) = fi.leaf {
+                let argc = argc_of(at);
                 // SAFETY: caller contract, and the tests above; the key says what `form` is for.
                 unsafe {
-                    if key == leaf::key(argc_of(at)) {
-                        return leaf_placed(cx, fp, at, nfp, form);
+                    if argc <= 2 && key == leaf::key(argc) {
+                        return leaf_placed::<false, false>(cx, fp, at, nfp, callee, form);
                     }
-                    if key == leaf::key(argc_of(at)) | leaf::GC_BIT && same_realm {
-                        return leaf_placed_gc(cx, fp, at, nfp, form);
+                    if argc <= 2 && key == leaf::key(argc) | leaf::GC_BIT {
+                        return leaf_placed::<true, false>(cx, fp, at, nfp, callee, form);
+                    }
+                    if argc <= 2 && key == leaf::ANY {
+                        return leaf_placed::<true, true>(cx, fp, at, nfp, callee, form);
+                    }
+                    if (argc == 1 && key == leaf::DATA1) || (argc == 2 && key == leaf::DATA2) {
+                        return leaf_placed_data(cx, fp, at, nfp, callee, form);
+                    }
+                    if argc <= leaf::MOST_LISTED as u32 && key == leaf::LIST {
+                        return leaf_placed_list(cx, fp, at, nfp, form);
                     }
                 }
             }
-            if same_realm {
-                // SAFETY: caller contract, and the tests above.
-                return unsafe { host_placed(cx, fp, at, resume, nfp, callee) };
-            }
+            // SAFETY: caller contract, and the tests above.
+            return unsafe { host_placed(cx, fp, at, resume, nfp, callee) };
         }
         // SAFETY: caller contract.
         unsafe { call_other(cx, fp, at, resume) }
@@ -1577,13 +1583,110 @@ site_fns! {
 }
 
 /// The leaf form `form` of a host function (`leaf.rs`): the result, or [`Target::HOST`] when it gives
-/// the call up, which changes nothing that JS can see.
+/// the call up, which changes nothing that JS can see. With `GC`, publishes the caller's frame before
+/// running `form` and (unless `ANY`) passes the callee's closure data in `a` when `argc == 0`.
 ///
 /// # Safety
-/// As [`call_placed`]; `form` is no GC form, it is for the argument count, and the 2 stack tests of the
-/// host call hold.
+/// As [`call_placed`]; `form` matches the argument count (`<= 2`) and `GC` / `ANY`, and for `GC` the
+/// callee is of the current realm.
 #[inline(never)]
-unsafe fn leaf_placed(
+unsafe fn leaf_placed<const GC: bool, const ANY: bool>(
+    cx: *mut NativeCx,
+    fp: *mut u64,
+    at: u64,
+    nfp: *mut u64,
+    callee: u64,
+    form: leaf::LeafFn,
+) -> Target {
+    // SAFETY: caller contract, as in `call_placed`.
+    let cx = unsafe { &mut *cx.cast::<Cx>() };
+    let argc = argc_of(at);
+    if !leaf_fits(cx, nfp, argc) {
+        core::hint::cold_path();
+        return Target {
+            code: Target::HOST,
+            word: 0,
+        };
+    }
+    let pc = FrameRef(fp).info().code.wrapping_add(at as u32 as usize);
+    if GC {
+        cx.rt().stack().set_fp(fp);
+        // SAFETY: the offset slot of the live frame `fp`.
+        unsafe { *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(at as i32) };
+    }
+    // What `leaf::publish` reads: the frame, and 1 byte past the offset that it writes.
+    cx.out_fp = fp;
+    cx.out_pc = pc.wrapping_add(1);
+    // SAFETY: the site wrote argument `i` below `argc`, and the receiver (caller contract).
+    let v = unsafe {
+        let a = if argc > 0 {
+            *nfp.offset(slot::PARAM0)
+        } else if GC && !ANY {
+            object::function_context(callee)
+        } else {
+            UNDEFINED
+        };
+        let b = if argc > 1 {
+            *nfp.offset(slot::PARAM0 - 1)
+        } else {
+            UNDEFINED
+        };
+        form(cx, *nfp.offset(slot::RECEIVER), a, b)
+    };
+    leaf_done(pc, v)
+}
+
+/// [`leaf_placed`] for a `leaf::DATA1` (`argc == 1`) or `leaf::DATA2` (`argc == 2`) form: publishes
+/// the caller's frame and passes the callee's closure data alongside the arguments.
+///
+/// # Safety
+/// As [`leaf_placed`], for a `DATA1` or `DATA2` form of a callee of the current realm.
+#[inline(never)]
+unsafe fn leaf_placed_data(
+    cx: *mut NativeCx,
+    fp: *mut u64,
+    at: u64,
+    nfp: *mut u64,
+    callee: u64,
+    form: leaf::LeafFn,
+) -> Target {
+    // SAFETY: caller contract, as in `call_placed`.
+    let cx = unsafe { &mut *cx.cast::<Cx>() };
+    let argc = argc_of(at);
+    if !leaf_fits(cx, nfp, argc) {
+        core::hint::cold_path();
+        return Target {
+            code: Target::HOST,
+            word: 0,
+        };
+    }
+    let pc = FrameRef(fp).info().code.wrapping_add(at as u32 as usize);
+    cx.rt().stack().set_fp(fp);
+    // SAFETY: the offset slot of the live frame `fp`.
+    unsafe { *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(at as i32) };
+    cx.out_fp = fp;
+    cx.out_pc = pc.wrapping_add(1);
+    let data = object::function_context(callee);
+    // SAFETY: the site wrote `argc` (1 or 2) arguments and the receiver (caller contract).
+    let v = unsafe {
+        let this = *nfp.offset(slot::RECEIVER);
+        if argc == 1 {
+            form(cx, this, *nfp.offset(slot::PARAM0), data)
+        } else {
+            let pair = [*nfp.offset(slot::PARAM0), *nfp.offset(slot::PARAM0 - 1)];
+            form(cx, this, pair.as_ptr().expose_provenance() as u64, data)
+        }
+    };
+    leaf_done(pc, v)
+}
+
+/// [`leaf_placed`] for a `leaf::LIST` form (`argc <= leaf::MOST_LISTED`): copies the arguments in
+/// ascending order, publishes the caller's frame, and calls `leaf::with_list`.
+///
+/// # Safety
+/// As [`leaf_placed`], for a `LIST` form of a callee of the current realm.
+#[inline(never)]
+unsafe fn leaf_placed_list(
     cx: *mut NativeCx,
     fp: *mut u64,
     at: u64,
@@ -1592,22 +1695,35 @@ unsafe fn leaf_placed(
 ) -> Target {
     // SAFETY: caller contract, as in `call_placed`.
     let cx = unsafe { &mut *cx.cast::<Cx>() };
+    let argc = argc_of(at);
+    if !leaf_fits(cx, nfp, argc) {
+        core::hint::cold_path();
+        return Target {
+            code: Target::HOST,
+            word: 0,
+        };
+    }
     let pc = FrameRef(fp).info().code.wrapping_add(at as u32 as usize);
-    // What `leaf::publish` reads: the frame, and 1 byte past the offset that it writes.
+    cx.rt().stack().set_fp(fp);
+    // SAFETY: the offset slot of the live frame `fp`.
+    unsafe { *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(at as i32) };
     cx.out_fp = fp;
     cx.out_pc = pc.wrapping_add(1);
-    let argc = argc_of(at);
-    // SAFETY: the site wrote argument `i` below `argc`, and the receiver (caller contract).
+    let mut args = [UNDEFINED; leaf::MOST_LISTED];
+    // SAFETY: the site wrote `argc` (`<= MOST_LISTED`) arguments and the receiver (caller contract).
     let v = unsafe {
-        let arg = |i: u32| {
-            if i < argc {
-                *nfp.offset(slot::PARAM0 - i as isize)
-            } else {
-                UNDEFINED
-            }
-        };
-        form(cx, *nfp.offset(slot::RECEIVER), arg(0), arg(1))
+        for (i, slot_out) in args.iter_mut().take(argc as usize).enumerate() {
+            *slot_out = *nfp.offset(slot::PARAM0 - i as isize);
+        }
+        leaf::with_list(cx, form, *nfp.offset(slot::RECEIVER), args.as_ptr(), argc)
+            .unwrap_or(leaf::DECLINE)
     };
+    leaf_done(pc, v)
+}
+
+/// Shared epilogue of [`leaf_placed`], [`leaf_placed_data`] and [`leaf_placed_list`].
+#[inline(always)]
+fn leaf_done(pc: *const u8, v: u64) -> Target {
     if v == leaf::DECLINE {
         core::hint::cold_path();
         return Target {
@@ -1618,31 +1734,12 @@ unsafe fn leaf_placed(
     #[cfg(feature = "tier-stats")]
     // SAFETY: `pc` is an instruction of verified code (caller contract).
     crate::interp::dsl::count_step(unsafe { *pc });
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = pc;
     #[cfg(test)]
     call::LEAF_HITS.with(|h| h.set(h.get() + 1));
     call::fast_hit!(39);
     Target::next(v)
-}
-
-/// [`leaf_placed`] of a GC form: it runs in the current realm, with the frame of the caller published
-/// as `Runtime::enter` does it.
-///
-/// # Safety
-/// As [`leaf_placed`], for a GC form of a callee of the current realm.
-#[inline(never)]
-unsafe fn leaf_placed_gc(
-    cx: *mut NativeCx,
-    fp: *mut u64,
-    at: u64,
-    nfp: *mut u64,
-    form: leaf::LeafFn,
-) -> Target {
-    // SAFETY: caller contract, as in `call_placed`; the offset slot of the live frame `fp`.
-    unsafe {
-        (*cx.cast::<Cx>()).rt().stack().set_fp(fp);
-        *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(at as i32);
-        leaf_placed(cx, fp, at, nfp, form)
-    }
 }
 
 /// True if neither a poll nor a call record is due at a call, and no isolate has its fast paths off: then
@@ -1735,19 +1832,26 @@ unsafe fn target_placed(
 ) -> Target {
     let fi = object::function_info(callee);
     let argc = argc_of(at);
+    let key = fi.leaf_key;
     // SAFETY: caller contract, as in `call_placed`.
     unsafe {
-        if argc <= 2
-            && fi.leaf_key & !leaf::GC_BIT == leaf::key(argc)
-            && let Some(form) = fi.leaf
-            && leaf_fits(&*cx.cast::<Cx>(), nfp, argc)
-        {
-            let r = if fi.leaf_key & leaf::GC_BIT != 0 {
-                leaf_placed_gc(cx, fp, at, nfp, form)
+        if let Some(form) = fi.leaf {
+            let r = if argc <= 2 && key == leaf::key(argc) {
+                Some(leaf_placed::<false, false>(cx, fp, at, nfp, callee, form))
+            } else if argc <= 2 && key == leaf::key(argc) | leaf::GC_BIT {
+                Some(leaf_placed::<true, false>(cx, fp, at, nfp, callee, form))
+            } else if argc <= 2 && key == leaf::ANY {
+                Some(leaf_placed::<true, true>(cx, fp, at, nfp, callee, form))
+            } else if (argc == 1 && key == leaf::DATA1) || (argc == 2 && key == leaf::DATA2) {
+                Some(leaf_placed_data(cx, fp, at, nfp, callee, form))
+            } else if argc <= leaf::MOST_LISTED as u32 && key == leaf::LIST {
+                Some(leaf_placed_list(cx, fp, at, nfp, form))
             } else {
-                leaf_placed(cx, fp, at, nfp, form)
+                None
             };
-            if r.code != Target::HOST {
+            if let Some(r) = r
+                && r.code != Target::HOST
+            {
                 return r;
             }
         }

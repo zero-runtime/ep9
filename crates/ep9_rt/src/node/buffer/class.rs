@@ -38,7 +38,7 @@
 //! | A view | is made directly when no step of the class FastBuffer can run code or throw; else `new FastBuffer(..)` runs |
 
 use ep9_vm::{
-    Args, Cx, HostForm, HostKey, HostTable, IntrinsicId, JsObject, JsResult, Local, PropAttrs,
+    Args, Cx, HostDataForm, HostKey, HostTable, IntrinsicId, JsObject, JsResult, Local, PropAttrs,
     WellKnownSymbol,
 };
 
@@ -188,7 +188,7 @@ fn buffer_table(t: &mut HostTable) {
     t.method("isBuffer", 1, is_buffer_fn)
         .attrs(all)
         .constructs()
-        .short::<IsBuffer>(1);
+        .short_with_data::<IsBuffer>(1);
     t.method("compare", 2, compare_fn).attrs(all).constructs();
     t.method("isEncoding", 1, is_encoding_fn)
         .attrs(all)
@@ -498,21 +498,25 @@ pub(super) fn is_instance<'s>(cx: &mut Cx<'s>, lib: Lib<'s>, v: Local<'s>) -> Js
     Ok(false)
 }
 
-/// `Buffer.isBuffer(v)` with no host frame, when `instanceof` runs no code of the program.
+/// `Buffer.isBuffer(v)` (and detached `isBuffer(v)`) with no host frame, when `instanceof` runs
+/// no code of the program.
 struct IsBuffer;
 
-impl HostForm for IsBuffer {
+impl HostDataForm for IsBuffer {
     #[inline]
     fn answer<'s>(
         cx: &mut Cx<'s>,
+        data: Local<'s>,
         this: Local<'s>,
         v: Local<'s>,
         _b: Local<'s>,
     ) -> Option<Local<'s>> {
-        if !cx.runs_host(this, buffer_fn) {
-            return None;
-        }
-        cx.known_instance(v, this).map(Local::boolean)
+        let ctor = if cx.runs_host(this, buffer_fn) {
+            this
+        } else {
+            cx.dense_element(data.as_object()?, CTOR)?
+        };
+        cx.known_instance(v, ctor).map(Local::boolean)
     }
 }
 

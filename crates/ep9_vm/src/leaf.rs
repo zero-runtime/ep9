@@ -72,8 +72,20 @@ pub struct Leaf {
     key: u8,
 }
 
-/// The bit of [`Leaf::key`] of a GC form ([`Leaf::gc`]).
+/// The bit of [`Leaf::key`] of a GC form ([`Leaf::gc`], [`Leaf::getter_gc`], [`Leaf::short_data`]).
 pub(crate) const GC_BIT: u8 = 0x80;
+
+/// The bit of [`Leaf::key`] of a method form that takes closure data alongside its arguments
+/// ([`DATA1`], [`DATA2`]). Always combined with [`GC_BIT`], so it cannot collide with [`ANY`] or
+/// [`LIST`].
+pub(crate) const DATA_BIT: u8 = 0x40;
+
+/// The key of a 1-argument GC form that receives closure data in `b` (`form(cx, this, arg0, data)`).
+pub(crate) const DATA1: u8 = key(1) | GC_BIT | DATA_BIT;
+
+/// The key of a 2-argument GC form that receives `[arg0, arg1].as_ptr()` in `a` and closure data in
+/// `b` (`form(cx, this, ab_ptr, data)`).
+pub(crate) const DATA2: u8 = key(2) | GC_BIT | DATA_BIT;
 
 /// The key of `Function.prototype.apply` and `call`: the key of no argument count, and no form. A
 /// hint only: entry 23 of T1 code gives such a call to entry 22 with no more tests
@@ -88,6 +100,10 @@ pub(crate) const CONSTRUCT: u8 = 0x7C;
 /// instruction with a form has (they have 2 arguments at most), so only a read of the property takes
 /// the form (`call::call_accessor`).
 pub(crate) const GETTER: u8 = 0x7E;
+
+/// The key of the form of an allocating getter ([`Leaf::getter_gc`]): runs in the current realm with
+/// the caller's frame published, as a GC form. Its first argument is the closure data of the getter.
+pub(crate) const GETTER_GC: u8 = GETTER | GC_BIT;
 
 /// The key of the form of a constructor ([`Leaf::new`]): `new C()` with no argument, whose new.target
 /// is `C` itself (`interp/slow/call.rs` `host_construct`). As [`GETTER`], no call has it.
@@ -124,6 +140,15 @@ impl Leaf {
         Leaf {
             f: Some(f),
             key: GETTER,
+        }
+    }
+
+    /// The form of a getter that may allocate in the current realm, with the caller's frame published.
+    /// Its first argument is the closure data of the getter.
+    const fn getter_gc(f: LeafFn) -> Leaf {
+        Leaf {
+            f: Some(f),
+            key: GETTER_GC,
         }
     }
 
@@ -1141,7 +1166,7 @@ pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
 
 // The forms of the String, Number, Math, Date and other functions (lane builtin-map).
 mod more;
-pub(crate) use more::{ANY, LIST, is_view_getter, with_list};
+pub(crate) use more::{ANY, LIST, MOST_LISTED, ShortData, is_view_getter, with_list};
 pub use more::{DateField, Short, ShortList};
 // The forms of functions of one Number, BigInt, Symbol, Error or Date.
 mod scalar;

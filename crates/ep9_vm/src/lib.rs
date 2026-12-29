@@ -321,7 +321,7 @@ pub fn regexp_code_made(iso: &Isolate) -> Option<u32> {
 }
 
 // The table form of a class or a module of host functions (HH-10, `abi/host_class.rs`).
-pub use abi::{HostForm, HostKey, HostMember, HostTable, HostTableFn};
+pub use abi::{HostDataForm, HostForm, HostKey, HostMember, HostTable, HostTableFn};
 // The steps of a host flow (HH-18, `abi/host_flow.rs`).
 pub use abi::HostStep;
 // The fields of an object behind one look at its shape (HH-10, `abi/host_props.rs`).

@@ -46,8 +46,8 @@ use super::codec::{self, Enc};
 use super::numbers::{numeric, plus};
 use super::search::Finder;
 use super::{
-    FILL, MEMORY, OFFSET, PROTO, SET, SHOWN, SUBARRAY, SUBARRAY_FN, UINT8, ViewBytes, copy_span,
-    front_enc, place, text_of, view, with_text,
+    CTOR, FILL, MEMORY, OFFSET, PROTO, SET, SHOWN, SUBARRAY, SUBARRAY_FN, UINT8, ViewBytes,
+    copy_span, front_enc, place, text_of, view, with_text,
 };
 use crate::node::{errors, inspect, process, util};
 
@@ -78,8 +78,14 @@ pub(super) fn table(t: &mut HostTable) {
         enumerable: true,
         ..PropAttrs::NONE
     };
-    t.getter("parent", parent).attrs(fixed).named("get");
-    t.getter("offset", offset).attrs(fixed).named("get");
+    t.getter("parent", parent)
+        .attrs(fixed)
+        .named("get")
+        .short_getter_gc::<Parent>();
+    t.getter("offset", offset)
+        .attrs(fixed)
+        .named("get")
+        .short_getter_gc::<Offset>();
     t.method("copy", 4, copy_fn)
         .attrs(all)
         .constructs()
@@ -140,6 +146,55 @@ pub(super) fn byte_length_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<u64>
         return Err(incompatible(cx, "byteLength", v));
     }
     Ok(ViewBytes::of(cx, v)?.len)
+}
+
+/// `get parent()` with no host frame for plain Buffer views.
+struct Parent;
+
+impl HostForm for Parent {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let ctor = cx.dense_element(data.as_object()?, CTOR)?;
+        if !cx.known_instance(this, ctor)? {
+            return Some(Local::undefined());
+        }
+        if cx.typed_array_element(this).is_none() || !cx.have_plain_view_members([this]) {
+            return None;
+        }
+        cx.typed_array_buffer(this).ok().map(Into::into)
+    }
+}
+
+/// `get offset()` with no host frame for plain Buffer views.
+struct Offset;
+
+impl HostForm for Offset {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let ctor = cx.dense_element(data.as_object()?, CTOR)?;
+        if !cx.known_instance(this, ctor)? {
+            return Some(Local::undefined());
+        }
+        if cx.typed_array_element(this).is_none() || !cx.have_plain_view_members([this]) {
+            return None;
+        }
+        let off = if cx.typed_array_length(this).ok()?.is_some() {
+            cx.typed_array_byte_offset(this).ok()?
+        } else {
+            0
+        };
+        Some(Local::number(off as f64))
+    }
 }
 
 /// `get parent()` (lib/buffer.js 890).

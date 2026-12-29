@@ -777,3 +777,380 @@ fn t1_access_frame_has_room_above_the_last_frame() {
         assert_eq!(old, 0, "word {k}");
     }
 }
+
+/// Entry 28 (`access_frame` -> `rt_access_getter`) for host `short_getter` (`leaf::GETTER`) and
+/// `short_getter_gc` (`leaf::GETTER_GC`): own and prototype accessors, allocating form, decline and
+/// throwing fallback, cross-realm getter, setter-only pair, stack-limit edge, and `accessor_code`.
+#[test]
+fn t1_access_frame_runs_host_short_getters_and_gc_getters() {
+    use crate::{Args, HostForm, HostTable, JsResult, Local};
+
+    fn full_get<'s>(
+        cx: &mut crate::Cx<'s>,
+        this: Local<'s>,
+        args: Args<'s>,
+        _: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        if this.is_null() {
+            return Err(cx.throw_type_error("null receiver"));
+        }
+        let tag = cx.get_v(cx.closure_data(args.callee()), "0")?;
+        let y = cx.get_v(this, "y")?;
+        if y.as_int32() == Some(99) {
+            return Err(cx.throw_type_error("planned getter throw"));
+        }
+        let a = cx.to_string(tag)?;
+        let b = cx.to_string(y)?;
+        Ok(cx.string_concat(a, b)?.into())
+    }
+
+    thread_local! {
+        static PURE_HITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static ALLOC_HITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    struct PureGet;
+    impl HostForm for PureGet {
+        fn answer<'s>(
+            cx: &mut crate::Cx<'s>,
+            this: Local<'s>,
+            data: Local<'s>,
+            _: Local<'s>,
+        ) -> Option<Local<'s>> {
+            PURE_HITS.with(|h| h.set(h.get() + 1));
+            let y = cx.stored_prop(this, cx.as_key(cx.dense_element(data.as_object()?, 1)?)?)?;
+            (y.as_int32() == Some(7)).then(|| cx.dense_element(data.as_object()?, 2))?
+        }
+    }
+
+    struct AllocGet;
+    impl HostForm for AllocGet {
+        fn answer<'s>(
+            cx: &mut crate::Cx<'s>,
+            this: Local<'s>,
+            data: Local<'s>,
+            _: Local<'s>,
+        ) -> Option<Local<'s>> {
+            ALLOC_HITS.with(|h| h.set(h.get() + 1));
+            let y = cx.stored_prop(this, cx.as_key(cx.dense_element(data.as_object()?, 1)?)?)?;
+            let n = y.as_int32()?;
+            if n != 7 {
+                return None;
+            }
+            let tag = cx.dense_element(data.as_object()?, 0)?.as_string()?;
+            let s = cx.new_string(&format!("{n}")).ok()?;
+            cx.string_concat(tag, s).ok().map(Into::into)
+        }
+    }
+
+    fn host_getters(t: &mut HostTable) {
+        t.getter("pureG", full_get).short_getter::<PureGet>();
+        t.getter("gcG", full_get).short_getter_gc::<AllocGet>();
+    }
+
+    guarded_for(60, || {
+        let (mut iso, fp, sites) = setup();
+        let make_holder = |iso: &mut Isolate, label: &str| {
+            iso.with_cx(|cx| {
+                let tag = cx.new_string(label)?;
+                let yk = cx.key("y").value();
+                let pre = cx.new_string(&format!("{label}7"))?;
+                let d = cx.new_record(&[tag.into(), yk, pre.into()]);
+                let h = cx.new_object();
+                cx.define_host_members(h, host_getters, d)?;
+                let pure_g = cx.get_own_property(h, "pureG")?.unwrap().get.unwrap();
+                let gc_g = cx.get_own_property(h, "gcG")?.unwrap().get.unwrap();
+                let g = cx.global();
+                let k_pure = format!("{label}_pure");
+                let k_gc = format!("{label}_gc");
+                cx.create_data_property(g, k_pure.as_str(), pure_g)?;
+                cx.create_data_property(g, k_gc.as_str(), gc_g)?;
+                Ok(())
+            })
+            .unwrap();
+        };
+        make_holder(&mut iso, "local");
+
+        // Cross-realm `gcG` getter.
+        iso.with_cx(|cx| {
+            let other = cx.create_realm()?;
+            let xgc = cx.with_realm(other, |cx| {
+                let tag = cx.new_string("other")?;
+                let yk = cx.key("y").value();
+                let pre = cx.new_string("other7")?;
+                let d = cx.new_record(&[tag.into(), yk, pre.into()]);
+                let h = cx.new_object();
+                cx.define_host_members(h, host_getters, d)?;
+                Ok(cx.get_own_property(h, "gcG")?.unwrap().get.unwrap())
+            })?;
+            let g = cx.global();
+            cx.create_data_property(g, "other_gc", xgc)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let o_pure = object(&mut iso, "hp", "local_pure", "", false);
+        let o_gc = object(&mut iso, "hgc", "local_gc", "", false);
+        let o_gc_own = object(&mut iso, "hgc_own", "local_gc", "", true);
+        let o_other = object(&mut iso, "hother", "other_gc", "", false);
+        let o_decline = object(&mut iso, "hdec", "local_gc", "", false);
+        let o_throw = object(&mut iso, "hthr", "local_gc", "", false);
+        iso.with_cx(|cx| {
+            let g = cx.global();
+            let d = cx.get(g, "hdec")?.as_object().unwrap();
+            cx.put(d, "y", Local::int32(8))?;
+            Ok(())
+        })
+        .unwrap();
+
+        let load_sites: Vec<Site> = sites.into_iter().filter(|s| !is_store(s)).collect();
+        for (label, o, expect_str, expect_throw, expect_pure, expect_alloc) in [
+            ("pure hit", o_pure, Some("local7"), false, true, false),
+            ("gc proto hit", o_gc, Some("local7"), false, false, true),
+            ("gc own hit", o_gc_own, Some("local7"), false, false, true),
+            (
+                "gc cross-realm",
+                o_other,
+                Some("other7"),
+                false,
+                false,
+                false,
+            ),
+            ("gc decline", o_decline, Some("local8"), false, false, true),
+            ("gc throw", o_throw, None, true, false, true),
+        ] {
+            for s in &load_sites {
+                if expect_throw {
+                    iso.with_cx(|cx| {
+                        let t = cx.get(cx.global(), "hthr")?.as_object().unwrap();
+                        cx.put(t, "y", Local::int32(7))
+                    })
+                    .unwrap();
+                }
+                let words = record(&mut iso, fp, s, o);
+                if expect_throw {
+                    iso.with_cx(|cx| {
+                        let t = cx.get(cx.global(), "hthr")?.as_object().unwrap();
+                        cx.put(t, "y", Local::int32(99))
+                    })
+                    .unwrap();
+                }
+                let h = case_in(words, o);
+                assert_ne!(h, UNDEFINED, "{label} {s:?}");
+                for budget in [QUIET, 1, 0] {
+                    let run = |iso: &mut Isolate, new: bool| {
+                        put(iso, fp, s, words);
+                        PURE_HITS.with(|c| c.set(0));
+                        ALLOC_HITS.with(|c| c.set(0));
+                        let cx = &mut iso.cx;
+                        prepare(cx, fp, s, o, UNDEFINED, budget);
+                        let r = if new {
+                            access_frame(cx, fp, s, UNDEFINED, h, o)
+                        } else {
+                            access_push(cx, fp, s, UNDEFINED)
+                        };
+                        let pending = cx.rt().take_pending();
+                        cx.rt().stack().set_fp(fp);
+                        let ph = PURE_HITS.with(|c| c.get());
+                        let ah = ALLOC_HITS.with(|c| c.get());
+                        (r, pending != 0, ph, ah)
+                    };
+                    let (want_r, want_t, want_ph, want_ah) = run(&mut iso, false);
+                    let (got_r, got_t, got_ph, got_ah) = run(&mut iso, true);
+                    assert_eq!(
+                        (got_r == 0, got_t),
+                        (expect_throw, expect_throw),
+                        "{label} {budget}"
+                    );
+                    assert_eq!(want_t, expect_throw, "{label} {budget} push");
+                    assert_eq!(got_ph > 0, expect_pure, "{label} {budget} pure_hits");
+                    assert_eq!(want_ph > 0, expect_pure, "{label} {budget} push pure_hits");
+                    assert_eq!(got_ah > 0, expect_alloc, "{label} {budget} alloc_hits");
+                    assert_eq!(
+                        want_ah > 0,
+                        expect_alloc,
+                        "{label} {budget} push alloc_hits"
+                    );
+                    if let Some(expected) = expect_str {
+                        let show = |iso: &mut Isolate, v: u64| {
+                            iso.with_cx(|cx| {
+                                let v: Local<'_> = Local::from_bits(v);
+                                Ok(cx.display(v))
+                            })
+                            .unwrap()
+                        };
+                        assert_eq!(show(&mut iso, got_r), expected, "{label} {budget}");
+                        assert_eq!(show(&mut iso, want_r), expected, "{label} {budget} push");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Global accessor loads (`slow::property::global_value`) must reuse `accessor::call_getter` so a
+/// warmed field getter (`get() { return this.y }`) still takes its frame-free direct read even with
+/// zero VM stack room for another frame, and setter-only global pairs return `undefined`.
+#[test]
+fn t1_access_frame_global_load_keeps_frame_free_field_getter() {
+    guarded_for(60, || {
+        let (mut iso, fp, _) = setup();
+        let (gfield_key, gsetonly_key) = iso
+            .with_cx(|cx| {
+                let g = cx.global();
+                let field_g = cx.get(g, "field")?;
+                let s0 = cx.get(g, "s0")?;
+                cx.put(g, "y", Local::int32(42))?;
+                assert!(cx.define_own_property(
+                    g,
+                    "gfield",
+                    PropertyDescriptor {
+                        get: Some(field_g),
+                        configurable: Some(true),
+                        ..PropertyDescriptor::default()
+                    },
+                )?);
+                assert!(cx.define_own_property(
+                    g,
+                    "gsetonly",
+                    PropertyDescriptor {
+                        set: Some(s0),
+                        configurable: Some(true),
+                        ..PropertyDescriptor::default()
+                    },
+                )?);
+                // Warm `field` on `globalThis` so `accessor::direct_read` has its cached shape.
+                for _ in 0..16 {
+                    assert_eq!(cx.get(g, "gfield")?.as_int32(), Some(42));
+                }
+                Ok((cx.key("gfield").bits(), cx.key("gsetonly").bits()))
+            })
+            .unwrap();
+
+        let cx = &mut iso.cx;
+        let saved_limit = cx.stack_limit;
+        cx.rt().stack().set_fp(fp);
+        cx.budget = QUIET;
+        // Zero room for pushing another VM frame: direct read must still succeed without throwing.
+        cx.stack_limit = top(fp);
+        let r = crate::interp::slow::property::global_value(cx, gfield_key, false);
+        assert_eq!(r, int32_bits(42), "global field getter should not throw");
+        assert_eq!(cx.rt().pending(), 0, "no pending exception");
+        assert_eq!(cx.budget, QUIET, "frame-free direct read spends no budget");
+
+        let r_set = crate::interp::slow::property::global_value(cx, gsetonly_key, false);
+        assert_eq!(r_set, UNDEFINED, "setter-only global accessor is undefined");
+        assert_eq!(cx.rt().pending(), 0);
+        cx.stack_limit = saved_limit;
+
+        // A TypedArray on `globalThis`'s prototype chain must short-circuit canonical numeric keys
+        // (`-0`) via `[[HasProperty]]` without invoking an inherited prototype accessor.
+        let neg_zero_key = iso
+            .with_cx(|cx| {
+                let g = cx.global();
+                let ta_proto = cx.new_object();
+                let getter = cx.get(g, "C")?; // ClassConstructor throws TypeError if called
+                assert!(cx.define_own_property(
+                    ta_proto,
+                    "-0",
+                    PropertyDescriptor {
+                        get: Some(getter),
+                        configurable: Some(true),
+                        ..PropertyDescriptor::default()
+                    },
+                )?);
+                let buf = crate::array_buffer::allocate(cx.rt(), crate::frame::NULL, 1, None)
+                    .expect("ArrayBuffer");
+                let ta_bits =
+                    crate::typed_array::new_view(cx.rt(), ta_proto.bits(), 1, buf, 0, Some(1))
+                        .expect("Uint8Array");
+                let ta: Local<'_> = Local::from_bits(ta_bits);
+                cx.set_prototype_of(g, ta)?;
+                Ok(cx.key("-0").bits())
+            })
+            .unwrap();
+        let cx = &mut iso.cx;
+        cx.rt().stack().set_fp(fp);
+        // `typeof -0` global load: TypedArray [[HasProperty]] is false -> undefined (getter not called).
+        assert_eq!(
+            crate::interp::slow::property::global_value(cx, neg_zero_key, true),
+            UNDEFINED
+        );
+        assert_eq!(cx.rt().pending(), 0);
+        // Plain global load: ReferenceError (not TypeError from calling `C`).
+        assert_eq!(
+            crate::interp::slow::property::global_value(cx, neg_zero_key, false),
+            0
+        );
+        let err = cx.rt().take_pending();
+        assert_ne!(err, 0);
+        let err_name = iso
+            .with_cx(|cx| {
+                let v: Local<'_> = Local::from_bits(err);
+                let name = cx.get_v(v, "name")?;
+                Ok(cx.display(name))
+            })
+            .unwrap();
+        assert_eq!(err_name, "ReferenceError");
+
+        // `rt_load_global` must reject a truncated global-load opcode byte at the tail of a
+        // function's bytecode instead of reading past `code_len`.
+        let mut iso2 = Isolate::new(config(Dispatch::DEFAULT, false)).unwrap();
+        for op in [Opcode::LdaGlobal, Opcode::LdaGlobalInsideTypeof] {
+            let mut f = Asm::new(meta("trunc", 0, 0, 0, 0));
+            f.b.lda_smi(i32::from(op as u8)).return_();
+            let mut sc = Asm::script(0);
+            let c = sc.b.function_constant(FunctionId(1));
+            sc.b.create_closure(c, sc.closure, 0);
+            sc.sta_global("trunc");
+            sc.b.lda_undefined().return_();
+            let u = unit("", vec![sc.finish(), f.finish()]);
+            iso2.with_cx(|cx| cx.run_script(u, "trunc.js").map(|_| ()))
+                .unwrap();
+            let tf = global(&iso2, "trunc");
+            let tfi = function_info(tf);
+            // `[LdaSmi, op, Return]`: byte 1 matches `op` with only 2 bytes remaining (< 3).
+            assert_eq!(tfi.code_len, 3);
+            let cx: &mut Cx = &mut iso2.cx;
+            let base = cx.rt().stack().base();
+            // SAFETY: stack is empty; pushing a clean frame for the verified `trunc` function.
+            let tfp = unsafe {
+                crate::call::push_frame(
+                    base,
+                    cx.stack_limit,
+                    tfi,
+                    tf,
+                    UNDEFINED,
+                    0,
+                    |_| UNDEFINED,
+                    core::ptr::null_mut(),
+                    EXIT_STUB.as_ptr(),
+                    function_context(tf),
+                    UNDEFINED,
+                )
+                .unwrap()
+            };
+            cx.rt().stack().set_fp(tfp);
+            // SAFETY: `RuntimeTable::load_global` contract on the live top frame `tfp`.
+            let r = unsafe {
+                (crate::native::RUNTIME_TABLE.load_global)(
+                    core::ptr::from_mut::<Cx>(cx).cast::<NativeCx>(),
+                    tfp,
+                    1,
+                )
+            };
+            cx.rt().stack().set_fp(core::ptr::null_mut());
+            assert_eq!(r, 0, "truncated {op:?} must throw");
+            let err = cx.rt().take_pending();
+            assert_ne!(err, 0);
+            let msg = iso2
+                .with_cx(|cx| {
+                    let v: Local<'_> = Local::from_bits(err);
+                    let m = cx.get_v(v, "message")?;
+                    Ok(cx.display(m))
+                })
+                .unwrap();
+            assert!(msg.contains("no global load at offset 1"), "got {msg}");
+        }
+    });
+}

@@ -169,7 +169,7 @@ pub(super) fn form_of_no_argument(cx: &mut interp::Cx, f: u64, this: u64) -> Opt
     {
         return None;
     }
-    let v = (fi.leaf?)(cx, this, UNDEFINED, UNDEFINED);
+    let v = (fi.leaf?)(cx, this, object::function_context(f), UNDEFINED);
     (v != leaf::DECLINE).then_some(v)
 }
 

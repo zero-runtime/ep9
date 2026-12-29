@@ -189,9 +189,10 @@ pub(crate) fn global_value(cx: &mut Cx, name: u64, in_typeof: bool) -> u64 {
     let how = key::probe(name);
     let mut o = g;
     loop {
-        // A proxy on the chain (`Object.setPrototypeOf(globalThis, p)`) takes HasProperty
-        // and `[[Get]]` below, which ask it.
-        if crate::proxy::is_proxy_kind(crate::kinds::cell_kind(o))
+        // A hooked object on the chain (Proxy, ModuleNamespace, TypedArray, Arguments — e.g.
+        // `Object.setPrototypeOf(globalThis, p)`) takes HasProperty and `[[Get]]` below, which ask
+        // its exotic traps (including TypedArray canonical numeric short-circuiting).
+        if exotic::is_hooked(crate::kinds::cell_kind(o))
             || exotic::own_attrs(rt, o, name, how).is_some()
         {
             break;
@@ -202,7 +203,12 @@ pub(crate) fn global_value(cx: &mut Cx, name: u64, in_typeof: bool) -> u64 {
                 return crate::realm::resolve_global(rt, o, name);
             }
             Some((v, a)) if a & attr::ACCESSOR == 0 => return v,
-            Some(_) => break,
+            Some((pair, _)) => {
+                // No proxy or exotic own property appeared before `o`, so HasProperty(g, name) is
+                // true and [[Get]](g, name, g) invokes this pair's getter directly (reusing
+                // `accessor::call_getter` so warmed field getters keep their frame-free path).
+                return crate::accessor::call_getter(cx, pair, g).unwrap_or(0);
+            }
             None => {
                 o = object::proto_of(o);
                 if o == NULL {
@@ -1121,17 +1127,29 @@ pub(crate) fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u6
     if g == UNDEFINED {
         return UNDEFINED;
     }
-    // A getter with a leaf form (`leaf.rs`: `size` of a Map, `global` of a RegExp): it runs no JS, throws
-    // nothing and allocates nothing, so nothing reads the published frame.
+    // A getter with a leaf form (`leaf.rs`: `size` of a Map, `global` of a RegExp, or an allocating
+    // `GETTER_GC` form): it runs no JS and throws nothing. Check `GETTER` directly first so
+    // non-allocating getters pay no realm check or frame publish.
     if is_function(g) {
         let fi = object::function_info(g);
-        if fi.leaf_key == crate::leaf::GETTER
-            && let Some(v) = {
-                let data = object::function_context(g);
-                crate::call::getter_form(cx, fi, crate::runtime::frame_top(fp), o, data)
+        if fi.leaf_key == crate::leaf::GETTER {
+            if let Some(v) = crate::call::getter_form(
+                cx,
+                fi,
+                crate::runtime::frame_top(fp),
+                o,
+                object::function_context(g),
+            ) {
+                return v;
             }
-        {
-            return v;
+        } else if fi.leaf_key == crate::leaf::GETTER_GC {
+            let off = || (pc.addr() - info(fp).code.addr()) as u32;
+            // SAFETY: `fp` is the live top frame and `pc` lies in its bytecode.
+            if let Some(v) = unsafe {
+                crate::call::getter_leaf(cx, fp, off, g, fi, crate::runtime::frame_top(fp), o)
+            } {
+                return v;
+            }
         }
     }
     enter(cx, fp, pc);

@@ -1322,20 +1322,40 @@ fn bound_answer(
     argc: u32,
     arg: &impl Fn(u32) -> u64,
 ) -> Option<u64> {
-    if argc > 2 || fi.leaf_key & !leaf::GC_BIT != leaf::key(argc) {
+    let form = fi.leaf?;
+    let key = fi.leaf_key;
+    let data_form = (argc == 1 && key == leaf::DATA1) || (argc == 2 && key == leaf::DATA2);
+    let any = argc <= 2 && key == leaf::ANY;
+    let regular = argc <= 2 && key & !leaf::GC_BIT == leaf::key(argc);
+    if !regular && !any && !data_form {
         return None;
     }
-    let form = fi.leaf?;
     if !call::human_fast_paths(cx.rt())
         || object::function_realm(func) != cx.realm
         || !call::leaf_call_fits(cx, at.0, argc)
     {
         return None;
     }
-    let a = if argc > 0 { arg(0) } else { UNDEFINED };
-    let b = if argc > 1 { arg(1) } else { UNDEFINED };
     (cx.out_fp, cx.out_pc) = at;
-    let v = form(cx, this, a, b);
+    let v = if data_form {
+        let data = object::function_context(func);
+        if argc == 1 {
+            form(cx, this, arg(0), data)
+        } else {
+            let pair = [arg(0), arg(1)];
+            form(cx, this, pair.as_ptr().expose_provenance() as u64, data)
+        }
+    } else {
+        let a = if argc > 0 {
+            arg(0)
+        } else if regular && key & leaf::GC_BIT != 0 {
+            object::function_context(func)
+        } else {
+            UNDEFINED
+        };
+        let b = if argc > 1 { arg(1) } else { UNDEFINED };
+        form(cx, this, a, b)
+    };
     if v == leaf::DECLINE {
         return None;
     }
@@ -1807,6 +1827,9 @@ unsafe fn call_fixed<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::
         if fi.host.is_none() {
             return call(cx, fp, pc, UNDEFINED);
         }
+        if (N == 1 && fi.leaf_key == leaf::DATA1) || (N == 2 && fi.leaf_key == leaf::DATA2) {
+            return answer_data::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi);
+        }
         if N == 2
             && RECEIVER
             && fi.leaf_key == leaf::CONSTRUCT
@@ -2013,6 +2036,53 @@ unsafe fn answer<
     unsafe { answer_declined::<N, RECEIVER, S>(cx) }
 }
 
+/// [`answer`] for a `leaf::DATA1` (`N == 1`) or `leaf::DATA2` (`N == 2`) form: publishes the
+/// caller's frame and passes the callee's closure data alongside the arguments.
+///
+/// # Safety
+/// As [`answer`], with `N == 1` or `N == 2`.
+#[inline(never)]
+unsafe fn answer_data<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    callee: u64,
+    fi: &FunctionInfo,
+) -> u64 {
+    if let Some(form) = fi.leaf
+        && call::human_fast_paths(cx.rt())
+        && object::function_realm(callee) == cx.realm
+        && call::leaf_call_fits(cx, fp, N)
+    {
+        // SAFETY: argument `i` is a register operand (`i` < N) after the callee and the receiver,
+        // a slot of the live frame `fp`.
+        let arg =
+            |i: u32| unsafe { *fp.offset(call_reg::<S>(pc, 1 + RECEIVER as usize + i as usize)) };
+        let data = object::function_context(callee);
+        enter(cx, fp, pc);
+        cx.out_fp = fp;
+        cx.out_pc = pc.wrapping_add(const { short_size::<S>(N, RECEIVER) });
+        let v = if N == 1 {
+            form(cx, this, arg(0), data)
+        } else {
+            let pair = [arg(0), arg(1)];
+            form(cx, this, pair.as_ptr().expose_provenance() as u64, data)
+        };
+        if v != leaf::DECLINE {
+            #[cfg(test)]
+            call::LEAF_HITS.with(|h| h.set(h.get() + 1));
+            call::fast_hit!(39);
+            return v;
+        }
+    } else {
+        core::hint::cold_path();
+        (cx.out_fp, cx.out_pc) = (fp, pc.wrapping_add(const { short_size::<S>(N, RECEIVER) }));
+    }
+    // SAFETY: caller contract; `out_fp` and `out_pc` are as set above.
+    unsafe { answer_declined::<N, RECEIVER, S>(cx) }
+}
+
 /// The host call after [`answer`] gave none: it reads the call again from `out_fp` and `out_pc`.
 ///
 /// # Safety
@@ -2174,13 +2244,35 @@ pub(crate) unsafe fn call_forwarder<const N: u32, S: crate::interp::dsl::Scale>(
         call::fast_hit!(2);
         let argc = N.saturating_sub(1);
         // `o.hasOwnProperty`-like: the form of the target.
-        if fi.leaf_key & !leaf::GC_BIT == leaf::key(argc)
+        let key = fi.leaf_key;
+        let data_form = (argc == 1 && key == leaf::DATA1) || (argc == 2 && key == leaf::DATA2);
+        let any = argc <= 2 && key == leaf::ANY;
+        let regular = argc <= 2 && key & !leaf::GC_BIT == leaf::key(argc);
+        if (regular || any || data_form)
             && let Some(form) = fi.leaf
             && call::leaf_call_fits(cx, fp, argc)
         {
             enter(cx, fp, pc);
             (cx.out_fp, cx.out_pc) = (fp, next);
-            let v = form(cx, this, arg(1), UNDEFINED);
+            let v = if data_form {
+                let data = object::function_context(func);
+                if argc == 1 {
+                    form(cx, this, arg(1), data)
+                } else {
+                    let pair = [arg(1), arg(2)];
+                    form(cx, this, pair.as_ptr().expose_provenance() as u64, data)
+                }
+            } else {
+                let a = if argc > 0 {
+                    arg(1)
+                } else if regular && key & leaf::GC_BIT != 0 {
+                    object::function_context(func)
+                } else {
+                    UNDEFINED
+                };
+                let b = if argc > 1 { arg(2) } else { UNDEFINED };
+                form(cx, this, a, b)
+            };
             if v != leaf::DECLINE {
                 #[cfg(test)]
                 call::LEAF_HITS.with(|h| h.set(h.get() + 1));
