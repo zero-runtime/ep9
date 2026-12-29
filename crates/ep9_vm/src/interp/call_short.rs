@@ -18,8 +18,13 @@
 //!
 //! A host function is the most frequent of the others, so its test is the first one after the compare.
 //!
-//! Nothing is written before the last test but slots above the top frame, where no GC root scan and
-//! no reader looks. So the other paths and the cold handler start from the state of the instruction.
+//! Nothing is written before the last test except `slot::RECEIVER` on the `short` path (`more` is
+//! false, one-byte scale so `argc <= 255`, at most 2040 bytes past the caller's top — strictly
+//! less than a 4 KiB OS page), where no GC root scan and no reader looks and `VmStack` drop still
+//! scans across it without skipping an all-zero page. The `more` and `threaded` paths check
+//! `budget <= 1` before touching `nfp` so missing-parameter padding can never strand a non-zero
+//! word past untouched zero pages. So the other paths and the cold handler start from the state of
+//! the instruction.
 //!
 //! The match loop, the prefixed forms and the steps of T1 code run the general path alone
 //! (`ops::<Name>::fast`). It gives the same result: the short path is a part of it with fewer steps.
@@ -207,7 +212,7 @@ pub(crate) fn short<F: Form, const RECORDS: bool>(st: &mut St<'_>) -> Short {
     if !REALM_FIRST && other_realm(st, callee) {
         return COLD;
     }
-    enter::<F, RECORDS, false>(st, k, (callee, word, w), this, argc, false)
+    enter::<F, RECORDS, false, false>(st, k, (callee, word, w), this, argc, false)
 }
 
 /// Where [`short`] tests the realm of the callee. x86-64: before it reads the callee's info, because
@@ -221,12 +226,37 @@ fn other_realm(st: &St<'_>, callee: u64) -> bool {
     rd(known_cell(callee), fun::REALM) != st.cx.realm
 }
 
+/// Takes one budget unit for a call (`X-PF1`), returning `false` when the budget would hit zero
+/// (caller bails out to the cold path to poll).
+#[inline(always)]
+fn take_budget(cx: &mut Cx) -> bool {
+    if cfg!(target_arch = "x86_64") {
+        if cx.budget <= 1 {
+            return false;
+        }
+        // One memory operation (`dec`), as in `ops::call_fast`.
+        // SAFETY: `cx.budget` is a live field of `&mut Cx`.
+        cx.budget = unsafe { core::ptr::read_volatile(&raw const cx.budget) } - 1;
+    } else {
+        let budget = cx.budget;
+        if budget <= 1 {
+            return false;
+        }
+        cx.budget = budget - 1;
+    }
+    true
+}
+
 /// The frame of a call of `callee`, a FUNCTION of this realm, with `argc` arguments, and the jump to
 /// its first instruction. `word` and `w` are its FunctionInfo word and its call word without `NATIVE`,
 /// which fits, or, with `more`, has more parameters than that and fits else. `THREADED`: the callee
 /// has form T code (`native::is_threaded`), so the call goes on at the ENTER stub (`call::start_pc`).
+/// `BUDGET_FIRST`: test and decrement `st.cx.budget` before storing `slot::RECEIVER` (true for the
+/// out-of-line `more` and `threaded` paths, where missing-parameter padding can skip OS pages; false
+/// for `short`, where one-byte scale bounds `argc <= u8::MAX` so `RECEIVER` lies within 2048 bytes
+/// of the caller's top and storing it first frees `this` on x86-64, plan rule 81).
 #[inline(always)]
-fn enter<F: Form, const RECORDS: bool, const THREADED: bool>(
+fn enter<F: Form, const RECORDS: bool, const THREADED: bool, const BUDGET_FIRST: bool>(
     st: &mut St<'_>,
     k: Tag,
     (callee, word, w): (u64, ExternalRef<FunctionInfo>, u32),
@@ -235,6 +265,13 @@ fn enter<F: Form, const RECORDS: bool, const THREADED: bool>(
     more: bool,
 ) -> Short {
     const COLD: Short = Short::Flow(Flow::Cold);
+    // When `!BUDGET_FIRST` (`short`), `more` is false and `argc <= u8::MAX` (one-byte scale), so
+    // `nfp.offset(slot::RECEIVER)` is at most `(u8::MAX + 1) * 8 = 2048` bytes past `base - 1`
+    // (always non-zero) — strictly less than the 4 KiB minimum OS page size, so a budget bailout
+    // after writing `RECEIVER` can never skip an untouched zero page.
+    const _: () = assert!((u8::MAX as usize + 1) * size_of::<u64>() < 4096);
+    const { assert!(BUDGET_FIRST || F::LIST || F::ARGC <= u8::MAX as u32) };
+    debug_assert!(BUDGET_FIRST || (!more && argc <= u32::from(u8::MAX)));
     let f = known_cell(callee);
     let fi = k.info(word);
     debug_assert!(w == fi.slot.call_word() & !call_word::NATIVE && w < call_word::COUNTS);
@@ -266,6 +303,9 @@ fn enter<F: Form, const RECORDS: bool, const THREADED: bool>(
         if nfp.wrapping_add(registers as usize).addr() > st.cx.stack_limit.addr() {
             return COLD;
         }
+        if BUDGET_FIRST && !take_budget(st.cx) {
+            return COLD;
+        }
         *nfp.offset(slot::RECEIVER) = if F::THIS {
             this
         // The word is read again: x86-64 has no register left to keep it so far.
@@ -274,19 +314,8 @@ fn enter<F: Form, const RECORDS: bool, const THREADED: bool>(
         } else {
             st.cx.global_this
         };
-        // The unit of this call would use up the budget (X-PF1).
-        if cfg!(target_arch = "x86_64") {
-            if st.cx.budget <= 1 {
-                return COLD;
-            }
-            // One memory operation (`dec`), as in `ops::call_fast`.
-            st.cx.budget = core::ptr::read_volatile(&raw const st.cx.budget) - 1;
-        } else {
-            let budget = st.cx.budget;
-            if budget <= 1 {
-                return COLD;
-            }
-            st.cx.budget = budget - 1;
+        if !BUDGET_FIRST && !take_budget(st.cx) {
+            return COLD;
         }
         // In this order: x86-64 has one register free here, and LLVM makes the sum `next` first.
         *nfp.offset(slot::RETURN_PC) = k.native(st.next);
@@ -525,7 +554,7 @@ fn again<F: Form, const RECORDS: bool, const THREADED: bool>(
     } else {
         (w, true)
     };
-    enter::<F, RECORDS, THREADED>(st, k, (callee, word, w), this, argc, more)
+    enter::<F, RECORDS, THREADED, true>(st, k, (callee, word, w), this, argc, more)
 }
 
 path_fn! {

@@ -733,4 +733,22 @@ pin	H37-hint-side-table.md	docs/adr/H02-bytecode-abi.md:43	docs/adr/H02-bytecode
 pin	13-execution-modes.md	crates/ep9_vm/src/feedback.rs:180	crates/ep9_vm/src/feedback.rs	^        init\(c, slot_offset\(i\) \+ fv::VALUE, int32_bits\(0\)\);$	0
 pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:518-536	crates/ep9_vm/src/facts_export.rs	^    fn target_at\(&mut self, units: &\[KBox<LoadedUnit>\], addr: usize\) -> Option<FunctionRef> \{$	0	^        self\.builtin_infos\(\)\.get\(&addr\)\.copied\(\)$	1
 pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:632-641	crates/ep9_vm/src/facts_export.rs	^    fn instance_of\(&mut self, units: &\[KBox<LoadedUnit>\], v: u64, i: u32\) -> TargetFacts \{$	0	^    /// A Literal slot \(`literal_site\.rs`\):	-2
-pin	13-execution-modes.md	crates/ep9_vm/src/runtime.rs:254	crates/ep9_vm/src/runtime.rs	^    pub units: RefCell<Vec<KBox<LoadedUnit>>>,$	0
+pin	13-execution-modes.md	crates/ep9_vm/src/runtime.rs:256	crates/ep9_vm/src/runtime.rs	^    pub units: RefCell<Vec<KBox<LoadedUnit>>>,$	0
+# ISOLATES-IN-TURN (2026-12-28): H16:659 and H16:661 are historical car 3 MEGA-LEAN review rows whose stub_cache.rs cites must stay pinned at their recorded commits rather than mutating historical rows.
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:125-130	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^        heap\.add_weak_source\(move \|_\| \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:334	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^    fn flush\(&self\) \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:270	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^const LEAN_BITS: u32 = 11;$
+history	H16-ics-and-feedback.md	`:274`	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^const VICTIM_BITS: u32 = 10;$	crates/ep9_vm/src/stub_cache.rs
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:311-321	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^struct Lean \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:428	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^fn region\(op: Op\) -> usize \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:281-291	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^#\[repr\(C, align\(32\)\)\]$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:80	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^const BITS: u32 = 13;$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:267	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^const LEAN: bool = true;$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:164	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^fn entry_key\(op: Op, id: u32\) -> u64 \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:441	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^fn lean_hash\(id: u32, name: u64\) -> u32 \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:441-458	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^fn lean_hash\(id: u32, name: u64\) -> u32 \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:471-474	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^fn victim_index\(id: u32, name: u64\) -> usize \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:512-521	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^#\[inline\(never\)\]$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:361-388	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^    fn find\(&self, op: Op, id: u32, name: u64\) -> Option<u64> \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:394-411	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^    fn insert\(&self, op: Op, id: u32, name: u64, handler: u64\) \{$
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:256	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^//  \(no multiply; the census picks A1 =

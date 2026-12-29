@@ -210,21 +210,23 @@ impl Shared {
     /// realm roots, the `atoms!` list and the single-character atoms.
     fn trace(&self, t: &mut ep9_heap::Tracer<'_>) {
         let fp = self.stack.fp();
-        let base = self.stack.base();
-        let top = if fp.is_null() { base } else { frame_top(fp) };
         let scratch = self.stack.scratch_top();
-        let end = if scratch.addr() > top.addr() {
-            scratch
-        } else {
-            top
-        };
-        debug_assert!(end.addr() >= base.addr() && end.addr() <= self.stack.end().addr());
-        let n = (end.addr() - base.addr()) / 8;
-        for i in 0..n {
-            // SAFETY: [base, end) lies inside the stack allocation; every slot below the top
-            // frame was written with a valid Value at frame push (frame.rs), and Rust code
-            // writes valid Values before it raises the scratch top past them.
-            t.visit_bits(unsafe { *base.add(i) });
+        if !fp.is_null() || !scratch.is_null() {
+            let base = self.stack.base();
+            let top = if fp.is_null() { base } else { frame_top(fp) };
+            let end = if scratch.addr() > top.addr() {
+                scratch
+            } else {
+                top
+            };
+            debug_assert!(end.addr() >= base.addr() && end.addr() <= self.stack.limit().addr());
+            let n = (end.addr() - base.addr()) / 8;
+            for i in 0..n {
+                // SAFETY: [base, end) lies inside the stack allocation; every slot below the top
+                // frame was written with a valid Value at frame push (frame.rs), and Rust code
+                // writes valid Values before it raises the scratch top past them.
+                t.visit_bits(unsafe { *base.add(i) });
+            }
         }
         let p = self.pending.get();
         if p != 0 {
