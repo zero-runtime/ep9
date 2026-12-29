@@ -1,23 +1,26 @@
-//! `node:stream` and `node:stream/consumers`: Rust implementation of legacy
-//! `Stream`, `utils`, `addAbortSignal`, `state`, `WritableState`, `ReadableState`, `destroy`,
-//! `finished` (`eos`), `Writable`, `fastWrites`, and `Readable` (with lazy TypeScript
-//! `lib/stream_iter.ts` for `createAsyncIterator`, ports of Node.js v24.22.1
-//! `lib/internal/streams/*`, MIT: `THIRD-PARTY-LICENSE`), wired with the remaining JS classes
-//! (`Duplex`, `Transform`, `PassThrough`, `pipeline`, `promises`, `text`) in `lib/stream.js`.
+//! `node:stream` and `node:stream/consumers`: Rust implementation of legacy `Stream`, `utils`,
+//! `addAbortSignal`, `state`, `WritableState`, `ReadableState`, `destroy`, `finished` (`eos`),
+//! `Writable`, `fastWrites`, `Readable` (with lazy TypeScript `lib/stream_iter.ts` for
+//! `createAsyncIterator`), `Duplex`, `Transform`, `PassThrough`, `consumers.text` (via
+//! `crate::flow`), and the lazy `more()` bridge to `lib/stream_more.js` (`pipeline`,
+//! `Readable.from`, `node:stream/promises`) — ports of Node.js v24.22.1
+//! `lib/internal/streams/*` and `lib/stream/consumers.js` (MIT: `THIRD-PARTY-LICENSE`).
 //!
 //! ```text
 //!  make ─► StreamData record (data.rs) = closure data of all host functions
 //!       ─► Stream (legacy) -> WritableState, ReadableState -> Writable, fastWrites, Readable
-//!       ─► lib/stream.js   -> Duplex, Transform, PassThrough, pipeline, promises, text
+//!       ─► Duplex -> Transform -> PassThrough -> consumers.text
+//!       ─► lazy more() bridge -> lib/stream_more.js (pipeline, Readable.from, stream/promises)
 //!       ─► Stream statics in exact Node 24.22.1 key order
 //! ```
 //!
 //! All observable state lives in the properties Node exposes (`_writableState`, `_readableState`,
-//! `_events`, `[kState]`, etc.) and every replaceable member (`_write`, `_writev`, `_final`,
-//! `_read`, `read`, `_destroy`, `_construct`, `emit`, `on`, `once`, `removeListener`, `pause`,
-//! `resume`, `pipe`, `unpipe`, `destroy`, `uncork`, `process.nextTick`, `Buffer.isEncoding`,
-//! `Buffer.from`, `Buffer.allocUnsafe`, `Stream._isArrayBufferView`, `Stream._uint8ArrayToBuffer`)
-//! is read dynamically.
+//! `_events`, `[kState]`, `[kCallback]`, etc.) and every replaceable member (`_write`, `_writev`,
+//! `_final`, `_read`, `read`, `_transform`, `_flush`, `_destroy`, `_construct`, `emit`, `on`,
+//! `once`, `removeListener`, `pause`, `resume`, `pipe`, `unpipe`, `push`, `destroy`, `uncork`,
+//! `process.nextTick`, `Buffer.isEncoding`, `Buffer.from`, `Buffer.allocUnsafe`,
+//! `Stream._isArrayBufferView`, `Stream._uint8ArrayToBuffer`, `TextDecoder.prototype.decode`) is
+//! read dynamically.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -26,8 +29,10 @@
     clippy::unreachable
 )]
 
+mod consumers;
 mod data;
 mod destroy;
+mod duplex;
 mod eos;
 mod readable;
 mod state;
@@ -35,19 +40,21 @@ mod utils;
 mod writable;
 
 use ep9_vm::{
-    Args, Cx, HostFn, HostKey, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local,
-    PropAttrs, WellKnownSymbol,
+    Args, Cx, HostKey, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, PropAttrs,
+    WellKnownSymbol,
 };
 
 use self::data::{
-    SITE_DESTROY, StreamData, StreamItem, array_push, call_method, emit, invoke_key, invoke_name,
-    is_zero, num_key, read_key, read_name, read_site_cold, set_slot, stream_old_members,
-    truthy_key, truthy_name, uint8_array_to_buffer_steps,
+    STREAM_ITEMS, StreamData, StreamItem, anon_method, array_push, call_method, closure_state,
+    emit, invoke_key, invoke_name, is_zero, make_code_error_val, num_key, old_method, read_destroy,
+    read_key, read_name, set_slot, slot, stream_old_members, truthy_key, truthy_name,
+    uint8_array_to_buffer_steps,
 };
-use super::{event_target, get, host_load, more, object_of, run_lib};
+use super::{get, more};
 use crate::keep;
+use crate::node::errors::Code;
 
-/// The id of the consumers, which `lib/stream.js` makes with the streams.
+/// The id of the consumers module, built alongside `node:stream`.
 const CONSUMERS: &str = "node:stream/consumers";
 
 /// Not a module id: what `node:stream` exposes for the streams of the process (`lib/tty.js`,
@@ -56,12 +63,7 @@ pub(super) const FAST: &str = "ep9:fast_writes";
 
 const FILE_LEGACY: &str = "node:internal/streams/legacy";
 const FILE_STREAM: &str = "node:stream";
-
-/// The functions that both `lib/stream.js` and `lib/readline.js` use.
-const HOST: [(&str, u32, HostFn); 2] = [
-    ("errors", 0, event_target::host_errors),
-    ("load", 1, host_load),
-];
+const FILE_PROMISES: &str = "node:stream/promises";
 
 // ---- Legacy Stream (lib/internal/streams/legacy.js) --------------------------------------------
 
@@ -69,14 +71,8 @@ const HOST: [(&str, u32, HostFn); 2] = [
 fn stream_class(t: &mut HostTable) {
     t.file(FILE_LEGACY);
     t.function_class("Stream", 1, stream_ctor);
-    let all = PropAttrs::ALL;
-    t.method("pipe", 2, stream_pipe)
-        .named("")
-        .attrs(all)
-        .constructs();
-    t.method("eventNames", 0, stream_event_names)
-        .attrs(all)
-        .constructs();
+    anon_method(t, "pipe", 2, stream_pipe);
+    old_method(t, "eventNames", 0, stream_event_names);
 }
 
 /// `function Stream(opts) { EE.call(this, opts); }` (legacy.js).
@@ -111,11 +107,6 @@ mod pipe_st {
     pub(super) const ONERROR: u64 = 8;
     pub(super) const CLEANUP: u64 = 9;
     pub(super) const SLOTS: usize = 10;
-}
-
-#[inline(always)]
-fn pslot<'s>(cx: &Cx<'s>, s: Local<'s, JsArray>, i: u64) -> Local<'s> {
-    cx.dense_element(s, i).unwrap_or(Local::undefined())
 }
 
 #[inline(never)]
@@ -275,12 +266,11 @@ fn pipe_ondata<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, pslot(cx, s, pipe_st::DATA))?;
-    let source = pslot(cx, s, pipe_st::SOURCE);
-    let dest = pslot(cx, s, pipe_st::DEST);
+    let source = slot(cx, s, pipe_st::SOURCE);
+    let dest = slot(cx, s, pipe_st::DEST);
     if truthy_key(cx, d, dest, StreamItem::KeyWritable)? {
         let wrote = invoke_key(
             cx,
@@ -303,11 +293,10 @@ fn pipe_ondrain<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, pslot(cx, s, pipe_st::DATA))?;
-    let source = pslot(cx, s, pipe_st::SOURCE);
+    let source = slot(cx, s, pipe_st::SOURCE);
     if truthy_key(cx, d, source, StreamItem::KeyReadable)? && truthy_name(cx, source, "resume")? {
         invoke_name(cx, source, "resume", "source.resume", &[])?;
     }
@@ -323,11 +312,11 @@ fn pipe_onend<'s>(
     let Some(s) = cx.closure_data(args.callee()).as_array() else {
         return Ok(Local::undefined());
     };
-    if pslot(cx, s, pipe_st::DID_ON_END).as_bool() == Some(true) {
+    if slot(cx, s, pipe_st::DID_ON_END).as_bool() == Some(true) {
         return Ok(Local::undefined());
     }
     set_slot(cx, s, pipe_st::DID_ON_END, Local::boolean(true))?;
-    let dest = pslot(cx, s, pipe_st::DEST);
+    let dest = slot(cx, s, pipe_st::DEST);
     invoke_name(cx, dest, "end", "dest.end", &[])?;
     Ok(Local::undefined())
 }
@@ -338,16 +327,15 @@ fn pipe_onclose<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    if pslot(cx, s, pipe_st::DID_ON_END).as_bool() == Some(true) {
+    if slot(cx, s, pipe_st::DID_ON_END).as_bool() == Some(true) {
         return Ok(Local::undefined());
     }
     set_slot(cx, s, pipe_st::DID_ON_END, Local::boolean(true))?;
-    let d = StreamData::from_local(cx, pslot(cx, s, pipe_st::DATA))?;
-    let dest = pslot(cx, s, pipe_st::DEST);
-    let f = read_site_cold(cx, d, &SITE_DESTROY, dest, StreamItem::KeyDestroy)?;
+    let dest = slot(cx, s, pipe_st::DEST);
+    let f = read_destroy(cx, d, dest)?;
     if f.is_callable() {
         cx.call(f, dest, &[])?;
     }
@@ -359,14 +347,14 @@ fn pipe_cleanup_steps<'s>(
     d: StreamData<'s>,
     s: Local<'s, JsArray>,
 ) -> JsResult<()> {
-    let source = pslot(cx, s, pipe_st::SOURCE);
-    let dest = pslot(cx, s, pipe_st::DEST);
-    let ondata = pslot(cx, s, pipe_st::ONDATA);
-    let ondrain = pslot(cx, s, pipe_st::ONDRAIN);
-    let onend = pslot(cx, s, pipe_st::ONEND);
-    let onclose = pslot(cx, s, pipe_st::ONCLOSE);
-    let onerror = pslot(cx, s, pipe_st::ONERROR);
-    let cleanup = pslot(cx, s, pipe_st::CLEANUP);
+    let source = slot(cx, s, pipe_st::SOURCE);
+    let dest = slot(cx, s, pipe_st::DEST);
+    let ondata = slot(cx, s, pipe_st::ONDATA);
+    let ondrain = slot(cx, s, pipe_st::ONDRAIN);
+    let onend = slot(cx, s, pipe_st::ONEND);
+    let onclose = slot(cx, s, pipe_st::ONCLOSE);
+    let onerror = slot(cx, s, pipe_st::ONERROR);
+    let cleanup = slot(cx, s, pipe_st::CLEANUP);
 
     pipe_off(cx, d, source, "data", ondata)?;
     pipe_off(cx, d, dest, "drain", ondrain)?;
@@ -386,10 +374,9 @@ fn pipe_cleanup<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, pslot(cx, s, pipe_st::DATA))?;
     pipe_cleanup_steps(cx, d, s)?;
     Ok(Local::undefined())
 }
@@ -400,10 +387,9 @@ fn pipe_onerror<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, pslot(cx, s, pipe_st::DATA))?;
     pipe_cleanup_steps(cx, d, s)?;
     let lc = read_key(cx, d, this, StreamItem::KeyListenerCount)?;
     if !lc.is_undefined_or_null() {
@@ -452,13 +438,188 @@ fn uint8_array_to_buffer_body<'s>(
     uint8_array_to_buffer_steps(cx, d, args.get(0))
 }
 
+// ---- Lazy lib/stream_more.js bridge (pipeline, Readable.from, stream/promises) -----------------
+
+fn more_code_err<'s, const CODE: u8>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    more_code_err_body(cx, CODE, args.get(0), nt)
+}
+
+#[cold]
+#[inline(never)]
+fn more_code_err_body<'s>(
+    cx: &mut Cx<'s>,
+    code: u8,
+    arg: Local<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if !nt.is_object() {
+        return Err(
+            cx.throw_type_error("Class constructor NodeError cannot be invoked without 'new'")
+        );
+    }
+    let code = match code {
+        0 => Code::MethodNotImplemented,
+        1 => Code::StreamDestroyed,
+        2 => Code::StreamNullValues,
+        _ => Code::StreamPrematureClose,
+    };
+    make_code_error_val(cx, code, arg)
+}
+
+#[cold]
+fn stream_more_bridge(t: &mut HostTable) {
+    t.file(FILE_STREAM);
+    let all = PropAttrs::ALL;
+    t.method("ERR_METHOD_NOT_IMPLEMENTED", 0, more_code_err::<0>)
+        .named("NodeError")
+        .attrs(all)
+        .constructs();
+    t.method("ERR_STREAM_DESTROYED", 0, more_code_err::<1>)
+        .named("NodeError")
+        .attrs(all)
+        .constructs();
+    t.method("ERR_STREAM_NULL_VALUES", 0, more_code_err::<2>)
+        .named("NodeError")
+        .attrs(all)
+        .constructs();
+    t.method("ERR_STREAM_PREMATURE_CLOSE", 0, more_code_err::<3>)
+        .named("NodeError")
+        .attrs(all)
+        .constructs();
+    t.item("PassThrough", StreamItem::PassThroughClass as u32)
+        .attrs(all);
+    t.item("Readable", StreamItem::ReadableClass as u32)
+        .attrs(all);
+    t.item("addAbortListener", StreamItem::AddAbortListener as u32)
+        .attrs(all);
+    t.method("aggregateTwoErrors", 2, data::host_aggregate_two_errors)
+        .attrs(all);
+    old_method(t, "destroyer", 2, destroy::host_destroyer);
+    t.item("eos", StreamItem::EosFn as u32).attrs(all);
+    old_method(t, "isNodeStream", 1, utils::host_is_node_stream);
+    old_method(t, "isReadable", 1, utils::host_is_readable);
+    old_method(t, "isReadableFinished", 2, utils::host_is_readable_finished);
+    old_method(
+        t,
+        "isReadableNodeStream",
+        2,
+        utils::host_is_readable_node_stream,
+    );
+    old_method(t, "isReadableStream", 1, utils::host_is_readable_stream);
+    old_method(t, "isTransformStream", 1, utils::host_is_transform_stream);
+    old_method(t, "isWebStream", 1, utils::host_is_web_stream);
+    t.method("once", 1, data::host_once).attrs(all);
+}
+
+/// Lazily loads `lib/stream_more.js` via `more::host_stream_more` on the first call to
+/// `pipeline`, `Readable.from`, or `stream/promises` (until `sr-flows`).
+#[inline]
+fn ensure_more_record<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
+    let cached = d.item(cx, StreamItem::MoreRecord);
+    if cached.is_object() {
+        return Ok(cached);
+    }
+    load_more_record(cx, d)
+}
+
+#[cold]
+#[inline(never)]
+fn load_more_record<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
+    let k = d.object(cx, StreamItem::Keep)?;
+    let s = cx.new_object();
+    cx.define_host_members(s, stream_more_bridge, d.value())?;
+    let more_fn = cx.new_builtin_closure(more::host_stream_more, "more", 1, k);
+    let rec = cx.call(more_fn, Local::undefined(), &[s.into()])?;
+    d.put(cx, StreamItem::MoreRecord, rec)?;
+    Ok(rec)
+}
+
+/// Called by `Readable.from(iterable, opts)`.
+fn call_more_from<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    iterable: Local<'s>,
+    opts: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let rec = ensure_more_record(cx, d)?;
+    let f = read_name(cx, rec, "from")?;
+    let readable = d.item(cx, StreamItem::ReadableClass);
+    call_method(cx, f, rec, "more.from", &[readable, iterable, opts])
+}
+
+fn pipeline_body<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    let rec = ensure_more_record(cx, d)?;
+    let f = read_name(cx, rec, "pipeline")?;
+    cx.call_args(f, rec, args.rest(0))
+}
+
+fn promises_finished_body<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    let rec = ensure_more_record(cx, d)?;
+    let f = read_name(cx, rec, "finished")?;
+    call_method(cx, f, rec, "more.finished", &[args.get(0), args.get(1)])
+}
+
+fn promises_pipeline_body<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    let rec = ensure_more_record(cx, d)?;
+    let f = read_name(cx, rec, "pipelinePromise")?;
+    cx.call_args(f, rec, args.rest(0))
+}
+
+#[cold]
+fn stream_promises_table(t: &mut HostTable) {
+    t.file(FILE_PROMISES);
+    old_method(t, "finished", 2, host_promises_finished);
+    old_method(t, "pipeline", 0, host_promises_pipeline);
+}
+
 stream_old_members! {
     stream_pipe = pipe_body;
     stream_event_names = event_names_body;
     host_uint8_array_to_buffer = uint8_array_to_buffer_body;
+    host_pipeline = pipeline_body;
+    host_promises_finished = promises_finished_body;
+    host_promises_pipeline = promises_pipeline_body;
 }
 
 // ---- Stream static members & custom promisify getters ------------------------------------------
+
+#[inline]
+fn ensure_promises_obj<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
+    let v = d.item(cx, StreamItem::PromisesObj);
+    if v.is_object() {
+        return Ok(v);
+    }
+    make_promises_obj(cx, d)
+}
+
+#[cold]
+#[inline(never)]
+fn make_promises_obj<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
+    let promises = cx.new_object();
+    cx.define_host_members(promises, stream_promises_table, d.value())?;
+    d.put(cx, StreamItem::PromisesObj, promises.into())?;
+    Ok(promises.into())
+}
 
 fn get_stream_promises<'s>(
     cx: &mut Cx<'s>,
@@ -467,7 +628,7 @@ fn get_stream_promises<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    Ok(d.item(cx, StreamItem::PromisesObj))
+    ensure_promises_obj(cx, d)
 }
 
 fn get_promisify_finished<'s>(
@@ -477,7 +638,7 @@ fn get_promisify_finished<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let promises = d.item(cx, StreamItem::PromisesObj);
+    let promises = ensure_promises_obj(cx, d)?;
     read_name(cx, promises, "finished")
 }
 
@@ -488,7 +649,7 @@ fn get_promisify_pipeline<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let d = StreamData::of(cx, &args)?;
-    let promises = d.item(cx, StreamItem::PromisesObj);
+    let promises = ensure_promises_obj(cx, d)?;
     read_name(cx, promises, "pipeline")
 }
 
@@ -527,21 +688,11 @@ fn custom_promisify_pipeline(t: &mut HostTable) {
 fn stream_statics(t: &mut HostTable) {
     t.file(FILE_STREAM);
     let all = PropAttrs::ALL;
-    t.method("isDestroyed", 1, utils::host_is_destroyed)
-        .attrs(all)
-        .constructs();
-    t.method("isDisturbed", 1, utils::host_is_disturbed)
-        .attrs(all)
-        .constructs();
-    t.method("isErrored", 1, utils::host_is_errored)
-        .attrs(all)
-        .constructs();
-    t.method("isReadable", 1, utils::host_is_readable)
-        .attrs(all)
-        .constructs();
-    t.method("isWritable", 1, utils::host_is_writable)
-        .attrs(all)
-        .constructs();
+    old_method(t, "isDestroyed", 1, utils::host_is_destroyed);
+    old_method(t, "isDisturbed", 1, utils::host_is_disturbed);
+    old_method(t, "isErrored", 1, utils::host_is_errored);
+    old_method(t, "isReadable", 1, utils::host_is_readable);
+    old_method(t, "isWritable", 1, utils::host_is_writable);
     t.item("Readable", StreamItem::ReadableClass as u32)
         .attrs(all);
     t.item("Writable", StreamItem::WritableClass as u32)
@@ -552,20 +703,14 @@ fn stream_statics(t: &mut HostTable) {
     t.item("PassThrough", StreamItem::PassThroughClass as u32)
         .attrs(all);
     t.item("pipeline", StreamItem::PipelineFn as u32).attrs(all);
-    t.method("addAbortSignal", 2, utils::host_add_abort_signal)
-        .attrs(all)
-        .constructs();
+    old_method(t, "addAbortSignal", 2, utils::host_add_abort_signal);
     t.item("finished", StreamItem::EosFn as u32).attrs(all);
     t.method("destroy", 2, destroy::host_destroyer)
         .named("destroyer")
         .attrs(all)
         .constructs();
-    t.method("setDefaultHighWaterMark", 2, state::host_set_default_hwm)
-        .attrs(all)
-        .constructs();
-    t.method("getDefaultHighWaterMark", 1, state::host_get_default_hwm)
-        .attrs(all)
-        .constructs();
+    old_method(t, "setDefaultHighWaterMark", 2, state::host_set_default_hwm);
+    old_method(t, "getDefaultHighWaterMark", 1, state::host_get_default_hwm);
     t.getter("promises", get_stream_promises)
         .named("get")
         .attrs(PropAttrs {
@@ -583,84 +728,27 @@ fn stream_statics(t: &mut HostTable) {
 }
 
 #[cold]
-fn stream_bridge_methods(t: &mut HostTable) {
-    t.file(FILE_STREAM);
-    let all = PropAttrs::ALL;
-    t.method("construct", 2, destroy::host_construct)
-        .attrs(all)
-        .constructs();
-    t.method("destroyer", 2, destroy::host_destroyer)
-        .attrs(all)
-        .constructs();
-    t.item("eos", StreamItem::EosFn as u32).attrs(all);
-    t.method("addAbortSignal", 2, utils::host_add_abort_signal)
-        .attrs(all)
-        .constructs();
-    t.method("getHighWaterMark", 4, state::host_get_high_water_mark)
-        .attrs(all)
-        .constructs();
-    t.method("inherit", 2, state::inherit_fn)
-        .attrs(all)
-        .constructs();
-    t.method("aggregateTwoErrors", 2, data::host_aggregate_two_errors)
-        .attrs(all);
-    t.method("once", 1, data::host_once).attrs(all);
-    t.method("isNodeStream", 1, utils::host_is_node_stream)
-        .attrs(all)
-        .constructs();
-    t.method("isReadable", 1, utils::host_is_readable)
-        .attrs(all)
-        .constructs();
-    t.method("isReadableFinished", 2, utils::host_is_readable_finished)
-        .attrs(all)
-        .constructs();
-    t.method(
-        "isReadableNodeStream",
-        2,
-        utils::host_is_readable_node_stream,
-    )
-    .attrs(all)
-    .constructs();
-    t.method("isReadableStream", 1, utils::host_is_readable_stream)
-        .attrs(all)
-        .constructs();
-    t.method("isTransformStream", 1, utils::host_is_transform_stream)
-        .attrs(all)
-        .constructs();
-    t.method("isWebStream", 1, utils::host_is_web_stream)
-        .attrs(all)
-        .constructs();
-    t.item("Stream", StreamItem::StreamClass as u32).attrs(all);
-    t.item("Writable", StreamItem::WritableClass as u32)
-        .attrs(all);
-    t.item("Readable", StreamItem::ReadableClass as u32)
-        .attrs(all);
-    t.item("kOnConstructed", StreamItem::KOnConstructed as u32)
-        .attrs(all);
-}
-
-#[cold]
 fn stream_helper_fns(t: &mut HostTable) {
     t.file(FILE_STREAM);
-    t.method("eos", 3, eos::host_eos)
-        .attrs(PropAttrs::ALL)
-        .constructs();
-    t.method("_uint8ArrayToBuffer", 1, host_uint8_array_to_buffer)
-        .attrs(PropAttrs::ALL)
-        .constructs();
-    t.method("undestroy", 0, destroy::host_undestroy)
-        .attrs(PropAttrs::ALL)
-        .constructs();
+    old_method(t, "eos", 3, eos::host_eos);
+    old_method(t, "_uint8ArrayToBuffer", 1, host_uint8_array_to_buffer);
+    old_method(t, "undestroy", 0, destroy::host_undestroy);
+    old_method(t, "pipeline", 0, host_pipeline);
 }
 
 // ---- StreamData setup & module entry -----------------------------------------------------------
 
 #[cold]
 fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<StreamData<'s>> {
-    let d = StreamData::create(cx);
+    let mut items = [Local::undefined(); STREAM_ITEMS];
+    let mut set = |item: StreamItem, val: Local<'s>| {
+        if let Some(slot) = items.get_mut(item as usize) {
+            *slot = val;
+        }
+    };
 
     // Unique symbols
-    let unique_syms: [(StreamItem, &str); 13] = [
+    let unique_syms: [(StreamItem, &str); 14] = [
         (StreamItem::KState, "kState"),
         (StreamItem::KOnConstructed, "kOnConstructed"),
         (StreamItem::KDestroy, "kDestroy"),
@@ -677,11 +765,12 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
         (StreamItem::KFastFile, "kFastFile"),
         (StreamItem::KDecoderVal, "kDecoderValue"),
         (StreamItem::KEncodingVal, "kEncodingValue"),
+        (StreamItem::KCallback, "kCallback"),
     ];
     for (item, desc) in unique_syms {
         let s = cx.new_string(desc)?;
         let sym = cx.new_symbol(s)?;
-        d.put(cx, item, sym)?;
+        set(item, sym.into());
     }
 
     // Global Symbol.for symbols
@@ -705,11 +794,11 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
     for (item, desc) in global_syms {
         let s = cx.new_string(desc)?;
         let sym = cx.symbol_for(s)?;
-        d.put(cx, item, sym)?;
+        set(item, sym.into());
     }
 
     // Interned string keys
-    let keys: [(StreamItem, &str); 98] = [
+    let keys: [(StreamItem, &str); 108] = [
         (StreamItem::KeyWritableState, "_writableState"),
         (StreamItem::KeyReadableState, "_readableState"),
         (StreamItem::KeyHighWaterMark, "highWaterMark"),
@@ -808,279 +897,93 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
         (StreamItem::KeyCaptureRejections, "captureRejections"),
         (StreamItem::KeyCall, "call"),
         (StreamItem::KeyApply, "apply"),
+        (StreamItem::KeyWritev, "writev"),
+        (StreamItem::KeyFinal, "final"),
+        (StreamItem::KeyTransform, "transform"),
+        (StreamItem::KeyFlush, "flush"),
+        (StreamItem::KeyUnderTransform, "_transform"),
+        (StreamItem::KeyUnderFlush, "_flush"),
+        (StreamItem::KeyNewListener, "newListener"),
+        (StreamItem::KeyReadableStateCtor, "ReadableState"),
+        (StreamItem::KeyWritableStateCtor, "WritableState"),
+        (StreamItem::KeyDecode, "decode"),
     ];
     for (item, name) in keys {
-        let key = cx.key(name);
-        d.put(cx, item, key)?;
+        set(item, cx.key(name).into());
     }
-    let buf_str = cx.key("buffer");
-    d.put(cx, StreamItem::KeyBufferStr, buf_str)?;
-    let empty_str = cx.new_string("")?;
-    d.put(cx, StreamItem::KeyEmptyStr, empty_str)?;
+    set(StreamItem::KeyBufferStr, cx.key("buffer").into());
+    set(StreamItem::KeyEmptyStr, cx.new_string("")?.into());
 
-    // External modules & intrinsics
-    d.put(cx, StreamItem::Keep, k)?;
+    // External modules & intrinsics (`node:buffer`, `TextDecoder`, `kEmptyObject`, `PromisesObj`,
+    // templates, and nextTick closures are initialized lazily on first use to keep `require('stream')`
+    // fast).
+    set(StreamItem::Keep, k.into());
     let ee = get(cx, k, "node:events")?;
-    d.put(cx, StreamItem::EventEmitter, ee)?;
+    set(StreamItem::EventEmitter, ee);
+    let ee_proto = cx.get_v(ee, "prototype")?;
+    set(StreamItem::EeProto, ee_proto);
     if let Some((shape_mode, k_capture)) = super::events::stream_symbols(cx, ee) {
-        d.put(cx, StreamItem::KShapeMode, shape_mode)?;
-        d.put(cx, StreamItem::KCapture, k_capture)?;
+        set(StreamItem::KShapeMode, shape_mode.into());
+        set(StreamItem::KCapture, k_capture.into());
     }
-    let add_abort = cx.get_v(ee, "addAbortListener")?;
-    d.put(cx, StreamItem::AddAbortListener, add_abort)?;
+    set(
+        StreamItem::AddAbortListener,
+        cx.get_v(ee, "addAbortListener")?,
+    );
 
-    let buf_mod = get(cx, k, "node:buffer")?;
-    let buf_ctor = cx.get_v(buf_mod, "Buffer")?;
-    d.put(cx, StreamItem::BufferCtor, buf_ctor)?;
-    let species = cx.well_known_symbol(WellKnownSymbol::SPECIES);
-    let fast_buf = cx.get_v(buf_ctor, species)?;
-    d.put(cx, StreamItem::FastBuffer, fast_buf)?;
+    // If `node:buffer` was already loaded before `require('node:stream')`, capture its export
+    // eagerly (matching Node's import-time `const { Buffer } = require('buffer')` at 0 load cost).
+    // Otherwise `data::load_buffer` loads it lazily and reads the pristine internal `ep9:buffer`
+    // record if user code later mutates `require('node:buffer').Buffer`.
+    if let Some(buf_mod) = keep::mods_get(cx, k, "node:buffer")? {
+        let buf_ctor = cx.get_v(buf_mod, "Buffer")?;
+        let species = cx.well_known_symbol(WellKnownSymbol::SPECIES);
+        let fast_buf = cx.get_v(buf_ctor, species)?;
+        set(StreamItem::BufferCtor, buf_ctor);
+        set(StreamItem::FastBuffer, fast_buf);
+        set(StreamItem::BufferLoaded, Local::boolean(true));
+    }
 
     let proc = get(cx, k, "node:process")?;
-    d.put(cx, StreamItem::Process, proc)?;
+    set(StreamItem::Process, proc);
 
     let types = get(cx, k, "node:util/types")?;
-    let is_abv = cx.get_v(types, "isArrayBufferView")?;
-    let is_u8 = cx.get_v(types, "isUint8Array")?;
-    d.put(cx, StreamItem::IsArrayBufferView, is_abv)?;
-    d.put(cx, StreamItem::IsUint8Array, is_u8)?;
+    set(
+        StreamItem::IsArrayBufferView,
+        cx.get_v(types, "isArrayBufferView")?,
+    );
+    set(StreamItem::IsUint8Array, cx.get_v(types, "isUint8Array")?);
 
     let fn_proto = cx.intrinsic(IntrinsicId::FunctionPrototype);
     let has_inst_sym = cx.well_known_symbol(WellKnownSymbol::HAS_INSTANCE);
-    let fn_has_inst = cx.get_v(fn_proto, has_inst_sym)?;
-    d.put(cx, StreamItem::FnHasInstance, fn_has_inst)?;
-
-    let err_rec = get(cx, k, event_target::ERRORS)?;
-    let empty_obj = cx.get_v(err_rec, "kEmptyObject")?;
-    d.put(cx, StreamItem::KEmptyObject, empty_obj)?;
+    set(StreamItem::SymHasInstance, has_inst_sym.into());
+    set(StreamItem::FnHasInstance, cx.get_v(fn_proto, has_inst_sym)?);
 
     // Default HWM values
     let default_bytes = if cfg!(windows) { 16 * 1024 } else { 64 * 1024 };
-    d.put(cx, StreamItem::DefaultHwmBytes, Local::int32(default_bytes))?;
-    d.put(cx, StreamItem::DefaultHwmObject, Local::int32(16))?;
-    d.put(cx, StreamItem::NullSlot, Local::null())?;
+    set(StreamItem::DefaultHwmBytes, Local::int32(default_bytes));
+    set(StreamItem::DefaultHwmObject, Local::int32(16));
+    set(StreamItem::NullSlot, Local::null());
 
-    // Shared nextTick / callback host functions
-    let shared_fns: [(StreamItem, &str, u32, HostFn); 21] = [
-        (StreamItem::NopFn, "", 0, data::nop_fn),
-        (
-            StreamItem::AfterWriteFn,
-            "afterWrite",
-            4,
-            writable::host_after_write,
-        ),
-        (
-            StreamItem::AfterWriteTickFn,
-            "afterWriteTick",
-            1,
-            writable::host_after_write_tick,
-        ),
-        (
-            StreamItem::AfterFastTickFn,
-            "afterFastTick",
-            1,
-            writable::host_after_fast_tick,
-        ),
-        (
-            StreamItem::OnwriteErrorFn,
-            "onwriteError",
-            4,
-            writable::host_onwrite_error,
-        ),
-        (
-            StreamItem::ErrorBufferFn,
-            "errorBuffer",
-            1,
-            writable::host_error_buffer,
-        ),
-        (StreamItem::FinishFn, "finish", 2, writable::host_finish),
-        (
-            StreamItem::FinishMaybeNtFn,
-            "finishMaybeNT",
-            2,
-            writable::host_finish_maybe_nt,
-        ),
-        (
-            StreamItem::EmitErrorNtFn,
-            "emitErrorNT",
-            2,
-            destroy::emit_error_nt,
-        ),
-        (
-            StreamItem::EmitCloseNtFn,
-            "emitCloseNT",
-            1,
-            destroy::emit_close_nt,
-        ),
-        (
-            StreamItem::EmitErrorCloseNtFn,
-            "emitErrorCloseNT",
-            2,
-            destroy::emit_error_close_nt,
-        ),
-        (
-            StreamItem::ConstructNtFn,
-            "constructNT",
-            1,
-            destroy::construct_nt,
-        ),
-        (
-            StreamItem::EmitCloseLegacyFn,
-            "emitCloseLegacy",
-            1,
-            destroy::emit_close_legacy,
-        ),
-        (
-            StreamItem::EmitErrorCloseLegacyFn,
-            "emitErrorCloseLegacy",
-            2,
-            destroy::emit_error_close_legacy,
-        ),
-        (
-            StreamItem::EmitReadableNtFn,
-            "emitReadable_",
-            1,
-            readable::host_emit_readable_nt,
-        ),
-        (
-            StreamItem::MaybeReadMoreNtFn,
-            "maybeReadMore_",
-            2,
-            readable::host_maybe_read_more_nt,
-        ),
-        (
-            StreamItem::UpdateReadableListeningNtFn,
-            "updateReadableListening",
-            1,
-            readable::host_update_readable_listening_nt,
-        ),
-        (
-            StreamItem::NReadingNtFn,
-            "nReadingNextTick",
-            1,
-            readable::host_n_reading_nt,
-        ),
-        (
-            StreamItem::ResumeNtFn,
-            "resume_",
-            2,
-            readable::host_resume_nt,
-        ),
-        (
-            StreamItem::EndReadableNtFn,
-            "endReadableNT",
-            2,
-            readable::host_end_readable_nt,
-        ),
-        (
-            StreamItem::EndWritableNtFn,
-            "endWritableNT",
-            1,
-            readable::host_end_writable_nt,
-        ),
-    ];
-    for (item, name, len, f) in shared_fns {
-        let fun = cx.new_builtin_closure(f, name, len, d.array());
-        d.put(cx, item, fun)?;
-    }
+    // Allocate the entire `StreamData` record in one dense allocation.
+    let d = StreamData::create_from(cx, &items);
+
+    // Only `NopFn` is eager (checked on every `write`); all other nextTick callbacks are lazy.
+    let nop_fn = cx.new_builtin_closure(data::nop_fn, "", 0, d.array());
+    d.put(cx, StreamItem::NopFn, nop_fn.into())?;
 
     // Constructible helper functions stored in StreamData
     let helpers = cx.new_object();
     cx.define_host_members(helpers, stream_helper_fns, d.value())?;
-    let eos_fn = cx.get(helpers, "eos")?;
-    let u8_to_buf = cx.get(helpers, "_uint8ArrayToBuffer")?;
-    let undestroy_fn = cx.get(helpers, "undestroy")?;
-    d.put(cx, StreamItem::EosFn, eos_fn)?;
-    d.put(cx, StreamItem::Uint8ArrayToBuffer, u8_to_buf)?;
-    d.put(cx, StreamItem::UndestroyFn, undestroy_fn)?;
-
-    // Literal templates (plain Object.prototype)
-    let obj_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
-    let undef = Local::undefined();
-    let null = Local::null();
-    let zero = Local::int32(0);
-
-    let k_close = d.key(cx, StreamItem::KeyClose)?;
-    let k_error = d.key(cx, StreamItem::KeyError)?;
-    let k_prefinish = d.key(cx, StreamItem::KeyPrefinish)?;
-    let k_finish = d.key(cx, StreamItem::KeyFinish)?;
-    let k_drain = d.key(cx, StreamItem::KeyDrain)?;
-    let w_events = cx.new_template(
-        obj_proto,
-        &[
-            (k_close, undef),
-            (k_error, undef),
-            (k_prefinish, undef),
-            (k_finish, undef),
-            (k_drain, undef),
-        ],
-    );
-    d.put(cx, StreamItem::WEventsLike, w_events)?;
-
-    let k_data = d.key(cx, StreamItem::KeyData)?;
-    let k_end = d.key(cx, StreamItem::KeyEnd)?;
-    let k_readable = d.key(cx, StreamItem::KeyReadable)?;
-    let r_events = cx.new_template(
-        obj_proto,
-        &[
-            (k_close, undef),
-            (k_error, undef),
-            (k_data, undef),
-            (k_end, undef),
-            (k_readable, undef),
-        ],
-    );
-    d.put(cx, StreamItem::REventsLike, r_events)?;
-
-    let k_has_unpiped = d.key(cx, StreamItem::KeyHasUnpiped)?;
-    let unpipe_info = cx.new_template(obj_proto, &[(k_has_unpiped, Local::boolean(false))]);
-    d.put(cx, StreamItem::UnpipeInfoLike, unpipe_info)?;
-
-    let k_count = d.key(cx, StreamItem::KeyCount)?;
-    let k_cb = d.key(cx, StreamItem::KeyCb)?;
-    let k_stream = d.key(cx, StreamItem::KeyStream)?;
-    let k_state = d.key(cx, StreamItem::KeyState)?;
-    let tick_info = cx.new_template(
-        obj_proto,
-        &[
-            (k_count, zero),
-            (k_cb, null),
-            (k_stream, null),
-            (k_state, null),
-        ],
-    );
-    d.put(cx, StreamItem::TickInfoLike, tick_info)?;
-
-    let k_file = d.key(cx, StreamItem::KeyFile)?;
-    let fast_tick = cx.new_template(
-        obj_proto,
-        &[
-            (k_count, zero),
-            (k_cb, null),
-            (k_stream, null),
-            (k_state, null),
-            (k_file, null),
-        ],
-    );
-    d.put(cx, StreamItem::FastTickLike, fast_tick)?;
-
-    let k_chunk = d.key(cx, StreamItem::KeyChunk)?;
-    let k_encoding = d.key(cx, StreamItem::KeyEncoding)?;
-    let k_callback = d.key(cx, StreamItem::KeyCallback)?;
-    let buf_entry = cx.new_template(
-        obj_proto,
-        &[(k_chunk, null), (k_encoding, null), (k_callback, null)],
-    );
-    d.put(cx, StreamItem::BufEntryLike, buf_entry)?;
-
-    let k_own = d.key(cx, StreamItem::KeyOwn)?;
-    let k_write = d.key(cx, StreamItem::KeyWrite)?;
-    let k_tick = d.key(cx, StreamItem::KeyTick)?;
-    let fast_file = cx.new_template(
-        obj_proto,
-        &[(k_own, null), (k_write, null), (k_tick, undef)],
-    );
-    d.put(cx, StreamItem::FastFileLike, fast_file)?;
+    for (item, name) in [
+        (StreamItem::EosFn, "eos"),
+        (StreamItem::Uint8ArrayToBuffer, "_uint8ArrayToBuffer"),
+        (StreamItem::UndestroyFn, "undestroy"),
+        (StreamItem::PipelineFn, "pipeline"),
+    ] {
+        let v = cx.get(helpers, name)?;
+        d.put(cx, item, v)?;
+    }
 
     Ok(d)
 }
@@ -1094,7 +997,9 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
         return Err(cx.throw_type_error("ep9_rt: EventEmitter is not a function"));
     };
     let stream_fn = cx.new_host_class(stream_class, d.value(), Some(ee_fn))?;
-    d.put(cx, StreamItem::StreamClass, stream_fn)?;
+    let stream_proto = cx.get(stream_fn, "prototype")?;
+    d.put(cx, StreamItem::StreamClass, stream_fn.into())?;
+    d.put(cx, StreamItem::StreamProto, stream_proto)?;
 
     // Build WritableState, ReadableState, Writable, fastWrites, Readable
     state::make_writable_state(cx, d)?;
@@ -1103,36 +1008,13 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let fast_writes = writable::make_fast_writes(cx, d)?;
     readable::make_readable(cx, d, stream_fn)?;
 
-    // Bridge object `n` for the remaining JS parts in lib/stream.js (sr-stream-3)
-    let n = object_of(cx, &HOST, k.into())?;
-    let types = get(cx, k, "node:util/types")?;
-    cx.create_data_property_or_throw(n, "types", types)?;
-    let g = cx.global();
-    let decoder = cx.get(g, "TextDecoder")?;
-    cx.create_data_property_or_throw(n, "TextDecoder", decoder)?;
-    let more_fn = cx.new_builtin_closure(more::host_stream_more, "more", 1, k);
-    cx.create_data_property_or_throw(n, "more", more_fn)?;
-    cx.define_host_members(n, stream_bridge_methods, d.value())?;
-
-    let f = run_lib(cx, "node:stream", include_str!("lib/stream.js"))?;
-    let record = cx.call(f, Local::undefined(), &[n.into()])?;
-
-    let duplex = cx.get_v(record, "Duplex")?;
-    let duplex_proto = cx.get_v(duplex, "prototype")?;
-    let transform = cx.get_v(record, "Transform")?;
-    let passthrough = cx.get_v(record, "PassThrough")?;
-    let pipeline = cx.get_v(record, "pipeline")?;
-    let promises = cx.get_v(record, "promises")?;
-    let text = cx.get_v(record, "text")?;
-    let readable_from = cx.get_v(record, "readableFrom")?;
-
-    d.put(cx, StreamItem::ReadableFromImpl, readable_from)?;
-    d.put(cx, StreamItem::DuplexClass, duplex)?;
-    d.put(cx, StreamItem::DuplexProto, duplex_proto)?;
-    d.put(cx, StreamItem::TransformClass, transform)?;
-    d.put(cx, StreamItem::PassThroughClass, passthrough)?;
-    d.put(cx, StreamItem::PipelineFn, pipeline)?;
-    d.put(cx, StreamItem::PromisesObj, promises)?;
+    // Build Duplex -> Transform -> PassThrough
+    let Some(readable_fn) = d.item(cx, StreamItem::ReadableClass).as_function() else {
+        return Err(cx.throw_type_error("ep9_rt: Readable is not a function"));
+    };
+    let duplex_fn = duplex::make_duplex(cx, d, readable_fn)?;
+    let transform_fn = duplex::make_transform(cx, d, duplex_fn)?;
+    let _passthrough_fn = duplex::make_passthrough(cx, d, transform_fn)?;
 
     // Define Stream static properties in exact Node.js v24.22.1 own-key order
     cx.define_host_members(stream_fn, stream_statics, d.value())?;
@@ -1141,12 +1023,11 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     if let Some(eos_obj) = d.item(cx, StreamItem::EosFn).as_object() {
         cx.define_host_members(eos_obj, custom_promisify_finished, d.value())?;
     }
-    if let Some(pipe_obj) = pipeline.as_object() {
+    if let Some(pipe_obj) = d.item(cx, StreamItem::PipelineFn).as_object() {
         cx.define_host_members(pipe_obj, custom_promisify_pipeline, d.value())?;
     }
 
-    let consumers = cx.new_object();
-    cx.create_data_property_or_throw(consumers, "text", text)?;
+    let consumers = consumers::make_consumers(cx, d)?;
 
     keep::mods_set(cx, k, FAST, fast_writes)?;
     keep::mods_set(cx, k, "node:stream", stream_fn.into())?;
@@ -1235,10 +1116,16 @@ const bufB = Buffer.from('b');
 const bufC = Buffer.from('c');
 const bufHello = Buffer.from('hello');
 const bufWorld = Buffer.from('world');
+const bufEuro = Buffer.from('€');
 globalThis.__setFastPaths(globalThis.__fastFlag);
 
 const Stream = require('node:stream');
-const { Writable, Readable, finished, setDefaultHighWaterMark, getDefaultHighWaterMark } = Stream;
+const consumers = require('node:stream/consumers');
+const promises = require('node:stream/promises');
+const {
+  Writable, Readable, Duplex, Transform, PassThrough,
+  finished, pipeline, setDefaultHighWaterMark, getDefaultHighWaterMark,
+} = Stream;
 const { WritableState } = Writable;
 const { ReadableState } = Readable;
 
@@ -1295,6 +1182,52 @@ const rFastRead = new Readable({ read() {}, objectMode: true, highWaterMark: 4 }
 const rFastBare = new Readable();
 out.push('rkeys:' + Reflect.ownKeys(rFastRead).map(String).join(',') + ';' + Reflect.ownKeys(rFastBare).map(String).join(','));
 
+// Duplex / Transform / PassThrough fast-path vs slow-path shape parity
+const dFast = new Duplex();
+const tFast = new Transform();
+const ptFast = new PassThrough();
+out.push('dkeys:' + Reflect.ownKeys(dFast).map(String).join(',')
+  + ';' + Reflect.ownKeys(tFast).map(String).join(',')
+  + ';' + Reflect.ownKeys(ptFast).map(String).join(','));
+out.push('ddest:' + dFast.destroyed + ',' + tFast.destroyed + ',' + ptFast.destroyed);
+
+// Duplex construct + readable/writable false + allowHalfOpen
+const dCon = new Duplex({
+  allowHalfOpen: false,
+  construct(cb) { seen.push('d-construct'); setImmediate(cb); },
+  read() {},
+  write(c, _e, cb) { this.push(c); cb(); },
+});
+const dGot = [];
+dCon.on('data', (c) => dGot.push(c.toString()));
+dCon.write(bufA);
+dCon.end(() => { dCon.push(null); out.push('dcon:' + dGot.join(',') + ':' + dCon.allowHalfOpen); });
+
+// Transform with flush + backpressure + readableHighWaterMark: 0
+const tZero = new Transform({ readableHighWaterMark: 0 });
+out.push('tzero:' + tZero.readableHighWaterMark + ',' + tZero.writableHighWaterMark);
+const tf = new Transform({
+  objectMode: true,
+  highWaterMark: 1,
+  transform(c, _e, cb) { cb(null, c.toUpperCase()); },
+  flush(cb) { cb(null, 'END'); },
+});
+const tfGot = [];
+tf.write('x');
+tf.write('y');
+tf.end();
+let ch;
+while ((ch = tf.read()) !== null) tfGot.push(ch);
+tf.on('end', () => out.push('tf:' + tfGot.join(',')));
+
+// PassThrough write + end + read
+const pt = new PassThrough();
+const ptGot = [];
+pt.on('data', (c) => ptGot.push(c.toString()));
+pt.on('end', () => out.push('pt:' + ptGot.join(',')));
+pt.write(bufHello);
+pt.end(bufWorld);
+
 // Readable push / unshift / read / setEncoding / pipe / unpipe / wrap / asyncIterator / asyncDispose
 const r1 = new Readable({
   construct(cb) { seen.push('r-construct'); setImmediate(cb); },
@@ -1334,6 +1267,52 @@ rIter.push(null);
   const rDisp = new Readable({ read() {} });
   await rDisp[Symbol.asyncDispose]();
   out.push('rdisp:' + rDisp.destroyed);
+
+  // consumers.text with split multibyte UTF-8 + string chunk
+  const ptText = new PassThrough();
+  ptText.write(bufEuro.subarray(0, 1));
+  ptText.write(bufEuro.subarray(1, 3));
+  ptText.end(bufA);
+  const txt = await consumers.text(ptText);
+  out.push('ctext:' + txt);
+
+  // Readable.from + pipeline + stream/promises.{finished, pipeline}.
+  // Provide an explicit abort reason when pipeline's cleanup calls `ac.abort()` with no arg so
+  // this test isolates `node:stream` from `clone/domexception.rs`'s `runs_host` check under
+  // `set_human_fast_paths(false)`.
+  const origAbort = AbortController.prototype.abort;
+  AbortController.prototype.abort = function (r) {
+    return origAbort.call(this, r === undefined ? new Error('aborted') : r);
+  };
+  try {
+    const fromR = Readable.from(['f1', 'f2']);
+    const pipeOut = [];
+    await promises.pipeline(
+      fromR,
+      new Transform({ objectMode: true, transform(c, _e, cb) { cb(null, c + '!'); } }),
+      new Writable({ objectMode: true, write(c, _e, cb) { pipeOut.push(c); cb(); } }),
+    );
+    out.push('ppipe:' + pipeOut.join(','));
+
+    const finPt = new PassThrough();
+    const finP = promises.finished(finPt);
+    finPt.resume();
+    finPt.end(bufB);
+    await finP;
+    out.push('pfin:ok');
+
+    const cbPipeOut = [];
+    await new Promise((res, rej) => {
+      pipeline(
+        Readable.from(['k1']),
+        new Writable({ objectMode: true, write(c, _e, cb) { cbPipeOut.push(c); cb(); } }),
+        (err) => (err ? rej(err) : res()),
+      );
+    });
+    out.push('cbpipe:' + cbPipeOut.join(','));
+  } finally {
+    AbortController.prototype.abort = origAbort;
+  }
 })();
 
 setTimeout(() => console.log(out.join('|')), 50);
@@ -1370,5 +1349,294 @@ setTimeout(() => console.log(out.join('|')), 50);
             out_off.contains("rdisp:true"),
             "unexpected output: {out_off}"
         );
+        assert!(
+            out_off.contains("tzero:0,0"),
+            "unexpected output: {out_off}"
+        );
+        assert!(
+            out_off.contains("tf:X,Y,END"),
+            "unexpected output: {out_off}"
+        );
+        assert!(
+            out_off.contains("pt:hello,world"),
+            "unexpected output: {out_off}"
+        );
+        assert!(out_off.contains("ctext:€a"), "unexpected output: {out_off}");
+        assert!(
+            out_off.contains("ppipe:f1!,f2!"),
+            "unexpected output: {out_off}"
+        );
+        assert!(out_off.contains("pfin:ok"), "unexpected output: {out_off}");
+        assert!(
+            out_off.contains("cbpipe:k1"),
+            "unexpected output: {out_off}"
+        );
+    }
+
+    #[test]
+    fn stream_respects_pre_import_hooks_and_buffer_record() {
+        // 1. Verify internal `ep9:buffer` record slot invariants (`CTOR = 3`, `FAST = 6`).
+        {
+            let cap: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+            let mut rt = Runtime::new(RuntimeOptions {
+                entry: Entry::Eval {
+                    code: String::new(),
+                    kind: EntryKind::Auto,
+                },
+                stdio: Stdio::Capture(cap),
+                clock: ClockKind::Test,
+                ..RuntimeOptions::default()
+            })
+            .expect("runtime");
+            let checked = rt.isolate().with_cx(|cx| {
+                let k = crate::keep::of_global(cx)?;
+                let buf_mod = super::get(cx, k, "node:buffer")?;
+                let buf_ctor = cx.get_v(buf_mod, "Buffer")?;
+                let species = cx.well_known_symbol(ep9_vm::WellKnownSymbol::SPECIES);
+                let fast_buf = cx.get_v(buf_ctor, species)?;
+                let rec = crate::keep::mods_get(cx, k, crate::node::buffer::RECORD)?
+                    .and_then(|v| v.as_object())
+                    .expect("ep9:buffer record");
+                let slot_ctor = cx.get_index(rec, super::data::BUFFER_RECORD_CTOR_SLOT)?;
+                let slot_fast = cx.get_index(rec, super::data::BUFFER_RECORD_FAST_SLOT)?;
+                assert!(slot_ctor.is_same_bits(&buf_ctor));
+                assert!(slot_fast.is_same_bits(&fast_buf));
+                Ok(())
+            });
+            assert!(checked.is_ok());
+        }
+
+        // 2. Temporary `require('node:buffer').Buffer` replacement AFTER `require('node:stream')`
+        //    must not corrupt the first or later writes (matches Node 24.22.1).
+        let buf_after = r#"
+require('node:events');
+globalThis.__setFastPaths(globalThis.__fastFlag);
+const stream = require('node:stream');
+globalThis.__setFastPaths(true);
+const bufMod = require('node:buffer');
+const origBuf = bufMod.Buffer;
+const fakeBuf = origBuf.from('FAKE');
+globalThis.__setFastPaths(globalThis.__fastFlag);
+let fakeCalls = 0;
+bufMod.Buffer = {
+  from(...a) { fakeCalls++; return fakeBuf; },
+  isEncoding: origBuf.isEncoding,
+  [Symbol.species]: origBuf[Symbol.species],
+};
+const chunks = [];
+const w = new stream.Writable({ write(c, _e, cb) { chunks.push(c.toString()); cb(); } });
+w.write('hello');
+bufMod.Buffer = origBuf;
+w.write('world');
+console.log('buf-after:' + fakeCalls + ':' + chunks.join(','));
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(buf_after, fast);
+            assert_eq!(st, 0, "buf_after fast={fast} failed: {out}");
+            assert_eq!(out.trim(), "buf-after:0:hello,world");
+        }
+
+        // 3. `require('node:buffer').Buffer` replacement BEFORE `require('node:stream')` is
+        //    captured at import time and remains stable across Uint8Array conversion even when
+        //    `Buffer[Symbol.species]` is `undefined` (matches Node 24.22.1).
+        let buf_before = r#"
+require('node:events');
+const bufMod = require('node:buffer');
+const origBuf = bufMod.Buffer;
+const fakeBuf = origBuf.from('FAKE');
+let fakeCalls = 0;
+bufMod.Buffer = {
+  from(...a) { fakeCalls++; return fakeBuf; },
+  isEncoding: origBuf.isEncoding,
+};
+globalThis.__setFastPaths(globalThis.__fastFlag);
+const stream = require('node:stream');
+const chunks = [];
+const w = new stream.Writable({ write(c, _e, cb) { chunks.push(c.toString()); cb(); } });
+w.write('hello');
+let u8Err = null;
+try { w.write(new Uint8Array([65])); } catch (e) { u8Err = e.name; }
+bufMod.Buffer = origBuf;
+w.write('world');
+console.log('buf-before:' + fakeCalls + ':' + u8Err + ':' + chunks.join(','));
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(buf_before, fast);
+            assert_eq!(st, 0, "buf_before fast={fast} failed: {out}");
+            assert_eq!(out.trim(), "buf-before:2:TypeError:FAKE,FAKE");
+        }
+
+        // 4. `process.nextTick` wrapper installed BEFORE `require('node:stream')` controls
+        //    callback delivery (write completion and close do not bypass the scheduler).
+        let nt_pre = r#"
+require('node:events');
+const { Buffer } = require('node:buffer');
+const chunkX = Buffer.from('x');
+const origNT = process.nextTick;
+const held = [];
+process.nextTick = function (fn, ...args) { held.push([fn, args]); };
+globalThis.__setFastPaths(globalThis.__fastFlag);
+const { Writable } = require('node:stream');
+const log = [];
+const w = new Writable({ write(_c, _e, cb) { log.push('w'); cb(); } });
+w.on('finish', () => log.push('finish'));
+w.on('close', () => log.push('close'));
+w.end(chunkX, () => log.push('end-cb'));
+const beforeFlush = log.join(',') + '|held=' + held.length;
+while (held.length) {
+  const [fn, args] = held.shift();
+  fn(...args);
+}
+process.nextTick = origNT;
+console.log(beforeFlush + '->' + log.join(','));
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(nt_pre, fast);
+            assert_eq!(st, 0, "nt_pre fast={fast} failed: {out}");
+            assert!(
+                out.trim().starts_with("w|held=")
+                    && out.trim().ends_with("->w,end-cb,finish,close"),
+                "nt_pre fast={fast} unexpected: {out}"
+            );
+        }
+
+        // 5. `EventEmitter.prototype.{emit,on,listenerCount}` wrappers installed BEFORE
+        //    `require('node:stream')` observe `finish`/`close` with empty listener slots,
+        //    `PassThrough` constructor's `on('prefinish')`, and `Readable.on('data')`'s
+        //    `listenerCount('readable')`.
+        let ee_pre = r#"
+const EE = require('node:events');
+const { Buffer } = require('node:buffer');
+const chunkA = Buffer.from('a');
+const origEmit = EE.prototype.emit;
+const origOn = EE.prototype.on;
+const origLC = EE.prototype.listenerCount;
+const seen = [];
+EE.prototype.emit = function (ev, ...a) {
+  seen.push('emit:' + String(ev));
+  return origEmit.call(this, ev, ...a);
+};
+EE.prototype.on = function (ev, fn) {
+  seen.push('on:' + String(ev));
+  return origOn.call(this, ev, fn);
+};
+EE.prototype.listenerCount = function (ev) {
+  seen.push('lc:' + String(ev));
+  return origLC.call(this, ev);
+};
+globalThis.__setFastPaths(globalThis.__fastFlag);
+const { Writable, Readable, PassThrough } = require('node:stream');
+const w = new Writable({ write(_c, _e, cb) { cb(); } });
+w.end(chunkA);
+const pt = new PassThrough();
+const r = new Readable({ read() {} });
+r.on('data', () => {});
+setImmediate(() => {
+  EE.prototype.emit = origEmit;
+  EE.prototype.on = origOn;
+  EE.prototype.listenerCount = origLC;
+  console.log('ee-pre:' + seen.join(','));
+});
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(ee_pre, fast);
+            assert_eq!(st, 0, "ee_pre fast={fast} failed: {out}");
+            let s = out.trim();
+            for expected in [
+                "emit:prefinish",
+                "on:prefinish",
+                "on:data",
+                "lc:readable",
+                "emit:finish",
+                "emit:close",
+            ] {
+                assert!(
+                    s.contains(expected),
+                    "ee_pre fast={fast} missing {expected}: {s}"
+                );
+            }
+        }
+
+        // 6. Throwing `prefinish` listener on PassThrough, `ReadableState.prototype.readable = false`
+        //    in Duplex `finish` listener, masked `Stream.call`, and self-replacing `kCallback`
+        //    getter match Node 24.22.1 with fast paths both on and off.
+        let teardown = r#"
+require('node:events');
+const { Buffer } = require('node:buffer');
+const chunkHi = Buffer.from('hi');
+const chunkX = Buffer.from('x');
+const chunkAb = Buffer.from('ab');
+globalThis.__setFastPaths(globalThis.__fastFlag);
+const Stream = require('node:stream');
+const { PassThrough, Duplex, Readable, Transform } = Stream;
+const p1 = [];
+const pt = new PassThrough();
+pt.on('prefinish', () => { p1.push('prefinish'); throw new Error('boom'); });
+pt.on('error', (e) => p1.push('err:' + e.message));
+pt.on('close', () => p1.push('close'));
+pt.end(chunkHi, (e) => p1.push('endcb:' + (e && e.message)));
+p1.push('end-returned');
+
+const p2 = [];
+const d = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
+d.on('finish', () => { p2.push('finish'); Readable.ReadableState.prototype.readable = false; });
+d.on('close', () => { p2.push('close'); delete Readable.ReadableState.prototype.readable; });
+d.end(chunkX);
+
+const origSCall = Stream.call;
+let maskedHits = 0;
+Transform.call = Function.prototype.call;
+Stream.call = function (...a) { maskedHits++; return origSCall.apply(this, a); };
+new PassThrough();
+delete Transform.call;
+Stream.call = origSCall;
+
+const t = new Transform({
+  readableHighWaterMark: 1,
+  transform(c, _e, cb) { this.push(c); cb(); },
+});
+const kCb = Object.getOwnPropertySymbols(t).find((s) => String(s).includes('kCallback'));
+let cbDone = false;
+t.write(chunkAb, () => { cbDone = true; });
+const realCb = t[kCb];
+let getterRuns = 0;
+Object.defineProperty(t, kCb, {
+  configurable: true,
+  get() {
+    getterRuns++;
+    Object.defineProperty(this, kCb, { value: realCb, writable: true, enumerable: false, configurable: true });
+    return () => {};
+  },
+});
+t.read();
+
+const origTFinal = Transform.prototype._final;
+const origTFinalCall = origTFinal.call;
+const tfOut = [];
+origTFinal.call = function (self, ...a) {
+  self.push(chunkX);
+  return origTFinalCall.call(this, self, ...a);
+};
+const tfc = new Transform({
+  transform(c, _e, cb) { cb(null, c); },
+  flush(cb) { cb(null, chunkAb); },
+  final(cb) { setImmediate(cb); },
+});
+tfc.on('data', (c) => tfOut.push(c.toString()));
+tfc.end(chunkHi);
+tfc.on('end', () => { delete origTFinal.call; });
+
+setTimeout(() => console.log(
+  p1.join(',') + '|' + p2.join(',') + '|masked=' + maskedHits + '|kcb=' + getterRuns + ':' + cbDone + '|tfc=' + tfOut.join(',')
+), 40);
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(teardown, fast);
+            assert_eq!(st, 0, "teardown fast={fast} failed: {out}");
+            assert_eq!(
+                out.trim(),
+                "prefinish,end-returned,err:boom,close,endcb:boom|finish,close|masked=2|kcb=1:true|tfc=hi,x,ab"
+            );
+        }
     }
 }

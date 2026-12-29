@@ -6,8 +6,8 @@
 use ep9_vm::{Args, Cx, JsResult, Local, WellKnownSymbol};
 
 use super::data::{
-    SITE_DESTROY, SITE_READABLE_STATE, SITE_WRITABLE_STATE, StreamData, StreamItem, call_method,
-    invoke_key, new_abort_error, read_key, read_name, read_site_cold, stream_old_members,
+    StreamData, StreamItem, call_method, closure_state, empty_object, invoke_key, new_abort_error,
+    read_destroy, read_key, read_name, read_rstate, read_wstate, slot, stream_old_members,
     throw_arg_type, truthy_key, truthy_name,
 };
 use super::eos;
@@ -32,28 +32,6 @@ fn opt_read_key<'s>(
         return Ok(Local::undefined());
     }
     read_key(cx, d, obj, item)
-}
-
-#[inline(never)]
-fn read_wstate<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, obj: Local<'s>) -> JsResult<Local<'s>> {
-    read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        obj,
-        StreamItem::KeyWritableState,
-    )
-}
-
-#[inline(never)]
-fn read_rstate<'s>(cx: &mut Cx<'s>, d: StreamData<'s>, obj: Local<'s>) -> JsResult<Local<'s>> {
-    read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        obj,
-        StreamItem::KeyReadableState,
-    )
 }
 
 /// `isReadableNodeStream(obj, strict = false)` (utils.js).
@@ -676,14 +654,8 @@ pub(super) fn add_abort_signal_no_validate<'s>(
         )?;
         let dispose_sym = cx.well_known_symbol(WellKnownSymbol::DISPOSE);
         let dispose_fn = cx.get_v(disposable, dispose_sym)?;
-        eos::eos_call(
-            cx,
-            d,
-            stream,
-            d.item(cx, StreamItem::KEmptyObject),
-            dispose_fn,
-            false,
-        )?;
+        let empty = empty_object(cx, d)?;
+        eos::eos_call(cx, d, stream, empty, dispose_fn, false)?;
     }
     Ok(stream)
 }
@@ -694,17 +666,16 @@ fn on_abort_cb<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(state) = cx.closure_data(args.callee()).as_array() else {
+    let Some((state, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, cx.dense_element(state, 0).unwrap_or(Local::undefined()))?;
-    let signal = cx.dense_element(state, 1).unwrap_or(Local::undefined());
-    let stream = cx.dense_element(state, 2).unwrap_or(Local::undefined());
-    let is_node = cx.dense_element(state, 3).and_then(|v| v.as_bool()) == Some(true);
+    let signal = slot(cx, state, 1);
+    let stream = slot(cx, state, 2);
+    let is_node = slot(cx, state, 3).as_bool() == Some(true);
     let reason = read_name(cx, signal, "reason")?;
     let err = new_abort_error(cx, d, Some(reason))?;
     if is_node {
-        let f = read_site_cold(cx, d, &SITE_DESTROY, stream, StreamItem::KeyDestroy)?;
+        let f = read_destroy(cx, d, stream)?;
         call_method(cx, f, stream, "stream.destroy", &[err])?;
     } else {
         invoke_key(

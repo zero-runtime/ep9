@@ -54,33 +54,32 @@ pub(super) const WF_AFTER_TICK_VAL: usize = 10;
 pub(super) struct WState<'s> {
     pub(super) obj: Local<'s>,
     fields: Option<Fields<'s>>,
-    warm: bool,
 }
 
 impl<'s> WState<'s> {
     #[inline]
     pub(super) fn open(cx: &Cx<'s>, d: StreamData<'s>, obj: Local<'s>) -> WState<'s> {
-        if let Some(warm_like) = d.item(cx, StreamItem::WStateWarmLike).as_object()
-            && let Some(fields) = cx.fields_like(obj, warm_like)
-        {
-            return WState {
-                obj,
-                fields: Some(fields),
-                warm: true,
-            };
-        }
-        let like = d.item(cx, StreamItem::WStateLike).as_object();
-        let fields = like.and_then(|l| cx.fields_like(obj, l));
-        WState {
-            obj,
-            fields,
-            warm: false,
-        }
+        // `fields_like` matches `WStateLike` (9 in-object fields) AND any transitioned shape that
+        // begins with `WStateLike` (including after `[kWriteCbValue]` and `[kAfterWriteTickInfoValue]`
+        // are added out-of-line).
+        let fields = d
+            .item(cx, StreamItem::WStateLike)
+            .as_object()
+            .and_then(|l| cx.fields_like(obj, l));
+        WState { obj, fields }
     }
 
     #[inline(always)]
     pub(super) fn is_fast(self) -> bool {
         self.fields.is_some()
+    }
+
+    /// Returns `Some(bits)` ONLY when `obj` has the exact shape AND prototype of `WStateLike`
+    /// (no own shadowing properties, unmodified `WritableState.prototype`).
+    #[inline]
+    pub(super) fn exact_bits(cx: &Cx<'s>, d: StreamData<'s>, obj: Local<'s>) -> Option<u32> {
+        let l = d.item(cx, StreamItem::WStateLike).as_object()?;
+        cx.field_of(obj, l, WF_STATE)?.as_int32().map(|n| n as u32)
     }
 
     #[inline(always)]
@@ -91,11 +90,16 @@ impl<'s> WState<'s> {
         slot: usize,
         key: StreamItem,
     ) -> JsResult<Local<'s>> {
-        if let Some(f) = &self.fields
-            && (slot < WF_WRITECB_VAL || self.warm)
-            && let Some(v) = cx.field(f, slot)
-        {
-            return Ok(v);
+        if let Some(f) = &self.fields {
+            if slot < WF_WRITECB_VAL {
+                if let Some(v) = cx.field(f, slot) {
+                    return Ok(v);
+                }
+            } else if let Ok(k) = d.key_here(cx, key)
+                && let Some(v) = cx.own_prop(self.obj, k)
+            {
+                return Ok(v);
+            }
         }
         read_key(cx, d, self.obj, key)
     }
@@ -109,8 +113,8 @@ impl<'s> WState<'s> {
         key: StreamItem,
         v: Local<'s>,
     ) -> JsResult<()> {
-        if let Some(f) = &self.fields
-            && (slot < WF_WRITECB_VAL || self.warm)
+        if slot < WF_WRITECB_VAL
+            && let Some(f) = &self.fields
             && cx.set_field(f, slot, v)
         {
             return Ok(());
@@ -426,9 +430,10 @@ fn set_bit<'s, const BIT: u32>(
     set_bit_body(cx, this, args, BIT)
 }
 
-/// Defines a non-enumerable, non-configurable getter+setter accessor (`name`) on `proto` using
-/// `parts_get` (where `name` is a getter with `.name === "get"`) and `parts_set` (where `name` is
-/// a method with `.name === "set"`).
+/// Attaches a non-enumerable, non-configurable accessor (`{ get, set }`) onto `proto` using
+/// getter from `parts_get` and setter from `parts_set`, interning `name` once.
+#[cold]
+#[inline(never)]
 pub(super) fn attach_accessor<'s>(
     cx: &mut Cx<'s>,
     proto: Local<'s, JsObject>,
@@ -436,8 +441,9 @@ pub(super) fn attach_accessor<'s>(
     parts_set: Local<'s, JsObject>,
     name: &'static str,
 ) -> JsResult<()> {
-    let get = cx.get_own_property(parts_get, name)?.and_then(|d| d.get);
-    let set = Some(cx.get(parts_set, name)?);
+    let key = cx.key(name);
+    let get = cx.get_own_property(parts_get, key)?.and_then(|d| d.get);
+    let set = Some(cx.get(parts_set, key)?);
     let desc = PropertyDescriptor {
         value: None,
         get,
@@ -446,7 +452,57 @@ pub(super) fn attach_accessor<'s>(
         enumerable: Some(false),
         configurable: Some(false),
     };
-    cx.define_property_or_throw(proto, name, desc)
+    cx.define_property_or_throw(proto, key, desc)
+}
+
+/// Attaches a `short_getter` (from `parts_get`) paired with a direct `"set"` closure onto `proto`.
+#[cold]
+#[inline(never)]
+pub(super) fn attach_short_accessor<'s>(
+    cx: &mut Cx<'s>,
+    proto: Local<'s, JsObject>,
+    parts_get: Local<'s, JsObject>,
+    d: StreamData<'s>,
+    name: &'static str,
+    set_fn: HostFn,
+) -> JsResult<()> {
+    let key = cx.key(name);
+    let get = cx.get_own_property(parts_get, key)?.and_then(|d| d.get);
+    let set: Local<'s> = cx.new_builtin_closure(set_fn, "set", 1, d.array()).into();
+    let desc = PropertyDescriptor {
+        value: None,
+        get,
+        set: Some(set),
+        writable: None,
+        enumerable: Some(false),
+        configurable: Some(false),
+    };
+    cx.define_property_or_throw(proto, key, desc)
+}
+
+/// Attaches a plain `{ get, set }` accessor built from direct `"get"`/`"set"` closures onto `proto`.
+#[cold]
+#[inline(never)]
+pub(super) fn attach_closure_accessor<'s>(
+    cx: &mut Cx<'s>,
+    proto: Local<'s, JsObject>,
+    d: StreamData<'s>,
+    name: &'static str,
+    get_fn: HostFn,
+    set_fn: HostFn,
+) -> JsResult<()> {
+    let key = cx.key(name);
+    let get: Local<'s> = cx.new_builtin_closure(get_fn, "get", 0, d.array()).into();
+    let set: Local<'s> = cx.new_builtin_closure(set_fn, "set", 1, d.array()).into();
+    let desc = PropertyDescriptor {
+        value: None,
+        get: Some(get),
+        set: Some(set),
+        writable: None,
+        enumerable: Some(false),
+        configurable: Some(false),
+    };
+    cx.define_property_or_throw(proto, key, desc)
 }
 
 // ---- shared complex state accessors (errored, defaultEncoding, value slots, tri-bits) ----------
@@ -625,35 +681,6 @@ fn set_r_default_enc<'s>(
 
 // ---- WritableState -----------------------------------------------------------------------------
 
-const W_ACCESSORS: &[&str] = &[
-    "objectMode",
-    "finalCalled",
-    "needDrain",
-    "ending",
-    "ended",
-    "finished",
-    "destroyed",
-    "decodeStrings",
-    "writing",
-    "sync",
-    "bufferProcessing",
-    "constructed",
-    "prefinished",
-    "errorEmitted",
-    "emitClose",
-    "autoDestroy",
-    "closed",
-    "closeEmitted",
-    "allBuffers",
-    "allNoop",
-    "errored",
-    "writable",
-    "defaultEncoding",
-    "writecb",
-    "afterWriteTickInfo",
-    "buffered",
-];
-
 #[cold]
 fn wstate_class(t: &mut HostTable) {
     t.file(FILE_WRITABLE);
@@ -723,49 +750,6 @@ fn wstate_getters(t: &mut HostTable) {
     t.getter("allNoop", get_bit::<W_ALL_NOOP>)
         .named("get")
         .short_getter::<StateBit<W_ALL_NOOP>>();
-    t.getter("errored", get_errored).named("get");
-    t.getter("writable", get_w_writable).named("get");
-    t.getter("defaultEncoding", get_w_default_enc).named("get");
-    t.getter("writecb", get_w_writecb).named("get");
-    t.getter("afterWriteTickInfo", get_w_after_tick)
-        .named("get");
-    t.getter("buffered", get_w_buffered).named("get");
-}
-
-#[cold]
-fn wstate_setters(t: &mut HostTable) {
-    t.file(FILE_WRITABLE);
-    let pairs: [(&str, HostFn); 26] = [
-        ("objectMode", set_bit::<K_OBJECT_MODE>),
-        ("finalCalled", set_bit::<W_FINAL_CALLED>),
-        ("needDrain", set_bit::<W_NEED_DRAIN>),
-        ("ending", set_bit::<W_ENDING>),
-        ("ended", set_bit::<W_ENDED>),
-        ("finished", set_bit::<W_FINISHED>),
-        ("destroyed", set_bit::<K_DESTROYED>),
-        ("decodeStrings", set_bit::<W_DECODE_STRINGS>),
-        ("writing", set_bit::<W_WRITING>),
-        ("sync", set_bit::<W_SYNC>),
-        ("bufferProcessing", set_bit::<W_BUFFER_PROCESSING>),
-        ("constructed", set_bit::<K_CONSTRUCTED>),
-        ("prefinished", set_bit::<W_PREFINISHED>),
-        ("errorEmitted", set_bit::<K_ERROR_EMITTED>),
-        ("emitClose", set_bit::<K_EMIT_CLOSE>),
-        ("autoDestroy", set_bit::<K_AUTO_DESTROY>),
-        ("closed", set_bit::<K_CLOSED>),
-        ("closeEmitted", set_bit::<K_CLOSE_EMITTED>),
-        ("allBuffers", set_bit::<W_ALL_BUFFERS>),
-        ("allNoop", set_bit::<W_ALL_NOOP>),
-        ("errored", set_errored),
-        ("writable", set_w_writable),
-        ("defaultEncoding", set_w_default_enc),
-        ("writecb", set_w_writecb),
-        ("afterWriteTickInfo", set_w_after_tick),
-        ("buffered", set_w_buffered),
-    ];
-    for (name, f) in pairs {
-        t.method(name, 1, f).named("set");
-    }
 }
 
 #[cold]
@@ -787,7 +771,8 @@ fn wstate_tail(t: &mut HostTable) {
     .constructs();
 }
 
-/// Builds `WritableState` and its model templates, storing them in `d`.
+/// Builds `WritableState` and stores its class and prototype in `d`.
+/// The model template (`WStateLike`) is built lazily on first state creation.
 #[cold]
 pub(super) fn make_writable_state<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<()> {
     let class = cx.new_host_class(wstate_class, d.value(), None)?;
@@ -796,17 +781,70 @@ pub(super) fn make_writable_state<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsR
         return Err(cx.throw_type_error("ep9_rt: WritableState has no prototype"));
     };
     let parts_get = cx.new_object();
-    let parts_set = cx.new_object();
     cx.define_host_members(parts_get, wstate_getters, d.value())?;
-    cx.define_host_members(parts_set, wstate_setters, d.value())?;
-    for &name in W_ACCESSORS {
-        attach_accessor(cx, proto_obj, parts_get, parts_set, name)?;
+    let short_pairs: [(&str, HostFn); 20] = [
+        ("objectMode", set_bit::<K_OBJECT_MODE>),
+        ("finalCalled", set_bit::<W_FINAL_CALLED>),
+        ("needDrain", set_bit::<W_NEED_DRAIN>),
+        ("ending", set_bit::<W_ENDING>),
+        ("ended", set_bit::<W_ENDED>),
+        ("finished", set_bit::<W_FINISHED>),
+        ("destroyed", set_bit::<K_DESTROYED>),
+        ("decodeStrings", set_bit::<W_DECODE_STRINGS>),
+        ("writing", set_bit::<W_WRITING>),
+        ("sync", set_bit::<W_SYNC>),
+        ("bufferProcessing", set_bit::<W_BUFFER_PROCESSING>),
+        ("constructed", set_bit::<K_CONSTRUCTED>),
+        ("prefinished", set_bit::<W_PREFINISHED>),
+        ("errorEmitted", set_bit::<K_ERROR_EMITTED>),
+        ("emitClose", set_bit::<K_EMIT_CLOSE>),
+        ("autoDestroy", set_bit::<K_AUTO_DESTROY>),
+        ("closed", set_bit::<K_CLOSED>),
+        ("closeEmitted", set_bit::<K_CLOSE_EMITTED>),
+        ("allBuffers", set_bit::<W_ALL_BUFFERS>),
+        ("allNoop", set_bit::<W_ALL_NOOP>),
+    ];
+    for (name, set_fn) in short_pairs {
+        attach_short_accessor(cx, proto_obj, parts_get, d, name, set_fn)?;
+    }
+    let rest_pairs: [(&str, HostFn, HostFn); 6] = [
+        ("errored", get_errored, set_errored),
+        ("writable", get_w_writable, set_w_writable),
+        ("defaultEncoding", get_w_default_enc, set_w_default_enc),
+        ("writecb", get_w_writecb, set_w_writecb),
+        ("afterWriteTickInfo", get_w_after_tick, set_w_after_tick),
+        ("buffered", get_w_buffered, set_w_buffered),
+    ];
+    for (name, get_fn, set_fn) in rest_pairs {
+        attach_closure_accessor(cx, proto_obj, d, name, get_fn, set_fn)?;
     }
     cx.define_host_members(proto_obj, wstate_tail, d.value())?;
-    d.put(cx, StreamItem::WritableStateClass, class)?;
+    d.put(cx, StreamItem::WritableStateClass, class.into())?;
     d.put(cx, StreamItem::WritableStateProto, proto)?;
+    Ok(())
+}
 
-    // Model templates for fast creation and O(1) field access.
+/// Lazily builds `WStateLike` on first `WritableState` / `Duplex` creation.
+#[inline]
+pub(super) fn ensure_wstate_like<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    if let Some(like) = d.item(cx, StreamItem::WStateLike).as_object() {
+        return Ok(Some(like));
+    }
+    init_wstate_likes(cx, d)
+}
+
+#[cold]
+#[inline(never)]
+fn init_wstate_likes<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    let Some(proto_obj) = d.item(cx, StreamItem::WritableStateProto).as_object() else {
+        return Ok(None);
+    };
     let zero = Local::int32(0);
     let null = Local::null();
     let undef = Local::undefined();
@@ -822,24 +860,8 @@ pub(super) fn make_writable_state<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsR
         (d.key(cx, StreamItem::KeyPendingcb)?, zero),
     ];
     let like = cx.new_template(proto_obj, &fields9);
-    d.put(cx, StreamItem::WStateLike, like)?;
-
-    let fields11 = [
-        fields9[0],
-        fields9[1],
-        fields9[2],
-        fields9[3],
-        fields9[4],
-        fields9[5],
-        fields9[6],
-        fields9[7],
-        fields9[8],
-        (d.key(cx, StreamItem::KWriteCbVal)?, null),
-        (d.key(cx, StreamItem::KAfterWriteTickInfoVal)?, null),
-    ];
-    let warm = cx.new_template(proto_obj, &fields11);
-    d.put(cx, StreamItem::WStateWarmLike, warm)?;
-    Ok(())
+    d.put(cx, StreamItem::WStateLike, like.into())?;
+    Ok(Some(like))
 }
 
 fn get_w_writable<'s>(
@@ -1153,7 +1175,7 @@ pub(super) fn create_writable_state<'s>(
     // consulted option read cannot run JS (so no getter, mutation, or throw can observe order).
     if is_plain_ctor
         && proto.is_same_bits(&expected_proto)
-        && let Some(like) = d.item(cx, StreamItem::WStateLike).as_object()
+        && let Some(like) = ensure_wstate_like(cx, d)?
         && is_template_free(cx, d, StreamItem::WStateFreeEpoch, like)
         && let Some((bits, hwm)) = try_fast_wstate_opts(cx, d, options, is_duplex)?
     {
@@ -1287,33 +1309,6 @@ fn init_wstate_steps<'s>(
 
 // ---- ReadableState -----------------------------------------------------------------------------
 
-const R_ACCESSORS: &[&str] = &[
-    "objectMode",
-    "ended",
-    "endEmitted",
-    "reading",
-    "constructed",
-    "sync",
-    "needReadable",
-    "emittedReadable",
-    "readableListening",
-    "resumeScheduled",
-    "errorEmitted",
-    "emitClose",
-    "autoDestroy",
-    "destroyed",
-    "closed",
-    "closeEmitted",
-    "multiAwaitDrain",
-    "readingMore",
-    "dataEmitted",
-    "errored",
-    "defaultEncoding",
-    "decoder",
-    "encoding",
-    "flowing",
-];
-
 #[cold]
 fn rstate_class(t: &mut HostTable) {
     t.file(FILE_READABLE);
@@ -1380,49 +1375,9 @@ fn rstate_getters(t: &mut HostTable) {
     t.getter("dataEmitted", get_bit::<R_DATA_EMITTED>)
         .named("get")
         .short_getter::<StateBit<R_DATA_EMITTED>>();
-    t.getter("errored", get_errored).named("get");
-    t.getter("defaultEncoding", get_r_default_enc).named("get");
-    t.getter("decoder", get_r_decoder).named("get");
-    t.getter("encoding", get_r_encoding).named("get");
-    t.getter("flowing", get_r_flowing).named("get");
     t.getter("paused", get_bit::<R_PAUSED>)
         .named("get")
         .short_getter::<StateBit<R_PAUSED>>();
-}
-
-#[cold]
-fn rstate_setters(t: &mut HostTable) {
-    t.file(FILE_READABLE);
-    let pairs: [(&str, HostFn); 25] = [
-        ("objectMode", set_bit::<K_OBJECT_MODE>),
-        ("ended", set_bit::<R_ENDED>),
-        ("endEmitted", set_bit::<R_END_EMITTED>),
-        ("reading", set_bit::<R_READING>),
-        ("constructed", set_bit::<K_CONSTRUCTED>),
-        ("sync", set_bit::<R_SYNC>),
-        ("needReadable", set_bit::<R_NEED_READABLE>),
-        ("emittedReadable", set_bit::<R_EMITTED_READABLE>),
-        ("readableListening", set_bit::<R_READABLE_LISTENING>),
-        ("resumeScheduled", set_bit::<R_RESUME_SCHEDULED>),
-        ("errorEmitted", set_bit::<K_ERROR_EMITTED>),
-        ("emitClose", set_bit::<K_EMIT_CLOSE>),
-        ("autoDestroy", set_bit::<K_AUTO_DESTROY>),
-        ("destroyed", set_bit::<K_DESTROYED>),
-        ("closed", set_bit::<K_CLOSED>),
-        ("closeEmitted", set_bit::<K_CLOSE_EMITTED>),
-        ("multiAwaitDrain", set_bit::<R_MULTI_AWAIT_DRAIN>),
-        ("readingMore", set_bit::<R_READING_MORE>),
-        ("dataEmitted", set_bit::<R_DATA_EMITTED>),
-        ("errored", set_errored),
-        ("defaultEncoding", set_r_default_enc),
-        ("decoder", set_r_decoder),
-        ("encoding", set_r_encoding),
-        ("flowing", set_r_flowing),
-        ("paused", set_r_paused),
-    ];
-    for (name, f) in pairs {
-        t.method(name, 1, f).named("set");
-    }
 }
 
 #[cold]
@@ -1446,7 +1401,8 @@ fn rstate_tail(t: &mut HostTable) {
     .constructs();
 }
 
-/// Builds `ReadableState` and its model template, storing them in `d`.
+/// Builds `ReadableState` and stores its class and prototype in `d`.
+/// Its model template (`RStateLike`) is built lazily on first state creation.
 #[cold]
 pub(super) fn make_readable_state<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<()> {
     let class = cx.new_host_class(rstate_class, d.value(), None)?;
@@ -1455,18 +1411,70 @@ pub(super) fn make_readable_state<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsR
         return Err(cx.throw_type_error("ep9_rt: ReadableState has no prototype"));
     };
     let parts_get = cx.new_object();
-    let parts_set = cx.new_object();
     cx.define_host_members(parts_get, rstate_getters, d.value())?;
-    cx.define_host_members(parts_set, rstate_setters, d.value())?;
-    for &name in R_ACCESSORS {
-        attach_accessor(cx, proto_obj, parts_get, parts_set, name)?;
+    let short_pairs: [(&str, HostFn); 19] = [
+        ("objectMode", set_bit::<K_OBJECT_MODE>),
+        ("ended", set_bit::<R_ENDED>),
+        ("endEmitted", set_bit::<R_END_EMITTED>),
+        ("reading", set_bit::<R_READING>),
+        ("constructed", set_bit::<K_CONSTRUCTED>),
+        ("sync", set_bit::<R_SYNC>),
+        ("needReadable", set_bit::<R_NEED_READABLE>),
+        ("emittedReadable", set_bit::<R_EMITTED_READABLE>),
+        ("readableListening", set_bit::<R_READABLE_LISTENING>),
+        ("resumeScheduled", set_bit::<R_RESUME_SCHEDULED>),
+        ("errorEmitted", set_bit::<K_ERROR_EMITTED>),
+        ("emitClose", set_bit::<K_EMIT_CLOSE>),
+        ("autoDestroy", set_bit::<K_AUTO_DESTROY>),
+        ("destroyed", set_bit::<K_DESTROYED>),
+        ("closed", set_bit::<K_CLOSED>),
+        ("closeEmitted", set_bit::<K_CLOSE_EMITTED>),
+        ("multiAwaitDrain", set_bit::<R_MULTI_AWAIT_DRAIN>),
+        ("readingMore", set_bit::<R_READING_MORE>),
+        ("dataEmitted", set_bit::<R_DATA_EMITTED>),
+    ];
+    for (name, set_fn) in short_pairs {
+        attach_short_accessor(cx, proto_obj, parts_get, d, name, set_fn)?;
+    }
+    let rest_pairs: [(&str, HostFn, HostFn); 5] = [
+        ("errored", get_errored, set_errored),
+        ("defaultEncoding", get_r_default_enc, set_r_default_enc),
+        ("decoder", get_r_decoder, set_r_decoder),
+        ("encoding", get_r_encoding, set_r_encoding),
+        ("flowing", get_r_flowing, set_r_flowing),
+    ];
+    for (name, get_fn, set_fn) in rest_pairs {
+        attach_closure_accessor(cx, proto_obj, d, name, get_fn, set_fn)?;
     }
     cx.define_host_members(proto_obj, rstate_pipes_count, d.value())?;
-    attach_accessor(cx, proto_obj, parts_get, parts_set, "paused")?;
+    attach_short_accessor(cx, proto_obj, parts_get, d, "paused", set_r_paused)?;
     cx.define_host_members(proto_obj, rstate_tail, d.value())?;
-    d.put(cx, StreamItem::ReadableStateClass, class)?;
+    d.put(cx, StreamItem::ReadableStateClass, class.into())?;
     d.put(cx, StreamItem::ReadableStateProto, proto)?;
+    Ok(())
+}
 
+/// Lazily builds `RStateLike` on first `ReadableState` / `Readable` / `Duplex` creation.
+#[inline]
+pub(super) fn ensure_rstate_like<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    if let Some(like) = d.item(cx, StreamItem::RStateLike).as_object() {
+        return Ok(Some(like));
+    }
+    init_rstate_like(cx, d)
+}
+
+#[cold]
+#[inline(never)]
+fn init_rstate_like<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    let Some(proto_obj) = d.item(cx, StreamItem::ReadableStateProto).as_object() else {
+        return Ok(None);
+    };
     let zero = Local::int32(0);
     let null = Local::null();
     let undef = Local::undefined();
@@ -1480,8 +1488,8 @@ pub(super) fn make_readable_state<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsR
         (d.key(cx, StreamItem::KeyAwaitDrainWriters)?, null),
     ];
     let like = cx.new_template(proto_obj, &fields7);
-    d.put(cx, StreamItem::RStateLike, like)?;
-    Ok(())
+    d.put(cx, StreamItem::RStateLike, like.into())?;
+    Ok(Some(like))
 }
 
 fn get_r_decoder<'s>(
@@ -1685,7 +1693,7 @@ pub(super) fn create_readable_state<'s>(
     let expected = d.item(cx, StreamItem::ReadableStateProto);
     if target.value().is_same_bits(&rs_class)
         && proto.is_same_bits(&expected)
-        && let Some(like) = d.item(cx, StreamItem::RStateLike).as_object()
+        && let Some(like) = ensure_rstate_like(cx, d)?
         && is_template_free(cx, d, StreamItem::RStateFreeEpoch, like)
         && let Some((bits, hwm)) = try_fast_rstate_opts(cx, d, options, is_duplex)?
     {
@@ -1836,12 +1844,11 @@ fn set_readable_decoder<'s>(
     Ok(())
 }
 
-// ---- exported static functions & JS-bridge helpers ---------------------------------------------
+// ---- exported static functions -----------------------------------------------------------------
 
 stream_old_members! {
     pub(super) host_get_default_hwm = get_default_hwm_body;
     pub(super) host_set_default_hwm = set_default_hwm_body;
-    pub(super) host_get_high_water_mark = get_high_water_mark_body;
 }
 
 fn get_default_hwm_body<'s>(
@@ -1861,25 +1868,4 @@ fn set_default_hwm_body<'s>(
 ) -> JsResult<Local<'s>> {
     set_default_hwm(cx, d, args.get(0), args.get(1))?;
     Ok(Local::undefined())
-}
-
-fn get_high_water_mark_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    let (state, options, key_val, is_duplex) = (
-        args.get(0),
-        args.get(1),
-        args.get(2),
-        cx.to_boolean(args.get(3)),
-    );
-    let key_str = cx.to_rust_string(key_val)?;
-    let (item, name) = if key_str == "writableHighWaterMark" {
-        (StreamItem::KeyWritableHwm, "writableHighWaterMark")
-    } else {
-        (StreamItem::KeyReadableHwm, "readableHighWaterMark")
-    };
-    get_high_water_mark(cx, d, state, options, item, name, is_duplex)
 }

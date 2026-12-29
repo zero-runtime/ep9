@@ -6,10 +6,11 @@
 //! call into JS (H40 rule 12).
 
 use ep9_vm::{
-    Args, Cx, ErrorKind, IntrinsicId, JsArray, JsKey, JsObject, JsResult, Local, ReadSite, Rest,
-    Throw,
+    Args, Cx, ErrorKind, HostFn, HostMember, HostTable, IntrinsicId, JsArray, JsKey, JsObject,
+    JsResult, Local, PropAttrs, ReadSite, Rest, Throw, WellKnownSymbol,
 };
 
+use crate::keep;
 use crate::node::errors::{self, Code, Text, Word};
 use crate::node::{buffer, event_target, get, process};
 
@@ -130,6 +131,7 @@ pub(super) enum StreamItem {
     KFastFile,
     KDecoderVal,
     KEncodingVal,
+    KCallback,
     KShapeMode,
     KCapture,
 
@@ -245,22 +247,37 @@ pub(super) enum StreamItem {
     KeyCaptureRejections,
     KeyCall,
     KeyApply,
+    KeyWritev,
+    KeyFinal,
+    KeyTransform,
+    KeyFlush,
+    KeyUnderTransform,
+    KeyUnderFlush,
+    KeyNewListener,
+    KeyReadableStateCtor,
+    KeyWritableStateCtor,
+    KeyDecode,
 
     // External modules, classes & intrinsics
     Keep,
     EventEmitter,
+    EeProto,
     AddAbortListener,
+    BufferLoaded,
     BufferCtor,
     FastBuffer,
     Process,
     IsArrayBufferView,
     IsUint8Array,
     Uint8ArrayToBuffer,
+    SymHasInstance,
     FnHasInstance,
     KEmptyObject,
+    TextDecoderCtor,
 
     // Stream classes & functions
     StreamClass,
+    StreamProto,
     WritableClass,
     WritableProto,
     WritableWriteFn,
@@ -270,14 +287,18 @@ pub(super) enum StreamItem {
     ReadableStateProto,
     ReadableClass,
     ReadableProto,
-    ReadableFromImpl,
     CreateAsyncIteratorFn,
     DuplexClass,
     DuplexProto,
     TransformClass,
+    TransformProto,
+    TransformFinalFn,
+    TransformPrefinishFn,
     PassThroughClass,
+    PassThroughProto,
     PipelineFn,
     PromisesObj,
+    MoreRecord,
     FastWritesObj,
     EosFn,
     UndestroyFn,
@@ -307,20 +328,25 @@ pub(super) enum StreamItem {
 
     // Model templates & prototype-epoch caches
     WStateLike,
-    WStateWarmLike,
     WStateFreeEpoch,
     RStateLike,
     RStateFreeEpoch,
     RInstReadLike,
     RInstBareLike,
     RInstFreeEpoch,
+    DInstLike,
+    TInstLike,
+    PTInstLike,
+    DInstFreeEpoch,
     WEventsLike,
     REventsLike,
+    DEventsLike,
     UnpipeInfoLike,
     TickInfoLike,
     FastTickLike,
     BufEntryLike,
     FastFileLike,
+    StreamOptLike,
 
     // Mutable per-realm stream defaults
     DefaultHwmBytes,
@@ -337,8 +363,11 @@ pub(super) const STREAM_ITEMS: usize = StreamItem::NullSlot as usize + 1;
 pub(super) struct StreamData<'s>(Local<'s, JsArray>);
 
 impl<'s> StreamData<'s> {
-    pub(super) fn create(cx: &mut Cx<'s>) -> StreamData<'s> {
-        StreamData(cx.new_record(&[Local::undefined(); STREAM_ITEMS]))
+    pub(super) fn create_from(
+        cx: &mut Cx<'s>,
+        items: &[Local<'s>; STREAM_ITEMS],
+    ) -> StreamData<'s> {
+        StreamData(cx.new_record(items))
     }
 
     #[inline(always)]
@@ -391,26 +420,21 @@ impl<'s> StreamData<'s> {
         }
     }
 
-    pub(super) fn put(
-        self,
-        cx: &mut Cx<'s>,
-        i: StreamItem,
-        v: impl Into<Local<'s>>,
-    ) -> JsResult<()> {
+    #[inline(never)]
+    pub(super) fn put(self, cx: &mut Cx<'s>, i: StreamItem, v: Local<'s>) -> JsResult<()> {
         set_slot(cx, self.0, i as u64, v)
     }
 }
 
 /// Writes `v` into slot `i` of an internal `new_record` `JsArray`, falling back to
 /// `create_data_property_index_or_throw` when `Cx::set_human_fast_paths(false)` is active.
-#[inline]
+#[inline(never)]
 pub(super) fn set_slot<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsArray>,
     i: u64,
-    v: impl Into<Local<'s>>,
+    v: Local<'s>,
 ) -> JsResult<()> {
-    let v = v.into();
     if cx.set_dense_item(list, i, v) {
         return Ok(());
     }
@@ -426,6 +450,98 @@ fn set_slot_slow<'s>(
     v: Local<'s>,
 ) -> JsResult<()> {
     cx.create_data_property_index_or_throw(list, i, v)
+}
+
+/// Reads slot `i` of an internal `new_record` `JsArray`.
+#[inline(never)]
+pub(super) fn slot<'s>(cx: &Cx<'s>, s: Local<'s, JsArray>, i: u64) -> Local<'s> {
+    cx.dense_element(s, i).unwrap_or(Local::undefined())
+}
+
+/// Unpacks `(state_record, StreamData)` from a closure whose slot `0` holds `StreamData`.
+#[inline(never)]
+pub(super) fn closure_state<'s>(
+    cx: &mut Cx<'s>,
+    args: &Args<'s>,
+) -> JsResult<Option<(Local<'s, JsArray>, StreamData<'s>)>> {
+    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+        return Ok(None);
+    };
+    let d = StreamData::from_local(cx, slot(cx, s, 0))?;
+    Ok(Some((s, d)))
+}
+
+/// Builds a template on `proto` from `(StreamItem, Local)` pairs (outlined to keep init small).
+#[cold]
+#[inline(never)]
+pub(super) fn template_of<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    proto: Local<'s, JsObject>,
+    spec: &[(StreamItem, Local<'s>)],
+) -> JsResult<Local<'s, JsObject>> {
+    let fallback = d.key_here(cx, StreamItem::KeyState)?;
+    let mut fields = [(fallback, Local::undefined()); 12];
+    let n = spec.len();
+    for (dst, &(item, val)) in fields.iter_mut().zip(spec) {
+        *dst = (d.key_here(cx, item)?, val);
+    }
+    let slice = fields
+        .get(..n)
+        .ok_or_else(|| cx.throw_type_error("ep9_rt: stream template too wide"))?;
+    Ok(cx.new_template(proto, slice))
+}
+
+/// Defines a constructible enumerable method `name` on `HostTable` (outlined for `.text` size).
+#[inline(never)]
+pub(super) fn old_method<'t>(
+    t: &'t mut HostTable,
+    name: &'static str,
+    length: u32,
+    f: HostFn,
+) -> &'t mut HostMember {
+    t.method(name, length, f).attrs(PropAttrs::ALL).constructs()
+}
+
+/// Defines an anonymous constructible enumerable method (`fn.name === ""`) on `HostTable`.
+#[inline(never)]
+pub(super) fn anon_method<'t>(
+    t: &'t mut HostTable,
+    name: &'static str,
+    length: u32,
+    f: HostFn,
+) -> &'t mut HostMember {
+    t.method(name, length, f)
+        .named("")
+        .attrs(PropAttrs::ALL)
+        .constructs()
+}
+
+/// Exact `{ ...src }` `CopyDataProperties` semantics into `target` (strings and symbols).
+#[inline(never)]
+pub(super) fn copy_data_properties<'s>(
+    cx: &mut Cx<'s>,
+    target: Local<'s, JsObject>,
+    src: Local<'s>,
+) -> JsResult<()> {
+    if src.is_undefined_or_null() {
+        return Ok(());
+    }
+    let from = cx.to_object(src)?;
+    let keys = cx.own_property_keys(from)?;
+    let len = cx.array_length(keys).unwrap_or(0);
+    for i in 0..len {
+        cx.poll_interrupt()?;
+        let k = cx.get_index(keys, i)?;
+        let pk = cx.to_property_key(k)?;
+        if let Some(desc) = cx.get_own_property(from, pk)?
+            && desc.enumerable == Some(true)
+        {
+            let v = cx.read_prop(src, pk)?;
+            cx.create_data_property_or_throw(target, pk, v)?;
+        }
+    }
+    Ok(())
 }
 
 // ---- old-kind constructible host functions -----------------------------------------------------
@@ -507,6 +623,112 @@ pub(super) fn read_site_cold<'s>(
     key_item: StreamItem,
 ) -> JsResult<Local<'s>> {
     read_site_or(cx, d, site, base, key_item)
+}
+
+/// Outlined 3-arg `ReadSite` readers (avoids 5-arg + static-address setup at ~120 call sites).
+#[inline(never)]
+pub(super) fn read_rstate<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(
+        cx,
+        d,
+        &SITE_READABLE_STATE,
+        base,
+        StreamItem::KeyReadableState,
+    )
+}
+
+#[inline(never)]
+pub(super) fn read_wstate<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(
+        cx,
+        d,
+        &SITE_WRITABLE_STATE,
+        base,
+        StreamItem::KeyWritableState,
+    )
+}
+
+#[inline(never)]
+pub(super) fn read_destroy<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(cx, d, &SITE_DESTROY, base, StreamItem::KeyDestroy)
+}
+
+#[inline(never)]
+pub(super) fn read_under_destroy<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(
+        cx,
+        d,
+        &SITE_UNDER_DESTROY,
+        base,
+        StreamItem::KeyUnderDestroy,
+    )
+}
+
+#[inline(never)]
+pub(super) fn read_under_construct<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(
+        cx,
+        d,
+        &SITE_UNDER_CONSTRUCT,
+        base,
+        StreamItem::KeyUnderConstruct,
+    )
+}
+
+#[inline(never)]
+pub(super) fn read_under_final<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(cx, d, &SITE_UNDER_FINAL, base, StreamItem::KeyUnderFinal)
+}
+
+#[inline(never)]
+pub(super) fn read_read<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(cx, d, &SITE_READ, base, StreamItem::KeyRead)
+}
+
+#[inline(never)]
+pub(super) fn read_resume<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(cx, d, &SITE_RESUME, base, StreamItem::KeyResume)
+}
+
+#[inline(never)]
+pub(super) fn read_pause<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    base: Local<'s>,
+) -> JsResult<Local<'s>> {
+    read_site_or(cx, d, &SITE_PAUSE, base, StreamItem::KeyPause)
 }
 
 /// `list.push(item)` via `SITE_ARRAY_PUSH`, invoking any replaced, inherited, or own `push`.
@@ -637,7 +859,10 @@ pub(super) fn not_a_function(cx: &mut Cx<'_>, what: &str) -> Throw {
     cx.throw_type_error(&format!("{what} is not a function"))
 }
 
-/// `stream.emit(event, ...args)` using `SITE_EMIT`.
+/// `stream.emit(event, ...args)` using `SITE_EMIT`, with fast Rust shortcuts for 0-listener
+/// non-`'error'` events and no-op `Transform` `'prefinish'` when `EventEmitter.prototype.emit`
+/// is unmodified.
+/// `stream.emit(...args)` using `SITE_EMIT`, always respecting any `emit` override or wrapper.
 #[inline(never)]
 pub(super) fn emit<'s>(
     cx: &mut Cx<'s>,
@@ -649,7 +874,8 @@ pub(super) fn emit<'s>(
     call_method(cx, f, stream, "stream.emit", args)
 }
 
-/// `process.nextTick(fn, ...args)` using `SITE_NEXT_TICK`.
+/// `process.nextTick(fn, ...args)` using `SITE_NEXT_TICK`, always calling `process.nextTick`
+/// dynamically so pre- and post-import scheduling hooks are respected.
 #[inline(never)]
 pub(super) fn next_tick<'s>(
     cx: &mut Cx<'s>,
@@ -678,6 +904,118 @@ pub(super) fn next_tick<'s>(
     }
     cx.call_built(nt, proc, b)?;
     Ok(())
+}
+
+/// Returns a lazily-created shared `nextTick` closure cached in `d[item]`.
+#[inline]
+pub(super) fn shared_fn<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    item: StreamItem,
+    name: &'static str,
+    len: u32,
+    f: HostFn,
+) -> JsResult<Local<'s>> {
+    let v = d.item(cx, item);
+    if !v.is_undefined() {
+        return Ok(v);
+    }
+    make_shared_fn(cx, d, item, name, len, f)
+}
+
+#[cold]
+#[inline(never)]
+fn make_shared_fn<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    item: StreamItem,
+    name: &'static str,
+    len: u32,
+    f: HostFn,
+) -> JsResult<Local<'s>> {
+    let fun: Local<'s> = cx.new_builtin_closure(f, name, len, d.array()).into();
+    d.put(cx, item, fun)?;
+    Ok(fun)
+}
+
+/// Returns a lazily-created frozen null-prototype empty object (`kEmptyObject`).
+#[inline]
+pub(super) fn empty_object<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
+    let v = d.item(cx, StreamItem::KEmptyObject);
+    if v.is_object() {
+        return Ok(v);
+    }
+    make_empty_object(cx, d)
+}
+
+#[cold]
+#[inline(never)]
+fn make_empty_object<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
+    let empty = cx.new_object_with_proto(Local::null());
+    cx.prevent_extensions(empty)?;
+    d.put(cx, StreamItem::KEmptyObject, empty.into())?;
+    Ok(empty.into())
+}
+
+/// Internal `ep9:buffer` record slot indices (`node/buffer/mod.rs`: `CTOR = 3`, `FAST = 6`),
+/// verified by `stream::tests::stream_respects_pre_import_hooks_and_buffer_record`.
+pub(super) const BUFFER_RECORD_CTOR_SLOT: u64 = 3;
+pub(super) const BUFFER_RECORD_FAST_SLOT: u64 = 6;
+
+/// Lazily loads `node:buffer` and caches the original `Buffer` + `FastBuffer`.
+///
+/// Only called when `node:buffer` was NOT yet loaded at `require('node:stream')` time (if it was
+/// already loaded at import time, `init_stream_data` captured `require('node:buffer').Buffer`
+/// eagerly). Therefore, if user code loads `node:buffer` after `require('node:stream')` and
+/// temporarily mutates `require('node:buffer').Buffer`, we read the pristine `Buffer` and
+/// `FastBuffer` from the internal `ep9:buffer` record rather than the mutated export object.
+#[cold]
+#[inline(never)]
+fn load_buffer<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<(Local<'s>, Local<'s>)> {
+    let k = d.object(cx, StreamItem::Keep)?;
+    let mut resolved: Option<(Local<'s>, Local<'s>)> = None;
+    if keep::mods_get(cx, k, "node:buffer")?.is_some()
+        && let Some(rec) = keep::mods_get(cx, k, buffer::RECORD)?
+        && let Some(rec_obj) = rec.as_object()
+    {
+        let buf_ctor = cx.get_index(rec_obj, BUFFER_RECORD_CTOR_SLOT)?;
+        let fast_buf = cx.get_index(rec_obj, BUFFER_RECORD_FAST_SLOT)?;
+        if buf_ctor.is_callable() && fast_buf.is_callable() {
+            resolved = Some((buf_ctor, fast_buf));
+        }
+    }
+    let (buf_ctor, fast_buf) = match resolved {
+        Some(pair) => pair,
+        None => {
+            let buf_mod = get(cx, k, "node:buffer")?;
+            let buf_ctor = cx.get_v(buf_mod, "Buffer")?;
+            let species = cx.well_known_symbol(WellKnownSymbol::SPECIES);
+            let fast_buf = cx.get_v(buf_ctor, species)?;
+            (buf_ctor, fast_buf)
+        }
+    };
+    d.put(cx, StreamItem::BufferCtor, buf_ctor)?;
+    d.put(cx, StreamItem::FastBuffer, fast_buf)?;
+    d.put(cx, StreamItem::BufferLoaded, Local::boolean(true))?;
+    Ok((buf_ctor, fast_buf))
+}
+
+#[inline]
+pub(super) fn buffer_ctor<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
+    let v = d.item(cx, StreamItem::BufferCtor);
+    if !v.is_undefined() || d.item(cx, StreamItem::BufferLoaded).as_bool() == Some(true) {
+        return Ok(v);
+    }
+    Ok(load_buffer(cx, d)?.0)
+}
+
+#[inline]
+pub(super) fn fast_buffer<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
+    let v = d.item(cx, StreamItem::FastBuffer);
+    if !v.is_undefined() || d.item(cx, StreamItem::BufferLoaded).as_bool() == Some(true) {
+        return Ok(v);
+    }
+    Ok(load_buffer(cx, d)?.1)
 }
 
 /// Reads `state[kState]` as a 32-bit bitmask (ToInt32, as JS bitwise ops do).
@@ -719,11 +1057,7 @@ pub(super) fn set_state_bits<'s>(
     bits: u32,
 ) -> JsResult<()> {
     let v = Local::int32(bits as i32);
-    for item in [
-        StreamItem::WStateWarmLike,
-        StreamItem::WStateLike,
-        StreamItem::RStateLike,
-    ] {
+    for item in [StreamItem::WStateLike, StreamItem::RStateLike] {
         if let Some(like) = d.item(cx, item).as_object()
             && let Some(f) = cx.fields_like(state, like)
             && cx.set_field(&f, 0, v)
@@ -874,7 +1208,7 @@ pub(super) fn buffer_is_encoding<'s>(
     d: StreamData<'s>,
     encoding: Local<'s>,
 ) -> JsResult<bool> {
-    let buf = d.item(cx, StreamItem::BufferCtor);
+    let buf = buffer_ctor(cx, d)?;
     let f = read_site_cold(cx, d, &SITE_IS_ENCODING, buf, StreamItem::KeyIsEncoding)?;
     if buffer::is_native_is_encoding(cx, f) {
         return Ok(buffer::name_enc(cx, encoding)?.is_some());
@@ -891,7 +1225,7 @@ pub(super) fn buffer_from<'s>(
     chunk: Local<'s>,
     encoding: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let buf = d.item(cx, StreamItem::BufferCtor);
+    let buf = buffer_ctor(cx, d)?;
     let f = read_site_cold(cx, d, &SITE_BUFFER_FROM, buf, StreamItem::KeyFrom)?;
     call_method(cx, f, buf, "Buffer.from", &[chunk, encoding])
 }
@@ -904,7 +1238,7 @@ pub(super) fn is_buffer_instance<'s>(
     d: StreamData<'s>,
     chunk: Local<'s>,
 ) -> JsResult<(bool, bool)> {
-    let buf = d.item(cx, StreamItem::BufferCtor);
+    let buf = buffer_ctor(cx, d)?;
     if let Some(known) = cx.known_instance(chunk, buf) {
         return Ok((known, false));
     }
@@ -962,7 +1296,7 @@ pub(super) fn uint8_array_to_buffer_steps<'s>(
     let buf = read_name(cx, chunk, "buffer")?;
     let offset = read_name(cx, chunk, "byteOffset")?;
     let len = read_name(cx, chunk, "byteLength")?;
-    let fast = d.item(cx, StreamItem::FastBuffer);
+    let fast = fast_buffer(cx, d)?;
     Ok(cx.construct(fast, &[buf, offset, len], fast)?.into())
 }
 
@@ -988,6 +1322,22 @@ pub(super) fn make_code_error<'s>(
     }
     let msg = text.finish(cx)?;
     Ok(errors::new_error(cx, code, msg)?.into())
+}
+
+/// Constructs (does not throw) a coded stream error with optional JS value `%s` argument.
+#[cold]
+#[inline(never)]
+pub(super) fn make_code_error_val<'s>(
+    cx: &mut Cx<'s>,
+    code: Code,
+    arg: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if arg.is_undefined() {
+        return make_code_error(cx, code, None);
+    }
+    let s = cx.to_string(arg)?;
+    let word = cx.to_rust_string(s)?;
+    make_code_error(cx, code, Some(&word))
 }
 
 #[cold]
@@ -1135,6 +1485,115 @@ pub(super) fn is_str_eq<'s>(cx: &mut Cx<'s>, v: Local<'s>, text: &str) -> JsResu
     Ok(cx.to_rust_string(s)? == text)
 }
 
+/// Lazily builds and caches one of the plain-Object literal templates in `StreamData`.
+#[cold]
+#[inline(never)]
+pub(super) fn ensure_literal_template<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    template: StreamItem,
+) -> JsResult<Local<'s, JsObject>> {
+    if let Some(like) = d.item(cx, template).as_object() {
+        return Ok(like);
+    }
+    let obj_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    let u = Local::undefined();
+    let null = Local::null();
+    let zero = Local::int32(0);
+    let no = Local::boolean(false);
+    let like = match template {
+        StreamItem::WEventsLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[
+                (StreamItem::KeyClose, u),
+                (StreamItem::KeyError, u),
+                (StreamItem::KeyPrefinish, u),
+                (StreamItem::KeyFinish, u),
+                (StreamItem::KeyDrain, u),
+            ],
+        )?,
+        StreamItem::REventsLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[
+                (StreamItem::KeyClose, u),
+                (StreamItem::KeyError, u),
+                (StreamItem::KeyData, u),
+                (StreamItem::KeyEnd, u),
+                (StreamItem::KeyReadable, u),
+            ],
+        )?,
+        StreamItem::DEventsLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[
+                (StreamItem::KeyClose, u),
+                (StreamItem::KeyError, u),
+                (StreamItem::KeyPrefinish, u),
+                (StreamItem::KeyFinish, u),
+                (StreamItem::KeyDrain, u),
+                (StreamItem::KeyData, u),
+                (StreamItem::KeyEnd, u),
+                (StreamItem::KeyReadable, u),
+            ],
+        )?,
+        StreamItem::UnpipeInfoLike => {
+            template_of(cx, d, obj_proto, &[(StreamItem::KeyHasUnpiped, no)])?
+        }
+        StreamItem::TickInfoLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[
+                (StreamItem::KeyCount, zero),
+                (StreamItem::KeyCb, null),
+                (StreamItem::KeyStream, null),
+                (StreamItem::KeyState, null),
+            ],
+        )?,
+        StreamItem::FastTickLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[
+                (StreamItem::KeyCount, zero),
+                (StreamItem::KeyCb, null),
+                (StreamItem::KeyStream, null),
+                (StreamItem::KeyState, null),
+                (StreamItem::KeyFile, null),
+            ],
+        )?,
+        StreamItem::BufEntryLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[
+                (StreamItem::KeyChunk, null),
+                (StreamItem::KeyEncoding, null),
+                (StreamItem::KeyCallback, null),
+            ],
+        )?,
+        StreamItem::FastFileLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[
+                (StreamItem::KeyOwn, null),
+                (StreamItem::KeyWrite, null),
+                (StreamItem::KeyTick, u),
+            ],
+        )?,
+        StreamItem::StreamOptLike => template_of(cx, d, obj_proto, &[(StreamItem::KeyStream, no)])?,
+        _ => return Err(cx.throw_type_error("ep9_rt: unknown stream literal template")),
+    };
+    d.put(cx, template, like.into())?;
+    Ok(like)
+}
+
 /// Creates a plain object with `new_template` and `new_object_from` for internal literal objects.
 #[inline(always)]
 pub(super) fn make_literal<'s>(
@@ -1143,7 +1602,10 @@ pub(super) fn make_literal<'s>(
     template: StreamItem,
     values: &[Local<'s>],
 ) -> JsResult<Local<'s, JsObject>> {
-    let like = d.object(cx, template)?;
+    let like = match d.item(cx, template).as_object() {
+        Some(l) => l,
+        None => ensure_literal_template(cx, d, template)?,
+    };
     if let Some(o) = cx.new_object_from(like, values) {
         return Ok(o);
     }
@@ -1166,7 +1628,7 @@ fn make_literal_slow<'s>(
     Ok(o)
 }
 
-/// Host function `n.aggregateTwoErrors(inner, outer)` for remaining JS in `lib/stream.js`.
+/// Host function `s.aggregateTwoErrors(inner, outer)` for `lib/stream_more.js`.
 pub(super) fn host_aggregate_two_errors<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -1176,7 +1638,7 @@ pub(super) fn host_aggregate_two_errors<'s>(
     aggregate_two_errors(cx, args.get(0), args.get(1))
 }
 
-/// Host function `n.once(cb)` for remaining JS in `lib/stream.js`.
+/// Host function `s.once(cb)` for `lib/stream_more.js`.
 pub(super) fn host_once<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,

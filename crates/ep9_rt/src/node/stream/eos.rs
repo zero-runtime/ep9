@@ -4,9 +4,9 @@
 use ep9_vm::{Args, Cx, JsArray, JsResult, Local, WellKnownSymbol};
 
 use super::data::{
-    SITE_READABLE_STATE, SITE_WRITABLE_STATE, StreamData, StreamItem, call_method, invoke_key,
-    invoke_name, is_zero, make_code_error, new_abort_error, next_tick, once_wrap, read_key,
-    read_name, read_site_cold, rest_to_array, set_slot, stream_old_members, throw_arg_type,
+    StreamData, StreamItem, call_method, closure_state, empty_object, invoke_key, invoke_name,
+    is_zero, make_code_error, new_abort_error, next_tick, once_wrap, read_key, read_name,
+    read_rstate, read_wstate, rest_to_array, set_slot, slot, stream_old_members, throw_arg_type,
     truthy_key, truthy_name,
 };
 use super::utils::{
@@ -113,13 +113,8 @@ mod st {
 }
 
 #[inline(always)]
-fn slot<'s>(cx: &Cx<'s>, s: Local<'s, JsArray>, i: u64) -> Local<'s> {
-    cx.dense_element(s, i).unwrap_or(Local::undefined())
-}
-
-#[inline(always)]
 fn slot_bool(cx: &Cx<'_>, s: Local<'_, JsArray>, i: u64) -> bool {
-    cx.dense_element(s, i).and_then(|v| v.as_bool()) == Some(true)
+    slot(cx, s, i).as_bool() == Some(true)
 }
 
 #[inline(never)]
@@ -173,9 +168,9 @@ pub(super) fn eos_call<'s>(
 ) -> JsResult<Local<'s>> {
     if two_args {
         callback = options;
-        options = d.item(cx, StreamItem::KEmptyObject);
+        options = empty_object(cx, d)?;
     } else if options.is_undefined_or_null() {
-        options = d.item(cx, StreamItem::KEmptyObject);
+        options = empty_object(cx, d)?;
     } else {
         validate::object(cx, options, "options".into(), 0)?;
     }
@@ -225,20 +220,8 @@ pub(super) fn eos_call<'s>(
     let readable_finished =
         is_readable_finished_opt(cx, d, stream, Local::boolean(false))?.unwrap_or(false);
 
-    let w_state = read_site_cold(
-        cx,
-        d,
-        &SITE_WRITABLE_STATE,
-        stream,
-        StreamItem::KeyWritableState,
-    )?;
-    let r_state = read_site_cold(
-        cx,
-        d,
-        &SITE_READABLE_STATE,
-        stream,
-        StreamItem::KeyReadableState,
-    )?;
+    let w_state = read_wstate(cx, d, stream)?;
+    let r_state = read_rstate(cx, d, stream)?;
 
     let mut immediate_result: Option<Local<'s>> = None;
     let closed_v = is_closed_val(cx, d, stream)?;
@@ -411,10 +394,9 @@ fn eos_immediate_cleanup<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, slot(cx, s, 0))?;
     let nop = d.item(cx, StreamItem::NopFn);
     set_slot(cx, s, 2, nop)?;
     if slot_bool(cx, s, 4) {
@@ -450,10 +432,9 @@ fn eos_on_legacy_finish<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, slot(cx, s, st::DATA))?;
     let stream = slot(cx, s, st::STREAM);
     if !truthy_key(cx, d, stream, StreamItem::KeyWritable)? {
         eos_on_finish_steps(cx, d, s)?;
@@ -467,10 +448,9 @@ fn eos_on_finish<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, slot(cx, s, st::DATA))?;
     eos_on_finish_steps(cx, d, s)?;
     Ok(Local::undefined())
 }
@@ -503,10 +483,9 @@ fn eos_on_end<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, slot(cx, s, st::DATA))?;
     set_slot(cx, s, st::R_FINISHED, Local::boolean(true))?;
     let stream = slot(cx, s, st::STREAM);
     if truthy_key(cx, d, stream, StreamItem::KeyDestroyed)? {
@@ -545,10 +524,9 @@ fn eos_on_close<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, slot(cx, s, st::DATA))?;
     let stream = slot(cx, s, st::STREAM);
     let err = get_eos_on_close_error(
         cx,
@@ -574,10 +552,9 @@ fn eos_on_request<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, slot(cx, s, st::DATA))?;
     let stream = slot(cx, s, st::STREAM);
     let req = read_name(cx, stream, "req")?;
     let on_finish = slot(cx, s, st::ON_FINISH);
@@ -591,10 +568,9 @@ fn eos_cleanup<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, slot(cx, s, st::DATA))?;
     eos_cleanup_steps(cx, d, s)?;
     Ok(Local::undefined())
 }
@@ -636,10 +612,9 @@ fn eos_abort<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
-    let d = StreamData::from_local(cx, slot(cx, s, st::DATA))?;
     let end_cb = slot(cx, s, st::CB);
     eos_cleanup_steps(cx, d, s)?;
     let stream = slot(cx, s, st::STREAM);
@@ -726,11 +701,10 @@ fn eos_web_abort<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
     set_slot(cx, s, 3, Local::boolean(true))?;
-    let d = StreamData::from_local(cx, slot(cx, s, 0))?;
     let stream = slot(cx, s, 1);
     let cb = slot(cx, s, 2);
     let signal = slot(cx, s, 4);
@@ -746,13 +720,12 @@ fn eos_web_resolver<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(s) = cx.closure_data(args.callee()).as_array() else {
+    let Some((s, d)) = closure_state(cx, &args)? else {
         return Ok(Local::undefined());
     };
     if slot_bool(cx, s, 3) {
         return Ok(Local::undefined());
     }
-    let d = StreamData::from_local(cx, slot(cx, s, 0))?;
     let forwarded = rest_to_array(cx, args.rest(0))?;
     let tick_state = cx.new_record(&[s.into(), forwarded.into()]);
     let tick_fn: Local<'s> = cx
