@@ -32,7 +32,10 @@ use ep9_vm::{
 };
 
 use super::colors::should_colorize;
-use super::{set_slot, slot, str_eq, util_record_of, validate_function, validate_string};
+use super::{
+    codes_warned_of, debug_impls_of, debug_noop_of, fn_bind_of, set_slot, slot, str_eq,
+    str_to_upper_of, sym_promisify_args_of, util_record_of, validate_function, validate_string,
+};
 use crate::node::buffer::check::old_kind;
 use crate::node::{console, errors, get, inspect};
 
@@ -207,9 +210,7 @@ fn emit_deprecation_warning<'s>(
         let emit = cx.get_v(process, "emitWarning")?;
         cx.call(emit, process, &[msg, code, deprecated.into()])?;
     } else if !code.is_undefined() {
-        let codes_warned = cx
-            .dense_element(util_rec, slot::CODES_WARNED)
-            .unwrap_or(Local::undefined());
+        let codes_warned = codes_warned_of(cx, util_rec)?;
         if !cx.collection_has(codes_warned, ObjectClass::Set, code)? {
             let kind = cx.new_string("DeprecationWarning")?;
             let emit = cx.get_v(process, "emitWarning")?;
@@ -274,9 +275,7 @@ fn promisify<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<
         return Ok(custom_fn);
     }
 
-    let args_sym = cx
-        .dense_element(util_rec, slot::SYM_PROMISIFY_ARGS)
-        .unwrap_or(Local::undefined());
+    let args_sym = sym_promisify_args_of(cx, util_rec)?;
     let args_key = cx.to_property_key(args_sym)?;
     let arg_names = cx.get(orig_obj, args_key)?;
 
@@ -556,9 +555,7 @@ fn callbackified_call<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> J
         None => {
             // Delegate non-plain targets (proxies, custom length/name getters, odd prototypes) to
             // primordial `Function.prototype.bind` so bind-time getters/traps run before `original`.
-            let fn_bind = cx
-                .dense_element(util_rec, slot::FN_BIND)
-                .unwrap_or(Local::undefined());
+            let fn_bind = fn_bind_of(cx, util_rec)?;
             cx.call(fn_bind, maybe_cb, &[this])?
         }
     };
@@ -811,9 +808,7 @@ fn debuglog_init<'s>(cx: &mut Cx<'s>, state: Local<'s, JsArray>) -> JsResult<(Lo
         .unwrap_or(Local::undefined());
     // Primordial `StringPrototypeToUpperCase(set)`: throws TypeError on null/undefined/Symbol
     // and preserves UTF-16 lone surrogates & Unicode uppercase mappings identically to node.
-    let str_to_upper = cx
-        .dense_element(util_rec, slot::STR_TO_UPPER)
-        .unwrap_or(Local::undefined());
+    let str_to_upper = str_to_upper_of(cx, util_rec)?;
     let upper_val = cx.call(str_to_upper, raw_set, &[])?;
     let Some(upper_js) = upper_val.as_string() else {
         return Err(cx.throw_type_error("ep9_rt: toUpperCase did not return a string"));
@@ -944,10 +939,7 @@ fn debuglog_impl<'s>(
     enabled: bool,
     set_js: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let impls = cx
-        .dense_element(util_rec, slot::DEBUG_IMPLS)
-        .and_then(|v| v.as_object())
-        .ok_or_else(|| cx.throw_type_error("ep9_rt: debugImpls missing"))?;
+    let impls = debug_impls_of(cx, util_rec)?;
     let key = cx.to_property_key(set_js)?;
     let existing = cx.get(impls, key)?;
     if !existing.is_undefined() {
@@ -971,8 +963,7 @@ fn debuglog_impl<'s>(
         let d_data = cx.new_record(&[process, set_js, pid]);
         cx.new_host_class(debug_write_table, d_data, None)?.into()
     } else {
-        cx.dense_element(util_rec, slot::DEBUG_NOOP)
-            .unwrap_or(Local::undefined())
+        debug_noop_of(cx, util_rec)?
     };
     cx.put(impls, key, func)?;
     Ok(func)

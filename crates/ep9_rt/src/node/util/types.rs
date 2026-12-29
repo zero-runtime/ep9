@@ -30,7 +30,6 @@ use ep9_vm::{
     PropertyDescriptor,
 };
 
-use super::attach_prototype_keys;
 use crate::node::inspect;
 
 /// The `util.types` exports object (`node:util/types`).
@@ -39,22 +38,11 @@ pub(crate) fn types_object<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>>
     let is_view = cx.get(ab, "isView")?;
     let data = cx.new_record(&[is_view]);
     let o = cx.new_object();
+    // All 16 constructible JS checks use `.constructs()`, so `ep9_vm`'s lazy `prototype`
+    // (`exotic::is_lazy_prototype`) provides exact own `.prototype` (`w--`) on demand.
     cx.define_host_members(o, types_table, data)?;
-    // The 16 JS-defined checks in node have own `prototype` (`w--`).
-    let k_proto = cx.key("prototype");
-    let k_ctor = cx.key("constructor");
-    for name in JS_CHECK_NAMES.split('\0') {
-        if let Some(f) = cx.get(o, name)?.as_object() {
-            attach_prototype_keys(cx, f, k_proto, k_ctor)?;
-        }
-    }
     Ok(o)
 }
-
-const JS_CHECK_NAMES: &str = "\
-isDataView\0isTypedArray\0isUint8Array\0isUint8ClampedArray\0isUint16Array\0isUint32Array\0\
-isInt8Array\0isInt16Array\0isInt32Array\0isFloat16Array\0isFloat32Array\0isFloat64Array\0\
-isBigInt64Array\0isBigUint64Array\0isKeyObject\0isCryptoKey";
 
 /// Indices of the 42 host checks (excluding `isArrayBufferView`, which is `ArrayBuffer.isView`).
 #[repr(u8)]

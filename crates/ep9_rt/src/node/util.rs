@@ -73,28 +73,32 @@ pub(super) mod slot {
     pub(super) const KEEP: u64 = 0;
     pub(super) const PROCESS: u64 = 1;
     pub(super) const INSPECT: u64 = 2;
-    pub(super) const TYPES: u64 = 3;
-    pub(super) const TEXT_DECODER: u64 = 4;
-    pub(super) const TEXT_ENCODER: u64 = 5;
-    pub(super) const EXTEND: u64 = 6;
-    pub(super) const IS_ARRAY: u64 = 7;
-    pub(super) const SYM_PROMISIFY_CUSTOM: u64 = 8;
-    pub(super) const SYM_PROMISIFY_ARGS: u64 = 9;
-    pub(super) const CODES_WARNED: u64 = 10;
-    pub(super) const DEBUG_IMPLS: u64 = 11;
-    pub(super) const DEBUG_NOOP: u64 = 12;
-    pub(super) const NODE_DEBUG: u64 = 13;
-    pub(super) const DEEP_EQUAL: u64 = 14;
-    pub(super) const STYLE_CACHE: u64 = 15;
-    pub(super) const KEY_VALIDATE_STREAM: u64 = 16;
-    pub(super) const KEY_NO_DEPRECATION: u64 = 17;
-    pub(super) const KEY_LENGTH: u64 = 18;
-    pub(super) const KEY_NAME: u64 = 19;
-    pub(super) const KEY_PROTOTYPE: u64 = 20;
-    pub(super) const KEY_MODIFY_PROTOTYPE: u64 = 21;
-    pub(super) const FN_BIND: u64 = 22;
-    pub(super) const OBJECT_KEYS: u64 = 23;
-    pub(super) const STR_TO_UPPER: u64 = 24;
+    pub(super) const INSPECT_REC: u64 = 3;
+    pub(super) const TYPES: u64 = 4;
+    pub(super) const TEXT_DECODER: u64 = 5;
+    pub(super) const TEXT_ENCODER: u64 = 6;
+    pub(super) const EXTEND: u64 = 7;
+    pub(super) const IS_ARRAY: u64 = 8;
+    pub(super) const SYM_PROMISIFY_CUSTOM: u64 = 9;
+    pub(super) const SYM_PROMISIFY_ARGS: u64 = 10;
+    pub(super) const CODES_WARNED: u64 = 11;
+    pub(super) const DEBUG_IMPLS: u64 = 12;
+    pub(super) const DEBUG_NOOP: u64 = 13;
+    pub(super) const NODE_DEBUG: u64 = 14;
+    pub(super) const DEEP_EQUAL: u64 = 15;
+    pub(super) const STYLE_CACHE: u64 = 16;
+    pub(super) const KEY_VALIDATE_STREAM: u64 = 17;
+    pub(super) const KEY_NO_DEPRECATION: u64 = 18;
+    pub(super) const KEY_LENGTH: u64 = 19;
+    pub(super) const KEY_NAME: u64 = 20;
+    pub(super) const KEY_PROTOTYPE: u64 = 21;
+    pub(super) const KEY_MODIFY_PROTOTYPE: u64 = 22;
+    pub(super) const FN_BIND: u64 = 23;
+    pub(super) const OBJECT_KEYS: u64 = 24;
+    pub(super) const STR_TO_UPPER: u64 = 25;
+    pub(super) const KEY_DEFAULTS: u64 = 26;
+    pub(super) const KEY_COLORS: u64 = 27;
+    pub(super) const KEY_NUM_SEP: u64 = 28;
 }
 
 old_kind! {
@@ -121,27 +125,15 @@ pub(super) fn old<'t>(
 /// Attaches a fresh `{ constructor: func }` prototype (`w--`) to a constructible host function,
 /// matching a JS `function` declaration in node.
 pub(super) fn attach_prototype<'s>(cx: &mut Cx<'s>, func: Local<'s, JsObject>) -> JsResult<()> {
-    let k_proto = cx.key("prototype");
-    let k_ctor = cx.key("constructor");
-    attach_prototype_keys(cx, func, k_proto, k_ctor)
-}
-
-/// [`attach_prototype`] reusing pre-interned `"prototype"` and `"constructor"` keys.
-pub(super) fn attach_prototype_keys<'s>(
-    cx: &mut Cx<'s>,
-    func: Local<'s, JsObject>,
-    k_proto: Local<'s, ep9_vm::JsKey>,
-    k_ctor: Local<'s, ep9_vm::JsKey>,
-) -> JsResult<()> {
     let proto = cx.new_object();
     cx.define_property_or_throw(
         proto,
-        k_ctor,
+        "constructor",
         PropertyDescriptor::data(func.into(), true, false, true),
     )?;
     cx.define_property_or_throw(
         func,
-        k_proto,
+        "prototype",
         PropertyDescriptor::data(proto.into(), true, false, false),
     )
 }
@@ -182,6 +174,10 @@ fn extend_table(t: &mut HostTable) {
 }
 
 /// The exports of `node:util` (all Rust host functions on `HostTable`).
+/// Keeps exact Node 24.22.1 data descriptors on all exports while deferring `codes_warned`,
+/// `debug_impls`, `debug_noop`, `promisify.args`, primordial closures, and `ep9:comparisons`
+/// until first use. `node:process` is resolved here (already cached in normal CJS startup) so
+/// post-require `EventEmitter.prototype.emit` mutations cannot break `callbackify`/`deprecate`.
 pub(crate) fn make_util<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let rec = inspect::record(cx)?;
     let insp = cx.get(rec, "inspect")?;
@@ -195,13 +191,6 @@ pub(crate) fn make_util<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
 
     let sym_custom_name = cx.new_string("nodejs.util.promisify.custom")?;
     let sym_custom = cx.symbol_for(sym_custom_name)?;
-    let sym_args_name = cx.new_string("nodejs.util.promisify.args")?;
-    let sym_args = cx.symbol_for(sym_args_name)?;
-
-    let set_proto = cx.intrinsic(IntrinsicId::SetPrototype);
-    let codes_warned = cx.new_collection(set_proto, ObjectClass::Set);
-    let debug_impls = cx.new_object_with_proto(Local::null());
-    let debug_noop = cx.new_builtin_closure(wrap::debug_noop, "noop", 0, Local::undefined());
 
     let node_debug = initial_node_debug(cx)?;
 
@@ -211,53 +200,24 @@ pub(crate) fn make_util<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
     let k_name = cx.key("name").value();
     let k_prototype = cx.key("prototype").value();
     let k_modify_prototype = cx.key("modifyPrototype").value();
-    let fn_bind = match inspect_glue::builtin_host_fn(IntrinsicId::FunctionPrototype, "bind") {
-        Some((f, len)) => cx
-            .new_builtin_closure(f, "bind", len, Local::undefined())
-            .into(),
-        None => {
-            let fp = cx.intrinsic(IntrinsicId::FunctionPrototype);
-            cx.get(fp, "bind")?
-        }
-    };
-
-    let object_keys = match inspect_glue::builtin_host_fn(IntrinsicId::Object, "keys") {
-        Some((f, len)) => cx
-            .new_builtin_closure(f, "keys", len, Local::undefined())
-            .into(),
-        None => {
-            let obj = cx.intrinsic(IntrinsicId::Object);
-            cx.get(obj, "keys")?
-        }
-    };
-
-    let str_to_upper =
-        match inspect_glue::builtin_host_fn(IntrinsicId::StringPrototype, "toUpperCase") {
-            Some((f, len)) => cx
-                .new_builtin_closure(f, "toUpperCase", len, Local::undefined())
-                .into(),
-            None => {
-                let sp = cx.intrinsic(IntrinsicId::StringPrototype);
-                cx.get(sp, "toUpperCase")?
-            }
-        };
 
     let util_rec = cx.new_record(&[
         k.into(),
         process,
         insp,
+        rec.into(), // INSPECT_REC
         types,
         text_decoder,
         text_encoder,
         Local::undefined(), // EXTEND
         Local::undefined(), // IS_ARRAY
         sym_custom.into(),
-        sym_args.into(),
-        codes_warned.into(),
-        debug_impls.into(),
-        debug_noop.into(),
+        Local::undefined(), // SYM_PROMISIFY_ARGS (lazy)
+        Local::undefined(), // CODES_WARNED (lazy)
+        Local::undefined(), // DEBUG_IMPLS (lazy)
+        Local::undefined(), // DEBUG_NOOP (lazy)
         node_debug,
-        Local::undefined(), // DEEP_EQUAL (lazy)
+        Local::undefined(), // DEEP_EQUAL (lazy Cmp record)
         Local::undefined(), // STYLE_CACHE (lazy)
         k_validate_stream,
         k_no_deprecation,
@@ -265,9 +225,12 @@ pub(crate) fn make_util<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
         k_name,
         k_prototype,
         k_modify_prototype,
-        fn_bind,
-        object_keys,
-        str_to_upper,
+        Local::undefined(), // FN_BIND (lazy)
+        Local::undefined(), // OBJECT_KEYS (lazy)
+        Local::undefined(), // STR_TO_UPPER (lazy)
+        Local::undefined(), // KEY_DEFAULTS (lazy)
+        Local::undefined(), // KEY_COLORS (lazy)
+        Local::undefined(), // KEY_NUM_SEP (lazy)
     ]);
 
     // `util._extend`: deprecated wrapper around `_extend`.
@@ -302,31 +265,14 @@ pub(crate) fn make_util<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
     set_slot(cx, util_rec, slot::IS_ARRAY, dep_is_array)?;
 
     let exports = cx.new_object();
+    // All 11 constructible module exports use `.constructs()`, so `ep9_vm`'s lazy `prototype`
+    // (`exotic::is_lazy_prototype`) provides exact own `.prototype` (`w--`) on demand.
     cx.define_host_members(exports, util_exports, util_rec)?;
 
-    // Attach `.prototype` (`w--`) to the 11 constructible module exports (`debug` === `debuglog`).
-    let k_proto_key = cx.key("prototype");
-    let k_ctor_key = cx.key("constructor");
-    for name in [
-        "callbackify",
-        "debug",
-        "deprecate",
-        "format",
-        "styleText",
-        "formatWithOptions",
-        "inherits",
-        "markPromiseAsHandled",
-        "parseEnv",
-        "promisify",
-        "stripVTControlCharacters",
-    ] {
-        if let Some(f) = cx.get(exports, name)?.as_object() {
-            attach_prototype_keys(cx, f, k_proto_key, k_ctor_key)?;
-        }
-    }
-
-    // `promisify.custom = Symbol.for('nodejs.util.promisify.custom')`.
+    // Materialize `promisify.prototype` before defining `promisify.custom` so own-key order
+    // stays `['length', 'name', 'prototype', 'custom']`, matching Node 24.22.1.
     if let Some(promisify_obj) = cx.get(exports, "promisify")?.as_object() {
+        let _ = cx.get(promisify_obj, "prototype")?;
         cx.create_data_property_or_throw(promisify_obj, "custom", sym_custom)?;
     }
 
@@ -421,9 +367,60 @@ pub(super) fn util_format<'s>(
     util_format_steps(cx, this, args)
 }
 
+fn format_cache<'s>(
+    cx: &mut Cx<'s>,
+    callee: Local<'s, ep9_vm::JsFunction>,
+) -> JsResult<console::FormatCache<'s>> {
+    let Some(util_rec) = cx.closure_data(callee).as_array() else {
+        return Ok(console::FormatCache::none());
+    };
+    let inspect_rec = cx
+        .dense_element(util_rec, slot::INSPECT_REC)
+        .and_then(|v| v.as_object());
+    let k_defaults = cx
+        .dense_element(util_rec, slot::KEY_DEFAULTS)
+        .and_then(|v| cx.as_key(v));
+    let k_colors = cx
+        .dense_element(util_rec, slot::KEY_COLORS)
+        .and_then(|v| cx.as_key(v));
+    let k_num_sep = cx
+        .dense_element(util_rec, slot::KEY_NUM_SEP)
+        .and_then(|v| cx.as_key(v));
+    if let (Some(kd), Some(kc), Some(kn)) = (k_defaults, k_colors, k_num_sep) {
+        return Ok(console::FormatCache::new(
+            inspect_rec,
+            Some(kd),
+            Some(kc),
+            Some(kn),
+        ));
+    }
+    init_format_cache(cx, util_rec, inspect_rec)
+}
+
+#[cold]
+#[inline(never)]
+fn init_format_cache<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+    inspect_rec: Option<Local<'s, JsObject>>,
+) -> JsResult<console::FormatCache<'s>> {
+    let kd = cx.key("defaults");
+    let kc = cx.key("colors");
+    let kn = cx.key("numericSeparator");
+    set_slot(cx, util_rec, slot::KEY_DEFAULTS, kd.value())?;
+    set_slot(cx, util_rec, slot::KEY_COLORS, kc.value())?;
+    set_slot(cx, util_rec, slot::KEY_NUM_SEP, kn.value())?;
+    Ok(console::FormatCache::new(
+        inspect_rec,
+        Some(kd),
+        Some(kc),
+        Some(kn),
+    ))
+}
+
 fn util_format_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
-    let text = console::format_with(cx, None, &args, 0)?;
-    Ok(cx.new_string(&text)?.into())
+    let cache = format_cache(cx, args.callee())?;
+    Ok(console::format_with_js(cx, None, &args, 0, cache)?.into())
 }
 
 /// `util.formatWithOptions(inspectOptions, ...args)`: node's
@@ -442,8 +439,8 @@ fn util_format_with_options_steps<'s>(
             opts,
         ));
     };
-    let text = console::format_with(cx, Some(o), &args, 1)?;
-    Ok(cx.new_string(&text)?.into())
+    let cache = format_cache(cx, args.callee())?;
+    Ok(console::format_with_js(cx, Some(o), &args, 1, cache)?.into())
 }
 
 /// `util.markPromiseAsHandled(promise)`.
@@ -555,9 +552,7 @@ fn extend_inner<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResu
         return Ok(target);
     };
     let util_rec = util_record_of(cx, &args)?;
-    let object_keys = cx
-        .dense_element(util_rec, slot::OBJECT_KEYS)
-        .unwrap_or(Local::undefined());
+    let object_keys = object_keys_of(cx, util_rec)?;
     let keys = cx.call(object_keys, Local::undefined(), &[source])?;
     let mut i = cx.array_length(keys).unwrap_or(0);
     if let Some(arr) = keys.as_array() {
@@ -572,7 +567,8 @@ fn extend_inner<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResu
     Ok(target)
 }
 
-/// `util.isDeepStrictEqual(a, b, skipPrototype)`: loads `ep9:comparisons` lazily on first call.
+/// `util.isDeepStrictEqual(a, b, skipPrototype)`: loads `ep9:comparisons` lazily on first call
+/// and calls `assert::is_deep_strict_equal_direct` directly in Rust without a nested JS frame.
 fn is_deep_strict_equal<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -580,26 +576,34 @@ fn is_deep_strict_equal<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let util_rec = util_record_of(cx, &args)?;
-    let f = match cx.dense_element(util_rec, slot::DEEP_EQUAL) {
-        Some(f) if !f.is_undefined() => f,
-        _ => {
-            let Some(k) = cx
-                .dense_element(util_rec, slot::KEEP)
-                .and_then(|v| v.as_object())
-            else {
-                return Err(cx.throw_type_error("ep9_rt: util keep table missing"));
-            };
-            let comp = get(cx, k, COMPARISONS)?;
-            let f = cx.get_v(comp, "isDeepStrictEqual")?;
-            set_slot(cx, util_rec, slot::DEEP_EQUAL, f)?;
-            f
-        }
+    let cmp_val = match cx.dense_element(util_rec, slot::DEEP_EQUAL) {
+        Some(v) if !v.is_undefined() => v,
+        _ => load_cmp_record(cx, util_rec)?,
     };
-    cx.call(
-        f,
-        Local::undefined(),
-        &[args.get(0), args.get(1), args.get(2)],
-    )
+    let eq = super::assert::is_deep_strict_equal_direct(
+        cx,
+        cmp_val,
+        args.get(0),
+        args.get(1),
+        args.get(2),
+    )?;
+    Ok(Local::boolean(eq))
+}
+
+#[cold]
+#[inline(never)]
+fn load_cmp_record<'s>(cx: &mut Cx<'s>, util_rec: Local<'s, JsArray>) -> JsResult<Local<'s>> {
+    let Some(k) = cx
+        .dense_element(util_rec, slot::KEEP)
+        .and_then(|v| v.as_object())
+    else {
+        return Err(cx.throw_type_error("ep9_rt: util keep table missing"));
+    };
+    let comp = get(cx, k, COMPARISONS)?;
+    let f = cx.get_v(comp, "isDeepStrictEqual")?;
+    let cmp_val = cx.closure_data(f);
+    set_slot(cx, util_rec, slot::DEEP_EQUAL, cmp_val)?;
+    Ok(cmp_val)
 }
 
 /// `util.toUSVString(input)` (`lib/util.js`): `String.prototype.toWellFormed(`${input}`)`.
@@ -652,6 +656,153 @@ pub(super) fn util_record_of<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<L
     cx.closure_data(args.callee())
         .as_array()
         .ok_or_else(|| cx.throw_type_error("ep9_rt: util record missing"))
+}
+
+/// Lazily interns `Symbol.for("nodejs.util.promisify.args")` inside `util_rec`.
+#[inline]
+pub(super) fn sym_promisify_args_of<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+) -> JsResult<Local<'s>> {
+    if let Some(s) = cx.dense_element(util_rec, slot::SYM_PROMISIFY_ARGS)
+        && !s.is_undefined()
+    {
+        return Ok(s);
+    }
+    init_sym_promisify_args(cx, util_rec)
+}
+
+#[cold]
+#[inline(never)]
+fn init_sym_promisify_args<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+) -> JsResult<Local<'s>> {
+    let name = cx.new_string("nodejs.util.promisify.args")?;
+    let sym: Local<'s> = cx.symbol_for(name)?.into();
+    set_slot(cx, util_rec, slot::SYM_PROMISIFY_ARGS, sym)?;
+    Ok(sym)
+}
+
+/// Lazily allocates the `codesWarned` `Set` inside `util_rec`.
+#[cold]
+#[inline(never)]
+pub(super) fn codes_warned_of<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+) -> JsResult<Local<'s>> {
+    if let Some(s) = cx.dense_element(util_rec, slot::CODES_WARNED)
+        && !s.is_undefined()
+    {
+        return Ok(s);
+    }
+    let set_proto = cx.intrinsic(IntrinsicId::SetPrototype);
+    let set: Local<'s> = cx.new_collection(set_proto, ObjectClass::Set).into();
+    set_slot(cx, util_rec, slot::CODES_WARNED, set)?;
+    Ok(set)
+}
+
+/// Lazily allocates the null-prototype `debugImpls` map inside `util_rec`.
+pub(super) fn debug_impls_of<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+) -> JsResult<Local<'s, JsObject>> {
+    if let Some(o) = cx
+        .dense_element(util_rec, slot::DEBUG_IMPLS)
+        .and_then(|v| v.as_object())
+    {
+        return Ok(o);
+    }
+    let o = cx.new_object_with_proto(Local::null());
+    set_slot(cx, util_rec, slot::DEBUG_IMPLS, o.into())?;
+    Ok(o)
+}
+
+/// Lazily allocates the shared `debug_noop` closure inside `util_rec`.
+pub(super) fn debug_noop_of<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+) -> JsResult<Local<'s>> {
+    if let Some(f) = cx.dense_element(util_rec, slot::DEBUG_NOOP)
+        && !f.is_undefined()
+    {
+        return Ok(f);
+    }
+    let f: Local<'s> = cx
+        .new_builtin_closure(wrap::debug_noop, "noop", 0, Local::undefined())
+        .into();
+    set_slot(cx, util_rec, slot::DEBUG_NOOP, f)?;
+    Ok(f)
+}
+
+#[cold]
+#[inline(never)]
+fn lazy_primordial<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+    slot_idx: u64,
+    target: IntrinsicId,
+    name: &'static str,
+) -> JsResult<Local<'s>> {
+    let func = match inspect_glue::builtin_host_fn(target, name) {
+        Some((f, len)) => cx
+            .new_builtin_closure(f, name, len, Local::undefined())
+            .into(),
+        None => {
+            let obj = cx.intrinsic(target);
+            cx.get(obj, name)?
+        }
+    };
+    set_slot(cx, util_rec, slot_idx, func)?;
+    Ok(func)
+}
+
+/// Lazily resolves primordial `Function.prototype.bind` from `ep9_builtins::TABLE`.
+pub(super) fn fn_bind_of<'s>(cx: &mut Cx<'s>, util_rec: Local<'s, JsArray>) -> JsResult<Local<'s>> {
+    if let Some(f) = cx.dense_element(util_rec, slot::FN_BIND)
+        && !f.is_undefined()
+    {
+        return Ok(f);
+    }
+    lazy_primordial(
+        cx,
+        util_rec,
+        slot::FN_BIND,
+        IntrinsicId::FunctionPrototype,
+        "bind",
+    )
+}
+
+/// Lazily resolves primordial `Object.keys` from `ep9_builtins::TABLE`.
+pub(super) fn object_keys_of<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+) -> JsResult<Local<'s>> {
+    if let Some(f) = cx.dense_element(util_rec, slot::OBJECT_KEYS)
+        && !f.is_undefined()
+    {
+        return Ok(f);
+    }
+    lazy_primordial(cx, util_rec, slot::OBJECT_KEYS, IntrinsicId::Object, "keys")
+}
+
+/// Lazily resolves primordial `String.prototype.toUpperCase` from `ep9_builtins::TABLE`.
+pub(super) fn str_to_upper_of<'s>(
+    cx: &mut Cx<'s>,
+    util_rec: Local<'s, JsArray>,
+) -> JsResult<Local<'s>> {
+    if let Some(f) = cx.dense_element(util_rec, slot::STR_TO_UPPER)
+        && !f.is_undefined()
+    {
+        return Ok(f);
+    }
+    lazy_primordial(
+        cx,
+        util_rec,
+        slot::STR_TO_UPPER,
+        IntrinsicId::StringPrototype,
+        "toUpperCase",
+    )
 }
 
 /// Writes `v` into slot `i` of an internal dense record array, falling back to
@@ -856,6 +1007,36 @@ mod tests {
               if (s1 !== '\u001b[31mhi\u001b[39m' || s2 !== s1) throw new Error('styleText failed');
 
               if (!util.isDeepStrictEqual({ x: [1] }, { x: [1] })) throw new Error('deepEq failed');
+              if (!util.isDeepStrictEqual(new Map([['a', 1], ['b', undefined]]), new Map([['a', 1], ['b', undefined]]))) {
+                throw new Error('deepEq Map eq failed');
+              }
+              if (util.isDeepStrictEqual(new Map([['a', 1]]), new Map([['a', 2]]))) {
+                throw new Error('deepEq Map neq failed');
+              }
+              if (!util.isDeepStrictEqual(new Set(['a', 1]), new Set(['a', 1]))) {
+                throw new Error('deepEq Set eq failed');
+              }
+              if (util.isDeepStrictEqual(new Set(['a']), new Set(['b']))) {
+                throw new Error('deepEq Set neq failed');
+              }
+
+              const fmt1 = util.format('%s:%d:%j', 'item', 42, { a: 1, b: 'hi', c: true });
+              if (fmt1 !== 'item:42:{"a":1,"b":"hi","c":true}') throw new Error('fmt1=' + fmt1);
+              const fmt2 = util.format('hello', 'world', 123, -0, NaN, Infinity, true, null, undefined, Symbol('k'), 1000n);
+              if (fmt2 !== 'hello world 123 -0 NaN Infinity true null undefined Symbol(k) 1000n') {
+                throw new Error('fmt2=' + fmt2);
+              }
+              util.inspect.defaultOptions.numericSeparator = true;
+              try {
+                const fmtSep = util.format('%d', 1000);
+                if (fmtSep !== '1_000') throw new Error('fmtSep=' + fmtSep);
+                const fmtNoSep = util.formatWithOptions({ numericSeparator: false }, '%d', 1000);
+                if (fmtNoSep !== '1000') throw new Error('fmtNoSep=' + fmtNoSep);
+              } finally {
+                util.inspect.defaultOptions.numericSeparator = false;
+              }
+              const circ = {}; circ.self = circ;
+              if (util.format('%j', circ) !== '[Circular]') throw new Error('fmt circ failed');
 
               const d1 = globalThis.__colors.getColorDepth({ FORCE_COLOR: '1', NO_COLOR: '1' });
               const d2 = globalThis.__colors.getColorDepth({ FORCE_COLOR: '1', NO_COLOR: '1' });
@@ -931,5 +1112,112 @@ mod tests {
         };
         assert_eq!(rc, 0, "stderr/stdout: {text}");
         assert_eq!(text.trim(), "HFP_OK:42");
+    }
+
+    #[test]
+    fn callbackify_survives_emit_getter_override_without_prior_process() {
+        let out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let code = String::from(
+            r#"
+            const util = require('node:util');
+            const { EventEmitter } = require('node:events');
+            const origDesc = Object.getOwnPropertyDescriptor(EventEmitter.prototype, 'emit');
+            Object.defineProperty(EventEmitter.prototype, 'emit', {
+              get() { throw new Error('emit getter boom'); },
+              configurable: true,
+            });
+            const cb = util.callbackify(async (x) => x * 2);
+            cb(21, (err, val) => {
+              Object.defineProperty(EventEmitter.prototype, 'emit', origDesc);
+              if (err) {
+                print('CB_ERR:' + err.message);
+                process.exitCode = 1;
+              } else {
+                print('CB_OK:' + val);
+              }
+            });
+            "#,
+        );
+        let handle = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let opts = RuntimeOptions {
+                    entry: Entry::Eval {
+                        code,
+                        kind: EntryKind::Auto,
+                    },
+                    stdio: Stdio::Capture(Arc::clone(&out)),
+                    ..RuntimeOptions::default()
+                };
+                let Ok(mut rt) = Runtime::new(opts) else {
+                    return (255u8, String::from("Runtime::new failed"));
+                };
+                let rc = rt.run_main();
+                let text = out
+                    .lock()
+                    .ok()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                (rc, text)
+            });
+        let Ok(handle) = handle else {
+            assert_eq!("spawn", "ok");
+            return;
+        };
+        let Ok((rc, text)) = handle.join() else {
+            assert_eq!("join", "ok");
+            return;
+        };
+        assert_eq!(rc, 0, "stderr/stdout: {text}");
+        assert_eq!(text.trim(), "CB_OK:42");
+    }
+
+    #[test]
+    fn format_json_long_escaped_key_falls_back_cleanly() {
+        let out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let code = String::from(
+            r#"
+            const util = require('node:util');
+            // Key exceeds FAST_JSON_STR_CAP (1_000_000) and expands 6x under JSON escaping.
+            const bigKey = '\u0000'.repeat(1_000_001);
+            const obj = { [bigKey]: 1 };
+            const s = util.format('%j', obj);
+            if (s.length !== 1_000_001 * 6 + 6) throw new Error('len=' + s.length);
+            if (!s.startsWith('{"\\u0000') || !s.endsWith('":1}')) throw new Error('bad ends');
+            print('BIG_KEY_OK:' + s.length);
+            "#,
+        );
+        let handle = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let opts = RuntimeOptions {
+                    entry: Entry::Eval {
+                        code,
+                        kind: EntryKind::Auto,
+                    },
+                    stdio: Stdio::Capture(Arc::clone(&out)),
+                    ..RuntimeOptions::default()
+                };
+                let Ok(mut rt) = Runtime::new(opts) else {
+                    return (255u8, String::from("Runtime::new failed"));
+                };
+                let rc = rt.run_main();
+                let text = out
+                    .lock()
+                    .ok()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                (rc, text)
+            });
+        let Ok(handle) = handle else {
+            assert_eq!("spawn", "ok");
+            return;
+        };
+        let Ok((rc, text)) = handle.join() else {
+            assert_eq!("join", "ok");
+            return;
+        };
+        assert_eq!(rc, 0, "stderr/stdout: {text}");
+        assert_eq!(text.trim(), "BIG_KEY_OK:6000012");
     }
 }
