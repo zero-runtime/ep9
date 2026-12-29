@@ -111,12 +111,16 @@ enum Slot {
     IterProtoSymIter,
     ObjProtoToString,
     SetProto,
+    SetCtor,
+    SetTag,
     SetSizeGet,
     SetHas,
     SetValues,
     SetIterProto,
     SetIterNext,
     MapProto,
+    MapCtor,
+    MapTag,
     MapSizeGet,
     MapHas,
     MapGet,
@@ -132,6 +136,8 @@ enum Slot {
     DvByteOffsetGet,
     DvBufferGet,
     PlainEpoch,
+    MapProtoEpoch,
+    SetProtoEpoch,
     Count,
 }
 
@@ -340,7 +346,7 @@ pub(super) fn make_data<'s>(cx: &mut Cx<'s>) -> JsResult<Cmp<'s>> {
     }
     cmp.set(cx, Slot::WellKnownCtors, ctors);
 
-    const INTRINSICS: [(Slot, IntrinsicId); 13] = [
+    const INTRINSICS: [(Slot, IntrinsicId); 15] = [
         (Slot::ObjProto, IntrinsicId::ObjectPrototype),
         (Slot::ObjCtor, IntrinsicId::Object),
         (Slot::ArrProto, IntrinsicId::ArrayPrototype),
@@ -348,8 +354,10 @@ pub(super) fn make_data<'s>(cx: &mut Cx<'s>) -> JsResult<Cmp<'s>> {
         (Slot::ErrorProto, IntrinsicId::ErrorPrototype),
         (Slot::IterProto, IntrinsicId::IteratorPrototype),
         (Slot::SetProto, IntrinsicId::SetPrototype),
+        (Slot::SetCtor, IntrinsicId::Set),
         (Slot::SetIterProto, IntrinsicId::SetIteratorPrototype),
         (Slot::MapProto, IntrinsicId::MapPrototype),
+        (Slot::MapCtor, IntrinsicId::Map),
         (Slot::MapIterProto, IntrinsicId::MapIteratorPrototype),
         (Slot::AbProto, IntrinsicId::ArrayBufferPrototype),
         (Slot::SabProto, IntrinsicId::SharedArrayBufferPrototype),
@@ -360,9 +368,14 @@ pub(super) fn make_data<'s>(cx: &mut Cx<'s>) -> JsResult<Cmp<'s>> {
         cmp.set(cx, slot, v);
     }
 
-    // Capture `%IteratorPrototype%[Symbol.iterator]` iff it is still the VM's original builtin.
-    let tmp_set = cx.new_collection(Local::null(), ObjectClass::Set);
+    // Capture `%IteratorPrototype%[Symbol.iterator]` iff it is still the VM's original builtin,
+    // and ensure `%Set.prototype%`, `%Map.prototype%`, `%SetIteratorPrototype%`, and
+    // `%MapIteratorPrototype%` are all marked as prototypes so any structural change bumps
+    // `cx.prototype_changes()`.
+    let tmp_set = cx.new_collection(cmp.get(cx, Slot::SetProto), ObjectClass::Set);
     let tmp_iter = cx.new_collection_iterator(tmp_set, ObjectClass::Set, false, true)?;
+    let tmp_map = cx.new_collection(cmp.get(cx, Slot::MapProto), ObjectClass::Map);
+    let _ = cx.new_collection_iterator(tmp_map, ObjectClass::Map, true, true)?;
     if cx.walk(tmp_iter, &COLLECTION_IDS).is_some()
         && let Some(iter_proto) = cmp.obj(cx, Slot::IterProto)
         && let Some(key_iter) = cmp.key(cx, Slot::KeyIterator)
@@ -437,7 +450,23 @@ pub(super) fn make_data<'s>(cx: &mut Cx<'s>) -> JsResult<Cmp<'s>> {
         let proto = cx.intrinsic(target);
         cmp.capture_into(cx, slot, proto, target, name, getter)?;
     }
+    if let Some(k_tag) = cmp.key(cx, Slot::KeyToStringTag) {
+        for (proto_slot, tag_slot) in [
+            (Slot::MapProto, Slot::MapTag),
+            (Slot::SetProto, Slot::SetTag),
+        ] {
+            if let Some(proto) = cmp.obj(cx, proto_slot)
+                && let Some(desc) = cx.get_own_property(proto, k_tag)?
+                && let Some(val) = desc.value
+                && val.is_string()
+            {
+                cmp.set(cx, tag_slot, val);
+            }
+        }
+    }
     cmp.set(cx, Slot::PlainEpoch, Local::int32(-1));
+    cmp.set(cx, Slot::MapProtoEpoch, Local::int32(-1));
+    cmp.set(cx, Slot::SetProtoEpoch, Local::int32(-1));
 
     Ok(cmp)
 }
@@ -515,6 +544,26 @@ pub(super) fn deep_equal<'s>(
     let mut memos = Memos::new();
     let mut state = State { js_epoch: 0 };
     inner_deep_equal(cx, cmp, val1, val2, mode, &mut memos, &mut state)
+}
+
+/// Direct Rust entry point for `util.isDeepStrictEqual(a, b, skipPrototype)` without a nested
+/// JS call into `K.mods["ep9:comparisons"]`.
+pub(crate) fn is_deep_strict_equal_direct<'s>(
+    cx: &mut Cx<'s>,
+    cmp_val: Local<'s>,
+    val1: Local<'s>,
+    val2: Local<'s>,
+    skip_prototype: Local<'s>,
+) -> JsResult<bool> {
+    let Some(cmp) = Cmp::from_local(cmp_val) else {
+        return Err(cx.throw_type_error("ep9_rt: missing comparison state"));
+    };
+    let mode = if cx.to_boolean(skip_prototype) {
+        Mode::StrictWithoutPrototypes
+    } else {
+        Mode::Strict
+    };
+    deep_equal(cx, cmp, val1, val2, mode)
 }
 
 /// Non-generic cycle guard state returned by [`Memos::enter`] and paired with [`Memos::leave`].
@@ -940,6 +989,77 @@ fn try_plain_arrays<'s>(
     res.map(Some)
 }
 
+/// Fast path for two plain `Map` or `Set` instances with untouched `%Map.prototype%` /
+/// `%Set.prototype%` and zero own properties, skipping constructor/toStringTag `[[Get]]`s,
+/// `Object.keys`/`Object.getOwnPropertySymbols` array allocations, and redundant prototype checks.
+fn try_plain_collections<'s>(
+    cx: &mut Cx<'s>,
+    cmp: Cmp<'s>,
+    o1: Local<'s, JsObject>,
+    o2: Local<'s, JsObject>,
+    mode: Mode,
+    memos: &mut Memos<'s>,
+    state: &mut State,
+) -> JsResult<Option<bool>> {
+    let Some(class) = cx.object_class(o1) else {
+        return Ok(None);
+    };
+    if !matches!(class, ObjectClass::Map | ObjectClass::Set) || cx.object_class(o2) != Some(class) {
+        return Ok(None);
+    }
+    if !cx.is_quiet_object(o1) || !cx.is_quiet_object(o2) {
+        return Ok(None);
+    }
+    let proto_slot = if class == ObjectClass::Map {
+        Slot::MapProto
+    } else {
+        Slot::SetProto
+    };
+    let Some(proto) = cmp.obj(cx, proto_slot) else {
+        return Ok(None);
+    };
+    if !cx.get_prototype_of(o1)?.is_same_bits(&proto)
+        || !cx.get_prototype_of(o2)?.is_same_bits(&proto)
+    {
+        return Ok(None);
+    }
+    if !collection_proto_clean(cx, cmp, class, mode == Mode::Strict, true) {
+        return Ok(None);
+    }
+    let k1 = cx.own_property_keys(o1)?;
+    if cx.array_length(k1) != Some(0) {
+        return Ok(None);
+    }
+    let k2 = cx.own_property_keys(o2)?;
+    if cx.array_length(k2) != Some(0) {
+        return Ok(None);
+    }
+    let s1 = cx.collection_size(o1, class)?;
+    let s2 = cx.collection_size(o2, class)?;
+    if s1 != s2 && (mode != Mode::Partial || s1 < s2) {
+        return Ok(Some(false));
+    }
+    if s2 == 0 {
+        return Ok(Some(true));
+    }
+    let guard = memos.enter(cx, o1.into(), o2.into())?;
+    if let CycleGuard::Early(eq) = guard {
+        return Ok(Some(eq));
+    }
+    let cf = CollFast {
+        a: true,
+        b: true,
+        epoch: state.js_epoch,
+    };
+    let res = if class == ObjectClass::Map {
+        map_equiv_with_cf(cx, cmp, o1, o2, mode, memos, cf, state)
+    } else {
+        set_equiv_with_cf(cx, cmp, o1, o2, mode, memos, cf, state)
+    };
+    memos.leave(cx, o1.into(), o2.into(), guard);
+    res.map(Some)
+}
+
 /// `objectComparisonStart` (Node `lib/internal/util/comparisons.js`).
 fn object_comparison_start<'s>(
     cx: &mut Cx<'s>,
@@ -953,11 +1073,14 @@ fn object_comparison_start<'s>(
     cx.check_native_stack()?;
     cx.poll_interrupt()?;
 
-    // Zero-allocation fast paths for plain objects and plain arrays.
+    // Zero-allocation fast paths for plain objects and plain arrays, plus fast plain Map/Set.
     if let Some(eq) = try_plain_objects(cx, cmp, val1, val2, mode, memos, state)? {
         return Ok(eq);
     }
     if let Some(eq) = try_plain_arrays(cx, cmp, val1, val2, mode, memos, state)? {
+        return Ok(eq);
+    }
+    if let Some(eq) = try_plain_collections(cx, cmp, val1, val2, mode, memos, state)? {
         return Ok(eq);
     }
 
@@ -2303,17 +2426,12 @@ fn key_check<'s>(
                 }
             }
             IterType::Set | IterType::Map => {
-                let sz = read_single_collection_size(
-                    cx,
-                    cmp,
-                    val2,
-                    if iter_type == IterType::Set {
-                        ObjectClass::Set
-                    } else {
-                        ObjectClass::Map
-                    },
-                    state,
-                )?;
+                let class = if iter_type == IterType::Set {
+                    ObjectClass::Set
+                } else {
+                    ObjectClass::Map
+                };
+                let sz = read_single_collection_size(cx, cmp, val2, class, state)?;
                 sz.as_number() == Some(0.0)
             }
         };
@@ -2415,8 +2533,22 @@ fn obj_equiv<'s>(
                 array_equiv(cx, cmp, a, b, mode, memos, state)
             }
         }
-        IterType::Set => set_equiv(cx, cmp, a, b, mode, memos, state),
-        IterType::Map => map_equiv(cx, cmp, a, b, mode, memos, state),
+        IterType::Set => {
+            let cf = CollFast {
+                a: can_fast_collection(cx, cmp, a, ObjectClass::Set)?,
+                b: can_fast_collection(cx, cmp, b, ObjectClass::Set)?,
+                epoch: state.js_epoch,
+            };
+            set_equiv_with_cf(cx, cmp, a, b, mode, memos, cf, state)
+        }
+        IterType::Map => {
+            let cf = CollFast {
+                a: can_fast_collection(cx, cmp, a, ObjectClass::Map)?,
+                b: can_fast_collection(cx, cmp, b, ObjectClass::Map)?,
+                epoch: state.js_epoch,
+            };
+            map_equiv_with_cf(cx, cmp, a, b, mode, memos, cf, state)
+        }
     }
 }
 
@@ -2733,47 +2865,269 @@ struct CollFast {
     epoch: u64,
 }
 
+/// Verifies that `%Map.prototype%` + `%MapIteratorPrototype%` (or `%Set.prototype%` +
+/// `%SetIteratorPrototype%` + `%IteratorPrototype%`) are untouched. Structural invariants (accessor
+/// `size`, prototype chain, absent `return`, absent own `[Symbol.iterator]` on `%SetIteratorPrototype%`)
+/// are cached per `cx.prototype_changes()`, while all data properties (including `[Symbol.toStringTag]`,
+/// whose value can be replaced via `Object.defineProperty` without bumping `proto_epoch`) are checked
+/// live via `cx.own_is_as`.
+#[inline]
+fn collection_proto_clean<'s>(
+    cx: &mut Cx<'s>,
+    cmp: Cmp<'s>,
+    class: ObjectClass,
+    check_ctor: bool,
+    check_tag: bool,
+) -> bool {
+    let Some(epoch) = cx.prototype_changes() else {
+        return false;
+    };
+    let epoch_i32 = epoch as i32;
+    if class == ObjectClass::Map {
+        let (
+            Some(proto),
+            Some(iter_proto),
+            Some(k_has),
+            Some(k_get),
+            Some(k_entries),
+            Some(k_iter),
+            Some(k_next),
+        ) = (
+            cmp.obj(cx, Slot::MapProto),
+            cmp.obj(cx, Slot::MapIterProto),
+            cmp.key(cx, Slot::KeyHas),
+            cmp.key(cx, Slot::KeyGet),
+            cmp.key(cx, Slot::KeyEntries),
+            cmp.key(cx, Slot::KeyIterator),
+            cmp.key(cx, Slot::KeyNext),
+        )
+        else {
+            return false;
+        };
+        let map_has = cmp.get(cx, Slot::MapHas);
+        let map_get = cmp.get(cx, Slot::MapGet);
+        let map_entries = cmp.get(cx, Slot::MapEntries);
+        let map_iter_next = cmp.get(cx, Slot::MapIterNext);
+        if !cx.own_is_as(proto, k_has, map_has, false)
+            || !cx.own_is_as(proto, k_get, map_get, false)
+            || !cx.own_is_as(proto, k_entries, map_entries, false)
+            || !cx.own_is_as(proto, k_iter, map_entries, false)
+            || !cx.own_is_as(iter_proto, k_next, map_iter_next, false)
+        {
+            return false;
+        }
+        if check_tag {
+            let map_tag = cmp.get(cx, Slot::MapTag);
+            let Some(k_tag) = cmp.key(cx, Slot::KeyToStringTag) else {
+                return false;
+            };
+            if !map_tag.is_string() || !cx.own_is_as(proto, k_tag, map_tag, false) {
+                return false;
+            }
+        }
+        if check_ctor {
+            let Some(k_ctor) = cmp.key(cx, Slot::KeyConstructor) else {
+                return false;
+            };
+            if !cx.own_is_as(proto, k_ctor, cmp.get(cx, Slot::MapCtor), false) {
+                return false;
+            }
+        }
+        if cmp.get(cx, Slot::MapProtoEpoch).as_int32() == Some(epoch_i32) {
+            return true;
+        }
+        refresh_map_proto_epoch(cx, cmp, proto, iter_proto, epoch_i32)
+    } else {
+        let (
+            Some(proto),
+            Some(set_iter_proto),
+            Some(base_iter_proto),
+            Some(k_has),
+            Some(k_values),
+            Some(k_iter),
+            Some(k_next),
+        ) = (
+            cmp.obj(cx, Slot::SetProto),
+            cmp.obj(cx, Slot::SetIterProto),
+            cmp.obj(cx, Slot::IterProto),
+            cmp.key(cx, Slot::KeyHas),
+            cmp.key(cx, Slot::KeyValues),
+            cmp.key(cx, Slot::KeyIterator),
+            cmp.key(cx, Slot::KeyNext),
+        )
+        else {
+            return false;
+        };
+        let set_has = cmp.get(cx, Slot::SetHas);
+        let set_values = cmp.get(cx, Slot::SetValues);
+        let set_iter_next = cmp.get(cx, Slot::SetIterNext);
+        let orig_iter = cmp.get(cx, Slot::IterProtoSymIter);
+        if !cx.own_is_as(proto, k_has, set_has, false)
+            || !cx.own_is_as(proto, k_values, set_values, false)
+            || !cx.own_is_as(proto, k_iter, set_values, false)
+            || !cx.own_is_as(set_iter_proto, k_next, set_iter_next, false)
+            || !cx.own_is_as(base_iter_proto, k_iter, orig_iter, false)
+        {
+            return false;
+        }
+        if check_tag {
+            let set_tag = cmp.get(cx, Slot::SetTag);
+            let Some(k_tag) = cmp.key(cx, Slot::KeyToStringTag) else {
+                return false;
+            };
+            if !set_tag.is_string() || !cx.own_is_as(proto, k_tag, set_tag, false) {
+                return false;
+            }
+        }
+        if check_ctor {
+            let Some(k_ctor) = cmp.key(cx, Slot::KeyConstructor) else {
+                return false;
+            };
+            if !cx.own_is_as(proto, k_ctor, cmp.get(cx, Slot::SetCtor), false) {
+                return false;
+            }
+        }
+        if cmp.get(cx, Slot::SetProtoEpoch).as_int32() == Some(epoch_i32) {
+            return true;
+        }
+        refresh_set_proto_epoch(cx, cmp, proto, set_iter_proto, base_iter_proto, epoch_i32)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn refresh_map_proto_epoch<'s>(
+    cx: &mut Cx<'s>,
+    cmp: Cmp<'s>,
+    proto: Local<'s, JsObject>,
+    iter_proto: Local<'s, JsObject>,
+    epoch_i32: i32,
+) -> bool {
+    let size_get = cmp.get(cx, Slot::MapSizeGet);
+    if !size_get.is_callable()
+        || !cmp.get(cx, Slot::MapHas).is_callable()
+        || !cmp.get(cx, Slot::MapGet).is_callable()
+        || !cmp.get(cx, Slot::MapEntries).is_callable()
+        || !cmp.get(cx, Slot::MapIterNext).is_callable()
+    {
+        return false;
+    }
+    let (Some(obj_proto), Some(k_size), Some(k_ret)) = (
+        cmp.obj(cx, Slot::ObjProto),
+        cmp.key(cx, Slot::KeySize),
+        cmp.key(cx, Slot::KeyReturn),
+    ) else {
+        return false;
+    };
+    let ok = cx.own_is_as(proto, k_size, size_get, true)
+        && cx.reads_undefined(iter_proto, k_ret)
+        && cx
+            .get_prototype_of(proto)
+            .is_ok_and(|p| p.is_same_bits(&obj_proto))
+        && cx.get_prototype_of(obj_proto).is_ok_and(|p| p.is_null());
+    if ok {
+        cmp.set(cx, Slot::MapProtoEpoch, Local::int32(epoch_i32));
+    }
+    ok
+}
+
+#[cold]
+#[inline(never)]
+fn refresh_set_proto_epoch<'s>(
+    cx: &mut Cx<'s>,
+    cmp: Cmp<'s>,
+    proto: Local<'s, JsObject>,
+    set_iter_proto: Local<'s, JsObject>,
+    base_iter_proto: Local<'s, JsObject>,
+    epoch_i32: i32,
+) -> bool {
+    let size_get = cmp.get(cx, Slot::SetSizeGet);
+    if !size_get.is_callable()
+        || !cmp.get(cx, Slot::SetHas).is_callable()
+        || !cmp.get(cx, Slot::SetValues).is_callable()
+        || !cmp.get(cx, Slot::SetIterNext).is_callable()
+        || !cmp.get(cx, Slot::IterProtoSymIter).is_callable()
+    {
+        return false;
+    }
+    let (Some(obj_proto), Some(k_size), Some(k_ret), Some(k_iter)) = (
+        cmp.obj(cx, Slot::ObjProto),
+        cmp.key(cx, Slot::KeySize),
+        cmp.key(cx, Slot::KeyReturn),
+        cmp.key(cx, Slot::KeyIterator),
+    ) else {
+        return false;
+    };
+    let ok = cx.own_is_as(proto, k_size, size_get, true)
+        && cx.reads_undefined(set_iter_proto, k_ret)
+        && !cx.has_own_property(set_iter_proto, k_iter).unwrap_or(true)
+        && cx
+            .get_prototype_of(set_iter_proto)
+            .is_ok_and(|p| p.is_same_bits(&base_iter_proto))
+        && cx
+            .get_prototype_of(proto)
+            .is_ok_and(|p| p.is_same_bits(&obj_proto))
+        && cx.get_prototype_of(obj_proto).is_ok_and(|p| p.is_null());
+    if ok {
+        cmp.set(cx, Slot::SetProtoEpoch, Local::int32(epoch_i32));
+    }
+    ok
+}
+
 fn can_fast_collection<'s>(
     cx: &mut Cx<'s>,
     cmp: Cmp<'s>,
     o: Local<'s, JsObject>,
     class: ObjectClass,
 ) -> JsResult<bool> {
-    if cx.object_class(o) != Some(class) {
+    if cx.object_class(o) != Some(class) || !cx.is_quiet_object(o) {
         return Ok(false);
     }
-    const SET_CHECKS: [(Slot, Slot, bool); 4] = [
-        (Slot::KeySize, Slot::SetSizeGet, true),
-        (Slot::KeyHas, Slot::SetHas, false),
-        (Slot::KeyValues, Slot::SetValues, false),
-        (Slot::KeyIterator, Slot::SetValues, false),
-    ];
-    const MAP_CHECKS: [(Slot, Slot, bool); 5] = [
-        (Slot::KeySize, Slot::MapSizeGet, true),
-        (Slot::KeyHas, Slot::MapHas, false),
-        (Slot::KeyGet, Slot::MapGet, false),
-        (Slot::KeyEntries, Slot::MapEntries, false),
-        (Slot::KeyIterator, Slot::MapEntries, false),
-    ];
-    if class == ObjectClass::Set {
-        proto_slots_clean(
-            cx,
-            cmp,
-            o,
-            Slot::SetProto,
-            Some((Slot::SetIterProto, Slot::KeyNext, Slot::SetIterNext, true)),
-            &SET_CHECKS,
-        )
+    let proto_slot = if class == ObjectClass::Set {
+        Slot::SetProto
     } else {
-        proto_slots_clean(
-            cx,
-            cmp,
-            o,
-            Slot::MapProto,
-            Some((Slot::MapIterProto, Slot::KeyNext, Slot::MapIterNext, false)),
-            &MAP_CHECKS,
-        )
+        Slot::MapProto
+    };
+    let Some(proto) = cmp.obj(cx, proto_slot) else {
+        return Ok(false);
+    };
+    if !cx.get_prototype_of(o)?.is_same_bits(&proto) {
+        return Ok(false);
     }
+    if !collection_proto_clean(cx, cmp, class, false, false) {
+        return Ok(false);
+    }
+    if class == ObjectClass::Set {
+        for k_slot in [
+            Slot::KeySize,
+            Slot::KeyHas,
+            Slot::KeyValues,
+            Slot::KeyIterator,
+        ] {
+            let Some(k) = cmp.key(cx, k_slot) else {
+                return Ok(false);
+            };
+            if cx.has_own_property(o, k)? {
+                return Ok(false);
+            }
+        }
+    } else {
+        for k_slot in [
+            Slot::KeySize,
+            Slot::KeyHas,
+            Slot::KeyGet,
+            Slot::KeyEntries,
+            Slot::KeyIterator,
+        ] {
+            let Some(k) = cmp.key(cx, k_slot) else {
+                return Ok(false);
+            };
+            if cx.has_own_property(o, k)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 #[inline(always)]
@@ -3205,21 +3559,17 @@ fn map_might_have_loose_prim<'s>(
 // ---- Set equivalence ------------------------------------------------------------------------------
 
 #[inline(never)]
-fn set_equiv<'s>(
+#[allow(clippy::too_many_arguments)]
+fn set_equiv_with_cf<'s>(
     cx: &mut Cx<'s>,
     cmp: Cmp<'s>,
     a: Local<'s, JsObject>,
     b: Local<'s, JsObject>,
     mode: Mode,
     memos: &mut Memos<'s>,
+    cf: CollFast,
     state: &mut State,
 ) -> JsResult<bool> {
-    let cf = CollFast {
-        a: can_fast_collection(cx, cmp, a, ObjectClass::Set)?,
-        b: can_fast_collection(cx, cmp, b, ObjectClass::Set)?,
-        epoch: state.js_epoch,
-    };
-
     let mut array: Option<Local<'s, JsArray>> = None;
     let mut array_len = 0u64;
     let mut b_steps: usize = 0;
@@ -3612,21 +3962,17 @@ fn partial_object_set_equiv<'s>(
 // ---- Map equivalence ------------------------------------------------------------------------------
 
 #[inline(never)]
-fn map_equiv<'s>(
+#[allow(clippy::too_many_arguments)]
+fn map_equiv_with_cf<'s>(
     cx: &mut Cx<'s>,
     cmp: Cmp<'s>,
     a: Local<'s, JsObject>,
     b: Local<'s, JsObject>,
     mode: Mode,
     memos: &mut Memos<'s>,
+    cf: CollFast,
     state: &mut State,
 ) -> JsResult<bool> {
-    let cf = CollFast {
-        a: can_fast_collection(cx, cmp, a, ObjectClass::Map)?,
-        b: can_fast_collection(cx, cmp, b, ObjectClass::Map)?,
-        epoch: state.js_epoch,
-    };
-
     let mut array: Option<Local<'s, JsArray>> = None;
     let mut array_len = 0u64;
     let mut iter_b = CollIter::open(cx, cmp, b, ObjectClass::Map, cf.b, cf.epoch, state)?;
@@ -3651,11 +3997,31 @@ fn map_equiv<'s>(
                     array_len += 1;
                 }
             } else {
-                let item1 = coll_get(cx, cmp, a, key2, cf.a, cf.epoch, state)?;
-                let missing_or_diff = (item1.is_undefined()
-                    && !coll_has(cx, cmp, a, ObjectClass::Map, key2, cf.a, cf.epoch, state)?)
-                    || (!item1.is_same_bits(&item2)
-                        && !inner_deep_equal(cx, cmp, item1, item2, mode, memos, state)?);
+                let missing_or_diff =
+                    if still_fast(cx, cmp, a, ObjectClass::Map, cf.a, cf.epoch, state)? {
+                        match cx.collection_get(a, ObjectClass::Map, key2)? {
+                            None => true,
+                            Some(item1) => {
+                                !item1.is_same_bits(&item2)
+                                    && !inner_deep_equal(cx, cmp, item1, item2, mode, memos, state)?
+                            }
+                        }
+                    } else {
+                        let item1 = coll_get(cx, cmp, a, key2, false, cf.epoch, state)?;
+                        (item1.is_undefined()
+                            && !coll_has(
+                                cx,
+                                cmp,
+                                a,
+                                ObjectClass::Map,
+                                key2,
+                                false,
+                                cf.epoch,
+                                state,
+                            )?)
+                            || (!item1.is_same_bits(&item2)
+                                && !inner_deep_equal(cx, cmp, item1, item2, mode, memos, state)?)
+                    };
                 if missing_or_diff {
                     if mode != Mode::Loose {
                         return Ok(Some(false));

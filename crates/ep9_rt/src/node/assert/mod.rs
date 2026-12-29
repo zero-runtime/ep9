@@ -57,8 +57,8 @@ mod source;
 
 use ep9_vm::{Args, Cx, HostTable, IntrinsicId, JsArray, JsKey, JsObject, JsResult, Local};
 
-pub(crate) use self::compare::make_comparisons;
 use self::compare::{Cmp, primordial_method};
+pub(crate) use self::compare::{is_deep_strict_equal_direct, make_comparisons};
 use super::{get, util};
 use crate::keep;
 
