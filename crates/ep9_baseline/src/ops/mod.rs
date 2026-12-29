@@ -56,6 +56,21 @@ pub mod a64;
 pub mod known;
 pub mod x64;
 
+/// High-bit tag marking a [`Label`] as an external [`ep9_masm::Target::Stub`] id for
+/// [`Ops::near_call`] (used by [`crate::translate_shared`]; normal local labels never reach this
+/// range).
+pub(crate) const STUB_LABEL_BIT: u32 = 1 << 31;
+
+/// Extracts the external stub id from a tagged stub [`Label`], or `None` for a local label.
+#[inline]
+pub(crate) const fn stub_label_id(l: Label) -> Option<u32> {
+    if l.0 & STUB_LABEL_BIT != 0 {
+        Some(l.0 & !STUB_LABEL_BIT)
+    } else {
+        None
+    }
+}
+
 /// A template register (the temps and the accumulator; the fixed registers have their own
 /// ops).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

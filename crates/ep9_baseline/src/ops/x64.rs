@@ -1041,13 +1041,16 @@ impl Ops for X64 {
 
     fn near_call(&mut self, l: Label) -> OpResult {
         // On unix, DWARF CFI has rbp as its CFA base, so the return address below rsp changes none
-        // of the saved-register offsets. On Windows x64, the routine range gets an `UnwindRow::Leaf`
-        // gap so the Win64 leaf rule pops this return address before unwinding the enclosing frame
-        // (restoring r13 to r15 too).
+        // of the saved-register offsets. On Windows x64, local routines get an `UnwindRow::Leaf`
+        // gap and shared routines live in an unregistered leaf slab, so the Win64 leaf rule pops
+        // this return address before unwinding the enclosing frame (restoring r13 to r15 too).
         let i = e::call_rel32(0)?;
         let field = i.field().ok_or(OpError::Range)?;
-        self.asm
-            .x64(i.as_bytes(), field, Form::X64Rel32, Target::Local(l))?;
+        let target = match super::stub_label_id(l) {
+            Some(id) => Target::Stub(id),
+            None => Target::Local(l),
+        };
+        self.asm.x64(i.as_bytes(), field, Form::X64Rel32, target)?;
         Ok(())
     }
 

@@ -26,7 +26,10 @@ use ep9_vm::tier::{CodeForm, FunctionRef, InstallRefused, Registered, Round, Tie
 
 use crate::end::{self, Brake, Chunk, Piece};
 use crate::exec::ROUNDS;
-use crate::space::{Closed, CodeSpace, PublishSink, Published, Reserved, UnwindSpec, Unwound};
+use crate::space::{
+    BandRollback, Closed, CodeSpace, MAX_SPLIT_CHUNK, PublishSink, Published, Reserved, UnwindSpec,
+    Unwound,
+};
 
 /// The initial and default growth chunk size of one isolate: a multiple of the page size and
 /// of the allocation granularity on every host (16 KiB, 64 KiB). The process code range has
@@ -122,6 +125,12 @@ pub struct IsolateTier {
     counts: Counts,
     /// When the next round may run.
     brake: Brake,
+    /// Linux THP: 2 MiB-aligned bases of code regions written since the last `MADV_COLLAPSE`.
+    #[cfg(target_os = "linux")]
+    dirty_huge: Vec<usize>,
+    /// Linux THP: non-compiling hot polls since the last publish while `dirty_huge` is non-empty.
+    #[cfg(target_os = "linux")]
+    idle_polls: u32,
 }
 
 impl IsolateTier {
@@ -152,6 +161,10 @@ impl IsolateTier {
             cap,
             counts: Counts::default(),
             brake: Brake::default(),
+            #[cfg(target_os = "linux")]
+            dirty_huge: Vec::new(),
+            #[cfg(target_os = "linux")]
+            idle_polls: 0,
         })
     }
 
@@ -198,17 +211,17 @@ impl IsolateTier {
             ));
         }
         if let Some(idx) = self.spaces.iter().rposition(|s| s.fits(text_len, &unwind)) {
-            let prev_next = self.spaces[idx].used();
+            let prev_next = self.spaces[idx].unsplit_used();
             let (offset, obj_len) = self.spaces[idx].reserve_parts(text_len, &unwind)?;
             return Ok(PendingReserve {
                 tier: Some(self),
                 idx,
-                prev_next,
                 grew: false,
                 offset,
                 text_len,
                 obj_len,
                 unwind: Some(unwind),
+                kind: Some(PendingKind::Unsplit { prev_next }),
             });
         }
         let needed = CodeSpace::min_chunk_len(text_len, &unwind).ok_or_else(|| {
@@ -239,12 +252,341 @@ impl IsolateTier {
         Ok(PendingReserve {
             tier: Some(self),
             idx,
-            prev_next: 0,
             grew: true,
             offset,
             text_len,
             obj_len,
             unwind: Some(unwind),
+            kind: Some(PendingKind::Unsplit { prev_next: 0 }),
+        })
+    }
+
+    /// Reserves room for an unsplit object inside an existing banded chunk's hot bands only (no
+    /// chunk growth). Used as a contiguous fallback at the isolate cap when split placement fails
+    /// because cold bands are full while spare hot-band room remains.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn reserve_existing_hot(
+        &mut self,
+        text_len: usize,
+        unwind: UnwindSpec,
+    ) -> io::Result<PendingReserve<'_>> {
+        if text_len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an object needs a non-empty text",
+            ));
+        }
+        let Some(idx) = self
+            .spaces
+            .iter()
+            .rposition(|s| s.fits_hot(text_len, &unwind))
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "no existing banded hot space fits",
+            ));
+        };
+        let r = self.spaces[idx].reserve_hot_parts(text_len, &unwind)?;
+        self.brake.room(true);
+        Ok(PendingReserve {
+            tier: Some(self),
+            idx,
+            grew: false,
+            offset: r.offset,
+            text_len,
+            obj_len: r.obj_len,
+            unwind: Some(unwind),
+            kind: Some(PendingKind::Hot {
+                band: r.band,
+                rollback: r.rollback,
+            }),
+        })
+    }
+
+    /// Tries to allocate and commit a fresh banded chunk for a split object `(hot_len, cold_len)`
+    /// within this isolate's share budget.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn try_grow_split_space(
+        &self,
+        hot_len: usize,
+        cold_len: usize,
+        hot_unwind: &UnwindSpec,
+        cold_unwind: &UnwindSpec,
+    ) -> io::Result<CodeSpace> {
+        let needed = CodeSpace::min_split_chunk_len(hot_len, cold_len, hot_unwind, cold_unwind)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "the split object does not fit a split chunk",
+                )
+            })?;
+        let ps = ep9_platform::page_size();
+        let remaining = self.share().saturating_sub(self.committed());
+        let budget_pages = remaining - (remaining % ps);
+        if needed > budget_pages {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the isolate code cap is full",
+            ));
+        }
+        let default_chunk = NEW.0.checked_next_multiple_of(ps).unwrap_or(budget_pages);
+        let chunk_len = needed
+            .max(default_chunk)
+            .min(budget_pages)
+            .min(MAX_SPLIT_CHUNK);
+        let range = CodeRange::process().map_err(io::Error::other)?;
+        alloc_with_fallback(chunk_len, needed, |len| CodeSpace::new(range.alloc(len)?))
+    }
+
+    /// Reserves room for a split hot/cold object `(hot_len, cold_len)`, falling back to an
+    /// existing banded chunk's spare hot band (contiguous, no chunk growth) if split placement
+    /// fails at the isolate cap. Returns `Err(None)` if `full_unwind()` returns `None`, or
+    /// `Err(Some(err))` on reservation failure.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn reserve_pending_split_or_existing_hot(
+        &mut self,
+        hot_len: usize,
+        cold_len: usize,
+        hot_unwind: UnwindSpec,
+        cold_unwind: UnwindSpec,
+        full_unwind: impl FnOnce() -> Option<UnwindSpec>,
+    ) -> Result<PendingReserve<'_>, Option<io::Error>> {
+        if hot_len == 0 || cold_len == 0 {
+            return Err(Some(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a split object needs non-empty hot and cold texts",
+            )));
+        }
+        if let Some(idx) = self
+            .spaces
+            .iter()
+            .rposition(|s| s.fits_split(hot_len, cold_len, &hot_unwind, &cold_unwind))
+        {
+            let r = self.spaces[idx]
+                .reserve_split_parts(hot_len, cold_len, &hot_unwind, &cold_unwind)
+                .map_err(Some)?;
+            return Ok(PendingReserve {
+                tier: Some(self),
+                idx,
+                grew: false,
+                offset: r.hot_off,
+                text_len: hot_len,
+                obj_len: r.hot_obj,
+                unwind: Some(hot_unwind),
+                kind: Some(PendingKind::Split {
+                    hot_band: r.hot_band,
+                    cold_band: r.cold_band,
+                    cold_offset: r.cold_off,
+                    cold_text_len: cold_len,
+                    cold_obj_len: r.cold_obj,
+                    cold_unwind,
+                    rollback: r.rollback,
+                }),
+            });
+        }
+        match self.try_grow_split_space(hot_len, cold_len, &hot_unwind, &cold_unwind) {
+            Ok(space) => {
+                self.spaces.push(space);
+                let idx = self.spaces.len() - 1;
+                let r = self.spaces[idx]
+                    .reserve_split_parts(hot_len, cold_len, &hot_unwind, &cold_unwind)
+                    .map_err(Some)?;
+                Ok(PendingReserve {
+                    tier: Some(self),
+                    idx,
+                    grew: true,
+                    offset: r.hot_off,
+                    text_len: hot_len,
+                    obj_len: r.hot_obj,
+                    unwind: Some(hot_unwind),
+                    kind: Some(PendingKind::Split {
+                        hot_band: r.hot_band,
+                        cold_band: r.cold_band,
+                        cold_offset: r.cold_off,
+                        cold_text_len: cold_len,
+                        cold_obj_len: r.cold_obj,
+                        cold_unwind,
+                        rollback: r.rollback,
+                    }),
+                })
+            }
+            Err(split_err) => {
+                let Some(full_spec) = full_unwind() else {
+                    return Err(None);
+                };
+                self.reserve_existing_hot(hot_len + cold_len, full_spec)
+                    .map_err(|_| Some(split_err))
+            }
+        }
+    }
+
+    /// Reserves room for an unsplit small object inside a hot band of a banded chunk
+    /// (`<= MAX_SPLIT_CHUNK`), so small functions share chunks seamlessly with split functions
+    /// while paying only one write window and one unwind registration.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn reserve_pending_hot(
+        &mut self,
+        text_len: usize,
+        unwind: UnwindSpec,
+    ) -> io::Result<PendingReserve<'_>> {
+        if text_len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an object needs a non-empty text",
+            ));
+        }
+        if let Some(idx) = self
+            .spaces
+            .iter()
+            .rposition(|s| s.fits_hot(text_len, &unwind))
+        {
+            let r = self.spaces[idx].reserve_hot_parts(text_len, &unwind)?;
+            return Ok(PendingReserve {
+                tier: Some(self),
+                idx,
+                grew: false,
+                offset: r.offset,
+                text_len,
+                obj_len: r.obj_len,
+                unwind: Some(unwind),
+                kind: Some(PendingKind::Hot {
+                    band: r.band,
+                    rollback: r.rollback,
+                }),
+            });
+        }
+        let needed = CodeSpace::min_hot_chunk_len(text_len, &unwind).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the object does not fit a banded chunk",
+            )
+        })?;
+        let ps = ep9_platform::page_size();
+        let remaining = self.share().saturating_sub(self.committed());
+        let budget_pages = remaining - (remaining % ps);
+        if needed > budget_pages {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the isolate code cap is full",
+            ));
+        }
+        let default_chunk = NEW.0.checked_next_multiple_of(ps).unwrap_or(budget_pages);
+        let chunk_len = needed
+            .max(default_chunk)
+            .min(budget_pages)
+            .min(MAX_SPLIT_CHUNK);
+        let range = CodeRange::process().map_err(io::Error::other)?;
+        let space =
+            alloc_with_fallback(chunk_len, needed, |len| CodeSpace::new(range.alloc(len)?))?;
+        self.spaces.push(space);
+        let idx = self.spaces.len() - 1;
+        let r = self.spaces[idx].reserve_hot_parts(text_len, &unwind)?;
+        Ok(PendingReserve {
+            tier: Some(self),
+            idx,
+            grew: true,
+            offset: r.offset,
+            text_len,
+            obj_len: r.obj_len,
+            unwind: Some(unwind),
+            kind: Some(PendingKind::Hot {
+                band: r.band,
+                rollback: r.rollback,
+            }),
+        })
+    }
+
+    /// Reserves room for a split hot/cold object `(hot_len, cold_len)` inside a banded chunk
+    /// (`<= MAX_SPLIT_CHUNK`), growing a new chunk up to the isolate's cap when needed.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn reserve_pending_split(
+        &mut self,
+        hot_len: usize,
+        cold_len: usize,
+        hot_unwind: UnwindSpec,
+        cold_unwind: UnwindSpec,
+    ) -> io::Result<PendingReserve<'_>> {
+        if hot_len == 0 || cold_len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a split object needs non-empty hot and cold texts",
+            ));
+        }
+        if let Some(idx) = self
+            .spaces
+            .iter()
+            .rposition(|s| s.fits_split(hot_len, cold_len, &hot_unwind, &cold_unwind))
+        {
+            let r = self.spaces[idx].reserve_split_parts(
+                hot_len,
+                cold_len,
+                &hot_unwind,
+                &cold_unwind,
+            )?;
+            return Ok(PendingReserve {
+                tier: Some(self),
+                idx,
+                grew: false,
+                offset: r.hot_off,
+                text_len: hot_len,
+                obj_len: r.hot_obj,
+                unwind: Some(hot_unwind),
+                kind: Some(PendingKind::Split {
+                    hot_band: r.hot_band,
+                    cold_band: r.cold_band,
+                    cold_offset: r.cold_off,
+                    cold_text_len: cold_len,
+                    cold_obj_len: r.cold_obj,
+                    cold_unwind,
+                    rollback: r.rollback,
+                }),
+            });
+        }
+        let needed = CodeSpace::min_split_chunk_len(hot_len, cold_len, &hot_unwind, &cold_unwind)
+            .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the split object does not fit a split chunk",
+            )
+        })?;
+        let ps = ep9_platform::page_size();
+        let remaining = self.share().saturating_sub(self.committed());
+        let budget_pages = remaining - (remaining % ps);
+        if needed > budget_pages {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the isolate code cap is full",
+            ));
+        }
+        let default_chunk = NEW.0.checked_next_multiple_of(ps).unwrap_or(budget_pages);
+        let chunk_len = needed
+            .max(default_chunk)
+            .min(budget_pages)
+            .min(MAX_SPLIT_CHUNK);
+        let range = CodeRange::process().map_err(io::Error::other)?;
+        let space =
+            alloc_with_fallback(chunk_len, needed, |len| CodeSpace::new(range.alloc(len)?))?;
+        self.spaces.push(space);
+        let idx = self.spaces.len() - 1;
+        let r =
+            self.spaces[idx].reserve_split_parts(hot_len, cold_len, &hot_unwind, &cold_unwind)?;
+        Ok(PendingReserve {
+            tier: Some(self),
+            idx,
+            grew: true,
+            offset: r.hot_off,
+            text_len: hot_len,
+            obj_len: r.hot_obj,
+            unwind: Some(hot_unwind),
+            kind: Some(PendingKind::Split {
+                hot_band: r.hot_band,
+                cold_band: r.cold_band,
+                cold_offset: r.cold_off,
+                cold_text_len: cold_len,
+                cold_obj_len: r.cold_obj,
+                cold_unwind,
+                rollback: r.rollback,
+            }),
         })
     }
 
@@ -258,6 +600,18 @@ impl IsolateTier {
             drop(space);
         } else {
             self.spaces[idx].rewind(prev_next);
+        }
+    }
+
+    /// Rolls back an unwritten banded (hot-only or split) pending reservation.
+    fn rollback_pending_bands(&mut self, idx: usize, rollback: BandRollback, grew: bool) {
+        if grew {
+            debug_assert!(self.spaces.len() > 1);
+            debug_assert_eq!(idx, self.spaces.len() - 1);
+            let space = self.spaces.pop().expect("newly grown chunk");
+            drop(space);
+        } else {
+            self.spaces[idx].rewind_bands(rollback);
         }
     }
 
@@ -332,6 +686,288 @@ impl IsolateTier {
             || self.reserve_pending(text_len, unwind.clone()).is_ok()
     }
 
+    /// [`IsolateTier::make_room`] for a hot-only banded object.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn make_room_hot(
+        &mut self,
+        cx: &mut TierCx<'_>,
+        text_len: usize,
+        unwind: &UnwindSpec,
+        ends: u32,
+    ) -> bool {
+        let need = CodeSpace::min_hot_chunk_len(text_len, unwind).unwrap_or(usize::MAX);
+        let can = need <= self.share();
+        if cfg!(feature = "end-stress") {
+            self.round(cx, need);
+        }
+        let mut found = self.has_room_hot(text_len, unwind);
+        if !found && can && self.brake.due(ends) {
+            self.round(cx, need);
+            found = self.has_room_hot(text_len, unwind);
+        }
+        if can {
+            self.brake.room(found);
+        }
+        found
+    }
+
+    fn has_room_hot(&mut self, text_len: usize, unwind: &UnwindSpec) -> bool {
+        self.spaces.iter().any(|s| s.fits_hot(text_len, unwind))
+            || self.reserve_pending_hot(text_len, unwind.clone()).is_ok()
+    }
+
+    /// [`IsolateTier::make_room`] for a split hot/cold object.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn make_room_split(
+        &mut self,
+        cx: &mut TierCx<'_>,
+        hot_len: usize,
+        cold_len: usize,
+        hot_unwind: &UnwindSpec,
+        cold_unwind: &UnwindSpec,
+        ends: u32,
+    ) -> bool {
+        let need = CodeSpace::min_split_chunk_len(hot_len, cold_len, hot_unwind, cold_unwind)
+            .unwrap_or(usize::MAX);
+        let can = need <= self.share();
+        if cfg!(feature = "end-stress") {
+            self.round(cx, need);
+        }
+        let mut found = self.has_room_split(hot_len, cold_len, hot_unwind, cold_unwind);
+        if !found && can && self.brake.due(ends) {
+            self.round(cx, need);
+            found = self.has_room_split(hot_len, cold_len, hot_unwind, cold_unwind);
+        }
+        if can {
+            self.brake.room(found);
+        }
+        found
+    }
+
+    fn has_room_split(
+        &mut self,
+        hot_len: usize,
+        cold_len: usize,
+        hot_unwind: &UnwindSpec,
+        cold_unwind: &UnwindSpec,
+    ) -> bool {
+        self.spaces
+            .iter()
+            .any(|s| s.fits_split(hot_len, cold_len, hot_unwind, cold_unwind))
+            || self
+                .reserve_pending_split(hot_len, cold_len, hot_unwind.clone(), cold_unwind.clone())
+                .is_ok()
+    }
+
+    /// Linux THP: records newly written 2 MiB windows and triggers `MADV_COLLAPSE` only on
+    /// completed 2 MiB windows that no longer overlap the current write or the active newest
+    /// chunk (avoiding repeated collapse/split thrashing during compile bursts).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn note_published(
+        &mut self,
+        hot: Range<usize>,
+        cold: Option<Range<usize>>,
+        stubs: Option<&ep9_platform::jit::OwnedCodeMemory<'static>>,
+    ) {
+        const MASK: usize = !(ep9_platform::jit::HUGE_PAGE_SIZE - 1);
+        let add_windows = |dst: &mut Vec<usize>, r: Range<usize>| {
+            if r.is_empty() {
+                return;
+            }
+            let first = r.start & MASK;
+            let last = (r.end - 1) & MASK;
+            let mut b = first;
+            loop {
+                if !dst.contains(&b) {
+                    dst.push(b);
+                }
+                if b == last {
+                    break;
+                }
+                b += ep9_platform::jit::HUGE_PAGE_SIZE;
+            }
+        };
+        let mut active = Vec::with_capacity(4);
+        add_windows(&mut active, hot.clone());
+        if let Some(c) = cold.clone() {
+            add_windows(&mut active, c);
+        }
+        for &b in &active {
+            if !self.dirty_huge.contains(&b) {
+                self.dirty_huge.push(b);
+            }
+        }
+        // Keep windows overlapping the active newest chunk open for further writes before collapsing.
+        if let Some(newest) = self.spaces.last() {
+            let r = newest.chunk_range();
+            add_windows(&mut active, r.clone());
+            // Also record the newest chunk's start window so a chunk that completes a 2 MiB
+            // window (crossing a 2 MiB boundary) marks that window dirty even if this publish
+            // wrote into the upper part of the chunk.
+            if !r.is_empty() {
+                let first = r.start & MASK;
+                if !self.dirty_huge.contains(&first) {
+                    self.dirty_huge.push(first);
+                }
+            }
+        }
+        self.idle_polls = 0;
+        let finished: Vec<usize> = self
+            .dirty_huge
+            .iter()
+            .copied()
+            .filter(|b| !active.contains(b))
+            .collect();
+        if !finished.is_empty() {
+            self.collapse_huge_subset(&finished, stubs);
+        }
+    }
+
+    /// Linux THP: collapses any pending dirty 2 MiB windows once a compile burst quiets down.
+    /// For full-cap steady-state workloads (`>= 1 MiB` already committed in a 2 MiB window),
+    /// pre-commits the trailing sub-1 MiB gap as a usable `CodeSpace` so sampled T1 workloads
+    /// like `tsc`/`babel`/`prettier` also collapse into 2 MiB huge pages.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn note_idle_poll(
+        &mut self,
+        stubs: Option<&ep9_platform::jit::OwnedCodeMemory<'static>>,
+    ) {
+        const IDLE_COLLAPSE_POLLS: u32 = 32;
+        if self.dirty_huge.is_empty() {
+            return;
+        }
+        self.idle_polls += 1;
+        if self.idle_polls >= IDLE_COLLAPSE_POLLS {
+            let all = core::mem::take(&mut self.dirty_huge);
+            #[cfg(not(any(feature = "end-stress", feature = "small-cap")))]
+            self.complete_partial_huge(&all, stubs);
+            self.collapse_huge_subset(&all, stubs);
+            self.idle_polls = 0;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn merged_protect_ranges(
+        &self,
+        stubs: Option<&ep9_platform::jit::OwnedCodeMemory<'static>>,
+    ) -> Vec<(usize, usize)> {
+        let mut ranges: Vec<(usize, usize)> =
+            Vec::with_capacity(self.spaces.len() + usize::from(stubs.is_some()));
+        if let Some(s) = stubs
+            && s.memory().mode() == ep9_platform::jit::WxMode::Protect
+        {
+            let start = s.memory().exec_base();
+            ranges.push((start, start + s.memory().len()));
+        }
+        for sp in &*self.spaces {
+            let m = sp.owned_memory().memory();
+            if m.mode() == ep9_platform::jit::WxMode::Protect {
+                let start = m.exec_base();
+                ranges.push((start, start + m.len()));
+            }
+        }
+        ranges.sort_unstable_by_key(|&(s, _)| s);
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (s, e) in ranges {
+            if let Some(last) = merged.last_mut()
+                && s <= last.1
+            {
+                last.1 = last.1.max(e);
+            } else {
+                merged.push((s, e));
+            }
+        }
+        merged
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        not(any(feature = "end-stress", feature = "small-cap"))
+    ))]
+    fn complete_partial_huge(
+        &mut self,
+        targets: &[usize],
+        stubs: Option<&ep9_platform::jit::OwnedCodeMemory<'static>>,
+    ) {
+        if !ep9_platform::jit::huge_collapse_supported()
+            || self.cap < ISOLATE_CODE_CAP
+            || self.spaces.len() < 2
+            || ISOLATES.load(Ordering::Relaxed) > 4
+        {
+            return;
+        }
+        const HUGE: usize = ep9_platform::jit::HUGE_PAGE_SIZE;
+        let Ok(range) = CodeRange::process() else {
+            return;
+        };
+        for &b in targets {
+            let Some(end) = b.checked_add(HUGE) else {
+                continue;
+            };
+            let merged = self.merged_protect_ranges(stubs);
+            if merged.iter().any(|&(s, e)| s <= b && end <= e) {
+                continue;
+            }
+            let Some(&(_, gap_start)) = merged.iter().find(|&&(s, e)| s <= b && e > b && e < end)
+            else {
+                continue;
+            };
+            let covered = gap_start - b;
+            let gap = end - gap_start;
+            if covered < HUGE / 2 || gap > MAX_SPLIT_CHUNK {
+                continue;
+            }
+            if merged.iter().any(|&(s, e)| e > gap_start && s < end) {
+                continue;
+            }
+            if self.committed().saturating_add(gap) > self.share() {
+                continue;
+            }
+            let Ok(chunk) = range.alloc(gap) else {
+                continue;
+            };
+            if chunk.addr_range() != (gap_start..end) {
+                drop(chunk);
+                continue;
+            }
+            if let Ok(space) = CodeSpace::new(chunk) {
+                self.spaces.push(space);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn collapse_huge_subset(
+        &mut self,
+        targets: &[usize],
+        stubs: Option<&ep9_platform::jit::OwnedCodeMemory<'static>>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        let merged = self.merged_protect_ranges(stubs);
+        let ready: Vec<usize> = targets
+            .iter()
+            .copied()
+            .filter(|&b| {
+                b.checked_add(ep9_platform::jit::HUGE_PAGE_SIZE)
+                    .is_some_and(|end| merged.iter().any(|&(s, e)| s <= b && end <= e))
+            })
+            .collect();
+        if !ready.is_empty() {
+            let mut mems: Vec<&ep9_platform::jit::OwnedCodeMemory<'_>> =
+                Vec::with_capacity(self.spaces.len() + usize::from(stubs.is_some()));
+            if let Some(s) = stubs {
+                mems.push(s);
+            }
+            mems.extend(self.spaces.iter().map(CodeSpace::owned_memory));
+            let _ = ep9_platform::jit::collapse_huge_pages(&mems, &ready);
+        }
+        // Drop all inspected targets from `dirty_huge`: covered ones are now collapsed, and
+        // uncovered ones cannot become covered until a future chunk is allocated inside them.
+        self.dirty_huge.retain(|b| !targets.contains(b));
+    }
+
     /// Looks at all chunks but the newest one: a later round knows which of their functions ran since then.
     fn look(&mut self, cx: &mut TierCx<'_>) {
         let newest = self.spaces.len() - 1;
@@ -362,12 +998,35 @@ impl IsolateTier {
     /// address in it, and no JS runs before the hook returns.
     fn end_chunks(&mut self, r: &mut Round<'_>, cap: usize, need: usize) -> usize {
         let newest = self.spaces.len() - 1;
-        let chunks: Vec<_> = (self.spaces.iter().enumerate())
+        let mut chunks: Vec<_> = (self.spaces.iter().enumerate())
             .map(|(i, s)| Chunk {
                 range: s.chunk_range(),
+                hot_len: s.hot_capacity(),
                 may_go: s.looked && i != newest,
             })
             .collect();
+        // Split chunks hold cold blocks outside the registered hot `CodeEntry` ranges: pin any
+        // chunk whose cold region is referenced by a VM frame return pc or native stack word
+        // before planning eviction so none of its functions get uninstalled while held.
+        let mut cold_idx = Vec::new();
+        let mut cold_ranges = Vec::new();
+        for (i, s) in self.spaces.iter().enumerate() {
+            if chunks[i].may_go {
+                let cold = s.cold_taken();
+                if !cold.is_empty() {
+                    cold_idx.push(i);
+                    cold_ranges.push(cold);
+                }
+            }
+        }
+        if !cold_ranges.is_empty() {
+            let cold_unused = r.unused(&cold_ranges);
+            for (i, unused) in cold_idx.into_iter().zip(cold_unused) {
+                if !unused {
+                    chunks[i].may_go = false;
+                }
+            }
+        }
         let ranges: Vec<_> = chunks.iter().map(|c| c.range.clone()).collect();
         let uses = r.uses(&ranges);
         let pieces: Vec<_> = (uses.iter())
@@ -385,11 +1044,23 @@ impl IsolateTier {
         }
         go.sort_unstable();
         // Without the free end: the end of a chunk is the start of the next one, whose first function has its
-        // entry there.
-        let going: Vec<_> = go.iter().map(|&i| self.spaces[i].taken()).collect();
+        // entry there. For split chunks, check both hot and cold taken spans before releasing.
+        let mut going = Vec::with_capacity(go.len() * 2);
+        let mut spans = Vec::with_capacity(go.len());
+        for &i in &go {
+            let from = going.len();
+            going.push(self.spaces[i].taken());
+            let cold = self.spaces[i].cold_taken();
+            if !cold.is_empty() {
+                going.push(cold);
+            }
+            spans.push((i, from..going.len()));
+        }
         let unused = r.unused(&going);
-        for (&i, _) in go.iter().zip(unused).rev().filter(|(_, unused)| *unused) {
-            release(self.spaces.remove(i));
+        for (i, span) in spans.into_iter().rev() {
+            if unused[span].iter().all(|&u| u) {
+                release(self.spaces.remove(i));
+            }
         }
         ended
     }
@@ -470,6 +1141,27 @@ fn quarantine(gone: Range<usize>) {
     }
 }
 
+/// Placement mode and rollback state of a [`PendingReserve`].
+#[derive(Debug)]
+enum PendingKind {
+    Unsplit {
+        prev_next: usize,
+    },
+    Hot {
+        band: usize,
+        rollback: BandRollback,
+    },
+    Split {
+        hot_band: usize,
+        cold_band: usize,
+        cold_offset: usize,
+        cold_text_len: usize,
+        cold_obj_len: usize,
+        cold_unwind: UnwindSpec,
+        rollback: BandRollback,
+    },
+}
+
 /// An unwritten reservation in [`IsolateTier`] (from [`IsolateTier::reserve_pending`] or
 /// [`Held::reserve_pending`]).
 ///
@@ -481,12 +1173,12 @@ fn quarantine(gone: Range<usize>) {
 pub struct PendingReserve<'s> {
     tier: Option<&'s mut IsolateTier>,
     idx: usize,
-    prev_next: usize,
     grew: bool,
     offset: usize,
     text_len: usize,
     obj_len: usize,
     unwind: Option<UnwindSpec>,
+    kind: Option<PendingKind>,
 }
 
 impl<'s> PendingReserve<'s> {
@@ -499,14 +1191,52 @@ impl<'s> PendingReserve<'s> {
         tier.spaces[self.idx].base() + self.offset
     }
 
+    /// The executable address range of the cold part, when reserved as a split object.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn cold_range(&self) -> Option<Range<usize>> {
+        let Some(PendingKind::Split {
+            cold_offset,
+            cold_text_len,
+            ..
+        }) = self.kind
+        else {
+            return None;
+        };
+        let tier = self
+            .tier
+            .as_deref()
+            .expect("pending reservation already consumed");
+        let start = tier.spaces[self.idx].base() + cold_offset;
+        Some(start..start + cold_text_len)
+    }
+
+    /// The `(cut, gap)` split descriptor for [`ep9_masm::JitEnv::split`].
+    pub(crate) fn split_gap(&self) -> (u32, i64) {
+        match self.kind {
+            Some(PendingKind::Split { cold_offset, .. }) => (
+                self.text_len as u32,
+                (cold_offset as i64) - (self.offset as i64) - (self.text_len as i64),
+            ),
+            _ => (u32::MAX, 0),
+        }
+    }
+
     /// The text length that [`PendingReserve::write`] takes.
     pub fn text_len(&self) -> usize {
-        self.text_len
+        match self.kind {
+            Some(PendingKind::Split { cold_text_len, .. }) => self.text_len + cold_text_len,
+            _ => self.text_len,
+        }
     }
 
     /// Commits the reservation (disabling rollback on drop) and turns it into a [`Reserved`]
     /// handle for writing.
     pub fn into_reserved(mut self) -> Reserved<'s> {
+        assert!(
+            matches!(self.kind, Some(PendingKind::Unsplit { .. })),
+            "banded reservation must use write()"
+        );
+        self.kind = None;
         let tier = self
             .tier
             .take()
@@ -518,16 +1248,142 @@ impl<'s> PendingReserve<'s> {
         tier.spaces[self.idx].make_reserved(self.offset, self.text_len, self.obj_len, unwind)
     }
 
-    /// Writes `text` (and on Windows the UNWIND_INFO after it) in one write window, then closes
-    /// it. Keeps rollback armed until the write window opens: if `text.len() != self.text_len`
-    /// or opening the write window fails before touching code memory, rewinds the cursor or
-    /// releases the newly grown chunk.
-    pub fn write(self, text: &[u8]) -> io::Result<Closed<'s>> {
-        self.write_with(text, CodeSpace::write_bytes)
+    /// Writes `text` (and on Windows the UNWIND_INFO after it) in one write window (or two for a
+    /// split hot/cold reservation), then closes it. Keeps rollback armed until the write window
+    /// opens: if `text.len() != self.text_len()` or opening the write window fails before touching
+    /// code memory, rewinds the cursor(s) or releases the newly grown chunk.
+    pub fn write(mut self, text: &[u8]) -> io::Result<Closed<'s>> {
+        let kind = self
+            .kind
+            .take()
+            .expect("pending reservation already consumed");
+        match kind {
+            PendingKind::Unsplit { prev_next } => {
+                self.kind = Some(PendingKind::Unsplit { prev_next });
+                self.write_with(text, CodeSpace::write_bytes)
+            }
+            PendingKind::Hot { band, rollback } => {
+                let tier = self
+                    .tier
+                    .take()
+                    .expect("pending reservation already consumed");
+                let unwind = self
+                    .unwind
+                    .take()
+                    .expect("pending reservation already consumed");
+                let (idx, grew) = (self.idx, self.grew);
+                match tier.spaces[idx].write_hot_bytes(
+                    band,
+                    self.offset,
+                    self.text_len,
+                    self.obj_len,
+                    &unwind,
+                    text,
+                ) {
+                    Ok(()) => Ok(tier.spaces[idx].make_closed_hot(
+                        band,
+                        self.offset,
+                        self.text_len,
+                        self.obj_len,
+                        unwind,
+                    )),
+                    Err((bytes_written, e)) => {
+                        if !bytes_written {
+                            tier.rollback_pending_bands(idx, rollback, grew);
+                        }
+                        Err(e)
+                    }
+                }
+            }
+            PendingKind::Split { .. } => {
+                self.kind = Some(kind);
+                self.write_split_with(text, CodeSpace::write_split_bytes)
+            }
+        }
     }
 
-    /// Implementation of [`PendingReserve::write`] parameterized by the low-level write step
-    /// so unit tests can inject pre-copy (`open_write`) vs post-copy (`close`) failures.
+    /// Implementation of [`PendingReserve::write`] for split reservations, parameterized by the
+    /// low-level write step so unit tests can inject cold-window failures after hot close.
+    #[allow(clippy::type_complexity)]
+    fn write_split_with(
+        mut self,
+        text: &[u8],
+        write_fn: impl FnOnce(
+            &mut CodeSpace,
+            usize,
+            usize,
+            usize,
+            usize,
+            &UnwindSpec,
+            usize,
+            usize,
+            usize,
+            usize,
+            &UnwindSpec,
+            &[u8],
+        ) -> Result<(), (bool, io::Error)>,
+    ) -> io::Result<Closed<'s>> {
+        let Some(PendingKind::Split {
+            hot_band,
+            cold_band,
+            cold_offset,
+            cold_text_len,
+            cold_obj_len,
+            cold_unwind,
+            rollback,
+        }) = self.kind.take()
+        else {
+            unreachable!("write_split_with is only called for split reservations");
+        };
+        let tier = self
+            .tier
+            .take()
+            .expect("pending reservation already consumed");
+        let hot_unwind = self
+            .unwind
+            .take()
+            .expect("pending reservation already consumed");
+        let (idx, grew) = (self.idx, self.grew);
+        match write_fn(
+            &mut tier.spaces[idx],
+            hot_band,
+            self.offset,
+            self.text_len,
+            self.obj_len,
+            &hot_unwind,
+            cold_band,
+            cold_offset,
+            cold_text_len,
+            cold_obj_len,
+            &cold_unwind,
+            text,
+        ) {
+            Ok(()) => Ok(tier.spaces[idx].make_closed_split(
+                hot_band,
+                self.offset,
+                self.text_len,
+                self.obj_len,
+                hot_unwind,
+                cold_band,
+                cold_offset,
+                cold_text_len,
+                cold_obj_len,
+                cold_unwind,
+            )),
+            Err((bytes_written, e)) => {
+                // If this split reservation allocated a fresh chunk (containing nothing published),
+                // release it on any write failure so a failed cold window never strands the chunk.
+                if !bytes_written || grew {
+                    tier.rollback_pending_bands(idx, rollback, grew);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Implementation of [`PendingReserve::write`] for unsplit reservations, parameterized by the
+    /// low-level write step so unit tests can inject pre-copy (`open_write`) vs post-copy
+    /// (`close`) failures.
     fn write_with(
         mut self,
         text: &[u8],
@@ -540,6 +1396,9 @@ impl<'s> PendingReserve<'s> {
             &[u8],
         ) -> Result<(), (bool, io::Error)>,
     ) -> io::Result<Closed<'s>> {
+        let Some(PendingKind::Unsplit { prev_next }) = self.kind.take() else {
+            unreachable!("write_with is only called for unsplit reservations");
+        };
         let tier = self
             .tier
             .take()
@@ -548,7 +1407,7 @@ impl<'s> PendingReserve<'s> {
             .unwind
             .take()
             .expect("pending reservation already consumed");
-        let (idx, prev_next, grew) = (self.idx, self.prev_next, self.grew);
+        let (idx, grew) = (self.idx, self.grew);
         match write_fn(
             &mut tier.spaces[idx],
             self.offset,
@@ -578,8 +1437,17 @@ impl<'s> PendingReserve<'s> {
 
 impl Drop for PendingReserve<'_> {
     fn drop(&mut self) {
-        if let Some(tier) = self.tier.take() {
-            tier.rollback_pending(self.idx, self.prev_next, self.grew);
+        if let Some(tier) = self.tier.take()
+            && let Some(kind) = self.kind.take()
+        {
+            match kind {
+                PendingKind::Unsplit { prev_next } => {
+                    tier.rollback_pending(self.idx, prev_next, self.grew);
+                }
+                PendingKind::Hot { rollback, .. } | PendingKind::Split { rollback, .. } => {
+                    tier.rollback_pending_bands(self.idx, rollback, self.grew);
+                }
+            }
         }
     }
 }
@@ -644,6 +1512,35 @@ impl Held {
         unwind: UnwindSpec,
     ) -> io::Result<PendingReserve<'_>> {
         (**self).reserve_pending(text_len, unwind)
+    }
+
+    /// Forwards to [`IsolateTier::reserve_pending_split_or_existing_hot`].
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn reserve_pending_split_or_existing_hot(
+        &mut self,
+        hot_len: usize,
+        cold_len: usize,
+        hot_unwind: UnwindSpec,
+        cold_unwind: UnwindSpec,
+        full_unwind: impl FnOnce() -> Option<UnwindSpec>,
+    ) -> Result<PendingReserve<'_>, Option<io::Error>> {
+        (**self).reserve_pending_split_or_existing_hot(
+            hot_len,
+            cold_len,
+            hot_unwind,
+            cold_unwind,
+            full_unwind,
+        )
+    }
+
+    /// Forwards to [`IsolateTier::reserve_pending_hot`].
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn reserve_pending_hot(
+        &mut self,
+        text_len: usize,
+        unwind: UnwindSpec,
+    ) -> io::Result<PendingReserve<'_>> {
+        (**self).reserve_pending_hot(text_len, unwind)
     }
 }
 
@@ -1176,5 +2073,134 @@ mod tests {
             assert_eq!(got.expect("windows 1455 fallback"), 16 << 10);
             assert_eq!(seen, [CHUNK_LEN, 16 << 10]);
         }
+    }
+
+    #[test]
+    fn banded_hot_and_split_pending_reserve_and_rollback() {
+        let unwind = dummy_unwind();
+        let cold_unwind = unwind.clone();
+        let mut tier = IsolateTier::new_with_cap(4 * CHUNK_LEN).expect("tier");
+
+        // 1. Hot-only banded reservation on empty chunk 0, cancelled -> reverts to unbanded empty.
+        let chunk0 = tier.spaces()[0].chunk_range();
+        let p_hot = tier
+            .reserve_pending_hot(64, unwind.clone())
+            .expect("pending hot");
+        assert!(chunk0.contains(&p_hot.addr()));
+        assert_eq!(p_hot.text_len(), 64);
+        p_hot.cancel();
+        assert!(!tier.spaces()[0].is_banded());
+        assert_eq!(tier.spaces()[0].used(), 0);
+
+        // 2. Write a real hot-only object in chunk 0, then cancel a split reservation in the SAME
+        //    chunk -> chunk 0 keeps the hot object and pops the newly created cold band.
+        let p_hot = tier
+            .reserve_pending_hot(64, unwind.clone())
+            .expect("pending hot write");
+        let _closed = p_hot.write(&[0x90; 64]).expect("write hot");
+        assert!(tier.spaces()[0].is_banded());
+        let used_hot = tier.spaces()[0].used();
+        let p_split = tier
+            .reserve_pending_split(128, 512, unwind.clone(), cold_unwind.clone())
+            .expect("pending split");
+        assert_eq!(p_split.text_len(), 640);
+        p_split.cancel();
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.spaces()[0].used(), used_hot);
+        assert!(tier.spaces()[0].cold_taken().is_empty());
+
+        // 3. Bad-length write on a grown split chunk rolls back and pops the grown chunk.
+        let big_hot = 300 << 10;
+        let big_cold = 300 << 10;
+        let p_grow = tier
+            .reserve_pending_split(big_hot, big_cold, unwind.clone(), cold_unwind.clone())
+            .expect("grown split");
+        assert!(!chunk0.contains(&p_grow.addr()));
+        assert_eq!(p_grow.text_len(), big_hot + big_cold);
+        assert_eq!(
+            p_grow.write(&[0u8; 8]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(tier.spaces().len(), 1);
+        assert_eq!(tier.committed(), CHUNK_LEN);
+        assert_eq!(tier.spaces()[0].used(), used_hot);
+    }
+
+    #[test]
+    fn contiguous_hot_fallback_uses_spare_hot_band_at_cap() {
+        let unwind = dummy_unwind();
+        let mut tier = IsolateTier::new_with_cap(CHUNK_LEN).expect("1-chunk cap");
+        if tier.spaces()[0].capacity() < CHUNK_LEN {
+            let range = CodeRange::process().expect("process code range");
+            *tier.space() =
+                CodeSpace::new(range.alloc(CHUNK_LEN).expect("512k chunk")).expect("space");
+        }
+
+        // Reserve one small split object so H0 (64 KiB) has ~60 KiB spare and C0 (64 KiB) starts
+        // cold bands. Then fill the remaining cold bands until the gap and cold bands are full.
+        let p0 = tier
+            .reserve_pending_split(1024, 60 << 10, unwind.clone(), unwind.clone())
+            .expect("initial split");
+        let _ = p0.write(&vec![0x90; 1024 + (60 << 10)]).expect("write p0");
+        while let Ok(p) = tier.reserve_pending_split(1024, 60 << 10, unwind.clone(), unwind.clone())
+        {
+            let _ = p.write(&vec![0x90; 1024 + (60 << 10)]).expect("fill cold");
+        }
+        // Fill any leftover cold slack (< 60 KiB) with smaller cold objects until a 4 KiB cold tail
+        // no longer fits anywhere in the 1-chunk cap.
+        while let Ok(p) = tier.reserve_pending_split(64, 4 << 10, unwind.clone(), unwind.clone()) {
+            let _ = p.write(&vec![0x90; 64 + (4 << 10)]).expect("drain cold");
+        }
+
+        // Split reservation fails at the cap because cold bands and middle gap are exhausted,
+        // while `reserve_pending_split_or_existing_hot` falls back contiguously inside H0.
+        assert_eq!(
+            tier.reserve_pending_split(2048, 4 << 10, unwind.clone(), unwind.clone())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::OutOfMemory
+        );
+        let fallback = tier
+            .reserve_pending_split_or_existing_hot(
+                2048,
+                4 << 10,
+                unwind.clone(),
+                unwind.clone(),
+                || Some(unwind.clone()),
+            )
+            .expect("contiguous fallback fits spare hot band");
+        assert_eq!(fallback.split_gap(), (u32::MAX, 0));
+        let _ = fallback
+            .write(&vec![0x90; 2048 + (4 << 10)])
+            .expect("write fallback");
+        assert_eq!(tier.spaces().len(), 1);
+    }
+
+    #[test]
+    fn split_write_failure_on_grown_chunk_releases_chunk() {
+        let unwind = dummy_unwind();
+        let mut tier = IsolateTier::new_with_cap(4 * CHUNK_LEN).expect("tier");
+        let before_spaces = tier.spaces().len();
+        let before_committed = tier.committed();
+
+        // Reserve a split object larger than chunk 0 so a fresh chunk is allocated (`grew == true`).
+        let big_hot = 300 << 10;
+        let big_cold = 300 << 10;
+        let p_grow = tier
+            .reserve_pending_split(big_hot, big_cold, unwind.clone(), unwind.clone())
+            .expect("grown split");
+        // Inject a failure after hot close (`bytes_written == true`, e.g. cold `open_write` failed):
+        // because the fresh chunk holds nothing published, it is released instead of stranded.
+        let err = p_grow
+            .write_split_with(&[], |_, _, _, _, _, _, _, _, _, _, _, _| {
+                Err((
+                    true,
+                    io::Error::new(io::ErrorKind::PermissionDenied, "cold open_write"),
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(tier.spaces().len(), before_spaces);
+        assert_eq!(tier.committed(), before_committed);
     }
 }

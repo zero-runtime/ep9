@@ -247,3 +247,131 @@ fn a_context_leave_can_stop_the_process() {
         assert_eq!(size(hole, arch, true), size(hole, arch, false), "{arch:?}");
     }
 }
+
+#[test]
+fn shared_routines_slab_and_translate_shared_work_while_aot_keeps_local() {
+    use common::Unit;
+    use ep9_baseline::{SHARED_ROUTINE_COUNT, shared_routines, translate_shared};
+    use ep9_masm::{JitEnv, RelocKind, finalize_unit};
+
+    struct StubEnv {
+        at: u64,
+        split: (u32, i64),
+        stubs: [u64; SHARED_ROUTINE_COUNT],
+    }
+    impl JitEnv for StubEnv {
+        fn code_address(&self) -> u64 {
+            self.at
+        }
+        fn split(&self) -> (u32, i64) {
+            self.split
+        }
+        fn stub(&self, id: u32) -> Option<u64> {
+            self.stubs.get(id as usize).copied()
+        }
+        fn runtime(&self, _: u32) -> Option<u64> {
+            None
+        }
+        fn runtime_slot(&self, id: u32) -> Option<i64> {
+            Some(8 * i64::from(id))
+        }
+        fn link(&self, _: u32) -> Option<u64> {
+            None
+        }
+        fn ic_cell(&self, _: u32) -> Option<u64> {
+            None
+        }
+        fn ic_offset(&self, index: u32) -> Option<i64> {
+            Some(16 + 8 * i64::from(index))
+        }
+        fn root_slot(&self, _: u32) -> Option<i64> {
+            None
+        }
+        fn deopt_entry(&self) -> u64 {
+            0
+        }
+        fn heap_const(&self, _: u32) -> Option<u64> {
+            None
+        }
+    }
+
+    let src = "function f(o, v, k) {
+        let s = o.a + o.b + o.m(v) + o[k];
+        o.c = s;
+        if (o instanceof v) return s / v;
+        return (s | 0) + (o === v ? 1 : 2);
+    }";
+    let u = unit(src);
+    for arch in [Arch::A64, Arch::X64] {
+        for control in [Control::Nested, Control::Threaded] {
+            let mut req = request(&u.functions[1], arch, DataReg::Vector);
+            req.control = control;
+            let slab = shared_routines(arch, control, req.layout).expect("shared routines");
+            assert!(
+                slab.desc
+                    .relocs
+                    .iter()
+                    .all(|r| r.kind() == Some(RelocKind::Local)),
+                "{arch:?} {control:?}: shared slab must have Local relocs only"
+            );
+            for (id, &off) in slab.entries.iter().enumerate() {
+                assert!(
+                    (off as usize) < slab.desc.text.len(),
+                    "{arch:?} {control:?}: stub {id} offset {off} out of bounds"
+                );
+            }
+            let slab_base = 0x10_0000u64;
+            let _slab_code =
+                finalize_jit(&slab.desc, &Jit { at: slab_base }).expect("finalize slab");
+            let stubs = slab.entries.map(|off| slab_base + u64::from(off));
+
+            let local = translate(&req).expect("local translate");
+            let shared = translate_shared(&req).expect("shared translate");
+            assert_eq!(shared.share.routines[0], shared.share.routines[1]);
+            assert!(
+                shared.desc.text.len() < local.desc.text.len(),
+                "{arch:?} {control:?}: shared ({}) must be smaller than local ({})",
+                shared.desc.text.len(),
+                local.desc.text.len()
+            );
+            assert!(
+                shared
+                    .desc
+                    .relocs
+                    .iter()
+                    .any(|r| r.kind() == Some(RelocKind::Stub)),
+                "{arch:?} {control:?}: shared translation must emit RelocKind::Stub"
+            );
+            // Finalizes both contiguous and split hot/cold.
+            let cut = shared.share.generator_routines[1];
+            assert!(cut > 0 && (cut as usize) < shared.desc.text.len());
+            for split in [(u32::MAX, 0), (cut, 0x3_0000)] {
+                let code = finalize_jit(
+                    &shared.desc,
+                    &StubEnv {
+                        at: 0x20_0000,
+                        split,
+                        stubs,
+                    },
+                )
+                .expect("finalize shared");
+                assert_eq!(code.text.len(), shared.desc.text.len());
+            }
+
+            // AOT unit requests must fall back to local copies and pass zero_text_relocations.
+            let aot_req = CompileRequest {
+                data: DataReg::UnitRw { slot: 0 },
+                ..req
+            };
+            let aot = translate_shared(&aot_req).expect("aot translate");
+            assert!(
+                aot.desc
+                    .relocs
+                    .iter()
+                    .all(|r| r.kind() != Some(RelocKind::Stub)),
+                "{arch:?} {control:?}: AOT must not emit RelocKind::Stub"
+            );
+            finalize_unit(&aot.desc, &Unit).expect("AOT finalize_unit passes no-bl check");
+        }
+    }
+}

@@ -107,12 +107,12 @@
 //! walk misses, so a routine takes none.
 
 use ep9_bytecode::{Instruction, Opcode};
-use ep9_masm::Label;
+use ep9_masm::{CodeDesc, Label};
 
 use super::{After, Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Cc, F, FOp, R, StubCase};
-use crate::request::Refusal;
+use crate::ops::{Base, Cc, F, FOp, R, STUB_LABEL_BIT, StubCase};
+use crate::request::{Arch, CompileRequest, Control, DataReg, Refusal, TestControls, VmLayout};
 
 /// A kind of site whose first `SharedFacts::own_sites` sites have a cold block of their own for the
 /// second most common case.
@@ -171,6 +171,175 @@ pub(super) enum Near {
     Truth,
 }
 
+/// Number of shared `Near` routine entry points emitted into a [`SharedRoutines`] slab.
+pub const SHARED_ROUTINE_COUNT: usize = 30;
+
+/// Every shared [`Near`] entry point in stub-id order (`0..SHARED_ROUTINE_COUNT`).
+const ALL_SHARED_NEAR: [Near; SHARED_ROUTINE_COUNT] = [
+    Near::Load,
+    Near::LoadPoly,
+    Near::LoadHandler,
+    Near::Store,
+    Near::StorePoly { define: true },
+    Near::StorePoly { define: false },
+    Near::StoreHandler,
+    Near::SymbolStore { define: false },
+    Near::SymbolStore { define: true },
+    Near::Arith(FOp::Add),
+    Near::Arith(FOp::Sub),
+    Near::Arith(FOp::Mul),
+    Near::Arith(FOp::Div),
+    Near::Divide { by: false },
+    Near::Divide { by: true },
+    Near::Compare {
+        cc: Cc::Eq,
+        strict: true,
+    },
+    Near::Compare {
+        cc: Cc::Eq,
+        strict: false,
+    },
+    Near::Compare {
+        cc: Cc::Lt,
+        strict: false,
+    },
+    Near::Compare {
+        cc: Cc::Le,
+        strict: false,
+    },
+    Near::Compare {
+        cc: Cc::Gt,
+        strict: false,
+    },
+    Near::Compare {
+        cc: Cc::Ge,
+        strict: false,
+    },
+    Near::Int32 { pair: false },
+    Near::Int32 { pair: true },
+    Near::InstanceOf,
+    Near::ArrayStore,
+    Near::KeyLoad { name: false },
+    Near::KeyLoad { name: true },
+    Near::Global,
+    Near::Element,
+    Near::Truth,
+];
+
+impl Near {
+    /// Stub id for this routine in [`SharedRoutines`], or `None` if not in the shared slab.
+    pub(super) const fn stub_id(self) -> Option<u32> {
+        Some(match self {
+            Near::Load => 0,
+            Near::LoadPoly => 1,
+            Near::LoadHandler => 2,
+            Near::Store => 3,
+            Near::StorePoly { define: true } => 4,
+            Near::StorePoly { define: false } => 5,
+            Near::StoreHandler => 6,
+            Near::SymbolStore { define: false } => 7,
+            Near::SymbolStore { define: true } => 8,
+            Near::Arith(FOp::Add) => 9,
+            Near::Arith(FOp::Sub) => 10,
+            Near::Arith(FOp::Mul) => 11,
+            Near::Arith(FOp::Div) => 12,
+            Near::Divide { by: false } => 13,
+            Near::Divide { by: true } => 14,
+            Near::Compare {
+                cc: Cc::Eq,
+                strict: true,
+            } => 15,
+            Near::Compare {
+                cc: Cc::Eq,
+                strict: false,
+            } => 16,
+            Near::Compare {
+                cc: Cc::Lt,
+                strict: false,
+            } => 17,
+            Near::Compare {
+                cc: Cc::Le,
+                strict: false,
+            } => 18,
+            Near::Compare {
+                cc: Cc::Gt,
+                strict: false,
+            } => 19,
+            Near::Compare {
+                cc: Cc::Ge,
+                strict: false,
+            } => 20,
+            Near::Int32 { pair: false } => 21,
+            Near::Int32 { pair: true } => 22,
+            Near::InstanceOf => 23,
+            Near::ArrayStore => 24,
+            Near::KeyLoad { name: false } => 25,
+            Near::KeyLoad { name: true } => 26,
+            Near::Global => 27,
+            Near::Element => 28,
+            Near::Truth => 29,
+            Near::Compare { .. } => return None,
+        })
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < SHARED_ROUTINE_COUNT {
+        assert!(
+            matches!(ALL_SHARED_NEAR[i].stub_id(), Some(id) if id as usize == i),
+            "ALL_SHARED_NEAR order must match Near::stub_id"
+        );
+        i += 1;
+    }
+};
+
+/// One standalone code object holding every shared routine for `(arch, control, layout)`, called
+/// from JIT functions translated with [`crate::translate_shared`] via `RelocKind::Stub`.
+#[derive(Clone, Debug)]
+pub struct SharedRoutines {
+    /// The routine text and its internal `RelocKind::Local` relocations (no external relocations).
+    pub desc: CodeDesc,
+    /// Byte offset inside `desc.text` of each stub id `0..SHARED_ROUTINE_COUNT`.
+    pub entries: [u32; SHARED_ROUTINE_COUNT],
+}
+
+/// Emits one shared copy of all `Near` routines for `(arch, control, layout)`.
+///
+/// The emitted routines are pure leaves (no table call, no feedback write, no frame allocation,
+/// only `RelocKind::Local` relocations) and depend on no per-function property.
+pub fn shared_routines(
+    arch: Arch,
+    control: Control,
+    layout: VmLayout,
+) -> Result<SharedRoutines, Refusal> {
+    let req = CompileRequest {
+        bytecode: &[],
+        handlers: &[],
+        constants: &[],
+        register_count: 0,
+        parameter_count: 0,
+        flags: 0,
+        has_vector: true,
+        debug: false,
+        arch,
+        control,
+        data: DataReg::Vector,
+        count: false,
+        layout,
+        tests: TestControls::default(),
+    };
+    let mut em = Emitter::new(&req);
+    let labels = ALL_SHARED_NEAR.map(|n| em.near(n));
+    em.routines(&[])?;
+    let mut entries = [0u32; SHARED_ROUTINE_COUNT];
+    for (dst, l) in entries.iter_mut().zip(labels) {
+        *dst = em.ops.asm().bound(l).ok_or(Refusal::Emit)?;
+    }
+    let desc = em.ops.into_asm().finish().map_err(|_| Refusal::Emit)?;
+    Ok(SharedRoutines { desc, entries })
+}
+
 /// The entries of the routine of the named loads or of the named stores ([`Near`]), each one only
 /// when a site calls it, with the stub cache entries that it asks.
 struct Cases {
@@ -200,8 +369,14 @@ impl Emitter<'_, '_> {
         *n <= self.req.layout.shared.own_sites
     }
 
-    /// The label of the routine `n`, which [`Emitter::routines`] then writes.
+    /// The label of the routine `n`, which [`Emitter::routines`] then writes (or a tagged
+    /// external `RelocKind::Stub` label when `self.shared_stubs` is enabled).
     pub(super) fn near(&mut self, n: Near) -> Label {
+        if self.shared_stubs
+            && let Some(id) = n.stub_id()
+        {
+            return Label(STUB_LABEL_BIT | id);
+        }
         if let Some((_, l)) = self.near.iter().find(|(m, _)| *m == n) {
             return *l;
         }

@@ -43,4 +43,34 @@ pub use request::{
     NumberFacts, ProtoFacts, Refusal, RepSets, RtEntries, SharedFacts, StoreFacts, StringFacts,
     StubFacts, TestControls, ValueBits, VmLayout,
 };
+pub use templates::shared::{SHARED_ROUTINE_COUNT, SharedRoutines, shared_routines};
 pub use translate::{CallSite, OFF_IN_REGISTER, Share, TextClass, Translation, translate};
+
+/// Translates one JIT function with calls to the shared `Near` routines slab via
+/// `RelocKind::Stub` (`bl` on aarch64, `call rel32` on x86-64), omitting per-function copies of
+/// those routines.
+///
+/// Unit-text requests (`DataReg::UnitRw`) fall back to [`translate()`] so AOT units keep local
+/// routine copies and pass the zero-text-relocation / no-`bl` unit check (H34, H38 R17).
+pub fn translate_shared(req: &CompileRequest<'_>) -> Result<Translation, Refusal> {
+    if matches!(req.data, DataReg::UnitRw { .. }) {
+        return translate(req);
+    }
+    request::check(req)?;
+    let mut em = templates::Emitter::new_shared(req);
+    em.emit()?;
+    let sites = em.site_table();
+    let calls = std::mem::take(&mut em.calls);
+    let tail_jumps = std::mem::take(&mut em.tail_jumps);
+    let unwind = std::mem::take(&mut em.unwind);
+    let share = em.share;
+    let desc = em.ops.into_asm().finish().map_err(|_| Refusal::Emit)?;
+    Ok(Translation {
+        desc,
+        sites,
+        calls,
+        tail_jumps,
+        unwind,
+        share,
+    })
+}

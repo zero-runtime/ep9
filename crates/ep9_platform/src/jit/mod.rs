@@ -333,6 +333,86 @@ impl CodeChunk<'_> {
     }
 }
 
+/// Size of a Linux 2 MiB transparent huge page (`collapse_huge_pages`).
+pub const HUGE_PAGE_SIZE: usize = 2 << 20;
+
+/// True on Linux unless the running kernel has rejected `MADV_COLLAPSE` with `EINVAL`; false on
+/// non-Linux targets.
+pub fn huge_collapse_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        os::huge_collapse_supported()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Advises the OS to synchronously collapse 2 MiB-aligned huge pages inside contiguous
+/// committed [`WxMode::Protect`] regions owned by `memories` (Linux 6.1+ `MADV_COLLAPSE`).
+///
+/// Only collapses a 2 MiB window `[a, a + 2 MiB)` listed in `dirty_bases` when every byte of
+/// that window is covered by the provided `memories` (shared references guarantee no write
+/// window is open, so every page is `RX` and W^X permissions never change, H28). No-op on
+/// non-Linux targets or kernels that reject `MADV_COLLAPSE`. Returns the number of 2 MiB huge
+/// pages collapsed.
+pub fn collapse_huge_pages(memories: &[&OwnedCodeMemory<'_>], dirty_bases: &[usize]) -> usize {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (memories, dirty_bases);
+        0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if dirty_bases.is_empty() || memories.is_empty() {
+            return 0;
+        }
+        let mut ranges: Vec<(usize, usize)> = memories
+            .iter()
+            .filter(|m| m.memory().mode() == WxMode::Protect)
+            .map(|m| {
+                let start = m.memory().exec_base();
+                (start, start + m.memory().len())
+            })
+            .collect();
+        if ranges.is_empty() {
+            return 0;
+        }
+        ranges.sort_unstable_by_key(|&(s, _)| s);
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (s, e) in ranges {
+            if let Some(last) = merged.last_mut()
+                && s <= last.1
+            {
+                last.1 = last.1.max(e);
+            } else {
+                merged.push((s, e));
+            }
+        }
+        let mut collapsed = 0;
+        for &a in dirty_bases {
+            if !a.is_multiple_of(HUGE_PAGE_SIZE) {
+                continue;
+            }
+            let Some(end) = a.checked_add(HUGE_PAGE_SIZE) else {
+                continue;
+            };
+            let covered = merged.iter().any(|&(s, e)| s <= a && end <= e);
+            if covered {
+                // SAFETY: `a` is 2 MiB-aligned and `[a, a + 2 MiB)` is completely covered by live
+                // committed `WxMode::Protect` `OwnedCodeMemory` regions held by shared reference
+                // (so no write window is open). `MADV_COLLAPSE` changes neither bytes nor W^X
+                // page permissions.
+                if unsafe { os::collapse_huge_2m(a) } {
+                    collapsed += 1;
+                }
+            }
+        }
+        collapsed
+    }
+}
+
 /// Makes the instruction fetch of this thread see bytes written to `[addr, addr + len)`.
 /// `addr` is the executable address.
 pub fn flush_icache(addr: usize, len: usize) {
