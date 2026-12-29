@@ -175,8 +175,20 @@ part! {
 part! {
     /// `GetNamedProperty` with the getter `g` of its site that gets no frame here, for the receiver `o`.
     getter(cx, pc, fp, g, o) {
+        let k = Tag::new();
         // SAFETY: caller contract; the instruction after this one is in verified code too.
         unsafe {
+            if g != UNDEFINED && k.kind(g) == FUNCTION.get() {
+                let fi = k.info(info_word(known_cell(g)));
+                if fi.leaf_key & !crate::leaf::GC_BIT == crate::leaf::GETTER {
+                    let v = call::try_getter_leaf(cx, fp, pc, g, fi, o);
+                    if v != 0 {
+                        let next = pc.add(access::GET_NAMED_LEN);
+                        let h = cx.table[*next as usize];
+                        return h(cx, next, fp, v);
+                    }
+                }
+            }
             let mut st = St::new(cx, pc, fp, UNDEFINED, pc.add(access::GET_NAMED_LEN));
             let next = match ops::access_getter(&mut st, g, o) {
                 Done::Next => st.next,

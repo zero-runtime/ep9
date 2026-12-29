@@ -69,7 +69,68 @@ pub(crate) const LIST: u8 = 0x41;
 const _: () = assert!(LIST == ANY + 1 && LIST < super::NEW - 1);
 
 /// The most arguments of a [`ShortList`] form.
-const MOST_LISTED: usize = 8;
+pub(crate) const MOST_LISTED: usize = 8;
+
+/// A form as [`Short`] that also receives the function's closure data (`Cx::closure_data`).
+pub(crate) trait ShortData {
+    /// The result for the closure data, the receiver, and the first two arguments (undefined past
+    /// the form's argument count).
+    fn answer<'s>(
+        cx: &mut abi::Cx<'s>,
+        data: abi::Local<'s>,
+        this: abi::Local<'s>,
+        a: abi::Local<'s>,
+        b: abi::Local<'s>,
+    ) -> Option<abi::Local<'s>>;
+}
+
+fn short_data_0<F: ShortData>(cx: &mut Cx, this: u64, data: u64, _: u64) -> u64 {
+    let local = abi::Local::from_bits;
+    F::answer(
+        &mut abi::Cx::new(cx),
+        local(data),
+        local(this),
+        local(UNDEFINED),
+        local(UNDEFINED),
+    )
+    .map_or(DECLINE, |v| v.bits())
+}
+
+fn short_data_1<F: ShortData>(cx: &mut Cx, this: u64, a: u64, data: u64) -> u64 {
+    let local = abi::Local::from_bits;
+    F::answer(
+        &mut abi::Cx::new(cx),
+        local(data),
+        local(this),
+        local(a),
+        local(UNDEFINED),
+    )
+    .map_or(DECLINE, |v| v.bits())
+}
+
+fn short_data_2<F: ShortData>(cx: &mut Cx, this: u64, pair: u64, data: u64) -> u64 {
+    // SAFETY: every caller of a `DATA2` form passes the exposed pointer to a stack `[u64; 2]` holding
+    // `[arg0, arg1]`, which stays live for the duration of the call (no JS runs).
+    let [a, b] = unsafe { *core::ptr::with_exposed_provenance::<[u64; 2]>(pair as usize) };
+    let local = abi::Local::from_bits;
+    F::answer(
+        &mut abi::Cx::new(cx),
+        local(data),
+        local(this),
+        local(a),
+        local(b),
+    )
+    .map_or(DECLINE, |v| v.bits())
+}
+
+const _: () = {
+    assert!(super::GETTER_GC != super::GETTER);
+    assert!(super::GETTER_GC & !super::GC_BIT == super::GETTER);
+    assert!(super::DATA1 != ANY && super::DATA1 != LIST && super::DATA1 != super::GETTER_GC);
+    assert!(super::DATA2 != ANY && super::DATA2 != LIST && super::DATA2 != super::GETTER_GC);
+    assert!(super::DATA1 != super::key(1) | super::GC_BIT);
+    assert!(super::DATA2 != super::key(2) | super::GC_BIT);
+};
 
 /// A form as [`Short`] that reads all arguments, up to 8 of them.
 pub trait ShortList {
@@ -165,6 +226,28 @@ impl Leaf {
     /// the closure data of the getter (`Cx::closure_data`).
     pub const fn short_getter<F: Short>(_: PhantomData<F>) -> Leaf {
         Leaf::getter(short::<F>)
+    }
+
+    /// The form `F` of a getter that may allocate in the current realm, with the caller's frame
+    /// published. Its first argument is the closure data of the getter (`Cx::closure_data`).
+    pub(crate) const fn short_getter_gc<F: Short>(_: PhantomData<F>) -> Leaf {
+        Leaf::getter_gc(short::<F>)
+    }
+
+    /// The form `F` for `argc` arguments (at most 2) that also receives the function's closure data.
+    pub(crate) const fn short_data<F: ShortData>(argc: u32, _: PhantomData<F>) -> Leaf {
+        match argc {
+            0 => Leaf::gc(0, short_data_0::<F>),
+            1 => Leaf {
+                f: Some(short_data_1::<F>),
+                key: super::DATA1,
+            },
+            2 => Leaf {
+                f: Some(short_data_2::<F>),
+                key: super::DATA2,
+            },
+            _ => panic!("short_data takes at most 2 arguments"),
+        }
     }
 }
 

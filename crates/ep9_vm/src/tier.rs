@@ -1376,7 +1376,10 @@ fn accessor_code(h: u64, load: bool) -> bool {
         } else {
             crate::accessor::setter(pair)
         };
-        crate::object::is_function(f) && crate::object::function_info(f).is_bytecode()
+        crate::object::is_function(f) && {
+            let fi = crate::object::function_info(f);
+            fi.is_bytecode() || (load && fi.leaf_key & !crate::leaf::GC_BIT == crate::leaf::GETTER)
+        }
     })
 }
 

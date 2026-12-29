@@ -1008,6 +1008,8 @@ ep9_vm::GlobalId :: impl core::marker::Sync for GlobalId (auto)
 ep9_vm::GlobalId :: struct GlobalId(_)
 ep9_vm::HANDLE_STACK_SLOTS :: const HANDLE_STACK_SLOTS: u32
 ep9_vm::HostCx :: type HostCx<'s> = Cx<'s>
+ep9_vm::HostDataForm :: fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s>>
+ep9_vm::HostDataForm :: trait HostDataForm
 ep9_vm::HostFn :: type HostFn = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::HostForm :: fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s>>
 ep9_vm::HostForm :: trait HostForm
@@ -1031,6 +1033,8 @@ ep9_vm::HostMember :: impl HostMember :: fn enumerable(&mut self) -> &mut HostMe
 ep9_vm::HostMember :: impl HostMember :: fn named(&mut self, &'static str) -> &mut HostMember
 ep9_vm::HostMember :: impl HostMember :: fn short<F: HostForm>(&mut self, u32) -> &mut HostMember
 ep9_vm::HostMember :: impl HostMember :: fn short_getter<F: HostForm>(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn short_getter_gc<F: HostForm>(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn short_with_data<F: HostDataForm>(&mut self, u32) -> &mut HostMember
 ep9_vm::HostMember :: impl core::marker::Send for HostMember (auto)
 ep9_vm::HostMember :: impl core::marker::Sync for HostMember (auto)
 ep9_vm::HostMember :: struct HostMember { .. }
@@ -2177,6 +2181,7 @@ ep9_vm::abi::Fields :: struct Fields<'s> { .. }
 ep9_vm::abi::FlatStr :: enum FlatStr
 ep9_vm::abi::GlobalId :: struct GlobalId(_)
 ep9_vm::abi::HANDLE_STACK_SLOTS :: const HANDLE_STACK_SLOTS: u32
+ep9_vm::abi::HostDataForm :: trait HostDataForm
 ep9_vm::abi::HostFn :: type HostFn = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::abi::HostForm :: trait HostForm
 ep9_vm::abi::HostKey :: enum HostKey

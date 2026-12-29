@@ -1,0 +1,45 @@
+url https://example.com:8080/a/b?c=1#e -> https://example.com:8080/a/b?c=1#e|https://example.com:8080/a/b?c=1#e|https://example.com:8080/a/b?c=1#e|https:|||example.com:8080|example.com|8080|/a/b|?c=1|#e
+url https://example.com/a/b -> https://example.com/a/b|https://example.com/a/b|https://example.com/a/b|https:|||example.com|example.com||/a/b||
+url https://user:pass@example.com:9000/p?q=1#h -> https://user:pass@example.com:9000/p?q=1#h|https://user:pass@example.com:9000/p?q=1#h|https://user:pass@example.com:9000/p?q=1#h|https:|user|pass|example.com:9000|example.com|9000|/p|?q=1|#h
+url https://user@example.com/p?# -> https://user@example.com/p?#|https://user@example.com/p?#|https://user@example.com/p?#|https:|user||example.com|example.com||/p||
+url https://:pass@example.com/p -> https://:pass@example.com/p|https://:pass@example.com/p|https://:pass@example.com/p|https:||pass|example.com|example.com||/p||
+url foo://@example.com/x -> foo://example.com/x|foo://example.com/x|foo://example.com/x|foo:|||example.com|example.com||/x||
+url foo://:@example.com/x -> foo://example.com/x|foo://example.com/x|foo://example.com/x|foo:|||example.com|example.com||/x||
+url foo://u:p@example.com:123/x?a=b#z -> foo://u:p@example.com:123/x?a=b#z|foo://u:p@example.com:123/x?a=b#z|foo://u:p@example.com:123/x?a=b#z|foo:|u|p|example.com:123|example.com|123|/x|?a=b|#z
+url mailto:alice@example.com -> mailto:alice@example.com|mailto:alice@example.com|mailto:alice@example.com|mailto:||||||alice@example.com||
+url file:///tmp/a -> file:///tmp/a|file:///tmp/a|file:///tmp/a|file:||||||/tmp/a||
+url data:text/plain,hello -> data:text/plain,hello|data:text/plain,hello|data:text/plain,hello|data:||||||text/plain,hello||
+url-later-parts https: example.com:8080 example.com 8080 /p #frag
+url-later-search ?a=2 https://example.com:8080/p?a=2#frag
+url-later-empty "" https://example.com:8080/p#frag
+usp 3 a=1&b=2&c=3 a,b,c
+buf-hot true 2 true true false false
+buf-call-bind true true true
+buf-shadow custom-buf 777
+buf-detached true 0
+buf-rab-before true 8
+buf-rab-oob true 0
+buf-fake-parent ERR TypeError 
+buf-fake-offset ERR TypeError 
+buf-u8-parent-offset undefined undefined
+ta-props bar fromProto 10 undefined undefined undefined undefined
+td false,false|true,true|false,true
+td-bad-fatal ERR TypeError ERR_INVALID_THIS
+td-bad-bom ERR TypeError ERR_INVALID_THIS
+fs true,false,false|true,false
+fs-override custom
+fs-new ERR TypeError 
+dirent-bad ERR TypeError 
+ee-empty true
+ee-after-miss 1
+ee-once-miss 1
+ee-once-hit 0
+ee-getter 1
+ee-non-fn ERR TypeError ERR_INVALID_ARG_TYPE
+ee-on-off 0 0
+ee-rm-event a:f1 0
+writable 0,0,false,false,65536,false,false
+writable-null undefined 0 false
+writable-getter undefined 1
+any-list hello world|ello world|ello|true|16909060|16909060
+xrealm https://example.com:8080/a?b=1#c|example.com:8080|8080|/a|#c|true|true|true

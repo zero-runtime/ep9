@@ -267,3 +267,253 @@ fn an_old_function_and_a_module() {
         cx.catch_exception(t).unwrap();
     });
 }
+
+/// `HostMember::short_getter_gc` and `HostMember::short_with_data` (0, 1 and 2 arguments), plain and
+/// under `--gc-stress`: hit, decline, bare call, cross-realm, setter-only, and getter installed as a setter.
+#[test]
+fn short_getter_gc_and_short_with_data() {
+    with_cx(|cx| {
+        fn full_get<'s>(
+            cx: &mut Cx<'s>,
+            this: Local<'s>,
+            args: Args<'s>,
+            _: Local<'s>,
+        ) -> JsResult<Local<'s>> {
+            let data = cx.closure_data(args.callee());
+            if !args.is_empty() {
+                // When installed as a setter, record the assigned argument in `this.seen`.
+                if let Some(o) = this.as_object() {
+                    cx.put(o, "seen", args.get(0))?;
+                }
+                return Ok(Local::undefined());
+            }
+            let tag = cx.get_v(data, "0")?;
+            let id = cx.get_v(this, "id")?;
+            let mid = cx.to_string(tag)?;
+            let sep = cx.new_string(":")?;
+            let tail = cx.to_string(id)?;
+            Ok(cx.concat_all(&[mid, sep, tail])?.into())
+        }
+        fn full_call<'s>(
+            cx: &mut Cx<'s>,
+            this: Local<'s>,
+            args: Args<'s>,
+            _: Local<'s>,
+        ) -> JsResult<Local<'s>> {
+            let tag = cx.get_v(cx.closure_data(args.callee()), "0")?;
+            let kind = if this.is_undefined() { "bare" } else { "recv" };
+            let parts = [
+                cx.new_string(kind)?,
+                cx.new_string(":")?,
+                cx.to_string(tag)?,
+                cx.new_string(":")?,
+                cx.to_string(args.get(0))?,
+                cx.new_string(":")?,
+                cx.to_string(args.get(1))?,
+            ];
+            Ok(cx.concat_all(&parts)?.into())
+        }
+        fn noop_set<'s>(
+            _: &mut Cx<'s>,
+            _: Local<'s>,
+            _: Args<'s>,
+            _: Local<'s>,
+        ) -> JsResult<Local<'s>> {
+            Ok(Local::undefined())
+        }
+
+        thread_local! {
+            static GET_HITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        }
+        struct AllocGet;
+        impl HostForm for AllocGet {
+            fn answer<'s>(
+                cx: &mut Cx<'s>,
+                this: Local<'s>,
+                data: Local<'s>,
+                _: Local<'s>,
+            ) -> Option<Local<'s>> {
+                GET_HITS.with(|h| h.set(h.get() + 1));
+                let id_key = cx.as_key(cx.dense_element(data.as_object()?, 1)?)?;
+                let n = cx.stored_prop(this, id_key)?.as_int32()?;
+                let tag = cx.dense_element(data.as_object()?, 0)?.as_string()?;
+                let tail = cx.new_string(&format!(":{n}")).ok()?;
+                cx.string_concat(tag, tail).ok().map(Into::into)
+            }
+        }
+        struct Data0;
+        impl HostDataForm for Data0 {
+            fn answer<'s>(
+                cx: &mut Cx<'s>,
+                data: Local<'s>,
+                this: Local<'s>,
+                a: Local<'s>,
+                b: Local<'s>,
+            ) -> Option<Local<'s>> {
+                if !a.is_undefined() || !b.is_undefined() {
+                    return None;
+                }
+                let kind = if this.is_undefined() { "bare" } else { "recv" };
+                let tag = cx.dense_element(data.as_object()?, 0)?.as_string()?;
+                let head = cx.new_string(&format!("{kind}:")).ok()?;
+                let tail = cx.new_string(":undefined:undefined").ok()?;
+                cx.concat_all(&[head, tag, tail]).ok().map(Into::into)
+            }
+        }
+        struct Data1;
+        impl HostDataForm for Data1 {
+            fn answer<'s>(
+                cx: &mut Cx<'s>,
+                data: Local<'s>,
+                this: Local<'s>,
+                a: Local<'s>,
+                b: Local<'s>,
+            ) -> Option<Local<'s>> {
+                if !b.is_undefined() {
+                    return None;
+                }
+                let x = a.as_int32()?;
+                let kind = if this.is_undefined() { "bare" } else { "recv" };
+                let tag = cx.dense_element(data.as_object()?, 0)?.as_string()?;
+                let head = cx.new_string(&format!("{kind}:")).ok()?;
+                let tail = cx.new_string(&format!(":{x}:undefined")).ok()?;
+                cx.concat_all(&[head, tag, tail]).ok().map(Into::into)
+            }
+        }
+        struct Data2;
+        impl HostDataForm for Data2 {
+            fn answer<'s>(
+                cx: &mut Cx<'s>,
+                data: Local<'s>,
+                this: Local<'s>,
+                a: Local<'s>,
+                b: Local<'s>,
+            ) -> Option<Local<'s>> {
+                let (x, y) = (a.as_int32()?, b.as_int32()?);
+                let kind = if this.is_undefined() { "bare" } else { "recv" };
+                let tag = cx.dense_element(data.as_object()?, 0)?.as_string()?;
+                let head = cx.new_string(&format!("{kind}:")).ok()?;
+                let tail = cx.new_string(&format!(":{x}:{y}")).ok()?;
+                cx.concat_all(&[head, tag, tail]).ok().map(Into::into)
+            }
+        }
+
+        fn table(t: &mut HostTable) {
+            t.class("LeafData", 0, construct);
+            t.getter("g", full_get).short_getter_gc::<AllocGet>();
+            t.method("m0", 0, full_call).short_with_data::<Data0>(0);
+            t.method("m1", 1, full_call).short_with_data::<Data1>(1);
+            t.method("m2", 2, full_call).short_with_data::<Data2>(2);
+        }
+
+        let zero = cx.new_string("zero").unwrap();
+        let id_str = cx.key("id").value();
+        let d = cx.new_record(&[zero.into(), id_str]);
+        let class = cx.new_host_class(table, d, None).unwrap();
+        let proto = cx.get(class, "prototype").unwrap().as_object().unwrap();
+        let setter = cx.new_builtin_closure(noop_set, "set onlySet", 1, d);
+        assert!(
+            cx.define_own_property(
+                proto,
+                "onlySet",
+                crate::PropertyDescriptor {
+                    set: Some(setter.into()),
+                    configurable: Some(true),
+                    ..crate::PropertyDescriptor::default()
+                },
+            )
+            .unwrap()
+        );
+
+        // Getter hit (through property read -> call_accessor -> getter_form) and decline.
+        let hit_obj = cx.new_object_with_proto(proto);
+        cx.put(hit_obj, "id", Local::int32(7)).unwrap();
+        GET_HITS.with(|h| h.set(0));
+        let v = cx.get(hit_obj, "g").unwrap();
+        assert_eq!(cx.display(v), "zero:7");
+        assert_eq!(GET_HITS.with(|h| h.get()), 1);
+
+        let miss_obj = cx.new_object_with_proto(proto);
+        let text = cx.new_string("str").unwrap();
+        cx.put(miss_obj, "id", text).unwrap();
+        GET_HITS.with(|h| h.set(0));
+        let v = cx.get(miss_obj, "g").unwrap();
+        assert_eq!(cx.display(v), "zero:str");
+        assert_eq!(GET_HITS.with(|h| h.get()), 1);
+        assert!(cx.get(hit_obj, "onlySet").unwrap().is_undefined());
+
+        // Installing a `short_getter_gc` function as a setter must NOT bypass the setter call.
+        let g = cx
+            .get_own_property(proto, "g")
+            .unwrap()
+            .unwrap()
+            .get
+            .unwrap();
+        assert!(
+            cx.define_own_property(
+                hit_obj,
+                "asSetter",
+                crate::PropertyDescriptor {
+                    set: Some(g),
+                    configurable: Some(true),
+                    ..crate::PropertyDescriptor::default()
+                },
+            )
+            .unwrap()
+        );
+        GET_HITS.with(|h| h.set(0));
+        cx.put(hit_obj, "asSetter", Local::int32(42)).unwrap();
+        assert_eq!(GET_HITS.with(|h| h.get()), 0);
+        let seen = cx.get(hit_obj, "seen").unwrap();
+        assert_eq!(seen.as_int32(), Some(42));
+
+        // `short_with_data` 0, 1, 2 args: verify leaf keys and full host behaviour.
+        let m0 = cx.get(proto, "m0").unwrap();
+        let m1 = cx.get(proto, "m1").unwrap();
+        let m2 = cx.get(proto, "m2").unwrap();
+        assert_eq!(
+            object::function_info(m0.bits()).leaf_key,
+            crate::leaf::key(0) | crate::leaf::GC_BIT
+        );
+        assert_eq!(
+            object::function_info(m1.bits()).leaf_key,
+            crate::leaf::DATA1
+        );
+        assert_eq!(
+            object::function_info(m2.bits()).leaf_key,
+            crate::leaf::DATA2
+        );
+        assert_eq!(
+            object::function_info(g.bits()).leaf_key,
+            crate::leaf::GETTER_GC
+        );
+
+        let v = cx.call(m0, Local::undefined(), &[]).unwrap();
+        assert_eq!(cx.display(v), "bare:zero:undefined:undefined");
+        let v = cx.call(m1, Local::undefined(), &[Local::int32(4)]).unwrap();
+        assert_eq!(cx.display(v), "bare:zero:4:undefined");
+        let v = cx.call(m1, proto, &[Local::int32(5)]).unwrap();
+        assert_eq!(cx.display(v), "recv:zero:5:undefined");
+        let v = cx
+            .call(m2, Local::undefined(), &[Local::int32(8), Local::int32(9)])
+            .unwrap();
+        assert_eq!(cx.display(v), "bare:zero:8:9");
+        let v = cx
+            .call(m2, proto, &[Local::int32(1), Local::int32(2)])
+            .unwrap();
+        assert_eq!(cx.display(v), "recv:zero:1:2");
+
+        // Cross-realm: reading `g` on `hit_obj` from realm B must not run `GETTER_GC` in wrong realm.
+        let other = cx.create_realm().unwrap();
+        cx.with_realm(other, |cx| {
+            GET_HITS.with(|h| h.set(0));
+            let v = cx.get(hit_obj, "g")?;
+            assert_eq!(cx.display(v), "zero:7");
+            assert_eq!(GET_HITS.with(|h| h.get()), 0);
+            let v = cx.call(m1, Local::undefined(), &[Local::int32(6)])?;
+            assert_eq!(cx.display(v), "bare:zero:6:undefined");
+            Ok(())
+        })
+        .unwrap();
+    });
+}

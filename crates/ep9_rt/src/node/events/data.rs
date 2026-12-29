@@ -82,6 +82,11 @@ impl<'s> Data<'s> {
     }
 
     #[inline(always)]
+    pub(super) fn from_array(data: Local<'s, JsArray>) -> Data<'s> {
+        Data(data)
+    }
+
+    #[inline(always)]
     pub(super) fn from(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Data<'s>> {
         match v.as_array() {
             Some(data) => Ok(Data(data)),

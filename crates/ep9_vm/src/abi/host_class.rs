@@ -36,7 +36,7 @@ use super::{Cx, HostFn, IntoKey, JsArray, JsFunction, JsObject, Local};
 use crate::builtins::{IntrinsicId, PropAttrs, WellKnownSymbol};
 use crate::frame::UNDEFINED;
 use crate::function_info::{FnName, FunctionInfo, fi_flags};
-use crate::leaf::{Leaf, Short};
+use crate::leaf::{Leaf, Short, ShortData};
 use crate::object::{self, attr};
 use crate::runtime::Atom;
 use crate::{accessor, atoms, key, property, props, symbol};
@@ -69,14 +69,28 @@ impl From<WellKnownSymbol> for HostKey {
 }
 
 /// A second, small body of a getter or a method, which the engine calls with no host frame
-/// ([`HostMember::short_getter`], [`HostMember::short`]).
+/// ([`HostMember::short_getter`], [`HostMember::short_getter_gc`], [`HostMember::short`]).
 pub trait HostForm {
     /// The result for the receiver `this`, or `None` with nothing changed: then the host function runs
     /// all steps. `a` and `b`: for a getter the closure data and undefined; for a method its first 2
-    /// arguments. A form for no argument gets the closure data in `a` from a call instruction of T0, and
-    /// undefined from T1 code and from a call through a bound function or `call`: there it declines.
+    /// arguments, or for a 0-argument method the closure data in `a` and undefined in `b`.
     fn answer<'s>(
         cx: &mut Cx<'s>,
+        this: Local<'s>,
+        a: Local<'s>,
+        b: Local<'s>,
+    ) -> Option<Local<'s>>;
+}
+
+/// As [`HostForm`], for a method with 0 to 2 arguments that also reads the function's closure data
+/// (`Cx::closure_data`; [`HostMember::short_with_data`]).
+pub trait HostDataForm {
+    /// The result for the closure data `data`, the receiver `this`, and up to 2 arguments (undefined
+    /// past the argument count of the form), or `None` with nothing changed: then the host function
+    /// runs all steps.
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        data: Local<'s>,
         this: Local<'s>,
         a: Local<'s>,
         b: Local<'s>,
@@ -95,6 +109,22 @@ impl<F: HostForm> Short for Form<F> {
         b: Local<'s>,
     ) -> Option<Local<'s>> {
         F::answer(cx, this, a, b)
+    }
+}
+
+/// [`HostDataForm`] as a form of `leaf.rs`.
+struct DataForm<F>(PhantomData<F>);
+
+impl<F: HostDataForm> ShortData for DataForm<F> {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        data: Local<'s>,
+        this: Local<'s>,
+        a: Local<'s>,
+        b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        F::answer(cx, data, this, a, b)
     }
 }
 
@@ -216,11 +246,29 @@ impl HostMember {
         self
     }
 
+    /// As [`HostMember::short_getter`], for a getter form that may allocate in the current realm. It
+    /// runs no JS and throws nothing (`leaf.rs`). Its first argument is `data`.
+    pub fn short_getter_gc<F: HostForm>(&mut self) -> &mut HostMember {
+        if let Value::Accessor(Some(get), _) = &mut self.value {
+            get.form = Some(Leaf::short_getter_gc(PhantomData::<Form<F>>));
+        }
+        self
+    }
+
     /// The same for a call of the method with `argc` arguments (at most 2), which `F` gets. It may
     /// allocate; it runs no JS and throws nothing.
     pub fn short<F: HostForm>(&mut self, argc: u32) -> &mut HostMember {
         if let Value::Method(f) = &mut self.value {
             f.form = Some(Leaf::short(argc, PhantomData::<Form<F>>));
+        }
+        self
+    }
+
+    /// As [`HostMember::short`], for a method form that also receives `data` for 0, 1 or 2 arguments.
+    /// It may allocate; it runs no JS and throws nothing.
+    pub fn short_with_data<F: HostDataForm>(&mut self, argc: u32) -> &mut HostMember {
+        if let Value::Method(f) = &mut self.value {
+            f.form = Some(Leaf::short_data(argc, PhantomData::<DataForm<F>>));
         }
         self
     }

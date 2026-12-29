@@ -51,28 +51,36 @@ pub(super) fn url_class(t: &mut HostTable) {
         .enumerable()
         .short_getter::<Href>();
     t.getter("origin", origin).enumerable();
-    t.accessor("protocol", protocol, set_protocol).enumerable();
+    t.accessor("protocol", protocol, set_protocol)
+        .enumerable()
+        .short_getter_gc::<Protocol>();
     t.accessor("username", username, set_username)
         .enumerable()
-        .short_getter::<NoUsername>();
+        .short_getter_gc::<Username>();
     t.accessor("password", password, set_password)
         .enumerable()
-        .short_getter::<NoPassword>();
-    t.accessor("host", host, set_host).enumerable();
-    t.accessor("hostname", hostname, set_hostname).enumerable();
+        .short_getter_gc::<Password>();
+    t.accessor("host", host, set_host)
+        .enumerable()
+        .short_getter_gc::<Host>();
+    t.accessor("hostname", hostname, set_hostname)
+        .enumerable()
+        .short_getter_gc::<Hostname>();
     t.accessor("port", port, set_port)
         .enumerable()
-        .short_getter::<NoPort>();
-    t.accessor("pathname", pathname, set_pathname).enumerable();
+        .short_getter_gc::<Port>();
+    t.accessor("pathname", pathname, set_pathname)
+        .enumerable()
+        .short_getter_gc::<Pathname>();
     t.accessor("search", search, set_search)
         .enumerable()
-        .short_getter::<NoSearch>();
+        .short_getter_gc::<Search>();
     t.getter("searchParams", search_params)
         .enumerable()
         .short_getter::<SearchParams>();
     t.accessor("hash", hash, set_hash)
         .enumerable()
-        .short_getter::<NoHash>();
+        .short_getter_gc::<Hash>();
     t.method("toJSON", 0, href).enumerable().short::<Href>(0);
     t.method(INSPECT, 2, inspect);
     t.text(WellKnownSymbol::TO_STRING_TAG, "URL");
@@ -556,39 +564,304 @@ impl HostForm for Href {
     }
 }
 
-/// The empty text of a part that the URL does not have. (A form makes no string: a part that is there takes
-/// the function.)
-macro_rules! no_part {
-    ($($name:ident |$at:ident, $flag:ident| $test:expr;)*) => {$(
-        struct $name;
-
-        impl HostForm for $name {
-            #[inline(always)]
-            fn answer<'s>(
-                cx: &mut Cx<'s>,
-                this: Local<'s>,
-                data: Local<'s>,
-                _: Local<'s>,
-            ) -> Option<Local<'s>> {
-                let data = Data::from(data)?;
-                let like = data.item(cx, Item::LikeUrl as u64).as_object()?;
-                let $at = |f: Field| cx.field_of(this, like, f as usize)?.as_int32();
-                let $flag = |f: Field| cx.field_of(this, like, f as usize)?.as_bool();
-                if $test {
-                    return Some(data.item(cx, Item::Empty as u64));
-                }
-                None
-            }
-        }
-    )*};
+/// Allocating `short_getter_gc` forms of the URL part getters: read the receiver's private slots
+/// against `LikeUrl`, returning the cached empty string when the part is absent and a substring (or
+/// ASCII decimal port) when present. Declines on non-URL receivers, subclasses, or failed-update
+/// (`href === false`) URLs so the full host getter runs.
+#[inline(always)]
+fn url_part_slice<'s>(
+    cx: &mut Cx<'s>,
+    href: Local<'s, JsString>,
+    from: usize,
+    to: usize,
+) -> Option<Local<'s>> {
+    let len = cx.string_len(href);
+    let from = from.min(len);
+    let to = to.min(len).max(from);
+    cx.substring(href, from, to).ok().map(Into::into)
 }
 
-no_part! {
-    NoUsername |at, _flag| at(Field::ProtocolEnd)? + 2 >= at(Field::UsernameEnd)?;
-    NoPassword |at, _flag| at(Field::UsernameEnd)? >= at(Field::HostStart)?;
-    NoPort |at, _flag| at(Field::Port)? < 0;
-    NoSearch |at, flag| at(Field::SearchStart)? < 0 && !flag(Field::Modified)?;
-    NoHash |at, _flag| at(Field::HashStart)? < 0;
+struct Protocol;
+impl HostForm for Protocol {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let like = Data::from(data)?
+            .item(cx, Item::LikeUrl as u64)
+            .as_object()?;
+        let href = cx.field_of(this, like, Field::Href as usize)?.as_string()?;
+        let end = usize::try_from(
+            cx.field_of(this, like, Field::ProtocolEnd as usize)?
+                .as_int32()?,
+        )
+        .ok()?;
+        url_part_slice(cx, href, 0, end)
+    }
+}
+
+struct Username;
+impl HostForm for Username {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = Data::from(data)?;
+        let like = data.item(cx, Item::LikeUrl as u64).as_object()?;
+        let from = usize::try_from(
+            cx.field_of(this, like, Field::ProtocolEnd as usize)?
+                .as_int32()?,
+        )
+        .ok()?
+        .checked_add(2)?;
+        let to = usize::try_from(
+            cx.field_of(this, like, Field::UsernameEnd as usize)?
+                .as_int32()?,
+        )
+        .ok()?;
+        if from >= to {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        let href = cx.field_of(this, like, Field::Href as usize)?.as_string()?;
+        url_part_slice(cx, href, from, to)
+    }
+}
+
+struct Password;
+impl HostForm for Password {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = Data::from(data)?;
+        let like = data.item(cx, Item::LikeUrl as u64).as_object()?;
+        let from = usize::try_from(
+            cx.field_of(this, like, Field::UsernameEnd as usize)?
+                .as_int32()?,
+        )
+        .ok()?;
+        let to = usize::try_from(
+            cx.field_of(this, like, Field::HostStart as usize)?
+                .as_int32()?,
+        )
+        .ok()?;
+        if from >= to {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        let href = cx.field_of(this, like, Field::Href as usize)?.as_string()?;
+        url_part_slice(cx, href, from + 1, to)
+    }
+}
+
+#[inline(always)]
+fn url_host_start<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    like: Local<'s, JsObject>,
+    href: Local<'s, JsString>,
+) -> Option<usize> {
+    let at = usize::try_from(
+        cx.field_of(this, like, Field::HostStart as usize)?
+            .as_int32()?,
+    )
+    .ok()?;
+    let flat = cx.flatten(href).ok()?;
+    let sign = cx.code_unit_at(flat, at) == Some(u16::from(b'@'));
+    Some(at + usize::from(sign))
+}
+
+struct Host;
+impl HostForm for Host {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = Data::from(data)?;
+        let like = data.item(cx, Item::LikeUrl as u64).as_object()?;
+        let href = cx.field_of(this, like, Field::Href as usize)?.as_string()?;
+        let from = url_host_start(cx, this, like, href)?;
+        let host_end = usize::try_from(
+            cx.field_of(this, like, Field::HostEnd as usize)?
+                .as_int32()?,
+        )
+        .ok()?;
+        if from == host_end {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        let to = usize::try_from(
+            cx.field_of(this, like, Field::PathnameStart as usize)?
+                .as_int32()?,
+        )
+        .ok()?;
+        url_part_slice(cx, href, from, to)
+    }
+}
+
+struct Hostname;
+impl HostForm for Hostname {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = Data::from(data)?;
+        let like = data.item(cx, Item::LikeUrl as u64).as_object()?;
+        let href = cx.field_of(this, like, Field::Href as usize)?.as_string()?;
+        let from = url_host_start(cx, this, like, href)?;
+        let host_end = usize::try_from(
+            cx.field_of(this, like, Field::HostEnd as usize)?
+                .as_int32()?,
+        )
+        .ok()?;
+        if from >= host_end {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        url_part_slice(cx, href, from, host_end)
+    }
+}
+
+struct Port;
+impl HostForm for Port {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = Data::from(data)?;
+        let like = data.item(cx, Item::LikeUrl as u64).as_object()?;
+        let port = cx.field_of(this, like, Field::Port as usize)?.as_int32()?;
+        if port < 0 {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        let mut p = u16::try_from(port).ok()?;
+        let mut buf = [0u8; 5];
+        let mut i = buf.len();
+        loop {
+            i = i.checked_sub(1)?;
+            *buf.get_mut(i)? = b'0' + (p % 10) as u8;
+            p /= 10;
+            if p == 0 {
+                break;
+            }
+        }
+        cx.new_string_latin1(buf.get(i..)?).ok().map(Into::into)
+    }
+}
+
+struct Pathname;
+impl HostForm for Pathname {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let like = Data::from(data)?
+            .item(cx, Item::LikeUrl as u64)
+            .as_object()?;
+        let href = cx.field_of(this, like, Field::Href as usize)?.as_string()?;
+        let from = usize::try_from(
+            cx.field_of(this, like, Field::PathnameStart as usize)?
+                .as_int32()?,
+        )
+        .ok()?;
+        let search = cx
+            .field_of(this, like, Field::SearchStart as usize)?
+            .as_int32()?;
+        let hash = cx
+            .field_of(this, like, Field::HashStart as usize)?
+            .as_int32()?;
+        let len = cx.string_len(href);
+        let to = if search >= 0 {
+            search as usize
+        } else if hash >= 0 {
+            hash as usize
+        } else {
+            len
+        };
+        url_part_slice(cx, href, from, to)
+    }
+}
+
+struct Search;
+impl HostForm for Search {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = Data::from(data)?;
+        let like = data.item(cx, Item::LikeUrl as u64).as_object()?;
+        let modified = cx.field_of(this, like, Field::Modified as usize)?;
+        (modified.as_bool() == Some(false)).then_some(())?;
+        let search = cx
+            .field_of(this, like, Field::SearchStart as usize)?
+            .as_int32()?;
+        if search < 0 {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        let href = cx.field_of(this, like, Field::Href as usize)?.as_string()?;
+        let from = search as usize;
+        let len = cx.string_len(href);
+        let hash = cx
+            .field_of(this, like, Field::HashStart as usize)?
+            .as_int32()?;
+        let to = if hash >= 0 {
+            (hash as usize).min(len)
+        } else {
+            len
+        };
+        if to.saturating_sub(from) <= 1 {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        url_part_slice(cx, href, from, to)
+    }
+}
+
+struct Hash;
+impl HostForm for Hash {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = Data::from(data)?;
+        let like = data.item(cx, Item::LikeUrl as u64).as_object()?;
+        let hash = cx
+            .field_of(this, like, Field::HashStart as usize)?
+            .as_int32()?;
+        if hash < 0 {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        let href = cx.field_of(this, like, Field::Href as usize)?.as_string()?;
+        let from = hash as usize;
+        let len = cx.string_len(href);
+        if len <= from + 1 {
+            return Some(data.item(cx, Item::Empty as u64));
+        }
+        url_part_slice(cx, href, from, len)
+    }
 }
 
 /// `toString()`, `toJSON()` and `get href`.

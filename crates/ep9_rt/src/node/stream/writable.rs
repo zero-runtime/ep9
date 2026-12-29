@@ -82,22 +82,17 @@ fn writable_class(t: &mut HostTable) {
         .constructs();
 }
 
-/// Zero-frame T0 `short_getter` for `Writable.prototype` bitmask properties.
-/// Uses `field_at` (with `stored_prop` fallback) — non-allocating, `&Cx`.
+/// Zero-frame `short_getter_gc` for `Writable.prototype` bitmask properties.
 #[inline(never)]
 fn short_w_bit<'s>(
-    cx: &Cx<'s>,
+    cx: &mut Cx<'s>,
     this: Local<'s>,
     data: Local<'s>,
     mask: u32,
     want: u32,
 ) -> Option<Local<'s>> {
     let data = data.as_array()?;
-    let ws_key = cx.as_key(cx.record_item(data, StreamItem::KeyWritableState as usize)?)?;
-    let state = cx
-        .field_at(this, ws_key, 1)
-        .or_else(|| cx.field_at(this, ws_key, 2))
-        .or_else(|| cx.stored_prop(this, ws_key))?;
+    let state = cx.read_site(&SITE_WRITABLE_STATE, this)?;
     if !state.is_object() {
         return (!cx.to_boolean(state)).then_some(Local::boolean(false));
     }
@@ -120,10 +115,10 @@ impl<const MASK: u32, const WANT: u32> HostForm for WProtoBit<MASK, WANT> {
     }
 }
 
-/// Zero-frame T0 `short_getter` for numeric fields of `_writableState` (`highWaterMark`, `corked`, `length`).
+/// Zero-frame `short_getter_gc` for numeric fields of `_writableState` (`highWaterMark`, `corked`, `length`).
 #[inline(never)]
 fn short_w_field<'s>(
-    cx: &Cx<'s>,
+    cx: &mut Cx<'s>,
     this: Local<'s>,
     data: Local<'s>,
     slot: usize,
@@ -131,11 +126,7 @@ fn short_w_field<'s>(
     missing: Local<'s>,
 ) -> Option<Local<'s>> {
     let data = data.as_array()?;
-    let ws_key = cx.as_key(cx.record_item(data, StreamItem::KeyWritableState as usize)?)?;
-    let state = cx
-        .field_at(this, ws_key, 1)
-        .or_else(|| cx.field_at(this, ws_key, 2))
-        .or_else(|| cx.stored_prop(this, ws_key))?;
+    let state = cx.read_site(&SITE_WRITABLE_STATE, this)?;
     if !state.is_object() {
         return if missing.is_undefined() {
             state.is_undefined_or_null().then_some(missing)
@@ -174,7 +165,7 @@ fn writable_proto_closed(t: &mut HostTable) {
     t.getter("closed", get_w_closed)
         .attrs(PropAttrs::NONE)
         .named("get")
-        .short_getter::<WProtoBit<K_CLOSED, K_CLOSED>>();
+        .short_getter_gc::<WProtoBit<K_CLOSED, K_CLOSED>>();
 }
 
 #[cold]
@@ -182,7 +173,7 @@ fn writable_proto_pair_getters(t: &mut HostTable) {
     t.file(FILE);
     t.getter("destroyed", get_w_destroyed)
         .named("get")
-        .short_getter::<WProtoBit<K_DESTROYED, K_DESTROYED>>();
+        .short_getter_gc::<WProtoBit<K_DESTROYED, K_DESTROYED>>();
     t.getter("writable", get_w_writable).named("get");
 }
 
@@ -200,34 +191,34 @@ fn writable_proto_rest_getters(t: &mut HostTable) {
     t.getter("writableFinished", get_w_finished)
         .attrs(none)
         .named("get")
-        .short_getter::<WProtoBit<W_FINISHED, W_FINISHED>>();
+        .short_getter_gc::<WProtoBit<W_FINISHED, W_FINISHED>>();
     t.getter("writableObjectMode", get_w_object_mode)
         .attrs(none)
         .named("get")
-        .short_getter::<WProtoBit<K_OBJECT_MODE, K_OBJECT_MODE>>();
+        .short_getter_gc::<WProtoBit<K_OBJECT_MODE, K_OBJECT_MODE>>();
     t.getter("writableBuffer", get_w_buffer)
         .attrs(none)
         .named("get");
     t.getter("writableEnded", get_w_ended)
         .attrs(none)
         .named("get")
-        .short_getter::<WProtoBit<W_ENDING, W_ENDING>>();
+        .short_getter_gc::<WProtoBit<W_ENDING, W_ENDING>>();
     t.getter("writableNeedDrain", get_w_need_drain)
         .attrs(none)
         .named("get")
-        .short_getter::<WProtoBit<{ K_DESTROYED | W_ENDING | W_NEED_DRAIN }, W_NEED_DRAIN>>();
+        .short_getter_gc::<WProtoBit<{ K_DESTROYED | W_ENDING | W_NEED_DRAIN }, W_NEED_DRAIN>>();
     t.getter("writableHighWaterMark", get_w_hwm)
         .attrs(none)
         .named("get")
-        .short_getter::<WProtoField<WF_HWM, { StreamItem::KeyHighWaterMark as usize }, false>>();
+        .short_getter_gc::<WProtoField<WF_HWM, { StreamItem::KeyHighWaterMark as usize }, false>>();
     t.getter("writableCorked", get_w_corked)
         .attrs(none)
         .named("get")
-        .short_getter::<WProtoField<WF_CORKED, { StreamItem::KeyCorked as usize }, true>>();
+        .short_getter_gc::<WProtoField<WF_CORKED, { StreamItem::KeyCorked as usize }, true>>();
     t.getter("writableLength", get_w_length)
         .attrs(none)
         .named("get")
-        .short_getter::<WProtoField<WF_LENGTH, { StreamItem::KeyLength as usize }, false>>();
+        .short_getter_gc::<WProtoField<WF_LENGTH, { StreamItem::KeyLength as usize }, false>>();
     t.getter("errored", get_w_errored).attrs(none).named("get");
     // Node defines `writableAborted: { get: function() { ... } }` (constructible!).
     t.getter("writableAborted", get_w_aborted)

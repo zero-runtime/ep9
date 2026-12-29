@@ -1901,3 +1901,328 @@ fn t1_frame_a_construct_of_a_function_with_a_new_parent() {
         });
     }
 }
+
+/// Host leaf forms with closure data (`short(0)`, `short_with_data(0|1|2)`), `leaf::ANY`, and
+/// `leaf::LIST` across T0 (`Way::Table`), entry 23 (`Way::Direct`), and entry 26 (`Way::Site`),
+/// including bare calls, declines, stack limits, cross-realm calls, and bound/forwarded calls.
+#[test]
+fn t1_frame_host_leaf_data_any_and_list() {
+    use crate::{Args, HostDataForm, HostForm, HostTable, JsResult, Local};
+    use core::marker::PhantomData;
+
+    fn full<'s>(
+        cx: &mut crate::Cx<'s>,
+        this: Local<'s>,
+        args: Args<'s>,
+        _: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        let data = cx.closure_data(args.callee());
+        let tag = data
+            .as_object()
+            .and_then(|o| cx.dense_element(o, 0))
+            .and_then(|v| v.as_int32())
+            .unwrap_or(0);
+        let a = args.get(0).as_int32().unwrap_or(-1);
+        let b = args.get(1).as_int32().unwrap_or(-1);
+        let c = args.get(2).as_int32().unwrap_or(-1);
+        let t = this.as_int32().unwrap_or(-1);
+        Ok(Local::int32(tag * 1000 + t * 100 + a + b * 2 + c * 3 + 1))
+    }
+
+    struct Short0;
+    impl HostForm for Short0 {
+        fn answer<'s>(
+            cx: &mut crate::Cx<'s>,
+            this: Local<'s>,
+            data: Local<'s>,
+            _: Local<'s>,
+        ) -> Option<Local<'s>> {
+            let t = this.as_int32()?;
+            let tag = cx.dense_element(data.as_object()?, 0)?.as_int32()?;
+            // Allocate so GC-form frame publishing is exercised too.
+            let _ = cx.new_string("s0").ok()?;
+            Some(Local::int32(tag * 1000 + t * 100 - 1 - 2 - 3 + 1))
+        }
+    }
+
+    struct Data1;
+    impl HostDataForm for Data1 {
+        fn answer<'s>(
+            cx: &mut crate::Cx<'s>,
+            data: Local<'s>,
+            this: Local<'s>,
+            a: Local<'s>,
+            _: Local<'s>,
+        ) -> Option<Local<'s>> {
+            let a = a.as_int32()?;
+            let t = if this.is_undefined() {
+                -1
+            } else {
+                this.as_int32()?
+            };
+            let tag = cx.dense_element(data.as_object()?, 0)?.as_int32()?;
+            let _ = cx.new_string("d1").ok()?;
+            Some(Local::int32(tag * 1000 + t * 100 + a - 2 - 3 + 1))
+        }
+    }
+
+    struct Data2;
+    impl HostDataForm for Data2 {
+        fn answer<'s>(
+            cx: &mut crate::Cx<'s>,
+            data: Local<'s>,
+            this: Local<'s>,
+            a: Local<'s>,
+            b: Local<'s>,
+        ) -> Option<Local<'s>> {
+            let (a, b) = (a.as_int32()?, b.as_int32()?);
+            let t = if this.is_undefined() {
+                -1
+            } else {
+                this.as_int32()?
+            };
+            let tag = cx.dense_element(data.as_object()?, 0)?.as_int32()?;
+            let _ = cx.new_string("d2").ok()?;
+            Some(Local::int32(tag * 1000 + t * 100 + a + b * 2 - 3 + 1))
+        }
+    }
+
+    struct AnyForm;
+    impl crate::leaf::Short for AnyForm {
+        fn answer<'s>(
+            _: &mut crate::Cx<'s>,
+            this: Local<'s>,
+            a: Local<'s>,
+            b: Local<'s>,
+        ) -> Option<Local<'s>> {
+            let t = this.as_int32()?;
+            // Must NOT receive closure data in `a` when called with 0 args!
+            let a = if a.is_undefined() { -1 } else { a.as_int32()? };
+            let b = if b.is_undefined() { -1 } else { b.as_int32()? };
+            Some(Local::int32(t * 100 + a + b * 2 - 3 + 1))
+        }
+    }
+
+    struct ListForm;
+    impl crate::leaf::ShortList for ListForm {
+        fn answer<'s>(
+            _: &mut crate::Cx<'s>,
+            this: Local<'s>,
+            args: &[Local<'s>],
+        ) -> Option<Local<'s>> {
+            let t = this.as_int32()?;
+            let mut vals = [-1i32; 3];
+            for (i, v) in args.iter().take(3).enumerate() {
+                vals[i] = v.as_int32()?;
+            }
+            Some(Local::int32(
+                t * 100 + vals[0] + vals[1] * 2 + vals[2] * 3 + 1,
+            ))
+        }
+    }
+
+    fn host_methods(t: &mut HostTable) {
+        t.method("hs0", 0, full).short::<Short0>(0);
+        t.method("d1", 1, full).short_with_data::<Data1>(1);
+        t.method("d2", 2, full).short_with_data::<Data2>(2);
+    }
+
+    static EXTRA_DEFS: [crate::BuiltinDef; 2] = [
+        crate::BuiltinDef::method("anyFn", 0, full),
+        crate::BuiltinDef::method("listFn", 0, full),
+    ];
+    static EXTRA_LEAVES: [(crate::BuiltinId, crate::leaf::Leaf); 2] = [
+        (
+            crate::BuiltinId::new(2, 0),
+            crate::leaf::Leaf::short_any(PhantomData::<AnyForm>),
+        ),
+        (
+            crate::BuiltinId::new(2, 1),
+            crate::leaf::Leaf::short_list(PhantomData::<ListForm>),
+        ),
+    ];
+    static EXTRA_PROPS: [crate::PropDef; 2] = [
+        crate::PropDef::method(crate::PropKey::Str("anyFn"), 0),
+        crate::PropDef::method(crate::PropKey::Str("listFn"), 1),
+    ];
+    static EXTRA_OBJECTS: [crate::ObjectProps; 1] = [crate::ObjectProps {
+        target: crate::IntrinsicId::GlobalObject,
+        props: &EXTRA_PROPS,
+    }];
+    static EXTRA_MODULES: [crate::BuiltinModule; 1] = [crate::BuiltinModule {
+        name: "leaf_extra",
+        block: 2,
+        defs: &EXTRA_DEFS,
+        intrinsics: &[],
+        props: &EXTRA_OBJECTS,
+    }];
+    static EXTRA_TABLE: crate::BuiltinTable =
+        crate::BuiltinTable::new("leaf_extra", &EXTRA_MODULES).with_leaves(&EXTRA_LEAVES);
+
+    guarded_for(60, || {
+        let (mut iso, fp) = setup_with(false, false, Some(&EXTRA_TABLE));
+        iso.with_cx(|cx| {
+            let g = cx.global();
+            let d = cx.new_record(&[Local::int32(7)]);
+            cx.define_host_members(g, host_methods, d)?;
+            // Also install a cross-realm copy of `hs0` and `d1`.
+            let other = cx.create_realm()?;
+            let (xs0, xd1) = cx.with_realm(other, |cx| {
+                let og = cx.global();
+                let od = cx.new_record(&[Local::int32(9)]);
+                cx.define_host_members(og, host_methods, od)?;
+                Ok((cx.get(og, "hs0")?, cx.get(og, "d1")?))
+            })?;
+            cx.create_data_property(g, "xhs0", xs0)?;
+            cx.create_data_property(g, "xd1", xd1)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let hits = || crate::call::LEAF_HITS.with(|h| h.replace(0));
+        let cases: [(&str, usize, u64, bool, bool); 11] = [
+            // (global name, argc, receiver, should hit leaf on short/site, allow bare receiver)
+            ("hs0", 0, int32_bits(5), true, false),
+            ("hs0", 0, NULL, false, false),
+            ("d1", 1, int32_bits(5), true, true),
+            ("d1", 1, UNDEFINED, true, true),
+            ("d2", 2, int32_bits(5), true, true),
+            ("d2", 2, UNDEFINED, true, true),
+            ("anyFn", 0, int32_bits(5), true, false),
+            ("anyFn", 1, int32_bits(5), true, false),
+            ("anyFn", 2, int32_bits(5), true, false),
+            ("listFn", 2, int32_bits(5), true, false),
+            ("listFn", 3, int32_bits(5), true, false),
+        ];
+
+        for (name, argc, this, expect_hit, bare_ok) in cases {
+            let f = global(&iso, name);
+            for s in sites(fp) {
+                if s.args.len() != argc {
+                    continue;
+                }
+                if s.receiver.is_none() && this != UNDEFINED {
+                    continue;
+                }
+                let what = format!("{name} {s:?} this {this:#x}");
+                let mut run_way = |way: Way, room: Option<usize>| {
+                    let cx = &mut iso.cx;
+                    prepare(cx, fp, &s, f, this, QUIET);
+                    let _ = hits();
+                    let limit = cx.stack_limit;
+                    cx.stack_limit = room.map_or(limit, |n| top(fp).wrapping_add(n));
+                    cx.rt().stack().set_fp(core::ptr::null_mut());
+                    let (r, mut after, acc, _, thrown) = host_call(&mut iso, fp, &s, way);
+                    let published = iso.cx.rt().stack().fp();
+                    iso.cx.rt().stack().set_fp(fp);
+                    iso.cx.stack_limit = limit;
+                    let n = hits();
+                    assert!(n == 0 || published == fp, "{what}: GC frame not published");
+                    after.words.clear();
+                    ((r, after, acc, thrown), n)
+                };
+                let (want, table_hits) = run_way(Way::Table, None);
+                // `host_call(Way::Direct(_))` acquires `with_all_fast_paths_on` internally; never
+                // wrap it in an outer `with_all_fast_paths_on` (the lock is non-reentrant).
+                let (got_d, direct_hits) = run_way(Way::Direct(true), None);
+                let ((got_s, site_hits), on_s) =
+                    crate::call::with_all_fast_paths_on(|| run_way(Way::Site, None));
+                assert_eq!(got_d, want, "{what}: direct");
+                assert_eq!(got_s, want, "{what}: site");
+
+                let short = ![
+                    Opcode::CallProperty,
+                    Opcode::CallAnyReceiver,
+                    Opcode::CallUndefinedReceiver,
+                ]
+                .contains(&s.op);
+                let ok_recv = s.receiver.is_some() || bare_ok;
+                // T0 `host_entry` also dispatches `leaf::LIST` on list opcodes (`CallProperty`,
+                // `CallAnyReceiver`, `CallUndefinedReceiver`), while entry 23 (`rt_call_host`)
+                // only dispatches leaves on short opcodes and entry 26 (`call_placed`) handles all.
+                let takes_table =
+                    expect_hit && ok_recv && ((short && argc <= 2) || name == "listFn");
+                let takes_direct = expect_hit && short && ok_recv && argc <= 2;
+                let takes_site = expect_hit && ok_recv;
+                assert_eq!(table_hits, u64::from(takes_table), "{what}: table hits");
+                // When another parallel test has fast paths off, `Way::Direct` falls back to
+                // `call_push` (T0), which still takes `takes_table`.
+                assert!(
+                    direct_hits == u64::from(takes_direct) || direct_hits == u64::from(takes_table),
+                    "{what}: direct hits {direct_hits}"
+                );
+                if on_s {
+                    assert_eq!(site_hits, u64::from(takes_site), "{what}: site hits");
+                }
+
+                // Stack limit edge: `size` fits, `size - 1` throws RangeError.
+                let size = argc + 1 + HEADER;
+                for room in [size, size - 1] {
+                    let want_r = run_way(Way::Table, Some(room)).0;
+                    assert_eq!(want_r.0 == 0, room < size, "{what}: room {room}");
+                    for way in [Way::Direct(true), Way::Site] {
+                        let got_r = run_way(way, Some(room)).0;
+                        assert_eq!(got_r, want_r, "{what}: {way:?} room {room}");
+                    }
+                }
+            }
+        }
+
+        // Cross-realm calls must NEVER run the GC leaf form in the wrong realm, and must match T0.
+        for (name, argc) in [("xhs0", 0usize), ("xd1", 1)] {
+            let f = global(&iso, name);
+            for s in sites(fp).into_iter().filter(|s| s.args.len() == argc) {
+                let this = if s.receiver.is_some() {
+                    int32_bits(5)
+                } else {
+                    UNDEFINED
+                };
+                let what = format!("xrealm {name} {s:?}");
+                prepare(&mut iso.cx, fp, &s, f, this, QUIET);
+                let _ = hits();
+                let want = host_call(&mut iso, fp, &s, Way::Table);
+                assert_eq!(hits(), 0, "{what}: table hit cross-realm");
+                for way in [Way::Direct(false), Way::Site] {
+                    prepare(&mut iso.cx, fp, &s, f, this, QUIET);
+                    let _ = hits();
+                    let got = host_call(&mut iso, fp, &s, way);
+                    assert_eq!(hits(), 0, "{what}: {way:?} hit cross-realm");
+                    assert_eq!(got.0, want.0, "{what}: {way:?} result");
+                    assert_eq!(got.4, want.4, "{what}: {way:?} throw");
+                }
+            }
+        }
+
+        // Bound host functions through `Way::Site` (`bound_placed` -> `target_placed`).
+        for (name, argc, bound_args) in [
+            ("hs0", 0usize, &[][..]),
+            ("d1", 0, &[int32_bits(42)][..]),
+            ("d2", 1, &[int32_bits(11)][..]),
+            ("anyFn", 0, &[][..]),
+            ("listFn", 1, &[int32_bits(2), int32_bits(3)][..]),
+        ] {
+            let target = global(&iso, name);
+            let bound =
+                crate::bound::new_bound_function(&mut iso.cx, target, int32_bits(5), bound_args)
+                    .unwrap();
+            let s = sites(fp)
+                .into_iter()
+                .find(|s| s.args.len() == argc && s.receiver.is_some())
+                .unwrap();
+            let what = format!("bound {name} {s:?}");
+            prepare(&mut iso.cx, fp, &s, bound, UNDEFINED, QUIET);
+            let want = host_call(&mut iso, fp, &s, Way::Table);
+            prepare(&mut iso.cx, fp, &s, bound, UNDEFINED, QUIET);
+            let ((got, bound_hits), on) = crate::call::with_all_fast_paths_on(|| {
+                let _ = hits();
+                let got = host_call(&mut iso, fp, &s, Way::Site);
+                (got, hits())
+            });
+            assert_eq!(got.0, want.0, "{what}");
+            assert_eq!(got.4, want.4, "{what}");
+            if on {
+                assert_eq!(bound_hits, 1, "{what}: bound target_placed leaf hit");
+            }
+        }
+    });
+}

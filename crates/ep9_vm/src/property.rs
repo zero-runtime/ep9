@@ -137,7 +137,7 @@ pub(crate) fn stored_get(rt: &Runtime, mut o: u64, key: u64) -> Option<(u64, i32
     debug_assert!(is_object(o) && key::probe(key) == Probe::Bits);
     loop {
         let k = kind::cell_kind(o);
-        if exotic::is_hooked(k) {
+        if hooked_blocks_stored(k, key) {
             return None;
         }
         match props::own_value_or_proto(rt, o, key, Probe::Bits) {
@@ -3092,4 +3092,13 @@ pub(crate) fn stored_get_above(rt: &Runtime, o: u64, key: u64) -> Option<(u64, i
         NULL => Some((UNDEFINED, 0)),
         p => stored_get(rt, p, key),
     }
+}
+
+/// Whether the hooked kind `k` refuses [`stored_get`] for `key`: every routed kind (Proxy, Module
+/// namespace), plus canonical numeric index strings on TypedArray views.
+#[inline(always)]
+fn hooked_blocks_stored(k: u8, key: u64) -> bool {
+    exotic::is_hooked(k)
+        && (exotic::is_routed(k)
+            || (kind::is_string(key) && crate::typed_array::canonical_numeric(key).is_some()))
 }

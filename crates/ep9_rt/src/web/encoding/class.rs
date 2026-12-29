@@ -106,8 +106,12 @@ fn text_decoder(t: &mut HostTable) {
     t.getter("encoding", decoder_encoding)
         .enumerable()
         .short_getter::<DecoderEncoding>();
-    t.getter("fatal", decoder_fatal).enumerable();
-    t.getter("ignoreBOM", decoder_ignore_bom).enumerable();
+    t.getter("fatal", decoder_fatal)
+        .enumerable()
+        .short_getter::<DecoderFlag<FLAG_FATAL>>();
+    t.getter("ignoreBOM", decoder_ignore_bom)
+        .enumerable()
+        .short_getter::<DecoderFlag<FLAG_IGNORE_BOM>>();
     t.method(INSPECT, 2, decoder_inspect);
     t.text(WellKnownSymbol::TO_STRING_TAG, "TextDecoder");
 }
@@ -646,6 +650,27 @@ impl HostForm for DecoderEncoding {
             .as_bool()?
             .then_some(())?;
         cx.field_of(this, like, place(Item::Encoding))
+    }
+}
+
+/// The form of the getters `fatal` and `ignoreBOM` of a TextDecoder.
+struct DecoderFlag<const FLAG: u32>;
+
+impl<const FLAG: u32> HostForm for DecoderFlag<FLAG> {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        data: Local<'s>,
+        _: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = Data::from(data)?;
+        let like = data.item(cx, Item::LikeDecoder as u64).as_object()?;
+        cx.field_of(this, like, place(Item::Decoder))?
+            .as_bool()?
+            .then_some(())?;
+        let flags = cx.field_of(this, like, place(Item::Flags))?.as_int32()? as u32;
+        Some(Local::boolean(flags & FLAG != 0))
     }
 }
 

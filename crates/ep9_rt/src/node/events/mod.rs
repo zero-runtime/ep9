@@ -106,6 +106,8 @@ fn class(t: &mut HostTable) {
         let member = old(t, name, length, f);
         if name == "listenerCount" {
             member.short::<emitter::CountOf>(1);
+        } else if name == "removeListener" {
+            member.short_with_data::<emitter::OffShort>(2);
         }
     }
 }

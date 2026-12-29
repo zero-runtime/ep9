@@ -1746,3 +1746,8 @@ abi: impl<'s> Cx<'s> :: pub unsafe fn handle_push_at(&mut self, *const (), impl 
 abi: impl<'s> Cx<'s> :: pub unsafe fn handle_push_call(&mut self, *const (), Local<'s>, Args<'s>, Option<Local<'s>>) -> Option<u32>
 abi: impl<'s> Cx<'s> :: pub unsafe fn handle_set_at(&mut self, *const (), u32, impl Into<Local<'s>>) -> bool
 abi: impl<'s> Cx<'s> :: pub unsafe fn handle_top_at(&self, *const ()) -> u32
+abi: impl HostMember :: pub fn short_getter_gc<F: HostForm>(&mut self) -> &mut HostMember
+abi: impl HostMember :: pub fn short_with_data<F: HostDataForm>(&mut self, u32) -> &mut HostMember
+abi: pub trait HostDataForm { fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>, Local<'s>) -> Option<Local<'s>> }
+path: ep9_vm::HostDataForm = abi::HostDataForm
+path: ep9_vm::abi::HostDataForm

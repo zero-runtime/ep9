@@ -541,16 +541,16 @@ native_fns! {
 /// object. The value, or 0 with a pending exception. GC point.
 fn load_global_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     let fi = FrameRef(fp).info();
-    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode
-    // (`enter` checked that `pc` lies in it).
-    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
-    let off = pc.addr() - fi.code.addr();
-    let (name, in_typeof) = match ep9_bytecode::decode_at(code, off as u32) {
-        Ok(i) if i.opcode == Opcode::LdaGlobal => (fi.constant(i.unsigned(0)), false),
-        Ok(i) if i.opcode == Opcode::LdaGlobalInsideTypeof => (fi.constant(i.unsigned(0)), true),
-        _ => {
-            let msg = format!("ep9 internal error: no global load at offset {off}");
-            throw_error(cx, ErrorKind::Error, &msg);
+    let rem = fi.code_len as usize - (pc.addr() - fi.code.addr());
+    // SAFETY: `enter` checked `pc` in `fi.code..fi.code + fi.code_len`; `rem >= 3` covers 1-byte global load.
+    let (name, in_typeof) = unsafe {
+        if rem >= 3 && *pc == Opcode::LdaGlobal as u8 {
+            (fi.constant(u32::from(*pc.add(1))), false)
+        } else if rem >= 3 && *pc == Opcode::LdaGlobalInsideTypeof as u8 {
+            (fi.constant(u32::from(*pc.add(1))), true)
+        } else if let Some(pair) = load_global_wide(cx, fi, pc) {
+            pair
+        } else {
             return 0;
         }
     };
@@ -3934,16 +3934,26 @@ native_fns! {
             let pc = core::ptr::with_exposed_provenance(pc as usize);
             if key == argc + 1 {
                 // SAFETY: caller contract, and the tests above.
-                return unsafe { leaf_form(cx, fp, pc, w, form) };
+                return unsafe { leaf_form::<false, false>(cx, fp, pc, w, UNDEFINED, form) };
             }
             if key == (argc + 1) | u32::from(crate::leaf::GC_BIT) {
                 // SAFETY: caller contract, and the tests above.
-                return unsafe { leaf_form_gc(cx, fp, pc, w, form) };
+                return unsafe { leaf_form_gc::<false>(cx, fp, pc, w, form) };
             }
             // (a form for each argument count of these instructions)
             if key == u32::from(crate::leaf::ANY) {
                 // SAFETY: caller contract, and the tests above.
-                return unsafe { leaf_form_gc(cx, fp, pc, w, form) };
+                return unsafe { leaf_form_gc::<true>(cx, fp, pc, w, form) };
+            }
+            if (argc == 1 && key == u32::from(crate::leaf::DATA1))
+                || (argc == 2 && key == u32::from(crate::leaf::DATA2))
+            {
+                // SAFETY: caller contract, and the tests above.
+                return unsafe { leaf_form_data(cx, fp, pc, w, form) };
+            }
+            if key == u32::from(crate::leaf::LIST) {
+                // SAFETY: caller contract, and the tests above.
+                return unsafe { leaf_form_list(cx, fp, pc, w, form) };
             }
         }
         // SAFETY: caller contract, and the tests above.
@@ -3957,11 +3967,12 @@ native_fns! {
 /// As [`rt_call_host`] with the site word `w`, for an instruction with no list at `pc` of the live top
 /// frame `fp`; `form` is the leaf form of its callee for its argument count.
 #[inline(always)]
-unsafe fn leaf_form(
+unsafe fn leaf_form<const GC: bool, const ANY: bool>(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
     w: u64,
+    data: u64,
     form: crate::leaf::LeafFn,
 ) -> u64 {
     let site = SiteWord(w);
@@ -3978,7 +3989,13 @@ unsafe fn leaf_form(
             *fp.offset(crate::interp::dsl::R::from_operand(byte).0)
         };
         let this = site.receiver().map_or(UNDEFINED, |r| *fp.offset(r));
-        let a = if argc > 0 { arg(0) } else { UNDEFINED };
+        let a = if argc > 0 {
+            arg(0)
+        } else if GC && !ANY {
+            data
+        } else {
+            UNDEFINED
+        };
         let b = if argc > 1 { arg(1) } else { UNDEFINED };
         leaf_ran(cx, this, a, b, form, w)
     }
@@ -3990,7 +4007,7 @@ unsafe fn leaf_form(
 /// # Safety
 /// As [`leaf_form`].
 #[inline(never)]
-unsafe fn leaf_form_gc(
+unsafe fn leaf_form_gc<const ANY: bool>(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
@@ -4008,7 +4025,109 @@ unsafe fn leaf_form_gc(
     // SAFETY: the offset slot of the live frame `fp`, and the caller contract.
     unsafe {
         *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
-        leaf_form(cx, fp, pc, w, form)
+        let data = if !ANY && SiteWord(w).argc() == 0 {
+            object::function_context(callee)
+        } else {
+            UNDEFINED
+        };
+        leaf_form::<true, ANY>(cx, fp, pc, w, data, form)
+    }
+}
+
+/// [`leaf_form_gc`] for a `leaf::DATA1` or `leaf::DATA2` form.
+///
+/// # Safety
+/// As [`leaf_form`].
+#[inline(never)]
+unsafe fn leaf_form_data(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    w: u64,
+    form: crate::leaf::LeafFn,
+) -> u64 {
+    let site = SiteWord(w);
+    // SAFETY: the callee register of the live frame `fp` (caller contract).
+    let callee = unsafe { *fp.offset(site.callee()) };
+    if object::function_realm(callee) != cx.realm {
+        // SAFETY: caller contract.
+        return unsafe { host_ran(cx, fp, pc, w) };
+    }
+    let off = pc.addr() - FrameRef(fp).info().code.addr();
+    cx.rt().stack().set_fp(fp);
+    // SAFETY: caller contract, as in `leaf_form`.
+    unsafe {
+        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+        cx.out_fp = fp;
+        cx.out_pc = pc.wrapping_add(site.short_size());
+        let first = 2 + site.receiver().is_some() as usize;
+        let arg = |i: usize| {
+            let byte = i32::from(*pc.add(first + i) as i8);
+            *fp.offset(crate::interp::dsl::R::from_operand(byte).0)
+        };
+        let this = site.receiver().map_or(UNDEFINED, |r| *fp.offset(r));
+        let data = object::function_context(callee);
+        if site.argc() == 1 {
+            leaf_ran(cx, this, arg(0), data, form, w)
+        } else {
+            let pair = [arg(0), arg(1)];
+            leaf_ran(
+                cx,
+                this,
+                pair.as_ptr().expose_provenance() as u64,
+                data,
+                form,
+                w,
+            )
+        }
+    }
+}
+
+/// [`leaf_form_gc`] for a `leaf::LIST` form of a short call (0 to 2 arguments).
+///
+/// # Safety
+/// As [`leaf_form`].
+#[inline(never)]
+unsafe fn leaf_form_list(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    w: u64,
+    form: crate::leaf::LeafFn,
+) -> u64 {
+    let site = SiteWord(w);
+    // SAFETY: the callee register of the live frame `fp` (caller contract).
+    let callee = unsafe { *fp.offset(site.callee()) };
+    if object::function_realm(callee) != cx.realm {
+        // SAFETY: caller contract.
+        return unsafe { host_ran(cx, fp, pc, w) };
+    }
+    let off = pc.addr() - FrameRef(fp).info().code.addr();
+    cx.rt().stack().set_fp(fp);
+    // SAFETY: caller contract, as in `leaf_form`.
+    unsafe {
+        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+        cx.out_fp = fp;
+        cx.out_pc = pc.wrapping_add(site.short_size());
+        let argc = site.argc();
+        let first = 2 + site.receiver().is_some() as usize;
+        let arg = |i: usize| {
+            let byte = i32::from(*pc.add(first + i) as i8);
+            *fp.offset(crate::interp::dsl::R::from_operand(byte).0)
+        };
+        let this = site.receiver().map_or(UNDEFINED, |r| *fp.offset(r));
+        let args = [
+            if argc > 0 { arg(0) } else { UNDEFINED },
+            if argc > 1 { arg(1) } else { UNDEFINED },
+        ];
+        leaf_ran(
+            cx,
+            this,
+            args.as_ptr().expose_provenance() as u64,
+            u64::from(argc),
+            form,
+            w,
+        )
     }
 }
 
@@ -4993,24 +5112,61 @@ native_fns! {
     /// # Safety
     /// As [`rt_access_frame`]; `f` is a callable or undefined.
     #[inline(never)]
-    unsafe fn rt_access_getter(cx: *mut NativeCx, fp: *mut u64, off: u32, f: u64, o: u64) -> u64 {
+    unsafe fn rt_access_getter(
+        native_cx: *mut NativeCx,
+        fp: *mut u64,
+        off: u32,
+        f: u64,
+        o: u64,
+    ) -> u64 {
+        // SAFETY: caller contract, as in `call_frame`.
+        let cx = unsafe { &mut *native_cx.cast::<Cx>() };
+        if object::is_function(f) {
+            let fi = object::function_info(f);
+            // A getter of the engine that runs no JS: its leaf form (`leaf.rs`), as in T0.
+            if fi.leaf_key == crate::leaf::GETTER {
+                let base = fp.wrapping_add(
+                    FrameRef(fp).info().register_count as usize + layout::ACCESS_SLOTS,
+                );
+                if let Some(v) =
+                    call::getter_form(cx, fi, base, o, object::function_context(f))
+                {
+                    count_access(fp, off);
+                    return v;
+                }
+            } else if fi.leaf_key == crate::leaf::GETTER_GC {
+                let base = fp.wrapping_add(
+                    FrameRef(fp).info().register_count as usize + layout::ACCESS_SLOTS,
+                );
+                // SAFETY: caller contract: `fp` is the live top frame and `off` lies in its code.
+                if let Some(v) = unsafe { call::getter_leaf(cx, fp, || off, f, fi, base, o) } {
+                    count_access(fp, off);
+                    return v;
+                }
+            }
+        }
+        // SAFETY: caller contract.
+        unsafe { rt_access_getter_slow(native_cx, fp, off, f, o) }
+    }
+
+    /// Fallback of [`rt_access_getter`] when the getter has no leaf form or declined: keeps the fast leaf
+    /// path free of spills for `get_cached`, `unwind` and `debug::after_step`.
+    ///
+    /// # Safety
+    /// As [`rt_access_getter`].
+    #[cold]
+    #[inline(never)]
+    unsafe fn rt_access_getter_slow(
+        cx: *mut NativeCx,
+        fp: *mut u64,
+        off: u32,
+        f: u64,
+        o: u64,
+    ) -> u64 {
         // SAFETY: caller contract, as in `call_frame`.
         let cx = unsafe { &mut *cx.cast::<Cx>() };
         let caller = FrameRef(fp).info();
         let at = fp.wrapping_add(caller.register_count as usize);
-        if object::is_function(f) {
-            let fi = object::function_info(f);
-            // A getter of the engine that runs no JS: its leaf form (`leaf.rs`), as in T0.
-            if fi.leaf_key == crate::leaf::GETTER
-                && let Some(v) = {
-                    let data = object::function_context(f);
-                    call::getter_form(cx, fi, at.wrapping_add(layout::ACCESS_SLOTS), o, data)
-                }
-            {
-                count_access(fp, off);
-                return v;
-            }
-        }
         // SAFETY: caller contract: `fp` is the live top frame, and the text wrote the word above it.
         let place = unsafe { *at };
         let pc = caller.code.wrapping_add(off as usize);
@@ -5120,6 +5276,11 @@ unsafe fn access_frame<const SET: bool>(
         // SAFETY: the function has form T code, so it has bytecode.
         && (SET || !unsafe { crate::accessor::may_read_field(fi) });
     if !lean {
+        if !SET && fi.vector.get() == UNDEFINED {
+            // A host getter (or a JS getter with no vector yet) skips `rt_access_frame_any`.
+            // SAFETY: caller contract, and `f` is a FUNCTION.
+            return unsafe { rt_access_getter(native_cx, fp, off, f, o) };
+        }
         // SAFETY: caller contract, and `f` is a FUNCTION, whose bit 0 is 0.
         return unsafe { rt_access_frame_any(native_cx, fp, off, acc, f | u64::from(SET), o) };
     }
@@ -5182,4 +5343,29 @@ unsafe fn push_fitting(
         fill_frame_registers(nfp, top);
     }
     true
+}
+
+/// Prefixed (`Wide`/`ExtraWide`) fallback of [`load_global_at`], kept at the end of the file so
+/// line numbers above stay unchanged and the hot single-byte path stays free of `format!` spills.
+#[cold]
+#[inline(never)]
+fn load_global_wide(
+    cx: &mut Cx,
+    fi: &crate::unit::FunctionInfo,
+    pc: *const u8,
+) -> Option<(u64, bool)> {
+    // SAFETY: `fi.code` has `fi.code_len` bytes of verified bytecode (`enter` checked `pc`).
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let off = pc.addr() - fi.code.addr();
+    match ep9_bytecode::decode_at(code, off as u32) {
+        Ok(i) if i.opcode == Opcode::LdaGlobal => Some((fi.constant(i.unsigned(0)), false)),
+        Ok(i) if i.opcode == Opcode::LdaGlobalInsideTypeof => {
+            Some((fi.constant(i.unsigned(0)), true))
+        }
+        _ => {
+            let msg = format!("ep9 internal error: no global load at offset {off}");
+            throw_error(cx, ErrorKind::Error, &msg);
+            None
+        }
+    }
 }
