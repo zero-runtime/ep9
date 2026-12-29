@@ -1133,6 +1133,45 @@ fn mkdir_error(e: &std::io::Error) -> error::Uv {
     uv_of(e)
 }
 
+/// Result of [`mkdir_fast_recursive`]: zero-allocation recursive `mkdir` on an absolute Unix path.
+#[cfg(unix)]
+pub(super) enum FastRecursiveMkdir {
+    /// Directory was created on the first attempt.
+    Created,
+    /// Directory already existed (`EEXIST` + `stat().is_dir()`).
+    Exists,
+    /// Needs full `make_dirs` parent walk or error formatting path.
+    Fallback,
+}
+
+/// Zero-allocation fast path for `fs.mkdirSync(abs, { recursive: true })` on Unix: keeps the OS
+/// `mkdir` syscall authoritative so permission/policy errors (`EPERM`/`EACCES`) are never hidden.
+#[cfg(unix)]
+pub(super) fn mkdir_fast_recursive(at: &Path, mode: u32) -> FastRecursiveMkdir {
+    match make_dir(at, mode) {
+        Ok(()) => FastRecursiveMkdir::Created,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::metadata(at).is_ok_and(|m| m.is_dir()) {
+                FastRecursiveMkdir::Exists
+            } else {
+                FastRecursiveMkdir::Fallback
+            }
+        }
+        Err(_) => FastRecursiveMkdir::Fallback,
+    }
+}
+
+fn whole_os(path: &FsPath) -> OsString {
+    if cfg!(windows) {
+        path.at.clone().into_os_string()
+    } else {
+        path.given().to_os_string()
+    }
+}
+
+/// A directory to make. True: its parent was made, or was there.
+type MkdirStep = (OsString, bool);
+
 /// node's `MKDirpSync`: makes `path` and the directories above it that are not there; the first one
 /// made, in the text of the path as given (Windows: of the path that the system gets).
 ///
@@ -1148,15 +1187,52 @@ fn make_dirs(
     cwd: &Path,
     later: bool,
 ) -> Result<Option<OsString>, (error::Uv, OsString)> {
-    let whole = if cfg!(windows) {
-        path.at.clone().into_os_string()
+    // Fast path: try the leaf directly against the single captured `cwd` snapshot before
+    // cloning `OsString` or allocating `Vec<MkdirStep>`.
+    let given: &Path = if cfg!(windows) {
+        &path.at
     } else {
-        path.given().to_os_string()
+        Path::new(path.given())
     };
-    /// A directory to make. True: its parent was made, or was there.
-    type Step = (OsString, bool);
+    let target: std::borrow::Cow<'_, Path> = if given.is_absolute() || given.as_os_str().is_empty()
+    {
+        std::borrow::Cow::Borrowed(given)
+    } else {
+        std::borrow::Cow::Owned(cwd.join(given))
+    };
+    match make_dir(&target, mode) {
+        Ok(()) => Ok(Some(whole_os(path))),
+        Err(e) => {
+            let uv = mkdir_error(&e);
+            match uv.0 {
+                "EACCES" | "ENOSPC" | "ENOTDIR" | "EPERM" => Err((uv, whole_os(path))),
+                "ENOENT" => {
+                    let whole = whole_os(path);
+                    let Some(parent) = parent_of(&whole) else {
+                        return Err((uv, whole));
+                    };
+                    let mut list: Vec<MkdirStep> = Vec::<MkdirStep>::with_capacity(4);
+                    list.push((whole, true));
+                    list.push((parent, false));
+                    make_dirs_walk(list, mode, cwd, later)
+                }
+                _ => match std::fs::metadata(&target) {
+                    Ok(m) if m.is_dir() => Ok(None),
+                    Ok(_) => Err((error::uv("EEXIST"), whole_os(path))),
+                    Err(e) => Err((uv_of(&e), whole_os(path))),
+                },
+            }
+        }
+    }
+}
+
+fn make_dirs_walk(
+    mut list: Vec<MkdirStep>,
+    mode: u32,
+    cwd: &Path,
+    later: bool,
+) -> Result<Option<OsString>, (error::Uv, OsString)> {
     let mut first = None;
-    let mut list: Vec<Step> = vec![(whole, false)];
     while let Some((next, again)) = list.pop() {
         // (the text "" stays: there is no such directory)
         let at = if next.is_empty() {

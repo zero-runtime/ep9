@@ -23,8 +23,8 @@
 //! a call.
 
 use ep9_vm::{
-    Args, Cx, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, ObjectClass, PropAttrs,
-    Throw, WellKnownSymbol,
+    Args, BuiltinId, Cx, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, ObjectClass,
+    PropAttrs, ReadSite, Throw, WellKnownSymbol,
 };
 
 use super::super::errors::Text;
@@ -44,6 +44,40 @@ pub(crate) mod slot {
 }
 
 pub(super) const FIELDS: [Ev; 4] = [Ev::Events, Ev::Max, Ev::MaxWarned, Ev::Handlers];
+
+/// Read sites for `events.getEventListeners(target)` (indices 23..=25; 0..=5 belong to
+/// `node/events/emitter.rs`, 6..=21 to `node/stream/data.rs`, 22 to `node/events/statics.rs`).
+static SITE_CONSTRUCTOR: ReadSite = ReadSite::new(23, "constructor");
+static SITE_DEREF: ReadSite = ReadSite::new(24, "deref");
+static SITE_PUSH: ReadSite = ReadSite::new(25, "push");
+
+/// VM `BuiltinId` of `%Array.prototype%.push` (`VM_BLOCK = 0`, `vm::ARRAY_PUSH = 8`).
+const ARRAY_PUSH_ID: BuiltinId = BuiltinId::new(0, 8);
+
+/// Slot appended to the `Data` record in [`make`] holding an 8-slot cache record:
+/// `[0]` = `prototype_changes()` epoch when `TargetProto` was last verified quiet;
+/// `[1]` = `prototype_changes()` epoch when `SignalProto` was last verified quiet;
+/// `[2]` = verified `node:events` closure record (`JsArray`) for direct `defaultMaxListeners`;
+/// `[3..=6]` = cached `JsKey`s (`mods`, `ep9:event_target`, `isEventTarget`, `kEvents`);
+/// `[7]` = cached fast-shape field index of `ep9:event_target` inside `K.mods`.
+const CACHE_SLOT: usize = Ev::Len as usize;
+const CACHE_TARGET_EPOCH: usize = 0;
+const CACHE_SIGNAL_EPOCH: usize = 1;
+const CACHE_EVENTS_DATA: usize = 2;
+const CACHE_KEY_MODS: usize = 3;
+const CACHE_ET_MOD_SLOT: usize = 7;
+
+/// Field index of `mods` on `K` (`keep::install`: cb=0, ticks=1, cjs=2, mods=3).
+const K_MODS_FIELD: usize = 3;
+/// Field indices on `K.mods["ep9:event_target"]` (`event_target::record_of`).
+const ET_RECORD_K_EVENTS_FIELD: usize = 6;
+const ET_RECORD_IS_ET_FIELD: usize = 12;
+
+/// Indices inside `node/events/data.rs` (`Item::Class`, `Item::DefaultMax`, `ITEMS`);
+/// compile-time checked in `node/events/statics.rs`.
+const EVENTS_CLASS_SLOT: usize = 29;
+const EVENTS_DEFAULT_MAX_SLOT: usize = 30;
+const EVENTS_DATA_LEN: u64 = 36;
 
 fn target_table(t: &mut HostTable) {
     t.file(FILE);
@@ -114,7 +148,59 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<()> {
         slot.0 = d.key(cx, item)?;
     }
     let like = cx.new_template(proto, &fields);
-    d.put(cx, Ev::LikeTarget, like)
+    d.put(cx, Ev::LikeTarget, like)?;
+    let events_data = verified_events_data(cx, d)?;
+    let k_mods = cx.key("mods").value();
+    let k_et_mod = cx.key(super::EVENT_TARGET).value();
+    let k_is_et = cx.key("isEventTarget").value();
+    let k_k_events = cx.key("kEvents").value();
+    let cache = cx.new_record(&[
+        Local::undefined(),
+        Local::undefined(),
+        events_data,
+        k_mods,
+        k_et_mod,
+        k_is_et,
+        k_k_events,
+        Local::undefined(),
+    ]);
+    if let Some(arr) = d.value().as_array() {
+        cx.create_data_property_index_or_throw(arr, CACHE_SLOT as u64, cache)?;
+    }
+    Ok(())
+}
+
+/// Returns `node:events`'s private closure record when `Ev::EventEmitter` and `Ev::GetDefaultMax`
+/// are the untouched built-in `EventEmitter` and its non-configurable `defaultMaxListeners` getter.
+fn verified_events_data<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Local<'s>> {
+    let emitter = d.item(cx, Ev::EventEmitter);
+    let get = d.item(cx, Ev::GetDefaultMax);
+    let (Some(emitter_obj), Some(ev_data)) =
+        (emitter.as_object(), cx.closure_data(emitter).as_array())
+    else {
+        return Ok(Local::undefined());
+    };
+    if !cx.closure_data(get).is_same_bits(&ev_data)
+        || cx.array_length(ev_data) != Some(EVENTS_DATA_LEN)
+        || !cx
+            .record_item(ev_data, EVENTS_CLASS_SLOT)
+            .is_some_and(|c| c.is_same_bits(&emitter))
+    {
+        return Ok(Local::undefined());
+    }
+    let Some(own) = cx.get_own_property(emitter_obj, "defaultMaxListeners")? else {
+        return Ok(Local::undefined());
+    };
+    if own.configurable == Some(false) && own.get.is_some_and(|g| g.is_same_bits(&get)) {
+        return Ok(ev_data.into());
+    }
+    Ok(Local::undefined())
+}
+
+#[inline(always)]
+fn cache_of<'s>(cx: &Cx<'s>, d: Data<'s>) -> Option<Local<'s, JsArray>> {
+    let arr = d.value().as_array()?;
+    cx.record_item(arr, CACHE_SLOT)?.as_array()
 }
 
 /// The class NodeEventTarget, made at its first use: only a MessagePort needs it.
@@ -174,18 +260,33 @@ pub(crate) fn put_state<'s>(
     cx.put(target, key, v)
 }
 
-/// `EventEmitter.defaultMaxListeners`: its getter gives a variable of node:events.
-#[inline(never)]
+/// `EventEmitter.defaultMaxListeners`: reads `node:events`'s slot directly while untouched and
+/// fast paths are enabled; otherwise calls the getter.
+#[inline]
 pub(crate) fn default_max<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Local<'s>> {
+    if cx.prototype_changes().is_some()
+        && let Some(cache) = cache_of(cx, d)
+        && let Some(events_data) = cx
+            .record_item(cache, CACHE_EVENTS_DATA)
+            .and_then(|v| v.as_array())
+        && let Some(max) = cx.record_item(events_data, EVENTS_DEFAULT_MAX_SLOT)
+    {
+        return Ok(max);
+    }
+    default_max_slow(cx, d)
+}
+
+#[cold]
+#[inline(never)]
+fn default_max_slow<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Local<'s>> {
     let get = d.item(cx, Ev::GetDefaultMax);
     let emitter = d.item(cx, Ev::EventEmitter);
     let get = cx.callback(get, emitter);
     cx.call_back(&get, [])
 }
 
-/// Whether a write of the 4 symbols makes 4 new properties of an object with the prototype `proto`.
 #[inline(never)]
-pub(crate) fn is_quiet<'s>(
+fn check_quiet_uncached<'s>(
     cx: &mut Cx<'s>,
     d: Data<'s>,
     proto: Local<'s, JsObject>,
@@ -197,6 +298,42 @@ pub(crate) fn is_quiet<'s>(
         }
     }
     Ok(true)
+}
+
+/// Whether a write of the 4 symbols makes 4 new properties of an object with the prototype `proto`.
+/// Cached by `cx.prototype_changes()` epoch for `EventTarget.prototype` and `AbortSignal.prototype`.
+#[inline]
+pub(crate) fn is_quiet<'s>(
+    cx: &mut Cx<'s>,
+    d: Data<'s>,
+    proto: Local<'s, JsObject>,
+) -> JsResult<bool> {
+    if let Some(now) = cx.prototype_changes()
+        && let Some(cache) = cache_of(cx, d)
+    {
+        let slot = if proto.is_same_bits(&d.item(cx, Ev::TargetProto)) {
+            Some(CACHE_TARGET_EPOCH)
+        } else if proto.is_same_bits(&d.item(cx, Ev::SignalProto)) {
+            Some(CACHE_SIGNAL_EPOCH)
+        } else {
+            None
+        };
+        if let Some(slot) = slot {
+            let now_v = Local::number(f64::from(now));
+            if cx
+                .record_item(cache, slot)
+                .is_some_and(|seen| seen.is_same_bits(&now_v))
+            {
+                return Ok(true);
+            }
+            if check_quiet_uncached(cx, d, proto)? {
+                cx.set_dense_item(cache, slot as u64, now_v);
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+    }
+    check_quiet_uncached(cx, d, proto)
 }
 
 /// node's `initEventTarget(self)` (node:574-579).
@@ -218,7 +355,62 @@ pub(super) fn new_target_class<'s>(
     let Some(class) = new_target.as_object() else {
         return Err(fail::no_new(cx, &args, "EventTarget"));
     };
-    let d = Data::of(cx, &args)?;
+    let d = match Data::from(cx.closure_data(args.callee())) {
+        Some(d) => d,
+        None => Data::of(cx, &args)?,
+    };
+    // Direct `new EventTarget()` fast path: `EventTarget.prototype` is non-writable and
+    // non-configurable, so when `new.target === EventTarget` and `prototype_changes()` matches
+    // the cached quiet epoch we avoid prototype lookup, 4 prototype walks, and the nested getter.
+    if new_target.is_same_bits(&args.callee())
+        && let Some(now) = cx.prototype_changes()
+    {
+        let now_v = Local::number(f64::from(now));
+        if let Some(cache) = cache_of(cx, d)
+            && cx
+                .record_item(cache, CACHE_TARGET_EPOCH)
+                .is_some_and(|seen| seen.is_same_bits(&now_v))
+        {
+            let max = match cx
+                .record_item(cache, CACHE_EVENTS_DATA)
+                .and_then(|v| v.as_array())
+                .and_then(|ev| cx.record_item(ev, EVENTS_DEFAULT_MAX_SLOT))
+            {
+                Some(max) => max,
+                None => default_max_slow(cx, d)?,
+            };
+            let none = Local::undefined();
+            let values = [none, max, Local::boolean(false), none];
+            if let Some(like) = d.like(cx, Ev::LikeTarget)
+                && let Some(o) = cx.new_object_from(like, &values)
+            {
+                return Ok(o.into());
+            }
+        }
+        let proto = d.object(cx, Ev::TargetProto)?;
+        if is_quiet(cx, d, proto)? {
+            let max = default_max(cx, d)?;
+            let none = Local::undefined();
+            let values = [none, max, Local::boolean(false), none];
+            if let Some(like) = d.like(cx, Ev::LikeTarget)
+                && let Some(o) = cx.new_object_from(like, &values)
+            {
+                return Ok(o.into());
+            }
+        }
+        let o = cx.new_object_with_proto(proto).into();
+        init(cx, d, o)?;
+        return Ok(o);
+    }
+    new_target_slow(cx, d, class)
+}
+
+#[inline(never)]
+fn new_target_slow<'s>(
+    cx: &mut Cx<'s>,
+    d: Data<'s>,
+    class: Local<'s, JsObject>,
+) -> JsResult<Local<'s>> {
     let proto = cx.get_prototype_from_constructor(class, IntrinsicId::ObjectPrototype)?;
     if is_quiet(cx, d, proto)? {
         let max = default_max(cx, d)?;
@@ -240,6 +432,213 @@ pub(super) fn new_target_class<'s>(
     let o = cx.new_object_with_proto(proto).into();
     init(cx, d, o)?;
     Ok(o)
+}
+
+/// Outcome of [`get_event_listeners_fast`].
+pub(crate) enum FastListeners<'s> {
+    /// Completed without invoking the slow path.
+    Done(Local<'s>),
+    /// Partially collected into `list`; resume the slow loop from `handler`.
+    Resume(Local<'s, JsArray>, Local<'s>),
+    /// Could not take the fast path (no observable side effects occurred).
+    Fallback,
+}
+
+/// Fast path for `events.getEventListeners(target, type)` when `target` is an ordinary
+/// `EventTarget` or `NodeEventTarget`, the active `K.mods["ep9:event_target"]` record still
+/// exposes this realm's `isEventTarget` and `kEvents`, `kIsEventTarget` is true, and the listener
+/// list uses model shapes, plain (non-weak) listeners, and intrinsic `Array.prototype.push`.
+pub(crate) fn get_event_listeners_fast<'s>(
+    cx: &mut Cx<'s>,
+    keep: Local<'s>,
+    target: Local<'s>,
+    ty: Local<'s>,
+) -> JsResult<FastListeners<'s>> {
+    if cx.prototype_changes().is_none() {
+        return Ok(FastListeners::Fallback);
+    }
+    let Some(ctor) = cx.read_site(&SITE_CONSTRUCTOR, target) else {
+        return Ok(FastListeners::Fallback);
+    };
+    if !cx.runs_host(ctor, new_target_class) && !cx.runs_host(ctor, new_node_target_class) {
+        return Ok(FastListeners::Fallback);
+    }
+    let Some(d) = Data::from(cx.closure_data(ctor)) else {
+        return Ok(FastListeners::Fallback);
+    };
+    let Some(cache) = cache_of(cx, d) else {
+        return Ok(FastListeners::Fallback);
+    };
+    let mut keys = [Local::undefined(); 5];
+    if cx.dense_items(cache, CACHE_KEY_MODS as u64, &mut keys) != 5 {
+        return Ok(FastListeners::Fallback);
+    }
+    let [k_mods, k_et_mod, k_is_et, k_k_events, et_slot] = keys;
+    let (Some(k_mods), Some(k_et_mod), Some(k_is_et), Some(k_k_events)) = (
+        cx.as_key(k_mods),
+        cx.as_key(k_et_mod),
+        cx.as_key(k_is_et),
+        cx.as_key(k_k_events),
+    ) else {
+        return Ok(FastListeners::Fallback);
+    };
+    let Some(mods) = cx.field_at(keep, k_mods, K_MODS_FIELD) else {
+        return Ok(FastListeners::Fallback);
+    };
+    let record = match et_slot
+        .as_int32()
+        .and_then(|s| usize::try_from(s).ok())
+        .and_then(|slot| cx.field_at(mods, k_et_mod, slot))
+    {
+        Some(record) => record,
+        None => {
+            let Some(record) = cx.own_prop(mods, k_et_mod) else {
+                return Ok(FastListeners::Fallback);
+            };
+            for i in 0..64 {
+                if cx
+                    .field_at(mods, k_et_mod, i)
+                    .is_some_and(|v| v.is_same_bits(&record))
+                {
+                    cx.set_dense_item(cache, CACHE_ET_MOD_SLOT as u64, Local::int32(i as i32));
+                    break;
+                }
+            }
+            record
+        }
+    };
+    let Some(is_et_fn) = cx.field_at(record, k_is_et, ET_RECORD_IS_ET_FIELD) else {
+        return Ok(FastListeners::Fallback);
+    };
+    if !cx.runs_host(is_et_fn, is_event_target)
+        || !cx.closure_data(is_et_fn).is_same_bits(&d.value())
+    {
+        return Ok(FastListeners::Fallback);
+    }
+    let Some(k_events) = cx.field_at(record, k_k_events, ET_RECORD_K_EVENTS_FIELD) else {
+        return Ok(FastListeners::Fallback);
+    };
+    if !k_events.is_same_bits(&d.item(cx, Ev::Events)) {
+        return Ok(FastListeners::Fallback);
+    }
+    let Some(k_is) = d.short_key(cx, Ev::IsEventTarget) else {
+        return Ok(FastListeners::Fallback);
+    };
+    if cx
+        .own_prop(ctor, k_is)
+        .or_else(|| cx.kept_prop(ctor, k_is))
+        .and_then(|v| v.as_bool())
+        != Some(true)
+    {
+        return Ok(FastListeners::Fallback);
+    }
+    let Some(map) = in_place(cx, d, target, slot::EVENTS) else {
+        return Ok(FastListeners::Fallback);
+    };
+    if map.is_undefined_or_null() {
+        return Ok(FastListeners::Done(cx.new_array().into()));
+    }
+    if cx.object_class(map) != Some(ObjectClass::Map) {
+        return Ok(FastListeners::Fallback);
+    }
+    let Some(root) = cx.collection_get(map, ObjectClass::Map, ty)? else {
+        return Ok(FastListeners::Done(cx.new_array().into()));
+    };
+    let Some(like_root) = d.like(cx, Ev::LikeRoot) else {
+        return Ok(FastListeners::Fallback);
+    };
+    let Some(mut handler) = cx.field_of(root, like_root, root::NEXT) else {
+        return Ok(FastListeners::Fallback);
+    };
+    if handler.is_undefined_or_null() {
+        return Ok(FastListeners::Done(cx.new_array().into()));
+    }
+    let Some(like_listener) = d.like(cx, Ev::LikeListener) else {
+        return Ok(FastListeners::Resume(cx.new_array(), handler));
+    };
+    let arr_proto: Local<'s> = cx.intrinsic(IntrinsicId::ArrayPrototype).into();
+    if !cx.is_quiet_array(arr_proto)
+        || cx
+            .read_site(&SITE_PUSH, arr_proto)
+            .is_none_or(|push_fn| !cx.is_builtin(push_fn, ARRAY_PUSH_ID))
+    {
+        return Ok(FastListeners::Resume(cx.new_array(), handler));
+    }
+    // Common case (1..=16 plain non-weak listeners): collect on the stack with zero JS calls and
+    // allocate the packed result array in one shot via `create_array_from_list`.
+    let mut stack = [Local::undefined(); 16];
+    let mut count: usize = 0;
+    loop {
+        let Some(listener) = cx.field_of(handler, like_listener, item::LISTENER) else {
+            let list = cx.create_array_from_list(stack.get(..count).unwrap_or_default())?;
+            return Ok(FastListeners::Resume(list, handler));
+        };
+        if listener.is_undefined() {
+            let list = cx.create_array_from_list(stack.get(..count).unwrap_or_default())?;
+            return Ok(FastListeners::Done(list.into()));
+        }
+        let Some(deref) = cx.read_site(&SITE_DEREF, listener) else {
+            let list = cx.create_array_from_list(stack.get(..count).unwrap_or_default())?;
+            return Ok(FastListeners::Resume(list, handler));
+        };
+        if cx.to_boolean(deref) {
+            let list = cx.create_array_from_list(stack.get(..count).unwrap_or_default())?;
+            return Ok(FastListeners::Resume(list, handler));
+        }
+        if let Some(slot) = stack.get_mut(count) {
+            *slot = listener;
+            count += 1;
+        }
+        let Some(next) = cx.field_of(handler, like_listener, item::NEXT) else {
+            let list = cx.create_array_from_list(stack.get(..count).unwrap_or_default())?;
+            let next = js::get(cx, handler, "next")?;
+            return Ok(FastListeners::Resume(list, next));
+        };
+        handler = next;
+        if handler.is_undefined_or_null() {
+            let list = cx.create_array_from_list(stack.get(..count).unwrap_or_default())?;
+            return Ok(FastListeners::Done(list.into()));
+        }
+        if count == stack.len() {
+            break;
+        }
+    }
+    let list = cx.create_array_from_list(&stack)?;
+    let mut idx: u64 = stack.len() as u64;
+    loop {
+        let Some(listener) = cx.field_of(handler, like_listener, item::LISTENER) else {
+            return Ok(FastListeners::Resume(list, handler));
+        };
+        if listener.is_undefined() {
+            break;
+        }
+        let Some(deref) = cx.read_site(&SITE_DEREF, listener) else {
+            return Ok(FastListeners::Resume(list, handler));
+        };
+        if cx.to_boolean(deref) {
+            return Ok(FastListeners::Resume(list, handler));
+        }
+        cx.poll_interrupt()?;
+        let Some(push_fn) = cx.read_site(&SITE_PUSH, arr_proto) else {
+            return Ok(FastListeners::Resume(list, handler));
+        };
+        if !cx.is_builtin(push_fn, ARRAY_PUSH_ID) {
+            return Ok(FastListeners::Resume(list, handler));
+        }
+        let Some(new_len) = cx.dense_replace_one(list, idx, 0, Some(listener))? else {
+            return Ok(FastListeners::Resume(list, handler));
+        };
+        idx = new_len;
+        let Some(next) = cx.field_of(handler, like_listener, item::NEXT) else {
+            let next = js::get(cx, handler, "next")?;
+            return Ok(FastListeners::Resume(list, next));
+        };
+        handler = next;
+        if handler.is_undefined_or_null() {
+            break;
+        }
+    }
+    Ok(FastListeners::Done(list.into()))
 }
 
 /// `super(); initNodeEventTarget(this);`

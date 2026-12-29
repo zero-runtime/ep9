@@ -17,12 +17,22 @@
 //! Copyright Joyent, Inc. and other Node contributors (the header of node's `lib/fs.js`; MIT:
 //! `THIRD-PARTY-LICENSE`).
 use std::ffi::OsString;
+#[cfg(unix)]
+use std::path::Path;
 
 use ep9_builtins::typed_array;
+#[cfg(unix)]
+use ep9_vm::JsStr;
 use ep9_vm::{
-    Args, BuiltinId, Cx, HostTable, IntrinsicId, JsArray, JsKey, JsObject, JsResult, Local,
-    PropAttrs,
+    Args, BuiltinId, Cx, HostForm, HostTable, IntrinsicId, JsArray, JsKey, JsObject, JsResult,
+    Local, PropAttrs, ReadSite,
 };
+
+/// Read sites for `fs.mkdirSync` options and `String.prototype.href` check (indices 23..=25).
+static SITE_RECURSIVE: ReadSite = ReadSite::new(23, "recursive");
+static SITE_MODE: ReadSite = ReadSite::new(24, "mode");
+#[cfg(unix)]
+static SITE_HREF: ReadSite = ReadSite::new(25, "href");
 
 use super::super::buffer::{self, Enc, UINT8};
 use super::super::{get, process, shared};
@@ -124,32 +134,39 @@ const SLOTS: usize = TEXTS as usize + 1;
 
 fn exports(t: &mut HostTable) {
     t.file("node:fs");
+    {
+        let mut f = |name, length, f| {
+            t.method(name, length, f).enumerable();
+        };
+        // Sync functions
+        f("accessSync", 2, promises::simple_sync::<OP_ACCESS>);
+        f("appendFileSync", 3, append_file_sync);
+        f("chmodSync", 2, promises::simple_sync::<OP_CHMOD>);
+        f("chownSync", 3, promises::simple_sync::<OP_CHOWN>);
+        f("closeSync", 1, super::host_close);
+        f("copyFileSync", 3, promises::simple_sync::<OP_COPY_FILE>);
+        f("existsSync", 1, exists_sync);
+        f("fchmodSync", 2, promises::simple_sync::<OP_FCHMOD>);
+        f("fchownSync", 3, promises::simple_sync::<OP_FCHOWN>);
+        f("fdatasyncSync", 1, promises::simple_sync::<OP_FDATASYNC>);
+        f("fstatSync", 1, fstat_sync);
+        f("fsyncSync", 1, promises::simple_sync::<OP_FSYNC>);
+        f("ftruncateSync", 1, promises::simple_sync::<OP_FTRUNCATE>);
+        f("futimesSync", 3, promises::simple_sync::<OP_FUTIMES>);
+        f("globSync", 2, promises::not_built::<1>);
+        #[cfg(target_os = "macos")]
+        f("lchmodSync", 2, promises::lchmod_sync);
+        f("lchownSync", 3, promises::simple_sync::<OP_LCHOWN>);
+        f("linkSync", 2, promises::simple_sync::<OP_LINK>);
+        f("lstatSync", 1, stat_sync::<true>);
+        f("lutimesSync", 3, promises::simple_sync::<OP_LUTIMES>);
+    }
+    t.method("mkdirSync", 2, mkdir_sync)
+        .enumerable()
+        .short::<ShortMkdirSync>(2);
     let mut f = |name, length, f| {
         t.method(name, length, f).enumerable();
     };
-    // Sync functions
-    f("accessSync", 2, promises::simple_sync::<OP_ACCESS>);
-    f("appendFileSync", 3, append_file_sync);
-    f("chmodSync", 2, promises::simple_sync::<OP_CHMOD>);
-    f("chownSync", 3, promises::simple_sync::<OP_CHOWN>);
-    f("closeSync", 1, super::host_close);
-    f("copyFileSync", 3, promises::simple_sync::<OP_COPY_FILE>);
-    f("existsSync", 1, exists_sync);
-    f("fchmodSync", 2, promises::simple_sync::<OP_FCHMOD>);
-    f("fchownSync", 3, promises::simple_sync::<OP_FCHOWN>);
-    f("fdatasyncSync", 1, promises::simple_sync::<OP_FDATASYNC>);
-    f("fstatSync", 1, fstat_sync);
-    f("fsyncSync", 1, promises::simple_sync::<OP_FSYNC>);
-    f("ftruncateSync", 1, promises::simple_sync::<OP_FTRUNCATE>);
-    f("futimesSync", 3, promises::simple_sync::<OP_FUTIMES>);
-    f("globSync", 2, promises::not_built::<1>);
-    #[cfg(target_os = "macos")]
-    f("lchmodSync", 2, promises::lchmod_sync);
-    f("lchownSync", 3, promises::simple_sync::<OP_LCHOWN>);
-    f("linkSync", 2, promises::simple_sync::<OP_LINK>);
-    f("lstatSync", 1, stat_sync::<true>);
-    f("lutimesSync", 3, promises::simple_sync::<OP_LUTIMES>);
-    f("mkdirSync", 2, mkdir_sync);
     f(
         "mkdtempDisposableSync",
         2,
@@ -1510,6 +1527,71 @@ fn fstat_sync<'s>(
     stats_of(cx, record, &numbers, bigint)
 }
 
+/// Zero-frame fast path for `fs.mkdirSync(abs, { recursive: true })` on Unix: keeps the OS
+/// `mkdir` syscall authoritative (so `EPERM`/`EACCES` policies propagate) while declining
+/// non-recursive calls before any syscall (so non-recursive `EEXIST` is never retried).
+struct ShortMkdirSync;
+
+impl HostForm for ShortMkdirSync {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        path_arg: Local<'s>,
+        options: Local<'s>,
+    ) -> Option<Local<'s>> {
+        #[cfg(not(unix))]
+        {
+            let _ = (cx, path_arg, options);
+            None
+        }
+        #[cfg(unix)]
+        {
+            if !options.is_object() || options.is_callable() {
+                return None;
+            }
+            let r = cx.read_site(&SITE_RECURSIVE, options)?;
+            if r.as_bool() != Some(true) {
+                return None;
+            }
+            let m = cx.read_site(&SITE_MODE, options)?;
+            let mode = if m.is_undefined() {
+                0o777
+            } else {
+                u32::try_from(m.as_int32()?).ok()?
+            };
+            let s = path_arg.as_string()?;
+            let str_proto: Local<'s> = cx.intrinsic(IntrinsicId::StringPrototype).into();
+            if !cx.read_site(&SITE_HREF, str_proto)?.is_undefined() {
+                return None;
+            }
+            let flat = cx.flatten(s).ok()?;
+            enum MkdirOut {
+                Created(String),
+                Exists,
+            }
+            let outcome = match cx.json_units(flat) {
+                JsStr::Latin1(bytes)
+                    if bytes.first() == Some(&b'/')
+                        && bytes.iter().all(|&b| b != 0 && b < 0x80) =>
+                {
+                    let text = std::str::from_utf8(bytes).ok()?;
+                    match super::mkdir_fast_recursive(Path::new(text), mode) {
+                        super::FastRecursiveMkdir::Created => MkdirOut::Created(text.to_owned()),
+                        super::FastRecursiveMkdir::Exists => MkdirOut::Exists,
+                        super::FastRecursiveMkdir::Fallback => return None,
+                    }
+                }
+                _ => return None,
+            };
+            match outcome {
+                MkdirOut::Created(text) => cx.new_string(&text).ok().map(Into::into),
+                MkdirOut::Exists => Some(Local::undefined()),
+            }
+        }
+    }
+}
+
 /// `fs.mkdirSync(path, options)`.
 fn mkdir_sync<'s>(
     cx: &mut Cx<'s>,
@@ -1522,6 +1604,28 @@ fn mkdir_sync<'s>(
     let (mut mode, mut recursive) = (0o777, false);
     if options.is_number() || options.is_string() {
         mode = checks::mode(cx, record, options, "mode", None)?;
+    } else if options.is_object() && !options.is_callable() {
+        // Plain stored properties need only one read; Proxies/getters/fast-paths-off fall back
+        // to Node's exact double-read check.
+        if let Some(v) = cx.read_site(&SITE_RECURSIVE, options) {
+            if !v.is_undefined() {
+                recursive = checks::boolean(cx, record, v, "options.recursive")?;
+            }
+        } else if !checks::get_name(cx, record, options, Name::Recursive)?.is_undefined() {
+            let v = checks::get_name(cx, record, options, Name::Recursive)?;
+            recursive = checks::boolean(cx, record, v, "options.recursive")?;
+        }
+        if let Some(v) = cx.read_site(&SITE_MODE, options) {
+            if !v.is_undefined() {
+                mode = match v.as_int32().filter(|&n| n >= 0) {
+                    Some(n) => n as u32,
+                    None => checks::mode(cx, record, v, "options.mode", None)?,
+                };
+            }
+        } else if !checks::get_name(cx, record, options, Name::Mode)?.is_undefined() {
+            let v = checks::get_name(cx, record, options, Name::Mode)?;
+            mode = checks::mode(cx, record, v, "options.mode", None)?;
+        }
     } else if cx.to_boolean(options) {
         let read = |cx: &mut Cx<'s>, name| checks::get_name(cx, record, options, name);
         if !read(cx, Name::Recursive)?.is_undefined() {
