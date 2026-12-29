@@ -87,10 +87,11 @@ fn settle_promises<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s,
     let Some(k) = cx.get_index(record, KEEP)?.as_object() else {
         return Err(broken(cx));
     };
-    let table: [(&str, u32, HostFn); 3] = [
+    let table: [(&str, u32, HostFn); 4] = [
         ("errors", 0, event_target::host_errors),
         ("eventTarget", 0, event_target::host_event_target),
         ("unref", 1, abort::host_unref),
+        ("finally", 2, host_promise_finally),
     ];
     let n = object_of(cx, &table, k.into())?;
     // New functions: a program can have written the ones of node:timers.
@@ -117,6 +118,88 @@ fn settle_promises<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s,
         }
     }
     Ok(made)
+}
+
+/// Safe `SafePromisePrototypeFinally(promise, onFinally)` mirroring node's private `SafePromise`:
+/// adopts user-supplied cleanup results via `[[Resolve]]` (observing own `then` on returned
+/// promises/thenables) while internal continuations use `perform_promise_then(..., None)` so
+/// mutable `Promise.prototype.finally` / `.then` / `Symbol.species` cannot interfere.
+fn host_promise_finally<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let Some(p) = args.get(0).as_object() else {
+        return Err(cx.throw_type_error("ep9_rt: expected a Promise"));
+    };
+    let on_finally = args.get(1);
+    let promise_ctor = cx.intrinsic(IntrinsicId::Promise);
+    let out = cx.new_promise_capability(promise_ctor)?;
+    let state = cx.new_record(&[on_finally, out.resolve, out.reject]);
+    let on_ful = cx.new_builtin_closure(finally_react::<true>, "", 1, state);
+    let on_rej = cx.new_builtin_closure(finally_react::<false>, "", 1, state);
+    cx.perform_promise_then(p, on_ful, on_rej, None);
+    Ok(out.promise.into())
+}
+
+fn finally_react<'s, const IS_FULFILL: bool>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    finally_react_impl(cx, args, IS_FULFILL)
+}
+
+#[inline(never)]
+fn finally_react_impl<'s>(
+    cx: &mut Cx<'s>,
+    args: Args<'s>,
+    is_fulfill: bool,
+) -> JsResult<Local<'s>> {
+    let Some(state) = cx.closure_data(args.callee()).as_array() else {
+        return Ok(Local::undefined());
+    };
+    let cb = cx.dense_element(state, 0).unwrap_or(Local::undefined());
+    let out_resolve = cx.dense_element(state, 1).unwrap_or(Local::undefined());
+    let out_reject = cx.dense_element(state, 2).unwrap_or(Local::undefined());
+    let outcome = args.get(0);
+    let res = match cx.call(cb, Local::undefined(), &[]) {
+        Ok(v) => v,
+        Err(t) => {
+            let err = cx.catch_exception(t)?;
+            cx.call(out_reject, Local::undefined(), &[err])?;
+            return Ok(Local::undefined());
+        }
+    };
+    let promise_ctor = cx.intrinsic(IntrinsicId::Promise);
+    let inner = cx.new_promise_capability(promise_ctor)?;
+    if let Err(t) = cx.call(inner.resolve, Local::undefined(), &[res]) {
+        let err = cx.catch_exception(t)?;
+        cx.call(out_reject, Local::undefined(), &[err])?;
+        return Ok(Local::undefined());
+    }
+    let settle_fn = if is_fulfill { out_resolve } else { out_reject };
+    let cont_state = cx.new_record(&[settle_fn, outcome]);
+    let on_inner_ful = cx.new_builtin_closure(finally_settle, "", 0, cont_state);
+    cx.perform_promise_then(inner.promise, on_inner_ful, out_reject, None);
+    Ok(Local::undefined())
+}
+
+fn finally_settle<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let Some(state) = cx.closure_data(args.callee()).as_array() else {
+        return Ok(Local::undefined());
+    };
+    let settle_fn = cx.dense_element(state, 0).unwrap_or(Local::undefined());
+    let outcome = cx.dense_element(state, 1).unwrap_or(Local::undefined());
+    cx.call(settle_fn, Local::undefined(), &[outcome])?;
+    Ok(Local::undefined())
 }
 
 /// Whether the property `name` is still the accessor that [`make_promises`] made: a program can have

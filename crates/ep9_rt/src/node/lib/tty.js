@@ -570,7 +570,7 @@
   inherit(WriteStream, Socket);
 
   WriteStream.prototype.isTTY = true;
-  // (lib/colors.js loads at the first question)
+  // (ep9:colors loads at the first question)
   WriteStream.prototype.getColorDepth = function getColorDepth(env = process.env) {
     return n.load('ep9:colors').getColorDepth(env);
   };

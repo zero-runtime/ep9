@@ -404,8 +404,8 @@ pub(crate) fn push_type<'s>(cx: &mut Cx<'s>, out: &mut Text, v: Local<'s>) -> Js
                 out.push("an instance of ");
                 return out.push_js(cx, name);
             }
-            let text = inspect::inspect(cx, v, -1)?;
-            out.push(&text);
+            let text = inspect::inspect_js(cx, v, -1)?;
+            out.push_js(cx, text)?;
         }
         "function" => {
             let name = cx.get_v(v, "name")?;

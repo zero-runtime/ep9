@@ -1,0 +1,40 @@
+util._extend true w--
+util.callbackify true w--
+util.debug true w--
+util.debuglog true w--
+util.deprecate true w--
+util.format true w--
+util.styleText true w--
+util.formatWithOptions true w--
+util.inherits true w--
+util.inspect true w--
+util.isArray true w--
+util.isDeepStrictEqual false no-proto
+util.markPromiseAsHandled true w--
+util.promisify true w--
+util.stripVTControlCharacters true w--
+util.toUSVString false no-proto
+util.parseEnv true w--
+types ctor counts: 16 43
+setTimeout Ag-e- true
+setImmediate Ag-e- true
+deprecate order: opt,ERR_INVALID_ARG_TYPE,TypeError
+deprecate proxy protoReads: 2 true 1
+deprecate construct: true 42 1 dep-proxy|DeprecationWarning|DEP_PROXY_TEST
+deprecate once: 1
+deprecate exp: 7 exp-msg ExperimentalWarning true
+deprecate noLen: 0
+deprecate modifyPrototype=false: function true
+promisify proxy custom: 2 true 42
+promisify falsy custom: false Symbol(nodejs.util.promisify.custom),Symbol(user) 6
+promisify proto: true ok p
+promisify double: first
+promisify reject+throw: first-err
+promisify DEP0174: ok Calling promisify on a function that returns a Promise is likely a mistake.|DeprecationWarning|DEP0174
+promisify fs.read: bytesRead,buffer 12 // stress-ev
+callbackify thenable: null 12 true
+callbackify non-thenable: TypeError
+callbackify noLen: TypeError
+callbackify proxy: length,name myACallbackified 3
+callbackify falsy keys: stack,code,reason,message ERR_FALSY_VALUE_REJECTION 0
+callbackify nextTick: 1 null nt-ok

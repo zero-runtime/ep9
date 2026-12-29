@@ -51,7 +51,7 @@ use crate::keep;
 use crate::loop_::{Task, Waker};
 use crate::state::{Out, Shared};
 
-/// Not module ids: the record of `lib/tty.js`, and the color rules of `lib/colors.js`.
+/// Not module ids: the record of `lib/tty.js`, and the color rules (`util/colors.rs`).
 pub(crate) const RECORD: &str = "ep9:stdio";
 pub(crate) const COLORS: &str = "ep9:colors";
 
@@ -494,11 +494,7 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
 
 /// Makes the record `ep9:colors`.
 pub(super) fn make_colors<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let process = get(cx, k, "node:process")?;
-    let errors = get(cx, k, event_target::ERRORS)?;
-    let load = cx.new_builtin_closure(host_load, "load", 1, k);
-    let f = run_lib(cx, "node:internal/tty", include_str!("lib/colors.js"))?;
-    cx.call(f, Local::undefined(), &[process, errors, load.into()])
+    super::util::make_colors(cx, k)
 }
 
 // ---- the files -------------------------------------------------------------------------------------

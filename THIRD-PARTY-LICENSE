@@ -688,7 +688,8 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           error texts of structuredClone in crates/ep9_rt/src/clone/mod.rs (Rust)
           follow lib/internal/worker/js_transferable.js, lib/internal/webidl.js and
           src/node_messaging.cc of the same source.
-          crates/ep9_rt/src/node/lib/util.js, lib/inspect.js and
+          crates/ep9_rt/src/node/util.rs, util/ (colors.rs, inspect_glue.rs,
+          text.rs, types.rs, wrap.rs; in Rust) and
           crates/ep9_rt/src/node/assert/compare.rs (node:util of ep9_rt, map M4
           S4 RT-NODE-B), from
           lib/util.js, lib/internal/util.js, lib/internal/util/inspect.js,
@@ -742,8 +743,8 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           warning.rs, worker.rs) and sys.rs (node:process in Rust: signals,
           kill, env, report, finalization, worker_thread_only, and the rest of
           process); lib/tty.js (node:tty and the standard streams, with parts
-          of node's lib/net.js); lib/colors.js (getColorDepth, hasColors);
-          os.rs (node:os, in Rust); and
+          of node's lib/net.js); util/colors.rs (getColorDepth, hasColors, in
+          Rust); os.rs (node:os, in Rust); and
           lib/node_config.json (process.config);
           worker/class.rs (in Rust: the class Worker, from node's
           lib/internal/worker.js).

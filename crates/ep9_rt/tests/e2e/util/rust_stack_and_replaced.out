@@ -1,0 +1,16 @@
+blue modified first: "\u001b[94mx\u001b[39m"
+blue modified arr: "\u001b[94mx\u001b[39m"
+blue restored str: "\u001b[94mx\u001b[39m"
+blue restored arr: "\u001b[34mx\u001b[39m"
+util.isArray: true false
+util.types.isArrayBufferView: true false
+inspect style num: "\u001b[31m42\u001b[39m"
+proto validateStream: "\u001b[32mok\u001b[39m"
+format: a:7:{"b":1}
+formatWithOptions: { a: [Object] }
+stack promisify ERR_INVALID_ARG_TYPE true
+stack deprecate ERR_INVALID_ARG_TYPE true
+stack styleText ERR_INVALID_ARG_VALUE true
+stack stripVT ERR_INVALID_ARG_TYPE true
+stack callbackify ERR_INVALID_ARG_TYPE true
+stack hasColors ERR_OUT_OF_RANGE true
