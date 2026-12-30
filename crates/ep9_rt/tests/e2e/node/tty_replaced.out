@@ -1,0 +1,15 @@
+hasColors bypass getColorDepth: 0 false true false
+bad count err: string TypeError ERR_INVALID_ARG_TYPE
+bad count err: object TypeError ERR_INVALID_ARG_TYPE
+bad count err: symbol TypeError ERR_INVALID_ARG_TYPE
+bad count err: number RangeError ERR_OUT_OF_RANGE
+bad count err: number RangeError ERR_OUT_OF_RANGE
+bad count err: number RangeError ERR_OUT_OF_RANGE
+bad count err: number RangeError ERR_OUT_OF_RANGE
+dyn false: false false false false
+dyn true: true true
+dyn calls: 6 2 w1 w2
+getWindowSize: [ 132, 43 ]
+refresh 1: 100 30 [ 'resize' ]
+refresh 2: 100 30 [ 'resize' ]
+refresh err: 100 30 [ 'resize', 'error' ]

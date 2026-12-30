@@ -1,0 +1,21 @@
+path Buffer true 2345 4
+path Uint8Array true 2345 4
+path URL true 2345 4
+exact buf: [[20,0,20,true]]
+autoClose init: false
+autoClose set: true
+errorOrDestroy autoClose:false: ["EIO",false,true,true]
+destroy during IO: read-start,destroyed-called,read-done,close
+ws flush+writev+closedCb: hello world! 12 sync,cb
+write retry: 4 5 15 [[10,"ab"],[12,"cd"],[14,"e"]]
+retries > 5: 6 ERR_SYSTEM_ERROR
+writev retry: 3 6 ABC|DEF
+fh with fs: Error ERR_METHOD_NOT_IMPLEMENTED
+fh read: 0123 -1
+fh write: via-fh -1
+invalid fd TypeError ERR_INVALID_ARG_TYPE
+neg fd RangeError ERR_OUT_OF_RANGE
+ws no write/writev TypeError ERR_INVALID_ARG_TYPE
+ws bad flush TypeError ERR_INVALID_ARG_TYPE
+ws flush no fsync TypeError ERR_INVALID_ARG_TYPE
+windowsHandle+fd TypeError ERR_INCOMPATIBLE_OPTION_PAIR

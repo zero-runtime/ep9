@@ -11,8 +11,8 @@
 //!  fs.realpathSync(path)          ─► one call of the system, or node's walk: realpath.rs
 //!  error of the system            ─► error.rs: node's code, number and text
 //!  numbers of open files          ─► files.rs (`Shared::files`)
-//!  remaining object classes       ─► dir.rs (`Dir`), handle.rs (`FileHandle`), cp.rs (`cp`),
-//!                                    watch.rs (`StatWatcher`), more.rs (`lib/fs_streams.js`)
+//!  object & stream classes        ─► dir.rs (`Dir`), handle.rs (`FileHandle`), cp.rs (`cp`),
+//!                                    watch.rs (`StatWatcher`), streams.rs (`ReadStream`, `WriteStream`)
 //! ```
 //!
 //! A read with no encoding gives a `Buffer`.
@@ -49,6 +49,7 @@ mod promises_iter;
 mod realpath;
 mod remove;
 mod stats;
+mod streams;
 mod system_error;
 mod watch;
 mod work;

@@ -404,25 +404,6 @@ fn big_of_numbers<'s>(
     copy(cx, (record, BIG_FREE), model, &out)
 }
 
-/// The same for the 18 values of `n.stat` (`fs.rs` `stat_record`): numbers, or BigInts.
-pub(super) fn of_items<'s>(
-    cx: &mut Cx<'s>,
-    record: Local<'s>,
-    items: [Local<'s>; 18],
-) -> JsResult<Local<'s>> {
-    let mut numbers: Numbers = [0; 18];
-    let bigint = cx.is_bigint(items[0]);
-    for (to, item) in numbers.iter_mut().zip(items) {
-        *to = match item.as_number() {
-            Some(n) if n >= 0.0 => (n as u64).cast_signed(),
-            Some(n) => n as i64,
-            None if bigint => cx.bigint_to_i128(item).unwrap_or(0) as i64,
-            None => 0,
-        };
-    }
-    of_numbers(cx, record, &numbers, bigint)
-}
-
 /// The `Dirent` of a name (text, or a Buffer) of the kind `kind` in the folder `parent`. `record`:
 /// [`make_dirent`].
 pub(super) fn entry<'s>(

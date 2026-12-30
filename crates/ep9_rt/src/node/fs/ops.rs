@@ -1,35 +1,16 @@
 //! The Rust cores of the file operations of `node:fs` and `node:fs/promises` (`promises.rs`,
-//! `cp.rs`, `handle.rs` share them), plus the slim `m` bridge object for `lib/fs_streams.js`.
+//! `cp.rs`, `handle.rs` share them).
 
 use std::io::{Error, ErrorKind as IoKind, Result};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ep9_os::files::{self, Times};
-use ep9_vm::{Cx, JsObject, JsResult, Local, Throw};
+use ep9_vm::{Cx, JsResult, Local, Throw};
 
-use super::super::{host_load, shared};
+use super::super::shared;
 use super::error::{throw_uv, throw_uv_pair, uv, uv_of};
 use super::{FsPath, IO_MAX, front, stats, view_bytes};
-
-/// Puts host functions on an object: `"name" length function;`. (A table of them would be pointers, and the
-/// loader of the system writes each pointer at each start of the program.)
-macro_rules! functions {
-    ($cx:expr, $to:expr, $data:expr, $($name:literal $length:literal $f:path;)*) => {
-        $(let f = $cx.new_builtin_closure($f, $name, $length, $data);
-        $cx.create_data_property_or_throw($to, $name, f)?;)*
-    };
-}
-pub(super) use functions;
-
-/// `m` of `lib/fs_streams.js`.
-pub(super) fn host_object<'s>(cx: &mut Cx<'s>, k: Local<'s>) -> JsResult<Local<'s, JsObject>> {
-    let m = cx.new_object();
-    functions! { cx, m, k,
-        "load" 1 host_load;
-    }
-    Ok(m)
-}
 
 fn done<'s>(
     cx: &mut Cx<'s>,

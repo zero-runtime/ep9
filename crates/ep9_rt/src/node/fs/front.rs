@@ -116,14 +116,10 @@ pub(super) const WARN_MKDTEMP: u64 = WARNED + 1;
 pub(super) const WARN_RMDIR: u64 = WARN_MKDTEMP + 1;
 /// True: deprecated `F_OK`/`R_OK`/`W_OK`/`X_OK` warned (`DEP0176`).
 pub(super) const WARN_CONST: u64 = WARN_RMDIR + 1;
-/// `kEmptyObject` of the JS files (undefined: `parts.rs` made nothing).
-pub(super) const EMPTY: u64 = WARN_CONST + 1;
 /// The keys of [`checks::NAMES`] (undefined: not made).
-pub(super) const KEYS: u64 = EMPTY + 1;
-/// `n` and `checks` of `parts.rs`.
-const SHARED: u64 = KEYS + checks::NAMES.len() as u64;
+pub(super) const KEYS: u64 = WARN_CONST + 1;
 /// The record of `more.rs`.
-pub(super) const MORE: u64 = SHARED + 2;
+pub(super) const MORE: u64 = KEYS + checks::NAMES.len() as u64;
 /// What [`is_usual`] knows: `Cx::prototype_changes`, then a prototype, then `Uint8Array.prototype`.
 const VIEWS: u64 = MORE + 1;
 /// What `checks::is_free` knows of `Object.prototype`.
@@ -441,23 +437,6 @@ pub(super) fn buffer_from_untouched<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> J
     buffer::from_untouched(cx, k)
 }
 
-// ---- the JS files --------------------------------------------------------------------------------
-
-/// `n` and `checks` of `parts.rs`, for the 5 remaining JS files.
-pub(super) fn shared_parts<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<[Local<'s>; 2]> {
-    let there: [Local<'s>; 2] = slots(cx, record, SHARED)?;
-    if !there[0].is_undefined() {
-        return Ok(there);
-    }
-    let Some(list) = record.as_array() else {
-        return Err(cx.throw_type_error("ep9_rt: node:fs lost its record"));
-    };
-    let [n, checks] = parts::make(cx, list)?;
-    put_slot(cx, record, SHARED, n);
-    put_slot(cx, record, SHARED + 1, checks);
-    Ok([n.into(), checks.into()])
-}
-
 /// Calls `f` with the arguments `args`.
 pub(super) fn call_with<'s>(cx: &mut Cx<'s>, f: Local<'s>, args: &Args<'s>) -> JsResult<Local<'s>> {
     let mut list = cx.args_builder();
@@ -465,12 +444,6 @@ pub(super) fn call_with<'s>(cx: &mut Cx<'s>, f: Local<'s>, args: &Args<'s>) -> J
         list.push(cx, v)?;
     }
     cx.call_built(f, Local::undefined(), list)
-}
-
-/// The keep table of the record.
-pub(super) fn keep_table<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
-    let [k] = slots(cx, record, K)?;
-    Ok(k)
 }
 
 // ---- the functions of the exports, one by one -----------------------------------------------------

@@ -1,5 +1,5 @@
 //! The standard streams: `process.stdin`, `process.stdout`, `process.stderr`, `node:tty` and the way of
-//! `console` to the output. `lib/tty.js` has node's stream classes; here are the reads and writes.
+//! `console` to the output. `node/tty.rs` has node's stream classes (`HostTable`); here are the reads and writes.
 //!
 //! ```text
 //!  a write to a pipe     Output::write_now takes what fits: all is written ─► the result at once (node
@@ -42,16 +42,16 @@ use std::time::{Duration, Instant};
 
 use ep9_os::{FdKind, Gate, Input, Output, TtyMode, TtyModes, Wait};
 use ep9_platform::signal::{BeforeEnd, before_end};
-use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, JsObject, JsResult, Local};
 
 use super::process::chunk_bytes;
 use super::signals::EndWait;
-use super::{buffer, event_target, get, host_load, object_of, run_lib, shared, uv};
+use super::{buffer, get, shared, uv};
 use crate::keep;
 use crate::loop_::{Task, Waker};
 use crate::state::{Out, Shared};
 
-/// Not module ids: the record of `lib/tty.js`, and the color rules (`util/colors.rs`).
+/// Not module ids: the record of `node/tty.rs`, and the color rules (`util/colors.rs`).
 pub(crate) const RECORD: &str = "ep9:stdio";
 pub(crate) const COLORS: &str = "ep9:colors";
 
@@ -122,7 +122,7 @@ struct Queue {
     blocking: bool,
     /// More than one thread of the program can write.
     shared: bool,
-    /// So many bytes of the next [`write()`] are written already ([`fast_write`]).
+    /// So many bytes of the next `write()` are written already ([`fast_write`]).
     early: usize,
     /// How often the reader has taken something of the work of the thread.
     steps: u64,
@@ -347,7 +347,7 @@ impl ReadThread {
     }
 }
 
-/// A stream that `lib/tty.js` opened.
+/// A stream that `node/tty.rs` opened.
 struct Stream {
     fd: i32,
     reader: Option<Arc<ReadThread>>,
@@ -453,43 +453,9 @@ impl State {
     }
 }
 
-const HOST: [(&str, u32, HostFn); 19] = [
-    ("errors", 0, event_target::host_errors),
-    ("load", 1, host_load),
-    ("kind", 1, kind),
-    ("isTTY", 1, is_tty),
-    ("windowSize", 1, window_size),
-    ("setMode", 2, set_mode),
-    ("prepare", 1, prepare),
-    ("open", 1, open),
-    ("close", 1, close),
-    ("readStart", 1, read_start),
-    ("readStop", 1, read_stop),
-    ("setRef", 2, set_ref),
-    ("setBlocking", 2, set_blocking),
-    ("write", 3, write),
-    ("fast", 1, fast),
-    ("bytesWritten", 1, bytes_written),
-    ("shutdown", 2, shutdown),
-    ("writeFile", 2, write_file),
-    ("madeStream", 1, made),
-];
-
 /// Makes the record `ep9:stdio`.
 pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let process = get(cx, k, "node:process")?;
-    let errors = get(cx, k, uv::RECORD)?;
-    let n = object_of(cx, &HOST, k.into())?;
-    let (epipe, einval) = match cfg!(windows) {
-        true => (-4047, -4071),
-        false => (-32, -22),
-    };
-    cx.create_data_property_or_throw(n, "EPIPE", Local::int32(epipe))?;
-    cx.create_data_property_or_throw(n, "EINVAL", Local::int32(einval))?;
-    let worker = Local::boolean(shared(cx)?.workers.is_worker());
-    cx.create_data_property_or_throw(n, "worker", worker)?;
-    let f = run_lib(cx, "node:tty", include_str!("lib/tty.js"))?;
-    cx.call(f, Local::undefined(), &[process, n.into(), errors])
+    super::tty::make_stdio(cx, k)
 }
 
 /// Makes the record `ep9:colors`.
@@ -501,7 +467,8 @@ pub(super) fn make_colors<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResu
 
 /// The kind of a file for this runtime: captured output is a file. That of stdout and stderr is asked
 /// once: they do not change (node asks when it makes the stream).
-fn kind_of(rt: &Shared, fd: i32) -> FdKind {
+#[inline(never)]
+pub(super) fn kind_of(rt: &Shared, fd: i32) -> FdKind {
     match (&rt.out, fd) {
         (Out::Capture(_), 1 | 2) => FdKind::File,
         (_, 1 | 2) => {
@@ -514,69 +481,10 @@ fn kind_of(rt: &Shared, fd: i32) -> FdKind {
     }
 }
 
-/// `n.kind(fd)`: TTY, FILE, PIPE, or UNKNOWN.
-fn kind<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let name = match kind_of(&rt, uv::int(args.get(0))) {
-        FdKind::Tty => "TTY",
-        FdKind::File => "FILE",
-        FdKind::Pipe | FdKind::Tcp => "PIPE",
-        FdKind::Udp | FdKind::Unknown => "UNKNOWN",
-    };
-    Ok(cx.new_string(name)?.into())
-}
-
-/// `n.isTTY(fd)`.
-pub(super) fn is_tty<'s>(
-    _cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let tty = ep9_os::fd_kind(uv::int(args.get(0))) == FdKind::Tty;
-    Ok(Local::boolean(tty))
-}
-
-/// `n.windowSize(fd)`: `[columns, rows]`, or the errno.
-fn window_size<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    match ep9_os::window_size(uv::int(args.get(0))) {
-        Err(e) => Ok(Local::int32(uv::of(&e).1)),
-        Ok((columns, rows)) => {
-            let a = cx.new_array();
-            for (i, n) in [(0, columns), (1, rows)] {
-                cx.create_data_property_index_or_throw(a, i, Local::number(f64::from(n)))?;
-            }
-            Ok(a.into())
-        }
-    }
-}
-
-/// `n.setMode(fd, mode)`: 0 normal, 1 raw, 2 io; gives 0 or the errno.
-fn set_mode<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let mode = match uv::int(args.get(1)) {
-        0 => TtyMode::Normal,
-        1 => TtyMode::Raw,
-        _ => TtyMode::Io,
-    };
-    let rt = shared(cx)?;
-    let fd = uv::int(args.get(0));
-    let r = change_mode(&rt.stdio, fd, mode);
-    Ok(Local::int32(r.map_or_else(|e| uv::of(&e).1, |()| 0)))
+/// Sets the mode of terminal `fd`: returns `0` or the negative libuv errno.
+#[inline(never)]
+pub(super) fn set_mode_stream(rt: &Shared, fd: i32, mode: TtyMode) -> i32 {
+    change_mode(&rt.stdio, fd, mode).map_or_else(|e| uv::of(&e).1, |()| 0)
 }
 
 /// The exit of the process puts the first mode back, but a SIGTERM is no exit: so there is a guard as long as the mode
@@ -595,22 +503,7 @@ fn change_mode(io: &State, fd: i32, mode: TtyMode) -> Result<(), Error> {
     Ok(())
 }
 
-fn prepare<'s>(
-    _cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    ep9_os::prepare_terminal(uv::int(args.get(0)));
-    Ok(Local::undefined())
-}
-
 // ---- reads -----------------------------------------------------------------------------------------
-
-/// The stream number of an argument.
-fn id_of(args: &Args<'_>) -> u32 {
-    uv::int(args.get(0)).cast_unsigned()
-}
 
 impl State {
     fn inbox(&self, rt: &Shared) -> Inbox {
@@ -638,18 +531,13 @@ impl State {
     }
 }
 
-/// `n.open(fd)`: the number of a new stream on `fd`.
-fn open<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
+/// Opens a new stdio stream on `fd`; returns its stream id.
+#[inline(never)]
+pub(super) fn open_stream(rt: &Shared, fd: i32) -> u32 {
     let id = rt.stdio.last.get() + 1;
     rt.stdio.last.set(id);
     let s = Stream {
-        fd: uv::int(args.get(0)),
+        fd,
         reader: None,
         reading: false,
         refed: true,
@@ -659,36 +547,24 @@ fn open<'s>(
         written: 0,
     };
     rt.stdio.streams.borrow_mut().insert(id, s);
-    Ok(Local::number(f64::from(id)))
+    id
 }
 
-/// `n.close(id)`: the stream is gone; its file stays open.
-fn close<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let id = id_of(&args);
-    rt.stdio.change(&rt, id, |s| s.reading = false);
+/// Closes stream `id`; its underlying file stays open.
+#[inline(never)]
+pub(super) fn close_stream(rt: &Shared, id: u32) {
+    rt.stdio.change(rt, id, |s| s.reading = false);
     let old = rt.stdio.streams.borrow_mut().remove(&id);
     if let Some(r) = old.and_then(|s| s.reader) {
         r.close();
     }
-    Ok(Local::undefined())
 }
 
-fn read_start<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let id = id_of(&args);
-    let inbox = rt.stdio.inbox(&rt);
-    let failed = rt.stdio.change(&rt, id, |s| {
+/// Starts reading on stream `id`.
+#[inline(never)]
+pub(super) fn read_start_stream(rt: &Shared, id: u32) {
+    let inbox = rt.stdio.inbox(rt);
+    let failed = rt.stdio.change(rt, id, |s| {
         s.reading = true;
         if let Some(e) = s.parked.take() {
             // (the thread goes on when this chunk was taken: nobody asks again if JS wants more then)
@@ -730,17 +606,12 @@ fn read_start<'s>(
     if let Some(Some(e)) = failed {
         inbox.post(Event::Read(id, Err(e)));
     }
-    Ok(Local::undefined())
 }
 
-fn read_stop<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let reader = rt.stdio.change(&rt, id_of(&args), |s| {
+/// Stops reading on stream `id`.
+#[inline(never)]
+pub(super) fn read_stop_stream(rt: &Shared, id: u32) {
+    let reader = rt.stdio.change(rt, id, |s| {
         s.reading = false;
         s.reader.clone()
     });
@@ -748,20 +619,12 @@ fn read_stop<'s>(
         r.tell(|o| o.want = false);
         r.gate.cancel();
     }
-    Ok(Local::undefined())
 }
 
-/// `n.setRef(id, on)`.
-fn set_ref<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let on = cx.to_boolean(args.get(1));
-    rt.stdio.change(&rt, id_of(&args), |s| s.refed = on);
-    Ok(Local::undefined())
+/// Sets whether stream `id` keeps the loop alive.
+#[inline(never)]
+pub(super) fn set_ref_stream(rt: &Shared, id: u32, on: bool) {
+    rt.stdio.change(rt, id, |s| s.refed = on);
 }
 
 // ---- writes ----------------------------------------------------------------------------------------
@@ -824,83 +687,69 @@ pub(super) fn write_file_now(rt: &Shared, fd: i32, bytes: &[u8]) -> Result<(), E
     q.out.write_all(fd, bytes)
 }
 
-/// `n.setBlocking(id, on)`.
-fn set_blocking<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let on = cx.to_boolean(args.get(1));
-    if let Some(fd) = rt.stdio.change(&rt, id_of(&args), |s| s.fd) {
-        lock(&rt.stdio.writer(fd).queue).blocking = on;
-    }
-    Ok(Local::undefined())
+/// Result of [`write_stream`].
+pub(super) enum WriteStatus {
+    Done,
+    Pending(usize),
+    Err(i32),
 }
 
-/// `n.bytesWritten(id)`. The bytes of the console count for the stream of the runtime.
-fn bytes_written<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let (io, id) = (&rt.stdio, id_of(&args));
-    let (fd, mut n) = io
-        .change(&rt, id, |s| (s.fd, s.written))
-        .unwrap_or_default();
+/// Sets blocking mode on the writer queue of stream `id`.
+#[inline(never)]
+pub(super) fn set_blocking_stream(rt: &Shared, id: u32, on: bool) {
+    if let Some(fd) = rt.stdio.change(rt, id, |s| s.fd) {
+        lock(&rt.stdio.writer(fd).queue).blocking = on;
+    }
+}
+
+/// Bytes written on stream `id` (including direct console / fast_write bytes for stdout/stderr).
+#[inline(never)]
+pub(super) fn bytes_written_stream(rt: &Shared, id: u32) -> u64 {
+    let io = &rt.stdio;
+    let (fd, mut n) = io.change(rt, id, |s| (s.fd, s.written)).unwrap_or_default();
     if matches!(fd, 1 | 2) && place(&io.made, fd).get() == Some(id) {
         n += place(&io.past, fd).get();
     }
-    Ok(Local::number(n as f64))
+    n
 }
 
-/// `n.write(id, chunk, token)`: the count of bytes if all is written, a negative errno, or undefined: the
-/// event `Wrote` with `token` comes later.
-fn write<'s>(
+/// Writes `chunk` to stream `id` with completion `token`.
+#[inline(never)]
+pub(super) fn write_stream<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let bytes = chunk_bytes(cx, args.get(1))?;
-    let (id, token) = (id_of(&args), uv::int(args.get(2)).cast_unsigned());
-    let Some(fd) = rt.stdio.change(&rt, id, |s| s.fd) else {
-        return Ok(Local::number(0.0));
+    rt: &Shared,
+    id: u32,
+    chunk: Local<'s>,
+    token: u32,
+) -> JsResult<WriteStatus> {
+    let bytes = chunk_bytes(cx, chunk)?;
+    let Some(fd) = rt.stdio.change(rt, id, |s| s.fd) else {
+        return Ok(WriteStatus::Done);
     };
     let len = bytes.len();
-    let r = write_pipe(&rt, fd, (id, token), Cow::Owned(bytes));
+    let r = write_pipe(rt, fd, (id, token), Cow::Owned(bytes));
     if r.is_ok() {
-        rt.stdio.change(&rt, id, |s| s.written += len as u64);
+        rt.stdio.change(rt, id, |s| s.written += len as u64);
     }
     Ok(match r {
-        Ok(true) => Local::number(len as f64),
-        Ok(false) => Local::undefined(),
-        Err(e) => Local::int32(uv::of(&e).1),
+        Ok(true) => WriteStatus::Done,
+        Ok(false) => WriteStatus::Pending(len),
+        Err(e) => WriteStatus::Err(uv::of(&e).1),
     })
 }
 
-/// `n.fast(fd)`: a function for the texts of stdout or stderr, see [`fast_write`].
-fn fast<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let fd = uv::int(args.get(0));
-    if kind_of(&rt, fd) == FdKind::File {
+/// Returns the fast-write closure for stdout/stderr `fd` (see [`fast_write`]).
+#[inline(never)]
+pub(super) fn make_fast_fn<'s>(cx: &mut Cx<'s>, rt: &Shared, fd: i32) -> Local<'s> {
+    if kind_of(rt, fd) == FdKind::File {
         lock(&rt.stdio.writer(fd).queue).blocking = true;
     }
-    let f = cx.new_builtin_closure(fast_write, "write", 1, Local::int32(fd));
-    Ok(f.into())
+    cx.new_builtin_closure(fast_write, "write", 1, Local::int32(fd))
+        .into()
 }
 
 /// Writes a text or the bytes of a view and gives true if all of it is written. Else false (also for another
-/// value: the stream has the error for it), and the stream goes its usual way: its next [`write()`] has the
+/// value: the stream has the error for it), and the stream goes its usual way: its next [`write_stream`] has the
 /// same chunk, and what is written of it now is not written again.
 fn fast_write<'s>(
     cx: &mut Cx<'s>,
@@ -958,41 +807,33 @@ fn write_whole(rt: &Shared, fd: i32, bytes: &[u8]) -> bool {
     done
 }
 
-/// `n.shutdown(id, token)`: the other end of a local socket gets the end of the data, behind the writes
-/// that wait (the stream does not know those of the console); then the event `Wrote` comes.
-fn shutdown<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let (id, token) = (id_of(&args), uv::int(args.get(1)).cast_unsigned());
-    if let Some(fd) = rt.stdio.change(&rt, id, |s| s.fd) {
+/// Shuts down the write side of stream `id` behind any queued writes, then posts `Event::Wrote`.
+#[inline(never)]
+pub(super) fn shutdown_stream(rt: &Shared, id: u32, token: u32) {
+    if let Some(fd) = rt.stdio.change(rt, id, |s| s.fd) {
         rt.out.flush();
         let writer = rt.stdio.writer(fd);
         let q = lock(&writer.queue);
-        if q.busy && writer.add(&rt, q, fd, (id, token), Work::End).is_ok() {
-            return Ok(Local::undefined());
+        if q.busy && writer.add(rt, q, fd, (id, token), Work::End).is_ok() {
+            return;
         }
         ep9_os::shutdown_write(fd);
     }
     rt.lp.hold();
-    rt.stdio.inbox(&rt).post(Event::Wrote(id, token, 0));
-    Ok(Local::undefined())
+    rt.stdio.inbox(rt).post(Event::Wrote(id, token, 0));
 }
 
-/// `n.writeFile(fd, chunk)`: 0, or the errno.
-fn write_file<'s>(
+/// Writes `chunk` synchronously to `fd`; returns `0` or the negative libuv errno.
+#[inline(never)]
+pub(super) fn write_file_chunk<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let bytes = chunk_bytes(cx, args.get(1))?;
-    let r = write_file_now(&rt, uv::int(args.get(0)), &bytes);
-    Ok(Local::int32(r.map_or_else(|e| uv::of(&e).1, |()| 0)))
+    rt: &Shared,
+    fd: i32,
+    chunk: Local<'s>,
+) -> JsResult<i32> {
+    let bytes = chunk_bytes(cx, chunk)?;
+    let r = write_file_now(rt, fd, &bytes);
+    Ok(r.map_or_else(|e| uv::of(&e).1, |()| 0))
 }
 
 /// The end of the run, while JS can still run: a stream gives its file one write at a time, and the others wait
@@ -1176,20 +1017,13 @@ fn place<T>(pair: &[T; 2], fd: i32) -> &T {
     if fd == 2 { err } else { out }
 }
 
-/// `n.madeStream(fd)`: JS has made the stream of stdout or stderr now.
-fn made<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let fd = uv::int(args.get(0));
+/// Records that the stream of stdout (1) or stderr (2) has been created.
+#[inline(never)]
+pub(super) fn record_made_stream(rt: &Shared, fd: i32) {
     // (its handle is the last one; a file has none)
     let last = rt.stdio.streams.borrow();
     let id = last.last_key_value().filter(|(_, s)| s.fd == fd);
     place(&rt.stdio.made, fd).set(Some(id.map_or(0, |(id, _)| *id)));
-    Ok(Local::undefined())
 }
 
 /// A write of the console past the stream. `Err`: the stream has to try it, and gives its error as node

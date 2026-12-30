@@ -26,7 +26,7 @@
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | Rust host classes (`event_target.rs`, `event_target/`, a port of node's, MIT; `message_event.rs`, a port of undici's, MIT), cached as `K.mods["ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`, `sys.rs`: a port of node's `lib/os.js`, MIT) | first use |
-//! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js` (port of parts of node's, MIT) on `stdio.rs` + `util/colors.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
+//! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | Rust (`tty.rs`, `stdio.rs`, `util/colors.rs`: ports of parts of node's, MIT), cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
 //! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); for the JS files the records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`, `util/`: `HostTable`; `inspect.rs`: `util.inspect`, cached as `K.mods["ep9:inspect"]`; `assert/compare.rs`: `isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
@@ -87,6 +87,7 @@ mod stream;
 mod string_decoder;
 mod sys;
 pub(crate) mod timers;
+mod tty;
 mod url_legacy;
 mod util;
 mod uv;

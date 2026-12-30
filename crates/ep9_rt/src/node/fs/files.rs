@@ -48,6 +48,8 @@ pub(crate) struct Files {
     closes: RefCell<BTreeMap<i32, u32>>,
     /// (see [`Files::room`])
     room: Cell<Vec<u8>>,
+    /// Reusable read scratch buffer up to 64 KiB (`fs/streams.rs`).
+    read_buf: Cell<Vec<u8>>,
 }
 
 /// The most bytes that [`Files::keep_room`] keeps.
@@ -182,6 +184,23 @@ impl Files {
             works: Works::default(),
             closes: RefCell::default(),
             room: Cell::default(),
+            read_buf: Cell::default(),
+        }
+    }
+
+    /// Reusable read scratch buffer of at least `len` bytes (allocated once per runtime).
+    pub(super) fn take_read_buf(&self, len: usize) -> Vec<u8> {
+        let mut buf: Vec<u8> = self.read_buf.take();
+        if buf.len() < len {
+            buf.resize(len, 0);
+        }
+        buf
+    }
+
+    /// Returns a read scratch buffer to the cache (capped at 64 KiB).
+    pub(super) fn keep_read_buf(&self, buf: Vec<u8>) {
+        if buf.capacity() <= 64 * 1024 {
+            self.read_buf.set(buf);
         }
     }
 
