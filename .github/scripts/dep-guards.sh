@@ -414,23 +414,27 @@ else
 fi
 
 # 18) ep9_temporal (design SPEC-T-D11, D12, D19) reaches the engine only through ep9_vm's Cx;
-#     its other normal edges are temporal_rs, its time-zone provider and data reader, and libm
+#     its other normal edges are temporal, its time-zone provider and data reader, and libm
 #     (for `force-soft-floats` only).
-deps_within 18 ep9_temporal ep9_vm temporal_rs timezone_provider zoneinfo64 libm
+deps_within 18 ep9_temporal ep9_vm temporal timezone_provider zoneinfo64 libm
 
-# 19) temporal_rs, timezone_provider and zoneinfo64 have ep9_temporal as their only workspace
-#     dependent, so builtins reach Temporal only through ep9_temporal's modules. Control: check
-#     14's query on its sample graph (above) must find a second dependent.
+# 19) temporal, timezone_provider and zoneinfo64 have ep9_temporal as their only workspace
+#     dependent, so builtins reach Temporal only through ep9_temporal's modules. temporal_rs has
+#     none: that package is only `pub use temporal::*` since 1.0, a second way in (our alias
+#     `temporal_rs` is the package temporal). Control: check 14's query on its sample graph
+#     (above) must find a second dependent.
 if ! member_exists ep9_temporal; then
   ok "(19) ep9_temporal does not exist yet"
 else
-  for c in temporal_rs timezone_provider zoneinfo64; do
+  for c in temporal timezone_provider zoneinfo64; do
     users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
     if [ "$users" = ep9_temporal ]; then ok "(19) only ep9_temporal depends on $c"; else bad "(19) $c must have ep9_temporal as its only dependent; it has: ${users:-none}"; fi
   done
+  users="$(dependents_of temporal_rs "$meta" | paste -sd ' ' -)"
+  if [ -z "$users" ]; then ok "(19) no workspace crate depends on the old package temporal_rs"; else bad "(19) no workspace crate may depend on the old package temporal_rs; it has: $users"; fi
 fi
 
-# 20) Features in the shipped graph (-p ep9_cli, default and jitless): temporal_rs has no `sys`,
+# 20) Features in the shipped graph (-p ep9_cli, default and jitless): temporal has no `sys`,
 #     `sys-local`, `compiled_data` or `tzdb` (no host clock or zone outside ep9_platform, C20;
 #     no tzif provider, wrong at 0.2.6); timezone_provider has no `tzif` and has `zoneinfo64`
 #     (the control: a query that sees no features fails here); libm has `force-soft-floats`
@@ -446,7 +450,7 @@ if member_exists ep9_temporal; then
     # shellcheck disable=SC2086
     {
       for feat in sys sys-local compiled_data tzdb; do
-        feature_check 20 temporal_rs "$feat" off "$g" $g
+        feature_check 20 temporal "$feat" off "$g" $g
       done
       feature_check 20 timezone_provider tzif off "$g" $g
       feature_check 20 timezone_provider zoneinfo64 on "control: $g" $g
@@ -500,7 +504,7 @@ deps_within 24 ep9_intl ep9_vm ep9_temporal icu_locale_core icu_locale icu_colla
 
 # 25) The ICU4X components that only Intl uses have ep9_intl as their only workspace dependent
 #     (any edge kind, as check 19), so builtins and ep9_temporal reach them only through
-#     ep9_intl. Not listed: icu_calendar (temporal_rs), icu_segmenter (textwrap, through
+#     ep9_intl. Not listed: icu_calendar (temporal), icu_segmenter (textwrap, through
 #     oxc_diagnostics), icu_locale_core and icu_provider (base crates of every icu graph).
 #     Control: check 14's query on its sample graph (above).
 if ! member_exists ep9_intl; then

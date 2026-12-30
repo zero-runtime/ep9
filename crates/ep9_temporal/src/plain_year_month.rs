@@ -17,7 +17,7 @@ use ep9_vm::{
 };
 use temporal_rs::PlainYearMonth;
 use temporal_rs::options::{DisplayCalendar, Overflow};
-use temporal_rs::parsed_intermediates::ParsedDate;
+use temporal_rs::parsers::intermediates::ParsedDate;
 use temporal_rs::partial::PartialYearMonth;
 
 use crate::calendar::{

@@ -21,7 +21,7 @@ use ep9_vm::{
 use temporal_rs::options::{
     RoundingMode, RoundingOptions, ToStringRoundingOptions, Unit, UnitGroup,
 };
-use temporal_rs::parsed_intermediates::ParsedDateTime;
+use temporal_rs::parsers::intermediates::ParsedDateTime;
 use temporal_rs::partial::PartialDateTime;
 use temporal_rs::{Calendar, PlainDate, PlainDateTime, PlainTime};
 

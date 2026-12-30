@@ -837,10 +837,10 @@ fn no_io_runtime_before_the_first_io_handle() {
 }
 
 /// K6 (review A1): an IO wait of `t` lasts about `t`, as the condvar wait, and never less. A
-/// plain tokio timeout of `t` lasts `t` + 1 ms: tokio rounds a deadline up to the next ms tick,
-/// then parks from the floor tick of now. The waits of the two reactors alternate, so a load on
-/// the host slows both. The OS timer of Windows (about 15.6 ms) hides a 1 ms step, so the
-/// medians are compared on Linux only.
+/// plain tokio timeout of `t` lasts up to `t` + 1 ms: tokio rounds a deadline up to the next ms
+/// tick, and epoll rounds the time to that tick up to whole ms. The waits of the two reactors
+/// alternate, so a load on the host slows both. The OS timer of Windows (about 15.6 ms) hides a
+/// 1 ms step, so the medians are compared on Linux only.
 #[test]
 fn io_wait_lasts_its_timeout_as_the_condvar_wait() {
     const N: usize = 60;

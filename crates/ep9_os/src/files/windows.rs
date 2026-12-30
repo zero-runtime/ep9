@@ -167,7 +167,7 @@ pub(crate) fn delete(file: &File) -> Result<()> {
     if read_only {
         mark(file, false)?;
     }
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: as above.
     let r = check(unsafe {
         SetFileInformationByHandle(

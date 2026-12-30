@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use super::Task;
 
 /// tokio rounds a timer deadline up to the end of its ms tick (it adds this much, then takes the
-/// floor; M: tokio-1.54.2 `runtime/time/source.rs` `deadline_to_tick`).
+/// floor; M: tokio-1.55.0 `runtime/time/source.rs` `deadline_to_tick`).
 const TICK_ROUND: Duration = Duration::from_nanos(999_999);
 
 /// The source of the POLL phase.
@@ -358,12 +358,13 @@ async fn turn_driver() {
 /// events. If each wait did that, a socket with work in every pass would starve all others, so
 /// `turn_first` makes the next wait turn the driver first.
 ///
-/// The timeout: tokio rounds a deadline up to the next ms tick, then parks for (that tick -
-/// the floor tick of now) ms from now. So `tokio::time::timeout(t)` ends at about t + 1 ms
-/// (test K6). A deadline [`TICK_ROUND`] before `end` = now + t gives the tick floor(end), and the
-/// park ends at `end`, as the condvar wait. If the park starts in a later tick than the one in
-/// which `end` was read, that wait ends before `end`; then a second wait with the deadline
-/// `end` (rounded up) runs to `end`. So no wait ends before its timeout (tests K3, K6).
+/// The timeout: tokio rounds a deadline up to the next ms tick and parks until that tick; epoll and
+/// IOCP round the time of that park up to whole ms once more (kqueue does not). So
+/// `tokio::time::timeout(t)` ends at up to t + 1 ms (test K6). A deadline [`TICK_ROUND`] before
+/// `end` = now + t gives the tick floor(end), and on epoll and IOCP the park ends at `end`, as the
+/// condvar wait. On kqueue (since tokio 1.55) it ends at the tick, up to 1 ms before `end`; then a
+/// second wait with the deadline `end` (rounded up) runs to the next tick. So no wait ends before
+/// its timeout (tests K3, K6).
 fn io_wait(
     rt: &tokio::runtime::Runtime,
     inner: &Inner,
@@ -407,8 +408,8 @@ fn io_wait(
     });
     // No coop budget in the pass: tokio stops a task after 128 ready polls, and a poll that the
     // budget stops defers its wake to the next park of the scheduler. A block_on that returns
-    // Ready first drops that wake (the defer list is per block_on), so the source would never
-    // run again. The caps of net/ (64 accepts, 4 reads per socket) bound a pass instead.
+    // Ready first dropped that wake before tokio 1.55 (the defer list is per block_on), so the
+    // source never ran again. The caps of net/ (64 accepts, 4 reads per socket) bound a pass instead.
     rt.block_on(tokio::task::coop::unconstrained(async {
         if turn {
             // Self-wake once so the scheduler turns the IO and time drivers with a 0 timeout

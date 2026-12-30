@@ -1,8 +1,8 @@
 //! Calendars (design SPEC-T-D17 as changed by INTL-I1-D2): AvailableCalendars of ECMA-402 is
 //! [`AVAILABLE_CALENDARS`], the 16 CLDR ids that temporal_rs maps to an icu_calendar
 //! `AnyCalendarKind`. Any other calendar id, in an argument, a property bag or a string
-//! annotation, is a RangeError. temporal_rs also accepts `islamic` (as `islamic-civil`); ep9
-//! checks the id before it calls temporal_rs, so `islamic` and `islamic-rgsa` are RangeErrors.
+//! annotation, is a RangeError. `islamic` and `islamic-rgsa` are RangeErrors too (temporal_rs
+//! took `islamic` as `islamic-civil` before 1.0).
 //!
 //! icu_calendar computes every one of these calendars with tables and integer arithmetic: the
 //! astronomy code of `calendrical_calculations` has no runtime caller (INTL-I1-D2;
@@ -20,11 +20,9 @@
 //! The date slots of PlainDate, PlainDateTime, PlainYearMonth and PlainMonthDay hold the ISO
 //! date (the `[[ISODate]]` slot), never the calendar fields.
 
-use core::str::FromStr;
-
 use ep9_vm::{Cx, JsObject, JsResult, Local, ObjectClass};
 use temporal_rs::fields::{CalendarFields, YearMonthCalendarFields};
-use temporal_rs::parsers::parse_allowed_calendar_formats;
+use temporal_rs::parsers::TemporalParser;
 use temporal_rs::{Calendar, PlainDate, PlainYearMonth, TinyAsciiStr};
 
 use crate::convert::{temporal_text, to_integer_with_truncation};
@@ -122,11 +120,8 @@ pub(crate) fn supports_era(cal: &Calendar) -> bool {
 /// RangeError. Returns the canonical calendar.
 pub(crate) fn canonicalize_calendar(cx: &mut Cx<'_>, id: &str) -> JsResult<Calendar> {
     let lower = id.to_ascii_lowercase();
-    // temporal_rs maps `islamic` to `islamic-civil`; ECMA-402 has no `islamic` (and no
-    // `islamic-rgsa`) in AvailableCalendars, so ep9 rejects it before it asks temporal_rs.
-    let known = !matches!(lower.as_str(), "islamic" | "islamic-rgsa");
     match Calendar::try_from_utf8(lower.as_bytes()) {
-        Ok(cal) if known && AVAILABLE_CALENDARS.contains(&cal.identifier()) => Ok(cal),
+        Ok(cal) if AVAILABLE_CALENDARS.contains(&cal.identifier()) => Ok(cal),
         _ => Err(cx.throw_range_error(&format!("calendar {id} is not supported"))),
     }
 }
@@ -135,27 +130,16 @@ pub(crate) fn canonicalize_calendar(cx: &mut Cx<'_>, id: &str) -> JsResult<Calen
 /// `text`, or `iso8601` without one, then CanonicalizeCalendar. `parsed` is the calendar
 /// temporal_rs kept when it built the value (`None` when the build failed, for example out of
 /// the ISO limits). temporal_rs reads the annotation with the same parser
-/// (`parse_allowed_calendar_formats`) and the same canonical form, so its calendar is the one
-/// of the annotation; only `islamic-civil` can also come from the rejected `islamic`, so that
-/// one reads the annotation again.
+/// (`parse_calendar_identifier`) and the same canonical form, so its calendar is the one of the
+/// annotation.
 pub(crate) fn string_calendar(
     cx: &mut Cx<'_>,
     text: &str,
     parsed: Option<&Calendar>,
 ) -> JsResult<Calendar> {
-    if let Some(cal) = parsed
-        && cal.identifier() != "islamic-civil"
-    {
-        return Ok(cal.clone());
-    }
-    match parse_allowed_calendar_formats(text.as_bytes()) {
-        Some([]) => Ok(Calendar::ISO),
-        Some(id) => {
-            let id = String::from_utf8_lossy(id).into_owned();
-            canonicalize_calendar(cx, &id)
-        }
-        // Not reached: the caller parsed `text` as a Temporal string.
-        None => Calendar::from_str(text).map_err(|e| crate::error::throw(cx, e)),
+    match parsed {
+        Some(cal) => Ok(cal.clone()),
+        None => parsed_calendar(cx, text),
     }
 }
 
@@ -207,15 +191,17 @@ pub(crate) fn to_temporal_calendar_identifier<'s>(
     };
     // 3. Let identifier be ? ParseTemporalCalendarString(temporalCalendarLike).
     let t = temporal_text(cx, s)?;
-    let id = match parse_allowed_calendar_formats(t.as_bytes()) {
-        // A Temporal string: its annotation, or iso8601 without one.
-        Some([]) => return Ok(Calendar::ISO),
-        Some(a) => String::from_utf8_lossy(a).into_owned(),
-        // Else the string itself must be a calendar id (AnnotationValue).
-        None => t,
-    };
     // 4. Return ? CanonicalizeCalendar(identifier).
-    canonicalize_calendar(cx, &id)
+    parsed_calendar(cx, &t)
+}
+
+/// ParseTemporalCalendarString, then CanonicalizeCalendar: a Temporal string gives its
+/// annotation, or `iso8601` without one; any other string is itself the id.
+fn parsed_calendar(cx: &mut Cx<'_>, text: &str) -> JsResult<Calendar> {
+    match TemporalParser::from_utf8(text.as_bytes()).parse_calendar_identifier() {
+        None => Ok(Calendar::ISO),
+        Some(id) => canonicalize_calendar(cx, &String::from_utf8_lossy(id)),
+    }
 }
 
 /// GetTemporalCalendarIdentifierWithISODefault (§12.2.10).

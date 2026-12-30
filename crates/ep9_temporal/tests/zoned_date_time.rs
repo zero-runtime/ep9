@@ -95,3 +95,45 @@ fn a_bag_with_no_time_zone_throws_before_the_year() {
         lines(&["TypeError TypeError TypeError TypeError month,timeZone"])
     );
 }
+
+/// A string as a time zone or calendar argument (ParseTemporalTimeZoneString,
+/// ParseTemporalCalendarString). A time with no date is a TemporalTimeString: it takes an offset
+/// or a time zone annotation, but no `Z`. A time has at most 9 fraction digits. temporal_rs
+/// before 1.0 took both forms, and so does node 26: it has a value in place of each RangeError.
+#[test]
+fn time_zone_and_calendar_strings_take_no_bare_z_and_nine_fraction_digits() {
+    assert_eq!(
+        run_both(
+            r#"var i = new Temporal.Instant(0n), z = i.toZonedDateTimeISO("UTC"), d = new Temporal.PlainDate(2024, 1, 31);
+            function row(name, uses, strings) {
+              for (var s of strings) {
+                var r = [];
+                for (var f of uses) { try { r.push(f(s)); } catch (e) { r.push(e.constructor.name); } }
+                print(name, r.join(" "));
+              }
+            }
+            row("zone", [(s) => z.withTimeZone(s).timeZoneId, (s) => i.toZonedDateTimeISO(s).timeZoneId, (s) => d.toZonedDateTime(s).timeZoneId, (s) => i.toString({ timeZone: s }), (s) => Temporal.ZonedDateTime.from({ year: 2024, month: 1, day: 1, timeZone: s }).timeZoneId, (s) => Temporal.Now.zonedDateTimeISO(s).timeZoneId],
+              ["T12:30[UTC]", "T12:30Z", "T12:30Z[UTC]", "T12:30+01:00", "2024-01-01T12:30Z", "T12:30:00.123456789[UTC]", "T12:30:00.1234567891[UTC]", "2024-01-01T12:30:00.1234567891Z"]);
+            row("calendar", [(s) => d.withCalendar(s).calendarId, (s) => z.withCalendar(s).calendarId, (s) => Temporal.PlainDate.from({ year: 2024, month: 1, day: 1, calendar: s }).calendarId],
+              ["T12:30", "T12:30Z", "T12:30Z[u-ca=hebrew]", "T12:30[u-ca=hebrew]", "2024-01-01T12:30Z[u-ca=hebrew]", "T12:30:00.123456789", "T12:30:00.1234567891", "2024-01-01T12:30:00.1234567891[u-ca=hebrew]"]);"#
+        ),
+        lines(&[
+            "zone UTC UTC UTC 1970-01-01T00:00:00+00:00 UTC UTC",
+            "zone RangeError RangeError RangeError RangeError RangeError RangeError",
+            "zone RangeError RangeError RangeError RangeError RangeError RangeError",
+            "zone +01:00 +01:00 +01:00 1970-01-01T01:00:00+01:00 +01:00 +01:00",
+            "zone UTC UTC UTC 1970-01-01T00:00:00+00:00 UTC UTC",
+            "zone UTC UTC UTC 1970-01-01T00:00:00+00:00 UTC UTC",
+            "zone RangeError RangeError RangeError RangeError RangeError RangeError",
+            "zone RangeError RangeError RangeError RangeError RangeError RangeError",
+            "calendar iso8601 iso8601 iso8601",
+            "calendar RangeError RangeError RangeError",
+            "calendar RangeError RangeError RangeError",
+            "calendar hebrew hebrew hebrew",
+            "calendar hebrew hebrew hebrew",
+            "calendar iso8601 iso8601 iso8601",
+            "calendar RangeError RangeError RangeError",
+            "calendar RangeError RangeError RangeError",
+        ])
+    );
+}

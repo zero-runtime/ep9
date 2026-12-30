@@ -24,7 +24,7 @@ use temporal_rs::options::{
     Disambiguation, DisplayOffset, DisplayTimeZone, OffsetDisambiguation, RoundingMode,
     RoundingOptions, ToStringRoundingOptions, Unit, UnitGroup,
 };
-use temporal_rs::parsed_intermediates::ParsedZonedDateTime;
+use temporal_rs::parsers::intermediates::ParsedZonedDateTime;
 use temporal_rs::partial::PartialZonedDateTime;
 use temporal_rs::provider::TransitionDirection;
 use temporal_rs::{Instant, TimeZone, ZonedDateTime};
@@ -222,21 +222,22 @@ pub const MODULE: BuiltinModule = BuiltinModule {
 
 // ---- slots ----------------------------------------------------------------------------------
 
-/// The ZonedDateTime in `v` (RequireInternalSlot: a TypeError if `v` is not one).
-pub(crate) fn read<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<ZonedDateTime> {
+/// The epoch nanoseconds of the ZonedDateTime in `v` (RequireInternalSlot: a TypeError if `v` is
+/// not one). [`read`] looks up the zone, its offset and the date, too.
+fn read_epoch_ns<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<i128> {
     let s = cx.slot(v, CLASS, 0)?.as_number().unwrap_or(0.0);
     let n = cx.slot(v, CLASS, 1)?.as_number().unwrap_or(0.0);
+    Ok(s as i128 * NS_PER_SECOND + n as i128)
+}
+
+/// The ZonedDateTime in `v` (RequireInternalSlot: a TypeError if `v` is not one).
+pub(crate) fn read<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<ZonedDateTime> {
+    let ns = read_epoch_ns(cx, v)?;
     let id = cx.slot(v, CLASS, 2)?;
     let id = cx.to_rust_string(id)?;
     let c = cx.slot(v, CLASS, 3)?.as_number().unwrap_or(0.0);
     let tz = TimeZone::try_from_identifier_str_with_provider(&id, provider()).or_throw(cx)?;
-    ZonedDateTime::try_new_with_provider(
-        s as i128 * NS_PER_SECOND + n as i128,
-        tz,
-        calendar::from_slot(c),
-        provider(),
-    )
-    .or_throw(cx)
+    ZonedDateTime::try_new_with_provider(ns, tz, calendar::from_slot(c), provider()).or_throw(cx)
 }
 
 /// The time zone in `v` (a ZonedDateTime), without the rest.
@@ -543,8 +544,8 @@ fn get_epoch_milliseconds<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let z = read(cx, this)?;
-    Ok(Local::number(z.epoch_milliseconds() as f64 + 0.0))
+    let ns = read_epoch_ns(cx, this)?;
+    Ok(Local::number(ns.div_euclid(1_000_000) as f64))
 }
 
 /// get Temporal.ZonedDateTime.prototype.epochNanoseconds (§6.3.18): a BigInt.
@@ -554,8 +555,8 @@ fn get_epoch_nanoseconds<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let z = read(cx, this)?;
-    cx.bigint_from_i128(z.epoch_nanoseconds().as_i128())
+    let ns = read_epoch_ns(cx, this)?;
+    cx.bigint_from_i128(ns)
 }
 
 /// get Temporal.ZonedDateTime.prototype.hoursInDay (§6.3.23).

@@ -91,7 +91,7 @@ pub fn is_available(tag: &str) -> bool {
     locales().binary_search_by(|l| l.as_str().cmp(tag)).is_ok()
 }
 
-/// AvailableCalendars (8.3.2 step 2; INTL-I1-D2): the 16 CLDR ids that temporal_rs 0.2.6 maps
+/// AvailableCalendars (8.3.2 step 2; INTL-I1-D2): the 16 CLDR ids that temporal_rs 1.0.0 maps
 /// to an icu_calendar `AnyCalendarKind`, sorted. It is `ep9_temporal`'s `AVAILABLE_CALENDARS`:
 /// one list for Temporal and Intl (INTL-I1 §2.2, §4.4).
 pub const CALENDARS: &[&str] = &ep9_temporal::calendar::AVAILABLE_CALENDARS;

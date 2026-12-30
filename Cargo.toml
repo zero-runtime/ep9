@@ -40,13 +40,13 @@ oxc_span = "=0.164.0"
 regress = "=0.12.0"
 # BigInt digits (plan 06 §4-§5: dashu first, the V8 `src/bigint` port at M8), exact pin. Only
 # ep9_bigint imports it, and only ep9_vm depends on ep9_bigint (dep-guards check 17).
-dashu-int = { version = "=0.6.4", default-features = false }
+dashu-int = { version = "=0.6.5", default-features = false }
 # Temporal (plan Q2; design SPEC-T-D12, D13, D19), exact pins. Only ep9_temporal imports them
-# (dep-guards checks 18-20). No `sys`, `sys-local` or `compiled_data` (= the `tzif` provider,
-# wrong offsets at 0.2.6, temporal_rs issue 759): the clock and the host zone come through Cx,
-# and the zone data is ICU zoneinfo64.res in crates/ep9_temporal/data.
-temporal_rs = { version = "=0.2.6", default-features = false }
-timezone_provider = { version = "=0.2.6", default-features = false }
+# (dep-guards checks 18-20). No `sys`, `sys-local` or `compiled_data` (= the `tzif` provider): the
+# clock and the host zone come through Cx, the zone data is ICU zoneinfo64.res in
+# crates/ep9_temporal/data. temporal_rs has the name `temporal` since 1.0; our code keeps the old one.
+temporal_rs = { package = "temporal", version = "=1.0.0", default-features = false }
+timezone_provider = { version = "=1.0.0", default-features = false }
 zoneinfo64 = { version = "=0.3.0", default-features = false }
 # H36 (design SPEC-T-D19): temporal_rs reaches libm through core_maths. ep9_temporal has a
 # direct edge only to turn on `force-soft-floats`, so `libm::fma` is the soft, correctly rounded
@@ -59,8 +59,8 @@ libm = { version = "=0.2.16", default-features = false }
 # lstm and core_maths), serde, datagen, logging, log, ryu, lstm, auto, ixdtf,
 # icu_provider_blob. One BUMP step moves them all at once (INTL-I1-D5).
 icu_locale_core = { version = "=2.4.0", default-features = false, features = ["alloc"] }
-icu_locale = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
-icu_collator = { version = "=2.4.0", default-features = false, features = ["compiled_data", "latin1"] }
+icu_locale = { version = "=2.4.1", default-features = false, features = ["compiled_data"] }
+icu_collator = { version = "=2.4.1", default-features = false, features = ["compiled_data", "latin1"] }
 # NFD and the canonical combining class for the collator's stream-safe step (ep9_intl
 # collator.rs; Codex r1 COLLATOR-1): already in the graph through icu_collator, with the same
 # version, features and data.

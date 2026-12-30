@@ -20,7 +20,7 @@ use ep9_vm::{
 };
 use temporal_rs::PlainDate;
 use temporal_rs::options::DisplayCalendar;
-use temporal_rs::parsed_intermediates::ParsedDate;
+use temporal_rs::parsers::intermediates::ParsedDate;
 use temporal_rs::partial::PartialDate;
 
 use crate::calendar::{
