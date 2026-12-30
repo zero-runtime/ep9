@@ -19,30 +19,36 @@ const SLOPPY: SourceOpts = SourceOpts::script(Strictness::Sloppy);
 const STRICT: SourceOpts = SourceOpts::script(Strictness::Strict);
 const MODULE: SourceOpts = SourceOpts::module();
 
-/// Sloppy scripts that are valid, and `oxc_semantic` 0.164.0 has a redeclaration for each one.
+/// Sloppy scripts that are valid, and `oxc_semantic` 0.165.1 has a redeclaration for each one: a
+/// function in a block, and a lexical name in the scope that its `var` would go to.
 const VALID: &[&str] = &[
     "function g() { { function f() {} } let f = 1; return f; }",
-    "function g() { { function f() {} } { var f = 1; } return f; }",
     "{ function f() {} } let f = 1;",
     "{ function f() {} } const f = 1;",
     "{ function f() {} } class f {}",
+    "if (1) function f() {} else; let f;",
+    "switch (1) { case 1: function f() {} } let f;",
+    "(() => { { function f() {} } let f; });",
+    "l: { function f() {} } let f;",
+];
+
+/// Sloppy scripts that are valid with a function and a `var`. `oxc_semantic` had a redeclaration
+/// for each one up to 0.164.0.
+const VALID_VAR: &[&str] = &[
+    "function g() { { function f() {} } { var f = 1; } return f; }",
     "{ function f() {} } { var f = 1; }",
     "{ function f() {} } for (var f of []) {}",
     "function f() {} if (1) { var f = 1; }",
     "function f() {} for (var f = 1; ; ) {}",
     "function f() {} function f() {} { var f; }",
     "async function f() {} { var f; }",
-    "if (1) function f() {} else; let f;",
     "if (1) { if (2) function f() {} var f; }",
-    "switch (1) { case 1: function f() {} } let f;",
     "try { function f() {} } catch { var [f] = []; }",
-    "(() => { { function f() {} } let f; });",
     "(function (p = 1) { { function f() {} } { var { f } = {}; } });",
     "(class { static { function f() {} { var f; } } });",
-    "l: { function f() {} } let f;",
 ];
 
-/// Errors that `oxc_semantic` 0.164.0 does not report.
+/// Errors that `oxc_semantic` did not report up to 0.164.0.
 const INVALID: &[(&str, SourceOpts)] = &[
     ("class f {} if (1) function f() {} function f() {}", SLOPPY),
     ("function f() {} try {} catch (f) { var f; }", MODULE),
@@ -200,15 +206,20 @@ fn oxc_has_an_error(source: &str, module: bool) -> bool {
 /// `declaration_errors`.
 #[test]
 fn oxc_has_another_rule() {
-    let wrong = VALID.iter().filter(|s| oxc_has_an_error(s, false));
-    assert_eq!(wrong.count(), VALID.len());
-    let missed = |&&(s, opts): &&(&str, SourceOpts)| !oxc_has_an_error(s, opts == MODULE);
-    assert_eq!(INVALID.iter().filter(missed).count(), INVALID.len());
+    for source in VALID {
+        assert!(oxc_has_an_error(source, false), "{source}");
+    }
+    for source in VALID_VAR {
+        assert!(!oxc_has_an_error(source, false), "{source}");
+    }
+    for &(source, opts) in INVALID {
+        assert!(oxc_has_an_error(source, opts == MODULE), "{source}");
+    }
 }
 
 #[test]
 fn a_block_function_and_a_var_or_let_outside_it() {
-    for source in VALID {
+    for source in VALID.iter().chain(VALID_VAR) {
         assert_eq!(check(source, SLOPPY), None, "{source}");
         // Strict code has no Annex B, but no second declaration in one scope either.
         let strict_error = source.contains("if (1) function") || source.contains("if (2) function");
@@ -364,6 +375,16 @@ fn many_declarations() {
             false,
         ),
         (list(&|_| "{ var f; } ".into()), false),
+        // oxc_semantic 0.165 reads the list of these functions again for each inner `var`, so this
+        // time grows with the square of the text.
+        (
+            format!(
+                "var f; {{ {} {} }}",
+                list(&|_| "if (1) function f() {} ".into()),
+                list(&|_| "var f; ".into())
+            ),
+            false,
+        ),
         // Many names in many blocks, one in the other.
         (deep("", &names), false),
         (deep("let g, h;", &names), false),

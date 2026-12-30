@@ -186,7 +186,7 @@ const LOOPS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The files that no parse of ep9 runs (oxc 0.164.0), so the graph does not read them: (file,
+/// The files that no parse of ep9 runs (oxc 0.165.1), so the graph does not read them: (file,
 /// reason). Each is a walk over the built AST that recurses once per level with no check. Patch
 /// 0002 does not call them with `ParserConfig::CHECKS_RECURSION = true`, and its test
 /// `chains_use_no_stack_per_member` overflows a small stack when one of them runs. A file that is

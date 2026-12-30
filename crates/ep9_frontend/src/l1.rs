@@ -255,7 +255,7 @@ pub(crate) struct L1Config {
 }
 
 impl Default for L1Config {
-    /// Fails closed: the first site stops. oxc 0.164 builds no default config, but a later
+    /// Fails closed: the first site stops. oxc 0.165 builds no default config, but a later
     /// release may.
     fn default() -> Self {
         Self {
