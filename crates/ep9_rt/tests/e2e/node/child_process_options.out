@@ -1,0 +1,15 @@
+proxy: 0 ok ownKeys,gopd:encoding,get:encoding,gopd:stdio,get:stdio
+getterOnce: 1 hi
+envProto: ["from_own","from_proto","42",null,true] mutatedCov: true
+cwd: true true
+maxBufUndef: 0 undefined 1200000
+enc: undefined true object
+enc: null true object
+enc: buffer true object
+enc: utf8 false string
+views: bc xy
+dep0190: DEP0190
+efMaxBuf: ["ERR_CHILD_PROCESS_STDIO_MAXBUFFER",""] ["ERR_CHILD_PROCESS_STDIO_MAXBUFFER","",""] ["OK","ok"]
+utf16le: d800,41,dc00 d800,41,dc00
+oversizedProxy: RangeError
+argEnvOrder: undefined late

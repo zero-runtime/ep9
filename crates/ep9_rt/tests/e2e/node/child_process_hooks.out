@@ -1,0 +1,10 @@
+hook execFile: 2 hook2
+hook cp.spawn: string,true,true,boolean,boolean,boolean
+hook cp.kill: 2 undef number
+hook cp.emit: true true true
+hook nextTick: true
+hook stderr.write: ["err_hook","err_hook2"]
+hook onexit: [4,""]
+hook buf.toString: true OVERRIDDEN:hi
+hook handle.spawn: 1 ENOENT
+hook singleRead spawn: 1 ENOENT

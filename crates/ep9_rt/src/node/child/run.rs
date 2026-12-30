@@ -37,7 +37,7 @@ pub(super) const READ: usize = 1 << 16;
 /// The stack of a thread that only copies bytes.
 const STACK: usize = 128 << 10;
 
-/// What node's `spawn` and `spawnSync` have after the checks of `lib/child_process.js`.
+/// What node's `spawn` and `spawnSync` have after the checks of `child/api.rs`.
 pub(super) struct Options {
     pub(super) file: String,
     /// With the name of the program first (`argv0`).
