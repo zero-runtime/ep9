@@ -53,10 +53,29 @@ const fn array_size(fields: usize) -> usize {
     object::obj::FIXED + 8 * (object::arr::FIXED + fields)
 }
 
-/// The most fields of an Array here.
-const MAX_FIELDS: usize = 3;
+/// The most fields of an Array here (`index`, `input`, `groups`, `indices`).
+const MAX_FIELDS: usize = 4;
 const _: () = assert!(
     list_size(MAX_PIECES) + PIECE * MAX_PIECES + array_size(MAX_FIELDS) <= 1 << 13,
+    "a small cell size"
+);
+
+/// The most pieces of a `/d` (`hasIndices`) match result in one TLAB bump.
+pub(super) const MAX_INDICES_PIECES: usize = 60;
+
+/// Worst-case bytes for a `/d` match result with `n` groups: match elements, `n` string pieces,
+/// indices elements, `n` `[from, to]` pair elements + pair Arrays, indices Array (1 field), and
+/// match Array (4 fields).
+const fn indices_room(n: usize) -> usize {
+    list_size(n)
+        + PIECE * n
+        + list_size(n)
+        + n * (list_size(2) + array_size(0))
+        + array_size(1)
+        + array_size(4)
+}
+const _: () = assert!(
+    indices_room(MAX_INDICES_PIECES) <= 1 << 13,
     "a small cell size"
 );
 
@@ -227,11 +246,43 @@ impl<'r> Cells<'r> {
         c.to_value().to_bits()
     }
 
-    /// The new Array of the live fast shape `shape`, which has `N` fields, all in the object, and of
-    /// the `n` elements of `list`. The last cell; `N` is the one of [`Cells::new`].
+    /// Room for a `/d` (`hasIndices`) match result of `n` pieces (group 0 counted). `None` for
+    /// more than [`MAX_INDICES_PIECES`] pieces, or when the TLAB has no such room.
     #[inline(always)]
-    pub(super) fn array<const N: usize>(
-        mut self,
+    pub(super) fn new_with_indices(rt: &'r Runtime, n: usize) -> Option<Cells<'r>> {
+        if n > MAX_INDICES_PIECES {
+            return None;
+        }
+        // SAFETY: as in [`Cells::new`]: no other allocation happens while the room is live.
+        let room = unsafe { rt.heap.room_in_tlab(indices_room(n)) }?;
+        Some(Cells { rt, room })
+    }
+
+    /// A `[from, to]` `PACKED_INT32` pair Array of the live 0-field shape `pair_shape`.
+    #[inline(always)]
+    pub(super) fn pair(&mut self, pair_shape: u64, from: i32, to: i32) -> u64 {
+        debug_assert_eq!(
+            crate::shape::field_layout(pair_shape),
+            (0, kinds::ARRAY.get())
+        );
+        // SAFETY: the room was asked for `n` pairs of this size; capacity is written before any GC.
+        let pe = unsafe { (self.room).cell(list_size(2), const { word0(kinds::ELEMENTS) }) };
+        put(pe, object::elems::CAPACITY, int32_bits(2));
+        put(pe, object::elems::DATA, int32_bits(from));
+        put(pe, object::elems::DATA + 8, int32_bits(to));
+        let id = self.rt.heap.shape_id_of(object::cell(pair_shape));
+        let w0 = Word0::pack(id, gc_state::WHITE, kinds::ARRAY.get(), 0);
+        // SAFETY: exact size of a 0-field `ARRAY` cell with live `pair_shape`.
+        let pa = unsafe { self.room.cell(array_size(0), w0) };
+        put(pa, object::arr::LENGTH, int32_bits(2));
+        put(pa, object::obj::ELEMENTS, pe.to_value().to_bits());
+        pa.to_value().to_bits()
+    }
+
+    /// An Array of the live fast shape `shape` with `N` in-object fields, without consuming `self`.
+    #[inline(always)]
+    pub(super) fn array_more<const N: usize>(
+        &mut self,
         shape: u64,
         list: CellPtr,
         n: usize,
@@ -240,8 +291,7 @@ impl<'r> Cells<'r> {
         debug_assert_eq!(crate::shape::field_layout(shape), (N, kinds::ARRAY.get()));
         let id = self.rt.heap.shape_id_of(object::cell(shape));
         let word0 = Word0::pack(id, gc_state::WHITE, kinds::ARRAY.get(), N as u16);
-        // SAFETY: the room was asked for an Array of this size; word0 is the one of an ARRAY cell
-        // with `N` fields in it and the live shape `shape`.
+        // SAFETY: the room was asked for an Array of this size; word0 is of a live `ARRAY` shape.
         let a = unsafe { self.room.cell(array_size(N), word0) };
         put(a, object::arr::LENGTH, int32_bits(n as i32));
         put(a, object::obj::ELEMENTS, list.to_value().to_bits());
@@ -253,6 +303,19 @@ impl<'r> Cells<'r> {
             put(a, super::RESULT_FIELD0 + 8 * i, v);
         }
         a.to_value().to_bits()
+    }
+
+    /// The new Array of the live fast shape `shape`, which has `N` fields, all in the object, and of
+    /// the `n` elements of `list`. The last cell; `N` is the one of [`Cells::new`].
+    #[inline(always)]
+    pub(super) fn array<const N: usize>(
+        mut self,
+        shape: u64,
+        list: CellPtr,
+        n: usize,
+        fields: [u64; N],
+    ) -> u64 {
+        self.array_more(shape, list, n, fields)
     }
 }
 

@@ -1929,3 +1929,351 @@ fn has_unchecked<'s>(cx: &mut Cx<'s>, rt: &Runtime, handler: Local<'s, JsObject>
     let key = atom(rt, "x");
     property::try_has_property(cx.inner(), p, key).unwrap()
 }
+
+/// Regression for `PROXY-DIRECT` guards:
+/// 1. VM stack-limit overflow throws `RangeError` (declining both cached and uncached direct
+///    `get`, `set`, `has`, and `apply`, including when `apply`'s trap fits but `target` does not).
+/// 2. `Feedback::WINDOW` (`fi.records == WINDOW`) declines unseen keyed kinds (`Symbol`) and
+///    int32 overflow in `apply`, letting the interpreter set `tier::MISSED`.
+/// 3. Stale `NO_TRAP` epoch on prototype mutation does not pollute `get_fast`/`has_fast`.
+#[test]
+fn direct_proxy_respects_vm_stack_limit_window_feedback_and_stale_no_trap() {
+    use ep9_bytecode::{FeedbackSlotKind, FunctionBuilder, FunctionCode, FunctionId};
+
+    let build_get = || -> FunctionCode {
+        let mut b = FunctionBuilder::new(super::meta("get", 2, 0, 0, 0));
+        let (t, k) = (b.parameter(0), b.parameter(1));
+        let s = b.feedback_slot(FeedbackSlotKind::LoadKeyed);
+        b.ldar(k).get_keyed_property(t, s).return_();
+        b.finish().unwrap()
+    };
+    let build_set = || -> FunctionCode {
+        let mut b = FunctionBuilder::new(super::meta("set", 3, 0, 0, 0));
+        let (t, k, v) = (b.parameter(0), b.parameter(1), b.parameter(2));
+        let s = b.feedback_slot(FeedbackSlotKind::StoreKeyed);
+        b.ldar(v).set_keyed_property(t, k, s).lda_true().return_();
+        b.finish().unwrap()
+    };
+    let build_has = || -> FunctionCode {
+        let mut b = FunctionBuilder::new(super::meta("has", 2, 0, 0, 0));
+        let (t, k) = (b.parameter(0), b.parameter(1));
+        let s = b.feedback_slot(FeedbackSlotKind::HasKeyed);
+        b.ldar(t).test_in(k, s).return_();
+        b.finish().unwrap()
+    };
+    let build_apply = || -> FunctionCode {
+        let mut b = FunctionBuilder::new(super::meta("apply", 3, 0, 0, 0));
+        let (t, a) = (b.parameter(0), b.parameter(2));
+        let (r0, r1) = (b.new_register(), b.new_register());
+        let k0 = b.feedback_slot(FeedbackSlotKind::LoadKeyed);
+        let k1 = b.feedback_slot(FeedbackSlotKind::LoadKeyed);
+        let cs = b.feedback_slot(FeedbackSlotKind::Call);
+        b.lda_zero()
+            .get_keyed_property(a, k0)
+            .star(r0)
+            .lda_smi(1)
+            .get_keyed_property(a, k1)
+            .star(r1)
+            .call_undefined_receiver2(t, r0, r1, cs)
+            .return_();
+        b.finish().unwrap()
+    };
+    let build_add = || -> FunctionCode {
+        let mut b = FunctionBuilder::new(super::meta("add", 2, 0, 0, 0));
+        let (a, c) = (b.parameter(0), b.parameter(1));
+        let s0 = b.feedback_slot(FeedbackSlotKind::BinaryOp);
+        let s1 = b.feedback_slot(FeedbackSlotKind::BinaryOp);
+        b.ldar(c).add(a, s0).bitwise_or_smi(0, s1).return_();
+        b.finish().unwrap()
+    };
+    let mut script = Asm::script(0);
+    for (i, name) in ["f_get", "f_set", "f_has", "f_apply", "f_add"]
+        .iter()
+        .enumerate()
+    {
+        let k = script.b.function_constant(FunctionId(i as u32 + 1));
+        script.b.create_closure(k, script.closure, 0);
+        script.sta_global(name);
+    }
+    script.b.lda_undefined().return_();
+    let u = unit(
+        "",
+        vec![
+            script.finish(),
+            build_get(),
+            build_set(),
+            build_has(),
+            build_apply(),
+            build_add(),
+        ],
+    );
+
+    let mut iso = Isolate::new_with(
+        config(Dispatch::DEFAULT, false),
+        crate::ExecOptions::jitless().feedback(crate::Feedback::FULL),
+    )
+    .unwrap();
+    iso.with_cx_checkpoint(|cx| cx.run_script(u, "direct_proxy.js").map(|_| ()))
+        .unwrap();
+
+    let iso: &mut Isolate = &mut iso;
+    let rt = &*iso.rt;
+    let mut cx = Cx::new(&mut iso.cx);
+    let g = cx.global();
+    let f_get = cx.get(g, "f_get").unwrap();
+    let f_set = cx.get(g, "f_set").unwrap();
+    let f_has = cx.get(g, "f_has").unwrap();
+    let f_apply = cx.get(g, "f_apply").unwrap();
+    let f_add = cx.get(g, "f_add").unwrap();
+
+    let target = cx.new_object();
+    cx.set(target, "x", Local::int32(7), true).unwrap();
+    let sym: Local<'_> = Local::from_bits(crate::symbol::new_symbol(rt, Local::undefined().bits()));
+    property::set(
+        cx.inner(),
+        target.bits(),
+        sym.bits(),
+        crate::frame::int32_bits(9),
+        true,
+    )
+    .unwrap();
+    let h = cx.new_object();
+    cx.set(h, "get", f_get, true).unwrap();
+    cx.set(h, "set", f_set, true).unwrap();
+    cx.set(h, "has", f_has, true).unwrap();
+    cx.set(h, "apply", f_apply, true).unwrap();
+
+    let p_obj = Local::<JsObject>::from_bits(
+        proxy::proxy_create(cx.inner(), target.bits(), h.bits()).unwrap(),
+    );
+    let p_fn = Local::<JsObject>::from_bits(
+        proxy::proxy_create(cx.inner(), f_add.bits(), h.bits()).unwrap(),
+    );
+    let kx: Local<'_> = Local::from_bits(atom(rt, "x"));
+
+    // Warm feedback vectors & caches so both uncached and cached PROXY-DIRECT paths populate.
+    for _ in 0..32 {
+        assert_eq!(
+            property::get(cx.inner(), p_obj.bits(), kx.bits()).unwrap(),
+            crate::frame::int32_bits(7)
+        );
+        property::set(
+            cx.inner(),
+            p_obj.bits(),
+            kx.bits(),
+            crate::frame::int32_bits(7),
+            true,
+        )
+        .unwrap();
+        assert!(property::try_has_property(cx.inner(), p_obj.bits(), kx.bits()).unwrap());
+        let args = [crate::frame::int32_bits(2), crate::frame::int32_bits(3)];
+        assert_eq!(
+            proxy::call(cx.inner(), p_fn.bits(), crate::frame::UNDEFINED, &args).unwrap(),
+            crate::frame::int32_bits(5)
+        );
+    }
+    assert!(proxy::DIRECT_GETS.with(core::cell::Cell::get) > 0);
+    assert!(proxy::DIRECT_SETS.with(core::cell::Cell::get) > 0);
+    assert!(proxy::DIRECT_HAS.with(core::cell::Cell::get) > 0);
+    assert!(proxy::DIRECT_APPLIES.with(core::cell::Cell::get) > 0);
+
+    // 1. Tight VM stack limit: every direct shortcut must decline and throw RangeError (both
+    //    when cached and when uncached after a GC flush).
+    let saved_limit = cx.inner().stack_limit;
+    let base = rt.stack().base();
+    for pass in 0..2 {
+        if pass == 1 {
+            rt.heap.collect();
+        }
+        cx.inner().budget = 1000;
+        // 4 slots is too small for any JS frame (HEADER = 8).
+        cx.inner().stack_limit = base.wrapping_add(4);
+        let g0 = proxy::DIRECT_GETS.with(core::cell::Cell::get);
+        assert!(property::get(cx.inner(), p_obj.bits(), kx.bits()).is_err());
+        assert!(take_error(&mut cx, rt).starts_with("RangeError"));
+        assert_eq!(proxy::DIRECT_GETS.with(core::cell::Cell::get), g0);
+
+        let s0 = proxy::DIRECT_SETS.with(core::cell::Cell::get);
+        assert!(
+            property::set(
+                cx.inner(),
+                p_obj.bits(),
+                kx.bits(),
+                crate::frame::int32_bits(8),
+                true,
+            )
+            .is_err()
+        );
+        assert!(take_error(&mut cx, rt).starts_with("RangeError"));
+        assert_eq!(proxy::DIRECT_SETS.with(core::cell::Cell::get), s0);
+
+        let h0 = proxy::DIRECT_HAS.with(core::cell::Cell::get);
+        assert!(property::try_has_property(cx.inner(), p_obj.bits(), kx.bits()).is_err());
+        assert!(take_error(&mut cx, rt).starts_with("RangeError"));
+        assert_eq!(proxy::DIRECT_HAS.with(core::cell::Cell::get), h0);
+
+        // Enough room for `apply` trap frame (3 args + 1 + 8 + 2 regs = 14), but NOT enough for
+        // `f_add`'s nested frame (+ 2 + 1 + 8 = 11 more -> 25).
+        cx.inner().stack_limit = base.wrapping_add(16);
+        let a0 = proxy::DIRECT_APPLIES.with(core::cell::Cell::get);
+        let args = [crate::frame::int32_bits(2), crate::frame::int32_bits(3)];
+        assert!(proxy::call(cx.inner(), p_fn.bits(), crate::frame::UNDEFINED, &args).is_err());
+        assert!(take_error(&mut cx, rt).starts_with("RangeError"));
+        assert_eq!(proxy::DIRECT_APPLIES.with(core::cell::Cell::get), a0);
+    }
+    cx.inner().stack_limit = saved_limit;
+
+    // 2. Feedback::WINDOW mode: simulate closed recording window (`tier::WINDOW = 2`). Unseen
+    //    Symbol key falls back and sets `tier::MISSED`; int32 overflow in `apply` declines direct
+    //    evaluation in both `WINDOW` and `FULL` modes (recording `INT32_OVERFLOW` under `FULL`).
+    const WINDOW: u8 = 2;
+    let fi_get = object::function_info(f_get.bits());
+    let fi_set = object::function_info(f_set.bits());
+    let fi_has = object::function_info(f_has.bits());
+    let fi_add = object::function_info(f_add.bits());
+    for fi in [fi_get, fi_set, fi_has, fi_add] {
+        fi.records.set(WINDOW);
+    }
+
+    let g0 = proxy::DIRECT_GETS.with(core::cell::Cell::get);
+    assert_eq!(
+        property::get(cx.inner(), p_obj.bits(), sym.bits()).unwrap(),
+        crate::frame::int32_bits(9)
+    );
+    assert_eq!(proxy::DIRECT_GETS.with(core::cell::Cell::get), g0);
+    assert_ne!(fi_get.records.get() & crate::tier::MISSED, 0);
+
+    let s0 = proxy::DIRECT_SETS.with(core::cell::Cell::get);
+    property::set(
+        cx.inner(),
+        p_obj.bits(),
+        sym.bits(),
+        crate::frame::int32_bits(11),
+        true,
+    )
+    .unwrap();
+    assert_eq!(proxy::DIRECT_SETS.with(core::cell::Cell::get), s0);
+    assert_ne!(fi_set.records.get() & crate::tier::MISSED, 0);
+
+    let h0 = proxy::DIRECT_HAS.with(core::cell::Cell::get);
+    assert!(property::try_has_property(cx.inner(), p_obj.bits(), sym.bits()).unwrap());
+    assert_eq!(proxy::DIRECT_HAS.with(core::cell::Cell::get), h0);
+    assert_ne!(fi_has.records.get() & crate::tier::MISSED, 0);
+
+    let ovf = [
+        crate::frame::int32_bits(i32::MAX),
+        crate::frame::int32_bits(1),
+    ];
+    let a0 = proxy::DIRECT_APPLIES.with(core::cell::Cell::get);
+    assert_eq!(
+        proxy::call(cx.inner(), p_fn.bits(), crate::frame::UNDEFINED, &ovf).unwrap(),
+        crate::frame::int32_bits(i32::MIN)
+    );
+    assert_eq!(proxy::DIRECT_APPLIES.with(core::cell::Cell::get), a0);
+    // With active recording (`RECORDS = 1`), overflow writes `INT32_OVERFLOW` into slot 0.
+    fi_add.records.set(1);
+    let a1 = proxy::DIRECT_APPLIES.with(core::cell::Cell::get);
+    assert_eq!(
+        proxy::call(cx.inner(), p_fn.bits(), crate::frame::UNDEFINED, &ovf).unwrap(),
+        crate::frame::int32_bits(i32::MIN)
+    );
+    assert_eq!(proxy::DIRECT_APPLIES.with(core::cell::Cell::get), a1);
+    let add_vec = fi_add.vector.get();
+    assert_ne!(
+        crate::feedback::value(add_vec, 0) as u32 & crate::profile::INT32_OVERFLOW,
+        0
+    );
+
+    // 3. Stale NO_TRAP epoch: after prototype mutation installs `get: undefined`, `get` still
+    //    forwards without caching stale epoch entries.
+    let proto_h = cx.new_object();
+    let h_empty = cx.new_object_with_proto(proto_h);
+    let p_notrap = Local::<JsObject>::from_bits(
+        proxy::proxy_create(cx.inner(), target.bits(), h_empty.bits()).unwrap(),
+    );
+    assert_eq!(
+        property::get(cx.inner(), p_notrap.bits(), kx.bits()).unwrap(),
+        crate::frame::int32_bits(7)
+    );
+    cx.set(proto_h, "get", Local::undefined(), true).unwrap();
+    assert_eq!(
+        property::get(cx.inner(), p_notrap.bits(), kx.bits()).unwrap(),
+        crate::frame::int32_bits(7)
+    );
+    assert!(property::try_has_property(cx.inner(), p_notrap.bits(), kx.bits()).unwrap());
+
+    // 4. FASTDIFF parity (`human_fast_paths(true)` vs `false`): serialized under `RUN_HOST` with
+    //    a panic-safe guard so `ANY_OFF` is always restored before the lock drops.
+    struct RestoreFast<'a>(&'a Runtime);
+    impl Drop for RestoreFast<'_> {
+        fn drop(&mut self) {
+            crate::call::set_human_fast_paths(self.0, true);
+        }
+    }
+    let fi_apply = object::function_info(f_apply.bits());
+    for fi in [fi_get, fi_set, fi_has, fi_apply, fi_add] {
+        fi.records.set(0);
+    }
+    let _one = super::calls::RUN_HOST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut run_ops = |on: bool, val: i32| {
+        // Reset target.x to a distinct sentinel and keep budget below `tier-stress` cutoff (236)
+        // so both modes genuinely write `val` and `fast=true` is eligible under `tier-stress`.
+        cx.set(target, "x", Local::int32(-1), true).unwrap();
+        cx.inner().budget = 100;
+        cx.set_human_fast_paths(on);
+        let _restore = RestoreFast(rt);
+        let g0 = proxy::DIRECT_GETS.with(core::cell::Cell::get);
+        let s0 = proxy::DIRECT_SETS.with(core::cell::Cell::get);
+        let h0 = proxy::DIRECT_HAS.with(core::cell::Cell::get);
+        let a0 = proxy::DIRECT_APPLIES.with(core::cell::Cell::get);
+        property::set(
+            cx.inner(),
+            p_obj.bits(),
+            kx.bits(),
+            crate::frame::int32_bits(val),
+            true,
+        )
+        .unwrap();
+        let target_x = cx.get(target, "x").unwrap().bits();
+        let got = property::get(cx.inner(), p_obj.bits(), kx.bits()).unwrap();
+        let has = property::try_has_property(cx.inner(), p_obj.bits(), kx.bits()).unwrap();
+        let no_got = property::get(cx.inner(), p_notrap.bits(), kx.bits()).unwrap();
+        let no_has = property::try_has_property(cx.inner(), p_notrap.bits(), kx.bits()).unwrap();
+        let args = [crate::frame::int32_bits(val), crate::frame::int32_bits(3)];
+        let applied = proxy::call(cx.inner(), p_fn.bits(), crate::frame::UNDEFINED, &args).unwrap();
+        let hits = (
+            proxy::DIRECT_GETS.with(core::cell::Cell::get) - g0,
+            proxy::DIRECT_SETS.with(core::cell::Cell::get) - s0,
+            proxy::DIRECT_HAS.with(core::cell::Cell::get) - h0,
+            proxy::DIRECT_APPLIES.with(core::cell::Cell::get) - a0,
+        );
+        drop(_restore);
+        ((target_x, got, has, no_got, no_has, applied), hits)
+    };
+    let (res_on, hits_on) = run_ops(true, 42);
+    let (res_off, hits_off) = run_ops(false, 42);
+    drop(_one);
+    assert_eq!(res_on, res_off);
+    assert_eq!(
+        res_on,
+        (
+            crate::frame::int32_bits(42),
+            crate::frame::int32_bits(42),
+            true,
+            crate::frame::int32_bits(42),
+            true,
+            crate::frame::int32_bits(45),
+        )
+    );
+    assert!(
+        hits_on.0 > 0 && hits_on.1 > 0 && hits_on.2 > 0 && hits_on.3 > 0,
+        "expected direct proxy hits with fast paths on: {hits_on:?}"
+    );
+    assert_eq!(
+        hits_off,
+        (0, 0, 0, 0),
+        "expected zero direct proxy hits with fast paths off"
+    );
+}

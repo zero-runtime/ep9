@@ -560,3 +560,113 @@ print('[' + keys(Object.create(px(['hidden'], Object.create(base)))) + ']', '[' 
         lines(&["[] [] []", "[] [shadow]", "[] [g] 0", "[0] [0]", "[] [v]"])
     );
 }
+
+/// Direct forwarding proxy traps (`PROXY-DIRECT`) and fast-cache invalidation: warm `get`, `set`,
+/// `has`, `apply`, and no-trap `get`/`has` across handler mutation, target shape/rep/attribute
+/// changes, prototype changes, revocation, `Array.prototype` getters when `args.length < 2`,
+/// `Error.stack` preservation when the target throws, and int32 overflow.
+#[test]
+fn direct_forwarding_traps_and_invalidation() {
+    const SCRIPT: &str = js!(r#"
+// 1. Warm get / set / has / no-trap get & has
+var tgt = { x: 7, y: 11 };
+var hGet = { get(t, k) { return t[k]; } };
+var hSet = { set(t, k, v) { t[k] = v; return true; } };
+var hHas = { has(t, k) { return k in t; } };
+var pGet = new Proxy(tgt, hGet);
+var pSet = new Proxy(tgt, hSet);
+var pHas = new Proxy(tgt, hHas);
+var pNo = new Proxy(tgt, {});
+var s = 0;
+for (var i = 0; i < 40; i++) {
+  pSet.x = i;
+  s += pGet.x + pNo.y + (('x' in pHas) ? 1 : 0) + (('y' in pNo) ? 1 : 0);
+}
+print(s, tgt.x);
+
+// 2. Field representation widening through direct set (int32 -> double -> object)
+pSet.x = 1.5;
+print(pGet.x, tgt.x);
+pSet.x = { tag: 99 };
+print(pGet.x.tag, tgt.x.tag);
+
+// 3. Handler trap mutation in place (same handler shape) must take effect immediately
+hGet.get = function (t, k) { return 'mut:' + k; };
+print(pGet.y);
+hSet.set = function () { return false; };
+print(Reflect.set(pSet, 'y', 123), tgt.y);
+hHas.has = function () { return false; };
+print('x' in pHas);
+
+// 4. Non-writable / accessor target properties still obey JS & Proxy invariants
+var ro = {};
+Object.defineProperty(ro, 'a', { value: 5, writable: false, configurable: false });
+var pRo = new Proxy(ro, { set(t, k, v) { t[k] = v; return true; }, get(t, k) { return t[k]; } });
+for (var i = 0; i < 20; i++) pRo.a;
+print(pRo.a, t(() => { pRo.a = 6; }));
+var accCalls = 0;
+var accObj = { get g() { accCalls++; return 42; } };
+var pAcc = new Proxy(accObj, { get(t, k) { return t[k]; }, has(t, k) { return k in t; } });
+for (var i = 0; i < 20; i++) { pAcc.g; 'g' in pAcc; }
+print(accCalls, pAcc.g);
+
+// 5. Prototype mutation invalidates no-trap get/has cache
+var protoH = {};
+var hEmpty = Object.create(protoH);
+var pProto = new Proxy({ k: 1 }, hEmpty);
+for (var i = 0; i < 20; i++) { pProto.k; 'k' in pProto; }
+protoH.get = function () { return 999; };
+protoH.has = function () { return false; };
+print(pProto.k, 'k' in pProto);
+
+// 6. Revocation invalidates direct caches
+var rev = Proxy.revocable({ z: 3 }, { get(t, k) { return t[k]; }, set(t, k, v) { t[k] = v; return true; }, has(t, k) { return k in t; } });
+for (var i = 0; i < 20; i++) { rev.proxy.z = i; rev.proxy.z; 'z' in rev.proxy; }
+rev.revoke();
+print(t(() => rev.proxy.z), t(() => { rev.proxy.z = 1; }), t(() => 'z' in rev.proxy));
+
+// 7. Direct apply trap: warm int32, overflow, non-int32, <2 args with Array.prototype getter,
+//    handler mutation, and Error.stack preservation when target throws
+var add = (a, b) => (a + b) | 0;
+var hApp = { apply(t, th, args) { return t(args[0], args[1]); } };
+var pApp = new Proxy(add, hApp);
+var acc = 0;
+for (var i = 0; i < 40; i++) acc = (acc + pApp(i, 3)) | 0;
+print(acc, pApp(2147483647, 1), pApp(1.5, 2.5));
+var arrGetterHits = 0;
+Object.defineProperty(Array.prototype, 1, {
+  configurable: true,
+  get() { arrGetterHits++; return 10; }
+});
+try {
+  print(pApp(5), arrGetterHits);
+} finally {
+  delete Array.prototype[1];
+}
+var boom = function boomFn(a, b) { if (a < 0) throw new Error('boom'); return (a + b) | 0; };
+var pBoom = new Proxy(boom, { apply: function myApplyTrap(t, th, args) { return t(args[0], args[1]); } });
+for (var i = 0; i < 20; i++) pBoom(i, 1);
+var stackHasTrap = false;
+try { pBoom(-1, 1); } catch (e) { stackHasTrap = String(e.stack).indexOf('myApplyTrap') >= 0; }
+print(stackHasTrap);
+hApp.apply = function () { return -77; };
+print(pApp(1, 2));
+"#);
+    let expected = lines(&[
+        "1300 39",
+        "1.5 1.5",
+        "99 99",
+        "mut:y",
+        "false 11",
+        "false",
+        "5 TypeError: 'set' on proxy: trap returned truish for property 'a' which exists in the proxy target as a non-configurable and non-writable data property with a different value",
+        "20 42",
+        "999 false",
+        "TypeError: Cannot perform 'get' on a proxy that has been revoked TypeError: Cannot perform 'set' on a proxy that has been revoked TypeError: Cannot perform 'has' on a proxy that has been revoked",
+        "900 -2147483648 4",
+        "15 1",
+        "true",
+        "-77",
+    ]);
+    assert_eq!(common::run_both(SCRIPT), expected);
+}

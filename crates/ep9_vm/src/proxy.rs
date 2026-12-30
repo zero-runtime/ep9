@@ -84,14 +84,14 @@ use crate::conv::{Res, to_boolean, to_number};
 use crate::descriptor::Desc;
 use crate::error::{Part::Key, Part::Text, bounded_message, stack_overflow, throw_error};
 use crate::exotic;
-use crate::frame::{HOLE, NULL, UNDEFINED};
+use crate::frame::{HOLE, NULL, UNDEFINED, int32_bits, int32_of};
 use crate::interp::Cx;
 use crate::key::{Probe, array_index_of, intern_key, is_property_key};
 use crate::kinds::{self as kind, is_callable, is_object, is_symbol};
-use crate::object::{self, attr, fixed, is_string};
+use crate::object::{self, attr, elems, fixed, is_string, obj};
 use crate::property;
 use crate::runtime::{Atom, ErrorKind, Runtime};
-use crate::{accessor, elements, props, shape, string};
+use crate::{accessor, elements, props, shape, string, symbol};
 
 /// Fixed-field indices (`object::fixed_get` / `fixed_set`).
 mod field {
@@ -150,12 +150,12 @@ pub(crate) fn proxy_create(cx: &mut Cx, target: u64, handler: u64) -> Res<u64> {
         kind::PROXY
     };
     let rt = cx.rt();
-    // GC point: `target` and `handler` live in Rust locals (CSS).
-    let p = object::new_object_with_fields(rt, k, NULL, fixed::PROXY);
-    // 8-9. Set P.[[ProxyTarget]] and P.[[ProxyHandler]].
-    object::fixed_set(rt, p, field::TARGET, target);
-    object::fixed_set(rt, p, field::HANDLER, handler);
-    Ok(p)
+    // GC point on TLAB miss: `target` and `handler` live in Rust locals (CSS).
+    let c = alloc_proxy_cell(rt, k, k == kind::PROXY_CALLABLE);
+    // 8-9. Set P.[[ProxyTarget]] and P.[[ProxyHandler]] (new cell: initializing stores, E2).
+    object::init(c, obj::FIXED + 8 * field::TARGET, target);
+    object::init(c, obj::FIXED + 8 * field::HANDLER, handler);
+    Ok(c.to_value().to_bits())
 }
 
 /// The target field of a revoked proxy that has `[[Construct]]` (§10.5.14 step 7.b: a
@@ -330,28 +330,191 @@ impl TrapName {
 // - Emptied at every GC with the shape lookup cache (`shape_cache.rs`, which holds this table):
 //   a dead shape's id can name a new one. No Value is in it: no root, no barrier.
 
+use ep9_bytecode::{Opcode, OperandScale};
+use ep9_heap::gc_state;
+use ep9_value::{ShapeId, Word0, encoding::NUMBER_TAG};
+
+use crate::function_info::{FunctionInfo, fi_flags};
+
+/// Bytes of a PROXY / PROXY_CALLABLE cell (0 in-object slots, 2 fixed fields).
+const PROXY_SIZE: usize = obj::FIXED + 8 * fixed::PROXY;
+/// Bytes of a 0-field ARRAY cell.
+const ARRAY_SIZE: usize = obj::FIXED + 8 * object::arr::FIXED;
+/// Word0 of a new ELEMENTS cell.
+const ELEMS_WORD0: u64 = Word0::pack(ShapeId::new(0), gc_state::WHITE, kind::ELEMENTS.get(), 0);
+/// Most arguments for single-bump TLAB `array_from_list`.
+const MAX_TLAB_ARGS: usize = 64;
+const _: () = assert!(elems::DATA + 8 * MAX_TLAB_ARGS + ARRAY_SIZE <= 1 << 13);
+
+/// Allocates a PROXY / PROXY_CALLABLE cell from the TLAB using its cached initial shape and
+/// pre-packed `Word0`, falling back to `object::alloc_from_shape` on TLAB miss. GC point on miss.
+#[inline(always)]
+fn alloc_proxy_cell(rt: &Runtime, k: ep9_heap::KindId, callable: bool) -> ep9_heap::CellPtr {
+    let (shape, word0) = rt.shape_cache.traps().proxy_shape_word0(rt, k, callable);
+    // SAFETY: `PROXY_SIZE` is the exact size of a PROXY/PROXY_CALLABLE cell with 0 in-object
+    // slots and live `shape`. GC point on fallback: `shape` lives in this frame.
+    match unsafe { rt.heap.alloc_in_tlab(PROXY_SIZE, word0) } {
+        Some(c) => c,
+        None => object::alloc_from_shape(rt, k, shape),
+    }
+}
+
+/// Relocation-independent content/PRNG hash of a property key for cache indexing (H12-Q2: never
+/// hashes a heap-cell address). Returns 0 for non-atom strings (which never populate direct slots).
+#[inline(always)]
+fn key_slot_hash(key: u64) -> u32 {
+    if string::is_atom(key) {
+        // SAFETY: an atom is a live string cell with its content hash at +strf::HASH.
+        unsafe { object::cell(key).field::<u32>(string::strf::HASH).read() >> 2 }
+    } else if is_symbol(key) {
+        symbol::hash(key)
+    } else {
+        0
+    }
+}
+
 /// The rows of a [`TrapCache`]: handler shapes that have a row at the same time.
 const TRAP_ROWS: usize = 8;
 /// The entries of a row: one per trap ([`TrapName`]).
 const TRAP_ROW: usize = 16;
-/// [`TrapEntry::place`] of a trap that no object on the handler's chain has.
-const NO_TRAP: u32 = u32::MAX;
+/// [`TrapEntry::place`] of a trap that no object on the handler's chain has. Field byte offsets
+/// are multiples of 8 (`>= 16`), so 0 never collides with an encoded field place.
+const NO_TRAP: u32 = 0;
+
+/// Entries in the per-operation direct proxy caches (power of two, flushed on every GC).
+const GET_FAST_LEN: usize = 16;
+const SET_FAST_LEN: usize = 8;
+const HAS_FAST_LEN: usize = 8;
+const APPLY_FAST_LEN: usize = 4;
+
+/// Encodes `(in_slots, byte_offset)` of a fast-shape field into a non-zero `u32`:
+/// bit 0 is `in_slots`, bits 1..31 are the byte offset (always a multiple of 8, `>= 16`).
+#[inline(always)]
+fn encode_place(s: u64, field: usize) -> u32 {
+    let (in_slots, off) = props::field_place(s, field);
+    debug_assert!(off >= 16 && off & 1 == 0 && off <= u32::MAX as usize);
+    (off as u32) | u32::from(in_slots)
+}
+
+/// Reads the field at `place` (encoded by [`encode_place`]) from the live object cell `c`.
+#[inline(always)]
+fn read_place(c: ep9_heap::CellPtr, place: u32) -> u64 {
+    let holder = if place & 1 == 0 {
+        c
+    } else {
+        object::cell(object::rd(c, obj::SLOTS))
+    };
+    object::rd(holder, (place & !1) as usize)
+}
+
+/// Writes `v` to the field at `place` (encoded by [`encode_place`]) of the live object cell `c`.
+#[inline(always)]
+fn write_place(heap: &ep9_heap::Heap, c: ep9_heap::CellPtr, place: u32, v: u64) {
+    let holder = if place & 1 == 0 {
+        c
+    } else {
+        object::cell(object::rd(c, obj::SLOTS))
+    };
+    object::wr(heap, holder, (place & !1) as usize, v);
+}
+
+/// Writes a non-cell value `v` (such as an int32, E1) directly to `place` with no write barrier.
+#[inline(always)]
+fn init_place(c: ep9_heap::CellPtr, place: u32, v: u64) {
+    let holder = if place & 1 == 0 {
+        c
+    } else {
+        object::cell(object::rd(c, obj::SLOTS))
+    };
+    object::init(holder, (place & !1) as usize, v);
+}
 
 /// One entry; an empty one has the ShapeId 0, which no shape has.
 #[derive(Default)]
 struct TrapEntry {
     /// The handler's ShapeId.
     shape: Cell<u32>,
-    /// Twice the byte offset of the field, plus 1 for a field of the SLOTS cell; or [`NO_TRAP`].
+    /// Encoded byte offset of the field (`(off as u32) | u32::from(in_slots)`), or [`NO_TRAP`].
     place: Cell<u32>,
     /// `ShapeState::proto_epoch` when a [`NO_TRAP`] entry was made.
     epoch: Cell<u32>,
+}
+
+/// Cached direct `[[Get]]` fast-path entry (no-trap or verified forwarding `get(t, k) { return t[k]; }`).
+/// Flushed on every GC (no Value roots).
+#[derive(Default)]
+struct GetFastEntry {
+    handler_shape: Cell<u32>,
+    target_shape: Cell<u32>,
+    key: Cell<u64>,
+    target_place: Cell<u32>,
+    /// [`NO_TRAP`] for no-trap forwarding, else encoded field place of own `get` on handler.
+    trap_place: Cell<u32>,
+    /// Exact `trap` Function bits when `trap_place != NO_TRAP`, else 0.
+    trap_fn: Cell<u64>,
+    /// `proto_epoch` when `trap_place == NO_TRAP`, else `GetKeyedProperty` feedback slot index.
+    epoch_or_slot: Cell<u32>,
+    /// Elided trap frame slots (+ T1 `FILL` margin) when `trap_place != NO_TRAP`.
+    trap_slots: Cell<u32>,
+}
+
+/// Cached direct `[[Set]]` fast-path entry for verified forwarding `set(t, k, v) { t[k] = v; return true; }`.
+/// Flushed on every GC (no Value roots).
+#[derive(Default)]
+struct SetFastEntry {
+    handler_shape: Cell<u32>,
+    target_shape: Cell<u32>,
+    key: Cell<u64>,
+    target_place: Cell<u32>,
+    trap_place: Cell<u32>,
+    trap_fn: Cell<u64>,
+    slot: Cell<u32>,
+    /// Elided trap frame slots (+ T1 `FILL` margin).
+    trap_slots: Cell<u32>,
+    /// Field representation (`shape::rep::*`) captured after `before_field_store` cleared CONST.
+    rep: Cell<u8>,
+}
+
+/// Cached direct `[[HasProperty]]` fast-path entry (no-trap or verified `has(t, k) { return k in t; }`).
+/// Flushed on every GC (no Value roots).
+#[derive(Default)]
+struct HasFastEntry {
+    handler_shape: Cell<u32>,
+    target_shape: Cell<u32>,
+    key: Cell<u64>,
+    target_place: Cell<u32>,
+    trap_place: Cell<u32>,
+    trap_fn: Cell<u64>,
+    epoch_or_slot: Cell<u32>,
+    /// Elided trap frame slots (+ T1 `FILL` margin) when `trap_place != NO_TRAP`.
+    trap_slots: Cell<u32>,
+}
+
+/// Cached direct `[[Call]]` fast-path entry for verified forwarding `apply(t, _, args) { return t(args[0], args[1]); }`
+/// over a verified pure 2-arg int32 leaf target function. Flushed on every GC (no Value roots).
+#[derive(Default)]
+struct ApplyFastEntry {
+    handler_shape: Cell<u32>,
+    trap_place: Cell<u32>,
+    trap_fn: Cell<u64>,
+    target_fn: Cell<u64>,
+    /// Combined elided trap + target frame slots (+ T1 `FILL` margin for each).
+    total_slots: Cell<u32>,
+    op: Cell<u8>,
 }
 
 /// Where the handlers of an isolate keep their traps.
 #[derive(Default)]
 pub(crate) struct TrapCache {
     rows: [[TrapEntry; TRAP_ROW]; TRAP_ROWS],
+    /// Initial shapes of PROXY (0) and PROXY_CALLABLE (1) under null prototype; 0 when empty.
+    proxy_shapes: [Cell<u64>; 2],
+    /// Pre-packed initial `Word0` for PROXY (0) and PROXY_CALLABLE (1); 0 when empty.
+    proxy_word0: [Cell<u64>; 2],
+    get_fast: [GetFastEntry; GET_FAST_LEN],
+    set_fast: [SetFastEntry; SET_FAST_LEN],
+    has_fast: [HasFastEntry; HAS_FAST_LEN],
+    apply_fast: [ApplyFastEntry; APPLY_FAST_LEN],
     /// True if an entry was made since the last [`TrapCache::flush`].
     used: Cell<bool>,
     /// The other facts of the builtins that hold up to the next GC (`abi/ready.rs`).
@@ -365,8 +528,88 @@ impl TrapCache {
             for e in self.rows.iter().flatten() {
                 e.shape.set(0);
             }
+            self.proxy_shapes[0].set(0);
+            self.proxy_shapes[1].set(0);
+            self.proxy_word0[0].set(0);
+            self.proxy_word0[1].set(0);
+            for e in &self.get_fast {
+                e.handler_shape.set(0);
+                e.key.set(0);
+                e.trap_fn.set(0);
+            }
+            for e in &self.set_fast {
+                e.handler_shape.set(0);
+                e.key.set(0);
+                e.trap_fn.set(0);
+            }
+            for e in &self.has_fast {
+                e.handler_shape.set(0);
+                e.key.set(0);
+                e.trap_fn.set(0);
+            }
+            for e in &self.apply_fast {
+                e.handler_shape.set(0);
+                e.trap_fn.set(0);
+                e.target_fn.set(0);
+            }
         }
         self.ready.flush();
+    }
+
+    /// Initial shape and pre-packed `Word0` for `k` (`PROXY` or `PROXY_CALLABLE`, prototype null,
+    /// 0 in-object slots). GC point only on cache miss.
+    #[inline(always)]
+    fn proxy_shape_word0(&self, rt: &Runtime, k: ep9_heap::KindId, callable: bool) -> (u64, u64) {
+        let i = usize::from(callable);
+        let s = self.proxy_shapes[i].get();
+        if s != 0 {
+            return (s, self.proxy_word0[i].get());
+        }
+        self.find_proxy_shape(rt, k, callable)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_proxy_shape(&self, rt: &Runtime, k: ep9_heap::KindId, callable: bool) -> (u64, u64) {
+        let s = shape::initial_shape(rt, NULL, k, 0);
+        let id = rt.heap.shape_id_of(object::cell(s));
+        let word0 = Word0::pack(id, gc_state::WHITE, k.get(), 0);
+        let i = usize::from(callable);
+        self.proxy_shapes[i].set(s);
+        self.proxy_word0[i].set(word0);
+        self.used.set(true);
+        (s, word0)
+    }
+
+    #[inline(always)]
+    fn get_slot(&self, h_id: u32, t_id: u32, key: u64) -> &GetFastEntry {
+        let h = ((h_id ^ t_id) >> 6) ^ key_slot_hash(key);
+        &self.get_fast[(h as usize) & (GET_FAST_LEN - 1)]
+    }
+
+    #[inline(always)]
+    fn set_slot(&self, h_id: u32, t_id: u32, key: u64) -> &SetFastEntry {
+        let h = ((h_id ^ t_id) >> 6) ^ key_slot_hash(key);
+        &self.set_fast[(h as usize) & (SET_FAST_LEN - 1)]
+    }
+
+    #[inline(always)]
+    fn has_slot(&self, h_id: u32, t_id: u32, key: u64) -> &HasFastEntry {
+        let h = ((h_id ^ t_id) >> 6) ^ key_slot_hash(key);
+        &self.has_fast[(h as usize) & (HAS_FAST_LEN - 1)]
+    }
+
+    #[inline(always)]
+    fn apply_slot(&self, h_id: u32, target: u64) -> &ApplyFastEntry {
+        // H12-Q2: hash `FunctionInfo` (immutable non-heap Rust memory), never the `target` cell
+        // address.
+        let fi_hash = if kind::cell_kind(target) == kind::FUNCTION.get() {
+            (core::ptr::from_ref(object::function_info(target)).addr() as u32) >> 5
+        } else {
+            0
+        };
+        let h = (h_id >> 6) ^ fi_hash;
+        &self.apply_fast[(h as usize) & (APPLY_FAST_LEN - 1)]
     }
 
     /// The ready-made shapes and places of the builtins: empty after every GC too.
@@ -375,15 +618,13 @@ impl TrapCache {
         &self.ready
     }
 
-    /// The place of the entry of `name` for the handler shape `s`, and the ShapeId of `s`: the
-    /// entry is of `s` if its `shape` is that id.
+    /// The place of the entry of `name` for the handler ShapeId `id`: the entry is of `id` if its
+    /// `shape` equals `id`.
     #[inline(always)]
-    fn at(&self, s: u64, name: TrapName) -> (&TrapEntry, u32) {
-        // The shape region starts at the cage base (`shape::shape_of`): the low half is the id.
-        let id = s as u32;
+    fn at_id(&self, id: u32, name: TrapName) -> &TrapEntry {
         // A SHAPE cell has 64 bytes.
         let row = (id >> 6) as usize & (TRAP_ROWS - 1);
-        (&self.rows[row][name as usize & (TRAP_ROW - 1)], id)
+        &self.rows[row][name as usize & (TRAP_ROW - 1)]
     }
 
     /// The entries in use (tests).
@@ -394,11 +635,34 @@ impl TrapCache {
     }
 }
 
+/// Returns `(h_id, place, epoch)` from the trap cache if `h` has a currently valid cached entry
+/// for `name` (rejecting stale or saturated [`NO_TRAP`] entries).
+#[inline(always)]
+fn cached_trap_place(rt: &Runtime, h: u64, name: TrapName) -> Option<(u32, u32, u32)> {
+    let c = object::cell(h);
+    // SAFETY: `h` is a live JS object cell (crate invariant).
+    let id = unsafe { c.header() }.shape_id().get();
+    let e = rt.shape_cache.traps().at_id(id, name);
+    if e.shape.get() != id {
+        return None;
+    }
+    let place = e.place.get();
+    let epoch = e.epoch.get();
+    if place == NO_TRAP && (epoch != rt.shapes.proto_epoch.get() || epoch == shape::EPOCH_SATURATED)
+    {
+        return None;
+    }
+    Some((id, place, epoch))
+}
+
 /// Get(handler, name) from the trap cache: the value, or `None` when the cache has no answer.
 /// Not a GC point.
 #[inline(always)]
 fn cached_trap(rt: &Runtime, h: u64, name: TrapName) -> Option<u64> {
-    let (e, id) = rt.shape_cache.traps().at(shape::shape_of(h), name);
+    let c = object::cell(h);
+    // SAFETY: `h` is a live JS object cell (crate invariant).
+    let id = unsafe { c.header() }.shape_id().get();
+    let e = rt.shape_cache.traps().at_id(id, name);
     if e.shape.get() != id {
         return None;
     }
@@ -407,13 +671,7 @@ fn cached_trap(rt: &Runtime, h: u64, name: TrapName) -> Option<u64> {
         let now = rt.shapes.proto_epoch.get();
         return (e.epoch.get() == now && now != shape::EPOCH_SATURATED).then_some(UNDEFINED);
     }
-    let c = object::cell(h);
-    let holder = if place & 1 == 0 {
-        c
-    } else {
-        object::cell(object::rd(c, object::obj::SLOTS))
-    };
-    let v = object::rd(holder, (place >> 1) as usize);
+    let v = read_place(c, place);
     // HOLE: a lazy namespace key (a handler like `Math`): the `Get` swaps it (INTL-I1-D8).
     (v != HOLE).then_some(v)
 }
@@ -433,8 +691,7 @@ fn find_trap(cx: &mut Cx, h: u64, name: TrapName) -> Res<u64> {
         match crate::shape_cache::lookup(rt, s, key, Probe::Bits) {
             Some(f) if f.details.is_accessor() => {}
             Some(f) => {
-                let (slots, off) = props::field_place(s, f.index);
-                note_trap(rt, s, name, ((off as u32) << 1) | u32::from(slots));
+                note_trap(rt, s, name, encode_place(s, f.index));
                 if let Some(v) = cached_trap(rt, h, name) {
                     return Ok(v);
                 }
@@ -463,11 +720,330 @@ fn find_trap(cx: &mut Cx, h: u64, name: TrapName) -> Res<u64> {
 /// Makes the entry of `name` for the handler shape `s`. Not a GC point.
 fn note_trap(rt: &Runtime, s: u64, name: TrapName, place: u32) {
     let cache = rt.shape_cache.traps();
-    let (e, id) = cache.at(s, name);
+    let id = rt.heap.shape_id_of(object::cell(s)).get();
+    let e = cache.at_id(id, name);
     e.shape.set(id);
     e.place.set(place);
     e.epoch.set(rt.shapes.proto_epoch.get());
     cache.used.set(true);
+}
+
+// ---- direct forwarding traps (PROXY-DIRECT, modeled on accessor::direct_read) ------------------
+//
+// Forwarding proxy traps such as `get(t, k) { return t[k]; }`,
+// `set(t, k, v) { t[k] = v; return true; }`, `has(t, k) { return k in t; }` and
+// `apply(t, _, args) { return t(args[0], args[1]); }` over a pure 2-arg int32 leaf target
+// run no observable JS, allocate nothing, cannot throw, and satisfy all Proxy §10.5 invariants
+// when the target is a plain fast-shape OBJECT with the corresponding own data property (or,
+// for `apply`, when `args.len() >= 2` and the first two arguments are int32s).
+//
+// Every fast path checks `call::human_fast_paths(rt)`, native + VM stack capacity
+// (`direct_stack_fits`), `FORWARD_DEPTH`, `cx.budget`, `!fi.slot.is_debug_copy()`,
+// `fi.vector.get() != UNDEFINED`, and profile recording (`fi.records`), falling back cleanly to
+// the real JS call otherwise.
+
+/// VM stack slots needed by a bytecode frame for `fi` with `argc` arguments, plus the 4-slot T1
+/// `FILL` margin (`native.rs`), matching both T0 `push_frame` and T1 native frame checks.
+#[inline(always)]
+fn frame_slots(fi: &FunctionInfo, argc: u32) -> u32 {
+    (call::frame_args(argc, fi.parameter_count)
+        + 1
+        + crate::frame::HEADER
+        + fi.register_count as usize
+        + 4) as u32
+}
+
+/// True when both the native stack (with `HOST_ARM_NATIVE_SLACK`) and the VM value stack have room
+/// for `slots` additional words above the current frame/scratch top.
+#[inline(always)]
+fn direct_stack_fits(cx: &Cx, slots: u32) -> bool {
+    let rt = cx.rt();
+    call::host_native_stack_ok(rt)
+        && call::top_of(cx, rt.stack().fp())
+            .wrapping_add(slots as usize)
+            .addr()
+            <= cx.stack_limit.addr()
+}
+
+/// One-byte register operands of `a0`, `a1`, `a2`.
+const A0: u8 = 0xFE;
+const A1: u8 = 0xFD;
+const A2: u8 = 0xFC;
+
+const APPLY_ADD_OR0: u8 = 1;
+const APPLY_SUB_OR0: u8 = 2;
+const APPLY_ADD: u8 = 3;
+const APPLY_SUB: u8 = 4;
+const APPLY_BIT_OR: u8 = 5;
+const APPLY_BIT_AND: u8 = 6;
+const APPLY_BIT_XOR: u8 = 7;
+
+const _: () = {
+    use crate::frame::slot;
+    use crate::interp::dsl::R;
+    assert!(R::from_operand(A0 as i8 as i32).0 == slot::PARAM0);
+    assert!(R::from_operand(A1 as i8 as i32).0 == slot::PARAM0 - 1);
+    assert!(R::from_operand(A2 as i8 as i32).0 == slot::PARAM0 - 2);
+    let s = OperandScale::Single;
+    assert!(Opcode::Ldar.info().size(s) == 2);
+    assert!(Opcode::Star.info().size(s) == 2);
+    assert!(Opcode::LdaZero.info().size(s) == 1);
+    assert!(Opcode::LdaSmi.info().size(s) == 2);
+    assert!(Opcode::LdaTrue.info().size(s) == 1);
+    assert!(Opcode::GetKeyedProperty.info().size(s) == 3);
+    assert!(Opcode::SetKeyedProperty.info().size(s) == 4);
+    assert!(Opcode::TestIn.info().size(s) == 3);
+    assert!(Opcode::CallUndefinedReceiver2.info().size(s) == 5);
+    assert!(Opcode::Add.info().size(s) == 3);
+    assert!(Opcode::Sub.info().size(s) == 3);
+    assert!(Opcode::BitwiseOr.info().size(s) == 3);
+    assert!(Opcode::BitwiseAnd.info().size(s) == 3);
+    assert!(Opcode::BitwiseXor.info().size(s) == 3);
+    assert!(Opcode::BitwiseOrSmi.info().size(s) == 3);
+    assert!(Opcode::Return.info().size(s) == 1);
+};
+
+#[inline(always)]
+fn is_int32(v: u64) -> bool {
+    v & NUMBER_TAG == NUMBER_TAG
+}
+
+/// Returns the `FunctionInfo` of `f` if it is a warmed-up normal/arrow bytecode function with
+/// no debugger twin active. Not a GC point.
+#[inline(always)]
+fn direct_bytecode_info<'a>(f: u64) -> Option<&'a FunctionInfo> {
+    if kind::cell_kind(f) != kind::FUNCTION.get() {
+        return None;
+    }
+    let fi = object::function_info(f);
+    const DISALLOWED: u32 = fi_flags::CLASS_CONSTRUCTOR
+        | fi_flags::GENERATOR
+        | fi_flags::ASYNC
+        | fi_flags::ASYNC_GENERATOR;
+    if !fi.is_bytecode()
+        || fi.vector.get() == UNDEFINED
+        || fi.flags & DISALLOWED != 0
+        || fi.slot.is_debug_copy()
+    {
+        return None;
+    }
+    Some(fi)
+}
+
+/// True if `slot` of `fi`'s feedback vector already records a non-index key on a plain `OBJECT`.
+#[inline(always)]
+fn keyed_recorded(fi: &FunctionInfo, slot: u32, key: u64) -> bool {
+    use crate::profile::keyed;
+    let v = fi.vector.get();
+    if v == UNDEFINED || slot >= crate::feedback::slot_count(v) {
+        return false;
+    }
+    let bits = crate::feedback::value(v, slot) as u32;
+    let kbit = if is_symbol(key) {
+        keyed::SYMBOL
+    } else {
+        keyed::NAME
+    };
+    let want = keyed::OBJECT | kbit;
+    bits & want == want
+}
+
+/// Matches `get(t, k) { return t[k]; }` -> feedback slot of `GetKeyedProperty`.
+#[inline(always)]
+fn direct_get_slot(fi: &FunctionInfo) -> Option<u32> {
+    if fi.code_len < 6 {
+        return None;
+    }
+    let code = fi.code;
+    // SAFETY: `code` is verified bytecode of length >= 6.
+    let at = |i: usize| unsafe { *code.add(i) };
+    if at(0) == Opcode::Ldar as u8
+        && at(1) == A1
+        && at(2) == Opcode::GetKeyedProperty as u8
+        && at(3) == A0
+        && at(5) == Opcode::Return as u8
+    {
+        Some(u32::from(at(4)))
+    } else {
+        None
+    }
+}
+
+/// Matches `set(t, k, v) { t[k] = v; return true; }` -> feedback slot of `SetKeyedProperty`.
+#[inline(always)]
+fn direct_set_slot(fi: &FunctionInfo) -> Option<u32> {
+    if fi.code_len < 8 {
+        return None;
+    }
+    let code = fi.code;
+    // SAFETY: `code` is verified bytecode of length >= 8.
+    let at = |i: usize| unsafe { *code.add(i) };
+    if at(0) == Opcode::Ldar as u8
+        && at(1) == A2
+        && at(2) == Opcode::SetKeyedProperty as u8
+        && at(3) == A0
+        && at(4) == A1
+        && at(6) == Opcode::LdaTrue as u8
+        && at(7) == Opcode::Return as u8
+    {
+        Some(u32::from(at(5)))
+    } else {
+        None
+    }
+}
+
+/// Matches `has(t, k) { return k in t; }` -> feedback slot of `TestIn`.
+#[inline(always)]
+fn direct_has_slot(fi: &FunctionInfo) -> Option<u32> {
+    if fi.code_len < 6 {
+        return None;
+    }
+    let code = fi.code;
+    // SAFETY: `code` is verified bytecode of length >= 6.
+    let at = |i: usize| unsafe { *code.add(i) };
+    if at(0) == Opcode::Ldar as u8
+        && at(1) == A0
+        && at(2) == Opcode::TestIn as u8
+        && at(3) == A1
+        && at(5) == Opcode::Return as u8
+    {
+        Some(u32::from(at(4)))
+    } else {
+        None
+    }
+}
+
+/// Matches `apply(t, thisArg, args) { return t(args[0], args[1]); }`.
+#[inline(always)]
+fn is_direct_apply2(fi: &FunctionInfo) -> bool {
+    if fi.code_len < 19 {
+        return false;
+    }
+    let code = fi.code;
+    // SAFETY: `code` is verified bytecode of length >= 19.
+    let at = |i: usize| unsafe { *code.add(i) };
+    if at(0) != Opcode::LdaZero as u8
+        || at(1) != Opcode::GetKeyedProperty as u8
+        || at(2) != A2
+        || at(4) != Opcode::Star as u8
+        || at(6) != Opcode::LdaSmi as u8
+        || at(7) != 1
+        || at(8) != Opcode::GetKeyedProperty as u8
+        || at(9) != A2
+        || at(11) != Opcode::Star as u8
+        || at(13) != Opcode::CallUndefinedReceiver2 as u8
+        || at(14) != A0
+        || at(18) != Opcode::Return as u8
+    {
+        return false;
+    }
+    let (r0, r1) = (at(5), at(12));
+    (r0 as i8) >= 0 && (r1 as i8) >= 0 && r0 != r1 && at(15) == r0 && at(16) == r1
+}
+
+/// Matches a pure 2-arg int32 leaf function `(a, b) => (a OP b) [| 0]`.
+#[inline(always)]
+fn direct_int32_binop(fi: &FunctionInfo) -> Option<u8> {
+    if fi.code_len < 6 {
+        return None;
+    }
+    let code = fi.code;
+    // SAFETY: `code` is verified bytecode of length >= 6 (and >= 9 in the `| 0` arm).
+    let at = |i: usize| unsafe { *code.add(i) };
+    if at(0) != Opcode::Ldar as u8 || at(1) != A1 || at(3) != A0 {
+        return None;
+    }
+    let op = at(2);
+    if fi.code_len >= 9
+        && at(5) == Opcode::BitwiseOrSmi as u8
+        && at(6) == 0
+        && at(8) == Opcode::Return as u8
+    {
+        if op == Opcode::Add as u8 {
+            return Some(APPLY_ADD_OR0);
+        }
+        if op == Opcode::Sub as u8 {
+            return Some(APPLY_SUB_OR0);
+        }
+        return None;
+    }
+    if at(5) != Opcode::Return as u8 {
+        return None;
+    }
+    match op {
+        x if x == Opcode::Add as u8 => Some(APPLY_ADD),
+        x if x == Opcode::Sub as u8 => Some(APPLY_SUB),
+        x if x == Opcode::BitwiseOr as u8 => Some(APPLY_BIT_OR),
+        x if x == Opcode::BitwiseAnd as u8 => Some(APPLY_BIT_AND),
+        x if x == Opcode::BitwiseXor as u8 => Some(APPLY_BIT_XOR),
+        _ => None,
+    }
+}
+
+/// Evaluates a matched pure 2-arg int32 binop without allocating, throwing, or missing profile
+/// overflow records.
+#[inline(always)]
+fn eval_direct_int32_binop(op: u8, a: i32, b: i32, records: bool) -> Option<i32> {
+    match op {
+        APPLY_ADD_OR0 => {
+            if records {
+                a.checked_add(b)
+            } else {
+                Some(a.wrapping_add(b))
+            }
+        }
+        APPLY_SUB_OR0 => {
+            if records {
+                a.checked_sub(b)
+            } else {
+                Some(a.wrapping_sub(b))
+            }
+        }
+        APPLY_ADD => a.checked_add(b),
+        APPLY_SUB => a.checked_sub(b),
+        APPLY_BIT_OR => Some(a | b),
+        APPLY_BIT_AND => Some(a & b),
+        APPLY_BIT_XOR => Some(a ^ b),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: counts of `PROXY-DIRECT` fast-path hits.
+    pub(crate) static DIRECT_GETS: Cell<u32> = const { Cell::new(0) };
+    pub(crate) static DIRECT_SETS: Cell<u32> = const { Cell::new(0) };
+    pub(crate) static DIRECT_HAS: Cell<u32> = const { Cell::new(0) };
+    pub(crate) static DIRECT_APPLIES: Cell<u32> = const { Cell::new(0) };
+}
+
+#[cold]
+#[inline(never)]
+fn revoked_error(cx: &mut Cx, name: TrapName) -> Throw {
+    let msg = format!(
+        "Cannot perform '{}' on a proxy that has been revoked",
+        name.text()
+    );
+    throw_error(cx, ErrorKind::TypeError, &msg)
+}
+
+#[cold]
+#[inline(never)]
+fn not_callable_error(cx: &mut Cx, name: TrapName, m: u64) -> Throw {
+    // V8 names an object `#<Object>` here (its no-side-effect ToString).
+    let what = if is_object(m) {
+        Text("#<Object>")
+    } else {
+        Key(m)
+    };
+    let msg = bounded_message(&[
+        Text("'"),
+        what,
+        Text("' returned for property '"),
+        Text(name.text()),
+        Text("' of object '#<Object>' is not a function"),
+    ]);
+    throw_error(cx, ErrorKind::TypeError, &msg)
 }
 
 /// The common start of every internal method of the proxy `p`: the native stack check and
@@ -476,6 +1052,7 @@ fn note_trap(rt: &Runtime, s: u64, name: TrapName, place: u32) {
 /// GetMethod(handler, name) (§7.3.11): undefined or null is no trap, a value that is not
 /// callable is a TypeError. The value comes from the trap cache when it can. GC point (the trap
 /// name's atom, a getter on the handler).
+#[inline(always)]
 fn trap(cx: &mut Cx, p: u64, name: TrapName) -> Res<Trap> {
     if !cx.rt().native_stack_ok() {
         return stack_overflow(cx);
@@ -485,11 +1062,7 @@ fn trap(cx: &mut Cx, p: u64, name: TrapName) -> Res<Trap> {
     };
     let h = handler(p);
     if h == NULL {
-        let msg = format!(
-            "Cannot perform '{}' on a proxy that has been revoked",
-            name.text()
-        );
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(revoked_error(cx, name));
     }
     let t = target(p);
     // GC point: `p`, `t` and `h` live in Rust locals. A getter on the handler may revoke
@@ -503,20 +1076,7 @@ fn trap(cx: &mut Cx, p: u64, name: TrapName) -> Res<Trap> {
     } else if is_callable(m) {
         m
     } else {
-        // V8 names an object `#<Object>` here (its no-side-effect ToString).
-        let what = if is_object(m) {
-            Text("#<Object>")
-        } else {
-            Key(m)
-        };
-        let msg = bounded_message(&[
-            Text("'"),
-            what,
-            Text("' returned for property '"),
-            Text(name.text()),
-            Text("' of object '#<Object>' is not a function"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(not_callable_error(cx, name, m));
     };
     Ok(Trap {
         target: t,
@@ -554,10 +1114,26 @@ fn target_desc(cx: &mut Cx, target: u64, key: u64) -> Res<Option<Desc>> {
 /// the target has none, `None` if only [`target_desc`] can tell (a kind whose hooks answer keys,
 /// an exotic property that this function does not know). Most trap results need no more: an
 /// invariant asks about a non-configurable property. No JS, not a GC point.
-#[inline]
+#[inline(always)]
 fn target_attrs(rt: &Runtime, target: u64, key: u64) -> Option<Option<i32>> {
+    if !(is_symbol(key) || string::is_atom(key)) {
+        return None;
+    }
     let k = kind::cell_kind(target);
-    if exotic::is_hooked(k) || !(is_symbol(key) || string::is_atom(key)) {
+    if k == kind::OBJECT.get() && !object::has_elements_cell(target) {
+        let s = shape::shape_of(target);
+        if !shape::is_dictionary(s) {
+            return match crate::shape_cache::lookup(rt, s, key, Probe::Bits) {
+                Some(f) => Some(Some(f.details.attrs())),
+                None => Some(None),
+            };
+        }
+        return match props::own_get_with(rt, target, key, Probe::Bits) {
+            Some((_, a)) => Some(Some(a)),
+            None => Some(None),
+        };
+    }
+    if exotic::is_hooked(k) {
         return None;
     }
     if k == kind::ARRAY.get() {
@@ -1118,10 +1694,151 @@ fn non_configurable_define(cx: &mut Cx, key: u64) -> Throw {
 /// `p.[[HasProperty]](key)` (§10.5.7). GC point.
 pub(crate) fn has_property(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
     debug_assert!(is_property_key(key));
+    let rt = cx.rt();
+    if call::human_fast_paths(rt)
+        && rt.native_stack_ok()
+        && FORWARD_DEPTH.with(Cell::get) < MAX_FORWARD_DEPTH
+    {
+        let h = handler(p);
+        if h != NULL {
+            let hc = object::cell(h);
+            // SAFETY: `h` is a live JS object cell.
+            let h_id = unsafe { hc.header() }.shape_id().get();
+            let tgt = target(p);
+            let tc = object::cell(tgt);
+            // SAFETY: `tgt` is a live JS object cell (`h != NULL` implies non-revoked).
+            let t_hdr = unsafe { tc.header() };
+            let t_id = t_hdr.shape_id().get();
+            let cache = rt.shape_cache.traps();
+            let e = cache.has_slot(h_id, t_id, key);
+            if e.handler_shape.get() == h_id
+                && e.target_shape.get() == t_id
+                && e.key.get() == key
+                && t_hdr.kind() == kind::OBJECT.get()
+                && object::rd(tc, obj::ELEMENTS) == UNDEFINED
+            {
+                let tp = e.trap_place.get();
+                if tp == NO_TRAP {
+                    let now = rt.shapes.proto_epoch.get();
+                    if e.epoch_or_slot.get() == now
+                        && now != shape::EPOCH_SATURATED
+                        && read_place(tc, e.target_place.get()) != HOLE
+                    {
+                        return Ok(true);
+                    }
+                } else if cx.budget > 1 && direct_stack_fits(cx, e.trap_slots.get()) {
+                    let trap_val = read_place(hc, tp);
+                    if trap_val == e.trap_fn.get() {
+                        let fi = object::function_info(trap_val);
+                        if !fi.slot.is_debug_copy()
+                            && (fi.records.get() == 0
+                                || keyed_recorded(fi, e.epoch_or_slot.get(), key))
+                            && read_place(tc, e.target_place.get()) != HOLE
+                        {
+                            cx.budget -= 1;
+                            #[cfg(test)]
+                            DIRECT_HAS.with(|n| n.set(n.get() + 1));
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let t = trap(cx, p, TrapName::Has)?;
+    let rt = cx.rt();
+    let plain_key = (is_symbol(key) && !symbol::is_private_key(key)) || string::is_atom(key);
     // 7. If trap is undefined, return ? target.[[HasProperty]](P).
     if t.none() {
+        if call::human_fast_paths(rt)
+            && plain_key
+            && kind::cell_kind(t.target) == kind::OBJECT.get()
+            && !object::has_elements_cell(t.target)
+        {
+            let ts = shape::shape_of(t.target);
+            if !shape::is_dictionary(ts) {
+                let cache = rt.shape_cache.traps();
+                let t_id = rt.heap.shape_id_of(object::cell(ts)).get();
+                let cached_tp = cached_trap_place(rt, t.handler, TrapName::Has);
+                let target_place = match cached_tp {
+                    Some((h_id, NO_TRAP, _)) => {
+                        let e = cache.has_slot(h_id, t_id, key);
+                        if e.handler_shape.get() == h_id
+                            && e.target_shape.get() == t_id
+                            && e.key.get() == key
+                        {
+                            Some(e.target_place.get())
+                        } else {
+                            crate::shape_cache::lookup(rt, ts, key, Probe::Bits)
+                                .map(|f| encode_place(ts, f.index))
+                        }
+                    }
+                    _ => crate::shape_cache::lookup(rt, ts, key, Probe::Bits)
+                        .map(|f| encode_place(ts, f.index)),
+                };
+                if let Some(target_place) = target_place
+                    && read_place(object::cell(t.target), target_place) != HOLE
+                {
+                    if let Some((h_id, NO_TRAP, epoch)) = cached_tp
+                        && epoch != shape::EPOCH_SATURATED
+                    {
+                        let e = cache.has_slot(h_id, t_id, key);
+                        e.handler_shape.set(h_id);
+                        e.target_shape.set(t_id);
+                        e.key.set(key);
+                        e.target_place.set(target_place);
+                        e.trap_place.set(NO_TRAP);
+                        e.trap_fn.set(0);
+                        e.epoch_or_slot.set(epoch);
+                        cache.used.set(true);
+                    }
+                    return Ok(true);
+                }
+            }
+        }
         return property::try_has_property(cx, t.target, key);
+    }
+    // PROXY-DIRECT `has(t, k) { return k in t; }`: own property on a plain OBJECT target always
+    // yields `true` with no JS run and no invariant (invariants only apply to falsy results).
+    if call::human_fast_paths(rt)
+        && cx.budget > 1
+        && plain_key
+        && let Some(fi) = direct_bytecode_info(t.trap)
+        && let Some(slot) = direct_has_slot(fi)
+        && (fi.records.get() == 0 || keyed_recorded(fi, slot, key))
+        && kind::cell_kind(t.target) == kind::OBJECT.get()
+        && !object::has_elements_cell(t.target)
+    {
+        let slots = frame_slots(fi, 2);
+        let ts = shape::shape_of(t.target);
+        if direct_stack_fits(cx, slots)
+            && !shape::is_dictionary(ts)
+            && let Some(f) = crate::shape_cache::lookup(rt, ts, key, Probe::Bits)
+        {
+            let target_place = encode_place(ts, f.index);
+            if read_place(object::cell(t.target), target_place) != HOLE {
+                if let Some((h_id, tp, _)) = cached_trap_place(rt, t.handler, TrapName::Has)
+                    && tp != NO_TRAP
+                {
+                    let cache = rt.shape_cache.traps();
+                    let t_id = rt.heap.shape_id_of(object::cell(ts)).get();
+                    let e = cache.has_slot(h_id, t_id, key);
+                    e.handler_shape.set(h_id);
+                    e.target_shape.set(t_id);
+                    e.key.set(key);
+                    e.target_place.set(target_place);
+                    e.trap_place.set(tp);
+                    e.trap_fn.set(t.trap);
+                    e.epoch_or_slot.set(slot);
+                    e.trap_slots.set(slots);
+                    cache.used.set(true);
+                }
+                cx.budget -= 1;
+                #[cfg(test)]
+                DIRECT_HAS.with(|n| n.set(n.get() + 1));
+                return Ok(true);
+            }
+        }
     }
     // 8. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, P »)).
     let result = to_boolean(call_trap(cx, &t, [t.target, key])?);
@@ -1160,10 +1877,160 @@ pub(crate) fn has_property(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
 /// `p.[[Get]](key, receiver)` (§10.5.8). GC point.
 pub(crate) fn get(cx: &mut Cx, p: u64, key: u64, receiver: u64) -> Res<u64> {
     debug_assert!(is_property_key(key));
+    let rt = cx.rt();
+    // Direct cache for no-trap forwarding and verified `get(t, k) { return t[k]; }` traps on an
+    // own data property of a plain OBJECT target: runs no JS, allocates nothing, and satisfies
+    // §10.5.8 step 10 (`SameValue(v, v)` is always true).
+    if call::human_fast_paths(rt)
+        && rt.native_stack_ok()
+        && FORWARD_DEPTH.with(Cell::get) < MAX_FORWARD_DEPTH
+    {
+        let h = handler(p);
+        if h != NULL {
+            let hc = object::cell(h);
+            // SAFETY: `h` is a live JS object cell.
+            let h_id = unsafe { hc.header() }.shape_id().get();
+            let tgt = target(p);
+            let tc = object::cell(tgt);
+            // SAFETY: `tgt` is a live JS object cell (`h != NULL` implies non-revoked).
+            let t_hdr = unsafe { tc.header() };
+            let t_id = t_hdr.shape_id().get();
+            let cache = rt.shape_cache.traps();
+            let e = cache.get_slot(h_id, t_id, key);
+            if e.handler_shape.get() == h_id
+                && e.target_shape.get() == t_id
+                && e.key.get() == key
+                && t_hdr.kind() == kind::OBJECT.get()
+                && object::rd(tc, obj::ELEMENTS) == UNDEFINED
+            {
+                let tp = e.trap_place.get();
+                if tp == NO_TRAP {
+                    let now = rt.shapes.proto_epoch.get();
+                    if e.epoch_or_slot.get() == now && now != shape::EPOCH_SATURATED {
+                        let v = read_place(tc, e.target_place.get());
+                        if v != HOLE {
+                            return Ok(v);
+                        }
+                    }
+                } else if cx.budget > 1 && direct_stack_fits(cx, e.trap_slots.get()) {
+                    let trap_val = read_place(hc, tp);
+                    if trap_val == e.trap_fn.get() {
+                        let fi = object::function_info(trap_val);
+                        if !fi.slot.is_debug_copy()
+                            && (fi.records.get() == 0
+                                || keyed_recorded(fi, e.epoch_or_slot.get(), key))
+                        {
+                            let v = read_place(tc, e.target_place.get());
+                            if v != HOLE {
+                                cx.budget -= 1;
+                                #[cfg(test)]
+                                DIRECT_GETS.with(|n| n.set(n.get() + 1));
+                                return Ok(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let t = trap(cx, p, TrapName::Get)?;
+    let rt = cx.rt();
+    let plain_key = (is_symbol(key) && !symbol::is_private_key(key)) || string::is_atom(key);
     // 7. If trap is undefined, return ? target.[[Get]](P, Receiver).
     if t.none() {
+        if call::human_fast_paths(rt)
+            && plain_key
+            && kind::cell_kind(t.target) == kind::OBJECT.get()
+            && !object::has_elements_cell(t.target)
+        {
+            let ts = shape::shape_of(t.target);
+            if !shape::is_dictionary(ts) {
+                let cache = rt.shape_cache.traps();
+                let t_id = rt.heap.shape_id_of(object::cell(ts)).get();
+                let cached_tp = cached_trap_place(rt, t.handler, TrapName::Get);
+                let target_place = match cached_tp {
+                    Some((h_id, NO_TRAP, _)) => {
+                        let e = cache.get_slot(h_id, t_id, key);
+                        if e.handler_shape.get() == h_id
+                            && e.target_shape.get() == t_id
+                            && e.key.get() == key
+                        {
+                            Some(e.target_place.get())
+                        } else {
+                            crate::shape_cache::lookup(rt, ts, key, Probe::Bits)
+                                .filter(|f| !f.details.is_accessor())
+                                .map(|f| encode_place(ts, f.index))
+                        }
+                    }
+                    _ => crate::shape_cache::lookup(rt, ts, key, Probe::Bits)
+                        .filter(|f| !f.details.is_accessor())
+                        .map(|f| encode_place(ts, f.index)),
+                };
+                if let Some(target_place) = target_place {
+                    let v = read_place(object::cell(t.target), target_place);
+                    if v != HOLE {
+                        if let Some((h_id, NO_TRAP, epoch)) = cached_tp
+                            && epoch != shape::EPOCH_SATURATED
+                        {
+                            let e = cache.get_slot(h_id, t_id, key);
+                            e.handler_shape.set(h_id);
+                            e.target_shape.set(t_id);
+                            e.key.set(key);
+                            e.target_place.set(target_place);
+                            e.trap_place.set(NO_TRAP);
+                            e.trap_fn.set(0);
+                            e.epoch_or_slot.set(epoch);
+                            cache.used.set(true);
+                        }
+                        return Ok(v);
+                    }
+                }
+            }
+        }
         return property::get_with_receiver(cx, t.target, key, receiver);
+    }
+    // PROXY-DIRECT `get(t, k) { return t[k]; }`.
+    if call::human_fast_paths(rt)
+        && cx.budget > 1
+        && plain_key
+        && let Some(fi) = direct_bytecode_info(t.trap)
+        && let Some(slot) = direct_get_slot(fi)
+        && (fi.records.get() == 0 || keyed_recorded(fi, slot, key))
+        && kind::cell_kind(t.target) == kind::OBJECT.get()
+        && !object::has_elements_cell(t.target)
+    {
+        let slots = frame_slots(fi, 3);
+        let ts = shape::shape_of(t.target);
+        if direct_stack_fits(cx, slots)
+            && !shape::is_dictionary(ts)
+            && let Some(f) = crate::shape_cache::lookup(rt, ts, key, Probe::Bits)
+            && !f.details.is_accessor()
+        {
+            let target_place = encode_place(ts, f.index);
+            let v = read_place(object::cell(t.target), target_place);
+            if v != HOLE {
+                if let Some((h_id, tp, _)) = cached_trap_place(rt, t.handler, TrapName::Get)
+                    && tp != NO_TRAP
+                {
+                    let cache = rt.shape_cache.traps();
+                    let t_id = rt.heap.shape_id_of(object::cell(ts)).get();
+                    let e = cache.get_slot(h_id, t_id, key);
+                    e.handler_shape.set(h_id);
+                    e.target_shape.set(t_id);
+                    e.key.set(key);
+                    e.target_place.set(target_place);
+                    e.trap_place.set(tp);
+                    e.trap_fn.set(t.trap);
+                    e.epoch_or_slot.set(slot);
+                    e.trap_slots.set(slots);
+                    cache.used.set(true);
+                }
+                cx.budget -= 1;
+                #[cfg(test)]
+                DIRECT_GETS.with(|n| n.set(n.get() + 1));
+                return Ok(v);
+            }
+        }
     }
     // 8. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
     let result = call_trap(cx, &t, [t.target, key, receiver])?;
@@ -1218,10 +2085,119 @@ pub(crate) fn get(cx: &mut Cx, p: u64, key: u64, receiver: u64) -> Res<u64> {
 /// `p.[[Set]](key, v, receiver)` (§10.5.9). GC point.
 pub(crate) fn set(cx: &mut Cx, p: u64, key: u64, v: u64, receiver: u64) -> Res<bool> {
     debug_assert!(is_property_key(key));
+    debug_assert_ne!(v, HOLE);
+    let rt = cx.rt();
+    // Direct cache for verified `set(t, k, v) { t[k] = v; return true; }` on an own writable data
+    // property of a plain OBJECT target: runs no JS, updates the field in place (preserving
+    // CONSTREP via `table_fits` on a previously generalized field), and satisfies §10.5.9 step 11.
+    if call::human_fast_paths(rt)
+        && rt.native_stack_ok()
+        && FORWARD_DEPTH.with(Cell::get) < MAX_FORWARD_DEPTH
+        && cx.budget > 1
+    {
+        let h = handler(p);
+        if h != NULL {
+            let hc = object::cell(h);
+            // SAFETY: `h` is a live JS object cell.
+            let h_id = unsafe { hc.header() }.shape_id().get();
+            let tgt = target(p);
+            let tc = object::cell(tgt);
+            // SAFETY: `tgt` is a live JS object cell (`h != NULL` implies non-revoked).
+            let t_hdr = unsafe { tc.header() };
+            let t_id = t_hdr.shape_id().get();
+            let cache = rt.shape_cache.traps();
+            let e = cache.set_slot(h_id, t_id, key);
+            if e.handler_shape.get() == h_id
+                && e.target_shape.get() == t_id
+                && e.key.get() == key
+                && t_hdr.kind() == kind::OBJECT.get()
+                && object::rd(tc, obj::ELEMENTS) == UNDEFINED
+            {
+                let rep = e.rep.get();
+                let int32_fit = is_int32(v) && rep != shape::rep::HEAP as u8;
+                if (int32_fit || crate::field_rep::table_fits(i32::from(rep), v))
+                    && direct_stack_fits(cx, e.trap_slots.get())
+                {
+                    let trap_val = read_place(hc, e.trap_place.get());
+                    if trap_val == e.trap_fn.get() {
+                        let fi = object::function_info(trap_val);
+                        if !fi.slot.is_debug_copy()
+                            && (fi.records.get() == 0 || keyed_recorded(fi, e.slot.get(), key))
+                        {
+                            // Overwriting an own writable data property needs no prior read (even if
+                            // lazy/HOLE, matching `props::own_store_if_writable`); an int32 needs no
+                            // write barrier (E1).
+                            let tp = e.target_place.get();
+                            if int32_fit {
+                                init_place(tc, tp, v);
+                            } else {
+                                write_place(&rt.heap, tc, tp, v);
+                            }
+                            cx.budget -= 1;
+                            #[cfg(test)]
+                            DIRECT_SETS.with(|n| n.set(n.get() + 1));
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let t = trap(cx, p, TrapName::Set)?;
     // 7. If trap is undefined, return ? target.[[Set]](P, V, Receiver).
     if t.none() {
         return property::set_with_receiver(cx, t.target, key, v, receiver);
+    }
+    // PROXY-DIRECT `set(t, k, v) { t[k] = v; return true; }`.
+    let rt = cx.rt();
+    let plain_key = (is_symbol(key) && !symbol::is_private_key(key)) || string::is_atom(key);
+    if call::human_fast_paths(rt)
+        && cx.budget > 1
+        && plain_key
+        && let Some(fi) = direct_bytecode_info(t.trap)
+        && let Some(slot) = direct_set_slot(fi)
+        && (fi.records.get() == 0 || keyed_recorded(fi, slot, key))
+        && kind::cell_kind(t.target) == kind::OBJECT.get()
+        && !object::has_elements_cell(t.target)
+    {
+        let slots = frame_slots(fi, 4);
+        let ts = shape::shape_of(t.target);
+        if direct_stack_fits(cx, slots)
+            && !shape::is_dictionary(ts)
+            && let Some(f) = crate::shape_cache::lookup(rt, ts, key, Probe::Bits)
+            // WRITABLE is set only on writable data properties (never on accessors).
+            && f.details.attrs() & attr::WRITABLE != 0
+        {
+            let target_place = encode_place(ts, f.index);
+            let tc = object::cell(t.target);
+            if read_place(tc, target_place) != HOLE {
+                // Clears CONST and widens rep to fit `v`, then stores `v`.
+                crate::field_rep::before_field_store(rt, ts, f.index, v);
+                write_place(&rt.heap, tc, target_place, v);
+                if let Some((h_id, tp, _)) = cached_trap_place(rt, t.handler, TrapName::Set)
+                    && tp != NO_TRAP
+                {
+                    let rep = shape::details_at(ts, f.index).rep() as u8;
+                    let cache = rt.shape_cache.traps();
+                    let t_id = rt.heap.shape_id_of(object::cell(ts)).get();
+                    let e = cache.set_slot(h_id, t_id, key);
+                    e.handler_shape.set(h_id);
+                    e.target_shape.set(t_id);
+                    e.key.set(key);
+                    e.target_place.set(target_place);
+                    e.trap_place.set(tp);
+                    e.trap_fn.set(t.trap);
+                    e.slot.set(slot);
+                    e.trap_slots.set(slots);
+                    e.rep.set(rep);
+                    cache.used.set(true);
+                }
+                cx.budget -= 1;
+                #[cfg(test)]
+                DIRECT_SETS.with(|n| n.set(n.get() + 1));
+                return Ok(true);
+            }
+        }
     }
     // 8-9. ToBoolean(? Call(trap, handler, « target, P, V, Receiver »)); false: return false.
     if !to_boolean(call_trap(cx, &t, [t.target, key, v, receiver])?) {
@@ -1637,6 +2613,64 @@ fn array_from_list(cx: &mut Cx, args: &[u64]) -> Res<u64> {
         ));
     }
     let rt = cx.rt();
+    if args.is_empty() {
+        let shape = ready::of(rt).array_shape(rt, elements::kind::PACKED_INT32);
+        let word0 = Word0::pack(
+            rt.heap.shape_id_of(object::cell(shape)),
+            gc_state::WHITE,
+            kind::ARRAY.get(),
+            0,
+        );
+        // SAFETY: exact size of a 0-field `ARRAY` cell with live `shape`.
+        if let Some(a) = unsafe { rt.heap.alloc_in_tlab(ARRAY_SIZE, word0) } {
+            object::init(a, object::arr::LENGTH, int32_bits(0));
+            return Ok(a.to_value().to_bits());
+        }
+        return Ok(object::new_array(rt, 0));
+    }
+    if args.len() <= MAX_TLAB_ARGS {
+        const TAG: u64 = ep9_value::encoding::NUMBER_TAG;
+        let (mut all, mut other) = (TAG, false);
+        for &v in args {
+            all &= v;
+            other |= v & TAG == 0;
+        }
+        if all == TAG || other {
+            let ek = if all == TAG {
+                elements::kind::PACKED_INT32
+            } else {
+                elements::kind::PACKED_ELEMENTS
+            };
+            // Look up array shape before acquiring `TlabRoom` (may GC on first use).
+            let shape = ready::of(rt).array_shape(rt, ek);
+            let e_size = elems::DATA + 8 * args.len();
+            // SAFETY: `e_size + ARRAY_SIZE <= 1 << 13`; no other allocation while `room` is live.
+            if let Some(mut room) = unsafe { rt.heap.room_in_tlab(e_size + ARRAY_SIZE) } {
+                // SAFETY: exact size of an `ELEMENTS` cell of capacity `args.len()`.
+                let e = unsafe { room.cell(e_size, ELEMS_WORD0) };
+                object::init(e, elems::CAPACITY, int32_bits(args.len() as i32));
+                // SAFETY: `args` is a live slice of valid Values; `e` is newly bumped.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        args.as_ptr(),
+                        e.field::<u64>(elems::DATA),
+                        args.len(),
+                    );
+                }
+                let word0 = Word0::pack(
+                    rt.heap.shape_id_of(object::cell(shape)),
+                    gc_state::WHITE,
+                    kind::ARRAY.get(),
+                    0,
+                );
+                // SAFETY: exact size of a 0-field `ARRAY` cell with live `shape`.
+                let a = unsafe { room.cell(ARRAY_SIZE, word0) };
+                object::init(a, object::arr::LENGTH, int32_bits(args.len() as i32));
+                object::init(a, obj::ELEMENTS, e.to_value().to_bits());
+                return Ok(a.to_value().to_bits());
+            }
+        }
+    }
     let a = object::new_array(rt, args.len());
     for (i, &v) in args.iter().enumerate() {
         // The capacity is `args.len()`: no growth, so no GC point inside the loop.
@@ -1649,10 +2683,109 @@ fn array_from_list(cx: &mut Cx, args: &[u64]) -> Res<u64> {
 /// (the VM stack's scratch area, `call::call_with`). GC point, runs JS.
 pub(crate) fn call(cx: &mut Cx, p: u64, this: u64, args: &[u64]) -> Res<u64> {
     debug_assert!(kind::cell_kind(p) == kind::PROXY_CALLABLE.get());
+    let rt = cx.rt();
+    // Direct cache for verified `apply(t, _, args) { return t(args[0], args[1]); }` over a pure
+    // 2-arg int32 leaf target: `args[0]` and `args[1]` are own properties of the freshly created
+    // `argArray` (since `args.len() >= 2`), neither function can throw or observe a stack trace,
+    // and `argArray` never escapes.
+    if call::human_fast_paths(rt)
+        && rt.native_stack_ok()
+        && FORWARD_DEPTH.with(Cell::get) < MAX_FORWARD_DEPTH
+        && cx.budget > 2
+        && args.len() >= 2
+        && args.len() <= object::arr::MAX_LENGTH as usize
+        && is_int32(args[0])
+        && is_int32(args[1])
+    {
+        let h = handler(p);
+        if h != NULL {
+            let hc = object::cell(h);
+            // SAFETY: `h` is a live JS object cell.
+            let h_id = unsafe { hc.header() }.shape_id().get();
+            let tgt = target(p);
+            let cache = rt.shape_cache.traps();
+            let e = cache.apply_slot(h_id, tgt);
+            if e.handler_shape.get() == h_id
+                && e.target_fn.get() == tgt
+                && direct_stack_fits(cx, e.total_slots.get())
+            {
+                let trap_val = read_place(hc, e.trap_place.get());
+                if trap_val == e.trap_fn.get() {
+                    let apply_fi = object::function_info(trap_val);
+                    let target_fi = object::function_info(tgt);
+                    if !apply_fi.slot.is_debug_copy()
+                        && !target_fi.slot.is_debug_copy()
+                        && !(crate::profile::records_now(apply_fi)
+                            && crate::profile::call_window_after_unit(cx.budget - 1))
+                        && let Some(res) = eval_direct_int32_binop(
+                            e.op.get(),
+                            int32_of(args[0]),
+                            int32_of(args[1]),
+                            target_fi.records.get() != 0,
+                        )
+                    {
+                        cx.budget -= 2;
+                        #[cfg(test)]
+                        DIRECT_APPLIES.with(|n| n.set(n.get() + 1));
+                        return Ok(int32_bits(res));
+                    }
+                }
+            }
+        }
+    }
     let t = trap(cx, p, TrapName::Apply)?;
     // 7. If trap is undefined, return ? Call(target, thisArgument, argumentsList).
     if t.none() {
-        return call::call_function(cx, t.target, this, args);
+        return match args {
+            [] => crate::abi::call_with_args(cx, t.target, this, []),
+            &[a] => crate::abi::call_with_args(cx, t.target, this, [a]),
+            &[a, b] => crate::abi::call_with_args(cx, t.target, this, [a, b]),
+            &[a, b, c] => crate::abi::call_with_args(cx, t.target, this, [a, b, c]),
+            &[a, b, c, d] => crate::abi::call_with_args(cx, t.target, this, [a, b, c, d]),
+            _ => call::call_function(cx, t.target, this, args),
+        };
+    }
+    // PROXY-DIRECT `apply(t, _, args) { return t(args[0], args[1]); }` over a pure int32 leaf.
+    let rt = cx.rt();
+    if call::human_fast_paths(rt)
+        && cx.budget > 2
+        && args.len() >= 2
+        && args.len() <= object::arr::MAX_LENGTH as usize
+        && is_int32(args[0])
+        && is_int32(args[1])
+        && let Some(apply_fi) = direct_bytecode_info(t.trap)
+        && is_direct_apply2(apply_fi)
+        && !(crate::profile::records_now(apply_fi)
+            && crate::profile::call_window_after_unit(cx.budget - 1))
+        && let Some(target_fi) = direct_bytecode_info(t.target)
+        && let Some(op) = direct_int32_binop(target_fi)
+        && let Some(res) = eval_direct_int32_binop(
+            op,
+            int32_of(args[0]),
+            int32_of(args[1]),
+            target_fi.records.get() != 0,
+        )
+    {
+        let total_slots = frame_slots(apply_fi, 3) + frame_slots(target_fi, 2);
+        if direct_stack_fits(cx, total_slots) {
+            if let Some((h_id, tp, _)) = cached_trap_place(rt, t.handler, TrapName::Apply)
+                && tp != NO_TRAP
+            {
+                let cache = rt.shape_cache.traps();
+                let e = cache.apply_slot(h_id, t.target);
+                e.handler_shape.set(h_id);
+                e.trap_place.set(tp);
+                e.trap_fn.set(t.trap);
+                e.target_fn.set(t.target);
+                e.total_slots.set(total_slots);
+                e.op.set(op);
+                cache.used.set(true);
+            }
+            cx.budget -= 2;
+            #[cfg(test)]
+            DIRECT_APPLIES.with(|n| n.set(n.get() + 1));
+            return Ok(int32_bits(res));
+        }
     }
     // 8. Let argArray be CreateArrayFromList(argumentsList).
     let arg_array = array_from_list(cx, args)?;

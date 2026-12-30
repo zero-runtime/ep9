@@ -31,16 +31,183 @@
 //! One interrupt budget unit per own key, as the spec loops. (The leaf forms take short lists only, and
 //! none if the units would need a poll.) With the human fast paths off no guard holds.
 
-use ep9_value::JsResult;
+use ep9_heap::gc_state;
+use ep9_value::{JsResult, ShapeId, Word0};
 
 use super::dense::{copy_of, new_array_of, pair_of};
 use super::ready::{self, MOST_ASSIGNED};
 use super::{Cx, JsArray, JsKey, JsObject, Local};
-use crate::frame::{HOLE, NULL, UNDEFINED};
+use crate::frame::{HOLE, NULL, UNDEFINED, int32_bits};
 use crate::key::{self, Probe};
 use crate::object::{attr, elems, obj};
 use crate::runtime::Runtime;
 use crate::{call, elements, interp, kinds, object, property, props, shape, shape_cache, symbol};
+
+/// Bytes of an ARRAY cell with no in-object fields.
+const ARRAY_SIZE: usize = obj::FIXED + 8 * object::arr::FIXED;
+/// Word0 of a new ELEMENTS cell.
+const ELEMS_WORD0: u64 = Word0::pack(ShapeId::new(0), gc_state::WHITE, kinds::ELEMENTS.get(), 0);
+/// Most elements for single-bump TLAB array creation (`keys`, `names`, `values`).
+const MAX_TLAB_LEN: usize = 256;
+/// Most pairs for single-bump TLAB `Object.entries` creation.
+const MAX_TLAB_PAIRS: usize = 100;
+const _: () = assert!(elems::DATA + 8 * MAX_TLAB_LEN + ARRAY_SIZE <= 1 << 13);
+const _: () = assert!(
+    elems::DATA
+        + 8 * MAX_TLAB_PAIRS
+        + MAX_TLAB_PAIRS * (elems::DATA + 16 + ARRAY_SIZE)
+        + ARRAY_SIZE
+        <= 1 << 13
+);
+
+/// Word0 of a new ARRAY cell of the live shape `shape` (0 in-object fields).
+#[inline(always)]
+fn array_word0(rt: &Runtime, shape: u64) -> u64 {
+    Word0::pack(
+        rt.heap.shape_id_of(object::cell(shape)),
+        gc_state::WHITE,
+        kinds::ARRAY.get(),
+        0,
+    )
+}
+
+/// An empty Array of the current realm from the TLAB, or `None` when the TLAB has no room.
+#[inline(always)]
+fn tlab_empty_array(rt: &Runtime) -> Option<u64> {
+    let shape = ready::of(rt).array_shape(rt, elements::kind::PACKED_INT32);
+    // SAFETY: `ARRAY_SIZE` is the exact size of a 0-field ARRAY cell and `shape` is live.
+    let a = unsafe { rt.heap.alloc_in_tlab(ARRAY_SIZE, array_word0(rt, shape)) }?;
+    object::init(a, object::arr::LENGTH, int32_bits(0));
+    Some(a.to_value().to_bits())
+}
+
+/// Copies a kept key Array `kept` (whose non-empty elements kind is known to be `PACKED_ELEMENTS`,
+/// e.g. from `Ready::keys`, `Ready::plain_keys`, or `Ready::index_list`) into a new Array of the
+/// current realm in one TLAB bump, skipping `elements::kind_of(kept)` + `storage()` dispatch.
+#[inline(always)]
+fn tlab_copy_packed_keys(rt: &Runtime, kept: u64) -> Option<u64> {
+    let len = object::array_len(kept) as usize;
+    if len == 0 {
+        return tlab_empty_array(rt);
+    }
+    if len > MAX_TLAB_LEN {
+        return None;
+    }
+    debug_assert_eq!(elements::kind_of(kept), elements::kind::PACKED_ELEMENTS);
+    let shape = ready::of(rt).array_shape(rt, elements::kind::PACKED_ELEMENTS);
+    let src_e = object::rd(object::cell(kept), obj::ELEMENTS);
+    if src_e == UNDEFINED {
+        return None;
+    }
+    let e_size = elems::DATA + 8 * len;
+    // SAFETY: `e_size + ARRAY_SIZE <= 1 << 13`; no other allocation happens while `room` is live.
+    let mut room = unsafe { rt.heap.room_in_tlab(e_size + ARRAY_SIZE) }?;
+    // SAFETY: `e_size` is the exact size of an `ELEMENTS` cell of capacity `len`, written below.
+    let e = unsafe { room.cell(e_size, ELEMS_WORD0) };
+    object::init(e, elems::CAPACITY, int32_bits(len as i32));
+    let src_c = object::cell(src_e);
+    if len <= 8 {
+        for i in 0..len {
+            object::init(
+                e,
+                elems::DATA + 8 * i,
+                object::rd(src_c, elems::DATA + 8 * i),
+            );
+        }
+    } else {
+        // SAFETY: `src_c` is a live `ELEMENTS` cell with at least `len` elements; `e` is newly bumped.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                src_c.field::<u64>(elems::DATA),
+                e.field::<u64>(elems::DATA),
+                len,
+            );
+        }
+    }
+    // SAFETY: `ARRAY_SIZE` is the exact size of a 0-field `ARRAY` cell with live `shape`.
+    let a = unsafe { room.cell(ARRAY_SIZE, array_word0(rt, shape)) };
+    object::init(a, object::arr::LENGTH, int32_bits(len as i32));
+    object::init(a, obj::ELEMENTS, e.to_value().to_bits());
+    Some(a.to_value().to_bits())
+}
+
+/// Copies the kept key Array `kept` into a new Array of the current realm, via TLAB when possible.
+#[inline(always)]
+fn copy_keys(rt: &Runtime, kept: u64) -> u64 {
+    tlab_copy_packed_keys(rt, kept).unwrap_or_else(|| copy_of(rt, kept))
+}
+
+/// Allocates a packed Values-backed Array of `n` elements produced by `value(i)` in one TLAB bump.
+#[inline(always)]
+fn tlab_values(rt: &Runtime, need: u8, n: usize, value: impl Fn(usize) -> u64) -> Option<u64> {
+    if n == 0 {
+        return tlab_empty_array(rt);
+    }
+    if n > MAX_TLAB_LEN || elements::storage(need) != Some(elements::Storage::Values) {
+        return None;
+    }
+    // Look up the current realm's array shape before acquiring `TlabRoom` (may GC on first use).
+    let shape = ready::of(rt).array_shape(rt, need);
+    let e_size = elems::DATA + 8 * n;
+    // SAFETY: `e_size + ARRAY_SIZE <= 1 << 13`; `value` reads fields only and never allocates.
+    let mut room = unsafe { rt.heap.room_in_tlab(e_size + ARRAY_SIZE) }?;
+    // SAFETY: exact size of an `ELEMENTS` cell of capacity `n`.
+    let e = unsafe { room.cell(e_size, ELEMS_WORD0) };
+    object::init(e, elems::CAPACITY, int32_bits(n as i32));
+    for i in 0..n {
+        object::init(e, elems::DATA + 8 * i, value(i));
+    }
+    // SAFETY: exact size of a 0-field `ARRAY` cell with live `shape`.
+    let a = unsafe { room.cell(ARRAY_SIZE, array_word0(rt, shape)) };
+    object::init(a, object::arr::LENGTH, int32_bits(n as i32));
+    object::init(a, obj::ELEMENTS, e.to_value().to_bits());
+    Some(a.to_value().to_bits())
+}
+
+/// Allocates `[[key(0), value(0)], ...]` (`n` entries, each `PACKED_ELEMENTS` with a string key)
+/// in one TLAB bump, avoiding 2n+2 separate allocations and barriers.
+#[inline(always)]
+fn tlab_pairs(
+    rt: &Runtime,
+    n: usize,
+    key: impl Fn(usize) -> u64,
+    value: impl Fn(usize) -> u64,
+) -> Option<u64> {
+    if n == 0 {
+        return tlab_empty_array(rt);
+    }
+    if n > MAX_TLAB_PAIRS {
+        return None;
+    }
+    // Look up the current realm's array shape before acquiring `TlabRoom` (may GC on first use).
+    let shape = ready::of(rt).array_shape(rt, elements::kind::PACKED_ELEMENTS);
+    let outer_e_size = elems::DATA + 8 * n;
+    const PAIR_E_SIZE: usize = elems::DATA + 16;
+    let total = outer_e_size + n * (PAIR_E_SIZE + ARRAY_SIZE) + ARRAY_SIZE;
+    // SAFETY: `total <= 1 << 13`; `key` and `value` only read existing cells and never allocate.
+    let mut room = unsafe { rt.heap.room_in_tlab(total) }?;
+    let arr_w0 = array_word0(rt, shape);
+    // SAFETY: exact size of outer `ELEMENTS` cell of capacity `n`.
+    let outer_e = unsafe { room.cell(outer_e_size, ELEMS_WORD0) };
+    object::init(outer_e, elems::CAPACITY, int32_bits(n as i32));
+    for i in 0..n {
+        // SAFETY: exact size of a 2-element `ELEMENTS` cell.
+        let pe = unsafe { room.cell(PAIR_E_SIZE, ELEMS_WORD0) };
+        object::init(pe, elems::CAPACITY, int32_bits(2));
+        object::init(pe, elems::DATA, key(i));
+        object::init(pe, elems::DATA + 8, value(i));
+        // SAFETY: exact size of a 0-field `ARRAY` cell with live `shape`.
+        let pa = unsafe { room.cell(ARRAY_SIZE, arr_w0) };
+        object::init(pa, object::arr::LENGTH, int32_bits(2));
+        object::init(pa, obj::ELEMENTS, pe.to_value().to_bits());
+        object::init(outer_e, elems::DATA + 8 * i, pa.to_value().to_bits());
+    }
+    // SAFETY: exact size of outer 0-field `ARRAY` cell.
+    let outer_a = unsafe { room.cell(ARRAY_SIZE, arr_w0) };
+    object::init(outer_a, object::arr::LENGTH, int32_bits(n as i32));
+    object::init(outer_a, obj::ELEMENTS, outer_e.to_value().to_bits());
+    Some(outer_a.to_value().to_bits())
+}
 
 /// The kind of EnumerableOwnProperties (§7.3.23): what each own enumerable string key gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,8 +302,8 @@ fn list(rt: &Runtime, o: u64, (from, n): (Keys, usize), kind: Part) -> Option<u6
     {
         return Some(match kind {
             // (each key is an enumerable one with a text)
-            Part::Names => copy_of(rt, keys),
-            Part::Symbols => object::new_array(rt, 0),
+            Part::Names => copy_keys(rt, keys),
+            Part::Symbols => tlab_empty_array(rt).unwrap_or_else(|| object::new_array(rt, 0)),
             _ => return list_of_fields(rt, o, s, keys, kind),
         });
     }
@@ -151,7 +318,7 @@ fn list(rt: &Runtime, o: u64, (from, n): (Keys, usize), kind: Part) -> Option<u6
 fn keys_of_shape(rt: &Runtime, s: u64, n: usize) -> u64 {
     let ready = ready::of(rt);
     if let Some(kept) = ready.keys(s) {
-        return copy_of(rt, kept);
+        return copy_keys(rt, kept);
     }
     let listed = |i: usize| {
         let (k, d) = shape::entry_at(s, i);
@@ -167,7 +334,7 @@ fn keys_of_shape(rt: &Runtime, s: u64, n: usize) -> u64 {
     let a = new_array_of(rt, need, count, (0..n).filter_map(listed));
     if ready.keep_keys(s, a) {
         // (`a` is kept: the caller gets another one)
-        return copy_of(rt, a);
+        return copy_keys(rt, a);
     }
     a
 }
@@ -237,6 +404,126 @@ fn plain_keys(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
     ready.plain_keys(s)
 }
 
+/// Allocates a packed Values-backed Array of `n` in-object fields of `src_obj` (`obj::FIXED + 8 * i`)
+/// in one TLAB bump, avoiding closure/branch overhead on the hot plain-object path.
+#[inline(always)]
+fn tlab_values_in_object(
+    rt: &Runtime,
+    need: u8,
+    src_obj: ep9_heap::CellPtr,
+    n: usize,
+) -> Option<u64> {
+    if n == 0 {
+        return tlab_empty_array(rt);
+    }
+    if n > MAX_TLAB_LEN || elements::storage(need) != Some(elements::Storage::Values) {
+        return None;
+    }
+    let shape = ready::of(rt).array_shape(rt, need);
+    let e_size = elems::DATA + 8 * n;
+    // SAFETY: `e_size + ARRAY_SIZE <= 1 << 13`; no allocation happens while `room` is live.
+    let mut room = unsafe { rt.heap.room_in_tlab(e_size + ARRAY_SIZE) }?;
+    // SAFETY: exact size of an `ELEMENTS` cell of capacity `n`.
+    let e = unsafe { room.cell(e_size, ELEMS_WORD0) };
+    object::init(e, elems::CAPACITY, int32_bits(n as i32));
+    for i in 0..n {
+        object::init(
+            e,
+            elems::DATA + 8 * i,
+            object::rd(src_obj, obj::FIXED + 8 * i),
+        );
+    }
+    // SAFETY: exact size of a 0-field `ARRAY` cell with live `shape`.
+    let a = unsafe { room.cell(ARRAY_SIZE, array_word0(rt, shape)) };
+    object::init(a, object::arr::LENGTH, int32_bits(n as i32));
+    object::init(a, obj::ELEMENTS, e.to_value().to_bits());
+    Some(a.to_value().to_bits())
+}
+
+/// Allocates `[[key_cell[i], src_obj.field[i]], ...]` (`n` entries, all fields in-object of a
+/// plain `OBJECT`) in one TLAB bump with zero per-field branches.
+#[inline(always)]
+fn tlab_pairs_in_object(
+    rt: &Runtime,
+    src_obj: ep9_heap::CellPtr,
+    key_cell: ep9_heap::CellPtr,
+    n: usize,
+) -> Option<u64> {
+    if n == 0 {
+        return tlab_empty_array(rt);
+    }
+    if n > MAX_TLAB_PAIRS {
+        return None;
+    }
+    let shape = ready::of(rt).array_shape(rt, elements::kind::PACKED_ELEMENTS);
+    let outer_e_size = elems::DATA + 8 * n;
+    const PAIR_E_SIZE: usize = elems::DATA + 16;
+    let total = outer_e_size + n * (PAIR_E_SIZE + ARRAY_SIZE) + ARRAY_SIZE;
+    // SAFETY: `total <= 1 << 13`; no allocation happens while `room` is live.
+    let mut room = unsafe { rt.heap.room_in_tlab(total) }?;
+    let arr_w0 = array_word0(rt, shape);
+    // SAFETY: exact size of outer `ELEMENTS` cell of capacity `n`.
+    let outer_e = unsafe { room.cell(outer_e_size, ELEMS_WORD0) };
+    object::init(outer_e, elems::CAPACITY, int32_bits(n as i32));
+    for i in 0..n {
+        // SAFETY: exact size of a 2-element `ELEMENTS` cell.
+        let pe = unsafe { room.cell(PAIR_E_SIZE, ELEMS_WORD0) };
+        object::init(pe, elems::CAPACITY, int32_bits(2));
+        object::init(pe, elems::DATA, object::rd(key_cell, elems::DATA + 8 * i));
+        object::init(pe, elems::DATA + 8, object::rd(src_obj, obj::FIXED + 8 * i));
+        // SAFETY: exact size of a 0-field `ARRAY` cell with live `shape`.
+        let pa = unsafe { room.cell(ARRAY_SIZE, arr_w0) };
+        object::init(pa, object::arr::LENGTH, int32_bits(2));
+        object::init(pa, obj::ELEMENTS, pe.to_value().to_bits());
+        object::init(outer_e, elems::DATA + 8 * i, pa.to_value().to_bits());
+    }
+    // SAFETY: exact size of outer 0-field `ARRAY` cell.
+    let outer_a = unsafe { room.cell(ARRAY_SIZE, arr_w0) };
+    object::init(outer_a, object::arr::LENGTH, int32_bits(n as i32));
+    object::init(outer_a, obj::ELEMENTS, outer_e.to_value().to_bits());
+    Some(outer_a.to_value().to_bits())
+}
+
+/// Allocates `[[key_cell[i], vals[i]], ...]` in one TLAB bump from pre-loaded values (no second
+/// read of the source object).
+#[inline(always)]
+fn tlab_pairs_slice(rt: &Runtime, key_cell: ep9_heap::CellPtr, vals: &[u64]) -> Option<u64> {
+    let n = vals.len();
+    if n == 0 {
+        return tlab_empty_array(rt);
+    }
+    if n > MAX_TLAB_PAIRS {
+        return None;
+    }
+    let shape = ready::of(rt).array_shape(rt, elements::kind::PACKED_ELEMENTS);
+    let outer_e_size = elems::DATA + 8 * n;
+    const PAIR_E_SIZE: usize = elems::DATA + 16;
+    let total = outer_e_size + n * (PAIR_E_SIZE + ARRAY_SIZE) + ARRAY_SIZE;
+    // SAFETY: `total <= 1 << 13`; no allocation happens while `room` is live.
+    let mut room = unsafe { rt.heap.room_in_tlab(total) }?;
+    let arr_w0 = array_word0(rt, shape);
+    // SAFETY: exact size of outer `ELEMENTS` cell of capacity `n`.
+    let outer_e = unsafe { room.cell(outer_e_size, ELEMS_WORD0) };
+    object::init(outer_e, elems::CAPACITY, int32_bits(n as i32));
+    for (i, &v) in vals.iter().enumerate() {
+        // SAFETY: exact size of a 2-element `ELEMENTS` cell.
+        let pe = unsafe { room.cell(PAIR_E_SIZE, ELEMS_WORD0) };
+        object::init(pe, elems::CAPACITY, int32_bits(2));
+        object::init(pe, elems::DATA, object::rd(key_cell, elems::DATA + 8 * i));
+        object::init(pe, elems::DATA + 8, v);
+        // SAFETY: exact size of a 0-field `ARRAY` cell with live `shape`.
+        let pa = unsafe { room.cell(ARRAY_SIZE, arr_w0) };
+        object::init(pa, object::arr::LENGTH, int32_bits(2));
+        object::init(pa, obj::ELEMENTS, pe.to_value().to_bits());
+        object::init(outer_e, elems::DATA + 8 * i, pa.to_value().to_bits());
+    }
+    // SAFETY: exact size of outer 0-field `ARRAY` cell.
+    let outer_a = unsafe { room.cell(ARRAY_SIZE, arr_w0) };
+    object::init(outer_a, object::arr::LENGTH, int32_bits(n as i32));
+    object::init(outer_a, obj::ELEMENTS, outer_e.to_value().to_bits());
+    Some(outer_a.to_value().to_bits())
+}
+
 /// The values (or the entries) of `o` with the shape `s` whose [`Ready::plain_keys`] are `keys`; `None` if a
 /// value is a lazy one. GC point: `o`, `s` and `keys` live in Rust locals (CSS).
 ///
@@ -244,21 +531,95 @@ fn plain_keys(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
 fn list_of_fields(rt: &Runtime, o: u64, s: u64, keys: u64, kind: Part) -> Option<u64> {
     let n = shape::count(s);
     if n == 0 {
-        return Some(object::new_array(rt, 0));
+        return Some(tlab_empty_array(rt).unwrap_or_else(|| object::new_array(rt, 0)));
     }
     let c = object::cell(o);
-    let (inside, at) = match shape::field_layout(s) {
-        (cap, _) if cap > 0 => (cap.min(n), props::field_place(s, 0).1),
-        _ => (0, 0),
-    };
-    let (slots, sl_at) = if n > inside {
-        (
-            object::cell(object::rd(c, obj::SLOTS)),
-            props::field_place(s, inside).1,
-        )
-    } else {
-        (c, 0)
-    };
+    let cap = usize::from(shape::capacity(s));
+    if n <= cap {
+        debug_assert_eq!(props::field_place(s, 0), (false, obj::FIXED));
+        if kind == Part::Entries {
+            debug_assert!(
+                object::array_len(keys) as usize == n
+                    && elements::kind_of(keys) == elements::kind::PACKED_ELEMENTS
+            );
+            let key_cell = object::cell(object::rd(object::cell(keys), obj::ELEMENTS));
+            if n <= 4 {
+                let mut vals = [UNDEFINED; 4];
+                for (i, dst) in vals[..n].iter_mut().enumerate() {
+                    let v = object::rd(c, obj::FIXED + 8 * i);
+                    if v == HOLE {
+                        return None;
+                    }
+                    *dst = v;
+                }
+                if let Some(r) = tlab_pairs_slice(rt, key_cell, &vals[..n]) {
+                    return Some(r);
+                }
+                let r = pairs(
+                    rt,
+                    n as u32,
+                    (0..n).map(|i| (object::rd(key_cell, elems::DATA + 8 * i), vals[i])),
+                );
+                core::hint::black_box((o, keys));
+                return Some(r);
+            }
+            for i in 0..n {
+                if object::rd(c, obj::FIXED + 8 * i) == HOLE {
+                    return None;
+                }
+            }
+            if let Some(r) = tlab_pairs_in_object(rt, c, key_cell, n) {
+                return Some(r);
+            }
+            let r = pairs(
+                rt,
+                n as u32,
+                (0..n).map(|i| {
+                    (
+                        object::rd(key_cell, elems::DATA + 8 * i),
+                        object::rd(c, obj::FIXED + 8 * i),
+                    )
+                }),
+            );
+            core::hint::black_box((o, keys));
+            return Some(r);
+        }
+        const TAG: u64 = ep9_value::encoding::NUMBER_TAG;
+        let (mut all, mut other, mut lazy) = (TAG, false, false);
+        for i in 0..n {
+            let v = object::rd(c, obj::FIXED + 8 * i);
+            all &= v;
+            other |= v & TAG == 0;
+            lazy |= v == HOLE;
+        }
+        if lazy {
+            return None;
+        }
+        let need = if all == TAG {
+            elements::kind::PACKED_INT32
+        } else if other {
+            elements::kind::PACKED_ELEMENTS
+        } else {
+            elements::kind::PACKED_DOUBLE
+        };
+        if let Some(r) = tlab_values_in_object(rt, need, c, n) {
+            return Some(r);
+        }
+        let r = array_of(
+            rt,
+            need,
+            n as u32,
+            (0..n).map(|i| object::rd(c, obj::FIXED + 8 * i)),
+        );
+        core::hint::black_box(o);
+        return Some(r);
+    }
+    let inside = cap;
+    let at = if inside > 0 { obj::FIXED } else { 0 };
+    let (slots, sl_at) = (
+        object::cell(object::rd(c, obj::SLOTS)),
+        props::field_place(s, inside).1,
+    );
     let field = |i: usize| {
         if i < inside {
             object::rd(c, at + 8 * i)
@@ -276,6 +637,10 @@ fn list_of_fields(rt: &Runtime, o: u64, s: u64, keys: u64, kind: Part) -> Option
         );
         let key_cell = object::cell(object::rd(object::cell(keys), obj::ELEMENTS));
         let key = |i: usize| object::rd(key_cell, elems::DATA + 8 * i);
+        // One TLAB bump for the outer array and all `[key, value]` pairs when they fit.
+        if let Some(r) = tlab_pairs(rt, n, key, field) {
+            return Some(r);
+        }
         // GC points inside `pairs`: `o`, `s` and `keys` stay rooted in this frame (CSS); the heap is non-moving.
         let r = pairs(rt, n as u32, (0..n).map(|i| (key(i), field(i))));
         core::hint::black_box((o, keys));
@@ -301,6 +666,9 @@ fn list_of_fields(rt: &Runtime, o: u64, s: u64, keys: u64, kind: Part) -> Option
     } else {
         elements::kind::PACKED_DOUBLE
     };
+    if let Some(r) = tlab_values(rt, need, n, field) {
+        return Some(r);
+    }
     let r = array_of(rt, need, n as u32, (0..n).map(field));
     core::hint::black_box(o);
     Some(r)
@@ -353,7 +721,7 @@ fn list_of_array(rt: &Runtime, o: u64, n: u32, kind: Part) -> u64 {
             if count == n
                 && let Some(kept) = ready::of(rt).index_list(rt, n)
             {
-                return copy_of(rt, kept);
+                return copy_keys(rt, kept);
             }
             let a = object::new_array(rt, count as usize);
             for (at, (i, _)) in (0..count).zip(there()) {
@@ -377,44 +745,161 @@ const SHORT: usize = 64;
 /// [`Cx::own_enumerable`] for the leaf forms: `None` also for a long list, and if a poll is due. GC point.
 #[inline(always)]
 pub(crate) fn short_list(cx: &mut interp::Cx, o: u64, kind: Part) -> Option<u64> {
-    let from = source(cx.rt(), o, kind).filter(|&(_, n)| n <= SHORT && cx.budget > n as i64)?;
-    let r = list(cx.rt(), o, from, kind)?;
+    let rt = cx.rt();
+    if call::human_fast_paths(rt)
+        && kinds::cell_kind(o) == kinds::OBJECT.get()
+        && !object::may_have_elements(o)
+    {
+        let s = shape::shape_of(o);
+        if !shape::is_dictionary(s) {
+            let n = shape::count(s);
+            if n > SHORT || cx.budget <= n as i64 {
+                return None;
+            }
+            let ready = ready::of(rt);
+            let r = match kind {
+                Part::Keys => match ready.keys(s) {
+                    Some(kept) => copy_keys(rt, kept),
+                    None => keys_of_shape(rt, s, n),
+                },
+                Part::Names => match ready.plain_keys(s) {
+                    Some(kept) => copy_keys(rt, kept),
+                    None => list(rt, o, (Keys::Shape(s), n), Part::Names)?,
+                },
+                Part::Symbols => match ready.plain_keys(s) {
+                    Some(_) => tlab_empty_array(rt).unwrap_or_else(|| object::new_array(rt, 0)),
+                    None => list(rt, o, (Keys::Shape(s), n), Part::Symbols)?,
+                },
+                Part::Values | Part::Entries => match ready.plain_keys(s) {
+                    Some(keys) => list_of_fields(rt, o, s, keys, kind)?,
+                    None => list(rt, o, (Keys::Shape(s), n), kind)?,
+                },
+            };
+            cx.budget -= n as i64;
+            return Some(r);
+        }
+    }
+    let from = source(rt, o, kind).filter(|&(_, n)| n <= SHORT && cx.budget > n as i64)?;
+    let r = list(rt, o, from, kind)?;
     cx.budget -= from.1 as i64;
     Some(r)
 }
 
-/// [`assign_kept`] with its interrupt units, one per key; true also for a plain source with no key. False also
+/// [`assign_from_kept`] with its interrupt units, one per key; true also for a plain source with no key. False also
 /// if a poll is due.
 #[inline(always)]
 pub(crate) fn assign_short(cx: &mut interp::Cx, to: u64, from: u64) -> bool {
-    let n = shape::count(shape::shape_of(from)) as i64;
-    if n == 0 {
-        // No key, so no step: no pair with this shape is ever kept.
-        return plain_shape(cx.rt(), from).is_some();
-    }
-    let done = cx.budget > n && assign_kept(cx.rt(), to, from);
-    if done {
-        cx.budget -= n;
-    }
-    done
-}
-
-/// Object.assign(`to`, `from`) for a kept pair of shapes (the module docs), with no JS run. False: nothing is
-/// done. GC point (the SLOTS cell of `to`): `to` and `from` live in Rust locals (CSS).
-#[inline(always)]
-pub(crate) fn assign_kept(rt: &Runtime, to: u64, from: u64) -> bool {
-    let object = kinds::OBJECT.get();
-    if kinds::cell_kind(to) != object || kinds::cell_kind(from) != object {
+    let rt = cx.rt();
+    if !call::human_fast_paths(rt) {
         return false;
     }
-    let (s, t) = (shape::shape_of(from), shape::shape_of(to));
-    match ready::of(rt).assigns(rt, s, t) {
-        Some((end, places)) => assign_places(rt, (to, t), (from, s), end, places),
-        None => false,
+    let object = kinds::OBJECT.get();
+    if kinds::cell_kind(from) != object {
+        return false;
     }
+    let s = shape::shape_of(from);
+    if kinds::cell_kind(to) == object {
+        let t = shape::shape_of(to);
+        if let Some((end, places)) = ready::of(rt).assigns(rt, s, t) {
+            // A hit in `ready.assigns` already guarantees `!is_dictionary(s)`, `1 <= n <= MOST_ASSIGNED`,
+            // and `!is_prototype_object(to)` (`remember` requires `UNIQUE == 0` on `t`).
+            debug_assert!(!shape::is_dictionary(s) && !shape::is_prototype_object(to));
+            let n = shape::count(s);
+            if cx.budget <= n as i64 || !assign_from_kept(rt, (to, t), (from, s), n, end, places) {
+                return false;
+            }
+            cx.budget -= n as i64;
+            return true;
+        }
+    }
+    // No key, so no step: no pair with this shape is ever kept.
+    !shape::is_dictionary(s) && shape::count(s) == 0 && !object::may_have_elements(from)
 }
 
-/// [`assign_kept`] from `from` with the shape `s` to `to` with the shape `t`, for the kept `end` and `places`.
+/// Fast path for [`assign_short`]: when `to` is empty (`have == 0`) and all fields of both `from`
+/// and `end` live in-object, there is no GC point and `to != from` (`n > 0`), so fields copy
+/// directly without a stack buffer. Otherwise delegates to [`assign_places`].
+#[inline(always)]
+fn assign_from_kept(
+    rt: &Runtime,
+    (to, t): (u64, u64),
+    (from, s): (u64, u64),
+    n: usize,
+    end: u64,
+    places: [u8; MOST_ASSIGNED],
+) -> bool {
+    if object::may_have_elements(from) {
+        return false;
+    }
+    let have = shape::count(t);
+    if have == 0
+        && n <= usize::from(shape::capacity(s))
+        && shape::count(end) <= usize::from(shape::capacity(end))
+    {
+        debug_assert_ne!(to, from);
+        let fc = object::cell(from);
+        let tc = object::cell(to);
+        if s == end {
+            if n <= 4 {
+                const TAG: u64 = ep9_value::encoding::NUMBER_TAG;
+                let mut vals = [UNDEFINED; 4];
+                let mut all_i32 = TAG;
+                for (i, dst) in vals[..n].iter_mut().enumerate() {
+                    let v = object::rd(fc, obj::FIXED + 8 * i);
+                    all_i32 &= v;
+                    *dst = v;
+                }
+                if all_i32 == TAG {
+                    // Every value is an int32: neither HOLE nor a heap cell (E1: no write barrier).
+                    for (i, &v) in vals[..n].iter().enumerate() {
+                        debug_assert_eq!(usize::from(places[i]), i);
+                        debug_assert!(crate::field_rep::fits(shape::details_at(end, i).rep(), v));
+                        object::init(tc, obj::FIXED + 8 * i, v);
+                    }
+                } else {
+                    if vals[..n].contains(&HOLE) {
+                        return false;
+                    }
+                    for (i, &v) in vals[..n].iter().enumerate() {
+                        debug_assert_eq!(usize::from(places[i]), i);
+                        debug_assert!(crate::field_rep::fits(shape::details_at(end, i).rep(), v));
+                        object::wr(&rt.heap, tc, obj::FIXED + 8 * i, v);
+                    }
+                }
+            } else {
+                for i in 0..n {
+                    if object::rd(fc, obj::FIXED + 8 * i) == HOLE {
+                        return false;
+                    }
+                }
+                for (i, &p) in places[..n].iter().enumerate() {
+                    let v = object::rd(fc, obj::FIXED + 8 * i);
+                    debug_assert_eq!(usize::from(p), i);
+                    debug_assert!(crate::field_rep::fits(shape::details_at(end, i).rep(), v));
+                    object::wr(&rt.heap, tc, obj::FIXED + 8 * i, v);
+                }
+            }
+        } else {
+            for i in 0..n {
+                if object::rd(fc, obj::FIXED + 8 * i) == HOLE {
+                    return false;
+                }
+            }
+            for (i, &f) in places[..n].iter().enumerate() {
+                let f = usize::from(f);
+                let v = object::rd(fc, obj::FIXED + 8 * i);
+                debug_assert_eq!(props::field_place(end, f), (false, obj::FIXED + 8 * f));
+                crate::field_rep::on_init_store(rt, end, f, v);
+                object::wr(&rt.heap, tc, obj::FIXED + 8 * f, v);
+            }
+        }
+        shape::install(rt, to, end);
+        return true;
+    }
+    assign_places(rt, (to, t), (from, s), end, places)
+}
+
+/// [`assign_from_kept`] fallback from `from` with the shape `s` to `to` with the shape `t`, for the kept `end` and `places`.
 #[inline(never)]
 fn assign_places(
     rt: &Runtime,
@@ -423,9 +908,6 @@ fn assign_places(
     end: u64,
     places: [u8; MOST_ASSIGNED],
 ) -> bool {
-    if object::may_have_elements(from) || shape::is_prototype_object(to) {
-        return false;
-    }
     let (n, have) = (shape::count(s), shape::count(t));
     let mut values = [UNDEFINED; MOST_ASSIGNED];
     for (i, v) in values[..n].iter_mut().enumerate() {
@@ -698,7 +1180,29 @@ impl<'s> Cx<'s> {
         frozen: bool,
     ) -> JsResult<bool> {
         let o = o.into().bits();
-        if !call::human_fast_paths(self.rt()) || crate::exotic::is_hooked(kinds::cell_kind(o)) {
+        let rt = self.rt();
+        if !call::human_fast_paths(rt) {
+            return Ok(false);
+        }
+        let k = kinds::cell_kind(o);
+        if k == kinds::OBJECT.get() && !object::has_elements_cell(o) {
+            let s = shape::shape_of(o);
+            const PLAIN_EXT: i32 =
+                shape::flag::DICTIONARY | shape::flag::UNIQUE | shape::flag::EXTENSIBLE;
+            if shape::flags(s) & PLAIN_EXT == shape::flag::EXTENSIBLE {
+                let n = shape::count(s);
+                if self.cx.budget > n as i64 {
+                    self.cx.budget -= n as i64;
+                    if let Some(done) = props::refit::fast_lock_object(rt, o, s, n, frozen) {
+                        return Ok(done);
+                    }
+                    return Ok(props::refit::set_integrity_slow(rt, o, frozen));
+                }
+                self.own_units(n)?;
+                return Ok(props::refit::set_integrity(self.rt(), o, frozen));
+            }
+        }
+        if crate::exotic::is_hooked(k) {
             return Ok(false);
         }
         self.own_units(props::own_count(o))?;

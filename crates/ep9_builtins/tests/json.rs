@@ -713,7 +713,7 @@ fn stringify_reads_plain_objects_from_the_shape_and_others_by_the_spec_steps() {
             "a replacer function",
             r#"var seen = []; print(JSON.stringify({a: 1, b: {c: 2}}, function (k, v) { seen.push(k); return typeof v === 'number' ? v * 10 : v; }), seen.join('/'));"#,
             &["{\"a\":10,\"b\":{\"c\":20}} /a/b/c"],
-            0,
+            2,
         ),
         (
             "a replacer array",

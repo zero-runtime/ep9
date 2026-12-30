@@ -224,6 +224,59 @@ pub(crate) fn lock(rt: &Runtime, o: u64, less: i32) -> bool {
     true
 }
 
+/// The change code tag for `Change::Lock` (`shape/refit.rs::Change::code`).
+const LOCK_CODE_TAG: u32 = 4 << 28;
+
+/// Fast path of [`set_integrity`] for an extensible, non-dictionary, non-unique plain `OBJECT`
+/// with no elements cell whose locked shape is already settled in the refit cache.
+/// Returns `Some(true)` if locked, `Some(false)` if a field holds `HOLE` (lazy property: caller
+/// must fall back to spec steps), or `None` on cache miss / unsettled entry. Not a GC point.
+#[inline(always)]
+pub(crate) fn fast_lock_object(
+    rt: &Runtime,
+    o: u64,
+    s: u64,
+    n: usize,
+    frozen: bool,
+) -> Option<bool> {
+    debug_assert_eq!(kind::cell_kind(o), kind::OBJECT.get());
+    debug_assert!(!object::has_elements_cell(o));
+    debug_assert_eq!(
+        shape::flags(s) & (shape::flag::DICTIONARY | shape::flag::UNIQUE | shape::flag::EXTENSIBLE),
+        shape::flag::EXTENSIBLE
+    );
+    use object::attr::{CONFIGURABLE, WRITABLE};
+    let less = CONFIGURABLE | if frozen { WRITABLE } else { 0 };
+    let refits = rt.shape_cache.refits();
+    let known = refits.find(s, LOCK_CODE_TAG | less as u32)?;
+    if !known.settled {
+        return None;
+    }
+    let to = known.to?;
+    let c = cell(o);
+    let cap = usize::from(shape::capacity(s));
+    let inside = cap.min(n);
+    for i in 0..inside {
+        if rd(c, object::obj::FIXED + 8 * i) == crate::frame::HOLE {
+            return Some(false);
+        }
+    }
+    if n > cap {
+        let slots = cell(rd(c, object::obj::SLOTS));
+        for j in 0..(n - cap) {
+            if rd(slots, shape::slf::DATA + 8 * j) == crate::frame::HOLE {
+                return Some(false);
+            }
+        }
+    }
+    debug_assert_eq!(shape::count(to), n);
+    debug_assert!(!shape::is_extensible(to));
+    debug_assert!(!shape::is_prototype_object(o));
+    refits.pay(Purse::Objects, 0);
+    shape::install(rt, o, to);
+    Some(true)
+}
+
 /// SetIntegrityLevel(`o`, sealed or frozen) (§7.3.15) of an ordinary object in one step: not
 /// extensible, and no property is configurable (nor a data property writable, if `frozen`). A private
 /// name is no property key, so its entry stays as it is. False: nothing changed, and the caller takes
@@ -234,6 +287,22 @@ pub(crate) fn set_integrity(rt: &Runtime, o: u64, frozen: bool) -> bool {
     if (k != kind::OBJECT.get() && k != kind::FUNCTION.get()) || object::has_elements_cell(o) {
         return false;
     }
+    if k == kind::OBJECT.get() {
+        let s = shape::shape_of(o);
+        const PLAIN_EXT: i32 =
+            shape::flag::DICTIONARY | shape::flag::UNIQUE | shape::flag::EXTENSIBLE;
+        if shape::flags(s) & PLAIN_EXT == shape::flag::EXTENSIBLE
+            && let Some(done) = fast_lock_object(rt, o, s, shape::count(s), frozen)
+        {
+            return done;
+        }
+    }
+    set_integrity_slow(rt, o, frozen)
+}
+
+/// Slow path of [`set_integrity`] after [`fast_lock_object`] has already been checked or skipped.
+/// Caller guarantees `o` is a `kind::OBJECT` or `kind::FUNCTION` with no elements cell.
+pub(crate) fn set_integrity_slow(rt: &Runtime, o: u64, frozen: bool) -> bool {
     // `[[OwnPropertyKeys]]` lists a lazy `prototype`, and the level is for it too.
     if exotic::lazy_prototype_key(rt, o).is_some() {
         exotic::function_prototype(rt, o);
