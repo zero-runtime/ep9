@@ -246,7 +246,7 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
     ["rt", rtDebug, "run: true\n"],
     ["rt", "test --locked -p ep9_cli --test run -- --include-ignored", "test --locked -p ep9_cli --test run"],
     ["rt", "-p ep9_cli --no-default-features --test run -- --include-ignored", "-p ep9_cli --no-default-features --test run --no-run"],
-    ["rt", "run: cargo test --locked -p ep9_rt --release\n", "run: cargo test --locked -p ep9_rt --release --lib\n"],
+    ["rt", "run: cargo test --locked -p ep9_rt --release ${{ matrix.target.name == 'linux-arm64' && '-j 2' || '' }}\n", "run: cargo test --locked -p ep9_rt --release --lib ${{ matrix.target.name == 'linux-arm64' && '-j 2' || '' }}\n"],
     ["feature-matrix", "feature-matrix ${{ matrix.args }}\n", "feature-matrix ${{ matrix.args }} --step clippy\n"],
     ["snapshot", " && target/dev-opt/ep9 snapshot check\n", "\n"],
     ["snapshot", "          EP9_SNAPSHOT: check\n", "          EP9_SNAPSHOT: off\n"],

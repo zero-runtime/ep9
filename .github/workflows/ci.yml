@@ -2207,9 +2207,10 @@ jobs:
       - if: ${{ matrix.leg == 'jitless' }}
         env: { EP9_RT_BIN: target/debug/ep9rt }
         run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_cli --no-default-features --test run -- --include-ignored
-      # The release leg.
+      # The release leg. On linux-arm64, bound fat-LTO test linking to -j 2 (~7 GB peak RSS each;
+      # default -j 4 OOM-kills 15 GiB ubuntu-24.04-arm runners, row CI-RT-RELEASE-JOBS).
       - if: ${{ matrix.leg == 'release' }}
-        run: cargo test --locked -p ep9_rt --release
+        run: cargo test --locked -p ep9_rt --release ${{ matrix.target.name == 'linux-arm64' && '-j 2' || '' }}
       # The release `ep9 run` (fat LTO, panic = "abort": the form that ships) is tested only here.
       # It is one more fat-LTO link: read the leg time again on the first run (rule 25).
       # The build line makes ep9rt in the leg `release run`; in the leg release it finds it built.
