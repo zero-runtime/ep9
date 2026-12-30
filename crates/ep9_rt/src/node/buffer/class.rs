@@ -38,23 +38,27 @@
 //! | A view | is made directly when no step of the class FastBuffer can run code or throw; else `new FastBuffer(..)` runs |
 
 use ep9_vm::{
-    Args, Cx, HostDataForm, HostKey, HostTable, IntrinsicId, JsObject, JsResult, Local, PropAttrs,
-    WellKnownSymbol,
+    Args, Cx, HostDataForm, HostForm, HostKey, HostTable, IntrinsicId, JsObject, JsResult, JsStr,
+    Local, PropAttrs, ReadSite, WellKnownSymbol,
 };
 
 use super::check::{self, old_kind};
 use super::codec::{self, Enc};
 use super::methods::{self, fill_all, order};
 use super::{
-    ALLOC_FN, CONSTANTS, COUNT, CTOR, FAST, FILL, FIRST_POOL, HAS_INSTANCE, INSTANCE_KEY, KEEPER,
-    LENGTH, MAX_LENGTH, MAX_STRING, MEMORY, OFFSET, POOL_AT, PROTO, PROTOTYPE, RECORD, SAME_VALUE,
-    SET, SHOWN, SLOTS, SLOW, SLOW_FN, SUBARRAY, SUBARRAY_FN, UINT8, VALUE_OF, ViewBytes, WARNED,
-    allocate, from_string, own, place, pool_half, pool_view, with_text,
+    ALLOC_FN, ARRAY_EPOCH, CONSTANTS, COUNT, CTOR, FAST, FILL, FIRST_POOL, HAS_INSTANCE,
+    INSTANCE_KEY, KEEPER, LENGTH, MAX_LENGTH, MAX_STRING, MEMORY, OFFSET, POOL_AT, PROTO,
+    PROTOTYPE, RECORD, SAME_VALUE, SET, SHOWN, SLOTS, SLOW, SLOW_FN, SUBARRAY, SUBARRAY_FN, UINT8,
+    VALUE_OF, VIEW_EPOCH, ViewBytes, WARNED, alloc_unsafe_short, allocate, from_string, own, place,
+    pool_alloc_view_short, pool_half, pool_size_of_ctor, pool_trio, pool_view, set_slot, with_text,
 };
 use super::{ATOB, BTOA, ENCODING_KEY, SLOW_SHOWN, exports, numbers};
 use crate::keep;
 use crate::node::{get, process};
 use crate::web::{base64, slots};
+
+/// Read site for `Object.prototype.valueOf` (index 30 of 32).
+static SITE_VALUE_OF: ReadSite = ReadSite::new(30, "valueOf");
 
 /// What a stack trace names for the functions, as node.
 const FILE: &str = "node:buffer";
@@ -116,6 +120,15 @@ impl<'s> Lib<'s> {
     /// Whether `v.valueOf` and `v.length` of the view `v` are the function and the getter of the engine, so
     /// that a read of them runs no code of the program.
     fn is_usual_view(self, cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<bool> {
+        if let Some(rec) = self.record.as_object()
+            && cx.has_no_names(v)
+            && cx.have_plain_view_members([v])
+            && let Some(o) = v.as_object()
+            && let Ok(proto) = cx.get_prototype_of(o)
+            && is_clean_view_proto(cx, rec, proto)
+        {
+            return Ok(true);
+        }
         let [name, value_of, count] = slots(cx, self.record, VALUE_OF)?;
         let length = self.slot(cx, LENGTH)?;
         let (Some(name), Some(length)) = (cx.as_key(name), cx.as_key(length)) else {
@@ -139,6 +152,135 @@ impl<'s> Lib<'s> {
             above = cx.get_prototype_of(o)?.as_object();
         }
         Ok(false)
+    }
+}
+
+/// True if `Object.prototype.valueOf` is still the untouched engine data property captured at
+/// module init. Runs no JS; checked on every fast call because plain property writes on a
+/// prototype do not bump `cx.prototype_changes()`.
+#[inline(always)]
+fn has_untouched_object_value_of<'s>(cx: &mut Cx<'s>, rec: Local<'s, JsObject>) -> bool {
+    let Some(same) = cx.dense_element(rec, SAME_VALUE) else {
+        return false;
+    };
+    if same.is_undefined() {
+        return false;
+    }
+    let obj_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    cx.read_site(&SITE_VALUE_OF, obj_proto.into())
+        .is_some_and(|v| v.is_same_bits(&same))
+}
+
+/// True if `Array.prototype -> Object.prototype` has no own `valueOf` shadowing
+/// `Object.prototype.valueOf`, cached by `cx.prototype_changes()`.
+#[inline(always)]
+fn is_clean_array_proto<'s>(cx: &mut Cx<'s>, rec: Local<'s, JsObject>) -> bool {
+    let Some(epoch) = cx.prototype_changes() else {
+        return false;
+    };
+    if !has_untouched_object_value_of(cx, rec) {
+        return false;
+    }
+    if cx
+        .dense_element(rec, ARRAY_EPOCH)
+        .and_then(|v| v.as_number())
+        == Some(f64::from(epoch))
+    {
+        return true;
+    }
+    verify_clean_array_proto(cx, rec, epoch)
+}
+
+#[cold]
+#[inline(never)]
+fn verify_clean_array_proto<'s>(cx: &mut Cx<'s>, rec: Local<'s, JsObject>, epoch: u32) -> bool {
+    let Some(val_key) = cx.dense_element(rec, VALUE_OF).and_then(|v| cx.as_key(v)) else {
+        return false;
+    };
+    let arr_proto = cx.intrinsic(IntrinsicId::ArrayPrototype);
+    let obj_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    let Ok(proto_of_arr) = cx.get_prototype_of(arr_proto) else {
+        return false;
+    };
+    if !proto_of_arr.is_same_bits(&obj_proto) {
+        return false;
+    }
+    if cx.has_own_property(arr_proto, val_key).unwrap_or(true) {
+        return false;
+    }
+    if cx.prototype_changes() == Some(epoch) {
+        cx.set_dense_item(rec, ARRAY_EPOCH, Local::number(f64::from(epoch)));
+        true
+    } else {
+        false
+    }
+}
+
+/// True if `proto` is `Uint8Array.prototype` or `Buffer.prototype` and the prototype chain up to
+/// `Object.prototype` has no own `valueOf` shadowing `Object.prototype.valueOf`, cached by
+/// `cx.prototype_changes()`.
+#[inline(always)]
+fn is_clean_view_proto<'s>(cx: &mut Cx<'s>, rec: Local<'s, JsObject>, proto: Local<'s>) -> bool {
+    let Some(epoch) = cx.prototype_changes() else {
+        return false;
+    };
+    let u8_proto = cx.intrinsic(IntrinsicId::Uint8ArrayPrototype);
+    let buf_proto = cx.dense_element(rec, PROTO).unwrap_or(Local::undefined());
+    if !proto.is_same_bits(&u8_proto) && !proto.is_same_bits(&buf_proto) {
+        return false;
+    }
+    if !has_untouched_object_value_of(cx, rec) {
+        return false;
+    }
+    if cx
+        .dense_element(rec, VIEW_EPOCH)
+        .and_then(|v| v.as_number())
+        == Some(f64::from(epoch))
+    {
+        return true;
+    }
+    verify_clean_view_proto(cx, rec, u8_proto, buf_proto, epoch)
+}
+
+#[cold]
+#[inline(never)]
+fn verify_clean_view_proto<'s>(
+    cx: &mut Cx<'s>,
+    rec: Local<'s, JsObject>,
+    u8_proto: Local<'s, JsObject>,
+    buf_proto: Local<'s>,
+    epoch: u32,
+) -> bool {
+    let Some(val_key) = cx.dense_element(rec, VALUE_OF).and_then(|v| cx.as_key(v)) else {
+        return false;
+    };
+    let Some(buf_obj) = buf_proto.as_object().filter(|o| cx.is_quiet_object(*o)) else {
+        return false;
+    };
+    let typed_proto = cx.intrinsic(IntrinsicId::TypedArrayPrototype);
+    let obj_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    if !cx
+        .get_prototype_of(buf_obj)
+        .is_ok_and(|p| p.is_same_bits(&u8_proto))
+        || !cx
+            .get_prototype_of(u8_proto)
+            .is_ok_and(|p| p.is_same_bits(&typed_proto))
+        || !cx
+            .get_prototype_of(typed_proto)
+            .is_ok_and(|p| p.is_same_bits(&obj_proto))
+    {
+        return false;
+    }
+    for o in [buf_obj, u8_proto, typed_proto] {
+        if cx.has_own_property(o, val_key).unwrap_or(true) {
+            return false;
+        }
+    }
+    if cx.prototype_changes() == Some(epoch) {
+        cx.set_dense_item(rec, VIEW_EPOCH, Local::number(f64::from(epoch)));
+        true
+    } else {
+        false
     }
 }
 
@@ -173,7 +315,10 @@ fn buffer_table(t: &mut HostTable) {
     t.on_class();
     let all = PropAttrs::ALL;
     t.number("poolSize", FIRST_POOL as f64).attrs(all);
-    t.method("from", 3, from_fn).attrs(all).constructs();
+    t.method("from", 3, from_fn)
+        .attrs(all)
+        .constructs()
+        .short_with_data::<FromShort>(1);
     t.method("copyBytesFrom", 3, copy_bytes_from_fn)
         .attrs(all)
         .constructs();
@@ -181,7 +326,8 @@ fn buffer_table(t: &mut HostTable) {
     t.method("alloc", 3, alloc_fn).attrs(all).constructs();
     t.method("allocUnsafe", 1, alloc_unsafe_fn)
         .attrs(all)
-        .constructs();
+        .constructs()
+        .short_with_data::<AllocUnsafeShort>(1);
     t.method("allocUnsafeSlow", 1, alloc_unsafe_slow_fn)
         .attrs(all)
         .constructs();
@@ -189,7 +335,10 @@ fn buffer_table(t: &mut HostTable) {
         .attrs(all)
         .constructs()
         .short_with_data::<IsBuffer>(1);
-    t.method("compare", 2, compare_fn).attrs(all).constructs();
+    t.method("compare", 2, compare_fn)
+        .attrs(all)
+        .constructs()
+        .short::<StaticCompareShort>(2);
     t.method("isEncoding", 1, is_encoding_fn)
         .attrs(all)
         .constructs();
@@ -231,13 +380,11 @@ fn shown_table(t: &mut HostTable) {
 /// Makes the module: the record in `K.mods`, and the exports of `node:buffer`.
 pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let record = cx.new_record(&[Local::undefined(); SLOTS]);
-    let put = |cx: &mut Cx<'s>, i: u64, v: Local<'s>| {
-        cx.set_dense_item(record, i, v);
-    };
-    put(cx, KEEPER, k.into());
-    put(cx, POOL_AT, Local::int32(0));
-    put(cx, WARNED, Local::int32(0));
-    put(cx, SHOWN, Local::int32(50));
+    let put = |cx: &mut Cx<'s>, i: u64, v: Local<'s>| set_slot(cx, record.into(), i, v);
+    put(cx, KEEPER, k.into())?;
+    put(cx, POOL_AT, Local::int32(0))?;
+    put(cx, WARNED, Local::int32(0))?;
+    put(cx, SHOWN, Local::int32(50))?;
     for (i, name) in [
         (CTOR + 1, "poolSize"),
         (LENGTH, "length"),
@@ -249,28 +396,28 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         (OFFSET, "byteOffset"),
     ] {
         let key = cx.key(name);
-        put(cx, i, key.into());
+        put(cx, i, key.into())?;
     }
     // (the functions of before any program, as node's primordials)
     let functions = cx.intrinsic(IntrinsicId::FunctionPrototype);
     let v = check::typed_method(cx, "set");
-    put(cx, SET, v);
+    put(cx, SET, v)?;
     let v = check::typed_method(cx, "fill");
-    put(cx, FILL, v);
+    put(cx, FILL, v)?;
     let key = cx.well_known_symbol(WellKnownSymbol::HAS_INSTANCE);
-    put(cx, INSTANCE_KEY, key.into());
+    put(cx, INSTANCE_KEY, key.into())?;
     let v = cx.get(functions, key)?;
-    put(cx, HAS_INSTANCE, v);
+    put(cx, HAS_INSTANCE, v)?;
     let [same, count] = check::engine_reads(cx)?;
-    put(cx, SAME_VALUE, same);
-    put(cx, COUNT, count);
+    put(cx, SAME_VALUE, same)?;
+    put(cx, COUNT, count)?;
 
     let name = cx.new_string("kIsEncodingSymbol")?;
     let key = cx.new_symbol(name)?;
-    put(cx, ENCODING_KEY, key.into());
+    put(cx, ENCODING_KEY, key.into())?;
     let [atob, btoa] = base64::functions(cx, k)?;
-    put(cx, ATOB, atob);
-    put(cx, BTOA, btoa);
+    put(cx, ATOB, atob)?;
+    put(cx, BTOA, btoa)?;
 
     let parent: Local<'s> = cx.intrinsic(IntrinsicId::Uint8Array).into();
     let fast = cx.new_host_class(fast_table, record, parent.as_function())?;
@@ -283,22 +430,26 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         cx.define_host_members(proto, numbers::table, record)?;
         cx.define_host_members(proto, methods::table, record)?;
         let v = cx.get(proto, "subarray")?;
-        put(cx, SUBARRAY_FN, v);
+        put(cx, SUBARRAY_FN, v)?;
+        // Put `Buffer.prototype` in prototype mode (`FLAG_IS_PROTOTYPE`) before any call caches
+        // `VIEW_EPOCH` via `Cx::prototype_changes()` (otherwise mutating `Buffer.prototype` before
+        // the first `Buffer` instance exists would not bump `proto_epoch`).
+        let _ = cx.new_object_with_proto(proto);
     }
     for (i, name) in [(ALLOC_FN, "alloc"), (SLOW_FN, "allocUnsafeSlow")] {
         let v = cx.get(class, name)?;
-        put(cx, i, v);
+        put(cx, i, v)?;
     }
-    put(cx, FAST, fast.into());
-    put(cx, PROTO, proto);
-    put(cx, CTOR, class.into());
+    put(cx, FAST, fast.into())?;
+    put(cx, PROTO, proto)?;
+    put(cx, CTOR, class.into())?;
     keep::mods_set(cx, k, RECORD, record.into())?;
 
     let constants = cx.new_object();
     cx.define_host_members(constants, constants_table, Local::undefined())?;
-    put(cx, CONSTANTS, constants.into());
+    put(cx, CONSTANTS, constants.into())?;
     let slow = exports::slow_buffer(cx, record.into())?;
-    put(cx, SLOW_SHOWN, slow.into());
+    put(cx, SLOW_SHOWN, slow.into())?;
     let exports = cx.new_object();
     cx.define_host_members(exports, exports_table, record)?;
     let pair = cx.new_object();
@@ -334,7 +485,7 @@ fn set_shown<'s>(
 ) -> JsResult<Local<'s>> {
     let lib = Lib::of(cx, &args);
     check::number(cx, args.get(0), "INSPECT_MAX_BYTES", None)?;
-    cx.set_dense_item(lib.record, SHOWN, args.get(0));
+    set_slot(cx, lib.record, SHOWN, args.get(0))?;
     Ok(Local::undefined())
 }
 
@@ -429,7 +580,7 @@ fn warn_of_old_form<'s>(cx: &mut Cx<'s>, lib: Lib<'s>) -> JsResult<()> {
         Some(n) if n < 10_000 => n + 1,
         _ => return Ok(()),
     };
-    cx.set_dense_item(lib.record, WARNED, Local::int32(count));
+    set_slot(cx, lib.record, WARNED, Local::int32(count))?;
     let mut inside = false;
     cx.each_running_file(|file| {
         inside = in_node_modules(file);
@@ -450,7 +601,7 @@ fn warn_of_old_form<'s>(cx: &mut Cx<'s>, lib: Lib<'s>) -> JsResult<()> {
     let code = cx.new_string("DEP0005")?;
     let list = [text.into(), kind.into(), code.into()];
     invoke(cx, process, "emitWarning", "process.emitWarning", &list)?;
-    cx.set_dense_item(lib.record, WARNED, Local::boolean(true));
+    set_slot(cx, lib.record, WARNED, Local::boolean(true))?;
     Ok(())
 }
 
@@ -554,6 +705,23 @@ pub(in crate::node) fn alloc_as_ours<'s>(
     zeroed(cx, record, len).map(Some)
 }
 
+/// Zero-frame `Buffer.allocUnsafe(size)` for pooled non-negative int32 sizes.
+struct AllocUnsafeShort;
+
+impl HostDataForm for AllocUnsafeShort {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        data: Local<'s>,
+        _this: Local<'s>,
+        size_v: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let len = size_v.as_int32().and_then(|n| u64::try_from(n).ok())?;
+        alloc_unsafe_short(cx, data, len)
+    }
+}
+
 /// `Buffer.allocUnsafe(size)` (lib/buffer.js 454).
 fn alloc_unsafe<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
     let lib = Lib::of(cx, &args);
@@ -587,6 +755,179 @@ fn of<'s>(
     Ok(b)
 }
 
+/// Zero-frame `Buffer.from(value)` for pooled ASCII strings (`<= 128B`), plain `Uint8Array`/
+/// `Buffer` views, and dense int32 `Array`s (`<= 256` elements). Never throws or runs JS.
+struct FromShort;
+
+impl HostDataForm for FromShort {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        data: Local<'s>,
+        _this: Local<'s>,
+        value: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let rec = data.as_object()?;
+        let proto = cx.dense_element(rec, PROTO)?;
+        if !proto.is_object() {
+            return None;
+        }
+        // Short flat ASCII strings (`<= 128` bytes) in the pool.
+        if let Some(s) = value.as_string() {
+            let units = cx.string_len(s) as u64;
+            if units == 0 || units > 128 {
+                return None;
+            }
+            let [pool, at_v, ctor] = pool_trio(cx, rec)?;
+            let pool_sz = pool_size_of_ctor(cx, ctor)?;
+            let need = units * 4;
+            if need >= (pool_sz >> 1) || !cx.have_plain_view_members([proto]) {
+                return None;
+            }
+            let flat = match cx.flatten(s) {
+                Ok(f) => f,
+                Err(t) => {
+                    let _ = cx.catch_exception(t);
+                    return None;
+                }
+            };
+            let mut stack = [0u8; 128];
+            let len = match cx.json_units(flat) {
+                JsStr::Latin1(bytes) if bytes.is_ascii() => {
+                    let dst = stack.get_mut(..bytes.len())?;
+                    dst.copy_from_slice(bytes);
+                    bytes.len()
+                }
+                _ => return None,
+            };
+            let (pool_obj, at, b) =
+                pool_alloc_view_short(cx, rec, proto, pool, at_v, pool_sz, need, units)?;
+            let src = stack.get(..len)?;
+            if let Err(t) = cx.write_buffer_bytes(pool_obj, at, src) {
+                let _ = cx.catch_exception(t);
+                return None;
+            }
+            return Some(b.into());
+        }
+        if !value.is_object() || cx.is_callable(value) {
+            return None;
+        }
+        // Plain `Uint8Array` / `Buffer` view in the pool.
+        if cx.typed_array_element(value) == Some(UINT8) {
+            if !cx.has_no_names(value) || !cx.have_plain_view_members([value]) {
+                return None;
+            }
+            let o = value.as_object()?;
+            let vproto = match cx.get_prototype_of(o) {
+                Ok(p) => p,
+                Err(t) => {
+                    let _ = cx.catch_exception(t);
+                    return None;
+                }
+            };
+            if !is_clean_view_proto(cx, rec, vproto) {
+                return None;
+            }
+            let n = match cx.typed_array_length(value) {
+                Ok(Some(n)) if n > 0 => n,
+                Ok(_) => return None,
+                Err(t) => {
+                    let _ = cx.catch_exception(t);
+                    return None;
+                }
+            };
+            let [pool, at_v, ctor] = pool_trio(cx, rec)?;
+            let pool_sz = pool_size_of_ctor(cx, ctor)?;
+            if n >= (pool_sz >> 1) {
+                return None;
+            }
+            let src_buf = match cx.typed_array_buffer(value) {
+                Ok(buf) => buf,
+                Err(t) => {
+                    let _ = cx.catch_exception(t);
+                    return None;
+                }
+            };
+            if cx.is_shared_array_buffer(src_buf) {
+                return None;
+            }
+            let (_, _, b) = pool_alloc_view_short(cx, rec, proto, pool, at_v, pool_sz, n, n)?;
+            if !cx.typed_move(b, 0, value, 0, n) {
+                return None;
+            }
+            return Some(b.into());
+        }
+        // Plain dense int32 `Array` (`1..=256` items) in the pool.
+        let n = cx.array_length(value)?;
+        if n == 0 || n > 256 || !cx.has_no_names(value) {
+            return None;
+        }
+        let o = value.as_object()?;
+        let arr_proto = cx.intrinsic(IntrinsicId::ArrayPrototype);
+        let o_proto = match cx.get_prototype_of(o) {
+            Ok(p) => p,
+            Err(t) => {
+                let _ = cx.catch_exception(t);
+                return None;
+            }
+        };
+        if !o_proto.is_same_bits(&arr_proto) || !is_clean_array_proto(cx, rec) {
+            return None;
+        }
+        let [pool, at_v, ctor] = pool_trio(cx, rec)?;
+        let pool_sz = pool_size_of_ctor(cx, ctor)?;
+        if n >= (pool_sz >> 1) {
+            return None;
+        }
+        // Read and validate all elements before allocating the view so any non-int32 or hole
+        // declines cleanly with zero allocations or pool writes.
+        let total = n as usize;
+        if total <= 64 {
+            let mut bytes = [0u8; 64];
+            let mut items = [Local::undefined(); 64];
+            let got = cx.dense_items(value, 0, items.get_mut(..total)?);
+            if got < total {
+                return None;
+            }
+            for (dst, item) in bytes.iter_mut().zip(items.iter()).take(total) {
+                *dst = (item.as_int32()? as u32) as u8;
+            }
+            let (pool_obj, at, b) =
+                pool_alloc_view_short(cx, rec, proto, pool, at_v, pool_sz, n, n)?;
+            if let Err(t) = cx.write_buffer_bytes(pool_obj, at, bytes.get(..total)?) {
+                let _ = cx.catch_exception(t);
+                return None;
+            }
+            return Some(b.into());
+        }
+        let mut bytes = [0u8; 256];
+        let mut items = [Local::undefined(); 64];
+        let mut done = 0usize;
+        while done < total {
+            let want = (total - done).min(items.len());
+            let got = cx.dense_items(value, done as u64, items.get_mut(..want)?);
+            if got < want {
+                return None;
+            }
+            for (dst, item) in bytes
+                .get_mut(done..done + got)?
+                .iter_mut()
+                .zip(items.iter().take(got))
+            {
+                *dst = (item.as_int32()? as u32) as u8;
+            }
+            done += got;
+        }
+        let (pool_obj, at, b) = pool_alloc_view_short(cx, rec, proto, pool, at_v, pool_sz, n, n)?;
+        if let Err(t) = cx.write_buffer_bytes(pool_obj, at, bytes.get(..total)?) {
+            let _ = cx.catch_exception(t);
+            return None;
+        }
+        Some(b.into())
+    }
+}
+
 /// `Buffer.from(value, encodingOrOffset, length)` (lib/buffer.js 337-369).
 fn from<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
     let lib = Lib::of(cx, &args);
@@ -617,6 +958,19 @@ fn from_value<'s>(
         }
         if let Some(b) = from_view(cx, lib, value)? {
             return Ok(b);
+        }
+        // Plain Array with untouched `Array.prototype -> Object.prototype.valueOf`: skips the two
+        // `valueOf` reads, JS `valueOf()` call, and three `.length` reads.
+        if let Some(n) = cx.array_length(value)
+            && let Some(rec) = lib.record.as_object()
+            && cx.has_no_names(value)
+            && let Some(o) = value.as_object()
+            && cx
+                .get_prototype_of(o)?
+                .is_same_bits(&cx.intrinsic(IntrinsicId::ArrayPrototype))
+            && is_clean_array_proto(cx, rec)
+        {
+            return from_items(cx, lib, value, n as f64);
         }
         // `value.valueOf && value.valueOf()`: 2 reads.
         let mut inner = cx.get_v(value, "valueOf")?;
@@ -810,6 +1164,21 @@ pub(super) fn set_all<'s>(
 }
 
 // ---- the other static members --------------------------------------------------------------------
+
+/// Zero-frame `Buffer.compare(buf1, buf2)` for two non-shared `Uint8Array` views up to `SHORT`.
+struct StaticCompareShort;
+
+impl HostForm for StaticCompareShort {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        a: Local<'s>,
+        b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        methods::compare_short(cx, a, b)
+    }
+}
 
 /// `Buffer.compare(buf1, buf2)` (lib/buffer.js 606-620).
 fn compare<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {

@@ -37,14 +37,14 @@
 
 use std::cmp::Ordering;
 
-use ep9_vm::{Args, Cx, HostForm, HostKey, HostTable, JsObject, JsResult, Local, PropAttrs};
+use ep9_vm::{Args, Cx, HostForm, HostKey, HostTable, JsObject, JsResult, JsStr, Local, PropAttrs};
 
 use super::binding;
 use super::check::{self, old_kind};
 use super::class::{Lib, is_instance, new_fast};
 use super::codec::{self, Enc};
 use super::numbers::{numeric, plus};
-use super::search::Finder;
+use super::search::{self, Finder};
 use super::{
     CTOR, FILL, MEMORY, OFFSET, PROTO, SET, SHOWN, SUBARRAY, SUBARRAY_FN, UINT8, ViewBytes,
     copy_span, front_enc, place, text_of, view, with_text,
@@ -94,14 +94,26 @@ pub(super) fn table(t: &mut HostTable) {
         .attrs(all)
         .constructs()
         .short::<ToText>(0);
-    t.method("equals", 1, equals_fn).attrs(all).constructs();
+    t.method("equals", 1, equals_fn)
+        .attrs(all)
+        .constructs()
+        .short::<EqualsShort>(1);
     t.method("inspect", 2, inspect_fn).attrs(all).constructs();
-    t.method("compare", 5, compare_fn).attrs(all).constructs();
-    t.method("indexOf", 4, index_of_fn).attrs(all).constructs();
+    t.method("compare", 5, compare_fn)
+        .attrs(all)
+        .constructs()
+        .short::<CompareShort>(1);
+    t.method("indexOf", 4, index_of_fn)
+        .attrs(all)
+        .constructs()
+        .short::<IndexOfShort>(1);
     t.method("lastIndexOf", 4, last_index_of_fn)
         .attrs(all)
         .constructs();
-    t.method("includes", 4, includes_fn).attrs(all).constructs();
+    t.method("includes", 4, includes_fn)
+        .attrs(all)
+        .constructs()
+        .short::<IncludesShort>(1);
     t.method("fill", 4, fill_fn).attrs(all).constructs();
     t.method("write", 4, write_fn)
         .attrs(all)
@@ -774,15 +786,52 @@ fn to_json<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Loc
 
 // ---- compare -------------------------------------------------------------------------------------
 
-/// The bytes that one step of a compare or a search copies.
+/// The bytes that one step of a shared-buffer compare or search copies.
 const RUN: u64 = 1 << 14;
-/// The bytes of the first step of a compare: they stay on the stack.
+/// The bytes of the small stack buffer for short compares.
 const FIRST: usize = 128;
+/// The bytes of the stack chunk for larger non-shared compares (zero heap allocation).
+const COMPARE_CHUNK: usize = 4096;
+
+/// Compares `both` bytes of two distinct non-shared ArrayBuffers in 4 KiB stack chunks (zero
+/// heap allocation), short-circuiting on the first differing chunk (`bcmp` then `memcmp`).
+#[inline(never)]
+fn order_chunks<'s>(
+    cx: &mut Cx<'s>,
+    a: ViewBytes<'s>,
+    b: ViewBytes<'s>,
+    both: u64,
+) -> JsResult<Ordering> {
+    let mut chunk = [0u8; COMPARE_CHUNK];
+    let mut at = 0u64;
+    while at < both {
+        let n = (both - at).min(COMPARE_CHUNK as u64);
+        let dst = chunk.get_mut(..n as usize).unwrap_or_default();
+        cx.fill_buffer_bytes(a.buffer, a.offset + at, n, |bytes| {
+            dst.copy_from_slice(bytes);
+        })?;
+        let ord = cx.fill_buffer_bytes(b.buffer, b.offset + at, n, |bytes| {
+            if *dst == *bytes {
+                Ordering::Equal
+            } else {
+                (*dst).cmp(bytes)
+            }
+        })?;
+        if !ord.is_eq() {
+            return Ok(ord);
+        }
+        at += n;
+    }
+    Ok(Ordering::Equal)
+}
 
 /// memcmp, then the lengths. Runs no JS.
 pub(super) fn order<'s>(cx: &mut Cx<'s>, a: ViewBytes<'s>, b: ViewBytes<'s>) -> JsResult<Ordering> {
     let both = a.len.min(b.len);
     let lengths = a.len.cmp(&b.len);
+    if both == 0 {
+        return Ok(lengths);
+    }
     if cx.is_shared_array_buffer(a.buffer) || cx.is_shared_array_buffer(b.buffer) {
         // (another thread can use the bytes: copies of both)
         let mut at = 0;
@@ -796,23 +845,120 @@ pub(super) fn order<'s>(cx: &mut Cx<'s>, a: ViewBytes<'s>, b: ViewBytes<'s>) -> 
         }
         return Ok(lengths);
     }
-    let mut first = [0u8; FIRST];
-    let n = both.min(FIRST as u64);
-    let head = first.get_mut(..n as usize).unwrap_or_default();
-    cx.fill_buffer_bytes(a.buffer, a.offset, n, |bytes| {
-        head.copy_from_slice(bytes);
-    })?;
-    let mut found = cx.fill_buffer_bytes(b.buffer, b.offset, n, |bytes| (*head).cmp(bytes))?;
-    let mut at = n;
-    let mut run: Vec<u8> = Vec::new();
-    while found.is_eq() && at < both {
-        let n = RUN.min(both - at);
-        run.clear();
-        cx.read_buffer_bytes(a.buffer, a.offset + at, n, &mut run)?;
-        found = cx.fill_buffer_bytes(b.buffer, b.offset + at, n, |bytes| (*run).cmp(bytes))?;
-        at += n;
+    // Same backing ArrayBuffer: single zero-copy borrow (or O(1) when offsets match).
+    if a.buffer.is_same_bits(&b.buffer) {
+        if a.offset == b.offset {
+            return Ok(lengths);
+        }
+        let lo = a.offset.min(b.offset);
+        let hi = (a.offset + both).max(b.offset + both);
+        let a_off = (a.offset - lo) as usize;
+        let b_off = (b.offset - lo) as usize;
+        let len = both as usize;
+        let found = cx.fill_buffer_bytes(a.buffer, lo, hi - lo, |bytes| {
+            let xs = bytes.get(a_off..a_off + len).unwrap_or_default();
+            let ys = bytes.get(b_off..b_off + len).unwrap_or_default();
+            if xs == ys {
+                Ordering::Equal
+            } else {
+                xs.cmp(ys)
+            }
+        })?;
+        return Ok(found.then(lengths));
     }
-    Ok(found.then(lengths))
+    if both <= FIRST as u64 {
+        let mut first = [0u8; FIRST];
+        let head = first.get_mut(..both as usize).unwrap_or_default();
+        cx.fill_buffer_bytes(a.buffer, a.offset, both, |bytes| {
+            head.copy_from_slice(bytes);
+        })?;
+        let found = cx.fill_buffer_bytes(b.buffer, b.offset, both, |bytes| {
+            if *head == *bytes {
+                Ordering::Equal
+            } else {
+                (*head).cmp(bytes)
+            }
+        })?;
+        return Ok(found.then(lengths));
+    }
+    Ok(order_chunks(cx, a, b, both)?.then(lengths))
+}
+
+/// Zero-frame `buf.equals(other)` for two non-shared `Uint8Array` views up to `SHORT`.
+struct EqualsShort;
+
+impl HostForm for EqualsShort {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        other: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let b = ViewBytes::quick(cx, other)?;
+        if this.is_same_bits(&other) {
+            return Some(Local::boolean(true));
+        }
+        let a = ViewBytes::quick(cx, this)?;
+        if a.len != b.len {
+            return Some(Local::boolean(false));
+        }
+        if a.len > SHORT
+            || cx.is_shared_array_buffer(a.buffer)
+            || cx.is_shared_array_buffer(b.buffer)
+        {
+            return None;
+        }
+        match order(cx, a, b) {
+            Ok(ord) => Some(Local::boolean(ord.is_eq())),
+            Err(t) => {
+                let _ = cx.catch_exception(t);
+                None
+            }
+        }
+    }
+}
+
+/// Shared zero-frame helper for 1-arg `buf.compare(target)` and `Buffer.compare(a, b)`.
+#[inline]
+pub(super) fn compare_short<'s>(
+    cx: &mut Cx<'s>,
+    a_val: Local<'s>,
+    b_val: Local<'s>,
+) -> Option<Local<'s>> {
+    let a = ViewBytes::quick(cx, a_val)?;
+    let b = ViewBytes::quick(cx, b_val)?;
+    if a_val.is_same_bits(&b_val) {
+        return Some(Local::int32(0));
+    }
+    if a.len.min(b.len) > SHORT
+        || cx.is_shared_array_buffer(a.buffer)
+        || cx.is_shared_array_buffer(b.buffer)
+    {
+        return None;
+    }
+    match order(cx, a, b) {
+        Ok(ord) => Some(Local::int32(ord as i32)),
+        Err(t) => {
+            let _ = cx.catch_exception(t);
+            None
+        }
+    }
+}
+
+/// Zero-frame `buf.compare(target)` (1 argument) for two non-shared `Uint8Array` views up to `SHORT`.
+struct CompareShort;
+
+impl HostForm for CompareShort {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        target: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        compare_short(cx, this, target)
+    }
 }
 
 /// `buf.equals(otherBuffer)` (lib/buffer.js 950-963).
@@ -877,6 +1023,153 @@ fn compare<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Loc
 
 // ---- search --------------------------------------------------------------------------------------
 
+const STACK_NEEDLE: usize = 256;
+
+/// Encodes `s` as UTF-8 into `out` without heap allocation if it fits; `None` if longer.
+/// Lone surrogates encode as U+FFFD, matching `codec::encode(..., Enc::Utf8, ...)`.
+#[inline]
+fn encode_utf8_stack<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, ep9_vm::JsString>,
+    out: &mut [u8; STACK_NEEDLE],
+) -> Option<usize> {
+    let units = cx.string_len(s);
+    if units == 0 {
+        return Some(0);
+    }
+    if units > STACK_NEEDLE {
+        return None;
+    }
+    let flat = match cx.flatten(s) {
+        Ok(f) => f,
+        Err(t) => {
+            let _ = cx.catch_exception(t);
+            return None;
+        }
+    };
+    match cx.json_units(flat) {
+        JsStr::Latin1(bytes) => {
+            if bytes.is_ascii() {
+                let dst = out.get_mut(..bytes.len())?;
+                dst.copy_from_slice(bytes);
+                return Some(bytes.len());
+            }
+            let mut at = 0usize;
+            for &b in bytes {
+                if b < 0x80 {
+                    *out.get_mut(at)? = b;
+                    at += 1;
+                } else {
+                    *out.get_mut(at)? = 0xC0 | (b >> 6);
+                    *out.get_mut(at + 1)? = 0x80 | (b & 0x3F);
+                    at += 2;
+                }
+            }
+            Some(at)
+        }
+        JsStr::Utf16(code_units) => {
+            if code_units.len() > STACK_NEEDLE / 3 {
+                return None;
+            }
+            let mut at = 0usize;
+            for r in char::decode_utf16(code_units.iter().copied()) {
+                let ch = r.unwrap_or(char::REPLACEMENT_CHARACTER);
+                let dst = out.get_mut(at..)?;
+                let encoded = ch.encode_utf8(dst);
+                at += encoded.len();
+            }
+            Some(at)
+        }
+    }
+}
+
+/// Shared zero-frame helper for 1-arg `buf.indexOf(val)` and `buf.includes(val)`.
+#[inline]
+fn quick_search<'s>(cx: &mut Cx<'s>, this: Local<'s>, val: Local<'s>) -> Option<Option<u64>> {
+    let span = ViewBytes::quick(cx, this)?;
+    if span.len > SHORT
+        || cx.is_shared_array_buffer(span.buffer)
+        || !cx.have_plain_view_members([this])
+    {
+        return None;
+    }
+    let mut nbuf = [0u8; STACK_NEEDLE];
+    let nlen = if let Some(s) = val.as_string() {
+        encode_utf8_stack(cx, s, &mut nbuf)?
+    } else if let Some(n) = val.as_int32() {
+        nbuf[0] = (n as u32) as u8;
+        1
+    } else {
+        let nspan = ViewBytes::quick(cx, val)?;
+        if nspan.len == 0 {
+            0
+        } else if nspan.len > STACK_NEEDLE as u64 || cx.is_shared_array_buffer(nspan.buffer) {
+            return None;
+        } else {
+            let len = nspan.len as usize;
+            let dst = nbuf.get_mut(..len)?;
+            if let Err(t) = cx.fill_buffer_bytes(nspan.buffer, nspan.offset, nspan.len, |bytes| {
+                dst.copy_from_slice(bytes);
+            }) {
+                let _ = cx.catch_exception(t);
+                return None;
+            }
+            len
+        }
+    };
+    if nlen == 0 {
+        return Some(Some(0));
+    }
+    if nlen as u64 > span.len {
+        return Some(None);
+    }
+    let needle = nbuf.get(..nlen)?;
+    let found = match cx.fill_buffer_bytes(span.buffer, span.offset, span.len, |hay| {
+        search::find_bytes_fwd(hay, needle)
+    }) {
+        Ok(found) => found,
+        Err(t) => {
+            let _ = cx.catch_exception(t);
+            return None;
+        }
+    };
+    Some(found.map(|i| i as u64))
+}
+
+/// Zero-frame `buf.indexOf(val)` (1 argument).
+struct IndexOfShort;
+
+impl HostForm for IndexOfShort {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        val: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let at = quick_search(cx, this, val)?;
+        Some(at.map_or(Local::int32(-1), |at| {
+            i32::try_from(at).map_or_else(|_| Local::number(at as f64), Local::int32)
+        }))
+    }
+}
+
+/// Zero-frame `buf.includes(val)` (1 argument).
+struct IncludesShort;
+
+impl HostForm for IncludesShort {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        this: Local<'s>,
+        val: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let at = quick_search(cx, this, val)?;
+        Some(Local::boolean(at.is_some()))
+    }
+}
+
 /// `buf.indexOf(val, offset, end, encoding)` (lib/buffer.js 1103).
 fn index_of<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
     let at = search(cx, this, &args, true)?;
@@ -907,9 +1200,9 @@ fn search<'s>(
     let (val, mut from, mut end, mut name) = (args.get(0), args.get(1), args.get(2), args.get(3));
     if end.is_string() {
         name = end;
-        end = lib.length(cx, this)?;
+        end = plain_or_prop_length(cx, lib, this)?;
     } else if end.is_undefined() {
-        end = lib.length(cx, this)?;
+        end = plain_or_prop_length(cx, lib, this)?;
     }
     if !process::is_view(cx, this) {
         let kinds = ["Buffer", "TypedArray", "DataView"];
@@ -929,7 +1222,7 @@ fn search<'s>(
     if offset.is_nan() {
         offset = 0.0;
         if !forward {
-            let mut len = lib.length(cx, this)?;
+            let mut len = plain_or_prop_length(cx, lib, this)?;
             if !cx.to_boolean(len) {
                 len = cx.get_v(this, "byteLength")?;
             }
@@ -938,9 +1231,12 @@ fn search<'s>(
     }
     let number = val.as_number();
     let mut enc = Enc::Utf8;
-    let needle: Vec<u8> = if number.is_some() {
+    let mut stack = [0u8; STACK_NEEDLE];
+    let mut heap: Vec<u8> = Vec::new();
+    let stack_len: Option<usize> = if number.is_some() {
         // (ToUint32, then its low byte)
-        [cx.to_uint32(val)? as u8].to_vec()
+        stack[0] = cx.to_uint32(val)? as u8;
+        Some(1)
     } else {
         if !name.is_undefined() {
             match check::encoding_ops(cx, name)? {
@@ -952,13 +1248,37 @@ fn search<'s>(
             }
         }
         if let Some(s) = val.as_string() {
-            with_text(cx, s, |t| codec::encode(t, enc, usize::MAX))?
+            if enc == Enc::Utf8 {
+                if let Some(len) = encode_utf8_stack(cx, s, &mut stack) {
+                    Some(len)
+                } else {
+                    heap = with_text(cx, s, |t| codec::encode(t, enc, usize::MAX))?;
+                    None
+                }
+            } else {
+                heap = with_text(cx, s, |t| codec::encode(t, enc, usize::MAX))?;
+                None
+            }
         } else if let Some(span) = ViewBytes::of_uint8(cx, val)? {
-            span.read(cx)?
+            if span.len <= STACK_NEEDLE as u64 && !cx.is_shared_array_buffer(span.buffer) {
+                let len = span.len as usize;
+                let dst = stack.get_mut(..len).unwrap_or_default();
+                cx.fill_buffer_bytes(span.buffer, span.offset, span.len, |bytes| {
+                    dst.copy_from_slice(bytes);
+                })?;
+                Some(len)
+            } else {
+                heap = span.read(cx)?;
+                None
+            }
         } else {
             let kinds = ["number", "string", "Buffer", "Uint8Array"];
             return Err(check::invalid_type(cx, "value", &kinds, val));
         }
+    };
+    let needle: &[u8] = match stack_len {
+        Some(len) => stack.get(..len).unwrap_or_default(),
+        None => &heap,
     };
     let whole = ViewBytes::of(cx, this)?;
     let hay = whole.part(0, place(end));
@@ -974,20 +1294,24 @@ fn search<'s>(
         return Ok(None);
     }
     if enc != Enc::Utf16le || number.is_some() {
-        return find(cx, hay, &needle, start as u64, forward, 1, |b| b.to_vec());
+        return find_bytes(cx, hay, needle, start as u64, forward);
     }
     if len < 2 || size < 2 {
         return Ok(None);
     }
-    let units = |b: &[u8]| {
-        let (pairs, _) = b.as_chunks::<2>();
-        let units = pairs.iter().map(|p| u16::from_le_bytes(*p));
-        units.collect::<Vec<u16>>()
-    };
-    let needle = units(&needle);
+    let (needle_units, _) = needle.as_chunks::<2>();
     let hay = hay.part(0, hay.len / 2 * 2);
-    let at = find(cx, hay, &needle, start as u64 / 2, forward, 2, units)?;
+    let at = find_utf16le(cx, hay, needle_units, start as u64 / 2, forward)?;
     Ok(at.map(|i| i * 2))
+}
+
+#[inline]
+fn plain_or_prop_length<'s>(cx: &mut Cx<'s>, lib: Lib<'s>, this: Local<'s>) -> JsResult<Local<'s>> {
+    if cx.typed_array_element(this) == Some(UINT8) && cx.have_plain_view_members([this]) {
+        let len = cx.typed_array_length(this)?.unwrap_or(0);
+        return Ok(count(len));
+    }
+    lib.length(cx, this)
 }
 
 /// The place where a search starts (node's `IndexOfOffset`), or `None`: no match.
@@ -1011,32 +1335,45 @@ fn search_start(len: i64, offset: i64, needle: i64, forward: bool) -> Option<i64
     }
 }
 
-/// The first match of `needle` at or behind the item `start` of `hay` (`forward`), else the last
-/// one at or before it. An item has `size` bytes; `items` reads them.
-fn find<'s, T: Copy + PartialEq>(
+/// Byte search in `hay` from `start` (`forward` or backward): zero-copy via `fill_buffer_bytes`
+/// for ordinary ArrayBuffers, single-copy streaming KMP for SharedArrayBuffers.
+fn find_bytes<'s>(
     cx: &mut Cx<'s>,
     hay: ViewBytes<'s>,
-    needle: &[T],
+    needle: &[u8],
     start: u64,
     forward: bool,
-    size: u64,
-    items: impl Fn(&[u8]) -> Vec<T>,
 ) -> JsResult<Option<u64>> {
-    let (len, n) = (hay.len / size, needle.len() as u64);
+    let (len, n) = (hay.len, needle.len() as u64);
     if n > len {
         return Ok(None);
     }
+    if !cx.is_shared_array_buffer(hay.buffer) {
+        if forward {
+            let slice_len = len.saturating_sub(start);
+            let found =
+                cx.fill_buffer_bytes(hay.buffer, hay.offset + start, slice_len, |slice| {
+                    search::find_bytes_fwd(slice, needle)
+                })?;
+            return Ok(found.map(|i| start + i as u64));
+        }
+        let end = (start.min(len - n) + n).min(len);
+        let found = cx.fill_buffer_bytes(hay.buffer, hay.offset, end, |slice| {
+            search::find_bytes_rev(slice, needle)
+        })?;
+        return Ok(found.map(|i| i as u64));
+    }
+    // SharedArrayBuffer: chunked streaming KMP without double-copying each chunk.
     let mut bytes: Vec<u8> = Vec::new();
-    // Short runs first: most matches are near.
-    let mut run = 256;
+    let mut run = 256u64;
     if forward {
         let mut finder = Finder::new(needle);
         let mut at = start;
         while at < len {
-            let part = hay.part(at * size, (at + run) * size);
+            let part = hay.part(at, at + run);
             bytes.clear();
             cx.read_buffer_bytes(part.buffer, part.offset, part.len, &mut bytes)?;
-            if let Some(end) = finder.feed(&items(&bytes)) {
+            if let Some(end) = finder.feed(&bytes) {
                 return Ok(Some(at + end as u64 - n));
             }
             at += run;
@@ -1044,19 +1381,85 @@ fn find<'s, T: Copy + PartialEq>(
         }
         return Ok(None);
     }
-    // Backward: the reversed needle in the reversed bytes before the end of the last place.
-    let mut back = needle.to_vec();
+    let mut back: Vec<u8> = needle.to_vec();
     back.reverse();
     let mut finder = Finder::new(&back);
     let mut end = (start.min(len - n) + n).min(len);
     while end > 0 {
         let from = end.saturating_sub(run);
-        let part = hay.part(from * size, end * size);
+        let part = hay.part(from, end);
         bytes.clear();
         cx.read_buffer_bytes(part.buffer, part.offset, part.len, &mut bytes)?;
-        let mut part = items(&bytes);
-        part.reverse();
-        if let Some(read) = finder.feed(&part) {
+        bytes.reverse();
+        if let Some(read) = finder.feed(&bytes) {
+            return Ok(Some(end - read as u64));
+        }
+        end = from;
+        run = (run * 4).min(RUN);
+    }
+    Ok(None)
+}
+
+/// UTF-16LE 2-byte-unit search in `hay` (even byte length) from unit index `start`.
+fn find_utf16le<'s>(
+    cx: &mut Cx<'s>,
+    hay: ViewBytes<'s>,
+    needle: &[[u8; 2]],
+    start: u64,
+    forward: bool,
+) -> JsResult<Option<u64>> {
+    let (len, n) = (hay.len / 2, needle.len() as u64);
+    if n > len {
+        return Ok(None);
+    }
+    if !cx.is_shared_array_buffer(hay.buffer) {
+        if forward {
+            let slice_bytes = len.saturating_sub(start) * 2;
+            let found =
+                cx.fill_buffer_bytes(hay.buffer, hay.offset + start * 2, slice_bytes, |slice| {
+                    search::find_u16_fwd(slice.as_chunks::<2>().0, needle)
+                })?;
+            return Ok(found.map(|i| start + i as u64));
+        }
+        let end = (start.min(len - n) + n).min(len);
+        let found = cx.fill_buffer_bytes(hay.buffer, hay.offset, end * 2, |slice| {
+            search::find_u16_rev(slice.as_chunks::<2>().0, needle)
+        })?;
+        return Ok(found.map(|i| i as u64));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut run = 256u64;
+    if forward {
+        let mut finder = Finder::new(needle);
+        let mut at = start;
+        while at < len {
+            let part = hay.part(at * 2, (at + run) * 2);
+            bytes.clear();
+            cx.read_buffer_bytes(part.buffer, part.offset, part.len, &mut bytes)?;
+            if let Some(end) = finder.feed(bytes.as_chunks::<2>().0) {
+                return Ok(Some(at + end as u64 - n));
+            }
+            at += run;
+            run = (run * 4).min(RUN);
+        }
+        return Ok(None);
+    }
+    let mut back: Vec<u8> = Vec::with_capacity(needle.len() * 2);
+    for pair in needle.iter().rev() {
+        back.extend_from_slice(pair);
+    }
+    let mut finder = Finder::new(back.as_chunks::<2>().0);
+    let mut end = (start.min(len - n) + n).min(len);
+    while end > 0 {
+        let from = end.saturating_sub(run);
+        let part = hay.part(from * 2, end * 2);
+        bytes.clear();
+        cx.read_buffer_bytes(part.buffer, part.offset, part.len, &mut bytes)?;
+        bytes.reverse();
+        for pair in bytes.as_chunks_mut::<2>().0 {
+            pair.swap(0, 1);
+        }
+        if let Some(read) = finder.feed(bytes.as_chunks::<2>().0) {
             return Ok(Some(end - read as u64));
         }
         end = from;

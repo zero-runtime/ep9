@@ -41,10 +41,10 @@ use ep9_vm::{
 use super::{
     FLAG_CHANGED_ONCE, FLAG_PATCHED, ModuleItem, can_be_required_by_users,
     can_be_required_without_scheme, emit_warning, has_flag, hooks, is_non_callable_object,
-    is_plain, is_relative, k_of, lazy_process, make_require_function, normalize_requirable_id,
-    path_basename, path_basename_val, path_dirname, path_dirname_val, path_is_absolute,
-    path_is_absolute_val, path_normalize, path_resolve, path_resolve_val, path_sep,
-    path_to_namespaced, realpath_str, resolve, set_flag, set_own_property, stat_path,
+    is_plain_for_import, is_relative, k_of, lazy_process, make_require_function,
+    normalize_requirable_id, path_basename, path_basename_val, path_dirname, path_dirname_val,
+    path_is_absolute, path_is_absolute_val, path_normalize, path_resolve, path_resolve_val,
+    path_sep, path_to_namespaced, realpath_str, resolve, set_flag, set_own_property, stat_path,
     throw_invalid_module_specifier, throw_unknown_builtin_module, throw_unknown_module_format,
 };
 use super::{call_js, get_prop, js_str, put_prop, rust_str};
@@ -837,7 +837,7 @@ fn make_path_cache_key<'s>(
     paths_arg: Local<'s>,
     singleton_shortcut: bool,
 ) -> JsResult<Local<'s, ep9_vm::JsString>> {
-    let nul = js_str(cx, "\0")?;
+    let nul = cx.string_of_unit(0);
     let tail = if singleton_shortcut {
         let p0 = super::get_idx(cx, paths_arg, 0)?;
         cx.to_string(p0)?
@@ -851,17 +851,23 @@ fn make_path_cache_key<'s>(
 
 fn find_path_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
     let data = Data::of(cx, &args)?;
-    let req_v = args.get(0);
-    let paths_arg = args.get(1);
     let conditions = if args.get(3).is_undefined() {
         data.item(cx, ModuleItem::CjsConditionsSet)
     } else {
         args.get(3)
     };
+    find_path_direct(cx, data, args.get(0), args.get(1), conditions)
+}
 
+fn find_path_direct<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    req_v: Local<'s>,
+    paths_arg: Local<'s>,
+    conditions: Local<'s>,
+) -> JsResult<Local<'s>> {
     let absolute_request = path_is_absolute_val(cx, data, req_v)?;
     let req_js = cx.to_string(req_v)?;
-    let request = cx.to_rust_string(req_js)?;
     let cache_key_js = if !absolute_request {
         if !cx.to_boolean(paths_arg) {
             return Ok(Local::boolean(false));
@@ -874,18 +880,20 @@ fn find_path_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsR
         }
         make_path_cache_key(cx, data, req_js, paths_arg, false)?
     } else {
-        let nul = cx.new_string("\0")?;
+        let nul = cx.string_of_unit(0);
         cx.concat_all(&[req_js, nul])?
     };
 
     let cache_key = cx.to_property_key(cache_key_js)?;
     let module_ctor = data.object(cx, ModuleItem::Module)?;
-    let path_cache = cx.get(module_ctor, "_pathCache")?;
+    let key_pc = data.key(cx, ModuleItem::KeyPathCache)?;
+    let path_cache = cx.get(module_ctor, key_pc)?;
     let entry = cx.get_v(path_cache, cache_key)?;
     if cx.to_boolean(entry) {
         return Ok(entry);
     }
 
+    let request = cx.to_rust_string(req_js)?;
     find_path_search(
         cx,
         data,
@@ -1034,8 +1042,16 @@ fn resolve_lookup_paths_steps<'s>(
         return Err(cx.throw_type_error("String.prototype.startsWith called on null or undefined"));
     }
     let request = rust_str(cx, req_v)?;
-    let parent = args.get(1);
-    if normalize_requirable_id(&request).is_some() {
+    resolve_lookup_paths_direct(cx, data, &request, args.get(1))
+}
+
+fn resolve_lookup_paths_direct<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    request: &str,
+    parent: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if normalize_requirable_id(request).is_some() {
         return Ok(Local::null());
     }
     let bytes = request.as_bytes();
@@ -1103,6 +1119,26 @@ fn resolve_lookup_paths_steps<'s>(
     let parent_file = get_prop(cx, parent, "filename")?;
     let dir = path_dirname_val(cx, data, parent_file)?;
     Ok(cx.create_array_from_list(&[dir])?.into())
+}
+
+/// Calls `Module._resolveLookupPaths(request, parent)`, bypassing the JS call hop when
+/// `Module._resolveLookupPaths` is still the untouched native host function.
+#[inline]
+fn call_resolve_lookup_paths<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    module_ctor: Local<'s, JsObject>,
+    request_v: Local<'s>,
+    request: &str,
+    parent: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let key_rlp = data.key(cx, ModuleItem::KeyResolveLookupPaths)?;
+    let first_rlp = data.item(cx, ModuleItem::FirstResolveLookupPaths);
+    if cx.own_is_as(module_ctor, key_rlp, first_rlp, false) {
+        return resolve_lookup_paths_direct(cx, data, request, parent);
+    }
+    let rlp = cx.get(module_ctor, key_rlp)?;
+    call_js(cx, rlp, module_ctor.into(), &[request_v, parent])
 }
 
 // ---- `resolveForCJSWithHooks`, `defaultLoadImpl`, `loadBuiltinWithHooks`, `loadSource` ----------
@@ -1685,12 +1721,13 @@ fn resolve_filename_steps<'s>(
                     let nmp = get_prop(cx, module_ctor.into(), "_nodeModulePaths")?;
                     let fp = call_js(cx, nmp, module_ctor.into(), &[p])?;
                     put_prop(cx, fake_parent.into(), "paths", fp)?;
-                    let rlp = get_prop(cx, module_ctor.into(), "_resolveLookupPaths")?;
-                    let lookup = call_js(
+                    let lookup = call_resolve_lookup_paths(
                         cx,
-                        rlp,
-                        module_ctor.into(),
-                        &[request_v, fake_parent.into()],
+                        data,
+                        module_ctor,
+                        request_v,
+                        &request,
+                        fake_parent.into(),
                     )?;
                     let mut j = 0u64;
                     loop {
@@ -1712,8 +1749,7 @@ fn resolve_filename_steps<'s>(
                 out_paths.into()
             }
         } else if opt_paths.is_undefined() {
-            let rlp = get_prop(cx, module_ctor.into(), "_resolveLookupPaths")?;
-            call_js(cx, rlp, module_ctor.into(), &[request_v, parent])?
+            call_resolve_lookup_paths(cx, data, module_ctor, request_v, &request, parent)?
         } else {
             return Err(errors::invalid_arg_value(
                 cx,
@@ -1723,8 +1759,7 @@ fn resolve_filename_steps<'s>(
             ));
         }
     } else {
-        let rlp = get_prop(cx, module_ctor.into(), "_resolveLookupPaths")?;
-        call_js(cx, rlp, module_ctor.into(), &[request_v, parent])?
+        call_resolve_lookup_paths(cx, data, module_ctor, request_v, &request, parent)?
     };
 
     let parent_path = try_self_parent_path(cx, data, parent)?;
@@ -1783,13 +1818,19 @@ fn resolve_filename_steps<'s>(
         return Ok(val.into());
     }
 
-    let fp = get_prop(cx, module_ctor.into(), "_findPath")?;
-    let filename = call_js(
-        cx,
-        fp,
-        module_ctor.into(),
-        &[request_v, paths, is_main, conditions],
-    )?;
+    let key_fp = data.key(cx, ModuleItem::KeyFindPath)?;
+    let first_fp = data.item(cx, ModuleItem::FirstFindPath);
+    let filename = if cx.own_is_as(module_ctor, key_fp, first_fp, false) {
+        find_path_direct(cx, data, request_v, paths, conditions)?
+    } else {
+        let fp = cx.get(module_ctor, key_fp)?;
+        call_js(
+            cx,
+            fp,
+            module_ctor.into(),
+            &[request_v, paths, is_main, conditions],
+        )?
+    };
     if cx.to_boolean(filename) {
         return Ok(filename);
     }
@@ -2273,7 +2314,7 @@ pub(super) fn imported<'s>(
         set_flag(cx, data, FLAG_CHANGED_ONCE, true)?;
     }
     let known = hooks::translated(cx, data, name)?;
-    if known.is_none() && is_plain(cx, data)? {
+    if known.is_none() && is_plain_for_import(cx, data, filename)? {
         return Ok(None);
     }
     let filename_owned: String;
