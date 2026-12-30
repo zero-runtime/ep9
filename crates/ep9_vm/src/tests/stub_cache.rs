@@ -883,11 +883,12 @@ fn a_dictionary_receiver_at_a_megamorphic_site_takes_the_generic_path() {
         let op = object_prototype(t.rt());
         let objs = megamorphic(&mut t, op, "x");
         let kept = t.keep_all(&objs);
-        // A dictionary-mode object (a delete that is not the last, OM-10): no entry for its
-        // shape, so every load is the generic one and reads the current value.
+        // A dictionary-mode object: no entry for its shape, so every load is the generic one and
+        // reads the current value.
         let d = object_with(t.rt(), op, &[("pad", int(0)), ("x", int(7))]);
         let pad = key(t.rt(), "pad");
         assert!(property::delete(&mut t.iso.cx, d, pad, true).unwrap());
+        props::to_dictionary(t.rt(), d);
         assert!(shape::is_dictionary(shape::shape_of(d)));
         let (h, f) = (handler_hits(), fast_hits());
         for _ in 0..3 {
@@ -900,6 +901,7 @@ fn a_dictionary_receiver_at_a_megamorphic_site_takes_the_generic_path() {
         // A dictionary prototype holds `x` for a fast receiver: no entry either.
         let dp = object_with(t.rt(), op, &[("pad", int(0)), ("x", int(11))]);
         assert!(property::delete(&mut t.iso.cx, dp, pad, true).unwrap());
+        props::to_dictionary(t.rt(), dp);
         let child = object_with(t.rt(), dp, &[("c", int(0))]);
         let f = fast_hits();
         for _ in 0..3 {
@@ -949,13 +951,12 @@ fn a_prototype_change_makes_the_fast_probe_hit_miss() {
         props::own_define(t.rt(), other, key(t.rt(), "m"), int(4), attr::DEFAULT);
         assert!(!load_counted(&mut t, o, "m", int(4), stress));
         assert!(load_counted(&mut t, o, "m", int(4), stress) || stress);
-        // The receiver's own prototype changes: it turns dictionary (no entry is ever made
-        // for it), and every load is the generic one, which follows the new chain.
+        // The receiver's own prototype changes: it gets another shape, so the first load misses and
+        // follows the new chain, and the next one hits the entry of the new shape.
         assert!(property::set_prototype_of(t.rt(), o, base));
-        assert!(shape::is_dictionary(shape::shape_of(o)));
-        for _ in 0..2 {
-            assert!(!load_counted(&mut t, o, "m", int(1), stress));
-        }
+        assert!(!shape::is_dictionary(shape::shape_of(o)));
+        assert!(!load_counted(&mut t, o, "m", int(1), stress));
+        assert!(load_counted(&mut t, o, "m", int(1), stress) || stress);
         t.release_all(kept);
         t.release_all(kept_p);
     });
@@ -1015,13 +1016,13 @@ fn probes_of(t: &mut T, o: u64, want: u64) -> u32 {
     stub_cache::PROBES.with(|c| c.get()) - p
 }
 
-/// A dictionary-mode object under `p` with `x` = 7 (a delete that is not the last, OM-10):
-/// no stub cache entry is ever made for its shape, so each load of `x` at a megamorphic site
-/// misses. The caller roots it.
+/// A dictionary-mode object under `p` with `x` = 7: no stub cache entry is ever made for its
+/// shape, so each load of `x` at a megamorphic site misses. The caller roots it.
 fn dictionary_with_x(t: &mut T, p: u64) -> u64 {
     let d = object_with(t.rt(), p, &[("pad", int(0)), ("x", int(7))]);
     let pad = key(t.rt(), "pad");
     assert!(property::delete(&mut t.iso.cx, d, pad, true).unwrap());
+    props::to_dictionary(t.rt(), d);
     assert!(shape::is_dictionary(shape::shape_of(d)));
     d
 }
@@ -1031,7 +1032,8 @@ fn dictionary_with_x(t: &mut T, p: u64) -> u64 {
 /// the cold-body probe and the runtime call did before M10 LEVER-12: its cold body does not
 /// probe the same entry again (`ic::get_named_cold_at`). A `Wide` one probes in its cold body
 /// and in the runtime call (twice too). A hit in either body probes once. GC does not probe,
-/// so the miss counts hold under GC stress too.
+/// so the miss counts hold under GC stress too. An object in dictionary mode has no entry to find: the
+/// first probe is the only one (`slow::property::mega_front`).
 #[test]
 fn a_megamorphic_miss_probes_the_stub_cache_twice() {
     each(|c| {
@@ -1043,7 +1045,7 @@ fn a_megamorphic_miss_probes_the_stub_cache_twice() {
         let d = dictionary_with_x(&mut t, op);
         let kept_d = t.keep(d);
         for _ in 0..3 {
-            assert_eq!(probes_of(&mut t, d, int(7)), 2);
+            assert_eq!(probes_of(&mut t, d, int(7)), 1);
         }
         // A new shape: the first load misses (two probes) and fills the entry; the next one
         // hits in the fast body (one probe).
@@ -1068,7 +1070,7 @@ fn a_megamorphic_miss_probes_the_stub_cache_twice() {
         let d = dictionary_with_x(&mut t, op);
         let kept_d = t.keep(d);
         for _ in 0..3 {
-            assert_eq!(probes_of(&mut t, d, int(7)), 2);
+            assert_eq!(probes_of(&mut t, d, int(7)), 1);
         }
         let o = object_with(t.rt(), op, &[("w", int(0)), ("x", int(5))]);
         let kept_o = t.keep(o);
@@ -1728,8 +1730,8 @@ fn a_megamorphic_add_with_no_room_misses_the_fast_store_probe() {
     });
 }
 
-/// A read-only field, a frozen object, a non-extensible object and a dictionary-mode object
-/// at megamorphic 0x24 (sloppy and strict) and 0x25 sites: no stub cache entry is made for
+/// A read-only field, a frozen object, the adds of a non-extensible object and a dictionary-mode
+/// object at megamorphic 0x24 (sloppy and strict) and 0x25 sites: no stub cache entry is made for
 /// them, so the fast-body probe never stores; the result is that of the generic store (a
 /// sloppy store that fails is ignored; a strict one and a CreateDataPropertyOrThrow throw a
 /// TypeError).
@@ -1763,7 +1765,8 @@ fn read_only_frozen_non_extensible_and_dictionary_receivers_take_the_generic_sto
                 assert_eq!(own(t.rt(), o, "x"), Some(int(3)));
             }
         }
-        // Non-extensible: a field store writes, an add fails.
+        assert_eq!(fast_store_hits(), f, "no fast-body store");
+        // Non-extensible: a field store writes (its fast shape has an entry), an add fails.
         let ne = object_with(t.rt(), op, &[("ne", int(0)), ("x", int(1))]);
         props::prevent_extensions(t.rt(), ne);
         let na = object_with(t.rt(), op, &[("na", int(0))]);
@@ -1779,11 +1782,13 @@ fn read_only_frozen_non_extensible_and_dictionary_receivers_take_the_generic_sto
             t.throws(1, na, int(9), "TypeError");
             assert_eq!(own(t.rt(), na, "x"), None);
         }
-        // Dictionary mode (a delete that is not the last, OM-10): a field store and an add.
+        let f = fast_store_hits();
+        // Dictionary mode: a field store and an add.
         let d = dictionary_with_x(&mut t, op);
         let da = object_with(t.rt(), op, &[("pad", int(0)), ("y", int(0))]);
         let pad = key(t.rt(), "pad");
         assert!(property::delete(&mut t.iso.cx, da, pad, true).unwrap());
+        props::to_dictionary(t.rt(), da);
         assert!(shape::is_dictionary(shape::shape_of(da)));
         let kept_d = t.keep_all(&[d, da]);
         for i in 0..3 {

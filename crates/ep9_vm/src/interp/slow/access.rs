@@ -14,6 +14,9 @@
 //! Before, Rust ran a loop of its own for each of these calls (`call::call_accessor`), which saves
 //! and restores the registers of the CPU and needs native stack.
 //!
+//! In the sibling expansion the usual getter and setter do not come here: `interp::access_short` pushes the
+//! same frame in fewer steps.
+//!
 //! [`push`] names what the callee must be. Everything else takes the call from Rust, with nothing
 //! changed: a bound function, a proxy, a host function, a class constructor, a function of another
 //! realm, a primitive receiver, a due poll or the last budget unit (that call samples the callee for
@@ -124,6 +127,13 @@ pub(crate) fn getter_frame(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: 
     push(cx, fp, pc.wrapping_add(GET_NAMED_LEN), g, o, None)
 }
 
+/// [`setter_frame`] out of line, for a caller that knows a setter in another way than from the case.
+/// Not a GC point.
+#[inline(never)]
+pub(super) fn setter(cx: &mut Cx, fp: *mut u64, pc: *const u8, f: u64, o: u64, v: u64) -> bool {
+    setter_frame(cx, fp, pc, f, o, v)
+}
+
 /// The call of a getter that gets no frame ([`getter_frame`]): `property::get_cached`. GC point.
 #[inline(always)]
 pub(crate) fn getter_call(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
@@ -131,10 +141,10 @@ pub(crate) fn getter_call(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u
 }
 
 /// The one-byte lengths of the accesses.
-const GET_NAMED_LEN: usize = ep9_bytecode::Opcode::GetNamedProperty
+pub(crate) const GET_NAMED_LEN: usize = ep9_bytecode::Opcode::GetNamedProperty
     .info()
     .size(OperandScale::Single);
-const SET_NAMED_LEN: usize = ep9_bytecode::Opcode::SetNamedProperty
+pub(crate) const SET_NAMED_LEN: usize = ep9_bytecode::Opcode::SetNamedProperty
     .info()
     .size(OperandScale::Single);
 const CALL_RUNTIME_LEN: usize = ep9_bytecode::Opcode::CallRuntime
@@ -156,7 +166,7 @@ static WRITES_ACC: [bool; 256] = {
 /// True if no code can see the accumulator that the frame of an accessor returns: the instruction at
 /// `next`, the one after the access, writes it and does not read it.
 #[inline(always)]
-fn next_writes(next: *const u8) -> bool {
+pub(crate) fn next_writes(next: *const u8) -> bool {
     // SAFETY: neither access ends a function, so `next` is an instruction of verified code.
     WRITES_ACC[usize::from(unsafe { *next })]
 }

@@ -1,0 +1,52 @@
+a file <dir>/lib/value.js
+paths <dir>/lib/value.js
+paths, a package <dir>/conditions/node_modules/conditional/require.js
+two paths <dir>/conditions/node_modules/conditional/require.js
+no such Error MODULE_NOT_FOUND Cannot find module 'conditional'|Require stack:|- <dir>/resolve.cjs ["<dir>/resolve.cjs"]
+no paths Error MODULE_NOT_FOUND Cannot find module 'conditional'|Require stack:|- <dir>/resolve.cjs ["<dir>/resolve.cjs"]
+empty Error MODULE_NOT_FOUND Cannot find module './lib/value'|Require stack:|- <dir>/resolve.cjs ["<dir>/resolve.cjs"]
+paths: undefined <dir>/lib/value.js
+paths: 1 TypeError ERR_INVALID_ARG_VALUE The property 'options.paths' is invalid. Received 1 undefined
+paths: [1] TypeError ERR_INVALID_ARG_TYPE The "paths[0]" argument must be of type string. Received type number (1) undefined
+number TypeError ERR_INVALID_ARG_TYPE The "request" argument must be of type string. Received type number (1) undefined
+empty text Error MODULE_NOT_FOUND Cannot find module ''|Require stack:|- <dir>/resolve.cjs ["<dir>/resolve.cjs"]
+builtin ["fs","node:fs","fs"]
+node:nope Error MODULE_NOT_FOUND Cannot find module 'node:nope'|Require stack:|- <dir>/resolve.cjs ["<dir>/resolve.cjs"]
+.paths ["<dir>"]
+.paths null
+.paths TypeError ERR_INVALID_ARG_TYPE The "request" argument must be of type string. Received type number (1) undefined
+.paths <dir>/node_modules true true
+require() TypeError ERR_INVALID_ARG_TYPE The "id" argument must be of type string. Received undefined undefined
+require("") TypeError ERR_INVALID_ARG_VALUE The argument 'id' must be a non-empty string. Received '' undefined
+module.require {"value":"one"}
+module.require(1) TypeError ERR_INVALID_ARG_TYPE The "id" argument must be of type string. Received type number (1) undefined
+load again Error ERR_INTERNAL_ASSERTION
+createRequire {"value":"one"}
+createRequire {"value":"one"}
+createRequire {"value":"one"}
+createRequire {"value":"one"}
+resolve,main,extensions,cache true true 2
+not there Error MODULE_NOT_FOUND Cannot find module './not-there.js'|Require stack:|- <dir>/lib/x.js ["<dir>/lib/x.js"]
+not there Error MODULE_NOT_FOUND Cannot find module 'not-there'|Require stack:|- <dir>/lib/x.js ["<dir>/lib/x.js"]
+createRequire TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received undefined undefined
+createRequire TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received 1 undefined
+createRequire TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received {} undefined
+createRequire TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received './x.js' undefined
+createRequire TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received 'https://a/b.js' undefined
+createRequire TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received URL {|  href: 'data:text/plain,x',|  origin: 'null',|  protocol: 'data:',|  username: '',|  password: '',|  host: '',|  hostname... undefined
+find <e2e>/package.json
+find <dir>/conditions/node_modules/conditional/package.json
+find <dir>/conditions/node_modules/conditional/package.json
+find <e2e>/package.json
+find Error ERR_MODULE_NOT_FOUND Cannot find package 'conditional' imported from <dir>/resolve.cjs undefined
+find TypeError ERR_INVALID_URL Invalid URL undefined
+find TypeError ERR_MISSING_ARGS The "specifier" argument must be specified undefined
+find TypeError ERR_INVALID_URL Invalid URL undefined
+find TypeError ERR_INVALID_ARG_TYPE The "base" argument must be of type string. Received type number (1) undefined
+filename {"value":"one"}
+filename Error MODULE_NOT_FOUND Cannot find module './value.js'|Require stack:|- <dir>/resolve.cjs ["<dir>/resolve.cjs"]
+_findPath <dir>/lib/value.js
+_findPath false
+_nodeModulePaths ["<dir>/conditions/node_modules/conditional/node_modules","<dir>/conditions/node_modules"]
+folders same/index.js,same/index.js,same/index.js,same.json,deep/index.js,deep/index.js,/uses.js
+self {"__esModule":true,"default":"main.js,a.cjs,ERR_PACKAGE_PATH_NOT_EXPORTED,ERR_PACKAGE_PATH_NOT_EXPORTED,a.cjs,ERR_INVALID_PACKAGE_TARGET,ERR_PACKAGE_IMPORT_NOT_DEFINED,MODULE_NOT_FOUND"}

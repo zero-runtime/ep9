@@ -1,0 +1,123 @@
+ 0 true length: number 001
+  name: string 001
+  prototype: object 000 constructor: fn AbortController 0 101
+  signal: get get signal set undefined 011
+  abort: fn abort 0 111
+  Symbol(nodejs.util.inspect.custom): fn [nodejs.util.inspect.custom] 2 101
+  Symbol(Symbol.toStringTag): string 001
+Symbol(kEvents): undefined 111
+  Symbol(events.maxEventTargetListeners): number 111
+  Symbol(events.maxEventTargetListenersWarned): boolean 111
+  Symbol(kHandlers): undefined 111
+  Symbol(kAborted): boolean 111
+  Symbol(kReason): undefined 111
+  Symbol(kComposite): boolean 111 length: number 001
+  name: string 001
+  prototype: object 000
+  abort: fn abort 0 101
+  timeout: fn timeout 1 101
+  any: fn any 1 101 constructor: fn AbortSignal 0 101
+  aborted: get get aborted set undefined 011
+  reason: get get reason set undefined 001
+  throwIfAborted: fn throwIfAborted 0 101
+  onabort: get get onabort set set onabort 011
+  Symbol(nodejs.util.inspect.custom): fn [nodejs.util.inspect.custom] 2 101
+  Symbol(kNewListener): fn [kNewListener] 7 101
+  Symbol(kRemoveListener): fn [kRemoveListener] 4 101
+  Symbol(Symbol.toStringTag): string 001
+[object AbortController],[object AbortSignal] true
+undefined,0,false,undefined,false,undefined,false
+new AbortSignal throws TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+new AbortSignal throws TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+AbortSignal() throws TypeError undefined Class constructor AbortSignal cannot be invoked without 'new'
+AbortController() throws TypeError undefined Class constructor AbortController cannot be invoked without 'new'
+a subclass of AbortSignal throws TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+mine 5 mine: number 111
+signal throws TypeError undefined Cannot read properties of undefined (reading '#signal')
+abort throws TypeError undefined Cannot read properties of undefined (reading '#signal')
+signal throws TypeError undefined Cannot read properties of null (reading '#signal')
+abort throws TypeError undefined Cannot read properties of null (reading '#signal')
+signal throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+abort throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+signal throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+abort throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+signal throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+abort throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+signal throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+abort throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+signal throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+abort throws TypeError undefined Cannot read private member #signal from an object whose class did not declare it
+aborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+reason throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+throwIfAborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+aborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+reason throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+throwIfAborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+aborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+reason throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+throwIfAborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+aborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+reason throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+throwIfAborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+aborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+reason throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+throwIfAborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+aborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+reason throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+throwIfAborted throws TypeError ERR_INVALID_THIS Value of "this" must be of type AbortSignal
+aborted false
+reason undefined
+throwIfAborted undefined
+aborted false
+reason undefined
+throwIfAborted undefined
+undefined
+abort,true,true,true,true,false,false,true,AbortError: This operation was aborted,onabort,0
+DOMException true AbortError This operation was aborted 20 true
+0 true 2
+throwIfAborted throws AbortError 20 This operation was aborted
+true null
+true null AbortSignal
+true 0
+true 0 AbortSignal
+true 
+true  AbortSignal
+true false
+true false AbortSignal
+true NaN
+true NaN AbortSignal
+true AbortError: This operation was aborted
+true AbortError: This operation was aborted AbortSignal
+outer
+2 2
+x
+captures
+remove 3 x once=boolean,capture=boolean,passive=boolean,signal=AbortSignal,weak=undefined,resistStopPropagation=boolean,isNodeStyleListener=boolean
+remove 3 x once=boolean,capture=boolean,passive=boolean,signal=AbortSignal,weak=undefined,resistStopPropagation=boolean,isNodeStyleListener=boolean 0
+option signal throws TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received null
+option signal throws TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (0)
+option signal throws TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+option signal throws TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type string ('x')
+option signal throws TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object
+option signal throws TypeError undefined signal.addEventListener is not a function
+option signal 0
+option signal throws TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received function 
+option signal 1
+1
+aborted
+add 3 abort function once,Symbol(kWeak),Symbol(kResistStopPropagation) null
+remove 3 like once=boolean,capture=boolean,passive=boolean,signal=Object,weak=undefined,resistStopPropagation=boolean,isNodeStyleListener=boolean 0
+dispatch abort true
+get aborted,get aborted,get aborted,remove 3 q once=boolean,capture=boolean,passive=boolean,signal=AbortSignal,weak=undefined,resistStopPropagation=boolean,isNodeStyleListener=boolean
+undefined inherited
+true 1
+true false true false
+theirs 6
+theirs true reason undefined,reason mine
+AbortController { signal: AbortSignal { aborted: true } } AbortSignal { aborted: true } AbortController [Object] [AbortSignal] [ AbortController {} ]
+function string true once,capture,passive,signal,weak,resistStopPropagation,isNodeStyleListener
+function 1 1
+object string true once,capture,passive,signal,weak,resistStopPropagation,isNodeStyleListener
+object 1 1
+no listener object true once,capture,passive,signal,weak,resistStopPropagation,isNodeStyleListener
+no listener 0 0

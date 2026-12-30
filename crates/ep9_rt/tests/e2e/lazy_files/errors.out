@@ -1,0 +1,5 @@
+redeclare SyntaxError true Identifier 'b' has already been declared
+private SyntaxError true Private field '#x' must be declared in an enclosing class
+jump SyntaxError true Illegal break statement
+missing SyntaxError true Unexpected token ';'
+ran: 0

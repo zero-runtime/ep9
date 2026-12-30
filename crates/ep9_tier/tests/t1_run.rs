@@ -78,34 +78,41 @@ fn the_code_that_runs_is_t1() {
 
 #[test]
 fn r1_a_leave_at_each_offset_gives_the_t0_result() {
-    // All scripts but the long loop (its T0 runs take too long in a debug build at each
-    // offset). A leave nests one T0 run (`run_t0`, a Rust call) on the native stack until the
-    // frame returns (form N), so a recursion that leaves at each level uses one T0 run per
-    // level: `fib` runs at depth 6 here (at depth 15 a debug build meets the native stack
-    // limit and throws a RangeError, where T0 alone does not).
-    for src in SCRIPTS.iter().filter(|s| !s.contains("200000")) {
-        let src = &src.replace("fib(15)", "fib(6)");
-        let want = t0(src);
-        plan(Some(Plan::default()));
-        let _ = run(&mut isolate(), src);
-        let functions: Vec<_> = seen().into_iter().filter(|s| s.function_id != 0).collect();
-        plan(None);
-        for s in functions {
-            for off in 0..s.len {
-                let p = Plan {
-                    only: Some(s.function_id),
-                    leave_at: Some(off),
-                    ..Plan::default()
-                };
-                assert_eq!(
-                    t1(src, p),
-                    want,
-                    "{src}: function {} with a leave at offset {off}",
-                    s.function_id
-                );
+    // The stack of a test thread is 2 MiB, too little for the T0 runs of a build with no optimization
+    // (`t1::sibling_is_a_tail_call`).
+    let runs = || {
+        // All scripts but the long loop (its T0 runs take too long in a debug build at each
+        // offset). A leave nests one T0 run (`run_t0`, a Rust call) on the native stack until the
+        // frame returns (form N), so a recursion that leaves at each level uses one T0 run per
+        // level: `fib` runs at depth 6 here (at depth 15 a debug build meets the native stack
+        // limit and throws a RangeError, where T0 alone does not).
+        for src in SCRIPTS.iter().filter(|s| !s.contains("200000")) {
+            let src = &src.replace("fib(15)", "fib(6)");
+            let want = t0(src);
+            plan(Some(Plan::default()));
+            let _ = run(&mut isolate(), src);
+            let functions: Vec<_> = seen().into_iter().filter(|s| s.function_id != 0).collect();
+            plan(None);
+            for s in functions {
+                for off in 0..s.len {
+                    let p = Plan {
+                        only: Some(s.function_id),
+                        leave_at: Some(off),
+                        ..Plan::default()
+                    };
+                    assert_eq!(
+                        t1(src, p),
+                        want,
+                        "{src}: function {} with a leave at offset {off}",
+                        s.function_id
+                    );
+                }
             }
         }
-    }
+    };
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    let done = thread.spawn(runs).expect("a thread").join();
+    done.unwrap_or_else(|p| std::panic::resume_unwind(p));
 }
 
 #[test]

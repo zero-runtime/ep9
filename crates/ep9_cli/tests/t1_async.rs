@@ -4,7 +4,7 @@
 //!
 //! Runs with full `%Promise%` (`ep9_builtins::TABLE`), comparing T0 against T1 forced
 //! (`--force-tier=baseline`) and sampled (`--tier=baseline`) across Form N (`Dispatch::Match`),
-//! Form T (`Dispatch::Sibling`, unix), and GC stress.
+//! Form T (`Dispatch::Sibling`), and GC stress.
 #![cfg(all(
     feature = "jit",
     any(
@@ -69,7 +69,7 @@ const SAMPLED: TierFlags = TierFlags {
     force: false,
 };
 
-/// Takes the budget past the initial 64-unit call record window so entry 23 (`call_frame`) takes
+/// Takes the budget past the initial 64-unit call record window so entry 26 (`call_site`) takes
 /// direct calls immediately.
 const PAST_THE_WINDOW: &str = "for (let _w = 0; _w < 100; _w++);";
 
@@ -118,7 +118,7 @@ fn run_script(
 }
 
 /// Runs `src` across T0, Form N (`Dispatch::Match`), Form N GC stress, Form T
-/// (`Dispatch::Sibling`, unix), and Form T GC stress, asserting identical output and that at
+/// (`Dispatch::Sibling`), and Form T GC stress, asserting identical output and that at
 /// least one function compiled under T1.
 fn assert_async_matches_t0(name: &str, src: &str, want: &str, run_gc: bool) {
     let _g = report_lock();
@@ -129,11 +129,9 @@ fn assert_async_matches_t0(name: &str, src: &str, want: &str, run_gc: bool) {
     if run_gc {
         configs.push(("Form N (GC)", Dispatch::Match, true));
     }
-    if cfg!(unix) {
-        configs.push(("Form T (Sibling)", Dispatch::Sibling, false));
-        if run_gc {
-            configs.push(("Form T (Sibling GC)", Dispatch::Sibling, true));
-        }
+    configs.push(("Form T (Sibling)", Dispatch::Sibling, false));
+    if run_gc {
+        configs.push(("Form T (Sibling GC)", Dispatch::Sibling, true));
     }
 
     for (label, dispatch, gc_stress) in configs {
@@ -381,12 +379,7 @@ fn sampled_tier_warms_up_and_resumes_async_in_t1() {
     let t0 = run_script(Dispatch::Match, None, false, src);
     assert!(t0.is_ok(), "T0: {t0:?}");
 
-    let dispatches: &[Dispatch] = if cfg!(unix) {
-        &[Dispatch::Match, Dispatch::Sibling]
-    } else {
-        &[Dispatch::Match]
-    };
-    for &dispatch in dispatches {
+    for dispatch in [Dispatch::Match, Dispatch::Sibling] {
         let before = report().compiled;
         let got = run_script(dispatch, Some(SAMPLED), false, src);
         let after = report().compiled;
@@ -496,14 +489,12 @@ fn es_module_sync_and_top_level_await_under_force_tier() {
         let t0 = run_mod_graph(Dispatch::Match, None, false, entry, mods);
         assert_eq!(t0, Ok(want.to_string()), "{name}: T0");
 
-        let mut configs = vec![
+        let configs = [
             ("Form N (Match)", Dispatch::Match, false),
             ("Form N (GC)", Dispatch::Match, true),
+            ("Form T (Sibling)", Dispatch::Sibling, false),
+            ("Form T (Sibling GC)", Dispatch::Sibling, true),
         ];
-        if cfg!(unix) {
-            configs.push(("Form T (Sibling)", Dispatch::Sibling, false));
-            configs.push(("Form T (Sibling GC)", Dispatch::Sibling, true));
-        }
 
         for (label, dispatch, gc_stress) in configs {
             let before = report().compiled;

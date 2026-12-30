@@ -24,7 +24,7 @@
 //!
 //! The options ([`Options`]) are node's: `showHidden` (the keys that are not enumerable, as
 //! `[key]`), `depth` (null: no limit), `colors` (`util.inspect.styles` and `.colors`, through
-//! the `stylizeWithColor` of `lib/inspect.js`), `customInspect`, `maxArrayLength`,
+//! the `stylizeWithColor` of `node/util/inspect_glue.rs`), `customInspect`, `maxArrayLength`,
 //! `maxStringLength`, `breakLength`, `compact`, `sorted`, `getters`, `numericSeparator` and a
 //! `stylize` function. `console` reads them from `util.inspect.defaultOptions` once `node:util`
 //! (the record `K.mods["ep9:inspect"]`) exists, else it uses node's defaults; nothing is made at
@@ -36,7 +36,7 @@
 //! an instance of this realm's `Object`, a null-prototype copy with the primitive values only
 //! and a `stylize` that catches throws) and `util.inspect` itself. Not for `util.inspect` as the
 //! function, nor for an object that is the `prototype` of its own `constructor`. The first call
-//! makes the record (`lib/inspect.js`).
+//! makes the record (`node/util/inspect_glue.rs`).
 //!
 //! A proxy is shown as its target, with no trap ([`Inspector::object`]); with `showProxy` as
 //! `Proxy [ target, handler ]`.
@@ -70,8 +70,8 @@ use ep9_vm::{
 
 use crate::keep;
 
-/// The `K.mods` key of the record of `lib/inspect.js`: `{ inspect, defaults, stylizeNoColor,
-/// stylizeWithColor, crossStylize }`. Not a module id.
+/// The `K.mods` key of the record of `node/util/inspect_glue.rs`: `{ inspect, defaults,
+/// stylizeNoColor, stylizeWithColor, primordials }`. Not a module id.
 pub(crate) const RECORD: &str = "ep9:inspect";
 
 /// The most objects on the path that this inspector tracks (a deeper one prints as at the
@@ -227,6 +227,12 @@ impl<'s> Options<'s> {
         Ok(())
     }
 
+    /// `{ ...options, depth: 0, customInspect: false }` (the custom inspection of a Timeout).
+    pub(super) fn one_level(&mut self) {
+        self.set(DEPTH, Local::int32(0));
+        self.set(CUSTOM_INSPECT, Local::boolean(false));
+    }
+
     /// node: `maxArrayLength` and `maxStringLength` of null are `Infinity`.
     pub(crate) fn finish(&mut self) {
         for i in [MAX_ARRAY, MAX_STRING] {
@@ -361,6 +367,9 @@ struct Inspector<'a, 's> {
     /// node's `typedArray` argument of `formatValue`: set for the one value of a TypedArray's
     /// extra key; [`Inspector::raw`] takes it.
     typed_buffer: bool,
+    /// True when the formatted text carries [`RAW_LONE`] marks for raw lone surrogates (or
+    /// literal `U+FFFF` protected alongside them) so JS callers keep exact UTF-16 code units.
+    raw_lone: bool,
 }
 
 /// `util.inspect(v, { depth })` with the other options from `util.inspect.defaultOptions`
@@ -372,8 +381,44 @@ pub(crate) fn inspect<'s>(cx: &mut Cx<'s>, v: Local<'s>, depth: i32) -> JsResult
     inspect_with(cx, v, &o)
 }
 
+/// [`inspect`] as a `JsString`, preserving any lone surrogates from custom inspect results,
+/// tags, constructor names or symbols.
+pub(crate) fn inspect_js<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    depth: i32,
+) -> JsResult<Local<'s, JsString>> {
+    let mut o = Options::defaults(cx)?;
+    o.set(DEPTH, Local::int32(depth));
+    o.finish();
+    inspect_with_js(cx, v, &o)
+}
+
 /// `util.inspect(v, opts)` with the ctx `o`.
 pub(crate) fn inspect_with<'s>(cx: &mut Cx<'s>, v: Local<'s>, o: &Options<'s>) -> JsResult<String> {
+    let (out, raw_lone) = inspect_with_raw(cx, v, o)?;
+    Ok(if raw_lone {
+        decode_raw_lone_lossy(&out)
+    } else {
+        out
+    })
+}
+
+/// [`inspect_with`] as a `JsString`, preserving lone surrogates.
+pub(crate) fn inspect_with_js<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    o: &Options<'s>,
+) -> JsResult<Local<'s, JsString>> {
+    let (out, raw_lone) = inspect_with_raw(cx, v, o)?;
+    raw_to_js_string(cx, &out, raw_lone)
+}
+
+fn inspect_with_raw<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    o: &Options<'s>,
+) -> JsResult<(String, bool)> {
     let p = parse(cx, o)?;
     let colors = cx.to_boolean(o.get(COLORS));
     let stylize = if colors {
@@ -406,8 +451,10 @@ pub(crate) fn inspect_with<'s>(cx: &mut Cx<'s>, v: Local<'s>, o: &Options<'s>) -
         colors,
         budget,
         typed_buffer: false,
+        raw_lone: false,
     };
-    i.value(cx, v, 0)
+    let out = i.value(cx, v, 0)?;
+    Ok((out, i.raw_lone))
 }
 
 /// `K.mods["ep9:inspect"]` if `node:util` made it, else `None` (nothing is made).
@@ -426,8 +473,8 @@ pub(crate) fn record<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     }
 }
 
-/// The built-in `name` (`NumberParseInt`, `NumberParseFloat`, `JSONStringify`) as
-/// `lib/inspect.js` took it when it ran (`record.primordials`; RT-PRIMORDIALS).
+/// The built-in `name` (`NumberParseInt`, `NumberParseFloat`, `JSONStringify`, ...) captured
+/// when `node/util/inspect_glue.rs` built `record.primordials` (RT-PRIMORDIALS).
 pub(crate) fn primordial<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<Local<'s>> {
     let r = record(cx)?;
     let p = cx.get(r, "primordials")?;
@@ -605,13 +652,19 @@ fn utf16_len(s: &str) -> usize {
 
 /// The length of `s` as node counts it in `isBelowBreakLength`: UTF-16 units, with the color
 /// codes (node's `removeColors`: `\x1b[Nm` and `\x1b[NNm`) taken out when colors are on.
+#[cfg(test)]
 fn visible_len(s: &str, colors: bool) -> usize {
     visible_len_capped(s, colors, usize::MAX)
 }
 
 /// [`visible_len`] that stops once the count is over `cap` (then the result is over `cap`
 /// too), so a long entry is not counted to its end only to be compared with `breakLength`.
+#[cfg(test)]
 fn visible_len_capped(s: &str, colors: bool, cap: usize) -> usize {
+    visible_len_capped_raw(s, colors, false, cap)
+}
+
+fn visible_len_capped_raw(s: &str, colors: bool, raw_lone: bool, cap: usize) -> usize {
     let b = s.as_bytes();
     let mut n = 0usize;
     let mut i = 0;
@@ -627,6 +680,19 @@ fn visible_len_capped(s: &str, colors: bool, cap: usize) -> usize {
                 i += 5;
                 continue;
             }
+        }
+        if raw_lone
+            && c == 0xef
+            && b.get(i + 1) == Some(&0xbf)
+            && b.get(i + 2) == Some(&0xbf)
+            && i + 7 <= b.len()
+        {
+            n += 1;
+            i += 7;
+            if n > cap {
+                break;
+            }
+            continue;
         }
         // The lead byte of a UTF-8 sequence gives its size; 4 bytes are 2 UTF-16 units.
         let (size, units) = match c {
@@ -770,7 +836,7 @@ pub(super) fn sym_well_known<'s>(
 }
 
 /// `Symbol.for("nodejs.util.inspect.custom")` as a key.
-fn custom_key<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, ep9_vm::JsKey>> {
+pub(super) fn custom_key<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, ep9_vm::JsKey>> {
     let s = cx.new_string("nodejs.util.inspect.custom")?;
     let sym = cx.symbol_for(s)?;
     cx.to_property_key(sym)
@@ -839,15 +905,88 @@ fn prefix(ctor: Option<&str>, tag: &str, fallback: &str, size: &str) -> String {
 }
 
 impl<'s> Inspector<'_, 's> {
+    /// Reads `s` preserving any lone surrogates and escaping literal `U+FFFF` with [`RAW_LONE`]
+    /// marks. Fast-paths strings without `0xef` bytes (all ASCII and almost all valid UTF-8).
+    fn read_raw_string(&mut self, cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<String> {
+        let text = cx.to_rust_string(s)?;
+        if !text.as_bytes().contains(&0xef)
+            || (!text.contains('\u{fffd}') && !text.contains(RAW_LONE))
+        {
+            return Ok(text);
+        }
+        let flat = cx.flatten(s)?;
+        let len = cx.string_len(s);
+        let mut found = false;
+        let mut out = String::with_capacity(text.len());
+        let mut chunk: Vec<u16> = Vec::with_capacity(len.min(16_384) + 1);
+        let mut pos = 0usize;
+        while pos < len {
+            if pos > 0 {
+                cx.poll_interrupt_now()?;
+            }
+            let mut end = (pos + 16_384).min(len);
+            if end < len
+                && cx
+                    .code_unit_at(flat, end - 1)
+                    .is_some_and(|u| (0xD800..=0xDBFF).contains(&u))
+                && cx
+                    .code_unit_at(flat, end)
+                    .is_some_and(|u| (0xDC00..=0xDFFF).contains(&u))
+            {
+                end += 1;
+            }
+            chunk.clear();
+            cx.push_code_units(flat, pos, end, &mut chunk);
+            for c in char::decode_utf16(chunk.iter().copied()) {
+                match c {
+                    Ok(RAW_LONE) => {
+                        found = true;
+                        out.push_str(RAW_LONE_ITSELF);
+                    }
+                    Ok(c) => out.push(c),
+                    Err(e) => {
+                        found = true;
+                        out.push_str(&format!("{RAW_LONE}{:04x}", e.unpaired_surrogate()));
+                    }
+                }
+            }
+            pos = end;
+        }
+        if found {
+            self.raw_lone = true;
+            Ok(out)
+        } else {
+            Ok(text)
+        }
+    }
+
+    fn read_raw_value(&mut self, cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
+        let s = match v.as_string() {
+            Some(s) => s,
+            None => cx.to_string(v)?,
+        };
+        self.read_raw_string(cx, s)
+    }
+
+    /// Escapes literal `U+FFFF` in already-escaped text (e.g. quoted strings) so later
+    /// [`RAW_LONE`] marks elsewhere in the same inspect output cannot collide with it.
+    fn protect_raw(&mut self, s: String) -> String {
+        if !s.as_bytes().contains(&0xef) || !s.contains(RAW_LONE) {
+            return s;
+        }
+        self.raw_lone = true;
+        s.replace(RAW_LONE, RAW_LONE_ITSELF)
+    }
+
     /// node's `ctx.stylize(text, kind)`.
     fn style(&mut self, cx: &mut Cx<'s>, text: String, kind: &str) -> JsResult<String> {
         let Some(f) = self.stylize else {
             return Ok(text);
         };
-        let t = cx.new_string(&text)?;
+        let t = raw_to_js_string(cx, &text, self.raw_lone)?;
         let k = cx.new_string(kind)?;
         let r = cx.call(f, Local::undefined(), &[t.into(), k.into()])?;
-        cx.to_rust_string(r)
+        self.read_raw_value(cx, r)
     }
 
     /// node's `getConstructorName`: the name of the first `constructor` on the chain that `o`
@@ -874,10 +1013,10 @@ impl<'s> Inspector<'_, 's> {
             {
                 let name = cx.get(f, "name")?;
                 let name = match name.as_string() {
-                    Some(s) => Some(cx.to_rust_string(s)?).filter(|s| !s.is_empty()),
+                    Some(s) => Some(self.read_raw_string(cx, s)?).filter(|s| !s.is_empty()),
                     // node: `String(name)` of a name that is not a string (a symbol: skipped).
                     None if name.is_symbol() => None,
-                    None => Some(cx.to_rust_string(name)?),
+                    None => Some(self.read_raw_value(cx, name)?),
                 };
                 if let Some(name) = name {
                     // node: `isInstanceof(tmp, descriptor.value)` (a prototype object is not
@@ -912,7 +1051,7 @@ impl<'s> Inspector<'_, 's> {
         let Some(Some(first)) = first else {
             return Ok(None);
         };
-        let res = internal_constructor_name(cx, o)?;
+        let res = self.internal_constructor_name(cx, o)?;
         if self.depth_exceeded(recurse) {
             return Ok(Some(format!("{res} <Complex prototype>")));
         }
@@ -924,7 +1063,8 @@ impl<'s> Inspector<'_, 's> {
                 brief.set(CUSTOM_INSPECT, Local::boolean(false));
                 brief.set(DEPTH, Local::number(-1.0));
                 brief.finish();
-                let text = inspect_with(cx, first.into(), &brief)?;
+                let (text, has_raw) = inspect_with_raw(cx, first.into(), &brief)?;
+                self.raw_lone |= has_raw;
                 Ok(Some(format!("{res} <{text}>")))
             }
         }
@@ -1068,7 +1208,7 @@ impl<'s> Inspector<'_, 's> {
         }
         if let Some(s) = v.as_symbol() {
             let d = cx.descriptive_string(s)?;
-            let t = cx.to_rust_string(d)?;
+            let t = self.read_raw_string(cx, d)?;
             return self.style(cx, t, "symbol");
         }
         if v.is_undefined() {
@@ -1082,7 +1222,7 @@ impl<'s> Inspector<'_, 's> {
             let t = bigint_text(cx, v, self.p.numeric_separator)?;
             return self.style(cx, t, "bigint");
         }
-        cx.to_rust_string(v)
+        self.read_raw_value(cx, v)
     }
 
     /// A string as `formatPrimitive` prints it: cut at `maxStringLength`, split at its line
@@ -1132,13 +1272,13 @@ impl<'s> Inspector<'_, 's> {
             }
             let mut out: Vec<String> = Vec::with_capacity(parts.len());
             for part in parts {
-                let q = escape_lone(quote(&part), lone);
+                let q = self.protect_raw(escape_lone(quote(&part), lone));
                 out.push(self.style(cx, q, "string")?);
             }
             let sep = format!(" +\n{}", " ".repeat(self.indentation + 2));
             return Ok(format!("{}{trailer}", out.join(&sep)));
         }
-        let q = escape_lone(quote(&value), lone);
+        let q = self.protect_raw(escape_lone(quote(&value), lone));
         Ok(format!("{}{trailer}", self.style(cx, q, "string")?))
     }
 
@@ -1148,6 +1288,9 @@ impl<'s> Inspector<'_, 's> {
         o: Local<'s, JsObject>,
         recurse: usize,
     ) -> JsResult<String> {
+        // Each level of the value comes here, up to `MAX_PATH` levels, and with no depth limit
+        // that is more than a stack of 2 MiB holds.
+        cx.check_native_stack()?;
         // node passes `typedArray` to `formatRaw` of this value only (not to the value that a
         // custom inspect function gives).
         let typed_buffer = std::mem::take(&mut self.typed_buffer);
@@ -1242,7 +1385,7 @@ impl<'s> Inspector<'_, 's> {
             return Ok(None);
         }
         if let Some(s) = ret.as_string() {
-            let t = cx.to_rust_string(s)?;
+            let t = self.read_raw_string(cx, s)?;
             let ind = format!("\n{}", " ".repeat(self.indentation));
             return Ok(Some(t.replace('\n', &ind)));
         }
@@ -1281,8 +1424,7 @@ impl<'s> Inspector<'_, 's> {
                     cx.delete(ret, key)?;
                 }
             }
-            let wrap = cx.get(rec, "crossStylize")?;
-            let s = cx.call(wrap, Local::undefined(), &[stylize])?;
+            let s = super::util::inspect_glue::make_cross_stylize(cx, stylize)?;
             cx.create_data_property_or_throw(ret, "stylize", s)?;
         }
         Ok(ret)
@@ -1351,8 +1493,8 @@ impl<'s> Inspector<'_, 's> {
         let name = match k.as_symbol() {
             Some(s) => {
                 let d = cx.descriptive_string(s)?;
-                let t = cx.to_rust_string(d)?;
-                let t = escape_key_symbol(&t);
+                let (t, lone) = text_with_lone(cx, d)?;
+                let t = self.protect_raw(escape_lone(escape_key_symbol(&t), lone));
                 self.style(cx, t, "symbol")?
             }
             None => {
@@ -1364,10 +1506,11 @@ impl<'s> Inspector<'_, 's> {
                     if t == "__proto__" {
                         "['__proto__']".to_string()
                     } else {
+                        let t = self.protect_raw(t);
                         self.style(cx, t, "name")?
                     }
                 } else {
-                    let q = escape_lone(quote(&t), lone);
+                    let q = self.protect_raw(escape_lone(quote(&t), lone));
                     self.style(cx, q, "string")?
                 }
             }
@@ -1413,7 +1556,10 @@ impl<'s> Inspector<'_, 's> {
         };
         let shown = self.slot_text(cx, o, key, recurse, diff, original)?;
         let name = self.key_name(cx, k, enumerable)?;
-        let extra = if diff == 3 && self.p.break_length < visible_len(&shown, self.colors) as f64 {
+        let extra = if diff == 3
+            && self.p.break_length
+                < visible_len_capped_raw(&shown, self.colors, self.raw_lone, usize::MAX) as f64
+        {
             format!("\n{}", " ".repeat(self.indentation + 3))
         } else {
             " ".to_string()
@@ -1610,7 +1756,7 @@ impl<'s> Inspector<'_, 's> {
         let Some(s) = t.as_string() else {
             return Ok(String::new());
         };
-        let s = cx.to_rust_string(s)?;
+        let s = self.read_raw_string(cx, s)?;
         if s.is_empty() {
             return Ok(s);
         }
@@ -1686,7 +1832,7 @@ impl<'s> Inspector<'_, 's> {
         } else {
             let mut open = "{".to_string();
             kind = if o.is_callable() {
-                base = function_base(cx, o, c, &tag)?;
+                base = self.function_base(cx, o, c, &tag)?;
                 if picked.is_empty() && proto.is_empty() {
                     return self.style(cx, base, "special");
                 }
@@ -1701,9 +1847,9 @@ impl<'s> Inspector<'_, 's> {
                 Kind::Plain
             } else if class == Some(ObjectClass::RegExp) {
                 let src = cx.get(o, "source")?;
-                let src = cx.to_rust_string(src)?;
+                let src = self.read_raw_value(cx, src)?;
                 let flags = cx.get(o, "flags")?;
-                let flags = cx.to_rust_string(flags)?;
+                let flags = self.read_raw_value(cx, flags)?;
                 base = format!("/{src}/{flags}");
                 let p = prefix(c, &tag, "RegExp", "");
                 if p != "RegExp " {
@@ -1714,7 +1860,7 @@ impl<'s> Inspector<'_, 's> {
                 }
                 Kind::Plain
             } else if class == Some(ObjectClass::Date) {
-                base = date_text(cx, o)?;
+                base = self.date_text(cx, o)?;
                 let p = prefix(c, &tag, "Date", "");
                 if p != "Date " {
                     base = format!("{p}{base}");
@@ -1758,14 +1904,18 @@ impl<'s> Inspector<'_, 's> {
                 };
                 open = format!("{}{{", prefix(c, &tag, f, ""));
                 Kind::Weak
-            } else if let Some((ty, text)) = boxed(cx, o)? {
+            } else if let Some((ty, text)) = self.boxed(cx, o)? {
                 base = self.boxed_base(cx, o, ty, &text, c, &tag, &mut picked)?;
                 if picked.is_empty() && proto.is_empty() {
                     return Ok(base);
                 }
                 Kind::Plain
+            } else if let Some(s) = cx.slots(o, ObjectClass::External) {
+                // (node shows the address; the number that ep9 has for it is as good for telling two apart)
+                let id = s.get(0).as_number().unwrap_or(0.0) as u64;
+                return self.style(cx, format!("[External: {id:x}]"), "special");
             } else {
-                let p = ctx_style(cx, o, c, &tag)?;
+                let p = self.ctx_style(cx, o, c, &tag)?;
                 if picked.is_empty() && proto.is_empty() {
                     return Ok(format!("{p}{{}}"));
                 }
@@ -1777,7 +1927,7 @@ impl<'s> Inspector<'_, 's> {
         if self.depth_exceeded(recurse) {
             let style = match kind {
                 Kind::Array(_) => prefix(c, &tag, "Array", ""),
-                _ => ctx_style(cx, o, c, &tag)?,
+                _ => self.ctx_style(cx, o, c, &tag)?,
             };
             let mut name = style.trim_end().to_string();
             if c.is_some() {
@@ -1823,7 +1973,7 @@ impl<'s> Inspector<'_, 's> {
             }
         }
         let res = self.reduce(cx, o, output, &base, &braces, extras, recurse)?;
-        self.spend(utf16_len(&res));
+        self.spend(raw_utf16_len(&res, self.raw_lone));
         Ok(res)
     }
 
@@ -1854,21 +2004,26 @@ impl<'s> Inspector<'_, 's> {
             return Ok(());
         };
         if self.p.sorted == 1 {
-            part.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            let cmp: fn(&str, &str) -> core::cmp::Ordering = if self.raw_lone {
+                cmp_raw_utf16
+            } else {
+                cmp_utf16
+            };
+            part.sort_by(|a, b| cmp(a, b));
             return Ok(());
         }
         let arr = cx.new_array();
         for (i, s) in part.iter().enumerate() {
-            let v = cx.new_string(s)?;
+            let v = raw_to_js_string(cx, s, self.raw_lone)?;
             cx.set_index(arr, i as u64, v, true)?;
         }
-        // node's `ArrayPrototypeSort` (taken when lib/inspect.js ran, RT-PRIMORDIALS).
+        // node's `ArrayPrototypeSort` (captured by node/util/inspect_glue.rs, RT-PRIMORDIALS).
         let sort = primordial(cx, "ArrayPrototypeSort")?;
         let cmp = self.opts.get(SORTED);
         cx.call(sort, arr, &[cmp])?;
         for (i, s) in part.iter_mut().enumerate() {
             let v = cx.get_index(arr, i as u64)?;
-            *s = cx.to_rust_string(v)?;
+            *s = self.read_raw_value(cx, v)?;
         }
         Ok(())
     }
@@ -1948,7 +2103,7 @@ impl<'s> Inspector<'_, 's> {
                 cx.catch_exception(t)?;
                 let f = primordial(cx, "ObjectPrototypeToString")?;
                 let s = cx.call(f, e, &[])?;
-                return cx.to_rust_string(s);
+                return self.read_raw_value(cx, s);
             }
         };
         let message = match cx.get(e, "message") {
@@ -1965,7 +2120,9 @@ impl<'s> Inspector<'_, 's> {
                 None
             }
         };
+        let mut cached_msg_hit: Option<Option<(usize, usize)>> = None;
         if !self.p.show_hidden && !picked.is_empty() {
+            let stack_units = raw_utf16_len(&stack, self.raw_lone);
             let mut keep: Vec<u32> = Vec::with_capacity(picked.len());
             for at in picked.iter() {
                 let k = cx.get_index(keys, u64::from(*at))?;
@@ -1979,11 +2136,25 @@ impl<'s> Inspector<'_, 's> {
                 let drop = match t.as_str() {
                     "stack" => true,
                     "message" | "name" => {
-                        let v = if t == "message" { message } else { name };
+                        let is_msg = t == "message";
+                        let v = if is_msg { message } else { name };
                         match v {
                             None => false,
                             Some(v) => match v.as_string() {
-                                Some(s) => stack.contains(&cx.to_rust_string(s)?),
+                                Some(s) if cx.string_len(s) > stack_units => {
+                                    if is_msg {
+                                        cached_msg_hit = Some(None);
+                                    }
+                                    false
+                                }
+                                Some(s) => {
+                                    let needle = self.read_raw_string(cx, s)?;
+                                    let hit = raw_find_units_cx(cx, &stack, &needle)?;
+                                    if is_msg {
+                                        cached_msg_hit = Some(hit);
+                                    }
+                                    hit.is_some()
+                                }
                                 None => true,
                             },
                         }
@@ -2013,19 +2184,43 @@ impl<'s> Inspector<'_, 's> {
             }
         }
         let name_text = match name {
-            Some(n) if !n.is_undefined_or_null() => cx.to_rust_string(n)?,
+            Some(n) if !n.is_undefined_or_null() => self.read_raw_value(cx, n)?,
             _ => "Error".to_string(),
         };
-        let mut stack = improve_stack(&stack, ctor, &name_text, tag);
-        let msg = match message {
-            Some(m) if cx.to_boolean(m) => Some(cx.to_rust_string(m)?),
-            _ => None,
+        let (mut stack, stack_unchanged) = match improve_stack_opt(&stack, ctor, &name_text, tag) {
+            Some(improved) => (improved, false),
+            None => (stack, true),
         };
         // node: `(message && stack.indexOf(message)) || -1`, past the message when found.
-        let pos = msg
-            .as_deref()
-            .and_then(|m| stack.find(m).filter(|p| *p > 0).map(|p| p + m.len()))
-            .unwrap_or(0);
+        let pos = if stack_unchanged
+            && let Some(hit) = cached_msg_hit
+            && message.is_some_and(|m| m.is_string() && cx.to_boolean(m))
+        {
+            hit.filter(|(u, _)| *u > 0).map(|(_, end)| end).unwrap_or(0)
+        } else {
+            let stack_units = raw_utf16_len(&stack, self.raw_lone);
+            let msg = match message {
+                Some(m) if cx.to_boolean(m) => {
+                    let m_s = match m.as_string() {
+                        Some(s) => s,
+                        None => cx.to_string(m)?,
+                    };
+                    if cx.string_len(m_s) > stack_units {
+                        None
+                    } else {
+                        Some(self.read_raw_string(cx, m_s)?)
+                    }
+                }
+                _ => None,
+            };
+            match msg.as_deref() {
+                Some(m) => raw_find_units_cx(cx, &stack, m)?
+                    .filter(|(u, _)| *u > 0)
+                    .map(|(_, end)| end)
+                    .unwrap_or(0),
+                None => 0,
+            }
+        };
         let frames = stack.get(pos..).and_then(|s| s.find("\n    at"));
         if frames.is_none() {
             stack = format!("[{stack}]");
@@ -2049,13 +2244,13 @@ impl<'s> Inspector<'_, 's> {
             }
         };
         if !cx.to_boolean(stack) {
-            return error_to_string(cx, e);
+            return self.error_to_string(cx, e);
         }
         if let Some(s) = stack.as_string() {
-            return cx.to_rust_string(s);
+            return self.read_raw_string(cx, s);
         }
         let r = self.stack_value(cx, e, stack)?;
-        let head = error_to_string(cx, e)?;
+        let head = self.error_to_string(cx, e)?;
         Ok(format!("{head}\n    {r}"))
     }
 
@@ -2097,6 +2292,7 @@ impl<'s> Inspector<'_, 's> {
             colors: self.colors,
             budget: std::mem::take(&mut self.budget),
             typed_buffer: false,
+            raw_lone: self.raw_lone,
         };
         let r = inner.stack_value_here(cx, e, v);
         let n = inner.circular_len.min(self.cap);
@@ -2107,6 +2303,7 @@ impl<'s> Inspector<'_, 's> {
         self.budget = std::mem::take(&mut inner.budget);
         self.p.depth = inner.p.depth;
         self.current_depth = inner.current_depth;
+        self.raw_lone |= inner.raw_lone;
         r
     }
 
@@ -2392,8 +2589,8 @@ impl<'s> Inspector<'_, 's> {
                 if near && entries == output.len() {
                     let start = output.len()
                         + self.indentation
-                        + utf16_len(&braces.0)
-                        + utf16_len(base)
+                        + raw_utf16_len(&braces.0, self.raw_lone)
+                        + raw_utf16_len(base, self.raw_lone)
                         + 10;
                     if self.below_break_length(&output, start, base) {
                         let joined = output.join(", ");
@@ -2426,7 +2623,7 @@ impl<'s> Inspector<'_, 's> {
             ));
         }
         let ind = " ".repeat(self.indentation);
-        let ln = if base.is_empty() && utf16_len(&braces.0) == 1 {
+        let ln = if base.is_empty() && raw_utf16_len(&braces.0, self.raw_lone) == 1 {
             " ".to_string()
         } else {
             let b = if base.is_empty() {
@@ -2464,7 +2661,7 @@ impl<'s> Inspector<'_, 's> {
             } else {
                 room as usize
             };
-            total += visible_len_capped(e, self.colors, cap);
+            total += visible_len_capped_raw(e, self.colors, self.raw_lone, cap);
             if total as f64 > bl {
                 return false;
             }
@@ -2489,7 +2686,7 @@ impl<'s> Inspector<'_, 's> {
         let data_len: Vec<usize> = output
             .iter()
             .take(out_len)
-            .map(|s| visible_len(s, self.colors))
+            .map(|s| visible_len_capped_raw(s, self.colors, self.raw_lone, usize::MAX))
             .collect::<Vec<usize>>();
         for len in &data_len {
             total += len + sep_space;
@@ -2777,97 +2974,677 @@ fn typed_name(row: u8) -> &'static str {
     }
 }
 
-/// node's `getCtxStyle`: with no constructor, the fallback is V8's GetConstructorName
-/// (`internal_constructor_name`), `Object` when it equals the tag.
-fn ctx_style<'s>(
-    cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
-    ctor: Option<&str>,
-    tag: &str,
-) -> JsResult<String> {
-    if ctor.is_some() {
-        return Ok(prefix(ctor, tag, "", ""));
+impl<'s> Inspector<'_, 's> {
+    /// node's `getCtxStyle`: with no constructor, the fallback is V8's GetConstructorName
+    /// (`internal_constructor_name`), `Object` when it equals the tag.
+    fn ctx_style(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        ctor: Option<&str>,
+        tag: &str,
+    ) -> JsResult<String> {
+        if ctor.is_some() {
+            return Ok(prefix(ctor, tag, "", ""));
+        }
+        let mut fallback = self.internal_constructor_name(cx, o)?;
+        if fallback == tag {
+            fallback = "Object".to_string();
+        }
+        Ok(prefix(ctor, tag, &fallback, ""))
     }
-    let mut fallback = internal_constructor_name(cx, o)?;
-    if fallback == tag {
-        fallback = "Object".to_string();
-    }
-    Ok(prefix(ctor, tag, &fallback, ""))
-}
 
-/// V8's JSReceiver::GetConstructorName for an object with no constructor on its chain: an own
-/// `@@toStringTag` data property that is a string on the chain (no getter runs), a
-/// `constructor` data property of a prototype (a function whose name is not empty or
-/// `Object`), else the class name (`Array`, `Function`, `Object`).
-fn internal_constructor_name<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<String> {
-    let tag_key = sym_well_known(cx, "toStringTag")?;
-    let mut p = o;
-    for _ in 0..1000 {
-        if cx.is_proxy(p) {
-            break;
-        }
-        if let Some(d) = cx.get_own_property(p, tag_key)?
-            && let Some(s) = d.value.and_then(|v| v.as_string())
-        {
-            return cx.to_rust_string(s);
-        }
-        if !cx.is_strictly_equal(p, o)
-            && let Some(d) = cx.get_own_property(p, "constructor")?
-            && let Some(f) = d
-                .value
-                .filter(Local::is_callable)
-                .and_then(|v| v.as_object())
-        {
-            let name = cx.get(f, "name")?;
-            if let Some(s) = name.as_string() {
-                let s = cx.to_rust_string(s)?;
-                if !s.is_empty() && s != "Object" {
-                    return Ok(s);
+    /// V8's JSReceiver::GetConstructorName for an object with no constructor on its chain: an own
+    /// `@@toStringTag` data property that is a string on the chain (no getter runs), a
+    /// `constructor` data property of a prototype (a function whose name is not empty or
+    /// `Object`), else the class name (`Array`, `Function`, `Object`).
+    fn internal_constructor_name(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+    ) -> JsResult<String> {
+        let tag_key = sym_well_known(cx, "toStringTag")?;
+        let mut p = o;
+        for _ in 0..1000 {
+            if cx.is_proxy(p) {
+                break;
+            }
+            if let Some(d) = cx.get_own_property(p, tag_key)?
+                && let Some(s) = d.value.and_then(|v| v.as_string())
+            {
+                return self.read_raw_string(cx, s);
+            }
+            if !cx.is_strictly_equal(p, o)
+                && let Some(d) = cx.get_own_property(p, "constructor")?
+                && let Some(f) = d
+                    .value
+                    .filter(Local::is_callable)
+                    .and_then(|v| v.as_object())
+            {
+                let name = cx.get(f, "name")?;
+                if let Some(s) = name.as_string() {
+                    let s = self.read_raw_string(cx, s)?;
+                    if !s.is_empty() && s != "Object" {
+                        return Ok(s);
+                    }
                 }
             }
+            match cx.get_prototype_of(p)?.as_object() {
+                Some(next) => p = next,
+                None => break,
+            }
         }
-        match cx.get_prototype_of(p)?.as_object() {
-            Some(next) => p = next,
-            None => break,
+        Ok(if cx.is_array(o) {
+            "Array"
+        } else if o.is_callable() {
+            "Function"
+        } else {
+            "Object"
         }
+        .to_string())
     }
-    Ok(if cx.is_array(o) {
-        "Array"
-    } else if o.is_callable() {
-        "Function"
-    } else {
-        "Object"
-    }
-    .to_string())
 }
 
-/// The type and inner text of a boxed primitive (`Number`, `String`, `Boolean`, `BigInt`,
-/// `Symbol` object), or `None`.
-fn boxed<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Option<(&'static str, String)>> {
-    if let Some(p) = cx.primitive_data(o) {
-        if let Some(s) = p.as_string() {
-            let (t, lone) = text_with_lone(cx, s)?;
-            return Ok(Some(("string", escape_lone(quote(&t), lone))));
+/// Sentinel prefix for a raw UTF-16 lone surrogate carried through Rust `String` output until
+/// conversion back to a `JsString`: `RAW_LONE` + 4 lowercase hex digits (`RAW_LONE_ITSELF` for a
+/// literal `U+FFFF`).
+const RAW_LONE: char = '\u{ffff}';
+const RAW_LONE_ITSELF: &str = "\u{ffff}ffff";
+
+fn raw_utf16_len(s: &str, raw_lone: bool) -> usize {
+    let n = utf16_len(s);
+    if raw_lone {
+        n.saturating_sub(4 * s.matches(RAW_LONE).count())
+    } else {
+        n
+    }
+}
+
+#[inline(never)]
+fn poll_opt(cx: &mut Option<&mut Cx<'_>>) -> JsResult<()> {
+    if let Some(cx) = cx.as_deref_mut() {
+        cx.poll_interrupt_now()?;
+    }
+    Ok(())
+}
+
+/// Streams decoded UTF-16 code units from a `RAW_LONE`-encoded string along with the valid UTF-8
+/// end byte offset of each unit's source representation, without allocating a haystack buffer.
+/// Polls interrupts every 4,096 source chars when `cx` is `Some` and stops early when `visit`
+/// returns `true`.
+#[inline(never)]
+fn for_each_raw_unit(
+    s: &str,
+    cx: &mut Option<&mut Cx<'_>>,
+    visit: &mut dyn FnMut(u16, usize) -> bool,
+) -> JsResult<()> {
+    let mut chars = s.char_indices();
+    let mut step = 0usize;
+    while let Some((start, c)) = chars.next() {
+        step += 1;
+        if step & 0xfff == 0 {
+            poll_opt(cx)?;
         }
-        if let Some(n) = p.as_number() {
-            return Ok(Some(("number", number_text(cx, n, false)?)));
+        if c == RAW_LONE {
+            let after_mark = start + RAW_LONE.len_utf8();
+            if let Some(hex) = s.get(after_mark..after_mark + 4)
+                && hex.is_ascii()
+                && let Ok(u) = u16::from_str_radix(hex, 16)
+            {
+                let end = after_mark + 4;
+                for _ in 0..4 {
+                    chars.next();
+                }
+                if visit(u, end) {
+                    return Ok(());
+                }
+                continue;
+            }
         }
-        if p.is_bool() {
-            return Ok(Some(("boolean", cx.to_rust_string(p)?)));
+        let end = start + c.len_utf8();
+        let mut buf = [0u16; 2];
+        for u in c.encode_utf16(&mut buf).iter().copied() {
+            if visit(u, end) {
+                return Ok(());
+            }
         }
-        if cx.type_of(p) == "bigint" {
-            return Ok(Some(("bigint", bigint_text(cx, p, false)?)));
+    }
+    Ok(())
+}
+
+/// Decodes up to `max_units` UTF-16 units from `s`, returning `Ok(None)` immediately if `s`
+/// contains more than `max_units` decoded UTF-16 units (avoids scanning or allocating for needles
+/// that cannot fit in the haystack).
+fn decode_raw_needle_bounded(
+    s: &str,
+    max_units: usize,
+    cx: &mut Option<&mut Cx<'_>>,
+) -> JsResult<Option<Vec<u16>>> {
+    let mut out: Vec<u16> = Vec::with_capacity(s.len().min(max_units));
+    let mut too_long = false;
+    for_each_raw_unit(s, cx, &mut |u, _| {
+        if out.len() >= max_units {
+            too_long = true;
+            return true;
         }
+        out.push(u);
+        false
+    })?;
+    if too_long { Ok(None) } else { Ok(Some(out)) }
+}
+
+/// Parses a 7-byte `RAW_LONE` escape at byte 0 of `s`, returning the decoded `u16` code unit.
+fn parse_raw_escape_at(s: &str) -> Option<u16> {
+    let rest = s.strip_prefix(RAW_LONE)?;
+    let hex = rest.get(..4)?;
+    if !hex.is_ascii() {
+        return None;
+    }
+    u16::from_str_radix(hex, 16).ok()
+}
+
+/// Strips a leading lone low surrogate (`0xDC00..=0xDFFF`) and/or trailing lone high surrogate
+/// (`0xD800..=0xDBFF`) from a `RAW_LONE`-encoded needle.
+fn strip_boundary_surrogates(needle: &str) -> (Option<u16>, &str, Option<u16>) {
+    let mut core = needle;
+    let lead_lo = parse_raw_escape_at(core)
+        .filter(|&u| (0xDC00..=0xDFFF).contains(&u))
+        .inspect(|_| {
+            if let Some(rest) = core.get(7..) {
+                core = rest;
+            }
+        });
+    let trail_hi = core
+        .len()
+        .checked_sub(7)
+        .and_then(|pos| core.get(pos..))
+        .and_then(parse_raw_escape_at)
+        .filter(|&u| (0xD800..=0xDBFF).contains(&u))
+        .inspect(|_| {
+            if let Some(head) = core.get(..core.len().saturating_sub(7)) {
+                core = head;
+            }
+        });
+    (lead_lo, core, trail_hi)
+}
+
+/// True if `haystack` contains any 4-byte UTF-8 supplementary character whose low surrogate equals
+/// `lead_lo` or whose high surrogate equals `trail_hi`. Zero allocation.
+fn has_matching_pair_boundary(haystack: &str, lead_lo: Option<u16>, trail_hi: Option<u16>) -> bool {
+    if lead_lo.is_none() && trail_hi.is_none() {
+        return false;
+    }
+    if !haystack.as_bytes().iter().any(|&b| b >= 0xF0) {
+        return false;
+    }
+    let mut buf = [0u16; 2];
+    for c in haystack.chars() {
+        if c as u32 >= 0x10000 {
+            let pair = c.encode_utf16(&mut buf);
+            if let (Some(hi), Some(&ph)) = (trail_hi, pair.first())
+                && hi == ph
+            {
+                return true;
+            }
+            if let (Some(lo), Some(&pl)) = (lead_lo, pair.get(1))
+                && lo == pl
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// If byte offset `p` in `s` lies inside the 4-hex-digit payload of a `RAW_LONE` escape
+/// (`\u{ffff}xxxx`, where `\u{ffff}` is 3 UTF-8 bytes `[0xEF, 0xBF, 0xBF]`), returns the byte
+/// offset immediately after that 7-byte escape (`mark + 7`).
+fn raw_escape_end(s: &str, p: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    for d in 0..4usize {
+        let Some(mark) = p.checked_sub(3 + d) else {
+            continue;
+        };
+        if bytes.get(mark..mark + 3) == Some(&[0xEF, 0xBF, 0xBF])
+            && let Some(hex) = s.get(mark + 3..mark + 7)
+            && hex.is_ascii()
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(mark + 7);
+        }
+    }
+    None
+}
+
+/// Checks whether `haystack` contains `needle` as decoded UTF-16 code units, never matching inside
+/// `RAW_LONE` hex payloads. Zero overhead when neither string contains `RAW_LONE`.
+fn raw_contains(haystack: &str, needle: &str) -> bool {
+    if !haystack.contains(RAW_LONE) && !needle.contains(RAW_LONE) {
+        return haystack.contains(needle);
+    }
+    raw_find_units(None, haystack, needle)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// Interrupt-aware linear-time streaming decoded UTF-16 search for `error_text`.
+fn raw_find_units_cx<'s>(
+    cx: &mut Cx<'s>,
+    haystack: &str,
+    needle: &str,
+) -> JsResult<Option<(usize, usize)>> {
+    raw_find_units(Some(cx), haystack, needle)
+}
+
+/// Finds the first decoded UTF-16 match of `needle` in `haystack` in O(|haystack| + |needle|)
+/// linear time, returning `(utf16_start_unit, raw_end_byte)` where `raw_end_byte` is a valid
+/// UTF-8 boundary in `haystack` at or immediately after the matched units.
+///
+/// - When no 4-byte supplementary character in `haystack` collides with a boundary lone surrogate
+///   of `needle` (and `needle` does not begin with hex digits immediately before a `RAW_LONE`
+///   mark), every UTF-16 match corresponds bijectively to an exact UTF-8 match outside `RAW_LONE`
+///   hex payloads: Rust's O(1)-space Two-Way `str::find` runs with zero heap allocation (and an
+///   ASCII/BMP haystack without `RAW_LONE` rejects any `RAW_LONE` needle in O(1) memory).
+/// - Otherwise rejects needles longer than the haystack before allocating, and runs streaming KMP
+///   with `u32` failure links and zero haystack allocation.
+#[inline(never)]
+fn raw_find_units(
+    mut cx: Option<&mut Cx<'_>>,
+    haystack: &str,
+    needle: &str,
+) -> JsResult<Option<(usize, usize)>> {
+    if needle.is_empty() {
+        return Ok(Some((0, 0)));
+    }
+    let hay_has_mark = haystack.contains(RAW_LONE);
+    let needle_has_mark = needle.contains(RAW_LONE);
+    if !hay_has_mark && !needle_has_mark {
+        let Some(p) = haystack.find(needle) else {
+            return Ok(None);
+        };
+        let unit_pos = haystack.get(..p).map_or(0, utf16_len);
+        return Ok(Some((unit_pos, p + needle.len())));
+    }
+    let (lead_lo, core, trail_hi) = if needle_has_mark {
+        strip_boundary_surrogates(needle)
+    } else {
+        (None, needle, None)
+    };
+    let pair_collision = has_matching_pair_boundary(haystack, lead_lo, trail_hi);
+    // If haystack has no RAW_LONE marks, a needle with RAW_LONE can match ONLY via a boundary
+    // lone surrogate colliding with a 4-byte supplementary char (and with no interior RAW_LONE).
+    if !hay_has_mark && needle_has_mark && (!pair_collision || core.contains(RAW_LONE)) {
         return Ok(None);
     }
-    if is_symbol_object(cx, o)? {
-        let s = cx.this_primitive_value(o, PrimitiveType::Symbol)?;
-        if let Some(s) = s.as_symbol() {
-            let d = cx.descriptive_string(s)?;
-            return Ok(Some(("symbol", cx.to_rust_string(d)?)));
+    if !pair_collision {
+        // Bijective zero-allocation Two-Way search skipping 4-hex-digit escape payloads.
+        // When `needle` has no `RAW_LONE`, matches starting inside escape payloads cannot overlap
+        // the next escape, so skipping stays strictly O(|haystack| + |needle|) with zero allocs.
+        // When `needle` also has `RAW_LONE`, hitting an escape payload breaks immediately into
+        // the single-pass streaming KMP below so overlapping periodic escapes stay O(|h| + |n|).
+        let mut from = 0usize;
+        let mut skips = 0usize;
+        let mut hit_marked_escape = false;
+        while let Some(slice) = haystack.get(from..) {
+            let Some(rel) = slice.find(needle) else {
+                return Ok(None);
+            };
+            let p = from + rel;
+            let Some(after_esc) = raw_escape_end(haystack, p) else {
+                let unit_pos = haystack.get(..p).map_or(0, |pre| raw_utf16_len(pre, true));
+                return Ok(Some((unit_pos, p + needle.len())));
+            };
+            if needle_has_mark {
+                hit_marked_escape = true;
+                break;
+            }
+            skips += 1;
+            if skips & 0xff == 0 {
+                poll_opt(&mut cx)?;
+            }
+            from = after_esc;
+        }
+        if !hit_marked_escape {
+            return Ok(None);
         }
     }
-    Ok(None)
+    let h_len = raw_utf16_len(haystack, true);
+    let Some(n) = decode_raw_needle_bounded(needle, h_len, &mut cx)? else {
+        return Ok(None);
+    };
+    let Some(&first) = n.first() else {
+        return Ok(Some((0, 0)));
+    };
+    if n.len() == 1 {
+        let mut found: Option<(usize, usize)> = None;
+        let mut idx = 0usize;
+        for_each_raw_unit(haystack, &mut cx, &mut |hu, end| {
+            if hu == first {
+                found = Some((idx, end));
+                return true;
+            }
+            idx += 1;
+            false
+        })?;
+        return Ok(found);
+    }
+    // KMP failure table over `n` (`u32` links, bounded by `h_len`; zero haystack allocation).
+    let mut lps: Vec<u32> = vec![0u32; n.len()];
+    let mut k = 0usize;
+    let mut i = 1usize;
+    while i < n.len() {
+        if i & 0xfff == 0 {
+            poll_opt(&mut cx)?;
+        }
+        let Some(&ni) = n.get(i) else {
+            return Ok(None);
+        };
+        while k > 0 && n.get(k) != Some(&ni) {
+            k = lps.get(k - 1).map_or(0, |&v| v as usize);
+        }
+        if n.get(k) == Some(&ni) {
+            k += 1;
+            if let Some(slot) = lps.get_mut(i)
+                && let Ok(v) = u32::try_from(k)
+            {
+                *slot = v;
+            }
+        }
+        i += 1;
+    }
+    // Streaming KMP scan directly over `haystack` (O(|haystack|) time, O(1) extra memory).
+    let mut found: Option<(usize, usize)> = None;
+    let mut idx = 0usize;
+    let mut j = 0usize;
+    for_each_raw_unit(haystack, &mut cx, &mut |hu, end| {
+        while j > 0 && n.get(j) != Some(&hu) {
+            j = lps.get(j - 1).map_or(0, |&v| v as usize);
+        }
+        if n.get(j) == Some(&hu) {
+            j += 1;
+            if j == n.len() {
+                found = Some((idx + 1 - n.len(), end));
+                return true;
+            }
+        }
+        idx += 1;
+        false
+    })?;
+    Ok(found)
+}
+
+fn raw_to_js_string<'s>(cx: &mut Cx<'s>, s: &str, raw_lone: bool) -> JsResult<Local<'s, JsString>> {
+    if !raw_lone {
+        return cx.new_string(s);
+    }
+    let mut units: Vec<u16> = Vec::with_capacity(s.len());
+    for_each_raw_unit(s, &mut Some(&mut *cx), &mut |u, _| {
+        units.push(u);
+        false
+    })?;
+    cx.new_string_utf16(&units)
+}
+
+fn decode_raw_lone_lossy(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, part) in s.split(RAW_LONE).enumerate() {
+        if i == 0 {
+            out.push_str(part);
+            continue;
+        }
+        if let Some(rest) = part.strip_prefix("ffff") {
+            out.push(RAW_LONE);
+            out.push_str(rest);
+        } else if let Some(rest) = part.get(4..) {
+            out.push('\u{fffd}');
+            out.push_str(rest);
+        } else {
+            out.push(RAW_LONE);
+            out.push_str(part);
+        }
+    }
+    out
+}
+
+/// Out-of-line UTF-16 comparators so `Inspector::sort` compiles a single `sort_by` instantiation.
+/// Both skip any shared ASCII prefix byte-by-byte before falling back to UTF-16 iteration.
+#[inline(never)]
+fn cmp_utf16(a: &str, b: &str) -> core::cmp::Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let mut i = 0;
+    while let (Some(&x), Some(&y)) = (ab.get(i), bb.get(i)) {
+        if x >= 0x80 || y >= 0x80 {
+            break;
+        }
+        if x != y {
+            return x.cmp(&y);
+        }
+        i += 1;
+    }
+    a.get(i..)
+        .unwrap_or_default()
+        .encode_utf16()
+        .cmp(b.get(i..).unwrap_or_default().encode_utf16())
+}
+
+#[inline(never)]
+fn cmp_raw_utf16(a: &str, b: &str) -> core::cmp::Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let mut i = 0;
+    while let (Some(&x), Some(&y)) = (ab.get(i), bb.get(i)) {
+        if x >= 0x80 || y >= 0x80 {
+            break;
+        }
+        if x != y {
+            return x.cmp(&y);
+        }
+        i += 1;
+    }
+    DecodedRawUtf16::new(a.get(i..).unwrap_or_default())
+        .cmp(DecodedRawUtf16::new(b.get(i..).unwrap_or_default()))
+}
+
+/// Lazy zero-allocation UTF-16 unit iterator over a [`RAW_LONE`]-encoded string, so sorted
+/// comparisons stop at the first differing UTF-16 code unit without allocating.
+struct DecodedRawUtf16<'a> {
+    rest: &'a str,
+    pending: Option<u16>,
+}
+
+impl<'a> DecodedRawUtf16<'a> {
+    fn new(s: &'a str) -> Self {
+        Self {
+            rest: s,
+            pending: None,
+        }
+    }
+}
+
+impl Iterator for DecodedRawUtf16<'_> {
+    type Item = u16;
+
+    fn next(&mut self) -> Option<u16> {
+        if let Some(low) = self.pending.take() {
+            return Some(low);
+        }
+        if let Some(&b) = self.rest.as_bytes().first()
+            && b < 0x80
+        {
+            self.rest = self.rest.get(1..).unwrap_or_default();
+            return Some(u16::from(b));
+        }
+        let mut chars = self.rest.chars();
+        let c = chars.next()?;
+        self.rest = chars.as_str();
+        if c == RAW_LONE
+            && let Some(hex) = self.rest.get(..4)
+            && let Ok(code) = u16::from_str_radix(hex, 16)
+        {
+            self.rest = self.rest.get(4..).unwrap_or_default();
+            return Some(code);
+        }
+        let mut buf = [0u16; 2];
+        let units = c.encode_utf16(&mut buf);
+        if let Some(&low) = units.get(1) {
+            self.pending = Some(low);
+        }
+        units.first().copied()
+    }
+}
+
+impl<'s> Inspector<'_, 's> {
+    /// The type and inner text of a boxed primitive (`Number`, `String`, `Boolean`, `BigInt`,
+    /// `Symbol` object), or `None`.
+    fn boxed(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+    ) -> JsResult<Option<(&'static str, String)>> {
+        if let Some(p) = cx.primitive_data(o) {
+            if let Some(s) = p.as_string() {
+                let (t, lone) = text_with_lone(cx, s)?;
+                return Ok(Some((
+                    "string",
+                    self.protect_raw(escape_lone(quote(&t), lone)),
+                )));
+            }
+            if let Some(n) = p.as_number() {
+                return Ok(Some(("number", number_text(cx, n, false)?)));
+            }
+            if p.is_bool() {
+                return Ok(Some(("boolean", cx.to_rust_string(p)?)));
+            }
+            if cx.type_of(p) == "bigint" {
+                return Ok(Some(("bigint", bigint_text(cx, p, false)?)));
+            }
+            return Ok(None);
+        }
+        if is_symbol_object(cx, o)? {
+            let s = cx.this_primitive_value(o, PrimitiveType::Symbol)?;
+            if let Some(s) = s.as_symbol() {
+                let d = cx.descriptive_string(s)?;
+                return Ok(Some(("symbol", self.read_raw_string(cx, d)?)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// node's `getFunctionBase`: `[Function: f]`, `[AsyncFunction: f]`, `[class A extends B]`.
+    fn function_base(
+        &mut self,
+        cx: &mut Cx<'s>,
+        f: Local<'s, JsObject>,
+        ctor: Option<&str>,
+        tag: &str,
+    ) -> JsResult<String> {
+        let name = cx.get(f, "name")?;
+        let name = match name.as_string() {
+            Some(s) => self.read_raw_string(cx, s)?,
+            None => String::new(),
+        };
+        let src = match cx.function_source_text(f)? {
+            Some(s) => cx.to_rust_string(s)?,
+            None => String::new(),
+        };
+        if src.starts_with("class") && src.ends_with('}') {
+            let mut base = if name.is_empty() {
+                "[class (anonymous)".to_string()
+            } else {
+                format!("[class {name}")
+            };
+            if let Some(c) = ctor
+                && c != "Function"
+            {
+                base.push_str(&format!(" [{c}]"));
+            }
+            if !tag.is_empty() && ctor != Some(tag) {
+                base.push_str(&format!(" [{tag}]"));
+            }
+            if ctor.is_some() {
+                if let Some(p) = cx.get_prototype_of(f)?.as_object() {
+                    let sup = cx.get(p, "name")?;
+                    if let Some(s) = sup.as_string() {
+                        let s = self.read_raw_string(cx, s)?;
+                        if !s.is_empty() {
+                            base.push_str(&format!(" extends {s}"));
+                        }
+                    }
+                }
+            } else {
+                base.push_str(" extends [null prototype]");
+            }
+            base.push(']');
+            return Ok(base);
+        }
+        let kind = function_kind(&src);
+        let mut ty = String::new();
+        if kind.is_async {
+            ty.push_str("Async");
+        }
+        if kind.is_generator {
+            ty.push_str("Generator");
+        }
+        ty.push_str("Function");
+        let mut base = format!("[{ty}");
+        if ctor.is_none() {
+            base.push_str(" (null prototype)");
+        }
+        if name.is_empty() {
+            base.push_str(" (anonymous)");
+        } else {
+            base.push_str(&format!(": {name}"));
+        }
+        base.push(']');
+        if let Some(c) = ctor
+            && c != ty
+        {
+            base.push_str(&format!(" {c}"));
+        }
+        if !tag.is_empty() && ctor != Some(tag) {
+            base.push_str(&format!(" [{tag}]"));
+        }
+        Ok(base)
+    }
+
+    /// `Error.prototype.toString` of `e` (node's `ErrorPrototypeToString`).
+    fn error_to_string(&mut self, cx: &mut Cx<'s>, e: Local<'s, JsObject>) -> JsResult<String> {
+        let name = cx.get(e, "name")?;
+        let name = if name.is_undefined() {
+            "Error".to_string()
+        } else {
+            self.read_raw_value(cx, name)?
+        };
+        let msg = cx.get(e, "message")?;
+        let msg = if msg.is_undefined() {
+            String::new()
+        } else {
+            self.read_raw_value(cx, msg)?
+        };
+        Ok(if name.is_empty() {
+            msg
+        } else if msg.is_empty() {
+            name
+        } else {
+            format!("{name}: {msg}")
+        })
+    }
+
+    /// A date as `toISOString()`, or `Date.prototype.toString` (`Invalid Date`).
+    fn date_text(&mut self, cx: &mut Cx<'s>, d: Local<'s, JsObject>) -> JsResult<String> {
+        let f = cx.get(d, "getTime")?;
+        let t = if f.is_callable() {
+            cx.call(f, d, &[])?.as_number().unwrap_or(f64::NAN)
+        } else {
+            f64::NAN
+        };
+        if t.is_nan() {
+            return Ok("Invalid Date".to_string());
+        }
+        let iso = cx.get(d, "toISOString")?;
+        let s = cx.call(iso, d, &[])?;
+        self.read_raw_value(cx, s)
+    }
 }
 
 /// True if `o` is a Symbol object (it has a `[[SymbolData]]` slot).
@@ -2897,82 +3674,6 @@ enum Kind {
     Weak,
     Error,
     Plain,
-}
-
-/// node's `getFunctionBase`: `[Function: f]`, `[AsyncFunction: f]`, `[class A extends B]`.
-fn function_base<'s>(
-    cx: &mut Cx<'s>,
-    f: Local<'s, JsObject>,
-    ctor: Option<&str>,
-    tag: &str,
-) -> JsResult<String> {
-    let name = cx.get(f, "name")?;
-    let name = match name.as_string() {
-        Some(s) => cx.to_rust_string(s)?,
-        None => String::new(),
-    };
-    let src = match cx.function_source_text(f)? {
-        Some(s) => cx.to_rust_string(s)?,
-        None => String::new(),
-    };
-    if src.starts_with("class") && src.ends_with('}') {
-        let mut base = if name.is_empty() {
-            "[class (anonymous)".to_string()
-        } else {
-            format!("[class {name}")
-        };
-        if let Some(c) = ctor
-            && c != "Function"
-        {
-            base.push_str(&format!(" [{c}]"));
-        }
-        if !tag.is_empty() && ctor != Some(tag) {
-            base.push_str(&format!(" [{tag}]"));
-        }
-        if ctor.is_some() {
-            if let Some(p) = cx.get_prototype_of(f)?.as_object() {
-                let sup = cx.get(p, "name")?;
-                if let Some(s) = sup.as_string() {
-                    let s = cx.to_rust_string(s)?;
-                    if !s.is_empty() {
-                        base.push_str(&format!(" extends {s}"));
-                    }
-                }
-            }
-        } else {
-            base.push_str(" extends [null prototype]");
-        }
-        base.push(']');
-        return Ok(base);
-    }
-    let kind = function_kind(&src);
-    let mut ty = String::new();
-    if kind.is_async {
-        ty.push_str("Async");
-    }
-    if kind.is_generator {
-        ty.push_str("Generator");
-    }
-    ty.push_str("Function");
-    let mut base = format!("[{ty}");
-    if ctor.is_none() {
-        base.push_str(" (null prototype)");
-    }
-    if name.is_empty() {
-        base.push_str(" (anonymous)");
-    } else {
-        base.push_str(&format!(": {name}"));
-    }
-    base.push(']');
-    if let Some(c) = ctor
-        && c != ty
-    {
-        base.push_str(&format!(" {c}"));
-    }
-    if !tag.is_empty() && ctor != Some(tag) {
-        base.push_str(&format!(" [{tag}]"));
-    }
-    Ok(base)
 }
 
 /// The kind of a function from the head of its source text (`Function.prototype.toString`).
@@ -3190,8 +3891,8 @@ fn skip_regexp(b: &[u8], i: usize) -> Option<usize> {
 
 /// node's `improveStack`: the head of a "normal" error's stack names the constructor (and
 /// the tag) when they differ from the name: `DOMException [AbortError]: m`.
-fn improve_stack(stack: &str, ctor: Option<&str>, name: &str, tag: &str) -> String {
-    let mut len = utf16_len(name);
+fn improve_stack_opt(stack: &str, ctor: Option<&str>, name: &str, tag: &str) -> Option<String> {
+    let mut skip_bytes = name.len();
     let starts = stack.starts_with(name);
     let next = stack.get(name.len()..).and_then(|s| s.chars().next());
     if ctor.is_none()
@@ -3202,7 +3903,7 @@ fn improve_stack(stack: &str, ctor: Option<&str>, name: &str, tag: &str) -> Stri
         let mut fallback = "Error".to_string();
         if ctor.is_none() {
             let head = null_proto_error_name(stack);
-            len = utf16_len(&head);
+            skip_bytes = head.len();
             fallback = if head.is_empty() {
                 "Error".to_string()
             } else {
@@ -3212,18 +3913,22 @@ fn improve_stack(stack: &str, ctor: Option<&str>, name: &str, tag: &str) -> Stri
         let p = prefix(ctor, tag, &fallback, "");
         let p = p.get(..p.len().saturating_sub(1)).unwrap_or_default();
         if name != p {
-            let rest = stack.encode_utf16().skip(len).collect::<Vec<u16>>();
-            let rest = String::from_utf16_lossy(&rest);
-            if p.contains(name) {
-                if len == 0 {
-                    return format!("{p}: {stack}");
+            let rest = stack.get(skip_bytes..).unwrap_or_default();
+            if raw_contains(p, name) {
+                if skip_bytes == 0 {
+                    return Some(format!("{p}: {stack}"));
                 }
-                return format!("{p}{rest}");
+                return Some(format!("{p}{rest}"));
             }
-            return format!("{p} [{name}]{rest}");
+            return Some(format!("{p} [{name}]{rest}"));
         }
     }
-    stack.to_string()
+    None
+}
+
+#[cfg(test)]
+fn improve_stack(stack: &str, ctor: Option<&str>, name: &str, tag: &str) -> String {
+    improve_stack_opt(stack, ctor, name, tag).unwrap_or_else(|| stack.to_string())
 }
 
 /// The name at the head of a null-prototype error's stack (node's 2 regexps of
@@ -3273,29 +3978,6 @@ fn null_proto_error_name(stack: &str) -> String {
     String::new()
 }
 
-/// `Error.prototype.toString` of `e` (node's `ErrorPrototypeToString`).
-fn error_to_string<'s>(cx: &mut Cx<'s>, e: Local<'s, JsObject>) -> JsResult<String> {
-    let name = cx.get(e, "name")?;
-    let name = if name.is_undefined() {
-        "Error".to_string()
-    } else {
-        cx.to_rust_string(name)?
-    };
-    let msg = cx.get(e, "message")?;
-    let msg = if msg.is_undefined() {
-        String::new()
-    } else {
-        cx.to_rust_string(msg)?
-    };
-    Ok(if name.is_empty() {
-        msg
-    } else if msg.is_empty() {
-        name
-    } else {
-        format!("{name}: {msg}")
-    })
-}
-
 /// CopyDataProperties(`to`, `from`) (the spread `{ ...from }`): the own enumerable keys.
 pub(crate) fn copy_data_properties<'s>(
     cx: &mut Cx<'s>,
@@ -3316,22 +3998,6 @@ pub(crate) fn copy_data_properties<'s>(
         }
     }
     Ok(())
-}
-
-/// A date as `toISOString()`, or `Date.prototype.toString` (`Invalid Date`).
-fn date_text<'s>(cx: &mut Cx<'s>, d: Local<'s, JsObject>) -> JsResult<String> {
-    let f = cx.get(d, "getTime")?;
-    let t = if f.is_callable() {
-        cx.call(f, d, &[])?.as_number().unwrap_or(f64::NAN)
-    } else {
-        f64::NAN
-    };
-    if t.is_nan() {
-        return Ok("Invalid Date".to_string());
-    }
-    let iso = cx.get(d, "toISOString")?;
-    let s = cx.call(iso, d, &[])?;
-    cx.to_rust_string(s)
 }
 
 #[cfg(test)]

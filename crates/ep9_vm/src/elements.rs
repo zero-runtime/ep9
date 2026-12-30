@@ -66,7 +66,7 @@
 //! ([`plain_elements_kind`]), so such a key no longer moves a fast object to dictionary mode
 //! (OM-10). An index key that the elements store cannot hold stays a stored property, as in
 //! v0: an accessor, other attributes (`Object.freeze` moves each element there), an index
-//! that [`sparse_growth`] refuses (the gap or the density check), or one at or past `MAX_LENGTH`.
+//! that [`sparse_growth`] refuses (the gap or the density check), or one at or past `MAX_HOLEY`.
 //! One index key lives in one place: the paths of `property.rs` read the elements first,
 //! then the property storage, and add to the elements only when the storage has no such
 //! key. An int32 key (`o[i] = v`, `property::set_index`, `define_index`) makes the elements
@@ -615,20 +615,48 @@ pub(crate) fn set_length_readonly(rt: &Runtime, a: u64) {
     );
 }
 
-/// Stores entry `i` of the DICTIONARY object `o`: `v` (a Value or an ACCESSOR_PAIR) with
-/// `attrs`, a new entry or in place of the old one. The cell grows (a new cell at +16) when
-/// it is three quarters used. A raw store: the callers check attributes, `[[Extensible]]`
-/// and `length`. GC point (a growth): `o` and `v` live in Rust locals.
-pub(crate) fn dict_put(rt: &Runtime, o: u64, i: u32, v: u64, attrs: i32) {
-    let d = dict_of(o).expect("a DICTIONARY object");
-    if let Some(at) = dict_find(d, i) {
-        object::wr(&rt.heap, d, at + 8, v);
-        object::init(d, at + 16, int32_bits(attrs));
-        return;
+/// The place of index `i` in the ELEMENTS_DICT cell `d`: the offset of its live entry (`Ok`), or of
+/// the bucket that a new entry takes (`Err`: the first removed one on the way, else the empty one at
+/// the end). One search for a store. Not a GC point.
+fn dict_place(d: CellPtr, i: u32) -> Result<usize, usize> {
+    let buckets = object::rd_i32(d, dict::BUCKETS) as usize;
+    let key = dict_key(i);
+    let mut b = dict_home(i, buckets);
+    let mut free = None;
+    loop {
+        let at = dict::DATA + dict::ENTRY * b;
+        let k = object::rd(d, at);
+        if k == key {
+            return Ok(at);
+        }
+        if k == crate::frame::UNDEFINED {
+            return Err(free.unwrap_or(at));
+        }
+        if k == HOLE && free.is_none() {
+            free = Some(at);
+        }
+        // At most three quarters of the buckets are used, so an empty one ends the search.
+        b = (b + 1) & (buckets - 1);
     }
+}
+
+/// Stores entry `i` of the DICTIONARY object `o`: `v` (a Value or an ACCESSOR_PAIR) with
+/// `attrs`, a new entry (false) or in place of the old one (true). The cell grows (a new cell
+/// at +16) when it is three quarters used. A raw store: the callers check attributes,
+/// `[[Extensible]]` and `length`. GC point (a growth): `o` and `v` live in Rust locals.
+pub(crate) fn dict_put(rt: &Runtime, o: u64, i: u32, v: u64, attrs: i32) -> bool {
+    let d = dict_of(o).expect("a DICTIONARY object");
+    let at = match dict_place(d, i) {
+        Ok(at) => {
+            object::wr(&rt.heap, d, at + 8, v);
+            object::init(d, at + 16, int32_bits(attrs));
+            return true;
+        }
+        Err(at) => at,
+    };
     let buckets = object::rd_i32(d, dict::BUCKETS) as usize;
     let used = object::rd_i32(d, dict::USED) as usize;
-    let d = if (used + 1) * 4 > buckets * 3 {
+    let (d, at) = if (used + 1) * 4 > buckets * 3 {
         // GC point: `o` and `v` live in Rust locals; the old cell is reachable from `o`.
         let count = object::rd_i32(d, dict::COUNT) as usize;
         let nb = ((count + 1) * 2).next_power_of_two().max(dict::MIN_BUCKETS);
@@ -643,7 +671,6 @@ pub(crate) fn dict_put(rt: &Runtime, o: u64, i: u32, v: u64, attrs: i32) {
                     crate::frame::int32_of(k) as u32,
                     object::rd(old, at + 8),
                     object::rd_i32(old, at + 16),
-                    true,
                 );
             }
         }
@@ -653,44 +680,41 @@ pub(crate) fn dict_put(rt: &Runtime, o: u64, i: u32, v: u64, attrs: i32) {
             obj::ELEMENTS,
             n.to_value().to_bits(),
         );
-        n
+        (n, dict_place(n, i).expect_err("a new entry"))
     } else {
-        d
+        (d, at)
     };
-    dict_insert_new(d, i, v, attrs, false);
-    let at = dict_find(d, i).expect("the new entry");
+    dict_fill(d, at, i, attrs);
     // The value slot of a cell that may be older than `v` takes the barrier.
     object::wr(&rt.heap, d, at + 8, v);
+    false
 }
 
-/// Inserts the new entry `i` (not in `d`) into the ELEMENTS_DICT cell `d`, which has room.
-/// `fresh`: `d` is the newest cell (initializing stores); else the caller stores the value
-/// again with the barrier. Not a GC point.
-fn dict_insert_new(d: CellPtr, i: u32, v: u64, attrs: i32, fresh: bool) {
+/// Makes the bucket at `at` of `d` (one of [`dict_place`]'s free ones) the entry of the new index
+/// `i`: its key, its attributes and the counts. The caller stores the value. Not a GC point.
+#[inline]
+fn dict_fill(d: CellPtr, at: usize, i: u32, attrs: i32) {
+    if object::rd(d, at) == crate::frame::UNDEFINED {
+        let used = object::rd_i32(d, dict::USED);
+        object::init(d, dict::USED, int32_bits(used + 1));
+    }
+    object::init(d, at, dict_key(i));
+    object::init(d, at + 16, int32_bits(attrs));
+    let count = object::rd_i32(d, dict::COUNT);
+    object::init(d, dict::COUNT, int32_bits(count + 1));
+}
+
+/// Inserts the new entry `i` (not in `d`) into the ELEMENTS_DICT cell `d`, the newest cell, which has
+/// room and no removed entry (initializing stores). Not a GC point.
+fn dict_insert_new(d: CellPtr, i: u32, v: u64, attrs: i32) {
     let buckets = object::rd_i32(d, dict::BUCKETS) as usize;
     let mut b = dict_home(i, buckets);
-    loop {
-        let at = dict::DATA + dict::ENTRY * b;
-        let k = object::rd(d, at);
-        if k == crate::frame::UNDEFINED || k == HOLE {
-            if k == crate::frame::UNDEFINED {
-                let used = object::rd_i32(d, dict::USED);
-                object::init(d, dict::USED, int32_bits(used + 1));
-            }
-            object::init(d, at, dict_key(i));
-            if fresh {
-                object::init(d, at + 8, v);
-            } else {
-                // A placeholder until the caller's barriered store.
-                object::init(d, at + 8, crate::frame::UNDEFINED);
-            }
-            object::init(d, at + 16, int32_bits(attrs));
-            let count = object::rd_i32(d, dict::COUNT);
-            object::init(d, dict::COUNT, int32_bits(count + 1));
-            return;
-        }
+    while object::rd(d, dict::DATA + dict::ENTRY * b) != crate::frame::UNDEFINED {
         b = (b + 1) & (buckets - 1);
     }
+    let at = dict::DATA + dict::ENTRY * b;
+    dict_fill(d, at, i, attrs);
+    object::init(d, at + 8, v);
 }
 
 /// Removes entry `i` of the ELEMENTS_DICT cell `d` (a tombstone), if present. A raw delete:
@@ -727,7 +751,7 @@ pub(crate) fn to_dictionary(rt: &Runtime, a: u64) {
     let d = new_dict_cell(rt, nb, level_dict_flags(a));
     for &i in &present {
         let v = object::element_get(a, i).expect("a present element");
-        dict_insert_new(d, i, v, dense_attrs(a), true);
+        dict_insert_new(d, i, v, dense_attrs(a));
     }
     // GC point: `a` and `d` live in Rust locals (CSS).
     let ns = match shape::with_elements_kind(rt, shape::shape_of(a), kind::DICTIONARY) {

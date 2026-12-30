@@ -1,0 +1,14 @@
+sw.name StatWatcher true true
+sw.proto.keys constructor,start,stop,ref,unref,Symbol(kFSStatWatcherStart),Symbol(kFSStatWatcherAddOrCleanRef)
+shared true true 3
+after.remove 1
+change.hit 3 9 true
+listeners.seen 0 true
+stop.order after-unwatch,stop
+bigint.trans bigint:0->0:nlink=0|bigint:0->5:nlink=1|bigint:5->0:nlink=0
+chain true true
+listener.throw 2 watch-listener-boom
+no.listener ERR_INVALID_ARG_TYPE
+bad.listener ERR_INVALID_ARG_TYPE
+buf.path ERR_INVALID_ARG_TYPE
+bad.interval ERR_OUT_OF_RANGE

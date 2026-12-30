@@ -1,22 +1,29 @@
-//! `node:fs`, the sync subset of stage 3 (lane L5 design section 8: Rust): `readFileSync`,
-//! `writeFileSync`, `appendFileSync`, `existsSync`, `statSync`, `lstatSync`, `readdirSync`,
-//! `mkdirSync`, `realpathSync`, `rmSync`, `unlinkSync`.
-//!
-//! Until `node:buffer` (stage 4) a read with no encoding gives a `Uint8Array`, not a `Buffer`.
-//! A path is a string (a `file:` URL string too); a relative path is relative to
-//! `process.cwd()` (`RuntimeOptions::cwd`), not to the host's current directory. Errors have
-//! node's form: the message `CODE: text, syscall 'path'` and the properties `errno`, `code`,
-//! `syscall`, `path` (the path as given).
+//! `node:fs` and `node:fs/promises`: the file operations.
 //!
 //! ```text
-//! writeFileSync / appendFileSync (path, data, options | encoding)
-//!   encoding  utf8 utf-8 (default), latin1 ascii (the low byte of each UTF-16 unit); any
-//!             other name is ERR_INVALID_ARG_VALUE (hex, base64: node:buffer, stage 4)
-//!   flag      node's stringToFlags strings (default w, a); an x form opens with create_new
-//!             (EEXIST if the file is there); another string is ERR_INVALID_ARG_VALUE
-//!   mode      a uint32 or an octal string (default 0o666), the mode of a new file (unix)
-//!   data      a string, or the bytes that a TypedArray or a DataView views
+//!  fs.readFileSync(path, options) ─► fs/front.rs: node's steps ─► checks.rs, then std::fs
+//!  fs.readFile(path, cb)          ─► fs/promises.rs: the checks now; each step (open, size, a read
+//!  fs.promises.readFile(path)        of 512 KB at most, close) in the next POLL phase of the loop
+//!                                    on the JS thread (one cached Rust step_fn); a call that would
+//!                                    wait for another program (a pipe): work.rs
+//!  writeFile(path, asyncIterable) ─► fs/promises_iter.rs: F2 flow (`crate::flow`)
+//!  a stat, statfs, a folder entry ─► stats.rs: Stats, BigIntStats, StatFs, Dirent
+//!  fs.realpathSync(path)          ─► one call of the system, or node's walk: realpath.rs
+//!  error of the system            ─► error.rs: node's code, number and text
+//!  numbers of open files          ─► files.rs (`Shared::files`)
+//!  object & stream classes        ─► dir.rs (`Dir`), handle.rs (`FileHandle`), cp.rs (`cp`),
+//!                                    watch.rs (`StatWatcher`), streams.rs (`ReadStream`, `WriteStream`)
 //! ```
+//!
+//! A read with no encoding gives a `Buffer`.
+//!
+//! A path is a string here, or a view of its bytes if they are no UTF-8 (unix): such bytes never become
+//! text and then a path again, because their text (U+FFFD in place of a byte) is the name of another
+//! file. A relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`), not to the current
+//! directory of the host.
+//!
+//! Not here: `fs.watch`, `fs.glob`, `fs.openAsBlob`, `fs.Utf8Stream` (a call throws an error that names
+//! it), and on Windows a path of bytes that are no UTF-8 (throws).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,641 +32,1086 @@
     clippy::unreachable
 )]
 
+mod checks;
+mod constants;
+mod copy;
+mod cp;
+mod dir;
+mod error;
+mod files;
+mod front;
+mod handle;
+mod more;
+mod ops;
+mod parts;
+mod promises;
+mod promises_iter;
+mod realpath;
+mod remove;
+mod stats;
+mod streams;
+mod system_error;
+mod watch;
+mod work;
+
+use std::borrow::Cow;
+use std::convert::Infallible;
+use std::ffi::{OsStr, OsString};
+use std::fs::Metadata;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, Throw};
+use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, Throw};
 
-use super::{object_of, string_arg};
-use crate::module::file_url_path;
+pub(crate) use self::dir::Dirs;
+pub(crate) use self::error::text_of;
+use self::error::{throw_uv, uv, uv_of};
+use self::files::Whole;
+pub(crate) use self::files::{Files, SharedNumbers};
+use self::work::Gave;
+pub(crate) use self::work::last_calls;
+use super::{buffer, shared, throw_code};
+use crate::keep;
+use crate::web::buffer_source;
 
-pub(crate) fn make<'s>(cx: &mut Cx<'s>, _k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
-    let table: [(&str, u32, HostFn); 11] = [
-        ("readFileSync", 2, read_file_sync),
-        ("writeFileSync", 3, write_file_sync),
-        ("appendFileSync", 3, append_file_sync),
-        ("existsSync", 1, exists_sync),
-        ("statSync", 2, stat_sync),
-        ("lstatSync", 2, lstat_sync),
-        ("readdirSync", 2, readdir_sync),
-        ("mkdirSync", 2, mkdir_sync),
-        ("realpathSync", 2, realpath_sync),
-        ("rmSync", 2, rm_sync),
-        ("unlinkSync", 1, unlink_sync),
-    ];
-    object_of(cx, &table, Local::undefined())
+/// The code of libuv for an error of the system, and its number (`node/child.rs`).
+pub(super) fn system_error(e: &std::io::Error) -> (&'static str, i32) {
+    let (code, errno, _) = uv_of(e);
+    (code, errno)
 }
 
-/// node's code, errno (negative, as libuv) and text of an I/O error.
-fn code_of(e: &std::io::Error) -> (&'static str, i32, &'static str) {
-    use std::io::ErrorKind as K;
-    let errno = e.raw_os_error().map_or(-1, |n| -n);
-    let (code, text) = match e.kind() {
-        K::NotFound => ("ENOENT", "no such file or directory"),
-        K::AlreadyExists => ("EEXIST", "file already exists"),
-        K::PermissionDenied => ("EACCES", "permission denied"),
-        K::NotADirectory => ("ENOTDIR", "not a directory"),
-        K::IsADirectory => ("EISDIR", "illegal operation on a directory"),
-        K::DirectoryNotEmpty => ("ENOTEMPTY", "directory not empty"),
-        K::InvalidInput => ("EINVAL", "invalid argument"),
-        // A write to a file opened read-only (flag `r`): no `ErrorKind` of its own. EBADF is 9
-        // on Linux and macOS.
-        _ if cfg!(unix) && e.raw_os_error() == Some(9) => ("EBADF", "bad file descriptor"),
-        _ => ("EIO", "i/o error"),
-    };
-    (code, errno, text)
+/// Throws the ENOENT of `syscall` on `path` (`node/dotenv.rs`).
+pub(super) fn no_entry(cx: &mut Cx<'_>, syscall: &str, path: &str) -> Throw {
+    throw_uv(cx, uv("ENOENT"), syscall, Some(path))
 }
 
-/// node's `Error` of a failed `syscall` on `path`.
-fn io_error(cx: &mut Cx<'_>, e: &std::io::Error, syscall: &str, path: &Path) -> Throw {
-    let (code, errno, text) = code_of(e);
-    let shown = path.display().to_string();
-    let msg = format!("{code}: {text}, {syscall} '{shown}'");
-    let t = cx.throw_error(ErrorKind::Error, &msg);
-    let err = match cx.catch_exception(t) {
-        Ok(v) => v,
-        Err(t) => return t,
-    };
-    if let Some(o) = err.as_object() {
-        let _ = cx.set(o, "errno", Local::int32(errno), false);
-        if let Ok(c) = cx.new_string(code) {
-            let _ = cx.set(o, "code", c, false);
-        }
-        if let Ok(s) = cx.new_string(syscall) {
-            let _ = cx.set(o, "syscall", s, false);
-        }
-        if let Ok(p) = cx.new_string(&shown) {
-            let _ = cx.set(o, "path", p, false);
-        }
+/// A second file on the open file `fd` (a stream of a child process).
+pub(super) fn copy(rt: &crate::state::Shared, fd: i32) -> std::io::Result<std::fs::File> {
+    rt.files.get(fd)?.try_clone()
+}
+
+/// The `K.mods` key of the exports of `node:fs/promises`.
+const PROMISES: &str = "node:fs/promises";
+/// The `K.mods` key of the shared internal record of `node:fs` (so `fs.promises` is built lazily
+/// while `require("node:fs/promises") === fs.promises` holds even if `fs.promises` is overwritten).
+const FS_RECORD: &str = "ep9:fs";
+
+/// The most bytes that `readFile` reads (node's `kIoMaxLength`).
+const IO_MAX: u64 = 0x7FFF_FFFF;
+
+/// Makes `node:fs` (and lazily `node:fs/promises`); gives the exports of `name`.
+pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
+    if name == PROMISES
+        && let Some(record) = keep::mods_get(cx, k, FS_RECORD)?
+    {
+        return front::promises_object(cx, record).map(Into::into);
     }
-    cx.throw(err)
+    let (exports, record) = front::make(cx, k)?;
+    keep::mods_set(cx, k, "node:fs", exports.into())?;
+    keep::mods_set(cx, k, FS_RECORD, record.into())?;
+    if name == PROMISES {
+        return front::promises_object(cx, record.into()).map(Into::into);
+    }
+    Ok(exports.into())
 }
 
-/// A path argument: `at`, the path of the syscall (a relative path joined to `process.cwd()`,
-/// that is `RuntimeOptions::cwd`); `given`, the path as given (node shows it in the message
-/// and the `path` property of an error).
+// ---- arguments -----------------------------------------------------------------------------------
+
+/// A path argument: `at`, the path of the system call (a relative path joined to `process.cwd()`);
+/// `given`, the path as given. On Windows `at` is node's form (`path.toNamespacedPath`): with the
+/// prefix `\\?\` the system takes each name as it is; without it `a.` and `a ` are the file `a`.
+#[derive(Clone)]
 struct FsPath {
     at: PathBuf,
-    given: PathBuf,
+    /// (empty with `same`; [`FsPath::given`] knows)
+    given: OsString,
+    /// `at` is the path as given.
+    same: bool,
 }
 
-/// The path argument: a string, or a `file:` URL string.
-fn path_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<FsPath> {
-    let given = given_path(cx, v)?;
-    let at = if given.is_relative() {
-        super::shared(cx)?.proc.cwd.join(&given)
-    } else {
-        given.clone()
-    };
-    Ok(FsPath { at, given })
-}
+impl FsPath {
+    fn of(cx: &mut Cx<'_>, given: OsString) -> JsResult<FsPath> {
+        let path = FsPath::light(cx, given)?;
+        Ok(match path {
+            FsPath { at, same: true, .. } => FsPath {
+                given: at.clone().into_os_string(),
+                at,
+                same: false,
+            },
+            path => path,
+        })
+    }
 
-/// The text of the path argument as a path.
-fn given_path<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<PathBuf> {
-    if v.as_string().is_none() {
-        return Err(super::arg_type_error(
-            cx,
-            "path",
-            "string or an instance of Buffer or URL",
-            v,
-        ));
-    }
-    let s = string_arg(cx, v, "path")?;
-    if let Some(url) = s.strip_prefix("file:")
-        && let Ok(p) = file_url_path(url)
-    {
-        return Ok(p);
-    }
-    Ok(PathBuf::from(s))
-}
-
-/// An option of the options argument `opts` (an object), or of a string `opts` (the encoding):
-/// `key` from an object, the string itself for `encoding`.
-fn option<'s>(cx: &mut Cx<'s>, opts: Local<'s>, key: &str) -> JsResult<Local<'s>> {
-    if opts.is_string() {
-        return Ok(if key == "encoding" {
-            opts
-        } else {
-            Local::undefined()
-        });
-    }
-    match opts.as_object() {
-        Some(o) => cx.get(o, key),
-        None => Ok(Local::undefined()),
-    }
-}
-
-/// True if the encoding option names UTF-8 text (`utf8`, `utf-8`); `None` for no encoding.
-fn encoding<'s>(cx: &mut Cx<'s>, opts: Local<'s>) -> JsResult<Option<String>> {
-    let e = option(cx, opts, "encoding")?;
-    if e.is_undefined_or_null() {
-        return Ok(None);
-    }
-    let s = cx.to_rust_string(e)?;
-    let lower = s.to_ascii_lowercase();
-    if matches!(lower.as_str(), "utf8" | "utf-8" | "latin1" | "ascii") {
-        return Ok(Some(lower));
-    }
-    let msg = format!("The argument 'encoding' is invalid encoding. Received '{s}'");
-    Err(super::coded_error(
-        cx,
-        ErrorKind::TypeError,
-        &msg,
-        "ERR_INVALID_ARG_VALUE",
-    ))
-}
-
-fn truthy<'s>(cx: &mut Cx<'s>, opts: Local<'s>, key: &str) -> JsResult<bool> {
-    let v = option(cx, opts, key)?;
-    Ok(cx.to_boolean(v))
-}
-
-/// A boolean option (node's `validateBoolean`): undefined gives false, a boolean its value,
-/// any other value `ERR_INVALID_ARG_TYPE` (so `{ recursive: 'false' }` is an error, not true).
-fn bool_option<'s>(cx: &mut Cx<'s>, opts: Local<'s>, key: &str) -> JsResult<bool> {
-    let v = option(cx, opts, key)?;
-    if v.is_undefined() {
-        return Ok(false);
-    }
-    if let Some(b) = v.as_bool() {
-        return Ok(b);
-    }
-    let got = super::received(cx, v);
-    let msg = format!("The \"options.{key}\" property must be of type boolean. Received {got}");
-    Err(super::coded_error(
-        cx,
-        ErrorKind::TypeError,
-        &msg,
-        "ERR_INVALID_ARG_TYPE",
-    ))
-}
-
-/// A `Uint8Array` with `bytes` (node gives a `Buffer`; `node:buffer` is stage 4).
-fn bytes_array<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<Local<'s>> {
-    let g = cx.global();
-    let ctor = cx.get(g, "Uint8Array")?;
-    let a = cx.construct(ctor, &[Local::number(bytes.len() as f64)], ctor)?;
-    for (i, b) in (0u64..).zip(bytes.iter()) {
-        cx.set_index(a, i, Local::int32(i32::from(*b)), true)?;
-    }
-    Ok(a.into())
-}
-
-/// The text of bytes for an encoding: UTF-8 (bad bytes as U+FFFD), or Latin-1 / ASCII.
-fn decode(bytes: &[u8], enc: &str) -> String {
-    match enc {
-        "latin1" => bytes.iter().map(|b| char::from(*b)).collect::<String>(),
-        "ascii" => bytes
-            .iter()
-            .map(|b| char::from(*b & 0x7f))
-            .collect::<String>(),
-        _ => String::from_utf8_lossy(bytes).into_owned(),
-    }
-}
-
-fn read_file_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_arg(cx, args.get(0))?;
-    let enc = encoding(cx, args.get(1))?;
-    let bytes = match std::fs::read(&path.at) {
-        Ok(b) => b,
-        Err(e) => return Err(io_error(cx, &e, "open", &path.given)),
-    };
-    match enc {
-        Some(enc) => Ok(cx.new_string(&decode(&bytes, &enc))?.into()),
-        None => bytes_array(cx, &bytes),
-    }
-}
-
-/// The bytes of the data argument: a string in the encoding `enc` (UTF-8, or the low byte of
-/// each UTF-16 unit for `latin1` and `ascii`, as node), a TypedArray or a DataView as the bytes
-/// it views, any other value as its string in UTF-8 (node 24 refuses it; ep9 is not stricter
-/// than needed here).
-fn data_bytes<'s>(cx: &mut Cx<'s>, v: Local<'s>, enc: Option<&str>) -> JsResult<Vec<u8>> {
-    if super::process::is_view(cx, v) {
-        return super::process::chunk_bytes(cx, v);
-    }
-    if let Some(s) = v.as_string()
-        && matches!(enc, Some("latin1" | "ascii"))
-    {
-        let s = cx.to_rust_string(s)?;
-        return Ok(s.encode_utf16().map(|u| u as u8).collect::<Vec<u8>>());
-    }
-    Ok(cx.to_rust_string(v)?.into_bytes())
-}
-
-/// The open options of a node flag string (node's `stringToFlags`), or `None` for a string
-/// that node refuses. The `s` forms (O_SYNC) open as the forms without `s`: the bytes are the
-/// same, only the sync to the disk is not asked for.
-fn open_options(flag: &str) -> Option<std::fs::OpenOptions> {
-    let mut o = std::fs::OpenOptions::new();
-    match flag {
-        "r" | "rs" | "sr" => o.read(true),
-        "r+" | "rs+" | "sr+" => o.read(true).write(true),
-        "w" => o.write(true).create(true).truncate(true),
-        "wx" | "xw" => o.write(true).create_new(true),
-        "w+" => o.read(true).write(true).create(true).truncate(true),
-        "wx+" | "xw+" => o.read(true).write(true).create_new(true),
-        "a" | "as" | "sa" => o.append(true).create(true),
-        "ax" | "xa" => o.append(true).create_new(true),
-        "a+" | "as+" | "sa+" => o.read(true).append(true).create(true),
-        "ax+" | "xa+" => o.read(true).append(true).create_new(true),
-        _ => return None,
-    };
-    Some(o)
-}
-
-/// The `flag` option of a write: its open options (`default` when it is undefined or null).
-fn flag_option<'s>(
-    cx: &mut Cx<'s>,
-    opts: Local<'s>,
-    default: &str,
-) -> JsResult<std::fs::OpenOptions> {
-    let v = option(cx, opts, "flag")?;
-    let flag = if v.is_undefined_or_null() {
-        default.to_string()
-    } else {
-        cx.to_rust_string(v)?
-    };
-    if let Some(o) = open_options(&flag) {
-        return Ok(o);
-    }
-    let shown = if v.is_string() {
-        format!("'{flag}'")
-    } else {
-        flag
-    };
-    let msg = format!("The argument 'flags' is invalid. Received {shown}");
-    Err(super::coded_error(
-        cx,
-        ErrorKind::TypeError,
-        &msg,
-        "ERR_INVALID_ARG_VALUE",
-    ))
-}
-
-/// The `mode` option of a write (node's `parseFileMode`): a uint32, or an octal string; 0o666
-/// when it is undefined or null.
-fn mode_option<'s>(cx: &mut Cx<'s>, opts: Local<'s>) -> JsResult<u32> {
-    let v = option(cx, opts, "mode")?;
-    if v.is_undefined_or_null() {
-        return Ok(0o666);
-    }
-    if let Some(s) = v.as_string() {
-        let s = cx.to_rust_string(s)?;
-        if !s.is_empty() && s.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
-            return match u32::from_str_radix(&s, 8) {
-                Ok(m) => Ok(m),
-                Err(_) => Err(mode_range_error(cx, v)),
-            };
+    /// [`FsPath::of`] with one text in the place of two equal ones.
+    fn light(cx: &mut Cx<'_>, given: OsString) -> JsResult<FsPath> {
+        if cfg!(windows)
+            && let Some(text) = given.to_str()
+        {
+            let at = super::path::with_cwd(cx, |c| {
+                super::path_win32::to_namespaced_path(text, c).into()
+            })?;
+            return Ok(FsPath {
+                at,
+                given,
+                same: false,
+            });
         }
-        let msg = format!(
-            "The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received '{s}'"
-        );
-        return Err(super::coded_error(
+        // (the empty path stays: there is no such file)
+        if Path::new(&given).is_relative() && !given.is_empty() {
+            let at = shared(cx)?.proc.cwd.join(&given);
+            return Ok(FsPath {
+                at,
+                given,
+                same: false,
+            });
+        }
+        Ok(FsPath {
+            at: given.into(),
+            given: OsString::new(),
+            same: true,
+        })
+    }
+
+    /// The path as given.
+    fn given(&self) -> &OsStr {
+        if self.same {
+            self.at.as_os_str()
+        } else {
+            &self.given
+        }
+    }
+
+    /// Joins child `name` onto an already-resolved `FsPath` without consulting the live cwd.
+    fn join_child(&self, name: &OsStr) -> FsPath {
+        let given = below(self.given(), name);
+        let at = self.at.join(name);
+        let same = at.as_os_str() == given.as_os_str();
+        FsPath {
+            at,
+            given: if same { OsString::new() } else { given },
+            same,
+        }
+    }
+
+    /// Throws the error `e` of `syscall` on this path.
+    fn fail(&self, cx: &mut Cx<'_>, e: &std::io::Error, syscall: &str) -> Throw {
+        self.fail_uv(cx, uv_of(e), syscall)
+    }
+
+    fn fail_uv(&self, cx: &mut Cx<'_>, uv: error::Uv, syscall: &str) -> Throw {
+        let shown = self.shown();
+        throw_uv(cx, uv, syscall, Some(&shown))
+    }
+
+    /// The path that node shows in an error: as given; on Windows the full path.
+    fn shown(&self) -> Cow<'_, str> {
+        if cfg!(windows) {
+            let full = crate::module::plain(self.at.clone());
+            return full.display().to_string().into();
+        }
+        self.given().to_string_lossy()
+    }
+
+    /// `fs.realpathSync` in one step of the system, or `None` if node's walk must find the result (see
+    /// [`realpath::walk`]).
+    fn real(&self) -> std::io::Result<Option<PathBuf>> {
+        let text = self.resolved();
+        let real = match std::fs::canonicalize(&text) {
+            // (a drive of a driver can have no such name; the walk needs none)
+            Err(_) if cfg!(windows) => return Ok(None),
+            real => real?,
+        };
+        let same = cfg!(target_os = "linux") || real.as_os_str() == text.as_os_str();
+        Ok(same.then(|| crate::module::plain(real)))
+    }
+
+    /// True if the path leads to a folder (node's `internalModuleStat`).
+    fn is_folder(&self) -> bool {
+        std::fs::metadata(&self.at).is_ok_and(|m| m.is_dir())
+    }
+
+    /// The full path with `.` and `..` taken out of the text (node's `path.resolve`).
+    fn resolved(&self) -> PathBuf {
+        use std::path::Component as C;
+        let mut out = PathBuf::new();
+        for part in self.at.components() {
+            match part {
+                C::CurDir => {}
+                C::ParentDir => {
+                    out.pop();
+                }
+                part => out.push(part),
+            }
+        }
+        out
+    }
+}
+
+/// The path of `name` in the folder `parent`: node's `path.join`; of 2 names that are no text, their bytes.
+fn below(parent: &OsStr, name: &OsStr) -> OsString {
+    if let (Some(parent), Some(name)) = (parent.to_str(), name.to_str()) {
+        return if cfg!(windows) {
+            super::path_win32::join(&[parent.to_owned(), name.to_owned()])
+        } else {
+            super::path::normalize_str(&[parent, "/", name].concat())
+        }
+        .into();
+    }
+    let mut out = parent.to_os_string();
+    out.push("/");
+    out.push(name);
+    out
+}
+
+/// The path argument `v`: a string, or on unix the bytes of a view.
+fn path_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<FsPath> {
+    #[cfg(unix)]
+    if super::process::is_view(cx, v) {
+        let bytes = super::process::chunk_bytes(cx, v)?;
+        return FsPath::of(cx, std::os::unix::ffi::OsStringExt::from_vec(bytes));
+    }
+    let given = super::string_arg(cx, v, "path")?;
+    FsPath::of(cx, given.into())
+}
+
+/// The file number of the argument `v`. node's binding checks it: its errors have the plain head.
+fn fd_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<i32> {
+    let Some(n) = v.as_number() else {
+        let mut got = super::received(cx, v);
+        if cx.is_bigint(v) {
+            got = got.replace("n)", ")");
+        }
+        // (the binding writes a symbol as it is, and its text ends at a NUL)
+        if let Some(symbol) = got
+            .strip_prefix("type symbol (")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            got = symbol.to_owned();
+        }
+        let got = got.split('\0').next().unwrap_or_default().trim_end();
+        let msg = format!("The \"fd\" argument must be of type number. Received {got}");
+        return Err(throw_code(
             cx,
             ErrorKind::TypeError,
             &msg,
-            "ERR_INVALID_ARG_VALUE",
+            "ERR_INVALID_ARG_TYPE",
+        ));
+    };
+    let in_range = (0.0..=f64::from(i32::MAX)).contains(&n);
+    if n.fract() != 0.0 || !in_range {
+        let rule = if n.is_finite() && !in_range {
+            ">= 0 && <= 2147483647"
+        } else {
+            "an integer"
+        };
+        let shown = cx.to_rust_string(v)?;
+        let msg =
+            format!("The value of \"fd\" is out of range. It must be {rule}. Received {shown}");
+        return Err(throw_code(
+            cx,
+            ErrorKind::RangeError,
+            &msg,
+            "ERR_OUT_OF_RANGE",
         ));
     }
-    let Some(n) = v.as_number() else {
-        return Err(super::arg_type_error(cx, "mode", "number", v));
-    };
-    if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n) {
-        return Ok(n as u32);
+    Ok(n as i32)
+}
+
+/// The place of a write, as node's binding reads it: a value that is no safe integer (a BigInt too)
+/// is the place of the file.
+fn safe_position(v: Local<'_>) -> Option<u64> {
+    const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+    let n = v.as_number()?;
+    let whole = n.fract() == 0.0 && (0.0..=MAX_SAFE).contains(&n);
+    whole.then_some(n as u64)
+}
+
+// ---- files ---------------------------------------------------------------------------------------
+
+/// The number of the file `path` that was opened.
+fn opened<'s>(
+    cx: &mut Cx<'s>,
+    path: &FsPath,
+    file: std::io::Result<std::fs::File>,
+) -> JsResult<Local<'s>> {
+    match file {
+        Ok(f) => {
+            let fd = shared(cx)?.files.add(f);
+            Ok(Local::int32(fd))
+        }
+        Err(e) => Err(path.fail(cx, &e, "open")),
     }
-    Err(mode_range_error(cx, v))
 }
 
-/// node's `ERR_OUT_OF_RANGE` of a `mode` that is not a uint32.
-fn mode_range_error<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> Throw {
-    let shown = cx.to_rust_string(v).unwrap_or_default();
-    let rule = match v.as_number() {
-        Some(n) if n.fract() != 0.0 || !n.is_finite() => "an integer",
-        _ => ">= 0 && <= 4294967295",
+/// Opens the file `path`; its number.
+fn open_at<'s>(cx: &mut Cx<'s>, path: &FsPath, flags: i32, mode: u32) -> JsResult<Local<'s>> {
+    let file = files::open(&path.at, flags, mode);
+    opened(cx, path, file)
+}
+
+/// `fs.closeSync(fd)`.
+fn host_close<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let fd = fd_of(cx, args.get(0))?;
+    match shared(cx)?.files.close(fd) {
+        Ok(()) => Ok(Local::undefined()),
+        Err(e) => Err(throw_uv(cx, uv_of(&e), "close", None)),
+    }
+}
+
+/// The count of the bytes of a read.
+fn read_count<'s>(cx: &mut Cx<'s>, read: std::io::Result<usize>) -> JsResult<Local<'s>> {
+    match read {
+        Ok(n) => Ok(Local::number(n as f64)),
+        Err(e) => Err(throw_uv(cx, uv_of(&e), "read", None)),
+    }
+}
+
+/// One read of the file `fd` into the bytes `to..to + room` of `buffer`.
+fn read_into<'s>(
+    cx: &mut Cx<'s>,
+    fd: i32,
+    buffer: Local<'s, JsObject>,
+    to: u64,
+    room: u64,
+    at: Option<u64>,
+) -> JsResult<std::io::Result<usize>> {
+    let rt = shared(cx)?;
+    if !cx.is_shared_array_buffer(buffer) {
+        return cx.fill_buffer_bytes(buffer, to, room, |bytes| rt.files.read(fd, bytes, at));
+    }
+    // (another thread may use these bytes: no slice of Rust can stand on them)
+    let mut bytes: Vec<u8> = vec![0; usize::try_from(room).unwrap_or(0)];
+    let read = rt.files.read(fd, &mut bytes, at);
+    if let Ok(n) = read {
+        let got = bytes.get(..n).unwrap_or(&bytes);
+        cx.write_buffer_bytes(buffer, to, got)?;
+    }
+    Ok(read)
+}
+
+/// One read of the file `fd` into the bytes `offset..offset + length` of `view`; the count of bytes.
+fn read_at<'s>(
+    cx: &mut Cx<'s>,
+    fd: Local<'s>,
+    view: Local<'s>,
+    offset: u64,
+    length: u64,
+    at: Option<u64>,
+) -> JsResult<Local<'s>> {
+    let fd = fd_of(cx, fd)?;
+    let (buffer, start, len) = view_bytes(cx, view)?;
+    let room = len.saturating_sub(offset).min(length).min(IO_MAX);
+    let read = read_into(cx, fd, buffer, start + offset.min(len), room, at)?;
+    read_count(cx, read)
+}
+
+/// The most bytes of a write that the JS thread tries itself. (A pipe takes so many as a whole: POSIX.)
+const AT_ONCE: usize = 512;
+
+/// The bytes of a read that is made.
+fn bytes_read(gave: Gave) -> Vec<u8> {
+    let none: Vec<u8> = Vec::new();
+    match gave {
+        Gave::Bytes(bytes) => bytes,
+        _ => none,
+    }
+}
+
+/// The buffer, the offset and the length of a view.
+fn view_bytes<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<(Local<'s, JsObject>, u64, u64)> {
+    match buffer_source(cx, v)? {
+        Some(b) => Ok(b),
+        None => Err(super::arg_type_error(cx, "buffer", "Buffer", v)),
+    }
+}
+
+/// The error of a write whose bytes are not there any more. (node's thread has them from the call on; here a
+/// program can take them away between the call and its turn.)
+fn bytes_are_gone(cx: &mut Cx<'_>) -> Throw {
+    let msg = "The buffer of a write was transferred or cut before its bytes were written";
+    throw_code(cx, ErrorKind::TypeError, msg, "ERR_INVALID_STATE")
+}
+
+/// The bytes `offset..offset + length` of `view`.
+fn bytes_at<'s>(cx: &mut Cx<'s>, view: Local<'s>, offset: u64, length: u64) -> JsResult<Vec<u8>> {
+    let (buffer, start, len) = view_bytes(cx, view)?;
+    let count = len.saturating_sub(offset).min(length);
+    if count < length {
+        return Err(bytes_are_gone(cx));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    cx.read_buffer_bytes(buffer, start + offset, count, &mut bytes)?;
+    Ok(bytes)
+}
+
+/// One write of the bytes `offset..offset + length` of `view` to the file `fd`; the count of bytes.
+fn write_at<'s>(
+    cx: &mut Cx<'s>,
+    fd: Local<'s>,
+    view: Local<'s>,
+    offset: u64,
+    length: u64,
+    at: Option<u64>,
+) -> JsResult<Local<'s>> {
+    let bytes = bytes_at(cx, view, offset, length)?;
+    write_bytes(cx, fd, &bytes, at)
+}
+
+/// One write to the file with the number `fd`; the count of bytes.
+fn write_bytes<'s>(
+    cx: &mut Cx<'s>,
+    fd: Local<'s>,
+    bytes: &[u8],
+    at: Option<u64>,
+) -> JsResult<Local<'s>> {
+    let fd = fd_of(cx, fd)?;
+    let rt = shared(cx)?;
+    match rt.files.write(&rt.out, fd, bytes, at) {
+        Ok(n) => Ok(Local::number(n as f64)),
+        Err(e) => Err(error::throw_uv_of_js(cx, uv_of(&e), "write")),
+    }
+}
+
+/// Opens the file `path` to read it as a whole.
+fn open_whole(cx: &mut Cx<'_>, path: &FsPath, flags: i32) -> JsResult<Whole> {
+    match files::open(&path.at, flags, 0o666) {
+        Ok(f) => Ok(Whole::new(f)),
+        Err(e) => Err(path.fail(cx, &e, "open")),
+    }
+}
+
+/// node's limit of `readFile`. (For a `text` node reads all, and then the string is too long: 2 GiB
+/// of UTF-8 are more units than a string has.)
+fn check_size(cx: &mut Cx<'_>, size: u64, text: bool) -> JsResult<()> {
+    if size <= IO_MAX {
+        return Ok(());
+    }
+    if text {
+        return Err(buffer::too_long(cx));
+    }
+    let msg = format!("File size ({size}) is greater than 2 GiB");
+    Err(super::coded_error(
+        cx,
+        ErrorKind::RangeError,
+        &msg,
+        "ERR_FS_FILE_TOO_LARGE",
+    ))
+}
+
+/// The Buffer of a whole file: node's `readFileSync` with no encoding.
+fn whole_buffer<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, file: &Whole) -> JsResult<Local<'s>> {
+    check_size(cx, file.size(), false)?;
+    let made = if file.size() == 0 {
+        match file.to_end() {
+            Ok(bytes) => Ok(buffer::new_buffer(cx, k, &bytes)?),
+            Err(e) => Err(e),
+        }
+    } else {
+        buffer::filled_buffer(cx, k, file.size(), |bytes| file.fill(bytes))?
     };
-    let msg = format!("The value of \"mode\" is out of range. It must be {rule}. Received {shown}");
-    super::coded_error(cx, ErrorKind::RangeError, &msg, "ERR_OUT_OF_RANGE")
+    made.map_err(|e| throw_uv(cx, uv_of(&e), "read", None))
 }
 
-/// The mode of a file that `o` makes (unix only: ep9 does not use the mode on other hosts).
-fn set_mode(o: &mut std::fs::OpenOptions, mode: u32) {
+/// The bytes of a whole file, as [`whole_buffer`] reads them.
+fn whole_bytes(cx: &mut Cx<'_>, file: &Whole) -> JsResult<Vec<u8>> {
+    check_size(cx, file.size(), false)?;
+    let bytes = file.bytes();
+    bytes.map_err(|e| throw_uv(cx, uv_of(&e), "read", None))
+}
+
+/// The text of a whole file in utf8: all that is there to the end (node's `readFileUtf8`).
+fn whole_text<'s>(cx: &mut Cx<'s>, file: &Whole) -> JsResult<Local<'s>> {
+    check_size(cx, file.size(), true)?;
+    match file.to_end() {
+        Ok(bytes) => buffer::bytes_text(cx, bytes, buffer::Enc::Utf8),
+        Err(e) => Err(throw_uv(cx, uv_of(&e), "read", None)),
+    }
+}
+
+/// The open file `fd`, to read it as a whole. `first`: the system call that finds out that the number has no file.
+fn whole_of(cx: &mut Cx<'_>, fd: i32, first: &str) -> JsResult<Whole> {
+    let file = shared(cx)?.files.whole(fd);
+    file.map_err(|e| throw_uv(cx, uv_of(&e), first, None))
+}
+
+/// A Buffer of `size` zeros with its own ArrayBuffer.
+fn empty_buffer<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, size: u64) -> JsResult<Local<'s>> {
+    match buffer::filled_buffer(cx, k, size, |b| Ok::<_, Infallible>(b.len()))? {
+        Ok(buffer) => Ok(buffer),
+        Err(e) => match e {},
+    }
+}
+
+/// Writes `bytes` to the file `path`: node's `writeFileUtf8`. (The error of a write names no path.)
+fn write_path(cx: &mut Cx<'_>, path: &FsPath, bytes: &[u8], flags: i32, mode: u32) -> JsResult<()> {
+    let mut file = match files::open(&path.at, flags, mode) {
+        Ok(f) => f,
+        Err(e) => return Err(path.fail(cx, &e, "open")),
+    };
+    write_all(&mut file, bytes).map_err(|e| throw_uv(cx, uv_of(&e), "write", None))
+}
+
+fn write_all(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    file.write_all(bytes).map_err(files::write_error)
+}
+
+// ---- stats ---------------------------------------------------------------------------------------
+
+/// The seconds and nanoseconds of a file time (0 if the system has none).
+fn time(t: std::io::Result<std::time::SystemTime>) -> (i64, i64) {
+    let parts = |d: std::time::Duration| (d.as_secs().cast_signed(), i64::from(d.subsec_nanos()));
+    match t.map(|t| t.duration_since(std::time::UNIX_EPOCH)) {
+        Ok(Ok(after)) => parts(after),
+        // (the nanoseconds go forward from the second before)
+        Ok(Err(before)) => match parts(before.duration()) {
+            (seconds, 0) => (-seconds, 0),
+            (seconds, nanos) => (-seconds - 1, 1_000_000_000 - nanos),
+        },
+        Err(_) => (0, 0),
+    }
+}
+
+/// The 18 numbers of a `Stats` in the order of node's binding: dev, mode, nlink, uid, gid, rdev,
+/// blksize, ino, size, blocks, then the seconds and nanoseconds of atime, mtime, ctime, birthtime.
+/// The bits of 64: [`UNSIGNED`] says which have no sign.
+type Numbers = [i64; 18];
+
+/// dev, rdev and ino can use all 64 bits.
+const UNSIGNED: [usize; 3] = [0, 5, 7];
+
+#[cfg(unix)]
+fn numbers(m: &Metadata) -> Numbers {
+    use std::os::unix::fs::MetadataExt as _;
+    let born = time(m.created());
+    [
+        m.dev().cast_signed(),
+        m.mode().into(),
+        m.nlink().cast_signed(),
+        m.uid().into(),
+        m.gid().into(),
+        m.rdev().cast_signed(),
+        m.blksize().cast_signed(),
+        m.ino().cast_signed(),
+        m.size().cast_signed(),
+        m.blocks().cast_signed(),
+        m.atime(),
+        m.atime_nsec(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+        born.0,
+        born.1,
+    ]
+}
+
+/// (see the unix form) The mode is libuv's: the kind, and read and write for all. `id`: what std has no
+/// stable form of (None: the system did not say it). `at`: the path of a link, whose size is the length of
+/// its text.
+#[cfg(windows)]
+fn numbers(m: &Metadata, id: Option<ep9_os::files::FileId>, at: Option<&Path>) -> Numbers {
+    /// The steps of 100 ns between 1601 and 1970.
+    const EPOCH: i64 = 116_444_736_000_000_000;
+    let t = m.file_type();
+    let kind = if t.is_symlink() {
+        0o120_000
+    } else if t.is_dir() {
+        0o040_000
+    } else {
+        0o100_000
+    };
+    let rights = if m.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    };
+    let (a, w, c) = (time(m.accessed()), time(m.modified()), time(m.created()));
+    let changed = id.map_or(w, |id| {
+        let steps = id.changed - EPOCH;
+        (
+            steps.div_euclid(10_000_000),
+            steps.rem_euclid(10_000_000) * 100,
+        )
+    });
+    let text = at.filter(|_| t.is_symlink()).map(std::fs::read_link);
+    let size = match text {
+        Some(Ok(text)) => crate::module::plain(text).as_os_str().len() as u64,
+        _ if t.is_dir() => 0,
+        _ => m.len(),
+    };
+    [
+        id.map_or(0, |id| id.device.cast_signed()),
+        kind | rights,
+        id.map_or(1, |id| id.links.cast_signed()),
+        0,
+        0,
+        0,
+        4096,
+        id.map_or(0, |id| id.index.cast_signed()),
+        size.cast_signed(),
+        size.div_ceil(512).cast_signed(),
+        a.0,
+        a.1,
+        w.0,
+        w.1,
+        changed.0,
+        changed.1,
+        c.0,
+        c.1,
+    ]
+}
+
+/// The numbers of the file `at`; of a link itself with `link`.
+fn numbers_at(at: &Path, link: bool) -> std::io::Result<Numbers> {
+    #[cfg(windows)]
+    {
+        // One open file for all: std's `metadata` of a path opens it too.
+        if let Ok(file) = ep9_os::files::open_for_attributes(at, !link)
+            && let Ok(m) = file.metadata()
+        {
+            return Ok(numbers(&m, ep9_os::files::id(&file).ok(), Some(at)));
+        }
+    }
+    let m = if link {
+        std::fs::symlink_metadata(at)
+    } else {
+        std::fs::metadata(at)
+    };
+    #[cfg(windows)]
+    return m.map(|m| numbers(&m, None, Some(at)));
+    #[cfg(unix)]
+    m.map(|m| numbers(&m))
+}
+
+/// The numbers of an open file.
+fn numbers_of(file: &std::fs::File) -> std::io::Result<Numbers> {
+    #[cfg(windows)]
+    if ep9_os::files::is_pipe(file, false) {
+        return Ok(numbers_of_a_pipe(file));
+    }
+    let m = file.metadata()?;
+    #[cfg(windows)]
+    return Ok(numbers(&m, ep9_os::files::id(file).ok(), None));
+    #[cfg(unix)]
+    Ok(numbers(&m))
+}
+
+/// The numbers of an open pipe or terminal are those of libuv, which asks nothing about it. A question would wait
+/// while a thread or another program reads the pipe.
+#[cfg(windows)]
+fn numbers_of_a_pipe(file: &std::fs::File) -> Numbers {
+    use std::os::windows::io::AsRawHandle as _;
+    // (S_IFIFO and FILE_DEVICE_NAMED_PIPE, S_IFCHR and FILE_DEVICE_CONSOLE)
+    let (kind, device) = if ep9_os::files::is_pipe(file, true) {
+        (0o010_000, 0x11)
+    } else {
+        (0o020_000, 0x50)
+    };
+    let mut out: Numbers = [0; 18];
+    let known = [
+        (1, kind),
+        (2, 1),
+        (5, device << 16),
+        (7, file.as_raw_handle().addr() as i64),
+    ];
+    for (at, n) in known {
+        if let Some(place) = out.get_mut(at) {
+            *place = n;
+        }
+    }
+    out
+}
+
+/// The numbers of the file `path`, or `None` if `no_throw` and missing.
+fn stat_numbers(
+    cx: &mut Cx<'_>,
+    path: &FsPath,
+    link: bool,
+    no_throw: bool,
+) -> JsResult<Option<Numbers>> {
+    match numbers_at(&path.at, link) {
+        Ok(numbers) => Ok(Some(numbers)),
+        Err(e) => {
+            let uv = uv_of(&e);
+            let none = uv.0 == "ENOENT" || (!link && uv.0 == "ENOTDIR");
+            if none && no_throw {
+                return Ok(None);
+            }
+            Err(path.fail_uv(cx, uv, if link { "lstat" } else { "stat" }))
+        }
+    }
+}
+
+/// The numbers of the open file `fd`.
+fn fstat_numbers<'s>(cx: &mut Cx<'s>, fd: Local<'s>) -> JsResult<Numbers> {
+    let fd = fd_of(cx, fd)?;
+    let numbers = shared(cx)?.files.get(fd).and_then(|f| numbers_of(&f));
+    numbers.map_err(|e| throw_uv(cx, uv_of(&e), "fstat", None))
+}
+
+// ---- directories ---------------------------------------------------------------------------------
+
+/// libuv's kind of a directory entry (`UV_DIRENT_*`).
+fn kind_of(t: std::fs::FileType) -> i32 {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        o.mode(mode);
+        use std::os::unix::fs::FileTypeExt as _;
+        if t.is_fifo() {
+            return 4;
+        }
+        if t.is_socket() {
+            return 5;
+        }
+        if t.is_char_device() {
+            return 6;
+        }
+        if t.is_block_device() {
+            return 7;
+        }
     }
-    #[cfg(not(unix))]
-    let _ = (o, mode);
-}
-
-/// `writeFileSync` (`default_flag` `w`) and `appendFileSync` (`a`).
-fn write_with<'s>(cx: &mut Cx<'s>, args: &Args<'s>, default_flag: &str) -> JsResult<Local<'s>> {
-    let path = path_arg(cx, args.get(0))?;
-    let opts = args.get(2);
-    let enc = encoding(cx, opts)?;
-    let mut open = flag_option(cx, opts, default_flag)?;
-    let mode = mode_option(cx, opts)?;
-    set_mode(&mut open, mode);
-    let data = data_bytes(cx, args.get(1), enc.as_deref())?;
-    let mut file = match open.open(&path.at) {
-        Ok(f) => f,
-        Err(e) => return Err(io_error(cx, &e, "open", &path.given)),
-    };
-    match file.write_all(&data) {
-        Ok(()) => Ok(Local::undefined()),
-        Err(e) => Err(io_error(cx, &e, "write", &path.given)),
-    }
-}
-
-fn write_file_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    write_with(cx, &args, "w")
-}
-
-fn append_file_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    write_with(cx, &args, "a")
-}
-
-fn exists_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let v = args.get(0);
-    if v.as_string().is_none() {
-        return Ok(Local::boolean(false));
-    }
-    let path = path_arg(cx, v)?;
-    Ok(Local::boolean(std::fs::metadata(path.at).is_ok()))
-}
-
-/// The ms of a file time (NaN if the platform has none).
-fn ms(t: std::io::Result<std::time::SystemTime>) -> f64 {
-    t.ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(f64::NAN, |d| d.as_secs_f64() * 1000.0)
-}
-
-/// A `Stats` object: the sizes, times and mode as data properties, and the `is*` tests as
-/// functions (node's are on `Stats.prototype`).
-fn stats<'s>(cx: &mut Cx<'s>, m: &std::fs::Metadata) -> JsResult<Local<'s>> {
-    let o = cx.new_object();
-    #[cfg(unix)]
-    let (dev, ino, mode, nlink, uid, gid, blocks) = {
-        use std::os::unix::fs::MetadataExt as _;
-        (
-            m.dev() as f64,
-            m.ino() as f64,
-            f64::from(m.mode()),
-            m.nlink() as f64,
-            f64::from(m.uid()),
-            f64::from(m.gid()),
-            m.blocks() as f64,
-        )
-    };
-    #[cfg(not(unix))]
-    let (dev, ino, mode, nlink, uid, gid, blocks) = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0);
-    for (key, v) in [
-        ("dev", dev),
-        ("mode", mode),
-        ("nlink", nlink),
-        ("uid", uid),
-        ("gid", gid),
-        ("ino", ino),
-        ("size", m.len() as f64),
-        ("blocks", blocks),
-        ("atimeMs", ms(m.accessed())),
-        ("mtimeMs", ms(m.modified())),
-        ("birthtimeMs", ms(m.created())),
-    ] {
-        cx.create_data_property_or_throw(o, key, Local::number(v))?;
-    }
-    let g = cx.global();
-    let date = cx.get(g, "Date")?;
-    for (key, v) in [
-        ("atime", ms(m.accessed())),
-        ("mtime", ms(m.modified())),
-        ("birthtime", ms(m.created())),
-    ] {
-        let d = cx.construct(date, &[Local::number(v)], date)?;
-        cx.create_data_property_or_throw(o, key, d)?;
-    }
-    let ft = m.file_type();
-    for (key, v) in [
-        ("isFile", ft.is_file()),
-        ("isDirectory", ft.is_dir()),
-        ("isSymbolicLink", ft.is_symlink()),
-    ] {
-        let f = cx.new_builtin_closure(answer, key, 0, Local::boolean(v));
-        cx.create_data_property_or_throw(o, key, f)?;
-    }
-    Ok(o.into())
-}
-
-/// An `is*` test of a `Stats` or `Dirent` object: its closure data.
-fn answer<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(cx.closure_data(args.callee()))
-}
-
-fn stat_with<'s>(cx: &mut Cx<'s>, args: &Args<'s>, link: bool) -> JsResult<Local<'s>> {
-    let path = path_arg(cx, args.get(0))?;
-    let opts = args.get(1);
-    let r = if link {
-        std::fs::symlink_metadata(&path.at)
+    if t.is_symlink() {
+        KIND_LINK
+    } else if t.is_dir() {
+        KIND_FOLDER
     } else {
-        std::fs::metadata(&path.at)
-    };
-    match r {
-        Ok(m) => stats(cx, &m),
-        Err(e) => {
-            let no_throw = option(cx, opts, "throwIfNoEntry")?;
-            if no_throw.as_bool() == Some(false) && e.kind() == std::io::ErrorKind::NotFound {
-                return Ok(Local::undefined());
-            }
-            let syscall = if link { "lstat" } else { "stat" };
-            Err(io_error(cx, &e, syscall, &path.given))
-        }
+        1
     }
 }
 
-fn stat_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    stat_with(cx, &args, false)
-}
+/// The kinds of a folder and of a link in [`kind_of`].
+const KIND_FOLDER: i32 = 2;
+const KIND_LINK: i32 = 3;
 
-fn lstat_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    stat_with(cx, &args, true)
-}
+/// A row of a folder: its name and its kind ([`kind_of`]; 0 = not asked).
+type Entry = (OsString, i32);
 
-/// `readdirSync(path, { withFileTypes })`: the names in the order of the directory (as node:
-/// not sorted), or `Dirent`-like objects `{ name, parentPath, path, isFile(), ... }`.
-fn readdir_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_arg(cx, args.get(0))?;
-    let typed = truthy(cx, args.get(1), "withFileTypes")?;
-    let entries = match std::fs::read_dir(&path.at) {
-        Ok(d) => d,
-        Err(e) => return Err(io_error(cx, &e, "scandir", &path.given)),
-    };
-    let list = cx.new_array();
-    let parent = path.given.display().to_string();
-    for (i, entry) in (0u64..).zip(entries) {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => return Err(io_error(cx, &e, "scandir", &path.given)),
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let name_v = cx.new_string(&name)?;
-        let item: Local<'s> = if typed {
-            let d = cx.new_object();
-            cx.create_data_property_or_throw(d, "name", name_v)?;
-            let p = cx.new_string(&parent)?;
-            cx.create_data_property_or_throw(d, "parentPath", p)?;
-            cx.create_data_property_or_throw(d, "path", p)?;
-            let ft = entry.file_type().ok();
-            for (key, v) in [
-                ("isFile", ft.is_some_and(|t| t.is_file())),
-                ("isDirectory", ft.is_some_and(|t| t.is_dir())),
-                ("isSymbolicLink", ft.is_some_and(|t| t.is_symlink())),
-            ] {
-                let f = cx.new_builtin_closure(answer, key, 0, Local::boolean(v));
-                cx.create_data_property_or_throw(d, key, f)?;
-            }
-            d.into()
-        } else {
-            name_v.into()
-        };
-        cx.create_data_property_index_or_throw(list, i, item)?;
-    }
-    Ok(list.into())
-}
-
-/// `mkdirSync(path, { recursive })`: with `recursive`, the first directory made (undefined if
-/// none was made).
-fn mkdir_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_arg(cx, args.get(0))?;
-    let recursive = bool_option(cx, args.get(1), "recursive")?;
-    if !recursive {
-        return match std::fs::create_dir(&path.at) {
-            Ok(()) => Ok(Local::undefined()),
-            Err(e) => Err(io_error(cx, &e, "mkdir", &path.given)),
-        };
-    }
-    let abs = std::path::absolute(&path.at).unwrap_or_else(|_| path.at.clone());
-    let first = abs
-        .ancestors()
-        .take_while(|a| !a.exists())
-        .last()
-        .map(Path::to_path_buf);
-    match std::fs::create_dir_all(&path.at) {
-        Ok(()) => match first {
-            Some(f) => Ok(cx.new_string(&f.display().to_string())?.into()),
-            None => Ok(Local::undefined()),
-        },
-        Err(e) => Err(io_error(cx, &e, "mkdir", &path.given)),
-    }
-}
-
-fn realpath_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_arg(cx, args.get(0))?;
-    match std::fs::canonicalize(&path.at) {
-        Ok(p) => Ok(cx.new_string(&p.display().to_string())?.into()),
-        Err(e) => Err(io_error(cx, &e, "realpath", &path.given)),
-    }
-}
-
-/// `rmSync(path, { recursive, force })`.
-fn rm_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_arg(cx, args.get(0))?;
-    // node checks both options before it looks at the path.
-    let recursive = bool_option(cx, args.get(1), "recursive")?;
-    let force = bool_option(cx, args.get(1), "force")?;
-    let r = match std::fs::symlink_metadata(&path.at) {
-        Ok(m) if m.is_dir() => {
-            if recursive {
-                std::fs::remove_dir_all(&path.at)
+/// The rows of the folder `path`.
+fn read_entries(cx: &mut Cx<'_>, path: &FsPath, kinds: bool) -> JsResult<Vec<Entry>> {
+    let entries = std::fs::read_dir(&path.at).and_then(|dir| {
+        dir.map(|entry| {
+            let entry = entry?;
+            let kind = if kinds {
+                kind_of(entry.file_type()?)
             } else {
-                let msg = format!(
-                    "Path is a directory: rm returned EISDIR (is a directory) {}",
-                    path.given.display()
-                );
-                let t = super::throw_code(cx, ErrorKind::Error, &msg, "ERR_FS_EISDIR");
-                let e = cx.catch_exception(t)?;
-                if let Some(o) = e.as_object() {
-                    let s = cx.new_string("rm")?;
-                    cx.set(o, "syscall", s, false)?;
-                }
-                return Err(cx.throw(e));
-            }
+                0
+            };
+            Ok((entry.file_name(), kind))
+        })
+        .collect::<std::io::Result<Vec<Entry>>>()
+    });
+    let mut entries = match entries {
+        Ok(e) => e,
+        Err(e) => {
+            // (libuv on Windows looks at the kind of the path)
+            let file = cfg!(windows) && path.at.is_file();
+            let uv = if file { uv("ENOTDIR") } else { uv_of(&e) };
+            return Err(path.fail_uv(cx, uv, "scandir"));
         }
-        Ok(_) => std::fs::remove_file(&path.at),
-        Err(e) => Err(e),
     };
-    match r {
+    if cfg!(unix) {
+        entries.sort_unstable();
+    }
+    Ok(entries)
+}
+
+/// Makes the directory `path` (recursively if `recursive`).
+fn mkdir_at<'s>(cx: &mut Cx<'s>, path: &FsPath, mode: u32, recursive: bool) -> JsResult<Local<'s>> {
+    if recursive {
+        return mkdir_all(cx, path, mode, false);
+    }
+    match make_dir(&path.at, mode) {
         Ok(()) => Ok(Local::undefined()),
-        Err(e) if force && e.kind() == std::io::ErrorKind::NotFound => Ok(Local::undefined()),
-        Err(e) => Err(io_error(cx, &e, "rm", &path.given)),
+        Err(e) => Err(path.fail_uv(cx, mkdir_error(&e), "mkdir")),
     }
 }
 
-fn unlink_sync<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_arg(cx, args.get(0))?;
-    match std::fs::remove_file(&path.at) {
+/// Makes `path` and the directories above it; the first one made. `later`: the async forms, whose error
+/// names the directory that failed, and that take a link to nothing for no directory.
+fn mkdir_all<'s>(cx: &mut Cx<'s>, path: &FsPath, mode: u32, later: bool) -> JsResult<Local<'s>> {
+    match make_dirs(path, mode, &shared(cx)?.proc.cwd, later) {
+        Ok(Some(first)) => Ok(cx.new_string(&first.to_string_lossy())?.into()),
+        Ok(None) => Ok(Local::undefined()),
+        Err((uv, at)) if later => {
+            let at = crate::module::plain(at.into());
+            Err(throw_uv(cx, uv, "mkdir", Some(&at.to_string_lossy())))
+        }
+        Err((uv, _)) => Err(path.fail_uv(cx, uv, "mkdir")),
+    }
+}
+
+fn make_dir(at: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(mode).create(at)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
+        std::fs::create_dir(at)
+    }
+}
+
+/// libuv on Windows: a name that no directory can have is EINVAL.
+fn mkdir_error(e: &std::io::Error) -> error::Uv {
+    if cfg!(windows) && matches!(e.raw_os_error(), Some(123 | 267)) {
+        return uv("EINVAL");
+    }
+    uv_of(e)
+}
+
+/// Result of [`mkdir_fast_recursive`]: zero-allocation recursive `mkdir` on an absolute Unix path.
+#[cfg(unix)]
+pub(super) enum FastRecursiveMkdir {
+    /// Directory was created on the first attempt.
+    Created,
+    /// Directory already existed (`EEXIST` + `stat().is_dir()`).
+    Exists,
+    /// Needs full `make_dirs` parent walk or error formatting path.
+    Fallback,
+}
+
+/// Zero-allocation fast path for `fs.mkdirSync(abs, { recursive: true })` on Unix: keeps the OS
+/// `mkdir` syscall authoritative so permission/policy errors (`EPERM`/`EACCES`) are never hidden.
+#[cfg(unix)]
+pub(super) fn mkdir_fast_recursive(at: &Path, mode: u32) -> FastRecursiveMkdir {
+    match make_dir(at, mode) {
+        Ok(()) => FastRecursiveMkdir::Created,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::metadata(at).is_ok_and(|m| m.is_dir()) {
+                FastRecursiveMkdir::Exists
+            } else {
+                FastRecursiveMkdir::Fallback
+            }
+        }
+        Err(_) => FastRecursiveMkdir::Fallback,
+    }
+}
+
+fn whole_os(path: &FsPath) -> OsString {
+    if cfg!(windows) {
+        path.at.clone().into_os_string()
+    } else {
+        path.given().to_os_string()
+    }
+}
+
+/// A directory to make. True: its parent was made, or was there.
+type MkdirStep = (OsString, bool);
+
+/// node's `MKDirpSync`: makes `path` and the directories above it that are not there; the first one
+/// made, in the text of the path as given (Windows: of the path that the system gets).
+///
+/// ```text
+///  mkdir(p) ─► made ─► the next one of the list
+///           ─► ENOENT ─► p and the text before its last separator go to the list
+///           ─► EACCES, ENOSPC, ENOTDIR, EPERM ─► the error
+///           ─► any other ─► a directory is there: the next one; else EEXIST (ENOTDIR for a parent)
+/// ```
+fn make_dirs(
+    path: &FsPath,
+    mode: u32,
+    cwd: &Path,
+    later: bool,
+) -> Result<Option<OsString>, (error::Uv, OsString)> {
+    // Fast path: try the leaf directly against the single captured `cwd` snapshot before
+    // cloning `OsString` or allocating `Vec<MkdirStep>`.
+    let given: &Path = if cfg!(windows) {
+        &path.at
+    } else {
+        Path::new(path.given())
+    };
+    let target: std::borrow::Cow<'_, Path> = if given.is_absolute() || given.as_os_str().is_empty()
+    {
+        std::borrow::Cow::Borrowed(given)
+    } else {
+        std::borrow::Cow::Owned(cwd.join(given))
+    };
+    match make_dir(&target, mode) {
+        Ok(()) => Ok(Some(whole_os(path))),
+        Err(e) => {
+            let uv = mkdir_error(&e);
+            match uv.0 {
+                "EACCES" | "ENOSPC" | "ENOTDIR" | "EPERM" => Err((uv, whole_os(path))),
+                "ENOENT" => {
+                    let whole = whole_os(path);
+                    let Some(parent) = parent_of(&whole) else {
+                        return Err((uv, whole));
+                    };
+                    let mut list: Vec<MkdirStep> = Vec::<MkdirStep>::with_capacity(4);
+                    list.push((whole, true));
+                    list.push((parent, false));
+                    make_dirs_walk(list, mode, cwd, later)
+                }
+                _ => match std::fs::metadata(&target) {
+                    Ok(m) if m.is_dir() => Ok(None),
+                    Ok(_) => Err((error::uv("EEXIST"), whole_os(path))),
+                    Err(e) => Err((uv_of(&e), whole_os(path))),
+                },
+            }
+        }
+    }
+}
+
+fn make_dirs_walk(
+    mut list: Vec<MkdirStep>,
+    mode: u32,
+    cwd: &Path,
+    later: bool,
+) -> Result<Option<OsString>, (error::Uv, OsString)> {
+    let mut first = None;
+    while let Some((next, again)) = list.pop() {
+        // (the text "" stays: there is no such directory)
+        let at = if next.is_empty() {
+            PathBuf::new()
+        } else {
+            cwd.join(&next)
+        };
+        let uv = match make_dir(&at, mode) {
+            Ok(()) => {
+                first.get_or_insert(next);
+                continue;
+            }
+            Err(e) => mkdir_error(&e),
+        };
+        match uv.0 {
+            "EACCES" | "ENOSPC" | "ENOTDIR" | "EPERM" => return Err((uv, next)),
+            "ENOENT" => match parent_of(&next) {
+                Some(parent) if !again => list.extend([(next, true), (parent, false)]),
+                // (as `/proc/self/x`: the parent is there, and still there is no such file)
+                _ => return Err((uv, next)),
+            },
+            code => {
+                let below = code == "EEXIST" && !list.is_empty();
+                match std::fs::metadata(&at) {
+                    Ok(m) if m.is_dir() => {}
+                    Ok(_) if below => return Err((error::uv("ENOTDIR"), next)),
+                    Ok(_) => return Err((error::uv("EEXIST"), next)),
+                    Err(_) if below && later => return Err((error::uv("ENOTDIR"), next)),
+                    Err(e) => return Err((uv_of(&e), next)),
+                }
+            }
+        }
+    }
+    Ok(first)
+}
+
+/// The text of `path` before its last separator, as `MKDirpSync` cuts it.
+fn parent_of(path: &OsStr) -> Option<OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let bytes = path.as_bytes();
+        let end = bytes.iter().rposition(|b| *b == b'/')?;
+        Some(OsStr::from_bytes(bytes.get(..end)?).to_os_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let (parent, _) = path.to_str()?.rsplit_once(std::path::MAIN_SEPARATOR)?;
+        Some(parent.into())
+    }
+}
+
+/// Takes away the file or the link `path`; a folder, with all that is in it, only with `recursive`. After an error of
+/// a busy file it tries again, `retries` times; before the try i it waits for i * `delay` ms, on unix for whole
+/// seconds of them (node calls `sleep` there).
+///
+/// The system says here what the path is, when no code of the program runs any more. A caller cannot say it: what it
+/// knows can come from a function that the program put in the place of `fs.lstatSync`, or be of another path.
+fn rm_at(
+    cx: &mut Cx<'_>,
+    path: &FsPath,
+    recursive: bool,
+    retries: i64,
+    delay: u64,
+) -> JsResult<()> {
+    let kind = std::fs::symlink_metadata(&path.at).map(|m| m.is_dir());
+    if !recursive && matches!(kind, Ok(true)) {
+        // (Windows: node's binding shows the path that it got, with the prefix)
+        let shown = if cfg!(windows) {
+            path.at.to_string_lossy()
+        } else {
+            path.shown()
+        };
+        let msg = format!("Path is a directory: {shown}");
+        return Err(throw_code(cx, ErrorKind::Error, &msg, "ERR_FS_EISDIR"));
+    }
+    let mut left = retries;
+    let mut turn = 1;
+    let r = loop {
+        let r = match &kind {
+            // (the C++ library of macOS tries to take away the folder after an error in it too, so its
+            // error is that of the last step: the folder is not empty)
+            Ok(true) if cfg!(target_os = "macos") => {
+                std::fs::remove_dir_all(&path.at).or_else(|_| std::fs::remove_dir(&path.at))
+            }
+            // (Windows, the C++ library: first the folder itself. One that is in use, as the current folder,
+            // refuses, and keeps its files.)
+            Ok(true) if cfg!(windows) => match ep9_os::files::remove_dir(&path.at) {
+                Err(e) if uv_of(&e).0 == "ENOTEMPTY" => std::fs::remove_dir_all(&path.at),
+                r => r,
+            },
+            Ok(true) => std::fs::remove_dir_all(&path.at),
+            Ok(false) => remove_file(&path.at),
+            Err(e) if uv_of(e).0 == "ENOTDIR" => Ok(()),
+            Err(_) => break kind.map(|_| ()),
+        };
+        match r {
+            Err(e) if left > 0 && can_try_again(&e) => {
+                let wait = delay * turn;
+                let wait = if cfg!(unix) { wait / 1000 * 1000 } else { wait };
+                sleep(std::time::Duration::from_millis(wait));
+                (left, turn) = (left - 1, turn + 1);
+            }
+            r => break r,
+        }
+    };
+    match r {
+        Ok(()) => Ok(()),
+        // (the code, not `ErrorKind::NotFound`: on Windows `a*` is no name of a file, another error)
+        Err(e) if uv_of(&e).0 == "ENOENT" => Ok(()),
+        Err(e) => Err(error::throw_rm(cx, uv_of(&e), &path.shown())),
+    }
+}
+
+/// Waits. (Not `std::thread::sleep`: its function of the C library would be one more name that the loader
+/// looks up at each start.)
+fn sleep(time: std::time::Duration) {
+    let start = std::time::Instant::now();
+    while let Some(rest) = time.checked_sub(start.elapsed()).filter(|t| !t.is_zero()) {
+        std::thread::park_timeout(rest);
+    }
+}
+
+/// The errors after which `rmSync` tries again.
+fn can_try_again(e: &std::io::Error) -> bool {
+    let code = uv_of(e).0;
+    matches!(code, "EBUSY" | "EMFILE" | "ENFILE" | "ENOTEMPTY" | "EPERM")
+        || (cfg!(windows) && code == "EACCES")
+}
+
+/// Takes away a file or a link. On Windows a link to a directory is a directory for the system.
+fn remove_file(at: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        let dir_link = std::fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink_dir());
+        if dir_link {
+            return std::fs::remove_dir(at);
+        }
+    }
+    std::fs::remove_file(at)
+}
+
+/// Unlinks `path`.
+fn unlink_at<'s>(cx: &mut Cx<'s>, path: &FsPath) -> JsResult<Local<'s>> {
+    match remove_file(&path.at) {
         Ok(()) => Ok(Local::undefined()),
-        Err(e) => Err(io_error(cx, &e, "unlink", &path.given)),
+        Err(e) => Err(path.fail(cx, &e, "unlink")),
     }
 }

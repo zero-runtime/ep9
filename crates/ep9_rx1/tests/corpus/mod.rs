@@ -138,7 +138,7 @@ pub(crate) fn string_literal(chars: &[char], mut i: usize) -> Option<(Vec<u16>, 
             '\n' | '\u{2028}' | '\u{2029}' => {}
             // Legacy octal escapes (sloppy code): not in the RegExp tests' string arguments;
             // a call with one is skipped by the caller.
-            '1'..='9' | '0' => return None,
+            '0'..='9' => return None,
             other => push(&mut out, u32::from(other)),
         }
     }

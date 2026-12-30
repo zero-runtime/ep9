@@ -15,6 +15,21 @@
 //! (its compile is of the wrapper text with a completion value: no unit has that form), the
 //! facades, the boot script, the entry wrapper, `node:vm`, eval and `-e` text.
 //!
+//! The second source of a unit is the code cache on disk ([`CodeCache`]), for each text of a file, of a
+//! CommonJS module too. The binary gives it in the same way (`crates/ep9_cli/src/code_cache.rs`); it is
+//! off until a flag, an env var or `module.enableCompileCache()` switches it on:
+//!
+//! ```text
+//!  the text of a file, as the front end gets it ─► file_code(name, code, compile)
+//!    off ─► compile
+//!    on  ─► look(code) ─ hit ─► the unit
+//!                      └ miss ─► compile ─► `name` is a regular file? ─► keep(code, unit)
+//! ```
+//!
+//! That one question keeps every text out of the folder that is no file: a `data:` URL, a virtual module
+//! of a hook, a pipe. Eval, the Function family, `node:vm`, `-e` and the texts of the binary do not come
+//! here at all. What a hook, or `module._compile`, gives for a file is stored under the key of what it gave.
+//!
 //! The counts and the names are plain data in a thread-local (no JS value, rule G-1). The bare
 //! engine of `ep9 <file>` uses the same counts and the same text.
 
@@ -23,9 +38,10 @@ use std::collections::hash_map::Entry as Place;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use ep9_bytecode::{UnitString, VerifiedUnit};
+use ep9_bytecode::{TsFlags, UnitString, VerifiedUnit};
+use ep9_frontend::CodegenError;
 
 use crate::error::RtError;
 use crate::options::{Entry, RuntimeOptions};
@@ -135,14 +151,12 @@ impl Asked {
     /// static `import` or `export` statement (BytecodeGen writes the entries for those only), so it
     /// is an ES module by node's syntax detection too: it never compiles as CommonJS.
     pub(crate) fn proves_module(&self) -> bool {
-        let records = self.unit.as_ref().map(|u| &u.unit().module_records);
-        records.and_then(Option::as_ref).is_some_and(|m| {
-            !(m.requested_modules.is_empty()
-                && m.import_entries.is_empty()
-                && m.local_export_entries.is_empty()
-                && m.indirect_export_entries.is_empty()
-                && m.star_export_entries.is_empty())
-        })
+        self.unit.as_ref().is_some_and(proves_module)
+    }
+
+    /// True when the unit can be used.
+    pub(crate) fn has_unit(&self) -> bool {
+        self.unit.is_some()
     }
 
     /// Reports the answer (a stats line, a warning); gives the unit if it can be used.
@@ -157,6 +171,16 @@ impl Asked {
     pub(crate) fn refuse(self) {
         not_a_module(self.file).take();
     }
+}
+
+fn proves_module(unit: &VerifiedUnit) -> bool {
+    unit.unit().module_records.as_ref().is_some_and(|m| {
+        !(m.requested_modules.is_empty()
+            && m.import_entries.is_empty()
+            && m.local_export_entries.is_empty()
+            && m.indirect_export_entries.is_empty()
+            && m.star_export_entries.is_empty())
+    })
 }
 
 fn not_a_module(file: String) -> Asked {
@@ -175,7 +199,7 @@ type Source = Arc<Mutex<Box<dyn UnitSource>>>;
 /// has nothing else to do:
 ///
 /// ```text
-///  main thread      the folder ─► the JS files of the runtime ([`HostAhead`]) ─┐
+///  main thread      the folder ─► the TS files of the runtime ([`HostUnits`]) ─┐
 ///                     ─► the entry's unit ─────────────────────────────────────┼─┐
 ///                     ─► the units of its static imports ──────────────────────┼─┼───────────────┐┐┐
 ///  isolate thread   the isolate ─► its globals run the files of the runtime ───┘ │               │││
@@ -233,7 +257,7 @@ enum Import {
 
 /// What the thread that started the isolate thread does for a run.
 pub(crate) struct AheadWork {
-    /// The entry is a file: the runtime also needs the units behind [`crate::web::START_SOURCES`].
+    /// The entry is a file: the runtime needs the units of [`HostUnits::open_for_start`].
     file: bool,
     serve_main: bool,
     /// For a run with a unit folder.
@@ -284,7 +308,7 @@ impl AheadWork {
         ep9_vm::prepare_process();
         let host = move || {
             if let Some(units) = HOST_UNITS.get() {
-                HOST_AHEAD.open(units, self.file, self.serve_main);
+                units.open_for_start(self.file, self.serve_main);
             }
         };
         match self.files {
@@ -488,6 +512,203 @@ pub(crate) fn refuse(path: &Path) {
     }
 }
 
+// ---- the code cache ------------------------------------------------------------------------------
+
+/// Open folders and the user of the process, for the code cache of the binary: `ep9_os` has this crate as its
+/// only user.
+#[cfg(unix)]
+pub use ep9_os::{folder, ids::effective_uid};
+
+/// How the front end compiles the text of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Script {
+        strict: bool,
+    },
+    Module,
+    /// The text is the wrapper text (`module/cjs.rs`), compiled with its completion value.
+    CommonJs,
+}
+
+/// The whole input of the compile of a file: two equal values give equal units.
+#[derive(Clone, Copy, Debug)]
+pub struct FileCode<'a> {
+    pub form: Form,
+    /// The flags of a TypeScript text.
+    pub types: Option<TsFlags>,
+    /// The text that the front end gets.
+    pub text: &'a str,
+}
+
+/// The answer of [`CodeCache::look`].
+#[derive(Debug)]
+pub enum Look {
+    Hit(Box<VerifiedUnit>),
+    /// Compile it. With the SHA-256 of the text, [`CodeCache::keep`] wants the unit; with none, the text
+    /// is too short for an entry.
+    Miss(Option<[u8; 32]>),
+}
+
+/// The code cache of the binary, for all threads of the process. Its errors change no result: a run
+/// with a folder that cannot be read or written is a run with no cache.
+pub trait CodeCache: Sync {
+    /// Whether it is on. Each compile of a file asks.
+    fn is_on(&self) -> bool;
+
+    fn look(&self, code: &FileCode<'_>) -> Look;
+
+    /// Whether [`CodeCache::keep`] can store something: not after a store that failed.
+    fn stores(&self) -> bool;
+
+    /// Counts a file that is compiled. `short`: its text is too short for an entry.
+    fn missed(&self, short: bool);
+
+    /// Stores `unit`, the compile of `code`, whose text has the SHA-256 `text`, now or later.
+    fn keep(&self, code: &FileCode<'_>, text: &[u8; 32], unit: &VerifiedUnit);
+
+    /// Waits until each unit of [`CodeCache::keep`] is in the folder. (Also asked for with the cache off.)
+    fn flush(&self);
+
+    /// [`CodeCache::flush`] at the end of a run. It waits a short time too for what else the cache has to do.
+    fn finish(&self);
+
+    /// `module.enableCompileCache()`: switches the cache on, with its folder in `dir`.
+    fn enable(&self, dir: &Path) -> Enabled;
+
+    /// The folder of the entries, if the cache is on.
+    fn folder(&self) -> Option<PathBuf>;
+
+    /// Its lines of the `--load-stats` block; none if nobody asked for a cache.
+    fn stats(&self) -> Vec<String>;
+}
+
+/// The results of [`CodeCache::enable`], as `module.constants.compileCacheStatus`.
+#[derive(Debug)]
+pub enum Enabled {
+    Failed(EnableError),
+    Now,
+    Already,
+    Disabled(&'static str),
+}
+
+/// Why the folder cannot be used.
+#[derive(Debug)]
+pub enum EnableError {
+    Io(std::io::Error),
+    /// Not a folder that only this user can write.
+    Unsafe(String),
+}
+
+static CODE_CACHE: OnceLock<&'static dyn CodeCache> = OnceLock::new();
+
+/// Gives the process its code cache, before the first runtime; a second call changes nothing.
+pub fn set_code_cache(cache: &'static dyn CodeCache) {
+    let _ = CODE_CACHE.set(cache);
+}
+
+/// The code cache of the binary, on or off. `None`: the binary has none (`ep9rt`).
+pub(crate) fn code_cache() -> Option<&'static dyn CodeCache> {
+    CODE_CACHE.get().copied()
+}
+
+/// Whether the code cache is on: [`file_code`] then wants the absolute path of the file as its name.
+#[inline]
+pub fn code_cache_is_on() -> bool {
+    code_cache().is_some_and(CodeCache::is_on)
+}
+
+/// The unit of the file `name`: from the code cache, or from `compile`, which is counted.
+#[cold]
+pub fn file_code(
+    name: &str,
+    code: FileCode<'_>,
+    compile: impl FnOnce() -> Result<VerifiedUnit, CodegenError>,
+) -> Result<VerifiedUnit, CodegenError> {
+    match code_cache().filter(|c| c.is_on()) {
+        Some(cache) => match cache.look(&code) {
+            Look::Hit(unit) => Ok(*unit),
+            Look::Miss(text) => compile_and_keep(cache, name, &code, text, compile),
+        },
+        None => {
+            count(Compile::File);
+            compile()
+        }
+    }
+}
+
+/// Why a file is not a CommonJS module.
+pub(crate) enum NotCommonJs {
+    Error(CodegenError),
+    /// The code cache has its text as an ES module with an import or an export.
+    Module(Box<VerifiedUnit>),
+}
+
+impl From<CodegenError> for NotCommonJs {
+    fn from(e: CodegenError) -> NotCommonJs {
+        NotCommonJs::Error(e)
+    }
+}
+
+/// [`file_code`] of a file that is the CommonJS module `code`, or else the ES module `module`: a file
+/// that was found to be an ES module once needs no compile that fails.
+#[cold]
+pub(crate) fn detected_code(
+    name: &str,
+    code: FileCode<'_>,
+    module: FileCode<'_>,
+    compile: impl FnOnce() -> Result<VerifiedUnit, CodegenError>,
+) -> Result<VerifiedUnit, NotCommonJs> {
+    let Some(cache) = code_cache().filter(|c| c.is_on()) else {
+        return Ok(file_code(name, code, compile)?);
+    };
+    match cache.look(&code) {
+        Look::Hit(unit) => Ok(*unit),
+        Look::Miss(text) => match cache.look(&module) {
+            Look::Hit(unit) if proves_module(&unit) => Err(NotCommonJs::Module(unit)),
+            _ => Ok(compile_and_keep(cache, name, &code, text, compile)?),
+        },
+    }
+}
+
+fn compile_and_keep(
+    cache: &'static dyn CodeCache,
+    name: &str,
+    code: &FileCode<'_>,
+    text: Option<[u8; 32]>,
+    compile: impl FnOnce() -> Result<VerifiedUnit, CodegenError>,
+) -> Result<VerifiedUnit, CodegenError> {
+    count(Compile::File);
+    cache.missed(text.is_none());
+    let stores = |_: &[u8; 32]| cache.stores() && is_regular_file(&crate::module::file_of(name));
+    let text = text.filter(stores);
+    // An entry has the code of every function (`--lazy-files`).
+    let unit = ep9_frontend::compile_whole_if(|| text.is_some(), compile)?;
+    if let Some(text) = text {
+        cache.keep(code, &text, &unit);
+    }
+    Ok(unit)
+}
+
+/// Is `name`, the name of a module, the path of a regular file? The texts of other names stay out of the
+/// code cache: a program can keep them from every file with a purpose.
+fn is_regular_file(name: &str) -> bool {
+    let path = Path::new(name);
+    path.is_absolute() && !is_device(path) && std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// Is `path` a name of the system for something that is open (`/dev/stdin`, `/proc/self/fd/0`)? Behind it
+/// can be a regular file too, if the shell opened one.
+pub(crate) fn is_device(path: &Path) -> bool {
+    cfg!(unix) && ["/dev", "/proc"].iter().any(|dir| path.starts_with(dir))
+}
+
+/// The end of the program, not of a worker: waits until its units are in the code cache.
+pub fn finish_code_cache() {
+    if let Some(cache) = code_cache() {
+        cache.finish();
+    }
+}
+
 // ---- the counts ----------------------------------------------------------------------------------
 
 /// What a run of the front end reads.
@@ -497,8 +718,8 @@ pub enum Compile {
     File,
     /// A string of the program: eval, the Function family, a run-time script, `node:vm`, `-e`.
     Text,
-    /// A text inside the binary: the boot script, the entry wrapper, the facades, the JS files of
-    /// the runtime.
+    /// A text inside the binary: the boot script, the entry wrapper, the facades, and the lazy
+    /// TypeScript async-generator helpers of the runtime.
     Host,
 }
 
@@ -593,6 +814,9 @@ pub fn stats_text(host: bool) -> String {
         }
         lines.push(units_line(l.units.len()));
         lines.extend(l.units.iter().map(|(n, o)| unit_line(n, *o)));
+        if let Some(cache) = code_cache() {
+            lines.extend(cache.stats());
+        }
         lines.join("\n")
     })
 }
@@ -611,6 +835,8 @@ pub(crate) struct Units {
     stats: bool,
     /// The counts that the last block showed; `None` before the first one.
     shown: Cell<Option<(Counts, usize)>>,
+    /// The lines of the code cache in that block.
+    shown_cache: RefCell<Vec<String>>,
 }
 
 impl Units {
@@ -685,93 +911,161 @@ impl Units {
             let l = l.borrow();
             (l.counts, l.units.len())
         });
-        if self.shown.replace(Some(now)) != Some(now) {
+        let cache = code_cache().map(CodeCache::stats).unwrap_or_default();
+        let cache_changed = *self.shown_cache.borrow() != cache;
+        self.shown_cache.replace(cache);
+        if self.shown.replace(Some(now)) != Some(now) || cache_changed {
             out.error_line(&stats_text(true));
         }
     }
 }
 
-// ---- the JS files of the runtime as units --------------------------------------------------------
+// ---- the TS files of the runtime as units --------------------------------------------------------
 
-/// One JS file of the runtime that the build of the binary compiled (`node::run_lib` runs it).
+/// Compilation goal of a [`HostUnit`]. All remaining runtime library files are TypeScript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostKind {
+    /// Strict TypeScript script with a completion value (`*.ts`).
+    TsScript,
+    /// TypeScript ES module (`*.mts`).
+    TsModule,
+}
+
+impl HostKind {
+    pub(crate) const fn code_kind(self) -> ep9_bytecode::CodeKind {
+        match self {
+            Self::TsScript => ep9_bytecode::CodeKind::Script,
+            Self::TsModule => ep9_bytecode::CodeKind::Module,
+        }
+    }
+}
+
+/// One TS file of the runtime that the build of the binary compiled (`node::run_lib_ts` and
+/// `runtime.rs` run it).
 #[derive(Debug)]
 pub struct HostUnit {
     /// The length of its text in bytes.
     pub source_len: usize,
-    /// The unit as `CompiledUnit::to_bytes` writes it, with no source inside.
+    /// The compilation goal the unit was compiled with (`*.ts` or `*.mts`).
+    pub kind: HostKind,
+    /// Binding digest ([`host_ts_digest`]) over the raw `.ts`/`.mts` source text and `bytes` when
+    /// `bytes` holds the unit's stripped JS source section (because erasing types changed the text,
+    /// so the unit's `source_hash` is of the stripped text rather than the raw text). `None` when
+    /// `bytes` has no source section and `source_hash` is of the raw text (a `.ts`/`.mts` file
+    /// with no erased types, such as `entry.mts`).
+    pub raw_hash: Option<[u8; 32]>,
+    /// The unit as `CompiledUnit::to_bytes` writes it: with no source inside when `raw_hash` is
+    /// `None`, and with the stripped source inside when `raw_hash` is `Some`.
     pub bytes: &'static [u8],
 }
 
-static HOST_UNITS: std::sync::OnceLock<Vec<HostUnit>> = std::sync::OnceLock::new();
+/// SHA-256 binding a raw TypeScript source text to its serialized `CompiledUnit` bytes so a
+/// directory entry cannot be paired with another unit of the same source length.
+pub fn host_ts_digest(raw: &[u8], unit_bytes: &[u8]) -> [u8; 32] {
+    let mut h = ep9_bytecode::sha256::Sha256::new();
+    h.update(b"ep9-host-ts-v1\0");
+    h.update(&(raw.len() as u64).to_le_bytes());
+    h.update(raw);
+    h.update(unit_bytes);
+    h.finish()
+}
 
-/// Gives the process the compiled JS files of the runtime, before the first runtime; a second call
-/// changes nothing. A binary that never calls it (`ep9rt`) compiles the texts.
+/// A verified host unit cached after first open. For a stripped TypeScript unit (`raw_hash` is
+/// `Some`), `raw_source` keeps the verified raw text so warm lookups compare bytes directly
+/// without re-hashing `HostUnit::bytes`.
+struct OpenedHostUnit {
+    unit: VerifiedUnit,
+    raw_source: Option<Box<str>>,
+}
+
+/// The compiled TS files of the runtime. All runtimes of the process share them: a unit
+/// never changes, so its bytes are decoded, hashed and verified once, at its first use.
+///
+/// ```text
+///  the thread that started the first isolate thread ([`AheadWork`]) ─┐ each unit: the thread that comes
+///  the isolate thread, then each worker                             ─┘ first opens it, and another one
+///                                                                      waits only while it is half done
+/// ```
+struct HostUnits(Vec<(HostUnit, Mutex<Option<OpenedHostUnit>>)>);
+
+static HOST_UNITS: OnceLock<HostUnits> = OnceLock::new();
+
+/// Gives the process the compiled TS files of the runtime, before the first runtime; a
+/// second call changes nothing. A binary that never calls it (`ep9rt`) compiles the texts.
 pub fn set_host_units(units: Vec<HostUnit>) {
-    let _ = HOST_UNITS.set(units);
+    let _ = HOST_UNITS.set(HostUnits::new(units));
 }
 
-/// The unit of the embedded text `source`, equal to the one that a compile gives; `None`: compile
-/// it. The unit passes every check of a unit from outside: its content hash and structure, the
-/// source hash against `source`, and the verifier.
-pub(crate) fn host_unit(source: &str) -> Option<VerifiedUnit> {
-    let units = HOST_UNITS.get()?;
-    HOST_AHEAD.take(source).or_else(|| unit_in(units, source))
+/// The unit of the embedded text `source` compiled with `kind`, equal to the one that a compile
+/// gives; `None`: compile it. The unit passed every check of a unit from outside: its content hash
+/// and structure, its TypeScript flag and code kind, the source hash against `source` (or its
+/// binding raw-source digest for a stripped TypeScript file), and the verifier.
+pub(crate) fn host_unit(source: &str, kind: HostKind) -> Option<VerifiedUnit> {
+    HOST_UNITS.get()?.open(source, kind)
 }
 
-/// The units of the JS files that the start of a runtime needs, opened by the thread that started
-/// the isolate thread ([`AheadWork`]). They serve the first runtime of a process.
-static HOST_AHEAD: HostAhead = HostAhead([const { Mutex::new(Slot::Free) }; 6]);
-
-/// One slot for each text of [`HostAhead::texts`]. Each text is opened once, by the thread that comes
-/// first; the isolate thread waits only for a unit that is half done.
-struct HostAhead([Mutex<Slot>; 6]);
-
-enum Slot {
-    /// Nobody came yet.
-    Free,
-    /// The other thread opened the unit.
-    Open(Box<VerifiedUnit>),
-    /// The runtime took the unit or opens it itself, or there is no unit for the text.
-    Gone,
-}
-
-impl HostAhead {
-    /// In the order in which a runtime asks for them.
-    fn texts() -> [&'static str; 6] {
-        let [encoding, url, url_pattern] = crate::web::START_SOURCES;
-        let boot = crate::runtime::BOOT_SOURCE;
-        let wrap = crate::module::wrap_source;
-        [encoding, url, url_pattern, boot, wrap(false), wrap(true)]
+impl HostUnits {
+    fn new(units: Vec<HostUnit>) -> HostUnits {
+        HostUnits(units.into_iter().map(|u| (u, Mutex::default())).collect())
     }
 
-    /// Opens the units that the runtime needs and has not asked for yet. `file`: the entry is a file,
-    /// so the boot script and the entry wrapper may run; `serve_main`: which wrapper.
-    fn open(&self, units: &[HostUnit], file: bool, serve_main: bool) {
-        let needed = [
-            true,
-            true,
-            true,
-            file,
-            file && !serve_main,
-            file && serve_main,
-        ];
-        let texts = Self::texts().into_iter().zip(needed);
-        for ((text, needed), slot) in texts.zip(&self.0) {
-            let mut slot = lock(slot);
-            if needed && matches!(*slot, Slot::Free) {
-                *slot = unit_in(units, text).map_or(Slot::Gone, |u| Slot::Open(Box::new(u)));
+    /// [`host_unit`] in this table.
+    fn open(&self, source: &str, kind: HostKind) -> Option<VerifiedUnit> {
+        // More than one file can have this length.
+        let matches = |(u, _): &&(HostUnit, _)| u.source_len == source.len() && u.kind == kind;
+        self.0.iter().filter(matches).find_map(|(u, opened)| {
+            let mut opened = lock(opened);
+            match &*opened {
+                Some(entry) => {
+                    let same = if u.raw_hash.is_some() {
+                        entry.raw_source.as_deref() == Some(source)
+                    } else {
+                        entry.unit.source.as_deref() == Some(source)
+                    };
+                    same.then(|| entry.unit.clone())
+                }
+                None => {
+                    if let Some(want) = u.raw_hash
+                        && host_ts_digest(source.as_bytes(), u.bytes) != want
+                    {
+                        return None;
+                    }
+                    let mut unit = ep9_bytecode::decode_unit(u.bytes).ok()?;
+                    if unit.header.typescript.is_none() || unit.header.code_kind != kind.code_kind()
+                    {
+                        return None;
+                    }
+                    match u.raw_hash {
+                        Some(_) => {
+                            if unit.source.as_deref().map(str::len) != Some(u.source_len) {
+                                return None;
+                            }
+                        }
+                        None => {
+                            if unit.source.is_some() {
+                                return None;
+                            }
+                            unit.source = Some(source.into());
+                        }
+                    }
+                    let verified = ep9_bytecode::verify(unit).ok()?;
+                    let raw_source = u.raw_hash.is_some().then(|| source.into());
+                    *opened = Some(OpenedHostUnit {
+                        unit: verified.clone(),
+                        raw_source,
+                    });
+                    Some(verified)
+                }
             }
-        }
+        })
     }
 
-    /// The unit of `source`, if the other thread opened it; from now on it does not.
-    fn take(&self, source: &str) -> Option<VerifiedUnit> {
-        let same = |t: &&str| t.len() == source.len() && (std::ptr::eq(*t, source) || *t == source);
-        let i = Self::texts().iter().position(same)?;
-        let mut slot = lock(&self.0[i]);
-        match std::mem::replace(&mut *slot, Slot::Gone) {
-            Slot::Open(unit) => Some(*unit),
-            Slot::Free | Slot::Gone => None,
+    /// Opens the units that the first runtime needs, in the order in which it asks for them. `file`: the
+    /// entry is a file, so the boot script and the entry wrapper may run; `serve_main`: which wrapper.
+    fn open_for_start(&self, file: bool, serve_main: bool) {
+        if file {
+            self.open(crate::runtime::BOOT_SOURCE, HostKind::TsScript);
+            self.open(crate::module::wrap_source(serve_main), HostKind::TsModule);
         }
     }
 }
@@ -779,23 +1073,14 @@ impl HostAhead {
 /// The unit of the embedded text `source`: [`host_unit`], or else `compile`, which is counted.
 pub(crate) fn host_code<E>(
     source: &str,
+    kind: HostKind,
     compile: impl FnOnce(&str) -> Result<VerifiedUnit, E>,
 ) -> Result<VerifiedUnit, E> {
-    if let Some(unit) = host_unit(source) {
+    if let Some(unit) = host_unit(source, kind) {
         return Ok(unit);
     }
     count(Compile::Host);
     compile(source)
-}
-
-/// [`host_unit`] in the table `units`.
-fn unit_in(units: &[HostUnit], source: &str) -> Option<VerifiedUnit> {
-    let same_length = |u: &&HostUnit| u.source_len == source.len();
-    units.iter().filter(same_length).find_map(|u| {
-        let mut unit = ep9_bytecode::decode_unit(u.bytes).ok()?;
-        unit.source = Some(source.into());
-        ep9_bytecode::verify(unit).ok()
-    })
 }
 
 #[cfg(test)]

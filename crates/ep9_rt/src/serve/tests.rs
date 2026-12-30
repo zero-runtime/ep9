@@ -14,7 +14,7 @@
 )]
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,8 @@ struct Ran {
     flushes: usize,
     /// The handler promises that got reactions.
     reactions: usize,
+    /// The ends of requests that the VM saw: 1 for each task or turn with an answer.
+    ended: usize,
     /// The settings of each server that listened.
     listened: Vec<ServerOptions>,
     /// The IO runtime was made.
@@ -51,6 +53,10 @@ struct Ran {
     sweep: bool,
     /// The cells of more than a page (256 KiB) that a GC at the end leaves.
     large_cells: usize,
+    /// The GCs of the run, and those of them that ran between two turns.
+    gcs: (u64, u64),
+    /// The idle trims that a request put off.
+    held_trims: usize,
 }
 
 /// Runs the module code `code` on a thread with a 64 MiB stack. A client sees the output of the
@@ -113,6 +119,8 @@ fn run_entry_with(
             });
             let status = rt.run_main();
             drop(end);
+            let s = rt.isolate().gc_stats();
+            let gcs = (s.collections, s.quiet_collections);
             rt.isolate().collect_garbage();
             let large_cells = rt.isolate().gc_stats().large_cells;
             let shared = rt.shared();
@@ -121,10 +129,13 @@ fn run_entry_with(
                 out: text(&out),
                 flushes: shared.serve.flushes.get(),
                 reactions: shared.serve.reactions.get(),
+                ended: shared.serve.ended.get(),
                 listened: shared.serve.listened.take(),
                 io: shared.lp.io_started(),
                 sweep: shared.serve.sweep.get().is_some(),
                 large_cells,
+                gcs,
+                held_trims: shared.serve.held_trims.get(),
             });
         })
         .expect("a thread");
@@ -168,6 +179,17 @@ fn test_sleep_next_sec<'s>(
         std::thread::sleep(wait);
     }
     Ok(Local::undefined())
+}
+
+/// `__testForged(src, list)`: a Response with the status 200 and a header list that nothing checked.
+fn test_forged<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    _this: Local<'s>,
+    args: ep9_vm::Args<'s>,
+    _new_target: Local<'s>,
+) -> ep9_vm::JsResult<Local<'s>> {
+    let lib = crate::web::fetch_lib(cx)?;
+    crate::web::forged_response(cx, lib, args.get(0), args.get(1))
 }
 
 /// Registers CPU-yielding test-only sleep globals for JS handlers (avoiding busy-spin CPU
@@ -277,129 +299,129 @@ fn s2_a_round_trip() {
     assert_eq!(r.flushes, 1);
 }
 
-/// S3, H40 rule 9: what user code writes to `K.mods`, and what it passes to the functions there,
-/// gives a TypeError or a 500; never a panic.
+/// `__testDispatch(token, server)`: the request turn of a GET for the server with this id.
+fn test_dispatch<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    _this: Local<'s>,
+    args: ep9_vm::Args<'s>,
+    _new_target: Local<'s>,
+) -> ep9_vm::JsResult<Local<'s>> {
+    let token = super::token_arg(cx, args.get(0))?;
+    let rt = crate::node::shared(cx)?;
+    let env = super::Env::of_runtime(cx)?;
+    let turn = super::Turn {
+        server: args.get(1),
+        method: env.method(cx, 0)?,
+        url: cx.new_string("http://a/")?.into(),
+        body: Local::null(),
+    };
+    let wait = super::ep9::dispatch(cx, env, &rt, token, &turn)?;
+    Ok(wait.map_or(Local::undefined(), Local::from))
+}
+
+/// `__testSettle(token, v)`: the value `v` of the promise of `fetch`.
+fn test_settle<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    _this: Local<'s>,
+    args: ep9_vm::Args<'s>,
+    _new_target: Local<'s>,
+) -> ep9_vm::JsResult<Local<'s>> {
+    let (id, seq) = super::token_arg(cx, args.get(0))?;
+    let rt = crate::node::shared(cx)?;
+    let env = super::Env::of_runtime(cx)?;
+    super::ep9::settle(cx, env, &rt, id, seq, args.get(1))?;
+    Ok(Local::undefined())
+}
+
+/// The 2 steps of a request turn as functions: no function of the runtime gives them to a program.
+fn register_turn_helpers(rt: &mut Runtime) {
+    let isolate = rt.isolate();
+    isolate.register_host_function("__testDispatch", 2, test_dispatch);
+    isolate.register_host_function("__testSettle", 2, test_settle);
+}
+
+/// S3: a value that is no token is a TypeError, a late token does nothing, and a server that is not there
+/// is a TypeError; never a panic. H40 rule 9 for the export that the global `Ep9` reads.
 #[test]
 fn s3_broken_records_and_tokens() {
-    let r = run(
+    let r = run_with_setup(
         "const K = globalThis[Symbol.for('ep9.rt')];
          const t = (f) => { try { print('no error', f()); } catch (e) { print(e.name + ': ' + e.message); } };
          K.mods['ep9:serve'] = 1;
          t(() => Ep9);
          delete K.mods['ep9:serve'];
-         const fetchRecord = (Response, K.mods['ep9:fetch']);
-         K.mods['ep9:fetch'] = { serveRequest() {} };
-         t(() => Ep9);
-         K.mods['ep9:fetch'] = fetchRecord;
-         const { Ep9: e, dispatch, settle, failed } = (Ep9, K.mods['ep9:serve']);
-         t(() => settle('x', new Response('a')));
-         t(() => settle(1.5, new Response('a')));
-         t(() => settle(2 ** 52, new Response('a')));
-         t(() => settle(7, new Response('a')));
-         t(() => failed(undefined, 'a', 1));
-         t(() => failed(2 ** 26, 'a', 1));
-         t(() => settle(2 ** 26, new Response('a')));
-         t(() => dispatch(2 ** 26, 3, 0, 'http://a/', null, undefined));
-         t(() => fetchRecord.serveRequest('GET', 'http://a/', null, 2 ** 26).headers);
-         t(() => fetchRecord.serveRequest('GET', 'http://a/', null, {}).headers);
-         t(() => fetchRecord.takeResponse(1));",
+         t(() => typeof Ep9.serve);
+         for (const token of ['x', 1.5, 2 ** 52, 7]) t(() => __testSettle(token, new Response('a')));
+         t(() => __testDispatch(undefined, 3));
+         t(() => __testSettle(2 ** 26, 1));
+         t(() => __testSettle(2 ** 26, new Response('a')));
+         t(() => __testDispatch(2 ** 26, 3));",
+        register_turn_helpers,
         no_client,
     );
     let token = "TypeError: ep9_rt: not a request token\n";
     let want = [
         "TypeError: ep9_rt: an internal record is not an object\n",
-        "TypeError: ep9_rt: the internal record ep9:fetch has no function takeResponse\n",
+        "no error function\n",
         token,
         token,
         token,
         token,
         token,
         // A late error: the report, and no answer.
-        "ep9rt: Ep9.serve: a: 1\nno error undefined\n",
+        "ep9rt: Ep9.serve: fetch gave no Response: 1\nno error undefined\n",
         "no error undefined\n",
         "TypeError: ep9_rt: Ep9.serve has no such server\n",
-        "TypeError: ep9: the request is closed\n",
-        token,
-        "no error null\n",
     ];
     assert_eq!((r.status, r.out), (0, want.concat()));
 }
 
-/// S3: the length argument of `n.respond` is an array length, or the list is refused.
+/// S3: what a program does to all that it can reach of the keep table changes nothing for a server: its
+/// state is in the private record. Before the server is made, and in each request.
 #[test]
-fn s3_the_length_of_a_header_list() {
-    use ep9_vm::Local;
-    for (n, want) in [
-        (0.0, Some(0)),
-        (14.0, Some(14)),
-        (4_294_967_295.0, Some(4_294_967_295)),
-        (4_294_967_296.0, None),
-        (-1.0, None),
-        (0.5, None),
-        (f64::NAN, None),
-        (f64::INFINITY, None),
-    ] {
-        assert_eq!(super::list_length(Local::number(n)), want, "{n}");
-    }
-    assert_eq!(super::list_length(Local::undefined()), None);
-}
-
-/// S3: the slots of a request turn (`K[0]`, `K[1]`) and the record break while the server runs: a
-/// step that is gone gives a 500 and a report.
-#[test]
-fn s3_a_slot_that_breaks_while_the_server_runs() {
+fn s3_a_program_cannot_take_the_state_of_a_server() {
     let r = run(
         "const K = globalThis[Symbol.for('ep9.rt')];
-         print(0 in K, 1 in K);
-         const [dispatch, settle] = (Ep9, [K[0], K[1]]);
-         print(dispatch === K.mods['ep9:serve'].dispatch, settle === K.mods['ep9:serve'].settle);
+         let ran = 0;
+         const spoil = () => {
+           for (const key of [0, 1])
+             Object.defineProperty(K, key, { configurable: true, get() { ran++; }, set() { ran++; } });
+           for (const name of ['ep9:serve', 'ep9:fetch', 'ep9:url']) K.mods[name] = { Request() { ran++; } };
+           for (const name of ['ep9:serve', 'ep9:fetch', 'ep9:url']) delete K.mods[name];
+         };
+         const first = Request;
+         spoil();
+         let left = 3;
          const s = Ep9.serve({ port: 0, async fetch(req) {
-           if (req.url.endsWith('/1')) {
-             // Only the functions that a request turn does not call are read from the record.
-             K.mods['ep9:serve'] = {};
-             throw new Error('1');
-           } else if (req.url.endsWith('/2')) {
-             delete K[1];
-           } else {
-             K[1] = settle;
-             Object.defineProperty(K, 0, { get() { s.stop(); return 5; } });
-           }
+           spoil();
+           if (--left === 0) { s.stop(); print('getters and setters that ran:', ran); }
+           if (!(req instanceof first)) return new Response('another class');
            await null;
-           return new Response('sent');
+           spoil();
+           return new Response(new URLSearchParams({ a: req.url.slice(-1) }));
          } });
+         // The classes and the servers are the same ones when their records are made again.
+         spoil();
+         const lazy = Object.getOwnPropertyDescriptor(globalThis, 'Response').get;
+         print(typeof lazy, lazy() === Response, new Response(null, { headers: new Headers({ b: 'c' }) }).headers.get('b'));
          print('listening ' + s.port);",
         |buf| {
             let p = port(&buf, 0);
-            for (path, end) in [
-                ("/1", "Internal Server Error"),
-                ("/2", "Internal Server Error"),
-                ("/3", "sent"),
-                ("/4", "Internal Server Error"),
-            ] {
-                let got = get(p, path);
-                assert!(got.ends_with(&format!("\r\n\r\n{end}")), "{path}: {got}");
+            for i in 0..3 {
+                let got = get(p, &format!("/{i}"));
+                assert!(got.ends_with(&format!("\r\n\r\na={i}")), "{got}");
             }
         },
     );
-    let out = r
-        .out
-        .lines()
-        .filter(|l| !l.starts_with("listening "))
-        .collect::<Vec<&str>>();
-    let want = [
-        "false false",
-        "true true",
-        "ep9rt: Ep9.serve: TypeError: ep9_rt: the internal record ep9:serve has no function failed",
-        "ep9rt: Ep9.serve: TypeError: ep9_rt keep table: K[1] (Settle) is not a function",
-        "ep9rt: Ep9.serve: TypeError: ep9_rt keep table: K[0] (Dispatch) is not a function",
-    ];
-    assert_eq!((r.status, out), (0, want.to_vec()));
+    let lines = r.out.lines().filter(|l| !l.starts_with("listening "));
+    let want = ["function true c", "getters and setters that ran: 0"];
+    assert_eq!((r.status, lines.collect::<Vec<&str>>()), (0, want.to_vec()));
 }
 
-/// S3: a number key of `Object.prototype`, the prototype of `K`, has no effect on `K[0]` and `K[1]`:
-/// a setter does not get the functions, and a value that is read-only does not refuse them.
+/// S3: a number key of `Object.prototype` has no effect on the lists that the server keeps: a setter gets
+/// nothing, and a value that is read-only refuses nothing.
 #[test]
-fn s3_a_number_key_on_the_prototype_of_k() {
+fn s3_a_number_key_on_the_object_prototype() {
     for odd in [
         "get() {}, set() { print('a setter ran'); }",
         "value: 1, writable: false",
@@ -425,6 +447,66 @@ fn s3_a_number_key_on_the_prototype_of_k() {
             r.out
         );
     }
+}
+
+/// S3: a body with no end (`toString` of a URLSearchParams gives no text and no Uint8Array) is a 500 with a
+/// report, and not an answer that never comes; the bytes of a Uint8Array are the body.
+#[test]
+fn s3_a_body_with_no_end() {
+    let r = run(
+        "const s = Ep9.serve({ port: 0, fetch(req) {
+           const p = new URLSearchParams();
+           p.toString = () => req.url.endsWith('/bytes') ? new Uint8Array([65, 66]) : 5;
+           if (req.url.endsWith('/bytes')) s.stop();
+           return new Response(p);
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let got = get(p, "/number");
+            assert!(got.starts_with("HTTP/1.1 500 "), "{got}");
+            let got = get(p, "/bytes");
+            assert!(
+                got.starts_with("HTTP/1.1 200 ") && got.ends_with("\r\n\r\nAB"),
+                "{got}"
+            );
+        },
+    );
+    let lines = r.out.lines().filter(|l| !l.starts_with("listening "));
+    let want = ["ep9rt: Ep9.serve: TypeError: ep9_rt: not a body"];
+    assert_eq!((r.status, lines.collect::<Vec<&str>>()), (0, want.to_vec()));
+}
+
+/// S3: code of a `node:vm` context calls the functions of the main realm, which find the state of the main
+/// realm: the classes and the server are made by calls that come from the context, `fetch` is a function of
+/// the context, and so is the one that stops the server.
+#[test]
+fn s3_a_server_of_a_vm_context() {
+    let r = run(
+        "const box = { main: globalThis, print, p: new URLSearchParams({ a: 'b' }) };
+         require('vm').runInNewContext(`
+           const { Ep9, Response, Request } = main;
+           const s = Ep9.serve({ port: 0, async fetch(req) {
+             if (req.url.endsWith('/stop')) s.stop();
+             await null;
+             const { headers } = new Request(req, { headers: { x: req.headers.get('host') } });
+             return new Response(p, { headers });
+           } });
+           print('listening ' + s.port);
+         `, box);
+         // A server of the main realm beside it: one record for both.
+         const b = Ep9.serve({ port: 0, fetch() { b.stop(); return new box.main.Response('main'); } });
+         print('listening ' + b.port);",
+        |buf| {
+            for (server, path, end) in [(0, "/", "a=b"), (1, "/", "main"), (0, "/stop", "a=b")] {
+                let got = get(port(&buf, server), path);
+                assert!(got.starts_with("HTTP/1.1 200 "), "{got}");
+                assert!(got.ends_with(&format!("\r\n\r\n{end}")), "{got}");
+                assert_eq!(got.contains("x: h\r\n"), server == 0, "{got}");
+            }
+        },
+    );
+    assert_eq!((r.status, r.out.lines().count()), (0, 2), "{}", r.out);
 }
 
 /// S4: the options and their errors.
@@ -608,7 +690,7 @@ fn s5_one_write_for_a_batch() {
         },
     );
     assert_eq!(r.status, 0, "{}", r.out);
-    assert_eq!((r.flushes, r.reactions), (1, 0));
+    assert_eq!((r.flushes, r.reactions, r.ended), (1, 0, 1));
 }
 
 /// S5: a task runs at most 16 pipelined requests, then the timers and the other connections get
@@ -633,11 +715,57 @@ fn s5_the_end_of_a_batch() {
     };
     let r = serve("'x'", 40);
     assert_eq!((r.status, r.out.lines().count()), (0, 1), "{}", r.out);
-    // The last answer is outside a task.
-    assert_eq!((r.flushes, r.reactions), (3, 1));
-    // 3 answers of 30,000 bytes pass the mark.
+    // The last answer is outside a task: in the turn of the timer.
+    assert_eq!((r.flushes, r.reactions, r.ended), (3, 1, 4));
+    // 3 answers of 30,000 bytes pass the mark. The last request has a task with no answer.
     let r = serve("'x'.repeat(30_000)", 10);
-    assert_eq!((r.flushes, r.reactions), (3, 1));
+    assert_eq!((r.flushes, r.reactions, r.ended), (3, 1, 4));
+}
+
+/// S5: for the VM a request ends with its answer, also with a late one (the client left in the middle).
+/// The turns of a handler that waits end nothing, nor does a request that never gets an answer, and a
+/// program that serves nothing never ends one.
+#[test]
+fn s5_only_an_answer_ends_a_request() {
+    let r = run(
+        "const later = (f, ms) => { setTimeout(f, ms); }; let late, bad;
+         const s = Ep9.serve({ port: 0, async fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/never') return new Promise(() => {});
+           if (path === '/late') return new Promise((r) => { late = r; });
+           if (path === '/bad') return new Promise((_, r) => { bad = r; });
+           for (let i = 0; i < 20; i++) await new Promise((r) => later(r, 1));
+           if (path === '/go') { later(() => late(new Response('x')), 1); later(() => bad(1), 2); }
+           if (path === '/end') s.stop();
+           return new Response('x');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            // 1 end.
+            assert!(get(p, "/").starts_with("HTTP/1.1 200"));
+            // The clients leave, and the server knows it. No end.
+            for path in ["/never", "/late", "/bad"] {
+                let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, p)).expect("connect");
+                s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+                s.write_all(format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes())
+                    .expect("a request");
+                s.shutdown(Shutdown::Write).expect("a shutdown");
+                let mut got = String::new();
+                s.read_to_string(&mut got).expect("the end");
+                assert_eq!(got, "");
+            }
+            // 1 end, and 1 for each of the 2 late answers. Then 1.
+            assert!(get(p, "/go").starts_with("HTTP/1.1 200"));
+            assert!(get(p, "/end").starts_with("HTTP/1.1 200"));
+        },
+    );
+    assert_eq!((r.status, r.reactions, r.ended), (0, 6, 5), "{}", r.out);
+    let code = "let n = 0;
+        const go = () => { if (++n < 50) setImmediate(go); else setTimeout(() => print('done'), 1); };
+        go();";
+    let r = run(code, |_| {});
+    assert_eq!((r.status, r.ended), (0, 0), "{}", r.out);
 }
 
 /// S6: a stopped server lets go of its options object (and so of its `fetch` function) at the sweep
@@ -673,15 +801,46 @@ fn s6_a_stopped_server_is_garbage() {
     assert_eq!((r.status, r.out.as_str()), (0, "true true\n"));
 }
 
+/// S6: a new server gets the id of one that is gone, and keeps its `fetch`: also a server that a getter of
+/// the program starts while the runtime forgets the old one, at each place of `K` that a program can write.
+#[test]
+fn s6_a_new_server_with_the_id_of_an_old_one() {
+    let r = run(
+        "const K = globalThis[Symbol.for('ep9.rt')];
+         const old = [1, 2].map(() => Ep9.serve({ port: 0, idleTimeoutMs: 40, fetch: () => new Response('old') }));
+         let s;
+         const start = () => {
+           if (s) return;
+           s = Ep9.serve({ port: 0, fetch() { s.stop(); return new Response('new'); } });
+         };
+         for (const [o, key] of [[K, 0], [K, 1], [K, 'mods'], [K.mods, 'ep9:serve'], [K.mods, 'ep9:fetch']]) {
+           const value = o[key];
+           Object.defineProperty(o, key, { configurable: true, get() { start(); return value; }, set() {} });
+         }
+         const { mods } = Object.getOwnPropertyDescriptors(K);
+         for (const o of old) o.stop();
+         // The sweep of the servers comes in each 10 ms.
+         setTimeout(() => {
+           Object.defineProperty(K, 'mods', mods);
+           start();
+           setTimeout(() => print('listening ' + s.port), 100);
+         }, 300);",
+        |buf| {
+            let got = get(port(&buf, 0), "/");
+            assert!(got.ends_with("\r\n\r\nnew"), "{got}");
+        },
+    );
+    assert_eq!((r.status, r.out.lines().count()), (0, 1), "{}", r.out);
+}
+
 /// S6: after the sweep the lib does not know a stopped server, also when it got the last request.
 #[test]
 fn s6_a_stopped_server_gets_no_request() {
-    let r = run(
-        "const { dispatch } = (Ep9, globalThis[Symbol.for('ep9.rt')].mods['ep9:serve']);
-         let left = 500;
+    let r = run_with_setup(
+        "let left = 500;
          const check = () => {
            try {
-             dispatch(2 ** 26, 0, 0, 'http://a/', null, undefined);
+             __testDispatch(2 ** 26, 0);
            } catch (e) {
              print(e.message);
              return;
@@ -694,6 +853,7 @@ fn s6_a_stopped_server_gets_no_request() {
            return new Response('x');
          } });
          print('listening ' + s.port);",
+        register_turn_helpers,
         |buf| assert!(get(port(&buf, 0), "/stop").ends_with("\nx")),
     );
     let (_, out) = r.out.split_once('\n').expect("the listening line");
@@ -974,6 +1134,48 @@ fn s11_the_header_lines_of_a_request() {
                 // The names are sorted.
                 let want = want.replacen(';', ";host=h;", 1);
                 assert_eq!(got, want, "{lines} lines and the host");
+            }
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+}
+
+/// S11: a header line that comes twice, and an empty one, in each order of the reads: the Headers of the
+/// request first (`r`: then only it has the list), or a copy first; the copy is a clone (`c`) or a new
+/// Request. A change of the copy does not reach the request. (`show` gives the same in node for the same pairs.)
+#[test]
+fn s11_the_header_list_of_a_request_and_of_its_copies() {
+    let r = run(
+        "const show = (h) => [h.get('x-dup'), h.get('X-Two'), h.has('x-none'), [...h.keys()].length].join('|');
+         const s = Ep9.serve({ port: 0, fetch(req) {
+           const way = req.url.split('/').pop();
+           const out = way.includes('r') ? [show(req.headers), show(new Headers(req.headers))] : [];
+           const copy = way.includes('c') ? req.clone() : new Request(req);
+           out.push(show(copy.headers));
+           copy.headers.append('x-dup', '3');
+           copy.headers.set('x-two', 'b');
+           out.push(show(copy.headers), show(req.headers), show(new Headers(req.headers)));
+           if (way === 'stop') s.stop();
+           return new Response(out.join('\\n'));
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            // (`new Headers` of a list with an empty value joins the values of a name, then trims them)
+            let (own, joined) = ("1, 2|a, |false|4", "1, 2|a,|false|4");
+            for way in ["r", "rc", "x", "c", "stop"] {
+                let head = format!(
+                    "GET /{way} HTTP/1.1\r\nconnection: close\r\nX-Dup: 1\r\nX-Two: a\r\nHost: h\r\n\
+                     x-dup: 2\r\nx-two:\r\n\r\n"
+                );
+                let got = ask(p, &head).expect("an answer");
+                let (_, got) = got.split_once("\r\n\r\n").expect("a head");
+                let got = got.lines().collect::<Vec<&str>>();
+                let mut want = vec![own, "1, 2, 3|b|false|4", own, joined];
+                if way.contains('r') {
+                    want.splice(0..0, [own, joined]);
+                }
+                assert_eq!(got, want, "{way}");
             }
         },
     );
@@ -1309,34 +1511,27 @@ fn s13_unhandled_rejection_stops_batch_before_next_request() {
 
 /// S14: single-pass `HeaderBlock` validation and dense `hlist` reading reject CRLF injection,
 /// CTL/DEL bytes allowed by WHATWG Fetch, mixed-case reserved headers, invalid tokens, and
-/// wide/non-string items, while handling UTF-16 <= 0xFF strings, odd lists, and >128 headers.
+/// wide/non-string items, while handling UTF-16 <= 0xFF strings, odd lists, and >128 headers. No
+/// program can make such a list: `__testForged(src, list)` is a Response with it.
 #[test]
 fn s14_single_pass_header_validation_and_dense_hlist() {
-    let r = run(
-        "const K = globalThis[Symbol.for('ep9.rt')];
-         // Initialize fetch record first, then wrap takeResponse to also inject raw forged lists.
-         void Response;
-         const realTake = K.mods['ep9:fetch'].takeResponse;
-         K.mods['ep9:fetch'].takeResponse = (v) => {
-           if (v && v.__raw) return v.__raw;
-           return realTake(v);
-         };
-         const utf16 = (s) => ('\\u0100' + s).slice(1);
+    let r = run_with_setup(
+        "const utf16 = (s) => ('\\u0100' + s).slice(1);
          const s = Ep9.serve({ port: 0, fetch(req) {
            const path = new URL(req.url).pathname;
            if (path === '/stop') { s.stop(); return new Response('stop'); }
            if (path === '/ctl') return new Response('ok', { headers: { 'x-ctl': 'a\\x01b' } });
            if (path === '/del') return new Response('ok', { headers: { 'x-del': 'a\\x7fb' } });
-           if (path === '/crlf') return { __raw: { status: 200, src: 'ok', hlist: ['x-a', '1\\r\\nEvil: 1'] } };
-           if (path === '/bad-name') return { __raw: { status: 200, src: 'ok', hlist: ['Bad Name', '1'] } };
-           if (path === '/reserved-cl') return { __raw: { status: 200, src: 'ok', hlist: ['Content-Length', '999'] } };
-           if (path === '/reserved-date') return { __raw: { status: 200, src: 'ok', hlist: ['DATE', 'fake'] } };
-           if (path === '/reserved-te') return { __raw: { status: 200, src: 'ok', hlist: ['Transfer-Encoding', 'chunked'] } };
-           if (path === '/reserved-conn') return { __raw: { status: 200, src: 'ok', hlist: ['Connection', 'close'] } };
-           if (path === '/wide') return { __raw: { status: 200, src: 'ok', hlist: ['x-w', '\\u0100'] } };
-           if (path === '/non-str') return { __raw: { status: 200, src: 'ok', hlist: ['x-n', 123] } };
-           if (path === '/odd') return { __raw: { status: 200, src: 'odd', hlist: ['x-a', '1', 'orphan'] } };
-           if (path === '/utf16') return { __raw: { status: 200, src: 'u16', hlist: [utf16('x-u'), utf16('caf\\u00e9')] } };
+           if (path === '/crlf') return __testForged('ok', ['x-a', '1\\r\\nEvil: 1']);
+           if (path === '/bad-name') return __testForged('ok', ['Bad Name', '1']);
+           if (path === '/reserved-cl') return __testForged('ok', ['Content-Length', '999']);
+           if (path === '/reserved-date') return __testForged('ok', ['DATE', 'fake']);
+           if (path === '/reserved-te') return __testForged('ok', ['Transfer-Encoding', 'chunked']);
+           if (path === '/reserved-conn') return __testForged('ok', ['Connection', 'close']);
+           if (path === '/wide') return __testForged('ok', ['x-w', '\\u0100']);
+           if (path === '/non-str') return __testForged('ok', ['x-n', 123]);
+           if (path === '/odd') return __testForged('odd', ['x-a', '1', 'orphan']);
+           if (path === '/utf16') return __testForged('u16', [utf16('x-u'), utf16('caf\\u00e9')]);
            if (path === '/huge') {
              const headers = Array.from({ length: 140 }, (_, i) => [`x-h${i}`, `v${i}`]);
              return new Response('huge', { headers });
@@ -1344,6 +1539,10 @@ fn s14_single_pass_header_validation_and_dense_hlist() {
            return new Response('ok');
          } });
          print('listening ' + s.port);",
+        |rt| {
+            rt.isolate()
+                .register_host_function("__testForged", 2, test_forged);
+        },
         |buf| {
             let p = port(&buf, 0);
             for path in [
@@ -1378,7 +1577,10 @@ fn s14_single_pass_header_validation_and_dense_hlist() {
                 .expect("write");
             let mut raw = Vec::new();
             s.read_to_end(&mut raw).expect("read");
-            assert!(raw.windows(12).any(|w| w == b"x-u: caf\xe9\r\n\r" || w.starts_with(b"x-u: caf\xe9\r\n")));
+            assert!(
+                raw.windows(12)
+                    .any(|w| w == b"x-u: caf\xe9\r\n\r" || w.starts_with(b"x-u: caf\xe9\r\n"))
+            );
             assert!(raw.ends_with(b"\r\n\r\nu16"));
 
             let huge = get(p, "/huge");
@@ -1718,4 +1920,88 @@ fn s17_a_sent_response_lets_go_of_its_body() {
     assert!(r.out.ends_with(&want), "{}", r.out);
     // An old word on the native stack can hold a few (the conservative scan).
     assert!(r.large_cells <= EACH, "{} large cells", r.large_cells);
+}
+
+/// S18, TURN-GC: the GCs of a server run between two requests, where no request is alive. 400 requests on
+/// one connection, each with about 100 KB of garbage; also 4 of them in one write, which one task can run.
+/// (A GC that is due waits for 512 KB more, so each such task ends before it must run.) The handler makes
+/// no promise: between two jobs a GC can run without this hook (`Heap::quiet_point`).
+/// One GC may run in a request: at a poll of the loop that comes by chance right behind the allocation that
+/// spends the budget (3 of 240 runs with other counts of steps before the first request).
+#[test]
+fn s18_the_gcs_of_a_server_run_between_its_requests() {
+    const N: usize = 400;
+    for at_once in [1, 4] {
+        let code = format!(
+            "let n = 0;
+             const s = Ep9.serve({{ port: 0, fetch() {{
+               for (let i = 0; i < 60; i++) 'x'.repeat(1600 + i);
+               if (++n === {N}) s.stop();
+               return new Response('[answer]');
+             }} }});
+             print('listening ' + s.port);"
+        );
+        let r = run(&code, move |buf| {
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port(&buf, 0)));
+            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("a connection");
+            s.set_read_timeout(Some(SOCKET)).expect("a limit");
+            let ask = "GET / HTTP/1.1\r\nHost: h\r\n\r\n".repeat(at_once);
+            let mut part = [0; 4096];
+            for _ in 0..N / at_once {
+                s.write_all(ask.as_bytes()).expect("requests");
+                let mut got = String::new();
+                while got.matches("[answer]").count() < at_once {
+                    let n = s.read(&mut part).expect("answers");
+                    assert!(n > 0, "the connection ended: {got}");
+                    got.push_str(&String::from_utf8_lossy(&part[..n]));
+                }
+            }
+        });
+        assert_eq!(r.status, 0, "{}", r.out);
+        let (all, between) = r.gcs;
+        assert!(all >= 3, "{at_once} at once: {all} GCs");
+        assert!(
+            between + 1 >= all,
+            "{at_once} at once: {all} GCs, only {between} of them between two requests"
+        );
+    }
+}
+
+/// S19: no idle trim while a request waits for its answer. The handler makes much garbage and answers after
+/// 1.4 s: nothing else is there to do, so the loop would trim after 1 s, if the heap says that it is worth it
+/// (it depends on the last GC: 4 sizes, 4 servers at once). With the answer after 0.5 s nobody asks for a trim.
+#[test]
+fn s19_no_idle_trim_while_a_request_waits() {
+    let held = |ms: u32, n: u32| {
+        let code = format!(
+            "const s = Ep9.serve({{ port: 0, fetch() {{
+               let k = [];
+               for (let r = 0; r < 9; r++) {{ k = []; for (let i = 0; i < {n}; i++) k.push('x'.repeat(1600 + (i & 7))); }}
+               k = null;
+               return new Promise((ok) => setTimeout(() => {{ s.stop(); ok(new Response('[answer]')); }}, {ms}));
+             }} }});
+             print('listening ' + s.port);"
+        );
+        let r = run(&code, move |buf| {
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port(&buf, 0)));
+            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("a connection");
+            s.set_read_timeout(Some(SOCKET)).expect("a limit");
+            s.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("a request");
+            let mut got = String::new();
+            s.read_to_string(&mut got).expect("the answer");
+            assert!(got.ends_with("[answer]"), "{got}");
+        });
+        assert_eq!(r.status, 0, "{}", r.out);
+        r.held_trims
+    };
+    let all = |ms: u32| {
+        std::thread::scope(|t| {
+            let runs = [2_000, 3_000, 4_000, 5_000].map(|n| t.spawn(move || held(ms, n)));
+            runs.map(|r| r.join().expect("a run"))
+        })
+    };
+    let (long, short) = (all(1400), all(500));
+    assert!(long.contains(&1), "{long:?}");
+    assert_eq!(short, [0; 4]);
 }

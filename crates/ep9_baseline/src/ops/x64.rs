@@ -3,8 +3,16 @@
 //! and r12-r15. The native frame record: rbp, r13, r14, r15 pushed, then 8 bytes, so rsp is a
 //! multiple of 16 at each call (the Win64 epilogue form: `add rsp`, pops, `ret`). Form T takes
 //! the handler arguments `(cx, pc, fp, acc)` in rdi, rsi, rdx, rcx (the `sysv64` ABI of the T0
-//! handlers) and leaves with `jmp r11`; it never runs on Windows (`ep9_vm` refuses its install
-//! there), so its pads P give no Win64 prolog codes.
+//! handlers) and leaves with `jmp r11`. The text of both forms is the same on every OS but for 1 bit:
+//! on Windows the jump of the leave has REX.W, the form that the unwinder there takes as the end
+//! of an epilogue.
+//!
+//! Win64 unwind of form T: rbp is the frame register of the text. The unwinder never reads the
+//! prologue: it takes the codes at each pc behind it, and the record has 1 form there. A pad P is the
+//! way in of a resume and has the state of the entry, so it is a function-table entry of its own with
+//! the same codes, and the text behind it is a part of the first entry ([`UnwindRow::Pad`]). No call is
+//! in a pad: only something that stops the thread at any instruction (a debugger, a sampler) starts a
+//! walk there.
 
 use ep9_masm::enc::x64::{
     self as e, Cond, EncError, Insn, Mem, R8, R9, R10, R11, R13, R14, R15, RAX, RBP, RCX, RDI, RDX,
@@ -68,6 +76,14 @@ fn disp(d: i64) -> Result<i32, OpError> {
     i32::try_from(d).map_err(|_| OpError::Range)
 }
 
+/// `xor edx, edx`, `idiv r11d` ([`S0`]) and `xorps xmm, xmm` of [`F::F0`] and [`F::F1`]: `ep9_masm`
+/// has no encoder for them (nor for the call and the jump through memory of [`Ops::call_site`] and
+/// [`Ops::pad_resume`]). `tests/ops_golden.rs` holds them against `llvm-mc`.
+const XOR_EDX_EDX: [u8; 2] = [0x31, 0xd2];
+const IDIV_R11D: [u8; 3] = [0x41, 0xf7, 0xfb];
+const CLEAR_F0: [u8; 3] = [0x0f, 0x57, 0xc0];
+const CLEAR_F1: [u8; 3] = [0x0f, 0x57, 0xc9];
+
 /// The x86-64 op set.
 #[derive(Debug)]
 pub struct X64 {
@@ -98,13 +114,19 @@ impl X64 {
     }
 
     /// `rd = imm` with no 8-byte immediate (T1 text holds no absolute address, H38 R3): a
-    /// sign-extended imm32, a zero-extended imm32, or the high half shifted up with the low
-    /// half or-ed in through [`S0`] (`rd` is never [`S0`]).
+    /// sign-extended imm32, a zero-extended imm32, one that is rotated, or the high half shifted
+    /// up with the low half or-ed in through [`S0`] (`rd` is never [`S0`]).
     fn imm(&mut self, rd: Reg, imm: u64) -> OpResult {
         if let Ok(v) = i32::try_from(imm as i64) {
             self.put(e::mov_ri(rd, v));
         } else if imm <= u64::from(u32::MAX) {
             self.put(e::mov_r32_imm(rd, imm as u32));
+        } else if let Some(n) = (1..64).find(|&n| imm.rotate_right(n) <= u64::from(u32::MAX))
+            && imm as u32 != 0
+        {
+            // The Value of a small int32: 10 bytes in place of 20.
+            self.put(e::mov_r32_imm(rd, imm.rotate_right(n) as u32));
+            self.put_r(e::rol_ri(rd, n as u8))?;
         } else {
             debug_assert!(rd != S0);
             self.put(e::mov_ri(rd, (imm >> 32) as u32 as i32));
@@ -510,7 +532,7 @@ impl Ops for X64 {
     }
 
     fn enter_record(&mut self) -> OpResult<Vec<UnwindRow>> {
-        let rows = self.push_record(true)?;
+        let rows = self.push_record(false)?;
         self.put(e::mov_rr(CX, RDI));
         self.put(e::mov_rr(FP, RSI));
         Ok(rows)
@@ -543,34 +565,15 @@ impl Ops for X64 {
         Ok(())
     }
 
-    fn enter_record_t(&mut self, resume: bool) -> OpResult<Vec<UnwindRow>> {
-        let mut rows = Vec::new();
-        if resume {
-            // The handler of 0xFB jumps here with the entry state: no record, the CFA at rsp + 8.
-            let at = self.asm.offset();
-            rows.push(UnwindRow::Cfa {
-                at,
-                reg: UnwindReg::Rsp,
-                off: 8,
-            });
-            for r in [
-                UnwindReg::Rbp,
-                UnwindReg::R13,
-                UnwindReg::R14,
-                UnwindReg::R15,
-            ] {
-                rows.push(UnwindRow::Restored { at, reg: r });
-            }
-        }
-        // A pad P is no prolog: no Win64 codes for it.
-        rows.extend(self.push_record(!resume)?);
+    fn enter_record_t(&mut self) -> OpResult<Vec<UnwindRow>> {
+        let rows = self.push_record(true)?;
         self.put(e::mov_rr(CX, RDI));
         self.put(e::mov_rr(FP, RDX));
         self.put(e::mov_rr(RAX, RCX));
         Ok(rows)
     }
 
-    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>> {
+    fn leave_t(&mut self, pc: R, fp: R, table: u32, _: u32) -> OpResult<Vec<UnwindRow>> {
         debug_assert!(pc != R::Acc && fp != R::Acc && pc != fp);
         // The arguments (cx, pc, fp, acc).
         self.put(e::mov_rr(RCX, RAX));
@@ -583,7 +586,13 @@ impl Ops for X64 {
         self.put(e::add(S0, RDI));
         self.put(e::mov_load(S0, Mem::new(S0, disp(i64::from(table))?)));
         let mut rows = self.pop_record();
-        self.put(e::jmp_r(S0));
+        // The module doc: 1 bit more on Windows. Only here: a register jump with REX.W elsewhere
+        // would tell the unwinder that the record is gone.
+        self.put(if cfg!(windows) {
+            e::jmp_r_w(S0)
+        } else {
+            e::jmp_r(S0)
+        });
         rows.push(UnwindRow::RestoreState {
             at: self.asm.offset(),
         });
@@ -709,6 +718,44 @@ impl Ops for X64 {
         self.put_r(e::shl_ri(S1, 32))?;
         self.jcc_raw(Cond::S, miss)?;
         self.bind(ok)?;
+        self.box_int32(dst, tag)
+    }
+
+    fn rem32(&mut self, dst: R, a: R, b: R, tag: u64) -> OpResult {
+        // The dividend is in edx:eax, and eax is the accumulator.
+        debug_assert!(dst == R::Acc);
+        self.put(e::mov_r32(S0, reg(b)));
+        if a != R::Acc {
+            self.put(e::mov_r32(RAX, reg(a)));
+        }
+        self.asm.put(&XOR_EDX_EDX);
+        self.asm.put(&IDIV_R11D);
+        self.put(e::mov_r32(S0, RDX));
+        self.box_int32(dst, tag)
+    }
+
+    fn div32(&mut self, dst: R, a: R, b: R, tag: u64, over: Label) -> OpResult {
+        let int = self.asm.new_label();
+        // The conversion keeps the upper half of its register. Without the 2 clears it waits for the
+        // value that was there, the last quotient, so divisions would run one after the other.
+        for (f, r, clear) in [(F::F0, a, CLEAR_F0), (F::F1, b, CLEAR_F1)] {
+            self.asm.put(&clear);
+            self.int_to_f(f, r, false)?;
+        }
+        self.f_op(FOp::Div, F::F0, F::F1)?;
+        // `i32::MIN` for a quotient outside int32; unordered for a NaN.
+        self.put(e::cvttsd2si(S0, xmm(F::F0)));
+        self.put(e::cvtsi2sd(e::XMM2, S0));
+        self.put(e::ucomisd(xmm(F::F0), e::XMM2));
+        self.jcc_raw(Cond::P, over)?;
+        self.jcc_raw(Cond::Ne, over)?;
+        // 0 or -0: only 0 has the bits 0.
+        self.put(e::test_r32(S0, S0));
+        self.jcc_raw(Cond::Ne, int)?;
+        self.put(e::movq_rx(S1, xmm(F::F0)));
+        self.put(e::test(S1, S1));
+        self.jcc_raw(Cond::Ne, over)?;
+        self.bind(int)?;
         self.box_int32(dst, tag)
     }
 
@@ -866,6 +913,19 @@ impl Ops for X64 {
         Ok(self.asm.offset())
     }
 
+    fn call_rt_case(&mut self, entry: u32) -> OpResult<u32> {
+        // T1 and T2 are the argument registers r8 and r9.
+        const { assert!(matches!((reg(R::T1), reg(R::T2)), (R8, R9))) };
+        self.call_rt_off(entry, Arg::R(R::Acc))
+    }
+
+    fn set_off_slot(&mut self, slot: i64) -> OpResult {
+        // The callee reads the low 32 bits.
+        let d = disp(slot.checked_mul(8).ok_or(OpError::Range)?)?;
+        self.put(e::mov_load(RDX, Mem::new(FP, d)));
+        Ok(())
+    }
+
     fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult {
         debug_assert!(offset.is_power_of_two());
         self.put(e::mov_rr(S0, reg(r)));
@@ -965,27 +1025,32 @@ impl Ops for X64 {
 
     fn direct_entry_off(&self, limit: u32) -> u32 {
         // The pad 4, the record 14, the arguments 9, the stack check 12 bytes and the
-        // displacement of the limit.
+        // displacement of the limit, the info 4 + 5, undefined 7 bytes.
         let disp = match limit {
             0 => 0,
             1..=127 => 1,
             _ => 4,
         };
-        4 + 14 + 9 + 12 + disp
+        4 + 14 + 9 + 12 + disp + 9 + 7
     }
 
     fn resume_direct_off(&self) -> u32 {
-        // The marker 1, the pad 4, the record 14, the arguments 9 bytes.
-        1 + 4 + 14 + 9
+        // The marker 1, the pad 4, the jump through the table 6 bytes.
+        1 + 4 + 6
     }
 
     fn near_call(&mut self, l: Label) -> OpResult {
-        // The unwind rows of the text have rbp as their base, so the return address below rsp
-        // changes none of them.
+        // On unix, DWARF CFI has rbp as its CFA base, so the return address below rsp changes none
+        // of the saved-register offsets. On Windows x64, local routines get an `UnwindRow::Leaf`
+        // gap and shared routines live in an unregistered leaf slab, so the Win64 leaf rule pops
+        // this return address before unwinding the enclosing frame (restoring r13 to r15 too).
         let i = e::call_rel32(0)?;
         let field = i.field().ok_or(OpError::Range)?;
-        self.asm
-            .x64(i.as_bytes(), field, Form::X64Rel32, Target::Local(l))?;
+        let target = match super::stub_label_id(l) {
+            Some(id) => Target::Stub(id),
+            None => Target::Local(l),
+        };
+        self.asm.x64(i.as_bytes(), field, Form::X64Rel32, target)?;
         Ok(())
     }
 
@@ -1131,6 +1196,87 @@ impl Ops for X64 {
         Ok(())
     }
 
+    fn tst32_imm(&mut self, a: R, imm: i32) -> OpResult {
+        self.put(e::test_r32_ri(reg(a), imm));
+        Ok(())
+    }
+
+    fn add_off(&mut self, r: R) -> OpResult {
+        self.put(e::add(reg(r), RDX));
+        Ok(())
+    }
+
+    fn kind_below(&mut self, r: R, off: u32, first: u8, l: Label) -> OpResult {
+        let m = Mem::new(reg(r), disp(i64::from(off))?);
+        self.put(e::movzx_load8(S0, m));
+        self.put(e::cmp_ri(S0, i32::from(first)));
+        self.jcc(Cc::Lo, l)
+    }
+
+    fn lea_slot(&mut self, dst: R, slots: i64) -> OpResult {
+        let d = slots.checked_mul(8).ok_or(OpError::Range)?;
+        self.put(e::lea(reg(dst), Mem::new(FP, disp(d)?)));
+        Ok(())
+    }
+
+    fn ld_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult {
+        if base == Base::R(lo) {
+            self.ld(hi, base, disp + 8)?;
+            return self.ld(lo, base, disp);
+        }
+        self.ld(lo, base, disp)?;
+        self.ld(hi, base, disp + 8)
+    }
+
+    fn st_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult {
+        self.st(lo, base, disp)?;
+        self.st(hi, base, disp + 8)
+    }
+
+    fn call_site(&mut self, word: u32, limit: u32) -> OpResult<u32> {
+        self.put(e::mov_r32_imm(RCX, limit));
+        // `call qword ptr [r15 + disp32]`.
+        let [a, b, c, d] = small(u64::from(word))?.to_le_bytes();
+        self.asm.put(&[0x41, 0xff, 0x97, a, b, c, d]);
+        Ok(self.asm.offset())
+    }
+
+    fn jmp_site(&mut self) -> OpResult {
+        self.put(e::jmp_r(S0));
+        Ok(())
+    }
+
+    fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>> {
+        // The handler of 0xFB jumps here with the entry state: no record, the CFA at rsp + 8.
+        let at = self.asm.offset();
+        let mut rows = vec![
+            UnwindRow::Remember { at },
+            UnwindRow::Cfa {
+                at,
+                reg: UnwindReg::Rsp,
+                off: 8,
+            },
+        ];
+        for reg in [
+            UnwindReg::Rbp,
+            UnwindReg::R13,
+            UnwindReg::R14,
+            UnwindReg::R15,
+        ] {
+            rows.push(UnwindRow::Restored { at, reg });
+        }
+        self.pad_jc()?;
+        // `jmp qword ptr [rdi + disp32]`.
+        let [a, b, c, d] = small(u64::from(word))?.to_le_bytes();
+        self.asm.put(&[0xff, 0xa7, a, b, c, d]);
+        let end = self.asm.offset();
+        rows.push(UnwindRow::RestoreState { at: end });
+        // The state of the entry holds in all of it: the first code of the entry is behind its pad and
+        // its push, 1 byte after the start of this jump.
+        rows.insert(0, UnwindRow::Pad { at, end });
+        Ok(rows)
+    }
+
     fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {
         if width == 0 || from + width > 32 {
             return Err(OpError::Range);
@@ -1184,18 +1330,17 @@ impl X64 {
 }
 
 impl X64 {
-    /// Saves the native frame record and the 3 fixed registers. Gives the unwind rows, with
-    /// the Win64 prolog codes if `prolog`.
-    fn push_record(&mut self, prolog: bool) -> OpResult<Vec<UnwindRow>> {
+    /// Saves the native frame record and the 3 fixed registers. Gives the unwind rows, with the
+    /// Win64 prolog codes: the pushes and the allocation, and with `frame` (form T) rbp as the
+    /// frame register.
+    fn push_record(&mut self, frame: bool) -> OpResult<Vec<UnwindRow>> {
         let mut rows = Vec::new();
         self.put(e::push(RBP));
         let at = self.asm.offset();
-        if prolog {
-            rows.push(UnwindRow::Push {
-                at,
-                reg: UnwindReg::Rbp,
-            });
-        }
+        rows.push(UnwindRow::Push {
+            at,
+            reg: UnwindReg::Rbp,
+        });
         rows.push(UnwindRow::Cfa {
             at,
             reg: UnwindReg::Rsp,
@@ -1207,8 +1352,16 @@ impl X64 {
             off: 16,
         });
         self.put(e::mov_rr(RBP, RSP));
+        let at = self.asm.offset();
+        if frame {
+            rows.push(UnwindRow::Frame {
+                at,
+                reg: UnwindReg::Rbp,
+                off: 0,
+            });
+        }
         rows.push(UnwindRow::Cfa {
-            at: self.asm.offset(),
+            at,
             reg: UnwindReg::Rbp,
             off: 16,
         });
@@ -1219,18 +1372,14 @@ impl X64 {
         ] {
             self.put(e::push(r));
             let at = self.asm.offset();
-            if prolog {
-                rows.push(UnwindRow::Push { at, reg: u });
-            }
+            rows.push(UnwindRow::Push { at, reg: u });
             rows.push(UnwindRow::Saved { at, reg: u, off });
         }
         self.put(e::sub_ri(RSP, 8));
-        if prolog {
-            rows.push(UnwindRow::Alloc {
-                at: self.asm.offset(),
-                size: 8,
-            });
-        }
+        rows.push(UnwindRow::Alloc {
+            at: self.asm.offset(),
+            size: 8,
+        });
         Ok(rows)
     }
 

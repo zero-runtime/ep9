@@ -16,9 +16,10 @@
 //! No `Cx` in this module except [`canonicalize_locale_list`], so the tag code has unit tests
 //! with no isolate.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
-use ep9_vm::{Cx, JsResult, Local, ObjectClass};
+use ep9_vm::{Cx, FlatStr, JsResult, JsStr, Local, ObjectClass};
 use icu_locale::LocaleCanonicalizer;
 use icu_locale_core::Locale;
 use icu_locale_core::extensions::unicode::{Key, Value};
@@ -294,14 +295,20 @@ pub const U_VALUE_ALIASES: &[(&str, &str, &str)] = &crate::cldr::aliases::U_VALU
 /// file.
 const T_VALUE_ALIASES: &[(&str, &str, &str)] = &crate::cldr::aliases::T_VALUE_ALIASES;
 
+/// Borrowed form of [`canonicalize_unicode_value`]: returns the canonical `&str` with no
+/// allocation.
+pub(crate) fn canonicalize_unicode_value_ref<'a>(key: &str, value: &'a str) -> &'a str {
+    U_VALUE_ALIASES
+        .iter()
+        .find(|(k, a, _)| *k == key && *a == value)
+        .map_or(value, |(_, _, v)| *v)
+}
+
 /// The canonical value of the Unicode extension type `value` (lower case, subtags joined by
 /// "-") of key `key`: the CLDR alias table (with "yes" -> "true" for the boolean collation
 /// keys). "true" stays "true" here (the canonical tag leaves it out).
 pub fn canonicalize_unicode_value(key: &str, value: &str) -> String {
-    U_VALUE_ALIASES
-        .iter()
-        .find(|(k, a, _)| *k == key && *a == value)
-        .map_or_else(|| value.to_string(), |(_, _, v)| (*v).to_string())
+    canonicalize_unicode_value_ref(key, value).to_string()
 }
 
 /// The canonicalizer (CLDR alias data, compiled; made at compile time: it holds only
@@ -342,10 +349,10 @@ fn rebuild(p: &Parsed) -> String {
                     s.push('-');
                     s.push_str(key);
                     let value = subtags[start..i].join("-");
-                    let value = canonicalize_unicode_value(key, &value);
+                    let value = canonicalize_unicode_value_ref(key, &value);
                     if !value.is_empty() {
                         s.push('-');
-                        s.push_str(&value);
+                        s.push_str(value);
                     }
                 }
             }
@@ -360,10 +367,13 @@ fn rebuild(p: &Parsed) -> String {
                             end += 1;
                         }
                         let value = subtags[start..end].join("-");
-                        let value = T_VALUE_ALIASES
+                        let value = match T_VALUE_ALIASES
                             .iter()
                             .find(|(k, a, _)| *k == tag && *a == value)
-                            .map_or(value.clone(), |(_, _, v)| (*v).to_string());
+                        {
+                            Some((_, _, v)) => (*v).to_string(),
+                            None => value,
+                        };
                         s.push('-');
                         s.push_str(tag);
                         s.push('-');
@@ -409,7 +419,7 @@ pub fn canonicalize_parsed(p: &Parsed) -> String {
         .extensions
         .iter()
         .position(|(s, t)| *s == b't' && t.first().is_some_and(|l| l.len() >= 5));
-    let input = if long || tlang.is_some() {
+    let parsed_loc = if long || tlang.is_some() {
         let mut q = p.clone();
         if long {
             q.language = "und".to_string();
@@ -417,11 +427,11 @@ pub fn canonicalize_parsed(p: &Parsed) -> String {
         if let Some(i) = tlang {
             q.extensions[i].1[0] = "und".to_string();
         }
-        rebuild(&q)
+        Locale::try_from_str(&rebuild(&q))
     } else {
-        rebuilt.clone()
+        Locale::try_from_str(&rebuilt)
     };
-    let Ok(mut loc) = Locale::try_from_str(&input) else {
+    let Ok(mut loc) = parsed_loc else {
         return rebuilt;
     };
     CANONICALIZER.canonicalize(&mut loc);
@@ -501,10 +511,29 @@ pub fn icu_locale(data_locale: &str) -> Locale {
 /// ResolveLocale and BestAvailableLocale steps need. `tag` is canonical; the other subtags
 /// keep their case.
 pub fn remove_unicode_extension(tag: &str) -> String {
-    // (each format of a formatter asks) No subtag with one character: no extension.
-    let mut subtags = tag.split('-').skip(1);
-    if subtags.all(|p| p.len() != 1) {
-        return tag.to_string();
+    without_unicode_extension(tag).into_owned()
+}
+
+/// Whether `tag` has a `-u-` singleton before any `-x-` private-use singleton.
+pub(crate) fn has_unicode_extension(tag: &str) -> bool {
+    for p in tag.split('-').skip(1) {
+        if p.len() == 1 {
+            if p.eq_ignore_ascii_case("x") {
+                return false;
+            }
+            if p.eq_ignore_ascii_case("u") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// [`remove_unicode_extension`], with no copy for a tag that has none.
+pub fn without_unicode_extension(tag: &str) -> Cow<'_, str> {
+    // (each format of a formatter asks) No `-u-` singleton before `-x-`: no Unicode extension.
+    if !has_unicode_extension(tag) {
+        return Cow::Borrowed(tag);
     }
     let parts: Vec<&str> = tag.split('-').collect();
     let mut out: Vec<&str> = Vec::with_capacity(parts.len());
@@ -521,12 +550,15 @@ pub fn remove_unicode_extension(tag: &str) -> String {
             out.push(p);
         }
     }
-    out.join("-")
+    Cow::Owned(out.join("-"))
 }
 
 /// The Unicode extension keywords of the canonical tag `tag`, as (key, value) in tag order
 /// (value "" for "true"). Attributes are left out.
 pub fn unicode_keywords(tag: &str) -> Vec<(String, String)> {
+    if !has_unicode_extension(tag) {
+        return Vec::new();
+    }
     let mut out: Vec<(String, String)> = Vec::new();
     let Some(p) = parse_canonical(tag) else {
         return out;
@@ -601,18 +633,31 @@ pub fn canonicalize_locale_list<'s>(cx: &mut Cx<'s>, locales: Local<'s>) -> JsRe
 /// its tag, checked and canonicalized. The `[[Locale]]` of an Intl.Locale is a tag that the
 /// engine made, so it has no length limit ([`canonicalize_made_tag`]); a String has it.
 fn element_tag<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
-    let (tag, made) = if cx.object_class(v) == Some(ObjectClass::IntlLocale) {
+    if cx.object_class(v) == Some(ObjectClass::IntlLocale) {
         let t = cx.slot(v, ObjectClass::IntlLocale, 0)?;
-        (cx.to_rust_string(t)?, true)
-    } else {
-        (cx.to_rust_string(v)?, false)
-    };
-    let c = if made {
-        canonicalize_made_tag(&tag)
-    } else {
-        canonicalize_tag(&tag)
-    };
-    c.map_err(|e| cx.throw_range_error(&e.message()))
+        let tag = cx.to_rust_string(t)?;
+        return canonicalize_made_tag(&tag).map_err(|e| cx.throw_range_error(&e.message()));
+    }
+    if let Some(flat) = v.downcast::<FlatStr>() {
+        let res = match cx.json_units(flat) {
+            JsStr::Latin1(bytes) => {
+                if bytes.is_ascii() {
+                    match core::str::from_utf8(bytes) {
+                        Ok(s) => Some(canonicalize_tag(s)),
+                        Err(_) => Some(Err(TagError::Invalid)),
+                    }
+                } else {
+                    Some(Err(TagError::Invalid))
+                }
+            }
+            JsStr::Utf16(_) => None,
+        };
+        if let Some(res) = res {
+            return res.map_err(|e| cx.throw_range_error(&e.message()));
+        }
+    }
+    let tag = cx.to_rust_string(v)?;
+    canonicalize_tag(&tag).map_err(|e| cx.throw_range_error(&e.message()))
 }
 
 #[cfg(test)]

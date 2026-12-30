@@ -99,12 +99,16 @@ pub struct RtEntries {
     pub unwind_frame: u32,
     /// 22, `call_push` (the call and construct seams of form T).
     pub call_push: u32,
-    /// 23, `call_frame` (the direct call of form T).
-    pub call_frame: u32,
     /// 24, `access_push` (the access entry of form T).
     pub access_push: u32,
     /// 25, `construct_frame` (the direct construct of form T).
     pub construct_frame: u32,
+    /// 26, `call_site` (the call of form T).
+    pub call_site: u32,
+    /// 27, `resume_site` (the code after a pad P of form T).
+    pub resume_site: u32,
+    /// 28, `access_frame` (the getter or the setter of a case that form T text found).
+    pub access_frame: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
@@ -138,6 +142,8 @@ pub struct LengthFacts {
     pub string_length: u32,
     /// The last kind id of a string; the first is 1.
     pub kind_last: u8,
+    /// BigInt cell: a u32 that is 0 for `0n` only (the count of its digits, and the sign).
+    pub bigint_length: u32,
 }
 
 /// The facts of a prototype load: the handler cell (`IC_HANDLER_*`) and the validity cell that
@@ -177,9 +183,10 @@ pub struct IcFacts {
     pub cell_max: u32,
     /// The most sites of one function that get the inline form, in bytecode order: the named and
     /// global loads, the keyed accesses and the double paths of a site's own, 1 count for all of
-    /// them (a limit of the text size). A named access past it is a call of the shared routine
-    /// (`templates/shared.rs`), a number site past it has the shared double path; the others keep
-    /// the call form. 0: no site has an inline path or a shared one (a test control).
+    /// them (a limit of the text size). A named access, a global load, a keyed load and a division
+    /// past it are a call of the shared routine (`templates/shared.rs`), another number site past it has
+    /// the shared double path; the others keep the call form. 0: no site has an inline path or a shared
+    /// one (a test control).
     pub sites_max: u32,
     /// The case cell of a site with 2 to 4 shapes.
     pub poly: PolyFacts,
@@ -221,6 +228,11 @@ pub struct VmLayout {
     pub cx_unit_data: u32,
     /// `Cx::table`: the 256 handler addresses of the dispatch (form T leaves through it).
     pub cx_table: u32,
+    /// `Cx.tier.rt_inline`: the inline copy of the RuntimeTable ([`VmLayout::rt_word`]).
+    pub cx_rt_inline: u32,
+    /// The `Cx` word with the shared jump to the T0 handler in x17 (`ep9_vm` `layout::CX_FAR_EXIT`), which
+    /// the exit of form T takes on aarch64; 0: the exit jumps there itself.
+    pub cx_far_exit: u32,
     /// `Cx.tier.tier_ops` (4 u64 counters: class I, F, S, T0).
     pub cx_tier_ops: u32,
     /// The byte offset from fp of the FunctionInfo native word (header slot -4).
@@ -266,8 +278,10 @@ pub struct VmLayout {
     pub length: LengthFacts,
     /// The facts of the inline named store of T1 S6 head 3b.
     pub store: StoreFacts,
-    /// The site word of `RtEntries::call_frame`.
+    /// The site word of `RtEntries::construct_frame`.
     pub call_frame: CallFrameFacts,
+    /// The operand of `RtEntries::call_site`.
+    pub call_site: CallSiteFacts,
     /// The cell facts of `SwitchOnGeneratorState`.
     pub generator: GeneratorFacts,
     /// The cell facts of `LdaModuleVariable`.
@@ -278,6 +292,13 @@ pub struct VmLayout {
     pub access: AccessFacts,
     /// What the direct construct needs besides [`CallFrameFacts`].
     pub construct: ConstructFacts,
+}
+
+impl VmLayout {
+    /// The `Cx` word with the address of the RuntimeTable entry `entry`.
+    pub const fn rt_word(&self, entry: u32) -> u32 {
+        self.cx_rt_inline + 8 * entry
+    }
 }
 
 /// The test controls of a request (none in production code).
@@ -298,6 +319,10 @@ pub struct TestControls {
     /// A negative control of the barrier of the inline named store (the T1 x S2b contract, C-9
     /// item 2): the barrier test is left out, so the heap verifier must find the store.
     pub drop_barrier: bool,
+    /// A context access whose test fails stops the process (it reads the address 0) and does not leave
+    /// for T0. The results would be right without it, but the function would end in T0 at each call
+    /// (`templates/block.rs`, the guess of the slots). On in the builds with debug assertions.
+    pub context_trap: bool,
 }
 
 /// What the translator compiles (the S4 design, section 12). Plain data; the caller fills it.
@@ -340,7 +365,7 @@ pub struct CompileRequest<'a> {
 pub enum Refusal {
     /// The function has no feedback vector (H38 R10).
     NoVector,
-    /// A sync or async generator function (stays T0-only; `ep9_vm` `InstallError::Generator`).
+    /// A sync or async generator function in unit text (`ep9_vm` `InstallError::Generator`).
     Generator,
     /// A class constructor (no longer refused since route T1-CLASS-CTOR; kept so cause numbers
     /// stay stable).
@@ -382,7 +407,9 @@ pub(crate) fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
     if !req.has_vector {
         return Err(Refusal::NoVector);
     }
-    if req.flags & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0 {
+    if matches!(req.data, DataReg::UnitRw { .. })
+        && req.flags & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0
+    {
         return Err(Refusal::Generator);
     }
     if req.debug {
@@ -486,26 +513,31 @@ pub struct NumberFacts {
     pub overflow_hint: u32,
 }
 
-/// The site word of the direct call (T1 S6 head 3): the operand of `RtEntries::call_frame`
-/// (VM_LAYOUT in `ep9_vm::layout`, `CALL_FRAME_*`).
+/// The limit of a call site: the operand of `RtEntries::call_site` (VM_LAYOUT in `ep9_vm::layout`,
+/// `CALL_SITE_*`): the argument count above bits that are set in every limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CallSiteFacts {
+    /// The first bit of the argument count.
+    pub argc_shift: u32,
+    /// The bits below it.
+    pub low_bits: u32,
+}
+
+/// The site word of a direct construct, but for its Call slot ([`ConstructFacts`]): the operand of
+/// `RtEntries::construct_frame` (VM_LAYOUT in `ep9_vm::layout`, `CALL_FRAME_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CallFrameFacts {
     /// The first bit of the frame slot of the callee (an i16).
     pub callee: u32,
-    /// The first bit of the frame slot of the receiver plus `receiver_bias` (an i16); 0: the
-    /// receiver is undefined.
-    pub receiver: u32,
     /// The first bit of the argument count (8 bits).
     pub argc: u32,
     /// The first bit of the register count of the caller (16 bits).
     pub registers: u32,
-    /// What the receiver field adds to the frame slot.
-    pub receiver_bias: i16,
-    /// The result of `RtEntries::call_frame` for a callee that runs in T0.
+    /// The result of `RtEntries::construct_frame` for a constructor that runs in T0.
     pub t0: u64,
 }
 
-/// The cell facts of an inline `SwitchOnGeneratorState` (OBJECT_LAYOUT in `ep9_vm::layout`).
+/// The cell facts of the inline generator steps (OBJECT_LAYOUT in `ep9_vm::layout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GeneratorFacts {
     /// The kind id of a GENERATOR cell (`layout::KIND_GENERATOR`).
@@ -514,6 +546,23 @@ pub struct GeneratorFacts {
     pub state_off: u32,
     /// The int32 Value bits for `STATE_EXECUTING` (`Value::int32(layout::GEN_STATE_EXECUTING)`).
     pub executing: u64,
+    /// GENERATOR cell: its mode (`layout::GEN_MODE`, an int32 Value).
+    pub mode_off: u32,
+    /// The int32 Value bits of the mode of an async function (`layout::GEN_MODE_ASYNC_FUNCTION`).
+    pub async_function: u64,
+    /// GENERATOR cell: its function (`layout::GEN_FUNCTION`).
+    pub function_off: u32,
+    /// GENERATOR cell: the context of the suspended frame (`layout::GEN_CONTEXT`).
+    pub context_off: u32,
+    /// GENERATOR cell: its REGS cell, or undefined (`layout::GEN_REGS`).
+    pub regs_off: u32,
+    /// GENERATOR cell: how it was resumed (`layout::GEN_RESUME_MODE`, an int32 Value).
+    pub resume_mode_off: u32,
+    /// GENERATOR cell: the promise of an async function (`layout::GEN_ASYNC`).
+    pub async_off: u32,
+    /// REGS cell: the input; the parameters and the registers come after it
+    /// (`layout::ELEMENTS_DATA`).
+    pub regs_data: u32,
 }
 
 /// The cell facts of an inline `LdaModuleVariable` (OBJECT_LAYOUT in `ep9_vm::layout`).
@@ -539,6 +588,8 @@ pub struct SharedFacts {
     /// The handler kind of a load of a missing property. It and `ProtoFacts::proto_load` are the 2
     /// least kinds.
     pub missing: u32,
+    /// The handler kind of a load whose holder is a prototype in dictionary mode.
+    pub dictionary_holder: u32,
     /// The handler kind of the add of a field: `ProtoFacts::holder` is its target shape and
     /// `ProtoFacts::location` the new field.
     pub add: u32,
@@ -679,20 +730,26 @@ impl StubFacts {
     }
 }
 
-/// The result 0 of `RtEntries::access_push` that pushed a frame (`ep9_vm::layout::ACCESS_*`).
+/// What `RtEntries::access_push` and `RtEntries::access_frame` give for a pushed frame
+/// (`ep9_vm::layout::ACCESS_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccessFacts {
     /// `Cx.out_acc` for a pushed frame.
     pub pushed: u64,
+    /// The result of `RtEntries::access_frame` for a pushed frame of form T code (`Cx.out_pc` is the
+    /// start of the code).
+    pub entered: u64,
     /// The slots between the registers of the caller and that frame: the first one is for the text,
     /// the last one holds the value of a store.
     pub slots: u32,
     /// The runtime id of `RunClassFieldsInitializer`.
     pub initializer: u32,
+    /// The frame slot of the bytecode offset (an int32 Value).
+    pub offset_slot: i32,
 }
 
 /// The facts of `RtEntries::construct_frame` (`ep9_vm::layout::CONSTRUCT_FRAME_*`), whose operand is the
-/// site word of [`CallFrameFacts`] with the Call slot of the site in place of the receiver, and of the
+/// site word of [`CallFrameFacts`] with the Call slot of the site, and of the
 /// opcodes around a `super(...)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConstructFacts {

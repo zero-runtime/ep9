@@ -6,27 +6,41 @@
 //!  globalThis[Symbol.for("ep9.rt")] = K     not writable, not enumerable, not configurable
 //!  %AsyncFromSyncIteratorPrototype%[@@unscopables] = K   the same; the first read of `of_global`:
 //!                                           no name is hashed. No JS code gets this object
-//!    K[0], K[1]                             the functions `dispatch` and `settle` of a request turn
-//!                                           (serve.rs; set when `Ep9` is made)
-//!    K.cb     id ─► [callback, ...args]     timers and immediates
+//!  %AsyncFromSyncIteratorPrototype%[@@search] = the private record ([`Own`]), an Array. It is no part
+//!                                           of `K`: no JS code gets it
+//!    K.timers                               the record of the timers and immediates, an Array: its
+//!                                           table holds each one that waits (`node/timers.rs`). No
+//!                                           number key: with one, each read of a name of K (K.ticks in
+//!                                           each turn) looks for exotic keys first, 4% of a tick
+//!    K.console                              `consoleState` of `node/process/console.rs`, which `console` asks
+//!                                           before a write (set when `process` is made)
+//!    K.cb     id ─► [callback, ...args]     steps of file operations
 //!    K.ticks  [[fn, ...args], ...]          the nextTick list (process.nextTick is stage 3)
 //!    K.main   the promise of a module entry
 //!    K.cjs    file name ─► module object    the require cache (node's `require.cache`; stage 2)
 //!    K.mainModule                           the module object of a CommonJS entry (`require.main`)
+//!    K.mainExports                          the exports of a CommonJS entry that has no module object
+//!                                           yet (`cjs::run_alone`)
+//!    K.loader  a list                       what all module objects share (`module/class.rs`; made
+//!                                           with the first one)
 //!    K.serveMain  a host function           the default-export rule (serve.rs); only with
 //!                                           `RuntimeOptions::port`
 //!    K.json   JSON.parse at the bootstrap   the JSON loader of `require` (user code may change
 //!                                           the global JSON later)
 //!    K.req    a host function               the CommonJS loader of the `import` facade (cjs.rs)
+//!    K.names  a host function               the same, with the values of the names of the file
 //!    K.mods   name ─► module exports        the built-in modules made so far (stage 3; made at
 //!                                           first use: `node/mod.rs`)
-//!    K.hooks  { fatal, exit, beforeExit }   the process event hooks of `node/lib/process.js`
+//!    K.hooks  { fatal, exit, beforeExit }   the process event hooks of `node/process.rs`
 //!                                           (stage 3; set when `process` is made)
 //! ```
 //!
 //! User code can reach `K` (debt KEEP-SYM) and write every slot of it, so each read here is a
 //! read of untrusted data (rule G-9; H40 rule 9): a wrong type or a missing entry throws a
 //! `TypeError`, never a panic (the lints below hold that). Only this file reads `K`.
+//!
+//! A value that Rust code needs to go on, and that a program must not be able to take away, is an item of
+//! the private record ([`own`]), and not an entry of `K` or an export in `K.mods`.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -38,8 +52,8 @@
 use std::cell::Cell;
 
 use ep9_vm::{
-    Args, Cx, IntrinsicId, JsArray, JsFunction, JsObject, JsResult, Local, PromiseState,
-    PropertyDescriptor, WellKnownSymbol,
+    Args, Cx, IntoKey, IntrinsicId, JsArray, JsFunction, JsKey, JsObject, JsResult, Local,
+    PromiseState, PropertyDescriptor, WellKnownSymbol,
 };
 
 /// The `Symbol.for` key of `K`.
@@ -62,16 +76,33 @@ const MAX_TICKS: u64 = 1 << 20;
 const HIDDEN: IntrinsicId = IntrinsicId::AsyncFromSyncIteratorPrototype;
 const HIDDEN_KEY: WellKnownSymbol = WellKnownSymbol::UNSCOPABLES;
 
-/// A function of `lib/serve.js` that a request turn calls, at its number key of `K`.
+/// The key of the private record at that object.
+const OWN_KEY: WellKnownSymbol = WellKnownSymbol::SEARCH;
+
+/// An item of the private record: undefined until its module has put it there.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ServeFn {
-    Dispatch = 0,
-    Settle = 1,
+pub(crate) enum Own {
+    /// The brand check of a URLSearchParams (`web/fetch/mod.rs` puts it there at the bootstrap).
+    IsParams,
+    /// The private names that mark a URL, a URLSearchParams and a URLPattern (`web/url.rs` puts them there
+    /// at the bootstrap).
+    UrlBrands,
+    /// The function `fileURLToPath` of `node:url`, from the first load of that module on (`web/url.rs`).
+    FileUrlToPath,
+    /// The record behind the functions of the fetch classes (`web/fetch/class.rs`).
+    Fetch,
+    /// The record of `Ep9.serve` (`serve/ep9.rs`).
+    Serve,
+    /// Original `Array.prototype.join` captured at realm bootstrap (`node/module`).
+    ArrayJoin,
 }
+
+const OWN: usize = Own::ArrayJoin as usize + 1;
 
 /// Makes `K` and defines it on the global object (bootstrap; no user code ran yet).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
-    let k = cx.new_object();
+    // (No prototype: a program can put each name of `K` on `Object.prototype`, and some come late.)
+    let k = cx.new_object_with_proto(Local::null());
     let cb = cx.new_object_with_proto(Local::null());
     cx.create_data_property_or_throw(k, "cb", cb)?;
     let ticks = cx.new_array();
@@ -92,10 +123,59 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let g = cx.global();
     let fixed = PropertyDescriptor::data(k.into(), false, false, false);
     cx.define_property_or_throw(g, sym, fixed)?;
-    let hidden = cx.intrinsic(HIDDEN);
-    let sym = cx.well_known_symbol(HIDDEN_KEY);
-    cx.define_property_or_throw(hidden, sym, fixed)?;
+    hide(cx, k)?;
     Ok(k)
+}
+
+/// Puts `K` and a new private record at the hidden places of the current realm. A `node:vm` context has `K`
+/// there only: the loader finds it, and no JS code does.
+pub(crate) fn hide<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
+    let arr_proto = cx.intrinsic(IntrinsicId::ArrayPrototype);
+    let arr_join = cx.get(arr_proto, "join")?;
+    let mut items = [Local::undefined(); OWN];
+    if let Some(slot) = items.get_mut(Own::ArrayJoin as usize) {
+        *slot = arr_join;
+    }
+    let own = cx.new_record(&items);
+    for (key, v) in [(HIDDEN_KEY, k.into()), (OWN_KEY, own.into())] {
+        let fixed = PropertyDescriptor::data(v, false, false, false);
+        let hidden = cx.intrinsic(HIDDEN);
+        let sym = cx.well_known_symbol(key);
+        cx.define_property_or_throw(hidden, sym, fixed)?;
+    }
+    Ok(())
+}
+
+/// The private record of the current realm. No code of a program runs, and none can change what is there.
+fn own_record<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsArray>> {
+    let hidden = cx.intrinsic(HIDDEN);
+    let sym = cx.well_known_symbol(OWN_KEY);
+    // (the own property: a program can put this symbol on `Object.prototype`)
+    let own = cx.get_own_property(hidden, sym)?.and_then(|d| d.value);
+    match own.and_then(|own| own.as_array()) {
+        Some(record) => Ok(record),
+        None => type_error(cx, "the realm has no private record"),
+    }
+}
+
+/// The item `item` of the private record.
+pub(crate) fn own<'s>(cx: &mut Cx<'s>, item: Own) -> JsResult<Local<'s>> {
+    let record = own_record(cx)?;
+    let v = cx.dense_element(record, item as u64);
+    Ok(v.unwrap_or(Local::undefined()))
+}
+
+/// Puts `v` into the item `item` of the private record.
+pub(crate) fn set_own<'s>(cx: &mut Cx<'s>, item: Own, v: impl Into<Local<'s>>) -> JsResult<()> {
+    let (record, v) = (own_record(cx)?, v.into());
+    cx.create_data_property_index_or_throw(record, item as u64, v)
+}
+
+/// Is the current realm a `node:vm` context? Its global object has no `K`.
+pub(crate) fn in_context(cx: &mut Cx<'_>) -> JsResult<bool> {
+    let key = cx.new_string(KEY)?;
+    let (sym, g) = (cx.symbol_for(key)?, cx.global());
+    Ok(!cx.has_own_property(g, sym)?)
 }
 
 fn type_error<T>(cx: &mut Cx<'_>, what: &str) -> JsResult<T> {
@@ -151,7 +231,7 @@ fn length<'s>(cx: &mut Cx<'s>, a: Local<'s, JsArray>) -> JsResult<u64> {
     }
 }
 
-/// `K.cb[id] = entry` (a new timer or immediate).
+/// `K.cb[id] = entry` (a new step of a file operation).
 pub(crate) fn store<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -163,15 +243,7 @@ pub(crate) fn store<'s>(
     Ok(())
 }
 
-/// `delete K.cb[id]` (a clear; the loop dropped the id first).
-pub(crate) fn release<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
-    let cb = cb_table(cx, k)?;
-    cx.delete_index(cb, u64::from(id), false)?;
-    Ok(())
-}
-
-/// Calls `K.cb[id]`. With `release` (a timer that runs once, an immediate) the entry is deleted
-/// before the call.
+/// Calls `K.cb[id]`. With `release` (an operation that ends) the entry is deleted before the call.
 pub(crate) fn call<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -184,6 +256,23 @@ pub(crate) fn call<'s>(
         cx.delete_index(cb, u64::from(id), false)?;
     }
     call_entry(cx, entry, &format!("K.cb[{id}]"))
+}
+
+/// Calls `K.cb[id]`, the entry `[step]` or `[step, id]` of a call of `node:fs`, as `step(id, true)`. The entry
+/// stays (`node/fs/work.rs`, `last_calls`).
+pub(crate) fn call_early<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
+    let cb = cb_table(cx, k)?;
+    let Some(entry) = cx.get_index(cb, u64::from(id))?.as_array() else {
+        return Ok(());
+    };
+    let step = cx.get_index(entry, 0)?;
+    let kept = if length(cx, entry)? > 1 {
+        cx.get_index(entry, 1)?
+    } else {
+        Local::undefined()
+    };
+    cx.call(step, Local::undefined(), &[kept, Local::boolean(true)])?;
+    Ok(())
 }
 
 /// Calls the entry `[fn, ...args]` with `this` undefined. Its items go to a scratch list first
@@ -332,19 +421,23 @@ pub(crate) fn cjs_cache<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
 pub(crate) fn cjs_get<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
-    name: &str,
+    name: impl IntoKey<'s>,
 ) -> JsResult<Option<Local<'s, JsObject>>> {
     let t = cjs_table(cx, k)?;
+    let name = name.into_key(cx);
     let v = cx.get(t, name)?;
     if v.is_undefined() {
         return Ok(None);
     }
     match v.as_object() {
         Some(m) => Ok(Some(m)),
-        None => type_error(
-            cx,
-            &format!("require.cache[{name:?}] is not a module object"),
-        ),
+        None => {
+            let name = cx.to_rust_string(name.value())?;
+            type_error(
+                cx,
+                &format!("require.cache[{name:?}] is not a module object"),
+            )
+        }
     }
 }
 
@@ -352,7 +445,7 @@ pub(crate) fn cjs_get<'s>(
 pub(crate) fn cjs_set<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
-    name: &str,
+    name: impl IntoKey<'s>,
     module: Local<'s, JsObject>,
 ) -> JsResult<()> {
     let t = cjs_table(cx, k)?;
@@ -365,6 +458,28 @@ pub(crate) fn cjs_delete<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str
     let t = cjs_table(cx, k)?;
     cx.delete(t, name)?;
     Ok(())
+}
+
+/// `K.loader`, a list (`module/class.rs`), or `None` before the first module object.
+pub(crate) fn loader<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<Option<Local<'s, JsArray>>> {
+    let v = cx.get(k, "loader")?;
+    match v.as_array() {
+        Some(list) => Ok(Some(list)),
+        None if v.is_undefined() => Ok(None),
+        None => type_error(cx, "K.loader is not an array"),
+    }
+}
+
+/// `K.loader = list`.
+pub(crate) fn set_loader<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    list: Local<'s, JsArray>,
+) -> JsResult<()> {
+    cx.create_data_property_or_throw(k, "loader", list)
 }
 
 /// `K.mainModule`: the module object of a CommonJS entry, or undefined.
@@ -382,6 +497,33 @@ pub(crate) fn set_main_module<'s>(
     Ok(())
 }
 
+/// `K.mainExports`: the exports of an entry of `cjs::run_alone`.
+pub(crate) fn main_exports<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    Ok(cx.get(k, "mainExports")?.as_object())
+}
+
+/// `K.mainExports = exports`.
+pub(crate) fn set_main_exports<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    exports: Local<'s, JsObject>,
+) -> JsResult<()> {
+    cx.create_data_property_or_throw(k, "mainExports", exports)
+}
+
+/// `K.mainModule = v`: the main module as `node/module/` sets it (undefined for an ES module).
+pub(crate) fn put_main_module<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    v: Local<'s>,
+) -> JsResult<()> {
+    cx.set(k, "mainModule", v, true)?;
+    Ok(())
+}
+
 /// `K.serveMain = f` (the bootstrap of a runtime with the default-export rule).
 pub(crate) fn set_serve_main<'s>(
     cx: &mut Cx<'s>,
@@ -392,28 +534,37 @@ pub(crate) fn set_serve_main<'s>(
     Ok(())
 }
 
-/// `K[f] = v` (`Ep9` is made, or made again after user code broke its record). An own property: a
-/// number key that user code put on the prototype of `K` has no effect.
-pub(crate) fn set_serve_fn<'s>(
+/// `K.timers = r`: the record of the timers and immediates (the bootstrap).
+pub(crate) fn set_timers<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
-    f: ServeFn,
-    v: Local<'s>,
+    r: Local<'s, JsArray>,
 ) -> JsResult<()> {
-    cx.create_data_property_index_or_throw(k, f as u64, v)
+    cx.create_data_property_or_throw(k, "timers", r)
 }
 
-/// `K[f]`, a function.
-pub(crate) fn serve_fn<'s>(
+/// `K.timers`: any value (`node/timers.rs` checks it).
+pub(crate) fn timers<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    cx.get(k, "timers")
+}
+
+/// `K.console = f`: `consoleState` of `node/process/console.rs` (`process` is made). A name and no number, as
+/// `K.timers`.
+pub(crate) fn set_console_fn<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
-    f: ServeFn,
-) -> JsResult<Local<'s>> {
-    let v = cx.get_index(k, f as u64)?;
-    if !v.is_callable() {
-        return type_error(cx, &format!("K[{}] ({f:?}) is not a function", f as u64));
+    f: Local<'s>,
+) -> JsResult<()> {
+    cx.create_data_property_or_throw(k, "console", f)
+}
+
+/// `K.console`, a function.
+pub(crate) fn console_fn<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let f = cx.get(k, "console")?;
+    if !f.is_callable() {
+        return type_error(cx, "K.console is not a function");
     }
-    Ok(v)
+    Ok(f)
 }
 
 /// `K.json`, a function (`JSON.parse` of the bootstrap).
@@ -463,6 +614,18 @@ pub(crate) fn mods_get<'s>(
     Ok((!v.is_undefined()).then_some(v))
 }
 
+/// [`mods_get`] with `mods`, the key of `K.mods`.
+pub(crate) fn mods_get_by<'s>(
+    cx: &mut Cx<'s>,
+    (k, mods): (Local<'s, JsObject>, Local<'s, JsKey>),
+    name: &str,
+) -> JsResult<Local<'s>> {
+    match cx.get(k, mods)?.as_object() {
+        Some(t) => cx.get(t, name),
+        None => type_error(cx, "K.mods is not an object"),
+    }
+}
+
 /// `K.mods[name] = exports`.
 pub(crate) fn mods_set<'s>(
     cx: &mut Cx<'s>,
@@ -510,9 +673,9 @@ pub(crate) fn hook<'s>(
 mod tests {
     #![allow(clippy::panic, clippy::expect_used)]
 
-    use ep9_vm::{JsResult, PropertyDescriptor};
+    use ep9_vm::{IntrinsicId, JsResult, PropertyDescriptor};
 
-    use super::{HIDDEN, HIDDEN_KEY, KEY, of_global};
+    use super::{HIDDEN, HIDDEN_KEY, KEY, OWN, OWN_KEY, Own, hide, of_global, own, set_own};
     use crate::options::RuntimeOptions;
     use crate::runtime::Runtime;
 
@@ -534,6 +697,28 @@ mod tests {
             assert!(!cx.set(hidden, place, other, false)?);
             assert!(!cx.delete(hidden, place)?);
             assert!(of_global(cx)?.is_same_bits(&k));
+
+            // The private record: not in K, and no write moves it. Each realm that has K has one.
+            assert!(own(cx, Own::Serve)?.is_undefined());
+            set_own(cx, Own::Serve, other)?;
+            assert!(own(cx, Own::Serve)?.is_same_bits(&other));
+            assert!(own(cx, Own::Fetch)?.is_undefined());
+            let place = cx.well_known_symbol(OWN_KEY);
+            assert!(!cx.has_property(k, place)? && !cx.has_property(global, place)?);
+            assert!(!cx.set(hidden, place, other, false)?);
+            assert!(!cx.delete(hidden, place)?);
+            assert!(own(cx, Own::Serve)?.is_same_bits(&other));
+            let context = cx.create_realm()?;
+            cx.with_realm(context, |cx| {
+                // What a program puts on a prototype is no record.
+                let proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+                let forged = cx.new_record(&[other.into(); OWN]);
+                assert!(cx.set(proto, place, forged, true)?);
+                assert!(own(cx, Own::Serve).is_err_and(|t| cx.catch_exception(t).is_ok()));
+                hide(cx, k)?;
+                assert!(own(cx, Own::Serve)?.is_undefined());
+                Ok(())
+            })?;
 
             let realm = cx.create_realm()?;
             let none = cx.with_realm(realm, |cx| match of_global(cx) {

@@ -89,9 +89,27 @@ fn civil(day: i64) -> Civil {
     }
 }
 
+thread_local! {
+    /// The day that [`civil_of`] took last and its date: a program reads several fields of one time.
+    static LAST: core::cell::Cell<(i64, Civil)> =
+        const { core::cell::Cell::new((0, Civil { year: 1970, month: 0, date: 1 })) };
+}
+
 /// The date of the time value `t`.
 fn civil_of(t: f64) -> Civil {
-    civil(ms_of(t).div_euclid(DAY))
+    civil_of_day(ms_of(t).div_euclid(DAY))
+}
+
+/// [`civil`] of the day `day`, or the date that is kept for it.
+#[inline]
+fn civil_of_day(day: i64) -> Civil {
+    let (last, c) = LAST.get();
+    if last == day {
+        return c;
+    }
+    let c = civil(day);
+    LAST.set((day, c));
+    c
 }
 
 /// YearFromTime(t) (§21.4.1.7): the largest integral y with TimeFromYear(y) ≤ t.
@@ -172,6 +190,10 @@ pub fn make_day(year: f64, month: f64, date: f64) -> f64 {
     }
     // 2-4. y, m, dt = ToIntegerOrInfinity of each.
     let (y, m, dt) = (to_integer(year), to_integer(month), to_integer(date));
+    // (a month of the year itself: `ym` is `y`, and `mn` is `m`)
+    if (0.0..12.0).contains(&m) && y.abs() <= MAX_YEAR {
+        return first_of_month(y as i64, m as usize) as f64 + dt - 1.0;
+    }
     // 5. Let ym be y + floor(m / 12).
     let ym = y + (m / 12.0).floor();
     // 6. If ym is not finite, return NaN. (Also NaN where no time value can be in range.)
@@ -183,10 +205,104 @@ pub fn make_day(year: f64, month: f64, date: f64) -> f64 {
     let mn = modulo(m, 12.0) as usize;
     // 8. Find t with YearFromTime(t) = ym, MonthFromTime(t) = mn, DateFromTime(t) = 1.
     //    (|ym| is at most MAX_YEAR, so the integer math is exact.)
-    let ym = ym as i64;
-    let first = day_from_year(ym) + MONTH_START[mn] + if mn >= 2 { leap(ym) } else { 0 };
     // 9. Return Day(t) + dt - 1𝔽.
-    first as f64 + dt - 1.0
+    first_of_month(ym as i64, mn) as f64 + dt - 1.0
+}
+
+/// The day number of the first day of the month `mn` (0-11) of the year `ym`.
+fn first_of_month(ym: i64, mn: usize) -> i64 {
+    day_from_year(ym) + MONTH_START[mn] + if mn >= 2 { leap(ym) } else { 0 }
+}
+
+/// MakeDay(year, month, date) of integers; `None` for its NaN.
+fn whole_day(year: i64, month: i64, date: i64) -> Option<i64> {
+    let ym = year + month.div_euclid(12);
+    if ym.abs() > MAX_YEAR as i64 {
+        return None;
+    }
+    Some(first_of_month(ym, month.rem_euclid(12) as usize) + date - 1)
+}
+
+/// The fields that a setter writes (`date.rs` `Set`), with their integers, each an int32; `None` for one that the
+/// call does not have: the field stays.
+#[derive(Clone, Copy)]
+pub(crate) enum Whole {
+    /// hour, min, sec, ms.
+    Time([Option<i64>; 4]),
+    /// year, month, date.
+    Date([Option<i64>; 3]),
+}
+
+/// The time value `t` (an integer in the range of TimeClip, or its local time) with the fields of `new`:
+/// MakeDate of its day and time with them (§21.4.4.20-31), in integers. `None`: MakeDay gives NaN.
+///
+/// It is the value of the float steps: they are exact below 2^53, and a larger sum is outside the range of TimeClip
+/// in both.
+pub(crate) fn with_fields(t: f64, new: Whole) -> Option<f64> {
+    let t = ms_of(t);
+    let day = t.div_euclid(DAY);
+    let time = t - day * DAY;
+    let made = match new {
+        Whole::Time([hour, min, sec, ms]) => {
+            // (each field that stays is cut out of the time, with no division for the others)
+            let hour = hour.unwrap_or(time / 3_600_000);
+            let min = min.unwrap_or(time / 60_000 % 60);
+            let sec = sec.unwrap_or(time / 1_000 % 60);
+            let ms = ms.unwrap_or(time % 1_000);
+            day * DAY + hour * 3_600_000 + min * 60_000 + sec * 1_000 + ms
+        }
+        Whole::Date([year, month, date]) => {
+            let old = civil_of_day(day);
+            let date = date.unwrap_or(old.date);
+            // (another date of the same month: no year to count)
+            let (year, month, first) = if year.is_none() && month.is_none() {
+                (old.year, old.month, day - (old.date - 1))
+            } else {
+                let (year, month) = (year.unwrap_or(old.year), month.unwrap_or(old.month));
+                let (year, month) = (year + month.div_euclid(12), month.rem_euclid(12));
+                if year.abs() > MAX_YEAR as i64 {
+                    return None;
+                }
+                (year, month, first_of_month(year, month as usize))
+            };
+            let day = first + date - 1;
+            // Each month has these dates, so this is [`civil`] of the new day: the next getter or setter needs it.
+            if (1..=28).contains(&date) {
+                LAST.set((day, Civil { year, month, date }));
+            }
+            day * DAY + time
+        }
+    };
+    Some(made as f64)
+}
+
+/// MakeDate(MakeDay(year, month, date), MakeTime(hour, min, sec, ms)) of the int32 `f` in this order.
+pub(crate) fn time_of_fields(f: [i64; 7]) -> f64 {
+    let [year, month, date, hour, min, sec, ms] = f;
+    match whole_day(year, month, date) {
+        Some(day) => (day * DAY + hour * 3_600_000 + min * 60_000 + sec * 1_000 + ms) as f64,
+        None => f64::NAN,
+    }
+}
+
+/// [`time_of_fields`] with MakeFullYear of the year (`new Date(y, m, ...)`, Date.UTC).
+pub(crate) fn time_of_full_year(f: [i64; 7]) -> f64 {
+    let [year, month, date, hour, min, sec, ms] = f;
+    let year = if (0..=99).contains(&year) {
+        1900 + year
+    } else {
+        year
+    };
+    time_of_fields([year, month, date, hour, min, sec, ms])
+}
+
+/// TimeClip of an integer: no cut of a fraction (`f64::trunc` is a call on x86-64).
+pub(crate) fn clip(time: f64) -> f64 {
+    if time.abs() <= MAX_TIME {
+        time
+    } else {
+        f64::NAN
+    }
 }
 
 /// MakeDate(day, time) (§21.4.1.29).
@@ -504,6 +620,92 @@ mod tests {
             (e.year, e.month, e.date, e.hour, e.min, e.sec, e.ms),
             (1969.0, 11.0, 31.0, 23.0, 59.0, 59.0, 999.0)
         );
+    }
+
+    /// The integer steps of the setters and of Date.UTC against the float steps of the text of the spec.
+    #[test]
+    fn whole_fields_equal_the_float_steps() {
+        let ints = [
+            0,
+            1,
+            -1,
+            2,
+            11,
+            12,
+            13,
+            23,
+            24,
+            28,
+            29,
+            31,
+            59,
+            60,
+            99,
+            100,
+            366,
+            999,
+            1000,
+            1970,
+            2024,
+            -271_821,
+            275_760,
+            999_999,
+            1_000_000,
+            1_000_001,
+            86_400_000,
+            i64::from(i32::MAX),
+            i64::from(i32::MIN),
+        ];
+        let times = [
+            0.0,
+            -1.0,
+            1.0,
+            951_782_400_000.0,
+            1_709_210_096_789.0,
+            -62_167_219_200_001.0,
+            MAX_TIME,
+            -MAX_TIME,
+            MAX_TIME + 50_400_000.0,
+            -MAX_TIME - 43_200_000.0,
+        ];
+        let same = |a: f64, b: f64| assert!(a == b || a.is_nan() && b.is_nan(), "{a} {b}");
+        for t in times {
+            let f = Fields::of(t);
+            for (i, &a) in ints.iter().enumerate() {
+                let b = ints[(i * 7 + 3) % ints.len()];
+                let (x, y) = (a as f64, b as f64);
+                let of = |w| clip(with_fields(t, w).unwrap_or(f64::NAN));
+                let time = |h, m, s, ms| time_clip(make_date(day(t), make_time(h, m, s, ms)));
+                let date = |y, m, d| time_clip(make_date(make_day(y, m, d), time_within_day(t)));
+                let (a, b) = (Some(a), Some(b));
+                same(
+                    of(Whole::Time([None, None, None, a])),
+                    time(f.hour, f.min, f.sec, x),
+                );
+                same(
+                    of(Whole::Time([None, None, a, b])),
+                    time(f.hour, f.min, x, y),
+                );
+                same(
+                    of(Whole::Time([None, a, None, None])),
+                    time(f.hour, x, f.sec, f.ms),
+                );
+                same(of(Whole::Time([a, b, None, None])), time(x, y, f.sec, f.ms));
+                same(of(Whole::Time([a, None, b, b])), time(x, f.min, y, y));
+                same(of(Whole::Date([None, None, a])), date(f.year, f.month, x));
+                same(of(Whole::Date([None, a, b])), date(f.year, x, y));
+                same(of(Whole::Date([a, None, None])), date(x, f.month, f.date));
+                same(of(Whole::Date([a, b, None])), date(x, y, f.date));
+                let (p, q) = (a.unwrap(), b.unwrap());
+                same(
+                    clip(time_of_full_year([p, q, 3, q, 5, p, 7])),
+                    time_clip(make_date(
+                        make_day(make_full_year(x), y, 3.0),
+                        make_time(y, 5.0, x, 7.0),
+                    )),
+                );
+            }
+        }
     }
 
     #[test]

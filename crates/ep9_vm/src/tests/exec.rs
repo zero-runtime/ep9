@@ -19,7 +19,7 @@ fn presets_have_their_default_feedback_and_names() {
     for p in [Preset::JIT, Preset::JITLESS] {
         assert_eq!(Preset::from_name(p.name()), Some(p));
     }
-    for f in [Feedback::FULL, Feedback::ICS_ONLY] {
+    for f in [Feedback::FULL, Feedback::ICS_ONLY, Feedback::WINDOW] {
         assert_eq!(Feedback::from_name(f.name()), Some(f));
     }
     assert_eq!(
@@ -30,6 +30,7 @@ fn presets_have_their_default_feedback_and_names() {
         (Feedback::FULL.name(), Feedback::ICS_ONLY.name()),
         ("full", "ics_only")
     );
+    assert_eq!(Feedback::WINDOW.name(), "window");
     // A name no build assigns (doc 13 §5.4: never the next planned one).
     assert_eq!(Preset::from_name("x-never"), None);
     assert_eq!(Feedback::from_name("none"), None);

@@ -1,0 +1,49 @@
+buffer
+buffer
+buffer
+true true true
+AB
+AB
+AB
+true true true
+ABC
+ABC
+ABC
+true true true
+EF
+EF
+EF
+true true true
+large one
+large one
+large one
+true true true
+true true true
+GGGGGGtrue true true
+
+
+
+true true true
+true true true
+TypeError undefined undefined
+gave true
+TypeError ERR_STREAM_NULL_VALUES May not write null values to stream
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of String
+TypeError undefined undefined
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(Symbol.iterator))
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type boolean (true)
+0
+called 7
+called 3
+called 4
+called 3
+called 10
+called 0
+called 2
+called 1
+called 0

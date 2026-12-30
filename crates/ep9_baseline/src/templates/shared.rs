@@ -17,12 +17,14 @@
 //! | [`Near::LoadHandler`] | T0 = the object, T1 = the handler of its shape | acc |
 //! | [`Near::Store`], [`Near::StorePoly`], [`Near::StoreHandler`] | the same, acc = the value | the store is done |
 //! | [`Near::Arith`] | T0 and acc = the operands, T1 = the hints | acc = the number |
-//! | [`Near::Compare`] | the same | acc = the boolean |
+//! | [`Near::Divide`] | the same; with `by`: acc = the left operand, T0 = the int32 on the right | acc = the quotient |
+//! | [`Near::Compare`] | T0 and acc = the operands, T1 = the hints | acc = the boolean |
 //! | [`Near::Int32`] | acc = the operand (`pair`: T0 too), T1 = the hints | acc (and T0) = its ToInt32 |
 //! | [`Near::InstanceOf`] | T0 = the left operand, acc = the function, T1 and T2 = the key and value words | acc = the boolean |
 //! | [`Near::ArrayStore`] | T0 = an Array, T1 = the key, T3 = the key word, acc = the value | the store is done |
 //! | [`Near::KeyLoad`] | T1 = the receiver, acc = the key (a symbol, or with `name` an atom), T3 = the value word | acc = the value |
 //! | [`Near::SymbolStore`] | T0 = the receiver, T1 = the key, T3 = the value word, acc = the value | the store is done |
+//! | [`Near::Truth`] | acc = a double, a BigInt or a symbol | its ToBoolean is true (a miss: false) |
 //!
 //! The second most common case of a site (a method of a prototype, a field out of line, the length
 //! of an Array, a store of a value that is no int32, an operator on 2 doubles) has a cold block of
@@ -32,16 +34,22 @@
 //! Rules:
 //! - **A miss changes nothing.** The accumulator, the frame and the heap are as before, so the
 //!   miss block of the site calls the T0 body, which does the whole instruction (rule I-2). The
-//!   temps have no meaning after a routine.
+//!   temps have no meaning after a routine, but at a named access of form T: there T1 is the handler cell
+//!   of a kind that no routine knows (a getter, a setter, a holder in dictionary mode) and T2 the
+//!   receiver, or T1 is 0. The site hands both to `access_frame` (`templates/tail.rs`).
 //! - **No feedback write** (H38 R11). A routine takes a path only when T0 records nothing on it:
 //!   the hint bits of the pair are set already, or the T0 hit records nothing.
 //! - **No table call, no poll, no frame.** A routine is a leaf: the return address is in the link
 //!   register (aarch64; its caller value is in the native record) or in 1 native stack word
-//!   (x86-64). The unwind rows of the text have the native frame pointer as their base, so they
-//!   hold inside a routine too. So a routine is no GC point, and it needs no site of its own.
+//!   (x86-64). On unix, DWARF CFI has the native frame pointer as its CFA base, so it holds inside
+//!   a routine too; on Windows x64, the routines have an `UnwindRow::Leaf` gap so the leaf rule pops
+//!   their return address before unwinding the enclosing frame. So a routine is no GC point, and it
+//!   needs no site of its own.
 //! - **1 read of the frame.** A routine reads no register and no argument of the frame: a site gives
 //!   it each value in a machine register. Only the function word of the header is the same at every
 //!   site and has no writer in the text, so the routine of a megamorphic site reads the name through it.
+//!   The routines of the generator steps (`templates/generator.rs`) are leaves too, but they copy the
+//!   registers and the parameters: that is the work of their instructions.
 //! - **The text of a function depends on its bytecode only**, as before: a routine is there when a
 //!   site can call it.
 //!
@@ -99,12 +107,12 @@
 //! walk misses, so a routine takes none.
 
 use ep9_bytecode::{Instruction, Opcode};
-use ep9_masm::Label;
+use ep9_masm::{CodeDesc, Label};
 
-use super::{Cold, Emitter};
+use super::{After, Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Cc, F, FOp, R, StubCase};
-use crate::request::Refusal;
+use crate::ops::{Base, Cc, F, FOp, R, STUB_LABEL_BIT, StubCase};
+use crate::request::{Arch, CompileRequest, Control, DataReg, Refusal, TestControls, VmLayout};
 
 /// A kind of site whose first `SharedFacts::own_sites` sites have a cold block of their own for the
 /// second most common case.
@@ -143,6 +151,8 @@ pub(super) enum Near {
     Arith(FOp),
     /// 2 operands of a compare that are not 2 int32; `Eq` is `==`, `strict` is `===`.
     Compare { cc: Cc, strict: bool },
+    /// A whole division: T0 by the accumulator, or with `by` the accumulator by the int32 in T0.
+    Divide { by: bool },
     /// The operand of a bit operator, or the 2 operands with `pair`, that are no int32.
     Int32 { pair: bool },
     /// `instanceof`.
@@ -153,6 +163,181 @@ pub(super) enum Near {
     KeyLoad { name: bool },
     /// A store with a private name, or with `define` the add of one.
     SymbolStore { define: bool },
+    /// A whole global load.
+    Global,
+    /// A whole load of a present element of an Array.
+    Element,
+    /// ToBoolean of the accumulator, a double, a BigInt or a symbol: a hit is true, a miss is false.
+    Truth,
+}
+
+/// Number of shared `Near` routine entry points emitted into a [`SharedRoutines`] slab.
+pub const SHARED_ROUTINE_COUNT: usize = 30;
+
+/// Every shared [`Near`] entry point in stub-id order (`0..SHARED_ROUTINE_COUNT`).
+const ALL_SHARED_NEAR: [Near; SHARED_ROUTINE_COUNT] = [
+    Near::Load,
+    Near::LoadPoly,
+    Near::LoadHandler,
+    Near::Store,
+    Near::StorePoly { define: true },
+    Near::StorePoly { define: false },
+    Near::StoreHandler,
+    Near::SymbolStore { define: false },
+    Near::SymbolStore { define: true },
+    Near::Arith(FOp::Add),
+    Near::Arith(FOp::Sub),
+    Near::Arith(FOp::Mul),
+    Near::Arith(FOp::Div),
+    Near::Divide { by: false },
+    Near::Divide { by: true },
+    Near::Compare {
+        cc: Cc::Eq,
+        strict: true,
+    },
+    Near::Compare {
+        cc: Cc::Eq,
+        strict: false,
+    },
+    Near::Compare {
+        cc: Cc::Lt,
+        strict: false,
+    },
+    Near::Compare {
+        cc: Cc::Le,
+        strict: false,
+    },
+    Near::Compare {
+        cc: Cc::Gt,
+        strict: false,
+    },
+    Near::Compare {
+        cc: Cc::Ge,
+        strict: false,
+    },
+    Near::Int32 { pair: false },
+    Near::Int32 { pair: true },
+    Near::InstanceOf,
+    Near::ArrayStore,
+    Near::KeyLoad { name: false },
+    Near::KeyLoad { name: true },
+    Near::Global,
+    Near::Element,
+    Near::Truth,
+];
+
+impl Near {
+    /// Stub id for this routine in [`SharedRoutines`], or `None` if not in the shared slab.
+    pub(super) const fn stub_id(self) -> Option<u32> {
+        Some(match self {
+            Near::Load => 0,
+            Near::LoadPoly => 1,
+            Near::LoadHandler => 2,
+            Near::Store => 3,
+            Near::StorePoly { define: true } => 4,
+            Near::StorePoly { define: false } => 5,
+            Near::StoreHandler => 6,
+            Near::SymbolStore { define: false } => 7,
+            Near::SymbolStore { define: true } => 8,
+            Near::Arith(FOp::Add) => 9,
+            Near::Arith(FOp::Sub) => 10,
+            Near::Arith(FOp::Mul) => 11,
+            Near::Arith(FOp::Div) => 12,
+            Near::Divide { by: false } => 13,
+            Near::Divide { by: true } => 14,
+            Near::Compare {
+                cc: Cc::Eq,
+                strict: true,
+            } => 15,
+            Near::Compare {
+                cc: Cc::Eq,
+                strict: false,
+            } => 16,
+            Near::Compare {
+                cc: Cc::Lt,
+                strict: false,
+            } => 17,
+            Near::Compare {
+                cc: Cc::Le,
+                strict: false,
+            } => 18,
+            Near::Compare {
+                cc: Cc::Gt,
+                strict: false,
+            } => 19,
+            Near::Compare {
+                cc: Cc::Ge,
+                strict: false,
+            } => 20,
+            Near::Int32 { pair: false } => 21,
+            Near::Int32 { pair: true } => 22,
+            Near::InstanceOf => 23,
+            Near::ArrayStore => 24,
+            Near::KeyLoad { name: false } => 25,
+            Near::KeyLoad { name: true } => 26,
+            Near::Global => 27,
+            Near::Element => 28,
+            Near::Truth => 29,
+            Near::Compare { .. } => return None,
+        })
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < SHARED_ROUTINE_COUNT {
+        assert!(
+            matches!(ALL_SHARED_NEAR[i].stub_id(), Some(id) if id as usize == i),
+            "ALL_SHARED_NEAR order must match Near::stub_id"
+        );
+        i += 1;
+    }
+};
+
+/// One standalone code object holding every shared routine for `(arch, control, layout)`, called
+/// from JIT functions translated with [`crate::translate_shared`] via `RelocKind::Stub`.
+#[derive(Clone, Debug)]
+pub struct SharedRoutines {
+    /// The routine text and its internal `RelocKind::Local` relocations (no external relocations).
+    pub desc: CodeDesc,
+    /// Byte offset inside `desc.text` of each stub id `0..SHARED_ROUTINE_COUNT`.
+    pub entries: [u32; SHARED_ROUTINE_COUNT],
+}
+
+/// Emits one shared copy of all `Near` routines for `(arch, control, layout)`.
+///
+/// The emitted routines are pure leaves (no table call, no feedback write, no frame allocation,
+/// only `RelocKind::Local` relocations) and depend on no per-function property.
+pub fn shared_routines(
+    arch: Arch,
+    control: Control,
+    layout: VmLayout,
+) -> Result<SharedRoutines, Refusal> {
+    let req = CompileRequest {
+        bytecode: &[],
+        handlers: &[],
+        constants: &[],
+        register_count: 0,
+        parameter_count: 0,
+        flags: 0,
+        has_vector: true,
+        debug: false,
+        arch,
+        control,
+        data: DataReg::Vector,
+        count: false,
+        layout,
+        tests: TestControls::default(),
+    };
+    let mut em = Emitter::new(&req);
+    let labels = ALL_SHARED_NEAR.map(|n| em.near(n));
+    em.routines(&[])?;
+    let mut entries = [0u32; SHARED_ROUTINE_COUNT];
+    for (dst, l) in entries.iter_mut().zip(labels) {
+        *dst = em.ops.asm().bound(l).ok_or(Refusal::Emit)?;
+    }
+    let desc = em.ops.into_asm().finish().map_err(|_| Refusal::Emit)?;
+    Ok(SharedRoutines { desc, entries })
 }
 
 /// The entries of the routine of the named loads or of the named stores ([`Near`]), each one only
@@ -184,8 +369,14 @@ impl Emitter<'_, '_> {
         *n <= self.req.layout.shared.own_sites
     }
 
-    /// The label of the routine `n`, which [`Emitter::routines`] then writes.
+    /// The label of the routine `n`, which [`Emitter::routines`] then writes (or a tagged
+    /// external `RelocKind::Stub` label when `self.shared_stubs` is enabled).
     pub(super) fn near(&mut self, n: Near) -> Label {
+        if self.shared_stubs
+            && let Some(id) = n.stub_id()
+        {
+            return Label(STUB_LABEL_BIT | id);
+        }
         if let Some((_, l)) = self.near.iter().find(|(m, _)| *m == n) {
             return *l;
         }
@@ -307,6 +498,7 @@ impl Emitter<'_, '_> {
             let to: &[Near] = match c {
                 Cold::Near { to, .. } => std::slice::from_ref(to),
                 Cold::NearCases { to, .. } => to,
+                Cold::Truth { .. } => &[Near::Truth],
                 _ => &[],
             };
             for &n in to {
@@ -350,6 +542,9 @@ impl Emitter<'_, '_> {
         for (n, l) in near {
             match n {
                 Near::Arith(op) => self.routine(l, |e, done, miss| e.arith_body(op, done, miss))?,
+                Near::Divide { by } => {
+                    self.routine(l, |e, done, miss| e.divide_body(by, done, miss))?
+                }
                 Near::Compare { cc, strict } => {
                     self.routine(l, |e, done, miss| e.compare_body(cc, strict, done, miss))?
                 }
@@ -360,6 +555,10 @@ impl Emitter<'_, '_> {
                 Near::InstanceOf => self.routine(l, Self::instance_of_body)?,
                 Near::KeyLoad { name: false } => self.routine(l, Self::symbol_load_body)?,
                 Near::KeyLoad { name: true } => self.routine(l, Self::name_load_body)?,
+                // T1 = the key half of the site, T3 = its value half. The hit falls into the return.
+                Near::Global => self.routine(l, |e, _, miss| e.global_value(None, miss))?,
+                Near::Element => self.routine(l, Self::element_body)?,
+                Near::Truth => self.routine(l, Self::truth_body)?,
                 _ => {}
             }
         }
@@ -380,7 +579,7 @@ impl Emitter<'_, '_> {
     }
 
     /// The 2 returns of a routine.
-    fn returns(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+    pub(super) fn returns(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
         self.ops.bind(done)?;
         self.ops.near_ret(true)?;
         self.ops.bind(miss)?;
@@ -441,7 +640,20 @@ impl Emitter<'_, '_> {
         self.ops.bind(found)?;
         body(self, done, miss)?;
         self.second_entries(&second, found, miss)?;
-        self.returns(done, miss)
+        self.ops.bind(done)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(miss)?;
+        if self.threaded() {
+            self.ops.mov_imm(R::T1, 0)?;
+        }
+        Ok(self.ops.near_ret(false)?)
+    }
+
+    /// The way out of a routine of the named accesses (form T) with the handler cell T1 of an accessor of the
+    /// receiver T0: the site gets both, T1 and T2 = the receiver. In form N an accessor is a plain miss.
+    fn accessor_case(&mut self) -> Result<(), Refusal> {
+        self.ops.mov(R::T2, R::T0)?;
+        Ok(self.ops.near_ret(false)?)
     }
 
     /// The code of a routine whose first stub cache entry was another case (the labels of `cases`):
@@ -633,11 +845,22 @@ impl Emitter<'_, '_> {
             debug_assert_eq!(p.valid >> 32, v.int32_tag >> 32);
             self.ops.is_cell(R::T1, v.not_cell_mask, out_of_line)?;
             let (string, go, holder) = (self.new_label(), self.new_label(), self.new_label());
-            // The 2 kinds with a hit here are the first ones (`SharedFacts::missing`). A getter,
-            // the common other kind, misses at once.
+            // The 2 kinds with a hit here are the first ones (`SharedFacts::missing`). A getter is
+            // the common other kind.
+            let known = self.new_label();
             self.ops.ld(R::T3, Base::R(R::T1), at(p.kind))?;
             self.ops.cmp32_imm(R::T3, l.shared.missing)?;
-            self.ops.jcc(Cc::Gt, miss)?;
+            if self.threaded() {
+                self.ops.jcc(Cc::Le, known)?;
+                // A field of a prototype in dictionary mode is a plain miss: `access_frame` would only
+                // pass it on.
+                self.ops.cmp32_imm(R::T3, l.shared.dictionary_holder)?;
+                self.ops.jcc(Cc::Eq, miss)?;
+                self.accessor_case()?;
+            } else {
+                self.ops.jcc(Cc::Gt, miss)?;
+            }
+            self.ops.bind(known)?;
             self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
             self.ops.jz32(R::T2, string)?;
             self.ops.bind(go)?;
@@ -729,7 +952,14 @@ impl Emitter<'_, '_> {
         self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
         self.ops.ld(R::T2, Base::R(R::T1), at(h.kind))?;
         self.ops.cmp32_imm(R::T2, p.add)?;
-        self.ops.jcc(Cc::Ne, miss)?;
+        if self.threaded() {
+            let add = self.new_label();
+            self.ops.jcc(Cc::Eq, add)?;
+            self.accessor_case()?;
+            self.ops.bind(add)?;
+        } else {
+            self.ops.jcc(Cc::Ne, miss)?;
+        }
         self.ops.ld(R::T2, Base::R(R::T1), at(h.cell))?;
         self.ops.is_cell(R::T2, v.not_cell_mask, chain)?;
         self.ops.ld(R::T2, Base::R(R::T2), at(h.state))?;
@@ -806,7 +1036,27 @@ impl Emitter<'_, '_> {
         self.wide_pair(go, miss)?;
         self.two_doubles(self.req.layout.number.binary_hint, miss)?;
         self.ops.bind(go)?;
-        self.arith(op, done)
+        self.arith(op, None, done)
+    }
+
+    /// acc = T0 / acc, or with `by` acc / T0: the cases of a site of its own ([`Emitter::quotient`]). An
+    /// int32 quotient of 2 int32 asks for no hint, as in T0.
+    fn divide_body(&mut self, by: bool, done: Label, miss: Label) -> Result<(), Refusal> {
+        let (tag, n) = (self.req.layout.values.int32_tag, self.req.layout.number);
+        let (a, b) = if by { (R::Acc, R::T0) } else { (R::T0, R::Acc) };
+        let [other, over, go] = [0; 3].map(|_| self.new_label());
+        self.ops.is_int32_pair(R::T0, R::Acc, tag, other)?;
+        self.ops.div32(R::Acc, a, b, tag, over)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(over)?;
+        self.ops
+            .jz_bit(R::T1, n.overflow_hint.trailing_zeros(), miss)?;
+        self.ops.jmp(go)?;
+        self.ops.bind(other)?;
+        self.ops
+            .jz_bit(R::T1, n.binary_hint.trailing_zeros(), miss)?;
+        self.ops.pair_to_f(a, b, n.double_offset, miss)?;
+        self.arith(FOp::Div, Some(go), done)
     }
 
     /// acc = whether T0 `cc` acc.
@@ -1002,26 +1252,78 @@ impl Emitter<'_, '_> {
         Ok(self.ops.jcc(Cc::Ne, miss)?)
     }
 
-    /// The form of a named access past the site cap (`IcFacts::sites_max`): the call of the whole
-    /// routine, with the entry of the family as its miss. It is smaller than a site with an
-    /// inline path by more than half. False (and no code) for an instruction with no such form.
+    /// The body of [`Near::Element`]: T0 = the object, the accumulator is the key.
+    fn element_body(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+        let doubles = self.new_label();
+        self.ops
+            .is_int32(R::Acc, self.req.layout.values.int32_tag, miss)?;
+        self.element(None, doubles, miss)?;
+        self.ops.jmp(done)?;
+        self.ops.bind(doubles)?;
+        self.doubles_block(None, done, miss)
+    }
+
+    /// The form of a named access, a global load or a keyed load past the site cap
+    /// (`IcFacts::sites_max`): the call of the whole routine, with `entry` as its miss. It is smaller
+    /// than a site with an inline path by more than half. False (and no code) for an instruction with
+    /// no such form.
     pub(super) fn compact(&mut self, insn: &Instruction<'_>, entry: u32) -> Result<bool, Refusal> {
         let to = match insn.opcode {
             Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar => Near::Load,
             Opcode::SetNamedProperty | Opcode::DefineNamedOwnProperty => Near::Store,
+            Opcode::LdaGlobal | Opcode::LdaGlobalInsideTypeof => Near::Global,
+            Opcode::GetKeyedProperty => Near::Element,
             _ => return Ok(false),
         };
         let Some(value) = self.hint_word(insn)? else {
             return Ok(false);
         };
-        let miss = self.miss(entry, insn)?;
+        let done = self.new_label();
+        let after = match insn.opcode {
+            Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar => Some(After::Load(done)),
+            Opcode::SetNamedProperty => Some(After::Store(done)),
+            _ => None,
+        };
+        let miss = match after.filter(|_| self.threaded()) {
+            Some(after) => {
+                let call = self.new_label();
+                self.cold.push(Cold::Access {
+                    miss: None,
+                    call,
+                    off: insn.offset,
+                    after,
+                });
+                call
+            }
+            None => self.miss(entry, insn)?,
+        };
         let object = self.slot(insn.operand(0));
-        self.ops.ld_slot(R::T0, object)?;
-        self.ops.ld_ic(R::T3, value - 1)?;
-        self.ops.ld_ic(R::T1, value)?;
+        match to {
+            Near::Global => {
+                self.ops.ld_ic(R::T1, value - 1)?;
+                self.ops.ld_ic(R::T3, value)?;
+            }
+            Near::Element => {
+                // The routine has Arrays only, so a site that has seen another object does not call
+                // it. (T0 records no bit for the plain load of an Array: there is none to ask for.)
+                let go = self.new_label();
+                self.ops.ld_ic(R::T3, value)?;
+                self.ops
+                    .jz_bit(R::T3, self.req.layout.shared.stub.object_bit, go)?;
+                self.ops.jmp(miss)?;
+                self.ops.bind(go)?;
+                self.ops.ld_slot(R::T0, object)?;
+            }
+            _ => {
+                self.ops.ld_slot(R::T0, object)?;
+                self.ops.ld_ic(R::T3, value - 1)?;
+                self.ops.ld_ic(R::T1, value)?;
+            }
+        }
         let to = self.near(to);
         self.ops.near_call(to)?;
         self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.bind(done)?;
         if insn.opcode == Opcode::GetNamedPropertyStar {
             let dst = self.slot(insn.operand(3));
             self.ops.st_slot(R::Acc, dst)?;

@@ -23,6 +23,13 @@ jit = [
     "dep:ep9_masm",
     "ep9_masm/jit",
 ]
+# Tests only, for test262 and random programs; no crate turns them on (dep-guards check 11). In both the
+# pages of code that ended stay unmapped for a while.
+# Each piece of code has a chunk of its own, and a round of `end.rs` at each compile ends all code that
+# nothing holds.
+end-stress = ["jit"]
+# The cap of an isolate is 256 KiB in chunks of 16 KiB, so the rounds of a normal build come often.
+small-cap = ["jit"]
 
 [dependencies]
 ep9_baseline = { path = "../ep9_baseline", optional = true }
@@ -36,6 +43,7 @@ ep9_vm = { path = "../ep9_vm" }
 # T1 run tests (ep9_baseline, `tests/t1_run.rs`). The library edges are the optional ones above.
 [dev-dependencies]
 ep9_baseline = { path = "../ep9_baseline" }
+ep9_builtins = { path = "../ep9_builtins" }
 ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_masm = { path = "../ep9_masm", default-features = false, features = ["jit"] }

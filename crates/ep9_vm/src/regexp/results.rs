@@ -162,9 +162,19 @@ pub(super) struct Results {
     seen: Vec<[u32; 2]>,
     /// %Array.prototype% and the shape of an Array with string elements (0: none yet).
     array: (u64, u64),
-    /// %RegExp.prototype% and %RegExp% of the realm of the last literal (0: none yet).
-    realm: (u64, u64),
+    literal: Literal,
     made: Vec<Made>,
+}
+
+/// What [`literal_again`] needs of the realm of the last literal (all 0: none yet).
+#[derive(Clone, Copy, Default)]
+struct Literal {
+    /// The REALM cell (`Cx::realm`).
+    realm: u64,
+    /// Its %RegExp%.
+    ctor: u64,
+    /// The shape of a new RegExp object with its %RegExp.prototype% ([`object_shape`]).
+    shape: u64,
 }
 
 impl Results {
@@ -245,8 +255,9 @@ impl Results {
         if self.array.1 != 0 && !(is_live(self.array.0) && is_live(self.array.1)) {
             self.array = (0, 0);
         }
-        if self.realm.0 != 0 && !(is_live(self.realm.0) && is_live(self.realm.1)) {
-            self.realm = (0, 0);
+        let Literal { realm, ctor, shape } = self.literal;
+        if realm != 0 && !(is_live(realm) && is_live(ctor) && is_live(shape)) {
+            self.literal = Literal::default();
         }
     }
 }
@@ -346,20 +357,31 @@ pub(crate) fn substrings(rt: &Runtime, s: u64, spans: &[(u32, u32)]) -> Option<u
     Some(new_array(rt, shape, list, spans.len()))
 }
 
-/// A new Array of the first `n` code units of `s`, each a string, for a Latin-1 string: the strings
-/// are in the table of the isolate, so this is one load and one store per unit. `None`, with nothing
-/// done, for the other strings, and as [`substrings`] says. GC point: `s` lives in this frame.
+/// From this count of units on [`single_units`] asks [`ascii_units`] first.
+const MANY_UNITS: usize = 64;
+
+/// A new Array of the first `n` code units of `s`, each a string. The strings of Latin-1 units are in the
+/// table of the isolate, so for a Latin-1 string this is one load and one store per unit. `None`, with nothing
+/// done, as [`substrings`] says. GC point: `s` lives in this frame.
 pub(crate) fn single_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
     if n > string::str_len(s) || !crate::call::human_fast_paths(rt) {
         return None;
     }
     let s = string::flatten_rt(rt, s);
-    // The first use of a unit makes its string (GC point); after this loop each one is there.
-    let latin1 = string::with_text(s, |t| matches!(t, JsStr::Latin1(_)));
-    if !latin1 {
-        return None;
+    if n >= MANY_UNITS
+        && let Some(a) = ascii_units(rt, s, n)
+    {
+        return Some(a);
     }
-    for i in 0..n {
+    // The first use of a unit makes its string (GC point); after this loop each one is there.
+    let made = string::with_text(s, |t| match t {
+        JsStr::Latin1(t) => Some(t[..n].iter().all(|&c| rt.single_char(c) != UNDEFINED)),
+        JsStr::Utf16(_) => None,
+    });
+    let Some(made) = made else {
+        return two_byte_units(rt, s, n);
+    };
+    for i in 0..if made { 0 } else { n } {
         let c = string::unit_at(s, i) as u8;
         if rt.single_char(c) == UNDEFINED {
             string::single_char(rt, c);
@@ -374,6 +396,46 @@ pub(crate) fn single_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
     let a = new_array(rt, shape, list, n);
     core::hint::black_box(&s);
     Some(a)
+}
+
+/// [`single_units`] of a flat string `s` with only ASCII in its first `n` units, else `None`: the string of each
+/// ASCII character is made at the first use, so there is no look at each unit. GC point: `s` lives in this frame.
+#[inline(never)]
+fn ascii_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
+    if !string::with_text(s, |t| matches!(t, JsStr::Latin1(t) if t[..n].is_ascii())) {
+        return None;
+    }
+    crate::abi::ready::of(rt).make_ascii_chars(rt);
+    let shape = array_shape(rt)?;
+    let list = string::with_text(s, |t| match t {
+        JsStr::Latin1(t) => {
+            let t = &t[..n];
+            new_elements(rt, t.len(), |i| rt.single_char(t[i]))
+        }
+        JsStr::Utf16(_) => unreachable!("a Latin-1 string"),
+    });
+    crate::call::fast_hit!(34);
+    let a = new_array(rt, shape, list, n);
+    core::hint::black_box(&s);
+    Some(a)
+}
+
+/// [`single_units`] of the flat two-byte string `s`: a unit above U+00FF gets a new string. GC point: `s`, the
+/// list and the shape live in this frame.
+fn two_byte_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
+    let shape = array_shape(rt)?;
+    let list = object::new_list(rt, n, UNDEFINED);
+    for i in 0..n {
+        let u = string::unit_at(s, i);
+        let v = match u8::try_from(u) {
+            Ok(c) => string::single_char(rt, c),
+            Err(_) => string::new_seq_utf16(rt, &[u]),
+        };
+        let at = object::elems::DATA + 8 * i;
+        object::wr(&rt.heap, object::cell(list), at, v);
+    }
+    crate::call::fast_hit!(34);
+    Some(new_array(rt, shape, list, n))
 }
 
 /// Makes the short ones of the `n` strings of the hidden Array `list` atoms: such a string is often a
@@ -536,7 +598,7 @@ fn pieces(rt: &Runtime, key: Key, re: Option<u64>) -> Option<u64> {
     // GC points: `list` and the shape live in this frame.
     let shape = array_shape(rt)?;
     let from = elements_of(list);
-    let e = new_elements(rt, n, |i| object::list_get(from, i));
+    let e = crate::abi::dense::elements_copy(rt, from, n);
     let a = new_array(rt, shape, e, n);
     core::hint::black_box(&list);
     Some(a)
@@ -630,7 +692,7 @@ pub(crate) fn keep_regexp_split(rt: &Runtime, re: u64, s: u64, a: u64, noted: bo
 /// ([`object_shape`]) with the slots cell `slots` and `lastIndex` +0. GC point: `s` and `slots`
 /// live in this frame.
 #[inline(always)]
-fn alloc_plain(rt: &Runtime, s: u64, slots: u64) -> u64 {
+pub(super) fn alloc_plain(rt: &Runtime, s: u64, slots: u64) -> u64 {
     let o = object::alloc_from_shape(rt, kinds::SLOT_OBJECT, s);
     let put = InitStores::new();
     let class = int32_bits(i32::from(ObjectClass::RegExp.id()));
@@ -650,35 +712,33 @@ fn alloc_plain(rt: &Runtime, s: u64, slots: u64) -> u64 {
     o.to_value().to_bits()
 }
 
-/// Notes the %RegExp% that belongs to `proto`, the %RegExp.prototype% of the current realm, for
-/// [`literal_again`]. Not a GC point.
+/// Fills [`Literal`] for the current realm, whose cell is `realm`, if the last RegExp object that was
+/// made has its %RegExp.prototype%. Not a GC point.
 #[cold]
 #[inline(never)]
-fn literal_realm(rt: &Runtime, proto: u64) {
+pub(crate) fn note_literal(rt: &Runtime, realm: u64) {
+    let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
     let ctor = builtins::intrinsic(rt, IntrinsicId::RegExp);
-    if kinds::is_object(proto) && kinds::is_object(ctor) {
+    let (p, shape) = rt.regexp_programs.glue().object;
+    if kinds::is_object(proto) && kinds::is_object(ctor) && p == proto && shape != 0 {
         register(rt);
-        rt.regexp_programs.inner.borrow_mut().results.realm = (proto, ctor);
+        rt.regexp_programs.inner.borrow_mut().results.literal = Literal { realm, ctor, shape };
     }
 }
 
 /// The RegExp object of a literal that was evaluated before in this GC epoch: the shape of the last
-/// RegExp and the slots cell of the pair (`source`, `flags`), both from [`Glue`], and one
-/// allocation. `source` is the pattern constant (an atom). `None`, with nothing done: the caller
-/// runs [`new_regexp`]. GC point.
+/// one in this realm and the slots cell of the pair (`source`, `flags`), from [`Literal`] and
+/// [`Glue`], and one allocation. `realm` is `Cx::realm`, and `source` the pattern constant (an atom).
+/// `None`, with nothing done: the caller runs [`new_regexp`]. GC point.
 #[inline(always)]
-pub(crate) fn literal_again(rt: &Runtime, source: u64, flags: u16) -> Option<u64> {
+pub(crate) fn literal_again(rt: &Runtime, realm: u64, source: u64, flags: u16) -> Option<u64> {
     if !crate::call::human_fast_paths(rt) {
         return None;
     }
-    let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
     let (shape, slots) = {
         let t = rt.regexp_programs.inner.borrow();
-        let (g, realm) = (&t.glue, t.results.realm);
-        // (a pair of `literal_realm`: `proto` belongs to one realm, so does the constructor)
-        if g.object.0 != proto || realm.0 != proto {
-            drop(t);
-            literal_realm(rt, proto);
+        let l = t.results.literal;
+        if l.realm != realm {
             return None;
         }
         // SAFETY: a string constant is a live string cell, with its hash field at +12.
@@ -687,40 +747,176 @@ pub(crate) fn literal_again(rt: &Runtime, source: u64, flags: u16) -> Option<u64
         if hash & 3 != 1 {
             return None;
         }
-        let e = g
-            .programs
-            .get(fast_slot(u64::from(hash >> 2), flags as u8))?;
+        let e = (t.glue.programs).get(fast_slot(u64::from(hash >> 2), flags as u8))?;
         if e.source != source
             || u16::from(e.flags) != flags
             || e.slots == 0
-            || slots_get(e.slots, slot::REALM) != realm.1
+            || slots_get(e.slots, slot::REALM) != l.ctor
         {
             return None;
         }
-        (g.object.1, e.slots)
+        (l.shape, e.slots)
     };
     crate::call::fast_hit!(15);
-    Some(alloc_plain(rt, shape, slots))
+    Some(match cells::regexp(rt, shape, slots) {
+        Some(o) => o,
+        None => alloc_plain(rt, shape, slots),
+    })
+}
+
+/// FNV-1a over the code units of `p` (`len <= 64`), walking leaves of any `CONS` rope
+/// iteratively without flattening so a rope of arbitrary shape or depth and its flattened string
+/// always hash identically. Not a GC point.
+fn hash_short_units(mut p: u64, h: &mut u32) {
+    // Every pushed right child has `len >= 1` and is disjoint from `p` (also `len >= 1`), so for
+    // `str_len(root) <= 64` at most 63 subtrees are ever pending on `stack`.
+    let mut stack = [0u64; 64];
+    let mut sp = 0usize;
+    loop {
+        while kinds::cell_kind(p) == kinds::CONS.get() {
+            let c = object::cell(p);
+            let (first, second) = (object::rd(c, strf::FIRST), object::rd(c, strf::SECOND));
+            if string::str_len(first) == 0 {
+                p = second;
+                continue;
+            }
+            if string::str_len(second) == 0 {
+                p = first;
+                continue;
+            }
+            debug_assert!(sp < stack.len());
+            stack[sp] = second;
+            sp += 1;
+            p = first;
+        }
+        string::with_text(p, |t| match t {
+            JsStr::Latin1(bytes) => {
+                for &b in bytes {
+                    *h = (*h ^ u32::from(b)).wrapping_mul(16_777_619);
+                }
+            }
+            JsStr::Utf16(units) => {
+                for &u in units {
+                    *h = (*h ^ u32::from(u)).wrapping_mul(16_777_619);
+                }
+            }
+        });
+        if sp == 0 {
+            return;
+        }
+        sp -= 1;
+        p = stack[sp];
+    }
 }
 
 /// The place of the pattern string `p` (not empty) with the flags `f` (undefined or an atom) in
-/// [`Results::made`]: for an atom from its hash, else from its length and two of its units, so with
-/// no walk over the text. (Not from the hash of another string: the steps that follow a miss compute
-/// it, and then the place would differ.) The hash of the flags is in it: one text with two flag sets
-/// has two places.
+/// [`Results::made`]: for an atom from its hash, for a short string (`len <= 64`, flat or rope)
+/// from FNV-1a over all its code units, else from its length and 8 sampled code units. (Never reads
+/// `strf::HASH` of a non-atom: the steps that follow a miss compute it lazily, so the place would
+/// differ.) Two-way associative: the buddy slot is `place ^ 1`.
 #[inline]
-fn made_place(p: u64, f: u64) -> usize {
+pub(crate) fn made_place(p: u64, f: u64) -> usize {
     // SAFETY: an atom is a live string cell, with its hash field at +12.
-    let hash = |atom: u64| unsafe { object::cell(atom).field::<u32>(strf::HASH).read() } as usize;
-    let flags = if f == UNDEFINED { 0 } else { hash(f) >> 2 };
-    let text = if string::is_atom(p) {
+    let hash = |atom: u64| unsafe { object::cell(atom).field::<u32>(strf::HASH).read() };
+    let flags = if f == UNDEFINED { 0u32 } else { hash(f) >> 2 };
+    let text: u32 = if string::is_atom(p) {
         hash(p) >> 2
     } else {
         let n = string::str_len(p);
-        let unit = |i| usize::from(string::unit_at(p, i));
-        n.wrapping_mul(0x9E5) ^ (unit(n / 2) << 3) ^ (unit(n - 1) << 5)
+        // Fast path for flat Latin-1 and flattened `CONS(SEQ_LATIN1, "")`.
+        let mut flat = p;
+        if kinds::cell_kind(flat) == kinds::CONS.get() {
+            let c = object::cell(flat);
+            if string::str_len(object::rd(c, strf::SECOND)) == 0 {
+                flat = object::rd(c, strf::FIRST);
+            }
+        } else if kinds::cell_kind(flat) == kinds::THIN.get() {
+            flat = object::rd(object::cell(flat), strf::ACTUAL);
+        }
+        if n <= 64 {
+            let mut h = 2_166_136_261u32;
+            if kinds::cell_kind(flat) == kinds::SEQ_LATIN1.get() {
+                // SAFETY: `flat` is a live `SEQ_LATIN1` cell of `n` bytes from `+strf::DATA`.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(object::cell(flat).field::<u8>(strf::DATA), n)
+                };
+                for &b in bytes {
+                    h = (h ^ u32::from(b)).wrapping_mul(16_777_619);
+                }
+                h
+            } else {
+                hash_short_units(flat, &mut h);
+                h
+            }
+        } else {
+            sample_long_units(flat, n)
+        }
     };
-    (text ^ flags) & (MADE - 1)
+    let mixed = text ^ flags.wrapping_mul(0x9E37_79B9);
+    ((mixed ^ (mixed >> 16)) as usize) & (MADE - 1)
+}
+
+/// Samples 8 positions of a long string (`n > 64`, flat or `CONS` rope) in one left-to-right
+/// traversal without flattening so flat strings and ropes of arbitrary depth always hash
+/// identically without repeating root-to-leaf walks. Not a GC point.
+fn sample_long_units(p: u64, n: usize) -> u32 {
+    let positions = [
+        0,
+        n >> 3,
+        n >> 2,
+        (n * 3) >> 3,
+        n >> 1,
+        (n * 5) >> 3,
+        (n * 3) >> 2,
+        n - 1,
+    ];
+    let mut h = (n as u32).wrapping_mul(0x9E37_79B9);
+    if kinds::cell_kind(p) != kinds::CONS.get() {
+        string::with_text(p, |view| {
+            for pos in positions {
+                h = (h ^ u32::from(view.at(pos))).wrapping_mul(16_777_619);
+            }
+        });
+        return h;
+    }
+    // Each pushed right subtree owns a non-empty suffix of the remaining <= 8 sample positions,
+    // so at most 7 subtrees are ever pending on `stack`, regardless of rope depth.
+    let mut stack = [(0u64, 0usize, 0u8, 0u8); 8];
+    let mut sp = 0usize;
+    let (mut cur, mut start, mut first_k, mut end_k) = (p, 0usize, 0u8, positions.len() as u8);
+    loop {
+        while kinds::cell_kind(cur) == kinds::CONS.get() {
+            let c = object::cell(cur);
+            let (first, second) = (object::rd(c, strf::FIRST), object::rd(c, strf::SECOND));
+            let mid = start + string::str_len(first);
+            let mut split = first_k;
+            while split < end_k && positions[split as usize] < mid {
+                split += 1;
+            }
+            if split == first_k {
+                cur = second;
+                start = mid;
+            } else if split == end_k {
+                cur = first;
+            } else {
+                debug_assert!(sp < stack.len());
+                stack[sp] = (second, mid, split, end_k);
+                sp += 1;
+                cur = first;
+                end_k = split;
+            }
+        }
+        string::with_text(cur, |t| {
+            for &pos in &positions[first_k as usize..end_k as usize] {
+                h = (h ^ u32::from(t.at(pos - start))).wrapping_mul(16_777_619);
+            }
+        });
+        if sp == 0 {
+            return h;
+        }
+        sp -= 1;
+        (cur, start, first_k, end_k) = stack[sp];
+    }
 }
 
 /// Whether the string `p` (any kind) has the text of the flat string `q`: leaf by leaf, so a rope
@@ -775,25 +971,41 @@ pub(crate) fn made_before(rt: &Runtime, ctor: u64, p: u64, f: u64) -> Option<u64
     if ctor != builtins::intrinsic(rt, IntrinsicId::RegExp) || !kinds::is_object(ctor) {
         return None;
     }
-    let m = {
+    let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
+    let (m0, m1, cached_shape) = {
         let t = rt.regexp_programs.inner.borrow();
         let made = &t.results.made;
         if made.is_empty() || !made_key(rt, p, f) {
             return None;
         }
-        made[made_place(p, f)]
+        let i0 = made_place(p, f);
+        let (op, os) = t.glue.object;
+        let shape = (op == proto && os != 0).then_some(os);
+        (made[i0], made[i0 ^ 1], shape)
     };
-    if m.slots == 0
-        || m.flags != f
-        || slots_get(m.slots, slot::REALM) != ctor
-        || !same_text(p, m.source)
-    {
+    let matches = |m: Made| {
+        m.slots != 0
+            && m.flags == f
+            && slots_get(m.slots, slot::REALM) == ctor
+            && same_text(p, m.source)
+    };
+    let slots = if matches(m0) {
+        m0.slots
+    } else if matches(m1) {
+        m1.slots
+    } else {
         return None;
-    }
-    // GC point: the slots cell lives in this frame.
-    let shape = object_shape(rt, builtins::intrinsic(rt, IntrinsicId::RegExpPrototype))?;
+    };
+    // GC point on miss: `slots` lives in this frame.
+    let shape = match cached_shape {
+        Some(s) => s,
+        None => object_shape(rt, proto)?,
+    };
     crate::call::fast_hit!(15);
-    Some(alloc_plain(rt, shape, m.slots))
+    Some(match cells::regexp(rt, shape, slots) {
+        Some(o) => o,
+        None => alloc_plain(rt, shape, slots),
+    })
 }
 
 /// Notes the RegExp object `re`, which [`create`] just made for the strings of the Values `p` and
@@ -822,11 +1034,21 @@ fn put_made(rt: &Runtime, p: u64, f: u64, re: u64) {
     if made.is_empty() {
         *made = vec![NONE; MADE];
     }
-    made[made_place(p, f)] = Made {
+    let i0 = made_place(p, f);
+    let i1 = i0 ^ 1;
+    let entry = Made {
         source,
         flags: f,
         slots: slots_cell(re),
     };
+    if made[i0].slots == 0 || (made[i0].flags == f && same_text(p, made[i0].source)) {
+        made[i0] = entry;
+    } else if made[i1].slots == 0 || (made[i1].flags == f && same_text(p, made[i1].source)) {
+        made[i1] = entry;
+    } else {
+        made[i1] = made[i0];
+        made[i0] = entry;
+    }
     core::hint::black_box((&f, &re));
 }
 

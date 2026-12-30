@@ -1,0 +1,12 @@
+Buffer function true true
+INSPECT_MAX_BYTES number true true
+SlowBuffer function true true
+atob function true true
+btoa function true true
+constants object true true
+isAscii function true true
+isUtf8 function true true
+kMaxLength number true true
+kStringMaxLength number true true
+transcode function true true
+all

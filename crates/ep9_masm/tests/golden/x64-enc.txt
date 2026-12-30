@@ -229,3 +229,5 @@ f2 49 0f 2a c3 ; cvtsi2sd xmm0, r11
 f2 48 0f 2a d0 ; cvtsi2sd xmm2, rax
 49 83 6f 40 01 ; sub qword ptr [r15 + 0x40], 0x1
 48 83 ab 80 00 00 00 80 ; sub qword ptr [rbx + 0x80], -0x80
+48 ff e0 ; jmp rax
+48 ff e7 ; jmp rdi

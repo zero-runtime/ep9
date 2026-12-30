@@ -26,7 +26,7 @@ dependencies = [
  "core_maths",
  "icu_calendar",
  "libm",
- "temporal_rs",
+ "temporal",
 ]
 
 [[package]]
@@ -162,9 +162,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]
@@ -216,9 +216,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "syn"
-version = "3.0.9"
+version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d78c8dee4c7bf0e14673097256fed6142ce9d3b85a408189d07482442145823b"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -237,10 +237,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "temporal_rs"
-version = "0.2.6"
+name = "temporal"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a978fef907a27736827d336c0bfaab14fb8a7509dd6dc2b43c44e51d59aca5b"
+checksum = "2ff7795e3dc37fc698aa35a8505695742e20491088a177033f20bc1a5432e4e3"
 dependencies = [
  "calendrical_calculations",
  "core_maths",
@@ -248,17 +248,25 @@ dependencies = [
  "icu_locale_core",
  "ixdtf",
  "num-traits",
+ "temporal_utils",
  "timezone_provider",
  "tinystr",
  "writeable",
 ]
 
 [[package]]
-name = "timezone_provider"
-version = "0.2.6"
+name = "temporal_utils"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89ec4f4eebb4817fde02a411aedc7ac5f66c89c68c49e5d4b17a8139f077af52"
+checksum = "ac381140719b7f1951b3c1766f71eee3c3c72ab59fcdb85509a09f7a09567be3"
+
+[[package]]
+name = "timezone_provider"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "381c13b3dc290419eadd62daa471cf8e63b39f497c540998dc5ed0a3ae13ba07"
 dependencies = [
+ "temporal_utils",
  "tinystr",
  "zerotrie",
  "zerovec",

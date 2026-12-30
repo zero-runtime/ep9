@@ -641,8 +641,9 @@ fn residue(x: &Big) -> u128 {
 fn large_products_lose_no_carry() {
     // dashu 0.6.2 lost carries in its transform products, from 4096 digits on (fixed in 0.6.3).
     // Long runs of ones make long carries: at 4096 and 6000 digits each check below fails there.
-    // 0.6.4 has other transform products, from 2500 digits on.
-    for n in [2500usize, 4096, 6000] {
+    // 0.6.4 has other transform products, from 2500 digits on, and 0.6.5 has other ones for
+    // squares on aarch64, from 500 digits on.
+    for n in [600usize, 1500, 2500, 4096, 6000] {
         for seed in 1..=3 {
             let (x, y) = (zeros_and_ones(seed, n), zeros_and_ones(seed + 100, n));
             let long = zeros_and_ones(seed + 200, 3 * n);

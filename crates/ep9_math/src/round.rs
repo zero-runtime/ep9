@@ -9,19 +9,17 @@ const TWO_52: f64 = 4_503_599_627_370_496.0;
 /// `-0` for `x` in [-0.5, -0) (spec steps 3-4).
 #[inline(never)]
 pub fn round_js(x: f64) -> f64 {
-    if !x.is_finite() || x == 0.0 || x.abs() >= TWO_52 {
-        return x;
+    if x.abs() < TWO_52 {
+        // Round to nearest integer (ties to even) via the IEEE 2^52 magic add/sub, then nudge
+        // exact midpoints that rounded down (+0.5, +2.5, -1.5, -3.5, ...) up by 1 toward +∞.
+        // Because |x| < 2^52, `x - r` is exact by Sterbenz's lemma and `r + 1.0` is exact.
+        let magic = TWO_52.copysign(x);
+        let r = (x + magic) - magic;
+        let r = if x - r == 0.5 { r + 1.0 } else { r };
+        r.copysign(x)
+    } else {
+        x
     }
-    if x > 0.0 && x < 0.5 {
-        return 0.0;
-    }
-    if (-0.5..0.0).contains(&x) {
-        return -0.0;
-    }
-    // |x| < 2^52, so `x - floor(x)` is exact and `f + 1.0` is exact. No `floor(x + 0.5)`: that
-    // rounds 0.49999999999999994 up to 1 and odd values above 2^52 - 1 up by 2.
-    let f = x.floor();
-    if x - f >= 0.5 { f + 1.0 } else { f }
 }
 
 /// `Math.fround(x)`: `x` rounded to the nearest float32 (ties to even), as a double. NaN, the
@@ -111,8 +109,12 @@ mod tests {
             (-0.49999999999999994, -0.0),
             (0.5000000000000001, 1.0),
             (-0.5000000000000001, -1.0),
+            (4503599627370494.5, 4503599627370495.0),
+            (-4503599627370494.5, -4503599627370494.0),
             (4503599627370495.5, 4503599627370496.0),
             (-4503599627370495.5, -4503599627370495.0),
+            (4503599627370496.0, 4503599627370496.0),
+            (-4503599627370496.0, -4503599627370496.0),
             (4503599627370497.0, 4503599627370497.0),
             (9007199254740993.0, 9007199254740992.0), // the literal rounds to 2^53
             (1e300, 1e300),

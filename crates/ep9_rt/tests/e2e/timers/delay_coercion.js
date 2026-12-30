@@ -1,3 +1,4 @@
+// stress-every: 1000
 // A delay that is not in 1..2**31-1 (also NaN, a negative, undefined) is 1, and a string is a
 // number; all of these are delay 1, so they run in the order they were set. A callback that is
 // not a function is a TypeError.

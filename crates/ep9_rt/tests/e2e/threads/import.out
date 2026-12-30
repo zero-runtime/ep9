@@ -1,0 +1,4 @@
+true null function true true
+BroadcastChannel,MessageChannel,MessagePort,SHARE_ENV,Worker,default,getEnvironmentData,isInternalThread,isMainThread,isMarkedAsUntransferable,locks,markAsUncloneable,markAsUntransferable,moveMessagePortToContext,parentPort,postMessageToThread,receiveMessageOnPort,resourceLimits,setEnvironmentData,threadId,threadName,workerData
+{ message: { from: 'port1' } } undefined
+one

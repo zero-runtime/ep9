@@ -73,7 +73,7 @@ impl<M: Mach> Lower<'_, M> {
         Ok(self.m.br_none32(state, &[o.validity_valid as u32], exit)?)
     }
 
-    fn temp(&self, n: NodeId) -> Result<Gp, Refusal> {
+    pub(super) fn temp(&self, n: NodeId) -> Result<Gp, Refusal> {
         self.alloc(n).gp_temps.first().copied().ok_or(Refusal::Emit)
     }
 
@@ -101,8 +101,56 @@ impl<M: Mach> Lower<'_, M> {
         self.cell_test(n, a, exit)?;
         let o = self.l.object;
         self.m
-            .br_byte_above(near(a, o.kind)?, o.string_last, exit)?;
+            .br_byte_above(near(a, o.kind)?, o.string_last, true, exit)?;
         Ok(self.m.mov(dst, a)?)
+    }
+
+    /// Each cell that is a language value and no object has a kind below that of the first object.
+    pub(super) fn check_object(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+        self.cell_test(n, a, exit)?;
+        let o = self.l.object;
+        let last = o.first_object.checked_sub(1).ok_or(Refusal::Emit)?;
+        self.m.br_byte_above(near(a, o.kind)?, last, false, exit)?;
+        Ok(self.m.mov(dst, a)?)
+    }
+
+    /// ToBoolean of any Value: a string, a BigInt, another cell, a number, an immediate. `dst` may be `a`.
+    pub(super) fn truthy(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+        let t = self.alloc(n).fp_temps.first().copied();
+        let t = t.ok_or(Refusal::Emit)?;
+        let (o, v) = (self.l.object, self.l.values);
+        let kind = near(a, o.kind)?;
+        let m = &mut self.m;
+        let (value, other, digits, word, immediate, done) = (
+            m.new_label(),
+            m.new_label(),
+            m.new_label(),
+            m.new_label(),
+            m.new_label(),
+            m.new_label(),
+        );
+        m.check_cell(a, value)?;
+        m.br_byte_above(kind, o.string_last, true, other)?;
+        m.load32(dst, near(a, o.string_length)?)?;
+        m.bind(word)?;
+        m.set_int32(dst, Cond::Ne, dst, Src::Imm(0))?;
+        m.jmp(done)?;
+        m.bind(other)?;
+        m.br_byte(kind, o.bigint, true, digits)?;
+        m.imm32(dst, 1)?;
+        m.jmp(done)?;
+        m.bind(digits)?;
+        m.load32(dst, near(a, o.bigint_length)?)?;
+        m.jmp(word)?;
+        m.bind(value)?;
+        m.check_number(t, a, immediate)?;
+        m.set_truthy_f64(dst, t)?;
+        m.jmp(done)?;
+        m.bind(immediate)?;
+        m.set_eq64(dst, a, Src64::Imm(v.true_))?;
+        Ok(m.bind(done)?)
     }
 
     /// `dst` = the field `at` of the object `a`; `dst` may be `a`.

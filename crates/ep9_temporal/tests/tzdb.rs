@@ -81,6 +81,17 @@ fn intl_wrappers_read_the_tz_data() {
     assert_eq!(canonical_zone("US/Pacific"), Some("America/Los_Angeles"));
     assert_eq!(canonical_zone("Etc/UTC"), Some("UTC"));
     assert_eq!(canonical_zone("Mars/Olympus_Mons"), None);
+    // Zones of their own again since tzdb 2026d (links to America/Chicago and so on from 2024b to
+    // 2026c). Before 1967 they differ: they have the federal rules only, so no DST in 1950.
+    for id in ["CST6CDT", "EST5EDT", "MST7MDT", "PST8PDT"] {
+        assert_eq!(canonical_zone(id), Some(id));
+    }
+    let july_1950 = -615_513_600_000_000_000i128;
+    assert_eq!(offset_at("CST6CDT", july_1950), Some((-6 * 3600, false)));
+    assert_eq!(
+        offset_at("America/Chicago", july_1950),
+        Some((-5 * 3600, true))
+    );
     let us = zones_in_region("us");
     assert!(us.contains(&"America/New_York") && us.contains(&"Pacific/Honolulu"));
     assert!(!us.contains(&"Europe/Paris"));

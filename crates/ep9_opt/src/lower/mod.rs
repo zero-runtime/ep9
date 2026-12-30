@@ -462,6 +462,7 @@ impl<'a, M: Mach> Lower<'a, M> {
                 | Op::IsFalse
                 | Op::IsNullish
                 | Op::RefEqual
+                | Op::Is(_)
                 | Op::BoolNot
         );
         if !test {
@@ -524,6 +525,11 @@ impl<'a, M: Mach> Lower<'a, M> {
                 let (a, b) = (self.gp(c, 0)?, self.src64(c, 1)?);
                 self.m.br_eq64(a, b, when, to)?;
             }
+            Op::Is(cell) => {
+                let (a, t) = (self.gp(c, 0)?, self.temp(c)?);
+                self.m.heap_const(t, cell)?;
+                self.m.br_eq64(a, Src64::Reg(t), when, to)?;
+            }
             Op::BoolNot => {
                 let a = self.gp(c, 0)?;
                 self.m.br_bool(a, !when, to)?;
@@ -583,6 +589,12 @@ impl<'a, M: Mach> Lower<'a, M> {
                 let dst = self.out(n)?;
                 self.realm(dst, cell)?;
             }
+            Op::ContextOf(cell) => {
+                let dst = self.out(n)?;
+                self.m.heap_const(dst, cell)?;
+                self.m
+                    .load64(dst, near(dst, self.l.object.function_context)?)?;
+            }
             Op::UnitConst(i) => {
                 let dst = self.out(n)?;
                 let consts = self.l.function.consts;
@@ -622,6 +634,8 @@ impl<'a, M: Mach> Lower<'a, M> {
             Op::CheckShapes(ids) => self.check_shapes(n, ids)?,
             Op::CheckValid { cell, holder } => self.check_valid(n, cell, holder)?,
             Op::CheckString => self.check_string(n)?,
+            Op::CheckObject => self.check_object(n)?,
+            Op::Truthy => self.truthy(n)?,
             Op::CheckIs(cell) => self.check_is(n, cell)?,
             Op::Float64ToInt32 => {
                 let (dst, a, exit) = (self.out(n)?, self.fp(n, 0)?, self.exit(n)?);
@@ -688,6 +702,11 @@ impl<'a, M: Mach> Lower<'a, M> {
             Op::RefEqual => {
                 let (dst, a, b) = (self.out(n)?, self.gp(n, 0)?, self.src64(n, 1)?);
                 self.m.set_eq64(dst, a, b)?;
+            }
+            Op::Is(cell) => {
+                let (dst, a, t) = (self.out(n)?, self.gp(n, 0)?, self.temp(n)?);
+                self.m.heap_const(t, cell)?;
+                self.m.set_eq64(dst, a, Src64::Reg(t))?;
             }
             Op::BoolNot => {
                 let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
@@ -772,6 +791,10 @@ impl<'a, M: Mach> Lower<'a, M> {
             }
 
             Op::Return => self.seams.out(&mut self.m, Way::Return)?,
+            Op::Exit => {
+                let exit = self.exit(n)?;
+                self.m.jmp(exit)?;
+            }
             Op::LeaveT0 => {
                 self.sync(n)?;
                 if node.ins.is_empty() {

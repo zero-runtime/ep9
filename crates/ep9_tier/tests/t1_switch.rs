@@ -112,7 +112,7 @@ fn run_with_driver(
     .map_err(|e| e.message)
 }
 
-/// Runs `install_unit` + `driver` across T0, T1 Form N (`Match`), T1 Form T (`Sibling`, unix),
+/// Runs `install_unit` + `driver` across T0, T1 Form N (`Match`), T1 Form T (`Sibling`),
 /// and GC stress, asserting identical results and that `sw` compiled in T1.
 fn assert_smi_switch_matches_t0(
     name: &str,
@@ -126,29 +126,22 @@ fn assert_smi_switch_matches_t0(
     let t0_res = run_with_driver(&mut t0_isolate(), install_unit.clone(), driver);
     assert_eq!(t0_res, Ok(want.to_string()), "{name}: T0");
 
-    let configs: &[(&str, Dispatch, Control, bool)] = if cfg!(unix) {
-        &[
-            ("Form N (Match)", Dispatch::Match, Control::Nested, false),
-            ("Form N (GC)", Dispatch::Match, Control::Nested, true),
-            (
-                "Form T (Sibling)",
-                Dispatch::Sibling,
-                Control::Threaded,
-                false,
-            ),
-            (
-                "Form T (Sibling GC)",
-                Dispatch::Sibling,
-                Control::Threaded,
-                true,
-            ),
-        ]
-    } else {
-        &[
-            ("Form N (Match)", Dispatch::Match, Control::Nested, false),
-            ("Form N (GC)", Dispatch::Match, Control::Nested, true),
-        ]
-    };
+    let configs: &[(&str, Dispatch, Control, bool)] = &[
+        ("Form N (Match)", Dispatch::Match, Control::Nested, false),
+        ("Form N (GC)", Dispatch::Match, Control::Nested, true),
+        (
+            "Form T (Sibling)",
+            Dispatch::Sibling,
+            Control::Threaded,
+            false,
+        ),
+        (
+            "Form T (Sibling GC)",
+            Dispatch::Sibling,
+            Control::Threaded,
+            true,
+        ),
+    ];
 
     for &(label, dispatch, control, gc_stress) in configs {
         plan(Some(Plan {
@@ -339,14 +332,10 @@ fn switch_on_smi_r1_leave_at_each_offset() {
 
     for insn in Instructions::new(&u.functions[1].bytecode) {
         let off = insn.expect("decodes").offset;
-        for (dispatch, control) in if cfg!(unix) {
-            vec![
-                (Dispatch::Match, Control::Nested),
-                (Dispatch::Sibling, Control::Threaded),
-            ]
-        } else {
-            vec![(Dispatch::Match, Control::Nested)]
-        } {
+        for (dispatch, control) in [
+            (Dispatch::Match, Control::Nested),
+            (Dispatch::Sibling, Control::Threaded),
+        ] {
             plan(Some(Plan {
                 only: Some(1),
                 leave_at: Some(off),
@@ -498,19 +487,12 @@ fn switch_on_generator_state_gv7_acc_and_malformed_misses_match_t0() {
             "bad state error: {want_s}"
         );
 
-        let configs: &[(&str, Dispatch, Control, bool)] = if cfg!(unix) {
-            &[
-                ("Form N", Dispatch::Match, Control::Nested, false),
-                ("Form N GC", Dispatch::Match, Control::Nested, true),
-                ("Form T", Dispatch::Sibling, Control::Threaded, false),
-                ("Form T GC", Dispatch::Sibling, Control::Threaded, true),
-            ]
-        } else {
-            &[
-                ("Form N", Dispatch::Match, Control::Nested, false),
-                ("Form N GC", Dispatch::Match, Control::Nested, true),
-            ]
-        };
+        let configs: &[(&str, Dispatch, Control, bool)] = &[
+            ("Form N", Dispatch::Match, Control::Nested, false),
+            ("Form N GC", Dispatch::Match, Control::Nested, true),
+            ("Form T", Dispatch::Sibling, Control::Threaded, false),
+            ("Form T GC", Dispatch::Sibling, Control::Threaded, true),
+        ];
 
         for &(label, dispatch, control, gc_stress) in configs {
             plan(Some(Plan {
@@ -554,14 +536,10 @@ fn switch_on_generator_state_oversized_falls_back_to_step1() {
             .starts_with("ok:777|ok:1777|err:"),
         "{want:?}"
     );
-    for (dispatch, control) in if cfg!(unix) {
-        vec![
-            (Dispatch::Match, Control::Nested),
-            (Dispatch::Sibling, Control::Threaded),
-        ]
-    } else {
-        vec![(Dispatch::Match, Control::Nested)]
-    } {
+    for (dispatch, control) in [
+        (Dispatch::Match, Control::Nested),
+        (Dispatch::Sibling, Control::Threaded),
+    ] {
         plan(Some(Plan {
             only: Some(1),
             control,
@@ -602,32 +580,6 @@ fn switch_on_generator_state_oversized_falls_back_to_step1() {
         "expected 1 step1 fallback for oversized SwitchOnGeneratorState, got share={:?}",
         t.share
     );
-}
-
-/// Ensure sync generators and async generators are STILL refused by T1 (never compiled).
-#[test]
-fn sync_and_async_generators_stay_refused() {
-    let src = "
-        function* g() { yield 1; yield 2; }
-        let s = 0;
-        for (const v of g()) s += v;
-        s;
-    ";
-    let unit = ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
-        .expect("compiles");
-    plan(Some(Plan::default()));
-    let mut iso = isolate_of(Dispatch::Match, Feedback::FULL, false);
-    let got = iso
-        .with_cx(|cx| cx.run_script(unit, "g.js").map(|v| v.as_int32()))
-        .expect("runs");
-    let offers = seen();
-    plan(None);
-    assert_eq!(got, Some(3));
-    let gen_offer = offers
-        .iter()
-        .find(|s| s.function_id == 1)
-        .expect("generator offered");
-    assert_eq!(gen_offer.result, Err("refused Generator".into()));
 }
 
 /// Negative control (like `t1_run::the_code_that_runs_is_t1`): proves that BOTH `SwitchOnSmi`

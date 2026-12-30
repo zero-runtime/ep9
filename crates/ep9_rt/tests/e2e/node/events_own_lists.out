@@ -1,0 +1,112 @@
+listeners 9007199254740991: RangeError  Invalid array length
+rawListeners 9007199254740991: RangeError  Invalid array length
+listeners 4294967296: RangeError  Invalid array length
+rawListeners 4294967296: RangeError  Invalid array length
+listeners Infinity: RangeError  Invalid array length
+rawListeners Infinity: RangeError  Invalid array length
+listeners 7: TypeError  Cannot read properties of undefined (reading 'listener')
+rawListeners 7: Array(7) f,g,f,-,-,-,-
+listeners 3: Array(3) f,g,f
+rawListeners 3: Array(3) f,g,f
+listeners 1: Array(1) f
+rawListeners 1: Array(1) f
+listeners 0: Array(0) 
+rawListeners 0: Array(0) 
+listeners -5: Array(0) 
+rawListeners -5: Array(0) 
+listeners NaN: Array(0) 
+rawListeners NaN: Array(0) 
+listeners 2.5: Array(2) f,g
+rawListeners 2.5: Array(2) f,g
+listeners 3: Array(3) f,g,f
+rawListeners 3: Array(3) f,g,f
+listeners undefined: Array(0) 
+rawListeners undefined: Array(0) 
+holes of 3: Array(3) f,undefined,f
+holes of 6: Array(6) f,undefined,f,f,f,f
+holes of 7: Array(7) f,-,f,f,f,f,f
+holes of 20: Array(20) f,-,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f
+off in the middle, frozen: TypeError  Cannot assign to read only property '1' of object '[object Array]'
+f,f,f
+off, no pop: TypeError  Cannot delete property '2' of [object Array]
+off, getter: TypeError  Cannot set property 1 of [object Array] which has only a getter
+off, setter: f,g,f f
+off, far: 3 f,f,f
+class of 2: Array(2) f,f
+species of 2: Array(2) f,f
+class of 6: Array(6) f,f,f,f,f,f
+species of 6: Array(6) f,f,f,f,f,f
+class of 7: Own(7) f,f,f,f,f,f,f
+species of 7: Array(7) f,f,f,f,f,f,f
+class of 20: Own(20) f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f
+species of 20: Array(20) f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f
+off number 3: pop f,g,g,f,f true
+removeAllListeners number 3: f,g,f f,g,g,f,f true
+off number 1: shift f,g,g,f,f false
+removeAllListeners number 1: f f,g,g,f,f true
+off number 2.5: pop f,g,g,f,f true
+removeAllListeners number 2.5: f,g f,g,g,f,f true
+off number 0.5:  f,g,g,f,f true
+removeAllListeners number 0.5:  f,g,g,f,f true
+off number 1.5:  f,g,g,f,f true
+removeAllListeners number 1.5: g f,g,g,f,f true
+off number -1:  f,g,g,f,f true
+removeAllListeners number -1:  f,g,g,f,f true
+off number NaN:  f,g,g,f,f true
+removeAllListeners number NaN:  f,g,g,f,f true
+off number Infinity: TypeError  Cannot read properties of undefined (reading 'listener')
+removeAllListeners number Infinity: Error  no end
+off bigint 3: TypeError  Cannot mix BigInt and other types, use explicit conversions
+removeAllListeners bigint 3: TypeError  Cannot mix BigInt and other types, use explicit conversions
+off bigint 1: TypeError  Cannot mix BigInt and other types, use explicit conversions
+removeAllListeners bigint 1: TypeError  Cannot mix BigInt and other types, use explicit conversions
+off string 3: pop f,g,g,f,f true
+removeAllListeners string 3: f,g,f f,g,g,f,f true
+off object null:  f,g,g,f,f true
+removeAllListeners object null:  f,g,g,f,f true
+off undefined undefined:  f,g,g,f,f true
+removeAllListeners undefined undefined:  f,g,g,f,f true
+traps of off, 1.5: get listener,get Symbol(events.emitting),get length,get 0.5,get length,get pop,get length
+traps of off, 2.5: get listener,get Symbol(events.emitting),get length,get 1.5,get 1.5,get 0.5,get length,get 1.5,set 0.5,get length,get pop,get length
+traps of 0: get length,get length,get constructor
+traps of 1: get length,get length,get constructor,has 0,get 0
+traps of 2: get length,get 0,get 1
+traps of 7: get length,get length,get constructor,has 0,get 0,has 1,get 1,has 2,get 2,has 3,get 3,has 4,get 4,has 5,get 5,has 6,get 6
+replaced slice: Array(9) f,f,f,f,f,f,f,f,f
+293 true Array(293) n2,n3,n4,n5,n6,n7,n8,n9,n10,n11,n12,n13,n14,n15,n16,n17,n18,n19,n20,n21,n22,n23,n24,n25 n297
+n152 n148 1 0
+60 e28,e29,e31,e32
+400 60,62,64 e237,e239,e241,e243 Symbol(events.errorMonitor)
+numbers and texts 399 e397,e399
+texts 229 e397,e399
+one with no listener 228 e397,e399
+one not enumerable 228 e397,e399
+next of the program 227 false
+return of the program false [object Array Iterator]
+a getter that throws: Error  boom
+227 false true
+count of NaN: 0
+count of NaN in a list: 0
+emit object: TypeError  Function.prototype.apply was called on null, which is null and not a function
+emit number: TypeError  Function.prototype.apply was called on 5, which is a number and not a function
+emit string: TypeError  Function.prototype.apply was called on text, which is a string and not a function
+emit object: TypeError  Function.prototype.apply was called on #<Object>, which is an object and not a function
+monitor 2,mine
+prototype null: TypeError  Cannot read properties of null (reading 'Symbol(kCapture)')
+prototype back: true
+off 1e20 const: get listener,get Symbol(events.emitting),get length,get 100000000000000000000,get length,get pop,pop(),get length
+off 1e20 grow: Error  stop
+off 1e20 grow log: get listener,get Symbol(events.emitting),get length,get 100000000000000000000,get length,get 100000000000000000000,set 100000000000000000000,get length,get 100000000000000000000,set 100000000000000000000,get length,get 100000000000000000000,set 100000000000000000000
+hasInstance undefined (Error): Error  boom
+hasInstance undefined (string): Error ERR_UNHANDLED_ERROR Unhandled error. ('plain')
+hasInstance null (Error): Error  boom
+hasInstance null (string): Error ERR_UNHANDLED_ERROR Unhandled error. ('plain')
+Error proto null (Error): Error  boom
+Error proto null (string): Error ERR_UNHANDLED_ERROR Unhandled error. ('plain')
+hasInstance custom (Error): Error  boom
+hasInstance custom (string): val:plain
+hasInstance 123 (Error): TypeError
+hasInstance 123 (string): TypeError
+[ 'now' ] once x function resolver; remove abort function abortListener; once error function errorListener; add abort function abortListener true
+on, error at once: ReferenceError  Cannot access 'abortListenerDisposable' before initialization
+on, c at once: ReferenceError  Cannot access 'abortListenerDisposable' before initialization

@@ -1,0 +1,25 @@
+cond <tmp>/node_modules/p1/cjs.js
+blocked Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './blocked' is not defined by "exports" in <tmp>/node_modules/p1/package.json
+fallback Error MODULE_NOT_FOUND Cannot find module '<tmp>/node_modules/p1/missing.js'
+pat-wide <tmp>/node_modules/p1/wide/a.js
+pat-narrow <tmp>/node_modules/p1/narrow/a.js
+pat-exact <tmp>/node_modules/p1/exact/a.js
+not-exported Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './nope' is not defined by "exports" in <tmp>/node_modules/p1/package.json
+bad-dot Error ERR_INVALID_PACKAGE_TARGET Invalid "exports" target "./../outside.js" defined for './bad-dot' in the package config <tmp>/node_modules/p1/package.json
+bad-nm Error ERR_INVALID_PACKAGE_TARGET Invalid "exports" target "./node_modules/x.js" defined for './bad-nm' in the package config <tmp>/node_modules/p1/package.json
+bad-enc Error ERR_INVALID_PACKAGE_TARGET Invalid "exports" target "./%2e%2e/x.js" defined for './bad-enc' in the package config <tmp>/node_modules/p1/package.json
+mixed Error ERR_INVALID_PACKAGE_CONFIG Invalid package config <tmp>/node_modules/mixed/package.json. "exports" cannot contain some keys starting with '.' and some not. The exports object must either be an object of package subpath keys or an object of main entry condition name keys only.
+numkey Error ERR_INVALID_PACKAGE_CONFIG Invalid package config <tmp>/node_modules/numkey/package.json. "exports" cannot contain numeric property keys.
+imp-exact <tmp>/node_modules/p1/cjs.js
+imp-pat <tmp>/node_modules/p1/wide/a.js
+imp-fb Error MODULE_NOT_FOUND Cannot find module '<tmp>/node_modules/p1/nope.js'
+imp-ext <tmp>/node_modules/p2/index.js
+imp-missing TypeError ERR_PACKAGE_IMPORT_NOT_DEFINED Package import specifier "#none" is not defined in package <tmp>/node_modules/p1/package.json imported from <tmp>/node_modules/p1/entry.js
+imp-hash TypeError ERR_INVALID_MODULE_SPECIFIER Invalid module "#" is not a valid internal imports specifier name imported from <tmp>/node_modules/p1/entry.js
+imp-slash TypeError ERR_INVALID_MODULE_SPECIFIER Invalid module "#a/" is not a valid internal imports specifier name imported from <tmp>/node_modules/p1/entry.js
+self-root <tmp>/selfpkg/index.js
+self-sub <tmp>/selfpkg/sub.js
+self-miss Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './nope' is not defined by "exports" in <tmp>/selfpkg/package.json imported from <tmp>/selfpkg/index.js
+findPkg-p1 <tmp>/node_modules/p1/package.json
+findPkg-self <tmp>/selfpkg/package.json
+findPkg-rel <tmp>/selfpkg/package.json

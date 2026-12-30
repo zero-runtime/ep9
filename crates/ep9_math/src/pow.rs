@@ -1,16 +1,16 @@
 //! `**` and `Math.pow` (ECMA-262 Number::exponentiate, §6.1.6.1.3; H36 Decision "pow").
 //!
-//! [`pow_js`] answers the inputs whose result the spec fixes and the exact integer results
-//! first (M0 week 4), then calls the correctly rounded core `pow_cr`: a port of CORE-MATH
-//! `cr_pow` (M4-P1, H36 Fix-by M1).
+//! [`pow_js`] handles positive finite normal `x != 1` and moderate `y` directly (dispatching
+//! `y` in `{2, 0.5, 1, -1}` and otherwise running the correctly rounded phase-1 core
+//! `pow_cr_pos_normal`), and sends all other inputs through the H36 special cases and full
+//! correctly rounded core `pow_cr` (a port of CORE-MATH `cr_pow`, M4-P1, H36 Fix-by M1).
 //!
 //! | Order | Inputs | Result | Source |
 //! |---|---|---|---|
 //! | 1-4 | `y` NaN; `y` ±0; `x` NaN; `y` ±∞ with \|x\| = 1 | NaN; 1; NaN; NaN | H36 steps 1-4 |
 //! | 5 | `y` = 2, 0.5, 1, -1 | `x*x`; `sqrt(x + 0)` (-∞ gives +∞); `x`; `1/x` | H36 step 5: each is the CR result |
 //! | 6 | `x` ±0 or ±∞; `y` ±∞; `x` < 0 with `y` not an integer; `x` = 1; `x` = -1 with `y` an integer | the spec values (C99 Annex F agrees after steps 1-4) | H36 step 6, special cases |
-//! | 7 | integer `x`, integer `y` in 0..=64, \|result\| <= 2^53 | the exact integer | the M0 `pow_exact` (ep9_vm numconv.rs) |
-//! | 8 | everything else: `x` finite, nonzero, not ±1; `y` finite, nonzero | the correctly rounded x^y (round to nearest, ties to even) | `pow_cr`, CORE-MATH `cr_pow` |
+//! | 7 | everything else: `x` finite, nonzero, not ±1; `y` finite, nonzero | the correctly rounded x^y (round to nearest, ties to even; exact on exact integer powers) | `pow_cr_pos_normal` / `pow_cr`, CORE-MATH `cr_pow` |
 //!
 //! No `powi`, no repeated multiplication of non-integers, no host `pow` (H36).
 //!
@@ -58,62 +58,90 @@
 use crate::exact::FmaOps;
 use crate::hf;
 
-/// `x ** y` (Number::exponentiate): the exact or correctly rounded result (module doc).
-#[inline(never)]
-pub fn pow_js(x: f64, y: f64) -> f64 {
+/// `x ** y` (Number::exponentiate): fast path for normal positive `x != 1` and moderate `y`,
+/// else H36 special cases and the correctly rounded core.
+#[inline(always)]
+fn pow_js_with<F: FmaOps>(x: f64, y: f64) -> f64 {
+    let ux = x.to_bits();
+    let uy = y.to_bits();
+    let ex = ux >> 52;
+    let ey = (uy >> 52) & 0x7ff;
+    // Fast path: x positive finite normal != 1.0, y finite normal in 2^-969..2^1014.
+    if ex.wrapping_sub(1) < 0x7fe
+        && ey.wrapping_sub(0x36) < (0x7f5 - 0x36)
+        && ux != 0x3ff0_0000_0000_0000
+    {
+        return match uy {
+            0x4000_0000_0000_0000 => x * x,
+            0x3fe0_0000_0000_0000 => x.sqrt(),
+            0x3ff0_0000_0000_0000 => x,
+            0xbff0_0000_0000_0000 => 1.0 / x,
+            _ => pow_cr_pos_normal::<F>(x, ux, y),
+        };
+    }
+    if let Some(r) = pow_js_special(x, y) {
+        return r;
+    }
+    pow_cr_with::<F>(x, y)
+}
+
+multiversion! {
+    /// `x ** y` (Number::exponentiate): the exact or correctly rounded result (module doc).
+    pub fn pow_js(x: f64, y: f64) -> f64 = pow_js_with;
+}
+
+/// `y` is an odd integer. Every double of magnitude 2^53 or more is even. Pure bit ops (no
+/// `f64::fract` / `trunc` libm call).
+#[inline(always)]
+fn is_odd_integer(y: f64) -> bool {
+    let u = y.to_bits() & 0x7fff_ffff_ffff_ffff;
+    let e = (u >> 52) as i64 - 0x3ff;
+    if !(0..53).contains(&e) {
+        return false;
+    }
+    let m = (u & 0x000f_ffff_ffff_ffff) | (1u64 << 52);
+    let shift = (52 - e) as u32;
+    (m & ((1u64 << shift) - 1)) == 0 && ((m >> shift) & 1) == 1
+}
+
+/// H36 steps 1-6: NaN, ±0, ±∞, `y` in {2, 0.5, 1, -1}, negative `x` with non-integer `y`,
+/// and `x` = ±1.
+#[cold]
+fn pow_js_special(x: f64, y: f64) -> Option<f64> {
     // H36 steps 1-4 (JS, where JS differs from C99 Annex F).
     if y.is_nan() {
-        return f64::NAN;
+        return Some(f64::NAN);
     }
     if y == 0.0 {
-        return 1.0;
+        return Some(1.0);
     }
     if x.is_nan() {
-        return f64::NAN;
+        return Some(f64::NAN);
     }
     if y.is_infinite() && x.abs() == 1.0 {
-        return f64::NAN;
+        return Some(f64::NAN);
     }
     // H36 step 5. Each result is correctly rounded: one IEEE operation on exact inputs.
     if y == 2.0 {
-        return x * x;
+        return Some(x * x);
     }
     if y == 0.5 {
         // `x + 0.0` turns -0 into +0 (pow(-0, 0.5) = +0); sqrt(-∞) would be NaN.
-        return if x == f64::NEG_INFINITY {
+        return Some(if x == f64::NEG_INFINITY {
             f64::INFINITY
         } else {
             (x + 0.0).sqrt()
-        };
+        });
     }
     if y == 1.0 {
-        return x;
+        return Some(x);
     }
     if y == -1.0 {
-        return 1.0 / x;
+        return Some(1.0 / x);
     }
-    // H36 step 6: the special values, the exact integer path, then the correctly rounded core.
-    if let Some(r) = special(x, y) {
-        return r;
-    }
-    if let Some(r) = pow_exact(x, y) {
-        return r;
-    }
-    pow_cr(x, y)
-}
-
-/// `y` is an odd integer. Every double of magnitude 2^53 or more is even.
-fn is_odd_integer(y: f64) -> bool {
-    let a = y.abs();
-    a < 9_007_199_254_740_992.0 && a.fract() == 0.0 && (a as u64) & 1 == 1
-}
-
-/// ECMA-262 Number::exponentiate steps 4-12 (C99 Annex F F.10.4.4 gives the same values once
-/// H36 steps 1-4 have run), plus `x` = ±1 with a finite `y`. Called with `y` not NaN, not ±0,
-/// `x` not NaN, and not (`y` ±∞ with |x| = 1).
-fn special(x: f64, y: f64) -> Option<f64> {
-    let odd = is_odd_integer(y);
+    // H36 step 6: ECMA-262 Number::exponentiate steps 4-12, plus x = ±1 with finite y.
     if x.is_infinite() {
+        let odd = is_odd_integer(y);
         return Some(match (x > 0.0, y > 0.0) {
             (true, true) => f64::INFINITY,
             (true, false) => 0.0,
@@ -124,7 +152,7 @@ fn special(x: f64, y: f64) -> Option<f64> {
         });
     }
     if x == 0.0 {
-        let neg = x.is_sign_negative() && odd;
+        let neg = x.is_sign_negative() && is_odd_integer(y);
         return Some(match (y > 0.0, neg) {
             (true, false) => 0.0,
             (true, true) => -0.0,
@@ -141,7 +169,7 @@ fn special(x: f64, y: f64) -> Option<f64> {
         });
     }
     // x and y are finite and nonzero.
-    if x < 0.0 && y.fract() != 0.0 {
+    if x < 0.0 && !is_int(y) {
         return Some(f64::NAN);
     }
     if x == 1.0 {
@@ -149,7 +177,7 @@ fn special(x: f64, y: f64) -> Option<f64> {
     }
     if x == -1.0 {
         // y is an integer here (the line above returned otherwise).
-        return Some(if odd { -1.0 } else { 1.0 });
+        return Some(if is_odd_integer(y) { -1.0 } else { 1.0 });
     }
     None
 }
@@ -158,8 +186,8 @@ fn special(x: f64, y: f64) -> Option<f64> {
 /// and zero exponents, exponent 1, and integer bases with small non-negative integer exponents
 /// whose result is an integer of at most 2^53. `None` for everything else (H36: no libm `pow`).
 ///
-/// Moved unchanged from ep9_vm `numconv::pow_exact` (M0 week 4). [`pow_js`] runs it before the
-/// correctly rounded core.
+/// From ep9_vm `numconv::pow_exact` (M0 week 4); kept in tests as the M0 reference oracle.
+#[cfg(test)]
 fn pow_exact(base: f64, exp: f64) -> Option<f64> {
     if exp.is_nan() {
         return Some(f64::NAN);
@@ -173,7 +201,7 @@ fn pow_exact(base: f64, exp: f64) -> Option<f64> {
     if exp == 1.0 {
         return Some(base);
     }
-    if base == 0.0 && exp > 0.0 && exp.fract() == 0.0 {
+    if base == 0.0 && exp > 0.0 && exp.is_finite() && is_int(exp) {
         let odd = crate::fmod(exp, 2.0) == 1.0;
         return Some(if base.is_sign_negative() && odd {
             -0.0
@@ -181,17 +209,19 @@ fn pow_exact(base: f64, exp: f64) -> Option<f64> {
             0.0
         });
     }
-    if base.fract() != 0.0 || !(0.0..=64.0).contains(&exp) || exp.fract() != 0.0 {
+    // (Both are integers if they come back from an integer type: no call of `trunc`.)
+    if !(0.0..=64.0).contains(&exp) || f64::from(exp as u32) != exp {
         return None;
     }
-    if base.abs() > 9_007_199_254_740_992.0 {
+    let b = base as i64;
+    if base.abs() > 9_007_199_254_740_992.0 || b as f64 != base {
         return None;
     }
-    let b = base as i128;
-    let mut r: i128 = 1;
+    let mut r: i64 = 1;
     for _ in 0..exp as u32 {
+        // (past an i64 is past 2^53)
         r = r.checked_mul(b)?;
-        if r.unsigned_abs() > 1u128 << 53 {
+        if r.unsigned_abs() > 1 << 53 {
             return None;
         }
     }
@@ -268,7 +298,7 @@ fn d_mul<F: FmaOps>(ah: f64, al: f64, bh: f64, bl: f64) -> (f64, f64) {
 /// `i*2^-8 <= x[i] < (i+1)*2^-8`, such that r*y - 1 is exact for every y in the interval;
 /// |r*y - 1| < 0.0040283203125 (C `_INVERSE`, pow.h).
 #[rustfmt::skip]
-static INVERSE: [f64; 182] = [
+const INVERSE: [f64; 182] = [
     hf("0x1.69p+0"), hf("0x1.67p+0"), hf("0x1.65p+0"), hf("0x1.63p+0"), hf("0x1.61p+0"), hf("0x1.5fp+0"), hf("0x1.5ep+0"),
     hf("0x1.5cp+0"), hf("0x1.5ap+0"), hf("0x1.58p+0"), hf("0x1.56p+0"), hf("0x1.54p+0"), hf("0x1.53p+0"), hf("0x1.51p+0"),
     hf("0x1.4fp+0"), hf("0x1.4ep+0"), hf("0x1.4cp+0"), hf("0x1.4ap+0"), hf("0x1.48p+0"), hf("0x1.47p+0"), hf("0x1.45p+0"),
@@ -299,7 +329,7 @@ static INVERSE: [f64; 182] = [
 
 /// `LOG_INV[i - 181] = (h, l)` approximates `-log(INVERSE[i - 181])` (C `_LOG_INV`, pow.h).
 #[rustfmt::skip]
-static LOG_INV: [[f64; 2]; 182] = [
+const LOG_INV: [[f64; 2]; 182] = [
     [hf("-0x1.5ff3070a79p-2"), hf("-0x1.e9e439f105039p-45")],
     [hf("-0x1.5a42ab0f4dp-2"), hf("0x1.e63af2df7ba69p-50")],
     [hf("-0x1.548a2c3addp-2"), hf("-0x1.3167e63081cf7p-45")],
@@ -483,6 +513,18 @@ static LOG_INV: [[f64; 2]; 182] = [
     [hf("0x1.602d08af09p-2"), hf("0x1.ebe9176df3f65p-46")],
     [hf("0x1.630030b3abp-2"), hf("-0x1.db623e731aep-45")],
 ];
+
+/// Combined `[INVERSE[k], LOG_INV[k][0], LOG_INV[k][1]]` so `log_1` loads all three from one
+/// cache line.
+static LOG_TAB: [[f64; 3]; 182] = {
+    let mut t = [[0.0; 3]; 182];
+    let mut i = 0;
+    while i < 182 {
+        t[i] = [INVERSE[i], LOG_INV[i][0], LOG_INV[i][1]];
+        i += 1;
+    }
+    t
+};
 
 /// `T1[i] = (h, l)` approximates 2^(i/2^6) (C `T1`, pow.h).
 #[rustfmt::skip]
@@ -668,6 +710,45 @@ fn p_1<F: FmaOps>(z: f64) -> (f64, f64) {
     (-0.5 * wh, F::fma(u, z, -0.5 * wl))
 }
 
+/// Shared body of `log_1` for normalized `(m, e, tu)` with `2^52 <= m < 2^53` and
+/// `tu = (m & ((1 << 52) - 1)) | (0x3ff << 52)`.
+#[inline(always)]
+fn log_1_parts<F: FmaOps>(m: u64, mut e: i64, tu: u64) -> (f64, f64, usize) {
+    let t0 = f64::from_bits(tu);
+    // If m >= sqrt(2) * 2^52, divide t by 2 so that 1/sqrt(2) < t < sqrt(2).
+    let (t, idx) = if m >= 0x16a09e667f3bcd {
+        e += 1;
+        (t0 * 0.5, (m >> 45) as usize - 181)
+    } else {
+        (t0, (m >> 44) as usize - 181)
+    };
+    let big_e = e as f64;
+    let [r, l1, l2] = LOG_TAB[idx];
+    let z = F::fma(r, t, -1.0);
+    const LOG2_H: f64 = hf("0x1.62e42fefa38p-1");
+    const LOG2_L: f64 = hf("0x1.ef35793c7673p-45");
+    let th = F::fma(big_e, LOG2_H, l1);
+    let tl = F::fma(big_e, LOG2_L, l2);
+    let (h, l) = fast_sum(th, z, tl);
+    let (ph, pl) = p_1::<F>(z);
+    let (h, l) = fast_sum(h, ph, l + pl);
+    if e == 0 && l.abs() > h.abs() * hf("0x1p-24") {
+        let (h, l) = fast_two_sum(h, l);
+        return (h, l, 1);
+    }
+    (h, l, 0)
+}
+
+/// `log_1` for a positive finite normal `x` (`ux = x.to_bits()`, no subnormal branch).
+#[inline(always)]
+fn log_1_normal<F: FmaOps>(ux: u64) -> (f64, f64, usize) {
+    let frac = ux & 0x000f_ffff_ffff_ffff;
+    let tu = frac | (0x3ff << 52);
+    let m = frac | (1u64 << 52);
+    let e = (ux >> 52) as i64 - 0x3ff;
+    log_1_parts::<F>(m, e, tu)
+}
+
 /// log(x) for x > 0 (not 1, finite) as h + l, and 1 when 1/sqrt(2) < x < sqrt(2) with a
 /// cancellation (the larger error bound applies) (C `log_1`).
 #[inline(always)]
@@ -687,32 +768,7 @@ fn log_1<F: FmaOps>(x: f64) -> (f64, f64, usize) {
         m <<= k;
         tu = m | (0x3ff << 52);
     }
-    // Now x = 2^e * t = 2^(e-52) * m with 1 <= t < 2 and 2^52 <= m < 2^53.
-    let mut t = f64::from_bits(tu);
-    // If m > sqrt(2), divide it by 2 so that 1/sqrt(2) < t < sqrt(2).
-    let c = usize::from(m >= 0x16a09e667f3bcd);
-    const CY: [f64; 2] = [1.0, 0.5];
-    const CM: [u32; 2] = [44, 45];
-    e += c as i64;
-    let big_e = e as f64;
-    let i = (m >> CM[c]) as usize; // i/2^8 <= t < (i+1)/2^8
-    t *= CY[c];
-    let r = INVERSE[i - 181];
-    let l1 = LOG_INV[i - 181][0];
-    let l2 = LOG_INV[i - 181][1];
-    let z = F::fma(r, t, -1.0);
-    const LOG2_H: f64 = hf("0x1.62e42fefa38p-1");
-    const LOG2_L: f64 = hf("0x1.ef35793c7673p-45");
-    let th = F::fma(big_e, LOG2_H, l1);
-    let tl = F::fma(big_e, LOG2_L, l2);
-    let (h, l) = fast_sum(th, z, tl);
-    let (ph, pl) = p_1::<F>(z);
-    let (h, l) = fast_sum(h, ph, l + pl);
-    if e == 0 && l.abs() > h.abs() * hf("0x1p-24") {
-        let (h, l) = fast_two_sum(h, l);
-        return (h, l, 1);
-    }
-    (h, l, 0)
+    log_1_parts::<F>(m, e, tu)
 }
 
 /// exp(rh + rl) times s (±1) as eh + el, relative error below 2^-63.78597, for
@@ -754,6 +810,23 @@ fn exp_1<F: FmaOps>(rh: f64, rl: f64, s: f64) -> (f64, f64) {
     // 1 < m < 2047 here (the range tests above).
     let d = f64::from_bits((m as u64) << 52) * s;
     (eh * d, el * d)
+}
+
+/// Phase 1 fast path for positive finite normal `x != 1.0` (`ux = x.to_bits()`) and finite
+/// normal `y` with `ey in 0x36..0x7f5` (already checked by `pow_js_with`, not in `{2, 0.5, 1, -1}`).
+#[inline(always)]
+fn pow_cr_pos_normal<F: FmaOps>(x: f64, ux: u64, y: f64) -> f64 {
+    let (lh, ll, cancel) = log_1_normal::<F>(ux);
+    let (rh, rl) = s_mul::<F>(y, lh, ll);
+    let (res_h, res_l) = exp_1::<F>(rh, rl, 1.0);
+    const ERR: [f64; 2] = [hf("0x1.27p-64"), hf("0x1.57p-58")];
+    let err = ERR[cancel];
+    let res_min = res_h + F::fma(err, -res_h, res_l);
+    let res_max = res_h + F::fma(err, res_h, res_l);
+    if res_min == res_max {
+        return res_max;
+    }
+    pow_accurate(x, x, y, 1.0)
 }
 
 /// The correctly rounded x^y for finite nonzero x and y (C `cr_pow` after its special
@@ -806,11 +879,6 @@ fn pow_cr_with<F: FmaOps>(x: f64, y: f64) -> f64 {
         return x.sqrt();
     }
     pow_accurate(x0, x, y, s)
-}
-
-multiversion! {
-    /// The correctly rounded x^y for finite nonzero x and y (module doc, order 8).
-    fn pow_cr(x: f64, y: f64) -> f64 = pow_cr_with;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3460,6 +3528,37 @@ mod tests {
         assert_eq!(pow_exact(2.0, 54.0), None);
         assert_eq!(pow_exact(2.0, 0.5), None);
         assert_eq!(pow_exact(1.5, 2.0), None);
+    }
+
+    /// Each whole base up to 1,000 and some at the edge, with each exponent: the exact power if it is at most
+    /// 2^53 (counted in 128 bits here), else nothing.
+    #[test]
+    fn pow_exact_is_the_whole_power() {
+        let edge = [
+            1 << 26,
+            (1 << 26) + 1,
+            94_906_265,
+            94_906_266,
+            1 << 53,
+            (1 << 53) - 1,
+            1 << 40,
+        ];
+        for b in (0..=1000_i64).chain(edge) {
+            for base in [b, -b] {
+                for e in 2..=66_u32 {
+                    let mut power = Some(1_i128);
+                    for _ in 0..e {
+                        power = power
+                            .map(|p| p * i128::from(base))
+                            .filter(|p| p.unsigned_abs() <= 1 << 53);
+                    }
+                    let want = power.filter(|_| e <= 64 || b == 0).map(|p| p as f64);
+                    assert_eq!(pow_exact(base as f64, f64::from(e)), want, "{base} ** {e}");
+                }
+            }
+        }
+        assert_eq!(pow_exact(9_007_199_254_740_994.0, 2.0), None);
+        assert_eq!(pow_exact(3.0, -1.0), None);
     }
 
     /// The M0 `numconv::exponentiate` (pow_exact plus the infinite-exponent rules), kept as the

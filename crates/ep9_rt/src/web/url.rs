@@ -1,72 +1,31 @@
-//! Map M4 W7: the globals `URL` (research 38 phase U4, route URL-U4-RT) and `URLSearchParams`
-//! (piece P4a USP), embedded JS on host functions over the URL parser `ep9_url` (the port of
-//! ada-url v4.1.1), and the WHATWG part of `node:url` (phase U4b, route URL-U4B-NODEURL).
-//!
-//! `lib/url.js` is a port of node v24.22.1's `lib/internal/url.js`: the URL class (its state is
-//! in JS: the href and 9 numbers; the getters slice the href), the URLSearchParams part (with
-//! the `lib/internal/querystring.js` and `lib/querystring.js` helpers it uses) and the
-//! functions of `node:url` (`domainToASCII`, `domainToUnicode`, `fileURLToPath`,
-//! `pathToFileURL`, `urlToHttpOptions`; MIT: `THIRD-PARTY-LICENSE`). The host functions here are
-//! a port of the `Parse`, `CanParse`, `Update`, `PathToFileURL`, `DomainToASCII`,
-//! `DomainToUnicode` and `GetOrigin` steps of node's `src/node_url.cc` (MIT); they run no JS and
-//! throw nothing for a bad URL: the JS throws node's error (research 38 section 8.1). 3 more
-//! entries are builtins of `node/`: `n.inspect` (`util.inspect`: the custom inspect methods call
-//! it, as node's call their own `inspect`, not one that a caller passes), `n.resolvePosix` and
-//! `n.resolveWin32` (`path.posix.resolve`, `path.win32.resolve`: node's pathToFileURL resolves
-//! the path first); `n.platform` is node's `process.platform`. The file runs once, at the
-//! bootstrap; its record stays in `K.mods["ep9:url"]`:
-//!
-//! | Key | What |
-//! |---|---|
-//! | `URL` | the class (the global) |
-//! | `URLSearchParams` | the class (the global) |
-//! | `isURL(v)` | the brand check of a URL (node's `isURLInstance`; structuredClone refuses a URL) |
-//! | `isURLSearchParams(v)` | the brand check of a URLSearchParams (structuredClone refuses it) |
-//! | `domainToASCII`, `domainToUnicode`, `fileURLToPath`, `pathToFileURL`, `urlToHttpOptions` | the functions of `node:url` ([`make_node_url`] copies them) |
-//! | `getURLOrigin(s)` | node's internal `getURLOrigin` (its one caller is `node:http2`, not built yet) |
-//! | `URLPattern` | the class (the global; phase U6c: `url_pattern.rs` adds it after this file ran) |
-//! | `isURLPattern(v)` | the brand check of a URLPattern (phase U6c, `url_pattern.rs`; structuredClone refuses it) |
-//!
-//! The hooks of node's static blocks (the list and the URL context of a URLSearchParams, the
-//! "modified" mark of a URL) and the 3 private symbols of the URL constructor are not in the
-//! record: user code can reach `K` (debt KEEP-SYM). The functions of the record read no state
-//! of an instance (they use the public getters).
+//! The globals `URL` and `URLSearchParams` and the module `node:url`, over the URL parser `ep9_url` (a
+//! port of ada-url v4.1.1). The classes are host functions, a port of node v24.22.1's
+//! `lib/internal/url.js` and of the steps of its `src/node_url.cc` (MIT: `THIRD-PARTY-LICENSE`). No JS
+//! file runs for them.
 //!
 //! ```text
-//!  lib/url.js  new URL(input, base) ─► n.parse(input, base, out) ─► href | undefined
-//!              URL.canParse is a host function itself (n.canParseMethod makes it) ─► bool
-//!              url.x = v ─► n.update(href, action, v, out) ─► href | false
-//!                      (actions: 0 protocol, 1 host, 2 hostname, 3 port, 4 username,
-//!                       5 password, 6 pathname, 7 search, 8 hash, 9 href)
-//!              pathToFileURL(p, opts) ─► n.resolvePosix(p) | n.resolveWin32(p) ─► new URL(
-//!                  resolved, unc host, a path symbol) ─► n.pathToFileURL(resolved, windows,
-//!                  host, out) ─► href | undefined (the path does not parse) | false (the
-//!                  UNC host does not parse)
-//!              domainToASCII(d) ─► n.domainToASCII(d) ─► string ("" on failure)
-//!              domainToUnicode(d) ─► n.domainToUnicode(d) ─► string ("" on failure)
-//!              getURLOrigin(s) ─► n.getOrigin(s) ─► string | undefined
-//!              the getters ─► n.slice(href, from, to); a URLSearchParams ─► n.parseParams(s),
-//!                      n.serializeParams(list), its methods and more (url_params.rs)
-//!              x[util.inspect.custom](depth, opts) ─► n.inspect(obj, opts) (util.inspect)
-//!  out: the array of 9 numbers that lib/url.js keeps in its closure (node's urlComponents, a
-//!       Uint32Array there; a plain array was the fastest of 3 forms, lib/url.js):
-//!       protocol_end, username_end, host_start, host_end, port, pathname_start,
-//!       search_start, hash_start, scheme_type (ada's numbers; 4294967295 = omitted)
-//!  require("node:url") ─► make_node_url ─► { URL, URLPattern, URLSearchParams,
-//!       domainToASCII, domainToUnicode, pathToFileURL, fileURLToPath, urlToHttpOptions }
-//!       (node's order)
+//!  install (the bootstrap) ─► url/record.rs: the private names and the model objects = the closure data
+//!       ─► Cx::new_host_class(url_class), (params_class) ─► globalThis.URL, .URLSearchParams
+//!       ─► K.mods["ep9:url"] = { URL, URLSearchParams, isURLSearchParams, getURLOrigin, URLPattern }
+//!  url/class.rs            URL: the state is the href and 9 numbers in private fields; a getter gives a
+//!                          part of the href
+//!     new URL(input, base) ─► parse ─► the 12 fields | None (the caller throws node's error)
+//!     url.x = v            ─► update(href, action, v) ─► the fields | None: the href is parsed again,
+//!                             then the setter of ep9_url runs
+//!  url_params/             URLSearchParams and its iterators
+//!  url/node_url.rs         the functions of node:url
+//!  require("node:url") ─► make_node_url (the older half: node/url_legacy.rs) ─► node's 14 exports, in its order
 //!
-//!  string in (research 38 section 5.1):  flatten (a GC point, before the view) ─► view
+//!  string in:   flatten (a GC point, before the view) ─► view
 //!     Latin-1 and ASCII ─► ep9_url gets the view (0 copies)
-//!     Latin-1 with a byte >= 0x80, or UTF-16 ─► UTF-8 in a reused scratch buffer (a lone
-//!     surrogate becomes U+FFFD, as node's Utf8Value)
-//!  string out: the href equals the ASCII input ─► the input string itself (0 allocations, as
-//!     node; for most such inputs ep9_url gives only the offsets and makes no Url); else a new
-//!     string from the href (ASCII)
+//!     Latin-1 with a byte >= 0x80, or UTF-16 ─► UTF-8 in a reused scratch buffer (a lone surrogate
+//!     becomes U+FFFD, as node's Utf8Value)
+//!  string out:  the href equals the ASCII input ─► the input string itself (0 allocations, as node; for
+//!     most such inputs ep9_url gives only the offsets and makes no Url); else a new string
 //! ```
 //!
-//! Rust keeps no JS value between calls (H40 rule 4). It keeps bytes: the scratch buffers, and the
-//! last base with its parsed form ([`with_base`]). Each call parses its href again (node's flow).
+//! Rust keeps no JS value between calls (H40 rule 4). It keeps bytes: the scratch buffers, and the last
+//! base with its parsed form ([`with_base`]).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -75,23 +34,26 @@
     clippy::unreachable
 )]
 
+pub(super) mod class;
+mod node_url;
+pub(super) mod record;
+
 use std::cell::RefCell;
 
 use ep9_url::{Parsed, SchemeType, Url, UrlComponents};
-use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, JsStr, JsString, Local, PropertyDescriptor};
+use ep9_vm::{
+    Args, Cx, FlatStr, HostTable, IntrinsicId, JsKey, JsObject, JsResult, JsStr, JsString, Local,
+    PropertyDescriptor,
+};
 
-use super::url_params;
-use crate::keep;
-use crate::node::{object_of, path_resolve, process::platform, run_lib};
+use self::record::{Field, Params, ParamsField, URL_FIELDS};
+use super::class_data::Data;
+use super::class_errors::{INVALID_URL, binding_error};
+use super::{slots, url_params};
+use crate::keep::{self, Own};
 
-/// The key of the record of `lib/url.js` in `K.mods` (not a module id).
+/// The key of the record of this file in `K.mods` (not a module id).
 pub(crate) const RECORD: &str = "ep9:url";
-
-/// The globals of the record (node's: data properties, writable, not enumerable, configurable).
-const GLOBALS: [&str; 2] = ["URL", "URLSearchParams"];
-
-/// The number of values in the holder `out` (node's `kURLComponentsLength`).
-const COMPONENTS: usize = 9;
 
 /// A scratch buffer above this many bytes is dropped after its call (a huge URL does not keep
 /// its memory for the life of the thread).
@@ -100,34 +62,13 @@ const SCRATCH_KEEP: usize = 64 * 1024;
 /// A base above this many bytes is not kept for the next parse.
 const BASE_KEEP: usize = 1024;
 
-/// The host functions of `lib/url.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 18] = [
-    ("parse", 3, host_parse),
-    ("canParseMethod", 1, host_can_parse_method),
-    ("update", 4, host_update),
-    ("pathToFileURL", 4, host_path_to_file_url),
-    ("domainToASCII", 1, host_domain_to_ascii),
-    ("domainToUnicode", 1, host_domain_to_unicode),
-    ("getOrigin", 1, host_get_origin),
-    ("parseParams", 3, url_params::host_parse_params),
-    ("serializeParams", 1, url_params::host_serialize_params),
-    ("listOf", 5, url_params::host_list_of),
-    ("copyList", 3, url_params::host_copy_list),
-    ("paramsMethods", 1, url_params::host_params_methods),
-    ("plainParams", 5, url_params::host_plain_params),
-    ("slice", 3, url_params::host_slice),
-    ("toUSVString", 1, url_params::host_to_usv_string),
-    ("inspect", 2, crate::node::util_inspect),
-    ("resolvePosix", 0, path_resolve::<false>),
-    ("resolveWin32", 0, path_resolve::<true>),
-];
-
-/// The exports of `node:url` (research 38 phase U4b), in the order of node's `module.exports`
-/// (`lib/url.js` of node v24.22.1), each the record entry of the same name (`URLPattern`, phase
-/// U6c: `url_pattern.rs` adds it to the record). node's other exports are not here: the legacy
-/// part `Url`, `parse`, `resolve`, `resolveObject`, `format` (route NODE-URL) and
-/// `fileURLToPathBuffer` (it gives a `Buffer`, which `ep9_rt` does not have yet).
+/// The exports of `node:url`, in the order of node's `module.exports` (`lib/url.js` of node v24.22.1).
 pub(crate) const NODE_URL: &[&str] = &[
+    "Url",
+    "parse",
+    "resolve",
+    "resolveObject",
+    "format",
     "URL",
     "URLPattern",
     "URLSearchParams",
@@ -135,69 +76,111 @@ pub(crate) const NODE_URL: &[&str] = &[
     "domainToUnicode",
     "pathToFileURL",
     "fileURLToPath",
+    "fileURLToPathBuffer",
     "urlToHttpOptions",
 ];
 
-/// The host object `n` of `lib/url.js`: [`TABLE`] and `n.platform` (node's `process.platform`,
-/// which node's `fileURLToPath` reads).
-pub(super) fn host_object<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-) -> JsResult<Local<'s, JsObject>> {
-    let n = object_of(cx, &TABLE, k.into())?;
-    let p = cx.new_string(platform())?;
-    cx.create_data_property_or_throw(n, "platform", p)?;
-    Ok(n)
+/// The functions of the record that other files call.
+fn record_members(t: &mut HostTable) {
+    t.file(class::FILE);
+    t.method("isURLSearchParams", 1, is_params).enumerable();
+    t.method("getURLOrigin", 1, node_url::get_url_origin)
+        .enumerable();
 }
 
-/// The text of `lib/url.js`.
-pub(super) static SOURCE: &str = include_str!("lib/url.js");
-
-/// Runs `lib/url.js` with its host functions, keeps its record and defines the globals `URL`
-/// and `URLSearchParams` (node's data properties: writable, not enumerable, configurable).
-pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    let n = host_object(cx, k)?;
-    let f = run_lib(cx, "node:internal/url", SOURCE)?;
-    let record = cx.call(f, Local::undefined(), &[n.into()])?;
-    keep::mods_set(cx, k, RECORD, record)?;
-    let Some(o) = record.as_object() else {
-        return Err(cx.throw_type_error("ep9_rt: lib/url.js gave no record"));
-    };
-    for name in GLOBALS {
-        let class = cx.get(o, name)?;
+/// Makes the classes, their record and their globals (node's data properties: writable, not
+/// enumerable, configurable). Gives the names of the brands of a URL and of a URLSearchParams.
+pub(super) fn install<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<[Local<'s, JsKey>; 2]> {
+    let data = record::new_record(cx)?;
+    let url = cx.new_host_class(class::url_class, data.value(), None)?;
+    let params = cx.new_host_class(url_params::params_class, data.value(), None)?;
+    let above = cx.intrinsic(IntrinsicId::IteratorPrototype);
+    let step_proto = cx.new_object_with_proto(above);
+    cx.define_host_members(step_proto, url_params::iterator_members, data.value())?;
+    record::fill(cx, data, [url.into(), params.into()], step_proto)?;
+    let out = cx.new_object_with_proto(Local::null());
+    for (name, class) in [("URL", url), ("URLSearchParams", params)] {
+        cx.create_data_property_or_throw(out, name, class)?;
         let g = cx.global();
-        cx.define_property_or_throw(g, name, PropertyDescriptor::data(class, true, false, true))?;
+        let own = PropertyDescriptor::data(class.into(), true, false, true);
+        cx.define_property_or_throw(g, name, own)?;
     }
+    cx.define_host_members(out, record_members, data.value())?;
+    keep::mods_set(cx, k, RECORD, out.into())?;
     // R39 ticket A-1: the bench global of the boundary steps (cargo feature url-bench only).
     #[cfg(feature = "url-bench")]
     bench::install(cx, k)?;
-    Ok(())
+    let (url, params) = (Field::Href.into(), ParamsField::List.into());
+    Ok([data.name(cx, url)?, data.name(cx, params)?])
 }
 
-/// Whether `v` is a URL, a URLSearchParams or a URLPattern of this runtime (the brand checks of
-/// the record): node marks the first 2 as not cloneable (`markTransferMode(this, false,
-/// false)`), and its URLPattern is a C++ BaseObject with no clone step, so structuredClone
-/// refuses them. The record is read from `K` (user code can write it): a broken entry is a
-/// `TypeError`.
+/// Whether `v` is a URLSearchParams of this runtime (a body of a Request).
+fn is_params<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = Data::of(cx, &args)?;
+    let found = Params::of(cx, data, args.get(0), ParamsField::List);
+    Ok(Local::boolean(found.is_some()))
+}
+
+/// The private names that a URL, a URLSearchParams and a URLPattern have.
+pub(crate) type Brands<'s> = [Local<'s, JsKey>; 3];
+
+/// Puts the [`Brands`] into the private record of the realm (the bootstrap). The entries `URL` and
+/// `URLPattern` of the record in `K` are no place for them: a program can write and delete these, and the
+/// clone asks for the names also for an object that has nothing to do with a URL.
+pub(super) fn keep_brands<'s>(cx: &mut Cx<'s>, brands: Brands<'s>) -> JsResult<()> {
+    let list = cx.new_record(&brands.map(|name| name.value()));
+    keep::set_own(cx, Own::UrlBrands, list)
+}
+
+/// Whether `v` is a URL, a URLSearchParams or a URLPattern of this runtime: node marks the first 2 as
+/// not cloneable (`markTransferMode(this, false, false)`), and its URLPattern is a C++ BaseObject with
+/// no clone step, so structuredClone refuses them. `kept`: the names, read once for all objects of a
+/// clone.
 pub(crate) fn is_uncloneable<'s>(
     cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
+    kept: &mut Option<Brands<'s>>,
     v: Local<'s, JsObject>,
 ) -> JsResult<bool> {
-    let Some(record) = keep::mods_get(cx, k, RECORD)?.and_then(|r| r.as_object()) else {
-        return Err(broken_record(cx));
+    let brands = match *kept {
+        Some(brands) => brands,
+        None => {
+            // (each function that clones is one of the main realm, also when code of a context calls it)
+            let list = keep::own(cx, Own::UrlBrands)?;
+            let [url, params, pattern] = slots::<3>(cx, list, 0)?.map(|name| cx.as_key(name));
+            let (Some(url), Some(params), Some(pattern)) = (url, params, pattern) else {
+                return Err(broken_record(cx));
+            };
+            *kept.insert([url, params, pattern])
+        }
     };
-    for check in ["isURL", "isURLSearchParams", "isURLPattern"] {
-        let f = cx.get(record, check)?;
-        if !cx.is_callable(f) {
-            return Err(broken_record(cx));
-        }
-        let r = cx.call(f, Local::undefined(), &[v.into()])?;
-        if cx.to_boolean(r) {
-            return Ok(true);
-        }
+    Ok(brands.iter().any(|&name| cx.private_get(v, name).is_some()))
+}
+
+/// The record `K.mods["ep9:url"]`.
+fn record_object<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
+    match keep::mods_get(cx, k, RECORD)?.and_then(|r| r.as_object()) {
+        Some(record) => Ok(record),
+        None => Err(broken_record(cx)),
     }
-    Ok(false)
+}
+
+/// The record of the classes (`url/record.rs`): the closure data of the class `URL` of `record`.
+fn class_data<'s>(cx: &mut Cx<'s>, record: Local<'s, JsObject>) -> JsResult<Data<'s>> {
+    let url = cx.get(record, "URL")?;
+    if let Some(data) = Data::from(cx.closure_data(url))
+        && data.is_of(cx, record::Item::Url as u64, url)
+    {
+        return Ok(data);
+    }
+    Err(broken_record(cx))
 }
 
 /// The `TypeError` of a broken `K.mods["ep9:url"]` (`web/fetch/mod.rs` uses it too).
@@ -205,25 +188,35 @@ pub(super) fn broken_record(cx: &mut Cx<'_>) -> ep9_vm::Throw {
     cx.throw_type_error("ep9_rt: the keep table entry ep9:url is broken")
 }
 
-/// The body of `node:url` (its first load; `node/mod.rs` keeps it in `K.mods["node:url"]`): a
-/// new object with the [`NODE_URL`] entries of the record of `lib/url.js`, as data properties
-/// (node's `module.exports` is an object literal). So `require("url").URL` is the class of the
-/// global `URL` even when user code has written the global. The record is read from `K` (user
-/// code can write it): a broken entry is a `TypeError`.
+/// The body of `node:url` (its first load; `node/mod.rs` keeps it in `K.mods["node:url"]`): a new object
+/// with the [`NODE_URL`] entries as data properties (node's `module.exports` is an object literal): the
+/// older functions of `node/url_legacy.rs`, the functions of `url/node_url.rs`, and the classes of the record.
+/// So `require("url").URL` is the class of the global `URL` even when user code has written the global.
 pub(crate) fn make_node_url<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
 ) -> JsResult<Local<'s, JsObject>> {
-    let Some(record) = keep::mods_get(cx, k, RECORD)?.and_then(|r| r.as_object()) else {
-        return Err(broken_record(cx));
-    };
+    let record = record_object(cx, k)?;
+    let data = class_data(cx, record)?;
+    let made = cx.new_object_with_proto(Local::null());
+    cx.define_host_members(made, node_url::members, data.value())?;
+    node_url::fill(cx, data)?;
+    let older = crate::node::older_url(cx, k, made)?;
     let o = cx.new_object();
     for &name in NODE_URL {
-        let v = cx.get(record, name)?;
+        let v = match older.iter().find(|(key, _)| *key == name) {
+            Some((_, v)) => *v,
+            None if name.starts_with("URL") => cx.get(record, name)?,
+            None => cx.get(made, name)?,
+        };
         if !cx.is_callable(v) {
             return Err(broken_record(cx));
         }
         cx.create_data_property_or_throw(o, name, v)?;
+        if name == "fileURLToPath" {
+            // (node:fs calls this one, also after a program wrote another function there)
+            keep::set_own(cx, Own::FileUrlToPath, v)?;
+        }
     }
     Ok(o)
 }
@@ -284,68 +277,58 @@ pub(super) fn with_scratch<R>(f: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>) -> R) -
     })
 }
 
-/// The string argument `i`, or a `TypeError` (lib/url.js passes strings only; so does
-/// lib/fetch.js to `web/fetch/request.rs`).
-pub(super) fn string_arg<'s>(
+/// The flat forms of `a` and `b`. Both flattens are GC points: they come before the views of the bytes.
+#[inline(always)]
+fn flat_both<'s>(
     cx: &mut Cx<'s>,
-    args: &Args<'s>,
-    i: usize,
-    what: &str,
-) -> JsResult<Local<'s, JsString>> {
-    match args.get(i).as_string() {
-        Some(s) => Ok(s),
-        None => Err(cx.throw_type_error(&format!("ep9_rt: n.{what} needs a string"))),
-    }
-}
-
-/// The optional string argument `i`: a string, or `None` for any other value (node's binding
-/// reads a base only when it is a string).
-fn opt_string_arg<'s>(args: &Args<'s>, i: usize) -> Option<Local<'s, JsString>> {
-    args.get(i).as_string()
-}
-
-/// Writes the 8 offsets and the scheme type of a URL to the holder `out` (node's
-/// `UpdateComponents`), in one `Cx::set_index_numbers` call.
-fn write_components<'s>(
-    cx: &mut Cx<'s>,
-    out: Local<'s>,
-    c: &UrlComponents,
-    scheme_type: SchemeType,
-) -> JsResult<()> {
-    let Some(out) = out.as_object() else {
-        return Err(cx.throw_type_error("ep9_rt: the URL holder is not an object"));
+    a: Local<'s, JsString>,
+    b: Option<Local<'s, JsString>>,
+) -> JsResult<(Local<'s, FlatStr>, Option<Local<'s, FlatStr>>)> {
+    let a = cx.flatten(a)?;
+    let b = match b {
+        Some(b) => Some(cx.flatten(b)?),
+        None => None,
     };
-    // One call for the 9 numbers (H40 hook HH-10, form B-1): the set_index loop of node's
-    // UpdateComponents, with the dense-store fast path that lib/url.js's urlComponents takes.
-    let values: [f64; COMPONENTS] = [
-        f64::from(c.protocol_end),
-        f64::from(c.username_end),
-        f64::from(c.host_start),
-        f64::from(c.host_end),
-        f64::from(c.port),
-        f64::from(c.pathname_start),
-        f64::from(c.search_start),
-        f64::from(c.hash_start),
-        f64::from(scheme_type as u32),
-    ];
-    cx.set_index_numbers(out, 0, &values)
+    Ok((a, b))
 }
 
-/// The href of `url` as a JS string: `input` itself when `reuse` (the href is the input's
-/// ASCII bytes), else a new string.
-fn href_string<'s>(
+/// Runs `f` with the UTF-8 bytes of `text`.
+fn with_text<'s, R>(
     cx: &mut Cx<'s>,
-    url: &Url,
-    input: Local<'s, JsString>,
-    reuse: bool,
-) -> JsResult<Local<'s>> {
-    if reuse {
-        return Ok(input.into());
-    }
-    Ok(cx.new_string(url.href())?.into())
+    text: Local<'s, JsString>,
+    f: impl FnOnce(&[u8]) -> R,
+) -> JsResult<R> {
+    let flat = cx.flatten(text)?;
+    Ok(with_scratch(
+        |buf, _| f(utf8_of(cx.json_units(flat), buf).0),
+    ))
 }
 
-// ---- the host functions (node's src/node_url.cc) ------------------------------------------
+/// The values of the fields of a URL ([`Field`]).
+type Fields<'s> = [Local<'s>; URL_FIELDS];
+
+/// The fields of a new URL with the href `href`.
+#[inline(always)]
+fn fields_of<'s>(href: Local<'s>, c: &UrlComponents, scheme_type: SchemeType) -> Fields<'s> {
+    // An omitted part has the largest number of ada: -1.
+    let n = |n: u32| Local::int32(n.cast_signed());
+    [
+        href,
+        Local::undefined(),
+        Local::boolean(false),
+        n(c.protocol_end),
+        n(c.username_end),
+        n(c.host_start),
+        n(c.host_end),
+        n(c.port),
+        n(c.pathname_start),
+        n(c.search_start),
+        n(c.hash_start),
+        n(scheme_type as u32),
+    ]
+}
+
+// ---- node's src/node_url.cc -------------------------------------------------------------
 
 /// The last base that a parse read, with its URL: a program that resolves many paths uses one base.
 /// Bytes only, no JS value (H40 rule 4); the URL is a function of the text, so no caller can tell.
@@ -380,193 +363,149 @@ fn with_base<R>(text: &[u8], f: impl FnOnce(&Url) -> R) -> Option<R> {
     })
 }
 
-/// The steps of `n.parse`; `write` gets the offsets and the scheme type of the URL. (The bench form
-/// in `url/bench.rs` has another `write`.)
-fn parse_with<'s>(
+/// The fields of the URL `url`. `same`: the string whose text is the href, if there is one.
+#[inline(always)]
+fn fields_in<'s>(
     cx: &mut Cx<'s>,
-    args: &Args<'s>,
-    what: &str,
-    write: impl FnOnce(&mut Cx<'s>, &UrlComponents, SchemeType) -> JsResult<()>,
-) -> JsResult<Local<'s>> {
-    let input = string_arg(cx, args, 0, what)?;
-    // Both flattens (GC points) come before the views.
-    let flat_input = cx.flatten(input)?;
-    let flat_base = match opt_string_arg(args, 1) {
-        Some(b) => Some(cx.flatten(b)?),
-        None => None,
+    url: &Url,
+    same: Option<Local<'s, JsString>>,
+) -> JsResult<Fields<'s>> {
+    let href = match same {
+        Some(text) => text,
+        None => cx.new_string(url.href())?,
     };
-    with_scratch(|a, b| {
-        let (bytes, ascii) = utf8_of(cx.json_units(flat_input), a);
+    Ok(fields_of(href.into(), url.components(), url.scheme_type()))
+}
+
+/// node's `BindingData::Parse`: the base is parsed first, then the input against it. `None`: one of the
+/// two does not parse. (A [`Url`] has its text in itself, about 180 bytes: no step here moves it.)
+#[inline(always)]
+fn parse<'s>(
+    cx: &mut Cx<'s>,
+    input: Local<'s, JsString>,
+    base: Option<Local<'s, JsString>>,
+) -> JsResult<Option<Fields<'s>>> {
+    let (flat, flat_base) = flat_both(cx, input, base)?;
+    with_scratch(|first, second| {
+        let (bytes, ascii) = utf8_of(cx.json_units(flat), first);
         let parsed = match flat_base {
-            Some(fb) => {
-                let (text, _) = utf8_of(cx.json_units(fb), b);
+            Some(base) => {
+                let (text, _) = utf8_of(cx.json_units(base), second);
                 with_base(text, |base| ep9_url::parse_or_same(bytes, Some(base)))
             }
             None => Some(ep9_url::parse_or_same(bytes, None)),
         };
-        match parsed {
+        match &parsed {
             Some(Ok(Parsed::Same {
                 components,
                 scheme_type,
-            })) => write(cx, &components, scheme_type)?,
+            })) => Ok(Some(fields_of(input.into(), components, *scheme_type))),
             Some(Ok(Parsed::Url(url))) => {
-                // The view of the input ends here.
-                let same = ascii && url.as_bytes() == bytes;
-                write(cx, url.components(), url.scheme_type())?;
-                return href_string(cx, &url, input, same);
+                // (the view of the input ends here)
+                let same = (ascii && url.as_bytes() == bytes).then_some(input);
+                fields_in(cx, url, same).map(Some)
             }
-            Some(Err(_)) | None => return Ok(Local::undefined()),
+            Some(Err(_)) | None => Ok(None),
         }
-        Ok(input.into())
     })
 }
 
-/// `n.parse(input, base, out)`: node's `BindingData::Parse` with no exception: the base (a
-/// string, else none) is parsed first, then the input against it. On success the 9 numbers go
-/// to `out` and the href comes back (the input string itself when the href equals its ASCII
-/// text); on a failure of either parse, undefined (the caller throws `ERR_INVALID_URL`).
-fn host_parse<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    parse_with(cx, &args, "parse", |cx, components, scheme_type| {
-        write_components(cx, args.get(2), components, scheme_type)
-    })
-}
-
-/// `n.canParseMethod(missing)`: the function `URL.canParse` (no constructor, no `prototype`).
-/// `missing` throws node's ERR_MISSING_ARGS.
-fn host_can_parse_method<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let missing = args.get(0);
-    if !cx.is_callable(missing) {
-        return Err(cx.throw_type_error("ep9_rt: n.canParseMethod needs a function"));
-    }
-    Ok(cx
-        .new_builtin_closure(can_parse, "canParse", 1, missing)
-        .into())
-}
-
-/// `URL.canParse(url, base)`: ToString of the URL, then of a base that is not undefined, then node's
-/// `BindingData::CanParse` (`ep9_url::can_parse`).
+/// node's `BindingData::CanParse`.
 fn can_parse<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if args.is_empty() {
-        let missing = cx.closure_data(args.callee());
-        return cx.call(missing, Local::undefined(), &[]);
-    }
-    let input = match args.get(0).as_string() {
-        Some(s) => s,
-        None => cx.to_string(args.get(0))?,
-    };
-    let base = match args.get(1) {
-        b if b.is_undefined() => None,
-        b => Some(match b.as_string() {
-            Some(s) => s,
-            None => cx.to_string(b)?,
-        }),
-    };
-    let flat_input = cx.flatten(input)?;
-    let flat_base = match base {
-        Some(b) => Some(cx.flatten(b)?),
-        None => None,
-    };
-    let ok = with_scratch(|a, b| {
-        let (input_bytes, _) = utf8_of(cx.json_units(flat_input), a);
-        match flat_base {
-            Some(fb) => {
-                let (base_bytes, _) = utf8_of(cx.json_units(fb), b);
-                ep9_url::can_parse(input_bytes, Some(base_bytes))
-            }
-            None => ep9_url::can_parse(input_bytes, None),
-        }
-    });
-    Ok(Local::boolean(ok))
+    input: Local<'s, JsString>,
+    base: Option<Local<'s, JsString>>,
+) -> JsResult<bool> {
+    let (flat, flat_base) = flat_both(cx, input, base)?;
+    Ok(with_scratch(|first, second| {
+        let base = flat_base.map(|base| utf8_of(cx.json_units(base), second).0);
+        ep9_url::can_parse(utf8_of(cx.json_units(flat), first).0, base)
+    }))
 }
 
-/// The update actions of node's `url_update_action` (`lib/internal/url.js` `updateActions`).
-const PROTOCOL: u32 = 0;
-const HOST: u32 = 1;
-const HOSTNAME: u32 = 2;
-const PORT: u32 = 3;
-const USERNAME: u32 = 4;
-const PASSWORD: u32 = 5;
-const PATHNAME: u32 = 6;
-const SEARCH: u32 = 7;
-const HASH: u32 = 8;
-const HREF: u32 = 9;
+/// A setter of a URL (node's `url_update_action`).
+#[derive(Clone, Copy)]
+enum Action {
+    Protocol,
+    Host,
+    Hostname,
+    Port,
+    Username,
+    Password,
+    Pathname,
+    Search,
+    Hash,
+    Href,
+}
 
-/// Applies the setter of `action` to `url` with `value`: whether it took the value (node's
-/// `result`; `set_search` and `set_hash` always do). `None` for an unknown action.
-fn apply(url: &mut Url, action: u32, value: &[u8]) -> Option<bool> {
-    Some(match action {
-        PROTOCOL => url.set_protocol(value),
-        HOST => url.set_host(value),
-        HOSTNAME => url.set_hostname(value),
-        PORT => url.set_port(value),
-        USERNAME => url.set_username(value),
-        PASSWORD => url.set_password(value),
-        PATHNAME => url.set_pathname(value),
-        SEARCH => {
+/// Applies the setter of `action` to `url` with `value`: whether it took the value.
+fn apply(url: &mut Url, action: Action, value: &[u8]) -> bool {
+    match action {
+        Action::Protocol => url.set_protocol(value),
+        Action::Host => url.set_host(value),
+        Action::Hostname => url.set_hostname(value),
+        Action::Port => url.set_port(value),
+        Action::Username => url.set_username(value),
+        Action::Password => url.set_password(value),
+        Action::Pathname => url.set_pathname(value),
+        Action::Search => {
             url.set_search(value);
             true
         }
-        HASH => {
+        Action::Hash => {
             url.set_hash(value);
             true
         }
-        HREF => url.set_href(value),
-        _ => return None,
+        Action::Href => url.set_href(value),
+    }
+}
+
+/// node's `BindingData::Update`: the href is parsed again (it can fail: an IDNA label can serialize to a
+/// form that the parser refuses), then the setter of `action` runs with `value`. `None` when the href
+/// does not parse or the setter refuses the value.
+fn update<'s>(
+    cx: &mut Cx<'s>,
+    href: Local<'s, JsString>,
+    action: Action,
+    value: Local<'s, JsString>,
+) -> JsResult<Option<Fields<'s>>> {
+    let (flat, flat_value) = (cx.flatten(href)?, cx.flatten(value)?);
+    with_scratch(|first, second| {
+        let (bytes, ascii) = utf8_of(cx.json_units(flat), first);
+        let mut parsed = ep9_url::parse(bytes, None);
+        let Ok(url) = &mut parsed else {
+            return Ok(None);
+        };
+        let (value, _) = utf8_of(cx.json_units(flat_value), second);
+        if !apply(url, action, value) {
+            return Ok(None);
+        }
+        let same = (ascii && url.as_bytes() == bytes).then_some(href);
+        fields_in(cx, url, same).map(Some)
     })
 }
 
-/// `n.update(href, action, value, out)`: node's `BindingData::Update`: the href is parsed
-/// again (it can fail: an IDNA label can serialize to a form the parser refuses), then the
-/// setter of `action` runs with `value`. On success the 9 numbers go to `out` and the new href
-/// comes back (the `href` string itself when nothing changed); `false` when the href does not
-/// parse or the setter refuses the value.
-fn host_update<'s>(
+/// node's `ThrowInvalidURL`: `input` and `base` come from their UTF-8 form, so a lone surrogate is U+FFFD
+/// in them.
+#[cold]
+fn invalid_url<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let href = string_arg(cx, &args, 0, "update")?;
-    let action = match args.get(1).as_number() {
-        Some(a) if (0.0..=f64::from(HREF)).contains(&a) && a.fract() == 0.0 => a as u32,
-        _ => return Err(cx.throw_type_error("ep9_rt: n.update has no such action")),
-    };
-    let value = string_arg(cx, &args, 2, "update")?;
-    let flat_href = cx.flatten(href)?;
-    let flat_value = cx.flatten(value)?;
-    let updated = with_scratch(|a, b| {
-        let (href_bytes, ascii) = utf8_of(cx.json_units(flat_href), a);
-        let mut url = ep9_url::parse(href_bytes, None).ok()?;
-        let (value_bytes, _) = utf8_of(cx.json_units(flat_value), b);
-        if !apply(&mut url, action, value_bytes)? {
-            return None;
+    input: Local<'s, JsString>,
+    base: Option<Local<'s, JsString>>,
+) -> ep9_vm::Throw {
+    let mut fields = [("input", Local::undefined()), ("base", Local::undefined())];
+    let mut count = 0;
+    for ((_, slot), text) in fields.iter_mut().zip([Some(input), base]) {
+        let Some(text) = text else { break };
+        match super::fetch::well_formed(cx, text) {
+            Ok(text) => *slot = text.into(),
+            Err(t) => return t,
         }
-        let reuse = ascii && url.as_bytes() == href_bytes;
-        Some((url, reuse))
-    });
-    let Some((url, reuse)) = updated else {
-        return Ok(Local::boolean(false));
-    };
-    write_components(cx, args.get(3), url.components(), url.scheme_type())?;
-    href_string(cx, &url, href, reuse)
+        count += 1;
+    }
+    let fields = fields.get(..count).unwrap_or_default();
+    binding_error(cx, "Invalid URL", INVALID_URL, fields)
 }
-
-// ---- the node:url host functions (phase U4b) ----------------------------------------------
 
 /// The last ASCII byte that node's `EncodePathChars` looks up (`LARGEST_ASCII_CHAR_CODE_TO_ENCODE`
 /// of `src/node_url.cc`): a byte after it goes to the URL as it is.
@@ -660,42 +599,6 @@ fn path_to_file_url(input: &[u8], windows: bool, hostname: Option<&[u8]>) -> Fil
     FileUrl::Url(url)
 }
 
-/// `n.pathToFileURL(input, windows, hostname, out)`: node's `BindingData::PathToFileURL` (the
-/// constructor's path forms; `input` is the resolved path, `hostname` the UNC host, a string,
-/// else none). On success the 9 numbers go to `out` and the href comes back; `undefined` when
-/// the encoded path does not parse and `false` when the host does not (the caller throws node's
-/// `ERR_INVALID_URL`, with the host as `base` only for the second). node checks that the path
-/// is not empty (it cannot be: the caller resolves it); here an empty path is the URL
-/// `file:///`.
-fn host_path_to_file_url<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let input = string_arg(cx, &args, 0, "pathToFileURL")?;
-    let windows = cx.to_boolean(args.get(1));
-    let hostname = opt_string_arg(&args, 2);
-    let flat_input = cx.flatten(input)?;
-    let flat_host = match hostname {
-        Some(h) => Some(cx.flatten(h)?),
-        None => None,
-    };
-    let made = with_scratch(|a, b| {
-        let (path, _) = utf8_of(cx.json_units(flat_input), a);
-        let host = flat_host.map(|h| utf8_of(cx.json_units(h), b).0);
-        path_to_file_url(path, windows, host)
-    });
-    match made {
-        FileUrl::Url(url) => {
-            write_components(cx, args.get(3), url.components(), url.scheme_type())?;
-            Ok(cx.new_string(url.href())?.into())
-        }
-        FileUrl::BadPath => Ok(Local::undefined()),
-        FileUrl::BadHost => Ok(Local::boolean(false)),
-    }
-}
-
 /// node's `DomainToASCII` and `DomainToUnicode`: `""` for an empty domain; else the hostname
 /// setter on the URL `ws://x` (a special scheme: node's comment says the setter needs one),
 /// `""` when it refuses the domain, else the hostname (with `unicode`, through
@@ -717,62 +620,11 @@ fn domain_to(domain: &[u8], unicode: bool) -> String {
     }
 }
 
-/// `n.domainToASCII(domain)` and `n.domainToUnicode(domain)`: [`domain_to`] on the string
-/// argument (the caller converts it, as node's `${domain}`).
-fn domain_host<'s>(cx: &mut Cx<'s>, args: &Args<'s>, unicode: bool) -> JsResult<Local<'s>> {
-    let what = if unicode {
-        "domainToUnicode"
-    } else {
-        "domainToASCII"
-    };
-    let domain = string_arg(cx, args, 0, what)?;
-    let flat = cx.flatten(domain)?;
-    let text = with_scratch(|a, _| {
-        let (bytes, _) = utf8_of(cx.json_units(flat), a);
-        domain_to(bytes, unicode)
-    });
-    Ok(cx.new_string(&text)?.into())
-}
-
-/// `n.domainToASCII(domain)`: node's `BindingData::DomainToASCII` ([`domain_to`]).
-fn host_domain_to_ascii<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    domain_host(cx, &args, false)
-}
-
-/// `n.domainToUnicode(domain)`: node's `BindingData::DomainToUnicode` ([`domain_to`]).
-fn host_domain_to_unicode<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    domain_host(cx, &args, true)
-}
-
-/// `n.getOrigin(input)`: node's `BindingData::GetOrigin` with no exception: the origin of the
-/// URL `input` (no base; `Url::origin`), or `undefined` when it does not parse (the caller
-/// throws node's `ERR_INVALID_URL`).
-fn host_get_origin<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let input = string_arg(cx, &args, 0, "getOrigin")?;
-    let flat = cx.flatten(input)?;
-    let origin = with_scratch(|a, _| {
-        let (bytes, _) = utf8_of(cx.json_units(flat), a);
+/// The origin of the URL `input` (node's `BindingData::GetOrigin`); `None` when it does not parse.
+fn origin_of<'s>(cx: &mut Cx<'s>, input: Local<'s, JsString>) -> JsResult<Option<String>> {
+    with_text(cx, input, |bytes| {
         ep9_url::parse(bytes, None).ok().map(|u| u.origin())
-    });
-    match origin {
-        Some(o) => Ok(cx.new_string(&o)?.into()),
-        None => Ok(Local::undefined()),
-    }
+    })
 }
 
 /// R39 ticket A-1 (BOUNDARY-SPLIT): the host functions of the boundary steps (cargo feature

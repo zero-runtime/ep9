@@ -5,9 +5,9 @@
 
 use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
-    LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
-    ValueBits, VmLayout,
+    Arch, CallFrameFacts, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts,
+    HeapFacts, IcFacts, LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts,
+    TestControls, ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -34,6 +34,8 @@ pub fn layout() -> VmLayout {
         cx_out_acc: l::CX_OUT_ACC as u32,
         cx_unit_data: l::CX_UNIT_DATA as u32,
         cx_table: l::CX_TABLE as u32,
+        cx_rt_inline: l::CX_RT_INLINE as u32,
+        cx_far_exit: 0,
         cx_tier_ops: l::CX_TIER_OPS as u32,
         fp_function_info: l::FP_FUNCTION_INFO as i32,
         fp_callee: l::FP_CALLEE as i32,
@@ -63,9 +65,11 @@ pub fn layout() -> VmLayout {
             construct: rt(l::RT_CONSTRUCT),
             unwind_frame: rt(l::RT_UNWIND_FRAME),
             call_push: rt(l::RT_CALL_PUSH),
-            call_frame: rt(l::RT_CALL_FRAME),
             access_push: rt(l::RT_ACCESS_PUSH),
             construct_frame: rt(l::RT_CONSTRUCT_FRAME),
+            call_site: rt(l::RT_CALL_SITE),
+            resume_site: rt(l::RT_RESUME_SITE),
+            access_frame: rt(l::RT_ACCESS_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -152,6 +156,7 @@ pub fn layout() -> VmLayout {
             string: l::SMI_STRING_LENGTH as u32,
             string_length: l::STRING_CELL_LENGTH,
             kind_last: l::KIND_STRING_LAST,
+            bigint_length: l::BIGINT_CELL_LENGTH,
         },
         store: StoreFacts {
             int32: l::SMI_FIELD_INT32_IN_OBJECT as u32,
@@ -162,8 +167,10 @@ pub fn layout() -> VmLayout {
         },
         access: ep9_baseline::AccessFacts {
             pushed: l::ACCESS_PUSHED,
+            entered: l::ACCESS_ENTERED,
             slots: l::ACCESS_SLOTS as u32,
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
+            offset_slot: (l::FP_BYTECODE_OFFSET / 8) as i32,
         },
         construct: ep9_baseline::ConstructFacts {
             slot: l::CONSTRUCT_FRAME_SLOT,
@@ -172,16 +179,26 @@ pub fn layout() -> VmLayout {
         },
         call_frame: CallFrameFacts {
             callee: l::CALL_FRAME_CALLEE,
-            receiver: l::CALL_FRAME_RECEIVER,
             argc: l::CALL_FRAME_ARGC,
             registers: l::CALL_FRAME_REGISTERS,
-            receiver_bias: l::CALL_FRAME_RECEIVER_BIAS,
             t0: l::CALL_FRAME_T0,
+        },
+        call_site: CallSiteFacts {
+            argc_shift: l::CALL_SITE_ARGC_SHIFT,
+            low_bits: l::CALL_SITE_LOW_BITS,
         },
         generator: GeneratorFacts {
             kind: l::KIND_GENERATOR,
             state_off: l::GEN_STATE,
             executing: Value::int32(l::GEN_STATE_EXECUTING).to_bits(),
+            mode_off: l::GEN_MODE,
+            async_function: Value::int32(l::GEN_MODE_ASYNC_FUNCTION).to_bits(),
+            function_off: l::GEN_FUNCTION,
+            context_off: l::GEN_CONTEXT,
+            regs_off: l::GEN_REGS,
+            resume_mode_off: l::GEN_RESUME_MODE,
+            async_off: l::GEN_ASYNC,
+            regs_data: l::ELEMENTS_DATA,
         },
         module: ModuleFacts {
             kind: l::KIND_MODULE,
@@ -192,6 +209,7 @@ pub fn layout() -> VmLayout {
             own_sites: OWN_SITES,
             kind_poly: l::KIND_POLY_IC,
             missing: l::IC_HANDLER_MISSING as u32,
+            dictionary_holder: l::IC_HANDLER_PROTO_DICT_LOAD as u32,
             add: l::IC_HANDLER_ADD as u32,
             slots_capacity: l::SLOTS_CAPACITY,
             slots_data: l::SLOTS_DATA,
@@ -349,6 +367,10 @@ pub const T1_UNBLOCK: &str = include_str!("../../../ep9_cli/tests/e2e/scope/t1-c
 /// The programs of the shared routines (`templates/shared.rs`), of the e2e corpus and of
 /// `t1_shared.rs` of `ep9_cli`: ToInt32, shifts by a register and products with a constant.
 pub const BIT_OPERANDS: &str = include_str!("../../../ep9_cli/tests/e2e/arith/bit-operands.js");
+/// `/` and `%` on int32 operands at their edges.
+pub const INT32_DIVIDE: &str = include_str!("../../../ep9_cli/tests/e2e/arith/int32-divide.js");
+/// ToBoolean of each kind of value.
+pub const TRUTH_VALUES: &str = include_str!("../../../ep9_cli/tests/e2e/conv/truth-values.js");
 /// Equality tests with every kind of operand.
 pub const OPERAND_KINDS: &str =
     include_str!("../../../ep9_cli/tests/e2e/equality/operand-kinds.js");

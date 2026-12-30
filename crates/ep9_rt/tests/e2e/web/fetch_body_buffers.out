@@ -1,0 +1,35 @@
+shared, 4 zeros, text "\u0000\u0000\u0000\u0000"
+shared, 4 zeros, bytes [0,0,0,0]
+shared, 4 zeros, clone "\u0000\u0000\u0000\u0000"
+growable, grown, text "ABCDEFGH\u0000\u0000\u0000\u0000"
+growable, grown, bytes [65,66,67,68,69,70,71,72,0,0,0,0]
+growable, grown, clone "ABCDEFGH\u0000\u0000\u0000\u0000"
+tracks the length, shrunk, text "ABC"
+tracks the length, shrunk, bytes [65,66,67]
+tracks the length, shrunk, clone "ABC"
+tracks the length from 2, shrunk, text "C"
+tracks the length from 2, shrunk, bytes [67]
+tracks the length from 2, shrunk, clone "C"
+tracks the length from 4, out of bounds, text ""
+tracks the length from 4, out of bounds, bytes []
+tracks the length from 4, out of bounds, clone ""
+fixed length, in bounds, text "BC"
+fixed length, in bounds, bytes [66,67]
+fixed length, in bounds, clone "BC"
+fixed length, out of bounds, text ""
+fixed length, out of bounds, bytes []
+fixed length, out of bounds, clone ""
+to 0, text ""
+to 0, bytes []
+to 0, clone ""
+detached, text ""
+detached, bytes []
+detached, clone ""
+a subclass, text "AB"
+a subclass, bytes [65,66]
+a subclass, clone "AB"
+a Buffer, text "AB"
+a Buffer, bytes [65,66]
+a Buffer, clone "AB"
+shrunk later "ABCDEFGH"
+changed later "ABCDEFGH"

@@ -177,14 +177,12 @@ fn group_size() -> usize {
 }
 
 /// The cases whose script also installs every other lazy group ("Intl" and the TypedArray
-/// group): `Object.keys` and `Object.freeze` of globalThis ask `[[GetOwnProperty]]` of every
-/// key. Their count starts from the base plus [`other_group_cells`]: since the TA sync of
-/// m8-p2 (INTL W2 and TA-4) those cells (218 + 318) are more than half of the Temporal group
-/// (718), so the rounding of [`installs`] alone counts one install too many.
-const EVERY_GROUP_CASES: [&str; 2] = [
-    "a define with a value first",
-    "Object.freeze(globalThis) first",
-];
+/// group): `Object.freeze` of globalThis asks `[[GetOwnProperty]]` of every key (`Object.keys`
+/// takes the keys and their attributes with no install). Its count starts from the base plus
+/// [`other_group_cells`]: since the TA sync of m8-p2 (INTL W2 and TA-4) those cells (218 + 318)
+/// are more than half of the Temporal group (718), so the rounding of [`installs`] alone counts
+/// one install too many.
+const EVERY_GROUP_CASES: [&str; 1] = ["Object.freeze(globalThis) first"];
 
 /// The cells that the lazy groups other than Temporal add (one read of a key of each).
 fn other_group_cells(base: usize) -> usize {

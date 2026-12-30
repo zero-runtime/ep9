@@ -93,6 +93,10 @@ pub fn native_of<T>(p: *const T) -> u64 {
     native(p.expose_provenance())
 }
 
+/// The bit that is set in each native word and in no address: 1 xor makes a word of an address and
+/// an address of a word. For the assembly that reads and writes frame slots (`t1_call.rs`).
+pub(crate) const NATIVE_BIT: u64 = DOUBLE_ENCODE_OFFSET;
+
 /// Decodes a native word to an address.
 #[inline(always)]
 pub fn native_addr(bits: u64) -> usize {
@@ -124,12 +128,46 @@ pub const TRUE: u64 = Value::TRUE.to_bits();
 pub const FALSE: u64 = Value::FALSE.to_bits();
 pub const HOLE: u64 = Value::EMPTY.to_bits();
 
-/// The VM register stack of one isolate: zeroed on allocation, with `GUARD` slots past `end()`
+/// The memory of a [`VmStack`]: zeroed pages managed by [`ep9_mem::Pages`]. Fresh OS pages
+/// read as zero without writing 8 MiB; on Linux the first 256 KiB are advised `MADV_NOHUGEPAGE`
+/// so `transparent_hugepage=always` does not back a lightly-used stack with a 2 MiB huge page.
+/// When an isolate drops, only the pages actually touched are zeroed and the clean mapping stays
+/// warm in `ep9_mem`'s cache for the next isolate (released on `trim`, `trim_unused`, `Source::Host`,
+/// or `keep_bytes` limits; disabled in debug builds, Miri, and `ep9_mem/check`).
+struct Memory(Option<ep9_mem::Pages>);
+
+impl Memory {
+    /// At least `slots` slots. The end of the process if the system has no room, as for any other
+    /// memory of the runtime.
+    fn new(slots: usize) -> Memory {
+        let layout = std::alloc::Layout::array::<u64>(slots).expect("VM stack size");
+        // Most programs use a few pages of the 8 MiB. A Linux system that gives huge pages to every
+        // program would give 2 MiB at the first push. A program with a deep stack still gets them for
+        // the rest.
+        match ep9_mem::Pages::new(layout.size(), layout.align(), 256 << 10) {
+            Some(pages) => Memory(Some(pages)),
+            None => std::alloc::handle_alloc_error(layout),
+        }
+    }
+
+    fn base(&self) -> *mut u64 {
+        self.0
+            .as_ref()
+            .expect("VM stack memory is live")
+            .as_ptr()
+            .as_ptr()
+            .cast::<u64>()
+    }
+}
+
+/// The VM register stack of one isolate: zeroed on allocation, with `PAST_END` slots past `end()`
 /// that no frame owns (call.rs). The GC scans only `[base, max(top, scratch_top))`: every slot
 /// there is written at frame push or before the scratch top moves past it, before it is read.
 pub struct VmStack {
     base: *mut u64,
     slots: usize,
+    /// Owns `[base, base + slots)`.
+    memory: Memory,
     /// The topmost frame at the last runtime entry, host call or entry from Rust; null when no
     /// frame is live. The GC root source reads it. Interpreter code writes it before every GC
     /// point (`Runtime::enter`).
@@ -138,33 +176,53 @@ pub struct VmStack {
     /// none. Raised only past slots that already hold valid Values; cleared by
     /// [`VmStack::clear_scratch`].
     scratch_top: Cell<*mut u64>,
+    /// True once [`VmStack::base`] has been handed out (JS execution or test writes).
+    touched: Cell<bool>,
+    /// True once [`VmStack::end`] has been handed out directly (tests may write near `end()`
+    /// without filling lower pages, so recycling zeroes the entire mapping).
+    full_dirty: Cell<bool>,
 }
 
 impl VmStack {
-    /// Allocates `slots` + `GUARD` words of zeroed memory (the OS commits pages on first touch).
+    /// Allocates `slots` + `PAST_END` words of zeroed memory (the OS commits pages on first touch).
     pub fn new(slots: usize) -> VmStack {
         assert!(slots >= 64, "VM stack too small");
-        let layout = std::alloc::Layout::array::<u64>(slots + Self::GUARD).expect("VM stack size");
-        // SAFETY: the layout has a non-zero size (slots >= 64).
-        let base = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<u64>();
-        if base.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
+        let slots = slots + Self::PAST_END;
+        let memory = Memory::new(slots);
         VmStack {
-            base,
-            slots: slots + Self::GUARD,
+            base: memory.base(),
+            slots,
+            memory,
             fp: Cell::new(ptr::null_mut()),
             scratch_top: Cell::new(ptr::null_mut()),
+            touched: Cell::new(false),
+            full_dirty: Cell::new(false),
         }
     }
 
     pub fn base(&self) -> *mut u64 {
+        self.touched.set(true);
         self.base
     }
 
-    /// One past the last slot a frame may use (`new`'s `slots`); the `GUARD` slots lie past it.
+    /// Stack limit pointer for bounds comparisons (`Cx::stack_limit`), without marking the stack
+    /// dirty: an isolate that never runs JS leaves `touched == false` and recycles with 0 zeroing.
+    pub(crate) fn limit(&self) -> *mut u64 {
+        self.base.wrapping_add(self.slots - Self::PAST_END)
+    }
+
+    /// One past the last slot a frame may use (`new`'s `slots`); the `PAST_END` slots lie past it.
+    /// Direct test accesses mark `full_dirty` so recycling zeroes the entire mapping.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn end(&self) -> *mut u64 {
-        self.base.wrapping_add(self.slots - Self::GUARD)
+        self.full_dirty.set(true);
+        self.limit()
+    }
+
+    /// The addresses of all its slots, with the `PAST_END` ones.
+    pub fn addresses(&self) -> core::ops::Range<usize> {
+        let base = self.base.expose_provenance();
+        base..base + self.slots * size_of::<u64>()
     }
 
     pub fn fp(&self) -> *mut u64 {
@@ -184,7 +242,7 @@ impl VmStack {
     /// `top` must hold a valid Value. Callers: the builtin ABI's argument builder (H20) and
     /// the Rust-to-JS entry, which restores the caller's value on return.
     pub fn set_scratch_top(&self, top: *mut u64) {
-        debug_assert!(top.addr() >= self.base.addr() && top.addr() <= self.end().addr());
+        debug_assert!(top.addr() >= self.base.addr() && top.addr() <= self.limit().addr());
         self.scratch_top.set(top);
     }
 
@@ -197,15 +255,45 @@ impl VmStack {
 
 impl Drop for VmStack {
     fn drop(&mut self) {
-        let layout = std::alloc::Layout::array::<u64>(self.slots).expect("VM stack size");
-        // SAFETY: `base` came from `alloc_zeroed` with this layout and is freed once.
-        unsafe { std::alloc::dealloc(self.base.cast(), layout) };
+        let Some(pages) = self.memory.0.take() else {
+            return;
+        };
+        if self.full_dirty.get() {
+            let len = pages.len();
+            // SAFETY: `clear_and_recycle(len)` zeroes every byte of `pages`.
+            unsafe { pages.clear_and_recycle(len) };
+        } else if self.touched.get() {
+            // SAFETY: Every valid VM stack word (Value, native word, int32) is non-zero
+            // (`ep9_value` zero niche) and frame/T1/scratch writes advance contiguously from
+            // `base` without skipping an entire OS page (>= 4 KiB > `PAST_END * 8`). Direct
+            // `end()` accesses take the `full_dirty` branch above.
+            unsafe { pages.zero_nonzero_prefix_and_recycle() };
+        } else {
+            // SAFETY: Neither `base()` nor `end()` was called, so no byte of `pages` was written
+            // since `Pages::new` returned zeroed memory.
+            unsafe { pages.recycle_clean(0) };
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stack reads as zero, also where the one before it, of the same size, was full.
+    #[test]
+    fn a_new_stack_is_zero() {
+        for _ in 0..4 {
+            let stack = VmStack::new(5000);
+            assert_eq!(stack.addresses().len(), 8 * (5000 + VmStack::PAST_END));
+            assert_eq!(stack.end().addr(), stack.addresses().start + 8 * 5000);
+            for i in 0..5000 + VmStack::PAST_END {
+                // SAFETY: a slot of the stack, which this test owns.
+                let old = unsafe { stack.base().add(i).replace(!0) };
+                assert_eq!(old, 0, "slot {i}");
+            }
+        }
+    }
 
     #[test]
     fn native_words_are_valid_non_cell_values() {
@@ -245,5 +333,52 @@ mod tests {
         assert!(s.scratch_top().is_null());
         // SAFETY: slot 3 is inside the 128-slot stack; the memory is zeroed.
         assert_eq!(unsafe { *s.base().add(3) }, 0);
+    }
+
+    /// The first 256 KiB of a VM stack carry `MADV_NOHUGEPAGE` (`nh` in `/proc/self/smaps`) on
+    /// Linux so `transparent_hugepage=always` does not back a lightly-used stack with a 2 MiB page,
+    /// while the remainder stays eligible for huge pages. Holds on both fresh and recycled stacks.
+    #[cfg(all(target_os = "linux", not(miri)))]
+    #[test]
+    fn first_pages_have_no_hugepage_advice() {
+        if !ep9_platform::has_huge_pages() || ep9_mem::limits().source != ep9_mem::Source::Own {
+            return;
+        }
+        let vm_flags = |target: usize| -> Vec<String> {
+            let maps = std::fs::read_to_string("/proc/self/smaps").expect("/proc/self/smaps");
+            let mut inside = false;
+            for line in maps.lines() {
+                let first = line.split(' ').next().unwrap_or("");
+                if let Some((from, to)) = first.split_once('-')
+                    && let (Ok(from), Ok(to)) = (
+                        usize::from_str_radix(from, 16),
+                        usize::from_str_radix(to, 16),
+                    )
+                {
+                    inside = (from..to).contains(&target);
+                } else if inside && let Some(rest) = line.strip_prefix("VmFlags:") {
+                    return rest.split_whitespace().map(String::from).collect();
+                }
+            }
+            panic!("no mapping at {target:#x} in /proc/self/smaps");
+        };
+        for round in 0..2 {
+            let stack = VmStack::new(1 << 20);
+            let addr = stack.addresses().start;
+            // If `ep9_mem/check` is on, `Pages` uses host malloc (`reserved == 0` for the stack).
+            let head = vm_flags(addr);
+            let tail = vm_flags(addr + (256 << 10));
+            if ep9_mem::stats().reserved > 0 {
+                assert!(
+                    head.iter().any(|f| f == "nh"),
+                    "round {round}: expected `nh` on VM stack prefix at {addr:#x}, got {head:?}"
+                );
+                assert!(
+                    !tail.iter().any(|f| f == "nh"),
+                    "round {round}: unexpected `nh` past 256 KiB prefix at {:#x}, got {tail:?}",
+                    addr + (256 << 10)
+                );
+            }
+        }
     }
 }

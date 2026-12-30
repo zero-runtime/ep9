@@ -16,10 +16,15 @@
 //! BIGINT cell (`bigint.rs`; made eagerly, as the atoms), Oddball → its value. The other kinds
 //! keep their index as an int32 marker, and handlers read the `Constant` from the unit.
 
-use core::{cell::OnceCell, ptr::NonNull};
+use core::cell::{Cell, OnceCell};
+use core::ops::Range;
+use core::ptr::NonNull;
 
-use ep9_bytecode::{Constant, EvalContext, LineTable, Oddball, Scope, VerifiedUnit};
+use ep9_bytecode::{
+    Constant, EvalContext, Function, Latin1, LineTable, Oddball, Scope, UnitString, VerifiedUnit,
+};
 use ep9_heap::{RootStrength, Slot};
+use ep9_mem::{CollectKept, KBox, KVec, Kept, kvec};
 use ep9_value::Value;
 
 use crate::atoms;
@@ -50,6 +55,8 @@ pub(crate) struct EvalReceiver {
     pub in_method: bool,
     pub in_derived_ctor: bool,
     pub in_class_field_init: bool,
+    /// [`EvalContext::direct`], for the debugger (`debug/`): the code finds `this` by its name.
+    pub direct: bool,
 }
 
 impl EvalReceiver {
@@ -60,6 +67,7 @@ impl EvalReceiver {
             in_method: ctx.in_method,
             in_derived_ctor: ctx.in_derived_ctor,
             in_class_field_init: ctx.in_class_field_init,
+            direct: ctx.direct,
         }
     }
 }
@@ -100,9 +108,9 @@ pub(crate) struct LoadedUnit {
     pub code: u32,
     pub file: String,
     pub unit: VerifiedUnit,
-    pub infos: Box<[FunctionInfo]>,
+    pub infos: KBox<[FunctionInfo]>,
     /// One record per unit scope, in scope id order (stable, like `infos`): contexts point at them.
-    pub context_scopes: Box<[ContextScope]>,
+    pub context_scopes: KBox<[ContextScope]>,
     /// Per-function feedback (H16; `feedback.rs`).
     pub feedback: UnitFeedback,
     /// The receiver flags of direct eval code ([`EvalReceiver`]); set before the unit is pushed.
@@ -119,11 +127,25 @@ pub(crate) struct LoadedUnit {
     pub lone: OnceCell<std::rc::Rc<[LoneUnit]>>,
     /// The first `names` unit strings, then the constant pool of each function, in function id
     /// order: one strong root range.
-    slots: Box<[Slot]>,
+    slots: KBox<[Slot]>,
+    /// The root of the JS string whose bytes the source is, if the source is no copy (`eval_text.rs`).
+    pub text: OnceCell<Box<crate::eval_text::TextRoot>>,
     /// The unit strings with a slot: all, or the ones that the code of a fragment reads
     /// ([`names_read`]).
     names: usize,
     lines: OnceCell<LineTable>,
+    /// The characters at the start of line 1 that the host put there: the file does not have them
+    /// (HH-5, `Cx::run_script_in_wrapper`).
+    pub head: Cell<u32>,
+    /// For eval code and `Function()` code, with the stack API (`stack_frames.rs`): the function that
+    /// called eval and the bytecode offset of the call. A FunctionInfo lives as long as the isolate.
+    pub origin: Cell<Option<(*const FunctionInfo, u32)>>,
+    /// Where the name of a `sourceURL` comment of eval code stands in its text, once a stack trace needed it
+    /// (`stack_frames.rs`): the search reads the whole text.
+    pub source_url: OnceCell<Option<Range<usize>>>,
+    /// Whether the frames of this unit are in no stack trace; `None`: nobody asked the host yet
+    /// (`StackHooks::is_hidden`).
+    pub hidden: Cell<Option<bool>>,
     /// (A1 EVAL-LAZY) The record of a lazy eval unit or of a fragment of one (they have stubs
     /// with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
     pub lazy: OnceCell<Box<crate::lazy_eval::LazyRecord>>,
@@ -137,7 +159,7 @@ impl LoadedUnit {
     /// slots   string 0 .. string s-1 | constants of function 0 | of function 1 | ...
     ///                                  ^ FunctionInfo::consts    ^
     /// ```
-    pub fn load(rt: &Runtime, unit: VerifiedUnit, file: String, index: u32) -> Box<LoadedUnit> {
+    pub fn load(rt: &Runtime, unit: VerifiedUnit, file: String, index: u32) -> KBox<LoadedUnit> {
         let names = unit.strings.len();
         Self::load_names(rt, unit, file, index, names)
     }
@@ -149,7 +171,7 @@ impl LoadedUnit {
         unit: VerifiedUnit,
         file: String,
         index: u32,
-    ) -> Box<LoadedUnit> {
+    ) -> KBox<LoadedUnit> {
         let names = names_read(&unit);
         Self::load_names(rt, unit, file, index, names)
     }
@@ -160,29 +182,41 @@ impl LoadedUnit {
         file: String,
         index: u32,
         names: usize,
-    ) -> Box<LoadedUnit> {
+    ) -> KBox<LoadedUnit> {
+        // T3 of `eval_text.rs`.
+        debug_assert!(
+            crate::eval_text::is_of(rt, unit.source.as_ref()),
+            "a unit with the text of a string of another isolate"
+        );
         let constants: usize = unit.functions.iter().map(|f| f.constants.len()).sum();
         let feedback = UnitFeedback::new(rt, unit.functions.len());
-        let mut lu = Box::new(LoadedUnit {
+        let new = LoadedUnit {
             index,
             code: index,
             file,
             names,
             slots: (0..names + constants)
                 .map(|_| Slot::new(Value::UNDEFINED))
-                .collect(),
+                .collect_kept()
+                .into(),
             unit,
-            infos: Box::new([]),
-            context_scopes: Box::new([]),
+            infos: kvec().into(),
+            context_scopes: kvec().into(),
             feedback,
             eval_receiver: EvalReceiver::default(),
             eval_private: Box::new([]),
             eval_prologue: OnceCell::new(),
             script_or_module: None,
             lone: OnceCell::new(),
+            text: OnceCell::new(),
             lines: OnceCell::new(),
+            head: Cell::new(0),
+            origin: Cell::new(None),
+            source_url: OnceCell::new(),
+            hidden: Cell::new(None),
             lazy: OnceCell::new(),
-        });
+        };
+        let mut lu = Box::new_in(new, Kept);
         // SAFETY: the slice lives in a box that the LoadedUnit owns. LoadedUnit has no Drop and
         // nothing removes this range or replaces the box. The Runtime keeps every LoadedUnit
         // until it drops (`Runtime::units` only grows), and it declares `heap` before `units`,
@@ -238,7 +272,8 @@ impl LoadedUnit {
         // `object::context_scope` later makes a `&LoadedUnit` from it.
         let unit_ptr: *const LoadedUnit = &raw const *lu;
         let mut pool = names;
-        let infos: Box<[FunctionInfo]> = lu
+        let records = crate::tier::first_mark(rt);
+        let infos = lu
             .unit
             .functions
             .iter()
@@ -252,13 +287,13 @@ impl LoadedUnit {
                 };
                 let consts = &lu.slots[pool..pool + f.constants.len()];
                 pool += consts.len();
-                FunctionInfo::bytecode(f, i as u32, consts.as_ptr(), unit_ptr, name)
+                FunctionInfo::bytecode(f, i as u32, consts.as_ptr(), unit_ptr, name, records)
             })
-            .collect();
-        lu.infos = infos;
+            .collect_kept();
+        lu.infos = infos.into();
         // The scope table of a VerifiedUnit never changes (no DerefMut), and the box does not
         // move, so these pointers stay valid as long as the unit.
-        let scopes: Box<[ContextScope]> = lu
+        let scopes = lu
             .unit
             .scopes
             .iter()
@@ -266,8 +301,8 @@ impl LoadedUnit {
                 unit: unit_ptr,
                 scope,
             })
-            .collect();
-        lu.context_scopes = scopes;
+            .collect_kept();
+        lu.context_scopes = scopes.into();
         let entries = lu.infos.iter().map(|info| CodeEntry {
             kind: DispatchKind::Interp,
             start: info.code.addr(),
@@ -297,7 +332,55 @@ impl LoadedUnit {
             .lines
             .get_or_init(|| LineTable::new(src))
             .line_column(src, offset);
+        if lc.line == 1 {
+            // A position in the text of the host is the start of the file.
+            return Some((1, lc.column.saturating_sub(self.head.get()).max(1)));
+        }
         Some((lc.line, lc.column))
+    }
+
+    /// The bytes of this unit and of its tables, without its text ([`crate::Isolate::off_heap_bytes`]). It
+    /// leaves out what few units have and what is small: the import and export records, the hints of
+    /// types, the record of lazy eval code.
+    pub fn table_bytes(&self) -> usize {
+        fn table<T>(v: &KVec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        let string = |s: &UnitString| match s {
+            // A short one lies in the table of the strings.
+            UnitString::Latin1(s) if s.len() <= Latin1::SHORT => 0,
+            UnitString::Latin1(s) => s.len(),
+            UnitString::Utf16(s) => size_of_val(&**s),
+        };
+        let constant = |c: &Constant| match c {
+            Constant::BigInt(c) => size_of_val(&*c.limbs),
+            Constant::JumpTable(t) => size_of_val(&**t),
+            Constant::ArrayBoilerplate(t) => size_of_val(&**t),
+            Constant::ObjectBoilerplate(t) => size_of_val(&**t),
+            Constant::TemplateObject(t) => size_of_val(&**t),
+            _ => 0,
+        };
+        let function = |f: &Function| {
+            f.bytecode.capacity()
+                + table(&f.constants)
+                + f.constants.iter().map(constant).sum::<usize>()
+                + table(&f.feedback_slots)
+                + table(&f.handlers)
+                + f.positions.heap_bytes()
+        };
+        let unit = &self.unit;
+        size_of::<LoadedUnit>()
+            + self.file.capacity()
+            + table(&unit.strings)
+            + unit.strings.iter().map(string).sum::<usize>()
+            + table(&unit.scopes)
+            + unit.scopes.iter().map(|s| table(&s.slots)).sum::<usize>()
+            + table(&unit.functions)
+            + unit.functions.iter().map(function).sum::<usize>()
+            + size_of_val(&*self.infos)
+            + size_of_val(&*self.context_scopes)
+            + size_of_val(&*self.slots)
+            + self.lines.get().map_or(0, LineTable::heap_bytes)
     }
 
     /// Whether [`Self::line_column`] has built the line table (tests of ERR-STACK-LINES).

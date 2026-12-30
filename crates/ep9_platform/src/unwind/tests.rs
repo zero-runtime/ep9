@@ -2,7 +2,7 @@
 //! `jit::tests`.
 
 use super::cfi::{self, CfiProgram, Cie, EhFrameBuilder, EhFrameSection, reg};
-use super::win64::{RuntimeFunction, UnwindInfoBuilder, reg as wreg};
+use super::win64::{self, RuntimeFunction, UnwindInfoBuilder, reg as wreg};
 
 #[test]
 fn leb128() {
@@ -155,6 +155,210 @@ fn win64_unwind_info() {
         b.encode(),
         [1, 7, 3, 0, 7, 0x11, 0x08, 0x00, 0x08, 0x00, 0, 0]
     );
+}
+
+/// The function table of a text with no pad, with 2 pads, with a pad that is shorter than the prologue,
+/// and with one that ends at the next one or at the end of the text; and the pads that it refuses.
+#[test]
+fn win64_function_table() {
+    let mut b = UnwindInfoBuilder::new();
+    b.push_nonvol(1, wreg::RBP).set_fpreg(4, wreg::RBP, 0);
+    let info = b.encode();
+    let entry = |begin, end, unwind_info| RuntimeFunction {
+        begin,
+        end,
+        unwind_info,
+    };
+    let table = |text_len, pads: &[(u32, u32)], leaves: &[(u32, u32)]| {
+        let pads: Vec<_> = pads.iter().map(|&(from, to)| from..to).collect();
+        let leaves: Vec<_> = leaves.iter().map(|&(from, to)| from..to).collect();
+        let t = win64::function_table(0, text_len, &info, &pads, &leaves)?;
+        // The same table at another place of its range: each offset moves.
+        let (entries, data) = win64::function_table(0x40, text_len, &info, &pads, &leaves)?;
+        for (e, at0) in entries.iter().zip(&t.0) {
+            let moved = entry(at0.begin + 0x40, at0.end + 0x40, at0.unwind_info + 0x40);
+            assert_eq!(*e, moved);
+        }
+        if !pads.is_empty() || !leaves.is_empty() {
+            let first = [entries[0].begin, entries[0].end, entries[0].unwind_info];
+            let words = first.iter().flat_map(|w| w.to_le_bytes());
+            assert!(data[info.len() + 4..].iter().copied().eq(words));
+        }
+        assert_eq!(t.1.len(), win64::data_len(&info, &pads, &leaves));
+        Some(t)
+    };
+    // 1 prologue: 1 entry, and the data is the info alone.
+    assert_eq!(
+        table(61, &[], &[]),
+        Some((vec![entry(0, 61, 64)], info.to_vec()))
+    );
+
+    let (entries, data) = table(100, &[(40, 44), (60, 64)], &[]).expect("a table");
+    assert_eq!(info.len(), 8);
+    assert_eq!(
+        entries,
+        [
+            entry(0, 40, 100),
+            entry(40, 44, 100),
+            entry(44, 60, 108),
+            entry(60, 64, 100),
+            entry(64, 100, 108),
+        ]
+    );
+    assert_eq!(data[..8], info);
+    // Version 1 with the chain flag, no prologue, no code, rbp; then the first entry.
+    #[rustfmt::skip]
+    let chained = [0x21, 0, 0, 5,  0, 0, 0, 0,  40, 0, 0, 0,  100, 0, 0, 0];
+    assert_eq!(data[8..], chained);
+
+    // A leaf range alone, with cold blocks behind it, and at the end of the text.
+    assert_eq!(
+        table(100, &[], &[(40, 60)]).expect("leaf with tail").0,
+        [entry(0, 40, 100), entry(60, 100, 108)]
+    );
+    assert_eq!(
+        table(100, &[], &[(40, 100)]).expect("leaf at end").0,
+        [entry(0, 40, 100)]
+    );
+    // Pads and a leaf range together (including adjacent pad and leaf, and pads on both sides).
+    assert_eq!(
+        table(100, &[(20, 24)], &[(40, 60)]).expect("pad + leaf").0,
+        [
+            entry(0, 20, 100),
+            entry(20, 24, 100),
+            entry(24, 40, 108),
+            entry(60, 100, 108),
+        ]
+    );
+    assert_eq!(
+        table(100, &[(20, 24), (70, 74)], &[(40, 60)])
+            .expect("pad + leaf + pad")
+            .0,
+        [
+            entry(0, 20, 100),
+            entry(20, 24, 100),
+            entry(24, 40, 108),
+            entry(60, 70, 108),
+            entry(70, 74, 100),
+            entry(74, 100, 108),
+        ]
+    );
+    assert_eq!(
+        table(100, &[(20, 24)], &[(24, 60)]).expect("adjacent").0,
+        [entry(0, 20, 100), entry(20, 24, 100), entry(60, 100, 108)]
+    );
+
+    // A pad with the first instruction of the prologue only.
+    assert_eq!(
+        table(48, &[(40, 41)], &[]).expect("a table").0,
+        [entry(0, 40, 48), entry(40, 41, 48), entry(41, 48, 56)]
+    );
+
+    // No empty entry.
+    assert_eq!(
+        table(48, &[(40, 44), (44, 48)], &[]).expect("a table").0,
+        [entry(0, 40, 48), entry(40, 44, 48), entry(44, 48, 48)]
+    );
+
+    // A pad at the entry, an empty one, one longer than the prologue, one that ends before its start, 2
+    // that overlap, a wrong order, one that leaves the text.
+    for pads in [
+        &[(0, 4)][..],
+        &[(8, 8)],
+        &[(8, 13)],
+        &[(12, 8)],
+        &[(8, 12), (10, 14)],
+        &[(20, 24), (8, 12)],
+        &[(62, 66)],
+    ] {
+        assert_eq!(table(64, pads, &[]), None, "{pads:?}");
+    }
+    // Bad leaf ranges: inside prologue, empty, reversed, overlapping, out of order, leaving text,
+    // or overlapping a pad.
+    for (pads, leaves) in [
+        (&[][..], &[(0, 8)][..]),
+        (&[], &[(2, 8)]),
+        (&[], &[(8, 8)]),
+        (&[], &[(12, 8)]),
+        (&[], &[(8, 16), (12, 20)]),
+        (&[], &[(20, 28), (8, 16)]),
+        (&[], &[(60, 68)]),
+        (&[(20, 24)], &[(22, 30)]),
+        (&[(20, 24)], &[(16, 22)]),
+    ] {
+        assert_eq!(table(64, pads, leaves), None, "{pads:?} {leaves:?}");
+    }
+    let big = usize::try_from(u32::MAX).expect("64 bits");
+    for text_len in [big - 1, big, big + 1] {
+        assert_eq!(table(text_len, &[], &[]), None, "{text_len:#x}");
+    }
+}
+
+/// 1 step of the unwinder: from an address with no entry by the leaf rule, and from a text that is
+/// only registered, never run, whose frame register gives the record wherever rsp is.
+#[cfg(windows)]
+#[test]
+fn win64_unwind_step() {
+    use super::{FrameRegisters, FunctionTableRegistration, unwind_step};
+    let mut stack = [0usize; 32];
+    let at = |i: usize| stack.as_ptr() as usize + 8 * i;
+    let (leaf, frame) = (at(4), at(20));
+    // The caller's rbp and the return address of the frame; the return address of the leaf.
+    stack[4] = 0x1111;
+    stack[20] = 0x2222;
+    stack[21] = 0x3333;
+    let from = FrameRegisters {
+        rip: 0x10,
+        rsp: leaf,
+        rbp: frame,
+        r13: 13,
+        r14: 14,
+        r15: 15,
+    };
+    let want = FrameRegisters {
+        rip: 0x1111,
+        rsp: leaf + 8,
+        ..from
+    };
+    // SAFETY: no function table holds address 0x10, so the step reads the word at `leaf`.
+    assert_eq!(unsafe { unwind_step(from) }, want);
+
+    // push rbp (ends at 1); mov rbp, rsp (4); then nops, and the unwind info at 32.
+    let mut b = UnwindInfoBuilder::new();
+    b.push_nonvol(1, wreg::RBP).set_fpreg(4, wreg::RBP, 0);
+    let info = b.encode();
+    #[repr(align(16))]
+    struct Text([u8; 64]);
+    let mut text = Box::new(Text([0x90; 64]));
+    text.0[..4].copy_from_slice(&[0x55, 0x48, 0x89, 0xe5]);
+    text.0[32..32 + info.len()].copy_from_slice(&info);
+    let base = text.0.as_ptr() as usize;
+    let entry = RuntimeFunction {
+        begin: 0,
+        end: 32,
+        unwind_info: 32,
+    };
+    // SAFETY: the codes are those of the text, `text` outlives the registration, and no other table
+    // covers memory of the Rust heap.
+    let table = unsafe { FunctionTableRegistration::register(base..base + 64, Box::new([entry])) }
+        .expect("the function table");
+    for below in [0, 8, 64] {
+        let from = FrameRegisters {
+            rip: base + 8,
+            rsp: frame - below,
+            ..from
+        };
+        let want = FrameRegisters {
+            rip: 0x3333,
+            rsp: frame + 16,
+            rbp: 0x2222,
+            ..from
+        };
+        // SAFETY: the codes read the 2 words at `frame`.
+        assert_eq!(unsafe { unwind_step(from) }, want, "{below}");
+    }
+    drop(table);
+    assert_eq!(stack[4], 0x1111);
 }
 
 #[test]

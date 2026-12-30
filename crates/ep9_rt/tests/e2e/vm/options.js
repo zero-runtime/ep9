@@ -1,7 +1,5 @@
 // stderr: refused ERR_INVALID_ARG_VALUE: The property 'options.timeout' is not supported by ep9_rt. Received 20
 // stderr: refused ERR_INVALID_ARG_VALUE: The property 'options.microtaskMode' is not supported by ep9_rt. Received 'afterEvaluate'
-// stderr: refused ERR_INVALID_ARG_VALUE: The property 'options.codeGeneration.strings' is not supported by ep9_rt. Received false
-// stderr: refused ERR_INVALID_ARG_VALUE: The property 'options.contextCodeGeneration.strings' is not supported by ep9_rt. Received false
 // stderr: refused ERR_INVALID_ARG_VALUE: The property 'options.breakOnSigint' is not supported by ep9_rt. Received true
 // node:vm options that ep9rt does not build (Codex rt-vm finding 2). node gives each its effect;
 // ep9rt refuses it before any code runs (ERR_INVALID_ARG_VALUE), never drops it. Each line of
@@ -27,18 +25,7 @@ try {
 } catch (e) {
   print('afterEvaluate', refused(e) && sb.done === undefined);
 }
-// codeGeneration.strings false: node throws an EvalError for eval and Function in the context.
-const strings = [
-  ['eval', () => vm.runInContext('eval("1")', vm.createContext({}, { codeGeneration: { strings: false } }))],
-  ['Function', () => vm.runInNewContext('new Function("return 1")()', {}, { contextCodeGeneration: { strings: false } })],
-];
-for (const [label, run] of strings) {
-  try {
-    print('strings false', label, 'ran', run());
-  } catch (e) {
-    print('strings false', label, 'threw', e.name === 'EvalError' || refused(e));
-  }
-}
+// codeGeneration.strings false: code_generation.js and code_generation_new.js.
 // wasm false holds as it is (ep9rt has no WebAssembly); strings true runs.
 print('wasm false', vm.runInNewContext('1 + 1', {}, { contextCodeGeneration: { wasm: false } }));
 print('strings true', vm.runInContext('eval("3")', vm.createContext({}, { codeGeneration: { strings: true } })));

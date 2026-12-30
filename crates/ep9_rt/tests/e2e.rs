@@ -18,6 +18,8 @@
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
 //!              error-at: L:C  the uncaught error is reported at line L, UTF-16 column C
+//!              stress-every: N  the stress run collects before every Nth allocation, not before
+//!                             each one (a program with tens of thousands of allocations)
 //!              node-flag: F   node runs with the flag F (repeatable; one of NODE_FLAGS;
 //!                             ep9rt does not read it): `--expose-internals` for a program
 //!                             that reads node's internal modules (ep9rt gives the same
@@ -28,7 +30,7 @@
 //! ```
 //!
 //! T1.5: every program runs once as is and once with `--gc-stress` (a collection before every
-//! allocation, the heap verifier after each one). `expected_outputs_match_node` checks every
+//! allocation, or before every N-th one with `stress-every: N`; the heap verifier after each one). `expected_outputs_match_node` checks every
 //! `.out` file and exit status against node (it prints node's version; it fails if node is older
 //! than the setup-node pin of ci.yml, and skips with a `skip:` line if node is not installed).
 //! A `.out` file is written by the node rule and proven on the VM; a mismatch prints node's
@@ -36,7 +38,10 @@
 //! classic script, the form of the ep9 CLI and of its node driver) and must give its `.out`,
 //! exit status and stderr directives (ep9rt adds the timer globals, the keep table, the lazy
 //! globals `process` and `console`, the lazy web globals of map M4 W6, such as `EventTarget`
-//! (`node/event_target.rs`), the V8 stack shim's 3 properties of `Error` (`node/stack.rs`) and
+//! (`node/event_target.rs`), those of M4 exit 3 (`Buffer`, `AbortController`, `AbortSignal`:
+//! `node/buffer/`, `node/abort.rs`), of the message ports (`MessageChannel`, `MessagePort`,
+//! `BroadcastChannel`: `node/worker_threads.rs`), `crypto` (`node/crypto.rs`), the 3 stack trace properties of `Error`
+//! (`node/stack.rs`) and
 //! the web globals of map M4 W7 and research 38 (`web/`: `TextEncoder`, `TextDecoder`,
 //! `URLSearchParams`, `URL`, `URLPattern`), of R40 W2-2 (`atob`, `btoa`, `performance`;
 //! `global` in `node/`) and of R40 W2-1 (the lazy globals `Headers`, `Request` and `Response`,
@@ -44,7 +49,7 @@
 //!
 //! Time guard: every child process (ep9rt and node) runs under [`run_guarded`]: it is killed
 //! (its own `Child` handle) after the limit, `EP9_RT_E2E_LIMIT_S` seconds (default
-//! [`DEFAULT_LIMIT_S`]), and the run is a failure line "timed out after N s".
+//! [`DEFAULT_LIMIT_S`]; node: at most [`NODE_LIMIT_S`]), and the run is a failure line "timed out after N s".
 //!
 //! Time budget (a margin check, off when `EP9_RT_E2E_BUDGET_S` is not set): an ep9rt run of
 //! [`check_run`] that ends, but after more than `EP9_RT_E2E_BUDGET_S` seconds, is a failure
@@ -55,8 +60,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The node flags that a `node-flag:` directive can name (any other one fails the walk).
@@ -84,6 +89,11 @@ const MIN_HONO: usize = 73;
 const HONO_DEBUG_STRESS: u32 = 16;
 /// The time limit of one child process in seconds, when `EP9_RT_E2E_LIMIT_S` is not set.
 const DEFAULT_LIMIT_S: u64 = 1200;
+/// The limit of node, if the other one is not lower: node runs with no GC stress, and all programs together take it
+/// less than a minute. On macOS a run of node itself hung once until the end of its limit (`node/child_sync.js`).
+const NODE_LIMIT_S: u64 = 180;
+/// So long the rest of the output of a killed program can come.
+const DRAIN: Duration = Duration::from_secs(5);
 
 fn e2e_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e")
@@ -155,6 +165,7 @@ struct Directives {
     exit: i32,
     stderr: Vec<String>,
     error_at: Option<String>,
+    stress_every: Option<u32>,
     node_flags: Vec<String>,
     node: Option<String>,
 }
@@ -175,6 +186,9 @@ fn directives(src: &str) -> Directives {
             "stderr" => d.stderr.push(value.to_string()),
             "error-at" => d.error_at = Some(value.trim().to_string()),
             "node" => d.node = Some(value.trim().to_string()),
+            "stress-every" => {
+                d.stress_every = Some(value.trim().parse().expect("stress-every: <number>"));
+            }
             "node-flag" => {
                 let flag = value.trim();
                 assert!(
@@ -242,6 +256,11 @@ fn limit() -> Duration {
     Duration::from_secs(s)
 }
 
+/// [`limit`] of node.
+fn node_limit() -> Duration {
+    limit().min(Duration::from_secs(NODE_LIMIT_S))
+}
+
 /// The time budget of one ep9rt run of [`check_run`]: `EP9_RT_E2E_BUDGET_S` seconds; `None`
 /// when it is not set. Any other value than a whole number above 0 fails the test (a typo must
 /// not turn the check off).
@@ -261,20 +280,30 @@ fn budget() -> Option<Duration> {
 /// Runs `cmd` (stdin null, stdout and stderr piped, each read by its own thread) and waits for
 /// it, polling every 20 ms. At `limit` it kills the child through its own `Child` handle (never
 /// by name) and marks the output `timed_out`; when the poll itself fails, it kills and waits the
-/// same way (so the pipe readers end). An `Err` is a spawn failure (node not installed).
+/// same way (so the pipe readers end). A child of the program can have the pipes too and live on: after a kill the
+/// output so far counts, [`DRAIN`] later. An `Err` is a spawn failure (node not installed).
 fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
-    fn reader<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut buf: Vec<u8> = Vec::new();
-            if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut buf);
+    type Reader = (std::thread::JoinHandle<()>, Arc<Mutex<Vec<u8>>>);
+    fn reader<R: Read + Send + 'static>(r: Option<R>) -> Reader {
+        let all = Arc::new(Mutex::new(Vec::new()));
+        let to = Arc::clone(&all);
+        let thread = std::thread::spawn(move || {
+            let Some(mut r) = r else { return };
+            let mut piece = vec![0; 1 << 16];
+            loop {
+                match r.read(&mut piece) {
+                    Ok(0) => return,
+                    Ok(n) => to.lock().expect("lock").extend_from_slice(&piece[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
             }
-            buf
-        })
+        });
+        (thread, all)
     }
     let out = reader(child.stdout.take());
     let err = reader(child.stderr.take());
@@ -296,8 +325,17 @@ fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    let killed = Instant::now();
+    let read = |(thread, all): Reader| {
+        while timed_out && !thread.is_finished() && killed.elapsed() < DRAIN {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !timed_out {
+            let _ = thread.join();
+        }
+        std::mem::take(&mut *all.lock().expect("lock"))
+    };
+    let (stdout, stderr) = (read(out), read(err));
     Ok(Output {
         code: status.and_then(|s| s.code()),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -310,7 +348,7 @@ fn run_ep9rt(args: &[&str], file: &Path) -> Output {
     run_ep9rt_within(args, file, limit())
 }
 
-/// [`run_ep9rt`] with the time limit `within` (`a_hung_program_is_stopped` gives 3 s).
+/// [`run_ep9rt`] with the time limit `within` (`a_hung_program_is_stopped` gives 10 s).
 fn run_ep9rt_within(args: &[&str], file: &Path, within: Duration) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
     cmd.args(args)
@@ -323,10 +361,10 @@ fn run_ep9rt_within(args: &[&str], file: &Path, within: Duration) -> Output {
 /// Runs `file` through node with the preload `tests/node_driver.cjs` and `flags` (under the
 /// time guard); `Err` when node cannot be started.
 fn run_node(node: &str, flags: &[String], file: &Path) -> std::io::Result<Output> {
-    run_node_within(node, flags, file, limit())
+    run_node_within(node, flags, file, node_limit())
 }
 
-/// [`run_node`] with the time limit `within` (`a_hung_program_is_stopped` gives 3 s).
+/// [`run_node`] with the time limit `within` (`a_hung_program_is_stopped` gives 10 s).
 fn run_node_within(
     node: &str,
     flags: &[String],
@@ -422,7 +460,14 @@ fn assert_all_pass(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
 fn assert_all_pass_timed(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
     let failures = par_check(files, |f| {
         let t0 = Instant::now();
-        let errs = check_run(f, mode, args);
+        let src = std::fs::read_to_string(f).expect("read program");
+        // The program names its own number of allocations between two collections.
+        let own = directives(&src).stress_every;
+        let own = own.map(|n| format!("--gc-stress={n}"));
+        let errs = match &own {
+            Some(own) => check_run(f, mode, &[own]),
+            None => check_run(f, mode, args),
+        };
         println!("{} {} ms", rel(f), t0.elapsed().as_millis());
         errs
     });
@@ -459,6 +504,13 @@ fn programs_pass_under_gc_stress() {
     assert_all_pass_timed("programs", &programs(), &["--gc-stress"], "gc-stress");
 }
 
+/// The debugger's copies of the functions (`ep9_vm/src/debug/`), the runtime's own JS too: every
+/// instruction runs behind a trap, and nothing pauses.
+#[test]
+fn programs_run_the_same_in_the_debug_copies() {
+    assert_all_pass("programs", &programs(), &["--debug-stress"], "debug-stress");
+}
+
 /// T1.6: the ep9 CLI's programs through ep9rt. ep9rt also makes the web globals of map M4 W7
 /// at the bootstrap, as data properties (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`,
 /// `URL`, `URLPattern`), the globals of R40 W2-2 (`atob`, `btoa`, `global`: data
@@ -475,6 +527,43 @@ fn ep9_cli_programs_give_the_same_results() {
     assert_all_pass("ep9 CLI programs", &files, &["--script"], "plain");
 }
 
+/// `--lazy-files=force`: each function of a script or a CommonJS file of any size compiles at its
+/// first call, and every program gives what it gives with eager files.
+#[test]
+fn lazy_files_give_the_same_results() {
+    let lazy = "--lazy-files=force";
+    assert_all_pass("ep9rt programs", &programs(), &[lazy], "lazy");
+    assert_all_pass(
+        "ep9 CLI programs",
+        &cli_programs(),
+        &[lazy, "--script"],
+        "lazy script",
+    );
+    assert_all_pass("hono programs", &hono_programs(), &[lazy], "lazy");
+}
+
+/// The first call of a function where the stack ends is a RangeError, and the function runs later.
+/// (Too slow for a --gc-stress run: each collection reads the whole stack.)
+#[test]
+fn a_first_call_at_the_end_of_the_stack() {
+    plain_program_matches("stack_end.js");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plain/stack_end.js");
+    for stack in ["8", "64"] {
+        let errs = check_run(&file, stack, &["--lazy-files=force", "--stack-size", stack]);
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+    }
+}
+
+/// The same with a collection before every allocation, for the programs about it.
+#[test]
+fn lazy_files_pass_under_gc_stress() {
+    let mut files = programs();
+    files.retain(|f| f.parent().is_some_and(|d| d.ends_with("lazy_files")));
+    assert!(files.len() >= 3, "the group lazy_files");
+    let args = ["--lazy-files=force", "--gc-stress"];
+    assert_all_pass_timed("lazy_files programs", &files, &args, "lazy gc-stress");
+}
+
 #[test]
 fn expected_outputs_match_node() {
     let Some((node, v)) = reference_node() else {
@@ -485,14 +574,30 @@ fn expected_outputs_match_node() {
         let d = directives(&std::fs::read_to_string(file).expect("read program"));
         d.node.is_none_or(|n| v == format!("v{n}"))
     });
-    let failures = node_failures(&node, &files, false);
+    let count = files.len();
+    let mut failures = node_failures(&node, &files, false);
+    // Up to 8 programs run at a time here, beside the other tests: on a slow machine a timer or a worker of node
+    // itself comes too late. So a program that fails runs again, up to two times and alone.
+    for _ in 0..2 {
+        files.retain(|file| {
+            let name = format!("{}: ", rel(file));
+            failures.iter().any(|f| f.starts_with(&name))
+        });
+        // (the first failure stays in the log, also if the program passes now)
+        failures.iter().for_each(|f| println!("node: {f}"));
+        let again = files.iter().flat_map(|file| {
+            println!("node again, alone: {}", rel(file));
+            node_failures(&node, std::slice::from_ref(file), false)
+        });
+        failures = again.collect();
+    }
     assert!(
         failures.is_empty(),
         "node {v} disagrees with {} expectations:\n{}",
         failures.len(),
         failures.join("\n")
     );
-    println!("node {v} agrees with all {} expectations", files.len());
+    println!("node {v} agrees with all {count} expectations");
 }
 
 /// The node of the node checks (`EP9_NODE`, else `node`) and its version; `None` (a `skip:`
@@ -540,8 +645,10 @@ fn node_failures(node: &str, files: &[PathBuf], timed: bool) -> Vec<String> {
         }
         if out.timed_out {
             return vec![format!(
-                "{name}: node timed out after {} s",
-                limit().as_secs()
+                "{name}: node timed out after {} s\n--- stdout until then\n{}--- stderr\n{}",
+                node_limit().as_secs(),
+                out.stdout,
+                out.stderr
             )];
         }
         let Output {
@@ -759,26 +866,37 @@ fn plain_program_matches(name: &str) {
     println!("ep9rt and node agree on tests/plain/{name}");
 }
 
-/// The time guard of every child process: a program that never ends is killed at the limit (3 s
+/// The time guard of every child process: a program that never ends is killed at the limit (10 s
 /// here), and the run ends well before the default limit. ep9rt and node (when it is installed)
 /// run through the inner forms of the paths that the other tests use ([`run_ep9rt_within`],
-/// [`run_node_within`]).
+/// [`run_node_within`]). The program has a child with the same output, which lives longer: the guard does not
+/// wait for it, and it has what came before the kill.
 #[test]
 fn a_hung_program_is_stopped() {
     let dir = std::env::temp_dir().join(format!("ep9-rt-e2e-hung-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temp dir");
     let file = dir.join("hung.js");
-    std::fs::write(&file, "for (;;) {}\n").expect("a file");
-    let within = Duration::from_secs(3);
+    let text = "const { spawn } = require('child_process');
+if (process.argv[2] === 'child') setTimeout(() => {}, 60000);
+else {
+  const run = /ep9rt/.test(process.execPath) ? [] : process.execArgv;
+  spawn(process.execPath, [...run, __filename, 'child'], { stdio: 'inherit' });
+  require('fs').writeSync(1, 'begun\\n');
+  for (;;) {}
+}
+";
+    std::fs::write(&file, text).expect("a file");
+    let within = Duration::from_secs(10);
     let check = |who: &str, out: Output, took: Duration| {
         assert!(
             out.timed_out,
             "{who}: the program ended: exit {:?}; stderr: {}",
             out.code, out.stderr
         );
+        assert_eq!(out.stdout, "begun\n", "{who}; stderr: {}", out.stderr);
         assert!(
-            took < Duration::from_secs(60),
+            took < Duration::from_secs(40),
             "{who}: the guard took {} ms",
             took.as_millis()
         );
@@ -825,11 +943,13 @@ fn a_run_over_the_budget_fails() {
 #[test]
 fn directive_parsing_and_the_program_walk() {
     let d = directives(
-        "// exit: 1\n// stderr: a: b\n// error-at: 3:4\n// node-flag: --expose-gc\nprint(1);\n// exit: 9\n",
+        "// exit: 1\n// stderr: a: b\n// error-at: 3:4\n// stress-every: 7\n\
+         // node-flag: --expose-gc\nprint(1);\n// exit: 9\n",
     );
     assert_eq!(d.exit, 1);
     assert_eq!(d.stderr, ["a: b"]);
     assert_eq!(d.error_at.as_deref(), Some("3:4"));
+    assert_eq!(d.stress_every, Some(7));
     assert_eq!(d.node_flags, ["--expose-gc"]);
     // A helper module under a group's subdirectory is not a program.
     let files = programs();

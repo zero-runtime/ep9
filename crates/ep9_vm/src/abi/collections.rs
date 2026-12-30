@@ -26,13 +26,14 @@
 
 use ep9_value::{JsResult, Throw};
 
-use super::dense::new_array_of;
+use super::dense::{new_array_of, new_array_of_numbers};
 use super::{Cx, JsArray, JsObject, Local, ObjectClass, ready};
 use crate::builtins::IntrinsicId;
 use crate::frame::{HOLE, UNDEFINED, int32_bits, int32_of};
 use crate::object;
 use crate::ordered_table::{self as table, Class, SET_WIDTH};
-use crate::{call, elements, interp, kinds, shape, symbol};
+use crate::runtime::Runtime;
+use crate::{call, elements, interp, kinds, symbol};
 
 /// The `kind` of a Map or Set iterator (CreateMapIterator, §24.1.5.1), as stored in its
 /// slot: the key, the value, or `[key, value]`.
@@ -58,6 +59,16 @@ mod iter_slot {
 pub struct CollectionCursor<'s> {
     table: Local<'s>,
     index: usize,
+}
+
+/// What a new Array takes of each entry ([`Cx::array_of_entries`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Keys,
+    /// The values of a Map.
+    Values,
+    /// `[key, value]` (`[key, key]` for a Set).
+    Pairs,
 }
 
 /// The tables of `class`. Panics for a class that is not a collection (a bug in the builtin).
@@ -394,7 +405,7 @@ impl<'s> Cx<'s> {
         let slots: [u64; iter_slot::COUNT] = [table::table_of(o), int32_bits(0), int32_bits(kind)];
         // GC points: `o`, `s` and `slots` live in Rust locals (CSS). No JS runs, so the table stays
         // the one of `o`.
-        let s = shape::initial_shape(rt, proto, kinds::SLOT_OBJECT, 0);
+        let s = ready::of(rt).slot_shape(rt, proto);
         Self::local(object::new_slot_object_from(rt, s, it_class.id(), slots))
     }
 
@@ -453,86 +464,150 @@ impl<'s> Cx<'s> {
             iter_kind::KEYS => Self::local(k),
             iter_kind::VALUES => Self::local(v),
             // GC point: `k` and `v` live in Rust locals.
-            _ => self.entry_array(k, v)?,
+            _ => self.entry_array(k, v),
         }))
     }
 
     /// The Array « `k`, `v` » of an entry: [`Cx::create_array_from_list`] of two values that are not
     /// the hole. GC point: `k` and `v` live in Rust locals.
     #[inline(always)]
-    pub(crate) fn entry_array(&mut self, k: u64, v: u64) -> JsResult<Local<'s>> {
-        debug_assert!(k != HOLE && v != HOLE);
-        let kind = elements::join(elements::value_kind(k), elements::value_kind(v));
-        if elements::storage(kind) == Some(elements::Storage::Values) {
-            return Ok(Self::local(new_array_of(
-                self.rt(),
-                kind,
-                2,
-                [k, v].into_iter(),
-            )));
-        }
-        // A double and a number: the store of the Array holds doubles.
-        let a = self.create_array_from_list(&[Self::local(k), Self::local(v)])?;
-        Ok(a.value())
+    pub(crate) fn entry_array(&mut self, k: u64, v: u64) -> Local<'s> {
+        Self::local(pair(self.rt(), k, v))
     }
 
-    /// The keys that are left at the cursor `c` of a Set, as a new Array ([`Cx::array_of_entries`]).
-    pub(super) fn array_of_cursor(
+    /// What the cursor `c` of a Set (its keys) or a Map (`pairs`: its entries) has left, as a new Array
+    /// ([`Cx::array_of_entries`]).
+    pub(crate) fn array_of_cursor(
         &mut self,
         c: &CollectionCursor<'s>,
-    ) -> Option<Local<'s, JsArray>> {
-        self.array_of_entries(c.table.bits(), c.index, false)
+        pairs: bool,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        let what = if pairs { Part::Pairs } else { Part::Keys };
+        let (t, from) = (c.table.bits(), c.index);
+        self.array_of_entries(what, |_| Some((t, from)))
     }
 
-    /// The keys or values that the Map or Set Iterator `it` of `class` has left, as a new Array;
-    /// `it` is then done. `None` (nothing done) if it is done already or gives pairs, and as
-    /// [`Cx::array_of_entries`].
-    pub(super) fn array_of_iterator(
+    /// What the Map or Set Iterator `it` of `class` has left, as a new Array; `it` is then done.
+    /// `None` (nothing done) if it is done already.
+    pub(crate) fn array_of_iterator(
         &mut self,
         it: Local<'s, JsObject>,
         class: ObjectClass,
-    ) -> Option<Local<'s, JsArray>> {
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
         let it = it.bits();
-        let (t, kind) = (
-            object::slot_get(it, iter_slot::TABLE),
-            int32_of(object::slot_get(it, iter_slot::KIND)),
-        );
-        if t == UNDEFINED || !matches!(kind, iter_kind::KEYS | iter_kind::VALUES) {
-            return None;
+        let what = match int32_of(object::slot_get(it, iter_slot::KIND)) {
+            iter_kind::KEYS => Part::Keys,
+            // (a Set has no value words)
+            iter_kind::VALUES if class == ObjectClass::SetIterator => Part::Keys,
+            iter_kind::VALUES => Part::Values,
+            _ => Part::Pairs,
+        };
+        let a = self.array_of_entries(what, |_| place_of_iterator(it))?;
+        if a.is_some() {
+            object::slot_set(self.rt(), it, iter_slot::TABLE, UNDEFINED);
         }
-        table::checked(t);
-        let from = int32_of(object::slot_get(it, iter_slot::INDEX)) as usize;
-        let values = kind == iter_kind::VALUES && class == ObjectClass::MapIterator;
-        let a = self.array_of_entries(t, from, values)?;
-        object::slot_set(self.rt(), it, iter_slot::TABLE, UNDEFINED);
-        Some(a)
+        Ok(a)
     }
 
-    /// The keys (or the `values` of a Map) of the live entries of the table `t` from entry `from`
-    /// on, as a new Array: two passes over the table (the elements kind and the count, then the
-    /// copy), with no JS run between them. `None` (nothing done) for a table that is not the last
-    /// one of its collection, for an Array that would have a DOUBLE store, and when a poll is due:
-    /// the caller steps. One interrupt budget unit per entry and one for the end, as the steps.
-    /// GC point.
+    /// How many entries the Map or Set Iterator `it` has left. Not a GC point.
+    pub(crate) fn left_of_iterator(&self, it: Local<'s, JsObject>) -> usize {
+        let Some((mut t, mut from)) = place_of_iterator(it.bits()) else {
+            return 0;
+        };
+        table::settle(&mut t, &mut from);
+        table::live_from(t, from)
+    }
+
+    /// The part `what` of each live entry from the place `at` (a table and an index in it) on, as a new
+    /// Array.
+    ///
+    /// ```text
+    ///  1. the count of the entries; their interrupt units, one for each and one for the end as the steps
+    ///     take them, with the polls that are due (`Cx::take_units`)
+    ///  2. after a poll: `at` and the count again, since nothing was read before it
+    ///  3. two passes over the table with no JS between them: the elements kind, then the copy
+    /// ```
+    ///
+    /// `None` (nothing done) if `at` has no place. `Err` if the isolate must stop. GC point; runs no JS.
     fn array_of_entries(
         &mut self,
-        t: u64,
-        from: usize,
-        values: bool,
-    ) -> Option<Local<'s, JsArray>> {
-        let words = table::live_words(t, from, values)?;
-        let (mut n, mut kind) = (0u32, elements::kind::PACKED_INT32);
-        for v in words.clone() {
-            n += 1;
-            kind = elements::join(kind, elements::value_kind(v));
+        what: Part,
+        at: impl Fn(&Cx<'s>) -> Option<(u64, usize)>,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        let place = |cx: &Cx<'s>| {
+            let (mut t, mut from) = at(cx)?;
+            table::settle(&mut t, &mut from);
+            let n = table::live_from(t, from);
+            Some((t, from, n))
+        };
+        let Some(mut p) = place(self) else {
+            return Ok(None);
+        };
+        let units = p.2 as u64 + 1;
+        if self.has_units(units) {
+            self.cx.budget -= units as i64;
+        } else {
+            self.take_units(units)?;
+            let Some(now) = place(self) else {
+                return Ok(None);
+            };
+            p = now;
         }
-        let units = i64::from(n) + 1;
-        if elements::storage(kind) != Some(elements::Storage::Values) || self.cx.budget <= units {
-            return None;
+        let (t, from, n) = p;
+        // GC points below: `t` lives in a Rust local (CSS). No JS runs, so it stays as it is.
+        if what == Part::Pairs {
+            return Ok(Some(Self::local(self.array_of_pairs(t, from, n))));
         }
-        self.cx.budget -= units;
-        // GC point: `t` lives in a Rust local (CSS).
-        Some(Self::local(new_array_of(self.rt(), kind, n, words)))
+        let values = what == Part::Values;
+        Ok(Some(Self::local(
+            match table::whole_words(t, from, values) {
+                Some(words) => {
+                    // (the bits of `NUMBER_TAG`: all of them in an int32, some of them in a double, none in
+                    // any other value)
+                    const TAG: u64 = ep9_value::encoding::NUMBER_TAG;
+                    let kind = if words.clone().fold(TAG, |all, v| all & v) == TAG {
+                        elements::kind::PACKED_INT32
+                    } else if words.clone().all(|v| v & TAG != 0) {
+                        elements::kind::PACKED_DOUBLE
+                    } else {
+                        elements::kind::PACKED_ELEMENTS
+                    };
+                    array_of_words(self.rt(), n, kind, words)
+                }
+                None => {
+                    let words = table::live_words(t, from, values);
+                    let kind = words.clone().fold(elements::kind::PACKED_INT32, |kind, v| {
+                        elements::join(kind, elements::value_kind(v))
+                    });
+                    array_of_words(self.rt(), n, kind, words)
+                }
+            },
+        )))
+    }
+
+    /// The [`Cx::entry_array`] of each of the `n` live entries of the table `t` from entry `from` on, in a
+    /// new Array: what CreateMapIterator and CreateSetIterator give for the kind key+value. GC point.
+    fn array_of_pairs(&mut self, mut t: u64, mut from: usize, n: usize) -> u64 {
+        let rt = self.rt();
+        if n == 0 {
+            return object::new_array(rt, 0);
+        }
+        // GC points: `c`, `t` and the two words of an entry live in Rust locals (CSS). Each word of a new cell is
+        // undefined, so the GC can read `c` before its last element is in it.
+        let at = |i: usize| object::elems::DATA + 8 * i;
+        let c = rt.alloc(kinds::ELEMENTS, at(n));
+        object::init(c, object::elems::CAPACITY, int32_bits(n as i32));
+        for i in 0..n {
+            let (k, v) = table::next_entry(&mut t, &mut from).expect("as many entries as counted");
+            let p = pair(rt, k, v);
+            object::wr(&rt.heap, c, at(i), p);
+        }
+        let s = ready::of(rt).array_shape(rt, elements::kind::PACKED_ELEMENTS);
+        let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
+        // E2: `a` is new, and no GC point follows.
+        object::init(a, object::obj::ELEMENTS, c.to_value().to_bits());
+        object::init(a, object::arr::LENGTH, int32_bits(n as i32));
+        a.to_value().to_bits()
     }
 
     /// CanBeHeldWeakly(v) (§9.13): an object, or a symbol that `Symbol.for` did not make
@@ -540,5 +615,36 @@ impl<'s> Cx<'s> {
     pub fn can_be_held_weakly(&self, v: impl Into<Local<'s>>) -> bool {
         let v = v.into();
         v.is_object() || (v.is_symbol() && !symbol::is_registered(v.bits()))
+    }
+}
+
+/// The table of the Map or Set Iterator `it` and its next index there; `None` if it is done. Not a GC point.
+#[inline(always)]
+fn place_of_iterator(it: u64) -> Option<(u64, usize)> {
+    let t = object::slot_get(it, iter_slot::TABLE);
+    if t == UNDEFINED {
+        return None;
+    }
+    let from = int32_of(object::slot_get(it, iter_slot::INDEX)) as usize;
+    Some((table::checked(t), from))
+}
+
+/// The new Array « `k`, `v` » of the current realm, for two values that are not the hole. GC point: both live
+/// in Rust locals (CSS).
+#[inline(always)]
+fn pair(rt: &Runtime, k: u64, v: u64) -> u64 {
+    debug_assert!(k != HOLE && v != HOLE);
+    let kind = elements::join(elements::value_kind(k), elements::value_kind(v));
+    array_of_words(rt, 2, kind, [k, v].into_iter())
+}
+
+/// The new Array of the `n` values `words`, whose common elements kind is `kind` (a packed one). GC point:
+/// what `words` reads lives in Rust locals of the caller (CSS).
+#[inline(always)]
+fn array_of_words(rt: &Runtime, n: usize, kind: u8, words: impl Iterator<Item = u64>) -> u64 {
+    if elements::storage(kind) == Some(elements::Storage::Doubles) {
+        new_array_of_numbers(rt, kind, n as u32, words)
+    } else {
+        new_array_of(rt, kind, n as u32, words)
     }
 }

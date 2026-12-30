@@ -201,7 +201,8 @@ fn the_three_keys_are_one_lazy_group() {
 /// An object of the class ArrayBuffer, SharedArrayBuffer or DataView that the generic slot API
 /// makes (with a slot count and slot values of a real one, and the real prototype) is no
 /// buffer and no DataView for the builtins: each getter, method and constructor that takes a
-/// buffer or a DataView throws a TypeError, and `ArrayBuffer.isView` is false.
+/// buffer or a DataView throws a TypeError, and `ArrayBuffer.isView` is false. The same for an object
+/// of such a class with 1 slot: a test of the brand must not read past the slots.
 #[test]
 fn a_caller_object_of_a_buffer_class_is_no_buffer() {
     for stress in [false, true] {
@@ -211,6 +212,8 @@ var out = [];
 function t(f) { try { out.push(String(f())); } catch (e) { out.push(e.constructor.name); } }
 function getter(o, k) { return Object.getOwnPropertyDescriptor(o, k).get; }
 var AP = ArrayBuffer.prototype, SP = SharedArrayBuffer.prototype, DP = DataView.prototype;
+[[fakeAb, fakeSab, fakeDv], [shortAb, shortSab, shortDv]].forEach(function (fakes) {
+var fakeAb = fakes[0], fakeSab = fakes[1], fakeDv = fakes[2];
 ['byteLength', 'maxByteLength', 'resizable', 'detached'].forEach(function (k) { t(function () { return getter(AP, k).call(fakeAb); }); });
 ['slice', 'resize', 'transfer', 'transferToFixedLength'].forEach(function (k) { t(function () { return AP[k].call(fakeAb, 1); }); });
 ['byteLength', 'maxByteLength', 'growable'].forEach(function (k) { t(function () { return getter(SP, k).call(fakeSab); }); });
@@ -222,6 +225,7 @@ t(function () { return DP.getInt8.call(fakeDv, 0); });
 t(function () { return DP.setFloat64.call(fakeDv, 0, 1); });
 t(function () { return ArrayBuffer.isView(fakeDv); });
 t(function () { return fakeAb instanceof ArrayBuffer; });
+});
 out = out.join();
 "#;
             let unit = ep9_frontend::compile(
@@ -258,6 +262,15 @@ out = out.join();
                 cx.set(global, "fakeAb", fake_ab, true)?;
                 cx.set(global, "fakeSab", fake_sab, true)?;
                 cx.set(global, "fakeDv", fake_dv, true)?;
+                for (name, proto, class) in [
+                    ("shortAb", ap, ObjectClass::ArrayBuffer),
+                    ("shortSab", sp, ObjectClass::SharedArrayBuffer),
+                    ("shortDv", dp, ObjectClass::DataView),
+                ] {
+                    let o = cx.new_object_with_slots(proto, class, 1);
+                    cx.set_slot(o, class, 0, real)?;
+                    cx.set(global, name, o, true)?;
+                }
                 Ok(())
             })
             .expect("no exception");
@@ -271,7 +284,11 @@ out = out.join();
         let te = "TypeError";
         let mut want = vec![te; 4 + 4 + 3 + 2 + 2 + 3 + 2];
         want.extend(["false", "true"]);
-        assert_eq!(out, Some(want.join(",")), "stress {stress}");
+        assert_eq!(
+            out,
+            Some([want.join(","), want.join(",")].join(",")),
+            "stress {stress}"
+        );
     }
 }
 

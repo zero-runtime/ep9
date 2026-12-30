@@ -7,7 +7,7 @@
 //!                  +--> Recognized: per skipped body its range, its "use strict", its free names
 //!                          |
 //!                          v
-//!              skeleton::build: the text with spaces for the skipped bodies (same length)
+//!              skeleton::with_short: the text with blanks for the skipped bodies
 //!                          |
 //!                          v
 //!              oxc_parser, scope pass (+ the facts, scope/collect.rs inject_facts),
@@ -36,22 +36,30 @@
 //! | R6 | Recursion of at most [`MAX_NEST`] levels, as many nested groups and classes in a regex literal, and an upper bound of the AST height of at most [`MAX_HEIGHT`] | An accepted text must pass the depth caps of the full path at the first call. `AST_CAP` holds by the bound. Layer 0 can count such a text as too deep (statements side by side), so there the recognizer decides (`eval.rs` `recognized`) |
 //!
 //! `lex.rs` tokens, `expr.rs` and `stmt.rs` the grammar, `names.rs` scopes and references,
-//! `skeleton.rs` the text for oxc, `kept.rs` the notes of the newest texts, `oracle.rs` the same
-//! facts from the full analysis.
+//! `skeleton.rs` the text for oxc, `kept.rs` the notes of the newest texts, `ahead.rs` a second pass
+//! over a long text at the same time, `oracle.rs` the same facts from the full analysis.
 
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ep9_bytecode::SourceText;
 use oxc_allocator::Allocator;
 
+use self::ahead::Ahead;
 use self::lex::{ArrowScan, Lexer};
+pub(crate) use self::module::Code;
 use self::names::{NameId, Names};
+use crate::buffers::{PVec, pvec, pvec_reserve, release_pool};
+use crate::bytecodegen::LazyMode;
 use crate::regex_check::Literals;
 
+mod ahead;
+mod class;
 mod expr;
 pub(crate) mod kept;
 mod lex;
+mod module;
 mod names;
 #[cfg(any(test, debug_assertions))]
 pub(crate) mod oracle;
@@ -59,6 +67,7 @@ pub(crate) mod skeleton;
 mod stmt;
 #[cfg(test)]
 pub(crate) mod tests;
+mod units;
 
 static ON: AtomicBool = AtomicBool::new(true);
 
@@ -123,14 +132,14 @@ pub(crate) struct FnFacts {
 }
 
 /// One function of a text whose functions are all valid. Offsets are bytes of the text.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Node {
     /// `start..end` is the function; for a method the property, without a `static`.
     start: u32,
     end: u32,
     /// The `{` of the body; for an arrow function its start.
     at: u32,
-    /// As [`FnFacts::keep_to`].
+    /// As [`FnFacts::keep_to`]; for an arrow function its [`Context::owner`].
     keep_to: u32,
     /// The start of the innermost function with no hint of a call at once: this one, or one
     /// around it. [`NO_COLD`]: all of them have the hint.
@@ -147,6 +156,8 @@ struct Node {
     arrow: bool,
     /// The text before the parameter list (a computed key) has a [`Context::placed`].
     placed: bool,
+    /// It compiles with the code around it when that compiles (`class.rs`).
+    joined: bool,
 }
 
 const NO_COLD: u32 = u32::MAX;
@@ -158,13 +169,15 @@ const LATER: u32 = u32::MAX - 1;
 const NO_LIST: u32 = u32::MAX;
 
 /// A class of the text, and the node of its constructor if it has one.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ClassNode {
     start: u32,
     end: u32,
     constructor: Option<u32>,
     /// The heritage or a computed key has a [`Context::placed`].
     placed: bool,
+    /// Its constructor, also a default one, compiles with it ([`Node::joined`]).
+    joined: bool,
 }
 
 /// What the recognizer knows of a text that it takes: each function, at any depth.
@@ -182,6 +195,9 @@ pub(crate) struct Facts {
     /// Every function has its list of free names. False: some have none, and the compile that the
     /// pass was for ([`scan`]) does not read those.
     whole: bool,
+    /// The estimate of layer 0 for the text is not above this (`units.rs`). Only from
+    /// [`recognize_file`]; else 0.
+    pub(crate) units: u32,
 }
 
 /// The function that compiles alone: the range that its unit has of it (H02: its source text).
@@ -209,20 +225,34 @@ impl OneFacts {
 }
 
 impl Facts {
-    /// What the compile of the whole text needs.
-    fn program(self) -> Recognized {
-        self.bodies(usize::MAX, NO_COLD, 0..self.nodes.len(), 0)
-            .with(Arc::new(self))
+    /// What the compile of the whole text needs. `small`: as in [`Facts::one`].
+    fn program(self, small: u32) -> Recognized {
+        self.bodies(
+            usize::MAX,
+            NO_COLD,
+            0..self.nodes.len(),
+            (0, small),
+            Bodies::default(),
+        )
+        .with(Arc::new(self))
     }
 
     /// What the compile of `goal` alone needs. The offsets become those of a text that starts at
     /// `base` (wrapping). `None`: these are not the facts of a text with this function, or its text
-    /// is not valid in every place ([`Context::placed`]).
-    pub(crate) fn one(self: &Arc<Self>, goal: Goal, base: u32) -> Option<OneFacts> {
+    /// is not valid in every place ([`Context::placed`]), or the function compiles only with its
+    /// class. `small`: the functions in `goal` with up
+    /// to so many bytes compile with it. `lists`: empty.
+    pub(crate) fn one(
+        self: &Arc<Self>,
+        goal: Goal,
+        base: u32,
+        small: u32,
+        lists: Bodies,
+    ) -> Option<OneFacts> {
         let (range, node) = match goal {
             Goal::Function(start, end) => {
                 let i = self.function(start, end)?;
-                if self.nodes[i as usize].placed {
+                if self.nodes[i as usize].placed || self.nodes[i as usize].joined {
                     return None;
                 }
                 (start..end, Some(i))
@@ -230,7 +260,7 @@ impl Facts {
             Goal::Class(start, end) => {
                 let i = self.classes.binary_search_by_key(&end, |c| c.end).ok()?;
                 let class = &self.classes[i];
-                if class.start != start || class.placed {
+                if class.start != start || class.placed || class.joined {
                     return None;
                 }
                 (start..end, class.constructor)
@@ -248,7 +278,9 @@ impl Facts {
         };
         let node = node.map_or(usize::MAX, |i| i as usize);
         Some(OneFacts {
-            inside: self.bodies(node, cold, part, base).with(Arc::clone(self)),
+            inside: self
+                .bodies(node, cold, part, (base, small), lists)
+                .with(Arc::clone(self)),
             free,
         })
     }
@@ -268,15 +300,58 @@ impl Facts {
 
     /// The bodies in `part` that a compile of the node `goal` skips, and the eager ones: `goal`,
     /// and each function that is called at once by the code of an eager one. Those have the same
-    /// `cold` as `goal`: no function with no hint stands between them and `goal`.
-    fn bodies(&self, goal: usize, cold: u32, part: core::ops::Range<usize>, base: u32) -> Bodies {
-        let mut out = Bodies::default();
+    /// `cold` as `goal`: no function with no hint stands between them and `goal`. So do the functions
+    /// of up to `small` bytes and the [`Node::joined`] ones that stand in `goal`, or in such a one.
+    /// They go to `out`, which is empty.
+    fn bodies(
+        &self,
+        goal: usize,
+        cold: u32,
+        part: core::ops::Range<usize>,
+        (base, small): (u32, u32),
+        mut out: Bodies,
+    ) -> Bodies {
+        let goal_range = match self.nodes.get(goal) {
+            Some(goal) => goal.start..goal.end,
+            None if cold == NO_COLD => 0..u32::MAX,
+            None => 0..0,
+        };
+        if cold == NO_COLD && part.len() > 64 {
+            // Count only top-level skipped bodies (jumping over nested descendants via `n.next`)
+            // so one cold function with many nested functions reserves 1 slot, not `part.len()`.
+            let mut count = 0usize;
+            let mut late = 0usize;
+            let mut i = part.start;
+            while i < part.end {
+                let n = &self.nodes[i];
+                let joins = (n.joined || n.end - n.start <= small)
+                    && i >= late
+                    && goal_range.contains(&n.start);
+                if i == goal || n.cold == cold || joins {
+                    i += 1;
+                } else if n.arrow {
+                    late = late.max(n.next as usize);
+                    i += 1;
+                } else {
+                    count += 1;
+                    i = n.next as usize;
+                }
+            }
+            pvec_reserve(&mut out.functions, count);
+        }
+        // The first node after the last arrow function that is no eager one: a function in that is
+        // no part of the compile.
+        let mut late = 0;
         let mut i = part.start;
         while i < part.end {
             let n = &self.nodes[i];
-            if i == goal || n.cold == cold {
+            let joins = n.joined || n.end - n.start <= small;
+            let joins = joins && i >= late && goal_range.contains(&n.start);
+            if i == goal || n.cold == cold || joins {
                 out.eager.push(n.at.wrapping_sub(base));
-            } else if !n.arrow {
+            } else if n.arrow {
+                late = late.max(n.next as usize);
+            } else {
                 out.functions.push(FnFacts {
                     body_open: n.at.wrapping_sub(base),
                     body_close: (n.end - 1).wrapping_sub(base),
@@ -305,6 +380,50 @@ impl Facts {
             })
     }
 
+    /// The bytes of `class` outside the bodies of its methods, and of other functions that are no arrow
+    /// functions.
+    fn outside_bodies(&self, class: &ClassNode) -> usize {
+        // The nodes are in the order of `at`.
+        let mut i = self.nodes.partition_point(|n| n.at < class.start);
+        let mut bytes = (class.end - class.start) as usize;
+        while let Some(n) = self.nodes.get(i)
+            && n.at < class.end
+        {
+            i += 1;
+            if !n.arrow {
+                bytes -= (n.end - n.at) as usize;
+                i = n.next as usize;
+            }
+        }
+        bytes
+    }
+
+    /// The same facts of `text` as `other`. The ids of the names can be other ones.
+    #[cfg(any(test, debug_assertions))]
+    fn same(&self, other: &Self, text: &str) -> bool {
+        self.nodes == other.nodes
+            && self.classes == other.classes
+            && self.free.len() == other.free.len()
+            && self.whole == other.whole
+            && self.units == other.units
+            && self
+                .texts(text, 0..self.free.len() as u32)
+                .eq(other.texts(text, 0..other.free.len() as u32))
+    }
+
+    /// There is a function in the text.
+    pub(crate) fn has_functions(&self) -> bool {
+        !self.nodes.is_empty()
+    }
+
+    /// No room for more notes.
+    fn shrink(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.classes.shrink_to_fit();
+        self.free.shrink_to_fit();
+        self.names.shrink_to_fit();
+    }
+
     /// The bytes that the notes take.
     fn size(&self) -> usize {
         self.nodes.capacity() * size_of::<Node>()
@@ -315,13 +434,25 @@ impl Facts {
 }
 
 /// What [`Facts::bodies`] gives.
-#[derive(Default)]
-struct Bodies {
-    functions: Vec<FnFacts>,
+pub(crate) struct Bodies {
+    functions: PVec<FnFacts>,
     eager: Vec<u32>,
 }
 
+impl Default for Bodies {
+    fn default() -> Self {
+        Self {
+            functions: pvec(),
+            eager: Vec::new(),
+        }
+    }
+}
+
 impl Bodies {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self.functions.capacity() * size_of::<FnFacts>() + self.eager.capacity() * size_of::<u32>()
+    }
+
     fn with(self, facts: Arc<Facts>) -> Recognized {
         Recognized {
             functions: self.functions,
@@ -331,11 +462,25 @@ impl Bodies {
     }
 }
 
+/// The bytes of the outermost functions of `nodes` that are not `eager`.
+fn later_bytes(nodes: &[Node], eager: impl Fn(&Node) -> bool) -> usize {
+    let (mut i, mut bytes) = (0, 0);
+    while let Some(n) = nodes.get(i) {
+        if eager(n) {
+            i += 1;
+        } else {
+            bytes += (n.end - n.start) as usize;
+            i = n.next as usize;
+        }
+    }
+    bytes
+}
+
 /// The facts of a text, or of a function, whose skipped bodies are all valid.
 #[derive(Debug)]
 pub(crate) struct Recognized {
     /// In the order of the text, which is the order in which the scope pass meets them.
-    pub(crate) functions: Vec<FnFacts>,
+    pub(crate) functions: PVec<FnFacts>,
     /// The functions that compile together with the code around them, in the order of the text:
     /// the `{` of an eager body, or the start of an arrow function.
     pub(crate) eager: Vec<u32>,
@@ -347,6 +492,53 @@ impl Recognized {
     /// compiles together with the code around it.
     pub(crate) fn is_eager(&self, at: u32) -> bool {
         self.eager.binary_search(&at).is_ok()
+    }
+
+    /// The bytes of the functions, also arrow functions, that do not compile with the whole text.
+    pub(crate) fn later_bytes(&self) -> usize {
+        later_bytes(&self.facts.nodes, |n| self.is_eager(n.at))
+    }
+
+    /// The bytes that the compiles of all functions that wait for a call read more than once, if they
+    /// all run: the text of each function that is no blank in the compile of the function around it.
+    ///
+    /// | | Counts |
+    /// |---|---|
+    /// | An arrow function | in full: it is no skipped body, so the function around it parses it too |
+    /// | Another function | its key and its parameters in full; its body, which is blank there, costs its notes and the blanks in it: an eighth or less |
+    /// | A class whose constructor waits | the text outside its bodies (fields, static blocks, keys): the constructor compiles with all of it ([`Goal::Class`]) |
+    /// | Notes that are not kept (`kept.rs` N2, N4) | each compile reads all of its text for them once more |
+    pub(crate) fn read_again(&self) -> usize {
+        let facts = &self.facts;
+        let kept = facts.whole && facts.size() <= kept::FILE_BYTES;
+        let waits = |n: &&Node| n.cold == n.start;
+        let function = |n: &Node| {
+            let (all, head) = ((n.end - n.start) as usize, (n.at - n.start) as usize);
+            let parsed = if n.arrow {
+                all
+            } else {
+                head + (all - head) / 8
+            };
+            parsed + if kept { 0 } else { all }
+        };
+        let functions: usize = facts.nodes.iter().filter(waits).map(function).sum();
+        let small = crate::one::small();
+        let constructor = |c: &&ClassNode| {
+            let n = c.constructor.map(|i| &facts.nodes[i as usize]);
+            n.is_some_and(|n| !n.joined && waits(&n) && n.end - n.start > small)
+        };
+        let classes = facts.classes.iter().filter(constructor);
+        functions + classes.map(|c| facts.outside_bodies(c)).sum::<usize>()
+    }
+
+    /// Empty lists with the memory of these.
+    pub(crate) fn into_lists(mut self) -> Bodies {
+        release_pool(&mut self.functions);
+        self.eager.clear();
+        Bodies {
+            functions: self.functions,
+            eager: self.eager,
+        }
     }
 
     /// The free names of `f`, each one once. `text`: that of the facts.
@@ -361,9 +553,10 @@ pub(crate) struct Skipped<'t> {
     /// The text of the facts, not the skeleton.
     pub(crate) text: &'t str,
     facts: &'t Recognized,
+    /// The fact after the last one that was taken.
     next: Cell<usize>,
-    /// The first fact that is not taken.
-    end: usize,
+    /// How many facts are not taken.
+    left: Cell<usize>,
 }
 
 impl<'t> Skipped<'t> {
@@ -371,27 +564,42 @@ impl<'t> Skipped<'t> {
         Self::part(text, facts, 0..u32::MAX)
     }
 
+    /// How many skipped bodies remain untaken (initially the total in this range).
+    pub(crate) fn count(&self) -> usize {
+        self.left.get()
+    }
+
     /// The bodies in the range `part`: the scope pass sees that part of the AST only.
     pub(crate) fn part(text: &'t str, facts: &'t Recognized, part: core::ops::Range<u32>) -> Self {
         let before = |at: u32| facts.functions.partition_point(|f| f.body_open < at);
+        let first = before(part.start);
         Self {
             text,
             facts,
-            next: Cell::new(before(part.start)),
-            end: before(part.end),
+            next: Cell::new(first),
+            left: Cell::new(before(part.end) - first),
         }
     }
 
-    /// The facts of the body whose `{` is at `body_open`. `None`: an eager body, or the AST has
-    /// another order of bodies than the text, and then [`Skipped::all_taken`] is false from then
-    /// on.
+    /// The facts of the body whose `{` is at `body_open`: the next one in the text, but for the
+    /// fields of a class, which the scope pass visits before its methods. `None`: an eager body, or
+    /// no body of the facts with its names, and then [`Skipped::all_taken`] is false from then on.
     pub(crate) fn take(&self, body_open: u32) -> Option<&'t FnFacts> {
         if self.facts.is_eager(body_open) {
             return None;
         }
-        let f = self.facts.functions.get(self.next.get());
-        let f = f.filter(|f| f.body_open == body_open);
-        self.next.set(f.map_or(usize::MAX, |_| self.next.get() + 1));
+        let functions = &self.facts.functions;
+        let mut at = self.next.get();
+        if functions.get(at).is_none_or(|f| f.body_open != body_open) {
+            let found = functions.binary_search_by_key(&body_open, |f| f.body_open);
+            at = found.unwrap_or(usize::MAX);
+        }
+        let f = functions.get(at).filter(|f| f.free.start != NO_LIST);
+        self.next.set(at.saturating_add(1));
+        self.left.set(match f {
+            Some(_) => self.left.get().wrapping_sub(1),
+            None => usize::MAX / 2,
+        });
         f
     }
 
@@ -402,7 +610,7 @@ impl<'t> Skipped<'t> {
 
     /// Each body of the text was taken, and no other one was asked for.
     pub(crate) fn all_taken(&self) -> bool {
-        self.next.get() == self.end
+        self.left.get() == 0
     }
 }
 
@@ -416,10 +624,10 @@ pub(crate) enum Reason {
     // Constructs that the recognizer does not take.
     With,
     DirectEval,
+    /// `if (a) function f() {}`, a label before a function, and the name of a catch parameter for a
+    /// function in a block of the `catch`.
     SloppyBlockFunction,
-    ClassField,
     PrivateName,
-    StaticBlock,
     Async,
     Await,
     /// A word that is a name in some sloppy code only (`let`, `static`, `yield`, `public`, ..).
@@ -434,9 +642,12 @@ pub(crate) enum Reason {
     LegacyOctal,
     Separator,
     BigInt,
+    /// A template after `?.`, or `new a?.b`.
     OptionalChain,
+    /// `??` beside `||` or `&&`.
     Nullish,
-    LogicalAssign,
+    /// The file is mostly data ([`Parser::mostly_data`]).
+    Data,
     DeleteName,
     // Early errors, or what is near one.
     Target,
@@ -480,6 +691,8 @@ struct Context {
     strict: bool,
     /// `yield` is an operator.
     generator: bool,
+    /// `await` is an operator.
+    awaits: bool,
     /// `return` has a function.
     returns: bool,
     new_target: bool,
@@ -493,14 +706,21 @@ struct Context {
     /// ([`scan`]), and the others are its stubs. [`LATER`]: they are no part of its code, so only a
     /// first call to come needs their names.
     root: u32,
+    /// The start of the nearest function that is no arrow function, or 0: the code of the program, or
+    /// of a field or a static block.
+    owner: u32,
     /// The labels of this function start here in [`Parser::labels`].
     labels: u32,
     /// [`FnFacts::uses`] of the nearest function that is no arrow function.
     uses: u8,
-    /// The place of the last `yield`, `super` or `new.target` of that function, or 0. In the key of
-    /// a method or in the heritage of a class it belongs to the function around that, and it is
-    /// an error, or a name, in the text of the method or the class alone.
+    /// The place of the last `yield`, `await`, `super` or `new.target` of that function, or 0. In
+    /// the key of a method or in the heritage of a class it belongs to the function around that,
+    /// and it is an error, or a name, in the text of the method or the class alone.
     placed: u32,
+    /// The open class bodies around the code.
+    classes: u32,
+    /// The code uses a private name, or a function in it does that stands in the same classes.
+    private: bool,
 }
 
 struct Label {
@@ -509,8 +729,8 @@ struct Label {
     looped: bool,
 }
 
-struct Parser<'s> {
-    lx: Lexer<'s>,
+struct Parser<'s, const FILE: bool> {
+    lx: Lexer<'s, FILE>,
     names: Names<'s>,
     arrows: ArrowScan,
     cx: Context,
@@ -519,8 +739,13 @@ struct Parser<'s> {
     hint: u32,
     /// The last primary expression was such a literal.
     hinted: bool,
+    private: class::PrivateNames,
+    /// The last `new` expression had no `( .. )`.
+    bare_new: bool,
     /// The open parameter list names one parameter twice.
     repeats: bool,
+    /// Where [`Parser::mostly_data`] looks at the text again; `u32::MAX`: nowhere.
+    data_at: u32,
     nest: u32,
     /// An upper bound of the AST height of what the open recursion step has parsed.
     height: u32,
@@ -533,9 +758,13 @@ struct Parser<'s> {
     whole: bool,
     text: &'s str,
     literals: Literals,
+    code: Code,
+    exports: module::Exports,
     /// As in [`scan`]; `u32::MAX`: none.
     goal: u32,
     declaration: bool,
+    /// The helper of the pass.
+    ahead: Option<Ahead>,
     /// For the regex literals.
     arena: Option<Allocator>,
     regexes: u32,
@@ -550,16 +779,91 @@ struct Parser<'s> {
 /// # Errors
 ///
 /// [`NotSure`]: the text has an error, or something that the recognizer does not know.
-pub(crate) fn recognize(text: &str) -> Result<Recognized, NotSure> {
-    let arrows = ArrowScan::default();
-    scan_with(text, Literals::Unknown, None, false, room(text), arrows).map(Facts::program)
+pub(crate) fn recognize(text: &str, code: Code) -> Result<Recognized, NotSure> {
+    whole_text::<false>(text, code, u32::MAX, 0, None)
 }
 
-/// The most names that the pass over an eval text writes for the first calls to come: as many
-/// bytes as the text and 16 KB, and no more than `kept.rs` can keep. No text of JetStream needs a
-/// fifth of that.
-fn room(text: &str) -> usize {
-    (text.len() + (16 << 10)).min(kept::BYTES) / size_of::<NameId>()
+/// [`recognize`] for the shared text of an eval, with a helper on the worker if the text is long
+/// (`ahead.rs`). The facts are the same.
+///
+/// # Errors
+///
+/// As [`recognize`].
+pub(crate) fn recognize_shared(text: &SourceText, code: Code) -> Result<Recognized, NotSure> {
+    let facts = whole_text::<false>(text, code, u32::MAX, 0, Ahead::start(text));
+    // If the pass alone refuses the text (A2 of `ahead.rs`), `check_skeleton_unit` still asks the full path.
+    #[cfg(any(test, debug_assertions))]
+    if let Ok(facts) = &facts
+        && let Ok(alone) = recognize(text, code)
+    {
+        assert!(
+            facts.facts.same(&alone.facts, text),
+            "other facts with a helper"
+        );
+    }
+    facts
+}
+
+/// The same for the text of a file: with [`Facts::units`]. In [`LazyMode::Auto`] the pass stops in a
+/// text that is mostly data, and small functions compile with the top level (F7 of `one.rs`).
+///
+/// # Errors
+///
+/// As [`recognize`], and [`Reason::Data`].
+pub(crate) fn recognize_file(
+    text: &str,
+    code: Code,
+    mode: LazyMode,
+) -> Result<Recognized, NotSure> {
+    let (data_at, small) = match mode {
+        LazyMode::Auto => (DATA_FIRST, crate::one::small()),
+        LazyMode::Force => (u32::MAX, 0),
+    };
+    whole_text::<true>(text, code, data_at, small, None)
+}
+
+fn whole_text<const FILE: bool>(
+    text: &str,
+    code: Code,
+    data_at: u32,
+    small: u32,
+    ahead: Option<Ahead>,
+) -> Result<Recognized, NotSure> {
+    let (literals, arrows) = (Literals::Unknown, ArrowScan::default());
+    let limits = Limits {
+        room: room::<FILE>(text),
+        data_at,
+    };
+    let facts = scan_with::<FILE>(text, code, literals, None, false, limits, (arrows, ahead))?;
+    Ok(facts.program(small))
+}
+
+/// The first look of [`Parser::mostly_data`]; the next ones are at 2, 4, 8 .. times this.
+const DATA_FIRST: u32 = 1 << 20;
+
+/// How far a pass goes.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// The most names for functions that this compile does not need; a list that starts within it is
+    /// written in full.
+    room: usize,
+    /// [`Parser::data_at`].
+    data_at: u32,
+}
+
+impl Limits {
+    /// To the end of the text, with these [`Limits::room`] names.
+    fn whole(room: usize) -> Self {
+        let data_at = u32::MAX;
+        Self { room, data_at }
+    }
+}
+
+/// The most names that the pass over a text writes for the first calls to come: as many bytes as the
+/// text and 16 KB, and no more than `kept.rs` can keep. No text of JetStream needs a fifth of that.
+fn room<const FILE: bool>(text: &str) -> usize {
+    let most = if FILE { kept::FILE_BYTES } else { kept::BYTES };
+    (text.len() + (16 << 10)).min(most) / size_of::<NameId>()
 }
 
 /// The facts of `text` for the compile of one function of it alone, from [`Facts::one`]. `goal`:
@@ -573,6 +877,7 @@ fn room(text: &str) -> usize {
 /// As [`recognize`].
 pub(crate) fn scan(
     text: &str,
+    code: Code,
     literals: Literals,
     goal: u32,
     declaration: bool,
@@ -580,18 +885,27 @@ pub(crate) fn scan(
     // With a scan from the `(` of the wrapper on, a guess in it could be another one than in the
     // text that the function comes from.
     let arrows = ArrowScan::after(goal);
-    scan_with(text, literals, Some(goal), declaration, 0, arrows)
+    let limits = Limits::whole(0);
+    scan_with::<false>(
+        text,
+        code,
+        literals,
+        Some(goal),
+        declaration,
+        limits,
+        (arrows, None),
+    )
 }
 
-/// [`scan`], or with no `goal` the pass for the unit of the whole text. `room`: the most names for
-/// functions that this compile does not need; a list that starts within it is written in full.
-fn scan_with(
+/// [`scan`], or with no `goal` the pass for the unit of the whole text.
+fn scan_with<const FILE: bool>(
     text: &str,
+    code: Code,
     literals: Literals,
     goal: Option<u32>,
     declaration: bool,
-    room: usize,
-    arrows: ArrowScan,
+    limits: Limits,
+    (arrows, ahead): (ArrowScan, Option<Ahead>),
 ) -> Result<Facts, NotSure> {
     if text.len() > (u32::MAX / 4) as usize {
         return Err(NotSure {
@@ -599,55 +913,31 @@ fn scan_with(
             at: 0,
         });
     }
-    // Code has a function in some 200 to 400 bytes.
-    let functions = text.len() / 256 + 4;
-    let mut p = Parser {
-        lx: Lexer::new(text),
-        names: Names::new(text),
-        arrows,
-        cx: Context {
-            strict: false,
-            generator: false,
-            returns: false,
-            new_target: false,
-            super_property: false,
-            super_call: false,
-            in_loop: false,
-            in_switch: false,
-            cold: NO_COLD,
-            // The goal sets its own.
-            root: if goal.is_some() { LATER } else { NO_COLD },
-            labels: 0,
-            uses: 0,
-            placed: 0,
-        },
-        labels: Vec::new(),
-        hint: u32::MAX,
-        hinted: false,
-        repeats: false,
-        nest: 0,
-        height: 0,
-        nodes: Vec::with_capacity(functions),
-        classes: Vec::new(),
-        free: Vec::with_capacity(functions * 4),
-        room,
-        whole: true,
-        text,
-        literals,
-        goal: goal.unwrap_or(u32::MAX),
-        declaration,
-        arena: None,
-        regexes: 0,
-        why: None,
-    };
+    // Code has a function in some 150 to 400 bytes.
+    let functions = text.len() / 128 + 4;
+    let mut p = Parser::<FILE>::new(text, text.len(), code, literals, functions, limits, arrows);
+    if let Some(goal) = goal {
+        p.goal = goal;
+        // The goal sets its own.
+        p.cx.root = LATER;
+    }
+    p.declaration = declaration;
+    p.ahead = ahead;
     match p.program() {
-        Ok(()) => Ok(Facts {
-            nodes: p.nodes,
-            classes: p.classes,
-            free: p.free,
-            names: p.names.ranges(),
-            whole: p.whole,
-        }),
+        Ok(()) => {
+            let mut names = p.names.ranges();
+            if let Some(ahead) = &mut p.ahead {
+                ahead.finish(&mut names, &mut p.free);
+            }
+            Ok(Facts {
+                nodes: p.nodes,
+                classes: p.classes,
+                free: p.free,
+                names,
+                whole: p.whole,
+                units: p.lx.units_bound(),
+            })
+        }
         Err(Stop) => {
             // The lexer's error came first.
             let (why, at) = p.lx.bad.or(p.why).unwrap_or((Reason::Syntax, p.lx.start));
@@ -656,7 +946,70 @@ fn scan_with(
     }
 }
 
-impl Parser<'_> {
+impl<'s, const FILE: bool> Parser<'s, FILE> {
+    /// The parser at the start of `text`, with room for `functions` functions. `hint`: length of
+    /// the slice being scanned (for sizing the name hash table).
+    fn new(
+        text: &'s str,
+        hint: usize,
+        code: Code,
+        literals: Literals,
+        functions: usize,
+        limits: Limits,
+        arrows: ArrowScan,
+    ) -> Self {
+        Self {
+            lx: Lexer::new(text),
+            names: Names::new(text, hint),
+            arrows,
+            cx: Context {
+                strict: false,
+                generator: false,
+                awaits: false,
+                returns: false,
+                new_target: false,
+                super_property: false,
+                super_call: false,
+                in_loop: false,
+                in_switch: false,
+                cold: NO_COLD,
+                root: NO_COLD,
+                owner: 0,
+                labels: 0,
+                uses: 0,
+                placed: 0,
+                classes: 0,
+                private: false,
+            },
+            private: class::PrivateNames::default(),
+            labels: Vec::new(),
+            hint: u32::MAX,
+            hinted: false,
+            bare_new: false,
+            repeats: false,
+            data_at: limits.data_at,
+            nest: 0,
+            height: 0,
+            nodes: Vec::with_capacity(functions),
+            classes: Vec::new(),
+            free: Vec::with_capacity(functions * 4),
+            room: limits.room,
+            whole: true,
+            text,
+            literals,
+            code,
+            exports: module::Exports::default(),
+            goal: u32::MAX,
+            declaration: false,
+            ahead: None,
+            arena: None,
+            regexes: 0,
+            why: None,
+        }
+    }
+}
+
+impl<const FILE: bool> Parser<'_, FILE> {
     #[cold]
     #[inline(never)]
     fn fail<X>(&mut self, why: Reason) -> Gram<X> {
@@ -691,6 +1044,37 @@ impl Parser<'_> {
         }
     }
 
+    /// A `,` stands before the current token, in an array or an object with `units` before it (U3 of
+    /// `units.rs`).
+    #[inline(always)]
+    fn element_starts(&mut self, units: u32) -> Gram {
+        self.lx.element_starts(units);
+        if FILE && self.lx.start >= self.data_at {
+            return self.mostly_data();
+        }
+        Ok(())
+    }
+
+    /// Stops the pass in a large array or object if few functions that wait for a call stand before
+    /// this place: the text is probably data, and L6 of `file.rs` would make the rest of the pass
+    /// useless. That rule asks for twice as many: code can stand behind the data. In a function that
+    /// waits, data is a part of what the load leaves out.
+    #[cold]
+    #[inline(never)]
+    fn mostly_data(&mut self) -> Gram {
+        let read = self.lx.start;
+        self.data_at = read.saturating_mul(2);
+        let at_once = |cold: u32| cold == NO_COLD;
+        if !at_once(self.cx.cold) {
+            return Ok(());
+        }
+        let later = later_bytes(&self.nodes, |n| at_once(n.cold) || n.joined);
+        if later < read as usize / (2 * crate::file::LATER_PART) {
+            return self.fail(Reason::Data);
+        }
+        Ok(())
+    }
+
     /// [`Node::cold`] of a function that starts at `start`.
     #[inline]
     fn cold(&self, start: u32, hinted: bool) -> u32 {
@@ -713,7 +1097,7 @@ impl Parser<'_> {
             start,
             end: at + 1,
             at,
-            keep_to: at + 1,
+            keep_to: if arrow { self.cx.owner } else { at + 1 },
             cold: self.cx.cold,
             next: node + 1,
             free: NO_LIST,
@@ -722,6 +1106,7 @@ impl Parser<'_> {
             uses: 0,
             arrow,
             placed: false,
+            joined: false,
         });
         node
     }
@@ -743,7 +1128,10 @@ impl Parser<'_> {
             self.cx.uses |= ARGUMENTS;
         }
         let next = self.nodes.len() as u32;
+        // C2 of `class.rs`. The function stands in as many classes as the code around it.
+        let joined = self.cx.private && self.cx.classes > 0;
         let n = &mut self.nodes[node as usize];
+        n.joined = joined;
         n.end = end;
         n.next = next;
         n.uses = self.cx.uses;

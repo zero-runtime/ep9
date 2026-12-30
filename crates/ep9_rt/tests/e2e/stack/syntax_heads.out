@@ -1,0 +1,53 @@
+require syntax.cjs
+syntax.cjs:2
+var a = {;
+         ^
+
+SyntaxError: Unexpected token ';'
+require name.cjs
+name.cjs:2
+foo bar baz;
+    ^^^
+
+SyntaxError: Unexpected identifier 'bar'
+require end.cjs
+end.cjs:3
+
+
+
+SyntaxError: Unexpected end of input
+require syntax.mjs
+SyntaxError: Unexpected token ';'
+vm "a b"
+q.js:1
+a b
+  ^
+
+SyntaxError: Unexpected identifier 'b'
+vm "var a = 1;\n  let 5"
+q.js:2
+  let 5
+      ^
+
+SyntaxError: Unexpected number
+vm "foo bar"
+evalmachine.<anonymous>:1
+foo bar
+    ^^^
+
+SyntaxError: Unexpected identifier 'bar'
+eval
+SyntaxError: Unexpected identifier 'b'
+Function
+SyntaxError: Unexpected identifier 'b'
+SyntaxError: Unexpected token ';'
+Other: Unexpected token ';'
+SyntaxError: other
+require target.cjs
+target.cjs:2
+var b = ;
+        ^
+
+SyntaxError: Unexpected token ';'
+a prepareStackTrace that throws: SyntaxError: Unexpected token ';'
+SyntaxError typed.mts:2 true

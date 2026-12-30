@@ -28,7 +28,12 @@ const VALUE: usize = 0;
 /// (conservative scan) across the allocation.
 pub(crate) fn new_wrapper(rt: &Runtime, proto: u64, value: u64) -> u64 {
     debug_assert!(!is_object(value) && value != UNDEFINED && value != NULL);
-    let o = object::new_object_with_fields(rt, kind::PRIMITIVE_WRAPPER, proto, fixed::WRAPPER);
+    let k = kind::PRIMITIVE_WRAPPER;
+    const { assert!(fixed::WRAPPER == 1) };
+    // (no slot in the object, as `object::new_object_with_fields` has it)
+    let s = crate::abi::ready::of(rt).root_shape(rt, proto, k, 0);
+    // GC point: `s`, `proto` and `value` live in Rust locals (CSS).
+    let o = object::alloc_from_shape(rt, k, s).to_value().to_bits();
     object::fixed_set(rt, o, VALUE, value);
     o
 }

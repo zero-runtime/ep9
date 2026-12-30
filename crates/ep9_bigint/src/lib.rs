@@ -3,7 +3,7 @@
 //! ```text
 //!   ep9_vm::bigint (BIGINT cells, kind 9) --View (sign, &[u64])--> ep9_bigint --Big--> new cell
 //!                                                                     |
-//!                                                                dashu-int 0.6.4
+//!                                                                dashu-int 0.6.5
 //! ```
 //!
 //! Only `ep9_vm` depends on this crate (`.github/scripts/dep-guards.sh` check 17). The API takes
@@ -831,6 +831,10 @@ pub fn to_string_radix(
         return Ok("0".to_string());
     }
     let mut work = Work::new(poll);
+    if radix == 10 && a.digits.len() <= POLL_WORDS as usize {
+        work.add(a.digits.len())?;
+        return Ok(to_string_dec_small(a));
+    }
     let mut out = Vec::new();
     if a.neg {
         out.push(b'-');
@@ -852,6 +856,147 @@ pub fn to_string_radix(
         to_string_halves(a.ubig(), radix, levels, 0, &mut pows, &mut out, &mut work)?;
     }
     Ok(String::from_utf8(out).expect("ASCII digits"))
+}
+
+/// The two ASCII decimal digits of each number below 100.
+static PAIRS: [[u8; 2]; 100] = {
+    let mut t = [[0u8; 2]; 100];
+    let mut i = 0;
+    while i < 100 {
+        t[i] = [b'0' + (i / 10) as u8, b'0' + (i % 10) as u8];
+        i += 1;
+    }
+    t
+};
+
+/// `10^19`: the largest power of 10 that fits a `u64` (its top bit is already set: `10^19 > 2^63`).
+const TEN19: u64 = 10_000_000_000_000_000_000;
+/// `(2^128 - 1) / 10^19 - 2^64`, for Moeller & Granlund algorithm 4 division by `10^19`.
+const TEN19_V: u64 = (u128::MAX / TEN19 as u128) as u64;
+
+/// Divides `digits` in place by `10^19` and returns the remainder (`< 10^19`).
+#[inline(always)]
+fn div_rem_ten19(digits: &mut [u64]) -> u64 {
+    let mut rem = 0u64;
+    for d in digits.iter_mut().rev() {
+        let low = *d;
+        let q = (u128::from(TEN19_V) * u128::from(rem))
+            .wrapping_add((u128::from(rem) << 64) | u128::from(low));
+        let mut q1 = ((q >> 64) as u64).wrapping_add(1);
+        let mut r = low.wrapping_sub(q1.wrapping_mul(TEN19));
+        if r > q as u64 {
+            q1 = q1.wrapping_sub(1);
+            r = r.wrapping_add(TEN19);
+        }
+        if r >= TEN19 {
+            q1 = q1.wrapping_add(1);
+            r -= TEN19;
+        }
+        *d = q1;
+        rem = r;
+    }
+    rem
+}
+
+/// Formats `v < 10^8` as 8 zero-padded ASCII decimal digits.
+#[inline(always)]
+fn eight_digits(v: u32) -> [u8; 8] {
+    let top4 = v / 10_000;
+    let bot4 = v % 10_000;
+    let p0 = PAIRS[(top4 / 100) as usize];
+    let p1 = PAIRS[(top4 % 100) as usize];
+    let p2 = PAIRS[(bot4 / 100) as usize];
+    let p3 = PAIRS[(bot4 % 100) as usize];
+    [p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]]
+}
+
+/// Writes `v < 10^19` as 19 zero-padded ASCII decimal digits into `dst`.
+#[inline(always)]
+fn write_u64_dec_19(dst: &mut [u8; 19], v: u64) {
+    debug_assert!(v < TEN19);
+    let lo = (v % 100_000_000) as u32;
+    let q1 = v / 100_000_000;
+    let mid = (q1 % 100_000_000) as u32;
+    let hi = (q1 / 100_000_000) as u32;
+    dst[0] = b'0' + (hi / 100) as u8;
+    dst[1..3].copy_from_slice(&PAIRS[(hi % 100) as usize]);
+    dst[3..11].copy_from_slice(&eight_digits(mid));
+    dst[11..19].copy_from_slice(&eight_digits(lo));
+}
+
+/// Writes the decimal digits of `v` (no leading zeros, `"0"` for 0) immediately before `*at` in
+/// `buf`, updating `*at` to the index of the first digit written.
+#[inline(always)]
+fn write_u64_dec_top(buf: &mut [u8], at: &mut usize, mut v: u64) {
+    let mut pos = *at;
+    while v > u64::from(u32::MAX) {
+        let low = (v % 100_000_000) as u32;
+        v /= 100_000_000;
+        pos -= 8;
+        buf[pos..pos + 8].copy_from_slice(&eight_digits(low));
+    }
+    let mut v = v as u32;
+    while v >= 100 {
+        pos -= 2;
+        let p = (v % 100) as usize;
+        v /= 100;
+        buf[pos..pos + 2].copy_from_slice(&PAIRS[p]);
+    }
+    if v >= 10 {
+        pos -= 2;
+        buf[pos..pos + 2].copy_from_slice(&PAIRS[v as usize]);
+    } else {
+        pos -= 1;
+        buf[pos] = b'0' + v as u8;
+    }
+    *at = pos;
+}
+
+/// Decimal `toString` for non-zero values of up to [`POLL_WORDS`] limbs without `dashu-int`.
+fn to_string_dec_small(a: View<'_>) -> String {
+    debug_assert!(!a.is_zero() && a.digits.len() <= POLL_WORDS as usize);
+    if let &[d] = a.digits {
+        let mut text = [0u8; 21];
+        let mut at = text.len();
+        write_u64_dec_top(&mut text, &mut at, d);
+        if a.neg {
+            at -= 1;
+            text[at] = b'-';
+        }
+        return core::str::from_utf8(&text[at..])
+            .expect("ASCII digits")
+            .to_owned();
+    }
+    let mut len = a.digits.len();
+    let mut limbs = [0u64; POLL_WORDS as usize];
+    limbs[..len].copy_from_slice(a.digits);
+    // Max 64 limbs = 4096 bits <= 1234 decimal digits + 1 sign byte = 1235 <= 1248.
+    let mut text = [0u8; 1248];
+    let mut at = text.len();
+    while len > 1 {
+        let rem = div_rem_ten19(&mut limbs[..len]);
+        while len > 0 && limbs[len - 1] == 0 {
+            len -= 1;
+        }
+        at -= 19;
+        let chunk =
+            <&mut [u8; 19]>::try_from(&mut text[at..at + 19]).expect("19-byte decimal chunk");
+        write_u64_dec_19(chunk, rem);
+    }
+    if len == 1 && limbs[0] != 0 {
+        write_u64_dec_top(&mut text, &mut at, limbs[0]);
+    } else {
+        while at + 1 < text.len() && text[at] == b'0' {
+            at += 1;
+        }
+    }
+    if a.neg {
+        at -= 1;
+        text[at] = b'-';
+    }
+    core::str::from_utf8(&text[at..])
+        .expect("ASCII digits")
+        .to_owned()
 }
 
 /// The digits of one step of the power-of-2 conversion: 960 = 15 x 64, so its bit count is a

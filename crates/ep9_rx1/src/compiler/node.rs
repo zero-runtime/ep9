@@ -10,7 +10,7 @@
 //! The node graph (V8 `regexp-nodes.h`).
 //!
 //! ```text
-//! V8 (zone objects, virtual methods)          RX1 (one arena, NodeId indices)
+//! V8 (zone objects, virtual methods)          RX1 (one list, NodeId indices)
 //! EndNode (ACCEPT, BACKTRACK)                 NodeKind::End(End::Accept | End::Backtrack)
 //! NegativeSubmatchSuccess                     NodeKind::End(End::NegativeSubmatchSuccess)
 //! ActionNode (10 action types)                NodeKind::Action(ActionNode { action: Action })
@@ -21,7 +21,8 @@
 //! ```
 //!
 //! The graph has cycles (a loop returns to its `LoopChoiceNode`), so the nodes live in one
-//! vector and point at each other by [`NodeId`]. A node never moves and is never removed.
+//! list and point at each other by [`NodeId`]. A node is never removed. The nodes and their lists
+//! are in the arena of the compile (`memory.rs`) and own nothing.
 
 use crate::ast::StandardSet;
 use crate::charset::CharacterRange;
@@ -108,17 +109,17 @@ impl EatsAtLeastInfo {
 pub const LARGE_EATS_AT_LEAST_VALUE: u8 = 255;
 
 /// One node of the graph.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Node {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Node<'a> {
     /// What the node does.
-    pub kind: NodeKind,
+    pub kind: NodeKind<'a>,
     /// The flags in force where the node was made (modifier groups change them).
     pub flags: Flags,
     pub(crate) info: NodeInfo,
     pub(crate) eats: EatsAtLeastInfo,
 }
 
-impl Node {
+impl Node<'_> {
     /// V8 `Node::info`.
     #[must_use]
     pub const fn info(&self) -> NodeInfo {
@@ -162,14 +163,14 @@ impl Node {
 }
 
 /// The node kinds (V8 `FOR_EACH_NODE_TYPE`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NodeKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeKind<'a> {
     /// V8 `EndNode` and `NegativeSubmatchSuccess`.
     End(End),
     /// V8 `ActionNode`.
     Action(ActionNode),
     /// V8 `TextNode`.
-    Text(TextNode),
+    Text(TextNode<'a>),
     /// V8 `AssertionNode`.
     Assertion(AssertionNode),
     /// V8 `BackReferenceNode`.
@@ -180,7 +181,7 @@ pub enum NodeKind {
         on_success: NodeId,
     },
     /// V8 `ChoiceNode` and its subclasses.
-    Choice(ChoiceNode),
+    Choice(ChoiceNode<'a>),
 }
 
 /// The end nodes (V8 `EndNode::Action`).
@@ -310,18 +311,18 @@ impl Action {
 }
 
 /// V8 `TextNode`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextNode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextNode<'a> {
     /// The elements, in pattern order.
-    pub elements: Vec<TextElement>,
+    pub elements: &'a [TextElement<'a>],
     /// The node reads to the left (look-behind).
     pub read_backward: bool,
     /// The next node.
     pub on_success: NodeId,
 }
 
-impl TextNode {
-    /// V8 `TextNode::Length` (the offsets are set by the analysis).
+impl TextNode<'_> {
+    /// V8 `TextNode::Length`.
     #[must_use]
     pub fn length(&self) -> u32 {
         self.elements
@@ -331,24 +332,24 @@ impl TextNode {
 }
 
 /// V8 `TextElement`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextElement {
-    /// The offset of the element in its node, in code units (set by the analysis).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextElement<'a> {
+    /// The offset of the element in its node, in code units.
     pub cp_offset: u32,
     /// The element.
-    pub kind: TextElementKind,
+    pub kind: TextElementKind<'a>,
 }
 
 /// The two kinds of text element.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TextElementKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextElementKind<'a> {
     /// Code units (case independent with `i`).
-    Atom(Vec<u16>),
+    Atom(&'a [u16]),
     /// One code unit of a class.
-    Class(ClassNode),
+    Class(ClassNode<'a>),
 }
 
-impl TextElementKind {
+impl TextElementKind<'_> {
     /// V8 `TextElement::length`.
     #[must_use]
     pub fn length(&self) -> u32 {
@@ -360,11 +361,11 @@ impl TextElementKind {
 }
 
 /// A class in a text node (V8 `ClassRanges` as the code generator sees it).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClassNode {
-    /// The ranges (canonical when made; the analysis may append the case equivalents of
-    /// `i` without `u`, as V8 does).
-    pub ranges: Vec<CharacterRange>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassNode<'a> {
+    /// The ranges, always canonical (the analysis adds the case equivalents of `i` without `u`; V8
+    /// makes the list canonical again only where it reads it).
+    pub ranges: &'a [CharacterRange],
     /// The class matches what is not in `ranges`.
     pub negated: bool,
     /// The class is a standard set (V8 `CharacterSet::standard_set_type`; only the classes
@@ -449,10 +450,10 @@ impl GuardedAlternative {
 }
 
 /// V8 `ChoiceNode`, `LoopChoiceNode` and `NegativeLookaroundChoiceNode`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChoiceNode {
-    /// The alternatives, tried in order.
-    pub alternatives: Vec<GuardedAlternative>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChoiceNode<'a> {
+    /// The alternatives, tried in order (none until all are made).
+    pub alternatives: &'a [GuardedAlternative],
     /// The node is never at the start of the input (V8 `not_at_start_`).
     pub not_at_start: bool,
     /// V8 `SetDoNotInline` (a class with more than 32 ranges).
@@ -491,7 +492,7 @@ pub const LOOKAROUND_INDEX: usize = 0;
 /// V8 `NegativeLookaroundChoiceNode::kContinueIndex`.
 pub const CONTINUE_INDEX: usize = 1;
 
-impl ChoiceNode {
+impl ChoiceNode<'_> {
     /// V8 `ChoiceNode::read_backward` (true only for a loop in a look-behind).
     #[must_use]
     pub const fn read_backward(&self) -> bool {

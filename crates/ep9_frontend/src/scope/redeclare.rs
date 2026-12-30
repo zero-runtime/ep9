@@ -23,18 +23,20 @@
 //!   no error, so `{ function f() {} } let f;` is valid, and so is `{ function f() {} } { var f; }`.
 //! - The function of `if (x) function f() {}`: it stands in a block of its own (B.3.3).
 //!
-//! `oxc_semantic` 0.163.0 has one symbol for the block function and for that `var`. So it reports a
-//! redeclaration for valid programs, and it misses some that are errors (`tests/redeclare.rs` has
-//! both lists; 0.164.0 gives the same). [`declaration_errors`] takes such a report only for a
-//! conflict that the walk finds too; every compile looks at the conflicts of its own scope pass
-//! (`Builder::redeclared`).
+//! `oxc_semantic` 0.165.1 has one symbol for the block function and for that `var`. So it reports a
+//! redeclaration for valid programs: `{ function f() {} } let f;`, also with a `const` or a `class`
+//! (`tests/redeclare.rs`; up to 0.164.0 with a `var` too, and it missed some errors).
+//! [`declaration_errors`] takes such a report only for a conflict that the walk finds
+//! too; every compile looks at the conflicts of its own scope pass (`Builder::redeclared`).
 
+use ep9_mem::{AVec, Arena};
 use oxc_ast::ast::Program;
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_semantic::Scoping;
 
 use super::collect::Builder;
 use super::{BindingId, BindingKind, NameId, ScopeId, ScopeKind};
+use crate::buffers::with_compile_arena;
 use crate::{ByteSpan, CompileError, EarlyErrors};
 
 /// Two declarations of one name that may not stand together: the names in them.
@@ -56,14 +58,27 @@ pub(super) struct NestedVar {
 }
 
 /// What the walk keeps for the rule.
-#[derive(Default)]
-pub(super) struct Conflicts {
+pub(super) struct Conflicts<'ar> {
     /// At most a few for each declaration.
-    found: Vec<Conflict>,
+    found: AVec<'ar, Conflict>,
     /// Until the end of the walk.
-    nested_vars: Vec<NestedVar>,
+    nested_vars: AVec<'ar, NestedVar>,
     /// Two parameters of one name, until the end of the parameter list says if they are an error.
-    pub(super) parameters: Vec<Conflict>,
+    pub(super) parameters: AVec<'ar, Conflict>,
+}
+
+impl<'ar> Conflicts<'ar> {
+    pub(super) fn new(arena: &'ar Arena, nested_vars: usize) -> Self {
+        let mut nv = Vec::new_in(arena);
+        if nested_vars > 0 {
+            let _ = nv.try_reserve(nested_vars);
+        }
+        Self {
+            found: Vec::new_in(arena),
+            nested_vars: nv,
+            parameters: Vec::new_in(arena),
+        }
+    }
 }
 
 impl Conflict {
@@ -78,7 +93,7 @@ impl Conflict {
     }
 }
 
-impl Builder<'_> {
+impl Builder<'_, '_> {
     #[cold]
     #[inline(never)]
     fn conflict(&mut self, name: NameId, a: ByteSpan, b: ByteSpan) {
@@ -154,10 +169,12 @@ impl Builder<'_> {
     #[cold]
     #[inline(never)]
     fn repeated_parameters(&mut self, base: usize, unique: bool) {
-        let repeats = self.conflicts.parameters.drain(base..);
         if unique {
-            self.conflicts.found.extend(repeats);
+            self.conflicts
+                .found
+                .extend_from_slice(&self.conflicts.parameters[base..]);
         }
+        self.conflicts.parameters.truncate(base);
     }
 
     /// A `var` stands in `scope`, which is not the scope that gets it.
@@ -187,14 +204,16 @@ impl Builder<'_> {
 
     #[inline(never)]
     fn nested_vars_in_lexical_scopes(&mut self) {
-        let mut vars = std::mem::take(&mut self.conflicts.nested_vars);
+        let arena = self.arena;
+        let mut vars = std::mem::replace(&mut self.conflicts.nested_vars, Vec::new_in(arena));
         let place = |s: ScopeId, name: NameId| (self.scopes[s.index()].function, name, s);
         // Per name: one of `vars` has it, and a lexical name of a block too.
-        let mut in_both = vec![None; self.names.ends.len()];
+        let mut in_both: AVec<'_, Option<bool>> = Vec::with_capacity_in(self.names.len(), arena);
+        in_both.resize(self.names.len(), None);
         for var in &vars {
             in_both[var.name.index()] = Some(false);
         }
-        let mut lexical = Vec::new();
+        let mut lexical = Vec::new_in(arena);
         for (i, binding) in self.bindings.iter().enumerate() {
             let (b, scope, name) = (BindingId::of(i), binding.scope, binding.name);
             if in_both[name.index()].is_some()
@@ -214,7 +233,8 @@ impl Builder<'_> {
         lexical.dedup_by_key(|&mut (place, _)| place);
         vars.sort_unstable_by_key(|v| place(v.scope, v.name));
         // Per scope: the first id after those of the scopes in it.
-        let mut end: Vec<usize> = (1..=self.scopes.len()).collect();
+        let mut end = Vec::with_capacity_in(self.scopes.len(), arena);
+        end.extend(1..=self.scopes.len());
         for (i, scope) in self.scopes.iter().enumerate().rev() {
             if let Some(parent) = scope.parent {
                 end[parent.index()] = end[parent.index()].max(end[i]);
@@ -222,7 +242,7 @@ impl Builder<'_> {
         }
 
         let mut rest = lexical.into_iter().peekable();
-        let mut around = Vec::new();
+        let mut around = Vec::new_in(arena);
         for var in vars {
             let at = place(var.scope, var.name);
             while let Some(l) = rest.next_if(|&(place, _)| place <= at) {
@@ -288,7 +308,7 @@ impl Builder<'_> {
     #[cold]
     #[inline(never)]
     fn redeclared_error(&mut self, source: &str) -> CompileError {
-        let mut found = std::mem::take(&mut self.conflicts.found);
+        let mut found = std::mem::replace(&mut self.conflicts.found, Vec::new_in(self.arena));
         found.sort_by_key(|c| (c.second.start, c.first.start));
         let errors = found.iter().map(|c| self.message(source, c));
         EarlyErrors::at(source, errors).into()
@@ -337,45 +357,48 @@ pub(crate) fn declaration_errors<'d>(
     }
     let module = program.source_type.is_module();
     let buffers = super::ScopeAnalysis::default();
-    let mut builder = Builder::new(Some(ids), module, crate::AST_CAP, None, buffers);
-    builder.collect(program);
-    builder.stopped(source)?;
+    with_compile_arena(|arena| {
+        let mut builder = Builder::new(arena, Some(ids), module, crate::AST_CAP, None, buffers);
+        builder.collect(program);
+        builder.stopped(source)?;
 
-    // By name and place: the names that the text declares, and the conflicts.
-    let mut declared: Vec<(NameId, u32)> = builder.declared_names().collect();
-    declared.sort_unstable();
-    let mut found = std::mem::take(&mut builder.conflicts.found);
-    found.sort_by_key(|c| (c.name, c.second.start, c.first.start));
-    let mut errors = Vec::new();
-    let mut none_left = found.is_empty();
-    for d in reports {
-        let Some((name, at)) = redeclaration(d) else {
-            errors.push(crate::error_of(source, d));
-            continue;
-        };
-        let name = builder.name_id(name);
-        let place = |start: u32| name.map(|n| (n, start));
-        let i = declared.partition_point(|&d| Some(d) < place(at.start));
-        let of_name = |n: NameId, start: u32| Some(n) == name && start < at.end;
-        if !declared.get(i).is_some_and(|&(n, start)| of_name(n, start)) {
-            // Of a class member or a `__proto__`.
-            errors.push(crate::error_of(source, d));
-            continue;
+        // By name and place: the names that the text declares, and the conflicts.
+        let mut declared: AVec<'_, (NameId, u32)> = Vec::new_in(arena);
+        declared.extend(builder.declared_names());
+        declared.sort_unstable();
+        let mut found = std::mem::replace(&mut builder.conflicts.found, Vec::new_in(arena));
+        found.sort_by_key(|c| (c.name, c.second.start, c.first.start));
+        let mut errors = Vec::new();
+        let mut none_left = found.is_empty();
+        for d in reports {
+            let Some((name, at)) = redeclaration(d) else {
+                errors.push(crate::error_of(source, d));
+                continue;
+            };
+            let name = builder.name_id(name);
+            let place = |start: u32| name.map(|n| (n, start));
+            let i = declared.partition_point(|&d| Some(d) < place(at.start));
+            let of_name = |n: NameId, start: u32| Some(n) == name && start < at.end;
+            if !declared.get(i).is_some_and(|&(n, start)| of_name(n, start)) {
+                // Of a class member or a `__proto__`.
+                errors.push(crate::error_of(source, d));
+                continue;
+            }
+            let i = found.partition_point(|c| Some((c.name, c.second.start)) < place(at.start));
+            if let Some(c) = found.get(i).filter(|c| of_name(c.name, c.second.start)) {
+                errors.push(builder.message(source, c));
+                none_left = true;
+            }
         }
-        let i = found.partition_point(|c| Some((c.name, c.second.start)) < place(at.start));
-        if let Some(c) = found.get(i).filter(|c| of_name(c.name, c.second.start)) {
-            errors.push(builder.message(source, c));
-            none_left = true;
+        if !none_left {
+            found.sort_by_key(|c| (c.second.start, c.first.start));
+            errors.extend(found.iter().map(|c| builder.message(source, c)));
         }
-    }
-    if !none_left {
-        found.sort_by_key(|c| (c.second.start, c.first.start));
-        errors.extend(found.iter().map(|c| builder.message(source, c)));
-    }
-    if errors.is_empty() {
-        return Ok(());
-    }
-    Err(EarlyErrors::at(source, errors.into_iter()).into())
+        if errors.is_empty() {
+            return Ok(());
+        }
+        Err(EarlyErrors::at(source, errors.into_iter()).into())
+    })
 }
 
 /// The name and the place of the second declaration, if `d` is the report of a redeclaration. Also

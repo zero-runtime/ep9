@@ -12,12 +12,12 @@ members = ["crates/*", "tools/*"]
 # - spikes: throwaway code, each spike has its own empty [workspace].
 # - tools/calprobe (a copy of this lock; the icu_calendar runtime probe, INTL-I1-D2, run at each
 #   icu_calendar bump) and tools/cldr-tables (the CLDR side tables, INTL-V2-D5): own [workspace].
-exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "tools/hint-set", "crates/ep9_inspector", "tools/cdp", "tools/url-ref", "crates/ep9c", "tools/rolldown-plugin-ep9"]
+exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "tools/hint-set", "crates/ep9_inspector", "tools/cdp", "tools/url-ref", "crates/ep9c", "tools/rolldown-plugin-ep9", "tools/m4-tools", "tools/napi-gate", "tools/rolldown-gate"]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 publish = false
 license = "MIT OR Apache-2.0"
 
@@ -25,14 +25,14 @@ license = "MIT OR Apache-2.0"
 # D1 = E: oxc from crates.io with exact pins. Only ep9_frontend imports oxc.
 # Bump all of them together, one bump PR at a time (08-repo section 6).
 # List only crates that a member uses (newer cargo warns on unused ones); transitive oxc crates (oxc_syntax, ...) stay pinned by Cargo.lock and --locked.
-oxc_allocator = "=0.163.0"
-oxc_ast = "=0.163.0"
-oxc_ast_visit = "=0.163.0"
-oxc_diagnostics = "=0.163.0"
-oxc_parser = "=0.163.0"
-oxc_regular_expression = "=0.163.0"
-oxc_semantic = "=0.163.0"
-oxc_span = "=0.163.0"
+oxc_allocator = "=0.165.1"
+oxc_ast = "=0.165.1"
+oxc_ast_visit = "=0.165.1"
+oxc_diagnostics = "=0.165.1"
+oxc_parser = "=0.165.1"
+oxc_regular_expression = "=0.165.1"
+oxc_semantic = "=0.165.1"
+oxc_span = "=0.165.1"
 # RX0 (docs/decisions-log.md M4-PLAN-D15): the RegExp backend of ep9_regexp, exact pin. In the
 # engine only ep9_regexp imports it, and only ep9_vm depends on ep9_regexp (dep-guards check 14);
 # ep9_rx1 uses it in tests only (the RX1 parse-equality test). Since M5-P0 the build uses the fork:
@@ -40,13 +40,13 @@ oxc_span = "=0.163.0"
 regress = "=0.12.0"
 # BigInt digits (plan 06 §4-§5: dashu first, the V8 `src/bigint` port at M8), exact pin. Only
 # ep9_bigint imports it, and only ep9_vm depends on ep9_bigint (dep-guards check 17).
-dashu-int = { version = "=0.6.4", default-features = false }
+dashu-int = { version = "=0.6.5", default-features = false }
 # Temporal (plan Q2; design SPEC-T-D12, D13, D19), exact pins. Only ep9_temporal imports them
-# (dep-guards checks 18-20). No `sys`, `sys-local` or `compiled_data` (= the `tzif` provider,
-# wrong offsets at 0.2.6, temporal_rs issue 759): the clock and the host zone come through Cx,
-# and the zone data is ICU zoneinfo64.res in crates/ep9_temporal/data.
-temporal_rs = { version = "=0.2.6", default-features = false }
-timezone_provider = { version = "=0.2.6", default-features = false }
+# (dep-guards checks 18-20). No `sys`, `sys-local` or `compiled_data` (= the `tzif` provider): the
+# clock and the host zone come through Cx, the zone data is ICU zoneinfo64.res in
+# crates/ep9_temporal/data. temporal_rs has the name `temporal` since 1.0; our code keeps the old one.
+temporal_rs = { package = "temporal", version = "=1.0.0", default-features = false }
+timezone_provider = { version = "=1.0.0", default-features = false }
 zoneinfo64 = { version = "=0.3.0", default-features = false }
 # H36 (design SPEC-T-D19): temporal_rs reaches libm through core_maths. ep9_temporal has a
 # direct edge only to turn on `force-soft-floats`, so `libm::fma` is the soft, correctly rounded
@@ -59,8 +59,8 @@ libm = { version = "=0.2.16", default-features = false }
 # lstm and core_maths), serde, datagen, logging, log, ryu, lstm, auto, ixdtf,
 # icu_provider_blob. One BUMP step moves them all at once (INTL-I1-D5).
 icu_locale_core = { version = "=2.4.0", default-features = false, features = ["alloc"] }
-icu_locale = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
-icu_collator = { version = "=2.4.0", default-features = false, features = ["compiled_data", "latin1"] }
+icu_locale = { version = "=2.4.1", default-features = false, features = ["compiled_data"] }
+icu_collator = { version = "=2.4.1", default-features = false, features = ["compiled_data", "latin1"] }
 # NFD and the canonical combining class for the collator's stream-safe step (ep9_intl
 # collator.rs; Codex r1 COLLATOR-1): already in the graph through icu_collator, with the same
 # version, features and data.
@@ -76,6 +76,12 @@ icu_calendar = { version = "=2.4.0", default-features = false, features = ["comp
 icu_time = { version = "=2.4.0", default-features = false, features = ["compiled_data", "alloc"] }
 icu_datetime = { version = "=2.4.0", default-features = false, features = ["compiled_data", "unstable"] }
 icu_provider = { version = "=2.4.0", default-features = false, features = ["baked"] }
+# The collections of ep9_mem (H41), exact pins. Stable Rust opens only Vec and Box to an allocator, so a map in
+# an arena is a hashbrown map, and that takes the trait of allocator-api2. Both were in the graph through
+# oxc_allocator, with these versions and features: when an oxc bump moves them, move them here too. Only ep9_mem
+# imports them, and gives them to the other crates (dep-guards check 38).
+allocator-api2 = { version = "=0.2.21", default-features = false, features = ["alloc"] }
+hashbrown = { version = "=0.17.2", default-features = false, features = ["allocator-api2", "inline-more"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -115,7 +121,7 @@ regress = { path = "third_party/regress" }
 # *.patch. Run `bash scripts/sync-icu4x.sh` before the first cargo command in a new tree, as for
 # regress. spikes/spike-c has the same entry; dep-guards check 16 checks both.
 icu_calendar = { path = "third_party/icu4x/components/calendar" }
-# oxc_parser 0.163.0 with the layer-1 recursion check of H01 (third_party/patches/oxc/README.md):
+# oxc_parser 0.165.1 with the layer-1 recursion check of H01 (third_party/patches/oxc/README.md):
 # the upstream commit in third_party/oxc.commit plus the patch set of that pin (its folder
 # third_party/patches/oxc/<pin>/, else third_party/patches/oxc/*.patch). Run
 # `bash scripts/sync-oxc.sh` before the first cargo command in a new tree, as for regress. fuzz,

@@ -10,7 +10,7 @@ use ep9_bytecode::{FeedbackSlotKind, VerifiedUnit};
 use ep9_heap::HeapConfig;
 use ep9_value::Value;
 
-use super::{Asm, config, isolate, ok, on_big_stack, run_all, unit};
+use super::{Asm, config, isolate, ok, on_big_stack, run_all, rust_memory, unit};
 use crate::atoms::{self, Atom};
 use crate::key::{self, Probe};
 use crate::kinds::{self, FLAG_ATOM};
@@ -791,27 +791,50 @@ fn rust_bytes() -> u64 {
 }
 
 // SAFETY: every method forwards to `System` with the same arguments, so `System`'s contract
-// holds; the count is a thread-local `Cell` with no destructor and allocates nothing.
+// holds; the count is a thread-local `Cell` with no destructor and allocates nothing. (On a thread that
+// asks for it, `rust_memory` makes a list of the allocations and fills them with 0. Such a thread frees none
+// and moves each one that grows, which this contract allows.)
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count_rust_alloc(layout.size());
         // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract (non-zero size).
-        unsafe { System.alloc(layout) }
+        let p = unsafe { System.alloc(layout) };
+        rust_memory::made(p, layout, 0);
+        p
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         count_rust_alloc(layout.size());
         // SAFETY: as `alloc`.
-        unsafe { System.alloc_zeroed(layout) }
+        let p = unsafe { System.alloc_zeroed(layout) };
+        rust_memory::made(p, layout, layout.size());
+        p
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from this allocator, so from `System`, with `layout`.
-        unsafe { System.dealloc(ptr, layout) }
+        if !rust_memory::keeps(ptr) {
+            // SAFETY: `ptr` came from this allocator, so from `System`, with `layout`.
+            unsafe { System.dealloc(ptr, layout) }
+        }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         count_rust_alloc(new_size);
+        if rust_memory::records() {
+            // SAFETY: the alignment is that of `layout`, and the caller keeps `realloc`'s size contract.
+            let new = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+            // SAFETY: as `alloc`; then two blocks of at least this size, and the old one as in `dealloc`.
+            return unsafe {
+                let p = System.alloc(new);
+                if !p.is_null() {
+                    let kept = layout.size().min(new_size);
+                    ptr.copy_to_nonoverlapping(p, kept);
+                    rust_memory::made(p, new, kept);
+                    self.dealloc(ptr, layout);
+                }
+                p
+            };
+        }
         // SAFETY: as `dealloc`, and the caller keeps `realloc`'s size contract.
         unsafe { System.realloc(ptr, layout, new_size) }
     }

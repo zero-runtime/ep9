@@ -1,0 +1,50 @@
+false freeze -2038611040
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1,s2
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abvcw{"a":1,"b":"x","v":0,"c":5,"w":1}P ; length,name,prototype
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvl{"a":1,"b":"x","v":0,"l":1}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvlm{"a":1,"b":"x","v":0,"l":1,"m":1}P ; length,name,prototype
+false name -2038611040
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1,s2
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abvcw{"a":1,"b":"x","v":0,"c":5,"w":1}P ; length,name,prototype
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvl{"a":1,"b":"x","v":0,"l":1}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvlm{"a":1,"b":"x","v":0,"l":1,"m":1}P ; length,name,prototype
+false later -1460351984
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s2,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abvcw{"a":1,"b":"x","v":0,"c":5,"w":1}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvl{"a":1,"b":"x","v":0,"l":1}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvlm{"a":1,"b":"x","v":0,"l":1,"m":1}P ; length,name,prototype,s1
+false parent -2038611040
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1,s2
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abvcw{"a":1,"b":"x","v":0,"c":5,"w":1}P ; length,name,prototype
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvl{"a":1,"b":"x","v":0,"l":1}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvlm{"a":1,"b":"x","v":0,"l":1,"m":1}P ; length,name,prototype
+false frozenPrototype -2038611040
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1,s2
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abvcw{"a":1,"b":"x","v":0,"c":5,"w":1}P ; length,name,prototype
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvl{"a":1,"b":"x","v":0,"l":1}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvlm{"a":1,"b":"x","v":0,"l":1,"m":1}P ; length,name,prototype
+false prototype 524167753
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abv{"a":1,"b":"x","v":0}new ; length,name,prototype,s1,s2
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abvcw{"a":1,"b":"x","v":0,"c":5,"w":1}new ; length,name,prototype
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}new ; abv{"a":1,"b":"x","v":0}new ; length,name,prototype,s1
+  abvl{"a":1,"b":"x","v":0,"l":1}new|bvl{"b":"x","v":0,"l":1}new|abvl{"a":1,"b":"x","v":0,"l":1}newFN|avl{"a":1,"v":0,"l":1}new|abvl{"a":1,"b":"x","v":0,"l":1}-up|abvl{"a":1,"b":"x","v":0,"l":1}newN ; s
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvlm{"a":1,"b":"x","v":0,"l":1,"m":1}new ; length,name,prototype
+false fixed -2038611040
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1,s2
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abvcw{"a":1,"b":"x","v":0,"c":5,"w":1}P ; length,name,prototype
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abv{"a":1,"b":"x","v":0}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvl{"a":1,"b":"x","v":0,"l":1}P ; length,name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvlm{"a":1,"b":"x","v":0,"l":1,"m":1}P ; length,name,prototype
+false length -1812260806
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abv{"a":1,"b":"x","v":0}P ; name,prototype,s1,s2
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}null ; abvcw{"a":1,"b":"x","v":0,"c":5,"w":1}P ; name,prototype
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abv{"a":1,"b":"x","v":0}P ; name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvl{"a":1,"b":"x","v":0,"l":1}P ; name,prototype,s1
+  same ; same ; same ; abv{"a":1,"b":"x","v":0}P ; abvlm{"a":1,"b":"x","v":0,"l":1,"m":1}P ; name,prototype
+true freeze -1812260806
+true prototype 392073763

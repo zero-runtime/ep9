@@ -132,6 +132,7 @@ fn hook_of(rt: &Runtime) -> Option<CompileStringsHook> {
 /// ([`Cx::evaluate_script`]), which asks no hook. `Ok` if there is nothing to ask, the
 /// isolate has no hook or its hook allows the text; else the hook's throw (see
 /// [`Isolate::set_compile_strings_hook`]). GC point when a hook runs.
+#[inline(always)]
 pub(crate) fn ensure_can_compile_strings(
     cx: &mut Cx<'_>,
     strings: Option<(&[String], &str, bool)>,
@@ -142,6 +143,9 @@ pub(crate) fn ensure_can_compile_strings(
     let Some(hook) = hook_of(cx.inner().rt()) else {
         return Ok(());
     };
+    if crate::debug::evaluates(cx.inner().rt()) {
+        return Ok(());
+    }
     match hook(cx, parameters, body, direct) {
         Ok(()) => {
             // R4: `Ok` comes with no pending exception.
@@ -338,5 +342,250 @@ impl Isolate {
 /// The lazy compiler hooks of `rt`'s isolate, if it has them (one table read: the only new
 /// work of an eval or `Function()` compile with the switch off).
 pub(crate) fn lazy_eval_hooks(rt: &Runtime) -> Option<&'static LazyEvalHooks> {
+    // A debugger needs the whole text of an eval as one unit, also of one from before the client came
+    // (`debug/`).
+    if crate::debug::is_attached(rt) {
+        return None;
+    }
     LAZY_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hooks))
+}
+
+// ---- the module error hook (HH-9) ----------------------------------------------------------
+
+/// Why a load of modules fails, for the hook of [`Isolate::set_module_error_hook`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModuleFailure<'a> {
+    /// The resolve, load or text hook of the module host gave an error in this moment. The host
+    /// knows more about it than the text that the hook gave.
+    Host,
+    /// An import attribute that the VM does not know: another key than `type`, or another type. It
+    /// stands at an import of `specifier` in `referrer`, which is not resolved yet.
+    Attribute {
+        key: &'a str,
+        value: &'a str,
+        referrer: &'a str,
+        specifier: &'a str,
+    },
+    /// `import { name } from "specifier"` in the module `importer`: the module `module` has no export
+    /// `name`. Both are names of the module host.
+    Export {
+        module: &'a str,
+        importer: &'a str,
+        specifier: &'a str,
+        name: &'a str,
+    },
+    /// The same import, of a module that has `name` from two of its `export *`.
+    Ambiguous {
+        importer: &'a str,
+        specifier: &'a str,
+        name: &'a str,
+    },
+    /// The text of the JSON module `module` is no JSON; `message` is that of the SyntaxError of
+    /// `JSON.parse`.
+    Json { module: &'a str, message: &'a str },
+}
+
+/// The type of a module error hook (the parameter of [`Isolate::set_module_error_hook`]).
+pub(crate) type ModuleErrorHook = for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> JsResult<()>;
+
+/// One isolate's module error hook: the [`Entry`] form.
+struct ModuleErrorEntry {
+    id: u64,
+    alive: Weak<Shared>,
+    hook: ModuleErrorHook,
+}
+
+std::thread_local! {
+    /// The module error hooks of the isolates of this thread, with the keys and the cleanup of
+    /// [`HOOKS`]. Holds no Value (rule 8).
+    static MODULE_ERROR_HOOKS: RefCell<Vec<ModuleErrorEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Isolate {
+    /// Sets the module error hook of this isolate (HH-9; `None`: no hook). It replaces the hook set
+    /// before.
+    ///
+    /// The VM calls `hook(cx, failure)` when a load, a link or an attribute check of modules fails,
+    /// before it throws its own error. An `Err` of the hook is the error of the load: the hook threw
+    /// it, with the kind, the `code` and the text that the host wants. `Ok(())`: the VM throws the
+    /// error that it throws with no hook. An error that the code of a module throws does not come here.
+    /// The hook may run ABI code and collect garbage.
+    ///
+    /// ```
+    /// use ep9_vm::{Cx, ErrorKind, Isolate, IsolateConfig, JsResult, ModuleFailure};
+    /// fn failed(cx: &mut Cx<'_>, failure: ModuleFailure<'_>) -> JsResult<()> {
+    ///     match failure {
+    ///         ModuleFailure::Export { name, .. } => {
+    ///             Err(cx.throw_error(ErrorKind::SyntaxError, &format!("no export {name}")))
+    ///         }
+    ///         _ => Ok(()),
+    ///     }
+    /// }
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.set_module_error_hook(Some(failed));
+    /// iso.set_module_error_hook(None);
+    /// ```
+    // The type is spelled out, as in `set_compile_strings_hook`.
+    #[allow(clippy::type_complexity)]
+    pub fn set_module_error_hook(
+        &mut self,
+        hook: Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> JsResult<()>>,
+    ) {
+        let id = self.rt.id;
+        let alive = Rc::downgrade(&self.rt.shared);
+        MODULE_ERROR_HOOKS.with_borrow_mut(|t| {
+            t.retain(|e| e.id != id && e.alive.strong_count() > 0);
+            if let Some(hook) = hook {
+                t.push(ModuleErrorEntry { id, alive, hook });
+            }
+        });
+    }
+}
+
+/// The module error hook of `rt`'s isolate, if it has one.
+pub(crate) fn module_error_hook_of(rt: &Runtime) -> Option<ModuleErrorHook> {
+    MODULE_ERROR_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hook))
+}
+
+/// The number of entries in this thread's module error hook table (tests).
+#[cfg(test)]
+pub(crate) fn module_error_hook_count() -> usize {
+    MODULE_ERROR_HOOKS.with_borrow(Vec::len)
+}
+
+// ---- the import hook (HH-13) ----------------------------------------------------------------
+
+/// The type of an import hook (the parameter of [`Isolate::set_import_hook`]).
+pub(crate) type ImportHook =
+    for<'s> fn(&mut Cx<'s>, &str, &str, &mut Vec<(String, String)>) -> JsResult<()>;
+
+/// One isolate's import hook: the [`Entry`] form.
+struct ImportEntry {
+    id: u64,
+    alive: Weak<Shared>,
+    hook: ImportHook,
+}
+
+std::thread_local! {
+    /// The import hooks of the isolates of this thread, with the keys and the cleanup of [`HOOKS`].
+    /// Holds no Value (rule 8).
+    static IMPORT_HOOKS: RefCell<Vec<ImportEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Isolate {
+    /// Sets the import hook of this isolate (HH-13; `None`: no hook). It replaces the hook set before.
+    ///
+    /// The VM calls `hook(cx, referrer, specifier, attributes)` at each `import()`, when the specifier
+    /// and the import attributes are known and before it looks at the attributes and asks the module
+    /// host for a name. The hooks of a module host run no JS; this one can (it is where a host runs the
+    /// loader hooks of a program), so it can prepare the answers of the module host for the whole graph.
+    /// It can change the attributes: the VM goes on with what it leaves. An `Err` rejects the promise
+    /// with the error that the hook threw.
+    ///
+    /// ```
+    /// use ep9_vm::{Cx, ErrorKind, Isolate, IsolateConfig, JsResult};
+    /// fn no_import(
+    ///     cx: &mut Cx<'_>,
+    ///     referrer: &str,
+    ///     specifier: &str,
+    ///     _attributes: &mut Vec<(String, String)>,
+    /// ) -> JsResult<()> {
+    ///     Err(cx.throw_error(ErrorKind::Error, &format!("{specifier} from {referrer}")))
+    /// }
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.set_import_hook(Some(no_import));
+    /// iso.set_import_hook(None);
+    /// ```
+    // The type is spelled out, as in `set_compile_strings_hook`.
+    #[allow(clippy::type_complexity)]
+    pub fn set_import_hook(
+        &mut self,
+        hook: Option<
+            for<'s> fn(&mut Cx<'s>, &str, &str, &mut Vec<(String, String)>) -> JsResult<()>,
+        >,
+    ) {
+        let id = self.rt.id;
+        let alive = Rc::downgrade(&self.rt.shared);
+        IMPORT_HOOKS.with_borrow_mut(|t| {
+            t.retain(|e| e.id != id && e.alive.strong_count() > 0);
+            if let Some(hook) = hook {
+                t.push(ImportEntry { id, alive, hook });
+            }
+        });
+    }
+}
+
+/// The import hook of `rt`'s isolate, if it has one.
+pub(crate) fn import_hook_of(rt: &Runtime) -> Option<ImportHook> {
+    IMPORT_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hook))
+}
+
+/// The number of entries in this thread's import hook table (tests).
+#[cfg(test)]
+pub(crate) fn import_hook_count() -> usize {
+    IMPORT_HOOKS.with_borrow(Vec::len)
+}
+
+// ---- the module load hook (HH-14) -----------------------------------------------------------
+
+/// The type of a module load hook (the parameter of [`Isolate::set_module_load_hook`]).
+pub(crate) type ModuleLoadHook = for<'s> fn(&mut Cx<'s>, &str) -> JsResult<()>;
+
+/// One isolate's module load hook: the [`Entry`] form.
+struct ModuleLoadEntry {
+    id: u64,
+    alive: Weak<Shared>,
+    hook: ModuleLoadHook,
+}
+
+std::thread_local! {
+    /// The module load hooks of the isolates of this thread, with the keys and the cleanup of
+    /// [`HOOKS`]. Holds no Value (rule 8).
+    static MODULE_LOAD_HOOKS: RefCell<Vec<ModuleLoadEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Isolate {
+    /// Sets the module load hook of this isolate (HH-14; `None`: no hook). It replaces the hook set
+    /// before.
+    ///
+    /// The VM calls `hook(cx, name)` before each call of `load(name)` of the module host: the module is
+    /// JavaScript, and the realm does not have it. A module host gets no `Cx`. This hook has one, so the
+    /// host can look at a JS value that decides what `load` gives (is the file still in the table of the
+    /// CommonJS loader?). It must run no JS code: the walk over the graph is not at its end. An `Err` is
+    /// the error of the load, and `load` is not called.
+    ///
+    /// ```
+    /// use ep9_vm::{Cx, ErrorKind, Isolate, IsolateConfig, JsResult};
+    /// fn no_load(cx: &mut Cx<'_>, name: &str) -> JsResult<()> {
+    ///     Err(cx.throw_error(ErrorKind::Error, &format!("{name} is closed")))
+    /// }
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.set_module_load_hook(Some(no_load));
+    /// iso.set_module_load_hook(None);
+    /// ```
+    pub fn set_module_load_hook(
+        &mut self,
+        hook: Option<for<'s> fn(&mut Cx<'s>, &str) -> JsResult<()>>,
+    ) {
+        let id = self.rt.id;
+        let alive = Rc::downgrade(&self.rt.shared);
+        MODULE_LOAD_HOOKS.with_borrow_mut(|t| {
+            t.retain(|e| e.id != id && e.alive.strong_count() > 0);
+            if let Some(hook) = hook {
+                t.push(ModuleLoadEntry { id, alive, hook });
+            }
+        });
+    }
+}
+
+/// The module load hook of `rt`'s isolate, if it has one.
+pub(crate) fn module_load_hook_of(rt: &Runtime) -> Option<ModuleLoadHook> {
+    MODULE_LOAD_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hook))
+}
+
+/// The number of entries in this thread's module load hook table (tests).
+#[cfg(test)]
+pub(crate) fn module_load_hook_count() -> usize {
+    MODULE_LOAD_HOOKS.with_borrow(Vec::len)
 }

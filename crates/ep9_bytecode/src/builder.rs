@@ -35,11 +35,14 @@
 //! functions.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+
+use ep9_mem::{CollectKept, KBox, KVec, Kept, kvec, kvec_from};
 
 use crate::decode::{instruction_size, operand_at, read_operand};
 use crate::feedback::{FeedbackSlotKind, RuntimeId, TypeOfLiteral};
-use crate::intern::{IdMap, StringPool};
+use crate::intern::{
+    IdMap, PVec, StringPool, pvec, pvec_filled, pvec_reserve, release_host, release_pool,
+};
 use crate::opcodes::{
     MAX_INSTRUCTION_SIZE, MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags,
 };
@@ -49,6 +52,7 @@ use crate::operand::{
 };
 use crate::sha256::sha256;
 use crate::source_hash::SourceHash;
+use crate::source_text::SourceText;
 use crate::string::UnitString;
 use crate::unit::{
     BigIntConst, CodeKind, CompiledUnit, Constant, Function, FunctionFlags, FunctionKind, Handler,
@@ -328,26 +332,26 @@ struct PendingHandler {
 /// The buffers of a [`FunctionBuilder`]. The functions of a unit can use the same ones, one
 /// after the other ([`FunctionBuilder::with_scratch`]): they grow a few times per unit, not per
 /// function.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct BuilderScratch {
     /// The code; each jump has the scale of its other operands and no distance yet.
-    code: Vec<u8>,
+    code: PVec<u8>,
     /// Per label: the code offset it is bound to, or [`UNBOUND`].
-    labels: Vec<u32>,
-    jumps: Vec<PendingJump>,
+    labels: PVec<u32>,
+    jumps: PVec<PendingJump>,
     /// The instructions with a jump table: (instruction, its index in the function, constant).
     switches: Vec<(Insn, u32, u32)>,
-    feedback: Vec<FeedbackSlotKind>,
+    feedback: PVec<FeedbackSlotKind>,
     handlers: Vec<PendingHandler>,
-    positions: Vec<PositionEntry>,
+    positions: PVec<PositionEntry>,
     /// The constant pool. A string is its pool id, and a jump table is empty (`tables`).
-    constants: Vec<Constant>,
+    constants: PVec<Constant>,
     /// (constant, its first label in `table_labels`), in order.
     tables: Vec<(u32, u32)>,
     table_labels: Vec<Label>,
     /// The strings of the functions so far, and per string: (function number, its constant).
     pool: StringPool,
-    string_consts: Vec<(u32, u32)>,
+    string_consts: PVec<(u32, u32)>,
     /// The number of this function; 0 is no function.
     function: u32,
     /// [`const_key`] -> constant.
@@ -358,19 +362,68 @@ pub struct BuilderScratch {
     bigints: HashMap<BigIntConst, (u32, u32)>,
     /// `relax`: the new code, and per jump how much the jumps before it grow (one more entry:
     /// all of them).
-    relaxed: Vec<u8>,
+    relaxed: PVec<u8>,
     growth: Vec<u64>,
     /// For [`UnitStrings`].
-    placed: Vec<u32>,
-    order: Vec<u32>,
+    placed: PVec<u32>,
+    order: PVec<u32>,
+    /// Of the unit: [`UnitBuilder::scopes`] and [`UnitBuilder::functions`], empty.
+    scopes: PVec<Scope>,
+    functions: PVec<Option<FunctionCode>>,
 }
+
+impl Default for BuilderScratch {
+    fn default() -> Self {
+        Self {
+            code: pvec(),
+            labels: pvec(),
+            jumps: pvec(),
+            switches: Vec::new(),
+            feedback: pvec(),
+            handlers: Vec::new(),
+            positions: pvec(),
+            constants: pvec(),
+            tables: Vec::new(),
+            table_labels: Vec::new(),
+            pool: StringPool::default(),
+            string_consts: pvec(),
+            function: 0,
+            const_index: IdMap::default(),
+            bigints: HashMap::new(),
+            relaxed: pvec(),
+            growth: Vec::new(),
+            placed: pvec(),
+            order: pvec(),
+            scopes: pvec(),
+            functions: pvec(),
+        }
+    }
+}
+
+/// A unit with more scopes has them in its own table from the start ([`UnitBuilder::reserve`]): a copy at the end
+/// would be megabytes at the moment when a compile has the most memory. One with fewer gets a copy of the right
+/// size, and the buffer stays for the next unit.
+const SCOPES_COPIED: usize = 64;
+
+/// The size of a [`FunctionCode`] in strings.
+const FUNCTION_WEIGHT: usize = size_of::<FunctionCode>() / size_of::<UnitString>();
 
 impl BuilderScratch {
     /// The most instructions or strings that the buffers have room for: for a caller that keeps
-    /// them.
+    /// them. A function counts as the strings that would fill its bytes.
     pub fn capacity(&self) -> usize {
         let strings = self.pool.capacity().max(self.bigints.capacity());
-        strings.max(self.code.capacity() / 4)
+        let aux = self
+            .growth
+            .capacity()
+            .max(self.switches.capacity())
+            .max(self.handlers.capacity())
+            .max(self.tables.capacity())
+            .max(self.table_labels.capacity());
+        strings
+            .max(aux)
+            .max(self.code.capacity() / 4)
+            .max(self.functions.capacity() * FUNCTION_WEIGHT)
     }
 
     fn clear(&mut self) {
@@ -391,6 +444,30 @@ impl BuilderScratch {
             self.string_consts.clear();
             self.bigints.clear();
         }
+    }
+
+    /// Returns any pool-backed buffers (`>= 256 KiB`) to the pool and drops oversized host-backed
+    /// scratch vectors (`>= 64 KiB`) while keeping small buffers warm.
+    pub fn release_pool(&mut self) {
+        release_pool(&mut self.code);
+        release_pool(&mut self.labels);
+        release_pool(&mut self.jumps);
+        release_host(&mut self.switches);
+        release_pool(&mut self.feedback);
+        release_host(&mut self.handlers);
+        release_pool(&mut self.positions);
+        release_pool(&mut self.constants);
+        release_host(&mut self.tables);
+        release_host(&mut self.table_labels);
+        self.pool.release_pool();
+        release_pool(&mut self.string_consts);
+        self.const_index.release_pool();
+        release_pool(&mut self.relaxed);
+        release_host(&mut self.growth);
+        release_pool(&mut self.placed);
+        release_pool(&mut self.order);
+        release_pool(&mut self.scopes);
+        release_pool(&mut self.functions);
     }
 }
 
@@ -442,7 +519,7 @@ pub struct FunctionBuilder {
     throw_position: Option<u32>,
     next_register: u32,
     max_registers: u32,
-    mapped_parameters: Option<Box<MappedParameters>>,
+    mapped_parameters: Option<KBox<MappedParameters>>,
     name: Option<TextId>,
     error: Option<BuildError>,
 }
@@ -479,8 +556,35 @@ impl FunctionBuilder {
     /// `i`, the context slot of `scope` that holds it, or `None` when a later duplicate name
     /// shadows it. An empty `slots` clears the list. The verifier checks it against `scope`.
     pub fn set_mapped_parameters(&mut self, scope: ScopeId, slots: Vec<Option<u32>>) {
+        self.set_mapped_parameters_slice(scope, &slots);
+    }
+
+    /// [`FunctionBuilder::set_mapped_parameters`] from a slice.
+    pub fn set_mapped_parameters_slice(&mut self, scope: ScopeId, slots: &[Option<u32>]) {
         let some = !slots.is_empty();
-        self.mapped_parameters = some.then(|| Box::new(MappedParameters { scope, slots }));
+        self.mapped_parameters = some.then(|| {
+            let slots = kvec_from(slots);
+            Box::new_in(MappedParameters { scope, slots }, Kept)
+        });
+    }
+
+    /// Pre-reserves scratch buffers for a large function (best-effort, fallible) so megabyte
+    /// tables do not double repeatedly without risking OOM abort on speculative capacity.
+    pub fn reserve_scratch(
+        &mut self,
+        code: usize,
+        constants: usize,
+        positions: usize,
+        feedback: usize,
+        const_index: usize,
+    ) {
+        pvec_reserve(&mut self.s.code, code);
+        pvec_reserve(&mut self.s.constants, constants);
+        pvec_reserve(&mut self.s.positions, positions);
+        pvec_reserve(&mut self.s.feedback, feedback);
+        if const_index > 0 {
+            self.s.const_index.try_reserve(const_index);
+        }
     }
 
     /// The metadata.
@@ -654,7 +758,20 @@ impl FunctionBuilder {
 
     /// An array literal boilerplate. Elements refer to earlier constants; `None` = computed.
     pub fn array_boilerplate(&mut self, elements: Vec<Option<ConstIndex>>) -> ConstIndex {
-        self.push_const(Constant::ArrayBoilerplate(elements.into()))
+        self.array_boilerplate_slice(&elements)
+    }
+
+    /// [`FunctionBuilder::array_boilerplate`] from a slice.
+    pub fn array_boilerplate_slice(&mut self, elements: &[Option<ConstIndex>]) -> ConstIndex {
+        self.push_const(Constant::ArrayBoilerplate(kvec_from(elements).into()))
+    }
+
+    /// True if element `i` of array boilerplate `k` is computed (not a constant in the boilerplate).
+    pub fn computed_element(&self, k: ConstIndex, i: usize) -> bool {
+        let Some(Constant::ArrayBoilerplate(elements)) = self.s.constants.get(k.0 as usize) else {
+            return false;
+        };
+        matches!(elements.get(i), Some(None))
     }
 
     /// An object literal boilerplate: (key, value) with earlier constants; `None` = computed.
@@ -662,7 +779,15 @@ impl FunctionBuilder {
         &mut self,
         properties: Vec<(ConstIndex, Option<ConstIndex>)>,
     ) -> ConstIndex {
-        self.push_const(Constant::ObjectBoilerplate(properties.into()))
+        self.object_boilerplate_slice(&properties)
+    }
+
+    /// [`FunctionBuilder::object_boilerplate`] from a slice.
+    pub fn object_boilerplate_slice(
+        &mut self,
+        properties: &[(ConstIndex, Option<ConstIndex>)],
+    ) -> ConstIndex {
+        self.push_const(Constant::ObjectBoilerplate(kvec_from(properties).into()))
     }
 
     /// The key of property `i` of the object boilerplate `k`, if its value is computed.
@@ -685,19 +810,27 @@ impl FunctionBuilder {
         &mut self,
         strings: Vec<(UnitString, Option<UnitString>)>,
     ) -> ConstIndex {
+        self.template_object_iter(strings)
+    }
+
+    /// [`FunctionBuilder::template_object`] from any iterator.
+    pub fn template_object_iter(
+        &mut self,
+        strings: impl IntoIterator<Item = (UnitString, Option<UnitString>)>,
+    ) -> ConstIndex {
         let mut id = |s| StringId(self.s.pool.intern(s));
         let ids = strings
             .into_iter()
             .map(|(raw, cooked)| (id(raw), cooked.map(&mut id)))
-            .collect();
-        self.push_const(Constant::TemplateObject(ids))
+            .collect_kept();
+        self.push_const(Constant::TemplateObject(ids.into()))
     }
 
     /// A jump table with `len` entries for one `SwitchOnSmi` (or, later,
     /// `SwitchOnGeneratorState`). Bind each returned label to its case.
     pub fn jump_table(&mut self, len: u32) -> (ConstIndex, Vec<Label>) {
         let labels: Vec<Label> = (0..len).map(|_| self.new_label()).collect();
-        let k = self.push_const(Constant::JumpTable(Box::default()));
+        let k = self.push_const(Constant::JumpTable(kvec().into()));
         self.s.tables.push((k.0, self.s.table_labels.len() as u32));
         self.s.table_labels.extend_from_slice(&labels);
         (k, labels)
@@ -940,11 +1073,11 @@ impl FunctionBuilder {
 
 /// What the buffers give to a [`FunctionCode`].
 struct Tables {
-    bytecode: Vec<u8>,
-    constants: Vec<Constant>,
-    feedback_slots: Vec<FeedbackSlotKind>,
-    handlers: Vec<Handler>,
-    positions: Vec<PositionEntry>,
+    bytecode: KVec<u8>,
+    constants: KVec<Constant>,
+    feedback_slots: KVec<FeedbackSlotKind>,
+    handlers: KVec<Handler>,
+    positions: KVec<PositionEntry>,
 }
 
 impl BuilderScratch {
@@ -986,16 +1119,19 @@ impl BuilderScratch {
             let c = s.tables[i].0 as usize;
             let (user, _) = table_user[c].expect("checked above");
             let base = s.final_offset(user.at, relax);
-            let mut t = Vec::with_capacity(s.table_labels(i).len());
+            let mut t = Vec::with_capacity_in(s.table_labels(i).len(), Kept);
             for &l in s.table_labels(i) {
                 t.push(s.final_offset(s.bound(l)?, relax) - base);
             }
             s.constants[c] = Constant::JumpTable(t.into());
         }
-        let mut constants = Vec::with_capacity(s.constants.len());
-        constants.append(&mut s.constants);
+        let mut constants = Vec::with_capacity_in(s.constants.len(), Kept);
+        while let Some(c) = s.constants.pop() {
+            constants.push(c);
+        }
+        constants.reverse();
         // Handlers, sorted (start asc, end desc); stable for equal ranges.
-        let mut handlers = Vec::with_capacity(s.handlers.len());
+        let mut handlers = Vec::with_capacity_in(s.handlers.len(), Kept);
         for h in &s.handlers {
             handlers.push(Handler {
                 start: s.final_offset(s.bound(h.start)?, relax),
@@ -1007,11 +1143,11 @@ impl BuilderScratch {
         }
         handlers.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
         Ok(Tables {
-            bytecode: s.code.to_vec(),
+            bytecode: kvec_from(&s.code),
             constants,
-            feedback_slots: s.feedback.to_vec(),
+            feedback_slots: kvec_from(&s.feedback),
             handlers,
-            positions: s.positions.to_vec(),
+            positions: kvec_from(&s.positions),
         })
     }
 }
@@ -1092,7 +1228,12 @@ static FORMS: [Form; OPCODE_COUNT] = {
 };
 
 /// Appends one instruction.
-fn encode(code: &mut Vec<u8>, opcode: Opcode, scale: OperandScale, values: &[u32; MAX_OPERANDS]) {
+fn encode<A: std::alloc::Allocator>(
+    code: &mut Vec<u8, A>,
+    opcode: Opcode,
+    scale: OperandScale,
+    values: &[u32; MAX_OPERANDS],
+) {
     // Four bytes at the place of each operand: the next operand, or the cut at the end, takes
     // back the bytes that this one does not have. The place of an operand that the opcode does
     // not have is the end. The bytes go straight to their place: a copy from a buffer would wait
@@ -1205,7 +1346,7 @@ impl BuilderScratch {
         }
         // The code: a jump that grew is encoded again, the bytes between two of them are copied.
         self.relaxed.clear();
-        self.relaxed.reserve(self.code.len() + sum as usize + 32);
+        pvec_reserve(&mut self.relaxed, self.code.len() + sum as usize + 32);
         let mut from = 0;
         for j in self.jumps.iter().filter(|j| j.grown > j.insn.scale) {
             let at = j.insn.at as usize;
@@ -1304,14 +1445,14 @@ pub struct FunctionCode {
     /// The name, in place of the one in `meta`; an id as in `constants`.
     name: Option<TextId>,
     register_count: u32,
-    bytecode: Vec<u8>,
+    bytecode: KVec<u8>,
     /// The strings are ids of `strings`, or of the pool that `finish_scratch` gave back.
-    constants: Vec<Constant>,
+    constants: KVec<Constant>,
     strings: Option<Box<StringPool>>,
-    feedback_slots: Vec<FeedbackSlotKind>,
-    handlers: Vec<Handler>,
-    positions: Vec<PositionEntry>,
-    mapped_parameters: Option<Box<MappedParameters>>,
+    feedback_slots: KVec<FeedbackSlotKind>,
+    handlers: KVec<Handler>,
+    positions: KVec<PositionEntry>,
+    mapped_parameters: Option<KBox<MappedParameters>>,
 }
 
 impl FunctionCode {
@@ -1324,12 +1465,12 @@ impl FunctionCode {
             meta,
             name: None,
             register_count: 0,
-            bytecode: vec![Opcode::LdaUndefined as u8, Opcode::Throw as u8],
-            constants: numbers.iter().map(number).collect(),
+            bytecode: kvec_from(&[Opcode::LdaUndefined as u8, Opcode::Throw as u8]),
+            constants: numbers.iter().map(number).collect_kept(),
             strings: None,
-            feedback_slots: Vec::new(),
-            handlers: Vec::new(),
-            positions: Vec::new(),
+            feedback_slots: kvec(),
+            handlers: kvec(),
+            positions: kvec(),
             mapped_parameters: None,
         }
     }
@@ -1384,14 +1525,18 @@ pub struct UnitBuilder {
     opts: UnitOptions,
     source_hash: SourceHash,
     source_len: u32,
-    source: Option<Arc<str>>,
+    source: Option<SourceText>,
     /// The slot names are ids of the pool in `scratch`.
-    scopes: Vec<Scope>,
+    scopes: PVec<Scope>,
+    /// All scopes, in place of `scopes`: a unit with more than [`SCOPES_COPIED`].
+    many_scopes: Option<KVec<Scope>>,
     /// `None` from `take_scratch` to `give_scratch`.
     scratch: Option<Box<BuilderScratch>>,
-    functions: Vec<Option<FunctionCode>>,
+    functions: PVec<Option<FunctionCode>>,
     hints: Option<Vec<u8>>,
     module_records: Option<ModuleRecords<UnitString>>,
+    /// [`CompiledUnit::places`].
+    places: KVec<(ScopeId, KBox<[u32]>)>,
     /// Of [`UnitBuilder::fragment_of`]: the names of the outer scopes are the last strings.
     fragment: bool,
     error: Option<BuildError>,
@@ -1406,20 +1551,41 @@ impl UnitBuilder {
     /// [`UnitBuilder::new`] with the buffers of an earlier unit ([`UnitBuilder::finish_scratch`]):
     /// the unit does not depend on them.
     pub fn with_scratch(source: &str, opts: UnitOptions, scratch: Box<BuilderScratch>) -> Self {
-        let source_len = u32::try_from(source.len());
-        let text: Option<Arc<str>> = opts.embed_source.then(|| source.into());
+        if opts.embed_source {
+            return Self::with_text(source.into(), opts, scratch);
+        }
         // Without its text the unit cannot take the hash later.
-        let hash = || sha256(source.as_bytes()).into();
+        let hash = sha256(source.as_bytes()).into();
+        Self::of_source(hash, source.len(), None, opts, scratch)
+    }
+
+    /// [`UnitBuilder::with_scratch`] for a unit that has its source (`opts.embed_source`): `text`
+    /// itself, not a copy.
+    pub fn with_text(text: SourceText, opts: UnitOptions, scratch: Box<BuilderScratch>) -> Self {
+        debug_assert!(opts.embed_source);
+        Self::of_source(SourceHash::of(&text), text.len(), Some(text), opts, scratch)
+    }
+
+    fn of_source(
+        source_hash: SourceHash,
+        len: usize,
+        source: Option<SourceText>,
+        opts: UnitOptions,
+        mut scratch: Box<BuilderScratch>,
+    ) -> Self {
+        let source_len = u32::try_from(len);
         let mut b = Self {
             opts,
-            source_hash: text.as_ref().map_or_else(hash, SourceHash::of),
+            source_hash,
             source_len: source_len.unwrap_or(0),
-            source: text,
-            scopes: Vec::new(),
+            source,
+            scopes: std::mem::replace(&mut scratch.scopes, pvec()),
+            many_scopes: None,
+            functions: std::mem::replace(&mut scratch.functions, pvec()),
             scratch: Some(scratch),
-            functions: Vec::new(),
             hints: None,
             module_records: None,
+            places: kvec(),
             fragment: false,
             error: None,
         };
@@ -1434,7 +1600,7 @@ impl UnitBuilder {
     /// that only the outer scopes have come last in the string table: the VM needs no atoms for
     /// them. `scratch` is new or of an earlier [`UnitBuilder::finish_scratch`]; the unit does not
     /// depend on it.
-    pub fn fragment_of(unit: &CompiledUnit, scratch: Box<BuilderScratch>) -> Self {
+    pub fn fragment_of(unit: &CompiledUnit, mut scratch: Box<BuilderScratch>) -> Self {
         let h = &unit.header;
         let opts = UnitOptions {
             code_kind: h.code_kind,
@@ -1448,11 +1614,13 @@ impl UnitBuilder {
             source_hash: h.source_hash.clone(),
             source_len: h.source_len,
             source: unit.source.clone(),
-            scopes: Vec::new(),
+            scopes: std::mem::replace(&mut scratch.scopes, pvec()),
+            many_scopes: None,
+            functions: std::mem::replace(&mut scratch.functions, pvec()),
             scratch: Some(scratch),
-            functions: Vec::new(),
             hints: None,
             module_records: None,
+            places: kvec(),
             fragment: true,
             error: None,
         }
@@ -1466,8 +1634,41 @@ impl UnitBuilder {
     /// Reserves room for `scopes` more scope descriptors and `functions` more functions
     /// (a capacity hint: the unit does not change).
     pub fn reserve(&mut self, scopes: usize, functions: usize) {
-        self.scopes.reserve_exact(scopes);
-        self.functions.reserve(functions);
+        let all = self.scopes.len() + scopes;
+        if let Some(many) = &mut self.many_scopes {
+            many.reserve_exact(scopes);
+        } else if all > SCOPES_COPIED {
+            let mut many = Vec::with_capacity_in(all, Kept);
+            many.extend(std::mem::replace(&mut self.scopes, pvec()));
+            self.many_scopes = Some(many);
+        } else {
+            // The buffer of the next unit too: no growth step by step.
+            self.scopes.reserve_exact(SCOPES_COPIED - self.scopes.len());
+        }
+        pvec_reserve(&mut self.functions, functions);
+    }
+
+    /// Reserves room in the unit's string pool and unit-string maps for at least `names` unique strings.
+    pub fn reserve_strings(&mut self, names: usize) {
+        if let Some(s) = &mut self.scratch {
+            s.pool.reserve(names);
+            pvec_reserve(&mut s.string_consts, names);
+            pvec_reserve(&mut s.order, names);
+        }
+    }
+
+    fn add(&mut self, scope: Scope) -> ScopeId {
+        let index = match &mut self.many_scopes {
+            Some(many) => {
+                many.push(scope);
+                many.len() - 1
+            }
+            None => {
+                self.scopes.push(scope);
+                self.scopes.len() - 1
+            }
+        };
+        ScopeId(index as u32)
     }
 
     /// Adds a scope descriptor. `outer` must be an earlier scope.
@@ -1526,14 +1727,44 @@ impl UnitBuilder {
                 mode: slot.mode,
             }
         });
-        let slots = slots.collect();
-        self.scopes.push(Scope {
+        let slots = slots.collect_kept();
+        self.add(Scope {
+            outer,
+            slots,
+            kind: scope.kind,
+            flags: scope.flags,
+        })
+    }
+
+    /// Adds `scope`, a scope around the function of a fragment unit of a file, below `outer`, with
+    /// only the `slots` that the function can use: the context slot of each one in ascending order,
+    /// and its name.
+    ///
+    /// # Panics
+    ///
+    /// As [`UnitBuilder::add_scope`].
+    pub fn add_part_of_scope<'t>(
+        &mut self,
+        scope: &Scope,
+        outer: Option<ScopeId>,
+        slots: impl IntoIterator<Item = (u32, &'t str, VariableMode)>,
+    ) -> ScopeId {
+        let scratch = self.scratch.as_mut().expect("the unit has its buffers");
+        let pool = &mut scratch.pool;
+        let slot = |(place, name, mode)| {
+            let name = StringId(pool.intern_text(name));
+            (ScopeSlot { name, mode }, place)
+        };
+        let (slots, places): (Vec<_>, Vec<_>) = slots.into_iter().map(slot).unzip();
+        let (slots, places) = (kvec_from(&slots), kvec_from(&places));
+        let id = self.add(Scope {
             outer,
             slots,
             kind: scope.kind,
             flags: scope.flags,
         });
-        ScopeId(self.scopes.len() as u32 - 1)
+        self.places.push((id, places.into()));
+        id
     }
 
     fn push_scope<N>(
@@ -1551,14 +1782,13 @@ impl UnitBuilder {
                 name: StringId(intern(&mut scratch.pool, name)),
                 mode,
             })
-            .collect();
-        self.scopes.push(Scope {
+            .collect_kept();
+        self.add(Scope {
             kind,
             flags,
             outer,
             slots,
-        });
-        ScopeId(self.scopes.len() as u32 - 1)
+        })
     }
 
     /// The buffers for the builders of the functions of this unit, with its strings
@@ -1619,27 +1849,47 @@ impl UnitBuilder {
         let unit = self.finish_in(scratch.as_deref_mut());
         if let Some(scratch) = &mut scratch {
             scratch.pool.clear();
+            scratch.scopes.clear();
+            scratch.functions.clear();
         }
         (unit, scratch)
     }
 
-    fn finish_in(self, scratch: Option<&mut BuilderScratch>) -> Result<VerifiedUnit, BuildError> {
+    fn finish_in(
+        mut self,
+        scratch: Option<&mut BuilderScratch>,
+    ) -> Result<VerifiedUnit, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
         }
         let Some(scratch) = scratch else {
             return Err(BuildError::Limit("the buffers of the unit are not back"));
         };
-        let mut strings = UnitStrings::new(scratch);
-        let mut scopes = self.scopes;
+        let mut scopes = match self.many_scopes {
+            Some(scopes) => {
+                self.scopes.clear();
+                scopes
+            }
+            None => {
+                let mut scopes = Vec::with_capacity_in(self.scopes.len(), Kept);
+                while let Some(s) = self.scopes.pop() {
+                    scopes.push(s);
+                }
+                scopes.reverse();
+                scopes
+            }
+        };
+        scratch.scopes = self.scopes;
+        let (pool, placed, order) = (&mut scratch.pool, &mut scratch.placed, &mut scratch.order);
+        let mut strings = UnitStrings::new(pool, placed, order);
         if !self.fragment {
             for slot in scopes.iter_mut().flat_map(|s| &mut s.slots) {
                 slot.name = strings.place(slot.name.0);
             }
         }
-        let mut functions = Vec::with_capacity(self.functions.len());
-        for (i, f) in self.functions.into_iter().enumerate() {
-            let Some(f) = f else {
+        let mut functions = Vec::with_capacity_in(self.functions.len(), Kept);
+        for (i, slot) in self.functions.iter_mut().enumerate() {
+            let Some(f) = slot.take() else {
                 return Err(BuildError::MissingFunction(FunctionId(i as u32)));
             };
             // The ids of a function with a pool of its own, as ids of the unit pool.
@@ -1698,6 +1948,8 @@ impl UnitBuilder {
                 mapped_parameters: f.mapped_parameters,
             });
         }
+        self.functions.clear();
+        scratch.functions = self.functions;
         if self.fragment {
             // Most of the slots around the function have the blank name, one after the other.
             let mut last = None;
@@ -1732,6 +1984,7 @@ impl UnitBuilder {
             source: self.source,
             hints: self.hints,
             module_records,
+            places: self.places,
         };
         verify(unit).map_err(BuildError::Verify)
     }
@@ -1742,19 +1995,24 @@ impl UnitBuilder {
 struct UnitStrings<'p> {
     pool: &'p mut StringPool,
     /// Per pool id: the id in the unit, or [`UNPLACED`].
-    placed: &'p mut Vec<u32>,
+    placed: &'p mut PVec<u32>,
     /// The pool ids in unit order.
-    order: &'p mut Vec<u32>,
+    order: &'p mut PVec<u32>,
 }
 
 const UNPLACED: u32 = u32::MAX;
 
 impl<'p> UnitStrings<'p> {
-    fn new(scratch: &'p mut BuilderScratch) -> Self {
-        let (pool, placed, order) = (&mut scratch.pool, &mut scratch.placed, &mut scratch.order);
-        placed.clear();
-        placed.resize(pool.len(), UNPLACED);
+    fn new(pool: &'p mut StringPool, placed: &'p mut PVec<u32>, order: &'p mut PVec<u32>) -> Self {
+        let n = pool.len();
+        if placed.capacity() < n {
+            *placed = pvec_filled(UNPLACED, n);
+        } else {
+            placed.clear();
+            placed.resize(n, UNPLACED);
+        }
         order.clear();
+        pvec_reserve(order, n);
         Self {
             pool,
             placed,
@@ -1780,8 +2038,9 @@ impl<'p> UnitStrings<'p> {
         StringId(self.placed[i])
     }
 
-    fn finish(self) -> Vec<UnitString> {
-        self.order.iter().map(|&id| self.pool.take(id)).collect()
+    fn finish(self) -> KVec<UnitString> {
+        let strings = self.order.iter().map(|&id| self.pool.take(id));
+        strings.collect_kept()
     }
 }
 
@@ -1897,6 +2156,76 @@ mod tests {
         let v = u.finish().unwrap();
         assert_eq!(v.functions.len(), 1);
         assert_eq!(v.functions[0].positions.len(), 1);
+    }
+
+    /// The lists of a unit builder stay with the buffers and do not change a unit, also after a unit
+    /// that fails. The unit has its scopes in memory of their size.
+    #[test]
+    fn units_one_after_the_other_in_the_same_lists() {
+        // A chain of `n` scopes around `n` functions; function 0 only with `whole`.
+        let unit = |n: u32, whole: bool, scratch: Box<BuilderScratch>| {
+            let opts = script_unit("").opts;
+            let mut u = UnitBuilder::with_scratch("abc", opts, scratch);
+            u.reserve(n as usize, n as usize);
+            for i in 0..n {
+                let (kind, outer) = match i.checked_sub(1) {
+                    None => (ScopeKind::Script, None),
+                    Some(outer) => (ScopeKind::Block, Some(ScopeId(outer))),
+                };
+                let name = format!("v{i}");
+                let slots = [(&name[..], VariableMode::Let)];
+                let slots = slots.into_iter().take(usize::from(i > 0));
+                u.add_scope_texts(kind, ScopeFlags::default(), outer, slots);
+            }
+            for i in (u32::from(!whole)..n).rev() {
+                let meta = FunctionMeta::entry(CodeKind::Script, false, 3);
+                let meta = if i == 0 {
+                    meta
+                } else {
+                    FunctionMeta {
+                        kind: FunctionKind::Normal,
+                        parent: Some(FunctionId(0)),
+                        outer_scope: Some(ScopeId(i)),
+                        ..meta
+                    }
+                };
+                u.set_function(FunctionId(i), FunctionCode::stub(meta, &[f64::from(i)]));
+            }
+            u.finish_scratch()
+        };
+        let sizes = [1, 3, 64, 65, 2, 300, 1, 64];
+        let new = |n| unit(n, true, Box::default()).0;
+        for before in [None, Some(3), Some(100)] {
+            let mut scratch = Some(Box::<BuilderScratch>::default());
+            for n in sizes {
+                if let Some(n) = before {
+                    let (made, buffers) = unit(n, false, scratch.take().unwrap());
+                    assert_eq!(made, Err(BuildError::MissingFunction(FunctionId(0))));
+                    scratch = buffers;
+                }
+                let (made, buffers) = unit(n, true, scratch.take().unwrap());
+                assert_eq!(made, new(n));
+                assert_eq!(made.unwrap().into_inner().scopes.capacity(), n as usize);
+                let buffers = buffers.unwrap();
+                assert!(buffers.scopes.is_empty() && buffers.functions.is_empty());
+                assert!(buffers.capacity() >= n as usize * FUNCTION_WEIGHT);
+                scratch = Some(buffers);
+            }
+        }
+    }
+
+    /// The unit has the text that it is given, and not a copy.
+    #[test]
+    fn a_unit_shares_its_text() {
+        let text: SourceText = "abc".into();
+        let mut u = UnitBuilder::with_text(text.clone(), script_unit("").opts, Box::default());
+        let meta = FunctionMeta::entry(CodeKind::Script, false, 3);
+        u.set_function(FunctionId(0), FunctionCode::stub(meta.clone(), &[]));
+        let shared = u.finish().unwrap();
+        assert!(shared.source.as_ref().unwrap().is_same(&text));
+        let mut u = script_unit("abc");
+        u.set_function(FunctionId(0), FunctionCode::stub(meta, &[]));
+        assert_eq!(u.finish().unwrap(), shared);
     }
 
     #[test]
@@ -2282,5 +2611,17 @@ mod tests {
             u.finish().unwrap_err(),
             BuildError::DuplicateFunction(FunctionId(1))
         );
+    }
+
+    #[test]
+    fn release_pool_drops_oversized_host_scratch() {
+        let mut s = BuilderScratch::default();
+        s.growth.reserve(20_000);
+        s.table_labels.reserve(20_000);
+        assert!(s.capacity() >= 20_000);
+        s.release_pool();
+        assert_eq!(s.growth.capacity(), 0);
+        assert_eq!(s.table_labels.capacity(), 0);
+        assert_eq!(s.capacity(), 0);
     }
 }

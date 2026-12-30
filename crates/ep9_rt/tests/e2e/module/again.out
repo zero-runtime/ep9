@@ -1,0 +1,24 @@
+1 true 1
+1
+[ 'lib/counted.cjs' ]
+2 2 2
+mine mine
+3 4
+true
+new exports
+true true
+my os true
+true
+new exports
+Error MODULE_NOT_FOUND TypeError ERR_INVALID_ARG_VALUE TypeError ERR_INVALID_ARG_TYPE TypeError ERR_INVALID_ARG_TYPE
+70 4
+new exports Error MODULE_NOT_FOUND
+new exports
+own ./lib/counted.cjs
+load ./lib/counted.cjs true
+new exports
+other cache
+new exports
+prototype ./lib/counted.cjs
+another prototype ./lib/counted.cjs
+new exports

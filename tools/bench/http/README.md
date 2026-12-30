@@ -21,7 +21,7 @@ aot-check.mjs   the app built by Rolldown: node, `ep9 run` and `ep9 run --unit-d
              scripts/aot-run-check.sh)
 n0.mjs       N0 rounds (oha), the 2 hello runs (kfloor; capacity = the client check), the summary
              (the R40 3.7 rule), check, cp0
-hello/       the hello server (tokio 1.54.2, 1 current-thread runtime or --workers=<n> of them, +
+hello/       the hello server (tokio 1.55.0, 1 current-thread runtime or --workers=<n> of them, +
              httparse 1.10.1; own workspace)
 *.test.mjs   the kit tests (node --test); testdata/ holds their fakes and a real oha JSON
 ```

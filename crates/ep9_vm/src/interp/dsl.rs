@@ -821,8 +821,8 @@ pub(crate) mod exit_count {
 /// The cold handler of opcode `$name` in an [`expand_threaded`] expansion. `full`: the cold
 /// body (`ops::<Name>::cold`), then the dispatch. `ics_only`: a tail jump to the cold handler
 /// of the `full` table of the same `$tail` (`interp::sibling` or `interp::tail`): the cold
-/// bodies are the same code in both modes (their record hooks test the mode,
-/// `profile::records`), so the `ics_only` table adds no copy of them.
+/// bodies are the same code in both modes (their record hooks ask the function,
+/// `profile::records_at`), so the `ics_only` table adds no copy of them.
 macro_rules! cold_handler {
     ([$tail:tt, $exp:literal, full] $name:ident ($($oname:ident : $okind:ident),*)) => {
         $crate::interp::dsl::handler! {
@@ -891,8 +891,8 @@ pub(crate) use cold_handler;
 /// | `full` | `Flow::Record`, `RecordPair`, `JumpRecordCall` run the profile record ([`record_exit`]) | the cold bodies ([`cold_handler`]) |
 /// | `ics_only` | the same arms continue with no record (sibling: a tail call of [`skip_next`]): no `profile.rs` record code in a fast handler; `GetKeyedProperty` runs its fast body with the per-table const `RECORDS` false ([`fast_body`]), so its Array hit runs no window test | one tail jump to the cold handler of the `full` table of the same `$tail` ([`cold_handler`]) |
 ///
-/// The record hooks of the cold bodies are `ops.rs` code that both tables share, so they test
-/// the isolate's mode themselves (`profile::records`, on the cold path only). Every expansion
+/// The record hooks of the cold bodies are `ops.rs` code that both tables share, so they ask
+/// the function themselves (`profile::records_at`, on the cold path only). Every expansion
 /// has the same handler count (`ep9_vm::internals::THREADED_HANDLERS`, the
 /// `cargo xtask disasm-check --expect` value).
 macro_rules! expand_threaded {
@@ -920,7 +920,7 @@ macro_rules! expand_threaded {
                 // SAFETY: as above; a verified function never falls off its end.
                 let mut st = unsafe { St::new(cx, pc, fp, acc, pc.add(len)) };
                 let next: *const u8 = $crate::interp::ops::if_cold!($name {
-                    match $crate::interp::dsl::fast_body!($mode, $name, st; $($oname),*) {
+                    match $crate::interp::dsl::fast_body!($tail, $mode, $name, st; $($oname),*) {
                         Flow::Next => st.next,
                         Flow::Jump(t) => t,
                         Flow::Cold => {
@@ -1013,10 +1013,9 @@ macro_rules! expand_threaded {
 
         $crate::interp::dsl::handler! {
             /// The cold block of `ConstructReturn` (H15 "Cold blocks"): the throw of a derived
-            /// constructor's result that is not an object. It has the handler signature but no
-            /// `ep9h__` symbol and is not in the table; `cargo xtask disasm-check` follows the
-            /// tail jump to it as part of the handler. Not `#[cold]`: on x86-64 ELF that puts it
-            /// in `.text.unlikely`, where `disasm-check` does not follow the jump.
+            /// constructor's result that is not an object. No `ep9h__` symbol, and not in the table;
+            /// `cargo xtask disasm-check` follows the tail jump to it. Not `#[cold]`: on x86-64 ELF
+            /// that puts it in `.text.unlikely`, where `disasm-check` does not follow the jump.
             ///
             /// # Safety
             /// Only `construct_return` calls this, with its arguments.
@@ -1024,7 +1023,8 @@ macro_rules! expand_threaded {
             #[allow(unused_variables)]
             fn construct_return_throw(cx, pc, fp, acc) {
                 // SAFETY: caller contract.
-                let (next, fp, acc) = unsafe { $crate::interp::construct_return(cx, fp, acc) };
+                let acc = unsafe { $crate::interp::construct_throw(cx, fp, acc) };
+                let (next, fp) = (cx.out_pc, cx.out_fp);
                 // SAFETY: `next` is the catching handler's pc or the `Exit` stub.
                 let h = cx.table[unsafe { *next } as usize];
                 // SAFETY: as in the opcode handlers.
@@ -1074,6 +1074,26 @@ macro_rules! expand_threaded {
             }
         }
 
+        $crate::interp::dsl::handler! {
+            /// The byte of an armed break location in the bytes of a debug copy (`debug/`): cold
+            /// code decides, runs the instruction and gives the next state. No `ep9h__` symbol, as
+            /// `construct_return_throw`: no program reaches it with no debugger.
+            ///
+            /// # Safety
+            /// Only the dispatch table calls this, with the state of the instruction at `pc`.
+            #[cold]
+            #[inline(never)]
+            fn debug_trap(cx, pc, fp, acc) {
+                // SAFETY: caller contract.
+                let acc = unsafe { $crate::debug::trap(cx, pc, fp, acc) };
+                let (next, fp) = (cx.out_pc, cx.out_fp);
+                // SAFETY: `next` is an instruction start or a VM stub.
+                let h = cx.table[unsafe { *next } as usize];
+                // SAFETY: as in the opcode handlers.
+                unsafe { $tail h(cx, next, fp, acc) }
+            }
+        }
+
         /// The dispatch table of this expansion.
         pub(crate) static TABLE: [Handler; 256] = {
             let mut t = [bad_opcode as Handler; 256];
@@ -1084,6 +1104,7 @@ macro_rules! expand_threaded {
             t[$crate::interp::OP_RESUME_NATIVE as usize] = resume_native as Handler;
             #[cfg(feature = "spike-native")]
             { t[$crate::native::OP_ENTER_A_HOT as usize] = enter_a_hot as Handler; }
+            t[$crate::interp::OP_DEBUG_TRAP as usize] = debug_trap as Handler;
             t
         };
     };
@@ -1141,7 +1162,8 @@ macro_rules! expand_match {
             let mut fp = fp;
             let mut acc = acc;
             // The type-feedback mode (MODES-D11): one read per entry; the isolate's mode never
-            // changes. The `ics_only` loop drops the records of the fast bodies (`settle`).
+            // changes. The `ics_only` loop drops the records of the fast bodies (`settle`), and the one
+            // of `window` does.
             let records = $crate::profile::records(cx);
             loop {
                 // SAFETY: `pc` is an instruction start of verified code or a VM stub.
@@ -1209,6 +1231,13 @@ macro_rules! expand_match {
                     // A return to the resume marker of form T code (plan D-6): the caller frame
                     // `fp` goes on in T0 at the instruction after its call.
                     $crate::interp::OP_RESUME_NATIVE => pc = $crate::native::resume_pc(fp),
+                    // An armed break location of a debug copy (`debug/`).
+                    $crate::interp::OP_DEBUG_TRAP => {
+                        // SAFETY: `pc` is an instruction of the live top frame `fp`.
+                        acc = unsafe { $crate::debug::trap(&mut *cx, pc, fp, acc) };
+                        fp = cx.out_fp;
+                        pc = cx.out_pc;
+                    }
                     _ => return $crate::interp::slow::bad_opcode(cx, fp, pc),
                 }
             }
@@ -1321,14 +1350,13 @@ macro_rules! expand_scaled {
                         match $crate::interp::ops::$name::fast(&mut st, $($oname),*) {
                             Flow::Next => Done::Next,
                             Flow::Jump(t) => Done::Jump(t),
-                            // Out of line in debug builds, as in the match loop. The isolate's
+                            // Out of line in debug builds, as in the match loop. The
                             // feedback mode is read here, on this rare path (prefixed
                             // instructions), so every table shares this step.
                             f @ (Flow::Record(_)
                             | Flow::RecordPair(_)
                             | Flow::JumpRecordCall(..)) => {
-                                let records = $crate::profile::records(st.cx);
-                                match $crate::interp::dsl::settle(f, &st, records) {
+                                match $crate::interp::dsl::settle_at(f, &st, fp) {
                                     Flow::Jump(t) => Done::Jump(t),
                                     _ => Done::Next,
                                 }
@@ -1634,6 +1662,13 @@ pub(crate) fn dispatch_pc(next: *const u8) -> *const u8 {
     }
 }
 
+/// `p`, through an empty `asm!` block on x86-64: LLVM keeps the sum in one register and does not fold
+/// its parts into each address that comes from it. Other targets: `p`.
+#[inline(always)]
+pub(crate) fn one_register(p: *mut u64) -> *mut u64 {
+    dispatch_pc(p.cast_const().cast()).cast_mut().cast()
+}
+
 /// [`dispatch_pc`] of the threaded handler `$name`. `GetNamedProperty` and `TestTypeOf` take
 /// `next` as it is: with the `asm!` block LLVM merged their dispatch tails (3 into 1), so the
 /// hit paths of their jump tables ran one more `jmp` (x86-64 asm, X86SHAPE try 3).
@@ -1665,15 +1700,184 @@ pub(crate) use dispatch_pc_of;
 /// (a `Relaxed` atomic load of the header's shape id) stays, and with it the test. The handler
 /// type, its arguments, the pinned registers, the expansion count and the handler count do not
 /// change; the `full` tables run the same code as before.
+///
+/// Three more groups have a first step here (`$tail`: `return` in a sibling expansion): the four
+/// relational tests ([`int_branch`]), the `Call*` opcodes ([`short_call`]) and, in the body of
+/// `GetKeyedProperty` with `RECORDS` false, an element of an Array (`interp::load_short`). A build
+/// with no optimization leaves them out (`no_tail_calls`, build.rs).
 macro_rules! fast_body {
-    (ics_only, GetKeyedProperty, $st:ident; $object:ident, $s:ident) => {
+    ($tail:tt, ics_only, GetKeyedProperty, $st:ident; $object:ident, $s:ident) => {
         $crate::interp::ops::get_keyed::<false>(&mut $st, $object, $s)
     };
-    ($mode:ident, $name:ident, $st:ident; $($a:ident),*) => {
+    ($tail:tt, $mode:ident, TestLessThan, $st:ident; $lhs:ident, $s:ident) => {{
+        $crate::interp::dsl::int_branch!($tail, $st, $lhs, Lt);
+        $crate::interp::ops::TestLessThan::fast(&mut $st, $lhs, $s)
+    }};
+    ($tail:tt, $mode:ident, TestGreaterThan, $st:ident; $lhs:ident, $s:ident) => {{
+        $crate::interp::dsl::int_branch!($tail, $st, $lhs, Gt);
+        $crate::interp::ops::TestGreaterThan::fast(&mut $st, $lhs, $s)
+    }};
+    ($tail:tt, $mode:ident, TestLessThanOrEqual, $st:ident; $lhs:ident, $s:ident) => {{
+        $crate::interp::dsl::int_branch!($tail, $st, $lhs, Le);
+        $crate::interp::ops::TestLessThanOrEqual::fast(&mut $st, $lhs, $s)
+    }};
+    ($tail:tt, $mode:ident, TestGreaterThanOrEqual, $st:ident; $lhs:ident, $s:ident) => {{
+        $crate::interp::dsl::int_branch!($tail, $st, $lhs, Ge);
+        $crate::interp::ops::TestGreaterThanOrEqual::fast(&mut $st, $lhs, $s)
+    }};
+    (return, $mode:ident, CallAnyReceiver, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallAnyReceiver, $st; $($a),*)
+    };
+    (return, $mode:ident, CallProperty, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallProperty, $st; $($a),*)
+    };
+    (return, $mode:ident, CallProperty0, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallProperty0, $st; $($a),*)
+    };
+    (return, $mode:ident, CallProperty1, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallProperty1, $st; $($a),*)
+    };
+    (return, $mode:ident, CallProperty2, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallProperty2, $st; $($a),*)
+    };
+    (return, $mode:ident, CallUndefinedReceiver, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver, $st; $($a),*)
+    };
+    (return, $mode:ident, CallUndefinedReceiver0, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver0, $st; $($a),*)
+    };
+    (return, $mode:ident, CallUndefinedReceiver1, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver1, $st; $($a),*)
+    };
+    (return, $mode:ident, CallUndefinedReceiver2, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver2, $st; $($a),*)
+    };
+    (return, $mode:ident, GetNamedProperty, $st:ident; $object:ident, $name:ident, $s:ident) => {
+        $crate::interp::dsl::access_case!(GetNamedProperty, load_case, get_named, $st, $object, $name, $s)
+    };
+    (return, $mode:ident, SetNamedProperty, $st:ident; $object:ident, $name:ident, $s:ident) => {
+        $crate::interp::dsl::access_case!(SetNamedProperty, store_case, set_named, $st, $object, $name, $s)
+    };
+    ($tail:tt, $mode:ident, $name:ident, $st:ident; $($a:ident),*) => {
         $crate::interp::ops::$name::fast(&mut $st, $($a),*)
     };
 }
 pub(crate) use fast_body;
+
+/// The fast body of `GetNamedProperty` or `SetNamedProperty` in a sibling expansion: a site with a case
+/// that runs an accessor goes on at `interp::access_short`, with that case, by a tail jump. The `become`
+/// expansion takes the cold handler (`become` needs the signature of the handlers), and so does a build
+/// with no optimization (`no_tail_calls`, build.rs).
+macro_rules! access_case {
+    ($op:ident, $body:ident, $part:ident, $st:ident, $object:ident, $name:ident, $s:ident) => {
+        if cfg!(no_tail_calls) {
+            $crate::interp::ops::$op::fast(&mut $st, $object, $name, $s)
+        } else {
+            let o = $st.reg($object);
+            let mut case = $crate::ic::NO_CASE;
+            let flow = $crate::interp::ops::$body(&mut $st, o, $name, $s, &mut case);
+            if case != $crate::ic::NO_CASE {
+                let St {
+                    cx, pc, fp, acc, ..
+                } = $st;
+                // SAFETY: the state of this handler, and the case of its site for the shape of the
+                // object that it reads. The fast body changed nothing: it has a case only with
+                // `Flow::Cold`.
+                unsafe {
+                    return $crate::interp::access_short::$part(cx, pc, fp, acc, case);
+                }
+            }
+            flow
+        }
+    };
+}
+pub(crate) use access_case;
+
+/// The first step of the four relational tests: two int32s, and a one-byte `JumpIfFalse` next (an
+/// `if` or a loop). The compare of the processor is the branch, so no boolean is made for it: the
+/// accumulator is the boolean of each arm. All else goes on to the fast body and [`branch_ahead`].
+macro_rules! int_branch {
+    ($tail:tt, $st:ident, $lhs:ident, $rel:ident) => {
+        let (l, r) = ($st.reg($lhs), $st.acc);
+        if !cfg!(no_tail_calls)
+            && $crate::interp::ops::int32s(l, r)
+            // SAFETY: the instruction after a test in verified code.
+            && unsafe { *$st.next } == ep9_bytecode::Opcode::JumpIfFalse as u8
+        {
+            use $crate::interp::dsl::ahead;
+            let St { cx, fp, next, .. } = $st;
+            $crate::interp::dsl::count_t0(cx);
+            #[cfg(test)]
+            $crate::interp::dsl::star_count::INT_BRANCH.with(|n| n.set(n.get() + 1));
+            if $crate::interp::ops::Rel::$rel.int(l as i32, r as i32) {
+                let (to, acc) = (ahead::apart(next.wrapping_add(ahead::LEN)), $crate::frame::TRUE);
+                $crate::interp::dsl::branch_ahead!(@go $tail, cx, to, fp, acc);
+            }
+            // SAFETY: a verified one-byte branch at `next`.
+            let to = ahead::apart(unsafe { ahead::target::<$crate::interp::dsl::S1>(next) });
+            let acc = $crate::frame::FALSE;
+            $crate::interp::dsl::branch_ahead!(@go $tail, cx, to, fp, acc);
+        }
+    };
+}
+pub(crate) use int_branch;
+
+/// The fast body of a `Call*` opcode in a sibling expansion: the short path
+/// (`interp::call_short`), and a tail jump to the general path for what it leaves out. The `become`
+/// expansion runs the general path (`become` needs the signature of the handlers).
+macro_rules! short_call {
+    (@records ics_only) => { false };
+    (@records full) => { true };
+    ($mode:ident, $name:ident, $st:ident; $($a:ident),*) => {{
+        const RECORDS: bool = $crate::interp::dsl::short_call!(@records $mode);
+        if cfg!(no_tail_calls) {
+            $crate::interp::ops::$name::fast(&mut $st, $($a),*)
+        } else {
+            // The path reads its operands on its own, each where it uses it.
+            use $crate::interp::call_short::{self, Short};
+            match call_short::short::<call_short::$name, RECORDS>(&mut $st) {
+                Short::Flow(flow) => flow,
+                Short::More(callee, this) => {
+                    let St { cx, pc, fp, .. } = $st;
+                    // SAFETY: the state of this handler and the values of its short path.
+                    unsafe {
+                        return call_short::more::<call_short::$name, RECORDS>(
+                            cx, pc, fp, callee, this,
+                        );
+                    }
+                }
+                Short::Threaded(callee, this) => {
+                    let St { cx, pc, fp, .. } = $st;
+                    // SAFETY: as above.
+                    unsafe {
+                        return call_short::threaded::<call_short::$name, RECORDS>(
+                            cx, pc, fp, callee, this,
+                        );
+                    }
+                }
+                Short::Forward(callee, this) => {
+                    let St { cx, pc, fp, .. } = $st;
+                    // SAFETY: as above.
+                    unsafe {
+                        return call_short::forward::<call_short::$name, RECORDS>(
+                            cx, pc, fp, callee, this,
+                        );
+                    }
+                }
+                Short::Rest(callee, this) => {
+                    let St { cx, pc, fp, .. } = $st;
+                    // SAFETY: as above.
+                    unsafe {
+                        return call_short::rest::<call_short::$name, RECORDS>(
+                            cx, pc, fp, callee, this,
+                        );
+                    }
+                }
+            }
+        }
+    }};
+}
+pub(crate) use short_call;
 
 // ---- the late `dst` read of the fused Star opcodes (the STAR-DST probe, SC b2) --------------
 
@@ -1807,6 +2011,8 @@ pub(crate) use scaled_cold_body;
 /// True in a build with the feature `tier-stats` (`tier::STATS`, which names it without a build
 /// test: R14 keeps `tier.rs` free of them).
 pub(crate) const TIER_STATS: bool = cfg!(feature = "tier-stats");
+/// True in a build with the feature `tier-stress` ([`crate::tier::STRESS`]).
+pub(crate) const TIER_STRESS: bool = cfg!(feature = "tier-stress");
 
 /// The arm head of a threaded fast handler ([`expand_threaded`]): the debug native stack check
 /// ([`debug_native_stack_check`]) and the `tier-stats` count of the instruction
@@ -1918,7 +2124,6 @@ macro_rules! expand_step {
         #[inline(never)]
         #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
         pub(crate) unsafe fn step(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
-            let records = $crate::profile::records(cx);
             // SAFETY: caller contract.
             let op = unsafe { $crate::interp::dsl::step_byte(pc) };
             match op {
@@ -1932,7 +2137,7 @@ macro_rules! expand_step {
                     let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
                     let to = $crate::interp::ops::if_cold!($name {{
                         let flow = $crate::interp::ops::$name::fast(&mut st, $($oname),*);
-                        match $crate::interp::dsl::settle(flow, &st, records) {
+                        match $crate::interp::dsl::settle_at(flow, &st, fp) {
                             Flow::Next => (st.fp, st.next, st.acc),
                             Flow::Jump(t) => (st.fp, t, st.acc),
                             // `settle` (above) turned these into `Next` or `Jump`.
@@ -2268,8 +2473,9 @@ macro_rules! expand_step_op {
 }
 pub(crate) use expand_step_op;
 
-/// The record of a lean step whose bit is new ([`crate::profile::adds_bit`]): as [`settle`],
-/// nothing in an `ics_only` isolate. Gives `acc`.
+/// The record of a lean step whose bit is new ([`crate::profile::adds_bit`]): as [`settle_at`],
+/// nothing in an `ics_only` isolate. T1 text runs a case in line only when its site has the bit, so this
+/// record is what ends the steps of a new case. Gives `acc`.
 ///
 /// # Safety
 /// `pc` is an instruction of verified code in the live top frame `fp`.
@@ -2282,7 +2488,7 @@ pub(crate) unsafe fn step_record(
     acc: u64,
     r: crate::profile::Rec,
 ) -> u64 {
-    if crate::profile::records(cx) {
+    if crate::profile::records_at(fp) {
         // SAFETY: caller contract.
         let st = unsafe { crate::interp::St::new(cx, pc, fp, acc, pc) };
         crate::profile::record(&st, r);
@@ -2304,7 +2510,7 @@ pub(crate) unsafe fn step_record_pair<const PLACE: u64>(
     l: u64,
     r: u64,
 ) -> u64 {
-    if crate::profile::records(cx) {
+    if crate::profile::records_at(fp) {
         // SAFETY: caller contract.
         let slot = unsafe { *pc.add((PLACE & 0xFF) as usize) };
         // SAFETY: caller contract.
@@ -2401,7 +2607,7 @@ macro_rules! expand_step_call {
 pub(crate) use expand_step_call;
 
 /// The sampled record of a lean call (`Flow::JumpRecordCall`) for the Call slot `s`, after the
-/// push: nothing in an `ics_only` isolate.
+/// push: as [`settle_at`], nothing in an `ics_only` isolate.
 ///
 /// # Safety
 /// `fp` is the frame that the fast body of the call just pushed, and `pc` its first pc.
@@ -2413,7 +2619,7 @@ pub(crate) unsafe fn step_call_record(
     fp: *mut u64,
     s: FSlot,
 ) {
-    if crate::profile::records(cx) {
+    if crate::profile::records_at(crate::error::FrameRef(fp).caller().0) {
         // SAFETY: caller contract.
         let st = unsafe { crate::interp::St::new(cx, pc, fp, crate::frame::UNDEFINED, pc) };
         crate::profile::record_call_pushed(&st, s);
@@ -2677,7 +2883,10 @@ pub(crate) mod ahead {
     ///
     /// # Safety
     /// `pc` is a one-byte `Star` of verified code.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", not(no_tail_calls))
+    ))]
     #[inline(always)]
     pub(crate) unsafe fn star(pc: *const u8) -> (super::R, *const u8) {
         // SAFETY: caller contract: the operand byte follows the opcode.
@@ -2710,19 +2919,20 @@ pub(crate) mod ahead {
     }
 }
 
-// ---- the `Star` after a value (x86-64) --------------------------------------------------------
+// ---- the `Star` after a value (x86-64, aarch64) -----------------------------------------------
 //
 // BytecodeGen puts a `Star` after most of the opcodes that `star_ahead_of` names. Their threaded
-// handlers on x86-64 have the next opcode in a register for the dispatch, so they run such a
-// `Star` themselves:
+// handlers have the next opcode in a register for the dispatch, so they run such a `Star`
+// themselves:
 //
 // ```text
 // before   Add ──dispatch──> Star ──dispatch──> next
 // now      Add (stores the accumulator too) ──dispatch──> next
 // ```
 //
-// Only x86-64: there a dispatch jump costs more than the compare and the store. On aarch64 the
-// compare is one more instruction in each run with no `Star` after it.
+// A dispatch jump that is guessed wrong costs far more than the compare, which is one more
+// instruction in each run with no `Star` after it (aarch64, 8 JetStream programs: instructions
+// +0.3%, cycles -2.8%; crypto +0.7% and -16%).
 //
 // The `Star` cannot throw, polls nothing and records nothing, so the state after it is the one
 // that its own handler gives. A break byte in its place is another opcode: its handler runs.
@@ -2767,13 +2977,14 @@ macro_rules! star_ahead_of {
 }
 pub(crate) use star_ahead_of;
 
-/// x86-64: the whole dispatch of `$next`. If it is a one-byte `Star`, stores the accumulator to
-/// its register and dispatches the instruction after it. A `Star` behind a prefix runs in its own
-/// handler. Other targets: nothing (the caller dispatches `$next`). LLVM lets both arms end in
-/// one dispatch jump; a copy with a jump for each arm was not faster.
+/// x86-64 and aarch64: the whole dispatch of `$next`. If it is a one-byte `Star`, stores the
+/// accumulator to its register and dispatches the instruction after it. A `Star` behind a prefix
+/// runs in its own handler. Other targets, and aarch64 with no optimization (`no_tail_calls`,
+/// build.rs): nothing (the caller dispatches `$next`). LLVM lets both arms end in one dispatch jump;
+/// on x86-64 a copy with a jump for each arm was not faster.
 macro_rules! star_ahead {
     ($tail:tt, $cx:ident, $next:ident, $fp:ident, $acc:ident) => {{
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", not(no_tail_calls))))]
         {
             let to = $crate::interp::dsl::dispatch_pc($next);
             // SAFETY: `to` is an instruction start of verified code or a VM stub.
@@ -2845,12 +3056,36 @@ macro_rules! return_ahead {
 }
 pub(crate) use return_ahead;
 
-/// Test builds only: the `Star`s that the dispatch before them ran on this thread.
+/// Test builds only: the runs of some steps on this thread, first the `Star`s that the dispatch
+/// before them ran.
 #[cfg(test)]
 pub(crate) mod star_count {
     thread_local! {
         pub(crate) static STAR_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
         /// The `Return`s that [`return_ahead`] ran.
         pub(crate) static RETURN_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        /// The compares that [`int_branch`] ran, each with the branch after it.
+        pub(crate) static INT_BRANCH: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        /// The elements that `interp::load_short` found for `GetKeyedProperty`.
+        pub(crate) static ELEMENT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    }
+}
+
+/// [`settle`] for 1 instruction of the function of the live frame `fp` (a step of T1 code, a prefixed
+/// instruction): it asks the function (`profile::records_at`), and only at a record. `fp` is the frame of the
+/// instruction: `st` has the one of the callee after a call.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn settle_at(
+    f: crate::interp::Flow,
+    st: &crate::interp::St<'_>,
+    fp: *mut u64,
+) -> crate::interp::Flow {
+    use crate::interp::Flow;
+    match f {
+        Flow::Record(_) | Flow::RecordPair(_) | Flow::JumpRecordCall(..) => {
+            settle(f, st, crate::profile::records_at(fp))
+        }
+        f => f,
     }
 }

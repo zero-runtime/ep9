@@ -16,6 +16,7 @@ use ep9_opt::{CompileRequest, Refusal, build, cfg, pass, request as rules};
 
 const INTS: A = L(&[1.0, 2.0, 3.0]);
 const DOUBLES: A = L(&[0.5, 1.5, 2.5]);
+const EMPTY: A = O(&[]);
 const BIG: f64 = 2_147_483_647.0;
 
 /// The graph after the passes.
@@ -187,7 +188,7 @@ const TESTS: &[Row] = &[
     ("a === null", &[], "RefEqual"),
     ("a === void 0", &[&[U]], "RefEqual"),
     ("a === true", &[], "IsTrue"),
-    ("!a", &[], "Step(step1)"),
+    ("!a", &[], "Truthy BoolNot"),
     (
         "!(a < b)",
         &[&[N(1.0), N(2.0)]],
@@ -203,7 +204,28 @@ const TESTS: &[Row] = &[
         &[&[N(1.0), N(2.0)]],
         "CheckInt32 CheckInt32 CompareInt32Lt",
     ),
-    ("a ? 1 : 2", &[], "StepBranch"),
+    ("a ? 1 : 2", &[], "Truthy"),
+    (
+        "a == b",
+        &[&[EMPTY, EMPTY]],
+        "CheckObject CheckObject RefEqual",
+    ),
+    (
+        "a === b",
+        &[&[EMPTY, INTS]],
+        "CheckObject CheckObject RefEqual",
+    ),
+    ("a == b", &[&[EMPTY, Null]], "Step(number)"),
+    (
+        "a == b",
+        &[&[EMPTY, EMPTY], &[S("a"), S("b")]],
+        "Step(number)",
+    ),
+    (
+        "a == b",
+        &[&[B(true), B(false)]],
+        "CheckBool CheckBool RefEqual",
+    ),
     (
         "a - 1 ? 1 : 2",
         &[&[N(1.0)]],
@@ -352,8 +374,13 @@ fn the_control_flow() {
         ("try { a(); } catch (e) { b = e; }", ""),
         ("try { a(); } finally { b(); }", ""),
         ("debugger;", "LeaveT0"),
-        ("for (;;) { if (a) break; }", "StepBranch"),
+        ("for (;;) { if (a) break; }", "Truthy"),
         ("while (b) b = b - 1;", ""),
+        // The second round knows that the counter is an int32.
+        (
+            "var i = 4; while (i) i = i - 1;",
+            "CompareInt32Ne Int32SubIn",
+        ),
         (
             "l: for (;;) { for (;;) { if (a === 1) break l; if (b === 1) continue l; b = 1; } }",
             "",

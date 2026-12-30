@@ -5,14 +5,17 @@
 
 use core::sync::atomic::Ordering;
 
+use ep9_mem::{Room, Text};
+
 use super::{config, isolate};
 use crate::abi::json_object::{MAX_BUFFER, MAX_ROOM, MAX_TAKEN, PROBES, first_place};
 use crate::object::attr;
 use crate::runtime::{Atom, Root, Runtime};
-use crate::string::JsStr;
+use crate::string::json_quote::Repr;
+use crate::string::{JsStr, JsonText};
 use crate::{
     Cx, Dispatch, Isolate, JsKey, JsObject, JsonNode, JsonObjects, JsonValues, Local, kinds, shape,
-    shape_cache,
+    shape_cache, string,
 };
 
 /// Runs `f` with a builtin-ABI context of a fresh isolate, then collects and verifies the heap.
@@ -438,6 +441,44 @@ fn a_key_of_two_byte_units_is_no_one_byte_text() {
     }
 }
 
+/// The expected key is seen in the text of each width, whatever cell its atom is: also a two-byte cell
+/// with one-byte units only (a name joined from parts of a two-byte text).
+#[test]
+fn a_key_is_the_expected_one_whatever_cell_its_atom_is() {
+    for stress in [false, true] {
+        with_cx(stress, |cx, rt| {
+            for len in [1, 8, 9, 16, 17, 40, 256] {
+                for wide in [false, true] {
+                    let name = format!("{}{}", if wide { "w" } else { "n" }, "k".repeat(len - 1));
+                    let units: Vec<u16> = name.encode_utf16().collect();
+                    let cell = if wide {
+                        string::testing::new_utf16_cell(rt, &units)
+                    } else {
+                        string::new_string_latin1(rt, name.as_bytes())
+                    };
+                    let key = cx.intern(Local::from_bits(cell));
+                    let mut t = cx.json_objects();
+                    let n = cx.json_add_key(&mut t, JsonNode::ROOT, JsonNode::ROOT, key);
+                    let n = n.expect("a new key");
+                    // The same text, and one that differs in the unit before the last 8.
+                    for (at, seen) in [(None, true), (len.checked_sub(9), len < 9)] {
+                        let mut text = format!("{name}\":1}}").into_bytes();
+                        if let Some(at) = at {
+                            text[at] = b'-';
+                        }
+                        let two: Vec<u16> = text.iter().map(|&b| b.into()).collect();
+                        let want = seen.then_some((n, len + 1));
+                        for text in [JsStr::Latin1(&text), JsStr::Utf16(&two)] {
+                            assert_eq!(t.first_key(JsonNode::ROOT, text, 0), want, "{len} {wide}");
+                        }
+                    }
+                    cx.json_objects_keep(t);
+                }
+            }
+        });
+    }
+}
+
 /// Ordinary keys all get a node, and each is found. Keys that somebody made to have one place in the
 /// index: [`PROBES`] of them get a node, the others none, so no search is longer; then only the
 /// few ordinary keys with this place get none.
@@ -626,52 +667,121 @@ fn known_strings_go_at_a_collection() {
     assert!(words.iter().all(|w| !known(&cx, w)) && known(&cx, ""));
 }
 
+/// One JSON.stringify call with a text of `n` units.
+fn write(iso: &mut Isolate, n: usize) {
+    let mut cx = Cx::new(&mut iso.cx);
+    let mut t = cx.json_text_begin();
+    assert!(t.is_empty());
+    t.push_ascii(&vec![b'x'; n]);
+    let s = cx.json_text_end(t).unwrap();
+    assert_eq!(cx.string_len(s), n);
+}
+
+/// The thread keeps the room of a long text.
+fn thread_has_a_room() -> bool {
+    match Room::kept(1) {
+        Some(room) => {
+            room.keep(16 << 20);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The buffer of a text is the room of the next one; a collection drops it if no text since the
-/// one before had a quarter of its size; a buffer of more than 16 MiB never stays; a text made
-/// while another one is open does not take the larger buffer away.
+/// one before had a quarter of its size; a text made while another one is open does not take the larger buffer
+/// away. A thread of its own, since a room is not of the isolate.
 #[test]
 fn the_buffer_of_a_text_stays_until_it_is_too_large() {
-    let mut iso = isolate(config(Dispatch::DEFAULT, false));
-    let room = |iso: &Isolate| shape_cache::json::room(&iso.rt);
-    let write = |iso: &mut Isolate, n: usize| {
-        let mut cx = Cx::new(&mut iso.cx);
-        let mut t = cx.json_text_begin();
-        assert!(t.is_empty());
-        t.push_ascii(&vec![b'x'; n]);
-        let s = cx.json_text_end(t).unwrap();
-        assert_eq!(cx.string_len(s), n);
-    };
-    assert_eq!(room(&iso), 0);
-    write(&mut iso, 100_000);
-    let large = room(&iso);
-    assert!(large >= 100_000);
-    write(&mut iso, 10);
-    assert_eq!(room(&iso), large, "the same buffer");
-    iso.collect_garbage();
-    assert_eq!(room(&iso), large, "a text of its size since the start");
-    write(&mut iso, 10);
-    iso.collect_garbage();
-    assert_eq!(room(&iso), 0, "only a short text since the last collection");
-    write(&mut iso, shape_cache::json::MAX_ROOM + 1);
-    assert_eq!(room(&iso), 0, "past the bound");
-    {
-        let mut cx = Cx::new(&mut iso.cx);
-        let (mut outer, mut inner) = (cx.json_text_begin(), cx.json_text_begin());
-        outer.push_ascii(&[b'o'; 5000]);
-        inner.push_ascii(b"in");
-        for (t, n) in [(outer, 5000), (inner, 2)] {
-            let s = cx.json_text_end(t).unwrap();
-            assert_eq!(cx.string_len(s), n);
+    std::thread::spawn(|| {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let room = |iso: &Isolate| shape_cache::json::room(&iso.rt);
+        assert_eq!(room(&iso), 0);
+        // A block of malloc, and a room.
+        for n in [50_000, 200_000] {
+            write(&mut iso, n);
+            let large = room(&iso);
+            assert!((n..3 * n).contains(&large), "{large}");
+            write(&mut iso, 10);
+            assert_eq!(room(&iso), large, "the same buffer");
+            iso.collect_garbage();
+            assert_eq!(room(&iso), large, "a text of its size since the start");
+            write(&mut iso, large / 4);
+            iso.collect_garbage();
+            assert_eq!(room(&iso), large, "a quarter");
+            write(&mut iso, large / 4 - 1);
+            iso.collect_garbage();
+            assert_eq!(room(&iso), 0, "less than a quarter");
+            assert!(!thread_has_a_room(), "its memory goes at once");
         }
-        // A two-byte text and an empty one.
-        for (units, n) in [(&[0x4e2d_u16, 0x31][..], 2), (&[][..], 0)] {
-            let mut t = cx.json_text_begin();
-            t.push_units(units);
-            let s = cx.json_text_end(t).unwrap();
-            assert_eq!(cx.string_len(s), n);
+        {
+            let mut cx = Cx::new(&mut iso.cx);
+            let (mut outer, mut inner) = (cx.json_text_begin(), cx.json_text_begin());
+            outer.push_ascii(&[b'o'; 5000]);
+            inner.push_ascii(b"in");
+            for (t, n) in [(outer, 5000), (inner, 2)] {
+                let s = cx.json_text_end(t).unwrap();
+                assert_eq!(cx.string_len(s), n);
+            }
+            assert!(shape_cache::json::room(cx.rt()) >= 5000);
+            // A two-byte text and an empty one.
+            for (units, n) in [(&[0x4e2d_u16, 0x31][..], 2), (&[][..], 0)] {
+                let mut t = cx.json_text_begin();
+                t.push_units(units);
+                let s = cx.json_text_end(t).unwrap();
+                assert_eq!(cx.string_len(s), n);
+            }
         }
-    }
-    iso.verify_heap().unwrap();
+        iso.verify_heap().unwrap();
+    })
+    .join()
+    .unwrap();
+}
+
+/// A buffer of more than 16 MiB goes to the thread, and the next long text gets it. Each text starts from nothing
+/// then, also one inside of another one: a script opens thousands of them, and Windows counts memory that no text
+/// uses. A collection drops the buffer by the same rule, but not while a text is open in it.
+#[test]
+#[cfg_attr(miri, ignore = "too much text")]
+fn the_buffer_of_a_very_long_text_goes_to_the_thread() {
+    std::thread::spawn(|| {
+        let max = shape_cache::json::MAX_ROOM;
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let room = |iso: &Isolate| shape_cache::json::room(&iso.rt);
+        write(&mut iso, max);
+        assert_eq!(room(&iso), max);
+        assert!(!thread_has_a_room());
+        for _ in 0..2 {
+            write(&mut iso, max + 1);
+            assert_eq!(room(&iso), 0);
+            assert!(thread_has_a_room());
+        }
+        let space = |t: &JsonText| match &t.repr {
+            Repr::One(v) => v.capacity(),
+            Repr::Two(_) => unreachable!(),
+        };
+        let mut open = Cx::new(&mut iso.cx).json_text_begin();
+        let inside = Cx::new(&mut iso.cx).json_text_begin();
+        assert_eq!((space(&open), space(&inside)), (0, 0));
+        drop(inside);
+        assert!(thread_has_a_room());
+        open.push_ascii(&vec![b'1'; 2 * Text::SHORT]);
+        assert!(!thread_has_a_room());
+        write(&mut iso, 10);
+        for _ in 0..3 {
+            iso.collect_garbage();
+        }
+        open.push_ascii(b"2]");
+        assert_eq!(open.len(), 2 * Text::SHORT + 2);
+        drop(open);
+        assert!(room(&iso) < Text::SHORT, "that of the text inside of it");
+        assert!(thread_has_a_room());
+        iso.collect_garbage();
+        assert!(!thread_has_a_room(), "the text in it was short");
+        iso.verify_heap().unwrap();
+    })
+    .join()
+    .unwrap();
 }
 
 /// `poll_interrupts(n)` takes n units of the budget, as n calls of `poll_interrupt` do.

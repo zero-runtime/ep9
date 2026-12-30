@@ -11,9 +11,11 @@
 //! | `a_full_stack_in_a_constructor` | a RangeError in the caller, and the program goes on |
 //! | `termination_in_a_constructor` | a terminate request stops a loop in a constructor and a loop of constructs |
 //! | `the_stack_trace_of_a_constructor` | the names and the places are those of T0 |
+//! | `the_frames_of_classes_with_fields` | a class with fields and a default constructor pushes its frames and those of its parents in 1 step, also at its first construct, from T1 code of both forms |
+//! | `the_constructor_after_default_ones_is_sampled` | a construct that passes default constructors samples the constructor that runs, so it can get code; T0, no hook makes code here |
 //! | `form_t_text_constructs_directly` | entry 25 makes nearly each `new` of a program: a class, fields, a derived class, a plain function, 1 in dictionary mode. A count of the VM: only in a build with `--features ep9_vm/tier-stats` |
 //!
-//! Every test body runs on a worker thread with a time guard of 120 s. Windows makes form N.
+//! Every test body runs on a worker thread with a time guard of 120 s.
 #![cfg(all(
     feature = "jit",
     any(unix, windows),
@@ -27,14 +29,15 @@ mod t1;
 use std::cell::RefCell;
 
 use ep9_baseline::Control;
-use ep9_vm::{Args, Cx, Dispatch, Feedback, Isolate, JsResult, Local};
+use ep9_vm::tier::{HotReason, TierHooks, TierStart};
+use ep9_vm::{Args, Cx, Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, JsResult, Local};
 use t1::{Plan, isolate_of, isolate_with, plan, seen, t0_isolate};
 
 fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
     let h = std::thread::Builder::new()
-        .stack_size(256 << 20)
+        .stack_size(1 << 30)
         .spawn(move || {
             let _ = tx.send(f());
         })
@@ -132,8 +135,8 @@ fn same(src: &str, stress: bool) -> String {
 
 #[test]
 fn the_frames_of_a_construct_are_no_native_call() {
-    // Windows has form N only, and in a plain debug build the T0 handlers are native calls too.
-    if cfg!(windows) || cfg!(debug_assertions) {
+    // In a plain debug build the T0 handlers are native calls too.
+    if cfg!(debug_assertions) {
         return;
     }
     guarded(|| {
@@ -177,6 +180,8 @@ fn each_budget_unit_ends_in_a_construct() {
             function derived(n) { let s = 0; for (let i = 0; i < n; i++) { const o = new D(i & 1); s += o.a + o.d + o.v; } return s; }
             function plain(n) { let s = 0; for (let i = 0; i < n; i++) s += new F(i & 1).v; return s; }
             function spread(n) { let s = 0; for (let i = 0; i < n; i++) s += new F(...list).v; return s; }
+            // (after a first short call each function has T1 code)
+            classes(2); derived(2); plain(2); spread(2);
             let a = 0, b = 0, c = 0, d = 0;
             for (let k = 1; k < 8; k++) { const n = 3000 + k; a += classes(n); b += derived(n); c += plain(n); d += spread(n); }
             [a, b, c, d].join();";
@@ -247,8 +252,42 @@ fn a_full_stack_in_a_constructor() {
     });
 }
 
+/// Runs `src` with T1 code, and another thread ends it after 200 ms.
+fn stopped(src: &'static str, control: Control, dispatch: Dispatch) {
+    guarded(move || {
+        plan(Some(arm(control)));
+        let mut iso = isolate_with(dispatch);
+        let handle = iso.terminate_handle();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            handle.terminate();
+        });
+        let sloppy = ep9_frontend::Strictness::Sloppy;
+        let unit =
+            ep9_frontend::compile_script_with_completion(src, sloppy).expect("the script compiles");
+        let r = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|_| ()));
+        plan(None);
+        stopper.join().expect("the stopper");
+        assert!(r.expect_err("terminated").terminated, "{src}");
+    });
+}
+
 #[test]
 fn termination_in_a_constructor() {
+    // The function that does not end has T1 code: its first calls end.
+    for src in [
+        "let left = 3; class K { constructor() { if (left-- > 0) return; for (;;); } } function f() { return new K; }
+         for (let i = 0; i < 4; i++) f();",
+        "class K { a = 1; } function f(n) { for (let i = 0; i < n; i++) new K; }
+         f(2); f(2); f(Infinity);",
+        "class K { a = 1; constructor(n) { if (n > 0) { new K(n - 1); new K(n - 1); } } } new K(2); new K(60);",
+    ] {
+        for (control, dispatch) in ARMS {
+            stopped(src, control, dispatch);
+        }
+    }
+    // T0 runs the loop: its first call does not end.
+    let tail_calls = t1::sibling_is_a_tail_call();
     for src in [
         "class K { constructor() { for (;;); } } function f() { return new K; } f();",
         "class K { a = 1; } function f() { for (;;) new K; } f();",
@@ -256,22 +295,11 @@ fn termination_in_a_constructor() {
         "class K { a = 1; constructor(n) { if (n > 0) { new K(n - 1); new K(n - 1); } } } new K(60);",
     ] {
         for (control, dispatch) in ARMS {
-            guarded(move || {
-                plan(Some(arm(control)));
-                let mut iso = isolate_with(dispatch);
-                let handle = iso.terminate_handle();
-                let stopper = std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    handle.terminate();
-                });
-                let sloppy = ep9_frontend::Strictness::Sloppy;
-                let unit = ep9_frontend::compile_script_with_completion(src, sloppy)
-                    .expect("the script compiles");
-                let r = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|_| ()));
-                plan(None);
-                stopper.join().expect("the stopper");
-                assert!(r.expect_err("terminated").terminated, "{src}");
-            });
+            if dispatch == Dispatch::Sibling && !tail_calls {
+                println!("no tail calls in this build, T1 code only with {control:?}: {src}");
+                continue;
+            }
+            stopped(src, control, dispatch);
         }
     }
 }
@@ -299,8 +327,8 @@ fn the_stack_trace_of_a_constructor() {
 
 #[test]
 fn form_t_text_constructs_directly() {
-    // Windows makes form N, and only a `tier-stats` build counts.
-    if cfg!(windows) || !ep9_vm::tier::STATS {
+    // Only a `tier-stats` build counts.
+    if !ep9_vm::tier::STATS {
         return;
     }
     guarded(|| {
@@ -327,6 +355,78 @@ fn form_t_text_constructs_directly() {
             // counts are totals of the process, and the tests of this file run at the same time.
             let direct: u64 = (0..3).map(|i| after[i] - before[i]).sum();
             assert!(direct > ROUNDS * 9 / 10, "{ctor}: {before:?} {after:?}");
+        }
+    });
+}
+
+#[test]
+fn the_frames_of_classes_with_fields() {
+    guarded(|| {
+        // Each class has its first construct in a function that has code, while the class has none.
+        let src = "class A { constructor(a, b) { this.a = a; this.b = b; this.t = new.target.name; } }
+            class B extends A { x = this.a + 1; } class C extends B {} class D extends C { y = this.x + 1; } class E extends D {}
+            class T extends B { z = null.z; } class O extends (class { constructor() { return { o: 1 }; } }) { w = 4; }
+            const row = (o) => { let s = ''; for (const k in o) s += k + o[k]; return s; };
+            const make = [() => new B(1), () => new C(1, 2), () => new D(1, 2, 3), () => new E(5), () => new T(1), () => new O(1), () => new D(...[7, 8])];
+            const list = [];
+            for (let i = 0; i < 4; i++) for (const f of make) { let s; try { s = row(f()); } catch (e) { s = 'throws'; } list[list.length] = s; }
+            let all = ''; for (let i = 0; i < list.length; i++) all += list[i] + ' '; all;";
+        let want =
+            "a1bundefinedtBx2 a1b2tCx2 a1b2tDx2y3 a5bundefinedtEx6y7 throws o1w4 a7b8tDx8y9 ";
+        assert_eq!(same(src, true), want.repeat(4));
+    });
+}
+
+thread_local! {
+    /// The functions that [`NAMES`] saw in a sample.
+    static SAMPLED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Notes the function of each sample and makes no code.
+static NAMES: TierHooks = TierHooks {
+    on_hot: |_, f, reason| {
+        if reason != HotReason::VectorMade {
+            SAMPLED.with(|s| s.borrow_mut().push(format!("{f:?}")));
+        }
+    },
+    on_osr: |_, _, _| 0,
+    on_invalidate: |_, _| {},
+};
+
+/// `Base` has no loop and no call, so it has no poll of its own: its only samples are those of the
+/// constructs that take the last budget unit.
+#[test]
+fn the_constructor_after_default_ones_is_sampled() {
+    guarded(|| {
+        for (classes, made) in [
+            ("class C extends Base {}", "new C(i)"),
+            ("class C extends Base {} class D extends C {}", "new D(i)"),
+            (
+                "class C extends Base {} class D extends C {} class E extends D {} class F extends E {}",
+                "new F(i)",
+            ),
+            (
+                "let C = Base; for (let k = 0; k < 20; k++) C = class extends C {};",
+                "new C(i)",
+            ),
+            ("class C extends Base { f = i; }", "new C(i)"),
+            (
+                "class C extends Base { f = 1; } class D extends C { g = 2; }",
+                "new D(i)",
+            ),
+        ] {
+            let src = format!(
+                "let i = 0; class Base {{ constructor(v) {{ this.v = ((v ^ 5) + (v & 7)) & 1023; }} }} {classes}
+                 let s = 0; for (; i < 60000; i++) s = (s + ({made}).v) & 65535; s;"
+            );
+            let exec = ExecOptions::jit().tier_hooks(&NAMES, TierStart::Sampled);
+            let mut iso = Isolate::new_with(IsolateConfig::default(), exec).expect("an isolate");
+            let got = text(&mut iso, &src);
+            assert!(got.is_ok(), "{classes}: {got:?}");
+            assert_eq!(got, text(&mut t0_isolate(), &src), "{classes}");
+            let names = SAMPLED.with(RefCell::take);
+            let base = names.iter().filter(|n| n.contains("\"Base\"")).count();
+            assert!(base > 1, "{classes} {made}: {names:?}");
         }
     });
 }

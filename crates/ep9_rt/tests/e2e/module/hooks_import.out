@@ -1,0 +1,58 @@
+graph count=COUNT,result=one,1,2,b,COUNT
+resolve ./lib/graph.mjs {"parentURL":"<url>/hooks_import.mjs","importAttributes":{},"conditions":["node","import","module-sync"]} -> {"url":"<url>/lib/graph.mjs","format":"module","importAttributes":"undefined"}
+load <url>/lib/graph.mjs {"format":"module","importAttributes":{},"conditions":["node","import","module-sync"]} -> module Buffer 281
+resolve ./value.js {"parentURL":"<url>/lib/graph.mjs","importAttributes":{},"conditions":["node","import","module-sync"]} -> {"url":"<url>/lib/value.js","format":"commonjs","importAttributes":"undefined"}
+load <url>/lib/value.js {"format":"commonjs","importAttributes":{},"conditions":["node","import","module-sync"]} -> commonjs Buffer 23
+resolve ./data.json {"parentURL":"<url>/lib/graph.mjs","importAttributes":{"type":"json"},"conditions":["node","import","module-sync"]} -> {"url":"<url>/lib/data.json","format":"json","importAttributes":"undefined"}
+load <url>/lib/data.json {"format":"json","importAttributes":{"type":"json"},"conditions":["node","import","module-sync"]} -> json Buffer 16
+resolve node:path {"parentURL":"<url>/lib/graph.mjs","importAttributes":{},"conditions":["node","import","module-sync"]} -> {"url":"node:path","format":"undefined","importAttributes":"undefined"}
+load node:path {"format":"undefined","importAttributes":{},"conditions":["node","import","module-sync"]} -> builtin null
+resolve ./count.mjs {"parentURL":"<url>/lib/graph.mjs","importAttributes":{},"conditions":["node","import","module-sync"]} -> {"url":"<url>/lib/count.mjs","format":"module","importAttributes":"undefined"}
+load <url>/lib/count.mjs {"format":"module","importAttributes":{},"conditions":["node","import","module-sync"]} -> module Buffer 86
+resolve ./uses_count.mjs {"parentURL":"<url>/lib/graph.mjs","importAttributes":{},"conditions":["node","import","module-sync"]} -> {"url":"<url>/lib/uses_count.mjs","format":"module","importAttributes":"undefined"}
+load <url>/lib/uses_count.mjs {"format":"module","importAttributes":{},"conditions":["node","import","module-sync"]} -> module Buffer 29
+resolve ./count.mjs {"parentURL":"<url>/lib/uses_count.mjs","importAttributes":{},"conditions":["node","import","module-sync"]} -> {"url":"<url>/lib/count.mjs","format":"module","importAttributes":"undefined"}
+again count=COUNT,result=one,1,2,b,COUNT
+1
+no hook count=COUNT,result=one,1,2,b,COUNT
+0
+virtual all=b,1,named of virtual:cjs,named of virtual:cjs,function,true,members=main,resolve,url,url=virtual:main
+live b=b,c=late
+cjs default={"named":"named of virtual:cjs","path":"object"},module.exports={"named":"named of virtual:cjs","path":"object"},named=named of virtual:cjs,path=object
+no attribute Error ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file, data, and node are supported by the default ESM loader. Received protocol 'virtual:'
+kept b
+not kept Error ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file, data, and node are supported by the default ESM loader. Received protocol 'virtual:'
+fresh count=1,url=count.mjs?fresh=1
+fresh count=2,url=count.mjs?fresh=2
+fresh count=3,url=count.mjs?fresh=3
+no hook count=COUNT,url=count.mjs
+meta.resolve <url>/lib/value.js
+meta.resolve <url>/lib/not-there.mjs
+meta.resolve Error ERR_MODULE_NOT_FOUND Cannot find package 'not-there' imported from <dir>/hooks_import.mjs
+mapped default={"value":"one"},module.exports={"value":"one"},value=one
+require count=COUNT,url=count.mjs?swapped
+meta.resolve Error ERR_MODULE_NOT_FOUND Cannot find package 'mapped' imported from <dir>/hooks_import.mjs
+require count=COUNT,url=count.mjs?swapped
+a throw RangeError undefined from the hook
+a throw RangeError undefined from the hook
+runs 2
+a throw count=COUNT,url=count.mjs?a%20throw
+no shortCircuit TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "load" hook but got undefined.
+no url TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "resolve" hook but got undefined.
+no format RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: undefined for URL <url>/lib/count.mjs?no%20format
+unknown format RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: nope for URL <url>/lib/count.mjs?unknown%20format
+bad text SyntaxError undefined Unexpected token '='
+null text TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got null.
+not there Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/lib/not-there.mjs' imported from <dir>/hooks_import.mjs
+missing name SyntaxError undefined The requested module './count.mjs' does not provide an export named 'nope'
+json TypeError ERR_IMPORT_ATTRIBUTE_MISSING Module "<url>/lib/data.json" needs an import attribute of "type: json"
+json default={"a":[1,2]}
+type TypeError ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE Module "<url>/lib/count.mjs" is not of type "json"
+attribute count=COUNT,url=count.mjs
+https Error ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file and data are supported by the default ESM loader. Received protocol 'https:'
+unknown builtin Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:nope
+data x=a b
+data base64 default=1
+attributes of a hook default={"a":[1,2]}
+json as a module default=was json
+builtin mine=true

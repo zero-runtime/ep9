@@ -1,0 +1,194 @@
+== listener: TypeError [ERR_INVALID_ARG_TYPE]: The "listener" argument must be of type function. Received type number (1)
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== range: RangeError [ERR_OUT_OF_RANGE]: The value of "setMaxListeners" is out of range. It must be >= 0. Received -1
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+RangeError ERR_OUT_OF_RANGE RangeError true true true [object Error] code
+false
+== unhandled: Error [ERR_UNHANDLED_ERROR]: Unhandled error. ({ a: 1 })
+stack:cGS code:ewc message:wc context:ewc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+Error ERR_UNHANDLED_ERROR Error true true true [object Error] code,context
+false
+== path: TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1)
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== defaultOptions: TypeError [ERR_INVALID_ARG_TYPE]: The "options" argument must be of type object. Received type number (1)
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== styleText: TypeError [ERR_INVALID_ARG_VALUE]: The argument 'format' must be one of: 'reset', 'bold', 'dim', 'italic', 'underline', 'blink', 'inverse', 'hidden', 'strikethrough', 'doubleunderline', 'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'bgBlack', 'bgRed', 'bgGreen', 'bgYellow', 'bgBlue', 'bgMagenta', 'bgCyan', 'bgWhite', 'framed', 'overlined', 'gray', 'redBright', 'greenBright', 'yellowBright', 'blueBright', 'magentaBright', 'cyanBright', 'whiteBright', 'bgGray', 'bgRedBright', 'bgGreenBright', 'bgYellowBright', 'bgBlueBright', 'bgMagentaBright', 'bgCyanBright', 'bgWhiteBright', 'grey', 'blackBright', 'bgGrey', 'bgBlackBright', 'faint', 'crossedout', 'strikeThrough', 'crossedOut', 'conceal', 'swapColors', 'swapcolors', 'doubleUnderline'. Received 'zzz'
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_VALUE TypeError true true true [object Error] code
+false
+== promisify: TypeError [ERR_INVALID_ARG_TYPE]: The "original" argument must be of type function. Received type number (1)
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== inherits: TypeError [ERR_INVALID_ARG_TYPE]: The "superCtor.prototype" property must be of type object. Received undefined
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== buffer: TypeError [ERR_INVALID_ARG_TYPE]: The "size" argument must be of type number. Received type string ('a')
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== buffer range: RangeError [ERR_OUT_OF_RANGE]: The value of "size" is out of range. It must be >= 0 && <= 9007199254740991. Received 100_000_000_000_000_000_000
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+RangeError ERR_OUT_OF_RANGE RangeError true true true [object Error] code
+false
+== encoding: TypeError [ERR_UNKNOWN_ENCODING]: Unknown encoding: zz
+stack:cGS message:wc code:ewc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_UNKNOWN_ENCODING TypeError true true true [object Error] code
+false
+== uri: URIError [ERR_INVALID_URI]: URI malformed
+stack:cGS message:wc code:ewc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+URIError ERR_INVALID_URI URIError true true true [object Error] code
+false
+== signal: TypeError [ERR_UNKNOWN_SIGNAL]: Unknown signal: SIGZZ
+stack:cGS message:wc code:ewc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_UNKNOWN_SIGNAL TypeError true true true [object Error] code
+false
+== signal, an object: TypeError [ERR_UNKNOWN_SIGNAL]: Unknown signal: { a: [Array] }
+stack:cGS message:wc code:ewc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_UNKNOWN_SIGNAL TypeError true true true [object Error] code
+false
+== priority: RangeError [ERR_OUT_OF_RANGE]: The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received 1_000_000_000_000
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+RangeError ERR_OUT_OF_RANGE RangeError true true true [object Error] code
+false
+== Script: TypeError [ERR_INVALID_ARG_TYPE]: The "options.filename" property must be of type string. Received type number (5)
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== context: TypeError [ERR_INVALID_ARG_TYPE]: The "object" argument must be of type object. Received type number (5)
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== one of: TypeError [ERR_INVALID_ARG_VALUE]: The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_VALUE TypeError true true true [object Error] code
+false
+== fs type: TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+stack:cGS code:ewc message:wc | constructor:cG toString:wc Symbol(kIsNodeError):cG
+TypeError ERR_INVALID_ARG_TYPE TypeError true true true [object Error] code
+false
+== fs range: RangeError: The value of "fd" is out of range. It must be an integer. Received 1.5
+stack:cGS message:wc code:ewc | plain
+RangeError ERR_OUT_OF_RANGE RangeError true true true [object Error] code
+false
+true false false true true true
+true Symbol(kIsNodeError) true
+toString 0 false n [ERR_INVALID_ARG_TYPE]: m
+name Cannot convert a Symbol value to a string
+The "path" argument must be of type string. Received type number (1)
+The "path" argument must be of type string. Received type number (-0)
+The "path" argument must be of type string. Received type number (0)
+The "path" argument must be of type string. Received type number (NaN)
+  The value of "setMaxListeners" is out of range. It must be >= 0. Received NaN
+The "path" argument must be of type string. Received type number (Infinity)
+The "path" argument must be of type string. Received type number (-Infinity)
+  The value of "setMaxListeners" is out of range. It must be >= 0. Received -Infinity
+The "path" argument must be of type string. Received type number (1e+21)
+The "path" argument must be of type string. Received type bigint (5n)
+  The "setMaxListeners" argument must be of type number. Received type bigint (5n)
+The "path" argument must be of type string. Received type bigint (-5n)
+  The "setMaxListeners" argument must be of type number. Received type bigint (-5n)
+The "path" argument must be of type string. Received type boolean (true)
+  The "setMaxListeners" argument must be of type number. Received type boolean (true)
+The "path" argument must be of type string. Received type boolean (false)
+  The "setMaxListeners" argument must be of type number. Received type boolean (false)
+The "path" argument must be of type string. Received type symbol (Symbol(s))
+  The "setMaxListeners" argument must be of type number. Received type symbol (Symbol(s))
+The "path" argument must be of type string. Received type symbol (Symbol())
+  The "setMaxListeners" argument must be of type number. Received type symbol (Symbol())
+The "path" argument must be of type string. Received type symbol (Symbol(Symbol.iterator))
+  The "setMaxListeners" argument must be of type number. Received type symbol (Symbol(Symbol.iterator))
+The "path" argument must be of type string. Received null
+  The "setMaxListeners" argument must be of type number. Received null
+The "path" argument must be of type string. Received undefined
+  The "setMaxListeners" argument must be of type number. Received undefined
+The "path" argument must be of type string. Received an instance of Object
+  The "setMaxListeners" argument must be of type number. Received an instance of Object
+The "path" argument must be of type string. Received an instance of K
+  The "setMaxListeners" argument must be of type number. Received an instance of K
+The "path" argument must be of type string. Received [Object: null prototype] {}
+  The "setMaxListeners" argument must be of type number. Received [Object: null prototype] {}
+The "path" argument must be of type string. Received [Object: null prototype]
+  The "setMaxListeners" argument must be of type number. Received [Object: null prototype]
+The "path" argument must be of type string. Received an instance of Array
+  The "setMaxListeners" argument must be of type number. Received an instance of Array
+The "path" argument must be of type string. Received an instance of Array
+  The "setMaxListeners" argument must be of type number. Received an instance of Array
+The "path" argument must be of type string. Received an instance of Map
+  The "setMaxListeners" argument must be of type number. Received an instance of Map
+The "path" argument must be of type string. Received an instance of Date
+  The "setMaxListeners" argument must be of type number. Received an instance of Date
+The "path" argument must be of type string. Received function 
+  The "setMaxListeners" argument must be of type number. Received function 
+The "path" argument must be of type string. Received function f
+  The "setMaxListeners" argument must be of type number. Received function f
+The "path" argument must be of type string. Received function K
+  The "setMaxListeners" argument must be of type number. Received function K
+The "path" argument must be of type string. Received [Object]
+  The "setMaxListeners" argument must be of type number. Received [Object]
+The "path" argument must be of type string. Received [Object]
+  The "setMaxListeners" argument must be of type number. Received [Object]
+The "path" argument must be of type string. Received [Object]
+  The "setMaxListeners" argument must be of type number. Received [Object]
+The "path" argument must be of type string. Received [Object]
+  The "setMaxListeners" argument must be of type number. Received [Object]
+The "path" argument must be of type string. Received [Object]
+  The "setMaxListeners" argument must be of type number. Received [Object]
+The "path" argument must be of type string. Received [Object]
+  The "setMaxListeners" argument must be of type number. Received [Object]
+The "path" argument must be of type string. Received an instance of x y
+  The "setMaxListeners" argument must be of type number. Received an instance of x y
+The "path" argument must be of type string. Received function 
+  The "setMaxListeners" argument must be of type number. Received function 
+The "path" argument must be of type string. Received function 7
+  The "setMaxListeners" argument must be of type number. Received function 7
+The "path" argument must be of type string. Received own text
+  The "setMaxListeners" argument must be of type number. Received own text
+The "path" argument must be of type string. Received an instance of Object
+  The "setMaxListeners" argument must be of type number. Received an instance of Object
+The "path" argument must be of type string. Received function g
+  The "setMaxListeners" argument must be of type number. Received function g
+The "setMaxListeners" argument must be of type number. Received type string ('')
+The "setMaxListeners" argument must be of type number. Received type string ('a')
+The "setMaxListeners" argument must be of type number. Received type string ('xxxxxxxxxxxxxxxxxxxxxxxxxxxx')
+The "setMaxListeners" argument must be of type number. Received type string ('xxxxxxxxxxxxxxxxxxxxxxxxx...')
+The "setMaxListeners" argument must be of type number. Received type string ("it's")
+The "setMaxListeners" argument must be of type number. Received type string ("it's \"x\"\n")
+The "setMaxListeners" argument must be of type number. Received type string ("'''''''''''''''''''''''''...")
+The "setMaxListeners" argument must be of type number. Received type string ('é')
+The "setMaxListeners" argument must be of type number. Received type string ('😀😀😀😀😀😀😀😀😀😀😀😀�...')
+The value of "pid" is out of range. It must be an integer. Received 1.5
+The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received 4294967296
+The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received 4_294_967_297
+The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received -4_294_967_297
+The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received 9_007_199_254_740_992
+The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received 1e+_300
+The value of "pid" is out of range. It must be an integer. Received -Infinity
+The value of "pid" is out of range. It must be an integer. Received NaN
+The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received 123_456_789_012
+The value of "position" is out of range. It must be >= -1 && <= 9223372036854775806. Received 18_446_744_073_709_551_616n
+The value of "position" is out of range. It must be >= -1 && <= 9223372036854775806. Received -5n
+The value of "position" is out of range. It must be >= -1 && <= 9223372036854775806. Received -1_180_591_620_717_411_303_424n
+The value of "position" is out of range. It must be >= -1 && <= 9223372036854775806. Received 9_223_372_036_854_775_808n
+The value of "position" is out of range. It must be an integer. Received 1.5
+The value of "length" is out of range. It must be <= 4. Received 99
+6e 73 74 61 6e 63 65 20 6f 66 20 61 d800 62
+73 74 72 69 6e 67 20 28 27 61 dc00 62 27 29
+6e 67 20 28 22 27 5c 75 64 38 33 64 22 29
+78 78 78 78 78 78 78 78 d83d 2e 2e 2e 27 29 78 78 78 78 78 78 78 78 d83d 2e 2e 2e 27 29
+The "path" argument must be of type string. Received an instance of N constructor,name
+true true true
+Cannot convert a Symbol value to a string
+Name [ERR_INVALID_ARG_TYPE]: changed {"code":"MINE","name":"Name"} code,name
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1)
+TypeError [LATE]: late
+} TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1)
+The "path" argument must be of type string. Received type number (1) 0
+end

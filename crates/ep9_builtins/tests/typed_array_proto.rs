@@ -1043,6 +1043,84 @@ for (const c of [null, 1, {}, "x"]) {
 /// `%Object.prototype.toString%` (`sec-array.prototype.tostring` step 3), as
 /// `Array.prototype.toString` does: a replaced `Object.prototype.toString` (a function, a
 /// getter, a value that is not callable) is never read (Codex TA-4 r1 #3).
+/// A sort that gets no memory for its items is a RangeError, not the end of the process (the fuzz crash
+/// af2c06e0: `sort` of a view of a 4 GiB SharedArrayBuffer). The script runs in a child process that may
+/// take only so much more address space than its arrays need, so the kernel refuses on each machine.
+/// 2^30 elements: each list of a sort is 8 GiB, and a sort with a comparator needs three. The lists take
+/// no memory; a debug build fills one result of `toSorted` at a time, 1 GiB.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_sort_with_no_memory_is_a_range_error() {
+    const CHILD: &str = "EP9_SORT_MEMORY_CHILD";
+    const ARRAYS: &str = r#"
+const n = 2 ** 30;
+const shared = new Uint8Array(new SharedArrayBuffer(n)), own = new Uint8Array(n);
+const to = (f) => { try { f(); return "sorted"; } catch (e) { return e.name + ": " + e.message; } };
+const by = (a, b) => a - b;
+"#;
+    const FIRST_LIST: &str = r#"
+print(to(() => shared.sort()));
+print(to(() => shared.toSorted()));
+print(to(() => shared.sort(by)));
+print(to(() => shared.toSorted(by)));
+print(to(() => own.sort(by)));
+print(to(() => own.toSorted(by)));
+"#;
+    const THIRD_LIST: &str = "print(to(() => shared.sort(by)));\nprint(to(() => own.sort(by)));\n";
+    const NO: &str = "RangeError: Array buffer allocation failed";
+    let both = |script: &str| common::run_both(format!("{ARRAYS}{script}").leak());
+    match std::env::var(CHILD).as_deref() {
+        Ok("arrays") => {
+            assert_eq!(
+                both("print(shared.length + own.length);"),
+                lines(&["2147483648"])
+            );
+            println!("{}", std::fs::read_to_string("/proc/self/status").unwrap());
+        }
+        Ok("first list") => assert_eq!(both(FIRST_LIST), lines(&[NO; 6])),
+        Ok("third list") => assert_eq!(both(THIRD_LIST), lines(&[NO; 2])),
+        Ok(other) => panic!("no part {other:?}"),
+        Err(_) => {
+            let child = |part: &str, limit: &str| {
+                let name = "a_sort_with_no_memory_is_a_range_error";
+                let name = match module_path!().split_once("::") {
+                    Some((_, module)) => format!("{module}::{name}"),
+                    None => name.to_string(),
+                };
+                let out = std::process::Command::new("sh")
+                    .args([
+                        "-c",
+                        "[ -z \"$1\" ] || ulimit -v \"$1\" && shift && exec \"$@\"",
+                        "sh",
+                        limit,
+                    ])
+                    .arg(std::env::current_exe().unwrap())
+                    .args([&name, "--exact", "--nocapture"])
+                    .env(CHILD, part)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                assert!(
+                    out.status.success() && text.contains("1 passed"),
+                    "{part}, limit {limit}: {}\n{text}\n{}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                text
+            };
+            let text = child("arrays", "");
+            let peak = text.lines().find_map(|l| l.strip_prefix("VmPeak:"));
+            let peak: u64 = peak
+                .and_then(|l| l.trim().strip_suffix(" kB")?.parse().ok())
+                .expect("the peak of the address space in KiB");
+            // Room for the three results of toSorted, and not for one list.
+            child("first list", &(peak + (6 << 20)).to_string());
+            // Room for two lists, and not for the third.
+            child("third list", &(peak + (18 << 20)).to_string());
+        }
+    }
+}
+
 #[test]
 fn to_string_uses_the_intrinsic_object_to_string() {
     let src = r#"

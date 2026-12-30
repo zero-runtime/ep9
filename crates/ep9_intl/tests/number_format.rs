@@ -374,3 +374,34 @@ fn percent_rounding_carry_at_the_i16_limit() {
         ])
     );
 }
+
+const PLAIN: &str = r#"const numbers = [0, -0, 1, -1, 9.5, 99.995, 999.5, 999.9995, 1234, 9999.5, -12345.678, 0.0005, 0.00049999,
+  1e6, 123456789012345680000, 1e21, 1e-7, 5e-324, 1.7976931348623157e308, 0.1 + 0.2, 1.005, -0.0001, NaN, Infinity];
+for (let i = 0, x = 1; i < 60; i++) {
+  x = (x * 48271) % 2147483647;
+  numbers.push(x / 10 ** (i % 12), -x * 10 ** (i % 9));
+}
+const options = [undefined, { minimumFractionDigits: 2 }, { maximumFractionDigits: 0 }, { minimumFractionDigits: 2, maximumFractionDigits: 5 },
+  { minimumFractionDigits: 20 }, { maximumFractionDigits: 25 }, { useGrouping: false }, { useGrouping: "min2" }, { useGrouping: "always" }];
+const locales = ["en", "de", "de-CH", "fr", "es", "pl", "pt-PT", "it", "hi", "en-IN", "ja", "ar-EG", "sv", "en-u-nu-thai"];
+let n = 0;
+const other = [];
+for (const l of locales) for (const o of options) {
+  const f = new Intl.NumberFormat(l, o);
+  for (const x of numbers) {
+    if (n++ % every) continue;
+    const want = f.formatToParts(x).map((p) => p.value).join("");
+    if (f.format(x) !== want || x.toLocaleString(l, o) !== want) other.push(l + " " + JSON.stringify(o) + " " + x);
+  }
+}
+print(n, other.length, other.slice(0, 5).join());
+"#;
+
+/// The path of one pass (`src/number_format/plain.rs`) gives the text of the parts, also with one number in 97
+/// under GC stress (all of them take minutes there).
+#[test]
+fn same_text_as_the_parts() {
+    let program = |every: u32| format!("const every = {every};\n{PLAIN}");
+    assert_eq!(common::run(&program(1), false), lines(&["18144 0 "]));
+    assert_eq!(run_both(&program(97)), lines(&["18144 0 "]));
+}

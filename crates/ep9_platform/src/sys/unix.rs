@@ -31,18 +31,19 @@ pub(crate) fn granularity() -> usize {
 /// Maps `size` bytes of inaccessible address space. `hint` = 0 lets the kernel choose.
 /// The kernel may place the mapping somewhere else than `hint`.
 pub(crate) fn reserve(hint: usize, size: usize) -> io::Result<usize> {
-    // SAFETY: without MAP_FIXED, mmap only uses free address space, so no existing
+    map_none(hint, size, ANON_PRIVATE)
+}
+
+/// [`reserve`] anywhere, with no `MAP_NORESERVE`: `mprotect` then counts the pages that it makes writable
+/// ([`crate::Reservation::reserve_counted`]).
+pub(crate) fn reserve_counted(size: usize) -> io::Result<usize> {
+    map_none(0, size, ANON_PRIVATE & !NORESERVE)
+}
+
+fn map_none(hint: usize, size: usize, flags: libc::c_int) -> io::Result<usize> {
+    // SAFETY: no caller passes MAP_FIXED, so mmap only uses free address space and no existing
     // mapping changes. The result is checked for MAP_FAILED.
-    let p = unsafe {
-        libc::mmap(
-            hint as *mut c_void,
-            size,
-            libc::PROT_NONE,
-            ANON_PRIVATE,
-            -1,
-            0,
-        )
-    };
+    let p = unsafe { libc::mmap(hint as *mut c_void, size, libc::PROT_NONE, flags, -1, 0) };
     if p == libc::MAP_FAILED {
         Err(io::Error::last_os_error())
     } else {
@@ -144,16 +145,31 @@ pub(crate) unsafe fn commit(addr: usize, size: usize) -> io::Result<()> {
     }
 }
 
-/// Asks for huge pages in the range ([`crate::Reservation::advise_huge`]).
+/// Asks for huge pages in the range ([`crate::Reservation::advise_huge`], [`crate::advise_huge_room`]).
 ///
 /// # Safety
-/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+/// `[addr, addr + size)` is page-aligned and inside a reservation or an allocation of this process.
 pub(crate) unsafe fn advise_huge(addr: usize, size: usize) {
     #[cfg(target_os = "linux")]
     // SAFETY: the caller guarantees the range. This advice changes no content and no protection.
     unsafe {
         // An error (a kernel without huge pages) leaves the small pages.
         libc::madvise(addr as *mut c_void, size, libc::MADV_HUGEPAGE);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (addr, size);
+}
+
+/// Takes the pages of the range now ([`crate::Reservation::populate`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+pub(crate) unsafe fn populate(addr: usize, size: usize) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the caller guarantees the range. This advice changes no content and no protection.
+    unsafe {
+        // An error (an older kernel, no memory) leaves the pages to their first use.
+        libc::madvise(addr as *mut c_void, size, libc::MADV_POPULATE_WRITE);
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (addr, size);
@@ -184,6 +200,22 @@ pub(crate) unsafe fn split_huge(page: usize) {
 /// `[addr, addr + size)` is page-aligned, inside a reservation of this process, and no live
 /// reference points into it.
 pub(crate) unsafe fn decommit(addr: usize, size: usize) -> io::Result<()> {
+    // SAFETY: the caller's.
+    unsafe { map_none_at(addr, size, ANON_PRIVATE) }
+}
+
+/// [`decommit`] in a range of [`reserve_counted`]: a later commit counts again.
+///
+/// # Safety
+/// As [`decommit`].
+pub(crate) unsafe fn decommit_counted(addr: usize, size: usize) -> io::Result<()> {
+    // SAFETY: the caller's.
+    unsafe { map_none_at(addr, size, ANON_PRIVATE & !NORESERVE) }
+}
+
+/// # Safety
+/// As [`decommit`].
+unsafe fn map_none_at(addr: usize, size: usize, flags: libc::c_int) -> io::Result<()> {
     // A fresh MAP_FIXED mapping replaces the old pages in one call, on Linux and on macOS.
     // SAFETY: MAP_FIXED replaces only pages inside our own reservation (caller contract).
     let p = unsafe {
@@ -191,7 +223,7 @@ pub(crate) unsafe fn decommit(addr: usize, size: usize) -> io::Result<()> {
             addr as *mut c_void,
             size,
             libc::PROT_NONE,
-            ANON_PRIVATE | libc::MAP_FIXED,
+            flags | libc::MAP_FIXED,
             -1,
             0,
         )
@@ -202,6 +234,80 @@ pub(crate) unsafe fn decommit(addr: usize, size: usize) -> io::Result<()> {
         Err(io::Error::other("mmap(MAP_FIXED) returned another address"))
     } else {
         Ok(())
+    }
+}
+
+/// Drops the pages of a range that stays accessible ([`crate::Reservation::discard`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process. Nothing reads the
+/// old contents any more.
+pub(crate) unsafe fn discard(addr: usize, size: usize) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the caller guarantees the range. For private anonymous memory of Linux this advice
+        // is a promise: the pages go now, and the next read gives 0.
+        let rc = unsafe { libc::madvise(addr as *mut c_void, size, libc::MADV_DONTNEED) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // The advice of the other systems may keep the old bytes.
+        let _ = (addr, size);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Gives the pages back and leaves the range accessible, with bytes that nobody may rely on
+/// ([`crate::Reservation::discard_lazy`]).
+///
+/// # Safety
+/// As [`discard`].
+pub(crate) unsafe fn discard_lazy(addr: usize, size: usize) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        // SAFETY: the caller guarantees the range and that nothing reads its old contents.
+        unsafe { advise_free(addr, size, libc::MADV_FREE_REUSABLE) }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let _ = (addr, size);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// The range is in use again ([`crate::Reservation::reuse`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+pub(crate) unsafe fn reuse(addr: usize, size: usize) {
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the caller guarantees the range. The advice changes no content and no protection. If it
+    // fails, only the footprint that the system reports is too small.
+    let _ = unsafe { advise_free(addr, size, libc::MADV_FREE_REUSE) };
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = (addr, size);
+}
+
+/// `madvise`, again as long as the kernel is busy with the pages (`EAGAIN`).
+///
+/// # Safety
+/// The range is the caller's, and the advice is right for it.
+#[cfg(target_vendor = "apple")]
+unsafe fn advise_free(addr: usize, size: usize, advice: libc::c_int) -> io::Result<()> {
+    loop {
+        // SAFETY: the caller's guarantee.
+        if unsafe { libc::madvise(addr as *mut c_void, size, advice) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EAGAIN) {
+            return Err(e);
+        }
     }
 }
 
@@ -386,4 +492,55 @@ pub(crate) fn map_jit_wx_supported() -> bool {
     }
     // SAFETY: the call takes no arguments and only reads a capability of the host.
     unsafe { libc::pthread_jit_write_protect_supported_np() != 0 }
+}
+
+/// (see [`crate::raise_open_file_limit`]) The steps of node's start: the hard limit at once, or the
+/// largest number that the system takes. macOS says "no limit" for the hard one and refuses a number
+/// above `kern.maxfilesperproc`; about 20 calls find that number.
+#[cfg(not(miri))]
+pub(crate) fn raise_open_files() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one `rlimit` behind a valid pointer.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    let (soft, hard) = (limit.rlim_cur, limit.rlim_max);
+    if read != 0 || soft == hard {
+        return;
+    }
+    let mut set = |soft| {
+        limit.rlim_cur = soft;
+        // SAFETY: setrlimit only reads the `rlimit` behind a valid pointer. A higher limit takes no
+        // file away from this process.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) == 0 }
+    };
+    if hard != libc::RLIM_INFINITY && set(hard) {
+        return;
+    }
+    // `low` is taken, `high` is not (or is more than this process asks for).
+    let (mut low, mut high) = (soft, hard.min(1 << 20));
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if set(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+}
+
+/// Asks for no huge page in the range ([`crate::Reservation::advise_small`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+pub(crate) unsafe fn advise_small(addr: usize, size: usize) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the caller guarantees the range. This advice changes no content and no protection.
+    unsafe {
+        // An error (a kernel without huge pages) changes nothing: the pages are small there.
+        libc::madvise(addr as *mut c_void, size, libc::MADV_NOHUGEPAGE);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (addr, size);
 }

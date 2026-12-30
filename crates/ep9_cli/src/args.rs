@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ep9_frontend::LazyEval;
 use ep9_vm::{Dispatch, IsolateConfig};
 
-use crate::units;
+use crate::{code_cache, units};
 
 pub const VERSION_LINE: &str = concat!("ep9 ", env!("CARGO_PKG_VERSION"));
 
@@ -13,6 +13,12 @@ pub const VERSION_LINE: &str = concat!("ep9 ", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "\
 usage: ep9 [options] <file.js> | -e <code>
        ep9 run [options] <file> [args...]   (`ep9 run --help`; a script named run: `ep9 ./run`)
+       ep9 check [arguments...]            (the types of a project, with tsrs: `ep9 check --help`;
+                                           a script named check: `ep9 ./check`)
+       ep9 snapshot build <file> | check   (the startup snapshot of this program, which `cargo xtask
+                                           snapshot` puts inside; EP9_SNAPSHOT=off starts without
+                                           it; a script named snapshot: `ep9 ./snapshot`)
+       ep9 --inspect-brk[=<port>] <file>   (the debugger: the same as `ep9 run --inspect-brk`)
        ep9 --version
 
 options:
@@ -31,7 +37,7 @@ options:
   --facts-out <file>   after the run, write the feedback facts of the script (or of the entry
                        module) to <file> as an encoded FactSnapshot v0 (H16)
   --stack-size <MiB>   native stack of the isolate thread (default 64; RegExp needs 2 or more)
-  --reprl              Fuzzilli REPRL mode (not built yet: exits 2)
+  --reprl              Fuzzilli REPRL mode (needs a REPRL parent: exits 2 without one)
   -h, --help           print this text
   --version            print the version
 
@@ -62,9 +68,27 @@ pub struct Options {
     pub stack_mib: usize,
     /// `--lazy-eval`: the lazy compiler hooks of the isolate (`lazy.rs`).
     pub lazy_eval: LazyEval,
+    /// `--lazy-files`: `ep9_frontend::set_lazy_files`.
+    pub lazy_files: LazyEval,
     /// `--eval-recognizer`: `ep9_frontend::set_eval_recognizer`.
     pub eval_recognizer: bool,
     pub unit: units::Flags, // `--unit`, `--unit-strict`, `--load-stats`
+    pub code_cache: code_cache::Flag,
+    /// `--debug-stress` (a test mode, not in the usage text): `Isolate::debug_stress`.
+    pub debug_stress: bool,
+}
+
+impl Options {
+    /// What `--lazy-files` comes to with the other flags: the listing and the facts are of whole
+    /// units.
+    pub fn files_mode(&self) -> LazyEval {
+        let whole = self.print_bytecode || self.facts_out.is_some();
+        if whole || self.lazy_eval == LazyEval::Off {
+            LazyEval::Off
+        } else {
+            self.lazy_files
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -118,8 +142,11 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         gc_stats: GcStatsMode::Off,
         stack_mib: 64,
         lazy_eval: LazyEval::DEFAULT,
+        lazy_files: LazyEval::FILES,
         eval_recognizer: true,
         unit: units::Flags::default(),
+        code_cache: code_cache::Flag::default(),
+        debug_stress: false,
     };
     let mut tier = Tier::default();
     let mut it = argv.iter();
@@ -133,12 +160,16 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
+            // (behind the source it is no flag of ep9, and an argument in the runtime)
+            a if a.starts_with("--inspect") && source.is_none() => {
+                return Ok(Command::Runtime(argv.to_vec()));
+            }
             "--version" | "-v" => return Ok(Command::Version),
             "--reprl" => {
-                // REPRL makes its isolates from EP9_REPRL_PRESET only: a T1 flag before or
-                // after `--reprl` would be dropped, so it is an error (M-R6).
-                if tier != Tier::default() || it.any(|a| is_tier_flag(a)) {
-                    return Err("--reprl takes no T1 flag (T1 in REPRL is not built)".into());
+                // REPRL reads its settings from the environment only (reprl.rs): a tier flag before
+                // or after `--reprl` would be dropped, so it is an error (M-R6).
+                if argv.iter().any(|a| is_tier_flag(a)) {
+                    return Err("--reprl takes no tier flag (set EP9_REPRL_TIER)".into());
                 }
                 return Ok(Command::Reprl);
             }
@@ -155,12 +186,17 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             "--load-stats" => opts.unit.stats = true,
             "--gc-stress" => opts.gc_stress = 1,
             "--verify-heap" => opts.verify_heap = true,
+            "--debug-stress" => opts.debug_stress = true,
             "--print-bytecode" => opts.print_bytecode = true,
             "--gc-stats" => opts.gc_stats = GcStatsMode::Counts,
             "--gc-stats=phases" => opts.gc_stats = GcStatsMode::Phases,
             "--dispatch" => opts.dispatch = dispatch(it.next().ok_or("--dispatch needs a value")?)?,
             "--lazy-eval" => {
                 opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
+            }
+            "--lazy-files" => {
+                let v = it.next().ok_or("--lazy-files needs a value")?;
+                opts.lazy_files = lazy_switch("--lazy-files", v)?;
             }
             "--eval-recognizer" => {
                 let v = it.next().ok_or("--eval-recognizer needs a value")?;
@@ -198,6 +234,9 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             a if a.starts_with("--lazy-eval=") => {
                 opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
+            a if a.starts_with("--lazy-files=") => {
+                opts.lazy_files = lazy_switch("--lazy-files", &a["--lazy-files=".len()..])?;
+            }
             a if a.starts_with("--eval-recognizer=") => {
                 opts.eval_recognizer = eval_recognizer(&a["--eval-recognizer=".len()..])?;
             }
@@ -207,10 +246,13 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             a if a.starts_with("--feedback-threshold=") => {
                 opts.feedback_threshold = feedback_threshold(&a["--feedback-threshold=".len()..])?;
             }
-            a if a.starts_with('-') && a != "-" => match parse_tier_flag(a, &mut it, &mut tier) {
-                Some(res) => res?,
-                None => return Err(format!("unknown flag {a:?}")),
-            },
+            a if a.starts_with('-') && a != "-" => {
+                let known = parse_tier_flag(a, &mut it, &mut tier);
+                match known.or_else(|| opts.code_cache.take(a)) {
+                    Some(res) => res?,
+                    None => return Err(format!("unknown flag {a:?}")),
+                }
+            }
             file => set_source(&mut source, Source::File(PathBuf::from(file)))?,
         }
     }
@@ -239,8 +281,10 @@ pub enum GcStatsMode {
     Phases,
 }
 
-/// The command line. `run` is a command as the first argument only, and what is behind it is for
-/// the runtime; any other first argument is a flag or the source of [`parse_script`].
+/// The command line, but the word `check`, which `main` takes before this (`check.rs`). `run` is a
+/// command as the first argument only, and what is behind it is for the runtime; any other first
+/// argument is a flag or the source of [`parse_script`], where `--inspect`, `--inspect-brk` and
+/// `--inspect-port` send the whole line to the runtime, which has the debugger.
 pub fn parse(argv: &[String]) -> Result<Command, String> {
     match argv.split_first() {
         Some((first, rest)) if first == "run" => Ok(Command::Runtime(rest.to_vec())),
@@ -249,8 +293,12 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
 }
 
 fn lazy_eval(v: &str) -> Result<LazyEval, String> {
-    LazyEval::from_name(v)
-        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+    lazy_switch("--lazy-eval", v)
+}
+
+/// The value of the switch `flag`.
+fn lazy_switch(flag: &str, v: &str) -> Result<LazyEval, String> {
+    LazyEval::from_name(v).ok_or_else(|| format!("bad {flag} value {v:?} (one of: off, on, force)"))
 }
 
 fn eval_recognizer(v: &str) -> Result<bool, String> {
@@ -270,11 +318,16 @@ pub fn usage_text() -> String {
         "  --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
                        (eval code of {} KiB or more) or force (all eval code and
                        Function() bodies); default: {}
+  --lazy-files <mode>  the same for a sloppy script and for modules: off, on (a file of {} KiB or
+                       more) or force (all); off with --lazy-eval off, --print-bytecode and
+                       --facts-out; default: {}
   --eval-recognizer <on|off>  a lazy eval text whose functions one fast pass proves valid is
                        parsed without their bodies; default: on
 ",
         LazyEval::MIN_TEXT / 1024,
-        LazyEval::DEFAULT.name()
+        LazyEval::DEFAULT.name(),
+        ep9_frontend::MIN_FILE / 1024,
+        LazyEval::FILES.name()
     );
     USAGE.replacen("  --reprl ", &format!("{lazy}  --reprl "), 1)
 }
@@ -293,24 +346,28 @@ pub fn version_text() -> String {
 pub struct Tier {
     /// `--tier=baseline`, `--force-tier=baseline` (`ep9_tier::exec_options`).
     pub flags: ep9_tier::TierFlags,
+    /// `--tier=interpreter`: T0 only, whatever the default is. No T1 flag goes with it.
+    pub t0: bool,
     /// `--tier-report`: print the T1 counts of the run to stderr at exit.
     pub report: bool,
 }
 
-/// The usage lines of the T1 flags (after [`USAGE`]). The flags are a diagnostic: the report
+/// The usage lines of the tier flags (after [`USAGE`]). The flags are a diagnostic: the report
 /// line has no fixed format.
 pub const TIER_USAGE: &str = "
-T1 flags (a diagnostic; default: T0 only; exit 2 in a build with no T1 or with --reprl):
-  --tier=baseline      compile a hot function to T1 code (one with a feedback vector that runs
-                       at a budget poll)
+Tier flags (a diagnostic; default: --tier=interpreter; exit 2 with --reprl, and for baseline in a
+build with no T1):
+  --tier=interpreter   T0 only: no JIT code
+  --tier=baseline      T0, and compile a hot function to T1 code (one with a feedback vector that
+                       runs at a budget poll)
   --force-tier=baseline
                        compile each function to T1 code at its first call
   --tier-report        at exit, print the T1 counts to stderr (\"ep9: t1 compiled=N refused=M
-                       causes=... text=BYTES\"); needs --tier or --force-tier
+                       causes=... text=BYTES\"); needs --tier=baseline or --force-tier
 ";
 
-/// Parses one T1 flag (`--tier`, `--force-tier`, `--tier-report`, or `--tier=` / `--force-tier=`).
-/// Returns `None` if `arg` is not a T1 flag.
+/// Parses one tier flag (`--tier`, `--force-tier`, `--tier-report`, or `--tier=` / `--force-tier=`).
+/// Returns `None` if `arg` is not a tier flag.
 pub(crate) fn parse_tier_flag(
     arg: &str,
     it: &mut std::slice::Iter<'_, String>,
@@ -320,38 +377,37 @@ pub(crate) fn parse_tier_flag(
         "--tier" => Some(
             it.next()
                 .ok_or_else(|| "--tier needs a value".to_string())
-                .and_then(|v| tier_value(arg, v))
-                .map(|on| tier.flags.t1 = on),
+                .and_then(|v| set_tier(tier, v)),
         ),
         "--force-tier" => Some(
             it.next()
                 .ok_or_else(|| "--force-tier needs a value".to_string())
-                .and_then(|v| tier_value(arg, v))
-                .map(|on| tier.flags.force = on),
+                .and_then(|v| set_force_tier(tier, v)),
         ),
         "--tier-report" => {
             tier.report = true;
             Some(Ok(()))
         }
-        a if a.starts_with("--tier=") => {
-            Some(tier_value("--tier", &a["--tier=".len()..]).map(|on| tier.flags.t1 = on))
+        a if a.starts_with("--tier=") => Some(set_tier(tier, &a["--tier=".len()..])),
+        a if a.starts_with("--force-tier=") => {
+            Some(set_force_tier(tier, &a["--force-tier=".len()..]))
         }
-        a if a.starts_with("--force-tier=") => Some(
-            tier_value("--force-tier", &a["--force-tier=".len()..]).map(|on| tier.flags.force = on),
-        ),
         _ => None,
     }
 }
 
-/// Checks that the combined T1 flags are consistent.
+/// Checks that the combined tier flags are consistent.
 pub(crate) fn check_tier(tier: Tier) -> Result<(), String> {
+    if tier.t0 && tier.flags.on() {
+        return Err("--tier=interpreter and --force-tier do not go together".into());
+    }
     if tier.report && !tier.flags.on() {
         return Err("--tier-report needs --tier=baseline or --force-tier=baseline".into());
     }
     Ok(())
 }
 
-/// True if `a` is a T1 flag: `--tier`, `--force-tier`, `--tier-report`, or a `--tier=` or
+/// True if `a` is a tier flag: `--tier`, `--force-tier`, `--tier-report`, or a `--tier=` or
 /// `--force-tier=` form.
 fn is_tier_flag(a: &str) -> bool {
     matches!(a, "--tier" | "--force-tier" | "--tier-report")
@@ -359,13 +415,27 @@ fn is_tier_flag(a: &str) -> bool {
         || a.starts_with("--force-tier=")
 }
 
-/// The value of `--tier` and `--force-tier`: `baseline` (T1) is the one tier of this ep9.
-fn tier_value(flag: &str, v: &str) -> Result<bool, String> {
-    if v == "baseline" {
-        Ok(true)
+/// The value of `--tier`: `interpreter` (T0 only) or `baseline` (T1). The last one wins.
+fn set_tier(tier: &mut Tier, v: &str) -> Result<(), String> {
+    tier.t0 = v == "interpreter";
+    tier.flags.t1 = v == "baseline";
+    if tier.t0 || tier.flags.t1 {
+        Ok(())
     } else {
         Err(format!(
-            "bad {flag} value {v:?} (baseline; this ep9 has no other tier)"
+            "bad --tier value {v:?} (one of: interpreter, baseline)"
+        ))
+    }
+}
+
+/// The value of `--force-tier`: `baseline` (T1), the one tier of this ep9 that compiles.
+fn set_force_tier(tier: &mut Tier, v: &str) -> Result<(), String> {
+    tier.flags.force = v == "baseline";
+    if tier.flags.force {
+        Ok(())
+    } else {
+        Err(format!(
+            "bad --force-tier value {v:?} (baseline; this ep9 compiles for no other tier)"
         ))
     }
 }
@@ -444,6 +514,15 @@ mod tests {
             assert_eq!(run(&[&joined, "-e", "1"]).unwrap().lazy_eval, l);
             let o = run(&["--lazy-eval", l.name(), "x.js"]).unwrap();
             assert_eq!(o.lazy_eval, l);
+            let joined = format!("--lazy-files={}", l.name());
+            assert_eq!(run(&[&joined, "-e", "1"]).unwrap().files_mode(), l);
+            let o = run(&["--lazy-files", l.name(), "x.js"]).unwrap();
+            assert_eq!(o.lazy_files, l);
+        }
+        assert_eq!(run(&["x.js"]).unwrap().files_mode(), LazyEval::FILES);
+        for whole in ["--print-bytecode", "--facts-out=f.bin", "--lazy-eval=off"] {
+            let o = run(&["--lazy-files=force", whole, "x.js"]).unwrap();
+            assert_eq!(o.files_mode(), LazyEval::Off, "{whole}");
         }
         assert!(run(&["x.js"]).unwrap().eval_recognizer);
         for (v, on) in [("on", true), ("off", false)] {
@@ -471,6 +550,9 @@ mod tests {
         assert!(run(&["--lazy-eval", "yes", "a.js"]).is_err());
         assert!(run(&["--lazy-eval=", "a.js"]).is_err());
         assert!(run(&["a.js", "--lazy-eval"]).is_err());
+        assert!(run(&["--lazy-files", "yes", "a.js"]).is_err());
+        assert!(run(&["--lazy-files=", "a.js"]).is_err());
+        assert!(run(&["a.js", "--lazy-files"]).is_err());
         assert!(run(&["--eval-recognizer=yes", "a.js"]).is_err());
         assert!(run(&["a.js", "--eval-recognizer"]).is_err());
         for bad in [
@@ -534,15 +616,40 @@ mod tests {
         }
     }
 
+    /// The debugger is a part of the runtime: `--inspect` among the first flags sends the line there.
+    #[test]
+    fn the_debugger_is_in_the_runtime() {
+        let parse = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            (parse(&argv), argv)
+        };
+        for args in [
+            &["--inspect", "a.js"][..],
+            &["--force-tier=baseline", "--inspect-brk=0", "a.js", "b"],
+            &["--inspect-port=0", "-e", "1"],
+        ] {
+            let (got, argv) = parse(args);
+            assert_eq!(got, Ok(Command::Runtime(argv)));
+        }
+        // The text of `-e` is no flag.
+        let source = run(&["-e", "--inspect"]).unwrap().source;
+        assert_eq!(source, Source::Eval("--inspect".into()));
+    }
+
     /// The usage text has the `--lazy-eval` lines once, with the default of the engine.
     #[test]
     fn the_usage_text_names_the_lazy_eval_default() {
         let t = usage_text();
         assert_eq!(t.matches("  --lazy-eval <mode>").count(), 1, "{t}");
         let default = format!(
-            "bodies); default: {}\n  --eval-recognizer ",
+            "bodies); default: {}\n  --lazy-files ",
             LazyEval::DEFAULT.name()
         );
+        let files = format!(
+            "--facts-out; default: {}\n  --eval-recognizer ",
+            LazyEval::FILES.name()
+        );
+        assert!(t.contains(&files), "{t}");
         assert!(t.contains("default: on\n  --reprl "), "{t}");
         assert!(t.contains(&default), "{t}");
     }
@@ -568,8 +675,8 @@ mod tests {
         }
     }
 
-    /// The T1 flags (T-A1): both forms of each, OFF by default; a value other than `baseline`
-    /// and `--tier-report` alone are usage errors.
+    /// The tier flags (T-A1): both forms of each, T0 only by default; another value,
+    /// `--tier-report` with no T1 and `--tier=interpreter` with the forced tier are usage errors.
     #[test]
     fn tier_flags_parse() {
         use ep9_tier::TierFlags;
@@ -577,6 +684,14 @@ mod tests {
         assert_eq!(tier(&["x.js"]), Ok(Tier::default()));
         assert_eq!(Tier::default().flags, TierFlags::OFF);
         assert!(!Tier::default().report);
+        for args in [
+            &["--tier=interpreter", "x.js"][..],
+            &["--tier", "interpreter", "x.js"][..],
+            &["--tier=baseline", "--tier=interpreter", "x.js"][..],
+        ] {
+            let t = tier(args).unwrap();
+            assert_eq!((t.flags, t.t0), (TierFlags::OFF, true), "{args:?}");
+        }
         let t1 = TierFlags {
             t1: true,
             force: false,
@@ -588,8 +703,10 @@ mod tests {
         for args in [
             &["--tier=baseline", "x.js"][..],
             &["--tier", "baseline", "x.js"][..],
+            &["--tier=interpreter", "--tier=baseline", "x.js"][..],
         ] {
-            assert_eq!(tier(args).unwrap().flags, t1, "{args:?}");
+            let t = tier(args).unwrap();
+            assert_eq!((t.flags, t.t0), (t1, false), "{args:?}");
         }
         for args in [
             &["--force-tier=baseline", "x.js"][..],
@@ -609,6 +726,10 @@ mod tests {
         );
         for args in [
             &["--tier-report", "x.js"][..],
+            &["--tier=interpreter", "--tier-report", "x.js"][..],
+            &["--tier=interpreter", "--force-tier=baseline", "x.js"][..],
+            &["--force-tier=baseline", "--tier=interpreter", "x.js"][..],
+            &["--force-tier=interpreter", "x.js"][..],
             &["--force-tier=opt", "x.js"][..],
             &["--force-tier", "opt", "x.js"][..],
             &["--tier=x", "x.js"][..],
@@ -620,7 +741,7 @@ mod tests {
         }
     }
 
-    /// `--reprl` with a T1 flag before or after it is a usage error (REPRL has no T1, M-R6);
+    /// `--reprl` with a tier flag before or after it is a usage error (EP9_REPRL_TIER, M-R6);
     /// `--reprl` still ignores the other flags.
     #[test]
     fn reprl_takes_no_tier_flag() {
@@ -631,6 +752,8 @@ mod tests {
             &["--reprl", "--force-tier", "baseline"][..],
             &["--tier", "baseline", "--reprl"][..],
             &["--reprl", "--tier=baseline"][..],
+            &["--tier=interpreter", "--reprl"][..],
+            &["--reprl", "--tier=interpreter"][..],
             &["--tier-report", "--reprl"][..],
             &["--reprl", "--tier-report"][..],
         ] {

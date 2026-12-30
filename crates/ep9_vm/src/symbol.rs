@@ -390,8 +390,7 @@ pub(crate) fn install(rt: &Runtime) {
         roots.prototype.get() == UNDEFINED,
         "symbol::install runs once"
     );
-    let source = Rc::clone(&roots);
-    rt.heap.add_root_source(move |t| source.trace(t));
+    add_roots(rt);
     for w in WellKnownSymbol::ALL {
         // GC points: each new symbol is a root before the next allocation.
         let desc = atoms::intern_str(rt, &format!("Symbol.{}", w.name()));
@@ -507,20 +506,83 @@ pub(crate) fn descriptive_text(sym: u64) -> String {
 /// RangeError "Invalid string length" past the string limit. GC point.
 pub(crate) fn descriptive_string(cx: &mut Cx, sym: u64) -> Res<u64> {
     let d = description(sym);
-    let mut units: Vec<u16> = "Symbol(".encode_utf16().collect();
     if d != UNDEFINED {
-        let d = string::flatten(cx, d);
-        if string::str_len(d) > MAX_STRING_LENGTH - 8 {
-            return Err(throw_error(
-                cx,
-                ErrorKind::RangeError,
-                "Invalid string length",
-            ));
-        }
-        units.extend(string::view(cx, d).to_utf16());
+        // GC point: the flat form of a rope, which the description then holds.
+        string::flatten(cx, d);
     }
-    units.push(u16::from(b')'));
-    Ok(string::new_string_utf16(cx.rt(), &units))
+    flat_descriptive_string(cx, sym)
+        .ok_or_else(|| throw_error(cx, ErrorKind::RangeError, "Invalid string length"))
+}
+
+/// [`descriptive_string`] of a Symbol whose description is flat; `None` for a rope, and past the string limit. GC
+/// point.
+pub(crate) fn flat_descriptive_string(cx: &mut Cx, sym: u64) -> Option<u64> {
+    const OPEN: &[u8] = b"Symbol(";
+    let (rt, d) = (cx.rt(), description(sym));
+    let d = if d == UNDEFINED {
+        rt.atom(crate::atoms::Atom::Empty)
+    } else {
+        d
+    };
+    let n = string::str_len(d);
+    let len = OPEN.len() + n + 1;
+    if len > MAX_STRING_LENGTH || !string::is_flat(d) {
+        return None;
+    }
+    // GC points before the copies: `sym` holds `d`.
+    Some(match string::view(cx, d) {
+        JsStr::Latin1(text) => string::new_latin1_with(rt, len, |out| {
+            out[..OPEN.len()].copy_from_slice(OPEN);
+            out[OPEN.len()..len - 1].copy_from_slice(text);
+            out[len - 1] = b')';
+        }),
+        JsStr::Utf16(text) => {
+            let mut units: Vec<u16> = Vec::with_capacity(len);
+            units.extend(OPEN.iter().map(|&b| u16::from(b)));
+            units.extend_from_slice(text);
+            units.push(u16::from(b')'));
+            string::new_string_utf16(rt, &units)
+        }
+    })
+}
+
+// ---- the startup snapshot (`snapshot/`) ---------------------------------------------------------
+
+/// Registers the symbol root source. Not a GC point.
+pub(crate) fn add_roots(rt: &Runtime) {
+    let source = Rc::clone(&rt.symbols.roots);
+    rt.heap.add_root_source(move |t| source.trace(t));
+}
+
+impl SymbolState {
+    /// The root words but the registry, which is empty in a new isolate: the well-known symbols,
+    /// `%Symbol.prototype%`, the class-fields key, the identity-hash key.
+    pub(crate) fn words(&self) -> impl Iterator<Item = &Cell<u64>> {
+        let SymbolRoots {
+            well_known,
+            prototype,
+            class_fields,
+            identity_hash,
+            registry: _,
+        } = &*self.roots;
+        well_known
+            .iter()
+            .chain([prototype, class_fields, identity_hash])
+    }
+
+    /// True if no `Symbol.for` made a symbol.
+    pub(crate) fn registry_is_empty(&self) -> bool {
+        self.roots.registry.borrow().len == 0
+    }
+}
+
+/// The byte offset of the hash word of a SYMBOL cell, which comes from the seed of the process.
+pub(crate) const HASH_WORD: usize = symf::HASH;
+
+/// Gives the symbol cell `c` of an image the next hash of this isolate. In the order of their birth
+/// the symbols get the hashes that the bootstrap gives them. Not a GC point.
+pub(crate) fn new_hash(rt: &Runtime, c: CellPtr) {
+    init(c, symf::HASH, int32_bits(rt.symbols.next_hash() as i32));
 }
 
 #[cfg(test)]

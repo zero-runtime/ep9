@@ -61,7 +61,7 @@ function mk() {
     case 6: return Object.create(pool.length ? pool[rnd(pool.length)] : null);
     case 7: return (() => { });
     case 8: { var hd = handlers[rnd(handlers.length)]; return new Proxy(pool.length ? pool[rnd(pool.length)] : {}, hd); }
-    case 9: { var o = {}; for (var i = 0; i < 12; i++) o['x' + i] = i; delete o.x3; return o; }
+    case 9: { var o = {}; for (var i = 0; i < 12; i++) o['x' + i] = i; for (i = 0; i < 40; i++) o['y' + i] = i; for (i = 0; i < 40; i++) delete o['y' + i]; delete o.x3; return o; }
     case 10: return (function () { return arguments; })(1, 2);
     default: return Object.create({ a: 9, get b() { return 'pb'; }, [S1]: 'ps' }, { q: { value: 1 } });
   }

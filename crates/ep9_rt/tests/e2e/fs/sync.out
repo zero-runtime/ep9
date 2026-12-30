@@ -1,0 +1,85 @@
+access => undefined
+access rw => undefined
+access none threw Error | ENOENT | access | <dir>/zz | - | ENOENT: no such file or directory, access '<dir>/zz'
+access URL => undefined
+append => undefined
+append hex => undefined
+text => hello world!!
+copy => undefined
+copy over => hello world!!
+copy excl threw Error | EEXIST | copyfile | <dir>/a | <dir>/b | EEXIST: file already exists, copyfile '<dir>/a' -> '<dir>/b'
+copy excl new => undefined
+copy clone => hello world!!
+copy itself => hello world!!
+copy none threw Error | ENOENT | copyfile | <dir>/zz | <dir>/y | ENOENT: no such file or directory, copyfile '<dir>/zz' -> '<dir>/y'
+copy to none threw Error | ENOENT | copyfile | <dir>/a | <dir>/zz/y | ENOENT: no such file or directory, copyfile '<dir>/a' -> '<dir>/zz/y'
+copy mode 8 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | mode is out of range: >= 0 && <= 7
+link => undefined
+links => 2
+link again threw Error | EEXIST | link | <dir>/a | <dir>/h | EEXIST: file already exists, link '<dir>/a' -> '<dir>/h'
+link none threw Error | ENOENT | link | <dir>/zz | <dir>/h2 | ENOENT: no such file or directory, link '<dir>/zz' -> '<dir>/h2'
+symlink => undefined
+readlink => a
+readlink Buffer => Buffer a
+readlink hex => 61
+readlink none threw Error | ENOENT | readlink | <dir>/zz | - | ENOENT: no such file or directory, readlink '<dir>/zz'
+symlink again threw Error | EEXIST | symlink | b | <dir>/s | EEXIST: file already exists, symlink 'b' -> '<dir>/s'
+symlink folder => undefined
+is link => [true, true, true]
+symlink type threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'type' must be one of: 'dir', 'file', 'junction', null, undefined. Received 'other'
+realpath => <dir>/a
+native => <dir>/d/e
+mkdtemp => [10, true, true]
+mkdtemp none threw Error | ENOENT | mkdtemp | zz/zz/x-XXXXXX | - | ENOENT: no such file or directory, mkdtemp 'zz/zz/x-XXXXXX'
+mkdtempDisposable => [path,remove, true, false]
+rename => undefined
+rename over => false
+rename none threw Error | ENOENT | rename | <dir>/zz | <dir>/y | ENOENT: no such file or directory, rename '<dir>/zz' -> '<dir>/y'
+rename folder => true
+truncate => hell
+truncate longer => 68656c6c0000
+truncate 0 => 0
+truncate none threw Error | ENOENT | open | <dir>/zz | - | ENOENT: no such file or directory, open '<dir>/zz'
+utimes => [1000000, 2500, 1970-01-01T00:00:02.500Z]
+utimes text => 8250
+lutimes => [6000, true]
+utimes none threw Error | ENOENT | utime | <dir>/zz | - | ENOENT: no such file or directory, utime '<dir>/zz'
+chmod => [true, true]
+chmod none threw Error | ENOENT | chmod | <dir>/zz | - | ENOENT: no such file or directory, chmod '<dir>/zz'
+chown => undefined
+lchown => undefined
+writev => 4
+writev at => 2
+writev none => 0
+readv => [4, Buffer aX, 89,100,0]
+readv end => 0
+readv bad threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "buffers" argument must be an ArrayBufferView[]. Received an instance of Array
+writev bad threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "buffers" argument must be an ArrayBufferView[]. Received type string ('x')
+ftruncate => 3
+ftruncate -1 => 0
+fsync => undefined
+fdatasync => undefined
+futimes => 4000
+fchmod => undefined
+fchown => undefined
+ftruncateSync closed threw Error | EBADF | ftruncate | - | - | EBADF: bad file descriptor, ftruncate
+fsyncSync closed threw Error | EBADF | fsync | - | - | EBADF: bad file descriptor, fsync
+fdatasyncSync closed threw Error | EBADF | fdatasync | - | - | EBADF: bad file descriptor, fdatasync
+futimesSync closed threw Error | EBADF | futime | - | - | EBADF: bad file descriptor, futime
+fchmodSync closed threw Error | EBADF | fchmod | - | - | EBADF: bad file descriptor, fchmod
+readvSync closed threw Error | EBADF | read | - | - | EBADF: bad file descriptor, read
+writevSync closed threw Error | EBADF | write | - | - | EBADF: bad file descriptor, write
+statfs => [type,bsize,frsize,blocks,bfree,bavail,files,ffree, true, true, bigint]
+stat bigint => [BigIntStats, 13n, true, dev,mode,nlink,uid,gid,rdev,blksize,ino,size,blocks,atimeMs,mtimeMs,ctimeMs,birthtimeMs,atimeNs,mtimeNs,ctimeNs,birthtimeNs, true, true]
+unlink link => undefined
+rmdir => undefined
+rmdir none threw Error | ENOENT | rmdir | <dir>/zz | - | ENOENT: no such file or directory, rmdir '<dir>/zz'
+rmdir full => [ENOTEMPTY, rmdir]
+rm folder threw SystemError | ERR_FS_EISDIR | rm | <dir>/d2 | - | Path is a directory: rm returned EISDIR (is a directory) <dir>/d2
+rm none threw Error | ENOENT | lstat | <dir>/zz | - | ENOENT: no such file or directory, lstat '<dir>/zz'
+rm force => undefined
+rm recursive => false
+rm link to a folder => [false, true]
+a=hello world!! b= c=hello world!! h=hello world!! t/ t/keep= v=
+mkdtemp in a folder => [<dir>/in, 6, 1]
+true

@@ -1,0 +1,72 @@
+//--- import_equals.ts
+import path = require("node:path"); import type fs = require("node:fs"); let q: fs.Stats; console.log(path.posix.join("a", "b"), typeof module, typeof require, __filename.endsWith("import_equals.ts"));
+//--- export_equals.cts
+const lib = require("./lib.cts"); import Lib = require("./lib.cts"); console.log(lib(2), lib === Lib, Lib.version, lib.K.A);
+//+++ lib.cts
+function lib(x: number): number { return x * 2; } namespace lib { export const version: string = "1"; export enum K { A = 5 } } export = lib;
+//--- commonjs_by_types_only.ts
+import type { A } from "./a.ts"; export type B = A; let b: B = 1; console.log(typeof require, typeof module, b, this === module.exports);
+//+++ a.ts
+export type A = number;
+//--- module_by_syntax.ts
+import { a, type T, inc } from "./dep.ts"; import type { U } from "./none.ts"; import dflt, * as all from "./dep.ts"; const t: T = a; let u: U; inc(); console.log(typeof require, t, a, dflt, Object.keys(all), import.meta.url.endsWith("module_by_syntax.ts"));
+//+++ dep.ts
+export type T = number; export interface I {} export let a: T = 1; export function inc(): void { a++; } export default (x: number): number => x; export type { T as T2 }; export { type I as I2, a as b };
+//--- only_type_specifiers.mts
+import { type T } from "./effect.mts"; import type D from "./never.mts"; export { type T }; export type { D }; export type * from "./never.mts"; export * as type from "./effect.mts"; const x: T = 1; console.log(x);
+//+++ effect.mts
+console.log("effect runs"); export type T = number; export const v = 1;
+//--- require_of_typescript.cjs
+const a = require("./m.cts"), b = require("./n.ts"); console.log(a.x, b.y, require.resolve("./n.ts").endsWith("n.ts")); try { require("./n"); } catch (e) { console.log(e.code); } import("./o.mts").then((m) => console.log(m.z, m.default));
+//+++ m.cts
+const x: number = 1; module.exports = { x };
+//+++ n.ts
+enum Y { A = 4 } exports.y = Y.A;
+//+++ o.mts
+export const z: string = "z"; export default class<T> { v?: T }
+//--- javascript_imports_typescript.mjs
+import d, { E, N } from "./all.mts"; import cjs from "./c.cts"; import t from "./t.ts"; console.log(d(1), E.A, N.n, cjs, t); try { await import("./all"); } catch (e) { console.log(/\[(ERR_\w+)\]/.exec(e.message)?.[1] ?? e.code); }
+//+++ all.mts
+export enum E { A = 3 } export namespace N { export const n = 4; } export default function f<T>(x: T): T[] { return [x]; }
+//+++ c.cts
+export = { c: 1 as number };
+//+++ t.ts
+module.exports = "t" as string;
+//--- package_type_module.ts
+import { join } from "node:path"; console.log(typeof require, typeof join); export {};
+//+++ package.json
+{ "type": "module" }
+//--- package_type_commonjs.ts
+const x: number = 1; console.log(typeof require, x);
+//+++ package.json
+{ "type": "commonjs" }
+//--- cycles.mts
+import { b, readA } from "./b.mts"; export let a: number = 1; console.log(b, readA()); a = 2; console.log(readA());
+//+++ b.mts
+import { a } from "./cycles.mts"; export const b: string = "b"; export const readA = (): number => a;
+//--- export_import_alias.mts
+namespace N { export const v = 1; export namespace M { export const w = 2; } } export import v = N.v; import M = N.M; export { M }; import(import.meta.url).then((me) => { console.log(Object.keys(me), me.v, me.M.w); });
+//--- dynamic_import_types.mts
+const m: typeof import("./d.mts") = await import("./d.mts"); type X = import("./d.mts").X; const x: X = m.x; console.log(x, (await import("./d.mts")).f<number>(3));
+//+++ d.mts
+export type X = number; export const x: X = 5; export function f<T>(a: T): T { return a; }
+//--- top_level_await.ts
+const v: number = await Promise.resolve(4 as number); console.log(v, typeof require);
+//--- export_forms.mts
+export default abstract class A<T> { constructor(public t: T) {} } export abstract class B {} export const x: number = 1, y: string = "y"; export let { p, q: [r] }: any = { p: 1, q: [2] }; export function f(a: string): void; export function f(a: any): void {} export async function* g<T>(): AsyncGenerator<T> {} export interface I {} export type T = 1; export declare const d: number; export declare function df(): void; import(import.meta.url).then((me) => { console.log(Object.keys(me), me.default.name, new (A as any)(3)); });
+//--- default_overloads.mts
+export default function (a: string): string; export default function (a: number): number; export default function (a: any): any { return a; } import(import.meta.url).then((me) => { console.log(me.default.name, me.default(4)); });
+//--- default_interface.mts
+export default interface I { a: number } export const z = 1; import(import.meta.url).then((me) => { console.log(Object.keys(me)); });
+//--- json_and_attributes.mts
+import data from "./data.json" with { type: "json" }; const d: { a: number } = data; console.log(d.a);
+//+++ data.json
+{ "a": 12 }
+//--- hashbang.ts
+#!/usr/bin/env -S node --x
+const a: number = 1; console.log(a, new Error("x").stack!.split("\n")[1].match(/:\d+:\d+/)![0]);
+//--- types_and_values_of_one_name.mts
+import { A, B, type C, N } from "./lib.mts"; import D from "./lib.mts"; const c: C = 1; console.log(A, B, c, N.x, new D(), Object.keys(await import("./lib.mts")));
+//+++ lib.mts
+export type A = number; export const A: A = 1; interface B { b: 1 } const B: B = { b: 1 }; export type { B as C }; export { B };
+export default interface D { d: 1 } export default class D { d = 1 } export function N(): 1; export function N() { return 1; } export namespace N { export const x = 2; } export namespace N { export const y = 3; }

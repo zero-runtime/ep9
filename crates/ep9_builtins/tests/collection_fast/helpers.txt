@@ -1,0 +1,136 @@
+plain mm [3,4,5,6,7]|[3,4,5,6,7]|[3,4,5,{value:undefined,done:true}]|"3/4/5/6/7"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,d ..1913:-1252539756
+plain mf [3,5]|[3,5]|[3,5,{value:undefined,done:true}]|"3/5"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,done:false},{value:un ..1772:-870089215
+plain ft [1,3]|[1,3]|[1,3,{value:undefined,done:true}]|"1/3"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:1,done:false},{value:un ..1728:-931390693
+plain td [2,3,4]|[2,3,4]|[2,3,4,{value:undefined,done:true}]|"2/3/4"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:2,done:false},{ ..1756:1115125693
+plain dm [3,4,5,6]|[3,4,5,6]|[3,4,5,{value:undefined,done:true}]|"3/4/5/6"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,done:fa ..1795:-1051957005
+plain dd [3,4,5]|[3,4,5]|[3,4,5,{value:undefined,done:true}]|"3/4/5"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,done:false},{ ..1714:1311513804
+plain tt [1,2]|[1,2]|[1,2,{value:undefined,done:true}]|"1/2"|[undefined,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:1,done:false},{ ..1766:919269972
+plain fl [2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,{value:undefined,done:true}]|"2/2/3/3/4/4/5/5/6/6"|[3,{value:undefined,done:tr ..2394:911023969
+plain fs [1,2,2,3,3,4,4,5,5,6]|[1,2,2,3,3,4,4,5,5,6]|[1,2,2,{value:undefined,done:true}]|"1/2/2/3/3/4/4/5/5/6"|[3,{value:undefined,done:true}]|[false,{value:und ..2151:-151048426
+plain fg [1,2,3,4,5]yyyyy|[1,2,3,4,5]yyyyy|[1,2,3,{value:undefined,done:true}]yy|"1/2/3/4/5"yyyyy|[3,{value:undefined,done:true}]yy|[false,{value:undefined,done ..2031:499843799
+plain fh [2,1,3,1,4,1,5,1,6,1]|[2,1,3,1,4,1,5,1,6,1]|[2,1,3,{value:undefined,done:true}]|"2/1/3/1/4/1/5/1/6/1"|[3,{value:undefined,done:true}]|[false,{value:und ..2117:-1550188755
+plain wrap [2,3,4,5,6]|[2,3,4,5,6]|[2,3,4,{value:undefined,done:true}]|"2/3/4/5/6"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:2 ..1881:-508958275
+plain long [4,6]|[4,6]|[4,6,{value:undefined,done:true}]|"4/6"|[4,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:4,done:false},{value: ..1796:794111158
+array next mm [3,4,5,6,7]|[3,4,5,6,7]|[3,4,5,{value:undefined,done:true}]|"3/4/5/6/7"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{valu ..1918:-1014063426
+array next mf [3,5]|[3,5]|[3,5,{value:undefined,done:true}]|"3/5"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,done:false},{val ..1777:262187332
+array next ft [1,3]|[1,3]|[1,3,{value:undefined,done:true}]|"1/3"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:1,done:false},{val ..1733:-1115840802
+array next td [2,3,4]|[2,3,4]|[2,3,4,{value:undefined,done:true}]|"2/3/4"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:2,done:fal ..1761:1845512247
+array next dm [3,4,5,6]|[3,4,5,6]|[3,4,5,{value:undefined,done:true}]|"3/4/5/6"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,do ..1800:1683227349
+array next dd [3,4,5]|[3,4,5]|[3,4,5,{value:undefined,done:true}]|"3/4/5"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,done:fal ..1719:1478542790
+array next tt [1,2]|[1,2]|[1,2,{value:undefined,done:true}]|"1/2"|[undefined,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:1,done:fal ..1771:1586295374
+array next fl [2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,{value:undefined,done:true}]|"2/2/3/3/4/4/5/5/6/6"|[3,{value:undefined,do ..2399:1289592642
+array next fs [1,2,2,3,3,4,4,5,5,6]|[1,2,2,3,3,4,4,5,5,6]|[1,2,2,{value:undefined,done:true}]|"1/2/2/3/3/4/4/5/5/6"|[3,{value:undefined,done:true}]|[false,{valu ..2156:2098604544
+array next fg [1,2,3,4,5]yyyyy|[1,2,3,4,5]yyyyy|[1,2,3,{value:undefined,done:true}]yy|"1/2/3/4/5"yyyyy|[3,{value:undefined,done:true}]yy|[false,{value:undefined ..2036:984331113
+array next fh [2,1,3,1,4,1,5,1,6,1]|[2,1,3,1,4,1,5,1,6,1]|[2,1,3,{value:undefined,done:true}]|"2/1/3/1/4/1/5/1/6/1"|[3,{value:undefined,done:true}]|[false,{valu ..2122:795268247
+array next wrap [2,3,4,5,6]|[2,3,4,5,6]|[2,3,4,{value:undefined,done:true}]|"2/3/4/5/6"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{va ..1886:667402249
+array next long [4,6]|[4,6]|[4,6,{value:undefined,done:true}]|"4/6"|[4,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:4,done:false},{v ..1801:-1235610411
+helper next mm [3,4,5,6,7]|[3,4,5,6,7]|[3,4,5,{value:"end",done:true}]|"3/4/5/6/7"|[3,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:3,done:fa ..1799:-1375783424
+helper next mf [3,5]|[3,5]|[3,5,{value:"end",done:true}]|"3/5"|[3,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:3,done:false},{value:undefine ..1654:-2045291734
+helper next ft [1,3]|[1,3]|[1,3,{value:"end",done:true}]|"1/3"|[3,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:1,done:false},{value:undefine ..1614:-1991477291
+helper next td [2,3,4]|[2,3,4]|[2,3,4,{value:"end",done:true}]|"2/3/4"|[3,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:2,done:false},{value: ..1642:-281499575
+helper next dm [3,4,5,6]|[3,4,5,6]|[3,4,5,{value:"end",done:true}]|"3/4/5/6"|[3,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:3,done:false},{ ..1681:1225800574
+helper next dd [3,4,5]|[3,4,5]|[3,4,5,{value:"end",done:true}]|"3/4/5"|[3,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:3,done:false},{value: ..1600:-866477480
+helper next tt [1,2]|[1,2]|[1,2,{value:"end",done:true}]|"1/2"|[undefined,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:1,done:false},{value: ..1652:1714781280
+helper next fl [2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,{value:"end",done:true}]|"2/2/3/3/4/4/5/5/6/6"|[3,{value:"end",done:true ..2280:-429218845
+helper next fs [1,2,2,3,3,4,4,5,5,6]|[1,2,2,3,3,4,4,5,5,6]|[1,2,2,{value:"end",done:true}]|"1/2/2/3/3/4/4/5/5/6"|[3,{value:"end",done:true}]|[false,{value:"end" ..2037:212625076
+helper next fg [1,2,3,4,5]yyyyy|[1,2,3,4,5]yyyyy|[1,2,3,{value:"end",done:true}]yy|"1/2/3/4/5"yyyyy|[3,{value:"end",done:true}]yy|[false,{value:"end",done:true} ..1917:1103997153
+helper next fh [2,1,3,1,4,1,5,1,6,1]|[2,1,3,1,4,1,5,1,6,1]|[2,1,3,{value:"end",done:true}]|"2/1/3/1/4/1/5/1/6/1"|[3,{value:"end",done:true}]|[false,{value:"end" ..2003:1936168285
+helper next wrap [2,3,4,5,6]|[2,3,4,5,6]|[2,3,4,{value:"end",done:true}]|"2/3/4/5/6"|[3,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:2,done: ..1767:-1654033008
+helper next long [4,6]|[4,6]|[4,6,{value:"end",done:true}]|"4/6"|[4,{value:"end",done:true}]|[false,{value:"end",done:true}]|[{value:4,done:false},{value:undefi ..1678:-2105374321
+helper return mm [3,4,5,6,7]|[3,4,5,6,7]|[3,4,5,{value:undefined,done:true}]RR|"3/4/5/6/7"|[3,{value:undefined,done:true}]RR|[false,{value:undefined,done:true}] ..1977:-2085917744
+helper return mf [3,5]|[3,5]|[3,5,{value:undefined,done:true}]|"3/5"|[3,{value:undefined,done:true}]RR|[false,{value:undefined,done:true}]|[{value:3,done:false} ..1817:-130847470
+helper return ft [1,3]R|[1,3]R|[1,3,{value:undefined,done:true}]R|"1/3"R|[3,{value:undefined,done:true}]RR|[false,{value:undefined,done:true}]R|[{value:1,done:f ..1820:-1615607450
+helper return td [2,3,4]|[2,3,4]|[2,3,4,{value:undefined,done:true}]RR|"2/3/4"|[3,{value:undefined,done:true}]RR|[false,{value:undefined,done:true}]|[{value:2,d ..1810:872591316
+helper return dm [3,4,5,6]|[3,4,5,6]|[3,4,5,{value:undefined,done:true}]RR|"3/4/5/6"|[3,{value:undefined,done:true}]RR|[false,{value:undefined,done:true}]|[{val ..1851:781612205
+helper return dd [3,4,5]|[3,4,5]|[3,4,5,{value:undefined,done:true}]RR|"3/4/5"|[3,{value:undefined,done:true}]RR|[false,{value:undefined,done:true}]|[{value:3,d ..1760:1912913915
+helper return tt [1,2]R|[1,2]R|[1,2,{value:undefined,done:true}]R|"1/2"R|[undefined,{value:undefined,done:true}]R|[false,{value:undefined,done:true}]R|[{value:1 ..1853:-121872091
+helper return fl [2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,{value:undefined,done:true}]RR|"2/2/3/3/4/4/5/5/6/6"|[3,{value:undefin ..2458:-1234491176
+helper return fs [1,2,2,3,3,4,4,5,5,6]|[1,2,2,3,3,4,4,5,5,6]|[1,2,2,{value:undefined,done:true}]R|"1/2/2/3/3/4/4/5/5/6"|[3,{value:undefined,done:true}]R|[false, ..2190:695701215
+helper return fg [1,2,3,4,5]yyyyy|[1,2,3,4,5]yyyyy|[1,2,3,{value:undefined,done:true}]yyR|"1/2/3/4/5"yyyyy|[3,{value:undefined,done:true}]yyR|[false,{value:unde ..2069:-858011423
+helper return fh [2,1,3,1,4,1,5,1,6,1]|[2,1,3,1,4,1,5,1,6,1]|[2,1,3,{value:undefined,done:true}]RR|"2/1/3/1/4/1/5/1/6/1"|[3,{value:undefined,done:true}]RR|[fals ..2181:683134875
+helper return wrap [2,3,4,5,6]|[2,3,4,5,6]|[2,3,4,{value:undefined,done:true}]R|"2/3/4/5/6"|[3,{value:undefined,done:true}]R|[false,{value:undefined,done:true}] ..1920:1303206612
+helper return long [4,6]|[4,6]|[4,6,{value:undefined,done:true}]|"4/6"|[4,{value:undefined,done:true}]RRRRRR|[false,{value:undefined,done:true}]|[{value:4,done: ..1901:1304058886
+return mm [3,4,5,6,7]|[3,4,5,6,7]|[3,4,5,{value:undefined,done:true}]A|"3/4/5/6/7"|[3,{value:undefined,done:true}]A|[false,{value:undefined,done:true}]|[{value: ..1757:702505984
+return mf [3,5]|[3,5]|[3,5,{value:undefined,done:true}]|"3/5"|[3,{value:undefined,done:true}]A|[false,{value:undefined,done:true}]|[{value:3,done:false},{value: ..1638:-2142462448
+return ft [1,3]A|[1,3]A|[1,3,{value:undefined,done:true}]A|"1/3"A|[3,{value:undefined,done:true}]A|[false,{value:undefined,done:true}]A|[{value:1,done:false},{v ..1582:-748802047
+return td [2,3,4]A|[2,3,4]A|[2,3,4,{value:undefined,done:true}]A|"2/3/4"A|[3,{value:undefined,done:true}]A|[false,{value:undefined,done:true}]A|[{value:2,done:f ..1589:359723866
+return dm [3,4,5,6]|[3,4,5,6]|[3,4,5,{value:undefined,done:true}]A|"3/4/5/6"|[3,{value:undefined,done:true}]A|[false,{value:undefined,done:true}]|[{value:3,done ..1638:-116270306
+return dd [3,4,5]|[3,4,5]|[3,4,5,{value:undefined,done:true}]A|"3/4/5"|[3,{value:undefined,done:true}]A|[false,{value:undefined,done:true}]|[{value:3,done:false ..1556:1123810799
+return tt [1,2]A|[1,2]A|[1,2,{value:undefined,done:true}]A|"1/2"A|[undefined,{value:undefined,done:true}]A|[false,{value:undefined,done:true}]A|[{value:1,done:f ..1612:280822981
+return fl [2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,[3],4,[4],5,[5],6,[6]]|[2,[2],3,{value:undefined,done:true}]AA|"2/2/3/3/4/4/5/5/6/6"|[3,{value:undefined,done ..2259:-2131454188
+return fs [1,2,2,3,3,4,4,5,5,6]|[1,2,2,3,3,4,4,5,5,6]|TypeErrorSA|"1/2/2/3/3/4/4/5/5/6"|TypeErrorSA|[false,{value:undefined,done:true}]|TypeErrorSA|[0,1,1,2,2,2 ..1133:1769243220
+return fg [1,2,3,4,5]yyyyy|[1,2,3,4,5]yyyyy|[1,2,3,{value:undefined,done:true}]yyA|"1/2/3/4/5"yyyyy|[3,{value:undefined,done:true}]yyA|[false,{value:undefined,d ..1875:458322732
+return fh [2,1,3,1,4,1,5,1,6,1]|[2,1,3,1,4,1,5,1,6,1]|[2,1,3,{value:undefined,done:true}]AA|"2/1/3/1/4/1/5/1/6/1"|[3,{value:undefined,done:true}]AA|[false,{valu ..1986:-980376800
+return wrap [2,3,4,5,6]|[2,3,4,5,6]|[2,3,4,{value:undefined,done:true}]|"2/3/4/5/6"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value: ..1882:-1770582581
+return long [4,6]|[4,6]|[4,6,{value:undefined,done:true}]|"4/6"|[4,{value:undefined,done:true}]AA|[false,{value:undefined,done:true}]|[{value:4,done:false},{val ..1677:-571621344
+array iterator mm [3,4,5,6,7]|[3,4,5,6,7]|[3,4,5,{value:undefined,done:true}]|"3/4/5/6/7"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{ ..1952:-1219065648
+array iterator mf [3,5]|[3,5]|[3,5,{value:undefined,done:true}]|"3/5"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,done:false}, ..1811:-1661883068
+array iterator ft [1,3]|[1,3]|[1,3,{value:undefined,done:true}]|"1/3"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:1,done:false}, ..1767:-465696010
+array iterator td [2,3,4]|[2,3,4]|[2,3,4,{value:undefined,done:true}]|"2/3/4"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:2,done ..1795:607020992
+array iterator dm [3,4,5,6]|[3,4,5,6]|[3,4,5,{value:undefined,done:true}]|"3/4/5/6"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value: ..1834:-1300029029
+array iterator dd [3,4,5]|[3,4,5]|[3,4,5,{value:undefined,done:true}]|"3/4/5"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:3,done ..1753:1233249261
+array iterator tt [1,2]|[1,2]|[1,2,{value:undefined,done:true}]|"1/2"|[undefined,{value:undefined,done:true}]|[false,{value:undefined,done:true}]|[{value:1,done ..1805:-1262598091
+array iterator fl [2,[2],3,[3],4,[4],5,[5],6,[6]]IIIII|[2,[2],3,[3],4,[4],5,[5],6,[6]]IIIII|[2,[2],3,{value:undefined,done:true}]II|"2/2/3/3/4/4/5/5/6/6"IIIII|[ ..2598:-169069156
+array iterator fs [1,2,2,3,3,4,4,5,5,6]IIIII|[1,2,2,3,3,4,4,5,5,6]IIIII|[1,2,2,{value:undefined,done:true}]II|"1/2/2/3/3/4/4/5/5/6"IIIII|[3,{value:undefined,don ..2355:331314480
+array iterator fg [1,2,3,4,5]yyyyy|[1,2,3,4,5]yyyyy|[1,2,3,{value:undefined,done:true}]yy|"1/2/3/4/5"yyyyy|[3,{value:undefined,done:true}]yy|[false,{value:undef ..2070:1206182243
+array iterator fh [2,1,3,1,4,1,5,1,6,1]|[2,1,3,1,4,1,5,1,6,1]|[2,1,3,{value:undefined,done:true}]|"2/1/3/1/4/1/5/1/6/1"|[3,{value:undefined,done:true}]|[false,{ ..2156:-1268606609
+array iterator wrap [2,3,4,5,6]|[2,3,4,5,6]|[2,3,4,{value:undefined,done:true}]|"2/3/4/5/6"|[3,{value:undefined,done:true}]|[false,{value:undefined,done:true}]| ..1920:352895600
+array iterator long [4,6]II|[4,6]II|[4,6,{value:undefined,done:true}]II|"4/6"II|[4,{value:undefined,done:true}]I|[false,{value:undefined,done:true}]II|[{value:4 ..1914:1849288110
+10080
+[3,4,5] {done:true}
+[] ["own"]
+{value:2,done:false} ["late","late"]
+[3,4]
+[1,"TypeError",2,"TypeError",3,"TypeError","{value:2,done:false}","[3,4]"]
+[1,"TypeError",2,"TypeError",3,"TypeError","{value:2,done:false}","[3,4]"]
+[1,"TypeError",2,"TypeError",3,"TypeError","{value:2,done:false}","[3,4]"]
+[1,"TypeError",2,"TypeError",3,"TypeError","{value:2,done:false}","[3,4]"]
+[[1,2],[3,4],[5,6]]
+[1,2,3,4,5]
+[1,2,3,4,5,6,7,8] 0
+{value:0,done:false} {value:undefined,done:true} {value:undefined,done:true} itnr
+[1] itnnitn
+TypeError {value:undefined,done:true} {value:undefined,done:true} it
+TypeError it
+Error: two {value:undefined,done:true} {value:undefined,done:true} it
+Error: two it
+{value:0,done:false} Error: close {value:undefined,done:true} itn
+[1] itnnitn
+{value:0,done:false} {value:undefined,done:true} {value:undefined,done:true} nr
+[1] nnn
+{value:0,done:false} {value:undefined,done:true} {value:undefined,done:true} nr
+[1] nnn
+TypeError {value:undefined,done:true} {value:undefined,done:true} 
+TypeError 
+TypeError {value:undefined,done:true} {value:undefined,done:true} 
+TypeError 
+TypeError {value:undefined,done:true} {value:undefined,done:true} 
+TypeError 
+{value:"c",done:false} {value:undefined,done:true} {value:undefined,done:true} 
+["c","d","c","d"] 
+TypeError {value:undefined,done:true} {value:undefined,done:true} 
+TypeError 
+{value:undefined,done:true} {value:undefined,done:true} {value:undefined,done:true} 
+[] 
+{value:undefined,done:false} {value:undefined,done:true} {value:undefined,done:true} 
+[undefined,1,undefined,1] 
+{value:undefined,done:true} {value:undefined,done:true} {value:undefined,done:true} 
+[] 
+{value:0,done:false} {value:undefined,done:true} {value:undefined,done:true} 
+[0,0,0,0] 
+{value:1,done:false} {value:undefined,done:true} {value:undefined,done:true} 
+[1,2,1,2] 
+TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,{value:2,done:false},TypeError,TypeError,TypeError,TypeError,TypeError,TypeError
+TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,{value:undefined,done:true},TypeError,TypeError,TypeError,TypeError,TypeError,TypeError
+TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,"w",TypeError,TypeError,TypeError,TypeError,TypeError
+TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,{value:undefined,done:true},TypeError,TypeError,TypeError,TypeError,TypeError
+below2
+below2
+below2
+below2
+below2
+below2
+[401,402]
+true
+[3,4,5] 1 1 [1,8,15,22,29,36,43,50]
+0,0,0,1,0,0,1,1,1,2,3,1,2,5,2,3,9,2,3,12,3,4,18,3

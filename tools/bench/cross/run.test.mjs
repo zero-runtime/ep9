@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { cpuModel, guardAfter, guardBefore, loadCheck, parseToml, readHostFile, THP_FILE, thpMode } from "../lib/host.mjs";
 import { medianRanks, verdict } from "../lib/stats.mjs";
+import { inT0, t0Args } from "../lib/t0.mjs";
 import {
   analyze,
   checkRun,
@@ -438,6 +439,26 @@ test("CLI: rotated rounds as planned, 10 rounds, JSON with every sample", (t) =>
   // Neither canary workload ran: the table says so.
   assert.match(readFileSync(f.md, "utf8"), /\| richards \| not in this run \| - \| no reading \|\n\| deltablue \| not in this run/);
   assert.equal(r.stdout, readFileSync(f.md, "utf8"));
+});
+
+test("CLI: ep9 runs in T0 by its flag; an ep9 from before the flag runs without it; another refusal ends the run", (t) => {
+  const f = fakeSetup(t);
+  const args = (env) => {
+    const r = f.run(["--host", f.host(1000), "--workloads", "t0-loop"], env);
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(readFileSync(f.out, "utf8")).engines.map((e) => e.args);
+  };
+  assert.deepEqual(args({}), [["--tier=interpreter"], [], ["--jitless"]]);
+  assert.deepEqual(args({ FAKE_OLD: "ep9" }), [[], [], ["--jitless"]]);
+  // Not "an older ep9": without its flag the run could measure another tier.
+  const bin = path.join(f.dir, "broken");
+  writeFileSync(bin, "#!/bin/sh\necho 'ep9: another error' >&2\nexit 2\n");
+  chmodSync(bin, 0o755);
+  assert.throws(() => t0Args(bin), /broken --tier=interpreter --version: exit 2: ep9: another error/);
+  // Options that name a tier stay as they are.
+  const ep9 = path.join(f.dir, "ep9");
+  assert.deepEqual(inT0(ep9, ["--force-tier=baseline"]), ["--force-tier=baseline"]);
+  assert.deepEqual(inT0(ep9, ["--tier-report"]), ["--tier=interpreter", "--tier-report"]);
 });
 
 test("CLI: both builds in the same paired rounds, one result per build that m2gate.mjs reads (V14-D11)", (t) => {

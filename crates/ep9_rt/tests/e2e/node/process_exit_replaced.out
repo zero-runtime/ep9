@@ -1,0 +1,4 @@
+true function
+emit exit 0 undefined true
+exit 0
+reallyExit 3 3 true

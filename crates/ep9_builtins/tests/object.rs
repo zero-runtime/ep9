@@ -1058,7 +1058,8 @@ fn bytes_per_call(call: &str) -> u64 {
 }
 
 /// The names of an object that has no symbol are the array that `[[OwnPropertyKeys]]` made, as
-/// `Reflect.ownKeys` gives it: no copy is allocated. The same for symbols only. A mixed list is copied.
+/// `Reflect.ownKeys` gives it: no copy is allocated. The same for symbols only, and for the names of an
+/// object with both, whose list is made in one pass.
 #[test]
 fn own_names_of_one_type_of_key_are_not_copied() {
     // A copy has 100 values of 8 bytes. The heap counts whole allocation buffers, so a mean can be off by
@@ -1066,16 +1067,12 @@ fn own_names_of_one_type_of_key_are_not_copied() {
     const HALF: u64 = 400;
     let keys = bytes_per_call("Reflect.ownKeys(o)");
     let symbols = bytes_per_call("Reflect.ownKeys(symbols)");
-    for (call, keys, copy) in [
-        ("Object.getOwnPropertyNames(o)", keys, false),
-        ("Object.getOwnPropertySymbols(symbols)", symbols, false),
-        ("Object.getOwnPropertyNames(mixed)", keys, true),
+    for (call, keys) in [
+        ("Object.getOwnPropertyNames(o)", keys),
+        ("Object.getOwnPropertySymbols(symbols)", symbols),
+        ("Object.getOwnPropertyNames(mixed)", keys),
     ] {
         let bytes = bytes_per_call(call);
-        assert_eq!(
-            bytes > keys + HALF,
-            copy,
-            "{call}: {bytes} bytes, ownKeys {keys}"
-        );
+        assert!(bytes < keys + HALF, "{call}: {bytes} bytes, ownKeys {keys}");
     }
 }

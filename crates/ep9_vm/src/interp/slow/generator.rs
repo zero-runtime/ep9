@@ -74,7 +74,7 @@ fn frame_generator(
     }
     let fi = info(fp);
     let f = object::gen_get(g, genf::FUNCTION);
-    if !kinds::is_function(f) || !core::ptr::eq(object::function_info(f), fi) {
+    if !kinds::is_function(f) || !crate::debug::runs(fi, object::function_info(f)) {
         return Err("the generator belongs to another function");
     }
     let Some(regs) = object::gen_regs(g) else {

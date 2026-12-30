@@ -1,5 +1,5 @@
 //! A walk over an iterable with no iterator object (WALK): `Array.from(x)`, `new Set(x)` and
-//! `new Map(x)` over an Array, a Set, a Map, or a Set or Map Iterator.
+//! `new Map(x)` over an Array, a TypedArray, a String, a Set, a Map, or a Set or Map Iterator.
 //!
 //! ```text
 //!  cx.walk(x, ids)       GetIterator(x): Some(walk) if each of its steps is the realm's own
@@ -13,6 +13,8 @@
 //! | x | its `[[Prototype]]` | `x[@@iterator]` | `next` |
 //! |---|---|---|---|
 //! | an Array with no own `@@iterator` | %Array.prototype% | the realm's `values` there | the realm's `next` in %ArrayIteratorPrototype% |
+//! | a TypedArray in bounds with no own `@@iterator` | the prototype of its type, with no own `@@iterator`, whose `[[Prototype]]` is %TypedArray.prototype% | the realm's `values` there | the realm's `next` in %ArrayIteratorPrototype% |
+//! | a String value | %String.prototype% | the realm's function there | the realm's `next` in %StringIteratorPrototype% |
 //! | a Set with no own `@@iterator` | %Set.prototype% | the realm's `values` there | the realm's `next` in %SetIteratorPrototype% |
 //! | a Map with no own `@@iterator` | %Map.prototype% | the realm's `entries` there | the realm's `next` in %MapIteratorPrototype% |
 //! | a Set or Map Iterator with no own property | its iterator prototype, with no own `@@iterator` | the realm's function in %IteratorPrototype% (it gives x) | as above |
@@ -33,14 +35,15 @@ use ep9_value::{JsResult, Throw};
 
 use super::dense::first_room;
 use super::ready::{self, At, Builtin, Name};
-use super::{ArrayIterKind, CollectionCursor, Cx, JsArray, JsObject, Local, ObjectClass};
+use super::{ArrayIterKind, CollectionCursor, Cx, JsArray, JsObject, JsString, Local, ObjectClass};
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::frame::UNDEFINED;
 use crate::key::Probe;
 use crate::natives::{VM_BLOCK, vm};
+use crate::ordered_table::{self, Class};
 use crate::runtime::{Atom, Root, Runtime};
 use crate::symbol::{self, WellKnownSymbol};
-use crate::{call, conv, interp, kinds, object, ordered_table, property, props, shape};
+use crate::{call, conv, elements, interp, kinds, object, property, props, shape, string};
 
 /// The builtins of Map and Set that a walk stands for (they live in the table of the builtin
 /// crate): the module that owns them names them.
@@ -97,6 +100,10 @@ const FIRST_ROOM: usize = 256;
 enum Source<'s> {
     /// The Array, and the next index.
     Array(Local<'s, JsObject>, u32),
+    /// The TypedArray, and the next index.
+    Typed(Local<'s, JsObject>, u32),
+    /// The String, and the next code unit.
+    Text(Local<'s, JsString>, u32),
     /// The Set or Map (true), and its cursor.
     Collection(Local<'s, JsObject>, bool, CollectionCursor<'s>),
     /// A Set Iterator or a Map Iterator.
@@ -113,6 +120,8 @@ impl<'s> Walk<'s> {
     fn guess(&self) -> usize {
         match &self.0 {
             Source::Array(a, _) => object::array_len(a.bits()) as usize,
+            Source::Typed(a, _) => crate::typed_array::fixed_length(a.bits()).unwrap_or(0) as usize,
+            Source::Text(s, _) => string::str_len(s.bits()),
             Source::Collection(o, _, _) => {
                 ordered_table::live_count(ordered_table::table_of(o.bits()))
             }
@@ -147,13 +156,16 @@ fn inherits(rt: &Runtime, o: u64, proto: u64, key: u64) -> bool {
 }
 
 impl<'s> Cx<'s> {
-    /// GetIterator(`x`, sync) (§7.4.4) as a [`Walk`], if it is one of the 4 rows of the module
+    /// GetIterator(`x`, sync) (§7.4.4) as a [`Walk`], if it is one of the 6 rows of the module
     /// docs; `None` (nothing ran) for any other iterable: the caller takes the spec steps. Not
     /// a GC point.
     pub fn walk(&self, x: impl Into<Local<'s>>, ids: &WalkIds) -> Option<Walk<'s>> {
         let (rt, x) = (self.rt(), x.into());
         if !call::human_fast_paths(rt) {
             return None;
+        }
+        if let Some(s) = x.as_string() {
+            return Self::text_is_plain(rt).then_some(Walk(Source::Text(s, 0)));
         }
         let o = x.as_object()?;
         let b = o.bits();
@@ -165,15 +177,22 @@ impl<'s> Cx<'s> {
         );
         let vm = |i: u16| BuiltinId::new(VM_BLOCK, i);
         if kinds::is_array(b) {
-            let proto = rt.root(Root::ArrayPrototype);
-            let ok = inherits(rt, b, proto, key)
-                && known_is(
-                    rt,
-                    At::ArrayIterator,
-                    proto,
-                    key,
-                    ready.builtin(rt, Builtin::ArrayValues, vm(vm::ARRAY_VALUES)),
-                )
+            let ok = Self::array_is_plain(rt, b);
+            return ok.then_some(Walk(Source::Array(o, 0)));
+        }
+        if kinds::is_view(b) {
+            // `values` throws for a view that is out of bounds; an index past a u32 has no walk.
+            let fits = crate::typed_array::length(rt, b).is_some_and(|n| n < u64::from(u32::MAX));
+            let own = object::proto_of(b);
+            let base = builtins::intrinsic(rt, IntrinsicId::TypedArrayPrototype);
+            let values = builtins::intrinsic(rt, IntrinsicId::TypedArrayPrototypeValues);
+            let ok = fits
+                && kinds::is_object(own)
+                && inherits(rt, b, own, key)
+                && !crate::proxy::is_proxy(own)
+                && object::proto_of(own) == base
+                && props::own_get_with(rt, own, key, Probe::Bits).is_none()
+                && known_is(rt, At::TypedIterator, base, key, Some(values))
                 && known_is(
                     rt,
                     At::ArrayNext,
@@ -181,7 +200,7 @@ impl<'s> Cx<'s> {
                     next,
                     ready.builtin(rt, Builtin::ArrayNext, vm(vm::ITERATOR_NEXT)),
                 );
-            return ok.then_some(Walk(Source::Array(o, 0)));
+            return ok.then_some(Walk(Source::Typed(o, 0)));
         }
         let class = ObjectClass::from_id(object::slot_class(b)?)?;
         let known = |id| builtins::intrinsic(rt, id);
@@ -244,6 +263,55 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// The row of an Array of the module docs, for the Array `a`.
+    #[inline(always)]
+    fn array_is_plain(rt: &Runtime, a: u64) -> bool {
+        let ready = ready::of(rt);
+        let vm = |i: u16| BuiltinId::new(VM_BLOCK, i);
+        let proto = rt.root(Root::ArrayPrototype);
+        let key = symbol::well_known(rt, WellKnownSymbol::Iterator);
+        inherits(rt, a, proto, key)
+            && known_is(
+                rt,
+                At::ArrayIterator,
+                proto,
+                key,
+                ready.builtin(rt, Builtin::ArrayValues, vm(vm::ARRAY_VALUES)),
+            )
+            && known_is(
+                rt,
+                At::ArrayNext,
+                rt.root(Root::ArrayIteratorPrototype),
+                rt.atom(Atom::Next),
+                ready.builtin(rt, Builtin::ArrayNext, vm(vm::ITERATOR_NEXT)),
+            )
+    }
+
+    /// True if `v` is an Array that [`Cx::walk`] takes. Not a GC point.
+    pub fn iterates_as_made(&self, v: impl Into<Local<'s>>) -> bool {
+        let (rt, v) = (self.rt(), v.into().bits());
+        call::human_fast_paths(rt) && kinds::is_array(v) && Self::array_is_plain(rt, v)
+    }
+
+    /// GetIterator of a String value gives the realm's own iterator (the module docs).
+    fn text_is_plain(rt: &Runtime) -> bool {
+        let ready = ready::of(rt);
+        let vm = |i: u16| BuiltinId::new(VM_BLOCK, i);
+        known_is(
+            rt,
+            At::StringIterator,
+            builtins::intrinsic(rt, IntrinsicId::StringPrototype),
+            symbol::well_known(rt, WellKnownSymbol::Iterator),
+            ready.builtin(rt, Builtin::StringIterator, vm(vm::STRING_ITERATOR)),
+        ) && known_is(
+            rt,
+            At::StringNext,
+            builtins::intrinsic(rt, IntrinsicId::StringIteratorPrototype),
+            rt.atom(Atom::Next),
+            ready.builtin(rt, Builtin::StringNext, vm(vm::STRING_ITERATOR_NEXT)),
+        )
+    }
+
     /// IteratorStepValue (§7.4.10) of the walk `w`: the next value, or `None` at the end. `Err`
     /// if a getter of an Array's hole throws, or the isolate must stop: the caller must not close
     /// the walk then. GC point; runs JS only for a hole.
@@ -263,6 +331,26 @@ impl<'s> Cx<'s> {
                 };
                 Ok(Some(Self::local(v)))
             }
+            Source::Typed(a, at) => {
+                // The length again at each step: JS of the caller can detach or resize the buffer.
+                let Some(len) = crate::typed_array::length(self.cx.rt(), a.bits()) else {
+                    return Err(self.throw_type_error(
+                        "Cannot perform this operation on a detached or out-of-bounds TypedArray",
+                    ));
+                };
+                if u64::from(*at) >= len {
+                    return Ok(None);
+                }
+                *at += 1;
+                Ok(Some(self.typed_element(*a, u64::from(*at) - 1)))
+            }
+            Source::Text(s, at) => {
+                let step = crate::natives::code_point_string(self.cx, s.bits(), *at as usize);
+                Ok(step.map(|(c, n)| {
+                    *at += n as u32;
+                    Self::local(c)
+                }))
+            }
             Source::Collection(_, map, cursor) => {
                 let Some((k, v)) = self.collection_next(cursor) else {
                     return Ok(None);
@@ -271,9 +359,39 @@ impl<'s> Cx<'s> {
                     return Ok(Some(k));
                 }
                 // CreateMapIterator with key+value: a new Array [key, value].
-                Ok(Some(self.create_array_from_list(&[k, v])?.value()))
+                Ok(Some(self.entry_array(k.bits(), v.bits())))
             }
             Source::Iterator(it, class) => self.collection_iterator_next(*it, *class),
+        }
+    }
+
+    /// The steps of the walk `w` over an Array, each with an insert of its value into the Set `o`, whose adder is
+    /// its own ([`Cx::has_builtin_adder`]), as long as no step runs JS or throws and no poll is due. Nothing for
+    /// another walk. The caller goes on from there with [`Cx::walk_next`]: a hole that a prototype may fill, a full
+    /// table, the next poll, the end. One interrupt unit per value. GC point.
+    pub fn walk_into_set(&mut self, w: &mut Walk<'s>, o: impl Into<Local<'s, JsObject>>) {
+        let Source::Array(a, at) = &mut w.0 else {
+            return;
+        };
+        let (rt, a, o) = (self.cx.rt(), a.bits(), o.into().bits());
+        while self.cx.budget > 1 && *at < object::array_len(a) {
+            let v = match object::array_get(a, *at) {
+                Some(v) => v,
+                None if elements::kind_of(a) < elements::kind::DICTIONARY
+                    && !shape::proto_index_keys(rt) =>
+                {
+                    UNDEFINED
+                }
+                None => return,
+            };
+            // GC point in the second form: `a`, `o` and `v` live in Rust locals (CSS).
+            if !ordered_table::put_in_place(rt, o, Class::SET, v, UNDEFINED)
+                && ordered_table::put(rt, o, Class::SET, v, UNDEFINED).is_none_or(|r| r.is_err())
+            {
+                return;
+            }
+            *at += 1;
+            self.cx.budget -= 1;
         }
     }
 
@@ -288,6 +406,14 @@ impl<'s> Cx<'s> {
             Source::Collection(_, true, cursor) => self.collection_next(cursor),
             _ => None,
         })
+    }
+
+    /// How many values the new walk `w` gives if no JS runs. Not a GC point.
+    pub fn walk_count(&self, w: &Walk<'s>) -> u64 {
+        (match &w.0 {
+            Source::Iterator(it, _) => self.left_of_iterator(*it),
+            _ => w.guess(),
+        }) as u64
     }
 
     /// True if `w` walks over a Map.
@@ -325,6 +451,16 @@ impl<'s> Cx<'s> {
                 object::set_iterator_state(self.rt(), it.bits(), a.bits(), at);
                 it
             }
+            Source::Typed(a, at) => {
+                let it = self.create_array_iterator(a, ArrayIterKind::Values);
+                object::set_iterator_state(self.rt(), it.bits(), a.bits(), at);
+                it
+            }
+            Source::Text(s, at) => {
+                let it = crate::natives::new_string_iterator(self.rt(), s.bits());
+                object::set_iterator_state(self.rt(), it, s.bits(), at);
+                Self::local(it)
+            }
             Source::Collection(o, map, cursor) => self.iterator_at(o, map, cursor),
             Source::Iterator(it, _) => it,
         };
@@ -350,8 +486,23 @@ impl<'s> Cx<'s> {
     /// §23.1.2.1 with no mapper and %Array% as the constructor). GC point.
     pub fn walk_to_array(&mut self, mut w: Walk<'s>) -> JsResult<Local<'s, JsArray>> {
         let copied = match &w.0 {
-            Source::Collection(_, false, cursor) => self.array_of_cursor(cursor),
-            Source::Iterator(it, class) => self.array_of_iterator(*it, *class),
+            Source::Collection(_, pairs, cursor) => self.array_of_cursor(cursor, *pairs)?,
+            Source::Iterator(it, class) => self.array_of_iterator(*it, *class)?,
+            Source::Typed(a, 0) => self.typed_to_array(*a),
+            Source::Array(a, 0) => {
+                let (a, n) = (*a, u64::from(object::array_len(a.bits())));
+                self.dense_rebuild(a, n, core::iter::empty(), (0, 0), false)?
+            }
+            // (with no surrogate each code point is one code unit)
+            Source::Text(s, 0) if string::str_len(s.bits()) <= 1 << 16 => {
+                let (s, n) = (*s, string::str_len(s.bits()));
+                let flat = string::flatten(self.cx, s.bits());
+                if string::steps::has_surrogate(string::view(self.cx, flat)) {
+                    None
+                } else {
+                    self.single_units(s, n)
+                }
+            }
             _ => None,
         };
         if let Some(a) = copied {
@@ -428,6 +579,47 @@ impl<'s> Cx<'s> {
         crate::natives::next_element(self.rt(), o.into().bits(), from, len, empty)
     }
 
+    /// [`Cx::next_element`] the other way: an index in `0..=to`, where `HasProperty(o, i)` of each `i` from it
+    /// up to `to` (not included) is false and runs no JS. The same rules. Not a GC point.
+    pub fn previous_element(
+        &self,
+        o: impl Into<Local<'s, JsObject>>,
+        to: u32,
+        empty: u32,
+    ) -> Option<u32> {
+        crate::natives::previous_element(self.rt(), o.into().bits(), to, empty)
+    }
+
+    /// True if `v` is an Array where `Get` of each index runs no JS: no element of its own is an accessor, and no
+    /// prototype has an index key. Then [`Cx::quiet_element`] gives what that `Get` gives, until JS runs. Reads each
+    /// entry of a sparse Array. Not a GC point.
+    pub fn is_quiet_array(&self, v: impl Into<Local<'s>>) -> bool {
+        let (rt, v) = (self.rt(), v.into().bits());
+        call::human_fast_paths(rt)
+            && kinds::is_array(v)
+            && !shape::proto_index_keys(rt)
+            && elements::dict_of(v).is_none_or(|d| {
+                elements::dict_entries(d)
+                    .iter()
+                    .all(|&(_, attrs)| attrs & object::attr::ACCESSOR == 0)
+            })
+    }
+
+    /// `Get(a, i)` for an Array that [`Cx::is_quiet_array`]: its element, or undefined. Panics if `a` is not an Array.
+    /// Not a GC point.
+    #[inline]
+    pub fn quiet_element(&self, a: impl Into<Local<'s, JsObject>>, i: u64) -> Local<'s> {
+        let a = a.into().bits();
+        assert!(kinds::is_array(a), "an Array");
+        let own = u32::try_from(i)
+            .ok()
+            .and_then(|i| match elements::dict_of(a) {
+                Some(d) => elements::dict_get(d, i).map(|(v, _)| v),
+                None => object::array_get(a, i),
+            });
+        Self::local(own.unwrap_or(UNDEFINED))
+    }
+
     /// How many values `w` gives if nothing changes; 0 when it is not known.
     pub fn walk_guess(&self, w: &Walk<'s>) -> u64 {
         w.guess() as u64
@@ -435,6 +627,7 @@ impl<'s> Cx<'s> {
 
     /// True if `v` is the intrinsic `id` of the current realm. Makes nothing (an intrinsic of a
     /// lazy group that is not installed is no Value yet). Not a GC point.
+    #[inline]
     pub fn is_intrinsic(&self, v: impl Into<Local<'s>>, id: IntrinsicId) -> bool {
         let v = v.into().bits();
         kinds::is_object(v) && builtins::intrinsic(self.rt(), id) == v
@@ -489,10 +682,21 @@ impl<'s> Cx<'s> {
             && own_is(rt, p, key, ready.builtin(rt, b, id))
     }
 
+    /// GetPrototypeFromConstructor(`nt`) (§10.1.14) when it runs no JS and always gives this object: the
+    /// `prototype` of a builtin constructor or a class, which no step can change. `None`: the caller does the
+    /// steps. Not a GC point.
+    #[inline]
+    pub fn constant_prototype(&self, nt: Local<'s, JsObject>) -> Option<Local<'s, JsObject>> {
+        ready::of(self.rt())
+            .prototype_of(self.rt(), nt.bits())
+            .map(Self::local)
+    }
+
     /// GetPrototypeFromConstructor(`nt`, `default`) (§10.1.14) when `nt` is the constructor
     /// `ctor` of the current realm, whose `prototype` is a constant ({w: false, e: false, c:
     /// false}): the intrinsic `default`. Any other `nt` takes the steps
     /// ([`Cx::get_prototype_from_constructor`]).
+    #[inline]
     pub fn prototype_of_new(
         &mut self,
         nt: Local<'s, JsObject>,

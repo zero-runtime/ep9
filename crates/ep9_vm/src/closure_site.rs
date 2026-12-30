@@ -31,7 +31,8 @@ const SIZE: usize = SLOTS + 8 * fun::CAPACITY as usize;
 
 /// `CreateClosure` of function constant `k` at `pc` of the live top frame `fp`: `object::new_function`
 /// for a plain function of the running unit. 0 for the cold body: a generator or an async function (they
-/// have another shape), the stub of a function that is not compiled yet, the first closure of the realm.
+/// have another shape), the first closure of the realm. A stub of a lazy unit has the length and the
+/// name of its function; the closure gets the compiled function if there is one (`lazy_eval` Z3).
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn closure(cx: &mut Cx, fp: *mut u64, pc: *const u8, k: u32) -> u64 {
@@ -46,7 +47,7 @@ pub(crate) fn closure(cx: &mut Cx, fp: *mut u64, pc: *const u8, k: u32) -> u64 {
         return 0;
     };
     let rt = cx.rt();
-    if target.flags & OTHER != 0 || target.slot.is_lazy() {
+    if target.flags & OTHER != 0 {
         return 0;
     }
     let Some(shape) = shape::made_function_shape(rt) else {
@@ -64,7 +65,8 @@ pub(crate) fn closure(cx: &mut Cx, fp: *mut u64, pc: *const u8, k: u32) -> u64 {
     unsafe { f.header() }.set_flags(u16::from(fun::CAPACITY));
     shape::install(rt, f.to_value().to_bits(), shape);
     // The cell is the newest one (E2).
-    init(f, fun::INFO, ExternalRef::new(target).to_word());
+    let info = crate::lazy_eval::info_for_closure(target);
+    init(f, fun::INFO, ExternalRef::new(info).to_word());
     init(f, fun::CONTEXT, context_of(fp));
     init(f, fun::REALM, rt.root(Root::Realm));
     init(f, SLOTS, int32_bits(target.length as i32));

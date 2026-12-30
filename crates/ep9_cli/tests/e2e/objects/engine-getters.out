@@ -1,0 +1,7 @@
+one shape 220 -271986991 number:1905 number:2168 number:2448 number:2745 number:3059
+all views 1980 627861769 number:16 number:0 undefined:undefined number:101 number:11
+changes 80 1904376346 string:4,18,0 string:21,42;21,42;0,0;0,0; string:4,4;4,4;19,19;19,19; string:2,2;2,2;2,2;2,2; string:4,19,0
+other receivers 450 1362544370 string:throws TypeError number:NaN undefined:undefined string:throws TypeError number:NaN
+own 45 -6553305 number:13 number:13 string:own 14 number:14 number:14
+collections 120 876811351 string:throws TypeError number:26 number:2 number:59 string:throws TypeError
+replaced 30 443883532 number:75 number:78 number:81 number:84 number:87

@@ -42,7 +42,7 @@
 
 use ep9_value::JsResult;
 
-use crate::abi::{Args, Cx as HostCx, Local};
+use crate::abi::{Args, Cx as HostCx, Local, ready};
 use crate::atoms::Atom;
 use crate::builtins::{
     self, BuiltinDef, BuiltinModule, BuiltinTable, ConstValue, IntrinsicDef, IntrinsicId,
@@ -50,7 +50,7 @@ use crate::builtins::{
 };
 use crate::conv::{self, num};
 use crate::error;
-use crate::frame::{FALSE, NULL, TRUE, UNDEFINED, int32_of};
+use crate::frame::{FALSE, NULL, TRUE, UNDEFINED, int32_bits, int32_of};
 use crate::interp::Cx;
 use crate::kinds::{self, is_callable, is_string};
 use crate::object::{self, attr, is_array, is_object, own_define};
@@ -740,7 +740,9 @@ pub(crate) const VM_MODULE: BuiltinModule = BuiltinModule {
 };
 
 /// The VM's own table; realm init walks it before `IsolateConfig::builtins`.
-pub(crate) static VM_TABLE: BuiltinTable = BuiltinTable::new("vm", &[VM_MODULE]);
+/// (`tests/builtin_ids.rs` `the_vm_table_passes_the_checks` checks it.)
+pub(crate) static VM_TABLE: BuiltinTable =
+    BuiltinTable::new("vm", &[VM_MODULE]).checked_by_a_test();
 
 // ---- functions ---------------------------------------------------------------------------------
 
@@ -854,6 +856,27 @@ pub(crate) fn object_constructor<'s>(
     Ok(cx.to_object(v)?.value())
 }
 
+/// ArrayCreate(`len`) (§10.4.2.2) of the current realm: an Array of `len` holes, with no elements cell. GC point.
+pub(crate) fn new_array_of_holes(rt: &Runtime, len: u32) -> u64 {
+    if len == 0 {
+        return object::new_array(rt, 0);
+    }
+    if len > object::arr::MAX_HOLEY {
+        let a = object::new_array(rt, 0);
+        // (true: it has no element that could stay)
+        object::array_set_length(rt, a, len);
+        return a;
+    }
+    // What `array_set_length` makes of a new Array, in one step.
+    let kind = crate::elements::holey(crate::elements::kind::PACKED_INT32);
+    let s = crate::abi::ready::of(rt).array_shape(rt, kind);
+    let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
+    // E2: `a` is the newest cell.
+    object::init(a, object::obj::ELEMENTS, UNDEFINED);
+    object::init(a, object::arr::LENGTH, int32_bits(len as i32));
+    a.to_value().to_bits()
+}
+
 /// Array(...items) and Array(length) (§23.1.1.1). A NewTarget other than `Array` itself (a
 /// subclass `super(...)`, `Reflect.construct`) gives the prototype through
 /// GetPrototypeFromConstructor(NewTarget, %Array.prototype%) (step 2), before the length
@@ -892,11 +915,7 @@ pub(crate) fn array_constructor<'s>(
         if f64::from(len) != n {
             return Err(cx.throw_error(ErrorKind::RangeError, "Invalid array length"));
         }
-        let a = with_proto(object::new_array(rt, 0));
-        if !object::array_set_length(rt, a, len) {
-            return Err(cx.throw_error(ErrorKind::RangeError, "Invalid array length"));
-        }
-        return Ok(local(a));
+        return Ok(local(with_proto(new_array_of_holes(rt, len))));
     }
     let a = with_proto(object::new_array(rt, list_fit::host0(args.len())));
     for (i, v) in args.iter().enumerate() {
@@ -975,7 +994,13 @@ fn construct_error(
             cause = Some(property::get(cx, options, key)?);
         }
     }
-    let e = error::new_error_value(cx, proto, msg);
+    // V8 leaves out the frames down to the function that `new` names.
+    let e = error::new_error_below(
+        cx,
+        proto,
+        msg,
+        crate::stack_frames::Skip::constructor(rt, nt),
+    );
     if let Some(c) = cause {
         // CreateNonEnumerableDataPropertyOrThrow on a new error object: it cannot fail.
         let rt = cx.rt();
@@ -990,15 +1015,21 @@ fn construct_error(
 /// A new array iterator over the object `o` (CreateArrayIterator, §23.1.5.1, kind "value").
 /// GC point: `o` lives in a Rust local.
 pub(crate) fn new_array_iterator(rt: &Runtime, o: u64) -> u64 {
-    debug_assert!(is_object(o));
-    object::new_iterator(rt, rt.root(Root::ArrayIteratorPrototype), o)
+    new_array_iterator_of_kind(rt, o, object::iter_kind::VALUES)
 }
 
 /// [`new_array_iterator`] with the kind `k` (`object::iter_kind`: key, value or
-/// key+value). GC point: `o` lives in a Rust local.
-fn new_array_iterator_of_kind(rt: &Runtime, o: u64, k: i32) -> u64 {
+/// key+value). GC point: `o` and the shape live in Rust locals (CSS).
+pub(crate) fn new_array_iterator_of_kind(rt: &Runtime, o: u64, k: i32) -> u64 {
     debug_assert!(is_object(o));
-    object::new_iterator_of_kind(rt, rt.root(Root::ArrayIteratorPrototype), o, k)
+    // The cell of `object::new_iterator_of_kind`, from its first shape, which `ready.rs` keeps.
+    let s = crate::abi::ready::of(rt).iterator_shape(rt, rt.root(Root::ArrayIteratorPrototype));
+    let c = object::alloc_from_shape(rt, kinds::ITERATOR, s);
+    // E2: `c` is the newest cell.
+    object::init(c, object::iter::ITERATED, o);
+    object::init(c, object::iter::NEXT, int32_bits(0));
+    object::init(c, object::iter::KIND, int32_bits(k));
+    c.to_value().to_bits()
 }
 
 /// A new string iterator over the string `s` (CreateStringIterator, §22.1.5.1). GC point.
@@ -1301,12 +1332,17 @@ pub(crate) fn string_iterator_next<'s>(
 ) -> JsResult<Local<'s>> {
     let cx = cx.inner();
     let it = this.bits();
-    let state = object::is_iterator(it)
+    match string_iterator_step(cx, it) {
+        Some(r) => Ok(local(r)),
+        None => Err(incompatible_receiver(cx, "String Iterator", it)),
+    }
+}
+
+/// The step of [`string_iterator_next`], or `None` if `it` is no String Iterator. GC point.
+pub(crate) fn string_iterator_step(cx: &mut Cx, it: u64) -> Option<u64> {
+    let (s, i) = object::is_iterator(it)
         .then(|| object::iterator_state(it))
-        .filter(|&(s, _)| is_string(s));
-    let Some((s, i)) = state else {
-        return Err(incompatible_receiver(cx, "String Iterator", it));
-    };
+        .filter(|&(s, _)| is_string(s))?;
     let rt = cx.rt();
     let (value, done) = match code_point_string(cx, s, i as usize) {
         Some((cp, len)) => {
@@ -1318,7 +1354,7 @@ pub(crate) fn string_iterator_next<'s>(
             (UNDEFINED, true)
         }
     };
-    Ok(local(iter_result(rt, value, done)))
+    Some(iter_result(rt, value, done))
 }
 
 /// The code point of the string `s` at code unit `i` (CodePointAt, §11.1.4) as a string,
@@ -1361,24 +1397,30 @@ pub(crate) fn error_to_string<'s>(
         ));
     }
     let rt = cx.rt();
-    let name = property::get(cx, o, rt.atom(Atom::Name))?;
-    let name = if name == UNDEFINED {
-        "Error".to_string()
-    } else {
-        conv::to_rust_string(cx, name)?
+    // GC points: `name` and `msg` live in this frame (CSS).
+    let name = match ready::get(cx, o, rt.atom(Atom::Name))? {
+        UNDEFINED => ready::of(rt).atom_of_text(rt, "Error"),
+        name => conv::to_string(cx, name)?,
     };
-    let msg = property::get(cx, o, rt.atom(Atom::Message))?;
-    let msg = if msg == UNDEFINED {
-        String::new()
-    } else {
-        conv::to_rust_string(cx, msg)?
+    let msg = match ready::get(cx, o, rt.atom(Atom::Message))? {
+        UNDEFINED => rt.atom(Atom::Empty),
+        msg => conv::to_string(cx, msg)?,
     };
-    let s = match (name.is_empty(), msg.is_empty()) {
-        (true, _) => msg,
-        (_, true) => name,
-        _ => format!("{name}: {msg}"),
-    };
-    Ok(local(object::new_string(rt, &s)))
+    if string::str_len(name) == 0 {
+        return Ok(local(msg));
+    }
+    if string::str_len(msg) == 0 {
+        return Ok(local(name));
+    }
+    let colon = ready::of(rt).atom_of_text(rt, ": ");
+    match string::concat_all(rt, &[name, colon, msg]) {
+        Some(s) => Ok(local(s)),
+        None => Err(error::throw_error(
+            cx,
+            ErrorKind::RangeError,
+            "Invalid string length",
+        )),
+    }
 }
 
 /// The getter of `Error.prototype.stack` (error-stack-accessor, Stage 3; test262
@@ -1491,6 +1533,7 @@ pub(crate) fn object_to_string<'s>(
     _: Args<'s>,
     _: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (the common kinds with no `@@toStringTag`: the leaf form, `abi/tag.rs`)
     // 1-2.
     if this.is_undefined() {
         return Ok(cx.new_string("[object Undefined]")?.value());
@@ -1622,7 +1665,31 @@ fn join(cx: &mut Cx, o: u64, sep: u64) -> JsResult<u64> {
     if done == len {
         return Ok(text);
     }
-    // GC points and JS below: `o` lives in this frame up to the end.
+    join_rest(cx, o, sep, len, done, text)
+}
+
+/// The rest of [`join`] after its first `done` elements, whose text is `text`. Out of line, so that the loop in the
+/// body of `join` has the registers.
+#[inline(never)]
+fn join_rest(
+    cx: &mut Cx,
+    o: u64,
+    sep: u64,
+    len: u32,
+    mut done: u32,
+    mut text: u64,
+) -> JsResult<u64> {
+    let rt = cx.rt();
+    // GC points, and JS below: `o`, `sep` and `text` live in this frame up to the end.
+    if stopped_at_a_hole(rt, o, done, len)
+        && let Some(more) = join_over_holes(rt, o, sep, len, (done, text))
+    {
+        (done, text) = more;
+        if done == len {
+            return Ok(text);
+        }
+    }
+    let ready = crate::abi::ready::of(rt);
     ready.open_join(rt, o);
     let text = join_steps(cx, o, sep, done..len, text);
     ready.close_join();
@@ -1649,7 +1716,15 @@ fn join_steps(
             owed += 1;
             check_joined_length(cx, acc, sep, owed)?;
         }
-        let e = property::get_keyed(cx, o, num(f64::from(i)))?;
+        let own = if is_array(o) {
+            object::array_get(o, i)
+        } else {
+            None
+        };
+        let e = match own {
+            Some(e) => e,
+            None => property::get_keyed(cx, o, num(f64::from(i)))?,
+        };
         if e != UNDEFINED && e != NULL {
             let s = conv::to_string(cx, e)?;
             acc = concat_many(cx, acc, sep, owed)?;
@@ -1740,6 +1815,32 @@ pub(crate) fn next_element(rt: &Runtime, o: u64, from: u32, len: u32, most: u32)
     Some(next)
 }
 
+/// [`next_element`] the other way: an index `p` in `0..=to`, where a `[[HasProperty]]` of each index in `p..to`
+/// finds nothing and runs no JS. It is the one after the last element before `to`, own or of the prototype chain, or 0,
+/// or where the search ended. The rules and the bounds are those of [`next_element`]. Not a GC point.
+#[inline(never)]
+pub(crate) fn previous_element(rt: &Runtime, o: u64, to: u32, most: u32) -> Option<u32> {
+    if !crate::call::human_fast_paths(rt) {
+        return None;
+    }
+    let own = !crate::shape::proto_index_keys(rt);
+    let is_end = |p: u64| p == NULL || (p != o && (own || crate::fuse::no_index_key_from(rt, p)));
+    #[cfg(test)]
+    searches::start(most);
+    let (mut after, mut p) = (0, o);
+    while !is_end(p) {
+        #[cfg(test)]
+        searches::object();
+        if !is_searchable(p, most) {
+            return None;
+        }
+        after = previous_own_element(p, after, to, most);
+        p = object::proto_of(p);
+    }
+    crate::call::fast_hit!(41);
+    Some(after)
+}
+
 /// The elements of a dense store that [`next_element`] reads for each index of the run: a `[[Get]]` that
 /// finds nothing costs more than that.
 const HOLES_READ: u32 = 16;
@@ -1802,6 +1903,33 @@ fn is_searchable(o: u64, most: u32) -> bool {
         crate::key::array_index_of(object::own_entry(o, i).0).is_none()
     };
     places <= most && names <= most as usize && (0..names).all(is_name)
+}
+
+/// The index after the last own element of `o` in `from..to`, or `from`, or the start of what it reads: no index from it
+/// up to `to` has an element. `o` [`is_searchable`].
+fn previous_own_element(o: u64, from: u32, to: u32, most: u32) -> u32 {
+    if let Some(d) = crate::elements::dict_of(o) {
+        #[cfg(test)]
+        searches::note(
+            |s, n| s.places = s.places.max(n),
+            crate::elements::dict_buckets(d),
+        );
+        let entries = crate::elements::dict_entries(d);
+        let last = entries.iter().rev().find(|&&(i, _)| i < to);
+        return last.map_or(from, |&(i, _)| from.max(i + 1));
+    }
+    let end = object::dense_end(o).min(to);
+    let read = from.max(end.saturating_sub(most.saturating_mul(HOLES_READ)));
+    let found = (read..end)
+        .rev()
+        .find(|&i| object::element_get(o, i).is_some());
+    let after = found.map_or(read, |i| i + 1);
+    #[cfg(test)]
+    searches::note(
+        |s, n| s.elements = s.elements.max(n),
+        end.saturating_sub(after),
+    );
+    after.max(from)
 }
 
 /// The index of the first own element of `o` in `from..to`, or `to`, or the end of what it reads: no
@@ -1914,18 +2042,10 @@ pub(crate) fn join_texts(rt: &Runtime, o: u64, sep: u64, len: u32) -> Option<(u3
         let Some(v) = object::array_get(o, done) else {
             break;
         };
-        units += if is_string(v) {
-            if string::is_two_byte(v) {
-                break;
-            }
-            object::str_len(v)
-        } else if val(v).is_int32() {
-            decimal(int32_of(v), &mut [0; 11]).len()
-        } else if v == UNDEFINED || v == NULL {
-            0
-        } else {
+        let Some(n) = short_text_len(v) else {
             break;
         };
+        units += n;
         if units > most {
             return None;
         }
@@ -1945,14 +2065,185 @@ pub(crate) fn join_texts(rt: &Runtime, o: u64, sep: u64, len: u32) -> Option<(u3
                 put_text(text, &mut at, sep);
             }
             let v = object::array_get(o, i).unwrap_or(UNDEFINED);
-            if is_string(v) {
-                put_text(text, &mut at, v);
-            } else if val(v).is_int32() {
-                put_bytes(text, &mut at, decimal(int32_of(v), &mut [0; 11]));
-            }
+            put_element(text, &mut at, v);
         }
     });
     Some((done, text))
+}
+
+/// The code units of the element `v` in a join: of a Latin-1 string or an int32 number, 0 for undefined and null.
+/// `None` for any other element.
+#[inline(always)]
+fn short_text_len(v: u64) -> Option<usize> {
+    if is_string(v) {
+        (!string::is_two_byte(v)).then(|| object::str_len(v))
+    } else if val(v).is_int32() {
+        Some(decimal(int32_of(v), &mut [0; 11]).len())
+    } else {
+        (v == UNDEFINED || v == NULL).then_some(0)
+    }
+}
+
+/// Writes the text of `v`, an element that [`short_text_len`] knows, to `text` from `at` on, and moves `at` past it.
+#[inline(always)]
+fn put_element(text: &mut [u8], at: &mut usize, v: u64) {
+    if is_string(v) {
+        put_text(text, at, v);
+    } else if val(v).is_int32() {
+        put_bytes(text, at, decimal(int32_of(v), &mut [0; 11]));
+    }
+}
+
+/// The index below which [`join_over_holes`] goes over holes: its loops have no poll, and the steps take one interrupt
+/// unit for each index.
+const HOLES_IN_TEXTS: u32 = 1 << 12;
+
+/// The holes in a row after which [`join_over_holes`] looks for the next element ([`end_of_holes`]).
+const HOLES_ONE_BY_ONE: u32 = 16;
+
+/// The longest text that [`join_over_holes`] copies into the text that goes on from it. A longer one becomes the left
+/// side of a rope.
+const HEAD_COPIED: usize = 1 << 12;
+
+/// [`join_texts`] for an Array that it left at a hole, from there on: a hole gives no text ([`stopped_at_a_hole`]).
+/// `head` is what it gave, the count of the elements that are done and their text, and the result is the same for more
+/// elements. `None`: nothing new. A run of holes that reaches [`HOLES_IN_TEXTS`] is left to the steps, which find its
+/// end without one step for each index ([`next_element`]) and make few strings of its separators. Loops of their own,
+/// so that an Array with no hole pays nothing for them. GC point: `o`, `sep` and `head` live in the caller's frame.
+#[cold]
+#[inline(never)]
+fn join_over_holes(
+    rt: &Runtime,
+    o: u64,
+    sep: u64,
+    len: u32,
+    head: (u32, u64),
+) -> Option<(u32, u64)> {
+    if string::is_two_byte(sep) || string::is_two_byte(head.1) {
+        return None;
+    }
+    let from = head.0;
+    let (gap, head_len) = (object::str_len(sep), object::str_len(head.1));
+    let most = (JOIN_PIECE * len as usize).min(MAX_STRING_LENGTH);
+    let limit = len.min(HOLES_IN_TEXTS);
+    // The units of the elements from `from` on, without the separators; the index after the last element.
+    let (mut i, mut units, mut last) = (from, 0, from);
+    while i < len {
+        let Some(v) = object::array_get(o, i) else {
+            i += 1;
+            if i - last >= HOLES_ONE_BY_ONE {
+                i = end_of_holes(o, i, limit);
+            }
+            if i >= limit {
+                break;
+            }
+            continue;
+        };
+        let Some(n) = short_text_len(v) else {
+            break;
+        };
+        units += n;
+        if units > most {
+            return None;
+        }
+        i += 1;
+        last = i;
+    }
+    // (a run of holes that the limit ends is not in the text)
+    let done = if i >= limit && i < len { last } else { i };
+    // (each element but the first one of the Array has a separator in front)
+    let gaps = done - from - u32::from(from == 0 && done > 0);
+    let units = units + gap * gaps as usize;
+    if done == from || done < 2 || head_len + units > most {
+        return None;
+    }
+    let copied = if head_len <= HEAD_COPIED { head_len } else { 0 };
+    // GC point. The lengths still hold after it: no JS runs in it.
+    let text = string::new_latin1_with(rt, copied + units, |text| {
+        let mut at = 0;
+        if copied > 0 {
+            put_text(text, &mut at, head.1);
+        }
+        let (mut i, mut holes) = (from, 0);
+        while i < last {
+            if i > 0 && gap > 0 {
+                put_text(text, &mut at, sep);
+            }
+            let v = object::array_get(o, i);
+            i += 1;
+            if let Some(v) = v {
+                put_element(text, &mut at, v);
+                holes = 0;
+                continue;
+            }
+            holes += 1;
+            if holes == HOLES_ONE_BY_ONE {
+                let next = end_of_holes(o, i, last);
+                put_gaps(text, &mut at, sep, next - i);
+                (i, holes) = (next, 0);
+            }
+        }
+        put_gaps(text, &mut at, sep, done - last - u32::from(last == 0));
+    });
+    // GC point: `text` lives in a Rust local (CSS).
+    let text = if copied < head_len {
+        object::concat(rt, head.1, text)?
+    } else {
+        text
+    };
+    Some((done, text))
+}
+
+/// The index of the first element of the Array `o` from `i` on, or `to` if there is none before it. `o` has no
+/// dictionary of elements. Not a GC point.
+fn end_of_holes(o: u64, i: u32, to: u32) -> u32 {
+    let end = object::dense_end(o).min(to);
+    (i..end)
+        .find(|&i| object::array_get(o, i).is_some())
+        .unwrap_or(to)
+}
+
+/// Writes `n` times the Latin-1 string `sep` to `text` from `at` on, and moves `at` past it.
+fn put_gaps(text: &mut [u8], at: &mut usize, sep: u64, n: u32) {
+    let gap = object::str_len(sep);
+    if gap == 0 {
+        return;
+    }
+    let (start, end) = (*at, *at + gap * n as usize);
+    for _ in 0..n.min(4) {
+        put_text(text, at, sep);
+    }
+    // The rest are copies of what is there: 4 separators, then 8, 16 and so on.
+    while *at < end {
+        let part = (*at - start).min(end - *at);
+        text.copy_within(start..start + part, *at);
+        *at += part;
+    }
+}
+
+/// True if [`join_texts`] or [`join_one`], which took `done` elements of `o`, stopped at a hole that
+/// [`join_over_holes`] may take for undefined: `o` is an Array, no prototype has an index key, and the elements are no
+/// dictionary.
+#[cold]
+#[inline(never)]
+fn stopped_at_a_hole(rt: &Runtime, o: u64, done: u32, len: u32) -> bool {
+    if !is_array(o) || !crate::call::human_fast_paths(rt) {
+        return false;
+    }
+    let at = match object::array_get(o, 0) {
+        // One text before the hole is 0 elements for `join_texts`, too.
+        Some(v) if done == 0 => {
+            if short_text_len(v).is_none() {
+                return false;
+            }
+            1
+        }
+        _ => done,
+    };
+    at < len.min(HOLES_IN_TEXTS)
+        && object::array_get(o, at).is_none()
+        && crate::elements::kind_of(o) < crate::elements::kind::DICTIONARY
+        && !crate::shape::proto_index_keys(rt)
 }
 
 /// Copies the Latin-1 string `s` to `text` from `at` on, and moves `at` past it.

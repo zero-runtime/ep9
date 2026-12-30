@@ -9,8 +9,6 @@
 use std::fmt::Write as _;
 use std::hint::black_box;
 
-use oxc_allocator::Allocator;
-
 use super::{CodegenError, CompileOptions, compile};
 use crate::forms::{FORMS, Form};
 use crate::{AST_CAP, CompileError, SourceOpts, Strictness, depth};
@@ -27,7 +25,7 @@ fn opts(form: &Form) -> SourceOpts {
 /// limit on this thread (l1.rs); a test thread has at least 2 MiB.
 fn ast_depth(form: &Form, n: usize) -> u32 {
     let src = (form.build)(n);
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(src.len());
     let program = crate::l1::with_limit(2 << 20, || crate::parse(&allocator, &src, opts(form)))
         .expect("small instances parse");
     depth::check_ast_depth(&program, u32::MAX).expect("no cap")
@@ -120,7 +118,7 @@ fn measure<R>(bytes: usize, f: impl FnOnce() -> R) -> (usize, R) {
 fn codegen_bytes(form: &Form, n: usize) -> (u32, usize) {
     let src = (form.build)(n);
     let opts = opts(form);
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(src.len());
     // On the 2 GiB probe thread: its layer-1 limit (l1.rs).
     let program =
         crate::l1::with_limit(2 << 30, || crate::parse(&allocator, &src, opts)).expect("parses");
@@ -129,7 +127,7 @@ fn codegen_bytes(form: &Form, n: usize) -> (u32, usize) {
         .build(&program)
         .semantic;
     let fe = crate::FrontEnd {
-        source: &src,
+        source: &src.as_str().into(),
         opts,
         program: &program,
         semantic: &semantic,

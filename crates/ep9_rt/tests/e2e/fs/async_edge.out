@@ -1,0 +1,25 @@
+p.stat(undefined) -> 5
+p.stat(null) rejected TypeError |  | - | - | - | Cannot read properties of null (reading 'bigint')
+p.lstat(undefined) -> 5
+p.lstat(null) rejected TypeError |  | - | - | - | Cannot read properties of null (reading 'bigint')
+p.statfs(undefined) -> number
+p.statfs(null) rejected TypeError |  | - | - | - | Cannot read properties of null (reading 'bigint')
+p.readFile(null) -> hello
+p.writeFile(null) -> undefined
+p.readdir(null) -> true
+p.mkdir(null) -> undefined
+p.rm(null) rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received null
+p.rmdir(null) rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received null
+many chunks 960
+bad chunk rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (12345)
+bad chunk closed iter true
+throwing iter rejected Error |  | - | - | - | boom-iter
+mix len 5
+statfs proto keys 0 true
+Stats.prototype getters Invalid Date,Invalid Date,Invalid Date,Invalid Date
+Dirent.prototype isFile false
+readFile String obj rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of String
+readFile Array opts -> true
+async stack ENOENT true
+terminate infinite iter 1
+terminate huge writev 1

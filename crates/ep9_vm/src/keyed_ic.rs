@@ -645,7 +645,7 @@ mod view {
             3 => int32_bits(i32::from(x as u16 as i16)),
             4 => int32_bits(i32::from(x as u16)),
             5 => int32_bits(x as u32 as i32),
-            6 => conv::num(f64::from(x as u32)),
+            6 => conv::num(ep9_value::uint32_to_double(x as u32)),
             10 => conv::num(f64::from(f32::from_bits(x as u32))),
             _ => conv::num(f64::from_bits(x)),
         }
@@ -785,15 +785,15 @@ pub(crate) fn cold_get(st: &mut St<'_>, o: u64, k: u64) -> Done {
     } else if kinds::is_object(o) {
         // A proxy, an arguments object, a view or a namespace has no case and no answer in its storage.
         if crate::string::is_atom(k) && !crate::exotic::is_hooked(kinds::cell_kind(o)) {
-            let h = private::name_case(st.rt(), o, k);
-            if let Some(v) = private::own_name_hit(o, k, h) {
-                st.acc = v;
-                return Done::Next;
-            }
             // The shape of an object in dictionary mode says nothing about its names: no case.
-            let r = if h == UNDEFINED && shape::is_dictionary(shape::shape_of(o)) {
+            let r = if shape::is_dictionary(shape::shape_of(o)) {
                 get_dictionary_name(st.cx, st.fp, st.pc, o, k)
             } else {
+                let h = private::name_case(st.rt(), o, k);
+                if let Some(v) = private::own_name_hit(o, k, h) {
+                    st.acc = v;
+                    return Done::Next;
+                }
                 get_name(st.cx, st.fp, st.pc, o, k, h)
             };
             return st.result(r);
@@ -1097,7 +1097,7 @@ fn is_number(v: u64) -> bool {
 #[inline(always)]
 fn double_word(v: u64) -> u64 {
     let d = if fits_int32(v) {
-        f64::from(int32_of(v))
+        ep9_value::int32_to_double(int32_of(v))
     } else {
         crate::runtime::val(v).as_double().unwrap_or(f64::NAN)
     };
@@ -1210,7 +1210,7 @@ pub(crate) fn literal_element(
     let Flow::Record(r) = grow_lean::<true>(st, a, i, v, s) else {
         return false;
     };
-    if profile::records(st.cx) {
+    if profile::records_at(st.fp) {
         profile::record(st, r);
     }
     #[cfg(test)]
@@ -1262,7 +1262,7 @@ fn front_hit(cx: &mut Cx, at: (*const u8, *mut u64), o: u64, k: u64, v: u64, s: 
     match set_whole(st, o, k, v, s) {
         Flow::Next => true,
         Flow::Record(r) => {
-            if profile::records(st.cx) {
+            if profile::records_at(st.fp) {
                 profile::record(st, r);
             }
             true

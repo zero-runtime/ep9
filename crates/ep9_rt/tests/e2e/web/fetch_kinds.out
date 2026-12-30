@@ -1,0 +1,58 @@
+entries as a getter, array TypeError: Illegal invocation
+entries as a value again, array "a,1"
+@@iterator as a getter, array "a,1"
+entries as a getter, headers TypeError: Illegal invocation
+entries as a value again, headers "a,1"
+@@iterator as a getter, headers ""
+entries as a getter, record TypeError: Illegal invocation
+entries as a value again, record "a,1"
+@@iterator as a getter, record "a,1"
+entries as a getter, init of a Response TypeError: Illegal invocation
+entries as a value again, init of a Response "a,1"
+@@iterator as a getter, init of a Response "a,1"
+entries as a getter, Response as the init TypeError: Illegal invocation
+entries as a value again, Response as the init "a,1"
+@@iterator as a getter, Response as the init ""
+entries as a getter, Response with headers as the init TypeError: Illegal invocation
+entries as a value again, Response with headers as the init "a,1"
+@@iterator as a getter, Response with headers as the init ""
+entries as a getter, init of a Request TypeError: Illegal invocation
+entries as a value again, init of a Request "a,1"
+@@iterator as a getter, init of a Request "a,1"
+headers as a value, new Response [201,"S","length,0;name,get headers"]
+headers as a value, Response.json [201,"S","content-type,application/json;length,0;name,get headers"]
+headers as a getter again [201,"S","a,1;content-type,text/plain;charset=UTF-8"]
+status as a value, new Response RangeError: init["status"] must be in the range of 200 to 599, inclusive.
+status as a value, Response.json RangeError: init["status"] must be in the range of 200 to 599, inclusive.
+status as a getter again [201,"S","a,1;content-type,text/plain;charset=UTF-8"]
+is statusText still S when its getter is a value, new Response false
+is statusText still S when its getter is a value, Response.json false
+statusText as a getter again [201,"S","a,1;content-type,text/plain;charset=UTF-8"]
+json, a promise [false,"ok",5]
+json, a rejected promise [false,"no","Error: x"]
+json, a promise with a constructor that throws [false,"no","Error: constructor"]
+json, a promise with a then that throws [false,"no","Error: then"]
+json, a promise with its own then [false,"ok",6]
+json, a promise of a subclass [false,"ok",7]
+json, a thenable [false,"ok",8]
+json, how often constructor is read [1,[false,"ok",5]]
+toString gives text ["a=€",false,true,"application/x-www-form-urlencoded;charset=UTF-8",[97,61,226,130,172]]
+toString gives empty ["",false,true,"application/x-www-form-urlencoded;charset=UTF-8",[]]
+toString gives surrogate ["a�",false,true,"application/x-www-form-urlencoded;charset=UTF-8",[97,239,191,189]]
+toString gives bytes ["AB",false,true,"application/x-www-form-urlencoded;charset=UTF-8",[65,66]]
+toString gives Buffer ["AB",false,true,"application/x-www-form-urlencoded;charset=UTF-8",[65,66]]
+toString gives no bytes ["",false,true,"application/x-www-form-urlencoded;charset=UTF-8",[]]
+toString gives shared ["CC",false,true,"application/x-www-form-urlencoded;charset=UTF-8",[67,67]]
+toString gives clamped ["not settled",false,true,"application/x-www-form-urlencoded;charset=UTF-8","not settled"]
+toString gives number ["not settled",false,true,"application/x-www-form-urlencoded;charset=UTF-8","not settled"]
+toString gives ArrayBuffer ["not settled",false,true,"application/x-www-form-urlencoded;charset=UTF-8","not settled"]
+toString gives null ["not settled",false,true,"application/x-www-form-urlencoded;charset=UTF-8","not settled"]
+toString gives undefined ["not settled",false,true,"application/x-www-form-urlencoded;charset=UTF-8","not settled"]
+toString gives String ["not settled",false,true,"application/x-www-form-urlencoded;charset=UTF-8","not settled"]
+toString gives object ["not settled",false,true,"application/x-www-form-urlencoded;charset=UTF-8","not settled"]
+toString gives symbol ["not settled",false,true,"application/x-www-form-urlencoded;charset=UTF-8","not settled"]
+bytes are read at once "AB"
+a body with no end is used TypeError: Body is unusable: Body has already been read
+70 names, mixed [72,true,8113,"1, again",true]
+70 names, sorted [72,true,8113,"1, again",true]
+70 names, back [72,true,8113,"1, again",true]

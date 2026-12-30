@@ -16,12 +16,14 @@
 //! - Register + accumulator machine, 1-byte opcodes, `Wide`/`ExtraWide` prefixes, feedback-slot
 //!   operands, relative jumps, constant-pool indices only (no raw pointers, H13).
 //! - Deterministic: the same builder calls give the same bytes and hash on every target.
-//! - No unsafe code and no dependencies.
+//! - No unsafe code. The one dependency is `ep9_mem`: the tables of a unit are [`KVec`]s and [`KBox`]es, memory
+//!   for data that dies with its unit (H41).
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod beside;
 mod builder;
+mod debug_info;
 mod decode;
 mod disasm;
 mod eval_context;
@@ -35,16 +37,24 @@ mod positions;
 mod same;
 mod serialize;
 pub mod sha256;
+mod shared_text;
 mod site_text;
 mod source_hash;
+mod source_text;
 mod string;
 mod unit;
 mod verify;
 
-pub use beside::{HASH_BESIDE, beside};
+// The types of the tables of a unit, for the crates that make or change one.
+pub use ep9_mem::{CollectKept, KBox, KVec, Kept, kvec, kvec_from};
+
+pub use beside::{HASH_BESIDE, beside, cpus};
 pub use builder::{
     BLANK_NAME, BuildError, BuilderScratch, FunctionBuilder, FunctionCode, FunctionMeta,
     IntoOperand, Label, PendingOperand, RegisterMark, TextId, UnitBuilder, UnitOptions,
+};
+pub use debug_info::{
+    DebugBinding, DebugFunction, DebugHome, DebugInfo, DebugScope, DebugScopeKind,
 };
 pub use decode::{DecodeError, Instruction, Instructions, decode_at, read_operand};
 pub use disasm::{disassemble, disassemble_function, instruction_text};
@@ -52,7 +62,7 @@ pub use eval_context::{EVAL_EXT_BINDING, EvalContext, FunctionCtorKind};
 pub use feedback::{
     FeedbackSlotKind, RUNTIME_FUNCTIONS, RuntimeId, RuntimeInfo, TypeOfLiteral, runtime_table_text,
 };
-pub use function_request::{FragmentUnit, FunctionRequest, is_stub};
+pub use function_request::{FragmentUnit, FunctionRequest, SlotNames, is_stub, is_word_byte};
 pub use latin1::Latin1;
 pub use opcodes::{
     AccUse, MAX_INSTRUCTION_SIZE, MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags,
@@ -72,8 +82,10 @@ pub use serialize::{
     SECTION_COUNT, Section, compute_content_hash, decode_unit, flags as unit_flags,
     offsets as header_offsets, peek_header,
 };
+pub use shared_text::{shared_text, with_shared_text};
 pub use site_text::{SiteText, SiteTextHook};
 pub use source_hash::{SourceHash, SourceId};
+pub use source_text::{SourceText, TextOwner};
 pub use string::UnitString;
 pub use unit::{
     ABI_VERSION, BigIntConst, CodeKind, CompiledUnit, Constant, ExportImportName, Function,

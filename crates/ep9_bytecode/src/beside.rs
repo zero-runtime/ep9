@@ -49,7 +49,7 @@ pub fn beside<T>(big: bool, check: impl Fn() -> bool + Sync, f: impl FnOnce() ->
 
 /// How many threads the process can run at the same time (asked for once: the answer reads files on
 /// Linux).
-fn cpus() -> usize {
+pub fn cpus() -> usize {
     static CPUS: OnceLock<usize> = OnceLock::new();
     *CPUS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
 }

@@ -49,6 +49,12 @@ pub(super) unsafe fn commit(exec: usize, len: usize, mode: WxMode) -> io::Result
         WxMode::Protect => {
             // SAFETY: forwarded caller contract. Untouched pages read as zero.
             unsafe { mprotect(exec, len, RX)? };
+            #[cfg(target_os = "linux")]
+            // SAFETY: `[exec, exec + len)` is page-aligned and inside our reservation;
+            // `MADV_HUGEPAGE` is advisory only and changes neither bytes nor W^X permissions.
+            unsafe {
+                let _ = libc::madvise(exec as *mut c_void, len, libc::MADV_HUGEPAGE);
+            }
             Ok((exec, State::default()))
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -132,6 +138,43 @@ pub(super) unsafe fn end_write(mode: WxMode, addr: usize, len: usize) -> io::Res
         WxMode::Protect => unsafe { mprotect(addr, len, RX) },
         _ => Ok(()),
     }
+}
+
+#[cfg(target_os = "linux")]
+static MADV_COLLAPSE_SUPPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// False once this Linux kernel has rejected `MADV_COLLAPSE` with `EINVAL`.
+#[cfg(target_os = "linux")]
+pub(super) fn huge_collapse_supported() -> bool {
+    MADV_COLLAPSE_SUPPORTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Synchronously collapses a 2 MiB-aligned committed RX anonymous region into a transparent huge
+/// page (`MADV_COLLAPSE`, Linux 6.1+). Returns `true` if collapsed, `false` if the kernel declined
+/// or does not support it (never alters bytes or page permissions).
+///
+/// # Safety
+/// `addr` is 2 MiB-aligned and `[addr, addr + 2 MiB)` lies wholly inside live committed
+/// `WxMode::Protect` anonymous memory owned by this process with no open write window.
+#[cfg(target_os = "linux")]
+pub(super) unsafe fn collapse_huge_2m(addr: usize) -> bool {
+    use std::sync::atomic::Ordering;
+    // Linux uapi `asm-generic/mman-common.h`: `MADV_COLLAPSE = 25` (Linux 6.1+).
+    const MADV_COLLAPSE: libc::c_int = 25;
+    if !MADV_COLLAPSE_SUPPORTED.load(Ordering::Relaxed) {
+        return false;
+    }
+    // SAFETY: caller guarantees `[addr, addr + 2 MiB)` is committed RX memory owned by this
+    // process. `MADV_COLLAPSE` changes neither contents nor permissions.
+    let rc = unsafe { libc::madvise(addr as *mut c_void, super::HUGE_PAGE_SIZE, MADV_COLLAPSE) };
+    if rc == 0 {
+        return true;
+    }
+    if io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+        MADV_COLLAPSE_SUPPORTED.store(false, Ordering::Relaxed);
+    }
+    false
 }
 
 /// `true`: this thread may write `MAP_JIT` pages and may not run them.

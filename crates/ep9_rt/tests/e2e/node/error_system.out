@@ -1,0 +1,62 @@
+SystemError [ERR_SYSTEM_ERROR]: A system error occurred: uv_os_setpriority returned ESRCH (no such process) | stack:cGS code:ewc name:wc message:wc info:ec errno:ecGS syscall:ecGS Symbol(kIsNodeError):c
+constructor:wc | constructor:wc toString:wc Symbol(nodejs.util.inspect.custom):wc | true
+NodeError SystemError 1 SystemError ERR_SYSTEM_ERROR true
+true ["errno","code","message","syscall"] true uv_os_setpriority
+5 other {"code":"ERR_SYSTEM_ERROR","info":{"errno":5,"code":"ESRCH","message":"no such process","syscall":"other"},"errno":5,"syscall":"other"}
+get set 0 1
+SystemError [ERR_SYSTEM_ERROR]: A system error occurred: uv_os_setpriority returned ESRCH (no such process)
+  code: 'ERR_SYSTEM_ERROR',
+  info: {
+    errno: 5,
+    code: 'ESRCH',
+    message: 'no such process',
+    syscall: 'other'
+  },
+  errno: [Getter/Setter: 5],
+  syscall: [Getter/Setter: 'other']
+}
+n [c]: m
+true
+SystemError [ERR_SYSTEM_ERROR]: A system error occurred: undefined returned undefined (undefined) | stack:cGS code:ewc name:wc message:wc info:ec errno:ecGS syscall:ecGS Symbol(kIsNodeError):c | undefined undefined undefined undefined
+SystemError [ERR_SYSTEM_ERROR]: A system error occurred: s returned c (m) p => d | stack:cGS code:ewc name:wc message:wc info:ec errno:ecGS syscall:ecGS path:ecGS dest:ecGS Symbol(kIsNodeError):c | 5 s p d
+SystemError [ERR_TTY_INIT_FAILED]: TTY initialization failed: s returned c (m) | stack:cGS code:ewc name:wc message:wc info:ec errno:ecGS syscall:ecGS Symbol(kIsNodeError):c | undefined s undefined undefined
+SystemError [MINE]: undefined: s returned c (m) | stack:cGS code:ewc name:wc message:wc info:ec errno:ecGS syscall:ecGS Symbol(kIsNodeError):c | undefined s undefined undefined
+SystemError [ERR_SYSTEM_ERROR]: A system error occurred: s returned undefined (undefined) | stack:cGS code:ewc name:wc message:wc info:ec errno:ecGS syscall:ecGS sub:ewc Symbol(kIsNodeError):c | 5 s undefined undefined
+true true true SystemError [ERR_SYSTEM_ERROR]: A system error occurred: s returned undefined (undefined)
+TypeError: Class constructor NodeError cannot be invoked without 'new'
+TypeError: Class constructor SystemError cannot be invoked without 'new'
+TypeError: Cannot read properties of undefined (reading 'syscall')
+SystemError [undefined]: A system error occurred: undefined returned undefined (undefined) | stack:cGS name:wc message:wc info:ec errno:ecGS syscall:ecGS Symbol(kIsNodeError):c | 5 undefined undefined undefined
+ERR_SYSTEM_ERROR
+syscall,code,message,path,path,text,dest,dest,path,dest code,info,errno,syscall,path,dest
+t path,path,text
+own true new
+true undefined
+true undefined
+true undefined
+false 7
+null
+undefined
+0
+TypeError: context.path.toString is not a function
+TypeError: value.toString is not a function
+first true replaced true
+true
+Error: kill ESRCH | stack:cGS message:wc errno:ewc code:ewc syscall:ewc | constructor:cG true true ESRCH kill
+Error: kill ESRCH
+  errno: 1,
+  code: 'ESRCH',
+  syscall: 'kill'
+}
+ENOENT chdir true /no/such/folder true true
+at EventEmitter.setMaxListeners (node:events)
+at Object.createContext (node:vm)
+at Object.isContext (node:vm)
+false,true,true,TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1)
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received an instance of Object ERR_INVALID_ARG_TYPE true false
+RangeError [ERR_OUT_OF_RANGE]: The value of "setMaxListeners" is out of range. It must be >= 0. Received -1 ERR_OUT_OF_RANGE false true
+TypeError [ERR_INVALID_ARG_TYPE]: The "listener" argument must be of type function. Received type string ("it's a long text of more ...") ERR_INVALID_ARG_TYPE true false
+0
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1)
+ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received type number (1) true
+end

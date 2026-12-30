@@ -13,6 +13,8 @@
 //! *CurrentContextSlot: the current context is a unit scope; the slot is in it
 //! PushContext        : acc holds a known context
 //! PopContext, handler: the register holds a known context
+//! each instruction   : 1 current context, whatever way comes to it (T1 relies on it: `ep9_baseline`
+//!                      `templates/block.rs`, `needs`)
 //! ```
 //!
 //! Generators (M2-P1-GEN-CG): a resume enters at the `SwitchOnGeneratorState` table entry of
@@ -405,6 +407,12 @@ fn check_function(unit: &CompiledUnit, fi: usize, f: &Function, errors: &mut Vec
         for (t, s) in next {
             match states.get_mut(&t) {
                 Some(old) => {
+                    if let (Cv::Ctx(a), Cv::Ctx(b)) = (old.current, s.current)
+                        && a != b
+                    {
+                        let (a, b) = (show(a), show(b));
+                        errors.push(format!("f{fi} @{t}: 2 current contexts, {a} and {b}"));
+                    }
                     if old.join(&s) {
                         work.push(t);
                     }

@@ -27,8 +27,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit, unit_flags};
-use ep9_frontend::{CodegenError, CompileOptions, SourceOpts};
-use ep9_rt::load::{self, Asked, Compile, Outcome, UnitSource};
+use ep9_frontend::{CodegenError, CompileOptions, FileKind, SourceOpts};
+use ep9_rt::load::{self, Asked, Compile, FileCode, Form, Outcome, UnitSource};
 use ep9_unit::bunit::{self, Opened};
 use ep9_unit::{HostInfo, UnitHeader, Verdict};
 use ep9_vm::{CompileResult, CompilerHooks};
@@ -116,11 +116,37 @@ pub fn entry(
             return Ok(unit);
         }
     }
-    load::count(match opts.source {
-        Source::File(_) => Compile::File,
-        Source::Eval(_) => Compile::Text,
-    });
-    ep9_frontend::compile(source, source_opts, CompileOptions::default()).map_err(|e| {
+    let compile = || ep9_frontend::compile(source, source_opts, CompileOptions::default());
+    let unit = match &opts.source {
+        Source::File(path) => {
+            let strict = opts.strict;
+            let script = Form::Script { strict };
+            let form = if opts.module { Form::Module } else { script };
+            let code = FileCode {
+                form,
+                types: None,
+                text: source,
+            };
+            let path = load::code_cache_is_on().then(|| std::path::absolute(path).ok());
+            let name = path
+                .flatten()
+                .map_or(String::new(), |p| p.display().to_string());
+            load::file_code(&name, code, || match form {
+                Form::Module => ep9_frontend::compile_file(source, FileKind::Module),
+                _ if strict => compile(),
+                _ => ep9_frontend::compile_file(source, FileKind::Script),
+            })
+        }
+        Source::Eval(_) => {
+            load::count(Compile::Text);
+            if opts.module {
+                ep9_frontend::compile_file(source, FileKind::Module)
+            } else {
+                compile()
+            }
+        }
+    };
+    unit.map_err(|e| {
         eprintln!("{}", run::compile_error_text(file, &e));
         if matches!(e, CodegenError::Internal(_)) {
             run::EXIT_INTERNAL
@@ -130,17 +156,24 @@ pub fn entry(
     })
 }
 
-/// The compile of an imported module file of the bare engine.
-pub fn compile_module(source: &str) -> Result<VerifiedUnit, CodegenError> {
-    load::count(Compile::File);
-    ep9_frontend::compile(source, SourceOpts::module(), CompileOptions::default())
+/// The unit of the module file `name` that the bare engine imports.
+pub fn compile_module(name: &str, source: &str) -> Result<VerifiedUnit, CodegenError> {
+    let code = FileCode {
+        form: Form::Module,
+        types: None,
+        text: source,
+    };
+    load::file_code(name, code, || {
+        ep9_frontend::compile_file(source, FileKind::Module)
+    })
 }
 
 /// Runs `run`, then prints the `--load-stats` block of this thread if the flag is set.
 pub fn with_stats(flags: &Flags, run: impl FnOnce() -> u8) -> u8 {
     let status = run();
+    let _ = std::io::stdout().flush();
+    load::finish_code_cache();
     if flags.stats {
-        let _ = std::io::stdout().flush();
         eprintln!("{}", load::stats_text(false));
     }
     status

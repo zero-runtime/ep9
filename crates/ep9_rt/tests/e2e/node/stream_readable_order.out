@@ -1,0 +1,15 @@
+1:proxy-reads:objectMode,highWaterMark,highWaterMark,emitClose,autoDestroy,defaultEncoding,encoding,encoding,encoding,read,read,destroy,destroy,construct,construct,signal,captureRejections
+1:hwm:32:enc=utf8
+2:getter-reads:read,read,destroy,destroy,construct,construct,signal
+3:opt-throw:opt-boom
+4:not-impl:ERR_METHOD_NOT_IMPLEMENTED:The _read() method is not implemented
+5:sync-seq:_read,readable,chunk:A,end,close
+6:reentrant:first,second,reentrant:second,third
+7:push-in-readable:p1,p2
+8:null-opts:true
+8:len-throw:len-boom
+9:iter-close:1:ERR_INVALID_ARG_TYPE
+10:signal-flip:ERR_INVALID_ARG_TYPE
+11:hwm-throw:reads=3:reading=true:sync=false:err=hwm-boom-2:ev=hwm-boom-2
+12:reentrant-read-getter:64
+13:read0-lower-hwm:true

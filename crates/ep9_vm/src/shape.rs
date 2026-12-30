@@ -34,9 +34,9 @@
 //!   made from another one keeps its elements kind (a child, a unique copy, the dictionary
 //!   shape, a new prototype's root); only [`with_elements_kind`] changes it, and the roots and
 //!   dictionary shapes of a PROTO_INFO are kept per elements kind.
-//! - **flags** (int32): [`flag`]. A fast shape is always extensible; a non-extensible object
-//!   is in dictionary mode (OM-10). Bits 4 and 5 ([`level`], M7-P3) are the integrity level of
-//!   a non-extensible Array with dense elements; bits 6-7 are unused ([`flag::SLACK_SHIFT`]).
+//! - **flags** (int32): [`flag`]. A fast shape without [`flag::EXTENSIBLE`] (one of the locked tree, or
+//!   that of a prototype: `shape/refit.rs`) takes no add. Bits 4 and 5 ([`level`], M7-P3): the integrity
+//!   level of a non-extensible Array with dense elements; bits 6-7 are unused ([`flag::SLACK_SHIFT`]).
 //! - **details** (int32, [`Details`]): attributes in bits 0-3 (writable, enumerable,
 //!   configurable, [`ACCESSOR`]), representation in bits 4-6 and const in bit 7 (OBJECT_LAYOUT
 //!   5 names the values, [`rep`] and [`DETAILS_CONST`]; M5-P2 CONSTREP writes them, the rules
@@ -87,7 +87,7 @@
 //! |---|---|---|
 //! | [`heap_config`] | `Isolate::new`, before the heap exists | the shape space (H08-Q1) and the cage alignment |
 //! | [`register_kinds`] | `object::register_kinds` | SHAPE (shape space), SLOTS, DESCRIPTORS, DESC_INDEX, TRANSITIONS, PROTO_INFO |
-//! | [`init`] | `Runtime::new` | register the ShapeState root range and make the null PROTO_INFO and its validity cell |
+//! | [`init`] | `Runtime::new` | register the ShapeState root range ([`make_null_proto`] makes its first cells) |
 //!
 //! Since M4-P1 no IC hit path compares [`ShapeState::proto_epoch`] (the validity cells do);
 //! the debug cross-check of `ic.rs` and, in every build, the trap table of `proxy.rs`
@@ -158,7 +158,8 @@ mod pif {
 
 /// Shape flag bits (int32 at +56).
 pub(crate) mod flag {
-    /// The object may get new properties. Fast shapes always have it (OM-10).
+    /// The object may get new properties. A fast shape without it is one of the locked tree, or the
+    /// unique one of a prototype (`shape/refit.rs`).
     pub const EXTENSIBLE: i32 = 1;
     /// Properties live in the object's PROPS table; the shape has none and no transitions.
     pub const DICTIONARY: i32 = 2;
@@ -431,7 +432,7 @@ pub(crate) fn register_kinds(heap: &Heap) {
 }
 
 /// Runs once in `Runtime::new`, after the kinds are registered and before the realm exists:
-/// registers the ShapeState root range and makes the PROTO_INFO of the null prototype.
+/// registers the ShapeState root range.
 pub(crate) fn init(rt: &Runtime) {
     // [`shape_of`] derives the cage base from a cell address; `heap_config` asked for this.
     assert!(
@@ -446,6 +447,12 @@ pub(crate) fn init(rt: &Runtime) {
         rt.heap
             .add_root_range(NonNull::from(&roots[..]), RootStrength::Strong);
     }
+}
+
+/// The PROTO_INFO of the null prototype and its validity cell: the first two cells of an isolate
+/// (`realm::init`; one from a startup snapshot has them in its image). GC point.
+pub(crate) fn make_null_proto(rt: &Runtime) {
+    let roots = &rt.shapes.roots;
     let info = new_proto_info(rt, NULL);
     // E3: a store into a root takes no barrier.
     roots[root::NULL_PROTO_INFO].init(val(info));
@@ -1361,7 +1368,7 @@ fn root_shape_for_kind(
     debug_assert!(is_object_kind(object_kind));
     let want = pack_counts_ek(0, capacity, object_kind.get(), ek_bits(ek));
     if let Some(s) = find_in_info(proto_info, |s| {
-        flags(s) & flag::DICTIONARY == 0 && rd(cell(s), shf::COUNTS) == want
+        flags(s) == flag::EXTENSIBLE && rd(cell(s), shf::COUNTS) == want
     }) {
         return s;
     }
@@ -1692,8 +1699,8 @@ pub(crate) fn dictionary_shape_of(rt: &Runtime, shape: u64, extensible: bool) ->
 /// `[[Prototype]]` becomes `p`. `p` goes into prototype mode first on every path, so a later
 /// change to it bumps the epoch (OM-8). A unique shape is copied with the new prototype; any
 /// other shape becomes the matching root or dictionary shape of `p` (`capacity`: the
-/// object's in-object slots). An object with properties in a shared fast shape goes to
-/// dictionary mode first (OM-10), so it never reaches here. GC point.
+/// object's in-object slots). An object with properties in a shared fast shape gets its shape
+/// from [`refit`] or goes to dictionary mode first, so it never reaches here. GC point.
 pub(crate) fn with_proto(rt: &Runtime, shape: u64, p: u64, capacity: u8) -> u64 {
     let k = KindId::new(object_kind(shape)).expect("an object kind");
     let fl = flags(shape);
@@ -1750,7 +1757,19 @@ pub(crate) fn with_elements_kind(rt: &Runtime, shape: u64, ek: u8) -> Option<u64
     if fl & flag::DICTIONARY != 0 {
         return Some(dictionary_shape_for_kind(rt, info, k, fl & DICT_FLAGS, ek));
     }
-    let mut s = root_shape_for_kind(rt, info, k, capacity(shape), ek);
+    let root = root_shape_for_kind(rt, info, k, capacity(shape), ek);
+    let s = with_keys_of(rt, root, shape)?;
+    debug_assert_eq!(flags(s), fl, "a tree shape with other flags");
+    // The object keeps its values: the fields of a tree shape found again widen to hold them
+    // (M5-P2 CONSTREP; not a GC point).
+    crate::field_rep::join_fields(rt, shape, s);
+    Some(s)
+}
+
+/// `root` with the keys of the tree shape `shape`, in order, through the transitions of its tree. `None` at
+/// a transition limit (`add` answers `Added::Dictionary`). GC point.
+fn with_keys_of(rt: &Runtime, root: u64, shape: u64) -> Option<u64> {
+    let mut s = root;
     for i in 0..count(shape) {
         let (key, d) = (key_at(shape, i), details_at(shape, i));
         // A new field gets the old field's bits (M5-P2 CONSTREP).
@@ -1759,11 +1778,19 @@ pub(crate) fn with_elements_kind(rt: &Runtime, shape: u64, ek: u8) -> Option<u64
             Added::Dictionary => return None,
         }
     }
-    debug_assert_eq!(flags(s), fl, "a tree shape with other flags");
-    // The object keeps its values: the fields of a tree shape found again widen to hold them
-    // (M5-P2 CONSTREP; not a GC point).
-    crate::field_rep::join_fields(rt, shape, s);
     Some(s)
+}
+
+/// The tree shape with the keys, the capacity and the kinds of the tree shape `shape` below the prototype
+/// `p` (an object or null), for a new object. The shape is extensible, as the root is. `None`: as
+/// [`with_keys_of`]. GC point.
+pub(crate) fn below_proto(rt: &Runtime, shape: u64, p: u64) -> Option<u64> {
+    debug_assert!(refit::takes_adds(shape) && flags(shape) & flag::UNIQUE == 0);
+    let k = KindId::new(object_kind(shape)).expect("an object kind");
+    // GC points: `shape` and `p` live in Rust locals (CSS).
+    let info = proto_info_for(rt, p);
+    let root = root_shape_for_kind(rt, info, k, capacity(shape), elements_kind(shape));
+    with_keys_of(rt, root, shape)
 }
 
 // ---- integrity levels: the extra element kinds of H18, flags first (M7-P3 ELEMKINDS) -------
@@ -1772,8 +1799,8 @@ pub(crate) fn with_elements_kind(rt: &Runtime, shape: u64, ek: u8) -> Option<u64
 /// lowest free bits; V11-D5, V11-D6): the integrity level of a non-extensible Array whose
 /// elements kind is dense (0-5), beside the elements-kind lattice. NONEXTENSIBLE is
 /// [`flag::EXTENSIBLE`] clear, the level below them; the levels are one-way, in the order
-/// NONEXTENSIBLE, SEALED, FROZEN. The bits sit only on a dictionary shape (OM-10: a
-/// non-extensible object is in dictionary mode; `check` asserts it in tests). Every shape made from
+/// NONEXTENSIBLE, SEALED, FROZEN. The bits sit only on a dictionary shape (a
+/// non-extensible Array is in dictionary mode; `check` asserts it in tests). Every shape made from
 /// a level shape keeps them ([`dictionary_shape_of`], [`with_proto`], [`with_elements_kind`],
 /// [`proto_info_for`], one shared dictionary shape per flags), except a move to DICTIONARY
 /// elements (`elements::to_dictionary` writes the level into each entry).
@@ -2348,6 +2375,13 @@ pub(crate) fn iter_result_shape(rt: &Runtime) -> Option<u64> {
     fill_iter_result_shape(rt)
 }
 
+/// [`iter_result_shape`] if it is there already. Not a GC point.
+#[inline(always)]
+pub(crate) fn made_iter_result_shape(rt: &Runtime) -> Option<u64> {
+    let s = rt.shapes.roots[ITER_RESULT_SHAPE].bits();
+    kind::is_cell_bits(s).then_some(s)
+}
+
 /// The cold part of [`iter_result_shape`]: finds or makes the shape and keeps it. With no free
 /// place it keeps the count [`ITER_RESULT_RETRY`], and each call counts it down to the next try.
 /// GC point.
@@ -2527,4 +2561,84 @@ pub(crate) fn new_array_shape(rt: &Runtime, ek: u8) -> u64 {
     debug_assert!(ek < crate::elements::kind::DICTIONARY);
     let info = proto_info_for(rt, rt.root(Root::ArrayPrototype));
     root_shape_for_kind(rt, info, kind::ARRAY, 0, ek)
+}
+
+// ---- refits (OBJECTS-FAST) ---------------------------------------------------------------------
+
+pub(crate) mod refit;
+
+// ---- the startup snapshot (`snapshot/`) --------------------------------------------------------
+//
+// The key hash is seeded per process, so an image holds a DESC_INDEX with empty buckets and the
+// transitions of a tree shape in no order. The loader fills them in place.
+
+/// The cell `c` holds a table whose order comes from the key hash: its DESC_INDEX (`c` is a
+/// DESCRIPTORS cell) or its transition table (a tree SHAPE).
+pub(crate) fn hashed_table(c: CellPtr) -> Option<u64> {
+    // SAFETY: the snapshot writer passes a live cell.
+    let k = unsafe { c.header() }.kind();
+    let (at, table) = if k == kind::DESCRIPTORS.get() {
+        (dsc::INDEX, kind::DESC_INDEX)
+    } else if k == kind::SHAPE.get() {
+        (shf::TABLE, kind::TRANSITIONS)
+    } else {
+        return None;
+    };
+    let t = rd(c, at);
+    (t != UNDEFINED && kind::cell_kind(t) == table.get()).then_some(t)
+}
+
+/// Fills the index of the DESCRIPTORS cell `d`, whose buckets are all undefined, as [`build_index`]
+/// does. Not a GC point.
+pub(crate) fn fill_index(d: CellPtr) {
+    let ix = cell(rd(d, dsc::INDEX));
+    for i in 0..d_len(d) {
+        index_insert(ix, hash_of(d_key(d, i)), i);
+    }
+}
+
+/// Puts the live entries of the transition table of the SHAPE cell `s` in their order, at the slots of a
+/// new table ([`slot_for`]). Not a GC point.
+pub(crate) fn sort_transitions(s: CellPtr) {
+    let t = cell(rd(s, shf::TABLE));
+    let mut children: Vec<_> = live_entries(t).map(|c| (sort_key_of(c), c)).collect();
+    children.sort_unstable_by_key(|&(key, _)| key);
+    let (m, cap) = (children.len(), table_cap(t));
+    for i in 0..cap {
+        object::init(t, entry_off(i), UNDEFINED);
+    }
+    for (j, &(_, c)) in children.iter().enumerate() {
+        object::init(t, entry_off(slot_for(j, m, cap)), c);
+    }
+    debug_assert!(table_sorted(t));
+}
+
+/// The shape of each root slot of [`ShapeState`] that holds one, else undefined.
+pub(crate) fn root_shapes(rt: &Runtime) -> impl Iterator<Item = u64> {
+    let words = rt.shapes.roots.iter().map(|s| s.bits());
+    words.map(|w| {
+        if kind::is_cell_bits(w) && is_shape(w) {
+            w
+        } else {
+            UNDEFINED
+        }
+    })
+}
+
+// ---- host fields (abi/host_props.rs) --------------------------------------------------------
+// At the file end: no line above moves.
+
+/// True if the first `n` properties of the fast shapes `a` and `b` have the same keys, attributes and fields.
+/// Not a GC point.
+#[inline]
+pub(crate) fn same_first(a: u64, b: u64, n: usize) -> bool {
+    assert!(
+        n <= count(a) && n <= count(b),
+        "{n} properties of two shapes"
+    );
+    if n == 0 {
+        return true;
+    }
+    let (d, e) = (cell(descriptors(a)), cell(descriptors(b)));
+    (0..n).all(|i| d_key(d, i) == d_key(e, i) && d_details(d, i).same_slot(d_details(e, i)))
 }

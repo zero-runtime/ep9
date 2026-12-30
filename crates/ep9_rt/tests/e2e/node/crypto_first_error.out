@@ -1,0 +1,13 @@
+TypeError [ERR_INVALID_ARG_TYPE]: The "algorithm" argument must be of type string. Received type number (5) | ERR_INVALID_ARG_TYPE stack,code,message true false TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) | ERR_INVALID_ARG_TYPE stack,code,message true false TypeError
+TypeError [ERR_INVALID_ARG_VALUE]: The argument 'encoding' is invalid for data of length 3. Received 'hex' | ERR_INVALID_ARG_VALUE stack,code,message true false TypeError
+Error [ERR_CRYPTO_HASH_FINALIZED]: Digest already called | ERR_CRYPTO_HASH_FINALIZED stack,message,code false false Error
+Error [ERR_CRYPTO_HASH_FINALIZED]: Digest already called | ERR_CRYPTO_HASH_FINALIZED stack,message,code false false Error
+TypeError [ERR_INVALID_ARG_TYPE]: The "input" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined | ERR_INVALID_ARG_TYPE stack,code,message true false TypeError
+RangeError [ERR_OUT_OF_RANGE]: The value of "max" is out of range. It must be greater than the value of "min" (5). Received 5 | ERR_OUT_OF_RANGE stack,code,message false true RangeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "max" argument must be a safe integer. Received type number (1.5) | ERR_INVALID_ARG_TYPE stack,code,message true false TypeError
+RangeError [ERR_OUT_OF_RANGE]: The value of "size" is out of range. It must be >= 0 && <= 2147483647. Received -1 | ERR_OUT_OF_RANGE stack,code,message false true RangeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "buf" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (5) | ERR_INVALID_ARG_TYPE stack,code,message true false TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "options" argument must be of type object. Received type number (5) | ERR_INVALID_ARG_TYPE stack,code,message true false TypeError
+TypeError [ERR_ILLEGAL_CONSTRUCTOR]: Illegal constructor | ERR_ILLEGAL_CONSTRUCTOR stack,message,code true false TypeError
+[]

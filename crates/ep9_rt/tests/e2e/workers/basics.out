@@ -1,0 +1,20 @@
+true 0 "" null null {}
+facts: online | message [false,false,1,"WorkerThread",true,21] | exit 0
+data: online | message ["v",true,5,"gi",true,"7",2] | exit 0
+argv: online | message [["[worker eval]","1","b","null"],"[worker eval]",".",false,"[worker eval]"] | exit 0
+execArgv: online | message ["--no-warnings"] | exit 0
+env: online | message [["A","B","NEW"],"1"] | exit 0
+env copy: online | message parent | exit 0
+parent
+a b
+name: online | message a b | exit 0
+environment data: online | message [{"deep":[1]},true] | exit 0
+{"maxYoungGenerationSizeMb":8,"maxOldGenerationSizeMb":64,"codeRangeSizeMb":5,"stackSizeMb":4}
+limits: online | message {"maxYoungGenerationSizeMb":8,"maxOldGenerationSizeMb":64,"codeRangeSizeMb":5,"stackSizeMb":4} | exit 0
+process: online | message ["TypeError","ERR_WORKER_UNSUPPORTED_OPERATION","process.abort() is not supported in workers",true,"TypeError","ERR_WORKER_UNSUPPORTED_OPERATION","process.chdir() is not supported in workers",true,"ReadableWorkerStdio","WritableWorkerStdio",true,true] | exit 0
+stdin has ended: online | message end | exit 0
+true true WorkerThread null [object Object]
+process event worker true
+message EARLY
+exit 0 -1 null {}
+terminate after the end undefined

@@ -1,0 +1,165 @@
+"let x = ;"
+0 this "f.js:1\nlet x = ;\n        ^\n\nSyntaxError: Unexpected token ';'" true
+0 new "f.js:1\nlet x = ;\n        ^\n\nSyntaxError: Unexpected token ';'" false
+0 offsets "f.js:6\nlet x = ;\n        ^\n\nSyntaxError: Unexpected token ';'" false
+0 no display "f.js:1\nlet x = ;\n        ^\n\nSyntaxError: Unexpected token ';'" false
+0 function "f.js:1\nlet x = ;\n        ^\n\nSyntaxError: Unexpected token ';'" true
+0 Script "x y.js:1\nlet x = ;\n        ^\n\nSyntaxError: Unexpected token ';'" true
+"foo bar"
+1 this "f.js:1\nfoo bar\n    ^^^\n\nSyntaxError: Unexpected identifier 'bar'" true
+1 new "f.js:1\nfoo bar\n    ^^^\n\nSyntaxError: Unexpected identifier 'bar'" false
+1 offsets "f.js:6\nfoo bar\n    ^^^\n\nSyntaxError: Unexpected identifier 'bar'" false
+1 no display "f.js:1\nfoo bar\n    ^^^\n\nSyntaxError: Unexpected identifier 'bar'" false
+1 function "f.js:1\nfoo bar\n    ^^^\n\nSyntaxError: Unexpected identifier 'bar'" true
+1 Script "x y.js:1\nfoo bar\n    ^^^\n\nSyntaxError: Unexpected identifier 'bar'" true
+"throw new Error(\"a\")"
+2 this "f.js:1\nthrow new Error(\"a\")\n^\n\nError: a" true
+2 new "f.js:1\nthrow new Error(\"a\")\n^\n\nError: a" false
+2 offsets "f.js:6\nthrow new Error(\"a\")\n^\n\nError: a" false
+2 no display "Error: a" false
+2 function "Error: a" true
+2 Script "x y.js:1\nthrow new Error(\"a\")\n^\n\nError: a" true
+"  throw new Error(\"a\")"
+3 this "f.js:1\n  throw new Error(\"a\")\n  ^\n\nError: a" true
+3 new "f.js:1\n  throw new Error(\"a\")\n  ^\n\nError: a" false
+3 offsets "f.js:6\n  throw new Error(\"a\")\n  ^\n\nError: a" false
+3 no display "Error: a" false
+3 function "Error: a" true
+3 Script "x y.js:1\n  throw new Error(\"a\")\n  ^\n\nError: a" true
+"\n\nthrow new TypeError(\"b\")"
+4 this "f.js:3\nthrow new TypeError(\"b\")\n^\n\nTypeError: b" true
+4 new "f.js:3\nthrow new TypeError(\"b\")\n^\n\nTypeError: b" false
+4 offsets "f.js:8\nthrow new TypeError(\"b\")\n^\n\nTypeError: b" false
+4 no display "TypeError: b" false
+4 function "TypeError: b" true
+4 Script "x y.js:3\nthrow new TypeError(\"b\")\n^\n\nTypeError: b" true
+"null.x"
+5 this "f.js:1\nnull.x\n     ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+5 new "f.js:1\nnull.x\n     ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+5 offsets "f.js:6\nnull.x\n     ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+5 no display "TypeError: Cannot read properties of null (reading 'x')" false
+5 function "TypeError: Cannot read properties of null (reading 'x')" true
+5 Script "x y.js:1\nnull.x\n     ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+"a.b.c"
+6 this "f.js:1\na.b.c\n^\n\nReferenceError: a is not defined" true
+6 new "f.js:1\na.b.c\n^\n\nReferenceError: a is not defined" false
+6 offsets "f.js:6\na.b.c\n^\n\nReferenceError: a is not defined" false
+6 no display "ReferenceError: a is not defined" false
+6 function "ReferenceError: a is not defined" true
+6 Script "x y.js:1\na.b.c\n^\n\nReferenceError: a is not defined" true
+"undefinedName"
+7 this "f.js:1\nundefinedName\n^\n\nReferenceError: undefinedName is not defined" true
+7 new "f.js:1\nundefinedName\n^\n\nReferenceError: undefinedName is not defined" false
+7 offsets "f.js:6\nundefinedName\n^\n\nReferenceError: undefinedName is not defined" false
+7 no display "ReferenceError: undefinedName is not defined" false
+7 function "ReferenceError: undefinedName is not defined" true
+7 Script "x y.js:1\nundefinedName\n^\n\nReferenceError: undefinedName is not defined" true
+"x = {}; x.y.z"
+8 this "f.js:1\nx = {}; x.y.z\n            ^\n\nTypeError: Cannot read properties of undefined (reading 'z')" true
+8 new "f.js:1\nx = {}; x.y.z\n            ^\n\nTypeError: Cannot read properties of undefined (reading 'z')" false
+8 offsets "f.js:6\nx = {}; x.y.z\n            ^\n\nTypeError: Cannot read properties of undefined (reading 'z')" false
+8 no display "TypeError: Cannot read properties of undefined (reading 'z')" false
+8 function "TypeError: Cannot read properties of undefined (reading 'z')" true
+8 Script "x y.js:1\nx = {}; x.y.z\n            ^\n\nTypeError: Cannot read properties of undefined (reading 'z')" true
+"throw 5"
+9 this no object 5 false
+9 new no object 5 false
+9 offsets no object 5 false
+9 no display no object 5 false
+9 function no object 5 false
+9 Script no object 5 false
+"throw null"
+10 this no object null false
+10 new no object null false
+10 offsets no object null false
+10 no display no object null false
+10 function no object null false
+10 Script no object null false
+"throw { stack: 5 }"
+11 this a stack of type number false
+11 new a stack of type number false
+11 offsets a stack of type number false
+11 no display a stack of type number false
+11 function a stack of type number false
+11 Script a stack of type number false
+"throw {}"
+12 this a stack of type undefined false
+12 new a stack of type undefined false
+12 offsets a stack of type undefined false
+12 no display a stack of type undefined false
+12 function a stack of type undefined false
+12 Script a stack of type undefined false
+"throw function () {}"
+13 this no object function () {} false
+13 new no object function () {} false
+13 offsets no object function () {} false
+13 no display no object function () {} false
+13 function no object function () {} false
+13 Script no object function () {} false
+"\tnull.x"
+14 this "f.js:1\n\tnull.x\n\t     ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+14 new "f.js:1\n\tnull.x\n\t     ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+14 offsets "f.js:6\n\tnull.x\n\t     ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+14 no display "TypeError: Cannot read properties of null (reading 'x')" false
+14 function "TypeError: Cannot read properties of null (reading 'x')" true
+14 Script "x y.js:1\n\tnull.x\n\t     ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+"if (1) {\n  \t throw new RangeError(\"tab\")\n}"
+15 this "f.js:2\n  \t throw new RangeError(\"tab\")\n  \t ^\n\nRangeError: tab" true
+15 new "f.js:2\n  \t throw new RangeError(\"tab\")\n  \t ^\n\nRangeError: tab" false
+15 offsets "f.js:7\n  \t throw new RangeError(\"tab\")\n  \t ^\n\nRangeError: tab" false
+15 no display "RangeError: tab" false
+15 function "RangeError: tab" true
+15 Script "x y.js:2\n  \t throw new RangeError(\"tab\")\n  \t ^\n\nRangeError: tab" true
+"éé = null; éé.x"
+16 this "f.js:1\néé = null; éé.x\n              ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+16 new "f.js:1\néé = null; éé.x\n              ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+16 offsets "f.js:6\néé = null; éé.x\n              ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+16 no display "TypeError: Cannot read properties of null (reading 'x')" false
+16 function "TypeError: Cannot read properties of null (reading 'x')" true
+16 Script "x y.js:1\néé = null; éé.x\n              ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+"\"😀\"; null.x"
+17 this "f.js:1\n\"😀\"; null.x\n           ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+17 new "f.js:1\n\"😀\"; null.x\n           ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+17 offsets "f.js:6\n\"😀\"; null.x\n           ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+17 no display "TypeError: Cannot read properties of null (reading 'x')" false
+17 function "TypeError: Cannot read properties of null (reading 'x')" true
+17 Script "x y.js:1\n\"😀\"; null.x\n           ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+"throw new Error(\"multi\\nline\")"
+18 this "f.js:1\nthrow new Error(\"multi\\nline\")\n^\n\nError: multi\nline" true
+18 new "f.js:1\nthrow new Error(\"multi\\nline\")\n^\n\nError: multi\nline" false
+18 offsets "f.js:6\nthrow new Error(\"multi\\nline\")\n^\n\nError: multi\nline" false
+18 no display "Error: multi\nline" false
+18 function "Error: multi\nline" true
+18 Script "x y.js:1\nthrow new Error(\"multi\\nline\")\n^\n\nError: multi\nline" true
+"break"
+19 this "f.js:1\nbreak\n^^^^^\n\nSyntaxError: Illegal break statement" true
+19 new "f.js:1\nbreak\n^^^^^\n\nSyntaxError: Illegal break statement" false
+19 offsets "f.js:6\nbreak\n^^^^^\n\nSyntaxError: Illegal break statement" false
+19 no display "f.js:1\nbreak\n^^^^^\n\nSyntaxError: Illegal break statement" false
+19 function "f.js:1\nbreak\n^^^^^\n\nSyntaxError: Illegal break statement" true
+19 Script "x y.js:1\nbreak\n^^^^^\n\nSyntaxError: Illegal break statement" true
+"\r\n\r\nnull.y"
+20 this "f.js:3\nnull.y\n     ^\n\nTypeError: Cannot read properties of null (reading 'y')" true
+20 new "f.js:3\nnull.y\n     ^\n\nTypeError: Cannot read properties of null (reading 'y')" false
+20 offsets "f.js:8\nnull.y\n     ^\n\nTypeError: Cannot read properties of null (reading 'y')" false
+20 no display "TypeError: Cannot read properties of null (reading 'y')" false
+20 function "TypeError: Cannot read properties of null (reading 'y')" true
+20 Script "x y.js:3\nnull.y\n     ^\n\nTypeError: Cannot read properties of null (reading 'y')" true
+" null.z"
+21 this "f.js:2\nnull.z\n     ^\n\nTypeError: Cannot read properties of null (reading 'z')" true
+21 new "f.js:2\nnull.z\n     ^\n\nTypeError: Cannot read properties of null (reading 'z')" false
+21 offsets "f.js:7\nnull.z\n     ^\n\nTypeError: Cannot read properties of null (reading 'z')" false
+21 no display "TypeError: Cannot read properties of null (reading 'z')" false
+21 function "TypeError: Cannot read properties of null (reading 'z')" true
+21 Script "x y.js:2\nnull.z\n     ^\n\nTypeError: Cannot read properties of null (reading 'z')" true
+"x = 1; x?.y; null . x"
+22 this "f.js:1\nx = 1; x?.y; null . x\n                    ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+22 new "f.js:1\nx = 1; x?.y; null . x\n                    ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+22 offsets "f.js:6\nx = 1; x?.y; null . x\n                    ^\n\nTypeError: Cannot read properties of null (reading 'x')" false
+22 no display "TypeError: Cannot read properties of null (reading 'x')" false
+22 function "TypeError: Cannot read properties of null (reading 'x')" true
+22 Script "x y.js:1\nx = 1; x?.y; null . x\n                    ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+a hashbang "f.js:2\nnull.x\n     ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+no name ":1\nnull.x\n     ^\n\nTypeError: Cannot read properties of null (reading 'x')" true
+two times "f.js:1\nthrow new Error(\"kept\")\n^\n\nError: kept" true
+a trap that throws true

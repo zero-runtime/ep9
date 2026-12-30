@@ -160,6 +160,9 @@ pub enum ObjectClass {
     /// An Intl.DurationFormat instance (ECMA-402 §13, INTL W4): slot 0 `[[Locale]]` (a String);
     /// the other slots are named in `ep9_intl` duration_format.rs. No ICU4X object is in a slot.
     IntlDurationFormat,
+    /// A pointer of a host that JS code carries and cannot read (Node-API: an external): slot 0 names
+    /// it, in a form that the host chooses; never an address (H25).
+    External,
 }
 
 impl ObjectClass {
@@ -205,6 +208,7 @@ impl ObjectClass {
         ObjectClass::DataView,
         ObjectClass::IntlDateTimeFormat,
         ObjectClass::IntlDurationFormat,
+        ObjectClass::External,
     ];
 
     /// Most internal slots of one object.
@@ -267,6 +271,7 @@ impl ObjectClass {
             ObjectClass::DataView => "DataView",
             ObjectClass::IntlDateTimeFormat => "Intl.DateTimeFormat",
             ObjectClass::IntlDurationFormat => "Intl.DurationFormat",
+            ObjectClass::External => "External",
         }
     }
 }
@@ -366,6 +371,58 @@ impl<'s> Cx<'s> {
             }
         };
         Err(self.throw_type_error(&msg))
+    }
+}
+
+/// The internal slots of one object after one test of its class ([`Cx::slots`]): an object keeps its class and
+/// its slots cell. Stack-only (H20 R2): it holds a `Local`.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotsOf<'s> {
+    /// The ELEMENTS cell.
+    cell: Local<'s>,
+    count: usize,
+}
+
+impl<'s> SlotsOf<'s> {
+    /// Internal slot `i`. Panics if the object has fewer.
+    #[inline(always)]
+    pub fn get(&self, i: usize) -> Local<'s> {
+        assert!(i < self.count, "internal slot out of range");
+        Cx::local(object::rd(
+            object::cell(self.cell.bits()),
+            object::elems::DATA + 8 * i,
+        ))
+    }
+}
+
+impl<'s> Cx<'s> {
+    /// The internal slots of `o` if it is an object of `class`, for more than one read or write. `None` also for a
+    /// class whose objects the engine makes and owns (ArrayBuffer, SharedArrayBuffer, DataView,
+    /// [`Cx::set_slot`]), and for an object with no slot.
+    #[inline(always)]
+    pub fn slots(&self, o: impl Into<Local<'s>>, class: ObjectClass) -> Option<SlotsOf<'s>> {
+        let b = o.into().bits();
+        if object::slot_class(b) != Some(class.id()) || engine_readable(class).is_some() {
+            return None;
+        }
+        let count = object::slot_count(b);
+        (count > 0).then(|| SlotsOf {
+            cell: Self::local(object::rd(object::cell(b), object::slot_obj::SLOTS)),
+            count,
+        })
+    }
+
+    /// Sets internal slot `i` of `s` to `v`. Panics if the object has fewer. Not a GC point.
+    #[inline(always)]
+    pub fn put_slot(&mut self, s: &SlotsOf<'s>, i: usize, v: impl Into<Local<'s>>) {
+        assert!(i < s.count, "internal slot out of range");
+        let c = object::cell(s.cell.bits());
+        object::wr(
+            &self.rt().heap,
+            c,
+            object::elems::DATA + 8 * i,
+            v.into().bits(),
+        );
     }
 }
 

@@ -8,6 +8,11 @@
 //!                          is left is free in it
 //! ```
 //!
+//! A function in a block of sloppy code is a name of the block and also a `var` name of the function
+//! around it, if no scope between the two has a lexical declaration of that name (Annex B.3.2). It
+//! goes on `hoists`: each scope that closes takes out the names that it declares, and what is left at
+//! the end of the function is declared there.
+//!
 //! A serial grows with each scope, and the scopes inside a closed one are undone, so `bind[x] >=
 //! serial of s` means: `s` (or a scope of the same function that opened with it) declares `x`. A
 //! reference is resolved at the end of the scope only: a `var` or `let` can come after it.
@@ -15,7 +20,10 @@
 //! The scopes are those of `scope/collect.rs`, but the parameters and the body of a function
 //! are always 2 scopes here. That changes no free name.
 
+use std::cell::Cell;
+
 use super::Reason;
+use crate::buffers::{PVec, pvec, pvec_filled, pvec_reserve, release_pool};
 
 /// A name: its index in [`Names::records`].
 pub(super) type NameId = u32;
@@ -53,6 +61,7 @@ pub(super) struct Scope {
     refs: u32,
     undo: u32,
     vars: u32,
+    hoists: u32,
 }
 
 /// What [`Names::open_function`] gives to [`Names::close_function`].
@@ -74,15 +83,94 @@ pub(super) struct Closed {
     pub(super) body_free: u32,
 }
 
+/// The tables of [`Names`]. A thread keeps them for its next text, up to [`KEPT_BYTES`].
+struct Tables {
+    table: PVec<u32>,
+    records: PVec<Record>,
+    refs: PVec<NameId>,
+    undo: PVec<(NameId, u32)>,
+    vars: PVec<NameId>,
+    hoists: PVec<(NameId, u32)>,
+}
+
+impl Default for Tables {
+    fn default() -> Self {
+        Self {
+            table: pvec(),
+            records: pvec(),
+            refs: pvec(),
+            undo: pvec(),
+            vars: pvec(),
+            hoists: pvec(),
+        }
+    }
+}
+
+/// Room for the names of a text of some 300 KB.
+const KEPT_BYTES: usize = 256 << 10;
+
+thread_local! {
+    /// All empty.
+    static KEPT: Cell<Option<Tables>> = const { Cell::new(None) };
+}
+
+impl Tables {
+    fn bytes(&self) -> usize {
+        self.table.capacity() * size_of::<u32>()
+            + self.records.capacity() * size_of::<Record>()
+            + self.refs.capacity() * size_of::<NameId>()
+            + self.undo.capacity() * size_of::<(NameId, u32)>()
+            + self.vars.capacity() * size_of::<NameId>()
+            + self.hoists.capacity() * size_of::<(NameId, u32)>()
+    }
+
+    fn keep(mut self) {
+        if self.bytes() <= KEPT_BYTES {
+            release_pool(&mut self.table);
+            release_pool(&mut self.records);
+            release_pool(&mut self.refs);
+            release_pool(&mut self.undo);
+            release_pool(&mut self.vars);
+            release_pool(&mut self.hoists);
+            KEPT.set(Some(self));
+        }
+    }
+}
+
+/// Test only: the bytes that this thread keeps.
+#[cfg(test)]
+pub(super) fn kept_bytes() -> usize {
+    let kept = KEPT.take();
+    let bytes = kept.as_ref().map_or(0, Tables::bytes);
+    KEPT.set(kept);
+    bytes
+}
+
+impl Drop for Names<'_> {
+    fn drop(&mut self) {
+        Tables {
+            table: std::mem::replace(&mut self.table, pvec()),
+            records: std::mem::replace(&mut self.records, pvec()),
+            refs: std::mem::replace(&mut self.refs, pvec()),
+            undo: std::mem::replace(&mut self.undo, pvec()),
+            vars: std::mem::replace(&mut self.vars, pvec()),
+            hoists: std::mem::replace(&mut self.hoists, pvec()),
+        }
+        .keep();
+    }
+}
+
 pub(super) struct Names<'s> {
     src: &'s [u8],
     /// Open addressing: a name id, or [`NONE`]. The length is a power of 2.
-    table: Vec<u32>,
-    records: Vec<Record>,
-    refs: Vec<NameId>,
-    undo: Vec<(NameId, u32)>,
+    table: PVec<u32>,
+    records: PVec<Record>,
+    refs: PVec<NameId>,
+    undo: PVec<(NameId, u32)>,
     /// The names of [`Names::declare_var`], in the order of the text.
-    vars: Vec<NameId>,
+    vars: PVec<NameId>,
+    /// The names of [`Names::declare_block_function`], each with the serial of its block.
+    hoists: PVec<(NameId, u32)>,
     scope: Scope,
     /// The next serial.
     next: u32,
@@ -91,24 +179,41 @@ pub(super) struct Names<'s> {
 }
 
 impl<'s> Names<'s> {
-    /// The names of `text`, with the scope of the program open.
-    pub(super) fn new(text: &'s str) -> Self {
+    const PROGRAM: Scope = Scope {
+        serial: 1,
+        forbid: 0,
+        refs: 0,
+        undo: 0,
+        vars: 0,
+        hoists: 0,
+    };
+
+    /// The names of `text`, with the scope of the program open. `hint`: the slice length this pass
+    /// scans (whole `text.len()`, or one block of `ahead.rs`).
+    pub(super) fn new(text: &'s str, hint: usize) -> Self {
         // A name and what stands around it take some 8 bytes; `grow` helps a denser text.
-        let size = (text.len() / 4).next_power_of_two().clamp(1 << 6, 1 << 10);
+        // Large scans start with a larger table so megabyte files do not rehash 6 times from 4 KiB.
+        let size = if hint >= 64 << 10 {
+            (hint / 64).next_power_of_two().clamp(1 << 10, 1 << 16)
+        } else {
+            (hint / 4).next_power_of_two().clamp(1 << 6, 1 << 10)
+        };
+        let mut t = KEPT.take().unwrap_or_default();
+        if t.table.capacity() < size {
+            t.table = pvec_filled(NONE, size);
+        } else {
+            t.table.resize(size, NONE);
+        }
+        pvec_reserve(&mut t.records, size / 2 + 1);
         let mut names = Self {
             src: text.as_bytes(),
-            table: vec![NONE; size],
-            records: Vec::with_capacity(size / 2 + 1),
-            refs: Vec::new(),
-            undo: Vec::new(),
-            vars: Vec::new(),
-            scope: Scope {
-                serial: 1,
-                forbid: 0,
-                refs: 0,
-                undo: 0,
-                vars: 0,
-            },
+            table: t.table,
+            records: t.records,
+            refs: t.refs,
+            undo: t.undo,
+            vars: t.vars,
+            hoists: t.hoists,
+            scope: Self::PROGRAM,
             next: 3,
             visits: 0,
         };
@@ -206,8 +311,7 @@ impl<'s> Names<'s> {
     #[inline(never)]
     fn grow(&mut self) {
         let len = self.table.len() * 4;
-        self.table.clear();
-        self.table.resize(len, NONE);
+        self.table = pvec_filled(NONE, len);
         for id in 0..self.records.len() {
             let r = self.records[id];
             let h = if r.start == NONE {
@@ -226,6 +330,36 @@ impl<'s> Names<'s> {
             let slot = self.free_slot(h);
             self.table[slot] = id as u32;
         }
+    }
+
+    /// [`Names::visits`], for a function that another pass has read (`ahead.rs`).
+    pub(super) fn visits(&self) -> usize {
+        self.visits
+    }
+
+    pub(super) fn add_visits(&mut self, visits: usize) -> Result<(), Reason> {
+        self.count(visits)
+    }
+
+    /// With only the scope of the program open: moves the places of the names with a reference to `out`.
+    pub(super) fn take_left(&mut self, out: &mut Vec<(u32, u32)>) {
+        let place = |&id: &NameId| {
+            (
+                self.records[id as usize].start,
+                self.records[id as usize].len,
+            )
+        };
+        out.extend(self.refs.iter().map(place));
+        self.refs.clear();
+    }
+
+    /// Closes all scopes but that of the program, after an error, with no reference and no declaration.
+    pub(super) fn forget_scopes(&mut self) {
+        self.undo_to(0);
+        self.refs.clear();
+        self.vars.clear();
+        self.hoists.clear();
+        self.scope = Self::PROGRAM;
     }
 
     /// A reference to `name` from the open scope.
@@ -260,6 +394,7 @@ impl<'s> Names<'s> {
             refs: self.refs.len() as u32,
             undo: self.undo.len() as u32,
             vars: self.vars.len() as u32,
+            hoists: self.hoists.len() as u32,
         };
         self.next += 1;
         around
@@ -289,7 +424,28 @@ impl<'s> Names<'s> {
             }
         }
         self.resolve(s.refs, s.serial, around.refs)?;
+        if self.hoists.len() as u32 != s.hoists {
+            self.stop_hoists(s)?;
+        }
         self.undo_to(s.undo);
+        Ok(())
+    }
+
+    /// Takes out of [`Names::hoists`] the names that the scope `s` declares, but not its own
+    /// functions.
+    #[cold]
+    fn stop_hoists(&mut self, s: Scope) -> Result<(), Reason> {
+        let from = s.hoists as usize;
+        self.count(self.hoists.len() - from)?;
+        let mut to = from;
+        for i in from..self.hoists.len() {
+            let (name, block) = self.hoists[i];
+            if block == s.serial || self.records[name as usize].bind != s.serial {
+                self.hoists[to] = (name, block);
+                to += 1;
+            }
+        }
+        self.hoists.truncate(to);
         Ok(())
     }
 
@@ -347,6 +503,21 @@ impl<'s> Names<'s> {
         }
         self.bind(name, self.scope.serial);
         Ok(())
+    }
+
+    /// After [`Names::declare`]: `name` is a function of a block of sloppy code.
+    pub(super) fn declare_block_function(&mut self, name: NameId) {
+        self.hoists.push((name, self.scope.serial));
+    }
+
+    /// Whether the open scope declares the name of a function in a block inside it.
+    pub(super) fn stops_a_hoist(&self) -> bool {
+        let hoists = self.hoists.get(self.scope.hoists as usize..);
+        let serial = self.scope.serial;
+        hoists.is_some_and(|h| {
+            h.iter()
+                .any(|&(name, _)| self.records[name as usize].bind == serial)
+        })
     }
 
     /// `var`, or a function declaration at the top of a function body or of the program.
@@ -487,7 +658,33 @@ impl<'s> Names<'s> {
             }
         }
         self.vars.truncate(from);
+        if self.hoists.len() as u32 != s.hoists {
+            self.declare_hoists(s)?;
+        }
         Ok(())
+    }
+
+    /// The names left on [`Names::hoists`], but for those that the top of the body `s` declares.
+    #[cold]
+    fn declare_hoists(&mut self, s: Scope) -> Result<(), Reason> {
+        let from = s.hoists as usize;
+        self.count(self.hoists.len() - from)?;
+        for i in from..self.hoists.len() {
+            let name = self.hoists[i].0;
+            let bind = self.records[name as usize].bind;
+            // A parameter keeps its name (`forbid` is the scope of the parameters).
+            if bind < s.serial && (bind != s.forbid || bind == 0) {
+                self.bind(name, s.serial + 1);
+            }
+        }
+        self.hoists.truncate(from);
+        Ok(())
+    }
+
+    /// After [`Names::close_program`]: the program declares `name`.
+    pub(super) fn is_declared(&self, name: NameId) -> bool {
+        let bind = self.records[name as usize].bind;
+        bind == self.scope.serial || bind == self.scope.serial + 1
     }
 
     /// The end of the program: its `var` names against its lexical ones.
@@ -516,4 +713,12 @@ fn hash(text: &[u8], head: u64) -> u64 {
     // Both halves of the product: the last bytes of a name decide the low bits too.
     let h = u128::from(head ^ tail.rotate_left(29) ^ text.len() as u64) * u128::from(K);
     h as u64 ^ (h >> 64) as u64
+}
+
+/// Test only: names of one place in a table of `size` slots, which is a power of 2.
+#[cfg(test)]
+pub(super) fn of_one_slot(size: u64, count: usize) -> Vec<String> {
+    let names = (0..).map(|i| format!("x{i}"));
+    let first = |n: &String| hash(n.as_bytes(), head_of(n.as_bytes())).is_multiple_of(size);
+    names.filter(first).take(count).collect()
 }

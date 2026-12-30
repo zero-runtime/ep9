@@ -1,0 +1,22 @@
+promisify-pipe: true
+promisify-fin: true
+sigs: pipeline|0|C pipeline|0|C finished|2|C |2|C
+cb-pipe: undefined A,B,C true
+arr-pipe: undefined x,y
+end-false: false
+mid-err: mid-boom destroyed: t:mid-boom,r:mid-boom,w:mid-boom
+premature: ERR_STREAM_PREMATURE_CLOSE r.destroyed: true
+ab-pre: AbortError ABORT_ERR already true true
+ab-mid: AbortError ABORT_ERR stop-now true true
+dead-dest: ERR_STREAM_UNABLE_TO_PIPE
+cb-empty TypeError ERR_INVALID_ARG_TYPE
+cb-1arg TypeError ERR_MISSING_ARGS
+cb-bad-cb TypeError ERR_INVALID_ARG_TYPE
+p-empty TypeError ERR_MISSING_ARGS
+p-1arg TypeError ERR_MISSING_ARGS
+p-bad-sig TypeError ERR_INVALID_ARG_TYPE
+last-err-listeners: 0
+fin-cleanup: 0 0
+fin-null-zero: ok
+fin-bad-cleanup-sync: TypeError ERR_INVALID_ARG_TYPE
+fin-bad-stream-rej: TypeError ERR_INVALID_ARG_TYPE

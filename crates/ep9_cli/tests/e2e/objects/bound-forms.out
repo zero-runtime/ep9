@@ -1,0 +1,32 @@
+bind {"value":3,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":2,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound two","writable":false,"enumerable":false,"configurable":true},{"value":2,"writable":false,"enumerable":false,"configurable":true} {"value":"bound bound one","writable":false,"enumerable":false,"configurable":true}
+bind {"value":3,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":2,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound two","writable":false,"enumerable":false,"configurable":true},{"value":2,"writable":false,"enumerable":false,"configurable":true} {"value":"bound bound one","writable":false,"enumerable":false,"configurable":true}
+bind {"value":3,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":2,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound two","writable":false,"enumerable":false,"configurable":true},{"value":2,"writable":false,"enumerable":false,"configurable":true} {"value":"bound bound one","writable":false,"enumerable":false,"configurable":true}
+another length {"value":9,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound two","writable":false,"enumerable":false,"configurable":true},{"value":8,"writable":false,"enumerable":false,"configurable":true} {"value":"bound one","writable":false,"enumerable":false,"configurable":true}
+another name {"value":9,"writable":false,"enumerable":false,"configurable":true} {"value":"bound uno","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound two","writable":false,"enumerable":false,"configurable":true},{"value":9,"writable":false,"enumerable":false,"configurable":true} {"value":"bound uno","writable":false,"enumerable":false,"configurable":true}
+a fraction {"value":2,"writable":false,"enumerable":false,"configurable":true} {"value":"bound uno","writable":false,"enumerable":false,"configurable":true}
+no number {"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound uno","writable":false,"enumerable":false,"configurable":true}
+infinite {"value":null,"writable":false,"enumerable":false,"configurable":true} {"value":"bound uno","writable":false,"enumerable":false,"configurable":true}
+negative {"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound uno","writable":false,"enumerable":false,"configurable":true}
+the name is no string {"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound ","writable":false,"enumerable":false,"configurable":true}
+a symbol {"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound ","writable":false,"enumerable":false,"configurable":true}
+a getter {"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound read1","writable":false,"enumerable":false,"configurable":true},{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound read2","writable":false,"enumerable":false,"configurable":true}
+none {"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound ","writable":false,"enumerable":false,"configurable":true}
+a prototype mine,mine,{"value":0,"writable":false,"enumerable":false,"configurable":true} {"value":"bound two","writable":false,"enumerable":false,"configurable":true}
+each {"done":true}
+each <1>{"done":true}
+each <1><undefined><3>{"done":true}
+each <1.5><x><null>{"done":true}
+each <4><5>{"done":true}
+each <1,2>{"done":true}
+each <a><b>{"done":true}
+each <7><8>{"done":true}
+it grows 123246
+wrong receivers TypeError,TypeError,TypeError,TypeError
+arguments {"value":1,"done":false},{"value":2,"done":false},{"done":true}
+forms 2|3|3|4|1|1||true|map|3|1|2|5|true|false|98|99|122|true|2|true|true
+forms 2|3|3|4|1|1||true|map|3|6|7|10|true|false|98|99|122|true|2|true|true
+forms 2|3|3|4|1|1||true|map|3|11|12|15|true|false|98|99|122|true|2|true|true
+the list 1,2,3,4,5,1,2,3,4,5,1,2,3,4,5
+frozen TypeError,TypeError,1
+the stack RangeError,true,1
+construct 2,TypeError

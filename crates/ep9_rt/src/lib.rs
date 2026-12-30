@@ -16,17 +16,22 @@
 //!     ├─ Loader: resolve, format, graph; the 3 module hooks of every turn; require (module/)
 //!     │        load.rs: the bytecode unit of a module file, if the binary has one; --load-stats
 //!     ├─ node:* modules and the process hooks, made at first use (node/)
+//!     ├─ flow.rs: a library function that waits for values of the program, as steps in Rust
+//!     ├─ port.rs: the queues of the message ports (node/worker_threads.rs); no ep9_vm value
 //!     ├─ net/: TCP on the reactor (listen, accept, read, write) and the HTTP/1.1 handler
 //!     │        (net/http.rs over the crate ep9_http); no ep9_vm type
-//!     └─ serve.rs: Ep9.serve, the request turn's dispatch and the answers (R40 W4-4)
+//!     ├─ serve.rs: Ep9.serve, the request turn's dispatch and the answers (R40 W4-4)
+//!     └─ inspect/: the debugger endpoint of --inspect: std threads, the protocol crate ep9_inspector
 //! ```
 #![forbid(unsafe_code)]
 
 pub mod cli;
 mod clone;
 mod error;
+mod flow;
 mod globals;
 mod hooks;
+mod inspect;
 mod keep;
 pub mod load;
 mod loop_;
@@ -34,6 +39,7 @@ mod module;
 mod net;
 mod node;
 mod options;
+mod port;
 mod runtime;
 mod serve;
 mod state;
@@ -41,6 +47,7 @@ mod turn;
 mod web;
 
 pub use error::RtError;
+pub use inspect::InspectOptions;
 pub use loop_::{LoopState, RunMode, Waker};
 pub use options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
-pub use runtime::{Runtime, run};
+pub use runtime::{Runtime, run, set_snapshot};

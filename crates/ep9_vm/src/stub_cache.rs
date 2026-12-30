@@ -52,8 +52,6 @@
 //!   this file) and writes none. A routine of T1 text is no GC point, so the flush rule holds for it.
 
 use core::cell::Cell;
-use core::mem::MaybeUninit;
-use std::rc::Rc;
 
 use ep9_heap::Heap;
 
@@ -92,17 +90,17 @@ struct Entry {
 }
 
 /// The isolate's stub cache (`Runtime::stub_cache`). The heap's weak source shares the table
-/// and the flags (all `Rc`).
+/// and the flags.
 pub(crate) struct StubCache {
     /// A fixed-size array, so the masked index needs no bounds check on the hit path.
-    entries: Rc<[Entry; ENTRIES]>,
+    entries: EntriesRef,
     /// The flag of `entries` (`Lean::base_used`: true if an entry was inserted since the last
     /// flush), and (car 3 MEGA-LEAN) the lean regions with their own flag. In this merge head
     /// every insert goes to the lean regions ([`LEAN`]), so `entries` stays empty and a probe
     /// of it misses; it never answers wrong (rule S-5 of the car 3 design). One pointer, as the
     /// flag `Rc` of the base was:
     /// `StubCache`, and so the `Runtime` field offsets that the handlers read, keep their size.
-    lean: Rc<Lean>,
+    lean: LeanRef,
 }
 
 impl StubCache {
@@ -110,22 +108,16 @@ impl StubCache {
     /// runs in every collection). Not a GC point.
     pub(crate) fn new(heap: &Heap) -> StubCache {
         // Zeroed memory is the empty table (every word of an empty entry is 0), so a new
-        // isolate writes no entry: the allocator gives zero pages, and a page is touched only
-        // when the first entry in it is used (M7-P1 NAMEDLOAD: 8192 entries).
-        let all: Rc<[MaybeUninit<Entry>]> = Rc::new_zeroed_slice(ENTRIES);
-        // SAFETY: an `Entry` is three `Cell<u64>`, and the all-zero bit pattern is a valid
-        // `Cell<u64>` (0), so each zeroed element is an initialized empty entry.
-        let all: Rc<[Entry]> = unsafe { all.assume_init() };
-        let Ok(entries): Result<Rc<[Entry; ENTRIES]>, _> = all.try_into() else {
-            unreachable!("ENTRIES entries")
-        };
-        let lean = Lean::new();
+        // isolate writes no entry: `ep9_mem::Pages` gives zero pages and keeps them warm across
+        // isolates in turn without growing glibc's brk arena (M7-P1 NAMEDLOAD: 8192 entries).
+        let entries = EntriesRef::new_zeroed();
+        let lean = Lean::empty();
         // One weak source empties both tables (each only if its flag is set; no arm test).
-        let (e, l) = (Rc::clone(&entries), Rc::clone(&lean));
+        let (e, l) = (entries.clone(), lean.clone());
         heap.add_weak_source(move |_| {
             #[cfg(feature = "ic-stats")]
             lean_stats::gc();
-            flush(&e[..], &l.base_used);
+            flush(&e, &l.base_used);
             l.flush();
         });
         StubCache { entries, lean }
@@ -151,11 +143,12 @@ impl StubCache {
 }
 
 /// Empties every entry if one was inserted since the last flush.
-fn flush(entries: &[Entry], used: &Cell<bool>) {
+fn flush(entries: &EntriesRef, used: &Cell<bool>) {
     if !used.replace(false) {
         return;
     }
-    for e in entries {
+    entries.block().ever_used.set(true);
+    for e in entries.iter() {
         e.key.set(0);
     }
 }
@@ -197,6 +190,7 @@ pub(crate) fn insert(rt: &Runtime, op: Op, id: u32, name: u64, handler: u64) {
     e.key.set(entry_key(op, id));
     e.name.set(name);
     e.handler.set(handler);
+    c.entries.block().ever_used.set(true);
     c.lean.base_used.set(true);
 }
 
@@ -318,15 +312,16 @@ struct Lean {
     base_used: Cell<bool>,
     /// The state of [`turn`].
     turn: Cell<u32>,
+    /// True if any entry of `primary` or `victim` was ever written (even if later flushed, since
+    /// `flush` clears only `key` and leaves `name` and `handler` non-zero).
+    ever_used: Cell<bool>,
 }
 
 impl Lean {
     /// The empty tables: zeroed memory (every word of an empty entry and the flag are 0).
-    fn new() -> Rc<Lean> {
-        let all: Rc<MaybeUninit<Lean>> = Rc::new_zeroed();
-        // SAFETY: a `Lean` is `Cell<u64>` words, 2 `Cell<bool>` and a `Cell<u32>`; the all-zero bit
-        // pattern is a valid value of each (0, false), so the zeroed memory is an initialized `Lean`.
-        unsafe { all.assume_init() }
+    fn empty() -> LeanRef {
+        // The memory comes from `ep9_mem::Pages` zeroed, so no page is written here.
+        LeanRef::new_zeroed()
     }
 
     /// Empties every entry of both regions (primary and victim) if one was inserted since the
@@ -335,6 +330,7 @@ impl Lean {
         if !self.used.replace(false) {
             return;
         }
+        self.ever_used.set(true);
         for e in self
             .primary
             .iter()
@@ -408,6 +404,7 @@ impl Lean {
         }
         p.set(key, name, handler);
         self.used.set(true);
+        self.ever_used.set(true);
     }
 
     /// The handler of (`op`, `id`, `name`) without a swap (tests: [`peek`]).
@@ -582,12 +579,12 @@ pub(crate) fn victim_index_of(id: u32, name: u64) -> usize {
 /// Tests: a lean table of its own (no isolate, no flush source), for the unit tests of the
 /// lean form: (insert, find, get, flush, len).
 #[cfg(test)]
-pub(crate) struct LeanForTest(Rc<Lean>);
+pub(crate) struct LeanForTest(LeanRef);
 
 #[cfg(test)]
 impl LeanForTest {
     pub(crate) fn new() -> LeanForTest {
-        LeanForTest(Lean::new())
+        LeanForTest(Lean::empty())
     }
     pub(crate) fn insert(&self, op: Op, id: u32, name: u64, handler: u64) {
         self.0.insert(op, id, name, handler);
@@ -803,6 +800,7 @@ pub(crate) fn insert_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64, ha
     }
     p.set(key, name, handler);
     t.used.set(true);
+    t.ever_used.set(true);
 }
 
 /// Tests: the handler of (`op`, ShapeId `id`, the private symbol `name`) in the primary or the
@@ -822,7 +820,7 @@ pub(crate) fn peek_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> O
 #[cfg(test)]
 pub(crate) fn flush_for_test(rt: &Runtime) {
     let c = &rt.stub_cache;
-    flush(&c.entries[..], &c.lean.base_used);
+    flush(&c.entries, &c.lean.base_used);
     c.lean.flush();
 }
 
@@ -935,4 +933,315 @@ pub(crate) fn takes_chain_name(rt: &Runtime) -> bool {
 thread_local! {
     /// Tests: the answer of each [`turn`] on this thread, if there is one.
     pub(crate) static TURNS: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+// ---- the memory of the stub tables --------------------------------------------------------------
+// At the file end: no line above moves.
+//
+// Both `StubCache::entries` (192 KiB) and `StubCache::lean` (192 KiB, 128-byte aligned) come from
+// `ep9_mem::Pages`: zeroed on first touch, recycled cleanly across isolates in turn without growing
+// glibc's brk heap past its trim threshold.
+
+use core::ptr::NonNull;
+use std::alloc::{Layout, handle_alloc_error};
+
+/// A block of [`EntriesRef`]: refcount header then the 8,192-entry table.
+#[repr(C)]
+struct EntriesBlock {
+    owners: Cell<usize>,
+    ever_used: Cell<bool>,
+    start: Cell<*mut u8>,
+    entries: [Entry; ENTRIES],
+}
+
+/// A shared reference to the 8,192-entry stub table, as an `Rc<[Entry; ENTRIES]>`: 1 pointer, 1 thread.
+struct EntriesRef(NonNull<EntriesBlock>);
+
+impl EntriesRef {
+    const ALIGN: usize = if align_of::<ep9_mem::Pages>() > align_of::<EntriesBlock>() {
+        align_of::<ep9_mem::Pages>()
+    } else {
+        align_of::<EntriesBlock>()
+    };
+    const HEAD: usize = size_of::<ep9_mem::Pages>().next_multiple_of(align_of::<EntriesBlock>());
+    const TOTAL: usize = Self::HEAD + size_of::<EntriesBlock>();
+
+    fn new_zeroed() -> EntriesRef {
+        let Some(pages) = ep9_mem::Pages::new(Self::TOTAL, Self::ALIGN, 0) else {
+            handle_alloc_error(Layout::from_size_align(Self::TOTAL, Self::ALIGN).expect("layout"));
+        };
+        let start = pages.as_ptr().as_ptr();
+        // SAFETY: `start` is aligned to `ALIGN >= align_of::<Pages>()` and has `TOTAL` zeroed bytes;
+        // `HEAD` is a multiple of `align_of::<EntriesBlock>()`, and an all-zero `EntriesBlock` is valid.
+        unsafe {
+            start.cast::<ep9_mem::Pages>().write(pages);
+            let block = start.add(Self::HEAD).cast::<EntriesBlock>();
+            let head = &*block;
+            head.owners.set(1);
+            head.start.set(start);
+            EntriesRef(NonNull::from(head))
+        }
+    }
+
+    #[inline(always)]
+    fn block(&self) -> &EntriesBlock {
+        // SAFETY: the block lives as long as an owner does, and mutates only through `Cell`s.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Clone for EntriesRef {
+    fn clone(&self) -> EntriesRef {
+        let owners = &self.block().owners;
+        owners.set(owners.get() + 1);
+        EntriesRef(self.0)
+    }
+}
+
+impl Drop for EntriesRef {
+    fn drop(&mut self) {
+        let block_ptr = self.0.as_ptr();
+        // SAFETY: `self` is a live owner until `left == 0`.
+        unsafe {
+            let left = (*block_ptr).owners.get() - 1;
+            (*block_ptr).owners.set(left);
+            if left == 0 {
+                let ever_used = (*block_ptr).ever_used.get();
+                let start = (*block_ptr).start.get();
+                let pages = start.cast::<ep9_mem::Pages>().read();
+                if ever_used {
+                    let len = pages.len();
+                    pages.clear_and_recycle(len);
+                } else {
+                    let head_end = Self::HEAD + core::mem::offset_of!(EntriesBlock, entries);
+                    pages.clear_and_recycle(head_end);
+                }
+            }
+        }
+    }
+}
+
+impl core::ops::Deref for EntriesRef {
+    type Target = [Entry; ENTRIES];
+
+    #[inline(always)]
+    fn deref(&self) -> &[Entry; ENTRIES] {
+        &self.block().entries
+    }
+}
+
+/// A block of [`LeanRef`]: the head of an `Rc`, then the tables.
+#[repr(C)]
+struct LeanBlock {
+    /// The number of [`LeanRef`]s to the block; it is freed with the last one.
+    owners: Cell<usize>,
+    /// Start of the [`ep9_mem::Pages`] allocation (holds `Pages` at offset 0).
+    start: Cell<*mut u8>,
+    lean: Lean,
+}
+
+/// A shared reference to the lean tables, as an `Rc<Lean>`: one pointer, one thread.
+struct LeanRef(NonNull<LeanBlock>);
+
+impl LeanRef {
+    /// The boundary of the tables.
+    const LINE: usize = 128;
+
+    const ALIGN: usize = if align_of::<ep9_mem::Pages>() > align_of::<LeanBlock>() {
+        align_of::<ep9_mem::Pages>()
+    } else {
+        align_of::<LeanBlock>()
+    };
+    const HEAD_MIN: usize = size_of::<ep9_mem::Pages>().next_multiple_of(align_of::<LeanBlock>());
+    const TOTAL: usize = Self::HEAD_MIN + Self::LINE + size_of::<LeanBlock>();
+
+    /// Zeroed tables with one owner.
+    fn new_zeroed() -> LeanRef {
+        let Some(pages) = ep9_mem::Pages::new(Self::TOTAL, Self::ALIGN, 0) else {
+            handle_alloc_error(Layout::from_size_align(Self::TOTAL, Self::ALIGN).expect("layout"));
+        };
+        let start = pages.as_ptr().as_ptr();
+        let lean_min = start.addr() + Self::HEAD_MIN + core::mem::offset_of!(LeanBlock, lean);
+        let pad = lean_min.wrapping_neg() % Self::LINE;
+        let skip = Self::HEAD_MIN + pad;
+        // SAFETY: `start` holds `Pages` at offset 0, `skip >= HEAD_MIN` leaves room for `Pages`
+        // and places `lean` at a multiple of `LINE` (`skip + size_of::<LeanBlock>() <= TOTAL`).
+        // All-zero bytes are a valid `LeanBlock`.
+        unsafe {
+            start.cast::<ep9_mem::Pages>().write(pages);
+            let block = start.add(skip).cast::<LeanBlock>();
+            let head = &*block;
+            head.owners.set(1);
+            head.start.set(start);
+            LeanRef(NonNull::from(head))
+        }
+    }
+
+    #[inline(always)]
+    fn block(&self) -> &LeanBlock {
+        // SAFETY: the block lives as long as an owner does, and it is only changed through `Cell`s.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Clone for LeanRef {
+    fn clone(&self) -> LeanRef {
+        let owners = &self.block().owners;
+        owners.set(owners.get() + 1);
+        LeanRef(self.0)
+    }
+}
+
+impl Drop for LeanRef {
+    fn drop(&mut self) {
+        let block_ptr = self.0.as_ptr();
+        // SAFETY: `self` is a live owner until `left == 0`.
+        unsafe {
+            let left = (*block_ptr).owners.get() - 1;
+            (*block_ptr).owners.set(left);
+            if left == 0 {
+                let lean_ptr = core::ptr::addr_of!((*block_ptr).lean);
+                let dirty_table = (*lean_ptr).used.get() || (*lean_ptr).ever_used.get();
+                let dirty_tail = (*lean_ptr).base_used.get() || (*lean_ptr).turn.get() != 0;
+                let start = (*block_ptr).start.get();
+                let skip = block_ptr.addr() - start.addr();
+                let tail_off = skip
+                    + core::mem::offset_of!(LeanBlock, lean)
+                    + core::mem::offset_of!(Lean, used);
+                let tail_len = size_of::<Lean>() - core::mem::offset_of!(Lean, used);
+                let pages = start.cast::<ep9_mem::Pages>().read();
+                if dirty_table {
+                    let len = pages.len();
+                    pages.clear_and_recycle(len);
+                } else {
+                    let head_end = skip + core::mem::offset_of!(LeanBlock, lean);
+                    if !dirty_tail {
+                        pages.clear_and_recycle(head_end);
+                    } else {
+                        let base = pages.as_ptr().as_ptr();
+                        base.write_bytes(0, head_end);
+                        base.add(tail_off).write_bytes(0, tail_len);
+                        let page = ep9_platform::page_size();
+                        let touched = (head_end.next_multiple_of(page) + page).min(pages.len());
+                        pages.recycle_clean(touched);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl core::ops::Deref for LeanRef {
+    type Target = Lean;
+
+    #[inline(always)]
+    fn deref(&self) -> &Lean {
+        &self.block().lean
+    }
+}
+
+const _: () = {
+    assert!(size_of::<EntriesRef>() == size_of::<usize>());
+    assert!(size_of::<LeanRef>() == size_of::<usize>());
+    // The tables stand where an `Rc` had them: the handlers read them at this offset.
+    assert!(core::mem::offset_of!(LeanBlock, lean) == 32);
+    assert!(LeanRef::LINE.is_multiple_of(align_of::<LeanBlock>()));
+    // Tail-only drop clearing assumes `used..end` lies strictly after `victim` inside one
+    // `LINE`-aligned chunk (never straddling an OS page boundary).
+    assert!(
+        core::mem::offset_of!(Lean, used)
+            >= core::mem::offset_of!(Lean, victim) + size_of::<[[LeanEntry; VICTIM_ENTRIES]; 2]>()
+    );
+    assert!(core::mem::offset_of!(Lean, used).is_multiple_of(LeanRef::LINE));
+    assert!(size_of::<Lean>() - core::mem::offset_of!(Lean, used) <= LeanRef::LINE);
+    assert!(!core::mem::needs_drop::<EntriesBlock>());
+    assert!(!core::mem::needs_drop::<LeanBlock>());
+};
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    /// New tables are empty and stand at their boundary; each owner sees the same ones, and they
+    /// live until the last owner goes.
+    #[test]
+    fn the_lean_tables_live_as_long_as_an_owner() {
+        let made: Vec<LeanRef> = (0..8).map(|_| Lean::empty()).collect();
+        for t in &made {
+            let at = core::ptr::from_ref::<Lean>(t).addr();
+            assert_eq!(at % LeanRef::LINE, 0);
+            assert_eq!(t.len(), 0);
+            assert!(!t.used.get() && !t.base_used.get() && t.turn.get() == 0);
+            let last = &t.victim[1][VICTIM_ENTRIES - 1];
+            assert_eq!((last.name.get(), last.handler.get()), (0, 0));
+            assert_eq!(t.block().owners.get(), 1);
+        }
+        let a = Lean::empty();
+        let b = a.clone();
+        assert_eq!(a.block().owners.get(), 2);
+        // An entry by its place, not by `insert`: the index of a name is `asm!`, and Miri runs this.
+        a.primary[0][3].set(8, 64, 7);
+        a.used.set(true);
+        assert!(core::ptr::eq::<Lean>(&*a, &*b));
+        drop(a);
+        assert_eq!(b.block().owners.get(), 1);
+        let e = &b.primary[0][3];
+        assert!(e.holds(8, 64) && e.handler.get() == 7 && b.len() == 1);
+        b.flush();
+        assert_eq!(b.len(), 0);
+    }
+
+    /// Recycling `EntriesRef` and `LeanRef` after writes, flushes, or tail-only updates leaves
+    /// every field of the next table all-zero (including `name`, `handler`, `turn`, and flags).
+    #[test]
+    fn recycled_stub_tables_are_all_zero() {
+        // 1. EntriesRef: dirty entries + flush (`key` cleared, `name`/`handler` non-zero) -> drop.
+        for _ in 0..3 {
+            let e = EntriesRef::new_zeroed();
+            for item in e.iter() {
+                assert_eq!(
+                    (item.key.get(), item.name.get(), item.handler.get()),
+                    (0, 0, 0)
+                );
+            }
+            assert!(!e.block().ever_used.get());
+            let used = Cell::new(true);
+            e[0].key.set(1);
+            e[0].name.set(0xAAAA);
+            e[0].handler.set(0xBBBB);
+            e[ENTRIES - 1].key.set(2);
+            e[ENTRIES - 1].name.set(0xCCCC);
+            e[ENTRIES - 1].handler.set(0xDDDD);
+            flush(&e, &used);
+            assert!(!used.get());
+            assert!(e.block().ever_used.get());
+        }
+
+        // 2. LeanRef: dirty primary + victim + flush + tail fields -> drop.
+        for _ in 0..3 {
+            let l = Lean::empty();
+            for item in l.primary.iter().flatten().chain(l.victim.iter().flatten()) {
+                assert_eq!(
+                    (item.key.get(), item.name.get(), item.handler.get()),
+                    (0, 0, 0)
+                );
+            }
+            assert!(!l.used.get() && !l.base_used.get() && !l.ever_used.get() && l.turn.get() == 0);
+            l.primary[0][0].set(1, 0x1111, 0x2222);
+            l.victim[1][VICTIM_ENTRIES - 1].set(2, 0x3333, 0x4444);
+            l.used.set(true);
+            l.base_used.set(true);
+            l.turn.set(0x1234_5678);
+            l.flush();
+            assert!(!l.used.get() && l.ever_used.get());
+        }
+
+        // 3. LeanRef: tail-only dirty (`turn != 0`, `base_used == true`, tables untouched) -> drop.
+        for _ in 0..3 {
+            let l = Lean::empty();
+            assert!(!l.used.get() && !l.base_used.get() && !l.ever_used.get() && l.turn.get() == 0);
+            l.base_used.set(true);
+            l.turn.set(99);
+        }
+    }
 }

@@ -1,0 +1,25 @@
+another name                       at Object.own [as a]
+two names                          at Object.own
+not a property                     at Object.own
+a key that is no name              at Object.own
+a getter                           at get a
+a function that a host calls       text
+its first line                     Object.own
+Object.defineProperty              at Object.own
+a dictionary                       at Object.own [as m]
+an element                         at Object.own
+an element and a name              at Object.own [as a]
+an element and a name, no text     at Object.own [as a]
+the same name twice, no text       at Object.own [as a]
+two names in a chain, no text      at Object.own
+up the chain                       at Object.own [as a]
+a constructor                      at new A
+a getter of a class                at get g
+a static method                    at A.s
+global                             same,same,,true
+global, another name               named,other,,true
+global, strict                     strict,,,true
+global, two names                  twice,,,true
+global, declared                   declared,declared,,true
+global, receivers                  same,same,,true same,,Object,false same,same,Object,false same,same,,true
+no global                          local,,,true

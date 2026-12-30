@@ -31,8 +31,8 @@
 //!
 //! Rules:
 //! - The language of the path: the join parses a `.js`, `.mjs` or `.cjs` path with the JS goals
-//!   of the front end and a `.ts` path as TS (the crate-private `Lang` of `SourceOpts`; no
-//!   public entry parses TS, so no codegen sees TS, S9). The two languages can
+//!   of the front end and a `.ts` path as TS (the crate-private `Lang` of `SourceOpts`: the AST
+//!   of the parser, not the lowered one of `compile_typescript`). The two languages can
 //!   parse one text as other nodes on the same spans: in TS `f<number>(1) + 2` is an addition of
 //!   a call, in JS the comparison `(f < number) > ((1) + 2)`, with the same root span and kind.
 //!   So the path picks the language, and any other path (`.tsx`, `.jsx`, a `.d.ts` file, which
@@ -313,7 +313,7 @@ fn path_goal(path: &str) -> Option<Goal> {
 /// The TS kinds whose subtree the R13 joiner counted as a type (`is_type_kind` of
 /// `docs/research/artifacts/tsrs-type-oracle/joiner/src/main.rs`), besides every `TS*Type`
 /// kind: no node in such a subtree is a value key. The list is the R13 list as written:
-/// `TSTupleElement` is no `AstType` of oxc 0.163, so that name matches no node.
+/// `TSTupleElement` is no `AstType` of oxc 0.165, so that name matches no node.
 const TYPE_KINDS: [&str; 23] = [
     "TSTypeAnnotation",
     "TSTypeReference",
@@ -755,7 +755,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use ep9_hints::{Expect, FileEntry, Header, Repr};
-    use oxc_allocator::Allocator;
     use oxc_parser::Parser;
     use oxc_span::SourceType;
 
@@ -816,7 +815,7 @@ mod tests {
 
     /// The node keys of a TS parse on the test thread (no layer-1 limit: the default parser).
     fn ts_nodes(src: &str) -> Vec<Key> {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(src.len());
         let parsed = Parser::new(&allocator, src, SourceType::ts()).parse();
         assert!(!parsed.diagnostics.has_errors(), "{src}");
         let mut nodes = walk(&parsed.program).expect("no limit here").nodes;
@@ -1405,7 +1404,7 @@ mod tests {
 
     /// The key forms (the DEPS-BUMP-3 PropertyKey list: "a", 1, 1.5, 1e21, 0x10, 1_000, .5,
     /// 1n, 0x1n) in an object literal, a getter, a class field, a class method and an object
-    /// pattern, at oxc 0.163.0 (the same list as at 0.158.0, where these keys were literal
+    /// pattern, at oxc 0.165.1 (the same list as at 0.158.0, where these keys were literal
     /// expressions; since 0.160.0 they are the static key variants): a string or number key is a
     /// literal node; a BigInt key and a name key give no `NodeKind` key, only an `ANY_NODE` key
     /// (a record there is a kind mismatch, S3); a computed key gives its expression's nodes. An
@@ -1495,7 +1494,7 @@ mod tests {
     fn the_walk_stops_at_the_stack_limit() {
         let src = format!("{}0{}", "[".repeat(3_000), "]".repeat(3_000));
         let (stopped, full) = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
             assert!(!parsed.diagnostics.has_errors());
             let stopped = {
@@ -1665,7 +1664,7 @@ mod tests {
             };
             let (a, b) = tj_linear(|n| {
                 let src = (form.build)(n);
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 let program =
                     crate::l1::with_limit(2 << 20, || crate::parse(&allocator, &src, opts))
                         .expect("small instances parse");

@@ -1,7 +1,7 @@
 // What a front hands on: a new key on a dictionary-mode object, string keys of an Array, and a
 // trap that the handler inherits.
 function warm(f, a, b, c) { var r; for (var i = 0; i < N; i++) r = T(() => f(a, b, c)); return r; }
-function slow(o) { o.p0 = 0; o.p1 = 1; delete o.p0; return o; }
+function slow(o) { for (var i = 0; i < 40; i++) o['p' + i] = i; for (i = 0; i < 40; i++) delete o['p' + i]; o.p1 = 1; return o; }
 var log = [];
 function flush() { var s = log.join(); log = []; return s; }
 // A new key: the site is warm and `n` is gone again before each store.

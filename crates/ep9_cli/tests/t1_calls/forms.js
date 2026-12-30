@@ -31,6 +31,7 @@ var callees = {
   bound: sloppy.bind(o), bound1: strict.bind('T', 'b1'), bound3: sloppy.bind(null, 1, 2, 3), bound9: many.bind(o, 1, 2, 3, 4, 5, 6, 7, 8, 9),
   boundnumber: sloppy.bind(5, 1), boundbound: strict.bind(o, 1).bind(null, 2), boundclass: C.bind(null, 'k'), boundhost: Math.max.bind(null, 2),
   boundcall: Function.prototype.call.bind(strict, 'C'), boundapply: Function.prototype.apply.bind(strict, 'A', [7, 8]),
+  uncurriedown: Function.prototype.call.bind(Object.prototype.hasOwnProperty), uncurriedjoin: Function.prototype.call.bind(Array.prototype.join, list),
   boundarrow: ((a, b) => show(a) + show(b)).bind(o, 'x'), boundgenerator: (function* (a, b) { yield show(this) + show(b); }).bind(o, 1),
   proxy: new Proxy(strict, {}), trap: new Proxy(strict, { apply: (t, s, l) => 'trap' + show(s) + l.length }), boundproxy: new Proxy(sloppy, {}).bind(o, 'p'),
   max: Math.max, code: String.prototype.charCodeAt, slice: Array.prototype.slice, call: Function.prototype.call, apply: Function.prototype.apply,

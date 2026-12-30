@@ -10,9 +10,9 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use ep9_bytecode::{Opcode, OpcodeFlags, VerifiedUnit};
+use ep9_bytecode::{CollectKept, Opcode, OpcodeFlags, VerifiedUnit, kvec_from};
 
-use super::{CodegenError, Determinism, check_determinism};
+use super::{CodegenError, CompileOptions, Determinism, check_determinism};
 use crate::{SourceOpts, Strictness, compile, compile_module, compile_script};
 
 #[derive(Clone, Copy)]
@@ -2949,8 +2949,8 @@ pub(crate) fn star_dst_expand(f: &ep9_bytecode::Function) -> (ep9_bytecode::Func
             let c = i.operand(k) as usize;
             if let Some(Constant::JumpTable(t)) = f.constants.get(c) {
                 let base = new_off(i.offset);
-                let entries: Vec<u32> = t.iter().map(|e| new_off(i.offset + e) - base).collect();
-                g.constants[c] = Constant::JumpTable(entries.into());
+                let entries = t.iter().map(|e| new_off(i.offset + e) - base);
+                g.constants[c] = Constant::JumpTable(entries.collect_kept().into());
             }
         }
     }
@@ -2960,7 +2960,7 @@ pub(crate) fn star_dst_expand(f: &ep9_bytecode::Function) -> (ep9_bytecode::Func
     for p in &mut g.positions {
         p.bytecode_offset = new_off(p.bytecode_offset);
     }
-    g.bytecode = code;
+    g.bytecode = kvec_from(&code);
     (g, map)
 }
 
@@ -4319,4 +4319,53 @@ fn eval_declarations_of_many_names() {
         eval_declarations(&format!("{blocks}{vars}"), &ctx),
         [down, names("annex", ""), names("store", "")].concat()
     );
+}
+
+/// The unit of a script or a module has the text object of the front end, not a second copy.
+#[test]
+fn a_unit_shares_the_text_of_its_front_end() {
+    for mode in [Sloppy, Module] {
+        for embed_source in [true, false] {
+            let made = crate::with_front_end("let a = 1;", mode.opts(), move |fe| {
+                let analysis = crate::scope::analyze(fe)?;
+                let options = CompileOptions {
+                    embed_source,
+                    ..CompileOptions::default()
+                };
+                let unit = super::generate(fe, &analysis, options);
+                Ok((fe.source.clone(), unit))
+            });
+            let (text, unit) = made.expect("valid");
+            let unit = unit.expect("a unit");
+            let shared = unit.source.as_ref().map(|s| s.is_same(&text));
+            assert_eq!(shared, embed_source.then_some(true));
+        }
+    }
+}
+
+/// `import defer * as x` and `import source x`: `compile` refuses them, [`crate::compile_with_phases`] reads
+/// them as plain imports.
+#[test]
+fn import_phases_name_the_feature() {
+    for (src, feature) in [
+        ("import defer * as x from 'y';", "import defer"),
+        ("export let a;\nimport source x from 'y';", "import source"),
+    ] {
+        match compile_module(src) {
+            Err(CodegenError::Unsupported(u)) => assert_eq!(u.feature, feature, "{src}"),
+            other => panic!("{src}: {other:?}"),
+        }
+        let options = CompileOptions::default();
+        let plain = crate::compile_with_phases(src, SourceOpts::module(), options);
+        assert!(plain.is_ok(), "{src}");
+    }
+    // Plain names.
+    for src in [
+        "import defer from 'y';",
+        "import source from 'y';",
+        "import defer, * as x from 'y';",
+        "import { defer, source } from 'y';",
+    ] {
+        compile_module(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    }
 }

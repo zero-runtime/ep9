@@ -1,0 +1,59 @@
+60 KB 61441 true
+60 KB, one string 61440 true
+63 KB 64513 true
+63 KB, one string 64512 true
+64 KB 65537 true
+64 KB, one string 65536 true
+65 KB 66561 true
+65 KB, one string 66560 true
+66 KB 67585 true
+66 KB, one string 67584 true
+200 KB 204801 true
+200 KB, one string 204800 true
+500 KB 512001 true
+500 KB, one string 512000 true
+511 KB 523265 true
+511 KB, one string 523264 true
+512 KB 524289 true
+512 KB, one string 524288 true
+513 KB 525313 true
+513 KB, one string 525312 true
+700 KB 716801 true
+700 KB, one string 716800 true
+64 KB 65537 true
+64 KB, one string 65536 true
+3 KB 3073 true
+3 KB, one string 3072 true
+600 KB 614401 true
+600 KB, one string 614400 true
+600 KB 614401 true
+600 KB, one string 614400 true
+5 KB 5121 true
+5 KB, one string 5120 true
+5 KB 5121 true
+5 KB, one string 5120 true
+70 KB 71681 true
+70 KB, one string 71680 true
+two bytes after 0 KB 6 true
+two bytes after 0 KB 6 true
+two bytes after 1 KB 2054 true
+two bytes after 1 KB 1030 true
+two bytes after 30 KB 61446 true
+two bytes after 30 KB 30726 true
+two bytes after 62 KB 126982 true
+two bytes after 62 KB 63494 true
+two bytes after 64 KB 131078 true
+two bytes after 64 KB 65542 true
+two bytes after 65 KB 133126 true
+two bytes after 65 KB 66566 true
+two bytes after 129 KB 264198 true
+two bytes after 129 KB 132102 true
+two bytes after 400 KB 819206 true
+two bytes after 400 KB 409606 true
+inside 307208 true
+error inside 153611 true
+no text
+after the errors 153601 true
+replace 400000 true
+replace, two bytes 380000 true
+replace, function 400000 true

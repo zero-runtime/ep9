@@ -1,0 +1,142 @@
+Symbol(kEvents),Symbol(events.maxEventTargetListeners),Symbol(events.maxEventTargetListenersWarned),Symbol(kHandlers) length,name,prototype,Symbol(nodejs.event_target) constructor,addEventListener,removeEventListener,dispatchEvent,Symbol(kNewListener),Symbol(kRemoveListener),Symbol(kRemoveWeakListenerHelper),Symbol(nodejs.internal.kHybridDispatch),Symbol(kCreateEvent),Symbol(nodejs.util.inspect.custom),Symbol(Symbol.toStringTag)
+undefined,10,false,undefined
+add options.once options.capture options.passive options.signal options.Symbol(kWeak) options.Symbol(kResistStopPropagation) options.Symbol(kIsNodeStyleListener)
+remove options.capture
+options object 1
+options undefined 1
+options boolean 2
+options boolean 2
+options object 2
+options object 2
+options function 2
+options object 2
+bad options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+bad options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+bad options throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type symbol (Symbol(s))
+1
+0
+object listener handleEvent type
+1
+symbol type throws TypeError ERR_INVALID_ARG_TYPE Value is a Symbol and cannot be converted to a string.
+symbol type throws TypeError ERR_INVALID_ARG_TYPE Value is a Symbol and cannot be converted to a string.
+listener throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be an instance of EventListener. Received type number (1)
+listener throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be an instance of EventListener. Received type string ('x')
+listener throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be an instance of EventListener. Received type boolean (true)
+listener undefined
+listener throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be an instance of EventListener. Received type symbol (Symbol(l))
+remove undefined
+remove undefined
+remove throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be an instance of EventListener. Received type number (1)
+one argument throws TypeError ERR_MISSING_ARGS The "type" and "listener" arguments must be specified
+one argument throws TypeError ERR_MISSING_ARGS The "type" and "listener" arguments must be specified
+no argument throws TypeError ERR_MISSING_ARGS The "event" argument must be specified
+receiver throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+  
+dispatch throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+  
+receiver throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+  
+dispatch throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+  
+receiver throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+  
+dispatch throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+  
+receiver throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+  
+dispatch throws TypeError ERR_INVALID_THIS Value of "this" must be of type EventTarget
+  
+receiver throws TypeError undefined this[kNewListener] is not a function
+  
+dispatch throws TypeError undefined this[kHybridDispatch] is not a function
+  
+receiver undefined
+  
+dispatch true
+  
+receiver undefined
+  target.constructor target.Symbol(kEvents) target.Symbol(kEvents)= target.Symbol(kEvents) target.Symbol(kNewListener) target.Symbol(events.maxEventTargetListeners) target.Symbol(events.maxEventTargetListeners)
+dispatch true
+  target.constructor target.Symbol(nodejs.internal.kHybridDispatch) target.Symbol(kEvents)
+no new throws TypeError undefined Class constructor EventTarget cannot be invoked without 'new'
+event throws TypeError ERR_INVALID_ARG_TYPE The "event" argument must be an instance of Event. Received undefined
+event throws TypeError ERR_INVALID_ARG_TYPE The "event" argument must be an instance of Event. Received null
+event throws TypeError ERR_INVALID_ARG_TYPE The "event" argument must be an instance of Event. Received type number (1)
+event throws TypeError ERR_INVALID_ARG_TYPE The "event" argument must be an instance of Event. Received type string ('x')
+event throws TypeError ERR_INVALID_ARG_TYPE The "event" argument must be an instance of Event. Received an instance of Object
+event throws TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+its own prototype throws RangeError undefined Maximum call stack size exceeded
+true
+sub type listener Sub defaultPrevented
+true
+proxy proto of event event.Symbol(kIsBeingDispatched) event.type event.Symbol(kTarget)= event.Symbol(kIsBeingDispatched)= event.Symbol(kStop) event.Symbol(kStop) event.eventPhase this true 2 event.Symbol(kIsBeingDispatched)= event.Symbol(kInPassiveListener) event.Symbol(kIsBeingDispatched)= event.defaultPrevented
+not an event throws TypeError ERR_INVALID_ARG_TYPE The "event" argument must be an instance of Event. Received an instance of Event
+like an event true
+hasInstance hasInstance hasInstance
+true
+again true
+false
+first 1 2 3 5 false 6 false late 3 5 false 6 true late
+true
+second 3 5 false 6 false late
+true 4
+stopped a
+the same event 0
+in itself throws Error ERR_EVENT_RECURSION The event "again" is already being dispatched
+Symbol(kCreateEvent),Symbol(kNewListener),Symbol(kRemoveListener),Symbol(nodejs.internal.kHybridDispatch),Symbol(kRemoveWeakListenerHelper)
+hooks a added 7 1,x,f,true,false,false,undefined added 7 2,x,[object Object],false,true,true,undefined dispatch 3 x removed 4 1,x,f,false
+5 null
+true undefined
+direct listener CustomEvent
+1 false
+3 false undefined
+size,next,resistStopPropagation next,previous,listener,flags,callback Listener true true
+false,false,false,false,false,false,false
+constructor,once,capture,passive,isNodeStyleListener,weak,resistStopPropagation,removed,same,remove true false
+undefined 1
+accessor events undefined events 0 held
+map,Symbol(events.maxEventTargetListeners),Symbol(events.maxEventTargetListenersWarned),Symbol(kHandlers)
+true true
+false
+names outer outer 2 true
+false
+names outer outer 2 true
+false
+names outer outer 2 true
+false
+names outer outer 2 true
+true
+names inner inner 2 true
+no list undefined
+a list throws TypeError undefined Cannot read properties of undefined (reading 'capture')
+another listener undefined
+weak listener.capture
+target null null 2:2,1:1,1:1,1:1,0:0,0:0
+signal null null 2:2,1:1,1:1,1:1,0:0,0:0
+followed null null 2:2,1:1,1:1,1:1,0:0,0:0
+target none null 2:2,1:1,1:1,1:1,0:0,0:0
+signal none null 2:2,1:1,1:1,1:1,0:0,0:0
+followed none null 2:2,1:1,1:1,1:1,0:0,0:0
+target null none 1:1,0:0,0:0,0:0,0:0,0:0
+signal null none 1:1,0:0,0:0,0:0,0:0,0:0
+followed null none 1:1,0:0,0:0,0:0,0:0,0:0
+target {} null 2:2,1:1,1:1,1:1,0:0,0:0
+signal {} null 2:2,1:1,1:1,1:1,0:0,0:0
+followed {} null 2:2,1:1,1:1,1:1,0:0,0:0
+target null false 1:1,0:0,0:0,0:0,0:0,0:0
+signal null false 1:1,0:0,0:0,0:0,0:0,0:0
+followed null false 1:1,0:0,0:0,0:0,0:0,0:0
+target true null 2:2,1:1,1:1,1:1,1:1,1:1
+signal true null 2:2,1:1,1:1,1:1,1:1,1:1
+followed true null 2:2,1:1,1:1,1:1,1:1,1:1
+target null true 2:2,1:1,1:1,1:1,1:1,1:1
+signal null true 2:2,1:1,1:1,1:1,1:1,1:1
+followed null true 2:2,1:1,1:1,1:1,1:1,1:1
+null added 7 1,x,f,undefined,undefined,undefined,undefined added 7 2,x,f,undefined,undefined,undefined,undefined removed 4 1,x,f,false
+false 0 false,false,true,false,false false
+MaxListenersExceededWarning "Possible EventTarget memory leak detected. 2 \ud800 listeners added to EventTarget. MaxListeners is 1. Use events.setMaxListeners() to increase limit" "\ud800" 2 name,target,type,count
+MaxListenersExceededWarning "Possible EventTarget memory leak detected. 2 x\udc00y listeners added to EventTarget. MaxListeners is 1. Use events.setMaxListeners() to increase limit" "x\udc00y" 2 name,target,type,count
+MaxListenersExceededWarning "Possible EventTarget memory leak detected. 2 😀 listeners added to EventTarget. MaxListeners is 1. Use events.setMaxListeners() to increase limit" "😀" 2 name,target,type,count
+MaxListenersExceededWarning "Possible EventTarget memory leak detected. 2 é listeners added to EventTarget. MaxListeners is 1. Use events.setMaxListeners() to increase limit" "é" 2 name,target,type,count
+MaxListenersExceededWarning "Possible EventTarget memory leak detected. 2  listeners added to EventTarget. MaxListeners is 1. Use events.setMaxListeners() to increase limit" "" 2 name,target,type,count
+AddEventListenerArgumentTypeWarning "addEventListener called with null which has no effect." "\ud800" undefined name,target,type

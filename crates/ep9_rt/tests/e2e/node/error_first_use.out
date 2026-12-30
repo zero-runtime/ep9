@@ -1,0 +1,5 @@
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1) ERR_INVALID_ARG_TYPE stack,code,message
+URIError [ERR_INVALID_URI]: URI malformed ERR_INVALID_URI stack,message,code
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (2) ERR_INVALID_ARG_TYPE stack,code,message
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (3) ERR_INVALID_ARG_TYPE stack,code,message
+true 0 true

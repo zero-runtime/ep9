@@ -297,6 +297,16 @@ fn prepare<'s>(
     Ok((string, search, replacer))
 }
 
+/// Returns whether the string `text` contains a `$` code unit (so `GetSubstitution` may expand it).
+#[inline(always)]
+fn has_dollar<'s>(cx: &mut Cx<'s>, text: Local<'s, JsString>) -> JsResult<bool> {
+    let flat = cx.flatten(text)?;
+    Ok(match cx.json_units(flat) {
+        JsStr::Latin1(b) => b.contains(&b'$'),
+        JsStr::Utf16(u) => u.contains(&u16::from(b'$')),
+    })
+}
+
 /// String.prototype.replace ( searchValue, replaceValue ) (§22.1.3.19).
 pub(super) fn replace<'s>(
     cx: &mut Cx<'s>,
@@ -305,24 +315,39 @@ pub(super) fn replace<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (search_value, replace_value) = (args.get(0), args.get(1));
-    // (two Strings: no method to look up, and with a function nothing to convert)
-    match (this.as_string(), search_value.as_string()) {
-        (Some(string), Some(search)) if cx.is_callable(replace_value) => {
-            replace_call(cx, string, search, replace_value)
+    // (two Strings: no method to look up, and with a String or function nothing to convert)
+    if let (Some(string), Some(search)) = (this.as_string(), search_value.as_string()) {
+        if let Some(text) = replace_value.as_string() {
+            let Some(position) = cx.string_index_of(string, search, 0)? else {
+                return Ok(string.value());
+            };
+            let search_length = cx.string_len(search);
+            let replacement = if has_dollar(cx, text)? {
+                let template = units(cx, text)?;
+                let all = units(cx, string)?;
+                let mut out = Vec::new();
+                get_substitution(
+                    cx,
+                    &all[position..position + search_length],
+                    &all,
+                    position,
+                    &[],
+                    None,
+                    &template,
+                    &mut out,
+                )?;
+                cx.new_string_utf16(&out)?
+            } else {
+                text
+            };
+            let span = (position as u32, (position + search_length) as u32);
+            return Ok(cx.string_splice(string, &[span], &[replacement])?.value());
         }
-        _ => replace_steps(cx, this, search_value, replace_value),
+        if cx.is_callable(replace_value) {
+            return replace_first(cx, string, search, &Replacer::Function(replace_value));
+        }
     }
-}
-
-/// [`replace`] of the String `search` with the results of the function `f`.
-#[inline(never)]
-fn replace_call<'s>(
-    cx: &mut Cx<'s>,
-    string: Local<'s, JsString>,
-    search: Local<'s, JsString>,
-    f: Local<'s>,
-) -> JsResult<Local<'s>> {
-    replace_first(cx, string, search, &Replacer::Function(f))
+    replace_steps(cx, this, search_value, replace_value)
 }
 
 /// [`replace`] of any Values.
@@ -399,45 +424,81 @@ pub(super) fn replace_all<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (search_value, replace_value) = (args.get(0), args.get(1));
-    // 1. Let O be ? RequireObjectCoercible(this value).
-    require_object_coercible(cx, this, "replaceAll")?;
-    // 2. If searchValue is an Object, then
-    if let Some(o) = search_value.as_object() {
-        //    a. Let isRegExp be ? IsRegExp(searchValue).
-        //    b. If isRegExp is true, then
-        if is_reg_exp(cx, search_value)? {
-            // (an unmodified RegExp: steps i-iii read the flags with no property step, and
-            // step 2.c gives the builtin @@replace; `regexp::fast`)
-            let direct = fast::ask_for_string(cx, this, search_value, RegExpUse::Replace);
-            if let Some((rx, s, f)) = direct {
-                if f.flags() & flag::GLOBAL == 0 {
+    let (string, search, replacer, mut next) = if let (Some(string), Some(search), Some(text)) = (
+        this.as_string(),
+        search_value.as_string(),
+        replace_value.as_string(),
+    ) {
+        // Check for a first match before inspecting or flattening `text`, so a no-match call
+        // never flattens a large rope replacement.
+        let Some(first) = cx.string_index_of(string, search, 0)? else {
+            return Ok(string.value());
+        };
+        let replacer = if has_dollar(cx, text)? {
+            Replacer::Template(units(cx, text)?, units(cx, string)?)
+        } else {
+            Replacer::Text(text)
+        };
+        (string, search, replacer, Some(first))
+    } else {
+        // 1. Let O be ? RequireObjectCoercible(this value).
+        require_object_coercible(cx, this, "replaceAll")?;
+        // 2. If searchValue is an Object, then
+        if let Some(o) = search_value.as_object() {
+            //    a. Let isRegExp be ? IsRegExp(searchValue).
+            //    b. If isRegExp is true, then
+            if is_reg_exp(cx, search_value)? {
+                // (an unmodified RegExp: steps i-iii read the flags with no property step, and
+                // step 2.c gives the builtin @@replace; `regexp::fast` validates the full RegExp
+                // shape, prototype, slot layout, flag getters, and @@replace safely before we ever
+                // touch the fast replace path)
+                let direct = fast::ask_for_string(cx, this, search_value, RegExpUse::Replace);
+                if let Some((rx, s, f)) = direct {
+                    if f.flags() & flag::GLOBAL == 0 {
+                        return Err(cx.throw_type_error(REPLACE_ALL_NOT_GLOBAL));
+                    }
+                    // Only take the one-call VM path for short string replacements (<= 256 units,
+                    // matching `ready::MAX_TEMPLATE`) so a large rope replacement is never
+                    // flattened before the matcher proves there is at least one match.
+                    if replace_value
+                        .as_string()
+                        .is_some_and(|w| cx.string_len(w) <= 256)
+                        && let Some(r) =
+                            fast::replace_direct(cx, search_value, s.value(), replace_value)
+                    {
+                        return Ok(r);
+                    }
+                    return replace_string(cx, rx, s, replace_value, Some(f));
+                }
+                //   i. Let flags be ? Get(searchValue, "flags").
+                let flags = cx.get(o, "flags")?;
+                //   ii. Perform ? RequireObjectCoercible(flags).
+                if flags.is_undefined_or_null() {
+                    return Err(cx.throw_type_error(
+                        "String.prototype.replaceAll called with a RegExp whose flags are undefined",
+                    ));
+                }
+                //   iii. If ? ToString(flags) does not contain "g", throw a TypeError exception.
+                let flags = to_units(cx, flags)?;
+                if !flags.contains(&u16::from(b'g')) {
                     return Err(cx.throw_type_error(REPLACE_ALL_NOT_GLOBAL));
                 }
-                return replace_string(cx, rx, s, replace_value, Some(f));
             }
-            //   i. Let flags be ? Get(searchValue, "flags").
-            let flags = cx.get(o, "flags")?;
-            //   ii. Perform ? RequireObjectCoercible(flags).
-            if flags.is_undefined_or_null() {
-                return Err(cx.throw_type_error(
-                    "String.prototype.replaceAll called with a RegExp whose flags are undefined",
-                ));
-            }
-            //   iii. If ? ToString(flags) does not contain "g", throw a TypeError exception.
-            let flags = to_units(cx, flags)?;
-            if !flags.contains(&u16::from(b'g')) {
-                return Err(cx.throw_type_error(REPLACE_ALL_NOT_GLOBAL));
+            //    c. Let replacer be ? GetMethod(searchValue, @@replace).
+            //    d. If replacer is not undefined, then
+            //       i. Return ? Call(replacer, searchValue, « O, replaceValue »).
+            if let Some(replacer) = get_method(cx, o, WellKnownSymbol::REPLACE, "replace")? {
+                return cx.call(replacer, search_value, &[this, replace_value]);
             }
         }
-        //    c. Let replacer be ? GetMethod(searchValue, @@replace).
-        //    d. If replacer is not undefined, then
-        //       i. Return ? Call(replacer, searchValue, « O, replaceValue »).
-        if let Some(replacer) = get_method(cx, o, WellKnownSymbol::REPLACE, "replace")? {
-            return cx.call(replacer, search_value, &[this, replace_value]);
-        }
-    }
-    // 3-6. (prepare)
-    let (string, search, replacer) = prepare(cx, this, search_value, replace_value, "replaceAll")?;
+        // 3-6. (prepare)
+        let (string, search, replacer) =
+            prepare(cx, this, search_value, replace_value, "replaceAll")?;
+        let Some(first) = cx.string_index_of(string, search, 0)? else {
+            return Ok(string.value());
+        };
+        (string, search, replacer, Some(first))
+    };
     // 7. Let searchLength be the length of searchString.
     let search_length = cx.string_len(search);
     // 8. Let advanceBy be max(1, searchLength).
@@ -450,10 +511,6 @@ pub(super) fn replace_all<'s>(
     // (the positions do not depend on the replacements, so each one is used as it is found)
     // 12. Let endOfLastMatch be 0.
     // 13. Let result be the empty String.
-    let mut next = cx.string_index_of(string, search, 0)?;
-    if next.is_none() {
-        return Ok(string.value());
-    }
     // 14. For each element p of matchPositions, do
     //     a. Let preserved be the substring of string from endOfLastMatch to p.
     //     b. If functionalReplace is true, then
@@ -495,7 +552,11 @@ pub(super) fn replace_all<'s>(
         }
         let (spans, texts) = (&spans[..n], &texts[..n]);
         if next.is_none() && result.is_none() {
-            return Ok(cx.string_splice(string, spans, texts)?.value());
+            let spliced = match replacer {
+                Replacer::Text(text) => cx.string_splice(string, spans, &[text])?,
+                _ => cx.string_splice(string, spans, texts)?,
+            };
+            return Ok(spliced.value());
         }
         let flat = cx.flatten(string)?;
         let (out, end_of_last_match) = result.get_or_insert_with(|| (JsonText::new(), 0));
@@ -535,6 +596,9 @@ pub(super) fn split<'s>(
     if limit.is_undefined()
         && let Some(r) = fast::exec_direct(cx, separator, this, RegExpUse::Split)
     {
+        return Ok(r);
+    }
+    if let Some(r) = fast::split_direct(cx, separator, this, limit) {
         return Ok(r);
     }
     // (@@split of an unmodified RegExp with no property step: `regexp::fast`)
@@ -605,7 +669,7 @@ fn split_string<'s>(
         //       elements of head.
         //    c. Return CreateArrayFromList(codeUnits).
         let n = size.min(lim as usize);
-        // (Latin-1: no string is made; one budget unit per 64 code units)
+        // (a string is made only for a unit above U+00FF; one budget unit per 64 code units)
         if n <= MAX_SINGLE_UNITS
             && let Some(a) = cx.single_units(s, n)
         {
@@ -691,6 +755,9 @@ pub(crate) fn match_all<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let regexp = args.get(0);
+    if let Some(it) = fast::match_all_direct(cx, regexp, this) {
+        return Ok(it);
+    }
     // 1. Let O be ? RequireObjectCoercible(this value).
     require_object_coercible(cx, this, "matchAll")?;
     // 2. If regexp is an Object, then
@@ -775,4 +842,125 @@ fn matcher_call<'s>(
     let key = cx.well_known_symbol(w);
     let f = cx.get(rx, key)?;
     cx.call(f, rx, &[s.value()])
+}
+
+#[cfg(test)]
+mod tests {
+    use ep9_heap::HeapConfig;
+    use ep9_vm::{Isolate, IsolateConfig, Local, ObjectClass};
+
+    /// Regression test: a RegExp-class object created through the embedder API with a null
+    /// prototype and zero internal slots must not panic inside `String.prototype.replaceAll`;
+    /// it must fall through to the property-based `flags` lookup and throw a JS `TypeError`
+    /// with human fast paths both enabled and disabled.
+    #[test]
+    fn replace_all_zero_slot_regexp_class_throws_type_error() {
+        for fast in [true, false] {
+            let mut iso = Isolate::new(IsolateConfig {
+                builtins: Some(&crate::TABLE),
+                ..IsolateConfig::default()
+            })
+            .expect("an isolate");
+            let err = iso
+                .with_cx(|cx| {
+                    cx.set_human_fast_paths(fast);
+                    let fake_re = cx.new_object_with_slots(Local::null(), ObjectClass::RegExp, 0);
+                    let s = cx.new_string("ab_cd_ab")?;
+                    let rep = cx.new_string("XYZ")?;
+                    let string_ctor = cx.get(cx.global(), "String")?;
+                    let proto = cx.get(string_ctor.as_object().expect("String"), "prototype")?;
+                    let replace_all =
+                        cx.get(proto.as_object().expect("String.prototype"), "replaceAll")?;
+                    cx.call(replace_all, s.value(), &[fake_re.value(), rep.value()])?;
+                    Ok(())
+                })
+                .expect_err("zero-slot RegExp-class object must throw TypeError");
+            assert_eq!(
+                err.constructor.as_deref(),
+                Some("TypeError"),
+                "fast={fast} err={err:?}"
+            );
+            assert!(
+                err.message.contains("flags are undefined"),
+                "fast={fast} err={err:?}"
+            );
+        }
+    }
+
+    /// Regression test: a global RegExp `replaceAll` with zero matches must not flatten a large
+    /// rope replacement whose logical length exceeds the heap limit; it must return the original
+    /// subject unchanged with fast paths both enabled and disabled.
+    #[test]
+    fn replace_all_no_match_does_not_flatten_large_rope_replacement() {
+        for fast in [true, false] {
+            let mut iso = Isolate::new(IsolateConfig {
+                heap: HeapConfig {
+                    max_heap_bytes: 16 * 1024 * 1024,
+                    ..HeapConfig::default()
+                },
+                builtins: Some(&crate::TABLE),
+                ..IsolateConfig::default()
+            })
+            .expect("an isolate");
+            let out = iso
+                .with_cx(|cx| {
+                    cx.set_human_fast_paths(fast);
+                    // 16 * 2^21 = 32 MiB rope (exceeds the 16 MiB heap limit if flattened).
+                    let mut huge = cx.new_string("0123456789abcdef")?;
+                    for _ in 0..21 {
+                        huge = cx.string_concat(huge, huge)?;
+                    }
+                    let pat = cx.new_string("zzz_no_match")?;
+                    let rx = crate::regexp::regexp_create(cx, pat.value(), "g")?;
+                    let s = cx.new_string("hello world")?;
+                    let string_ctor = cx.get(cx.global(), "String")?;
+                    let proto = cx.get(string_ctor.as_object().expect("String"), "prototype")?;
+                    let replace_all =
+                        cx.get(proto.as_object().expect("String.prototype"), "replaceAll")?;
+                    let r = cx.call(replace_all, s.value(), &[rx.value(), huge.value()])?;
+                    cx.to_rust_string(r)
+                })
+                .expect("zero-match replaceAll must not OOM");
+            assert_eq!(out, "hello world", "fast={fast}");
+        }
+    }
+
+    /// Regression test: 3-String `replace` and `replaceAll` with zero matches must not flatten a
+    /// large rope replacement whose logical length exceeds the heap limit; both must return the
+    /// original subject unchanged with fast paths enabled and disabled.
+    #[test]
+    fn replace_and_replace_all_string_no_match_do_not_flatten_large_rope_replacement() {
+        for fast in [true, false] {
+            for method in ["replace", "replaceAll"] {
+                let mut iso = Isolate::new(IsolateConfig {
+                    heap: HeapConfig {
+                        max_heap_bytes: 16 * 1024 * 1024,
+                        ..HeapConfig::default()
+                    },
+                    builtins: Some(&crate::TABLE),
+                    ..IsolateConfig::default()
+                })
+                .expect("an isolate");
+                let out = iso
+                    .with_cx(|cx| {
+                        cx.set_human_fast_paths(fast);
+                        // 16 * 2^21 = 32 MiB rope (exceeds the 16 MiB heap limit if flattened).
+                        let mut huge = cx.new_string("0123456789abcdef")?;
+                        for _ in 0..21 {
+                            huge = cx.string_concat(huge, huge)?;
+                        }
+                        let pat = cx.new_string("zzz_no_match")?;
+                        let s = cx.new_string("hello world")?;
+                        let string_ctor = cx.get(cx.global(), "String")?;
+                        let proto =
+                            cx.get(string_ctor.as_object().expect("String"), "prototype")?;
+                        let f = cx.get(proto.as_object().expect("String.prototype"), method)?;
+                        let r = cx.call(f, s.value(), &[pat.value(), huge.value()])?;
+                        cx.to_rust_string(r)
+                    })
+                    .unwrap_or_else(|e| panic!("zero-match {method} fast={fast} failed: {e:?}"));
+                assert_eq!(out, "hello world", "method={method} fast={fast}");
+            }
+        }
+    }
 }

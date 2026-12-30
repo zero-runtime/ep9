@@ -531,6 +531,37 @@ fn a_text_module_record_holds_its_text() {
     }
 }
 
+/// A host text above the string limit is a RangeError (the assert of `alloc_string` ended the process), and
+/// no record is made. Release only: 512 MiB of text take seconds in a debug build.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: slow in debug")]
+fn a_text_module_above_the_string_limit_is_a_range_error() {
+    use crate::compiler::{CompileFailure, CompileResult};
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let cx: &mut crate::interp::Cx = &mut iso.cx;
+    let key = module::host_key(cx.rt());
+    let mut resolve = |_: &str, s: &str| -> Result<String, String> { Ok(s.into()) };
+    let mut load = |_: &str| -> CompileResult { Err(CompileFailure::Internal("none".into())) };
+    let asked = core::cell::Cell::new(0);
+    let mut text = |_: &str, _: &str| -> Result<String, String> {
+        asked.set(asked.get() + 1);
+        Ok(" ".repeat(crate::string::MAX_STRING_LENGTH + 1))
+    };
+    let mut host = module::Host {
+        resolve: &mut resolve,
+        load: &mut load,
+        text: Some(&mut text),
+    };
+    module::with_host(key, &mut host, || {
+        for ty in [module::ModuleType::Json, module::ModuleType::Text] {
+            let r = module::synthetic_module(cx, cx.realm, "a", ty);
+            assert!(r.is_err());
+            assert_eq!(take_error(cx), "RangeError: Invalid string length");
+        }
+        assert_eq!(asked.get(), 2);
+    });
+}
+
 /// The import.meta hook table (RT S5 HH-2; the form of `the_compile_strings_hook_is_per_isolate`
 /// in `tests/eval.rs`): one entry per isolate with a hook; `None` removes the entry; the entry
 /// of a dropped isolate goes at the next set; the compile-strings table does not change. The
@@ -565,4 +596,72 @@ fn the_import_meta_hook_table_drops_dead_isolates() {
     assert_eq!(crate::host::meta_hook_count(), 0);
     assert!(crate::host::import_meta_hook_of(&c.rt).is_none());
     drop(b);
+}
+
+/// The module error hook table (HH-9), as the test above: one entry per isolate with a hook, and none
+/// of a dropped isolate after the next set. The hook calls are JS-level tests in
+/// `ep9_builtins/tests/module_hooks.rs`.
+#[test]
+fn the_module_error_hook_table_drops_dead_isolates() {
+    fn hook(
+        _cx: &mut crate::Cx<'_>,
+        _failure: crate::ModuleFailure<'_>,
+    ) -> ep9_value::JsResult<()> {
+        Ok(())
+    }
+    let mut a = isolate(config(Dispatch::DEFAULT, false));
+    let mut b = isolate(config(Dispatch::DEFAULT, false));
+    a.set_module_error_hook(Some(hook));
+    b.set_module_error_hook(Some(hook));
+    b.set_module_error_hook(None);
+    assert_eq!(crate::host::module_error_hook_count(), 1, "a's entry");
+    assert!(crate::host::module_error_hook_of(&a.rt).is_some());
+    assert!(crate::host::module_error_hook_of(&b.rt).is_none());
+    drop(a);
+    b.set_module_error_hook(None);
+    assert_eq!(crate::host::module_error_hook_count(), 0, "a's went with a");
+}
+
+/// The import hook table (HH-13), as the test above. The hook calls are JS-level tests in
+/// `ep9_builtins/tests/import_hook.rs`.
+#[test]
+fn the_import_hook_table_drops_dead_isolates() {
+    fn hook(
+        _cx: &mut crate::Cx<'_>,
+        _referrer: &str,
+        _specifier: &str,
+        _attributes: &mut Vec<(String, String)>,
+    ) -> ep9_value::JsResult<()> {
+        Ok(())
+    }
+    let mut a = isolate(config(Dispatch::DEFAULT, false));
+    let mut b = isolate(config(Dispatch::DEFAULT, false));
+    a.set_import_hook(Some(hook));
+    b.set_import_hook(Some(hook));
+    b.set_import_hook(None);
+    assert_eq!(crate::host::import_hook_count(), 1, "a's entry");
+    assert!(crate::host::import_hook_of(&a.rt).is_some());
+    assert!(crate::host::import_hook_of(&b.rt).is_none());
+    drop(a);
+    b.set_import_hook(None);
+    assert_eq!(crate::host::import_hook_count(), 0, "a's went with a");
+}
+
+/// The module load hook table (HH-14), as the two tests above.
+#[test]
+fn the_module_load_hook_table_drops_dead_isolates() {
+    fn hook(_cx: &mut crate::Cx<'_>, _name: &str) -> ep9_value::JsResult<()> {
+        Ok(())
+    }
+    let mut a = isolate(config(Dispatch::DEFAULT, false));
+    let mut b = isolate(config(Dispatch::DEFAULT, false));
+    a.set_module_load_hook(Some(hook));
+    b.set_module_load_hook(Some(hook));
+    b.set_module_load_hook(None);
+    assert_eq!(crate::host::module_load_hook_count(), 1, "a's entry");
+    assert!(crate::host::module_load_hook_of(&a.rt).is_some());
+    assert!(crate::host::module_load_hook_of(&b.rt).is_none());
+    drop(a);
+    b.set_module_load_hook(None);
+    assert_eq!(crate::host::module_load_hook_count(), 0, "a's went with a");
 }

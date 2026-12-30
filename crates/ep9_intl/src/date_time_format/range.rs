@@ -69,7 +69,7 @@ use crate::tag;
 /// The ICU4X input of one end of the range.
 type Input = ZonedDateTime<Iso, TimeZoneInfo<AtTime>>;
 
-/// The cache bit of a range formatter (the `formatter_for` keys are below 2^36).
+/// The cache bit of a range formatter (the `formatter_for` keys are below 2^40).
 const RANGE_BIT: u64 = 1 << 40;
 
 /// The cache options of the range glue of a locale (no formatter key has this value; the
@@ -396,12 +396,76 @@ fn differences(t: &Resolved, ix: &Input, iy: &Input, px: &[Piece], py: &[Piece])
     out
 }
 
+/// `t` with an era at both ends, if the range goes from one era of the Gregorian calendar to the other:
+/// "1/1/6 BC – 3/3/2024 AD" (ICU4C and node). `px`: the format of the start by `t`; it has a year also
+/// for a month with an hour (ICU4X has no such format). `None`: `t` as it is.
+pub(super) fn with_eras(t: &Resolved, ix: &Input, iy: &Input, px: &[Piece]) -> Option<Resolved> {
+    let asks = t.components.0[c::ERA] != 0;
+    if asks || !super::has_ad_eras(t) || !has_letter(px, 'y') {
+        return None;
+    }
+    let era = |input: &Input| local_fields(t, input)[0];
+    (era(ix) != era(iy)).then(|| {
+        let mut out = t.clone();
+        out.components.0[c::ERA] = 2;
+        out
+    })
+}
+
+/// Whether one of `pieces` is the field `ch`.
+fn has_letter(pieces: &[Piece], ch: char) -> bool {
+    pieces.iter().any(|p| p.letter() == Some(ch))
+}
+
+/// Gives the month and the day of `pieces` (one end of a range of `t`, which is made by
+/// [`with_eras`]) the digits of the range pattern of the locale: "d/M/y G" in Galician, "dd.MM.y G" in
+/// German. ICU4X has the digits of its short date style there. For a date with no time: with one
+/// ICU4C and node have the digits of a format with no era, which [`pattern::adjust`] gives. No range
+/// pattern, or a name in place of a number: `pieces` stay.
+fn era_widths(t: &Resolved, ix: &Input, iy: &Input, pieces: &mut [Piece]) {
+    let mut letters = pieces.iter().filter_map(Piece::letter);
+    if t.styles.date_style.is_some() || letters.any(is_time_letter) {
+        return;
+    }
+    let Some(items) = date_template(t, field_set(t), ix, iy) else {
+        return;
+    };
+    let of = |letters: [char; 2]| {
+        let mut fields = items.iter().filter_map(|item| item.letter);
+        let field = fields.find(|(ch, _)| letters.contains(ch));
+        field.map(|(_, n)| n)
+    };
+    let (month, day) = (of(['M', 'L']), of(['d', 'd']));
+    let is_name = |n: usize| n >= 3;
+    let shown = pieces.iter().filter_map(|p| p.field);
+    let shown = shown.filter(|(ch, _)| matches!(ch, 'M' | 'L'));
+    if month.map(is_name) != shown.map(|(_, n)| is_name(n)).next() {
+        return;
+    }
+    for p in pieces {
+        let (ch, width) = match (p.field, month, day) {
+            (Some((ch @ ('M' | 'L'), 1 | 2)), Some(n), _) => (ch, n),
+            (Some((ch @ 'd', _)), _, Some(n)) => (ch, n),
+            _ => continue,
+        };
+        p.text = pattern::numeric_width(&p.text, width, &t.numbering_system);
+        p.field = Some((ch, width));
+    }
+}
+
 /// The range pieces of `t` from `ix` to `iy` (PartitionDateTimeRangePattern after
 /// HandleDateTimeValue), each with its origin; `true` if x and y are practically equal (all
 /// parts "shared"). `None` if ICU4X has no data (not the case with the compiled data).
 fn range_pieces(t: &Resolved, ix: &Input, iy: &Input) -> Option<(Vec<(Piece, Origin)>, bool)> {
-    let px = format_pieces_at(t, ix, true)?;
-    let py = format_pieces_at(t, iy, true)?;
+    let mut px = format_pieces_at(t, ix, true)?;
+    let eras = with_eras(t, ix, iy, &px);
+    let t = eras.as_ref().unwrap_or(t);
+    let mut py = format_pieces_at(t, iy, true)?;
+    if eras.is_some() {
+        px = format_pieces_at(t, ix, true)?;
+        era_widths(t, ix, iy, &mut px);
+        era_widths(t, ix, iy, &mut py);
+    }
     let (date_differs, time_differs) = differences(t, ix, iy, &px, &py);
     // 14. relevantFieldsEqual: the format of x, every part "shared".
     if !date_differs && !time_differs {
@@ -884,7 +948,14 @@ fn date_template(t: &Resolved, fs: CompositeFieldSet, ix: &Input, iy: &Input) ->
         }
         None => YearAmbiguity::EraAndCenturyRequired,
     };
-    let variant = date_variant(year_style.flatten().unwrap_or_default(), ambiguity);
+    let mut variant = date_variant(year_style.flatten().unwrap_or_default(), ambiguity);
+    if matches!(variant, Variant::WithEra)
+        && !matches!(field, DateGreatestDifferenceField::Era)
+        && matches!(super::year_style(t, ix), Some(YearStyle::NoEra))
+    {
+        // Both ends are in one era, and the format does not ask for it.
+        variant = Variant::Full;
+    }
     let data_locale = tag::remove_unicode_extension(&t.locale);
     let (symmetric, tokens) =
         range_pattern(kind, &data_locale, attributes, length, variant, field)?;

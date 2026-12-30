@@ -1,0 +1,890 @@
+readUInt8  order: {} <0>
+writeUInt8  order: 1 <v:number 0 0=77>
+readUInt8  no room: E1 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 7. Received 0 <0 length>
+writeUInt8  no room: E1 <v:number 0 length>
+readUInt8  Array: 4043440900
+writeUInt8  Array: [101,-5,1.5,70000,8589934592,300,7,1099511627776]
+readUInt8  Uint16Array: 60000
+writeUInt8  Uint16Array: Uint16Array[101,0,1,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readUInt8  Int8Array: -1
+writeUInt8  Int8Array: Int8Array[101,254,3,4,5,6,7,248]
+readUInt8  BigInt64Array: 0n
+writeUInt8  BigInt64Array: E2 = TypeError undefined: Cannot convert 101 to a BigInt
+readUInt8  string: "1"
+writeUInt8  string: E3 = TypeError undefined: Cannot assign to read only property '0' of string '12345678'
+readUInt8  strings: "1"
+writeUInt8  strings: [101,"2","3","4","5","6","7","8"]
+readUInt8  mixed: 1
+writeUInt8  mixed: [101,"2",3,null,true,{},"7",8]
+readInt8  order: -56 <0 0:number 0:number>
+writeInt8  order: 1 <v:number 0 0=77>
+readInt8  no room: E1 <0 length>
+writeInt8  no room: E1 <v:number 0 length>
+readInt8  Array: -251526396
+writeInt8  Array: [101,-5,1.5,70000,8589934592,300,7,1099511627776]
+readInt8  Uint16Array: 60000
+writeInt8  Uint16Array: Uint16Array[101,0,1,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readInt8  Int8Array: -1
+writeInt8  Int8Array: Int8Array[101,254,3,4,5,6,7,248]
+readInt8  BigInt64Array: E4 = TypeError undefined: Cannot mix BigInt and other types, use explicit conversions
+writeInt8  BigInt64Array: E2
+readInt8  string: 1
+writeInt8  string: E3
+readInt8  strings: 1
+writeInt8  strings: [101,"2","3","4","5","6","7","8"]
+readInt8  mixed: 1
+writeInt8  mixed: [101,"2",3,null,true,{},"7",8]
+readUInt16LE  order: 456 <0 1 1:number 0:default>
+writeUInt16LE  order: 2 <v:number 0 1 0=77 1=0>
+readUInt16LE  no room: E5 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 6. Received 0 <0 1 length>
+writeUInt16LE  no room: E5 <v:number 0 length>
+readUInt16LE  Array: 4043439620
+writeUInt16LE  Array: [101,0,1.5,70000,8589934592,300,7,1099511627776]
+readUInt16LE  Uint16Array: 60256
+writeUInt16LE  Uint16Array: Uint16Array[101,0,0,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readUInt16LE  Int8Array: -513
+writeUInt16LE  Int8Array: Int8Array[101,0,3,4,5,6,7,248]
+readUInt16LE  BigInt64Array: E4
+writeUInt16LE  BigInt64Array: E2
+readUInt16LE  string: "1512"
+writeUInt16LE  string: E3
+readUInt16LE  strings: "1512"
+writeUInt16LE  strings: [101,0,"3","4","5","6","7","8"]
+readUInt16LE  mixed: 513
+writeUInt16LE  mixed: [101,0,3,null,true,{},"7",8]
+readUInt16BE  order: 51201 <0 1 0:number 1:default>
+writeUInt16BE  order: 2 <v:number 0 1 0=0 1=77>
+readUInt16BE  no room: E5 <0 1 length>
+writeUInt16BE  no room: E5 <v:number 0 length>
+readUInt16BE  Array: 1035120870395
+writeUInt16BE  Array: [0,101,1.5,70000,8589934592,300,7,1099511627776]
+readUInt16BE  Uint16Array: 15360001
+writeUInt16BE  Uint16Array: Uint16Array[0,0,101,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readUInt16BE  Int8Array: -258
+writeUInt16BE  Int8Array: Int8Array[0,101,3,4,5,6,7,248]
+readUInt16BE  BigInt64Array: E4
+writeUInt16BE  BigInt64Array: E6 = TypeError undefined: Cannot convert 0 to a BigInt
+readUInt16BE  string: "2562"
+writeUInt16BE  string: E3
+readUInt16BE  strings: "2562"
+writeUInt16BE  strings: [0,101,"3","4","5","6","7","8"]
+readUInt16BE  mixed: "2562"
+writeUInt16BE  mixed: [0,101,3,null,true,{},"7",8]
+readInt16LE  order: 456 <0 1 1:number 0:default>
+writeInt16LE  order: 2 <v:number 0 1 0=77 1=0>
+readInt16LE  no room: E5 <0 1 length>
+writeInt16LE  no room: E5 <v:number 0 length>
+readInt16LE  Array: -508
+writeInt16LE  Array: [101,0,1.5,70000,8589934592,300,7,1099511627776]
+readInt16LE  Uint16Array: -5280
+writeInt16LE  Uint16Array: Uint16Array[101,0,0,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readInt16LE  Int8Array: -513
+writeInt16LE  Int8Array: Int8Array[101,0,3,4,5,6,7,248]
+readInt16LE  BigInt64Array: E4
+writeInt16LE  BigInt64Array: E2
+readInt16LE  string: 1512
+writeInt16LE  string: E3
+readInt16LE  strings: 1512
+writeInt16LE  strings: [101,0,"3","4","5","6","7","8"]
+readInt16LE  mixed: 513
+writeInt16LE  mixed: [101,0,3,null,true,{},"7",8]
+readInt16BE  order: -14335 <0 1 0:number 1:default>
+writeInt16BE  order: 2 <v:number 0 1 0=0 1=77>
+readInt16BE  no room: E5 <0 1 length>
+writeInt16BE  no room: E5 <v:number 0 length>
+readInt16BE  Array: 33752059
+writeInt16BE  Array: [0,101,1.5,70000,8589934592,300,7,1099511627776]
+readInt16BE  Uint16Array: 15360001
+writeInt16BE  Uint16Array: Uint16Array[0,0,101,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readInt16BE  Int8Array: -258
+writeInt16BE  Int8Array: Int8Array[0,101,3,4,5,6,7,248]
+readInt16BE  BigInt64Array: E4
+writeInt16BE  BigInt64Array: E6
+readInt16BE  string: 2562
+writeInt16BE  string: E3
+readInt16BE  strings: 2562
+writeInt16BE  strings: [0,101,"3","4","5","6","7","8"]
+readInt16BE  mixed: 2562
+writeInt16BE  mixed: [0,101,3,null,true,{},"7",8]
+readUInt32LE  order: 50463176 <0 3 1 1:number 0:default 2 2:number 3:number>
+writeUInt32LE  order: 4 <v:number 0 3 0=77 1=0 2=0 3=0>
+readUInt32LE  no room: E7 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 4. Received 0 <0 3 length>
+writeUInt32LE  no room: E7 <v:number 0 length>
+readUInt32LE  Array: 1178448657924
+writeUInt32LE  Array: [101,0,0,0,8589934592,300,7,1099511627776]
+readUInt32LE  Uint16Array: 50522976
+writeUInt32LE  Uint16Array: Uint16Array[101,0,0,0,0,0,0,0,4,0,5,0,6,0,255,255]
+readUInt32LE  Int8Array: 67304959
+writeUInt32LE  Int8Array: Int8Array[101,0,0,0,5,6,7,248]
+readUInt32LE  BigInt64Array: E4
+writeUInt32LE  BigInt64Array: E2
+readUInt32LE  string: "151219660867108864"
+writeUInt32LE  string: E3
+readUInt32LE  strings: "151219660867108864"
+writeUInt32LE  strings: [101,0,0,0,"5","6","7","8"]
+readUInt32LE  mixed: 197121
+writeUInt32LE  mixed: [101,0,0,0,true,{},"7",8]
+readUInt32BE  order: 3355509251 <0 3 0:number 1 1:number 2 2:number 3:default>
+writeUInt32BE  order: 4 <v:number 0 3 3=77 2=0 1=0 0=0>
+readUInt32BE  no room: E7 <0 3 length>
+writeUInt32BE  no room: E7 <v:number 0 length>
+readUInt32BE  Array: 67837681362277100
+writeUInt32BE  Array: [0,0,0,101,8589934592,300,7,1099511627776]
+readUInt32BE  Uint16Array: 1006633026051
+writeUInt32BE  Uint16Array: Uint16Array[0,0,0,0,0,0,101,0,4,0,5,0,6,0,255,255]
+readUInt32BE  Int8Array: -16907516
+writeUInt32BE  Int8Array: Int8Array[0,0,0,101,5,6,7,248]
+readUInt32BE  BigInt64Array: E4
+writeUInt32BE  BigInt64Array: E2
+readUInt32BE  string: "169090564"
+writeUInt32BE  string: E8 = TypeError undefined: Cannot assign to read only property '3' of string '12345678'
+readUInt32BE  strings: "169090564"
+writeUInt32BE  strings: [0,0,0,101,"5","6","7","8"]
+readUInt32BE  mixed: 16909056
+writeUInt32BE  mixed: [0,0,0,101,true,{},"7",8]
+readInt32LE  order: 50463176 <0 3 1 1:number 0:default 2 2:number 3:number>
+writeInt32LE  order: 4 <v:number 0 3 0=77 1=0 2=0 3=0>
+readInt32LE  no room: E7 <0 3 length>
+writeInt32LE  no room: E7 <v:number 0 length>
+readInt32LE  Array: 5922586116
+writeInt32LE  Array: [101,0,0,0,8589934592,300,7,1099511627776]
+readInt32LE  Uint16Array: 50522976
+writeInt32LE  Uint16Array: Uint16Array[101,0,0,0,0,0,0,0,4,0,5,0,6,0,255,255]
+readInt32LE  Int8Array: 67304959
+writeInt32LE  Int8Array: Int8Array[101,0,0,0,5,6,7,248]
+readInt32LE  BigInt64Array: E4
+writeInt32LE  BigInt64Array: E2
+readInt32LE  string: "151219660867108864"
+writeInt32LE  string: E3
+readInt32LE  strings: "151219660867108864"
+writeInt32LE  strings: [101,0,0,0,"5","6","7","8"]
+readInt32LE  mixed: 197121
+writeInt32LE  mixed: [101,0,0,0,true,{},"7",8]
+readInt32BE  order: -939458045 <0 3 0:number 1 1:number 2 2:number 3:default>
+writeInt32BE  order: 4 <v:number 0 3 3=77 2=0 1=0 0=0>
+readInt32BE  no room: E7 <0 3 length>
+writeInt32BE  no room: E7 <v:number 0 length>
+readInt32BE  Array: 66851568
+writeInt32BE  Array: [0,0,0,101,8589934592,300,7,1099511627776]
+readInt32BE  Uint16Array: 1610678787
+writeInt32BE  Uint16Array: Uint16Array[0,0,0,0,0,0,101,0,4,0,5,0,6,0,255,255]
+readInt32BE  Int8Array: -16907516
+writeInt32BE  Int8Array: Int8Array[0,0,0,101,5,6,7,248]
+readInt32BE  BigInt64Array: E4
+writeInt32BE  BigInt64Array: E2
+readInt32BE  string: "169090564"
+writeInt32BE  string: E8
+readInt32BE  strings: "169090564"
+writeInt32BE  strings: [0,0,0,101,"5","6","7","8"]
+readInt32BE  mixed: 16909056
+writeInt32BE  mixed: [0,0,0,101,true,{},"7",8]
+readBigUInt64LE  order: 506097522914230728n <0 7 1 1:number 0:default 2 2:number 3 3:number 4 5 5:number 4:default 6 6:number 7:number>
+writeBigUInt64LE  order: 8 <v:number v:number 0 7 v:number 0=573785173 1=2241348 2=8755 3=34 v:number 4=17 5=0 6=0 7=0>
+readBigUInt64LE  no room: E9 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 0. Received 0 <0 7 length>
+writeBigUInt64LE  no room: E9 <v:number v:number 0 length>
+readBigUInt64LE  Array: 79228162551160131495783529988n
+writeBigUInt64LE  Array: [2223343239,-8092282,-31611,-124,8487555,33154,129,0]
+readBigUInt64LE  Uint16Array: 4722296119640256080736n
+writeBigUInt64LE  Uint16Array: Uint16Array[135,134,134,133,133,132,132,255,131,130,130,129,129,0,0,0]
+readBigUInt64LE  Int8Array: -574483808854540801n
+writeBigUInt64LE  Int8Array: Int8Array[135,134,133,132,131,130,129,0]
+readBigUInt64LE  BigInt64Array: E4
+writeBigUInt64LE  BigInt64Array: E10 = TypeError undefined: Cannot convert 2223343239 to a BigInt
+readBigUInt64LE  string: 221347404892220655005170532352n
+writeBigUInt64LE  string: E3
+readBigUInt64LE  strings: 221347404892220655005170532352n
+writeBigUInt64LE  strings: [2223343239,-8092282,-31611,-124,8487555,33154,129,0]
+readBigUInt64LE  mixed: E11 = RangeError undefined: The number NaN cannot be converted to a BigInt because it is not an integer
+writeBigUInt64LE  mixed: [2223343239,-8092282,-31611,-124,8487555,33154,129,0]
+readBigUInt64BE  order: 14411802494537893383n <0 7 0:number 1 1:number 2 2:number 3 3:default 4 4:number 5 5:number 6 6:number 7:default>
+writeBigUInt64BE  order: 8 <v:number v:number 0 7 v:number 7=573785173 6=2241348 5=8755 4=34 v:number 3=17 2=0 1=0 0=0>
+readBigUInt64BE  no room: E9 <0 7 length>
+writeBigUInt64BE  no room: E9 <v:number v:number 0 length>
+readBigUInt64BE  Array: 291360623031565177376737024n
+writeBigUInt64BE  Array: [0,129,33154,8487555,-124,-31611,-8092282,2223343239]
+readBigUInt64BE  Uint16Array: 4323455925962628531711n
+writeBigUInt64BE  Uint16Array: Uint16Array[0,0,129,0,130,129,131,130,132,255,133,132,134,133,135,134]
+readBigUInt64BE  Int8Array: -72617228192315656n
+writeBigUInt64BE  Int8Array: Int8Array[0,129,130,131,132,133,134,135]
+readBigUInt64BE  BigInt64Array: E4
+writeBigUInt64BE  BigInt64Array: E10
+readBigUInt64BE  string: 726238443285005832n
+writeBigUInt64BE  string: E12 = TypeError undefined: Cannot assign to read only property '7' of string '12345678'
+readBigUInt64BE  strings: 726238443285005832n
+writeBigUInt64BE  strings: [0,129,33154,8487555,-124,-31611,-8092282,2223343239]
+readBigUInt64BE  mixed: E11
+writeBigUInt64BE  mixed: [0,129,33154,8487555,-124,-31611,-8092282,2223343239]
+readBigInt64LE  order: 506097522914230728n <0 7 4 5 5:number 4:default 6 6:number 7:number 1 1:number 0:default 2 2:number 3 3:number>
+writeBigInt64LE  order: 8 <v:number v:number 0 7 v:number 0=573785173 1=2241348 2=8755 3=34 v:number 4=17 5=0 6=0 7=0>
+readBigInt64LE  no room: E9 <0 7 length>
+writeBigInt64LE  no room: E9 <v:number v:number 0 length>
+readBigInt64LE  Array: 36895789504193068548n
+writeBigInt64LE  Array: [2223343239,-8092282,-31611,-124,8487555,33154,129,0]
+readBigInt64LE  Uint16Array: -70363229389132960n
+writeBigInt64LE  Uint16Array: Uint16Array[135,134,134,133,133,132,132,255,131,130,130,129,129,0,0,0]
+readBigInt64LE  Int8Array: -574483808854540801n
+writeBigInt64LE  Int8Array: Int8Array[135,134,133,132,131,130,129,0]
+readBigInt64LE  BigInt64Array: E4
+writeBigInt64LE  BigInt64Array: E10
+readBigInt64LE  string: 221347404892220655005170532352n
+writeBigInt64LE  string: E3
+readBigInt64LE  strings: 221347404892220655005170532352n
+writeBigInt64LE  strings: [2223343239,-8092282,-31611,-124,8487555,33154,129,0]
+readBigInt64LE  mixed: E11
+writeBigInt64LE  mixed: [2223343239,-8092282,-31611,-124,8487555,33154,129,0]
+readBigInt64BE  order: -4034941579171658233n <0 7 0:number 1 1:number 2 2:number 3 3:default 4 4:number 5 5:number 6 6:number 7:default>
+writeBigInt64BE  order: 8 <v:number v:number 0 7 v:number 7=573785173 6=2241348 5=8755 4=34 v:number 3=17 2=0 1=0 0=0>
+readBigInt64BE  no room: E9 <0 7 length>
+writeBigInt64BE  no room: E9 <v:number v:number 0 length>
+readBigInt64BE  Array: 431241585853466368n
+writeBigInt64BE  Array: [0,129,33154,8487555,-124,-31611,-8092282,2223343239]
+readBigInt64BE  Uint16Array: 6917812714593453567n
+writeBigInt64BE  Uint16Array: Uint16Array[0,0,129,0,130,129,131,130,132,255,133,132,134,133,135,134]
+readBigInt64BE  Int8Array: -72617228192315656n
+writeBigInt64BE  Int8Array: Int8Array[0,129,130,131,132,133,134,135]
+readBigInt64BE  BigInt64Array: E4
+writeBigInt64BE  BigInt64Array: E10
+readBigInt64BE  string: 726238443285005832n
+writeBigInt64BE  string: E12
+readBigInt64BE  strings: 726238443285005832n
+writeBigInt64BE  strings: [0,129,33154,8487555,-124,-31611,-8092282,2223343239]
+readBigInt64BE  mixed: E11
+writeBigInt64BE  mixed: [0,129,33154,8487555,-124,-31611,-8092282,2223343239]
+readFloatLE  order: 3.820561117644349e-37 <0 3 0:number 1 1:number 2 2:number 3:number>
+writeFloatLE  order: 4 <v:number 0 3 0=0 1=0 2=192 3=63>
+readFloatLE  no room: E7 <0 3 length>
+writeFloatLE  no room: E7 <v:number 0 length>
+readFloatLE  Array: 1.6090810214857087e+29
+writeFloatLE  Array: [0,0,32,192,8589934592,300,7,1099511627776]
+readFloatLE  Uint16Array: 3.820514482431456e-37
+writeFloatLE  Uint16Array: Uint16Array[0,0,0,0,32,0,192,0,4,0,5,0,6,0,255,255]
+readFloatLE  Int8Array: 1.551606445971137e-36
+writeFloatLE  Int8Array: Int8Array[0,0,32,192,5,6,7,248]
+readFloatLE  BigInt64Array: E13 = TypeError undefined: Cannot convert a BigInt value to a number
+writeFloatLE  BigInt64Array: E6
+readFloatLE  string: 1.539989614439558e-36
+writeFloatLE  string: E3
+readFloatLE  strings: 1.539989614439558e-36
+writeFloatLE  strings: [0,0,32,192,"5","6","7","8"]
+readFloatLE  mixed: 2.7622535458617227e-40
+writeFloatLE  mixed: [0,0,32,192,true,{},"7",8]
+readFloatBE  order: -132104.046875 <0 3 0:number 1 1:number 2 2:number 3:number>
+writeFloatBE  order: 4 <v:number 0 3 0=63 1=192 2=0 3=0>
+readFloatBE  no room: E7 <0 3 length>
+writeFloatBE  no room: E7 <v:number 0 length>
+readFloatBE  Array: 5.9011136546536104e-36
+writeFloatBE  Array: [192,32,0,0,8589934592,300,7,1099511627776]
+readFloatBE  Uint16Array: 37183983517524030000
+writeFloatBE  Uint16Array: Uint16Array[192,0,32,0,0,0,0,0,4,0,5,0,6,0,255,255]
+readFloatBE  Int8Array: NaN
+writeFloatBE  Int8Array: Int8Array[192,32,0,0,5,6,7,248]
+readFloatBE  BigInt64Array: E13
+writeFloatBE  BigInt64Array: E14 = TypeError undefined: Cannot convert 192 to a BigInt
+readFloatBE  string: 2.387939260590663e-38
+writeFloatBE  string: E3
+readFloatBE  strings: 2.387939260590663e-38
+writeFloatBE  strings: [192,32,0,0,"5","6","7","8"]
+readFloatBE  mixed: 2.387938139551892e-38
+writeFloatBE  mixed: [192,32,0,0,true,{},"7",8]
+readDoubleLE  order: 7.949928895127619e-275 <0 7 0:number 1 1:number 2 2:number 3 3:number 4 4:number 5 5:number 6 6:number 7:number>
+writeDoubleLE  order: 8 <v:number 0 7 0=0 1=0 2=0 3=0 4=0 5=0 6=248 7=63>
+readDoubleLE  no room: E9 <0 7 length>
+writeDoubleLE  no room: E9 <v:number 0 length>
+readDoubleLE  Array: 9.973729021236197e-309
+writeDoubleLE  Array: [0,0,0,0,0,0,4,192]
+readDoubleLE  Uint16Array: -7.55013851276103e+303
+writeDoubleLE  Uint16Array: Uint16Array[0,0,0,0,0,0,0,0,0,0,0,0,4,0,192,0]
+readDoubleLE  Int8Array: -1.5203995689143277e+270
+writeDoubleLE  Int8Array: Int8Array[0,0,0,0,0,0,4,192]
+readDoubleLE  BigInt64Array: E13
+writeDoubleLE  BigInt64Array: E6
+readDoubleLE  string: 5.447603722011605e-270
+writeDoubleLE  string: E3
+readDoubleLE  strings: 5.447603722011605e-270
+writeDoubleLE  strings: [0,0,0,0,0,0,4,192]
+readDoubleLE  mixed: 5.442043666921617e-270
+writeDoubleLE  mixed: [0,0,0,0,0,0,4,192]
+readDoubleBE  order: -7.23434294008218e+38 <0 7 0:number 1 1:number 2 2:number 3 3:number 4 4:number 5 5:number 6 6:number 7:number>
+writeDoubleBE  order: 8 <v:number 0 7 0=63 1=248 2=0 3=0 4=0 5=0 6=0 7=0>
+readDoubleBE  no room: E9 <0 7 length>
+writeDoubleBE  no room: E9 <v:number 0 length>
+readDoubleBE  Array: 1.1350583461199004e-284
+writeDoubleBE  Array: [192,4,0,0,0,0,0,0]
+readDoubleBE  Uint16Array: 2.850476253519755e+154
+writeDoubleBE  Uint16Array: Uint16Array[192,0,4,0,0,0,0,0,0,0,0,0,0,0,0,0]
+readDoubleBE  Int8Array: NaN
+writeDoubleBE  Int8Array: Int8Array[192,4,0,0,0,0,0,0]
+readDoubleBE  BigInt64Array: E13
+writeDoubleBE  BigInt64Array: E14
+readDoubleBE  string: 8.20788039913184e-304
+writeDoubleBE  string: E3
+readDoubleBE  strings: 8.20788039913184e-304
+writeDoubleBE  strings: [192,4,0,0,0,0,0,0]
+readDoubleBE  mixed: 8.207852476425825e-304
+writeDoubleBE  mixed: [192,4,0,0,0,0,0,0]
+readUIntLE 1 order: {} <0>
+writeUIntLE 1 order: 1 <v:number 0 0=77>
+readUIntLE 1 no room: E1 <0 length>
+writeUIntLE 1 no room: E1 <v:number 0 length>
+readUIntLE 1 Array: 4043440900
+writeUIntLE 1 Array: [101,-5,1.5,70000,8589934592,300,7,1099511627776]
+readUIntLE 1 Uint16Array: 60000
+writeUIntLE 1 Uint16Array: Uint16Array[101,0,1,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readUIntLE 1 Int8Array: -1
+writeUIntLE 1 Int8Array: Int8Array[101,254,3,4,5,6,7,248]
+readUIntLE 1 BigInt64Array: 0n
+writeUIntLE 1 BigInt64Array: E2
+readUIntLE 1 string: "1"
+writeUIntLE 1 string: E3
+readUIntLE 1 strings: "1"
+writeUIntLE 1 strings: [101,"2","3","4","5","6","7","8"]
+readUIntLE 1 mixed: 1
+writeUIntLE 1 mixed: [101,"2",3,null,true,{},"7",8]
+readUIntLE 2 order: 456 <0 1 1:number 0:default>
+writeUIntLE 2 order: 2 <v:number 0 1 0=77 1=0>
+readUIntLE 2 no room: E5 <0 1 length>
+writeUIntLE 2 no room: E5 <v:number 0 length>
+readUIntLE 2 Array: 4043439620
+writeUIntLE 2 Array: [101,0,1.5,70000,8589934592,300,7,1099511627776]
+readUIntLE 2 Uint16Array: 60256
+writeUIntLE 2 Uint16Array: Uint16Array[101,0,0,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readUIntLE 2 Int8Array: -513
+writeUIntLE 2 Int8Array: Int8Array[101,0,3,4,5,6,7,248]
+readUIntLE 2 BigInt64Array: E4
+writeUIntLE 2 BigInt64Array: E2
+readUIntLE 2 string: "1512"
+writeUIntLE 2 string: E3
+readUIntLE 2 strings: "1512"
+writeUIntLE 2 strings: [101,0,"3","4","5","6","7","8"]
+readUIntLE 2 mixed: 513
+writeUIntLE 2 mixed: [101,0,3,null,true,{},"7",8]
+readUIntLE 3 order: 131528 <0 2 1 1:number 0:default 2:number>
+writeUIntLE 3 order: 3 <v:number 0 2 0=77 1=0 2=0>
+readUIntLE 3 no room: E15 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 5. Received 0 <0 2 length>
+writeUIntLE 3 no room: E15 <v:number 0 length>
+readUIntLE 3 Array: 4043537924
+writeUIntLE 3 Array: [101,0,0,70000,8589934592,300,7,1099511627776]
+readUIntLE 3 Uint16Array: 191328
+writeUIntLE 3 Uint16Array: Uint16Array[101,0,0,0,0,0,3,0,4,0,5,0,6,0,255,255]
+readUIntLE 3 Int8Array: 196095
+writeUIntLE 3 Int8Array: Int8Array[101,0,0,4,5,6,7,248]
+readUIntLE 3 BigInt64Array: E4
+writeUIntLE 3 BigInt64Array: E2
+readUIntLE 3 string: "1512196608"
+writeUIntLE 3 string: E3
+readUIntLE 3 strings: "1512196608"
+writeUIntLE 3 strings: [101,0,0,"4","5","6","7","8"]
+readUIntLE 3 mixed: 197121
+writeUIntLE 3 mixed: [101,0,0,null,true,{},"7",8]
+readUIntLE 4 order: 50463176 <0 3 1 1:number 0:default 2 2:number 3:number>
+writeUIntLE 4 order: 4 <v:number 0 3 0=77 1=0 2=0 3=0>
+readUIntLE 4 no room: E7 <0 3 length>
+writeUIntLE 4 no room: E7 <v:number 0 length>
+readUIntLE 4 Array: 1178448657924
+writeUIntLE 4 Array: [101,0,0,0,8589934592,300,7,1099511627776]
+readUIntLE 4 Uint16Array: 50522976
+writeUIntLE 4 Uint16Array: Uint16Array[101,0,0,0,0,0,0,0,4,0,5,0,6,0,255,255]
+readUIntLE 4 Int8Array: 67304959
+writeUIntLE 4 Int8Array: Int8Array[101,0,0,0,5,6,7,248]
+readUIntLE 4 BigInt64Array: E4
+writeUIntLE 4 BigInt64Array: E2
+readUIntLE 4 string: "151219660867108864"
+writeUIntLE 4 string: E3
+readUIntLE 4 strings: "151219660867108864"
+writeUIntLE 4 strings: [101,0,0,0,"5","6","7","8"]
+readUIntLE 4 mixed: 197121
+writeUIntLE 4 mixed: [101,0,0,0,true,{},"7",8]
+readUIntLE 5 order: 17230332360 <0 4 1 1:number 0:default 2 2:number 3 3:number 4:number>
+writeUIntLE 5 order: 5 <v:number 0 4 0=77 1=0 2=0 3=0 4=0>
+readUIntLE 5 no room: E16 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 3. Received 0 <0 4 length>
+writeUIntLE 5 no room: E16 <v:number 0 length>
+readUIntLE 5 Array: 36893489325867760000
+writeUIntLE 5 Array: [101,0,0,0,0,300,7,1099511627776]
+readUIntLE 5 Uint16Array: 17230392160
+writeUIntLE 5 Uint16Array: Uint16Array[101,0,0,0,0,0,0,0,0,0,5,0,6,0,255,255]
+readUIntLE 5 Int8Array: 21542141439
+writeUIntLE 5 Int8Array: Int8Array[101,0,0,0,0,6,7,248]
+readUIntLE 5 BigInt64Array: E4
+writeUIntLE 5 BigInt64Array: E2
+readUIntLE 5 string: "15121966086710886421474836480"
+writeUIntLE 5 string: E3
+readUIntLE 5 strings: "15121966086710886421474836480"
+writeUIntLE 5 strings: [101,0,0,0,0,"6","7","8"]
+readUIntLE 5 mixed: 4295164417
+writeUIntLE 5 mixed: [101,0,0,0,0,{},"7",8]
+readUIntLE 6 order: 5514788471240 <0 5 1 1:number 0:default 2 2:number 3 3:number 4 5:number 4:default>
+writeUIntLE 6 order: 6 <v:number 0 5 0=77 1=0 2=0 3=0 4=0 5=0>
+readUIntLE 6 no room: E17 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 2. Received 0 <0 5 length>
+writeUIntLE 6 no room: E17 <v:number 0 length>
+readUIntLE 6 Array: 36893819179356094000
+writeUIntLE 6 Array: [101,0,0,0,0,0,7,1099511627776]
+readUIntLE 6 Uint16Array: 5514788531040
+writeUIntLE 6 Uint16Array: Uint16Array[101,0,0,0,0,0,0,0,0,0,0,0,6,0,255,255]
+readUIntLE 6 Int8Array: 6618611908095
+writeUIntLE 6 Int8Array: Int8Array[101,0,0,0,0,0,7,248]
+readUIntLE 6 BigInt64Array: E4
+writeUIntLE 6 BigInt64Array: E2
+readUIntLE 6 string: "151219660867108864221345434566656"
+writeUIntLE 6 string: E3
+readUIntLE 6 strings: "151219660867108864221345434566656"
+writeUIntLE 6 strings: [101,0,0,0,0,0,"7","8"]
+readUIntLE 6 mixed: NaN
+writeUIntLE 6 mixed: [101,0,0,0,0,0,"7",8]
+readUIntBE 1 order: {} <0>
+writeUIntBE 1 order: 1 <v:number 0 0=77>
+readUIntBE 1 no room: E1 <0 length>
+writeUIntBE 1 no room: E1 <v:number 0 length>
+readUIntBE 1 Array: 4043440900
+writeUIntBE 1 Array: [101,-5,1.5,70000,8589934592,300,7,1099511627776]
+readUIntBE 1 Uint16Array: 60000
+writeUIntBE 1 Uint16Array: Uint16Array[101,0,1,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readUIntBE 1 Int8Array: -1
+writeUIntBE 1 Int8Array: Int8Array[101,254,3,4,5,6,7,248]
+readUIntBE 1 BigInt64Array: 0n
+writeUIntBE 1 BigInt64Array: E2
+readUIntBE 1 string: "1"
+writeUIntBE 1 string: E3
+readUIntBE 1 strings: "1"
+writeUIntBE 1 strings: [101,"2","3","4","5","6","7","8"]
+readUIntBE 1 mixed: 1
+writeUIntBE 1 mixed: [101,"2",3,null,true,{},"7",8]
+readUIntBE 2 order: 51201 <0 1 0:number 1:default>
+writeUIntBE 2 order: 2 <v:number 0 1 0=0 1=77>
+readUIntBE 2 no room: E5 <0 1 length>
+writeUIntBE 2 no room: E5 <v:number 0 length>
+readUIntBE 2 Array: 1035120870395
+writeUIntBE 2 Array: [0,101,1.5,70000,8589934592,300,7,1099511627776]
+readUIntBE 2 Uint16Array: 15360001
+writeUIntBE 2 Uint16Array: Uint16Array[0,0,101,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readUIntBE 2 Int8Array: -258
+writeUIntBE 2 Int8Array: Int8Array[0,101,3,4,5,6,7,248]
+readUIntBE 2 BigInt64Array: E4
+writeUIntBE 2 BigInt64Array: E6
+readUIntBE 2 string: "2562"
+writeUIntBE 2 string: E3
+readUIntBE 2 strings: "2562"
+writeUIntBE 2 strings: [0,101,"3","4","5","6","7","8"]
+readUIntBE 2 mixed: "2562"
+writeUIntBE 2 mixed: [0,101,3,null,true,{},"7",8]
+readUIntBE 3 order: 13107458 <0 2 0:number 1 1:number 2:default>
+writeUIntBE 3 order: 3 <v:number 0 2 2=77 1=0 0=0>
+readUIntBE 3 no room: E15 <0 2 length>
+writeUIntBE 3 no room: E15 <v:number 0 length>
+readUIntBE 3 Array: 264990942821121.5
+writeUIntBE 3 Array: [0,0,101,70000,8589934592,300,7,1099511627776]
+readUIntBE 3 Uint16Array: 3932160258
+writeUIntBE 3 Uint16Array: Uint16Array[0,0,0,0,101,0,3,0,4,0,5,0,6,0,255,255]
+readUIntBE 3 Int8Array: -66045
+writeUIntBE 3 Int8Array: Int8Array[0,0,101,4,5,6,7,248]
+readUIntBE 3 BigInt64Array: E4
+writeUIntBE 3 BigInt64Array: E2
+readUIntBE 3 string: "660483"
+writeUIntBE 3 string: E18 = TypeError undefined: Cannot assign to read only property '2' of string '12345678'
+readUIntBE 3 strings: "660483"
+writeUIntBE 3 strings: [0,0,101,"4","5","6","7","8"]
+readUIntBE 3 mixed: 66051
+writeUIntBE 3 mixed: [0,0,101,null,true,{},"7",8]
+readUIntBE 4 order: 3355509251 <0 3 0:number 1 1:number 2 2:number 3:default>
+writeUIntBE 4 order: 4 <v:number 0 3 3=77 2=0 1=0 0=0>
+readUIntBE 4 no room: E7 <0 3 length>
+writeUIntBE 4 no room: E7 <v:number 0 length>
+readUIntBE 4 Array: 67837681362277100
+writeUIntBE 4 Array: [0,0,0,101,8589934592,300,7,1099511627776]
+readUIntBE 4 Uint16Array: 1006633026051
+writeUIntBE 4 Uint16Array: Uint16Array[0,0,0,0,0,0,101,0,4,0,5,0,6,0,255,255]
+readUIntBE 4 Int8Array: -16907516
+writeUIntBE 4 Int8Array: Int8Array[0,0,0,101,5,6,7,248]
+readUIntBE 4 BigInt64Array: E4
+writeUIntBE 4 BigInt64Array: E2
+readUIntBE 4 string: "169090564"
+writeUIntBE 4 string: E8
+readUIntBE 4 strings: "169090564"
+writeUIntBE 4 strings: [0,0,0,101,"5","6","7","8"]
+readUIntBE 4 mixed: 16909056
+writeUIntBE 4 mixed: [0,0,0,101,true,{},"7",8]
+readUIntBE 5 order: 859010368260 <0 4 0:number 1 1:number 2 2:number 3 3:number 4:default>
+writeUIntBE 5 order: 5 <v:number 0 4 0=0 4=77 3=0 2=0 1=0>
+readUIntBE 5 no room: E16 <0 4 length>
+writeUIntBE 5 no room: E16 <v:number 0 length>
+readUIntBE 5 Array: 17366446437332873000
+writeUIntBE 5 Array: [0,0,0,0,101,300,7,1099511627776]
+readUIntBE 5 Uint16Array: 257698054669060
+writeUIntBE 5 Uint16Array: Uint16Array[0,0,0,0,0,0,0,0,101,0,5,0,6,0,255,255]
+readUIntBE 5 Int8Array: -4328324091
+writeUIntBE 5 Int8Array: Int8Array[0,0,0,0,101,6,7,248]
+readUIntBE 5 BigInt64Array: E4
+writeUIntBE 5 BigInt64Array: E6
+readUIntBE 5 string: "43287193605"
+writeUIntBE 5 string: E3
+readUIntBE 5 strings: "43287193605"
+writeUIntBE 5 strings: [0,0,0,0,101,"6","7","8"]
+readUIntBE 5 mixed: 4328718337
+writeUIntBE 5 mixed: [0,0,0,0,101,{},"7",8]
+readUIntBE 6 order: 219906654274565 <0 5 0:number 1 1:default 2 2:number 3 3:number 4 4:number 5:default>
+writeUIntBE 6 order: 6 <v:number 0 5 0=0 1=0 5=77 4=0 3=0 2=0>
+readUIntBE 6 no room: E17 <0 5 length>
+writeUIntBE 6 no room: E17 <v:number 0 length>
+readUIntBE 6 Array: 4.4458102879572155e+21
+writeUIntBE 6 Array: [0,0,0,0,0,101,7,1099511627776]
+readUIntBE 6 Uint16Array: 65970701995279370
+writeUIntBE 6 Uint16Array: Uint16Array[0,0,0,0,0,0,0,0,0,0,101,0,6,0,255,255]
+readUIntBE 6 Int8Array: -1108050967290
+writeUIntBE 6 Int8Array: Int8Array[0,0,0,0,0,101,7,248]
+readUIntBE 6 BigInt64Array: E4
+writeUIntBE 6 BigInt64Array: E6
+readUIntBE 6 string: "110037568074246"
+writeUIntBE 6 string: E3
+readUIntBE 6 strings: "110037568074246"
+writeUIntBE 6 strings: [0,0,0,0,0,101,"7","8"]
+readUIntBE 6 mixed: "11003756544256[object Object]"
+writeUIntBE 6 mixed: [0,0,0,0,0,101,"7",8]
+readIntLE 1 order: -56 <0 0:number 0:number>
+writeIntLE 1 order: 1 <v:number 0 0=77>
+readIntLE 1 no room: E1 <0 length>
+writeIntLE 1 no room: E1 <v:number 0 length>
+readIntLE 1 Array: -251526396
+writeIntLE 1 Array: [101,-5,1.5,70000,8589934592,300,7,1099511627776]
+readIntLE 1 Uint16Array: 60000
+writeIntLE 1 Uint16Array: Uint16Array[101,0,1,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readIntLE 1 Int8Array: -1
+writeIntLE 1 Int8Array: Int8Array[101,254,3,4,5,6,7,248]
+readIntLE 1 BigInt64Array: E4
+writeIntLE 1 BigInt64Array: E2
+readIntLE 1 string: 1
+writeIntLE 1 string: E3
+readIntLE 1 strings: 1
+writeIntLE 1 strings: [101,"2","3","4","5","6","7","8"]
+readIntLE 1 mixed: 1
+writeIntLE 1 mixed: [101,"2",3,null,true,{},"7",8]
+readIntLE 2 order: 456 <0 1 1:number 0:default>
+writeIntLE 2 order: 2 <v:number 0 1 0=77 1=0>
+readIntLE 2 no room: E5 <0 1 length>
+writeIntLE 2 no room: E5 <v:number 0 length>
+readIntLE 2 Array: -508
+writeIntLE 2 Array: [101,0,1.5,70000,8589934592,300,7,1099511627776]
+readIntLE 2 Uint16Array: -5280
+writeIntLE 2 Uint16Array: Uint16Array[101,0,0,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readIntLE 2 Int8Array: -513
+writeIntLE 2 Int8Array: Int8Array[101,0,3,4,5,6,7,248]
+readIntLE 2 BigInt64Array: E4
+writeIntLE 2 BigInt64Array: E2
+readIntLE 2 string: 1512
+writeIntLE 2 string: E3
+readIntLE 2 strings: 1512
+writeIntLE 2 strings: [101,0,"3","4","5","6","7","8"]
+readIntLE 2 mixed: 513
+writeIntLE 2 mixed: [101,0,3,null,true,{},"7",8]
+readIntLE 3 order: 131528 <0 2 1 1:number 0:default 2:number>
+writeIntLE 3 order: 3 <v:number 0 2 0=77 1=0 2=0>
+readIntLE 3 no room: E15 <0 2 length>
+writeIntLE 3 no room: E15 <v:number 0 length>
+readIntLE 3 Array: -251429372
+writeIntLE 3 Array: [101,0,0,70000,8589934592,300,7,1099511627776]
+readIntLE 3 Uint16Array: 191328
+writeIntLE 3 Uint16Array: Uint16Array[101,0,0,0,0,0,3,0,4,0,5,0,6,0,255,255]
+readIntLE 3 Int8Array: 196095
+writeIntLE 3 Int8Array: Int8Array[101,0,0,4,5,6,7,248]
+readIntLE 3 BigInt64Array: E4
+writeIntLE 3 BigInt64Array: E2
+readIntLE 3 string: 1512196608
+writeIntLE 3 string: E3
+readIntLE 3 strings: 1512196608
+writeIntLE 3 strings: [101,0,0,"4","5","6","7","8"]
+readIntLE 3 mixed: 197121
+writeIntLE 3 mixed: [101,0,0,null,true,{},"7",8]
+readIntLE 4 order: 50463176 <0 3 1 1:number 0:default 2 2:number 3:number>
+writeIntLE 4 order: 4 <v:number 0 3 0=77 1=0 2=0 3=0>
+readIntLE 4 no room: E7 <0 3 length>
+writeIntLE 4 no room: E7 <v:number 0 length>
+readIntLE 4 Array: 5922586116
+writeIntLE 4 Array: [101,0,0,0,8589934592,300,7,1099511627776]
+readIntLE 4 Uint16Array: 50522976
+writeIntLE 4 Uint16Array: Uint16Array[101,0,0,0,0,0,0,0,4,0,5,0,6,0,255,255]
+readIntLE 4 Int8Array: 67304959
+writeIntLE 4 Int8Array: Int8Array[101,0,0,0,5,6,7,248]
+readIntLE 4 BigInt64Array: E4
+writeIntLE 4 BigInt64Array: E2
+readIntLE 4 string: "151219660867108864"
+writeIntLE 4 string: E3
+readIntLE 4 strings: "151219660867108864"
+writeIntLE 4 strings: [101,0,0,0,"5","6","7","8"]
+readIntLE 4 mixed: 197121
+writeIntLE 4 mixed: [101,0,0,0,true,{},"7",8]
+readIntLE 5 order: 17230332360 <0 4 4:number 4:number 0:default 1 1:number 2 2:number 3 3:number>
+writeIntLE 5 order: 5 <v:number 0 4 0=77 1=0 2=0 3=0 4=0>
+readIntLE 5 no room: E16 <0 4 length>
+writeIntLE 5 no room: E16 <v:number 0 length>
+readIntLE 5 Array: 1178448657924
+writeIntLE 5 Array: [101,0,0,0,0,300,7,1099511627776]
+readIntLE 5 Uint16Array: 17230392160
+writeIntLE 5 Uint16Array: Uint16Array[101,0,0,0,0,0,0,0,0,0,5,0,6,0,255,255]
+readIntLE 5 Int8Array: 21542141439
+writeIntLE 5 Int8Array: Int8Array[101,0,0,0,0,6,7,248]
+readIntLE 5 BigInt64Array: E4
+writeIntLE 5 BigInt64Array: E2
+readIntLE 5 string: "21474836480151219660867108864"
+writeIntLE 5 string: E3
+readIntLE 5 strings: "21474836480151219660867108864"
+writeIntLE 5 strings: [101,0,0,0,0,"6","7","8"]
+readIntLE 5 mixed: 4295164417
+writeIntLE 5 mixed: [101,0,0,0,0,{},"7",8]
+readIntLE 6 order: 5514788471240 <0 5 4 5:number 4:default 0:default 1 1:number 2 2:number 3 3:number>
+writeIntLE 6 order: 6 <v:number 0 5 0=77 1=0 2=0 3=0 4=0 5=0>
+readIntLE 6 no room: E17 <0 5 length>
+writeIntLE 6 no room: E17 <v:number 0 length>
+readIntLE 6 Array: 331031936990724
+writeIntLE 6 Array: [101,0,0,0,0,0,7,1099511627776]
+readIntLE 6 Uint16Array: 5514788531040
+writeIntLE 6 Uint16Array: Uint16Array[101,0,0,0,0,0,0,0,0,0,0,0,6,0,255,255]
+readIntLE 6 Int8Array: 6618611908095
+writeIntLE 6 Int8Array: Int8Array[101,0,0,0,0,0,7,248]
+readIntLE 6 BigInt64Array: E4
+writeIntLE 6 BigInt64Array: E2
+readIntLE 6 string: "-60129542144000151219660867108864"
+writeIntLE 6 string: E3
+readIntLE 6 strings: "-60129542144000151219660867108864"
+writeIntLE 6 strings: [101,0,0,0,0,0,"7","8"]
+readIntLE 6 mixed: 197121
+writeIntLE 6 mixed: [101,0,0,0,0,0,"7",8]
+readIntBE 1 order: -56 <0 0:number 0:number>
+writeIntBE 1 order: 1 <v:number 0 0=77>
+readIntBE 1 no room: E1 <0 length>
+writeIntBE 1 no room: E1 <v:number 0 length>
+readIntBE 1 Array: -251526396
+writeIntBE 1 Array: [101,-5,1.5,70000,8589934592,300,7,1099511627776]
+readIntBE 1 Uint16Array: 60000
+writeIntBE 1 Uint16Array: Uint16Array[101,0,1,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readIntBE 1 Int8Array: -1
+writeIntBE 1 Int8Array: Int8Array[101,254,3,4,5,6,7,248]
+readIntBE 1 BigInt64Array: E4
+writeIntBE 1 BigInt64Array: E2
+readIntBE 1 string: 1
+writeIntBE 1 string: E3
+readIntBE 1 strings: 1
+writeIntBE 1 strings: [101,"2","3","4","5","6","7","8"]
+readIntBE 1 mixed: 1
+writeIntBE 1 mixed: [101,"2",3,null,true,{},"7",8]
+readIntBE 2 order: -14335 <0 1 0:number 1:default>
+writeIntBE 2 order: 2 <v:number 0 1 0=0 1=77>
+readIntBE 2 no room: E5 <0 1 length>
+writeIntBE 2 no room: E5 <v:number 0 length>
+readIntBE 2 Array: 33752059
+writeIntBE 2 Array: [0,101,1.5,70000,8589934592,300,7,1099511627776]
+readIntBE 2 Uint16Array: 15360001
+writeIntBE 2 Uint16Array: Uint16Array[0,0,101,0,2,0,3,0,4,0,5,0,6,0,255,255]
+readIntBE 2 Int8Array: -258
+writeIntBE 2 Int8Array: Int8Array[0,101,3,4,5,6,7,248]
+readIntBE 2 BigInt64Array: E4
+writeIntBE 2 BigInt64Array: E6
+readIntBE 2 string: 2562
+writeIntBE 2 string: E3
+readIntBE 2 strings: 2562
+writeIntBE 2 strings: [0,101,"3","4","5","6","7","8"]
+readIntBE 2 mixed: 2562
+writeIntBE 2 mixed: [0,101,3,null,true,{},"7",8]
+readIntBE 3 order: -3669758 <0 2 0:number 1 1:number 2:default>
+writeIntBE 3 order: 3 <v:number 0 2 2=77 1=0 0=0>
+readIntBE 3 no room: E15 <0 2 length>
+writeIntBE 3 no room: E15 <v:number 0 length>
+readIntBE 3 Array: 50592513
+writeIntBE 3 Array: [0,0,101,70000,8589934592,300,7,1099511627776]
+readIntBE 3 Uint16Array: -362807038
+writeIntBE 3 Uint16Array: Uint16Array[0,0,0,0,101,0,3,0,4,0,5,0,6,0,255,255]
+readIntBE 3 Int8Array: -66045
+writeIntBE 3 Int8Array: Int8Array[0,0,101,4,5,6,7,248]
+readIntBE 3 BigInt64Array: E4
+writeIntBE 3 BigInt64Array: E2
+readIntBE 3 string: 660483
+writeIntBE 3 string: E18
+readIntBE 3 strings: 660483
+writeIntBE 3 strings: [0,0,101,"4","5","6","7","8"]
+readIntBE 3 mixed: 66051
+writeIntBE 3 mixed: [0,0,101,null,true,{},"7",8]
+readIntBE 4 order: -939458045 <0 3 0:number 1 1:number 2 2:number 3:default>
+writeIntBE 4 order: 4 <v:number 0 3 3=77 2=0 1=0 0=0>
+readIntBE 4 no room: E7 <0 3 length>
+writeIntBE 4 no room: E7 <v:number 0 length>
+readIntBE 4 Array: 66851568
+writeIntBE 4 Array: [0,0,0,101,8589934592,300,7,1099511627776]
+readIntBE 4 Uint16Array: 1610678787
+writeIntBE 4 Uint16Array: Uint16Array[0,0,0,0,0,0,101,0,4,0,5,0,6,0,255,255]
+readIntBE 4 Int8Array: -16907516
+writeIntBE 4 Int8Array: Int8Array[0,0,0,101,5,6,7,248]
+readIntBE 4 BigInt64Array: E4
+writeIntBE 4 BigInt64Array: E2
+readIntBE 4 string: "169090564"
+writeIntBE 4 string: E8
+readIntBE 4 strings: "169090564"
+writeIntBE 4 strings: [0,0,0,101,"5","6","7","8"]
+readIntBE 4 mixed: 16909056
+writeIntBE 4 mixed: [0,0,0,101,true,{},"7",8]
+readIntBE 5 order: -240501259516 <0 4 0:number 0:number 1 1:number 2 2:number 3 3:number 4:default>
+writeIntBE 5 order: 5 <v:number 0 4 0=0 4=77 3=0 2=0 1=0>
+readIntBE 5 no room: E16 <0 4 length>
+writeIntBE 5 no room: E16 <v:number 0 length>
+readIntBE 5 Array: -1080297636376678400
+writeIntBE 5 Array: [0,0,0,0,101,300,7,1099511627776]
+readIntBE 5 Uint16Array: 257698054669060
+writeIntBE 5 Uint16Array: Uint16Array[0,0,0,0,0,0,0,0,101,0,5,0,6,0,255,255]
+readIntBE 5 Int8Array: -4328324091
+writeIntBE 5 Int8Array: Int8Array[0,0,0,0,101,6,7,248]
+readIntBE 5 BigInt64Array: E4
+writeIntBE 5 BigInt64Array: E6
+readIntBE 5 string: "43287193605"
+writeIntBE 5 string: E3
+readIntBE 5 strings: "43287193605"
+writeIntBE 5 strings: [0,0,0,0,101,"6","7","8"]
+readIntBE 5 mixed: 4328718337
+writeIntBE 5 mixed: [0,0,0,0,101,{},"7",8]
+readIntBE 6 order: -61568322436091 <0 5 1 0:number 1:default 2 2:number 3 3:number 4 4:number 5:default>
+writeIntBE 6 order: 6 <v:number 0 5 0=0 1=0 5=77 4=0 3=0 2=0>
+readIntBE 6 no room: E17 <0 5 length>
+writeIntBE 6 no room: E17 <v:number 0 length>
+readIntBE 6 Array: 144966193213604130
+writeIntBE 6 Array: [0,0,0,0,0,101,7,1099511627776]
+readIntBE 6 Uint16Array: 65970701995279370
+writeIntBE 6 Uint16Array: Uint16Array[0,0,0,0,0,0,0,0,0,0,101,0,6,0,255,255]
+readIntBE 6 Int8Array: -1108050967290
+writeIntBE 6 Int8Array: Int8Array[0,0,0,0,0,101,7,248]
+readIntBE 6 BigInt64Array: E4
+writeIntBE 6 BigInt64Array: E6
+readIntBE 6 string: "96894968148486"
+writeIntBE 6 string: E3
+readIntBE 6 strings: "96894968148486"
+writeIntBE 6 strings: [0,0,0,0,0,101,"7","8"]
+readIntBE 6 mixed: "9689496551680[object Object]"
+writeIntBE 6 mixed: [0,0,0,0,0,101,"7",8]
+writeUInt32LE  numbers: [4,[4059231220,15856371,61938,241,0,0,0,0]]
+writeUInt32LE  bytes: [244,243,242,241,0,0,0,0]
+writeUInt32BE  numbers: [4,[241,61938,15856371,4059231220,0,0,0,0]]
+writeUInt32BE  bytes: [241,242,243,244,0,0,0,0]
+writeInt32LE  numbers: [4,[-5,16777215,65535,255,0,0,0,0]]
+writeInt32LE  bytes: [251,255,255,255,0,0,0,0]
+writeInt32BE  numbers: [4,[255,65535,16777215,-5.5,0,0,0,0]]
+writeInt32BE  bytes: [255,255,255,251,0,0,0,0]
+writeUIntLE 6 numbers: [6,[266025777296886,15987957,62452,243,61938,241,0,0]]
+writeUIntLE 6 bytes: [246,245,244,243,242,241,0,0]
+writeUIntBE 6 numbers: [6,[241,61938,243,62452,15987957,266025777296886,0,0]]
+writeUIntBE 6 bytes: [241,242,243,244,245,246,0,0]
+writeUIntLE 5 numbers: [5,[1043475002870,15987957,62452,243,242,0,0,0]]
+writeUIntLE 5 bytes: [246,245,244,243,242,0,0,0]
+writeUIntBE 5 numbers: [5,[242,243,62452,15987957,1043475002870,0,0,0]]
+writeUIntBE 5 bytes: [242,243,244,245,246,0,0,0]
+writeIntLE 6 numbers: [6,[-18838586676582,13417386,52411,204,-4387,16777198,0,0]]
+writeIntLE 6 bytes: [154,170,187,204,221,238,0,0]
+writeIntBE 6 numbers: [6,[16777198,-4387,204,52411,13417386,-18838586676582,0,0]]
+writeIntBE 6 bytes: [238,221,204,187,170,154,0,0]
+writeIntLE 5 numbers: [5,[-1.5,16777215,65535,255,-1,0,0,0]]
+writeIntLE 5 bytes: [255,255,255,255,255,0,0,0]
+writeIntBE 5 numbers: [5,[-1,0,0,0,-0.25,0,0,0]]
+writeIntBE 5 bytes: [255,0,0,0,0,0,0,0]
+writeIntLE 3 numbers: [3,[-300.5,16777214,65535,0,0,0,0,0]]
+writeIntLE 3 bytes: [212,254,255,0,0,0,0,0]
+writeIntBE 3 numbers: [3,[65535,16777214,-300.5,0,0,0,0,0]]
+writeIntBE 3 bytes: [255,254,212,0,0,0,0,0]
+writeUInt16LE  numbers: [2,[43981,171,0,0,0,0,0,0]]
+writeUInt16LE  bytes: [205,171,0,0,0,0,0,0]
+writeUInt16BE  numbers: [2,[171,43981,0,0,0,0,0,0]]
+writeUInt16BE  bytes: [171,205,0,0,0,0,0,0]
+writeBigInt64LE  numbers: [8,[4294967294,-1,-1,-1,4294967295,-1,-1,-1]]
+writeBigInt64LE  bytes: [254,255,255,255,255,255,255,255]
+writeBigInt64BE  numbers: [8,[-18,-4387,-1122868,4007513275,-86,-21863,-5596792,2862188664]]
+writeBigInt64BE  bytes: [238,221,204,187,170,153,136,120]
+value before offset: E19 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received -1 <v:number>
+offset type first for 8 bits: E20 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('x') <v:number>
+range, then offset: E21 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 6. Received 99 <v:number>
+range before place: E22 = RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= -32768 and <= 32767. Received 1000000000 <v:number>
+byteLength before value: E23 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 7
+byteLength object: E24 = TypeError ERR_INVALID_ARG_TYPE: The "byteLength" argument must be of type number. Received an instance of Object <n:number>
+byteLength read: E25 = RangeError ERR_OUT_OF_RANGE: The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 9
+offset object: E26 = TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received an instance of Object
+BigInt value: E13
+Number for a BigInt: E4 <v:number v:number v:number>
+Number for a BigInt, no room: E27 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 0. Received 4
+text for a BigInt: E4
+bad text for a BigInt: E4
+undefined for a BigInt: E4
+object for a BigInt: [8,5,0,0,0,0,0,0,0] <v:number v:number v:number v:number>
+symbol: E28 = TypeError undefined: Cannot convert a Symbol value to a number
+another BigInt each time: [184,11,0,0,0,0,0,0] <1 2 3 4>
+a throw of the value: E29 = Error undefined: mine
+a throw of an element: E29 <0>
+a throw of length: E29
+own length: E30 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 73. Received 0
+own length, place outside: E31 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 18. Received 5 <length>
+length is a BigInt: E4
+length is an object: E32 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 8. Received 10 <length:number>
+length below 0: E33 = RangeError ERR_BUFFER_OUT_OF_BOUNDS: Attempt to access memory outside buffer bounds
+no object: E34 = TypeError undefined: Cannot read properties of undefined (reading '0')
+null: E35 = TypeError undefined: Cannot read properties of null (reading '0')
+a number: E36 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= NaN. Received 0
+a number: E36
+elements of a prototype: 258
+place -0: 184
+place 0.5: 7
+frozen: E37 = TypeError undefined: Cannot assign to read only property '0' of object '[object Array]'
+elements of 1.5: 1.5
+shrink writeUInt8 at 0: [1,2,3,0]
+shrink writeUInt8 at 3: E38 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 1. Received 3
+shrink writeUInt16BE at 0: [2,2,0,3]
+shrink writeUInt16BE at 3: E39 = RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 and <= 0. Received 3
+shrink writeInt32LE at 0: E33
+shrink writeInt32LE at 3: E33
+shrink writeUIntBE at 0: E33
+shrink writeUIntBE at 3: E33
+shrink writeBigInt64LE at 0: E33
+shrink writeBigInt64LE at 3: E33
+shrink writeDoubleBE at 0: E33
+shrink writeDoubleBE at 3: E33
+shrink writeFloatLE at 0: E33
+shrink writeFloatLE at 3: E33
+shrink, fixed length writeUInt8 at 0: E33
+shrink, fixed length writeUInt8 at 3: E33
+shrink, fixed length writeUInt16BE at 0: E33
+shrink, fixed length writeUInt16BE at 3: E33
+shrink, fixed length writeInt32LE at 0: E33
+shrink, fixed length writeInt32LE at 3: E33
+shrink, fixed length writeUIntBE at 0: E33
+shrink, fixed length writeUIntBE at 3: E33
+shrink, fixed length writeBigInt64LE at 0: E33
+shrink, fixed length writeBigInt64LE at 3: E33
+shrink, fixed length writeDoubleBE at 0: E33
+shrink, fixed length writeDoubleBE at 3: E33
+shrink, fixed length writeFloatLE at 0: E33
+shrink, fixed length writeFloatLE at 3: E33
+detach writeUInt8 at 0: E33
+detach writeUInt8 at 3: E33
+detach writeUInt16BE at 0: E33
+detach writeUInt16BE at 3: E33
+detach writeInt32LE at 0: E33
+detach writeInt32LE at 3: E33
+detach writeUIntBE at 0: E33
+detach writeUIntBE at 3: E33
+detach writeBigInt64LE at 0: E33
+detach writeBigInt64LE at 3: E33
+detach writeDoubleBE at 0: E33
+detach writeDoubleBE at 3: E33
+detach writeFloatLE at 0: E33
+detach writeFloatLE at 3: E33
+grow writeUInt8 at 0: [1,12,3,0,0,0,0,0,0,0,0,0,0,0]
+grow writeUInt8 at 3: [4,12,0,0,0,3,0,0,0,0,0,0,0,0]
+grow writeUInt16BE at 0: [2,12,0,3,0,0,0,0,0,0,0,0,0,0]
+grow writeUInt16BE at 3: [5,12,0,0,0,0,3,0,0,0,0,0,0,0]
+grow writeInt32LE at 0: [4,12,3,0,0,0,0,0,0,0,0,0,0,0]
+grow writeInt32LE at 3: [7,12,0,0,0,3,0,0,0,0,0,0,0,0]
+grow writeUIntBE at 0: [5,12,0,0,0,0,3,0,0,0,0,0,0,0]
+grow writeUIntBE at 3: [8,12,0,0,0,0,0,0,0,3,0,0,0,0]
+grow writeBigInt64LE at 0: [8,12,3,0,0,0,0,0,0,0,0,0,0,0]
+grow writeBigInt64LE at 3: [11,12,0,0,0,3,0,0,0,0,0,0,0,0]
+grow writeDoubleBE at 0: [8,12,64,8,0,0,0,0,0,0,0,0,0,0]
+grow writeDoubleBE at 3: [11,12,0,0,0,64,8,0,0,0,0,0,0,0]
+grow writeFloatLE at 0: [4,12,0,0,64,64,0,0,0,0,0,0,0,0]
+grow writeFloatLE at 3: [7,12,0,0,0,0,0,64,64,0,0,0,0,0]
+detached readUInt8: E33
+detached readInt32LE: E33
+detached readBigInt64BE: E33
+detached readDoubleLE: E33
+detached writeUInt8: E33
+shared: [5,4275878552,10,1.25,6,-5,12,-9n,12,-1,16777215]
+another class: [6,16909060,0,0,1,2,3,4]
+an own property: [3,-2,0,254,255,0]

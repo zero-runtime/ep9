@@ -7,7 +7,7 @@
 //! mode      what runs                                                         expected
 //! icu       18 icu_calendar kinds x 24,580 ISO dates: year, day, days in       0 calls
 //!           year, months in year
-//! temporal  the 17 ids that temporal_rs accepts (ep9 accepts 16 of them)       0 calls
+//! temporal  the 16 ids that temporal_rs and ep9 accept                          0 calls
 //!           x 297 ISO years: every getter, fields -> date, year-month and
 //!           month-day for 26 month codes x 2 days x 2 overflows, era fields,
 //!           `with`, add and subtract of 6 durations, until and since in 4
@@ -89,9 +89,8 @@ impl Total {
     }
 }
 
-/// The calendar ids that temporal_rs 0.2.6 accepts: ep9's AvailableCalendars (16) and
-/// `islamic`, which ep9 rejects before temporal_rs (it maps to `islamic-civil` there).
-const IDS: [&str; 17] = [
+/// The calendar ids that temporal_rs 1.0.0 accepts: ep9's AvailableCalendars.
+const IDS: [&str; 16] = [
     "buddhist",
     "chinese",
     "coptic",
@@ -104,7 +103,6 @@ const IDS: [&str; 17] = [
     "islamic-civil",
     "islamic-tbla",
     "islamic-umalqura",
-    "islamic",
     "iso8601",
     "japanese",
     "persian",

@@ -1,0 +1,184 @@
+none small: 1 | 2 | 3 | 5 | undefined | true | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":2,"c":3,"d":4,"e":5} | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,bwec=7,dwec=4,ewec=5,zwec=9
+true
+none large: 1 | 2 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=7,dwec=4,ewec=5,zwec=9
+true
+delete a small: undefined | 2 | 3 | 5 | undefined | true | bwec=2,cwec=3,dwec=4,ewec=5 | b;c;d;e; | b,c,d,e | {"b":2,"c":3,"d":4,"e":5} | bwec=2,cwec=3,dwec=4,ewec=5 | bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | bwec=7,dwec=4,ewec=5,zwec=9
+true
+delete a large: undefined | 2 | 3 | 5 | undefined | true | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=7,dwec=4,ewec=5,zwec=9
+true
+delete b small: 1 | undefined | 3 | 5 | undefined | false | awec=1,cwec=3,dwec=4,ewec=5 | a;c;d;e; | a,c,d,e | {"a":1,"c":3,"d":4,"e":5} | awec=1,cwec=3,dwec=4,ewec=5 | awec=1,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,dwec=4,ewec=5,bwec=7,zwec=9
+true
+delete b large: 1 | undefined | 3 | 5 | undefined | false | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,dwec=4,ewec=5,bwec=7,zwec=9
+true
+delete e small: 1 | 2 | 3 | undefined | undefined | true | awec=1,bwec=2,cwec=3,dwec=4 | a;b;c;d; | a,b,c,d | {"a":1,"b":2,"c":3,"d":4} | awec=1,bwec=2,cwec=3,dwec=4 | awec=1,bwec=2,dwec=4 | TypeError | 7 | 8.5 | 9 | true | awec=1,bwec=7,dwec=4,zwec=9
+true
+delete e large: 1 | 2 | 3 | undefined | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4 | TypeError | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=7,dwec=4,zwec=9
+true
+delete b, add b small: 1 | 20 | 3 | 5 | undefined | true | awec=1,cwec=3,dwec=4,ewec=5,bwec=20 | a;c;d;e;b; | a,c,d,e,b | {"a":1,"c":3,"d":4,"e":5,"b":20} | awec=1,cwec=3,dwec=4,ewec=5,bwec=20 | awec=1,dwec=4,ewec=5,bwec=20 | TypeError | 7 | 8.5 | 9 | true | awec=1,dwec=4,ewec=5,bwec=7,zwec=9
+true
+delete b, add b large: 1 | 20 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,cwec=3,dwec=4,ewec=5,bwec=20 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;c;d;e;b; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,c,d,e,b | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"c":3,"d":4,"e":5,"b":20} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,cwec=3,dwec=4,ewec=5,bwec=20 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,dwec=4,ewec=5,bwec=20 | TypeError | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,dwec=4,ewec=5,bwec=7,zwec=9
+true
+delete a, c small: undefined | 2 | undefined | 5 | undefined | true | bwec=2,dwec=4,ewec=5 | b;d;e; | b,d,e | {"b":2,"d":4,"e":5} | bwec=2,dwec=4,ewec=5 | bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | bwec=7,dwec=4,ewec=5,zwec=9
+true
+delete a, c large: undefined | 2 | undefined | 5 | undefined | true | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | x0;x1;x2;x3;x4;x5;x6;x7;x8;b;d;e; | x0,x1,x2,x3,x4,x5,x6,x7,x8,b,d,e | {"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"d":4,"e":5} | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=7,dwec=4,ewec=5,zwec=9
+true
+b read-only small: 1 | 2 | 3 | 5 | undefined | true | awec=1,bec=2,cwec=3,dwec=4,ewec=5 | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":2,"c":3,"d":4,"e":5} | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,bwec=2,dwec=4,ewec=5 | TypeError | TypeError | 8.5 | 9 | true | awec=1,bec=2,dwec=4,ewec=5,zwec=9
+true
+b read-only large: 1 | 2 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bec=2,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | TypeError | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bec=2,dwec=4,ewec=5,zwec=9
+true
+b hidden small: 1 | 2 | 3 | 5 | undefined | true | awec=1,bwc=2,cwec=3,dwec=4,ewec=5 | a;c;d;e; | a,c,d,e | {"a":1,"c":3,"d":4,"e":5} | awec=1,cwec=3,dwec=4,ewec=5 | awec=1,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,bwc=7,dwec=4,ewec=5,zwec=9
+true
+b hidden large: 1 | 2 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwc=2,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwc=7,dwec=4,ewec=5,zwec=9
+true
+b fixed small: 1 | 2 | 3 | 5 | undefined | true | awec=1,bwe=2,cwec=3,dwec=4,ewec=5 | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":2,"c":3,"d":4,"e":5} | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,bwe=7,dwec=4,ewec=5,zwec=9
+true
+b fixed large: 1 | 2 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwe=2,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwe=7,dwec=4,ewec=5,zwec=9
+true
+b accessor small: 1 | 10 | 3 | 5 | undefined | true | awec=1,becgs,cwec=3,dwec=4,ewec=5 | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":10,"c":3,"d":4,"e":5} | awec=1,bwec=10,cwec=3,dwec=4,ewec=5 | awec=1,bwec=10,dwec=4,ewec=5 | TypeError | 70 | 8.5 | 9 | true | awec=7,becgs,dwec=4,ewec=5,zwec=9
+true
+b accessor large: 1 | 10 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,becgs,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":10,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=10,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=10,dwec=4,ewec=5 | TypeError | 70 | 8.5 | 9 | true | awec=7,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,becgs,dwec=4,ewec=5,zwec=9
+true
+b text small: 1 | text | 3 | 5 | undefined | true | awec=1,bec=text,cwec=3,dwec=4,ewec=5 | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":"text","c":3,"d":4,"e":5} | awec=1,bwec=text,cwec=3,dwec=4,ewec=5 | awec=1,bwec=text,dwec=4,ewec=5 | TypeError | TypeError | 8.5 | 9 | true | awec=1,bec=text,dwec=4,ewec=5,zwec=9
+true
+b text large: 1 | text | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bec=text,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":"text","c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=text,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=text,dwec=4,ewec=5 | TypeError | TypeError | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bec=text,dwec=4,ewec=5,zwec=9
+true
+b accessor and back small: 1 | 0.5 | 3 | 5 | undefined | true | awec=1,bwec=0.5,cwec=3,dwec=4,ewec=5 | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":0.5,"c":3,"d":4,"e":5} | awec=1,bwec=0.5,cwec=3,dwec=4,ewec=5 | awec=1,bwec=0.5,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,bwec=7,dwec=4,ewec=5,zwec=9
+true
+b accessor and back large: 1 | 0.5 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=0.5,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":0.5,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=0.5,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=0.5,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=7,dwec=4,ewec=5,zwec=9
+true
+prototype small: 1 | 2 | 3 | 5 | 26 | true | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | a;b;c;d;e;z;m; | a,b,c,d,e | {"a":1,"b":2,"c":3,"d":4,"e":5} | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,bwec=2,dwec=4,ewec=5 | m3 | 7 | 8.5 | 9 | true | awec=1,bwec=7,dwec=4,ewec=5,zwec=9
+true
+prototype large: 1 | 2 | 3 | 5 | 26 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e;z;m; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | m3 | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=7,dwec=4,ewec=5,zwec=9
+true
+prototype null small: 1 | 2 | 3 | 5 | undefined | true | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":2,"c":3,"d":4,"e":5} | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,bwec=7,dwec=4,ewec=5,zwec=9
+true
+prototype null large: 1 | 2 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=7,dwec=4,ewec=5,zwec=9
+true
+prototype, delete b small: 1 | proto b | 3 | 5 | 26 | true | awec=1,cwec=3,dwec=4,ewec=5 | a;c;d;e;b;z;m; | a,c,d,e | {"a":1,"c":3,"d":4,"e":5} | awec=1,cwec=3,dwec=4,ewec=5 | awec=1,dwec=4,ewec=5 | m3 | 7 | 8.5 | 9 | true | awec=1,dwec=4,ewec=5,bwec=7,zwec=9
+true
+prototype, delete b large: 1 | proto b | 3 | 5 | 26 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,cwec=3,dwec=4,ewec=5 | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;c;d;e;b;z;m; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,dwec=4,ewec=5 | m3 | 7 | 8.5 | 9 | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,dwec=4,ewec=5,bwec=7,zwec=9
+true
+preventExtensions small: 1 | 2 | 3 | 5 | undefined | true | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 locked | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":2,"c":3,"d":4,"e":5} | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | TypeError | true | awec=1,bwec=7,dwec=4,ewec=5 locked
+true
+preventExtensions large: 1 | 2 | 3 | 5 | undefined | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 locked | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | TypeError | true | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=7,dwec=4,ewec=5 locked
+true
+seal small: 1 | 2 | 3 | 5 | undefined | true | awe=1,bwe=2,cwe=3,dwe=4,ewe=5 locked sealed | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":2,"c":3,"d":4,"e":5} | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | TypeError | TypeError | awe=1,bwe=7,cwe=8.5,dwe=4,ewe=5 locked sealed
+true
+seal large: 1 | 2 | 3 | 5 | undefined | true | awe=1,x0we=0,x1we=1,x2we=2,x3we=3,x4we=4,x5we=5,x6we=6,x7we=7,x8we=8,bwe=2,cwe=3,dwe=4,ewe=5 locked sealed | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | TypeError | TypeError | awe=1,x0we=0,x1we=1,x2we=2,x3we=3,x4we=4,x5we=5,x6we=6,x7we=7,x8we=8,bwe=7,cwe=8.5,dwe=4,ewe=5 locked sealed
+true
+freeze small: 1 | 2 | 3 | 5 | undefined | true | ae=1,be=2,ce=3,de=4,ee=5 locked sealed frozen | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":2,"c":3,"d":4,"e":5} | awec=1,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,bwec=2,dwec=4,ewec=5 | TypeError | TypeError | TypeError | TypeError | TypeError | ae=1,be=2,ce=3,de=4,ee=5 locked sealed frozen
+true
+freeze large: 1 | 2 | 3 | 5 | undefined | true | ae=1,x0e=0,x1e=1,x2e=2,x3e=3,x4e=4,x5e=5,x6e=6,x7e=7,x8e=8,be=2,ce=3,de=4,ee=5 locked sealed frozen | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | TypeError | TypeError | TypeError | TypeError | ae=1,x0e=0,x1e=1,x2e=2,x3e=3,x4e=4,x5e=5,x6e=6,x7e=7,x8e=8,be=2,ce=3,de=4,ee=5 locked sealed frozen
+true
+delete a, freeze small: undefined | 2 | 3 | 5 | undefined | true | be=2,ce=3,de=4,ee=5 locked sealed frozen | b;c;d;e; | b,c,d,e | {"b":2,"c":3,"d":4,"e":5} | bwec=2,cwec=3,dwec=4,ewec=5 | bwec=2,dwec=4,ewec=5 | TypeError | TypeError | TypeError | TypeError | TypeError | be=2,ce=3,de=4,ee=5 locked sealed frozen
+true
+delete a, freeze large: undefined | 2 | 3 | 5 | undefined | true | x0e=0,x1e=1,x2e=2,x3e=3,x4e=4,x5e=5,x6e=6,x7e=7,x8e=8,be=2,ce=3,de=4,ee=5 locked sealed frozen | x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | TypeError | TypeError | TypeError | TypeError | x0e=0,x1e=1,x2e=2,x3e=3,x4e=4,x5e=5,x6e=6,x7e=7,x8e=8,be=2,ce=3,de=4,ee=5 locked sealed frozen
+true
+accessor, freeze small: 1 | 10 | 3 | 5 | undefined | true | ae=1,begs,ce=3,de=4,ee=5 locked sealed frozen | a;b;c;d;e; | a,b,c,d,e | {"a":1,"b":10,"c":3,"d":4,"e":5} | awec=1,bwec=10,cwec=3,dwec=4,ewec=5 | awec=1,bwec=10,dwec=4,ewec=5 | TypeError | 10 | TypeError | TypeError | TypeError | ae=1,begs,ce=3,de=4,ee=5 locked sealed frozen
+true
+accessor, freeze large: 1 | 10 | 3 | 5 | undefined | true | ae=1,x0e=0,x1e=1,x2e=2,x3e=3,x4e=4,x5e=5,x6e=6,x7e=7,x8e=8,begs,ce=3,de=4,ee=5 locked sealed frozen | a;x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | a,x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"a":1,"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":10,"c":3,"d":4,"e":5} | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=10,cwec=3,dwec=4,ewec=5 | awec=1,x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=10,dwec=4,ewec=5 | TypeError | 10 | TypeError | TypeError | TypeError | ae=1,x0e=0,x1e=1,x2e=2,x3e=3,x4e=4,x5e=5,x6e=6,x7e=7,x8e=8,begs,ce=3,de=4,ee=5 locked sealed frozen
+true
+preventExtensions, delete a, seal small: undefined | 2 | 3 | 5 | undefined | true | bwe=2,cwe=3,dwe=4,ewe=5 locked sealed | b;c;d;e; | b,c,d,e | {"b":2,"c":3,"d":4,"e":5} | bwec=2,cwec=3,dwec=4,ewec=5 | bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | TypeError | TypeError | bwe=7,cwe=8.5,dwe=4,ewe=5 locked sealed
+true
+preventExtensions, delete a, seal large: undefined | 2 | 3 | 5 | undefined | true | x0we=0,x1we=1,x2we=2,x3we=3,x4we=4,x5we=5,x6we=6,x7we=7,x8we=8,bwe=2,cwe=3,dwe=4,ewe=5 locked sealed | x0;x1;x2;x3;x4;x5;x6;x7;x8;b;c;d;e; | x0,x1,x2,x3,x4,x5,x6,x7,x8,b,c,d,e | {"x0":0,"x1":1,"x2":2,"x3":3,"x4":4,"x5":5,"x6":6,"x7":7,"x8":8,"b":2,"c":3,"d":4,"e":5} | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,cwec=3,dwec=4,ewec=5 | x0wec=0,x1wec=1,x2wec=2,x3wec=3,x4wec=4,x5wec=5,x6wec=6,x7wec=7,x8wec=8,bwec=2,dwec=4,ewec=5 | TypeError | 7 | 8.5 | TypeError | TypeError | x0we=0,x1we=1,x2we=2,x3we=3,x4we=4,x5we=5,x6we=6,x7we=7,x8we=8,bwe=7,cwe=8.5,dwe=4,ewe=5 locked sealed
+true
+1:1 1:2 1:2 true
+0.5:0.5 0.5:2 1:2 true
+x:x x:2 1:2 true
+null:null null:2 1:2 true
+undefined:undefined undefined:2 1:2 true
+0:0 0:2 1:2 true
+1e+300:1e+300 1e+300:2 1:2 true
+preventExtensions undefined 1 undefined qwec=1 locked 3wec=1,qwec=1 locked
+preventExtensions undefined 1 undefined qwec=1 locked 3wec=1,qwec=1 locked
+preventExtensions undefined 1 undefined qwec=1 locked 3wec=1,qwec=1 locked
+false false false true false
+seal undefined 1 undefined qwe=1 locked sealed 3we=1,qwe=1 locked sealed
+seal undefined 1 undefined qwe=1 locked sealed 3we=1,qwe=1 locked sealed
+seal undefined 1 undefined qwe=1 locked sealed 3we=1,qwe=1 locked sealed
+false false false true false
+freeze undefined 3 undefined qe=1 locked sealed frozen 3e=3,qe=1 locked sealed frozen
+freeze undefined 3 undefined qe=1 locked sealed frozen 3e=3,qe=1 locked sealed frozen
+freeze undefined 3 undefined qe=1 locked sealed frozen 3e=3,qe=1 locked sealed frozen
+false false false true false
+2 true ae=1,be=2 locked sealed frozen
+3 true ae=1,be=2 locked sealed frozen
+4 true ae=1,be=2 locked sealed frozen
+0 preventExtensions done undefinedfalse,undefinedfalse,function false,TypeError 0 false true false
+26 undefined 2 3 p3
+0 seal done undefinedfalse,undefinedfalse,function false,TypeError 0 false true false
+26 undefined 2 3 p3
+0 freeze done undefinedfalse,undefinedfalse,function false,TypeError 0 false true false
+26 undefined 2 3 p3
+1 preventExtensions done undefinedfalse,undefinedfalse,function false,TypeError 0 false false false
+26 undefined 2 3 0,1,p3
+1 seal done undefinedfalse,undefinedfalse,function false,TypeError 0 false true false
+26 undefined 2 3 0,1,p3
+1 freeze done undefinedfalse,undefinedfalse,function false,TypeError 0 false true false
+26 undefined 2 3 0,1,p3
+2 preventExtensions done undefinedfalse,undefinedfalse,1true 0 false false true
+26 undefined 2 3 p3
+2 seal done undefinedfalse,undefinedfalse,1true 0 false true false
+26 undefined 2 3 p3
+2 freeze done undefinedfalse,undefinedfalse,function true 0 false true false
+26 undefined 2 3 p3
+3 preventExtensions done undefinedfalse,undefinedfalse,1true 0 false false true
+26 undefined 2 3 0,p3
+3 seal done undefinedfalse,undefinedfalse,1true 0 false true false
+26 undefined 2 3 0,p3
+3 freeze done undefinedfalse,undefinedfalse,function true 0 false true false
+26 undefined 2 3 0,p3
+4 preventExtensions done undefinedfalse,undefinedfalse,function false 0 false true false
+26 undefined 2 3 0,1,p3
+4 seal done undefinedfalse,undefinedfalse,function false 0 false true false
+26 undefined 2 3 0,1,p3
+4 freeze done undefinedfalse,undefinedfalse,function false 0 false true false
+26 undefined 2 3 0,1,p3
+5 preventExtensions done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+5 seal done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+5 freeze done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+6 preventExtensions done undefinedfalse,undefinedfalse,function false 0 false true true
+26 undefined 2 3 p3
+6 seal done undefinedfalse,undefinedfalse,function false 0 false true true
+26 undefined 2 3 p3
+6 freeze done undefinedfalse,undefinedfalse,function false 0 false true true
+26 undefined 2 3 p3
+7 preventExtensions done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+7 seal done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+7 freeze done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+8 preventExtensions done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+8 seal done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+8 freeze done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+9 preventExtensions done undefinedfalse,undefinedfalse,function false 0 false true true
+26 undefined 2 3 p3
+9 seal done undefinedfalse,undefinedfalse,function false 0 false true true
+26 undefined 2 3 p3
+9 freeze done undefinedfalse,undefinedfalse,function false 0 false true true
+26 undefined 2 3 p3
+10 preventExtensions done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+10 seal done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+10 freeze done undefinedfalse,undefinedfalse,undefinedfalse 0 false true true
+26 undefined 2 3 p3
+11 preventExtensions done undefinedfalse,undefinedfalse,undefinedfalse 0 false false true
+26 undefined 2 3 p3
+11 seal done undefinedfalse,undefinedfalse,undefinedfalse 0 false true false
+26 undefined 2 3 p3
+11 freeze done undefinedfalse,undefinedfalse,undefinedfalse 0 false true false
+26 undefined 2 3 p3
+12 preventExtensions done undefinedfalse,undefinedfalse,undefinedfalse 0 false false true
+26 undefined 2 3 p3
+12 seal done undefinedfalse,undefinedfalse,undefinedfalse 0 false true false
+26 undefined 2 3 p3
+12 freeze done undefinedfalse,undefinedfalse,undefinedfalse 0 false true false
+26 undefined 2 3 p3

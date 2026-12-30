@@ -147,32 +147,40 @@ fn sp_va_avoids_tsrs_range() {
 fn sp_va_skips_used_slot() {
     let align = DEFAULT_CAGE_ALIGN;
     let first = DEFAULT_MIN_BASE / align;
-    let seed = 1000u64;
-    let slot_base = (first + seed as usize) * align;
-    let blocker = Reservation::reserve_at(slot_base, align)
-        .unwrap()
-        .expect("the test slot must be free");
-    let config = CageConfig {
-        seed: Some(seed),
-        avoid: vec![],
-        ..CageConfig::default()
-    };
-    let cage = Cage::reserve(&config).unwrap();
-    println!(
-        "blocker {:#x}..{:#x}; cage at {:#x} after {} slots",
-        blocker.base(),
-        blocker.end(),
-        cage.heap().base(),
-        cage.slots_tried()
-    );
-    assert_eq!(cage.heap().base(), slot_base + align);
-    assert_eq!(cage.slots_tried(), 2);
-    // The search must not have released the blocker: its range is still in use.
-    assert!(
-        Reservation::reserve_at(blocker.base(), blocker.size())
-            .unwrap()
-            .is_none()
-    );
+    // The other tests of this process have cages at random slots, so the slots after the blocker can be in
+    // use too (1 of 1,300 runs with one place). Then the cage comes later, and the next place is asked.
+    let next = (1000..9000u64).step_by(1000).any(|seed| {
+        let slot_base = (first + seed as usize) * align;
+        let Some(blocker) = Reservation::reserve_at(slot_base, align).unwrap() else {
+            return false;
+        };
+        let config = CageConfig {
+            seed: Some(seed),
+            avoid: vec![],
+            ..CageConfig::default()
+        };
+        let cage = Cage::reserve(&config).unwrap();
+        println!(
+            "blocker {:#x}..{:#x}; cage at {:#x} after {} slots",
+            blocker.base(),
+            blocker.end(),
+            cage.heap().base(),
+            cage.slots_tried()
+        );
+        assert!(cage.slots_tried() >= 2);
+        assert_eq!(
+            cage.heap().base(),
+            slot_base + (cage.slots_tried() - 1) * align
+        );
+        // The search must not have released the blocker: its range is still in use.
+        assert!(
+            Reservation::reserve_at(blocker.base(), blocker.size())
+                .unwrap()
+                .is_none()
+        );
+        cage.slots_tried() == 2
+    });
+    assert!(next, "no cage came in the slot after its blocker");
 }
 
 /// A slot that the host refuses with EINVAL is skipped, not an error (CI run 39505241524, perf
@@ -569,4 +577,173 @@ fn sp_va_split_huge_before_a_part_goes() {
     // Outside the reservation: nothing happens.
     // SAFETY: no page is there.
     unsafe { r.split_huge(r.size()) };
+}
+
+/// The advice for the buffer of a `Vec` changes nothing in it. A buffer smaller than a huge page is none of
+/// its business.
+#[test]
+fn sp_va_huge_room_of_a_vec() {
+    for (len, room) in [(0, 0), (3, 100), (5000, 3 << 20), (100, 9 << 20)] {
+        let mut v = Vec::with_capacity(room);
+        v.extend((0..len).map(|i| i as u16));
+        let (at, capacity) = (v.as_ptr(), v.capacity());
+        va::advise_huge_room(&mut v);
+        assert_eq!((v.len(), v.as_ptr(), v.capacity()), (len, at, capacity));
+        let all = capacity.max(len);
+        v.extend((len..all).map(|i| i as u16));
+        assert!(v.iter().enumerate().all(|(i, &u)| u == i as u16));
+        assert_eq!(v.as_ptr(), at, "the room was there");
+        #[cfg(target_os = "linux")]
+        println!("{room}: {} bytes in huge pages", huge_bytes(0, usize::MAX));
+    }
+}
+
+/// The advice is for the whole mapping of a large buffer, so Linux still moves it as one piece when the `Vec`
+/// grows: it copies no page, and the process holds no page twice.
+#[cfg(target_os = "linux")]
+#[test]
+fn sp_va_a_vec_with_the_advice_grows_with_no_copy() {
+    // glibc always maps a block of more than 32 MiB alone. The 64 bytes are room for its header.
+    const ROOM: usize = (48 << 20) - 64;
+    let mut v = Vec::<u8>::with_capacity(ROOM);
+    va::advise_huge_room(&mut v);
+    v.resize(ROOM, 7);
+    let mapping = |v: &Vec<u8>| {
+        let at = v.as_ptr().addr();
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        maps.lines()
+            .filter_map(|l| {
+                let (from, to) = l.split(' ').next()?.split_once('-')?;
+                let hex = |s| usize::from_str_radix(s, 16).ok();
+                Some((hex(from)?, hex(to)?))
+            })
+            .find(|r| (r.0..r.1).contains(&at))
+            .unwrap()
+    };
+    let (from, to) = mapping(&v);
+    let end = v.as_ptr().addr() + ROOM;
+    assert!(
+        from <= v.as_ptr().addr() && end <= to,
+        "one mapping for all"
+    );
+    let faults = || {
+        let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+        // The fields after the name, from the state on: minflt is the eighth of them.
+        let after = stat.rsplit(") ").next().unwrap();
+        after.split(' ').nth(7).unwrap().parse::<usize>().unwrap()
+    };
+    let before = faults();
+    v.reserve(1);
+    let new = faults() - before;
+    println!("{new} page faults");
+    // A copy writes 48 MiB: 24 faults with huge pages, 12,288 without. A move changes only the header.
+    assert!(new < 8, "{new} page faults");
+    assert!(v.capacity() >= 2 * ROOM && v.iter().all(|&b| b == 7));
+}
+
+/// The own memory of the process: Linux tells it, and it grows with what the process writes.
+#[test]
+fn sp_va_own_resident_bytes() {
+    const MORE: usize = 64 << 20;
+    let before = va::own_resident_bytes();
+    assert_eq!(before.is_some(), cfg!(target_os = "linux"));
+    // The black box: a release build does not fill a vector that nobody looks at.
+    let v = core::hint::black_box(vec![1u8; MORE]);
+    let after = va::own_resident_bytes();
+    assert_eq!(v[MORE - 1], 1);
+    if let (Some(before), Some(after)) = (before, after) {
+        println!("{before} bytes, then {after}");
+        // Other tests of this process give memory back at the same time.
+        assert!(before > 0 && after > MORE, "{before} {after}");
+    }
+}
+
+/// The pages of a file do not count as own memory: here the binary of this test, a second time and whole.
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "reads /proc")]
+fn sp_va_own_resident_bytes_has_no_file() {
+    use std::os::fd::AsRawFd;
+    let resident = || {
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+        statm.split(' ').nth(1).unwrap().parse::<usize>().unwrap() * va::page_size()
+    };
+    let file = std::fs::File::open("/proc/self/exe").unwrap();
+    let len = file.metadata().unwrap().len() as usize;
+    let (read, flags) = (libc::PROT_READ, libc::MAP_SHARED | libc::MAP_POPULATE);
+    // SAFETY: a new mapping at a place that the OS picks, of a file that nobody writes.
+    let map = unsafe { libc::mmap(std::ptr::null_mut(), len, read, flags, file.as_raw_fd(), 0) };
+    assert_ne!(map, libc::MAP_FAILED);
+    // Other tests take and give back memory at the same time, so only a look between two equal ones counts.
+    let (own, all) = (0..100_000)
+        .map(|_| (resident(), va::own_resident_bytes().unwrap(), resident()))
+        .find_map(|(before, own, after)| (before == after).then_some((own, after)))
+        .unwrap();
+    println!("{own} bytes of {all}, {len} in the file");
+    assert!(own + len <= all, "{own} + {len} > {all}");
+    // SAFETY: the mapping from above, and nothing points into it.
+    assert_eq!(unsafe { libc::munmap(map, len) }, 0);
+}
+
+/// The setting of the system, as a test can read it. With larger pages than 4 KiB no huge page has 2 MiB.
+#[test]
+fn sp_va_has_huge_pages() {
+    let modes = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled");
+    let on = modes.is_ok_and(|m| m.contains("[always]") || m.contains("[madvise]"));
+    let small = va::page_size() == 4 << 10;
+    assert_eq!(
+        va::has_huge_pages(),
+        on && small && cfg!(target_os = "linux")
+    );
+}
+
+/// A counted reservation is as each other one, but Linux refuses a commit that is larger than the machine.
+#[test]
+fn sp_va_reserve_counted() {
+    let small = Reservation::reserve_counted(1 << 20).unwrap();
+    small.commit(0, 1 << 20).unwrap();
+    // SAFETY: the page is committed.
+    assert_eq!(unsafe { (small.base() as *const u64).read_volatile() }, 0);
+    // Only on Linux, which puts the range at the top. macOS puts it at the slots of the cages, and the tests
+    // for these slots run at the same time.
+    #[cfg(target_os = "linux")]
+    if let Ok(large) = Reservation::reserve_counted(1 << 45) {
+        let r = large.commit(0, 1 << 45);
+        println!("32 TiB: {r:?}");
+        assert!(r.is_err());
+    }
+}
+
+/// Linux: a decommit in a counted reservation keeps the count. Half of the memory of the machine is committed and
+/// goes back (no page is touched); then more than all of it is still an error.
+#[test]
+#[cfg(target_os = "linux")]
+fn sp_va_a_decommit_keeps_the_count() {
+    let info = std::fs::read_to_string("/proc/meminfo").unwrap();
+    let kib = |name: &str| -> usize {
+        let line = info.lines().find(|line| line.starts_with(name)).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    };
+    let quarter = ((kib("MemTotal:") + kib("SwapTotal:")) << 10).next_multiple_of(4 << 20) / 4;
+    let r = Reservation::reserve_counted(8 * quarter).unwrap();
+    assert!(r.commit(0, 5 * quarter).is_err());
+    r.commit(0, 2 * quarter).unwrap();
+    // SAFETY: nothing uses the range.
+    unsafe { r.decommit(0, 2 * quarter) }.unwrap();
+    assert!(r.commit(0, 5 * quarter).is_err());
+}
+
+/// The advice for small pages takes a range that has no access yet, and changes nothing that a program sees.
+#[test]
+fn sp_va_advise_small() {
+    let len = 4 << 20;
+    let r = Reservation::reserve(len).unwrap();
+    r.advise_small(0, len);
+    r.commit(0, len).unwrap();
+    // SAFETY: the range is committed, and nothing else uses it.
+    unsafe { (r.base() as *mut u8).write_bytes(1, len) };
+    #[cfg(target_os = "linux")]
+    assert_eq!(huge_bytes(r.base(), r.base() + len), 0);
+    // Outside of the reservation: nothing happens.
+    r.advise_small(0, 2 * len);
 }

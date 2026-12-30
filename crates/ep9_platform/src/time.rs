@@ -32,11 +32,18 @@
 //!                              the caller (ep9_intl) checks the tag and uses "en-US" for
 //!                              None or a tag it has no data for
 //!
+//! set_time_zone(zone)          a change of TZ while other threads ask for offsets (unix):
+//!                                set_time_zone  ZONE.write(): setenv, tzset
+//!                                every offset   ZONE.read():  localtime_r (it reads TZ and the
+//!                                               tables of the zone, with no lock on some systems)
+//!
 //! Offsets are in milliseconds, positive east of Greenwich. Later the body of
 //! `Cx::local_tz_offset_ms` calls the tz provider that Temporal shares
 //! (docs/plan/06-object-model-and-spec.md "Same tz provider as Temporal"); this module is the
 //! M0 source.
 
+#[cfg(unix)]
+use std::sync::{PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MS_PER_DAY: f64 = 86_400_000.0;
@@ -47,6 +54,63 @@ pub fn now_epoch_ns() -> i128 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_nanos() as i128,
         Err(e) => -(e.duration().as_nanos() as i128),
+    }
+}
+
+/// Keeps a change of `TZ` apart from the reads of the C library ([`sys_offset_secs`]): the workers of a
+/// program have threads of their own. (The reads of Rust code have the lock of std.)
+#[cfg(unix)]
+static ZONE: RwLock<()> = RwLock::new(());
+
+/// Sets the variable `TZ` of the process and its zone: node does it for `process.env.TZ = zone`. `None`,
+/// or a text with a NUL: no variable, so the zone of the system. The caller then drops the offsets that
+/// it keeps. Windows: does nothing, the C runtime knows no names of zones.
+pub fn set_time_zone(zone: Option<&str>) {
+    #[cfg(unix)]
+    {
+        let _change = ZONE.write().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: std's lock keeps this apart from every use of the environment by Rust code. The C
+        // library reads it with no lock of its own in the functions of the local time, which only
+        // `sys_offset_secs` calls, under `ZONE`, and in the name lookup of the network, which no crate of
+        // ep9 calls.
+        unsafe {
+            match zone.filter(|z| !z.contains('\0')) {
+                Some(z) => std::env::set_var("TZ", z),
+                None => std::env::remove_var("TZ"),
+            }
+            // (`localtime_r` of glibc reads the variable only once by itself)
+            read_zone_again();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = zone;
+}
+
+/// `tzset` of the C library.
+///
+/// # Safety
+/// No other thread changes the environment meanwhile.
+#[cfg(unix)]
+unsafe fn read_zone_again() {
+    // (looked up by its name: the loader looks up each linked one at every start of ep9)
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
+    {
+        // SAFETY: the name is a C string that lives for the call.
+        let f = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"tzset".as_ptr()) };
+        if !f.is_null() {
+            // SAFETY: `f` is the function `void tzset(void)` of the C library, which stays loaded; the
+            // caller keeps its rule.
+            unsafe { core::mem::transmute::<*mut libc::c_void, extern "C" fn()>(f)() };
+        }
+    }
+    #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), miri)))]
+    {
+        unsafe extern "C" {
+            /// (POSIX; the `libc` crate does not have it for each of these systems)
+            fn tzset();
+        }
+        // SAFETY: the caller keeps its rule.
+        unsafe { tzset() };
     }
 }
 
@@ -247,6 +311,7 @@ fn sys_offset_secs(secs: i64) -> Option<i64> {
     // SAFETY: an all-zero `tm` is a valid value (integers and, on some targets, a null
     // `tm_zone` pointer).
     let mut tm: libc::tm = unsafe { core::mem::zeroed() };
+    let _zone = ZONE.read().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: `t` and `tm` are valid for the call; localtime_r is the thread-safe form.
     let r = unsafe { libc::localtime_r(&t, &mut tm) };
     if r.is_null() {
@@ -371,6 +436,53 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         }
+    }
+
+    /// Threads ask for offsets while the zone changes: each answer is one of the zones, and the last
+    /// change holds. (In a child process: the test process keeps its own zone.)
+    #[test]
+    #[cfg(all(unix, not(miri)))]
+    fn the_zone_changes_under_other_threads() {
+        const CHILD: &str = "EP9_PLATFORM_ZONE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "time::tests::the_zone_changes_under_other_threads",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TZ", "UTC")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            return;
+        }
+        const HOUR: f64 = 3_600_000.0;
+        let t = 1.6e12;
+        assert_eq!(local_offset_ms(t, true), 0.0);
+        let end = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !end.load(std::sync::atomic::Ordering::Relaxed) {
+                        let o = local_offset_ms(t, true);
+                        assert!([0.0, 9.0 * HOUR, 5.5 * HOUR].contains(&o), "{o}");
+                    }
+                });
+            }
+            for _ in 0..2_000 {
+                for zone in ["Asia/Tokyo", "Asia/Kolkata", "UTC"] {
+                    set_time_zone(Some(zone));
+                }
+            }
+            end.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        set_time_zone(Some("Asia/Tokyo"));
+        assert_eq!(local_offset_ms(t, true), 9.0 * HOUR);
+        assert_eq!(system_time_zone_id().as_deref(), Some("Asia/Tokyo"));
+        set_time_zone(Some("a\0b"));
+        assert!(std::env::var_os("TZ").is_none());
     }
 
     #[test]

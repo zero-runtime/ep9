@@ -206,10 +206,10 @@ fn finish(rt: &Runtime, g: u64, r: Res<u64>) -> Res<u64> {
 
 /// The usual case of [`resume_frame`], with no other Rust call before the dispatch run: `g` is in
 /// mode `want` (`genf::MODE_*`) and suspended at an id of at least `first`, its function runs T0
-/// bytecode of the current realm, no poll is due, and both stacks have room (H14 Calls table: a
-/// resumed frame with the `Exit` stub as its return pc, one dispatch run, checked). Gives the
-/// accumulator of the `SuspendGenerator` or `Return` that left the frame, 0 for a throw. `None`:
-/// one of these does not hold, and nothing changed. GC point; runs JS.
+/// bytecode of the current realm (T1 code: [`run_direct_native`]), no poll is due, and both stacks have
+/// room (H14 Calls table: a resumed frame with the `Exit` stub as its return pc, one dispatch run,
+/// checked). Gives the accumulator of the `SuspendGenerator` or `Return` that left the frame, 0 for a
+/// throw. `None`: one of these does not hold, and nothing changed. GC point; runs JS.
 #[inline(always)]
 fn run_direct(cx: &mut Cx, g: u64, want: i32, first: i32, mode: i32, v: u64) -> Option<u64> {
     if !is_generator(g)
@@ -218,7 +218,6 @@ fn run_direct(cx: &mut Cx, g: u64, want: i32, first: i32, mode: i32, v: u64) -> 
     {
         return None;
     }
-    let rt = cx.rt();
     let (f, regs) = (
         object::gen_get(g, genf::FUNCTION),
         object::gen_get(g, genf::REGS),
@@ -227,12 +226,49 @@ fn run_direct(cx: &mut Cx, g: u64, want: i32, first: i32, mode: i32, v: u64) -> 
         return None;
     }
     let fi = object::function_info(f);
+    if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
+        core::hint::cold_path();
+        return run_direct_native(cx, g, mode, v);
+    }
+    // SAFETY: the function of `f` is a bytecode function whose slot is T0 (a generator object ran it).
+    unsafe { run_saved::<false>(cx, g, (f, fi), regs, mode, v) }
+}
+
+/// [`run_direct`] of a generator whose function has another dispatch slot than T0. T1 code runs from its
+/// start, and its `SwitchOnGeneratorState` goes to the suspend point. `None` for unit code and every
+/// other kind. Out of line: a resume in T0 pays 1 test for it.
+#[inline(never)]
+fn run_direct_native(cx: &mut Cx, g: u64, mode: i32, v: u64) -> Option<u64> {
+    let f = object::gen_get(g, genf::FUNCTION);
+    let regs = object::gen_get(g, genf::REGS);
+    let fi = object::function_info(f);
+    if fi.slot.kind_byte() != DispatchKind::Baseline as u8 {
+        return None;
+    }
+    // SAFETY: `run_direct` made the tests of `g`, and the slot of the function of `f` is T1.
+    unsafe { run_saved::<true>(cx, g, (f, fi), regs, mode, v) }
+}
+
+/// The part of [`run_direct`] after the tests of `g` itself.
+///
+/// # Safety
+/// `g` is a suspended GENERATOR with the function `f` (its FunctionInfo is `fi`) and the REGS cell
+/// `regs`, and the dispatch slot of `fi` is T1 with `NATIVE`, else T0.
+#[inline(always)]
+unsafe fn run_saved<const NATIVE: bool>(
+    cx: &mut Cx,
+    g: u64,
+    (f, fi): (u64, &FunctionInfo),
+    regs: u64,
+    mode: i32,
+    v: u64,
+) -> Option<u64> {
+    let rt = cx.rt();
     let params = fi.parameter_count;
     let caller = rt.stack().fp();
-    if fi.slot.kind_byte() != DispatchKind::Interp as u8
-        || params as usize >= object::list_len(regs)
+    if params as usize >= object::list_len(regs)
         || object::function_realm(f) != cx.realm
-        || cx.budget <= 0
+        || cx.budget <= 1
         || !rt.stack().scratch_top().is_null()
         || !rt.native_stack_ok()
     {
@@ -269,8 +305,14 @@ fn run_direct(cx: &mut Cx, g: u64, want: i32, first: i32, mode: i32, v: u64) -> 
     rt.stack().set_fp(fp);
     cx.budget -= 1;
     // SAFETY: `fp` is a frame for `fi` that `push_resume_frame` just wrote; its code is verified,
-    // and its dispatch slot is T0 (tested above, no GC point and no JS since).
-    let r = unsafe { interp::run(cx, fi.code, fp) };
+    // and its dispatch slot is the one of `NATIVE` (caller contract, no GC point and no JS since).
+    let r = unsafe {
+        if NATIVE {
+            crate::native::run_resumed_native(cx, fi, fp)
+        } else {
+            interp::run(cx, fi.code, fp)
+        }
+    };
     rt.stack().set_fp(caller);
     rt.stack().clear_scratch();
     if r == 0 {
@@ -629,6 +671,11 @@ pub(crate) fn set_ag_state(g: u64, state: i32) {
 fn ag_head(g: u64) -> Option<AgRequest> {
     let h = ag_record(g).get(agf::HEAD);
     (h != UNDEFINED).then(|| AgList::of(h))
+}
+
+/// The promise of the first request of the async generator `g`, or undefined.
+pub(crate) fn ag_first_promise(g: u64) -> u64 {
+    ag_head(g).map_or(UNDEFINED, |h| h.get(agf::PROMISE))
 }
 
 /// The completion of the first request of `g`: (mode, value).
@@ -1562,7 +1609,7 @@ pub(crate) fn fast_switch(st: &mut St<'_>, generator: R, table: K) -> Flow {
 
 /// The jump table that constant `k` of `fi` is, if it is one.
 #[inline(always)]
-fn jump_table(fi: &FunctionInfo, k: K) -> Option<&[u32]> {
+pub(crate) fn jump_table(fi: &FunctionInfo, k: K) -> Option<&[u32]> {
     let functions = &fi.loaded_unit()?.unit.functions;
     let f = functions.get(fi.function_id as usize)?;
     match f.constants.get(k.0 as usize)? {
@@ -1756,7 +1803,7 @@ pub(crate) fn create_object(cx: &mut Cx, fp: *mut u64, function: u64, receiver: 
     let fi = FrameRef(fp).info();
     if !fi.is_generator()
         || !kinds::is_function(function)
-        || !core::ptr::eq(object::function_info(function), fi)
+        || !crate::debug::runs(fi, object::function_info(function))
     {
         return Err(throw_error(
             cx,
@@ -1875,4 +1922,14 @@ fn new_in_place(
         to.init(g, genf::ASYNC, own);
     }
     g.to_value().to_bits()
+}
+
+/// (`debug/trap.rs`) The promise that the async function or async generator `g` rejects when its body
+/// throws now: its own one, or the one of the first request.
+pub(crate) fn rejected_by(g: u64) -> Option<u64> {
+    match object::gen_get_i32(g, genf::MODE) {
+        genf::MODE_ASYNC_FUNCTION => Some(object::gen_get(g, genf::ASYNC)),
+        genf::MODE_ASYNC_GENERATOR => ag_head(g).map(|r| r.get(agf::PROMISE)),
+        _ => None,
+    }
 }

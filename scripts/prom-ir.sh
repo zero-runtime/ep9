@@ -45,6 +45,9 @@ case "$top" in '' | *[!0-9]*) refuse "--top wants a whole number, got $top" ;; e
 for t in valgrind node; do command -v "$t" > /dev/null || refuse "missing tool: $t"; done
 ep9=$root/target/release/ep9 ep9rt=$root/target/release/ep9rt node=$(command -v node)
 for b in "$ep9" "$ep9rt"; do [ -x "$b" ] || refuse "no binary $b"; done
+# T0 by name: the default tier of ep9 can change (ep9rt has no T1). An older ep9 refuses the flag.
+t0=(--tier=interpreter)
+"$ep9" "${t0[@]}" --version > /dev/null 2>&1 || t0=()
 jetstream=$root/third_party/bench-jetstream http=$root/tools/bench/http
 [ "$with_doxbee" = 0 ] || [ -f "$jetstream/cli.js" ] || refuse "no $jetstream (bash scripts/sync-bench.sh bench-jetstream)"
 [ "$with_hr" = 0 ] || [ -d "$http/node_modules/hono" ] || refuse "no hono (bash scripts/sync-http-bench.sh npm)"
@@ -82,7 +85,7 @@ for op in $ops; do
     m=$((k * n))
     { echo "globalThis.PROM_ARGS = [\"$op\", $m];"; cat "$unit"; } > "$out/$op-$k.mjs"
     slot; cg "ep9-$op-$k" "$ep9rt" "$unit" "$op" "$m" &
-    slot; run "bytes-$op-$k" "$ep9" --module --gc-stats "$out/$op-$k.mjs" &
+    slot; run "bytes-$op-$k" "$ep9" ${t0[@]+"${t0[@]}"} --module --gc-stats "$out/$op-$k.mjs" &
     [ "$with_node" = 0 ] || { slot; cg "node-$op-$k" "$node" --jitless --single-threaded "$unit" "$op" "$m" & }
   done
 done
@@ -96,8 +99,8 @@ if [ "$with_doxbee" = 1 ]; then
       slot
       {
         run "host-$d-$k" node "$root/tools/bench/jetstream/ep9-host.mjs" --ep9 "$ep9" --keep "$out/$d-$k" "$jetstream" "--test=$d" "--iteration-count=$i"
-        cg "ep9-$d-$k" "$ep9" "$out/$d-$k/realm-1.js"
-        run "bytes-$d-$k" "$ep9" --gc-stats "$out/$d-$k/realm-1.js"
+        cg "ep9-$d-$k" "$ep9" ${t0[@]+"${t0[@]}"} "$out/$d-$k/realm-1.js"
+        run "bytes-$d-$k" "$ep9" ${t0[@]+"${t0[@]}"} --gc-stats "$out/$d-$k/realm-1.js"
       } &
     done
   done

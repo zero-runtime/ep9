@@ -125,6 +125,12 @@ struct Side {
     traps: crate::proxy::TrapCache,
     /// Where the named loads and stores found their property in a dictionary table (DICT-GUESS).
     guesses: guess::Guesses,
+    /// What the prototypes of an object have under a name (NAMES-ABOVE).
+    above: above::Above,
+    /// What `bind` read last (BIND-KEPT, `bound.rs`).
+    binds: crate::bound::BindCache,
+    /// The refits since the last collection (OBJECTS-FAST).
+    refits: refits::Refits,
 }
 
 impl ShapeCache {
@@ -145,6 +151,9 @@ impl ShapeCache {
             empty(&e[..], &s.used, Cause::Gc);
             s.json.flush();
             s.traps.flush();
+            s.binds.flush();
+            s.above.flush();
+            s.refits.flush();
         });
         ShapeCache { entries, side }
     }
@@ -159,6 +168,40 @@ impl ShapeCache {
     #[inline(always)]
     pub(crate) fn guesses(&self) -> &guess::Guesses {
         &self.side.guesses
+    }
+
+    /// What the prototypes of an object have under a name (`shape_cache/above.rs`): empty after every GC.
+    #[inline(always)]
+    pub(crate) fn above(&self) -> &above::Above {
+        &self.side.above
+    }
+
+    /// What `bind` read last (`bound.rs`): empty after every GC.
+    #[inline(always)]
+    pub(crate) fn binds(&self) -> &crate::bound::BindCache {
+        &self.side.binds
+    }
+
+    /// True if the parts that no collection empties are those of a new isolate: a startup snapshot has none
+    /// of them (`snapshot/write.rs`). A new part needs its line here.
+    pub(crate) fn is_new(&self) -> bool {
+        let Side {
+            // Caches.
+            used: _,
+            json: _,
+            traps: _,
+            guesses: _,
+            above: _,
+            binds: _,
+            refits,
+        } = &*self.side;
+        refits.has_full_credit()
+    }
+
+    /// The refits of the isolate (`shape_cache/refits.rs`).
+    #[inline(always)]
+    pub(crate) fn refits(&self) -> &refits::Refits {
+        &self.side.refits
     }
 
     /// The number of entries in use (tests).
@@ -210,6 +253,7 @@ fn empty(entries: &[Entry], used: &Cell<bool>, cause: Cause) {
 /// the seam off nothing is inserted). Not a GC point.
 pub(crate) fn flush(rt: &Runtime, cause: Cause) {
     let c = &rt.shape_cache;
+    c.side.refits.bits_changed();
     empty(&c.entries[..], &c.side.used, cause);
 }
 
@@ -255,6 +299,27 @@ pub(crate) fn lookup(rt: &Runtime, shape: u64, key: u64, how: Probe) -> Option<F
         return hit;
     }
     miss(rt, e, id, shape, key, how)
+}
+
+/// The answer of [`lookup`] if the cache holds it, with no scan: `Some(None)` says that the objects of the fast
+/// shape `shape` do not have `key`. An entry has an atom or a symbol for its key and a fast shape, so a hit
+/// also tells that `key` and `shape` are these. Not a GC point.
+#[inline(always)]
+pub(crate) fn held(rt: &Runtime, shape: u64, key: u64) -> Option<Option<Found>> {
+    #[cfg(test)]
+    if OFF.with(Cell::get) {
+        return None;
+    }
+    let id = shape as u32;
+    let e = &rt.shape_cache.entries[index(id, key)];
+    if e.key.get() != key || e.shape.get() != id {
+        return None;
+    }
+    let r = e.res.get();
+    let hit = (r != ABSENT).then(|| shape::found_at(shape, r as usize));
+    #[cfg(debug_assertions)]
+    shadow(shape, key, Probe::Bits, hit);
+    Some(hit)
 }
 
 /// A miss: the scan, then the entry for (ShapeId `id`, `key`) holds its answer.
@@ -370,5 +435,7 @@ pub(crate) mod stats {
 }
 
 // JSON-KEY-FAST: a child module, so that `lib.rs` gets no new line.
+pub(crate) mod above;
 pub(crate) mod guess;
 pub(crate) mod json;
+pub(crate) mod refits;

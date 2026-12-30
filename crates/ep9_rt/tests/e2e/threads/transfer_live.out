@@ -1,0 +1,20 @@
+A got false false
+A one
+A two
+A three
+A four
+A a1 close, the old object closed
+B true undefined true
+warning Warning The target port was posted to itself, and the communication channel was lost
+B port2 close
+B port1 close
+C 0
+C 1
+C 2
+C 3
+C 4
+D c2 close
+D d1 close
+E e1 close
+F true
+F closed by the getter

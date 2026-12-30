@@ -1,10 +1,11 @@
 //! Map (§24.1): the constructor, `Map.groupBy`, `Map.prototype`, `%MapIteratorPrototype%.next`
 //! and the upsert methods (`getOrInsert`, `getOrInsertComputed`; proposal-upsert).
 
-use ep9_vm::abi::{JsObject, ObjectClass};
+use ep9_vm::abi::{Callback, JsObject, ObjectClass};
 use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local};
 
 use super::{Adder, add_from_iterable, number, requires_new};
+use crate::values::Values;
 
 const MAP: ObjectClass = ObjectClass::Map;
 
@@ -56,7 +57,8 @@ pub(super) fn group_by<'s>(
     let proto = cx.intrinsic(IntrinsicId::MapPrototype);
     let map = cx.new_collection(proto, MAP);
     // GroupBy 4. Let iteratorRecord be ? GetIterator(items, sync).
-    let mut record = cx.get_iterator(items)?;
+    let mut values = Values::of(cx, items)?;
+    let callback = cx.callback(callback, Local::undefined());
     // GroupBy 5. Let k be 0.
     let mut k: u64 = 0;
     // GroupBy 6. Repeat,
@@ -64,17 +66,17 @@ pub(super) fn group_by<'s>(
         // a. If k ≥ 2^53 - 1, then let error be ThrowCompletion(a TypeError); return
         //    ? IteratorClose(iteratorRecord, error).
         if k >= MAX_SAFE_INTEGER {
-            let error = Err(cx.throw_type_error("Map.groupBy: too many items"));
-            return cx.iterator_close(&record, error);
+            let error = cx.throw_type_error("Map.groupBy: too many items");
+            return values.close(cx, error);
         }
         // b-c. Let next be ? IteratorStepValue(iteratorRecord); if done, return groups.
-        let Some(value) = cx.iterator_step_value(&mut record)? else {
+        let Some(value) = values.next(cx)? else {
             break;
         };
         // e-i. The key (Completion(Call(callback, undefined, « value, 𝔽(k) »)), closing the
         //      iterator on an abrupt one; -0 becomes +0), then AddValueToKeyedGroup.
-        if let Err(e) = group_value(cx, map, callback, value, k) {
-            return cx.iterator_close(&record, Err(e));
+        if let Err(throw) = group_value(cx, map, &callback, value, k) {
+            return values.close(cx, throw);
         }
         // j. Set k to k + 1.
         k += 1;
@@ -90,24 +92,19 @@ pub(super) fn group_by<'s>(
 fn group_value<'s>(
     cx: &mut Cx<'s>,
     map: Local<'s, JsObject>,
-    callback: Local<'s>,
+    callback: &Callback<'s>,
     value: Local<'s>,
     k: u64,
 ) -> JsResult<()> {
-    let key = cx.call(
-        callback,
-        Local::undefined(),
-        &[value, Local::number(k as f64)],
-    )?;
+    let key = cx.call_back(callback, [value, Local::number(k as f64)])?;
     // AddValueToKeyedGroup 1. For each Record g of groups: if SameValue(g.[[Key]], key),
     //    append value to g.[[Elements]] and return. (-0 was +0: SameValueZero here.)
     if let Some(group) = cx.collection_get(map, MAP, key)?
-        && let Some(group) = group.as_object()
+        && let Some(group) = group.as_array()
     {
-        let len = cx.get(group, "length")?;
-        let len = cx.to_length(len)?;
-        let index = cx.to_property_key(Local::number(len as f64))?;
-        return cx.create_data_property_or_throw(group, index, value);
+        // (no JS has seen the Array)
+        let len = cx.array_length(group).unwrap_or(0);
+        return cx.put_element(group, len, value, 0);
     }
     // 2-3. A new group « value » for key, appended to groups.
     let group = cx.create_array_from_list(&[value])?;

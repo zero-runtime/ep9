@@ -69,6 +69,15 @@ fn proto_bits(p: Local<'_>) -> u64 {
     b
 }
 
+/// `v` as an index, if it is undefined (`Some(None)`) or an int32 that is not negative; `None` for any other value.
+#[inline(always)]
+fn plain_index(v: Local<'_>) -> Option<Option<u64>> {
+    if v.is_undefined() {
+        return Some(None);
+    }
+    u64::try_from(v.as_int32()?).ok().map(Some)
+}
+
 impl<'s> Cx<'s> {
     /// The pending error of `f` (ABI rule R4).
     fn buffer_fail(&mut self, f: Fail) -> Throw {
@@ -85,12 +94,19 @@ impl<'s> Cx<'s> {
     }
 
     /// The TypedArray `v` (its bits), or a TypeError.
+    #[inline(always)]
     fn typed_array_bits(&mut self, v: Local<'s>) -> JsResult<u64> {
         let b = v.bits();
         if kinds::is_view(b) {
             return Ok(b);
         }
-        Err(self.throw_type_error("this is not a typed array."))
+        Err(self.not_a_typed_array())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_a_typed_array(&mut self) -> Throw {
+        self.throw_type_error("this is not a typed array.")
     }
 
     /// The row of `element`, or a panic (a builtin bug, the module docs).
@@ -121,6 +137,32 @@ impl<'s> Cx<'s> {
         self.buffer_result(r).map(Self::local)
     }
 
+    /// A new ArrayBuffer with prototype `proto` that has the bytes `bytes`:
+    /// [`Cx::allocate_array_buffer`] and [`Cx::write_buffer_bytes`], with no zeros written first. A
+    /// RangeError if there is no room. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let b = cx.new_array_buffer_with(Local::null(), &[1, 2, 3])?;
+    ///     let mut out = Vec::new();
+    ///     cx.read_buffer_bytes(b, 0, 3, &mut out)?;
+    ///     assert_eq!((out, cx.array_buffer_byte_length(b)?), (vec![1, 2, 3], 3));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn new_array_buffer_with(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        bytes: &[u8],
+    ) -> JsResult<Local<'s, JsObject>> {
+        let p = proto_bits(proto.into());
+        let r = ab::allocate_with(self.rt(), p, bytes);
+        self.buffer_result(r).map(Self::local)
+    }
+
     /// AllocateSharedArrayBuffer (sec-allocatesharedarraybuffer): a new SharedArrayBuffer with
     /// prototype `proto` and `byte_length` zero bytes, growable up to `max` bytes with
     /// `Some(max)`. A RangeError as [`Cx::allocate_array_buffer`].
@@ -132,6 +174,67 @@ impl<'s> Cx<'s> {
     ) -> JsResult<Local<'s, JsObject>> {
         let p = proto_bits(proto.into());
         let r = ab::allocate_shared(self.rt(), p, byte_length, max_byte_length);
+        self.buffer_result(r).map(Self::local)
+    }
+
+    /// A new ArrayBuffer with prototype `proto` on `len` bytes at `data` that belong to the host (HH-17): JS reads
+    /// and writes them in place. A weak root ([`Cx::new_weak`]) tells the host when the buffer is dead. A null
+    /// address or no byte gives a buffer with no bytes. A RangeError if the heap refuses `len` external bytes.
+    ///
+    /// The buffer has a fixed length. A transfer copies the bytes, and a TypedArray whose first element would not
+    /// be aligned is a RangeError.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let mut bytes = [1_u8, 2, 3];
+    /// let at = bytes.as_mut_ptr();
+    /// let r = iso.with_cx(|cx| {
+    ///     // SAFETY: `bytes` lives longer than the isolate.
+    ///     let b = unsafe { cx.new_array_buffer_on(Local::null(), at, 3) }?;
+    ///     let view = cx.new_typed_array(Local::null(), 1, b, 1, None)?;
+    ///     cx.set_index(view, 0, Local::int32(9), true)?;
+    ///     Ok(cx.buffer_data(view))
+    /// });
+    /// assert_eq!(r, Ok(Some((at.wrapping_add(1), 2))));
+    /// drop(iso);
+    /// assert_eq!(bytes, [1, 9, 3]);
+    /// ```
+    ///
+    /// # Safety
+    /// The bytes are valid for reads and writes until the buffer is dead or detached, and no other thread
+    /// touches them meanwhile.
+    pub unsafe fn new_array_buffer_on(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        data: *mut u8,
+        len: usize,
+    ) -> JsResult<Local<'s, JsObject>> {
+        if data.is_null() || len == 0 {
+            return self.allocate_array_buffer(proto, 0, None);
+        }
+        let p = proto_bits(proto.into());
+        // SAFETY: the contract of this function.
+        let r = unsafe { ab::allocate_on(self.rt(), p, data, len, None) };
+        self.buffer_result(r).map(Self::local)
+    }
+
+    /// [`Cx::new_array_buffer_on`] of a SharedArrayBuffer. `end` runs once, on any thread, when no agent uses the
+    /// bytes any more; it may not use this or any isolate. On `Err` it does not run.
+    ///
+    /// # Safety
+    /// `len` > 0 bytes at `data` are valid for reads and writes from every thread until `end` runs.
+    pub unsafe fn new_shared_array_buffer_on(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        data: *mut u8,
+        len: usize,
+        end: Box<dyn FnOnce() + Send>,
+    ) -> JsResult<Local<'s, JsObject>> {
+        assert!(!data.is_null() && len > 0, "no bytes");
+        let p = proto_bits(proto.into());
+        // SAFETY: the contract of this function.
+        let r = unsafe { ab::allocate_on(self.rt(), p, data, len, Some(end)) };
         self.buffer_result(r).map(Self::local)
     }
 
@@ -165,6 +268,22 @@ impl<'s> Cx<'s> {
     ) -> JsResult<()> {
         let r = ab::detach(self.rt(), buffer.into().bits(), key.into().bits());
         self.buffer_result(r)
+    }
+
+    /// Keeps the bytes of the ArrayBuffer `buffer` where they are: it gets a
+    /// `[[ArrayBufferDetachKey]]` that no caller has, so [`Cx::detach_array_buffer`] and
+    /// [`Cx::array_buffer_copy_and_detach`] throw a TypeError. For an ArrayBuffer that a host
+    /// shares between objects (the pool of node's `Buffer`). A TypeError if `buffer` is no
+    /// ArrayBuffer.
+    pub fn make_undetachable(&mut self, buffer: impl Into<Local<'s>>) -> JsResult<()> {
+        let r = ab::make_undetachable(self.rt(), buffer.into().bits());
+        self.buffer_result(r)
+    }
+
+    /// True if `v` is an ArrayBuffer with a `[[ArrayBufferDetachKey]]`
+    /// ([`Cx::make_undetachable`]). Never throws.
+    pub fn is_undetachable(&self, v: impl Into<Local<'s>>) -> bool {
+        ab::has_detach_key(self.rt(), v.into().bits())
     }
 
     /// ArrayBufferCopyAndDetach (sec-arraybuffercopyanddetach) after its ToIndex step, for
@@ -309,9 +428,88 @@ impl<'s> Cx<'s> {
         self.buffer_result(r).map(Self::local)
     }
 
+    /// [`Cx::new_typed_array`] with arguments as a program gives them, when no step converts a value or throws:
+    /// `buffer` is an ArrayBuffer with a fixed length that is not detached, `byte_offset` and `length` are an int32
+    /// that is not negative or undefined, and the range is inside. `None`: nothing is done. GC point.
+    pub fn typed_view_in_place(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        element: u8,
+        buffer: Local<'s>,
+        byte_offset: Local<'s>,
+        length: Local<'s>,
+    ) -> Option<Local<'s, JsObject>> {
+        let (offset, length) = (plain_index(byte_offset)?.unwrap_or(0), plain_index(length)?);
+        let (t, p) = (Self::element_row(element), proto_bits(proto.into()));
+        ta::view_of_fixed(self.rt(), p, t, buffer.bits(), offset, length).map(Self::local)
+    }
+
+    /// [`Cx::new_data_view`] in the case of [`Cx::typed_view_in_place`]. GC point.
+    pub fn data_view_in_place(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        buffer: Local<'s>,
+        byte_offset: Local<'s>,
+        byte_length: Local<'s>,
+    ) -> Option<Local<'s, JsObject>> {
+        let offset = plain_index(byte_offset)?.unwrap_or(0);
+        let len = plain_index(byte_length)?;
+        let p = proto_bits(proto.into());
+        ab::data_view_of_fixed(self.rt(), p, buffer.bits(), offset, len).map(Self::local)
+    }
+
+    /// AllocateTypedArrayBuffer (§23.2.5.1.6) and TypedArrayCreate: a TypedArray with prototype `proto` of
+    /// `length` zero elements of the type `element` (a Table 71 row), on a new ArrayBuffer with prototype
+    /// `buffer_proto`. The object that [`Cx::allocate_array_buffer`] and [`Cx::new_typed_array`] make, and
+    /// their RangeError.
+    #[inline]
+    pub fn new_typed_array_of(
+        &mut self,
+        buffer_proto: impl Into<Local<'s>>,
+        proto: impl Into<Local<'s>>,
+        element: u8,
+        length: u64,
+    ) -> JsResult<Local<'s, JsObject>> {
+        let t = Self::element_row(element);
+        let (b, p) = (proto_bits(buffer_proto.into()), proto_bits(proto.into()));
+        let r = if crate::call::human_fast_paths(self.rt()) {
+            ab::allocate_typed_array(self.rt(), b, p, t, length)
+        } else {
+            ta::new_of_length(self.rt(), b, p, t, length)
+        };
+        self.buffer_result(r).map(Self::local)
+    }
+
+    /// The `length` elements from `start` on of the TypedArray `ta` as a new TypedArray on its buffer, with
+    /// its type and prototype (the last step of %TypedArray%.prototype.subarray with the species of the type).
+    /// `None`: `ta` has a property of its own, no fixed length or fewer elements, or its buffer is detached
+    /// or resizable/growable (so growable SharedArrayBuffers take the SeqCst `new_view` path).
+    #[inline]
+    pub fn typed_part(
+        &mut self,
+        ta: impl Into<Local<'s>>,
+        start: u64,
+        length: u64,
+    ) -> Option<Local<'s, JsObject>> {
+        let o = ta.into().bits();
+        if !kinds::is_view(o) {
+            return None;
+        }
+        let made = if crate::call::human_fast_paths(self.rt()) {
+            ab::new_typed_part(self.rt(), o, start, length)
+        } else {
+            if ab::is_resizable(ta::buffer_of(o)) {
+                return None;
+            }
+            ta::new_part(self.rt(), o, start, length)
+        };
+        made.map(Self::local)
+    }
+
     /// The element type (a Table 71 row) of `v` if it is a TypedArray (its
     /// `[[TypedArrayName]]`; rows 7 and 8 have `[[ContentType]]` bigint), else `None`. Never
     /// throws.
+    #[inline]
     pub fn typed_array_element(&self, v: impl Into<Local<'s>>) -> Option<u8> {
         let b = v.into().bits();
         kinds::is_view(b).then(|| ta::element_type(b))
@@ -319,6 +517,7 @@ impl<'s> Cx<'s> {
 
     /// `[[ViewedArrayBuffer]]` of the TypedArray `ta` (also when it is detached). A TypeError if
     /// `ta` is not a TypedArray.
+    #[inline]
     pub fn typed_array_buffer(
         &mut self,
         ta: impl Into<Local<'s>>,
@@ -330,6 +529,7 @@ impl<'s> Cx<'s> {
     /// `[[ByteOffset]]` of the TypedArray `ta` as stored (the `byteOffset` getter gives 0 when
     /// `ta` is out of bounds: the caller tests [`Cx::typed_array_length`] first). A TypeError
     /// if `ta` is not a TypedArray.
+    #[inline]
     pub fn typed_array_byte_offset(&mut self, ta: impl Into<Local<'s>>) -> JsResult<u64> {
         let o = self.typed_array_bits(ta.into())?;
         Ok(ta::byte_offset(o))
@@ -339,6 +539,7 @@ impl<'s> Cx<'s> {
     /// length-tracking view). A detached fixed-length view gives `Some(0)` (design §5.2: its
     /// length field is its bound); IsTypedArrayOutOfBounds is [`Cx::typed_array_length`]'s. A
     /// TypeError if `ta` is not a TypedArray.
+    #[inline]
     pub fn typed_array_fixed_length(&mut self, ta: impl Into<Local<'s>>) -> JsResult<Option<u64>> {
         let o = self.typed_array_bits(ta.into())?;
         Ok(ta::fixed_length(o))
@@ -347,6 +548,7 @@ impl<'s> Cx<'s> {
     /// TypedArrayLength (sec-typedarraylength) of MakeTypedArrayWithBufferWitnessRecord(`ta`,
     /// seq-cst): `Some(length)`, or `None` when IsTypedArrayOutOfBounds (a detached buffer
     /// included). A TypeError if `ta` is not a TypedArray.
+    #[inline]
     pub fn typed_array_length(&mut self, ta: impl Into<Local<'s>>) -> JsResult<Option<u64>> {
         let o = self.typed_array_bits(ta.into())?;
         Ok(ta::length(self.rt(), o))
@@ -446,6 +648,35 @@ impl<'s> Cx<'s> {
         let (e, n) = (expected.into().bits(), replacement.into().bits());
         let r = ab::atomic_compare_exchange(self.rt(), b, byte_index, t, e, n);
         self.buffer_result(r).map(Self::local)
+    }
+
+    /// An Atomics function (§25.4) on the element `index` of the TypedArray `ta`, all its steps in one, when no
+    /// step converts a value or throws: `ta` has a fixed length on a buffer of a fixed length and elements of an
+    /// integer type that is no BigInt, `index` is an int32 below its length, `x` and `y` are int32. `op`: an op of
+    /// [`Cx::atomic_read_modify_write`] with `x`, 6 load (`x` and `y` are not read), 7 store of `x`, 8
+    /// compareExchange of `x` (the expected value) and `y`. `None`: nothing is done, the caller takes the steps.
+    /// Not a GC point.
+    #[inline]
+    pub fn typed_atomic(
+        &self,
+        ta: Local<'s>,
+        index: Local<'s>,
+        op: u8,
+        x: Local<'s>,
+        y: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let k = u64::try_from(index.as_int32()?).ok()?;
+        let x = if op == ta::atomic_op::LOAD {
+            0
+        } else {
+            x.as_int32()?
+        };
+        let y = if op == ta::atomic_op::COMPARE_EXCHANGE {
+            y.as_int32()?
+        } else {
+            0
+        };
+        ta::atomic(self.rt(), ta.bits(), k, op, x, y).map(Self::local)
     }
 
     /// DoWait (sec-dowait) with mode sync after its conversions: if the Int32 or BigInt64
@@ -675,6 +906,56 @@ impl<'s> Cx<'s> {
             return Err(self.throw_type_error("Receiver is not an ArrayBuffer"));
         }
         Ok(ab::max_byte_length(b))
+    }
+
+    /// Frees the memory outside of the heap of the buffers that GCs found dead. The next new buffer does it too;
+    /// a host calls it whose bytes wait for their `end` ([`Cx::new_shared_array_buffer_on`]). Not a GC point.
+    pub fn free_dead_buffers(&mut self) {
+        self.rt().buffers.drain_dead();
+    }
+
+    /// The address and the count of the bytes of an ArrayBuffer, a SharedArrayBuffer, a TypedArray or a DataView
+    /// (a view: its part of the buffer), for native code. `None`: `v` is none of them. The address is null if
+    /// the buffer is detached or has no bytes; the count is 0 if a view is out of bounds.
+    ///
+    /// The bytes are there while the buffer is alive, not detached and, if it is resizable, not made shorter.
+    /// They do not move: the heap never moves a cell (a collector that does must first learn to leave the
+    /// buffers alone whose address went out here).
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let r = iso.with_cx(|cx| {
+    ///     let b = cx.allocate_array_buffer(Local::null(), 16, None)?;
+    ///     let view = cx.new_typed_array(Local::null(), 4, b, 2, Some(3))?;
+    ///     let (whole, part) = (cx.buffer_data(b).unwrap(), cx.buffer_data(view).unwrap());
+    ///     let plain = cx.new_object();
+    ///     let none = cx.buffer_data(plain).is_none();
+    ///     cx.detach_array_buffer(b, Local::undefined())?;
+    ///     let gone = cx.buffer_data(b).unwrap();
+    ///     Ok((part.0.addr() - whole.0.addr(), whole.1, part.1, none, gone.0.is_null(), gone.1))
+    /// });
+    /// assert_eq!(r, Ok((2, 16, 6, true, true, 0)));
+    /// ```
+    pub fn buffer_data(&self, v: impl Into<Local<'s>>) -> Option<(*mut u8, usize)> {
+        let (rt, v) = (self.rt(), v.into().bits());
+        let (buffer, offset, count) = if kinds::is_view(v) {
+            let size = usize::from(crate::layout::VIEW_ELEMENT_SIZES[ta::element_type(v) as usize]);
+            let length = ta::length(rt, v).unwrap_or(0) as usize;
+            (ta::buffer_of(v), ta::byte_offset(v), length * size)
+        } else if ab::is_data_view(rt, v) {
+            let count = ab::data_view_byte_length(rt, v).unwrap_or(0) as usize;
+            (ab::data_view_buffer(v), ab::data_view_byte_offset(v), count)
+        } else {
+            ab::buffer_class(rt, v)?;
+            (v, 0, ab::byte_length(rt, v))
+        };
+        let base = ab::data_base(rt, buffer);
+        let data = match base.is_null() {
+            true => base,
+            false => base.wrapping_add(offset as usize),
+        };
+        Some((data, count))
     }
 
     /// True if `v` is a DataView that `abi/typed.rs` made (the `[[DataView]]` test of

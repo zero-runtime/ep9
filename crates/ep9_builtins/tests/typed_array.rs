@@ -1143,6 +1143,77 @@ fn termination_stops_the_typed_array_spread() {
     );
 }
 
+/// `slice`, `set` and `copyWithin` that move the bytes in one block take one unit per element too (BUILTIN-3 fault 1), in
+/// the forms with no host frame and in the builtins; and `from` and the constructor of a type with a plain Array.
+#[test]
+fn termination_stops_the_block_moves_of_a_typed_array() {
+    const TWO: &str = "var t = new Int8Array(20000), u = new Int8Array(20000), a = new Array(20000), \
+                       b = Array(20000).fill(1), c = Array(20000).fill('1'); c[19999] = { valueOf() { return 1; } };\
+                       function many(f) { for (var i = 0; i < 400; i++) f(); return i; }";
+    let not_stopped = [
+        "t.slice().length",
+        "t.slice(1).length",
+        "u.set(t)",
+        "u.set(t.subarray(1), 1)",
+        "t.set(t.subarray(0, 19000), 1000)",
+        "t.copyWithin(0, 1)",
+        "new Int16Array(20000).set(t)",
+        // (each call takes one unit for each 64 bytes)
+        "many(() => t.slice(0, 4000))",
+        "many(() => u.set(t.subarray(0, 4000)))",
+        "many(() => t.subarray(0, 4000).with(0, 1))",
+        "t.with(0, 1).length",
+        "Int8Array.from(a)",
+        "Float32Array.from(a)",
+        "Float32Array.from(b)",
+        "new Float32Array(a)",
+        "new Float32Array(c)",
+        "Int8Array.from(c)",
+    ]
+    .into_iter()
+    .filter(|&call| !terminates_in(TWO, call))
+    .collect::<Vec<_>>();
+    assert_eq!(
+        not_stopped,
+        Vec::<&str>::new(),
+        "calls that a termination did not stop"
+    );
+}
+
+/// `from` and the constructor of a type with a long sparse Array make no list of all its values: an element that
+/// throws ends the call at once, and what is written is right (BUILTIN-3 fault 2).
+#[test]
+fn a_long_sparse_array_makes_no_list() {
+    // 2^31 + 1 places with a BigInt near the start. (A RangeError: no buffer of that length here.)
+    let got = common::run(
+        "for (var how of [(a) => Float32Array.from(a), (a) => new Int8Array(a)]) {
+             var a = []; a[2] = 1n; a.length = 2 ** 31 + 1; var r = 'no error';
+             try { how(a); } catch (e) { r = e.name; }
+             print(r == 'TypeError' || r == 'RangeError' || r); }",
+        false,
+    );
+    assert_eq!(got, lines(&["true", "true"]));
+    // Medium sparse length fits in the buffer so `store_elements` must reach index 2 and throw TypeError.
+    let got = common::run(
+        "for (var how of [(a) => Float32Array.from(a), (a) => new Int8Array(a)]) {
+             var a = []; a[2] = 1n; a.length = 1000000; var r = 'no error';
+             try { how(a); } catch (e) { r = e.name; }
+             print(r); }",
+        false,
+    );
+    assert_eq!(got, lines(&["TypeError", "TypeError"]));
+    // The first object is converted after all values are read: its `valueOf` changes none of them.
+    let got = common::run(
+        "for (var how of [(a) => Float32Array.from(a), (a) => new Float32Array(a)]) {
+             var n = 0, o = { valueOf() { n++; a[1] = 9; a[3000001] = 9; return 5; } };
+             var a = [1]; a[7] = '2'; a[3000000] = o; a[3000002] = 3; a.length = 3000010; var t = how(a);
+             print([t.length, t[0], t[1], t[7], t[8], t[2999999], t[3000000], t[3000001], t[3000002], t[3000009], n].join()); }",
+        false,
+    );
+    let want = "3000010,1,NaN,2,NaN,NaN,5,NaN,3,NaN,1";
+    assert_eq!(got, lines(&[want, want]));
+}
+
 /// The near-limit calls of the heap-limited isolates of
 /// `a_pending_termination_stops_the_spread_before_the_result_allocation`.
 static NEAR_LIMIT_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1242,5 +1313,290 @@ fn a_pending_termination_stops_the_spread_before_the_result_allocation() {
     assert_eq!(
         got, want,
         "(call, terminated, near-limit calls, stage, stage after): the result allocation ran"
+    );
+}
+
+/// Compiles a sloppy script for the tests below.
+fn compile_script(src: &str) -> ep9_bytecode::VerifiedUnit {
+    ep9_frontend::compile(
+        src,
+        SourceOpts::script(Strictness::Sloppy),
+        CompileOptions::default(),
+    )
+    .expect("compiles")
+}
+
+/// An own or prototype getter on a huge sparse Array runs BEFORE buffer allocation in `new TypedArray(a)` and
+/// `TypedArray.from(a)` (ECMA-262 IteratorToList precedes AllocateTypedArrayBuffer): under a tight heap limit,
+/// throwing or shrinking `length` in the getter must not fail with a premature `RangeError`.
+#[test]
+fn getter_runs_before_buffer_allocation_on_sparse_array() {
+    let run_limited = |script: &'static str| {
+        common::on_big_stack(move || {
+            let committed = {
+                let iso = Isolate::new(IsolateConfig {
+                    builtins: Some(&ep9_builtins::TABLE),
+                    ..IsolateConfig::default()
+                })
+                .expect("an isolate");
+                iso.gc_stats().committed_bytes
+            };
+            let mut iso = Isolate::new(IsolateConfig {
+                heap: ep9_heap::HeapConfig {
+                    max_heap_bytes: committed + (16 << 20),
+                    ..ep9_heap::HeapConfig::default()
+                },
+                builtins: Some(&ep9_builtins::TABLE),
+                ..IsolateConfig::default()
+            })
+            .expect("an isolate");
+            iso.with_cx_checkpoint(|cx| {
+                cx.run_script(compile_script(script), "getter.js")
+                    .map(|_| ())
+            })
+            .expect("runs");
+            common::global_text(&mut iso, "out").expect("out")
+        })
+    };
+    let throwing = run_limited(
+        "var out = [];
+         for (var f of [(a) => new Float64Array(a), (a) => Float64Array.from(a)]) {
+             var a = []; a.length = 2 ** 31;
+             Object.defineProperty(a, 0, { get() { throw new Error('GETTER'); } });
+             try { f(a); out.push('ok'); } catch (e) { out.push(e.name + ':' + e.message); }
+         }
+         out = out.join(',');",
+    );
+    assert_eq!(throwing, "Error:GETTER,Error:GETTER");
+    let shrinking = run_limited(
+        "var out = [];
+         for (var f of [(a) => new Float64Array(a), (a) => Float64Array.from(a)]) {
+             var a = []; a.length = 2 ** 31;
+             Object.defineProperty(a, 0, { get() { a.length = 1; return 42; } });
+             var t = f(a); out.push(t.length + ':' + t[0]);
+         }
+         out = out.join(',');",
+    );
+    assert_eq!(shrinking, "1:42,1:42");
+}
+
+/// Host `set`, `copyWithin`, and `slice` poll in CHUNK (65,536) blocks: overlapping moves above CHUNK keep the
+/// right bytes, and a pending termination stops a 2,000,000-element `set` or `copyWithin` mid-copy instead of
+/// copying the whole buffer first.
+#[test]
+fn chunked_block_moves_stop_mid_copy_and_preserve_overlaps() {
+    let got = common::run_both(
+        "var n = 150000;
+         var a = new Uint32Array(n); for (var i = 0; i < n; i++) a[i] = i;
+         a.set(a.subarray(0, n - 5000), 5000);
+         print(a[0], a[4999], a[5000], a[70000], a[n - 1]);
+         var b = new Uint32Array(n); for (var i = 0; i < n; i++) b[i] = i;
+         b.set(b.subarray(5000, n), 0);
+         print(b[0], b[70000], b[n - 5001], b[n - 1]);
+         var c = new Uint32Array(n); for (var i = 0; i < n; i++) c[i] = i;
+         c.copyWithin(5000, 0, n - 5000);
+         print(c[0], c[5000], c[70000], c[n - 1]);
+         var d = new Uint32Array(n); for (var i = 0; i < n; i++) d[i] = i;
+         d.copyWithin(0, 5000, n);
+         print(d[0], d[70000], d[n - 5001], d[n - 1]);",
+    );
+    assert_eq!(
+        got,
+        lines(&[
+            "0 4999 0 65000 144999",
+            "5000 75000 149999 149999",
+            "0 0 65000 144999",
+            "5000 75000 149999 149999",
+        ])
+    );
+    // Mid-copy termination on 2,000,000 elements: the far end stays untouched (chunked polling).
+    common::on_big_stack(|| {
+        for (setup, call, check) in [
+            (
+                "var t = new Uint8Array(2000000).fill(7), u = new Uint8Array(2000000);",
+                "u.set(t);",
+                "String(u[1999999])",
+            ),
+            (
+                "var t = new Uint8Array(2000000); t[1999999] = 9;",
+                "t.copyWithin(0, 1);",
+                "String(t[1999998])",
+            ),
+            (
+                "var t = new Uint8Array(2000000); t[0] = 9;",
+                "t.copyWithin(1, 0);",
+                "String(t[1])",
+            ),
+        ] {
+            let mut iso = Isolate::new(IsolateConfig {
+                builtins: Some(&ep9_builtins::TABLE),
+                ..IsolateConfig::default()
+            })
+            .expect("an isolate");
+            iso.with_cx_checkpoint(|cx| {
+                cx.run_script(compile_script(setup), "setup.js").map(|_| ())
+            })
+            .expect("setup");
+            iso.terminate_handle().terminate();
+            let _ = iso.with_cx_checkpoint(|cx| {
+                cx.run_script(compile_script("for (;;) {}"), "fill.js")
+                    .map(|_| ())
+            });
+            iso.terminate_handle().terminate();
+            let r = iso.with_cx_checkpoint(|cx| {
+                cx.run_script(compile_script(call), "call.js").map(|_| ())
+            });
+            assert!(r.is_err_and(|e| e.terminated), "{call} must terminate");
+            iso.with_cx_checkpoint(|cx| {
+                cx.run_script(compile_script(&format!("var out = {check};")), "check.js")
+                    .map(|_| ())
+            })
+            .expect("check");
+            assert_eq!(
+                common::global_text(&mut iso, "out"),
+                Some("0".to_string()),
+                "{call} copied the whole buffer before polling"
+            );
+        }
+    });
+}
+
+/// Regression tests for `SpeciesCache` invalidation on `subarray`/`slice`, direct dense-Array
+/// `set` across all Number TypedArrays (int32, double, holey, mixed), SIMD `reverse`/`fill`/
+/// `copyWithin`, and LSD radix `sort` across signed/unsigned/float edge cases.
+#[test]
+fn species_cache_invalidation_and_bulk_fast_paths() {
+    // 1. SpeciesCache invalidation on every possible mutation.
+    let got = common::run_both(
+        "var a = new Uint8Array([1, 2, 3, 4, 5, 6]);
+         // Warm the cache.
+         print(a.subarray(1, 4).join(','), a.subarray(2, 5).join(','));
+         // Own property on the view must bypass the cache.
+         var calls = 0;
+         var Custom = function(buf, off, len) { calls++; return new Uint8Array(buf, off, len); };
+         Custom[Symbol.species] = Custom;
+         a.constructor = Custom;
+         a.subarray(0, 2);
+         delete a.constructor;
+         print('own:' + calls);
+         // Mutating prototype.constructor in place (same shape!) must invalidate.
+         var origCtor = Uint8Array.prototype.constructor;
+         Uint8Array.prototype.constructor = Custom;
+         a.subarray(0, 2);
+         Uint8Array.prototype.constructor = origCtor;
+         print('proto:' + calls);
+         // Defining @@species on Uint8Array must invalidate.
+         Object.defineProperty(Uint8Array, Symbol.species, { configurable: true, get() { return Custom; } });
+         a.subarray(0, 2);
+         delete Uint8Array[Symbol.species];
+         print('ctor_sp:' + calls);
+         // Redefining @@species on %TypedArray% (replaces ACCESSOR_PAIR) must invalidate.
+         var TA = Object.getPrototypeOf(Uint8Array);
+         var origDesc = Object.getOwnPropertyDescriptor(TA, Symbol.species);
+         Object.defineProperty(TA, Symbol.species, { configurable: true, get() { return Custom; } });
+         a.subarray(0, 2);
+         Object.defineProperty(TA, Symbol.species, origDesc);
+         print('base_sp:' + calls);
+         // Subclass must not hit Uint8Array's cached view shape.
+         class Sub extends Uint8Array {}
+         var sub = new Sub([10, 20, 30, 40]);
+         var s2 = sub.subarray(1, 3);
+         print('sub:' + (s2 instanceof Sub) + ':' + s2.join(','));",
+    );
+    assert_eq!(
+        got,
+        lines(&[
+            "2,3,4 3,4,5",
+            "own:1",
+            "proto:2",
+            "ctor_sp:3",
+            "base_sp:4",
+            "sub:true:20,30",
+        ])
+    );
+
+    // 2. Direct dense-Array `set` across all 10 Number TypedArrays (int32, doubles, holes, mixed).
+    let got = common::run_both(
+        "var ints = [];
+         for (var i = 0; i < 100; i++) ints.push((i - 50) * 10);
+         var out = [];
+         for (var C of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+                        Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array]) {
+             var t = new C(100);
+             t.set(ints);
+             out.push(t[0] + ',' + t[50] + ',' + t[99]);
+         }
+         print(out.join('|'));
+         // Mixed int32 + double + object with valueOf + hole.
+         var mixed = [1, 2, 3, 4, 5, 6, 7, 8, 9.5, -1, 300, { valueOf() { return 42; } }, , 7];
+         var uc = new Uint8ClampedArray(mixed.length);
+         uc.set(mixed);
+         print(uc.join(','));
+         // Dense doubles array.
+         var dbls = [0.5, 1.5, 2.5, 3.5, 254.5, 255.5, -0.5, NaN, Infinity, -Infinity];
+         var uc2 = new Uint8ClampedArray(dbls.length);
+         uc2.set(dbls);
+         print(uc2.join(','));",
+    );
+    assert_eq!(
+        got,
+        lines(&[
+            "12,0,-22|12,0,234|0,0,255|-500,0,490|65036,0,490|-500,0,490|4294966796,0,490|-500,0,490|-500,0,490|-500,0,490",
+            "1,2,3,4,5,6,7,8,10,0,255,42,0,7",
+            "0,2,2,4,254,255,0,0,255,0",
+        ])
+    );
+
+    // 3. SIMD reverse, fill, copyWithin, and radix sort (signed, unsigned, float edge cases).
+    let got = common::run_both(
+        "var ok = true;
+         for (var C of [Uint8Array, Uint16Array, Int32Array, Float64Array]) {
+             for (var n of [0, 1, 7, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 257, 385]) {
+                 var t = new C(n);
+                 for (var i = 0; i < n; i++) t[i] = i;
+                 var before = Array.from(t);
+                 t.reverse();
+                 for (var i = 0; i < n; i++) if (t[i] !== before[n - 1 - i]) ok = false;
+             }
+         }
+         var f32 = new Float32Array(260);
+         for (var i = 0; i < 256; i++) f32[i] = (i % 2 === 0 ? -1 : 1) * (256 - i);
+         f32[256] = NaN; f32[257] = +0; f32[258] = -0; f32[259] = -Infinity;
+         f32.sort();
+         var zneg = 1 / f32[129] === -Infinity;
+         var zpos = 1 / f32[130] === Infinity;
+         var nanLast = Number.isNaN(f32[259]);
+         var i32 = new Int32Array(260);
+         for (var i = 0; i < 256; i++) i32[i] = ((i * 1103515245 + 12345) | 0);
+         i32[256] = -2147483648; i32[257] = 2147483647; i32[258] = -1; i32[259] = 0;
+         i32.sort();
+         var sorted = true;
+         for (var i = 1; i < i32.length; i++) if (i32[i - 1] > i32[i]) sorted = false;
+         print(ok, f32[0] === -Infinity, zneg, zpos, nanLast, sorted, i32[0], i32[259]);",
+    );
+    assert_eq!(
+        got,
+        lines(&["true true true true true true -2147483648 2147483647"])
+    );
+
+    // 4. Fixed-length view on a growable SharedArrayBuffer takes the SeqCst new_view path via
+    // both direct subarray() and Reflect.apply(Uint8Array.prototype.subarray, ...).
+    let got = common::run_both(
+        "var gsab = new SharedArrayBuffer(4, { maxByteLength: 16 });
+         var v = new Uint8Array(gsab, 0, 3);
+         v.set([10, 20, 30]);
+         var s1 = v.subarray(1, 3);
+         var s2 = Reflect.apply(Uint8Array.prototype.subarray, v, [0, 2]);
+         gsab.grow(12);
+         var s3 = v.subarray(1, 2);
+         var s4 = Reflect.apply(Uint8Array.prototype.subarray, v, [1, 3]);
+         s4[0] = 99;
+         print(s1.buffer === gsab, s1.byteOffset, s1.length, s1.join(','),
+               s2.buffer === gsab, s2.byteOffset, s2.length, s2.join(','),
+               s3.length, s3[0], s4.join(','), v.join(','));",
+    );
+    assert_eq!(
+        got,
+        lines(&["true 1 2 99,30 true 0 2 10,99 1 99 99,30 10,99,30"])
     );
 }

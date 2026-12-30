@@ -174,9 +174,13 @@ impl<'a> Hoist<'a> {
             | Op::UnitConst(_)
             | Op::FrameWord(_)
             | Op::Realm(_)
+            | Op::ContextOf(_)
             | Op::CheckString
+            | Op::CheckObject
             | Op::CheckTag(_)
             | Op::CheckIs(_)
+            | Op::Is(_)
+            | Op::Truthy
             | Op::StringLength
             | Op::CheckShapes(_)
             | Op::CheckValid { .. }

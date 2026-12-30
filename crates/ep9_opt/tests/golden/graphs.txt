@@ -197,14 +197,14 @@ b3 @9 <- b1
 function 1: 1 parameters, 0 registers
 b0 @0 -> b1 b2
   v1 = Param(a0) : tagged any unknown
-  StepBranch(step1) v1 ; f0 @2
+  v2 = Truthy v1 : bool bool proven
+  Branch v2
 b1 @4 <- b0
-  v4 = Const(1) : tagged int32 proven
-  Return v4
+  v5 = Const(1) : tagged int32 proven
+  Return v5
 b2 @7 <- b0
-  v7 = Const(0.5) : tagged number proven
-  Return v7
-f0 @2 acc v1
+  v8 = Const(0.5) : tagged number proven
+  Return v8
 
 // function f(n) { var s = 0; for (var i = 0; i < n; i++) s = s + i; return s; }
 // after [[N(6.0)]]

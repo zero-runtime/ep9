@@ -1,0 +1,30 @@
+true setTimeout,setImmediate,setInterval,scheduler 2 1 2
+v undefined i undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"delay\" argument must be of type number. Received type string ('1')" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type number (5)" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received null" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type number (1)" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received an instance of Object" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options.ref\" property must be of type boolean. Received type number (1)" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"delay\" argument must be of type number. Received null" undefined
+nan
+neg
+TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type number (5)" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type string ('x')" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options.ref\" property must be of type boolean. Received type string ('x')" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"delay\" argument must be of type number. Received type string ('1')" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type number (5)" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type number (1)" undefined
+TypeError ERR_INVALID_ARG_TYPE "The \"options.ref\" property must be of type boolean. Received type number (1)" undefined
+AbortError ABORT_ERR "The operation was aborted" gone AbortError ABORT_ERR "The operation was aborted" gone AbortError ABORT_ERR "The operation was aborted" gone
+AbortError ABORT_ERR "The operation was aborted" Error: stop AbortError ABORT_ERR "The operation was aborted" Error: stop
+done
+done
+tick
+tick
+tick
+AbortError ABORT_ERR "The operation was aborted" enough 2
+AbortError ABORT_ERR "The operation was aborted" late { value: undefined, done: true }
+undefined undefined TypeError ERR_ILLEGAL_CONSTRUCTOR "Illegal constructor" undefined TypeError ERR_INVALID_THIS "Value of \"this\" must be of type Scheduler" undefined TypeError ERR_INVALID_THIS "Value of \"this\" must be of type Scheduler" undefined TypeError ERR_INVALID_ARG_TYPE "The \"delay\" argument must be of type number. Received type string ('x')" undefined AbortError ABORT_ERR "The operation was aborted" s
+m,i,t
+end

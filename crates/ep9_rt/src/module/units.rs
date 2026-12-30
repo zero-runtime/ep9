@@ -30,7 +30,9 @@
 //!
 //! The key holds the whole text, so a changed file gives a miss. The map is by a hash of the key
 //! (a `RandomState` per cache); an entry is used only when its stored key is equal to the one
-//! asked for, so a hash collision gives a miss, never a wrong unit. A unit is a function of the
+//! asked for, so a hash collision gives a miss, never a wrong unit. The flags of a TypeScript file
+//! are input too, but not in the key: `typescript.rs` `Configs` keeps each tsconfig.json as long as
+//! the loader of this cache lives, so a file name has one set of flags. A unit is a function of the
 //! compile's input only: the import() policy, the host data and every realm value are not in the
 //! key or the value. The cache holds no JS value (rule G-1), so it pins no realm (R32 4.4: node's
 //! isolate compilation cache pins the contexts of `vm.SourceTextModule`). An error is not kept:
@@ -74,7 +76,7 @@ pub(crate) enum UnitKind {
     /// script (`vm.Script`, the `runIn*` functions).
     Script,
     /// The same compile, of the wrapper script of `compileFunction` whose body passed the body
-    /// check (`vm.rs`), so a hit needs no body check.
+    /// check (`node/vm/compile.rs`), so a hit needs no body check.
     Function,
     /// A CommonJS module: `cjs::compile` of the text (the text is the file's text, before the
     /// wrapper).
@@ -83,8 +85,9 @@ pub(crate) enum UnitKind {
     Module,
 }
 
-/// The key of a unit: all of the compile's input. `line` and `column` are the offsets that the
-/// caller gave (vm.js puts them into the text too); 0 for a file.
+/// The key of a unit: all of the compile's input (the file name stands for the flags of a TypeScript
+/// file, module doc). `line` and `column` are the offsets that the
+/// caller gave (`node/vm/script.rs` puts them into the text too); 0 for a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct UnitKey<'a> {
     pub(crate) kind: UnitKind,
@@ -203,6 +206,12 @@ impl UnitCache {
         }
     }
 
+    /// Whether the next compile of `key` is the one that the cache keeps, and its eager unit is not too
+    /// big for it (about 17 bytes per byte of text).
+    fn keeps_next(&self, key: &UnitKey<'_>) -> bool {
+        key.text.len() <= self.max_unit_bytes / 17 && self.seen.contains(&self.hash(key))
+    }
+
     /// After a compile of `key`: at the first sight of `key`, keeps its hash only; else keeps a
     /// copy of `unit` as the unit of `key` (an entry of the same hash goes), then removes the
     /// entries used longest ago while the cache is over a bound.
@@ -286,7 +295,9 @@ pub(crate) fn compile_cached<E>(
     if let Some(unit) = cached(loader, key) {
         return Ok(unit);
     }
-    let unit = compile()?;
+    // The kept unit is an eager one: with stubs each hit would compile its functions again.
+    let again = || loader.borrow().units.keeps_next(key);
+    let unit = ep9_frontend::compile_whole_if(again, compile)?;
     keep(loader, key, &unit);
     Ok(unit)
 }

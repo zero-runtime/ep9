@@ -1,10 +1,13 @@
 //! `%RegExp.prototype%` methods and accessors (§22.2.6): exec, test, toString, flags, source
 //! and the eight flag accessors (RegExpHasFlag, §22.2.6.4.1).
 
-use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass, RegExpUse};
+use ep9_vm::{
+    Args, Cx, FlatStr, IntrinsicId, JsObject, JsResult, JsStr, Local, ObjectClass, RegExpUse,
+};
 
 use super::exec::{self, flag, is_regexp_object, slot};
 use super::fast;
+use super::symbols::{FLAG_GETTERS, FlagText};
 
 /// The this value as an Object, else a TypeError naming the method `what` (V8's text).
 fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResult<Local<'s, JsObject>> {
@@ -103,12 +106,24 @@ pub(super) fn to_string<'s>(
     let flags = cx.get(r, "flags")?;
     let flags = cx.to_string(flags)?;
     // 5. Let result be the string-concatenation of "/", pattern, "/", and flags.
-    let mut result = vec![u16::from(b'/')];
-    result.extend(crate::string::units(cx, pattern)?);
-    result.push(u16::from(b'/'));
-    result.extend(crate::string::units(cx, flags)?);
+    let slash = cx.key("/").value().as_string().expect("the key is a text");
     // 6. Return result.
-    Ok(cx.new_string_utf16(&result)?.value())
+    Ok(cx.concat_all(&[slash, pattern, slash, flags])?.value())
+}
+
+/// [`flags`] of an unmodified RegExp whose `[[OriginalFlags]]` has the letters in the order of the getter: that string.
+/// `None` before the first call of [`flags`], which makes the check of the prototype. No GC point, no JS.
+#[inline(always)]
+pub(crate) fn plain_flags<'s>(cx: &mut Cx<'s>, r: Local<'s>) -> Option<Local<'s>> {
+    let o = r.as_object()?;
+    if !cx.regexp_has_checked_flags(o, &FLAG_GETTERS) {
+        return None;
+    }
+    let text = cx.slots(o, ObjectClass::RegExp)?.get(slot::FLAGS);
+    let JsStr::Latin1(letters) = cx.json_units(text.downcast::<FlatStr>()?) else {
+        return None;
+    };
+    letters.is_sorted().then_some(text)
 }
 
 /// get RegExp.prototype.flags (§22.2.6.4).
@@ -121,6 +136,11 @@ pub(super) fn flags<'s>(
     // 1. Let R be the this value.
     // 2. If R is not an Object, throw a TypeError exception.
     let r = this_object(cx, this, "RegExp.prototype.flags getter")?;
+    // (an unmodified RegExp: each Get below would run the getter of this realm for the flag)
+    if cx.regexp_has_initial_flags(r, &FLAG_GETTERS) {
+        let text = FlagText::of_bits(exec::flag_bits(cx, r)?);
+        return Ok(cx.new_string_utf16(&text)?.value());
+    }
     // 3. Let codeUnits be a new empty List.
     let mut code_units = String::new();
     // 4-11. For each of hasIndices (d), global (g), ignoreCase (i), multiline (m), dotAll
@@ -233,6 +253,24 @@ pub(super) fn escape<'s>(
     let Some(s) = args.get(0).as_string() else {
         return Err(cx.throw_type_error("RegExp.escape requires a string"));
     };
+    let flat = cx.flatten(s)?;
+    if let JsStr::Latin1(text) = cx.json_units(flat)
+        && text.len() <= MOST_ESCAPED
+        && text.is_ascii()
+    {
+        // (each character gives at most 4)
+        let (mut few, mut more) = ([0; FEW_ESCAPED], Vec::new());
+        let room = text.len() * 4;
+        let out = match few.get_mut(..room) {
+            Some(out) => out,
+            None => {
+                more.resize(room, 0);
+                &mut more[..]
+            }
+        };
+        let n = escape_ascii(text, out);
+        return Ok(cx.new_string_latin1(&out[..n])?.value());
+    }
     let units = crate::string::units(cx, s)?;
     // The longest string the VM makes is checked before the buffer grows (the rule of the
     // string builders, `crate::string::MAX_LENGTH`; Codex M5-P2 r1 regexp2 2).
@@ -240,6 +278,66 @@ pub(super) fn escape<'s>(
         return Err(cx.throw_range_error("Invalid string length"));
     };
     Ok(cx.new_string_utf16(&escaped)?.value())
+}
+
+/// The longest text of [`escape_ascii`], and the room for a result on the stack.
+const MOST_ESCAPED: usize = 1 << 14;
+const FEW_ESCAPED: usize = 256;
+
+/// How RegExp.escape writes an ASCII character (`encode_for_regexp_escape`): 0 for itself, the letter behind a `\`, or
+/// [`HEX_ESCAPE`] for `\xHH`.
+const ESCAPES: [u8; 128] = {
+    let mut t = [0; 128];
+    let hex = b",-=<>#&!%:;@~'`\" ";
+    let mut i = 0;
+    while i < hex.len() {
+        t[hex[i] as usize] = HEX_ESCAPE;
+        i += 1;
+    }
+    let syntax = b"^$\\.*+?()[]{}|/";
+    i = 0;
+    while i < syntax.len() {
+        t[syntax[i] as usize] = syntax[i];
+        i += 1;
+    }
+    t[0x09] = b't';
+    t[0x0A] = b'n';
+    t[0x0B] = b'v';
+    t[0x0C] = b'f';
+    t[0x0D] = b'r';
+    t
+};
+const HEX_ESCAPE: u8 = 1;
+
+/// [`escape_units`] of an ASCII text in `out`, which has room for 4 bytes for each character: the length.
+fn escape_ascii(text: &[u8], out: &mut [u8]) -> usize {
+    let hex = |c: u8| {
+        let digit = |d: u8| b"0123456789abcdef"[usize::from(d)];
+        [b'\\', b'x', digit(c >> 4), digit(c & 15)]
+    };
+    let mut n = 0;
+    for (i, &c) in text.iter().enumerate() {
+        let to = &mut out[n..n + 4];
+        n += match ESCAPES[usize::from(c)] {
+            _ if i == 0 && c.is_ascii_alphanumeric() => {
+                to.copy_from_slice(&hex(c));
+                4
+            }
+            HEX_ESCAPE => {
+                to.copy_from_slice(&hex(c));
+                4
+            }
+            0 => {
+                to[0] = c;
+                1
+            }
+            letter => {
+                to[..2].copy_from_slice(&[b'\\', letter]);
+                2
+            }
+        };
+    }
+    n
 }
 
 /// Steps 2-5 of RegExp.escape (§22.2.5.1) on the code units of S, or `None` if the result
@@ -398,10 +496,260 @@ pub(super) fn source<'s>(
     // 6. Let flags be R.[[OriginalFlags]].
     let src = cx.slot(r, ObjectClass::RegExp, slot::SOURCE)?;
     let src = src.as_string().expect("[[OriginalSource]] is a string");
-    let src = crate::string::units(cx, src)?;
+    if cx.string_len(src) == 0 {
+        return Ok(cx.key("(?:)").value());
+    }
     let nested = exec::flag_bits(cx, r)? & flag::UNICODE_SETS != 0;
+    let flat = cx.flatten(src)?;
+    if let JsStr::Latin1(bytes) = cx.json_units(flat) {
+        if source_needs_no_escape_latin1(bytes, || nested) {
+            return Ok(src.value());
+        }
+        let mut few = [0u8; 256];
+        let mut more = Vec::new();
+        let room = bytes.len().saturating_mul(2);
+        let out = match few.get_mut(..room) {
+            Some(buf) => buf,
+            None => {
+                more.resize(room, 0);
+                &mut more[..]
+            }
+        };
+        let n = escape_pattern_latin1(bytes, nested, out);
+        return Ok(cx.new_string_latin1(&out[..n])?.value());
+    }
+    let src = crate::string::units(cx, src)?;
     // 7. Return EscapeRegExpPattern(src, flags).
     Ok(cx.new_string_utf16(&escape_pattern(&src, nested))?.value())
+}
+
+/// Byte classification for [`latin1_plain_source`]: 0 for ordinary bytes, 1 for `\`, 2 for
+/// line terminators (`\n`/`\r`), 3 for `/`, 4 for `[`, 5 for `]`.
+const PLAIN_SOURCE_TAG: [u8; 256] = {
+    let mut t = [0u8; 256];
+    t[b'\\' as usize] = 1;
+    t[0x0A] = 2;
+    t[0x0D] = 2;
+    t[b'/' as usize] = 3;
+    t[b'[' as usize] = 4;
+    t[b']' as usize] = 5;
+    t
+};
+
+/// Fast table-driven check for whether [`escape_pattern`] leaves a Latin-1 `src` unchanged.
+/// Returns `None` only when a nested `[` appears inside `[...]` (which depends on the `/v` flag).
+#[inline(always)]
+fn latin1_plain_source(src: &[u8]) -> Option<bool> {
+    if src.is_empty() {
+        return Some(false);
+    }
+    let mut i = 0usize;
+    let mut class_depth = 0usize;
+    while i < src.len() {
+        let tag = PLAIN_SOURCE_TAG[usize::from(src[i])];
+        if tag == 0 {
+            i += 1;
+            continue;
+        }
+        match tag {
+            1 => {
+                if let Some(&next) = src.get(i + 1)
+                    && (next == 0x0A || next == 0x0D)
+                {
+                    return Some(false);
+                }
+                i += 2;
+                continue;
+            }
+            2 => return Some(false),
+            3 => {
+                if class_depth == 0 {
+                    return Some(false);
+                }
+            }
+            4 => {
+                if class_depth == 0 {
+                    class_depth = 1;
+                } else {
+                    return None;
+                }
+            }
+            _ => {
+                class_depth = class_depth.saturating_sub(1);
+            }
+        }
+        i += 1;
+    }
+    Some(true)
+}
+
+/// The `source` of the RegExp `r` if [`escape_pattern`] leaves its `[[OriginalSource]]` unchanged.
+/// Handles already-escaped `\/` and `/` inside character classes (`[...]`) with no allocation.
+#[inline(always)]
+pub(crate) fn plain_source<'s>(cx: &Cx<'s>, r: Local<'s>) -> Option<Local<'s>> {
+    let slots = cx.slots(r, ObjectClass::RegExp)?;
+    let src = slots.get(slot::SOURCE);
+    let flat = src.downcast::<FlatStr>()?;
+    let unchanged = match cx.json_units(flat) {
+        JsStr::Latin1(bytes) => match latin1_plain_source(bytes) {
+            Some(ok) => ok,
+            None => source_needs_no_escape_latin1(bytes, || {
+                slots
+                    .get(slot::RECORD)
+                    .as_int32()
+                    .is_some_and(|bits| (bits as u8) & flag::UNICODE_SETS != 0)
+            }),
+        },
+        JsStr::Utf16(units) => source_needs_no_escape_utf16(units, || {
+            slots
+                .get(slot::RECORD)
+                .as_int32()
+                .is_some_and(|bits| (bits as u8) & flag::UNICODE_SETS != 0)
+        }),
+    };
+    unchanged.then_some(src)
+}
+
+/// True iff [`escape_pattern`] returns the exact same code units as `src` (Latin-1).
+/// `nested` is evaluated lazily only when a `[` appears inside an open character class.
+fn source_needs_no_escape_latin1(src: &[u8], nested: impl FnOnce() -> bool) -> bool {
+    if let Some(ok) = latin1_plain_source(src) {
+        return ok;
+    }
+    let is_nested = nested();
+    let (mut i, mut class_depth) = (0, 0usize);
+    while i < src.len() {
+        let tag = PLAIN_SOURCE_TAG[usize::from(src[i])];
+        if tag == 0 {
+            i += 1;
+            continue;
+        }
+        match tag {
+            1 => {
+                if let Some(&next) = src.get(i + 1)
+                    && (next == 0x0A || next == 0x0D)
+                {
+                    return false;
+                }
+                i += 2;
+                continue;
+            }
+            2 => return false,
+            3 => {
+                if class_depth == 0 {
+                    return false;
+                }
+            }
+            4 => {
+                if class_depth == 0 || is_nested {
+                    class_depth += 1;
+                }
+            }
+            _ => {
+                class_depth = class_depth.saturating_sub(1);
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// True iff [`escape_pattern`] returns the exact same code units as `src` (UTF-16).
+/// `nested` is evaluated lazily only when a `[` appears inside an open character class.
+fn source_needs_no_escape_utf16(src: &[u16], nested: impl FnOnce() -> bool) -> bool {
+    if src.is_empty() {
+        return false;
+    }
+    let (mut i, mut class_depth) = (0, 0usize);
+    let mut nested = Some(nested);
+    let mut is_nested = false;
+    while i < src.len() {
+        let c = src[i];
+        if c == u16::from(b'\\') {
+            if let Some(&next) = src.get(i + 1)
+                && matches!(next, 0x0A | 0x0D | 0x2028 | 0x2029)
+            {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if matches!(c, 0x0A | 0x0D | 0x2028 | 0x2029) {
+            return false;
+        }
+        if c == u16::from(b'/') {
+            if class_depth == 0 {
+                return false;
+            }
+        } else if c == u16::from(b'[') {
+            if class_depth == 0 {
+                class_depth = 1;
+            } else {
+                if let Some(f) = nested.take() {
+                    is_nested = f();
+                }
+                if is_nested {
+                    class_depth += 1;
+                }
+            }
+        } else if c == u16::from(b']') && class_depth > 0 {
+            class_depth -= 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// [`escape_pattern`] for a non-empty Latin-1 `src`, writing into `out` (which has at least
+/// `2 * src.len()` bytes): returns the bytes written. Every escaped form of a Latin-1 unit
+/// (`\/`, `\n`, `\r`) is Latin-1.
+fn escape_pattern_latin1(src: &[u8], nested: bool, out: &mut [u8]) -> usize {
+    let (mut i, mut n, mut class_depth) = (0, 0, 0usize);
+    while i < src.len() {
+        let c = src[i];
+        if c == b'\\' {
+            out[n] = c;
+            n += 1;
+            if let Some(&next) = src.get(i + 1) {
+                out[n] = match next {
+                    0x0A => b'n',
+                    0x0D => b'r',
+                    other => other,
+                };
+                n += 1;
+            }
+            i += 2;
+            continue;
+        }
+        match c {
+            0x0A => {
+                out[n] = b'\\';
+                out[n + 1] = b'n';
+                n += 2;
+            }
+            0x0D => {
+                out[n] = b'\\';
+                out[n + 1] = b'r';
+                n += 2;
+            }
+            b'/' if class_depth == 0 => {
+                out[n] = b'\\';
+                out[n + 1] = b'/';
+                n += 2;
+            }
+            _ => {
+                if c == b'[' && (class_depth == 0 || nested) {
+                    class_depth += 1;
+                } else if c == b']' && class_depth > 0 {
+                    class_depth -= 1;
+                }
+                out[n] = c;
+                n += 1;
+            }
+        }
+        i += 1;
+    }
+    n
 }
 
 /// EscapeRegExpPattern ( P, F ) (§22.2.6.13.1), as V8 writes it: `/` outside a class becomes
@@ -456,7 +804,10 @@ pub(crate) fn escape_pattern(src: &[u16], nested: bool) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_pattern, escape_units};
+    use super::{
+        escape_pattern, escape_pattern_latin1, escape_units, source_needs_no_escape_latin1,
+        source_needs_no_escape_utf16,
+    };
 
     /// Codex M5-P2 r1 regexp2 2: the length is checked before the one allocation, at the
     /// bound itself (10 lone surrogates escape to 60 units).
@@ -500,5 +851,64 @@ mod tests {
             assert_eq!(esc(p, false), want, "{p:?}");
         }
         assert_eq!(esc("[[a\\/]]/", true), "[[a\\/]]\\/");
+    }
+
+    #[test]
+    fn plain_source_scanner_matches_escape_pattern() {
+        let cases = [
+            "",
+            "abc",
+            "hello\\/world\\d+",
+            "/",
+            "\\/",
+            "[/]",
+            "[\\]/]",
+            "\n",
+            "\\\n",
+            "\r",
+            "\\\r",
+            "\u{2028}",
+            "\\\u{2028}",
+            "\u{2029}",
+            "\\\u{2029}",
+            "a/b[/]c/",
+            "[\\/]",
+            "\\\\/",
+            "\\\\\\/",
+            "\\[/",
+            "[[a]/]",
+            "[[a\\/]]/",
+            "[[a\\/]]\\/",
+            "abc\\",
+            "[/a\nb]",
+            "[\u{2028}]",
+            "a\u{00e9}\\/b",
+        ];
+        for p in cases {
+            for nested in [false, true] {
+                let units: Vec<u16> = p.encode_utf16().collect();
+                let escaped = escape_pattern(&units, nested);
+                let unchanged = escaped == units;
+                assert_eq!(
+                    source_needs_no_escape_utf16(&units, || nested),
+                    unchanged,
+                    "utf16 p={p:?} nested={nested}"
+                );
+                if units.iter().all(|&u| u <= 0xFF) {
+                    let bytes: Vec<u8> = units.iter().map(|&u| u as u8).collect();
+                    assert_eq!(
+                        source_needs_no_escape_latin1(&bytes, || nested),
+                        unchanged,
+                        "latin1 p={p:?} nested={nested}"
+                    );
+                    if !bytes.is_empty() {
+                        let mut out = vec![0u8; bytes.len() * 2];
+                        let n = escape_pattern_latin1(&bytes, nested, &mut out);
+                        let got: Vec<u16> = out[..n].iter().map(|&b| u16::from(b)).collect();
+                        assert_eq!(got, escaped, "escape_latin1 p={p:?} nested={nested}");
+                    }
+                }
+            }
+        }
     }
 }

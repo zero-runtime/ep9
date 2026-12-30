@@ -1,0 +1,22 @@
+get 1
+set true3, 4
+iteration a,1;c,2;d,3, 4
+forEach a,1,c,2,d,3, 4
+new Headers of a record y
+new Headers of a list y, z
+new Headers of a Map n
+new Headers of a Headers 2
+no Headers TypeError: Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>., of main true
+no name TypeError: Headers.get: "" is an invalid header name., of main true
+no receiver TypeError: Illegal invocation, of main true
+a member of the main realm false
+new Request true,trueapplication/x-www-form-urlencoded;charset=UTF-8
+new Response true,true201c
+Response as the init S
+Response.json true,trueapplication/json
+a subclass of the context true,false406
+clone true,truePOST
+a promise false,false
+of the main realm true
+text a=b a=b text m {"a":[1]}
+TypeError Body is unusable: Body has already been read

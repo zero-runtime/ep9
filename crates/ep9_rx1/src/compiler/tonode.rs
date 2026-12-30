@@ -22,10 +22,11 @@
 //! a|b|c -> sort runs of atoms, common prefix, single characters as a class
 //! ```
 
-use std::borrow::Cow;
+use ep9_mem::AVec;
 
 use crate::ast::{AssertionType, StandardSet};
 use crate::charset::{self, CharacterRange};
+use crate::memory;
 use crate::special_case::{self, Mode};
 
 use super::Compiler;
@@ -70,7 +71,7 @@ fn case_mode(flags: crate::flags::Flags) -> Mode {
 }
 
 /// V8 `CompareCaseInsensitive` as a sort key (`EquivalenceKey`).
-fn first_char_key(re: &Re, ignore_case: bool, mode: Mode) -> u32 {
+fn first_char_key(re: &Re<'_>, ignore_case: bool, mode: Mode) -> u32 {
     let c = u32::from(re.first_atom()[0]);
     if ignore_case {
         special_case::equivalence_key(c, mode)
@@ -90,17 +91,33 @@ fn chars_equal(ignore_case: bool, mode: Mode, a: u16, b: u16) -> bool {
 }
 
 /// The text node elements of one class (V8 `TextElement::FromClassRanges`).
-fn class_element(ranges: Vec<CharacterRange>) -> TextElement {
-    TextElement {
-        cp_offset: 0,
-        kind: TextElementKind::Class(ClassNode {
-            ranges,
-            negated: false,
-            standard: None,
-            contains_split_surrogate: false,
-        }),
-    }
+fn class_element<'a>(ranges: &'a [CharacterRange]) -> TextElementKind<'a> {
+    TextElementKind::Class(ClassNode {
+        ranges,
+        negated: false,
+        standard: None,
+        contains_split_surrogate: false,
+    })
 }
+
+/// The class node of a class of the tree, with its ranges in place of those of the tree.
+fn class_node<'a>(c: &ClassRe<'a>, ranges: &'a [CharacterRange]) -> TextElementKind<'a> {
+    TextElementKind::Class(ClassNode {
+        ranges,
+        negated: c.negated,
+        standard: c.standard,
+        contains_split_surrogate: c.contains_split_surrogate,
+    })
+}
+
+const ALL_LEADS: &[CharacterRange] = &[CharacterRange::range(
+    LEAD_SURROGATE_START,
+    LEAD_SURROGATE_END,
+)];
+const ALL_TRAILS: &[CharacterRange] = &[CharacterRange::range(
+    TRAIL_SURROGATE_START,
+    TRAIL_SURROGATE_END,
+)];
 
 /// V8 `ExpansionLimiter`: the state to restore and whether to expand.
 struct Expansion {
@@ -117,15 +134,23 @@ struct LookaroundBuilder {
     on_match_success: NodeId,
 }
 
-impl Compiler {
+impl<'a> Compiler<'a> {
     // ---- helpers ---------------------------------------------------------------------------
 
     fn text(
         &mut self,
-        elements: Vec<TextElement>,
+        kinds: &[TextElementKind<'a>],
         read_backward: bool,
         on_success: NodeId,
     ) -> NodeId {
+        // V8 `TextNode::CalculateOffsets` is in the analysis; the length of an element is known here.
+        let mut cp_offset = 0;
+        let mut elements = Vec::with_capacity_in(kinds.len(), self.arena);
+        for &kind in kinds {
+            elements.push(TextElement { cp_offset, kind });
+            cp_offset += kind.length();
+        }
+        let elements = memory::done(elements);
         self.add(NodeKind::Text(TextNode {
             elements,
             read_backward,
@@ -136,42 +161,39 @@ impl Compiler {
     /// V8 `TextNode::CreateForCharacterRanges`.
     fn text_for_ranges(
         &mut self,
-        ranges: Vec<CharacterRange>,
+        ranges: &'a [CharacterRange],
         read_backward: bool,
         on_success: NodeId,
     ) -> NodeId {
-        self.text(vec![class_element(ranges)], read_backward, on_success)
+        self.text(&[class_element(ranges)], read_backward, on_success)
     }
 
     /// V8 `TextNode::CreateForSurrogatePair` (lead range, trail ranges).
     fn text_for_surrogate_pair(
         &mut self,
         lead: CharacterRange,
-        trail: Vec<CharacterRange>,
+        trail: &'a [CharacterRange],
         read_backward: bool,
         on_success: NodeId,
     ) -> NodeId {
         let first = if lead.is_singleton() {
-            TextElement {
-                cp_offset: 0,
-                kind: TextElementKind::Atom(vec![lead.from() as u16]),
-            }
+            TextElementKind::Atom(memory::copy(self.arena, &[lead.from() as u16]))
         } else {
-            class_element(vec![lead])
+            class_element(memory::copy(self.arena, &[lead]))
         };
-        self.text(vec![first, class_element(trail)], read_backward, on_success)
+        self.text(&[first, class_element(trail)], read_backward, on_success)
     }
 
     /// V8 `TextNode::CreateForSurrogatePair` (lead ranges, trail range).
     fn text_for_surrogate_pair_leads(
         &mut self,
-        leads: Vec<CharacterRange>,
-        trail: CharacterRange,
+        leads: &'a [CharacterRange],
+        trail: &'a [CharacterRange],
         read_backward: bool,
         on_success: NodeId,
     ) -> NodeId {
         self.text(
-            vec![class_element(leads), class_element(vec![trail])],
+            &[class_element(leads), class_element(trail)],
             read_backward,
             on_success,
         )
@@ -187,22 +209,22 @@ impl Compiler {
 
     fn choice(&mut self, kind: ChoiceKind) -> NodeId {
         self.add(NodeKind::Choice(ChoiceNode {
-            alternatives: Vec::with_capacity(2),
+            alternatives: &[],
             not_at_start: false,
             do_not_inline: false,
             kind,
         }))
     }
 
-    fn choice_mut(&mut self, id: NodeId) -> &mut ChoiceNode {
+    fn choice_mut(&mut self, id: NodeId) -> &mut ChoiceNode<'a> {
         match &mut self.node_mut(id).kind {
             NodeKind::Choice(c) => c,
             _ => unreachable!("a choice node"),
         }
     }
 
-    fn add_alternative(&mut self, choice: NodeId, alt: GuardedAlternative) {
-        self.choice_mut(choice).alternatives.push(alt);
+    fn set_alternatives(&mut self, choice: NodeId, alternatives: &[GuardedAlternative]) {
+        self.choice_mut(choice).alternatives = memory::copy(self.arena, alternatives);
     }
 
     fn is_backtrack(&self, id: NodeId) -> bool {
@@ -210,12 +232,12 @@ impl Compiler {
     }
 
     /// V8 `TextNode::CanMatchLatin1` on the elements of a node that is about to be made.
-    fn can_match_latin1(&self, elements: &[TextElement]) -> bool {
+    fn can_match_latin1(&self, elements: &[TextElementKind<'a>]) -> bool {
         let flags = self.flags;
         for elm in elements {
-            match &elm.kind {
+            match elm {
                 TextElementKind::Atom(units) => {
-                    for &c in units {
+                    for &c in *units {
                         if !flags.ignore_case() {
                             if u32::from(c) > MAX_ONE_BYTE_CHAR_CODE {
                                 return false;
@@ -233,7 +255,7 @@ impl Compiler {
                     }
                 }
                 TextElementKind::Class(cr) => {
-                    let ranges = charset::canonical(&cr.ranges);
+                    let ranges = cr.ranges;
                     let case_complications = || {
                         !flags.either_unicode()
                             && flags.ignore_case()
@@ -264,8 +286,12 @@ impl Compiler {
 
     /// A text node, or a backtrack when a Latin-1 subject cannot match it (V8
     /// `Atom::ToNodeImpl`, `Text::ToNodeImpl`).
-    fn text_or_backtrack(&mut self, elements: Vec<TextElement>, on_success: NodeId) -> NodeId {
-        if self.one_byte && !self.can_match_latin1(&elements) {
+    fn text_or_backtrack(
+        &mut self,
+        elements: &[TextElementKind<'a>],
+        on_success: NodeId,
+    ) -> NodeId {
+        if self.one_byte && !self.can_match_latin1(elements) {
             return self.backtrack();
         }
         let rb = self.read_backward;
@@ -342,8 +368,13 @@ impl Compiler {
             )
         } else {
             let choice = self.choice(ChoiceKind::NegativeLookaround);
-            self.add_alternative(choice, GuardedAlternative::new(matcher));
-            self.add_alternative(choice, GuardedAlternative::new(b.on_success));
+            self.set_alternatives(
+                choice,
+                &[
+                    GuardedAlternative::new(matcher),
+                    GuardedAlternative::new(b.on_success),
+                ],
+            );
             self.action(
                 Action::BeginNegativeSubmatch {
                     stack_pointer_register: b.stack_pointer_register,
@@ -357,7 +388,7 @@ impl Compiler {
     // ---- ToNode ----------------------------------------------------------------------------
 
     /// V8 `Tree::ToNode`.
-    pub(crate) fn node_of(&mut self, re: &Re, on_success: NodeId) -> NodeId {
+    pub(crate) fn node_of(&mut self, re: &Re<'a>, on_success: NodeId) -> NodeId {
         // Remove a whole branch that can only fail: its nodes would match and then backtrack.
         if self.is_backtrack(on_success) {
             return on_success;
@@ -366,31 +397,8 @@ impl Compiler {
             return self.backtrack();
         }
         match re {
-            Re::Atom(units) => {
-                let elements = vec![TextElement {
-                    cp_offset: 0,
-                    kind: TextElementKind::Atom(units.clone()),
-                }];
-                self.text_or_backtrack(elements, on_success)
-            }
-            Re::Text(elements) => {
-                let elements = elements
-                    .iter()
-                    .map(|e| TextElement {
-                        cp_offset: 0,
-                        kind: match e {
-                            TextRe::Atom(units) => TextElementKind::Atom(units.clone()),
-                            TextRe::Class(c) => TextElementKind::Class(ClassNode {
-                                ranges: c.ranges.clone(),
-                                negated: c.negated,
-                                standard: c.standard,
-                                contains_split_surrogate: c.contains_split_surrogate,
-                            }),
-                        },
-                    })
-                    .collect();
-                self.text_or_backtrack(elements, on_success)
-            }
+            Re::Atom(units) => self.text_or_backtrack(&[TextElementKind::Atom(units)], on_success),
+            Re::Text(elements) => self.text_to_node(elements, on_success),
             Re::Class(c) => self.class_to_node(c, on_success),
             Re::ClassSet { body, .. } => match body {
                 Some(body) => self.node_of(body, on_success),
@@ -431,52 +439,55 @@ impl Compiler {
             Re::Lookaround(l) => self.lookaround_to_node(l, on_success),
             Re::Capture { index, body } => self.capture_to_node(body, Some(*index), on_success),
             Re::Alternative(nodes) => {
-                let rewritten = self.rewrite_assertion_sequence(nodes);
-                let count = rewritten.as_ref().map_or(nodes.len(), Vec::len);
+                let nodes = self.rewrite_assertion_sequence(nodes);
+                let count = nodes.len();
                 let read_backward = self.read_backward;
                 let mut current = on_success;
                 // In the order of the nodes: the last to match first. A plain loop: a closure or
                 // a `for_each` puts its own frames on the native stack for each nesting level.
                 for i in 0..count {
                     let at = if read_backward { i } else { count - 1 - i };
-                    let child = match &rewritten {
-                        Some(terms) => &*terms[at],
-                        None => &nodes[at],
-                    };
-                    current = self.node_of(child, current);
+                    current = self.node_of(&nodes[at], current);
                 }
                 current
             }
         }
     }
 
-    /// V8 `ClassRanges::ToNodeImpl`.
-    fn class_to_node(&mut self, c: &ClassRe, on_success: NodeId) -> NodeId {
-        let mut ranges = c.ranges.clone();
-        charset::canonicalize(&mut ranges);
+    /// V8 `Text::ToNodeImpl`. Never inlined: its list would be in each level of the recursion.
+    #[inline(never)]
+    fn text_to_node(&mut self, elements: &[TextRe<'a>], on_success: NodeId) -> NodeId {
+        let mut kinds = Vec::with_capacity_in(elements.len(), self.arena);
+        kinds.extend(elements.iter().map(|e| match e {
+            TextRe::Atom(units) => TextElementKind::Atom(units),
+            TextRe::Class(c) => class_node(c, c.ranges),
+        }));
+        self.text_or_backtrack(&kinds, on_success)
+    }
+
+    /// V8 `ClassRanges::ToNodeImpl`. Never inlined, as [`Compiler::text_to_node`].
+    #[inline(never)]
+    fn class_to_node(&mut self, c: &ClassRe<'a>, on_success: NodeId) -> NodeId {
+        let arena = self.arena;
+        let mut ranges = c.ranges;
+        debug_assert!(charset::is_canonical(ranges));
         let flags = self.flags;
         if flags.either_unicode() && flags.ignore_case() && !c.no_case_folding_needed {
+            let mut closed = Vec::with_capacity_in(2 * ranges.len() + 2, arena);
+            closed.extend_from_slice(ranges);
             if self.one_byte {
-                charset::add_unicode_case_equivalents_one_byte(&mut ranges);
+                charset::add_unicode_case_equivalents_one_byte(&mut closed);
             } else {
-                charset::add_unicode_case_equivalents(&mut ranges);
+                charset::add_unicode_case_equivalents(&mut closed);
             }
+            ranges = memory::done(closed);
         }
         if !flags.either_unicode() || self.one_byte || c.contains_split_surrogate {
-            let elements = vec![TextElement {
-                cp_offset: 0,
-                kind: TextElementKind::Class(ClassNode {
-                    ranges,
-                    negated: c.negated,
-                    standard: c.standard,
-                    contains_split_surrogate: c.contains_split_surrogate,
-                }),
-            }];
-            return self.text_or_backtrack(elements, on_success);
+            return self.text_or_backtrack(&[class_node(c, ranges)], on_success);
         }
         if c.negated {
             // With v, classes are never negated here, but the empty class: V8 DCHECKs that.
-            ranges = charset::negate(&ranges);
+            ranges = memory::done(charset::negate_in(ranges, arena));
         }
         if ranges.is_empty() {
             return self.backtrack();
@@ -488,11 +499,13 @@ impl Compiler {
         // Split the ranges: BMP code units, surrogate pairs (irregexp reads code units),
         // and lone surrogates (look-arounds keep them from matching half of a pair).
         let result = self.choice(ChoiceKind::Plain);
-        let mut bmp = Vec::new();
-        let mut lead = Vec::new();
-        let mut trail = Vec::new();
-        let mut non_bmp = Vec::new();
-        for &r in &ranges {
+        let first_non_bmp = ranges.partition_point(|r| r.to() < NON_BMP_START);
+        // One range can go over the surrogates, and one past U+FFFF.
+        let mut bmp = Vec::with_capacity_in(first_non_bmp + 2, arena);
+        let mut non_bmp = Vec::with_capacity_in(ranges.len() - first_non_bmp, arena);
+        let mut lead = Vec::new_in(arena);
+        let mut trail = Vec::new_in(arena);
+        for &r in ranges {
             // V8 UnicodeRangeSplitter::AddRange.
             const PARTS: [(u32, u32, usize); 5] = [
                 (0, LEAD_SURROGATE_START - 1, 0),
@@ -520,56 +533,52 @@ impl Compiler {
             }
         }
         let rb = self.read_backward;
+        let mut alternatives = Vec::with_capacity_in(4, arena);
         // AddBmpCharacters.
         if !bmp.is_empty() {
             charset::canonicalize(&mut bmp);
-            let node = self.text_for_ranges(bmp, rb, on_success);
-            self.add_alternative(result, GuardedAlternative::new(node));
+            let node = self.text_for_ranges(memory::done(bmp), rb, on_success);
+            alternatives.push(GuardedAlternative::new(node));
         }
         // AddNonBmpSurrogatePairs.
         if !non_bmp.is_empty() {
-            self.add_non_bmp_surrogate_pairs(result, on_success, non_bmp);
+            self.add_non_bmp_surrogate_pairs(&mut alternatives, on_success, non_bmp);
         }
         // AddLoneLeadSurrogates: \ud801 becomes \ud801(?![\udc00-\udfff]).
         if !lead.is_empty() {
             charset::canonicalize(&mut lead);
-            let trails = vec![CharacterRange::range(
-                TRAIL_SURROGATE_START,
-                TRAIL_SURROGATE_END,
-            )];
+            let lead = memory::done(lead);
             let node = if rb {
                 self.negative_lookaround_against_read_direction_and_match(
-                    trails, lead, on_success, true,
+                    ALL_TRAILS, lead, on_success, true,
                 )
             } else {
                 self.match_and_negative_lookaround_in_read_direction(
-                    lead, trails, on_success, false,
+                    lead, ALL_TRAILS, on_success, false,
                 )
             };
-            self.add_alternative(result, GuardedAlternative::new(node));
+            alternatives.push(GuardedAlternative::new(node));
         }
         // AddLoneTrailSurrogates: \udc01 becomes (?<![\ud800-\udbff])\udc01.
         if !trail.is_empty() {
             charset::canonicalize(&mut trail);
-            let leads = vec![CharacterRange::range(
-                LEAD_SURROGATE_START,
-                LEAD_SURROGATE_END,
-            )];
+            let trail = memory::done(trail);
             let node = if rb {
-                self.match_and_negative_lookaround_in_read_direction(trail, leads, on_success, true)
+                self.match_and_negative_lookaround_in_read_direction(
+                    trail, ALL_LEADS, on_success, true,
+                )
             } else {
                 self.negative_lookaround_against_read_direction_and_match(
-                    leads, trail, on_success, false,
+                    ALL_LEADS, trail, on_success, false,
                 )
             };
-            self.add_alternative(result, GuardedAlternative::new(node));
-        }
-        if ranges.len() > MAX_RANGES_TO_INLINE {
-            self.choice_mut(result).do_not_inline = true;
+            alternatives.push(GuardedAlternative::new(node));
         }
         let choice = self.choice_mut(result);
-        if choice.alternatives.len() == 1 {
-            return choice.alternatives[0].node;
+        choice.do_not_inline = ranges.len() > MAX_RANGES_TO_INLINE;
+        choice.alternatives = memory::done(alternatives);
+        if let [only] = choice.alternatives {
+            return only.node;
         }
         result
     }
@@ -577,25 +586,22 @@ impl Compiler {
     /// V8 `AddNonBmpSurrogatePairs`: one text node per lead range, `[lead][trails]`.
     fn add_non_bmp_surrogate_pairs(
         &mut self,
-        result: NodeId,
+        result: &mut AVec<'a, GuardedAlternative>,
         on_success: NodeId,
-        mut non_bmp: Vec<CharacterRange>,
+        mut non_bmp: AVec<'a, CharacterRange>,
     ) {
         debug_assert!(!self.one_byte);
-        // V8 groups by lead range in an unordered map; a BTreeMap gives one fixed order.
-        let mut grouped: std::collections::BTreeMap<(u32, u32), Vec<CharacterRange>> =
-            std::collections::BTreeMap::new();
-        let mut full_trail: Vec<CharacterRange> = Vec::new();
+        // V8 groups by lead range in an unordered map; the sort below gives one fixed order.
+        let arena = self.arena;
+        let mut pairs = Vec::with_capacity_in(2 * non_bmp.len(), arena);
+        let mut full_trail = Vec::new_in(arena);
         let mut add = |from_l: u32, to_l: u32, from_t: u32, to_t: u32| {
-            if let Some(list) = grouped.get_mut(&(from_l, to_l)) {
-                list.push(CharacterRange::range(from_t, to_t));
-                return;
-            }
+            let leads = CharacterRange::range(from_l, to_l);
             if from_t == TRAIL_SURROGATE_START && to_t == TRAIL_SURROGATE_END {
-                full_trail.push(CharacterRange::range(from_l, to_l));
-                return;
+                full_trail.push(leads);
+            } else {
+                pairs.push((leads, CharacterRange::range(from_t, to_t)));
             }
-            grouped.insert((from_l, to_l), vec![CharacterRange::range(from_t, to_t)]);
         };
         charset::canonicalize(&mut non_bmp);
         for r in &non_bmp {
@@ -625,31 +631,27 @@ impl Compiler {
         let rb = self.read_backward;
         if !full_trail.is_empty() {
             charset::canonicalize(&mut full_trail);
-            let node = self.text_for_surrogate_pair_leads(
-                full_trail,
-                CharacterRange::range(TRAIL_SURROGATE_START, TRAIL_SURROGATE_END),
-                rb,
-                on_success,
-            );
-            self.add_alternative(result, GuardedAlternative::new(node));
+            let full_trail = memory::done(full_trail);
+            let node = self.text_for_surrogate_pair_leads(full_trail, ALL_TRAILS, rb, on_success);
+            result.push(GuardedAlternative::new(node));
         }
-        for ((from_l, to_l), mut trails) in grouped {
+        // Of one lead range the trails are in order already: the ranges are.
+        debug_assert!(pairs.is_sorted());
+        for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+            let mut trails = Vec::with_capacity_in(group.len(), arena);
+            trails.extend(group.iter().map(|pair| pair.1));
             charset::canonicalize(&mut trails);
-            let node = self.text_for_surrogate_pair(
-                CharacterRange::range(from_l, to_l),
-                trails,
-                rb,
-                on_success,
-            );
-            self.add_alternative(result, GuardedAlternative::new(node));
+            let trails = memory::done(trails);
+            let node = self.text_for_surrogate_pair(group[0].0, trails, rb, on_success);
+            result.push(GuardedAlternative::new(node));
         }
     }
 
     /// V8 `NegativeLookaroundAgainstReadDirectionAndMatch`.
     fn negative_lookaround_against_read_direction_and_match(
         &mut self,
-        lookbehind: Vec<CharacterRange>,
-        matcher: Vec<CharacterRange>,
+        lookbehind: &'a [CharacterRange],
+        matcher: &'a [CharacterRange],
         on_success: NodeId,
         read_backward: bool,
     ) -> NodeId {
@@ -664,8 +666,8 @@ impl Compiler {
     /// V8 `MatchAndNegativeLookaroundInReadDirection`.
     fn match_and_negative_lookaround_in_read_direction(
         &mut self,
-        matcher: Vec<CharacterRange>,
-        lookahead: Vec<CharacterRange>,
+        matcher: &'a [CharacterRange],
+        lookahead: &'a [CharacterRange],
         on_success: NodeId,
         read_backward: bool,
     ) -> NodeId {
@@ -679,52 +681,50 @@ impl Compiler {
 
     /// V8 `Disjunction::ToNodeImpl`. It is in the recursion of [`Compiler::node_of`]: one plain
     /// loop, and the rewrites are done before it, so their frame is gone when it goes deeper.
-    fn disjunction_to_node(&mut self, alternatives: &[Re], on_success: NodeId) -> NodeId {
+    fn disjunction_to_node(&mut self, alternatives: &'a [Re<'a>], on_success: NodeId) -> NodeId {
         let rewritten = self.rewrite_alternatives(alternatives);
-        if let Some([only]) = rewritten.as_deref() {
+        if let [only] = rewritten {
             return self.node_of(only, on_success);
         }
         let result = self.choice(ChoiceKind::Plain);
-        let count = rewritten.as_ref().map_or(alternatives.len(), Vec::len);
-        for i in 0..count {
-            let alt = match &rewritten {
-                Some(list) => &*list[i],
-                None => &alternatives[i],
-            };
+        let mut list = Vec::with_capacity_in(rewritten.len(), self.arena);
+        for alt in rewritten {
             let node = self.node_of(alt, on_success);
             if !self.is_backtrack(node) {
-                self.add_alternative(result, GuardedAlternative::new(node));
+                list.push(GuardedAlternative::new(node));
             }
         }
-        let choice = self.choice_mut(result);
-        match choice.alternatives.len() {
+        match list.len() {
             0 => self.backtrack(),
-            1 => choice.alternatives[0].node,
-            _ => result,
+            1 => list[0].node,
+            _ => {
+                self.choice_mut(result).alternatives = memory::done(list);
+                result
+            }
         }
     }
 
-    /// The rewrites of V8 `Disjunction::ToNodeImpl`, on a list of references: a body can be
-    /// unrolled many times, and the trees in it are long. `None` when V8 rewrites nothing.
-    /// Never inlined: its frame would be in each level of the recursion (release: +10%).
+    /// The rewrites of V8 `Disjunction::ToNodeImpl`, on a new list (a [`Re`] is small and shares
+    /// what is below it): a body can be unrolled many times. The same list when V8 rewrites
+    /// nothing. Never inlined: its frame would be in each level of the recursion (release: +10%).
     #[inline(never)]
-    fn rewrite_alternatives<'r>(&self, alternatives: &'r [Re]) -> Option<Vec<Cow<'r, Re>>> {
+    fn rewrite_alternatives(&self, alternatives: &'a [Re<'a>]) -> &'a [Re<'a>] {
         if alternatives.len() <= 2 {
-            return None;
+            return alternatives;
         }
-        let mut list = alternatives.iter().map(Cow::Borrowed).collect::<Vec<_>>();
+        let mut list = memory::copy(self.arena, alternatives);
         // V8 skips the sort and the prefix rewrite in look-behinds (`--regexp-optimization`
         // is on in V8 by default; it is not RegExpCompiler::optimize).
-        if !self.read_backward && self.sort_consecutive_atoms(&mut list) {
+        if !self.read_backward && self.sort_consecutive_atoms(list) {
             list = self.rationalize_consecutive_atoms(list);
         }
-        Some(self.fix_single_character_disjunctions(list))
+        self.fix_single_character_disjunctions(list)
     }
 
     /// V8 `Disjunction::SortConsecutiveAtoms`: a stable sort of each run of alternatives that
     /// start with an atom, by the first character (its equivalence key with `i`: changing
     /// `/is|I/` to `/I|is/` would change the result). True if a run has two or more.
-    fn sort_consecutive_atoms(&self, alternatives: &mut [Cow<'_, Re>]) -> bool {
+    fn sort_consecutive_atoms(&self, alternatives: &mut [Re<'a>]) -> bool {
         let ignore_case = self.flags.ignore_case();
         let mode = case_mode(self.flags);
         let length = alternatives.len();
@@ -753,18 +753,16 @@ impl Compiler {
     }
 
     /// V8 `Disjunction::RationalizeConsecutiveAtoms`: `ab|ac|az` becomes `a(?:b|c|z)`.
-    fn rationalize_consecutive_atoms<'r>(
-        &self,
-        alternatives: Vec<Cow<'r, Re>>,
-    ) -> Vec<Cow<'r, Re>> {
+    fn rationalize_consecutive_atoms(&self, alternatives: &[Re<'a>]) -> &'a mut [Re<'a>] {
+        let arena = self.arena;
         let ignore_case = self.flags.ignore_case();
         let mode = case_mode(self.flags);
         let length = alternatives.len();
-        let mut out = Vec::with_capacity(length);
+        let mut out = Vec::with_capacity_in(length, arena);
         let mut i = 0;
         while i < length {
             if !alternatives[i].starts_with_atom() {
-                out.push(alternatives[i].clone());
+                out.push(alternatives[i]);
                 i += 1;
                 continue;
             }
@@ -801,62 +799,58 @@ impl Compiler {
                         }
                     }
                 }
-                let prefix = Re::Atom(alt_atom[..prefix_length].to_vec());
-                let mut suffixes = Vec::with_capacity(run_length);
+                let prefix = Re::Atom(&alt_atom[..prefix_length]);
+                let mut suffixes = Vec::with_capacity_in(run_length, arena);
                 for alt in &alternatives[first_with_prefix..i] {
-                    match &**alt {
+                    match alt {
                         Re::Atom(old) => {
                             if old.len() == prefix_length {
                                 suffixes.push(Re::Empty);
                             } else {
-                                suffixes.push(Re::Atom(old[prefix_length..].to_vec()));
+                                suffixes.push(Re::Atom(&old[prefix_length..]));
                             }
                         }
                         Re::Text(old_elements) => {
-                            let mut new_elements = Vec::with_capacity(old_elements.len());
+                            let mut new_elements = Vec::with_capacity_in(old_elements.len(), arena);
                             let old = alt.first_atom();
                             if old.len() != prefix_length {
-                                new_elements.push(TextRe::Atom(old[prefix_length..].to_vec()));
+                                new_elements.push(TextRe::Atom(&old[prefix_length..]));
                             }
-                            new_elements.extend(old_elements[1..].iter().cloned());
+                            new_elements.extend_from_slice(&old_elements[1..]);
                             if new_elements.is_empty() {
                                 suffixes.push(Re::Empty);
                             } else {
-                                suffixes.push(Re::Text(new_elements));
+                                suffixes.push(Re::Text(memory::done(new_elements)));
                             }
                         }
                         _ => unreachable!("starts_with_atom"),
                     }
                 }
-                out.push(Cow::Owned(Re::Alternative(vec![
-                    prefix,
-                    Re::Disjunction(suffixes),
-                ])));
+                let suffixes = Re::Disjunction(memory::done(suffixes));
+                out.push(Re::Alternative(memory::copy(arena, &[prefix, suffixes])));
             } else {
-                out.extend(alternatives[first_with_prefix..i].iter().cloned());
+                out.extend_from_slice(&alternatives[first_with_prefix..i]);
             }
         }
-        out
+        memory::done(out)
     }
 
     /// V8 `Disjunction::FixSingleCharacterDisjunctions`: `b|c|z` becomes `[bcz]`.
-    fn fix_single_character_disjunctions<'r>(
-        &self,
-        alternatives: Vec<Cow<'r, Re>>,
-    ) -> Vec<Cow<'r, Re>> {
+    fn fix_single_character_disjunctions(&self, alternatives: &[Re<'a>]) -> &'a [Re<'a>] {
+        let arena = self.arena;
         let flags = self.flags;
-        let single = |re: &Re| -> Option<u16> {
+        let single = |re: &Re<'a>| -> Option<u16> {
             match re {
                 Re::Atom(units) if units.len() == 1 => Some(units[0]),
                 _ => None,
             }
         };
         let length = alternatives.len();
-        let mut out = Vec::with_capacity(length);
+        let mut out = Vec::with_capacity_in(length, arena);
         let mut i = 0;
         while i < length {
             let Some(c) = single(&alternatives[i]) else {
-                out.push(alternatives[i].clone());
+                out.push(alternatives[i]);
                 i += 1;
                 continue;
             };
@@ -872,22 +866,24 @@ impl Compiler {
                 i += 1;
             }
             if i > first_in_run + 1 {
-                let ranges = alternatives[first_in_run..i]
-                    .iter()
-                    .map(|a| CharacterRange::singleton(u32::from(single(a).expect("a run"))))
-                    .collect();
-                out.push(Cow::Owned(Re::Class(ClassRe::new(
+                let mut ranges = Vec::with_capacity_in(i - first_in_run, arena);
+                ranges.extend(
+                    alternatives[first_in_run..i]
+                        .iter()
+                        .map(|a| CharacterRange::singleton(u32::from(single(a).expect("a run")))),
+                );
+                out.push(Re::Class(ClassRe::new(
                     ranges,
                     false,
                     false,
                     flags.either_unicode() && contains_trail_surrogate,
                     false,
-                ))));
+                )));
             } else {
-                out.push(alternatives[first_in_run].clone());
+                out.push(alternatives[first_in_run]);
             }
         }
-        out
+        memory::done(out)
     }
 
     /// V8 `Quantifier::ToNode`. `x{f,t}` becomes:
@@ -906,7 +902,7 @@ impl Compiler {
         min: u32,
         max: u32,
         greedy: bool,
-        body: &Re,
+        body: &Re<'a>,
         on_success: NodeId,
         not_at_start: bool,
     ) -> NodeId {
@@ -945,13 +941,11 @@ impl Compiler {
                     for _ in 0..max {
                         let alternation = self.choice(ChoiceKind::Plain);
                         let body_node = self.node_of(body, answer);
-                        if greedy {
-                            self.add_alternative(alternation, GuardedAlternative::new(body_node));
-                            self.add_alternative(alternation, GuardedAlternative::new(on_success));
-                        } else {
-                            self.add_alternative(alternation, GuardedAlternative::new(on_success));
-                            self.add_alternative(alternation, GuardedAlternative::new(body_node));
+                        let mut both = [body_node, on_success].map(GuardedAlternative::new);
+                        if !greedy {
+                            both.reverse();
                         }
+                        self.set_alternatives(alternation, &both);
                         answer = alternation;
                         if not_at_start && !self.read_backward {
                             self.choice_mut(alternation).not_at_start = true;
@@ -1028,14 +1022,12 @@ impl Compiler {
             }),
         };
         {
-            let choice = self.choice_mut(center);
-            if greedy {
-                choice.alternatives.push(body_alt);
-                choice.alternatives.push(rest_alt);
-            } else {
-                choice.alternatives.push(rest_alt);
-                choice.alternatives.push(body_alt);
+            let mut both = [body_alt, rest_alt];
+            if !greedy {
+                both.reverse();
             }
+            self.set_alternatives(center, &both);
+            let choice = self.choice_mut(center);
             let ChoiceKind::Loop(info) = &mut choice.kind else {
                 unreachable!("a loop choice");
             };
@@ -1093,12 +1085,11 @@ impl Compiler {
                 );
                 // V8 ClassRanges(kLineTerminator). RX1's StandardSet has no line terminator
                 // value: the class holds its ranges (the complement of `.`) and no mark.
-                let not_line_terminator = ClassRe::standard(StandardSet::NotLineTerminator);
-                let newline_matcher = self.text_for_ranges(
-                    charset::negate(&not_line_terminator.ranges),
-                    false,
-                    submatch_success,
-                );
+                let not_line_terminator =
+                    ClassRe::standard(StandardSet::NotLineTerminator, self.arena);
+                let line_terminator = charset::negate_in(not_line_terminator.ranges, self.arena);
+                let newline_matcher =
+                    self.text_for_ranges(memory::done(line_terminator), false, submatch_success);
                 let end_of_line = self.action(
                     Action::BeginPositiveSubmatch {
                         stack_pointer_register: stack,
@@ -1107,9 +1098,8 @@ impl Compiler {
                     },
                     newline_matcher,
                 );
-                self.add_alternative(result, GuardedAlternative::new(end_of_line));
                 let at_end = self.assertion(AssertionKind::AtEnd, on_success);
-                self.add_alternative(result, GuardedAlternative::new(at_end));
+                self.set_alternatives(result, &[end_of_line, at_end].map(GuardedAlternative::new));
                 result
             }
         }
@@ -1118,18 +1108,17 @@ impl Compiler {
     /// V8 `BoundaryAssertionAsLookaround`: `\b` is `(?<=\w)(?=\W)|(?<=\W)(?=\w)` and `\B`
     /// is `(?<=\w)(?=\w)|(?<=\W)(?=\W)`, over the case-closed `\w` of `u`/`v` with `i`.
     fn boundary_as_lookaround(&mut self, boundary: bool, on_success: NodeId) -> NodeId {
-        let mut word_range = Vec::new();
+        let mut word_range = Vec::new_in(self.arena);
         charset::add_class_escape(StandardSet::Word, &mut word_range, true);
+        let word_range: &[CharacterRange] = memory::done(word_range);
         let stack = self.unicode_lookaround_stack_register();
         let position = self.unicode_lookaround_position_register();
         let result = self.choice(ChoiceKind::Plain);
-        for i in 0..2 {
-            let lookbehind_for_word = i == 0;
+        let both = [true, false].map(|lookbehind_for_word| {
             let lookahead_for_word = boundary ^ lookbehind_for_word;
             let lookbehind =
                 self.lookaround_builder(lookbehind_for_word, on_success, stack, position, 0, 0);
-            let backward =
-                self.text_for_ranges(word_range.clone(), true, lookbehind.on_match_success);
+            let backward = self.text_for_ranges(word_range, true, lookbehind.on_match_success);
             let after_lookbehind = self.lookaround_for_match(&lookbehind, backward);
             let lookahead = self.lookaround_builder(
                 lookahead_for_word,
@@ -1139,16 +1128,15 @@ impl Compiler {
                 0,
                 0,
             );
-            let forward =
-                self.text_for_ranges(word_range.clone(), false, lookahead.on_match_success);
-            let node = self.lookaround_for_match(&lookahead, forward);
-            self.add_alternative(result, GuardedAlternative::new(node));
-        }
+            let forward = self.text_for_ranges(word_range, false, lookahead.on_match_success);
+            GuardedAlternative::new(self.lookaround_for_match(&lookahead, forward))
+        });
+        self.set_alternatives(result, &both);
         result
     }
 
     /// V8 `Lookaround::ToNodeImpl`.
-    fn lookaround_to_node(&mut self, l: &LookaroundRe, on_success: NodeId) -> NodeId {
+    fn lookaround_to_node(&mut self, l: &LookaroundRe<'a>, on_success: NodeId) -> NodeId {
         let stack = self.allocate_register();
         let position = self.allocate_register();
         const REGISTERS_PER_CAPTURE: u32 = 2;
@@ -1165,7 +1153,7 @@ impl Compiler {
             register_count,
             register_start,
         );
-        let matcher = self.node_of(&l.body, b.on_match_success);
+        let matcher = self.node_of(l.body, b.on_match_success);
         if self.is_backtrack(matcher) && (l.positive || self.too_big) {
             self.read_backward = was_reading_backward;
             return matcher;
@@ -1178,7 +1166,7 @@ impl Compiler {
     /// V8 `Capture::ToNode` (`index` `None` is capture 0, the whole match).
     pub(crate) fn capture_to_node(
         &mut self,
-        body: &Re,
+        body: &Re<'a>,
         index: Option<u32>,
         on_success: NodeId,
     ) -> NodeId {
@@ -1210,7 +1198,7 @@ impl Compiler {
     /// V8 `AssertionSequenceRewriter::MaybeRewrite`: flattens nested alternatives and groups
     /// with the same flags, drops a repeated assertion in a run of assertions, and makes a
     /// run with both `\b` and `\B` one class that matches nothing.
-    fn rewrite_assertion_sequence<'r>(&self, terms: &'r [Re]) -> Option<Vec<Cow<'r, Re>>> {
+    fn rewrite_assertion_sequence(&self, terms: &'a [Re<'a>]) -> &'a [Re<'a>] {
         let flags = self.flags;
         let needs_rewrite = terms.iter().any(|t| match t {
             Re::Assertion(_) | Re::Alternative(_) => true,
@@ -1218,9 +1206,9 @@ impl Compiler {
             _ => false,
         });
         if !needs_rewrite {
-            return None;
+            return terms;
         }
-        let mut flattened = Vec::with_capacity(terms.len());
+        let mut flattened = Vec::with_capacity_in(terms.len(), self.arena);
         let mut seen_assertions = 0u32;
         let mut sequence_start: Option<usize> = None;
         for t in terms {
@@ -1232,12 +1220,12 @@ impl Compiler {
                 &mut sequence_start,
             );
         }
-        Some(flattened)
+        memory::done(flattened)
     }
 
     /// V8 `Compiler::PreprocessRegExp`: capture 0 around the tree, and the `.*?` search loop
     /// before it unless the tree is anchored at the start or the pattern is sticky.
-    pub(crate) fn preprocess_regexp(&mut self, tree: &Re, contains_anchor: bool) -> NodeId {
+    pub(crate) fn preprocess_regexp(&mut self, tree: &Re<'a>, contains_anchor: bool) -> NodeId {
         let accept = self.accept;
         let captured_body = self.capture_to_node(tree, None, accept);
         let mut node = captured_body;
@@ -1245,7 +1233,7 @@ impl Compiler {
             && !self.flags.contains(crate::flags::Flags::STICKY)
         {
             self.has_search_prefix = true;
-            let everything = Re::Class(ClassRe::standard(StandardSet::Everything));
+            let everything = Re::Class(ClassRe::standard(StandardSet::Everything, self.arena));
             let loop_node = self.quantifier_to_node(
                 0,
                 INFINITY,
@@ -1257,10 +1245,10 @@ impl Compiler {
             if contains_anchor {
                 // Unroll the loop once for a match that may start at the start of the input.
                 let first_step = self.choice(ChoiceKind::Plain);
-                self.add_alternative(first_step, GuardedAlternative::new(captured_body));
                 // A code point step in Unicode mode, so no match starts inside a pair.
                 let step = self.node_of(&everything, loop_node);
-                self.add_alternative(first_step, GuardedAlternative::new(step));
+                let both = [captured_body, step].map(GuardedAlternative::new);
+                self.set_alternatives(first_step, &both);
                 node = first_step;
             } else {
                 node = loop_node;
@@ -1272,9 +1260,9 @@ impl Compiler {
 }
 
 /// V8 `AssertionSequenceRewriter::AppendFlattenedAndFold`.
-fn append_flattened_and_fold<'r>(
-    list: &mut Vec<Cow<'r, Re>>,
-    term: &'r Re,
+fn append_flattened_and_fold<'a>(
+    list: &mut AVec<'a, Re<'a>>,
+    term: &Re<'a>,
     flags: crate::flags::Flags,
     seen_assertions: &mut u32,
     sequence_start: &mut Option<usize>,
@@ -1291,17 +1279,18 @@ fn append_flattened_and_fold<'r>(
             if *seen_assertions & always_fails == always_fails {
                 let start = sequence_start.expect("a run of assertions");
                 list.truncate(start);
-                let empty = ClassRe::new(Vec::new(), false, false, false, false);
-                list.push(Cow::Owned(Re::Class(empty)));
+                let no_ranges = Vec::new_in(*list.allocator());
+                let empty = ClassRe::new(no_ranges, false, false, false, false);
+                list.push(Re::Class(empty));
                 return;
             }
             if sequence_start.is_none() {
                 *sequence_start = Some(list.len());
             }
-            list.push(Cow::Borrowed(term));
+            list.push(*term);
         }
         Re::Alternative(nodes) => {
-            for n in nodes {
+            for n in *nodes {
                 append_flattened_and_fold(list, n, flags, seen_assertions, sequence_start);
             }
         }
@@ -1311,7 +1300,7 @@ fn append_flattened_and_fold<'r>(
         _ => {
             *seen_assertions = 0;
             *sequence_start = None;
-            list.push(Cow::Borrowed(term));
+            list.push(*term);
         }
     }
 }

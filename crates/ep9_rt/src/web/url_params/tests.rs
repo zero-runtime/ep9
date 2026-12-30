@@ -1,7 +1,6 @@
-//! Unit tests of the host functions of URLSearchParams: the parser and its decoder on bytes, and,
-//! for each function that can leave the work to the steps in JS (`undefined`, or `false` for
-//! `n.plainParams`), one row per guard. The results of the class next to node are in
-//! `tests/e2e/web/usp_*.js` and `url_*.js`.
+//! Unit tests of the lists of URLSearchParams: the parser and its decoder on bytes, and, for each function
+//! that can leave the work to node's steps (`steps.rs`), one row per guard. The results of the class next
+//! to node are in `tests/e2e/web/usp_*.js` and `url_*.js`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -9,11 +8,18 @@
     clippy::panic
 )]
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-use super::{Piece, decode, end_of_pair, next_pair};
-use crate::options::{RuntimeOptions, Stdio};
+use ep9_vm::{Args, Cx, HostFn, JsResult, Local, TerminateHandle};
+
+use super::{
+    Data, Made, Piece, copy_list, decode, end_of_pair, is_plain_list, list_of, next_pair,
+    parse_part, parse_search, serialize,
+};
+use crate::options::{Entry, EntryKind, RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
+use crate::web::url::record::Params;
 
 #[test]
 fn the_form_decoder() {
@@ -136,8 +142,46 @@ fn the_end_of_a_long_pair() {
     );
 }
 
-/// Runs the body `js` of a function `(n)` in a new runtime, with `n` the host object of
-/// `lib/url.js`, and gives the string that it returns.
+type Given<'s> = JsResult<Local<'s>>;
+
+fn n_parse<'s>(cx: &mut Cx<'s>, _: Local<'s>, args: Args<'s>, _: Local<'s>) -> Given<'s> {
+    let s = args.get(0).as_string().expect("a string");
+    let at = |i: usize| args.get(i).as_number().map(|n| n as usize);
+    Ok(match (at(1), at(2)) {
+        (Some(from), Some(to)) => parse_part(cx, s, from, to)?.into(),
+        _ => parse_search(cx, s)?.into(),
+    })
+}
+
+/// undefined: the steps of node.
+fn n_serialize<'s>(cx: &mut Cx<'s>, _: Local<'s>, args: Args<'s>, _: Local<'s>) -> Given<'s> {
+    Ok(serialize(cx, args.get(0))?.map_or(Local::undefined(), Into::into))
+}
+
+/// null: a copy; undefined: the steps of node.
+fn n_list_of<'s>(cx: &mut Cx<'s>, _: Local<'s>, args: Args<'s>, _: Local<'s>) -> Given<'s> {
+    let data = Data::of(cx, &args)?;
+    let init = args.get(0).as_object().expect("an object");
+    Ok(match list_of(cx, data, init)? {
+        Made::List(list) => list.into(),
+        Made::Copy => Local::null(),
+        Made::Steps => Local::undefined(),
+    })
+}
+
+fn n_copy<'s>(cx: &mut Cx<'s>, _: Local<'s>, args: Args<'s>, _: Local<'s>) -> Given<'s> {
+    let data = Data::of(cx, &args)?;
+    Ok(copy_list(cx, data, args.get(0))?.map_or(Local::undefined(), Into::into))
+}
+
+fn n_plain<'s>(cx: &mut Cx<'s>, _: Local<'s>, args: Args<'s>, _: Local<'s>) -> Given<'s> {
+    let data = Data::of(cx, &args)?;
+    let params = Params::new(data, args.get(0).as_object().expect("an object"));
+    Ok(Local::boolean(is_plain_list(cx, params, args.get(1))?))
+}
+
+/// Runs the body `js` of a function `(n)` in a new runtime, with `n` an object of the functions above,
+/// and gives the string that it returns.
 fn run(js: &str) -> String {
     let opts = RuntimeOptions {
         stdio: Stdio::Capture(Arc::new(Mutex::new(Vec::<u8>::new()))),
@@ -146,13 +190,25 @@ fn run(js: &str) -> String {
     let mut rt = Runtime::new(opts).expect("a runtime");
     rt.isolate()
         .with_cx(|cx| {
-            let k = crate::keep::of_global(cx)?;
-            let n = crate::web::url::host_object(cx, k)?;
+            let g = cx.global();
+            let class = cx.get(g, "URLSearchParams")?;
+            let data = cx.closure_data(class);
+            let n = cx.new_object();
+            let table: [(&str, HostFn); 5] = [
+                ("parse", n_parse),
+                ("serialize", n_serialize),
+                ("listOf", n_list_of),
+                ("copyList", n_copy),
+                ("plainParams", n_plain),
+            ];
+            for (name, f) in table {
+                let f = cx.new_builtin_closure(f, name, 0, data);
+                cx.create_data_property_or_throw(n, name, f)?;
+            }
             let src = format!("globalThis.__usp_test = (function (n) {{ 'use strict'; {js} }});");
             cx.evaluate_script(&src, "usp-test")?;
-            let g = cx.global();
             let f = cx.get(g, "__usp_test")?;
-            let r = cx.call(f, ep9_vm::Local::undefined(), &[n.into()])?;
+            let r = cx.call(f, Local::undefined(), &[n.into()])?;
             cx.to_rust_string(r)
         })
         .unwrap_or_else(|e| panic!("uncaught: {}", e.message))
@@ -178,79 +234,69 @@ fn check(before: &str, rows: &[(&str, &str)]) {
 }
 
 #[test]
-fn parse_params_decodes_the_bytes_of_the_text() {
+fn the_parser_decodes_the_bytes_of_the_text() {
     // The URL Standard (application/x-www-form-urlencoded parsing, steps 3.4 and 3.5). In node
     // v24.22.1 the rows with a raw character that is not ASCII and a broken %XX run lose that
     // character: "\u20ac%ff" gives 2 U+FFFD there.
     check(
         "",
         &[
+            (r"n.parse('a=\u20ac%ff')", "[\"a\",\"\u{20ac}\u{fffd}\"]"),
             (
-                r"n.parseParams('a=\u20ac%ff')",
-                "[\"a\",\"\u{20ac}\u{fffd}\"]",
-            ),
-            (
-                r"n.parseParams('\u00e9%ff=\u{1f600}%C3')",
+                r"n.parse('\u00e9%ff=\u{1f600}%C3')",
                 "[\"\u{e9}\u{fffd}\",\"\u{1f600}\u{fffd}\"]",
             ),
             (
-                r"n.parseParams('a=\u4e2d%zz%41&\u00ff%zz%41&\u0100%zz%41')",
+                r"n.parse('a=\u4e2d%zz%41&\u00ff%zz%41&\u0100%zz%41')",
                 "[\"a\",\"\u{4e2d}%zzA\",\"\u{ff}%zzA\",\"\",\"\u{100}%zzA\",\"\"]",
             ),
             (
-                r"n.parseParams('\u20ac+%41%zz=\u00e9')",
+                r"n.parse('\u20ac+%41%zz=\u00e9')",
                 "[\"\u{20ac} A%zz\",\"\u{e9}\"]",
             ),
             (
-                r"n.parseParams('a=%E2%82&b=%E2%82%AC')",
+                r"n.parse('a=%E2%82&b=%E2%82%AC')",
                 "[\"a\",\"\u{fffd}\",\"b\",\"\u{20ac}\"]",
             ),
-            (r"n.parseParams('a=%F0%9F%41')", "[\"a\",\"\u{fffd}A\"]"),
+            (r"n.parse('a=%F0%9F%41')", "[\"a\",\"\u{fffd}A\"]"),
+            (r"n.parse('\ud800+=\udc00')", "[\"\u{fffd} \",\"\u{fffd}\"]"),
             (
-                r"n.parseParams('\ud800+=\udc00')",
-                "[\"\u{fffd} \",\"\u{fffd}\"]",
-            ),
-            (
-                r"n.parseParams('\ufeffa=%EF%BB%BFb')",
+                r"n.parse('\ufeffa=%EF%BB%BFb')",
                 "[\"\u{feff}a\",\"\u{feff}b\"]",
             ),
-            ("n.parseParams('??a')", "[\"?a\",\"\"]"),
-            ("n.parseParams('')", "[]"),
-            ("n.parseParams('?')", "[]"),
+            ("n.parse('??a')", "[\"?a\",\"\"]"),
+            ("n.parse('')", "[]"),
+            ("n.parse('?')", "[]"),
             // With a range there is no '?' to skip, and the end cuts the text.
             (
-                "n.parseParams('http://h/?a=1&b=2#c=3', 10, 17)",
+                "n.parse('http://h/?a=1&b=2#c=3', 10, 17)",
                 "[\"a\",\"1\",\"b\",\"2\"]",
             ),
-            ("n.parseParams('http://h/??a', 10)", "[\"?a\",\"\"]"),
-            ("n.parseParams('http://h/?', 10)", "[]"),
-            (
-                "n.parseParams(1)",
-                "TypeError: ep9_rt: n.parseParams needs a string",
-            ),
+            ("n.parse('http://h/??a', 10, 12)", "[\"?a\",\"\"]"),
+            ("n.parse('http://h/?', 10, 10)", "[]"),
         ],
     );
 }
 
 #[test]
-fn serialize_params_and_its_ways_out() {
+fn the_serializer_and_its_ways_out() {
     check(
         "const hole = ['a', 'b', 'c', 'd']; delete hole[2]; const s = 'x'.repeat(40);",
         &[
-            ("n.serializeParams([])", "\"\""),
-            ("n.serializeParams(['a', 'b'])", "\"a=b\""),
+            ("n.serialize([])", "\"\""),
+            ("n.serialize(['a', 'b'])", "\"a=b\""),
             (
-                r"n.serializeParams(['\u20ac', '\u{1f600}', '\u00e9', 'a b~*-._!'])",
+                r"n.serialize(['\u20ac', '\u{1f600}', '\u00e9', 'a b~*-._!'])",
                 "\"%E2%82%AC=%F0%9F%98%80&%C3%A9=a+b%7E*-._%21\"",
             ),
-            ("n.serializeParams([s, s, s, s, s, s]).length", "245"),
+            ("n.serialize([s, s, s, s, s, s]).length", "245"),
             // A string that is a rope.
-            ("n.serializeParams([s + '&' + s, '']).length", "84"),
-            ("n.serializeParams({ length: 0 })", "undefined"),
-            ("n.serializeParams(['a'])", "undefined"),
-            ("n.serializeParams(hole)", "undefined"),
-            ("n.serializeParams(['a', 1])", "undefined"),
-            (r"n.serializeParams(['a', '\ud800'])", "undefined"),
+            ("n.serialize([s + '&' + s, '']).length", "84"),
+            ("n.serialize({ length: 0 })", "undefined"),
+            ("n.serialize(['a'])", "undefined"),
+            ("n.serialize(hole)", "undefined"),
+            ("n.serialize(['a', 1])", "undefined"),
+            (r"n.serialize(['a', '\ud800'])", "undefined"),
         ],
     );
 }
@@ -290,11 +336,38 @@ fn no_index_accessor_changes_the_text_or_the_order() {
     );
 }
 
+/// `sorted` of `class.rs` splits a list of 1,024 pairs or more in a build for tests: the sizes around
+/// that, with equal names (the values show that the sort is stable), in order and in reverse, one name
+/// for all, and names with zeros, two-byte text and lone surrogates.
+#[test]
+fn a_long_sort_is_stable() {
+    let names = [
+        "`k${(i * 7919) % 613}`",
+        "i % 900 ? 'k' : `k${i}`",
+        "String(i).padStart(5, '0')",
+        "String(n - i).padStart(5, '0')",
+        "Array.from({ length: i % 7 }, (_, k) => ['a', '\\0', 'b', '\\u20ac', '\\ud83d', '\\xe9'][(i * 31 >> k) % 6]).join('')",
+    ];
+    let rows = names.map(|name| {
+        format!("[2, 1023, 1024, 1025, 5000].map((n) => ordered((i, n) => {name}, n))")
+    });
+    let rows = rows
+        .each_ref()
+        .map(|row| (row.as_str(), "[true,true,true,true,true]"));
+    check(
+        "const ordered = (name, n) => {\
+           const p = new URLSearchParams();\
+           for (let i = 0; i < n; i++) p.append(name(i, n), i);\
+           const list = [...p].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));\
+           p.sort(); return JSON.stringify([...p]) === JSON.stringify(list); }",
+        &rows,
+    );
+}
+
 #[test]
 fn list_of_a_record_and_its_ways_out() {
     check(
-        "const I = Object.getPrototypeOf([].values());\
-         const f = (o, p = new URLSearchParams()) => n.listOf(o, p, URLSearchParams.prototype, [].values, I, I.next);\
+        "const f = n.listOf;\
          class Sub extends URLSearchParams {}\
          const patched = (o, k, d) => { const old = Object.getOwnPropertyDescriptor(o, k); \
          Object.defineProperty(o, k, { configurable: true, ...d }); try { return f({ a: 1 }); } \
@@ -320,15 +393,13 @@ fn list_of_a_record_and_its_ways_out() {
             ("f(new URLSearchParams())", "null"),
             ("f(Object.create(URLSearchParams.prototype))", "null"),
             ("f(new Sub())", "undefined"),
-            ("f({ a: 1 }, new Sub())", "undefined"),
             // No trap of a prototype that is a proxy runs.
             (
-                "f({ a: 1 }, Object.setPrototypeOf(new URLSearchParams(), \
-                 new Proxy({}, new Proxy({}, { get() { throw 1; } }))))",
+                "f(Object.create(new Proxy({}, new Proxy({}, { get() { throw 1; } }))))",
                 "undefined",
             ),
             (
-                "f({ a: 1 }, Object.assign(new URLSearchParams(), { a: 1 }))",
+                "f(Object.assign(new URLSearchParams(), { a: 1 }))",
                 "undefined",
             ),
             (
@@ -340,7 +411,6 @@ fn list_of_a_record_and_its_ways_out() {
                 "undefined",
             ),
             ("f(many(65))", "undefined"),
-            ("f(1)", "undefined"),
             ("f({ get a() { throw 1; } })", "undefined"),
             ("f({ [Symbol('s')]: 1 })", "undefined"),
             ("f({ 0: 'a' })", "undefined"),
@@ -364,7 +434,7 @@ fn list_of_a_record_and_its_ways_out() {
 fn list_of_a_sequence_and_its_ways_out() {
     check(
         "const P = Array.prototype, I = Object.getPrototypeOf([].values()), V = P[Symbol.iterator], N = I.next;\
-         const f = (a) => n.listOf(a, new URLSearchParams(), URLSearchParams.prototype, V, I, N);\
+         const f = n.listOf;\
          const own = [['a', 'b']]; Object.defineProperty(own, Symbol.iterator, { value: V });\
          const sub = new (class extends Array {})(); sub.push(['a', 'b']);\
          const hole = [['a', 'b'], ['c', 'd'], 1]; delete hole[0];\
@@ -385,10 +455,6 @@ fn list_of_a_sequence_and_its_ways_out() {
                 "100",
             ),
             ("f(new Set([['a', 'b']]))", "undefined"),
-            (
-                "n.listOf([['a', 'b']], new URLSearchParams(), URLSearchParams.prototype, N, I, N)",
-                "undefined",
-            ),
             ("f(own)", "undefined"),
             ("f(sub)", "undefined"),
             ("f(hole)", "undefined"),
@@ -422,8 +488,7 @@ fn list_of_a_sequence_and_its_ways_out() {
 #[test]
 fn copy_list_and_its_ways_out() {
     check(
-        "const P = Array.prototype, S = Object.getOwnPropertyDescriptor(Array, Symbol.species).get;\
-         const f = (a) => n.copyList(a, Array, S); const l = ['a', 'b', 'c', 'd'];\
+        "const P = Array.prototype, f = n.copyList; const l = ['a', 'b', 'c', 'd'];\
          const many = (k) => Array.from({ length: k }, (_, i) => `${i}`);\
          const hole = ['a', 'b']; delete hole[0];\
          const own = ['a', 'b']; own.constructor = Array;\
@@ -461,9 +526,9 @@ fn copy_list_and_its_ways_out() {
 fn plain_params_and_its_guards() {
     check(
         "const P = URLSearchParams.prototype, O = Object.prototype;\
-         const S = Object.getOwnPropertyDescriptor(P, 'size'), T = P.toString;\
+         const T = P.toString;\
          const hole = ['a', 'b']; delete hole[1];\
-         const f = (p, l = ['a', 'b']) => n.plainParams(p, l, P, S.get, T);\
+         const f = (p, l = ['a', 'b']) => n.plainParams(p, l);\
          const own = new URLSearchParams(); own.toString = T;\
          const other = Object.setPrototypeOf(new URLSearchParams(), Object.create(P));\
          const patched = (o, k, d) => { const old = Object.getOwnPropertyDescriptor(o, k); \
@@ -473,7 +538,8 @@ fn plain_params_and_its_guards() {
          finally { Object.setPrototypeOf(P, O); } };",
         &[
             ("f(new URLSearchParams())", "true"),
-            ("f(new URLSearchParams(), [])", "true"),
+            // (an empty list: the URL has no search after a write)
+            ("f(new URLSearchParams(), [])", "false"),
             ("f(new URLSearchParams(), hole)", "false"),
             ("f(new URLSearchParams(), ['a'])", "false"),
             ("f(new URLSearchParams(), ['a', undefined])", "false"),
@@ -500,5 +566,64 @@ fn plain_params_and_its_guards() {
             ("above(Object.create(O))", "false"),
             ("f(new URLSearchParams())", "true"),
         ],
+    );
+}
+
+thread_local! {
+    static STOP: RefCell<Option<TerminateHandle>> = const { RefCell::new(None) };
+}
+
+fn stop_now<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    cx.poll_interrupt_now()?;
+    STOP.with_borrow(|stop| stop.as_ref().expect("a handle").terminate());
+    Ok(Local::undefined())
+}
+
+/// The formatting loop of `URLSearchParamsIterator[util.inspect.custom]` polls for interrupts, so a
+/// termination triggered inside the loop stops it before it finishes formatting all items.
+#[test]
+fn inspect_step_polls_for_termination() {
+    let out = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let opts = RuntimeOptions {
+        entry: Entry::Eval {
+            code: r#"
+                const { inspect } = require('node:util');
+                const s = new URLSearchParams('a=1');
+                Object.defineProperty(Array.prototype, 2, { configurable: true, get() {}, set() {} });
+                s.append('b', '2');
+                delete Array.prototype[2];
+                for (let i = 0; i < 15000; i++) s.append('c', '3');
+                Object.defineProperty(Array.prototype, 2, {
+                  configurable: true,
+                  get() { return { [inspect.custom]() { console.log('stopped'); __stop(); return 'x'; } }; },
+                  set(v) { Object.defineProperty(this, 2, { value: v, writable: true, enumerable: true, configurable: true }); },
+                });
+                try {
+                  s.keys()[inspect.custom](2, { maxArrayLength: 1 });
+                  console.log('after');
+                } finally {
+                  delete Array.prototype[2];
+                }
+            "#
+            .to_string(),
+            kind: EntryKind::Auto,
+        },
+        stdio: Stdio::Capture(Arc::clone(&out)),
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(opts).expect("a runtime");
+    STOP.set(Some(rt.isolate().terminate_handle()));
+    rt.isolate().register_host_function("__stop", 0, stop_now);
+    let _ = rt.run_main();
+    STOP.set(None);
+    let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.starts_with("stopped\n") && !text.contains("after"),
+        "{text}"
     );
 }

@@ -394,8 +394,8 @@ pub trait Mach {
     fn br_index(&mut self, index: Gp, limit: Gp, out: Label) -> MachResult;
     /// To `to` if (the byte at `p` is `v`) is `when`.
     fn br_byte(&mut self, p: Place, v: u8, when: bool, to: Label) -> MachResult;
-    /// To `to` if the byte at `p` is above `v`, both unsigned.
-    fn br_byte_above(&mut self, p: Place, v: u8, to: Label) -> MachResult;
+    /// To `to` if (the byte at `p` is above `v`, both unsigned) is `when`.
+    fn br_byte_above(&mut self, p: Place, v: u8, when: bool, to: Label) -> MachResult;
     /// To `out` if the 32 bits at `p` are none of `any`, which has at least one number. `p` is no
     /// [`Place::Item`].
     fn br_none32(&mut self, p: Place, any: &[u32], out: Label) -> MachResult;

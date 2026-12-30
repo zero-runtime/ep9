@@ -986,7 +986,8 @@ print(t());
 }
 
 /// Only the newest text keeps a state: with many texts, one resumes. The others compile anew,
-/// with the same results.
+/// with the same results. A short text does so on the thread of the caller, and the state stays; a long
+/// one is a job of the worker, which has the state on its stack.
 #[test]
 fn only_the_newest_eval_text_keeps_its_parse_state() {
     let newest_first = r#"
@@ -1000,7 +1001,13 @@ print(b(), a());
 (0, eval)("function b() { return 'b' } function full() { eval('') }");
 print(a(), b());
 "#;
-    assert_eq!(kept(oldest_first, &["a b"]), (2, 0, 2));
+    assert_eq!(kept(oldest_first, &["a b"]), (2, 1, 1));
+    let oldest_is_long = r#"
+(0, eval)("function a() { return 'a' } function full() { eval('') }" + " ".repeat(17000));
+(0, eval)("function b() { return 'b' } function full() { eval('') }");
+print(a(), b());
+"#;
+    assert_eq!(kept(oldest_is_long, &["a b"]), (2, 0, 2));
     let many = r#"
 for (var i = 0; i < 100; i++) (0, eval)("function f" + i + "() { return " + i + " } function full() { eval('') }");
 var sum = 0;
@@ -1010,7 +1017,8 @@ print(sum);
     assert_eq!(kept(many, &["4950"]), (100, 1, 99));
 }
 
-/// A collection, another compile and the end of the isolate drop the state.
+/// A collection, another compile of the worker and the end of the isolate drop the state. The compile of a
+/// short text on the thread of the caller does not.
 #[test]
 fn a_collection_drops_the_kept_parse_state() {
     let gc = r#"
@@ -1024,7 +1032,13 @@ print(t());
 var f = Function("return 2");
 print(t(), f());
 "#;
-    assert_eq!(kept(function, &["1 2"]), (1, 0, 1));
+    assert_eq!(kept(function, &["1 2"]), (1, 1, 0));
+    let long_function = r#"
+(0, eval)("function t() { return 1 } function full() { eval('') }");
+var f = Function("return 2" + " ".repeat(17000));
+print(t(), f());
+"#;
+    assert_eq!(kept(long_function, &["1 2"]), (1, 0, 1));
     let never =
         r#"(0, eval)("function t() { return 1 } function full() { eval('') }"); print(typeof t);"#;
     assert_eq!(kept(never, &["function"]), (1, 0, 1));
@@ -1041,6 +1055,60 @@ fn gc_stress_keeps_no_parse_state() {
             assert_eq!(o.result, Ok(vec!["1".to_string()]), "{mode:?}");
             let c = ep9_frontend::keep_counts();
             assert_eq!((c.parked, c.resumed, c.dropped), (1, 0, 1), "{mode:?}");
+        });
+    }
+}
+
+/// The unit of a long ASCII text has no copy of it (`eval_text.rs` of `ep9_vm`): the string that eval
+/// got is dead for the program, but `toString`, the first call of a function, the place of an error
+/// and an eval inside read the text as before. The string is flat, a rope, a slice and a property
+/// key; the function is of an indirect, a direct and a cached eval.
+#[test]
+fn a_text_without_a_copy_outlives_its_string() {
+    let src = r#"
+var pad = "// some text\n".repeat(25000);
+function text(i) {
+  return pad + "function f(x) { if (x > 1) { throw new Error('no ' + x) } return (y => y + " + i + ")(x) }\n" +
+    "function late(z) { return eval('z + " + i + "') } [f, late, () => f.name]";
+}
+function flat(s) { s.charCodeAt(5); return s }
+function direct(s) { let own = 7; return eval(s) }
+var made = [];
+made.push((0, eval)(flat(text(0))));
+made.push((0, eval)(text(1)));
+made.push((0, eval)(("//" + text(2) + "//").slice(2)));
+made.push((0, eval)(flat(text(1))));
+made.push(direct(text(4)), direct(flat(text(5))));
+(function () { let s = text(6), o = {}; o[s] = 1; made.push((0, eval)(s)); o[s + ""]++; })();
+gc();
+for (var i = 0; i < 6; i++) pad.replace("some", "s" + i).charCodeAt(9);
+gc();
+for (var [f, late, name] of made) {
+  var error; try { f(2) } catch (e) { error = e }
+  print(f(1), late(1), name(), f, late, error.message, /:(25001:\d+)/.exec(error.stack)[1]);
+}
+"#;
+    let whole = |i: u32| {
+        format!(
+            "{} {} f function f(x) {{ if (x > 1) {{ throw new Error('no ' + x) }} return (y => y + {i})(x) }} \
+             function late(z) {{ return eval('z + {i}') }} no 2 25001:",
+            1 + i,
+            1 + i
+        )
+    };
+    for (mode, stress) in [
+        (Mode::Off, false),
+        (Mode::On, false),
+        (Mode::Force, false),
+        (Mode::On, true),
+    ] {
+        common::on_big_stack(move || {
+            let lines = run_whole(src, mode, stress).result.expect("no error");
+            assert_eq!(lines.len(), 7);
+            for (line, i) in lines.iter().zip([0, 1, 2, 1, 4, 5, 6]) {
+                let start = whole(i);
+                assert!(line.starts_with(&start), "{mode:?} {stress}: {line}");
+            }
         });
     }
 }
@@ -1435,3 +1503,39 @@ print(sum, sum2, names, f7(1).again(), f399.name, String(f399).length);
 "##,
     ["80200 80200 400 50 f399 87"]
 );
+
+/// `Isolate::off_heap_bytes`: the tables and the texts of the units. A text counts once, also when functions
+/// of it compile later, each as a unit of its own. No garbage collection frees them.
+#[test]
+fn the_code_of_an_isolate_counts_outside_of_its_heap() {
+    common::on_big_stack(|| {
+        let mut iso = Isolate::new(IsolateConfig {
+            builtins: Some(&ep9_builtins::TABLE),
+            compiler: Some(&HOOKS),
+            ..IsolateConfig::default()
+        })
+        .expect("an isolate");
+        iso.set_lazy_eval_hooks(Some(&LAZY_FORCE));
+        // How much the code grows by a run of `src`.
+        let mut grows = |src: &str| {
+            let before = iso.off_heap_bytes();
+            let options = SourceOpts::script(Strictness::Sloppy);
+            let unit = ep9_frontend::compile(src, options, CompileOptions::default());
+            let unit = unit.expect("the test script compiles");
+            iso.with_cx(|cx| cx.run_script(unit, "test.js").map(|_| ()))
+                .expect("no exception");
+            iso.collect_garbage();
+            iso.off_heap_bytes() - before
+        };
+        let small = grows("1");
+        assert!((1..10_000).contains(&small), "{small}");
+        let text = grows(
+            "var t = ' '.repeat(1e6); for (var i = 0; i < 50; i++) t += \
+             'function f' + i + '(a) { return a + ' + i + ' }'; (0, eval)(t);",
+        );
+        assert!((1_000_000..1_100_000).contains(&text), "{text}");
+        let calls = grows("for (var i = 0; i < 50; i++) globalThis['f' + i](1)");
+        assert!((10_000..500_000).contains(&calls), "{calls}");
+        assert_eq!(grows("1"), small);
+    });
+}

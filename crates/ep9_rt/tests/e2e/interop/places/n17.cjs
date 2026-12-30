@@ -1,0 +1,17 @@
+exports.n0 = 0;
+exports.n1 = 1;
+exports.n2 = 2;
+exports.n3 = 3;
+exports.n4 = 4;
+exports.n5 = 5;
+exports.n6 = 6;
+exports.n7 = 7;
+exports.n8 = 8;
+exports.n9 = 9;
+exports.n10 = 10;
+exports.n11 = 11;
+exports.n12 = 12;
+exports.n13 = 13;
+exports.n14 = 14;
+exports.n15 = 15;
+exports.n16 = 16;

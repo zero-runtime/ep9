@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{CodegenError, CompileOptions, Determinism, check_determinism, compile};
+use super::{CodegenError, CompileOptions, Determinism, check_determinism, compile_with_phases};
 use crate::{CompileError, SourceOpts, Strictness};
 
 /// (path, `.mjs`, from test262).
@@ -239,7 +239,7 @@ fn run(files: &[(PathBuf, bool, bool)]) -> Report {
                     for opts in modes {
                         // G10 on a separate build: throwing instructions have positions.
                         if let Ok(Ok(unit)) = std::panic::catch_unwind(|| {
-                            compile(&src, opts, CompileOptions::default())
+                            compile_with_phases(&src, opts, CompileOptions::default())
                         }) {
                             let missing = super::tests::unpositioned_throws(&unit);
                             if !missing.is_empty() {
@@ -468,6 +468,7 @@ fn corpus_verifier_clean_and_deterministic() {
         let paths: Vec<PathBuf> = files.iter().map(|(p, _, _)| p.clone()).collect();
         crate::recognize::tests::check_corpus(&paths);
         crate::one::tests::check_corpus(&paths);
+        crate::file::tests::check_corpus(&paths, |file, form| file % 3 == form);
     }
 }
 

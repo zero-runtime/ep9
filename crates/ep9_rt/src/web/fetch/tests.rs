@@ -1,7 +1,6 @@
-//! Unit tests of the fetch classes (R40 W2-1): the host functions of `headers.rs` and
-//! `request.rs` on a runtime, and `lib/fetch.js` through eval code, each JS case twice: plain
-//! and with the heap of `ep9rt --gc-stress` (a collection before every allocation, the heap
-//! verifier after each).
+//! Unit tests of the fetch classes (R40 W2-1): the string steps of `headers.rs` and `request.rs` on a
+//! runtime, and the classes through eval code, each JS case twice: plain and with the heap of
+//! `ep9rt --gc-stress` (a collection before every allocation, the heap verifier after each).
 //! The expected texts are node v24.22.1's output of the same code (with `print` = node's
 //! driver), except the cases of the lazy globals, the keep table and the parts that are not in
 //! the MVP (their texts are ep9_rt's), which node does not have.
@@ -14,72 +13,57 @@
     clippy::panic
 )]
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ep9_vm::{Args, Cx, HostFn, JsArray, JsKey, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, HostFn, JsResult, JsString, Local, TerminateHandle};
 
-use super::headers::{
-    host_copy_list, host_header_name, host_header_value, host_headers_methods, host_is_token,
-    host_well_formed, host_wide_at,
-};
-use super::request::host_request_url;
+use super::headers::{Normal, is_token, normal_name, normal_value, well_formed};
+use super::request::{RequestHref, href_of};
+use super::webidl::{ArgPlace, byte_string};
+use super::{Take, lib, serve_request, take_response};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
 
 /// The time after which the watchdog stops a run.
 const WATCHDOG: Duration = Duration::from_secs(300);
 
-/// Runs `f` with a cx of a new runtime; the error text of an uncaught throw.
-fn with_cx<T>(f: impl for<'s> FnOnce(&mut Cx<'s>) -> JsResult<T>) -> Result<T, String> {
-    with_cx_of(false, f)
-}
-
-/// [`with_cx`], with `gc_stress` on the heap of `ep9rt --gc-stress`.
-fn with_cx_of<T>(
-    gc_stress: bool,
-    f: impl for<'s> FnOnce(&mut Cx<'s>) -> JsResult<T>,
-) -> Result<T, String> {
-    let mut opts = RuntimeOptions {
+/// Runs `f` on the string `input` with a cx of a new runtime: `same` (it gave the input string itself), the
+/// text that it gave, or the text of the uncaught throw.
+fn with_string(
+    input: &[u16],
+    f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsString>) -> JsResult<Given<'s>>,
+) -> String {
+    let opts = RuntimeOptions {
         stdio: Stdio::Capture(Arc::new(Mutex::new(Vec::new()))),
         ..RuntimeOptions::default()
     };
-    if gc_stress {
-        opts.heap.gc_stress = 1;
-        opts.heap.verify_after_gc = true;
-    }
     let mut rt = Runtime::new(opts).expect("a runtime");
-    rt.isolate().with_cx(f).map_err(|e| e.message)
+    let r = rt.isolate().with_cx(|cx| {
+        let s = cx.new_string_utf16(input)?;
+        Ok(match f(cx, s)? {
+            Given::Text(t) if t.is_same_bits(&s) => "same".to_string(),
+            Given::Text(t) => format!("s:{}", cx.to_rust_string(t)?),
+            Given::Other(text) => text,
+        })
+    });
+    r.unwrap_or_else(|e| format!("throws {}", e.message))
 }
 
-/// Calls the host function `f` with the string `input` (and `false`): `same` (the input string
-/// itself), `s:<text>` (another string), `n:<number>` or `b:<bool>`.
-fn call_host(f: HostFn, input: &[u16]) -> String {
-    call_host_with(f, input, false)
+enum Given<'s> {
+    Text(Local<'s, JsString>),
+    Other(String),
 }
 
-/// [`call_host`] with `more` as the second argument.
-fn call_host_with(f: HostFn, input: &[u16], more: bool) -> String {
-    let input = input.to_vec();
-    with_cx(move |cx| {
-        let s = cx.new_string_utf16(&input)?;
-        let func = cx.new_builtin_closure(f, "host", 2, Local::undefined());
-        let r = cx.call(func, Local::undefined(), &[s.into(), Local::boolean(more)])?;
-        if r.is_same_bits(&s) {
-            return Ok("same".to_string());
-        }
-        if let Some(n) = r.as_number() {
-            return Ok(format!("n:{n}"));
-        }
-        if let Some(b) = r.as_bool() {
-            return Ok(format!("b:{b}"));
-        }
-        let text = cx.to_rust_string(r)?;
-        Ok(format!("s:{text}"))
-    })
-    .unwrap_or_else(|e| format!("throws {e}"))
+fn given(normal: Normal<'_>) -> Given<'_> {
+    match normal {
+        Normal::Text(s) => Given::Text(s),
+        Normal::Bad => Given::Other("bad".to_string()),
+        Normal::Wide(i) => Given::Other(format!("wide {i}")),
+    }
 }
 
 fn units(s: &str) -> Vec<u16> {
@@ -87,23 +71,20 @@ fn units(s: &str) -> Vec<u16> {
 }
 
 #[test]
-fn host_functions_give_the_lib_contract() {
+fn the_normal_form_of_a_name_and_of_a_value() {
     let name: [(&str, &str); 8] = [
         ("content-type", "same"),
         ("Content-Type", "s:content-type"),
         ("X-ID", "s:x-id"),
-        ("a b", "n:-1"),
-        ("", "n:-1"),
-        ("\u{e9}", "n:-1"),
-        ("a b\u{100}", "n:3"),
-        ("\u{ffff}", "n:0"),
+        ("a b", "bad"),
+        ("", "bad"),
+        ("\u{e9}", "bad"),
+        ("a b\u{100}", "wide 3"),
+        ("\u{ffff}", "wide 0"),
     ];
     for (input, want) in name {
-        assert_eq!(
-            call_host(host_header_name, &units(input)),
-            want,
-            "headerName {input:?}"
-        );
+        let got = with_string(&units(input), |cx, s| normal_name(cx, s).map(given));
+        assert_eq!(got, want, "name {input:?}");
     }
     let value: [(&str, &str); 9] = [
         ("text/html", "same"),
@@ -111,91 +92,105 @@ fn host_functions_give_the_lib_contract() {
         (" x ", "s:x"),
         ("\t x \r\n", "s:x"),
         (" \t\r\n", "s:"),
-        ("x\ny", "n:-1"),
-        ("x\0y", "n:-1"),
+        ("x\ny", "bad"),
+        ("x\0y", "bad"),
         ("\u{e9} ", "s:\u{e9}"),
-        ("x\u{100}", "n:1"),
+        ("x\u{100}", "wide 1"),
     ];
     for (input, want) in value {
-        assert_eq!(
-            call_host(host_header_value, &units(input)),
-            want,
-            "headerValue {input:?}"
-        );
+        let got = with_string(&units(input), |cx, s| normal_value(cx, s).map(given));
+        assert_eq!(got, want, "value {input:?}");
     }
-    // wideAt: the index of the first unit above 0xFF, or -1.
-    let wide: [(&str, &str); 8] = [
-        ("", "n:-1"),
-        ("text/html", "n:-1"),
-        ("\u{e9}\u{ff}", "n:-1"),
-        ("\u{100}ab", "n:0"),
-        ("ab\u{100}", "n:2"),
-        ("a\u{e9}\u{20ac}\u{100}", "n:2"),
-        ("\u{1f600}", "n:0"),
-        ("\u{ff}\u{ffff}", "n:1"),
-    ];
-    for (input, want) in wide {
-        assert_eq!(
-            call_host(host_wide_at, &units(input)),
-            want,
-            "wideAt {input:?}"
-        );
-    }
-    // A slice of a wide string can be a 2-byte string with no wide unit left.
-    let r = with_cx(|cx| {
-        let long = format!("\u{100}{}", "ab\u{e9}".repeat(20));
-        let s = cx.new_string(&long)?;
-        let slice = cx.get_v(s, "slice")?;
-        let s = cx.call(slice, s, &[Local::number(1.0)])?;
-        let func = cx.new_builtin_closure(host_wide_at, "host", 1, Local::undefined());
-        let r = cx.call(func, Local::undefined(), &[s])?;
-        Ok(r.as_number())
-    });
-    assert_eq!(r, Ok(Some(-1.0)));
-    let token: [(&str, &str); 5] = [
-        ("GET", "b:true"),
-        ("patch", "b:true"),
-        ("bad method", "b:false"),
-        ("", "b:false"),
-        ("G\u{100}", "b:false"),
+    let token: [(&str, bool); 5] = [
+        ("GET", true),
+        ("patch", true),
+        ("bad method", false),
+        ("", false),
+        ("G\u{100}", false),
     ];
     for (input, want) in token {
-        assert_eq!(
-            call_host(host_is_token, &units(input)),
-            want,
-            "isToken {input:?}"
-        );
+        let got = with_string(&units(input), |cx, s| {
+            Ok(Given::Other(is_token(cx, s)?.to_string()))
+        });
+        assert_eq!(got, want.to_string(), "token {input:?}");
     }
-    // requestUrl(s, any): the href (s itself when equal), 0 (no parse), 1 (credentials and
-    // not `any`).
+}
+
+/// The ByteString step gives the string itself, or the index and the value of the first unit above 0xFF.
+#[test]
+fn a_byte_string_has_no_wide_unit() {
+    let wide: [(&str, Option<(usize, u32)>); 8] = [
+        ("", None),
+        ("text/html", None),
+        ("\u{e9}\u{ff}", None),
+        ("\u{100}ab", Some((0, 256))),
+        ("ab\u{100}", Some((2, 256))),
+        ("a\u{e9}\u{20ac}\u{100}", Some((2, 8364))),
+        ("\u{1f600}", Some((0, 55357))),
+        ("\u{ff}\u{ffff}", Some((1, 65535))),
+    ];
+    let step = |input: &[u16]| {
+        with_string(input, |cx, s| {
+            byte_string(cx, s.into(), ArgPlace::new("p", "a")).map(Given::Text)
+        })
+    };
+    for (input, want) in wide {
+        let want = want.map_or("same".to_string(), |(i, unit)| {
+            format!(
+                "throws TypeError: Cannot convert argument to a ByteString because the character \
+                 at index {i} has a value of {unit} which is greater than 255."
+            )
+        });
+        assert_eq!(step(&units(input)), want, "{input:?}");
+    }
+    // A slice of a wide string can be a 2-byte string with no wide unit left.
+    let long = format!("\u{100}{}", "ab\u{e9}".repeat(20));
+    let got = with_string(&units(&long), |cx, s| {
+        let slice = cx.get_v(s, "slice")?;
+        let part = cx.call(slice, s, &[Local::number(1.0)])?;
+        let given = byte_string(cx, part, ArgPlace::new("p", "a"))?;
+        Ok(Given::Other(given.is_same_bits(&part).to_string()))
+    });
+    assert_eq!(got, "true");
+}
+
+/// The URL step: the href (the string itself when equal), no parse, or credentials.
+#[test]
+fn the_url_of_a_request() {
+    let step = |input: &[u16], any: bool| {
+        with_string(input, move |cx, s| {
+            Ok(match href_of(cx, s, any)? {
+                RequestHref::Text(s) => Given::Text(s),
+                RequestHref::Bad => Given::Other("bad".to_string()),
+                RequestHref::Credentials => Given::Other("credentials".to_string()),
+            })
+        })
+    };
     let url: [(&str, bool, &str); 8] = [
         ("http://a.example/x?y#z", false, "same"),
         ("HTTP://A.EXAMPLE:80/p/../q", false, "s:http://a.example/q"),
         ("http://a/\u{e9}", false, "s:http://a/%C3%A9"),
-        ("/x", false, "n:0"),
-        ("", true, "n:0"),
-        ("http://u:p@a/", false, "n:1"),
-        ("http://:p@a/", false, "n:1"),
+        ("/x", false, "bad"),
+        ("", true, "bad"),
+        ("http://u:p@a/", false, "credentials"),
+        ("http://:p@a/", false, "credentials"),
         ("http://u:p@a/", true, "same"),
     ];
     for (input, any, want) in url {
-        assert_eq!(
-            call_host_with(host_request_url, &units(input), any),
-            want,
-            "requestUrl {input:?} {any}"
-        );
+        assert_eq!(step(&units(input), any), want, "{input:?} {any}");
     }
     // A lone surrogate is U+FFFD (as node's USVString step before the parse).
     let mut lone = units("http://a/");
     lone.push(0xd800);
-    assert_eq!(call_host(host_request_url, &lone), "s:http://a/%EF%BF%BD");
-    // wellFormed: the string itself, or U+FFFD for each lone surrogate.
+    assert_eq!(step(&lone, false), "s:http://a/%EF%BF%BD");
+}
+
+/// The USVString step: the string itself, or U+FFFD for each lone surrogate.
+#[test]
+fn a_well_formed_string_stays() {
+    let step = |input: &[u16]| with_string(input, |cx, s| well_formed(cx, s).map(Given::Text));
     for text in ["", "hi", "\u{e9}", "\u{20ac}", "\u{1f600}x"] {
-        assert_eq!(
-            call_host(host_well_formed, &units(text)),
-            "same",
-            "{text:?}"
-        );
+        assert_eq!(step(&units(text)), "same", "{text:?}");
     }
     for (input, want) in [
         (&[0xd800][..], "s:\u{fffd}"),
@@ -203,536 +198,51 @@ fn host_functions_give_the_lib_contract() {
         (&[0x61, 0xd83d], "s:a\u{fffd}"),
         (&[0xd83d, 0xd83d, 0xde00], "s:\u{fffd}\u{1f600}"),
     ] {
-        assert_eq!(call_host(host_well_formed, input), want, "{input:x?}");
-    }
-    // The lib passes strings only; another value is a TypeError, not a panic.
-    for (f, text) in [
-        (
-            host_well_formed as HostFn,
-            "TypeError: ep9_rt: n.wellFormed needs a string",
-        ),
-        (
-            host_header_name as HostFn,
-            "TypeError: ep9_rt: n.headerName needs a string",
-        ),
-        (
-            host_wide_at as HostFn,
-            "TypeError: ep9_rt: n.wideAt needs a string",
-        ),
-        (
-            host_request_url as HostFn,
-            "TypeError: ep9_rt: n.requestUrl needs a string",
-        ),
-    ] {
-        let r = with_cx(|cx| {
-            let func = cx.new_builtin_closure(f, "host", 1, Local::undefined());
-            cx.call(func, Local::undefined(), &[Local::number(1.0)])
-                .map(|_| ())
-        });
-        assert_eq!(r.err().as_deref(), Some(text));
+        assert_eq!(step(input), want, "{input:x?}");
     }
 }
 
-/// An element of a test header list, or an argument.
-#[derive(Clone, Copy)]
-enum El {
-    S(&'static str),
-    N(f64),
-    Undef,
-}
-
-fn local_of<'s>(cx: &mut Cx<'s>, el: El) -> JsResult<Local<'s>> {
-    Ok(match el {
-        El::S(s) => cx.new_string(s)?.into(),
-        El::N(n) => Local::number(n),
-        El::Undef => Local::undefined(),
-    })
-}
-
-/// A new array of `list`.
-fn array_of<'s>(cx: &mut Cx<'s>, list: &[El]) -> JsResult<Local<'s, JsArray>> {
-    let a = cx.new_array();
-    for (i, &el) in list.iter().enumerate() {
-        let v = local_of(cx, el)?;
-        cx.create_data_property_index_or_throw(a, i as u64, v)?;
-    }
-    Ok(a)
-}
-
-/// The elements of the array `a`: `[x | y]`.
-fn elements<'s>(cx: &mut Cx<'s>, a: Local<'s, JsArray>) -> JsResult<String> {
-    let end = cx.get(a, "length")?.as_number().unwrap_or(0.0) as u64;
-    let mut text = String::new();
-    for i in 0..end {
-        let v = cx.get_index(a, i)?;
-        let sep = if i == 0 { "" } else { " | " };
-        text += &format!("{sep}{}", cx.to_rust_string(v)?);
-    }
-    Ok(format!("[{text}]"))
-}
-
-/// Names of 64 and 65 chars with 2 capitals, and the second one in lower case.
-const NAME_64: &str = "AaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZ";
-const NAME_65: &str = "AaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZ";
-const LOWER_65: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz";
-
-/// A list of `pairs` pairs: a 1, then k v (a name of the same length as the others) and at the
-/// end z 2.
-fn long(pairs: usize) -> Vec<El> {
-    let mut list = vec![El::S("a"), El::S("1")];
-    for _ in 2..pairs {
-        list.extend([El::S("k"), El::S("v")]);
-    }
-    list.extend([El::S("z"), El::S("2")]);
-    list
-}
-
-/// The first and the last pair and the number of elements of an [`elements`] string.
-fn ends(text: &str) -> String {
-    let parts = text.split(" | ").collect::<Vec<&str>>();
-    let n = parts.len();
-    format!(
-        "{} | {} .. {} | {} {n}",
-        parts[0],
-        parts[1],
-        parts[n - 2],
-        parts[n - 1]
-    )
-}
-
-/// Sentinel slow-path stub: records `"slow:<tag>:<argc>"` when the host fast path delegates.
-fn stub_slow<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let tag = cx.to_rust_string(cx.closure_data(args.callee()))?;
-    let argc = args.get(1).as_number().unwrap_or(-1.0) as i64;
-    Ok(cx.new_string(&format!("slow:{tag}:{argc}"))?.into())
-}
-
-/// Sentinel `badThis`: throws `TypeError("bad-this")`.
-fn stub_bad_this<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Err(cx.throw_type_error("bad-this"))
-}
-
-/// The builtin methods of [`host_headers_methods`] with stubs for the functions of the lib, and the
-/// private name of their Headers.
-struct Stubs<'s> {
-    methods: Local<'s, JsObject>,
-    name: Local<'s, JsKey>,
-}
-
-impl<'s> Stubs<'s> {
-    /// Calls the method `m` on a Headers with the state `s`.
-    fn call(
-        &self,
+/// The entries of the module for `Ep9.serve`, as the globals `serveRequest(method, url, body, rid)` and
+/// `takeResponse(v)`: `{ status, src, hlist, textOnly }`, or null for a value that is no Response.
+fn define_entries(cx: &mut Cx<'_>) -> JsResult<()> {
+    fn serve<'s>(
         cx: &mut Cx<'s>,
-        m: Local<'s>,
-        s: Local<'s, JsArray>,
-        args: &[Local<'s>],
+        _this: Local<'s>,
+        args: Args<'s>,
+        _nt: Local<'s>,
     ) -> JsResult<Local<'s>> {
-        let headers = cx.new_private_object(self.methods, self.name, s);
-        cx.call(m, headers, args)
+        let lib = lib(cx)?;
+        serve_request(cx, lib, args.get(0), args.get(1), args.get(2), args.get(3))
     }
-}
-
-/// Builds the builtin methods from [`host_headers_methods`] wired to the stubs.
-fn make_stub_methods<'s>(cx: &mut Cx<'s>) -> JsResult<Stubs<'s>> {
-    let parts = cx.new_array();
-    let proto = cx.new_object();
-    let (name, iterator) = (cx.new_private_name("#s"), cx.new_private_name("#s"));
-    for (i, name) in [(0, name), (1, iterator)] {
-        let object = cx.new_private_object(proto, name, Local::null());
-        cx.create_data_property_index_or_throw(parts, i, object)?;
-    }
-    for (i, tag) in [
-        (2, "append"),
-        (3, "delete"),
-        (4, "get"),
-        (5, "has"),
-        (6, "set"),
-        (7, "forEach"),
-        (9, "sort"),
-    ] {
-        let label = cx.new_string(tag)?;
-        let f = cx.new_builtin_closure(stub_slow, tag, 4, label);
-        cx.create_data_property_index_or_throw(parts, i, f)?;
-    }
-    let bad = cx.new_builtin_closure(stub_bad_this, "badThis", 0, Local::undefined());
-    cx.create_data_property_index_or_throw(parts, 8, bad)?;
-    let factory = cx.new_builtin_closure(
-        host_headers_methods,
-        "headersMethods",
-        1,
-        Local::undefined(),
-    );
-    let out = cx.call(factory, Local::undefined(), &[parts.into()])?;
-    Ok(Stubs {
-        methods: out.as_object().expect("methods object"),
-        name,
-    })
-}
-
-/// Makes a 3-slot Headers state array `[list, sorted, flags]`.
-fn make_state<'s>(
-    cx: &mut Cx<'s>,
-    list: Local<'s, JsArray>,
-    flags: u32,
-) -> JsResult<Local<'s, JsArray>> {
-    let s = cx.new_array();
-    cx.create_data_property_index_or_throw(s, 0, list)?;
-    // Non-null marker in sorted slot so tests can verify invalidation on mutation vs preservation.
-    let marker = cx.new_string("cached")?;
-    cx.create_data_property_index_or_throw(s, 1, marker)?;
-    cx.create_data_property_index_or_throw(s, 2, Local::number(f64::from(flags)))?;
-    Ok(s)
-}
-
-/// Runs `f` on a thread, plain and under GC stress; each run must end in [`WATCHDOG`] (else its
-/// thread is left and the test fails).
-fn in_time(f: fn(bool) -> Result<(), String>) {
-    for gc_stress in [false, true] {
-        let (done, wait) = mpsc::channel::<Result<(), String>>();
-        std::thread::spawn(move || {
-            let _ = done.send(f(gc_stress));
-        });
-        let r = wait.recv_timeout(WATCHDOG);
-        assert_eq!(r, Ok(Ok(())), "gc_stress {gc_stress}");
-    }
-}
-
-#[test]
-fn headers_methods_host_contract() {
-    use El::{N, S, Undef};
-    in_time(|gc_stress| {
-        with_cx_of(gc_stress, |cx| {
-            let stubs = make_stub_methods(cx)?;
-            // Wrong receiver throws badThis BEFORE touching arguments.
-            for name in [
-                "append", "delete", "get", "has", "set", "forEach", "keys", "values", "entries",
-            ] {
-                let m = cx.get(stubs.methods, name)?;
-                let Err(t) = cx.call(m, Local::undefined(), &[]) else {
-                    panic!("{name} of no Headers");
-                };
-                let e = cx.catch_exception(t)?;
-                assert_eq!(cx.to_rust_string(e)?, "TypeError: bad-this", "{name}");
+    fn take<'s>(
+        cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        args: Args<'s>,
+        _nt: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        let lib = lib(cx)?;
+        match take_response(cx, lib, args.get(0)) {
+            Take::NoResponse => Ok(Local::null()),
+            Take::Unusable => Err(cx.throw_type_error("unusable")),
+            Take::Taken(taken) => {
+                let o = cx.new_object();
+                let list = taken.list.as_array().expect("a header list");
+                let copy = super::list::copy(cx, list, &[])?;
+                cx.create_data_property_or_throw(o, "status", taken.status)?;
+                cx.create_data_property_or_throw(o, "src", taken.src)?;
+                cx.create_data_property_or_throw(o, "hlist", copy)?;
+                let text_only = Local::boolean(taken.text_only);
+                cx.create_data_property_or_throw(o, "textOnly", text_only)?;
+                Ok(o.into())
             }
-            let methods = stubs.methods;
-            let m_append = cx.get(methods, "append")?;
-            let m_delete = cx.get(methods, "delete")?;
-            let m_get = cx.get(methods, "get")?;
-            let m_has = cx.get(methods, "has")?;
-            let m_set = cx.get(methods, "set")?;
-            let m_for_each = cx.get(methods, "forEach")?;
-
-            // Non-constructor, exact name and length.
-            for (m, name, len) in [
-                (m_append, "append", 2.0),
-                (m_delete, "delete", 1.0),
-                (m_get, "get", 1.0),
-                (m_has, "has", 1.0),
-                (m_set, "set", 2.0),
-                (m_for_each, "forEach", 1.0),
-            ] {
-                assert!(!cx.is_constructor(m), "{name} must not be a constructor");
-                let obj = m.as_object().expect("fn obj");
-                let got_name = cx.get(obj, "name")?;
-                assert_eq!(cx.to_rust_string(got_name)?, name);
-                assert_eq!(cx.get(obj, "length")?.as_number(), Some(len));
-            }
-
-            let abc = [S("a"), S("1"), S("b"), S("2"), S("c"), S("3")];
-            let twice = [
-                S("a"),
-                S("1"),
-                S("b"),
-                S("2"),
-                S("a"),
-                S("3"),
-                S("a"),
-                S("4"),
-            ];
-            let odd = [S("a"), S("1"), N(5.0), S("2"), S("b"), S("3")];
-
-            // ---- set: fast path (empty, insert, overwrite, multi-value delete, 64/65, >128) ----
-            let set_rows: Vec<(&[El], El, El, &str, &str)> = vec![
-                (&[], S("a"), S("1"), "undefined", "[a | 1]"),
-                (&[], S("X-Id"), S(" \tv w\r\n"), "undefined", "[x-id | v w]"),
-                (&abc, S("a"), S("9"), "undefined", "[a | 9 | b | 2 | c | 3]"),
-                (&abc, S("B"), S(""), "undefined", "[a | 1 | b |  | c | 3]"),
-                (
-                    &abc,
-                    S("c"),
-                    S("\u{e9}"),
-                    "undefined",
-                    "[a | 1 | b | 2 | c | \u{e9}]",
-                ),
-                // Multi-value set overwrites first pair in place and removes extra duplicates.
-                (&twice, S("A"), S("9"), "undefined", "[a | 9 | b | 2]"),
-                (
-                    &twice,
-                    S("b"),
-                    S("9"),
-                    "undefined",
-                    "[a | 1 | b | 9 | a | 3 | a | 4]",
-                ),
-                // 64-char stack buffer and 65-char heap fallback.
-                (
-                    &[],
-                    S(NAME_64),
-                    S("1"),
-                    "undefined",
-                    "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz | 1]",
-                ),
-                (
-                    &[],
-                    S(NAME_65),
-                    S("1"),
-                    "undefined",
-                    "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz | 1]",
-                ),
-                // Invalid/wide/non-string/missing args delegate to slowSet with exact argc and no mutation.
-                (
-                    &abc,
-                    S("a b"),
-                    S("9"),
-                    "slow:set:2",
-                    "[a | 1 | b | 2 | c | 3]",
-                ),
-                (&abc, S(""), S("9"), "slow:set:2", "[a | 1 | b | 2 | c | 3]"),
-                (
-                    &abc,
-                    S("a\u{100}"),
-                    S("9"),
-                    "slow:set:2",
-                    "[a | 1 | b | 2 | c | 3]",
-                ),
-                (
-                    &abc,
-                    S("a"),
-                    S("x\ny"),
-                    "slow:set:2",
-                    "[a | 1 | b | 2 | c | 3]",
-                ),
-                (
-                    &abc,
-                    S("a"),
-                    S("x\0"),
-                    "slow:set:2",
-                    "[a | 1 | b | 2 | c | 3]",
-                ),
-                (
-                    &abc,
-                    S("a"),
-                    S("\u{100}"),
-                    "slow:set:2",
-                    "[a | 1 | b | 2 | c | 3]",
-                ),
-                (
-                    &abc,
-                    S("a b"),
-                    S("\u{100}"),
-                    "slow:set:2",
-                    "[a | 1 | b | 2 | c | 3]",
-                ),
-                (
-                    &abc,
-                    N(1.0),
-                    S("9"),
-                    "slow:set:2",
-                    "[a | 1 | b | 2 | c | 3]",
-                ),
-                (&abc, S("a"), Undef, "slow:set:2", "[a | 1 | b | 2 | c | 3]"),
-                (
-                    &odd,
-                    S("a"),
-                    S("9"),
-                    "slow:set:2",
-                    "[a | 1 | 5 | 2 | b | 3]",
-                ),
-            ];
-            for (i, (list, name, val, want_r, want_list)) in set_rows.into_iter().enumerate() {
-                let a = array_of(cx, list)?;
-                let s = make_state(cx, a, 0)?;
-                let n = local_of(cx, name)?;
-                let v = local_of(cx, val)?;
-                let r = stubs.call(cx, m_set, s, &[n, v])?;
-                assert_eq!(cx.to_rust_string(r)?, want_r, "set row {i}");
-                let out = cx.get_index(s, 0)?.as_array().expect("list");
-                assert_eq!(elements(cx, out)?, want_list, "set list row {i}");
-            }
-            // Exact argc forwarding: 0 and 1 arg.
-            let a0 = array_of(cx, &abc)?;
-            let s0 = make_state(cx, a0, 0)?;
-            let r0 = stubs.call(cx, m_set, s0, &[])?;
-            assert_eq!(cx.to_rust_string(r0)?, "slow:set:0");
-            let k_a = local_of(cx, S("a"))?;
-            let r1 = stubs.call(cx, m_set, s0, &[k_a])?;
-            assert_eq!(cx.to_rust_string(r1)?, "slow:set:1");
-
-            // Large lists (>128 pairs: 130 pairs) stay on the fast path.
-            let big = array_of(cx, &long(130))?;
-            let s_big = make_state(cx, big, 0)?;
-            let kz = local_of(cx, S("Z"))?;
-            let v9 = local_of(cx, S("9"))?;
-            assert!(stubs.call(cx, m_set, s_big, &[kz, v9])?.is_undefined());
-            assert_eq!(ends(&elements(cx, big)?), "[a | 1 .. z | 9] 260");
-            let big_got = stubs.call(cx, m_get, s_big, &[kz])?;
-            assert_eq!(cx.to_rust_string(big_got)?, "9");
-            assert_eq!(stubs.call(cx, m_has, s_big, &[kz])?.as_bool(), Some(true));
-            assert!(stubs.call(cx, m_delete, s_big, &[kz])?.is_undefined());
-            assert_eq!(stubs.call(cx, m_has, s_big, &[kz])?.as_bool(), Some(false));
-            // A delete makes a new list; the old one is as it was.
-            let less = cx.get_index(s_big, 0)?.as_array().expect("list");
-            assert_eq!(cx.array_length(less), Some(258));
-            assert_eq!(cx.array_length(big), Some(260));
-
-            // ---- get, has, delete, append ----
-            let names = [
-                S("x"),
-                S("1"),
-                S(&LOWER_65[1..]),
-                S("2"),
-                S(LOWER_65),
-                S("3"),
-            ];
-            let a_names = array_of(cx, &names)?;
-            let s_names = make_state(cx, a_names, 0)?;
-            let n64 = local_of(cx, S(NAME_64))?;
-            let n65 = local_of(cx, S(NAME_65))?;
-            let r64 = stubs.call(cx, m_get, s_names, &[n64])?;
-            assert_eq!(cx.to_rust_string(r64)?, "2");
-            let r65 = stubs.call(cx, m_get, s_names, &[n65])?;
-            assert_eq!(cx.to_rust_string(r65)?, "3");
-            assert_eq!(
-                stubs.call(cx, m_has, s_names, &[n64])?.as_bool(),
-                Some(true)
-            );
-            assert_eq!(
-                stubs.call(cx, m_has, s_names, &[n65])?.as_bool(),
-                Some(true)
-            );
-
-            // Duplicate key: get delegates to slowGet, has returns true directly, delete removes all.
-            let a_dup = array_of(cx, &twice)?;
-            let s_dup = make_state(cx, a_dup, 0)?;
-            let k_up = local_of(cx, S("A"))?;
-            let r_dup = stubs.call(cx, m_get, s_dup, &[k_up])?;
-            assert_eq!(cx.to_rust_string(r_dup)?, "slow:get:1");
-            assert_eq!(stubs.call(cx, m_has, s_dup, &[k_up])?.as_bool(), Some(true));
-            assert!(stubs.call(cx, m_delete, s_dup, &[k_up])?.is_undefined());
-            let dup_list = cx.get_index(s_dup, 0)?.as_array().expect("list");
-            assert_eq!(elements(cx, dup_list)?, "[b | 2]");
-
-            // Absent delete preserves sorted cache AND does not detach a shared list.
-            let shared_orig = array_of(cx, &abc)?;
-            let s_shared = make_state(cx, shared_orig, 1)?;
-            let k_miss = local_of(cx, S("X-Missing"))?;
-            assert!(
-                stubs
-                    .call(cx, m_delete, s_shared, &[k_miss])?
-                    .is_undefined()
-            );
-            assert!(cx.get_index(s_shared, 0)?.is_same_bits(&shared_orig));
-            let sorted_marker = cx.get_index(s_shared, 1)?;
-            assert_eq!(cx.to_rust_string(sorted_marker)?, "cached");
-            assert_eq!(cx.get_index(s_shared, 2)?.as_number(), Some(1.0));
-
-            // Mutating a shared list detaches, updates flags, clears sorted, leaves orig intact.
-            let k_b = local_of(cx, S("B"))?;
-            let v_empty = local_of(cx, S("  "))?;
-            assert!(
-                stubs
-                    .call(cx, m_set, s_shared, &[k_b, v_empty])?
-                    .is_undefined()
-            );
-            let detached = cx.get_index(s_shared, 0)?.as_array().expect("detached");
-            assert!(!detached.is_same_bits(&shared_orig));
-            // FLAG_SHARED cleared, FLAG_HAS_EMPTY set (= 2), generation counter bumped (>= 4).
-            let got_flags = cx.get_index(s_shared, 2)?.as_number().expect("flags") as u32;
-            assert_eq!(got_flags & 3, 2);
-            assert!(got_flags >= 4);
-            assert!(cx.get_index(s_shared, 1)?.is_null());
-            assert_eq!(elements(cx, shared_orig)?, "[a | 1 | b | 2 | c | 3]");
-            assert_eq!(elements(cx, detached)?, "[a | 1 | b |  | c | 3]");
-
-            // append fast path on a shared list detaches and appends normalized pair.
-            let orig2 = array_of(cx, &[S("set-cookie"), S("a=1")])?;
-            let s_app = make_state(cx, orig2, 1)?;
-            let k_sc = local_of(cx, S("Set-Cookie"))?;
-            let v_sc = local_of(cx, S(" b=2 "))?;
-            assert!(
-                stubs
-                    .call(cx, m_append, s_app, &[k_sc, v_sc])?
-                    .is_undefined()
-            );
-            let app_list = cx.get_index(s_app, 0)?.as_array().expect("list");
-            assert!(!app_list.is_same_bits(&orig2));
-            assert_eq!(elements(cx, orig2)?, "[set-cookie | a=1]");
-            assert_eq!(
-                elements(cx, app_list)?,
-                "[set-cookie | a=1 | set-cookie | b=2]"
-            );
-
-            // n.copyList copies <= 64 and > 64 elements cleanly (35 pairs = 70 elements).
-            let cp = cx.new_builtin_closure(host_copy_list, "copyList", 1, Local::undefined());
-            let big2 = array_of(cx, &long(35))?;
-            let big2_cp = cx
-                .call(cp, Local::undefined(), &[big2.into()])?
-                .as_array()
-                .expect("copy");
-            assert!(!big2_cp.is_same_bits(&big2));
-            assert_eq!(elements(cx, big2_cp)?, elements(cx, big2)?);
-            Ok(())
-        })?;
-
-        // Invalid inputs to copyList and headersMethods throw cleanly (separate cx per throw).
-        let err = with_cx_of(gc_stress, |cx| {
-            let cp = cx.new_builtin_closure(host_copy_list, "copyList", 1, Local::undefined());
-            cx.call(cp, Local::undefined(), &[Local::number(1.0)])
-                .map(|_| ())
-        });
-        assert!(err.is_err());
-        let err = with_cx_of(gc_stress, |cx| {
-            let cp = cx.new_builtin_closure(host_copy_list, "copyList", 1, Local::undefined());
-            let odd_len = array_of(cx, &[S("a")])?;
-            cx.call(cp, Local::undefined(), &[odd_len.into()])
-                .map(|_| ())
-        });
-        assert!(err.is_err());
-        let err = with_cx_of(gc_stress, |cx| {
-            let factory = cx.new_builtin_closure(
-                host_headers_methods,
-                "headersMethods",
-                1,
-                Local::undefined(),
-            );
-            cx.call(factory, Local::undefined(), &[Local::number(1.0)])
-                .map(|_| ())
-        });
-        assert!(err.is_err());
-        let err = with_cx_of(gc_stress, |cx| {
-            let factory = cx.new_builtin_closure(
-                host_headers_methods,
-                "headersMethods",
-                1,
-                Local::undefined(),
-            );
-            let bad_env = array_of(cx, &[N(1.0)])?;
-            cx.call(factory, Local::undefined(), &[bad_env.into()])
-                .map(|_| ())
-        });
-        assert!(err.is_err());
-        Ok(())
-    });
+        }
+    }
+    let g = cx.global();
+    for (name, f) in [("serveRequest", serve as HostFn), ("takeResponse", take)] {
+        let f = cx.new_builtin_closure(f, name, 1, Local::undefined());
+        cx.create_data_property_or_throw(g, name, f)?;
+    }
+    Ok(())
 }
 
 /// Runs the eval code `code` on a runtime of a thread with a large stack (with `gc_stress`,
@@ -772,6 +282,7 @@ fn run_with(code: &str, gc_stress: u32, fast: bool) -> (String, u8) {
                     handle.terminate();
                 }
             });
+            rt.isolate().with_cx(define_entries).ok()?;
             let set = |rt: &mut Runtime, on: bool| {
                 let set = rt.isolate().with_cx(|cx| {
                     cx.set_human_fast_paths(on);
@@ -809,9 +320,9 @@ fn check(code: &str, want: &str) {
     }
 }
 
-/// Each way of `new Response` and `new Headers` in Rust (`class.rs`), and each way out of them to the
-/// steps of the lib, gives what the steps alone give (the fast paths off): the same results, and the
-/// same reads of the user's getters in the same order.
+/// Each short way of `new Response` and `new Headers` (the fields of an init at once, the list of another
+/// object), and each way out of it, gives what the steps alone give (the fast paths off): the same
+/// results, and the same reads of the user's getters in the same order.
 #[test]
 fn the_ways_of_the_constructors_give_what_the_steps_give() {
     let (code, want) = (
@@ -820,9 +331,7 @@ fn the_ways_of_the_constructors_give_what_the_steps_give() {
     );
     for (gc_stress, fast) in [(0, true), (0, false), (29, true)] {
         let (out, status) = run_with(code, gc_stress, fast);
-        // The last line is of index setters on Array.prototype: some steps run them (node's too).
-        let lines = want.lines().count() - usize::from(!fast);
-        for (i, (got, want)) in out.lines().zip(want.lines()).take(lines).enumerate() {
+        for (i, (got, want)) in out.lines().zip(want.lines()).enumerate() {
             assert_eq!(
                 got,
                 want,
@@ -831,6 +340,24 @@ fn the_ways_of_the_constructors_give_what_the_steps_give() {
             );
         }
         assert_eq!((out.lines().count(), status), (want.lines().count(), 0));
+    }
+}
+
+/// Random calls on Headers and on copies of them against a model in JS (its texts are right in node
+/// v24.22.1 too).
+#[test]
+fn headers_follow_a_model() {
+    let model = include_str!("testdata/model.js");
+    for (gc_stress, fast, sizes, rounds) in [
+        (0, true, "0, 1, 4, 5, 32, 33, 129", 40),
+        (0, false, "0, 4, 5, 33", 20),
+        (97, true, "4, 5, 33", 10),
+        (1, true, "3", 6),
+    ] {
+        let code = format!("const SIZES = [{sizes}], ROUNDS = {rounds};\n{model}");
+        let (out, status) = run_with(&code, gc_stress, fast);
+        let calls = rounds * sizes.split(',').count();
+        assert_eq!((out, status), (format!("calls {calls}\n"), 0), "{sizes}");
     }
 }
 
@@ -1126,11 +653,9 @@ fn many_bodies_keep_their_state_across_collections() {
     assert_eq!(status, 0);
 }
 
-/// RT-PRIMORDIALS: lib/fetch.js runs at the first read of a fetch global, after user code; it
-/// calls host functions, not these built-ins, so a patch of them before that read changes
-/// nothing (node's output is that of the same code with no patch). A built-in that the lib takes
-/// when it runs is not in this list: a patch of it before that read reaches the lib (gap G15),
-/// such as `String.prototype.slice` on the path of a text with 2 leading BOMs.
+/// RT-PRIMORDIALS: the classes are made at the first read of a fetch global, after user code; no step
+/// calls these built-ins, so a patch of them changes nothing (node's output is that of the same code with
+/// no patch).
 const PATCHED: &str = r#"TextDecoder.prototype.decode = function () { return 'patched'; };
 Object.defineProperty(URL.prototype, 'href', { get() { return 'patched'; } });
 Array.prototype.push = function () { throw new Error('push'); };
@@ -1160,9 +685,8 @@ fn patched_built_ins_do_not_change_results() {
 }
 
 /// A patch of a built-in after the first read of `Headers` does not reach a set, a record or a
-/// copy: `go` gives the same texts before and after the patches, and no patch is called. With a
-/// setter at `Array.prototype[0]`, only a set on an empty Headers is run: the stores of the JS
-/// steps (convertRecord) call such a setter.
+/// copy: `go` gives the same texts before and after the patches, and no patch is called, also not a setter
+/// at `Array.prototype[0]`.
 const PATCHED_LATER: &str = r#"const go = () => {
   const out = [];
   const add = (v) => { out[out.length] = v; };
@@ -1269,7 +793,7 @@ fn the_globals_share_one_record() {
     );
 }
 
-/// A write before the first read: the global is the written value; the lib never runs.
+/// A write before the first read: the global is the written value; no class is made.
 const WRITE_FIRST: &str = r#"Headers = 5;
 const K = globalThis[Symbol.for('ep9.rt')];
 const d = Object.getOwnPropertyDescriptor(globalThis, 'Headers');
@@ -1312,30 +836,146 @@ fn a_broken_performance_record_is_a_type_error() {
     );
 }
 
-/// The record of lib/url.js gives n.isURLSearchParams: a broken entry is a TypeError too.
-const BROKEN_URL: &str = r#"const K = globalThis[Symbol.for('ep9.rt')];
-const keep = K.mods['ep9:url'];
-K.mods['ep9:url'] = { isURLSearchParams: 5 };
+/// The classes need no export: the brand check of a URLSearchParams is from the bootstrap, and a record
+/// that is made again has the same classes.
+const NO_EXPORTS: &str = r#"const K = globalThis[Symbol.for('ep9.rt')];
+K.mods['ep9:url'] = { isURLSearchParams() { throw 1; } };
+const Q = Request;
+delete K.mods['ep9:url'];
+delete K.mods['ep9:fetch'];
+const r = new Q('http://a/', { method: 'POST', body: new URLSearchParams({ a: 'b' }), headers: new Headers({ c: 'd' }) });
+print(K.mods['ep9:fetch'].Request === Q, new Q(r.clone()) instanceof Q, r.headers instanceof Headers);
+r.text().then((text) => print(text, r.headers.get('c'), r.headers.get('content-type')));
+K.mods['ep9:fetch'] = 5;
 try { Response; } catch (e) { print(e.name, e.message); }
-K.mods['ep9:url'] = keep;
-print(typeof Response, K.mods['ep9:fetch'].Response === Response);
+delete K.mods['ep9:fetch'];
+print(Response === K.mods['ep9:fetch'].Response, K.mods['ep9:fetch'].Headers === Headers);
 "#;
 
 #[test]
-fn a_broken_url_record_is_a_type_error() {
+fn the_classes_need_no_export() {
     check(
-        BROKEN_URL,
-        "TypeError ep9_rt: the keep table entry ep9:url is broken\n\
-         function true\n",
+        NO_EXPORTS,
+        "true true true\n\
+         TypeError ep9_rt: an internal record is not an object\n\
+         true true\n\
+         a=b d application/x-www-form-urlencoded;charset=UTF-8\n",
     );
 }
 
-/// R40 W4-4: the 2 entries of the record for `Ep9.serve`. A Request of `serveRequest` is a full
+thread_local! {
+    static STOP: RefCell<Option<TerminateHandle>> = const { RefCell::new(None) };
+}
+
+/// `__stop()`: a termination that comes right behind a poll, so the next poll is a whole interrupt budget
+/// away.
+fn stop<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    cx.poll_interrupt_now()?;
+    STOP.with_borrow(|stop| stop.as_ref().expect("a handle").terminate());
+    Ok(Local::undefined())
+}
+
+/// The output of `code`, which calls `__stop()`.
+fn run_to_a_stop(code: &str) -> String {
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let opts = RuntimeOptions {
+        entry: Entry::Eval {
+            code: code.to_string(),
+            kind: EntryKind::Auto,
+        },
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    };
+    let ran = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut rt = Runtime::new(opts).expect("a runtime");
+            STOP.set(Some(rt.isolate().terminate_handle()));
+            rt.isolate().register_host_function("__stop", 0, stop);
+            rt.run_main()
+        })
+        .expect("a thread")
+        .join();
+    assert!(ran.is_ok());
+    let out = buf.lock().unwrap_or_else(PoisonError::into_inner);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A program can make a list with no limit: the work on it takes units of the interrupt budget, so a
+/// termination ends it. In each case the loops over the pairs alone take less than one budget.
+#[test]
+fn a_termination_ends_the_work_on_a_list() {
+    for (what, prepare, work) in [
+        (
+            "the comparisons of many names",
+            "const h = new Headers(Array.from({ length: 2000 }, (_, i) => [`x-${(i * 37) % 2000}`, '1']));",
+            "h.keys().next();",
+        ),
+        (
+            "the comparisons of long names",
+            "const n = 'n'.repeat(1 << 17);
+             const h = new Headers(Array.from({ length: 64 }, (_, i) => [n + (i * 37) % 64, '1']));",
+            "h.keys().next();",
+        ),
+        (
+            "the comparisons of a few long names",
+            "const n = 'n'.repeat(1 << 17);
+             const h = new Headers(Array.from({ length: 32 }, (_, i) => [n + (31 - i), '1']));",
+            "h.keys().next();",
+        ),
+        (
+            "the search for a long name",
+            "const n = 'n'.repeat(1 << 17);
+             const h = new Headers(Array.from({ length: 90 }, (_, i) => [n + (i + 10), '1']));",
+            "h.get(n + '05');",
+        ),
+        (
+            "the names of a view with an empty value",
+            "const h = new Headers(Array.from({ length: 2000 }, (_, i) => [`x-${(i * 37) % 2000}`, '']));",
+            "new Headers(h);",
+        ),
+        (
+            "the check of long names",
+            "const n = 'n'.repeat(1 << 20); const h = new Headers();",
+            "for (let i = 0; i < 8; i++) h.append(n, '1');",
+        ),
+        (
+            "the check of long values",
+            "const n = 'n'.repeat(1 << 20); const h = new Headers();",
+            "for (let i = 0; i < 8; i++) h.append('a', n);",
+        ),
+        (
+            "the values of one name",
+            "const h = new Headers(Array.from({ length: 30_000 }, () => ['a', '1']));",
+            "h.get('a');",
+        ),
+        (
+            "the values of set-cookie",
+            "const h = new Headers(Array.from({ length: 30_000 }, () => ['set-cookie', '1']));",
+            "h.getSetCookie();",
+        ),
+    ] {
+        let out = run_to_a_stop(&format!(
+            "{prepare} print('before'); __stop(); {work} print('after');"
+        ));
+        assert!(
+            out.starts_with("before\n") && !out.contains("after"),
+            "{what}: {out}"
+        );
+    }
+}
+
+/// R40 W4-4: the 2 entries for `Ep9.serve` ([`define_entries`]). A Request of `serveRequest` is a full
 /// Request (its header list comes from the server at the first read: `src/serve.rs`; here the
 /// request is closed, so each place that reads it throws). `takeResponse` gives the record of a
 /// Response once, and null for any other value, with no throw.
-const SERVE_ENTRIES: &str = r#"const { serveRequest, takeResponse } = (Response, globalThis[Symbol.for('ep9.rt')].mods['ep9:fetch']);
-const t = (f) => { try { print(f()); } catch (e) { print(e.name + ': ' + e.message); } };
+const SERVE_ENTRIES: &str = r#"const t = (f) => { try { print(f()); } catch (e) { print(e.name + ': ' + e.message); } };
 const rid = 2 ** 26;
 const q = serveRequest('POST', 'http://a.example/x', new Uint8Array([104, 105]), rid);
 print(q instanceof Request, q.method, q.url, q.bodyUsed, q.mode, q.redirect, Object.keys(q).length);
@@ -1345,7 +985,7 @@ t(() => new Request(q));
 print(new Request(q, { headers: { a: 'b' } }).headers.get('a'), q.bodyUsed);
 const r = new Response('body', { status: 201, headers: { 'X-A': 'b' } });
 const s = takeResponse(r);
-print(s.status, s.src, JSON.stringify(s.hlist), r.bodyUsed);
+print(s.status, s.src, JSON.stringify(s.hlist), r.bodyUsed, s.textOnly, takeResponse(new Response('x')).textOnly);
 t(() => takeResponse(r));
 const empty = new Response(null);
 print(takeResponse(empty).src, takeResponse(empty).src, empty.bodyUsed);
@@ -1361,6 +1001,7 @@ for (const v of [undefined, null, 1, 'x', {}, () => 1, Promise.resolve(1), { __p
   if (takeResponse(v) !== null) print('not null', typeof v);
 }
 t(() => takeResponse(new Proxy({}, { getPrototypeOf() { throw new Error('trap'); } })));
+t(() => takeResponse(new Proxy(new Response('x'), {})));
 const locked = new Response('x');
 locked.text();
 t(() => takeResponse(locked));
@@ -1369,20 +1010,21 @@ t(() => takeResponse(locked));
 #[test]
 fn the_entries_for_the_server() {
     let closed = "TypeError: ep9: the request is closed\n";
-    let used = "TypeError: Response body object should not be disturbed or locked\n";
+    let used = "TypeError: unusable\n";
     check(
         SERVE_ENTRIES,
         &format!(
             "true POST http://a.example/x false cors follow 0\n\
              {closed}{closed}{closed}\
              b true\n\
-             201 body [\"x-a\",\"b\",\"content-type\",\"text/plain;charset=UTF-8\"] true\n\
+             201 body [\"x-a\",\"b\",\"content-type\",\"text/plain;charset=UTF-8\"] true false true\n\
              {used}\
              null null false\n\
              sub\n\
              moved\n\
              handle true\n\
-             Error: trap\n\
+             null\n\
+             null\n\
              {used}"
         ),
     );
@@ -1391,7 +1033,6 @@ fn the_entries_for_the_server() {
 /// CoW isolation across Headers, Response, Request, clones, auto content-type, re-entrant getters,
 /// empty-value flags, multi-value set, and argument-count vs explicit `undefined` checks.
 const COW_AND_ARGS: &str = r#"const show = (v) => JSON.stringify(v);
-const { takeResponse } = (Response, globalThis[Symbol.for('ep9.rt')].mods['ep9:fetch']);
 const t = (f) => { try { return f(); } catch (e) { return `${e.name}: ${e.message}`; } };
 
 // 1. new Response(body, res): mutating original OR copy isolates both Headers and takeResponse.hlist.
@@ -1606,331 +1247,64 @@ fn headers_do_not_retain_response_or_request() {
     assert_eq!(status, 0);
 }
 
-/// Re-entrancy via `Array.prototype[k]` hole getters during scan, CoW detach, compaction, and
-/// empty-value scan must preserve CoW isolation, `sorted` coherence, and `kFlagHasEmpty`. The host
-/// functions stop at a hole before they change a thing, so each getter runs in the steps of the lib.
-const HOLE_REENTRANCY: &str = r#"const show = (v) => JSON.stringify(v);
-
-// 1. Scan hole getter mutates & detaches shared list before delete / set (At, Absent).
-for (const op of ['delete', 'set-at', 'set-absent']) {
-  let mode = 'init', h, h2;
-  Object.defineProperty(Array.prototype, 0, {
-    set() {},
-    get() {
-      if (mode === 'attack') { mode = 'done'; h.append('c', '3'); }
-      return 'a';
-    },
-    configurable: true,
-  });
-  h = new Headers([['a', '1'], ['b', '2']]);
-  h2 = new Headers(h);
-  mode = 'attack';
-  if (op === 'delete') h.delete('b');
-  else if (op === 'set-at') h.set('b', 'MUTATED');
-  else h.set('d', '4');
-  delete Array.prototype[0];
-  print(op, h.has('b'), h.get('b'), h.get('c'), h.get('d'), h2.has('b'), h2.get('b'), h2.has('c'), h2.has('d'));
-}
-
-// 2. Hole getter shares list mid-compaction during multi-value set (both non-empty and empty).
-for (const [label, val] of [['mid-compact-shared', 'Z'], ['mid-compact-empty', '']]) {
-  let reads = 0, h, h2;
-  Object.defineProperty(Array.prototype, 4, {
-    set() { if (this.length < 5) this.length = 5; },
-    get() {
-      reads++;
-      if (reads === 1) h2 = new Headers(h);
-      return 'a';
-    },
-    configurable: true,
-  });
-  h = new Headers([['a', '1'], ['b', '2'], ['a', '3']]);
-  reads = 0;
-  h.set('a', val);
-  delete Array.prototype[4];
-  h.set('b', 'AFTER');
-  print(label, h.get('b'), h2.get('b'), show(h.get('a')));
-}
-
-// 3. Throwing hole getter during multi-value compaction leaves list & sorted completely untouched.
-{
-  let armed = false;
-  Object.defineProperty(Array.prototype, 2, {
-    set() {},
-    get() {
-      if (armed) throw new Error('boom');
-      return 'b';
-    },
-    configurable: true,
-  });
-  const h = new Headers([['a', '1'], ['b', '2'], ['a', '3']]);
-  [...h];
-  armed = true;
-  try { h.set('a', ''); } catch {}
-  delete Array.prototype[2];
-  const entries = [...h];
-  const aEntry = entries.find(([k]) => k === 'a')[1];
-  print('throw-compact', h.get('a') === aEntry, show(h.get('a')));
-}
-
-// 4. Hole getter mutates h during detach copy_array (must not drop inner append).
-{
-  let mode = 'init', hh, hh2;
-  Object.defineProperty(Array.prototype, 0, {
-    set() {},
-    get() {
-      if (mode === 'attack') { mode = 'done'; hh.append('inner', '999'); }
-      return 'a';
-    },
-    configurable: true,
-  });
-  hh = new Headers([['a', '1']]);
-  hh2 = new Headers(hh);
-  mode = 'attack';
-  hh.append('outer', '888');
-  delete Array.prototype[0];
-  print('detach-reent', hh.get('inner'), hh.get('outer'), hh2.has('inner'), hh2.has('outer'));
-}
-
-// 5. Hole getter detaches h during convertHeadersInit empty-value scan (must keep kFlagHasEmpty).
-{
-  let mode = 'init', h;
-  Object.defineProperty(Array.prototype, 1, {
-    set() { if (this.length < 2) this.length = 2; },
-    get() {
-      if (mode === 'init') return '';
-      if (mode === 'attack') {
-        mode = 'done';
-        h.append('x', 'a');
-        h.append('x', '');
-      }
-      return 'not-empty';
-    },
-    configurable: true,
-  });
-  const r = new Response(null, { headers: [['a', ''], ['b', '2']] });
-  const rClone = r.clone();
-  h = r.headers;
-  mode = 'attack';
-  const c1 = new Headers(h);
-  delete Array.prototype[1];
-  const c2 = new Headers(h);
-  print('empty-scan-reent', show(c2.get('x')), rClone.headers.has('x'), c1.has('b'));
-}
-
-// 6. Unshared hole getter shrinks/grows list during delete compaction (no undefined corruption or truncation).
-{
-  let mode = 'init', h;
-  Object.defineProperty(Array.prototype, 2, {
-    set() {},
-    get() {
-      if (mode === 'shrink') { mode = 'done'; h.delete('c'); }
-      else if (mode === 'grow') { mode = 'done'; h.append('new', '999'); }
-      return 'b';
-    },
-    configurable: true,
-  });
-  h = new Headers([['a', '1'], ['b', '2'], ['c', '3']]);
-  mode = 'shrink';
-  h.delete('a');
-  delete Array.prototype[2];
-  print('compact-shrink', show([...h]));
-
-  Object.defineProperty(Array.prototype, 2, {
-    set(v) {
-      if (mode !== 'init') Object.defineProperty(this, 2, { value: v, writable: true, enumerable: true, configurable: true });
-    },
-    get() {
-      if (mode === 'grow') { mode = 'done'; h.append('new', '999'); }
-      return 'b';
-    },
-    configurable: true,
-  });
-  mode = 'init';
-  h = new Headers([['a', '1'], ['b', '2'], ['c', '3']]);
-  mode = 'grow';
-  h.delete('a');
-  delete Array.prototype[2];
-  print('compact-grow', show([...h]));
-}
-
-// 7. Hole getter shares+detaches during delete/multi-set compaction (must still finish op).
-{
-  let mode = 'init', h, h2;
-  Object.defineProperty(Array.prototype, 2, {
-    set() {},
-    get() {
-      if (mode === 'attack') { mode = 'done'; h2 = new Headers(h); h.append('x', '9'); }
-      return 'b';
-    },
-    configurable: true,
-  });
-  h = new Headers([['a', '1'], ['b', '2'], ['c', '3']]);
-  mode = 'attack';
-  h.delete('a');
-  delete Array.prototype[2];
-  print('compact-detach-del', h.has('a'), h.get('x'), h2.get('a'));
-}
-
-// 8. Hole getter reads [...h] during delete compaction (must not leave stale sorted cache).
-{
-  let mode = 'init', h;
-  Object.defineProperty(Array.prototype, 2, {
-    set() {},
-    get() {
-      if (mode === 'attack') { mode = 'done'; [...h]; }
-      return 'b';
-    },
-    configurable: true,
-  });
-  h = new Headers([['a', '1'], ['b', '2']]);
-  mode = 'attack';
-  h.delete('a');
-  delete Array.prototype[2];
-  print('compact-read-sorted', h.has('a'), show([...h]));
-}
-
-// 9. Net-zero length mutation during scan (delete + append keeps same list & len) caught by generation counter.
-{
-  let mode = 'init', h;
-  Object.defineProperty(Array.prototype, 2, {
-    set() {},
-    get() {
-      if (mode === 'attack') { mode = 'done'; h.delete('b'); h.append('x', '9'); }
-      return 'c';
-    },
-    configurable: true,
-  });
-  h = new Headers([['b', '1'], ['c', '2']]);
-  mode = 'attack';
-  h.set('b', 'NEW');
-  delete Array.prototype[2];
-  print('net-zero-set', h.get('b'), h.get('c'), h.get('x'));
-}
-
-// 10. Unshared hole getter appends "" at <= i during convertHeadersInit scan.
-{
-  let mode = 'init', h;
-  Object.defineProperty(Array.prototype, 5, {
-    set() { if (this.length < 6) this.length = 6; },
-    get() {
-      if (mode === 'init') return '';
-      if (mode === 'attack') { mode = 'done'; h.delete('b'); h.append('x', ''); }
-      return 'not-empty';
-    },
-    configurable: true,
-  });
-  h = new Headers([['x', '1'], ['x', '2'], ['b', '']]);
-  mode = 'attack';
+/// A header list has no hole and is written by definition only: index accessors on `Array.prototype` do
+/// not run in any step, and each step gives what it gives without them.
+const INDEX_ACCESSORS: &str = r#"const go = () => {
+  const out = [];
+  const add = (v) => { Object.defineProperty(out, out.length, { __proto__: null, value: JSON.stringify(v), writable: true, enumerable: true, configurable: true }); };
+  const pairs = [['a', '1'], ['b', '2'], ['a', '3'], ['set-cookie', 'x'], ['Set-Cookie', '']];
+  const h = new Headers(pairs);
+  const shared = new Headers(h);
+  add(h.get('a'));
+  h.set('a', 'Z');
+  h.append('c', '');
+  h.delete('b');
+  h.set('new', 0);
   const copy = new Headers(h);
-  delete Array.prototype[5];
-  print('empty-scan-inplace', show(copy.get('x')));
-}
-
-// 11. JS slowAppend detach(s) re-entrancy via hole getter (must not drop inner append).
-{
-  let mode = 'init', h, h2;
-  Object.defineProperty(Array.prototype, 0, {
-    set() {},
-    get() {
-      if (mode === 'attack') { mode = 'done'; h.append('inner', '999'); }
-      return 'a';
-    },
-    configurable: true,
-  });
-  h = new Headers([['a', '1']]);
-  h2 = new Headers(h);
-  mode = 'attack';
-  h.append('outer', 888);
-  delete Array.prototype[0];
-  print('slow-detach-reent', h.get('inner'), h.get('outer'), h2.has('inner'), h2.has('outer'));
-}
-
-// 12. JS slowSet mid-loop CoW isolation when a hole getter shares h via new Headers(h).
-{
-  let reads = 0, h, h2;
-  Object.defineProperty(Array.prototype, 4, {
-    set() { if (this.length < 5) this.length = 5; },
-    get() {
-      reads++;
-      if (reads === 1) h2 = new Headers(h);
-      return 'a';
-    },
-    configurable: true,
-  });
-  h = new Headers([['a', '1'], ['b', '2'], ['a', '3']]);
-  reads = 0;
-  h.set('a', 0);
-  h.set('b', 'AFTER');
-  const h2a = h2.get('a');
-  const h2b = h2.get('b');
-  delete Array.prototype[4];
-  print('slow-set-cow', h.get('a'), h.get('b'), h2a, h2b);
-}
-
-// 13. Object.prototype.get/set pollution does not break defineEl in slow paths or large compaction.
-{
-  const h = new Headers();
-  for (let i = 0; i < 40; i++) h.append('k' + i, 'v' + i);
-  h.append('k0', 'dup');
-  Object.prototype.get = undefined;
-  Object.prototype.set = undefined;
-  try {
-    h.append('extra', 1);
-    h.set('k0', 'replaced');
-    h.delete('k1');
-    print('obj-proto-pollute', h.get('extra'), h.get('k0'), h.has('k1'), h.get('k39'));
-  } finally {
-    delete Object.prototype.get;
-    delete Object.prototype.set;
+  copy.append('d', '4');
+  copy.delete({ toString: () => 'a' });
+  for (const x of [h, shared, copy, new Headers({ q: '1', r: 2 }), new Headers(new Map(pairs)), new Response('t', { headers: h }).headers, new Request('http://a/', { headers: copy }).clone().headers]) {
+    const seen = {};
+    x.forEach((v, k) => { seen[k] = `${seen[k]},${v}`; });
+    add(seen);
   }
-}
-
-// 14. JS slowDelete/slowSet read list[r] only once (stateful hole getter cannot sneak target key through).
-{
-  let count = 0;
-  Object.defineProperty(Array.prototype, 2, {
-    set() { if (this.length < 3) this.length = 3; },
-    get() {
-      count++;
-      return count % 2 === 1 ? 'b' : 'a';
-    },
-    configurable: true,
-  });
-  const h = new Headers([['a', '1'], ['b', '2'], ['c', '3']]);
-  count = 0;
-  h.delete({ toString() { return 'a'; } });
-  const h2 = new Headers([['a', '1'], ['b', '2'], ['c', '3']]);
-  count = 0;
-  h2.set('a', 0);
-  delete Array.prototype[2];
-  const afterDel = [...h];
-  const afterSet = [...h2];
-  print('single-read', JSON.stringify(afterDel), JSON.stringify(afterSet));
-}
-"#;
-
-const HOLE_REENTRANCY_OUT: &str = r#"delete false null 3 null true 2 false false
-set-at true MUTATED 3 null true 2 false false
-set-absent true 2 3 4 true 2 false false
-mid-compact-shared AFTER 2 "Z"
-mid-compact-empty AFTER 2 ""
-throw-compact true "1, 3"
-detach-reent 999 888 false false
-empty-scan-reent "a," false true
-compact-shrink [["b","2"]]
-compact-grow [["b","2"],["c","3"],["new","999"]]
-compact-detach-del false 9 1
-compact-read-sorted false [["b","2"]]
-net-zero-set NEW 2 9
-empty-scan-inplace "1, 2,"
-slow-detach-reent 999 888 false false
-slow-set-cow 0 AFTER 1, 3 2
-obj-proto-pollute 1 replaced false v39
-single-read [["b","2"],["c","3"]] [["a","0"],["b","2"],["c","3"]]
+  const more = new Headers();
+  for (let i = 0; i < 40; i++) more.append('k' + (i % 35), 'v' + i);
+  more.set('k0', 'one');
+  add([more.get('k0'), more.get('k3'), more.has('k34')].join());
+  let text = '';
+  for (let i = 0; i < out.length; i++) text += out[i] + '\n';
+  return text;
+};
+const before = go();
+let calls = 0;
+for (let i = 0; i < 12; i++) Object.defineProperty(Array.prototype, i, { get() { calls++; return 'odd'; }, set() { calls++; }, configurable: true });
+const after = go();
+const n = calls;
+for (let i = 0; i < 12; i++) delete Array.prototype[i];
+print(n, before === after);
+print(before);
 "#;
 
 #[test]
-fn hole_getter_reentrancy_preserves_invariants() {
-    check(HOLE_REENTRANCY, HOLE_REENTRANCY_OUT);
+fn index_accessors_do_not_reach_a_list() {
+    let list =
+        r#"{"a":"undefined,Z","c":"undefined,","new":"undefined,0","set-cookie":"undefined,x,"}"#;
+    let typed = list.replace(
+        r#","new""#,
+        r#","content-type":"undefined,text/plain;charset=UTF-8","new""#,
+    );
+    check(
+        INDEX_ACCESSORS,
+        &format!(
+            "0 true\n\"1, 3\"\n{list}\n\
+             {{\"a\":\"undefined,1, 3\",\"b\":\"undefined,2\",\"set-cookie\":\"undefined,x,\"}}\n\
+             {{\"c\":\"undefined,\",\"d\":\"undefined,4\",\"new\":\"undefined,0\",\"set-cookie\":\"undefined,x,\"}}\n\
+             {{\"q\":\"undefined,1\",\"r\":\"undefined,2\"}}\n\
+             {{\"a\":\"undefined,3\",\"b\":\"undefined,2\",\"set-cookie\":\"undefined,x,\"}}\n\
+             {typed}\n\
+             {{\"c\":\"undefined,\",\"d\":\"undefined,4\",\"new\":\"undefined,0\",\"set-cookie\":\"undefined,x,\"}}\n\
+             \"one,v3, v38,true\"\n\n"
+        ),
+    );
 }

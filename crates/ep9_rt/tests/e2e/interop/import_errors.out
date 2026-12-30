@@ -1,0 +1,157 @@
+./lib/ok.js: __esModule,a,default,module.exports
+./lib/ok: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/ok"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/ok' imported from <dir>/load.mjs
+./lib/none.js: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/none.js"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/none.js' imported from <dir>/load.mjs
+./lib/dir: false Error {"code":"ERR_UNSUPPORTED_DIR_IMPORT","url":"<url>/lib/dir"}
+    Error [ERR_UNSUPPORTED_DIR_IMPORT]: Directory import '<dir>/lib/dir' is not supported resolving ES modules imported from <dir>/load.mjs
+./lib/dir/: false Error {"code":"ERR_UNSUPPORTED_DIR_IMPORT","url":"<url>/lib/dir/"}
+    Error [ERR_UNSUPPORTED_DIR_IMPORT]: Directory import '<dir>/lib/dir/' is not supported resolving ES modules imported from <dir>/load.mjs
+./lib/withmain: false Error {"code":"ERR_UNSUPPORTED_DIR_IMPORT","url":"<url>/lib/withmain"}
+    Error [ERR_UNSUPPORTED_DIR_IMPORT]: Directory import '<dir>/lib/withmain' is not supported resolving ES modules imported from <dir>/load.mjs
+./lib/data.json: true TypeError {"code":"ERR_IMPORT_ATTRIBUTE_MISSING"}
+    TypeError [ERR_IMPORT_ATTRIBUTE_MISSING]: Module "<url>/lib/data.json" needs an import attribute of "type: json"
+./lib/a.foo: true TypeError {"code":"ERR_UNKNOWN_FILE_EXTENSION"}
+    TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".foo" for <dir>/lib/a.foo
+./lib/a.txt: true TypeError {"code":"ERR_UNKNOWN_FILE_EXTENSION"}
+    TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".txt" for <dir>/lib/a.txt
+./lib/missing.mjs: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/nope.mjs"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/nope.mjs' imported from <dir>/lib/missing.mjs
+./lib/noexport.mjs: false SyntaxError {}
+    <url>/lib/noexport.mjs:1
+import { nope } from './e.mjs';
+         ^^^^
+SyntaxError: The requested module './e.mjs' does not provide an export named 'nope'
+./lib/noexport2.mjs: false SyntaxError {}
+    <url>/lib/noexport2.mjs:1
+import { nope, a } from './ok.js';
+         ^^^^
+SyntaxError: Named export 'nope' not found. The requested module './ok.js' is a CommonJS module, which may not support all module.exports as named exports.
+CommonJS modules can always be imported via the default export, for example using:
+
+import pkg from './ok.js';
+const { nope, a } = pkg;
+
+./lib/syntax.cjs: false SyntaxError {}
+    <dir>/lib/syntax.cjs:1
+const a = 1; let b = ;
+                     ^
+
+SyntaxError: Unexpected token ';'
+./lib/req2.cjs: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/lib/req_missing.cjs","<dir>/lib/req2.cjs"]}
+    Error: Cannot find module './nope.cjs'
+Require stack:
+- <dir>/lib/req_missing.cjs
+- <dir>/lib/req2.cjs
+./lib/ok.js?x: __esModule,a,default,module.exports
+./lib%2fok.js: true TypeError {"code":"ERR_INVALID_MODULE_SPECIFIER"}
+    TypeError [ERR_INVALID_MODULE_SPECIFIER]: Invalid module "<dir>/lib%2fok.js" must not include encoded "/" or "/" characters imported from <dir>/load.mjs
+./lib/o%6b.js: __esModule,a,default,module.exports
+./lib/é.js: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/%C3%A9.js"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/é.js' imported from <dir>/load.mjs
+#ok: __esModule,a,default,module.exports
+#bad: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/none.js"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/none.js' imported from <dir>/load.mjs
+#ext: default,dep,module.exports
+#a/ok: __esModule,a,default,module.exports
+#a/none: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/none.js"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/none.js' imported from <dir>/load.mjs
+#none: true TypeError {"code":"ERR_PACKAGE_IMPORT_NOT_DEFINED"}
+    TypeError [ERR_PACKAGE_IMPORT_NOT_DEFINED]: Package import specifier "#none" is not defined in package <dir>/package.json imported from <dir>/load.mjs
+#: true TypeError {"code":"ERR_INVALID_MODULE_SPECIFIER"}
+    TypeError [ERR_INVALID_MODULE_SPECIFIER]: Invalid module "#" is not a valid internal imports specifier name imported from <dir>/load.mjs
+#t: false Error {"code":"ERR_INVALID_PACKAGE_TARGET"}
+    Error [ERR_INVALID_PACKAGE_TARGET]: Invalid "imports" target "../x.js" defined for '#t' in the package config <dir>/package.json imported from <dir>/load.mjs
+dep: default,dep,module.exports
+dep/sub: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/node_modules/dep/sub"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/node_modules/dep/sub' imported from <dir>/load.mjs
+Did you mean to import "dep/sub.js"?
+dep/sub.js: default,module.exports,sub
+dep/none.js: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/node_modules/dep/none.js"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/node_modules/dep/none.js' imported from <dir>/load.mjs
+none: false Error {"code":"ERR_MODULE_NOT_FOUND"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'none' imported from <dir>/load.mjs
+none/sub: false Error {"code":"ERR_MODULE_NOT_FOUND"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'none' imported from <dir>/load.mjs
+@s/none: false Error {"code":"ERR_MODULE_NOT_FOUND"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@s/none' imported from <dir>/load.mjs
+@s/p: default,module.exports,sp
+@s/p/other: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/node_modules/@s/p/other"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/node_modules/@s/p/other' imported from <dir>/load.mjs
+Did you mean to import "@s/p/other.js"?
+@s: true TypeError {"code":"ERR_INVALID_MODULE_SPECIFIER"}
+    TypeError [ERR_INVALID_MODULE_SPECIFIER]: Invalid module "@s" is not a valid package name imported from <dir>/load.mjs
+nomain: false Error {"code":"ERR_MODULE_NOT_FOUND"}
+    Error: Cannot find package '<dir>/node_modules/nomain/none.js' imported from <dir>/load.mjs
+nopkg: false Error {"code":"ERR_MODULE_NOT_FOUND"}
+    Error: Cannot find package '<dir>/node_modules/nopkg/index.js' imported from <dir>/load.mjs
+nopkg/file.js: default,f,module.exports
+nopkg/file: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/node_modules/nopkg/file"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/node_modules/nopkg/file' imported from <dir>/load.mjs
+Did you mean to import "nopkg/file.js"?
+%: true TypeError {"code":"ERR_INVALID_MODULE_SPECIFIER"}
+    TypeError [ERR_INVALID_MODULE_SPECIFIER]: Invalid module "%" is not a valid package name imported from <dir>/load.mjs
+a%2fb: true TypeError {"code":"ERR_INVALID_MODULE_SPECIFIER"}
+    TypeError [ERR_INVALID_MODULE_SPECIFIER]: Invalid module "a%2fb" is not a valid package name imported from <dir>/load.mjs
+dep/%2e%2e/x: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/node_modules/x"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/node_modules/x' imported from <dir>/load.mjs
+exp: default,i,module.exports
+exp/gone: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/node_modules/exp/gone.js"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/node_modules/exp/gone.js' imported from <dir>/load.mjs
+exp/null: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './null' is not defined by "exports" in <dir>/node_modules/exp/package.json imported from <dir>/load.mjs
+exp/bad: false Error {"code":"ERR_INVALID_PACKAGE_TARGET"}
+    Error [ERR_INVALID_PACKAGE_TARGET]: Invalid "exports" target "bad.js" defined for './bad' in the package config <dir>/node_modules/exp/package.json imported from <dir>/load.mjs; targets must start with "./"
+exp/up: false Error {"code":"ERR_INVALID_PACKAGE_TARGET"}
+    Error [ERR_INVALID_PACKAGE_TARGET]: Invalid "exports" target "./../dep/main.js" defined for './up' in the package config <dir>/node_modules/exp/package.json imported from <dir>/load.mjs
+exp/p/q: default,module.exports,q
+exp/p/none: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/node_modules/exp/p/none.js"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/node_modules/exp/p/none.js' imported from <dir>/load.mjs
+exp/none: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './none' is not defined by "exports" in <dir>/node_modules/exp/package.json imported from <dir>/load.mjs
+exp/dir: false Error {"code":"ERR_UNSUPPORTED_DIR_IMPORT","url":"<url>/node_modules/exp/d"}
+    Error [ERR_UNSUPPORTED_DIR_IMPORT]: Directory import '<dir>/node_modules/exp/d' is not supported resolving ES modules imported from <dir>/load.mjs
+exp/onlyreq: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './onlyreq' is not defined by "exports" in <dir>/node_modules/exp/package.json imported from <dir>/load.mjs
+exp/onlyimp: default,i,module.exports
+exp/i.js: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './i.js' is not defined by "exports" in <dir>/node_modules/exp/package.json imported from <dir>/load.mjs
+exp/p/../i: true TypeError {"code":"ERR_INVALID_MODULE_SPECIFIER"}
+    TypeError [ERR_INVALID_MODULE_SPECIFIER]: Invalid module "./p/../i" request is not a valid match in pattern "./p/*" for the "exports" resolution of <dir>/node_modules/exp/package.json imported from <dir>/load.mjs
+nodot: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: No "exports" main defined in <dir>/node_modules/nodot/package.json imported from <dir>/load.mjs
+mixed: false Error {"code":"ERR_INVALID_PACKAGE_CONFIG"}
+    Error [ERR_INVALID_PACKAGE_CONFIG]: Invalid package config <dir>/node_modules/mixed/package.json while importing <url>/load.mjs. "exports" cannot contain some keys starting with '.' and some not. The exports object must either be an object of package subpath keys or an object of main entry condition name keys only.
+badjson: false Error {"code":"ERR_INVALID_PACKAGE_CONFIG"}
+    Error: Invalid package config <dir>/node_modules/badjson/package.json while importing "badjson" from <dir>/load.mjs.
+gonemain: false Error {"code":"ERR_MODULE_NOT_FOUND"}
+    Error: Cannot find package '<dir>/node_modules/gonemain/index.js' imported from <dir>/load.mjs
+gonex: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/node_modules/gonex/index.mjs"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/node_modules/gonex/index.mjs' imported from <dir>/load.mjs
+node:nope: false Error {"code":"ERR_UNKNOWN_BUILTIN_MODULE"}
+    Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:nope
+https://example.com/x.js: false Error {"code":"ERR_UNSUPPORTED_ESM_URL_SCHEME"}
+    Error [ERR_UNSUPPORTED_ESM_URL_SCHEME]: Only URLs with a scheme in: file and data are supported by the default ESM loader. Received protocol 'https:'
+ftp:x: false Error {"code":"ERR_UNSUPPORTED_ESM_URL_SCHEME"}
+    Error [ERR_UNSUPPORTED_ESM_URL_SCHEME]: Only URLs with a scheme in: file, data, and node are supported by the default ESM loader. Received protocol 'ftp:'
+.: false Error {"code":"ERR_UNSUPPORTED_DIR_IMPORT","url":"<url>/"}
+    Error [ERR_UNSUPPORTED_DIR_IMPORT]: Directory import '<dir>/' is not supported resolving ES modules imported from <dir>/load.mjs
+./: false Error {"code":"ERR_UNSUPPORTED_DIR_IMPORT","url":"<url>/"}
+    Error [ERR_UNSUPPORTED_DIR_IMPORT]: Directory import '<dir>/' is not supported resolving ES modules imported from <dir>/load.mjs
+./lib/data.json {"type":"json"}: {"x":1,"y":[2]}
+./lib/ok.js {"type":"json"}: true TypeError {"code":"ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE"}
+    TypeError [ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE]: Module "<url>/lib/ok.js" is not of type "json"
+./lib/data.json {"type":"css"}: true TypeError {"code":"ERR_IMPORT_ATTRIBUTE_UNSUPPORTED"}
+    TypeError [ERR_IMPORT_ATTRIBUTE_UNSUPPORTED]: Import attribute "type" with value "css" is not supported in <url>/lib/data.json
+./lib/ok.js {"type":"css"}: true TypeError {"code":"ERR_IMPORT_ATTRIBUTE_UNSUPPORTED"}
+    TypeError [ERR_IMPORT_ATTRIBUTE_UNSUPPORTED]: Import attribute "type" with value "css" is not supported in <url>/lib/ok.js
+./lib/dir/index.js {"more":"yes"}: true TypeError {"code":"ERR_IMPORT_ATTRIBUTE_UNSUPPORTED"}
+    TypeError [ERR_IMPORT_ATTRIBUTE_UNSUPPORTED]: Import attribute "more" with value "yes" is not supported in <url>/lib/dir/index.js
+./lib/a.txt {"type":"json"}: true TypeError {"code":"ERR_UNKNOWN_FILE_EXTENSION"}
+    TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".txt" for <dir>/lib/a.txt
+./lib/none.json {"type":"json"}: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/none.json"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/none.json' imported from <dir>/load.mjs
+./lib/none.json {"type":"css"}: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/none.json"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/none.json' imported from <dir>/load.mjs
+node:path {"type":"json"}: true TypeError {"code":"ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE"}
+    TypeError [ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE]: Module "node:path" is not of type "json"

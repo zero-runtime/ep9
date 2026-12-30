@@ -1,0 +1,11 @@
+SourceMap, sources: ready 1
+SourceMap, sections: ready 1
+SourceMap, mappings: ready 1
+SourceMap, semicolons: ready 1
+SourceMap, long vlq: ready 1
+a sandbox: ready 1
+a trap: ready 1
+a throw after a loop: ready 1
+compileFunction params: ready 1
+compileFunction extensions: ready 1
+[2,2,true,false,["w.js:1","null.x","     ^"],1]

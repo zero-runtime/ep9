@@ -12,9 +12,10 @@ use super::{
     BindingId, BindingKind, BindingLocation, ContextReason, EvalKind, FrameSlot, FunctionId,
     ImplicitRef, NONE, NameId, RefId, RefKind, Resolution, ScopeId, ScopeKind,
 };
+use crate::buffers::pvec;
 use crate::bytecodegen::EVAL_RESULT;
 
-impl Builder<'_> {
+impl Builder<'_, '_> {
     /// Rules that need the whole function: run when the walk leaves it.
     pub(super) fn finish_function(&mut self, f: FunctionId) {
         let info = &self.functions[f.index()];
@@ -331,7 +332,7 @@ impl Builder<'_> {
     /// | T2 | In another function: T1 for the place where the outermost function around the reference, inside the function of `b`, is made | All code of it runs later than that place, in an environment inside the one there. A binding does not become uninitialized again |
     /// | T3 | A function declaration is made at the entry of the scope that holds it | So a declaration in the scope of `b` itself is checked. In an inner scope, it is made at the start of that scope |
     /// | T4 | The inner name of a class needs no check in the methods, constructors and initializers of the class | The class gets its name after its methods are made and before its static elements run, and no code can reach the methods before (`bytecodegen/class.rs`) |
-    /// | T5 | In eval code each reference from a closure is checked | A function of a lazy unit compiles alone, from the scopes around it: no table has the place of a declaration (`scope/outer.rs` O3) |
+    /// | T5 | In eval code each reference from a closure is checked | A function of a lazy eval unit compiles alone, from the scopes around it: no table has the place of a declaration (`scope/outer.rs` O3). The stubs of a file have a note for each binding that needs no check (`bytecodegen/lazy_unit.rs` L9), so its code is the one of T2 |
     /// | T6 | An import and `this` are always checked | Another module, or `super()`, initializes them |
     fn hole_check(&self, b: BindingId, function: FunctionId, at: u32, eval: bool) -> bool {
         let binding = &self.bindings[b.index()];
@@ -344,7 +345,8 @@ impl Builder<'_> {
         let scope = &self.scopes[binding.scope.index()];
         let at = if scope.function == function {
             at
-        } else if eval {
+        } else if eval || binding.scope.index() < self.outer_count {
+            // Around a function that compiles alone, a binding with no check has no TDZ.
             return true;
         } else {
             match self.made_at(b, function) {
@@ -425,20 +427,27 @@ impl Builder<'_> {
                 continue;
             }
             let kind = self.functions[nf.index()].kind;
-            let mut used = vec![self.pseudo(nf, ImplicitRef::This)];
+            let mut used = [BindingId(0); 5];
+            let mut n_used = 0;
+            used[n_used] = self.pseudo(nf, ImplicitRef::This);
+            n_used += 1;
             if kind.has_new_target() {
-                used.push(self.pseudo(nf, ImplicitRef::NewTarget));
+                used[n_used] = self.pseudo(nf, ImplicitRef::NewTarget);
+                n_used += 1;
             }
             if kind.has_home_object() {
-                used.push(self.pseudo(nf, ImplicitRef::HomeObject));
+                used[n_used] = self.pseudo(nf, ImplicitRef::HomeObject);
+                n_used += 1;
             }
             if kind.is_derived_constructor() {
-                used.push(self.pseudo(nf, ImplicitRef::Callee));
+                used[n_used] = self.pseudo(nf, ImplicitRef::Callee);
+                n_used += 1;
             }
             if self.fn_extra[nf.index()].arguments_needed {
-                used.push(self.arguments_binding(nf));
+                used[n_used] = self.arguments_binding(nf);
+                n_used += 1;
             }
-            for b in used {
+            for &b in &used[..n_used] {
                 let binding = &mut self.bindings[b.index()];
                 binding.referenced = true;
                 binding.captured |= nf != function;
@@ -517,10 +526,11 @@ impl Builder<'_> {
             info.mapped_arguments = used.is_some() && !info.strict && info.simple_params;
         }
         // Per binding: its place in a simple parameter list, or NONE.
-        let mut param_slot = vec![NONE; self.bindings.len()];
+        let mut param_slot = std::mem::replace(&mut self.param_slots, pvec());
+        param_slot.resize(self.bindings.len(), NONE);
         for info in &self.functions {
             if info.simple_params {
-                for (i, p) in info.params.iter().enumerate() {
+                for (i, p) in info.params.of(&self.params).iter().enumerate() {
                     if let Some(b) = p.binding {
                         param_slot[b.index()] = u32::try_from(i).expect("few parameters");
                     }
@@ -536,16 +546,18 @@ impl Builder<'_> {
                 binding.context_reason = reason;
             }
         }
+        self.param_slots = param_slot;
         for scope in &mut self.scopes[self.outer_count..] {
             scope.needs_context = !scope.context_slots.is_empty()
                 || (scope.sloppy_eval && scope.kind != ScopeKind::Script)
                 || scope.kind == ScopeKind::With;
         }
         // Contexts from the root down to each scope (inclusive). Parents have smaller ids.
-        let mut depth = vec![0u32; self.scopes.len()];
-        for s in 0..self.scopes.len() {
-            let parent = self.scopes[s].parent.map_or(0, |p| depth[p.index()]);
-            depth[s] = parent + u32::from(self.scopes[s].needs_context);
+        let depth = &mut self.depths;
+        depth.reserve(self.scopes.len());
+        for s in &self.scopes {
+            let parent = s.parent.map_or(0, |p| depth[p.index()]);
+            depth.push(parent + u32::from(s.needs_context));
         }
         for r in 0..self.references.len() {
             let from = self.references[r].scope;

@@ -1,0 +1,24 @@
+hostile: RangeError bad workerData
+proxy reads: execArgv,argv,eval,env,env,name,execArgv,resourceLimits,trackUnmanagedFds,stdin,stdout,stderr,transferList,workerData
+rel path: stop-resolve
+path calls: isAbsolute:./a.js,resolve:./a.js
+late envData getter: late-env
+env main: hello-sr-workers undefined
+elu fn: bound eventLoopUtilization 2
+elu before online: 0 0 0
+threadName: custom-name stdin: null threadId>0: true
+worker got: hello-sr-workers|undefined,0
+after exit: -1 null 0
+elu after exit: 0 0 0
+terminate after exit: undefined
+process worker event: true
+hooks has online/message/exit/rm: true true true true true
+asyncDispose: called,then undefined
+term cb: DeprecationWarning:DEP0132 ,1 1
+term resolve-then-throw: 42
+transfer/env snapshot: 4:a:original true false
+emit reject: 0 1
+env/argv getter: 3 false 3:zero
+elu/nel/reads: object 0:0:0 85,6e,65,6c,85 3/3 2/2/2/2
+bad eval reads: 2 ERR_INVALID_ARG_VALUE
+bad env reads: 4 ERR_INVALID_ARG_TYPE

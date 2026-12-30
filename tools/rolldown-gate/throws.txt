@@ -1,0 +1,120 @@
+# The steps of tools/rolldown-gate/run.mjs whose answer in node 24.22.1 is an error, on every system:
+#   <test>: <step>     the step throws, or (cli) the command ends with another status than 0
+# Each one is meant: a bad input or a bad option. run.mjs stops when node throws in another step (a package
+# is missing, or a case is wrong), and when a step of this list gives no error.
+hooks @rolldown/pluginutils: edge and
+hooks @rolldown/plugin-babel: react c.ts
+hooks @rolldown/plugin-babel: react g.mjs
+hooks @rolldown/plugin-babel: react h.jsx
+hooks @rolldown/plugin-babel: react i.ts
+hooks @rolldown/plugin-babel: classic c.ts
+hooks @rolldown/plugin-babel: classic g.mjs
+hooks @rolldown/plugin-babel: classic h.jsx
+hooks @rolldown/plugin-babel: classic i.ts
+hooks @rolldown/plugin-babel: decorators h.jsx
+hooks @rolldown/plugin-babel: decorators i.ts
+hooks @rolldown/plugin-babel: overrides h.jsx
+hooks @rolldown/plugin-babel: include h.jsx
+hooks @rolldown/plugin-babel: bad option: runtime
+hooks @rolldown/plugin-babel: bad option: parallel
+hooks @rolldown/plugin-babel parallel: an error
+hooks @rolldown/plugin-babel parallel: a function as plugin
+hooks @rolldown/plugin-emotion: build error.js
+hooks @rolldown/plugin-emotion: build error.js native string
+hooks @rolldown/plugin-emotion: dev error.js
+hooks @rolldown/plugin-emotion: dev error.js native string
+hooks @rolldown/plugin-emotion: always error.js
+hooks @rolldown/plugin-emotion: always error.js native string
+hooks @rolldown/plugin-emotion: runtime error.js
+hooks @rolldown/plugin-emotion: runtime error.js native string
+hooks @rolldown/plugin-emotion: map error.js
+hooks @rolldown/plugin-emotion: map error.js native string
+hooks @rolldown/plugin-emotion: a bad import map
+hooks @rolldown/plugin-jsx-remove-attributes: default error.jsx
+hooks @rolldown/plugin-jsx-remove-attributes: default error.jsx native string
+hooks @rolldown/plugin-jsx-remove-attributes: names error.jsx
+hooks @rolldown/plugin-jsx-remove-attributes: names error.jsx native string
+hooks @rolldown/plugin-jsx-remove-attributes: patterns error.jsx
+hooks @rolldown/plugin-jsx-remove-attributes: patterns error.jsx native string
+hooks @rolldown/plugin-transform-imports: lodash error
+hooks @rolldown/plugin-transform-imports: lodash error native string, ast
+hooks @rolldown/plugin-transform-imports: cases error
+hooks @rolldown/plugin-transform-imports: cases error native string, ast
+hooks @rolldown/plugin-transform-imports: regex error
+hooks @rolldown/plugin-transform-imports: regex error native string, ast
+hooks @rolldown/plugin-transform-imports: tuples error
+hooks @rolldown/plugin-transform-imports: tuples error native string, ast
+hooks @rolldown/plugin-transform-imports: full default
+hooks @rolldown/plugin-transform-imports: full default native string, ast
+hooks @rolldown/plugin-transform-imports: full side
+hooks @rolldown/plugin-transform-imports: full side native string, ast
+hooks @rolldown/plugin-transform-imports: full namespace
+hooks @rolldown/plugin-transform-imports: full namespace native string, ast
+hooks @rolldown/plugin-transform-imports: full error
+hooks @rolldown/plugin-transform-imports: full error native string, ast
+hooks @rolldown/plugin-transform-imports: names error
+hooks @rolldown/plugin-transform-imports: names error native string, ast
+hooks @rolldown/plugin-transform-imports: a bad pattern
+hooks @babel/core: decorators no version
+hooks @babel/core: decorators bad
+hooks @babel/core: error token
+hooks @babel/core: error string
+hooks @babel/core: error twice
+hooks @babel/core: error jsx
+hooks @babel/core: error eof
+hooks @babel/core: error wide
+hooks @babel/core: error reserved
+hooks @babel/core: error escape
+hooks @babel/core: bad config: option
+hooks @babel/core: bad config: preset
+hooks @babel/core: bad config: plugin
+hooks @babel/core: bad config: type
+hooks @babel/core: bad config: twice
+hooks @vitejs/plugin-react: compiler, serve, vite:react-compiler: config
+hooks @vitejs/plugin-react: compiler, build, vite:react-compiler: config
+hooks @vitejs/plugin-react: compiler, no hmr, vite:react-compiler: config
+hooks @vitejs/plugin-react: compiler, bundled, vite:react-compiler: config
+hooks @vitejs/plugin-vue: production macros
+hooks @vitejs/plugin-vue: production empty
+hooks @vitejs/plugin-vue: production error template
+hooks @vitejs/plugin-vue: production error script
+hooks @vitejs/plugin-vue: production error twice
+hooks @vitejs/plugin-vue: production error expression
+hooks @vitejs/plugin-vue: development macros
+hooks @vitejs/plugin-vue: development empty
+hooks @vitejs/plugin-vue: development error template
+hooks @vitejs/plugin-vue: development error script
+hooks @vitejs/plugin-vue: development error twice
+hooks @vitejs/plugin-vue: development error expression
+hooks @vitejs/plugin-vue: ssr macros
+hooks @vitejs/plugin-vue: ssr empty
+hooks @vitejs/plugin-vue: ssr error template
+hooks @vitejs/plugin-vue: ssr error script
+hooks @vitejs/plugin-vue: ssr error twice
+hooks @vitejs/plugin-vue: ssr error expression
+hooks @vitejs/plugin-vue: element macros
+hooks @vitejs/plugin-vue: element scoped
+hooks @vitejs/plugin-vue: element empty
+hooks @vitejs/plugin-vue: element error template
+hooks @vitejs/plugin-vue: element error script
+hooks @vitejs/plugin-vue: element error twice
+hooks @vitejs/plugin-vue: element error expression
+utils: parseAst b.ts
+utils: parseAst d.js
+utils: Visitor, a bad name
+utils: RolldownMagicString, bad range
+utils: RolldownMagicString, bad end
+utils: RolldownMagicString, bad type
+builds: a syntax error
+builds: no such file
+builds: a hook throws
+builds: this.error
+cli: a bad value
+cli: no such input
+cli: a syntax error
+cli: no config there
+cli: no such config
+cli: a kind that is no config
+cli: config throws.mjs
+cli: config syntax.mjs
+cli: config empty.mjs

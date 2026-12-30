@@ -1,0 +1,42 @@
+postMessage:wec start:wec constructor:wc ref:wec unref:wec hasRef:wec onmessage:ecgs onmessageerror:ecgs close:wec Symbol(kCreateEvent): Symbol(oninit):e Symbol(handle_onclose): Symbol(nodejs.util.inspect.custom):
+constructor:wc
+true true
+NodeEventTarget true
+postMessage 0,start 0,close 1,ref 0,unref 0,hasRef 0
+new MessagePort -> throws TypeError ERR_CONSTRUCT_CALL_INVALID Constructor cannot be called code
+MessagePort() -> throws TypeError ERR_CONSTRUCT_CALL_INVALID Constructor cannot be called code
+MessageChannel() -> throws TypeError ERR_CONSTRUCT_CALL_REQUIRED Cannot call constructor without `new` code
+port1,port2 true true true false
+sym:wec Symbol(events.maxEventTargetListeners):wec Symbol(events.maxEventTargetListenersWarned):wec sym:wec Symbol(kNewListener):wec Symbol(kRemoveListener):wec Symbol(nodejs.internal.kCurrentlyReceivingPorts):wec
+set port2 true
+true port1 getter
+postMessage on {} -> throws TypeError undefined Illegal invocation 
+postMessage on a proxy -> throws TypeError undefined Illegal invocation 
+postMessage on an heir -> throws TypeError undefined Illegal invocation 
+start on {} -> throws TypeError undefined Illegal invocation 
+start on a proxy -> throws TypeError undefined Illegal invocation 
+start on an heir -> throws TypeError undefined Illegal invocation 
+close on {} -> throws TypeError undefined Illegal invocation 
+close on a proxy -> throws TypeError undefined Illegal invocation 
+close on an heir -> throws TypeError undefined Illegal invocation 
+ref on {} -> throws TypeError undefined Illegal invocation 
+ref on a proxy -> throws TypeError undefined Illegal invocation 
+ref on an heir -> throws TypeError undefined Illegal invocation 
+unref on {} -> throws TypeError undefined Illegal invocation 
+unref on a proxy -> throws TypeError undefined Illegal invocation 
+unref on an heir -> throws TypeError undefined Illegal invocation 
+hasRef on {} -> throws TypeError undefined Illegal invocation 
+hasRef on a proxy -> throws TypeError undefined Illegal invocation 
+hasRef on an heir -> throws TypeError undefined Illegal invocation 
+close on {} with a function -> throws TypeError undefined this.once is not a function 
+no argument -> throws TypeError ERR_MISSING_ARGS Not enough arguments to MessagePort.postMessage code
+postMessage -> true
+ref -> false,,true,,false
+start -> undefined
+MessagePort [EventTarget] {  active: true,  refed: false, MessagePort [EventTarget] {  active: true,  refed: false,
+NodeEventTarget [EventTarget] {
+closing -> false,,,true,,,
+closing, a value with no clone -> throws DataCloneError 25 () => {} could not be cloned. 
+MessagePort [EventTarget] {  active: false, MessagePort [EventTarget] {  active: true,  refed: false,
+closed -> false,,,false,,,
+closed, a value with no clone -> throws DataCloneError 25 () => {} could not be cloned. 

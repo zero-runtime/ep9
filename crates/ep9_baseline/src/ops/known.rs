@@ -172,6 +172,7 @@ impl Ops for KnownOps {
         cmp32_imm(a: R, imm: u32);
         jz(r: R, l: Label);
         jnz(r: R, l: Label);
+        tst32_imm(a: R, imm: i32);
     }
 
     forward! { forget:
@@ -199,6 +200,8 @@ impl Ops for KnownOps {
         bind(l: Label);
         pad();
         call_rt(entry: u32, off: u32, arg: Arg) -> OpResult<u32>;
+        rem32(dst: R, a: R, b: R, tag: u64);
+        div32(dst: R, a: R, b: R, tag: u64, over: Label);
         budget_dec(budget: u32, poll: Label);
         add_counter(off: u32);
         native_stack_check(limit: u32, overflow: Label);
@@ -207,8 +210,8 @@ impl Ops for KnownOps {
         marker();
         addr(dst: R, l: Label);
         pad_jc();
-        enter_record_t(resume: bool) -> OpResult<Vec<UnwindRow>>;
-        leave_t(pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>>;
+        enter_record_t() -> OpResult<Vec<UnwindRow>>;
+        leave_t(pc: R, fp: R, table: u32, far: u32) -> OpResult<Vec<UnwindRow>>;
         is_kind(r: R, off: u32, kind: u8, miss: Label);
         ld_elem(dst: R, base: R, key: R, at: u32);
         st_elem(src: R, base: R, key: R, at: u32);
@@ -228,6 +231,8 @@ impl Ops for KnownOps {
         ld_off(dst: R, base: R, off: R, f: SmiField, at: u32);
         set_off(off: u32);
         call_rt_off(entry: u32, arg: Arg) -> OpResult<u32>;
+        call_rt_case(entry: u32) -> OpResult<u32>;
+        set_off_slot(slot: i64);
         is_no_number(r: R, offset: u64, l: Label);
         kind_in(h: R, set: R, miss: Label);
         barrier(host: R, heap: u32, gc_state: u32, miss: Label);
@@ -236,6 +241,8 @@ impl Ops for KnownOps {
         is_string(r: R, off: u32, last: u8, miss: Label);
         ld_len(dst: R, base: R, off: u32, tag: u64);
         kind_outside(r: R, off: u32, first: u8, last: u8, l: Label);
+        kind_below(r: R, off: u32, first: u8, l: Label);
+        add_off(r: R);
         set_fp(src: R);
         jmp_at(r: R, disp: u32);
         near_call(l: Label);
@@ -250,5 +257,11 @@ impl Ops for KnownOps {
         f_to_int32(dst: R, f: F, tag: u64, miss: Label);
         stub_case(h: R, id: R, name: R, s: StubCase, miss: Label);
         stub_victim(h: R, id: R, name: R, s: StubCase, miss: Label);
+        lea_slot(dst: R, slots: i64);
+        ld_pair(lo: R, hi: R, base: Base, disp: i64);
+        st_pair(lo: R, hi: R, base: Base, disp: i64);
+        call_site(word: u32, limit: u32) -> OpResult<u32>;
+        jmp_site();
+        pad_resume(word: u32) -> OpResult<Vec<UnwindRow>>;
     }
 }

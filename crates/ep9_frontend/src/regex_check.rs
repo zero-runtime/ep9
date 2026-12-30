@@ -6,7 +6,7 @@
 //!   v
 //! check: for each RegExp token of the final token list
 //!   oxc_regular_expression::LiteralParser (the same pattern text, flags text and span
-//!   offsets as oxc_parser 0.163 parse_literal_regexp) --> an error goes into diagnostics
+//!   offsets as oxc_parser 0.165 parse_literal_regexp) --> an error goes into diagnostics
 //!   v
 //! the callers read the diagnostics as before (lib.rs parse, eval.rs on_worker)
 //! ```
@@ -39,6 +39,9 @@
 //! A literal with only the common forms does not need the parser there: [`plain_nesting`] reads it
 //! in one loop. Each other one, and each one with an error, goes to the parser.
 //!
+//! A text of [`LISTED`] bytes or more has no token list: its literals come from an AST walk
+//! ([`crate::depth::regex_literals`]).
+//!
 //! Limits (the result is a SyntaxError in each case, as before):
 //! - After a fatal parse error, oxc gives an empty token list (and an empty AST). Then only
 //!   the parser errors are reported. Before, the regex errors in front of the fatal error
@@ -67,6 +70,10 @@ pub(crate) enum Literals {
     /// The check took each one, in this text or in the one that it is a part of.
     Checked,
 }
+
+/// The length of a text from which on oxc has no room for its token list: the list gets 16 bytes for each
+/// byte of the text and for the end, and an oxc vector of more than `u32::MAX` bytes is a panic.
+const LISTED: usize = u32::MAX as usize / size_of::<Token>();
 
 /// Why [`parse`] gave no parse result.
 #[derive(Debug)]
@@ -119,7 +126,7 @@ fn stack_stop(parsed: &ParserReturn<'_>) -> Option<Stopped> {
 /// ```
 ///
 /// Why pass 1 (fuzz.yml run 41579263254, frontend_compile; decision M6-ORCH-23): after a
-/// fatal error, oxc_parser 0.163 keeps the current token but moves the lexer to the end of
+/// fatal error, oxc_parser 0.165 keeps the current token but moves the lexer to the end of
 /// the text. If that token is `/` or `/=` and the parser then parses an expression
 /// (`export default@import/f`), `Lexer::next_regex` takes the end of the text as the token
 /// start. With tokens on, a `debug_assert!` of the oxc lexer (lexer/mod.rs:515) then fails.
@@ -128,9 +135,7 @@ fn stack_stop(parsed: &ParserReturn<'_>) -> Option<Stopped> {
 /// so pass 2 takes the path of pass 1: no fatal error, and the lexer never jumps ahead.
 ///
 /// The assert exists only with debug assertions, so release keeps one parse (pass 1 costs
-/// about +11% parse time). Remove pass 1 when an oxc release has the fix. Pass 1 is a
-/// `#[cfg(debug_assertions)]` block (not `if cfg!`), so a release build has no
-/// `L1Config<false>` parse: one parser copy.
+/// about +11% parse time). Remove pass 1 when an oxc release has the fix.
 ///
 /// # Errors
 ///
@@ -144,7 +149,9 @@ pub(crate) fn parse<'a>(
     parse_with(allocator, source, source_type, Literals::Unknown)
 }
 
-/// [`parse`], with no [`check`] of literals that are [`Literals::Checked`].
+/// [`parse`], with no [`check`] of literals that are [`Literals::Checked`]. Then nothing reads the
+/// token list, so the parse makes none ([`ParserReturn::tokens`] is empty): oxc reserves 16 bytes
+/// for each byte of the text for it. Debug builds make it in a parse of their own, and check it.
 ///
 /// # Errors
 ///
@@ -155,6 +162,17 @@ pub(crate) fn parse_with<'a>(
     source_type: SourceType,
     literals: Literals,
 ) -> Result<ParserReturn<'a>, Stopped> {
+    parse_listed(allocator, source, source_type, literals, is_listed(source))
+}
+
+/// [`parse_with`]. `listed`: the parse can have a token list.
+fn parse_listed<'a>(
+    allocator: &'a Allocator,
+    source: &'a str,
+    source_type: SourceType,
+    literals: Literals,
+    listed: bool,
+) -> Result<ParserReturn<'a>, Stopped> {
     // Regex literals: oxc_parser keeps the pattern text; `check` parses each one once (with
     // this option on, oxc parses a pattern again on each rescan of its text).
     let options = ParseOptions {
@@ -163,10 +181,10 @@ pub(crate) fn parse_with<'a>(
     };
     #[cfg(debug_assertions)]
     {
-        let scratch = Allocator::default();
+        let scratch = crate::buffers::arena(source.len());
         let first = Parser::new(&scratch, source, source_type)
             .with_options(options)
-            .with_config(L1Config::<false>::for_this_thread())
+            .with_config(L1Config::for_this_thread(false))
             .parse();
         if let Some(stop) = stack_stop(&first) {
             return Err(stop);
@@ -177,21 +195,62 @@ pub(crate) fn parse_with<'a>(
     }
     let mut parsed = Parser::new(allocator, source, source_type)
         .with_options(options)
-        .with_config(L1Config::<true>::for_this_thread())
+        .with_config(L1Config::for_this_thread(
+            literals == Literals::Unknown && listed,
+        ))
         .parse();
     if let Some(stop) = stack_stop(&parsed) {
         return Err(stop);
     }
     if literals == Literals::Unknown {
-        check(source, &parsed.tokens, &mut parsed.diagnostics)
-            .map_err(|at| Stopped::StackLimit(Some(at)))?;
-    } else if cfg!(debug_assertions) {
-        // A literal that does not fit this stack ends the check: no error of the text.
-        let mut errors = Vec::new();
-        let _ = check(source, &parsed.tokens, &mut errors);
-        debug_assert!(errors.is_empty(), "a checked literal: {errors:?}");
+        let checked = if listed {
+            check(source, &parsed.tokens, &mut parsed.diagnostics)
+        } else {
+            let found = crate::depth::regex_literals(&parsed.program);
+            check_each(source, found, &mut parsed.diagnostics)
+        };
+        checked.map_err(|at| Stopped::StackLimit(Some(at)))?;
+    } else {
+        #[cfg(debug_assertions)]
+        if listed {
+            check_again(source, source_type, options);
+        }
     }
     Ok(parsed)
+}
+
+/// Does a parse of `source` with [`Literals::Unknown`] give its token list?
+pub(crate) fn is_listed(source: &str) -> bool {
+    source.len() < LISTED
+}
+
+/// Where the regex literals of `parsed`, a parse of `source` with [`Literals::Unknown`], are.
+pub(crate) fn literals_of(source: &str, parsed: &ParserReturn<'_>) -> Vec<(u32, u32)> {
+    if is_listed(source) {
+        listed_literals(&parsed.tokens).collect()
+    } else {
+        crate::depth::regex_literals(&parsed.program)
+    }
+}
+
+/// The start and the end of each RegExp token of `tokens`.
+fn listed_literals(tokens: &[Token]) -> impl Iterator<Item = (u32, u32)> {
+    let literals = tokens.iter().filter(|t| t.kind() == Kind::RegExp);
+    literals.map(|t| (t.start(), t.end()))
+}
+
+/// Debug builds: no literal of `source`, whose literals are [`Literals::Checked`], has an error.
+#[cfg(debug_assertions)]
+fn check_again(source: &str, source_type: SourceType, options: ParseOptions) {
+    let scratch = crate::buffers::arena(source.len());
+    let parsed = Parser::new(&scratch, source, source_type)
+        .with_options(options)
+        .with_config(L1Config::for_this_thread(true))
+        .parse();
+    // A literal that does not fit this stack ends the check: no error of the text.
+    let mut errors = Vec::new();
+    let _ = check(source, &parsed.tokens, &mut errors);
+    debug_assert!(errors.is_empty(), "a checked literal: {errors:?}");
 }
 
 #[cfg(test)]
@@ -220,15 +279,36 @@ pub(crate) fn check(
     tokens: &[Token],
     diagnostics: &mut Vec<OxcDiagnostic>,
 ) -> Result<(), u32> {
+    check_each(source, listed_literals(tokens), diagnostics)
+}
+
+/// A literal of more bytes is read by [`plain_nesting`] first. The tree of the parser takes 40 bytes and more
+/// for each character, and one of its vectors holds `u32::MAX` bytes at most: more is a panic of oxc.
+const LONG: usize = 1 << 16;
+
+/// [`check`] of the literals at `literals` (start and end).
+fn check_each(
+    source: &str,
+    literals: impl IntoIterator<Item = (u32, u32)>,
+    diagnostics: &mut Vec<OxcDiagnostic>,
+) -> Result<(), u32> {
     // One scratch arena for all literals: the parsed patterns are not kept.
     let mut scratch: Option<Allocator> = None;
-    for token in tokens.iter().filter(|t| t.kind() == Kind::RegExp) {
-        let literal = &source[token.start() as usize..token.end() as usize];
-        if !crate::l1::regex_fits(nesting(literal)) {
-            return Err(token.start());
+    for (start, end) in literals {
+        let literal = &source[start as usize..end as usize];
+        if literal.len() > LONG
+            && let Some(nest) = plain_nesting(literal)
+        {
+            if !crate::l1::regex_fits(nest) {
+                return Err(start);
+            }
+            continue;
         }
-        let allocator = scratch.get_or_insert_with(Allocator::default);
-        if let Some(error) = check_literal(allocator, source, token.start(), token.end()) {
+        if !crate::l1::regex_fits(nesting(literal)) {
+            return Err(start);
+        }
+        let allocator = scratch.get_or_insert_with(|| crate::buffers::arena(0));
+        if let Some(error) = check_literal(allocator, source, start, end) {
             diagnostics.push(error);
         }
         allocator.reset();
@@ -502,6 +582,18 @@ fn check_literal(
         pattern_span_offset: pattern_start,
         flags_span_offset: flags_start,
     };
+    pattern_error(allocator, pattern, flags, options)
+}
+
+/// The error of a pattern with its flags: that of oxc, and what oxc takes and node does not. The one
+/// check of a literal, also for the second parse of the lone-surrogate shim (`surrogate.rs`).
+pub(crate) fn pattern_error(
+    allocator: &Allocator,
+    pattern: &str,
+    flags: &str,
+    options: Options,
+) -> Option<OxcDiagnostic> {
+    let pattern_start = options.pattern_span_offset;
     match LiteralParser::new(allocator, pattern, Some(flags), options)
         .parse()
         .err()
@@ -520,20 +612,21 @@ fn check_literal(
     }
 }
 
-/// The end of oxc_regular_expression 0.163's message for a braced quantifier number above
+/// The end of oxc_regular_expression 0.165's message for a braced quantifier number above
 /// 2^53 - 1.
 const TOO_LARGE_QUANTIFIER: &str = "Number is too large in braced quantifier";
 
-/// oxc_regular_expression 0.163's limit for a braced quantifier number (2^53 - 1).
+/// oxc_regular_expression 0.165's limit for a braced quantifier number (2^53 - 1).
 const MAX_QUANTIFIER: u64 = 9_007_199_254_740_991;
 
-/// The early errors of Unicode mode (`u` or `v`) that oxc_regular_expression 0.163 does not
+/// The early errors of Unicode mode (`u` or `v`) that oxc_regular_expression 0.165 does not
 /// report (route FE-RX-BUFBOUND, and the `[\c]` case of the M7-P4 regexp fuzz target):
 ///
-/// | Text | oxc 0.163 | ECMA-262 (node v26.13.0) |
+/// | Text | oxc 0.165 | ECMA-262 (node v26.13.0) |
 /// |---|---|---|
 /// | `\A`, `\z`, `\Z` | the assertions of the TC39 buffer boundaries proposal | IdentityEscape[+UnicodeMode] is only SyntaxCharacter or `/` (22.2.1): SyntaxError ("Invalid escape") |
 /// | `\c` with no ASCII letter after it, in a class (`[\c]`, `[\c_]`) | the Annex B ClassControlLetter form | ClassControlLetter is `[~UnicodeMode]` only (B.1.2): SyntaxError ("Invalid Unicode escape") |
+/// | `\p{sc=Jurc}` and the other [`UNICODE_18_SCRIPTS`] (oxc 0.165) | the scripts of Unicode 18.0.0 | SyntaxError in node 24 ("Invalid property name"): the RegExp engine has the tables of Unicode 17.0.0 (H26) |
 ///
 /// One scan: in Unicode mode every `\` starts an escape of one character, also in classes
 /// and in `\q{}`, so these forms are errors wherever they are.
@@ -547,6 +640,20 @@ fn unicode_mode_escape_error(pattern: &str, flags: &str, start: u32) -> Option<O
             continue;
         }
         let (j, d) = chars.next()?;
+        // `p{name=value}`: oxc took the literal, so the name is `Script` or `Script_Extensions`.
+        if matches!(d, 'p' | 'P')
+            && let Some((name, value)) = pattern[j..]
+                .split_once('}')
+                .and_then(|(property, _)| property.split_once('='))
+            && UNICODE_18_SCRIPTS.contains(&value)
+        {
+            let from = start + u32::try_from(j + name.len() + 1).ok()?;
+            let to = from + u32::try_from(value.len()).ok()?;
+            return Some(
+                OxcDiagnostic::error("Invalid regular expression: Invalid unicode property name")
+                    .with_label(Span::new(from, to)),
+            );
+        }
         let bad = match d {
             'A' | 'z' | 'Z' => true,
             'c' => !chars.peek().is_some_and(|&(_, l)| l.is_ascii_alphabetic()),
@@ -563,6 +670,10 @@ fn unicode_mode_escape_error(pattern: &str, flags: &str, start: u32) -> Option<O
     }
     None
 }
+
+/// The names of the scripts that Unicode 18.0.0 adds. They go when the tables of the RegExp engine
+/// move to it.
+const UNICODE_18_SCRIPTS: [&str; 5] = ["Jurc", "Jurchen", "Pcun", "Proto_Cuneiform", "Seal"];
 
 /// The digits of a braced quantifier number, compared by value (leading zeros do not count).
 fn digits_cmp(a: &str, b: &str) -> std::cmp::Ordering {
@@ -665,11 +776,9 @@ fn small_quantifier_numbers(pattern: &str, flags: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use ep9_bytecode::{EvalContext, FunctionCtorKind};
-    use oxc_ast::ast::RegExpLiteral;
-    use oxc_ast_visit::Visit;
     use oxc_parser::config::TokensParserConfig;
     use oxc_parser::{ParseOptions, Parser};
-    use oxc_span::{SourceType, Span};
+    use oxc_span::SourceType;
 
     use super::*;
     use crate::{
@@ -793,7 +902,7 @@ mod tests {
 
     fn has_error(literal: &str) -> bool {
         let end = literal.len() as u32;
-        check_literal(&Allocator::default(), literal, 0, end).is_some()
+        check_literal(&crate::buffers::arena(literal.len()), literal, 0, end).is_some()
     }
 
     #[test]
@@ -894,16 +1003,6 @@ mod tests {
         assert!(plain > 1_000, "{plain}");
     }
 
-    /// The RegExpLiteral spans of the AST.
-    #[derive(Default)]
-    struct Literals(Vec<Span>);
-
-    impl<'a> Visit<'a> for Literals {
-        fn visit_reg_exp_literal(&mut self, it: &RegExpLiteral<'a>) {
-            self.0.push(it.span);
-        }
-    }
-
     #[test]
     fn the_regexp_tokens_are_the_regex_literals_of_the_ast() {
         // Rewinds (arrow heads, `async` arrows, object patterns), `/=`, classes with `/`,
@@ -918,21 +1017,58 @@ mod tests {
             "for (const r of [/a/, /b/]) r; `${/c/}`",
             "class C { static #r = /d/; m(x = /e/) { return x; } }",
         ] {
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let parsed = Parser::new(&allocator, src, SourceType::script())
                 .with_options(ParseOptions::default())
                 .with_config(TokensParserConfig)
                 .parse();
             assert!(!parsed.diagnostics.has_errors(), "{src}");
-            let mut ast = Literals::default();
-            ast.visit_program(&parsed.program);
-            let tokens: Vec<Span> = parsed
-                .tokens
-                .iter()
-                .filter(|t| t.kind() == Kind::RegExp)
-                .map(Token::span)
-                .collect();
-            assert_eq!(tokens, ast.0, "{src}");
+            let tokens: Vec<(u32, u32)> = listed_literals(&parsed.tokens).collect();
+            assert!(!tokens.is_empty(), "{src}");
+            let ast = crate::depth::regex_literals(&parsed.program);
+            assert_eq!(tokens, ast, "{src}");
+        }
+    }
+
+    /// The errors of the regex literals, and of the others, of a script. `listed`: with a token list.
+    fn errors(src: &str, listed: bool) -> Vec<String> {
+        crate::l1::with_limit(crate::stack::WORKER_STACK_BYTES, || {
+            let allocator = crate::buffers::arena(src.len());
+            let script = SourceType::script();
+            let parsed = parse_listed(&allocator, src, script, Literals::Unknown, listed);
+            let errors = match &parsed {
+                Ok(parsed) => &parsed.diagnostics,
+                #[cfg(debug_assertions)]
+                Err(Stopped::Fatal(errors)) => errors,
+                Err(stop) => panic!("{src}: {stop:?}"),
+            };
+            errors.errors().map(|e| format!("{e:?}")).collect()
+        })
+    }
+
+    #[test]
+    fn a_text_with_no_token_list_has_the_same_errors() {
+        for (src, count) in [
+            ("/(/; /)/; /a/g; /[z-a]/", 3),
+            ("(a = /(?<a>x)(?<a>y)/) => a; async (b = /(/) => b", 2),
+            (
+                "function f(a = /\\p{Foo}/u) { return `${/a/uv}`; } x = 1 / 2 / 3",
+                3,
+            ),
+            ("x = /a/; y = /[/]b/.source / 2", 0),
+        ] {
+            let listed = errors(src, true);
+            assert_eq!(listed.len(), count, "{src}: {listed:?}");
+            assert_eq!(listed, errors(src, false), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_long_literal_is_checked() {
+        let long = "x".repeat(LONG);
+        for (tail, count) in [("", 0), ("(?:a)+", 0), ("(", 1), ("(?<a>b)\\k<c>", 1)] {
+            let src = format!("a = /{long}{tail}/g");
+            assert_eq!(errors(&src, true).len(), count, "{tail}");
         }
     }
 
@@ -957,14 +1093,14 @@ mod tests {
             "/\\u{1F600}/u; /\\u{1F600}/",
             "/[\\q{abc}]/v; /[\\q{abc}]/u",
         ] {
-            let old_allocator = Allocator::default();
+            let old_allocator = crate::buffers::arena(src.len());
             let old = Parser::new(&old_allocator, src, SourceType::script())
                 .with_options(ParseOptions {
                     parse_regular_expression: true,
                     ..ParseOptions::default()
                 })
                 .parse();
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let parsed = Parser::new(&allocator, src, SourceType::script())
                 .with_config(TokensParserConfig)
                 .parse();
@@ -985,7 +1121,7 @@ mod tests {
 
     /// Fuzz crash of fuzz.yml run 41579263254 (frontend_compile; M6-ORCH-23): a fatal error
     /// in a decorator moves the oxc lexer to the end of the text, and `export default` then
-    /// reads the current `/` as a regex literal. With tokens on, oxc_parser 0.163
+    /// reads the current `/` as a regex literal. With tokens on, oxc_parser 0.165
     /// debug-asserts (lexer/mod.rs:515), so [`parse`] runs a tokens-off pass first when
     /// debug assertions are on. The debug and the release test runs (CI runs both) must give
     /// the same SyntaxError, with no panic, at each entry point: the messages below are the

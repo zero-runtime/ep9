@@ -20,6 +20,7 @@ use crate::frame::{CONSTRUCT_BIT, HEADER, int32_of, native_ptr, slot};
 use crate::interp::{Cx, EXIT_STUB};
 use crate::object::{self, attr, is_error, is_string, own_define};
 use crate::runtime::{Atom, ErrorKind, Runtime, Site};
+use crate::stack_frames::{self, Skip};
 use crate::unit::FunctionInfo;
 
 /// A read-only view of one VM frame.
@@ -58,36 +59,75 @@ impl FrameRef {
         int32_of(self.word(slot::BYTECODE_OFFSET)) as u32
     }
 
+    /// The frame of a `[[Construct]]`.
+    pub fn is_construct(self) -> bool {
+        int32_of(self.word(slot::ARGC)) as u32 & CONSTRUCT_BIT != 0
+    }
+
+    /// The new.target, or the generator object in the frame of a resumed function.
+    pub fn new_target(self) -> u64 {
+        self.word(slot::NEW_TARGET)
+    }
+
+    /// The receiver of the call.
+    pub fn receiver(self) -> u64 {
+        self.word(slot::RECEIVER)
+    }
+
     /// Argument `i` (`i < max(argc, parameter_count)`).
     pub fn arg(self, i: u32) -> u64 {
         self.word(slot::PARAM0 - i as isize)
     }
 }
 
-/// Calls `each(name, site)` for up to `limit` JS frames from the top; allocates nothing (K16).
-pub(crate) fn capture(rt: &Runtime, limit: usize, mut each: impl FnMut(&str, Option<Site>)) {
-    let mut n = 0;
+/// Calls `each(frame, function, offset)` for the frames of the VM stack from the top, until it gives
+/// false; allocates nothing (K16). `function` is the one whose line the frame has
+/// ([`FrameRef::line_info`]), and `offset` its bytecode offset (0 if it has no bytecode).
+#[inline(always)]
+pub(crate) fn each_frame<'a>(
+    rt: &'a Runtime,
+    mut each: impl FnMut(FrameRef, &'a FunctionInfo, u32) -> bool,
+) {
     let mut f = FrameRef(rt.stack().fp());
     let mut above_ret: *const u8 = core::ptr::null();
-    while !f.is_null() && n < limit {
-        let fi = f.info();
-        if fi.is_bytecode() {
-            let off = fi
-                .offset_of(above_ret.wrapping_sub(1))
-                .unwrap_or_else(|| f.saved_offset());
-            let site = fi
-                .loaded_unit()
-                .zip(fi.source_offset(off))
-                .map(|(u, o)| Site {
-                    unit: u.code,
-                    offset: o,
-                });
-            each(&fi.name, site);
-            n += 1;
+    while !f.is_null() {
+        let fi = f.line_info(rt);
+        let offset = if fi.is_bytecode() {
+            fi.offset_of(above_ret.wrapping_sub(1))
+                .unwrap_or_else(|| f.line_offset(rt))
+        } else {
+            0
+        };
+        if !each(f, fi, offset) {
+            return;
         }
         above_ret = f.return_pc();
         f = f.caller();
     }
+}
+
+/// Calls `each(name, site)` for up to `limit` JS frames from the top; allocates nothing (K16).
+pub(crate) fn capture(rt: &Runtime, limit: usize, mut each: impl FnMut(&str, Option<Site>)) {
+    let mut n = 0;
+    if limit == 0 {
+        return;
+    }
+    each_frame(rt, |_, fi, offset| {
+        if fi.is_bytecode() {
+            each(&fi.name, site_in(fi, offset));
+            n += 1;
+        }
+        n < limit
+    });
+}
+
+/// The place of the bytecode offset `offset` of `fi`.
+pub(crate) fn site_in(fi: &FunctionInfo, offset: u32) -> Option<Site> {
+    let (u, offset) = fi.loaded_unit().zip(fi.source_offset(offset))?;
+    Some(Site {
+        unit: u.code,
+        offset,
+    })
 }
 
 /// `file:line:col` of a site (UTF-16 column), or `file` when the unit has no source.
@@ -112,7 +152,10 @@ fn push_stack_line(rt: &Runtime, out: &mut String, name: &str, site: Option<Site
             // SAFETY: as in `site_text`.
             let u = unsafe { &*rt.unit(s.unit) };
             match u.line_column(s.offset) {
-                Some((l, c)) => write!(out, "{}:{l}:{c}", u.file).expect("a String write"),
+                Some((l, c)) => {
+                    out.push_str(&u.file);
+                    write!(out, ":{l}:{c}").expect("a String write");
+                }
                 None => out.push_str(&u.file),
             }
         }
@@ -149,18 +192,20 @@ pub(crate) fn error_header(cx: &mut Cx, e: u64) -> String {
     }
 }
 
-/// Captures the VM stack into the `stack` property of the new error `e` and records its site.
-pub(crate) fn install_stack(cx: &mut Cx, e: u64) {
+/// Captures the VM stack into the `stack` property of the new error `e` and records its site: the text of
+/// form H (for a host with the stack API: `stack_frames::install`).
+fn install_stack(cx: &mut Cx, e: u64) {
     let rt = cx.rt();
-    let (mut lines, mut first) = (String::new(), None);
+    let (mut text, mut first) = (error_header(cx, e), None);
+    text.reserve(256);
     capture(rt, rt.stack_trace_limit, |name, site| {
         first = first.or(site);
-        push_stack_line(rt, &mut lines, name, site);
+        push_stack_line(rt, &mut text, name, site);
     });
     if let Some(site) = first {
         object::set_error_site(rt, e, site.unit, site.offset);
     }
-    let s = message_string(rt, &(error_header(cx, e) + &lines));
+    let s = message_string(rt, &text);
     own_define(rt, e, rt.atom(Atom::Stack), s, attr::HIDDEN);
 }
 
@@ -253,12 +298,22 @@ fn bounded_text(text: &str, limit: usize) -> &str {
 
 /// A new error of `kind` with `message` (a string value or `None`), with a stack.
 pub(crate) fn new_error_value(cx: &mut Cx, proto: u64, message: Option<u64>) -> u64 {
+    new_error_below(cx, proto, message, Skip::None)
+}
+
+/// [`new_error_value`] for a constructor that `skip` names: with the stack API the frames of the
+/// constructors have no line.
+pub(crate) fn new_error_below(cx: &mut Cx, proto: u64, message: Option<u64>, skip: Skip) -> u64 {
     let rt = cx.rt();
     let e = object::new_error_object(rt, proto);
+    // V8 makes `stack` first.
+    let has_frames = rt.stack_api.is_on() && stack_frames::install(cx, e, skip);
     if let Some(m) = message {
         own_define(rt, e, rt.atom(Atom::Message), m, attr::HIDDEN);
     }
-    install_stack(cx, e);
+    if !has_frames {
+        install_stack(cx, e);
+    }
     e
 }
 
@@ -294,9 +349,13 @@ pub(crate) fn stack_overflow<T>(cx: &mut Cx) -> Res<T> {
 }
 
 /// The source site and stack text of an exception value, for the embedder report.
-pub(crate) fn describe_exception(rt: &Runtime, exc: u64) -> (Option<Site>, Option<String>) {
+pub(crate) fn describe_exception(cx: &mut Cx, exc: u64) -> (Option<Site>, Option<String>) {
+    let rt = cx.rt();
     if is_error(exc) {
         let site = object::error_site(exc).map(|(unit, offset)| Site { unit, offset });
+        if let Some(state) = stack_frames::state(rt, exc) {
+            return (site, stack_frames::text_for_report(cx, exc, state));
+        }
         let stack = object::own_get(exc, rt.atom(Atom::Stack))
             .filter(|(v, _)| is_string(*v))
             .map(|(v, _)| crate::string::to_rust_string(v));
@@ -310,6 +369,29 @@ pub(crate) fn describe_exception(rt: &Runtime, exc: u64) -> (Option<Site>, Optio
 /// Returns the accumulator for the dispatch: the exception (a handler runs next) or 0 (the run
 /// exits to Rust with the exception pending). Sets `cx.out_fp` and `cx.out_pc`.
 pub(crate) fn unwind(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    if crate::debug::is_attached(cx.rt()) {
+        return unwind_debugged(cx, fp, pc);
+    }
+    find(cx, fp, pc)
+}
+
+/// [`unwind`] with a debugger: the throw can pause, and the frame of the handler goes on in the debug
+/// copy of its function if that has one now.
+#[cold]
+#[inline(never)]
+fn unwind_debugged(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    let pc = crate::debug::pc_of_throw(fp, pc);
+    crate::debug::at_throw(cx, fp, pc);
+    let acc = find(cx, fp, pc);
+    if acc != 0 {
+        cx.out_pc = crate::debug::pc_after_poll(cx, cx.out_fp, cx.out_pc);
+    }
+    acc
+}
+
+/// The steps of [`unwind`].
+#[inline(always)]
+fn find(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     let rt = cx.rt();
     let exc = rt.pending();
     debug_assert!(exc != 0, "unwind without a pending exception");
@@ -368,6 +450,73 @@ impl FrameRef {
     pub fn callee(self) -> u64 {
         self.word(slot::CALLEE)
     }
+
+    /// The stub frame of a `[[Construct]]` (`call::push_construct_stub`).
+    pub fn is_construct_stub(self, rt: &Runtime) -> bool {
+        core::ptr::eq(self.info(), &*rt.construct_stub)
+    }
+
+    /// The function whose line this frame has in a stack text; one with no bytecode: no line.
+    ///
+    /// The default constructor of a derived class with no fields has 1 line if something else than the
+    /// `super(...)` of a derived constructor constructs it, else none, as in node. The line is that of the
+    /// stub frame of the construct: the constructor may have no frame (`construct_ic.rs`, PAST-DEFAULTS), or
+    /// none any more. A construct from Rust has no stub frame, so there the frame of the class has the line.
+    fn line_info(self, rt: &Runtime) -> &FunctionInfo {
+        let (fi, below) = (self.info(), self.caller());
+        let class = if self.is_construct_stub(rt) {
+            object::function_info(self.callee())
+        } else {
+            fi
+        };
+        if !class.is_default_derived() {
+            return fi;
+        }
+        let no_line = !below.is_null()
+            && (below.is_construct_stub(rt) || below.is_super(self.return_pc(), self.callee()));
+        if no_line { &rt.construct_stub } else { class }
+    }
+
+    /// The offset of that line if no return pc names it: the saved one of a bytecode frame, and the start of
+    /// the class for a stub frame, which has no offset of its own.
+    fn line_offset(self, rt: &Runtime) -> u32 {
+        if self.is_construct_stub(rt) {
+            0
+        } else {
+            self.saved_offset()
+        }
+    }
+
+    /// True if the construct of `class` that returns to this frame at `ret` is the `super(...)` of a derived
+    /// constructor whose parent is `class` itself (not a Proxy or a bound function of it). The code says so:
+    /// `ThrowIfNotSuperConstructor` stands before the construct, and a default constructor has no other one.
+    fn is_super(self, ret: *const u8, class: u64) -> bool {
+        use ep9_bytecode::Opcode as O;
+        let fi = self.info();
+        if !fi.is_derived() {
+            return false;
+        }
+        let Some((u, at)) = fi.loaded_unit().zip(caller_offset(self, ret)) else {
+            return false;
+        };
+        let f = &u.unit.functions[fi.function_id as usize];
+        // Each of the 2 instructions has a position of its own, and nothing between them has one.
+        let n = f.positions.partition_point(|p| p.bytecode_offset <= at);
+        let insn = |back: usize| {
+            let p = f.positions.get(n.checked_sub(back)?)?;
+            ep9_bytecode::decode_at(&f.bytecode, p.bytecode_offset).ok()
+        };
+        let Some(construct) = insn(1).filter(|i| {
+            matches!(i.opcode, O::Construct | O::ConstructWithSpread) && i.next_offset() > at
+        }) else {
+            return false;
+        };
+        let parent = crate::interp::dsl::R::from_operand(construct.operand(0) as i32).0;
+        self.word(parent) == class
+            && (fi.is_default_derived()
+                || fi.is_default_fields()
+                || insn(2).is_some_and(|i| i.opcode == O::ThrowIfNotSuperConstructor))
+    }
 }
 
 // ---- the T1 CALL car: the stub-byte walk rule (the S4 design section 5, "Walkers") -------
@@ -384,7 +533,7 @@ fn caller_offset(f: FrameRef, ret: *const u8) -> Option<u32> {
     fi.offset_of(ret.wrapping_sub(1)).or_else(|| {
         // SAFETY: a return pc is the address of a VM stub, of bytecode or of a resume marker
         // in the text of form T code: each is a readable byte.
-        let stub = crate::interp::is_stub_byte(unsafe { *ret });
+        let stub = crate::interp::is_stub_byte(unsafe { *ret }) || crate::debug::is_back(ret);
         (stub && fi.is_bytecode()).then(|| f.saved_offset())
     })
 }

@@ -24,17 +24,22 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
-use ep9_vm::{Isolate, IsolateConfig};
+use ep9_frontend::{
+    CodegenError, CompileError, CompileOptions, FileKind, Position, SourceOpts, Strictness,
+};
+use ep9_vm::{ErrorKind, Isolate, IsolateConfig};
 
 use crate::error::{EXIT_INTERNAL, EXIT_JS_ERROR, EXIT_OK, RtError};
 use crate::hooks::{COMPILER, lazy_hooks};
-use crate::load::{self, Ahead, Asked, Compile, EntryFile, UnitFolder};
+use crate::load::{
+    self, Ahead, Asked, Compile, EntryFile, FileCode, Form, NotCommonJs, UnitFolder,
+};
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
-use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, wrap_source};
-use crate::node::process;
+use crate::module::typescript::{self, Found};
+use crate::module::{EVAL_NAME, Format, Loader, cjs, compile_file, detect, file_url, wrap_source};
+use crate::node::{buffer, process, worker, worker_threads};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, ExitState, Out, ProcInfo, Shared};
 use crate::turn::{EntryJob, VmHost};
@@ -49,7 +54,7 @@ pub(crate) const EVAL_MODULE_NAME: &str = "[eval1]";
 /// The host script of a module entry: its completion value is a function that imports its
 /// argument (`module::WRAP_NAME`, the entry wrapper; the loader resolves it from
 /// `module::BOOT_NAME`).
-pub(crate) const BOOT_SOURCE: &str = include_str!("module/lib/boot.js");
+pub(crate) const BOOT_SOURCE: &str = include_str!("module/lib/boot.ts");
 
 /// The phase trace of `EP9_RT_TRACE=startup` (`cli.rs` has its own one, for its phases).
 pub(crate) struct Trace(Option<Instant>);
@@ -92,18 +97,46 @@ pub struct Runtime {
     serve_main: bool,
     /// The exit status once a turn ended the run; then no turn runs.
     status: Option<u8>,
+    /// The run came to its end by itself: no `process.exit()`, no uncaught error.
+    at_end: bool,
+    /// Addon teardown (`end_addons` or `Drop`) already ran for this runtime.
+    addons_ended: bool,
     trace: Trace,
+}
+
+/// [`set_snapshot`].
+static SNAPSHOT: std::sync::OnceLock<ep9_vm::Snapshot> = std::sync::OnceLock::new();
+
+/// Gives each later runtime of the process, workers too, the startup snapshot `image`
+/// (`Isolate::from_snapshot`), for the builtin table `ep9_builtins::TABLE`. The first call counts.
+pub fn set_snapshot(image: ep9_vm::Snapshot) {
+    let _ = SNAPSHOT.set(image);
 }
 
 impl Runtime {
     /// Makes the isolate with `opts.exec` (`Isolate::new_with`), its globals and the loop.
     /// [`RtError::ThreadTaken`] if this thread has a runtime.
     pub fn new(opts: RuntimeOptions) -> Result<Runtime, RtError> {
+        Runtime::make(opts, None)
+    }
+
+    /// The runtime of a worker, on its thread (`node/worker.rs`).
+    pub(crate) fn new_worker(opts: RuntimeOptions, me: worker::Me) -> Result<Runtime, RtError> {
+        Runtime::make(opts, Some(me))
+    }
+
+    fn make(mut opts: RuntimeOptions, me: Option<worker::Me>) -> Result<Runtime, RtError> {
         if state::taken() {
             return Err(RtError::ThreadTaken);
         }
+        // Clamp once to the compiled capability so resolver, workers, hooks, and permit agree.
+        opts.addons = crate::node::addon::enabled(opts.addons);
         load::reset();
+        #[cfg(debug_assertions)]
+        ep9_vm::internals::set_entry_check(Some(state::nothing_held));
+        let workers = worker::State::new(&opts, me);
         let mut trace = Trace::new();
+        ep9_frontend::set_lazy_files(opts.files_mode());
         let config = IsolateConfig {
             heap: opts.heap,
             dispatch: opts.dispatch,
@@ -112,9 +145,12 @@ impl Runtime {
             compiler: Some(&COMPILER),
             ..IsolateConfig::default()
         };
-        let mut isolate =
-            Isolate::new_with(config, opts.exec).map_err(|e| RtError::Isolate(e.to_string()))?;
+        let mut isolate = Isolate::from_snapshot(config, opts.exec, SNAPSHOT.get().copied())
+            .map_err(|e| RtError::Isolate(e.to_string()))?;
         isolate.set_lazy_eval_hooks(lazy_hooks(opts.lazy_eval));
+        if opts.debug_stress {
+            isolate.debug_stress();
+        }
         isolate.set_site_text_hook(Some(ep9_frontend::site_text));
         trace.mark("isolate");
         isolate.register_host_function("print", 1, globals::print);
@@ -126,6 +162,13 @@ impl Runtime {
         };
         // HH-2: `import.meta` gets node's keys (`module::meta`).
         isolate.set_import_meta_hook(Some(crate::module::meta::fill));
+        isolate.set_module_error_hook(Some(crate::module::error::hook));
+        // HH-13: the hooks of `module.registerHooks` run before an `import()`.
+        isolate.set_import_hook(Some(crate::module::custom::import_hook));
+        // HH-14: the loader looks into `require.cache` before it takes what it knows of a file.
+        isolate.set_module_load_hook(Some(crate::module::load_hook));
+        // `codeGeneration.strings: false` of a node:vm context.
+        isolate.set_compile_strings_hook(Some(crate::node::vm::compile_strings));
         isolate
             .with_cx(|cx| {
                 let k = keep::install(cx)?;
@@ -157,33 +200,63 @@ impl Runtime {
                 Some(d) => d.join(p),
                 None => p.clone(),
             }),
+            // (node: a worker shows the name of its text; none for a data: URL)
+            Entry::Eval { kind, .. } if workers.is_worker() && *kind == EntryKind::Auto => {
+                argv.push(worker::EVAL_NAME.to_string());
+                None
+            }
             Entry::Eval { .. } => None,
         };
         if let Some(p) = entry_path {
+            // (a worker: the path that its parent gave, with no search for the file)
+            let p = workers.file().map_or(p, Path::to_path_buf);
             let abs = std::path::absolute(&p).unwrap_or(p);
             argv.push(abs.display().to_string());
         }
         argv.extend(opts.argv.iter().cloned());
+        let files = crate::node::Files::new(workers.files());
+        let stdio = crate::node::stdio::State::new(workers.outs());
         let shared = Rc::new(Shared {
             lp: crate::loop_::Loop::new(clock, Box::new(ParkReactor::new())),
-            loader: Rc::new(RefCell::new(Loader::new(base.clone()))),
+            loader: Rc::new(RefCell::new(Loader::new(base.clone(), opts.addons))),
             out: Out::from(opts.stdio),
             proc: ProcInfo {
                 argv,
                 exec_path,
-                cwd: base.clone(),
-                start: Instant::now(),
+                cwd: workers.cwd(&base),
+                title: Default::default(),
+                start: workers.start(),
             },
             exit: ExitState::default(),
             terminate: isolate.terminate_handle(),
             ticks_maybe: Cell::new(false),
+            tick_threw: Cell::new(false),
+            threads: worker_threads::State::new(workers.names()),
+            workers,
+            module_class: Cell::new(false),
+            module_hooks: Cell::new(false),
+            refused: RefCell::default(),
+            late_main: RefCell::default(),
+            uncaught_place: std::cell::RefCell::default(),
+            uncaught_lines: std::cell::RefCell::default(),
             vm: RefCell::default(),
             console: Default::default(),
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
+            timers: crate::node::timers::State::default(),
+            files,
+            dirs: crate::node::Dirs::default(),
+            stdio,
+            children: crate::node::Children::default(),
+            signals: Default::default(),
             units: load::Units::new(opts.load_stats),
+            addons: crate::node::addon::State::new(opts.addons, opts.addon_errors),
+            inspect: Default::default(),
         });
         state::install(Rc::clone(&shared))?;
+        if let Some(o) = &opts.inspect {
+            crate::inspect::start(o, &mut isolate, &shared);
+        }
         trace.mark("bootstrap");
         Ok(Runtime {
             isolate,
@@ -196,6 +269,8 @@ impl Runtime {
             main: None,
             serve_main: port.is_some(),
             status: None,
+            at_end: false,
+            addons_ended: false,
             trace,
         })
     }
@@ -210,14 +285,72 @@ impl Runtime {
         let status = match entry {
             Ok(()) => self.run_rest(),
             Err(RtError::Js(s)) => s,
+            // (a worker with no entry file: node's error comes from its CommonJS loader)
+            Err(e) if self.shared.workers.is_worker() => {
+                match self.shared.proc.argv.get(1) {
+                    Some(file) if matches!(e, RtError::Io(_)) && !Path::new(file).is_file() => {
+                        worker::no_file(&mut self.isolate, file);
+                    }
+                    _ => {
+                        let text = e.to_string();
+                        worker::no_entry(&mut self.isolate, ErrorKind::Error, &text, None);
+                    }
+                }
+                EXIT_JS_ERROR
+            }
             Err(e) => {
                 self.shared.out.error_line(&format!("ep9rt: {e}"));
                 e.exit_status()
             }
         };
         self.shared.units.print_stats(&self.shared.out);
-        self.shared.out.flush();
+        let exited = self.shared.exit.stop.get().is_some() && !self.shared.workers.is_worker();
+        if exited || self.shared.workers.ends_itself() {
+            // Jobs still run in a worker behind the error that ends it, and behind its 'exit' event: what they
+            // wrote can wait in a stream, and their calls of `node:fs` for a turn. And a `process.exit()` at the
+            // end of the stack had no room for this.
+            VmHost::new(&mut self.isolate, Rc::clone(&self.shared)).hand_over();
+        }
+        // No thread of the program lives longer than its main thread, also one with `unref()`. What the
+        // workers wrote waits in the list of the program by then.
+        let all = worker::stop_all(&self.shared) || self.shared.workers.is_worker();
+        self.end_addons();
+        // (the output of the program goes out before the end of the debugger)
+        if all {
+            crate::node::stdio::finish(&self.shared);
+        } else {
+            crate::node::stdio::finish_beside(&self.shared);
+        }
+        // The end of the code cache, which is one for the process: not at the end of a worker. It comes behind the
+        // workers, which can still fill it, and behind the output: nobody who reads that waits for the cache.
+        if !self.shared.workers.is_worker() {
+            load::finish_code_cache();
+            self.shared.units.print_stats(&self.shared.out);
+        }
+        if let Some(inspector) = self.shared.inspect.get() {
+            inspector.end(&self.shared);
+        }
+        if !all {
+            // A worker hangs in a call of the system: a common exit could wait for it, or run handlers
+            // beside it.
+            ep9_os::exit_now(i32::from(status));
+        }
         status
+    }
+
+    /// The cleanup hooks and the finalizers of the addons. In the main thread not after `process.exit()` or an
+    /// uncaught error (`status.is_some() && !at_end`), as in node: they end the process at once, behind the async work.
+    /// Shared by `run_main` and `Drop` so stepped embedders follow the same rule.
+    fn end_addons(&mut self) {
+        if self.addons_ended {
+            return;
+        }
+        self.addons_ended = true;
+        if self.shared.workers.is_worker() || self.at_end || self.status.is_none() {
+            crate::node::addon::end(&mut self.isolate, &self.shared.addons);
+        } else {
+            crate::node::addon::finish_works();
+        }
     }
 
     /// After turn 0: the loop and the `beforeExit` event until nothing keeps the loop alive,
@@ -260,6 +393,7 @@ impl Runtime {
                 }
                 Err(e) => {
                     self.shared.out.error_line(&crate::turn::uncaught_text(&e));
+                    self.status = Some(EXIT_JS_ERROR);
                     return EXIT_JS_ERROR;
                 }
             }
@@ -268,8 +402,11 @@ impl Runtime {
         let t = VmHost::new(&mut self.isolate, Rc::clone(&self.shared))
             .last_turn(|cx, k| process::exit_event(cx, k, code));
         let status = match t {
+            // (node: an error of an 'exit' listener does not change the code of a worker)
+            crate::loop_::Turn::Exit(_) if self.shared.workers.is_worker() => EXIT_OK,
             crate::loop_::Turn::Exit(s) => s,
             crate::loop_::Turn::Continue => {
+                self.at_end = true;
                 ExitState::status(self.shared.exit.exit_code.get().unwrap_or(EXIT_OK.into()))
             }
         };
@@ -293,7 +430,11 @@ impl Runtime {
         }
         let job = self.entry_job(entry, read)?;
         self.trace.mark("compile");
-        let r = VmHost::new(&mut self.isolate, Rc::clone(&self.shared)).run_entry(job);
+        let mut host = VmHost::new(&mut self.isolate, Rc::clone(&self.shared));
+        let r = match crate::inspect::before_entry(&mut host, &job) {
+            crate::loop_::Turn::Continue => host.run_entry(job),
+            end => end,
+        };
         self.trace.mark("run");
         match r {
             crate::loop_::Turn::Continue => Ok(()),
@@ -316,9 +457,23 @@ impl Runtime {
     /// Reports a compile error of the entry `file` and ends the run (status 1, or 70 for an
     /// internal error). `cjs`: the source is in the CommonJS wrapper (line 1 columns move).
     fn entry_compile_error(&mut self, file: &str, e: &CodegenError, cjs: bool) -> RtError {
-        self.shared
-            .out
-            .error_line(&compile_error_text(file, e, cjs));
+        if self.shared.workers.is_worker() {
+            let file = match file {
+                EVAL_NAME => worker::EVAL_NAME,
+                file => file,
+            };
+            let (at, kind, message) = compile_error_parts(file, e, cjs);
+            worker::no_entry(
+                &mut self.isolate,
+                kind,
+                &message,
+                Some(at.trim_end_matches(": ")),
+            );
+        } else {
+            self.shared
+                .out
+                .error_line(&compile_error_text(file, e, cjs));
+        }
         let status = if matches!(e, CodegenError::Internal(_)) {
             EXIT_INTERNAL
         } else {
@@ -352,14 +507,27 @@ impl Runtime {
             }
             Entry::File(p) => {
                 let path = self.entry_path(&p);
-                let (file, source) = read_entry(&path)?;
                 let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
                 let format = self.shared.loader.borrow_mut().entry_format(&abs);
+                // Decide from the resolved format so symlinks (.node <-> .cjs) follow their target;
+                // on a resolution error for non-.node paths, let read_entry report I/O errors as before.
+                let (file, source) = match &format {
+                    Ok(Format::Addon) => (path.display().to_string(), String::new()),
+                    Err(_) if path.extension() == Some(std::ffi::OsStr::new("node")) => {
+                        (path.display().to_string(), String::new())
+                    }
+                    _ => read_entry(&path)?,
+                };
                 let goal = match format {
                     Ok(Format::Esm) => Goal::Module,
                     // node's syntax detection (rule R4, stage 3): decided at the compile below.
                     Ok(Format::Detect) => Goal::Detect,
                     Ok(f) => Goal::Cjs(f),
+                    Err(e) if self.shared.workers.is_worker() => {
+                        worker::no_entry(&mut self.isolate, ErrorKind::Error, &e.text(), None);
+                        self.status = Some(EXIT_JS_ERROR);
+                        return Err(RtError::Js(EXIT_JS_ERROR));
+                    }
                     Err(e) => {
                         self.shared
                             .out
@@ -394,6 +562,10 @@ impl Runtime {
         let name = real
             .as_ref()
             .map_or_else(|| file.clone(), |c| c.display().to_string());
+        // The name for the code cache: none for the text of stdin (`/dev/stdin`), whose real path can be
+        // that of a file.
+        let device = path.as_ref().is_some_and(|p| load::is_device(p));
+        let cache_name = if device { String::new() } else { name.clone() };
         // The bytecode unit of an ES module file (`load.rs`); `-e` code has no path.
         let mut asked: Option<Asked> = None;
         if let Some(p) = &real {
@@ -411,20 +583,50 @@ impl Runtime {
         } else {
             Compile::Text
         };
+        // The unit of a module that the code cache knew before the format was clear.
+        let mut known: Option<Box<ep9_bytecode::VerifiedUnit>> = None;
+        // TypeScript (`module/typescript.rs`): a CommonJS entry ends here, a module goes on.
+        let goal = if matches!(goal, Goal::Detect | Goal::Cjs(_)) && typescript::is(&name) {
+            if let Some(a) = asked.take() {
+                a.refuse();
+            }
+            let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
+            match typescript::commonjs_entry(&cache_name, &source, flags, goal == Goal::Detect) {
+                Ok(Found::CommonJs(unit)) => {
+                    return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(*unit)));
+                }
+                Ok(Found::Module(unit)) => {
+                    known = unit;
+                    Goal::Module
+                }
+                Err(e) => return Err(self.entry_compile_error(&name, &e, true)),
+            }
+        } else {
+            goal
+        };
         // node's syntax detection: a `.js` entry with no type, or `-e` code, that does not
         // compile as CommonJS (a script) and compiles as a module is an ES module. A unit that fits
         // and has an import or export entry needs no check.
         let goal = match goal {
             Goal::Detect if asked.as_ref().is_some_and(Asked::proves_module) => Goal::Module,
-            Goal::Detect => match cjs::compile(&source) {
+            Goal::Detect => match cjs::compile_or_module(&cache_name, &source, None) {
                 Ok(unit) => {
                     if let Some(a) = asked {
                         a.refuse();
                     }
                     return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
                 }
-                Err(e) if is_syntax(&e) && detect::module_ok(&source, what) => Goal::Module,
-                Err(e) => {
+                Err(NotCommonJs::Module(unit)) => {
+                    known = Some(unit);
+                    Goal::Module
+                }
+                Err(NotCommonJs::Error(e))
+                    if is_syntax(&e)
+                        && (detect::module_ok(&source, what) || detect::is_module_syntax(&e)) =>
+                {
+                    Goal::Module
+                }
+                Err(NotCommonJs::Error(e)) => {
                     // No code runs, but the unit of the file was asked for: its line, its warning.
                     if let Some(a) = asked {
                         a.take();
@@ -444,7 +646,13 @@ impl Runtime {
                             cwd: self.base.clone(),
                         });
                     }
-                    Err(e) if is_syntax(&e) && detect::esm_syntax(&source, what) => Goal::Module,
+                    Err(e)
+                        if is_syntax(&e)
+                            && (detect::esm_syntax(&source, what)
+                                || detect::is_module_syntax(&e)) =>
+                    {
+                        Goal::Module
+                    }
                     Err(e) => return Err(self.entry_compile_error(&file, &e, false)),
                 }
             }
@@ -459,18 +667,27 @@ impl Runtime {
         match goal {
             // Eval and Detect became another goal above.
             Goal::Script | Goal::Eval | Goal::Detect => {
-                load::count(what);
-                let opts = SourceOpts::script(Strictness::Sloppy);
-                let unit = ep9_frontend::compile(&source, opts, CompileOptions::default())
-                    .map_err(|e| self.entry_compile_error(&file, &e, false))?;
+                let compile = || ep9_frontend::compile_file(&source, FileKind::Script);
+                let unit = if path.is_some() {
+                    let code = FileCode {
+                        form: Form::Script { strict: false },
+                        types: None,
+                        text: &source,
+                    };
+                    load::file_code(&cache_name, code, compile)
+                } else {
+                    load::count(what);
+                    compile()
+                };
+                let unit = unit.map_err(|e| self.entry_compile_error(&file, &e, false))?;
                 Ok(EntryJob::Script { unit, file })
             }
             Goal::Cjs(format) => {
-                let unit = if format == Format::Json {
+                let unit = if matches!(format, Format::Json | Format::Addon) {
                     None
                 } else {
                     Some(
-                        cjs::compile(&source)
+                        cjs::compile(&cache_name, &source, None)
                             .map_err(|e| self.entry_compile_error(&name, &e, true))?,
                     )
                 };
@@ -479,22 +696,41 @@ impl Runtime {
             Goal::Module => {
                 let unit = match asked.and_then(Asked::take) {
                     Some(unit) => unit,
+                    None if let Some(unit) = known => *unit,
+                    None if path.is_some() => {
+                        let types = typescript::is(&name)
+                            .then(|| self.shared.loader.borrow_mut().typescript.for_entry(&name));
+                        compile_file(&cache_name, &source, types)
+                            .map_err(|e| self.entry_compile_error(&file, &e, false))?
+                    }
                     None => {
                         load::count(what);
-                        let opts = CompileOptions::default();
-                        ep9_frontend::compile(&source, SourceOpts::module(), opts)
+                        ep9_frontend::compile_file(&source, FileKind::Module)
                             .map_err(|e| self.entry_compile_error(&file, &e, false))?
                     }
                 };
-                let boot = load::host_code(BOOT_SOURCE, |text| {
-                    ep9_frontend::compile_script_with_completion(text, Strictness::Strict)
+                let boot = load::host_code(BOOT_SOURCE, load::HostKind::TsScript, |text| {
+                    ep9_frontend::compile_typescript_script_with_completion(
+                        text,
+                        Strictness::Strict,
+                        ep9_bytecode::TsFlags::DEFAULT,
+                    )
                 })
                 .map_err(|e| {
                     RtError::Isolate(format!("the boot script does not compile: {e:?}"))
                 })?;
-                let wrap = load::host_code(wrap_source(self.serve_main), |text| {
-                    ep9_frontend::compile(text, SourceOpts::module(), CompileOptions::default())
-                })
+                let wrap = load::host_code(
+                    wrap_source(self.serve_main),
+                    load::HostKind::TsModule,
+                    |text| {
+                        ep9_frontend::compile_typescript(
+                            text,
+                            ep9_frontend::Goal::Module,
+                            ep9_bytecode::TsFlags::DEFAULT,
+                            CompileOptions::default(),
+                        )
+                    },
+                )
                 .map_err(|e| {
                     RtError::Isolate(format!("the entry wrapper does not compile: {e:?}"))
                 })?;
@@ -569,15 +805,28 @@ impl Runtime {
         &mut self.isolate
     }
 
-    /// The state that the host functions share (tests of the crate read the loader).
-    #[cfg(test)]
+    /// The state that the host functions share.
     pub(crate) fn shared(&self) -> &Rc<Shared> {
         &self.shared
     }
 }
 
+impl Runtime {
+    /// Closes every listener and connection, as the drop does: for an end of the run with no drop.
+    pub(crate) fn close_sockets(&self) {
+        self.shared.lp.close_sockets();
+    }
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // (the host has its handlers of signals again)
+        self.shared.signals.end();
+        worker::stop_all(&self.shared);
+        if !std::thread::panicking() {
+            self.end_addons();
+        }
+        crate::node::addon::gone();
         state::uninstall();
     }
 }
@@ -606,6 +855,10 @@ fn is_syntax(e: &CodegenError) -> bool {
 pub(crate) fn read_entry(path: &Path) -> Result<String, RtError> {
     let bytes = std::fs::read(path)
         .map_err(|e| RtError::Io(format!("cannot read {}: {e}", path.display())))?;
+    if bytes.len() > buffer::MAX_STRING {
+        let text = buffer::too_long_text();
+        return Err(RtError::Io(format!("{}: {text}", path.display())));
+    }
     String::from_utf8(bytes)
         .map_err(|_| RtError::Io(format!("{}: the file is not valid UTF-8", path.display())))
 }
@@ -628,22 +881,32 @@ fn at(file: &str, p: Option<Position>, cjs: bool) -> String {
 
 /// The text of a compile error of the entry (the form of the ep9 CLI, `run.rs`).
 fn compile_error_text(file: &str, e: &CodegenError, cjs: bool) -> String {
+    let (at, kind, message) = compile_error_parts(file, e, cjs);
+    match (e, kind) {
+        (CodegenError::Internal(_), _) => format!("{at}internal BytecodeGen error: {message}"),
+        (_, ErrorKind::RangeError) => format!("{at}RangeError: {message}"),
+        _ => format!("{at}SyntaxError: {message}"),
+    }
+}
+
+/// The place (`file:line:col: `), the kind and the message of a compile error of the entry.
+fn compile_error_parts(file: &str, e: &CodegenError, cjs: bool) -> (String, ErrorKind, String) {
     let at = |p| at(file, p, cjs);
     match e {
         CodegenError::Compile(CompileError::Syntax(errors)) => {
             let first = errors.first();
-            format!("{}SyntaxError: {}", at(first.position), first.message)
+            let message = first.message.to_string();
+            (at(first.position), ErrorKind::SyntaxError, message)
         }
         CodegenError::Compile(CompileError::Range(r)) => {
-            format!("{}RangeError: {}", at(r.position), r.message)
+            (at(r.position), ErrorKind::RangeError, r.message.to_string())
         }
-        CodegenError::Unsupported(u) => format!(
-            "{}SyntaxError: ep9 BytecodeGen v0 does not support {} yet",
-            at(Some(u.position)),
-            u.feature
-        ),
-        CodegenError::Limit(m) => format!("{}RangeError: {m}", at(None)),
-        CodegenError::Internal(m) => format!("{}internal BytecodeGen error: {m}", at(None)),
+        CodegenError::Unsupported(u) => {
+            let message = format!("ep9 BytecodeGen v0 does not support {} yet", u.feature);
+            (at(Some(u.position)), ErrorKind::SyntaxError, message)
+        }
+        CodegenError::Limit(m) => (at(None), ErrorKind::RangeError, m.to_string()),
+        CodegenError::Internal(m) => (at(None), ErrorKind::Error, m.to_string()),
     }
 }
 
@@ -953,6 +1216,218 @@ mod tests {
         let mut lines: Vec<&str> = out.lines().collect();
         lines.sort_unstable();
         assert_eq!((status, lines, started), (0, vec!["i", "p", "t"], false));
+    }
+
+    /// Runs `code` to its end with the test clock; gives its output and the isolate's GC counts.
+    fn gcs_of(code: String) -> (String, ep9_heap::GcStats) {
+        on_thread(move || {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut o = opts(&code, &buf);
+            o.clock = ClockKind::Test;
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let _g = guard(&mut rt);
+            assert_eq!(rt.run_main(), 0);
+            (text(&buf), rt.isolate().gc_stats())
+        })
+    }
+
+    /// TURN-GC: 400 turns of about 100 KB. The budget GCs run between two of them (a quiet GC), and so do
+    /// the GCs of a loop of immediates. A GC that an allocation asked for runs at the next poll, and that
+    /// can come before the end of the turn: it depends on the bytes of a turn. So this takes 6 sizes and
+    /// allows 1 of 8 GCs (measured with 48 sizes: 1 of 230).
+    #[test]
+    fn the_budget_gcs_of_a_loop_run_between_its_turns() {
+        for (head, tail) in [
+            (
+                "let n = 0; const t = setInterval(() => {",
+                "if (++n === 400) { clearInterval(t); print(n); } }, 5);",
+            ),
+            (
+                "let n = 0; const f = () => {",
+                "if (++n < 400) setImmediate(f); else print(n); }; f();",
+            ),
+        ] {
+            let (mut all, mut quiet) = (0, 0);
+            for size in (1600..1900).step_by(50) {
+                let work = format!("for (let i = 0; i < 60; i++) 'x'.repeat({size} + i);");
+                let (out, s) = gcs_of(format!("{head} {work} {tail}"));
+                assert_eq!(out, "400\n");
+                assert!(s.collections >= 3, "{s:?}");
+                all += s.collections;
+                quiet += s.quiet_collections;
+            }
+            assert!(
+                (all - quiet) * 8 <= all,
+                "{quiet} of {all} between two turns"
+            );
+        }
+    }
+
+    /// `Isolate::idle_trim_due` also speaks for the free blocks of the process (`ep9_mem`), and the other tests of
+    /// this binary fill them at the same time. A build with debug assertions keeps none, so only there it is the
+    /// answer of the heap alone.
+    const HEAP_ALONE: bool = cfg!(debug_assertions);
+
+    /// IDLE-TRIM: a turn that made a large heap, then a wait of 10 s: one full GC if the heap says that
+    /// it is worth it, and none before a second is over. (What the GC gives back: `ep9_heap`,
+    /// tests/sparse.rs.)
+    #[test]
+    fn a_long_wait_trims_the_heap() {
+        let trimmed = |n: u32| {
+            on_thread(move || {
+                let code = format!(
+                    "let k = []; for (let r = 0; r < 9; r++) {{ k = []; for (let i = 0; i < {n}; i++) \
+                     k.push('x'.repeat(1600 + (i & 7))); }} k = null; setTimeout(() => {{}}, 900); \
+                     setTimeout(() => print('end'), 11000);"
+                );
+                let buf = Arc::new(Mutex::new(Vec::new()));
+                let mut o = opts(&code, &buf);
+                o.clock = ClockKind::Test;
+                let mut rt = Runtime::new(o).expect("a runtime");
+                let _g = guard(&mut rt);
+                rt.run_entry().expect("the entry");
+                assert_eq!(rt.run_loop(RunMode::Once), LoopState::Alive);
+                let due = rt.isolate().idle_trim_due();
+                let before = rt.isolate().gc_stats().collections;
+                assert_eq!(rt.run_loop(RunMode::Default), LoopState::Done);
+                assert_eq!(text(&buf), "end\n");
+                let s = rt.isolate().gc_stats();
+                let trims = s.collections - before;
+                assert!(trims <= u64::from(due), "{n}: {s:?}");
+                if HEAP_ALONE {
+                    assert_eq!(trims, u64::from(due), "{n}: {s:?}");
+                    assert!(
+                        !rt.isolate().idle_trim_due(),
+                        "nothing is left to give back"
+                    );
+                }
+                trims == 1
+            })
+        };
+        let trims = [2_000, 3_000, 4_000, 5_000].map(trimmed);
+        assert!(trims.contains(&true), "{trims:?}");
+    }
+
+    /// IDLE-TRIM with 36 MB alive, too much for a full GC in a wait: the pages that dead arrays left
+    /// go to the OS, with no GC. (How many there are depends on when the last GC of the turn ran.)
+    #[test]
+    fn a_long_wait_gives_the_pages_of_large_cells_back() {
+        let trimmed = |n: u32| {
+            on_thread(move || {
+                let code = format!(
+                    "const live = []; for (let i = 0; i < 900; i++) live.push(new Uint8Array(4e4 + i)); \
+                     for (let i = 0; i < {n}; i++) new Uint8Array(6e4 + i); setTimeout(() => {{}}, 900); \
+                     setTimeout(() => print(live.length), 11000);"
+                );
+                let buf = Arc::new(Mutex::new(Vec::new()));
+                let mut o = opts(&code, &buf);
+                o.clock = ClockKind::Test;
+                let mut rt = Runtime::new(o).expect("a runtime");
+                let _g = guard(&mut rt);
+                rt.run_entry().expect("the entry");
+                assert_eq!(rt.run_loop(RunMode::Once), LoopState::Alive);
+                let due = rt.isolate().idle_trim_due();
+                let before = rt.isolate().gc_stats();
+                assert_eq!(rt.run_loop(RunMode::Default), LoopState::Done);
+                assert_eq!(text(&buf), "900\n");
+                let after = rt.isolate().gc_stats();
+                assert_eq!(after.collections, before.collections, "{n}");
+                let gone = before.committed_bytes.saturating_sub(after.committed_bytes);
+                let trimmed = gone > 8 << 20;
+                assert!(due || !trimmed, "{n}: {gone}");
+                assert!(!HEAP_ALONE || due == trimmed, "{n}: {gone}");
+                trimmed
+            })
+        };
+        let trims = [500, 700, 3_000].map(trimmed);
+        assert!(trims.contains(&true), "{trims:?}");
+    }
+
+    /// PAGE-BUDGET, IDLE-TRIM: a heap with > 40 MiB of live small cells gets a 144 MiB GC budget, so
+    /// an automatic GC frees > 72 MiB of small pages into the concurrent (or lazy) sweep right before
+    /// the event loop parks. Even with `ClockKind::Test` (which checks `idle_trim_due` immediately,
+    /// before the sweeper finishes), the loop schedules the idle trim, finishes/files the sweep at the
+    /// deadline, releases the cached pages above 64 MiB with no GC, and does not stay due afterward.
+    #[test]
+    fn a_long_wait_gives_the_free_pages_of_a_large_budget_back() {
+        use core::cell::Cell;
+        use ep9_vm::{Args, Cx, JsResult, Local};
+
+        std::thread_local! {
+            static STOP_CHURN: Cell<bool> = const { Cell::new(false) };
+        }
+        fn stop_churn<'s>(
+            _cx: &mut Cx<'s>,
+            _this: Local<'s>,
+            _args: Args<'s>,
+            _nt: Local<'s>,
+        ) -> JsResult<Local<'s>> {
+            Ok(Local::boolean(STOP_CHURN.get()))
+        }
+
+        on_thread(move || {
+            STOP_CHURN.set(false);
+            // 12,000 live arrays of 500 elements (~48 MiB of old small-page cells -> 144 MiB S1 budget,
+            // above the 32 MiB idle-GC ceiling so no idle GC runs). Each `step` allocates ~16 MiB of
+            // dead small-page arrays until a full-budget GC fires, then arms an 11 s timer with no
+            // further allocations so the loop parks immediately with > 100 MiB in the sweep/cache.
+            let code = "\
+                const live = [];\
+                for (let i = 0; i < 12000; i++) live.push(new Array(500).fill(i));\
+                let x = 0;\
+                function step() {\
+                  if (__stopChurn()) { setTimeout(() => print(live.length, x > 0), 11000); return; }\
+                  for (let i = 0; i < 4000; i++) x += new Array(500).fill(i)[0];\
+                  setImmediate(step);\
+                }\
+                setImmediate(step);";
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut o = opts(code, &buf);
+            o.clock = ClockKind::Test;
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let _g = guard(&mut rt);
+            rt.isolate()
+                .register_host_function("__stopChurn", 0, stop_churn);
+            rt.run_entry().expect("the entry");
+            let mut prev_gcs = rt.isolate().gc_stats().collections;
+            let mut peak_before_gc = 0usize;
+            for _ in 0..40 {
+                assert_eq!(rt.run_loop(RunMode::Once), LoopState::Alive);
+                let st = rt.isolate().gc_stats();
+                if st.collections > prev_gcs {
+                    prev_gcs = st.collections;
+                    if peak_before_gc >= 140 << 20 {
+                        STOP_CHURN.set(true);
+                        break;
+                    }
+                    peak_before_gc = 0;
+                } else {
+                    peak_before_gc = peak_before_gc.max(st.committed_bytes);
+                }
+            }
+            assert!(
+                STOP_CHURN.get(),
+                "expected a large-budget GC (peak_before_gc={peak_before_gc})"
+            );
+            // One last `Once` runs `step` with `__stopChurn() == true` and arms the 11 s timer.
+            assert_eq!(rt.run_loop(RunMode::Once), LoopState::Alive);
+            let before = rt.isolate().gc_stats();
+            assert_eq!(rt.run_loop(RunMode::Default), LoopState::Done);
+            assert_eq!(text(&buf), "12000 true\n");
+            let after = rt.isolate().gc_stats();
+            assert_eq!(after.collections, before.collections, "no GC in idle trim");
+            let gone = before.committed_bytes.saturating_sub(after.committed_bytes);
+            assert!(
+                gone > 32 << 20,
+                "expected idle trim to release > 32 MiB of swept small pages, released {gone} ({before:?} -> {after:?})"
+            );
+            if HEAP_ALONE {
+                assert!(
+                    !rt.isolate().idle_trim_due(),
+                    "nothing is left to give back"
+                );
+            }
+        });
     }
 
     /// Idle POLL waits release any kept lazy-eval parse state immediately via `VmHost::on_idle`

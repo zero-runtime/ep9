@@ -612,7 +612,7 @@ impl<'a, 's> FnGen<'a, 's> {
             Expression::TSSatisfiesExpression(t) => self.expr(&t.expression),
             Expression::TSTypeAssertion(t) => self.expr(&t.expression),
             Expression::TSNonNullExpression(t) => self.expr(&t.expression),
-            Expression::TSInstantiationExpression(t) => self.expr(&t.expression),
+            Expression::TSInstantiationExpression(t) => self.marker(t),
             Expression::V8IntrinsicExpression(v) => self.unsupported("V8 intrinsics", v.span),
             Expression::StaticMemberExpression(m) => self.static_member(m),
             Expression::ComputedMemberExpression(m) => self.computed_member(m),
@@ -698,17 +698,13 @@ impl<'a, 's> FnGen<'a, 's> {
     }
 
     fn tagged_template(&mut self, t: &'a TaggedTemplateExpression<'a>) -> Gen {
-        let parts = t
-            .quasi
-            .quasis
-            .iter()
-            .map(|q| {
-                (
-                    UnitString::new(&literal::template_raw(q.value.raw.as_str())),
-                    literal::template_cooked(&q.value),
-                )
-            })
-            .collect();
+        let mut parts = Vec::with_capacity_in(t.quasi.quasis.len(), self.cx.arena);
+        for q in &t.quasi.quasis {
+            parts.push((
+                UnitString::new(&literal::template_raw(q.value.raw.as_str())),
+                literal::template_cooked(&q.value),
+            ));
+        }
         let m = self.mark();
         let callee = self.temp();
         let n = 1 + t.quasi.expressions.len() as u32;
@@ -762,7 +758,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 )
             }
             Expression::ArrayExpression(a) if depth < 4 => {
-                let mut elems = Vec::with_capacity(a.elements.len());
+                let mut elems = Vec::with_capacity_in(a.elements.len(), self.cx.arena);
                 for el in &a.elements {
                     let v = match el {
                         ArrayExpressionElement::Elision(_) => {
@@ -773,10 +769,10 @@ impl<'a, 's> FnGen<'a, 's> {
                     };
                     elems.push(Some(v));
                 }
-                Some(self.b.array_boilerplate(elems))
+                Some(self.b.array_boilerplate(&elems))
             }
             Expression::ObjectExpression(o) if depth < 4 => {
-                let mut props = Vec::with_capacity(o.properties.len());
+                let mut props = Vec::with_capacity_in(o.properties.len(), self.cx.arena);
                 let mut seen = SeenKeys::new(o.properties.len());
                 for p in &o.properties {
                     // A method, getter, setter or spread gives no boilerplate.
@@ -797,7 +793,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     let k = self.b.id_constant(key);
                     props.push((k, Some(v)));
                 }
-                Some(self.b.object_boilerplate(props))
+                Some(self.b.object_boilerplate(&props))
             }
             _ => None,
         }
@@ -820,10 +816,10 @@ impl<'a, 's> FnGen<'a, 's> {
             .iter()
             .position(|e| matches!(e, ArrayExpressionElement::SpreadElement(_)))
             .unwrap_or(elems.len());
-        let mut consts = Vec::with_capacity(first_spread);
-        let mut computed = Vec::new();
+        let mut consts = Vec::with_capacity_in(first_spread, self.cx.arena);
+        let mut has_computed = false;
         let mut nested = false;
-        for (i, el) in elems[..first_spread].iter().enumerate() {
+        for el in &elems[..first_spread] {
             match el {
                 ArrayExpressionElement::Elision(_) => {
                     consts.push(Some(self.b.oddball_constant(Oddball::Hole)));
@@ -836,18 +832,17 @@ impl<'a, 's> FnGen<'a, 's> {
                             e,
                             Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
                         );
-                    if v.is_none() {
-                        computed.push(i);
-                    }
+                    has_computed |= v.is_none();
                     consts.push(v);
                 }
             }
         }
-        let k = self.b.array_boilerplate(consts);
+        let k = self.b.array_boilerplate(&consts);
+        drop(consts);
         let s = self.slot(FeedbackSlotKind::Literal);
         self.expr_pos(a.span.start);
         self.b.create_array_literal(k, s, u8::from(!nested));
-        if computed.is_empty() && first_spread == elems.len() {
+        if !has_computed && first_spread == elems.len() {
             return Ok(());
         }
         let m = self.mark();
@@ -855,11 +850,15 @@ impl<'a, 's> FnGen<'a, 's> {
         let idx = self.temp();
         self.b.star(arr);
         let store = self.slot(FeedbackSlotKind::StoreInArrayLiteral);
-        for i in computed {
-            self.smi(i as i32);
-            self.b.star(idx);
-            self.expr(elems[i].to_expression())?;
-            self.b.sta_in_array_literal(arr, idx, store);
+        if has_computed {
+            for i in 0..first_spread {
+                if self.b.computed_element(k, i) {
+                    self.smi(i as i32);
+                    self.b.star(idx);
+                    self.expr(elems[i].to_expression())?;
+                    self.b.sta_in_array_literal(arr, idx, store);
+                }
+            }
         }
         if first_spread < elems.len() {
             self.smi(first_spread as i32);
@@ -926,7 +925,7 @@ impl<'a, 's> FnGen<'a, 's> {
         }
         // The boilerplate: a prefix of plain properties and methods with distinct static keys
         // (a method is a deferred entry: its closure is made after the literal).
-        let mut entries: Vec<(ConstIndex, Option<ConstIndex>)> = Vec::with_capacity(props.len());
+        let mut entries = Vec::with_capacity_in(props.len(), self.cx.arena);
         let mut deferred = 0;
         let mut seen = SeenKeys::new(props.len());
         let mut nested = false;
@@ -962,8 +961,10 @@ impl<'a, 's> FnGen<'a, 's> {
             entries.push((self.b.id_constant(key), v));
             i += 1;
         }
+        drop(seen);
         if !entries.is_empty() && deferred == 0 && i == props.len() {
-            let k = self.b.object_boilerplate(entries);
+            let k = self.b.object_boilerplate(&entries);
+            drop(entries);
             let s = self.slot(FeedbackSlotKind::Literal);
             self.expr_pos(o.span.start);
             self.b.create_object_literal(k, s, u8::from(!nested));
@@ -975,6 +976,7 @@ impl<'a, 's> FnGen<'a, 's> {
         let plain = entries.len();
         let mut boilerplate = None;
         if entries.is_empty() {
+            drop(entries);
             if let ObjectPropertyKind::SpreadProperty(sp) = &props[0] {
                 let src = self.expr_to_temp(&sp.argument)?;
                 let s = self.slot(FeedbackSlotKind::CloneObject);
@@ -985,7 +987,8 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.b.create_empty_object_literal().star(obj);
             }
         } else {
-            let k = self.b.object_boilerplate(entries);
+            let k = self.b.object_boilerplate(&entries);
+            drop(entries);
             let s = self.slot(FeedbackSlotKind::Literal);
             self.b
                 .create_object_literal(k, s, u8::from(!nested))
@@ -1327,6 +1330,17 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
+    /// `obj[args[2]] = args[3]` in strict code of a sloppy function: `StoreToSuper` with the hole as
+    /// its home object.
+    fn store_strict(&mut self, obj: Register, args: RegisterList, at: u32) {
+        self.b
+            .mov(obj, args.get(0))
+            .lda_the_hole()
+            .star(args.get(1));
+        self.expr_pos(at);
+        self.runtime(RuntimeId::StoreToSuper, args);
+    }
+
     /// PutValue of the accumulator into the member reference. Keeps the value in the
     /// accumulator when `keep`.
     pub(crate) fn store_member(&mut self, r: MemberRef, at: u32, keep: bool) {
@@ -1337,6 +1351,21 @@ impl<'a, 's> FnGen<'a, 's> {
             t
         });
         match r {
+            // Strict code in a sloppy function (a class heritage or computed key): the store
+            // opcodes take the strictness of the function.
+            MemberRef::Named { obj, name } if self.strict() && !self.info.strict => {
+                let args = self.temps(4);
+                self.b
+                    .star(args.get(3))
+                    .lda_constant(name)
+                    .star(args.get(2));
+                self.store_strict(obj, args, at);
+            }
+            MemberRef::Keyed { obj, key } if self.strict() && !self.info.strict => {
+                let args = self.temps(4);
+                self.b.star(args.get(3)).mov(key, args.get(2));
+                self.store_strict(obj, args, at);
+            }
             MemberRef::Named { obj, name } => {
                 let s = self.slot(FeedbackSlotKind::StoreNamed);
                 self.expr_pos(at);
@@ -2784,7 +2813,12 @@ impl<'a, 's> FnGen<'a, 's> {
 
     /// `acc = current value of a prepared target`. `key` is the key expression of a computed
     /// member target `o[k]` ([`key_once::computed_key`]).
-    fn get_prepared(&mut self, p: &Prepared<'a, 's>, at: u32, key: Option<&'a Expression<'a>>) {
+    fn get_prepared(
+        &mut self,
+        p: &Prepared<'a, 's>,
+        at: u32,
+        key: Option<&'a Expression<'a>>,
+    ) -> Gen {
         match p {
             Prepared::Binding(r) => self.load_ref(r, false),
             Prepared::Dynamic { r, regs } | Prepared::GlobalResolved { r, regs } => {
@@ -2798,7 +2832,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     (MemberRef::SuperKeyed { home, key, pin, .. }, _) => {
                         self.super_key_once(home, key, pin)
                     }
-                    (MemberRef::Keyed { obj, key }, Some(e)) => self.key_once(obj, key, e),
+                    (MemberRef::Keyed { obj, key }, Some(e)) => self.key_once(obj, key, e)?,
                     _ => {}
                 }
                 // Each caller reads a target right after `resolve_dynamic`, so only the key's
@@ -2827,6 +2861,7 @@ impl<'a, 's> FnGen<'a, 's> {
             }
             Prepared::Pattern(_) => unreachable!("compound assignment to a pattern"),
         }
+        Ok(())
     }
 
     /// Assign `value` to a for-in/of head target or a destructuring target.
@@ -2865,7 +2900,7 @@ impl<'a, 's> FnGen<'a, 's> {
             let strict_global = self.info.strict
                 && matches!(&target, Prepared::Binding(r)
                     if matches!(r.resolution, Resolution::Global) && self.strict_at(r));
-            if strict_global && self.primitive_without_code(&a.right) {
+            if strict_global && self.primitive_without_code(&a.right)? {
                 target
             } else {
                 self.resolve_unresolvable(target)
@@ -2882,7 +2917,7 @@ impl<'a, 's> FnGen<'a, 's> {
             | AssignmentOperator::LogicalAnd
             | AssignmentOperator::LogicalNullish => {
                 let end = self.b.new_label();
-                self.get_prepared(&target, at, key);
+                self.get_prepared(&target, at, key)?;
                 match a.operator {
                     AssignmentOperator::LogicalOr => {
                         self.b.jump_if_to_boolean_true(end);
@@ -2906,7 +2941,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     return Err(super::internal(format!("assignment {op:?}")));
                 };
                 let arith = arith_of(bin).expect("compound assignment is arithmetic");
-                self.get_prepared(&target, at, key);
+                self.get_prepared(&target, at, key)?;
                 if let Some(imm) = smi_operand(arith, &a.right) {
                     self.expr_pos(a.span.start);
                     self.emit_arith_smi(arith, imm);
@@ -2929,7 +2964,7 @@ impl<'a, 's> FnGen<'a, 's> {
         let at = u.argument.span().start;
         let target = self.prepare_simple(&u.argument)?;
         let target = self.resolve_dynamic(target);
-        self.get_prepared(&target, at, key_once::computed_key(&u.argument));
+        self.get_prepared(&target, at, key_once::computed_key(&u.argument))?;
         let s = self.slot(FeedbackSlotKind::BinaryOp);
         let old = (keep && !u.prefix).then(|| {
             let r = self.temp();

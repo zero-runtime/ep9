@@ -6,8 +6,8 @@
 //!   acc = construct_frame(off, word) ; acc == 0 -> slow (`Cold::Slow`: `call_push`, as `call_t`)
 //!   T1 = Cx.out_fp ; T1[argument i] = the argument register i
 //!   stub frame[return pc] = R          the stub frame starts right above the registers of this frame
-//!   acc == t0 -> to_t0 ; fp = T1 ; jump acc + DE
-//!   R: marker ; P: pad, record ; DP: pad, data register ; the next instruction
+//!   jump to the 1 copy of `Emitter::enter_callee`: fp = T1 ; jump acc + DE, or for t0 the leave
+//!   R: marker ; P: pad, resume_site ; DP: pad, data register ; the next instruction
 //! ```
 //!
 //! The constructor returns to the construct stub. The return exit of its text
@@ -67,14 +67,12 @@ impl Emitter<'_, '_> {
         let stub = 8 * i64::from(self.req.register_count + l.construct.stub);
         self.ops
             .st(R::T0, Base::Fp, stub + i64::from(l.fp_return_pc))?;
-        self.ops.cmp_imm(R::Acc, l.call_frame.t0)?;
-        let to_t0 = self.to_t0.unwrap_or_else(|| self.new_label());
-        self.to_t0 = Some(to_t0);
-        self.ops.jcc(Cc::Eq, to_t0)?;
-        self.ops.set_fp(R::T1)?;
-        let de = self.ops.direct_entry_off(l.cx_native_limit);
-        self.ops.jmp_at(R::Acc, de)?;
-        // The text after the jump is the way back, as in `Emitter::call_direct`.
+        let enter = match self.enter {
+            Some(l) => l,
+            None => *self.enter.insert(self.ops.asm().new_label()),
+        };
+        self.ops.jmp(enter)?;
+        // The text after the jump is the way back, as in `Emitter::call_site`.
         self.ops.bind(marker)?;
         self.resume_point(pad)?;
         let next = insn.next_offset();

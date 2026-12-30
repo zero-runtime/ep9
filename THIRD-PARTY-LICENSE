@@ -36,7 +36,8 @@ Project:  musl libc, https://musl.libc.org/ (git: https://git.musl-libc.org/cgit
 Ported:   crates/ep9_math/src/fmod.rs (JS `%`, H36), from src/math/fmod.c at tag
           v1.2.6 (9fa28ece75d8a2191de7c5bb53bed224c5947417). The file has not
           changed since ee2ee92d62c4 (2013-09-05); the port matches it line for line
-          except that the NaN case returns f64::NAN (M0 week 4).
+          except that the NaN case returns f64::NAN (M0 week 4) and that the loop
+          "x mod y" divides integers, for more than one bit in each step.
           The SoftFma code in crates/ep9_math/src/exact.rs also has musl origin
           (src/math/fma.c), through libm (next entry).
 Copyright: musl's COPYRIGHT file. fmod.c and fma.c carry no other notice.
@@ -515,16 +516,22 @@ oxc (MIT)
 
 Project:  oxc, the oxc-project/oxc repository on GitHub (oxc_parser, the
           JavaScript parser of ep9_frontend)
-Ported:   third_party/patches/oxc/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/
-          0001-0002 (M12-P1 L1-STACK-CHECK, ported again in DEPS-BUMP-3 and
-          DEPS-BUMP-4), ep9 patches on the oxc_parser 0.163.0 sources
-          (fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d, third_party/oxc.commit).
+Ported:   third_party/patches/oxc/244b7e9c5284e92882db919706cb9ab7bbe4c2ba/
+          0001-0003 (0001 and 0002: M12-P1 L1-STACK-CHECK, ported again in
+          DEPS-BUMP-3 to DEPS-BUMP-5 and OXC-165; 0003: DEPS-BUMP-5,
+          ported again in OXC-165), ep9
+          patches on the oxc_parser 0.165.1 sources
+          (244b7e9c5284e92882db919706cb9ab7bbe4c2ba, third_party/oxc.commit).
           Each patch is a git diff of oxc files: its context and removed lines
           are oxc code, its added lines are ep9's (0001 also holds the manifest
-          of the crates.io oxc_parser 0.163.0 package). scripts/sync-oxc.sh
+          of the crates.io oxc_parser 0.165.1 package). scripts/sync-oxc.sh
           applies them to the git-ignored checkout third_party/oxc. The files
-          of third_party/patches/oxc/87e38f3270b00341695e02e8aaf681e9e985e4a3/
-          are the same patches on the oxc_parser 0.160.0 sources, and the files
+          of third_party/patches/oxc/949033f39bff1314a434fd988df05c039f16fd1a/,
+          third_party/patches/oxc/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/
+          and of
+          third_party/patches/oxc/87e38f3270b00341695e02e8aaf681e9e985e4a3/
+          are the same patches on the oxc_parser 0.164.0, 0.163.0 and 0.160.0
+          sources, and the files
           third_party/patches/oxc/0001-0002 the same patches on the
           oxc_parser 0.158.0 sources (74e5e665ab8227c3d43abf3ce0e4383830e80c12),
           kept and not applied. The other oxc crates are Cargo dependencies
@@ -563,29 +570,29 @@ Node.js (MIT)
 -------------
 
 Project:  Node.js, the nodejs/node repository on GitHub
-Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
-          URL of ep9_rt, map M4 W7 piece P4a USP and research 38 phase U4, and
-          the WHATWG part of node:url, phase U4b), from lib/internal/url.js (the
-          URLSearchParams part, then the URL class: URLContext, URL, its
-          getters, setters, searchParams link and custom inspect methods; then
-          the 2 path forms of the constructor, domainToASCII, domainToUnicode,
+Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
+          url_params/class.rs and url_params/steps.rs (the globals
+          URLSearchParams and URL of ep9_rt, map M4 W7 piece P4a USP and
+          research 38 phase U4, and the WHATWG part of node:url, phase U4b),
+          from lib/internal/url.js (the URLSearchParams part, then the URL
+          class: URLContext, URL, its getters, setters, searchParams link and
+          custom inspect methods; then domainToASCII, domainToUnicode,
           fileURLToPath, pathToFileURL, urlToHttpOptions and getURLOrigin),
-          lib/url.js (the export list of its WHATWG part),
-          lib/internal/querystring.js (encodeStr and
-          its tables), lib/querystring.js (unescapeBuffer, unhexTable), with the
+          lib/url.js (the export list of its WHATWG part, pathToFileURL),
+          lib/internal/querystring.js (encodeStr), lib/querystring.js
+          (unescapeBuffer), and crates/ep9_rt/src/web/class_errors.rs: the
           parts of lib/internal/errors.js, lib/internal/validators.js and
-          lib/internal/util.js that it uses. Read from the sources in the node
+          lib/internal/util.js that they use. Read from the sources in the node
           v24.22.1 binary; the e2e programs check the results of v24.22.1. No
-          recorded source commit (the file comment names the parts that
-          differ). The file keeps the "Copyright Joyent, Inc. and other Node
-          contributors." header of lib/querystring.js at its top.
+          recorded source commit (the file comments name the parts that
+          differ). url_params/steps.rs and url/node_url.rs keep the "Copyright
+          Joyent, Inc. and other Node contributors." header at their top.
           crates/ep9_rt/src/web/url.rs (research 38 phase U4): the steps of the
           Parse, CanParse and Update functions of src/node_url.cc (node
-          v24.22.1) over the ep9_url crate: the 9 numbers of a URL written to
-          the caller's Uint32Array, the input string given back when it is the
-          href, the update action numbers; the error of ThrowInvalidURL is made
-          in lib/url.js. Phase U4b: the steps of PathToFileURL (with the table
-          of EncodePathChars), DomainToASCII, DomainToUnicode and GetOrigin.
+          v24.22.1) over the ep9_url crate: the input string given back when it
+          is the href, the update actions, the error of ThrowInvalidURL. Phase
+          U4b: the steps of PathToFileURL (with the table of EncodePathChars),
+          DomainToASCII, DomainToUnicode and GetOrigin.
           crates/ep9_rt/tests/e2e/web/test-whatwg-url-*searchparams*.js: node's
           tests of test/parallel at v26.14.0 (193c052e), with the requires
           changed to the helpers of tests/e2e/web/usp/ (common.js and assert.js
@@ -608,7 +615,7 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           test()); a file comment names the rows taken out and the hosts that
           are example hosts here.
           crates/ep9_rt/src/web/url_pattern.rs and
-          crates/ep9_rt/src/web/lib/url_pattern.js (the global URLPattern of
+          crates/ep9_rt/src/web/url_pattern/class.rs (the global URLPattern of
           ep9_rt, research 38 phase U6c): the steps of src/node_url_pattern.cc
           of node v24.22.1 (tag v24.22.1; read from a clone): the argument forms
           of New, Exec and Test with their error codes and texts,
@@ -616,7 +623,7 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           URLPatternResult::ToJSValue and URLPatternComponentResult::ToJSObject,
           the flags of URLPatternRegexProvider, and the class shape of
           Initialize (the accessors, the 2 methods, @@toStringTag), over the
-          ep9_url crate and ep9's RegExp engine. The slab, the private fields
+          ep9_url crate and ep9's RegExp engine. The slab, the private field
           and the registry are ep9's own code (the file comments).
           crates/ep9_rt/tests/urlpattern/wpt.js: the steps of
           test/common/wpt/worker.js and the init script of WPTRunner
@@ -626,25 +633,20 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           tests of test/parallel at v24.22.1 (the same pin), with the requires
           changed to the helpers of tests/e2e/web/usp/; a file comment says no
           row is out.
-          crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
-          stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
-          reference node); the port has no recorded source commit (the file
-          comment names the parts that differ).
+          crates/ep9_rt/src/node/events/ (node:events of ep9_rt, in Rust), from
+          lib/events.js and lib/internal/events/abort_listener.js. Checked
+          against tag v24.22.1 (the e2e reference node); the port has no
+          recorded source commit (events/mod.rs names the parts that differ).
           Map M4 W6 piece P2 EVT, read from the sources in the node v24.22.1
           binary (no recorded source commit; each file comment names the parts
-          and the changes): crates/ep9_rt/src/node/lib/event_target.js, from
+          and the changes): crates/ep9_rt/src/node/event_target/ (in Rust), from
           lib/internal/event_target.js (Event, CustomEvent, EventTarget,
-          NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/lib/
-          errors.js, the error builders of lib/internal/errors.js, checks of
-          lib/internal/validators.js and the custom inspect call of
-          lib/internal/util/inspect.js (getUserOptions, stylizeNoColor, the
-          key filter of getKeys); in
-          lib/events.js the EventTarget links of node's lib/events.js and
-          lib/internal/events/abort_listener.js (once, on, getEventListeners,
-          getMaxListeners, setMaxListeners, addAbortListener),
-          warnMaxListenersExceeded and the FixedQueue of
-          lib/internal/fixed_queue.js (the queues of on); in
-          crates/ep9_rt/src/node/lib/process.js, emitWarning and the default
+          NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/errors/
+          (Rust), the table of codes, the message functions and the classes
+          NodeError, SystemError, ErrnoException, UVException and AbortError of
+          lib/internal/errors.js, checks of lib/internal/validators.js and the
+          steps of lib/internal/error_serdes.js; in
+          crates/ep9_rt/src/node/process/warning.rs (Rust), emitWarning and the default
           'warning' listener of lib/internal/process/warning.js.
           crates/ep9_rt/tests/e2e/web/test-*.js: node's tests of
           test/parallel/test-event-*.js, test-events-*.js and
@@ -658,30 +660,29 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           Read from node v24.22.2 (the function text that node prints); its
           tests check the results of v24.22.2, the e2e program those of
           v24.22.1.
-          crates/ep9_rt/src/node/lib/stack.js (the V8 stack API shim of
-          ep9_rt, map M4 W16 piece S1), the default Error.prepareStackTrace
+          crates/ep9_rt/src/node/stack.rs (the V8 stack API of ep9_rt, map M4
+          W16 piece S1, in Rust), the default Error.prepareStackTrace
           (defaultPrepareStackTrace) and the order of prepareStackTraceCallback
           of lib/internal/errors.js. Read from the sources in the node v24.22.1
-          binary; no recorded source commit. The capture, the frame cut and the
-          CallSite parse are ep9's own code.
-          crates/ep9_rt/src/web/lib/encoding.js (TextEncoder and TextDecoder
-          of ep9_rt, map M4 W7), from lib/internal/encoding.js, with the parts
-          of lib/internal/errors.js, lib/internal/validators.js and
-          lib/internal/util.js that it uses. Read from the sources in the node
-          v24.22.1 binary; the e2e programs check the results of v24.22.1. No
-          recorded source commit (the file comment names the parts that
-          differ). The decoders are ep9's own Rust (web/codec.rs).
-          crates/ep9_rt/src/node/lib/vm.js (node:vm of ep9_rt, map M4 W8),
-          the option checks of lib/vm.js (getContextOptions too), the error
-          builders of lib/internal/errors.js (ERR_INVALID_ARG_TYPE with kTypes,
-          ERR_OUT_OF_RANGE, ERR_INVALID_ARG_VALUE, addNumericalSeparator,
-          determineSpecificType) and checks of lib/internal/validators.js.
-          Checked against the sources in the node v24.22.2 binary; the e2e
-          programs check the results of v24.22.1. No recorded source commit
-          (the file comment names the parts). The sandbox sync, the arrow
-          lines and the compileFunction wrapper are ep9's own code.
-          crates/ep9_rt/src/node/lib/domexception.js (the global DOMException of
-          ep9_rt, map M4 W6 piece P1 CLONE), from
+          binary; no recorded source commit. The rest of the file is
+          ep9's own code.
+          crates/ep9_rt/src/web/encoding/class.rs (TextEncoder and TextDecoder
+          of ep9_rt, map M4 W7), from lib/internal/encoding.js (the parts of
+          lib/internal/errors.js, lib/internal/validators.js and
+          lib/internal/util.js that it uses: web/class_errors.rs). Read from
+          the sources in the node v24.22.1 binary; the e2e programs check the
+          results of v24.22.1. No recorded source commit (the file comment
+          names the parts that differ). The decoders are ep9's own Rust
+          (web/codec.rs).
+          crates/ep9_rt/src/node/vm/mod.rs, script.rs and function.rs (node:vm
+          of ep9_rt, map M4 W8, in Rust): lib/vm.js, getHostDefinedOptionId of
+          lib/internal/vm.js, and the arguments of the class ContextifyScript
+          of src/node_contextify.cc. Read from the sources in the node v24.22.1
+          binary; no recorded source commit. The sandbox sync (context.rs), the
+          arrow lines (arrow.rs) and the compileFunction wrapper are ep9's own
+          code.
+          crates/ep9_rt/src/clone/domexception.rs (the global DOMException of
+          ep9_rt, map M4 W6 piece P1 CLONE, in Rust), from
           lib/internal/per_context/domexception.js (the class, its getters, the code
           table, the clone and deserialize steps). Read from the node v26.14.0
           source (193c052e); the e2e programs check the results of v24.22.1. The
@@ -689,8 +690,10 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           error texts of structuredClone in crates/ep9_rt/src/clone/mod.rs (Rust)
           follow lib/internal/worker/js_transferable.js, lib/internal/webidl.js and
           src/node_messaging.cc of the same source.
-          crates/ep9_rt/src/node/lib/util.js, lib/inspect.js and
-          lib/comparisons.js (node:util of ep9_rt, map M4 S4 RT-NODE-B), from
+          crates/ep9_rt/src/node/util.rs, util/ (colors.rs, inspect_glue.rs,
+          text.rs, types.rs, wrap.rs; in Rust) and
+          crates/ep9_rt/src/node/assert/compare.rs (node:util of ep9_rt, map M4
+          S4 RT-NODE-B), from
           lib/util.js, lib/internal/util.js, lib/internal/util/inspect.js,
           lib/internal/util/debuglog.js, lib/internal/util/comparisons.js,
           lib/internal/errors.js and lib/internal/validators.js, and the
@@ -713,10 +716,102 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           crates/ep9_http/src/write.rs (400, 408, 413, 431) are the bytes of
           the same file; the order of the head lines follows _storeHeader of
           lib/internal/http/outgoing.js. The writer itself is ep9's own code.
-Copyright: the header of lib/events.js, lib/path.js, lib/vm.js and
+          crates/ep9_rt/src/module/ (error.rs, package.rs, resolve.rs, cjs.rs and
+          facade.rs): the texts of the loader errors, the order of the checks and
+          the 3 lines of the module that stands for an ES module under require,
+          from lib/internal/errors.js and lib/internal/modules/ at v24.22.1. The
+          code is ep9's own.
+          The modules that tsc and prettier use (M4 exit 3), each read from the
+          sources in the node v24.22.1 binary; no recorded source commit (the
+          file comments name the source files and the parts that differ):
+          crates/ep9_rt/src/node/buffer/ (node:buffer in Rust, with the rules of
+          src/string_bytes.cc, src/base64-inl.h, src/node_buffer.cc and
+          src/node_i18n.cc);
+          crates/ep9_rt/src/node/fs/ (front.rs, checks.rs, stats.rs, realpath.rs,
+          system_error.rs, promises.rs, promises_iter.rs, more.rs, dir.rs,
+          handle.rs, streams.rs, watch.rs, cp.rs, ops.rs, remove.rs, in Rust)
+          and crates/ep9_rt/src/node/lib/fs_lines.ts (lazy async generator for
+          FileHandle.prototype.readLines; sync, callback, and promise functions
+          and classes of node:fs, from lib/fs.js, lib/internal/fs/utils.js,
+          lib/internal/fs/promises.js, lib/internal/fs/read/context.js,
+          lib/internal/fs/rimraf.js, lib/internal/fs/dir.js,
+          lib/internal/fs/streams.js, lib/internal/fs/watchers.js,
+          lib/internal/fs/cp, lib/internal/validators.js,
+          lib/internal/errors.js, and src/node_file.cc; the texts of its errors
+          and poll watcher: libuv, below; cp: modified versions of fs-extra's
+          copy, its entry is below);
+          crates/ep9_rt/src/node/assert/ (node:assert in Rust; mod.rs and
+          checks.rs keep the narwhal.js header of node's lib/assert.js);
+          crates/ep9_rt/src/node/stream.rs, stream/ (data.rs, state.rs,
+          destroy.rs, eos.rs, utils.rs, writable.rs, readable.rs, duplex.rs,
+          consumers.rs, pipeline.rs, in Rust) and
+          crates/ep9_rt/src/node/lib/stream_iter.ts, stream_from.ts (lazy async
+          generators for createAsyncIterator and fromReadable; node:stream,
+          node:stream/consumers, node:stream/promises; its parts end-of-stream
+          and pipeline are by Mathias Buus); readline.rs (node:readline, in Rust);
+          abort.rs (AbortController and AbortSignal, in Rust);
+          worker_threads.rs and worker_threads/io.rs (in Rust: node:worker_threads,
+          from node's lib/internal/worker/io.js, lib/worker_threads.js and
+          lib/internal/worker/messaging.js);
+          process.rs, process/ (env.rs, console.rs, more.rs, report.rs,
+          warning.rs, worker.rs) and sys.rs (node:process in Rust: signals,
+          kill, env, report, finalization, worker_thread_only, and the rest of
+          process); tty.rs and stdio.rs (node:tty and the standard streams, in
+          Rust, with parts of node's lib/tty.js, lib/net.js,
+          lib/internal/stream_base_commons.js and
+          lib/internal/fs/sync_write_stream.js); util/colors.rs (getColorDepth,
+          hasColors, in Rust); os.rs (node:os, in Rust); and
+          lib/node_config.json (process.config);
+          worker/class.rs (in Rust: the class Worker, from node's
+          lib/internal/worker.js).
+          The modules that the plugins of Rolldown load, read the same way:
+          crates/ep9_rt/src/node/querystring.rs (node:querystring in Rust);
+          crates/ep9_rt/src/node/url_legacy.rs (url.parse, url.format,
+          url.resolve, Url, fileURLToPathBuffer in Rust; also Format of
+          src/node_url.cc and IsInsideNodeModules of src/node_util.cc);
+          crates/ep9_rt/src/node/timers_promises.rs (in Rust) and
+          crates/ep9_rt/src/node/lib/timers_interval.ts (lazy async generator
+          for setInterval; node:timers/promises);
+          crates/ep9_rt/src/node/stream/pipeline.rs (in Rust) and
+          crates/ep9_rt/src/node/lib/stream_from.ts (stream.pipeline and
+          Readable.from of lib/internal/streams, and node:stream/promises; the
+          pipeline is by Mathias Buus).
+          In Rust, read the same way: crates/ep9_rt/src/node/net_names.rs (the
+          names and the constants of node:http, https, http2, net, tls, dns
+          and zlib, and net.isIP of lib/internal/net.js);
+          crates/ep9_rt/src/node/crypto.rs and the files of
+          crates/ep9_rt/src/node/crypto/ (node:crypto: argon2.rs of
+          lib/internal/crypto/argon2.js, the class Hash of
+          lib/internal/crypto/hash.js, the random functions, the class
+          Crypto, LazyTransform of lib/internal/streams/lazy_transform.js, and
+          the constants).
+          crates/ep9_rt/src/node/timers.rs (the timer functions and the classes
+          Timeout and Immediate): lib/timers.js and lib/internal/timers.js in
+          Rust, read from the sources in the node v24.22.1 binary; no recorded
+          source commit. The file keeps the Joyent header of lib/timers.js.
+          node:module, read from the sources in the node v24.22.1 binary (each
+          file comment names its source files and the parts that differ):
+          crates/ep9_rt/src/node/module/ (mod.rs, load.rs, resolve.rs,
+          hooks.rs, in Rust),
+          and crates/ep9_rt/src/node/source_map.rs (V8's
+          SourceMap.js with node's changes, in Rust; it keeps V8's header). The programs
+          of crates/ep9_rt/tests/e2e/module are ep9's own.
+          For the tools that start programs, read the same way:
+          crates/ep9_rt/src/node/child.rs and child/ (api.rs, data.rs,
+          process_handle.rs, socket.rs, in Rust: node:child_process, from
+          node's lib/child_process.js, lib/internal/child_process.js and
+          lib/net.js);
+          crates/ep9_rt/src/node/string_decoder.rs (node:string_decoder in Rust,
+          also of src/string_decoder.cc); and the parser of
+          src/node_dotenv.cc in Rust (crates/ep9_rt/src/node/dotenv.rs).
+          crates/ep9_rt/src/node/child/windows.rs follows the rules of
+          libuv's src/win/process.c (libuv, below).
+Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
+          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, lib/url.js,
+          lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
-          ported file); domexception.js has no header of its own; node's LICENSE:
+          ported file); domexception.rs has no header of its own; node's LICENSE:
           "Copyright Node.js contributors. All rights reserved."
 
 The first part of node's LICENSE (v24.22.1; the rest lists the licences of the
@@ -775,24 +870,56 @@ The Node.js license applies to all parts of Node.js that are not externally
 maintained libraries.
 ----------------------------------------------------------------------
 
+libuv (MIT)
+-----------
+
+Project:  libuv, the libuv/libuv repository on GitHub (node's deps/uv)
+Ported:   crates/ep9_rt/src/node/fs/error.rs (the errors of node:fs of ep9_rt):
+          the names, the Windows numbers and the messages of the table
+          UV_ERRNO_MAP of include/uv.h and include/uv/errno.h, and the Windows
+          codes of uv_translate_sys_error (src/win/error.c), as
+          util.getSystemErrorMap() of the node v24.22.1 binary gives them.
+
+Copyright (c) 2015-present libuv project contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+----------------------------------------------------------------------
+
 undici (MIT)
 ------------
 
 Project:  undici, the nodejs/undici repository on GitHub (node's deps/undici)
-Ported:   crates/ep9_rt/src/node/lib/message_event.js (the global MessageEvent
-          of ep9_rt, map M4 W6 piece P2 EVT), from lib/web/websocket/events.js
+Ported:   crates/ep9_rt/src/node/message_event.rs (the global MessageEvent
+          of ep9_rt, map M4 W6 piece P2 EVT, in Rust), from lib/web/websocket/events.js
           (MessageEvent, its MessageEventInit converter, createFastMessageEvent)
           and lib/web/webidl/index.js (the converters and checks that
           MessageEvent uses), read from lib/internal/deps/undici/undici.js in
           the node v24.22.1 binary (undici 7.30.1). No recorded source commit;
           the file comment names the parts and the changes.
-          crates/ep9_rt/src/web/lib/fetch.js (the fetch classes of ep9_rt, R40
-          W2-1: own code with the error texts, the init read order and the
-          conversion steps of lib/web/fetch/headers.js, request.js,
-          response.js, body.js and lib/web/webidl/index.js, from the same
-          file).
+          crates/ep9_rt/src/web/fetch/*.rs (the fetch classes of ep9_rt, R40
+          W2-1: own Rust code with the error texts, the init read order and
+          the conversion steps of lib/web/fetch/headers.js, request.js,
+          response.js, body.js, util.js, lib/core/util.js and
+          lib/web/webidl/index.js, from the same file).
 Copyright: "Copyright (c) Matteo Collina and Undici contributors" (the licence
-          text is kept at the top of each ported file).
+          text is kept at the top of message_event.rs and of
+          web/fetch/mod.rs, for each file of that folder).
 
 MIT License
 
@@ -815,6 +942,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+----------------------------------------------------------------------
+
+fs-extra (MIT)
+--------------
+
+Project:  fs-extra, the jprichardson/node-fs-extra repository on GitHub
+Ported:   crates/ep9_rt/src/node/fs/cp.rs (in Rust), from node's lib/internal/fs/cp/cp.js
+          and cp-sync.js (v24.22.1), which are modified versions of the copy and
+          copySync of fs-extra. No recorded source commit: ep9 read node's files.
+Copyright: "Copyright (c) 2011-2024 JP Richardson"
+
+----------------------------------------------------------------------
+(The MIT License)
+
+Copyright (c) 2011-2024 JP Richardson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+(the 'Software'), to deal in the Software without restriction, including without limitation the rights to use, copy, modify,
+ merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------
 
 ada-url (MIT)
@@ -1236,6 +1390,39 @@ simdjson's LICENSE:
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+----------------------------------------------------------------------
+
+merve and cjs-module-lexer (MIT)
+--------------------------------
+
+Project:  merve, https://github.com/nodejs/merve (ep9 takes the MIT side of its
+          "MIT OR Apache-2.0"), the C++ form of cjs-module-lexer,
+          https://github.com/nodejs/cjs-module-lexer
+Ported:   crates/ep9_rt/src/module/names.rs: the names that a CommonJS file
+          exports. Its forms, and where each one ends, are those of merve 1.2.2,
+          the scanner of node 24.22.1, so that both give the same names. The code
+          is ep9's own.
+
+----------------------------------------------------------------------
+Copyright 2026 Yagiz Nizipli
+Copyright (C) 2018-2020 Guy Bedford
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------
 
 Planned entries (added by the PR that ports the code; not in the tree yet)

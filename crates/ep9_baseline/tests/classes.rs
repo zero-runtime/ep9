@@ -123,6 +123,8 @@ fn the_inline_subset_is_named() {
         O::DefineNamedOwnProperty,
         O::SwitchOnSmi,
         O::SwitchOnGeneratorState,
+        O::SuspendGenerator,
+        O::ResumeGenerator,
         O::PushContext,
         O::PopContext,
         O::LdaCurrentContext,

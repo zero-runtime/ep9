@@ -286,3 +286,89 @@ print("AE".localeCompare("Ä", "de", {usage: "search"}), "AE".localeCompare("Ä"
         ])
     );
 }
+
+/// Long Latin-1 comparisons — including distinct strings sharing an unsupported prefix (`ß`)
+/// that differs only in its ASCII tail — must bail out of the unpolled root shortcut and poll
+/// interrupts in `units()` (H23, Codex r2 F1). Copying two 1,500,000-unit strings charges
+/// 11,718 poll units, exceeding the 10,000-unit interrupt budget.
+#[test]
+fn a_termination_stops_long_latin1_collator_compare() {
+    let prefix = "\u{00DF}".repeat(1_500_000);
+    let call = format!("new Intl.Collator('en').compare('{prefix}a', '{prefix}b')");
+    assert_eq!(
+        common::terminate_during(&call),
+        Some((true, Some("before".to_string()), Some("again".to_string())))
+    );
+}
+
+/// Codex r5 F1: if an embedder interrupt callback fires during `units()` on a long Collator
+/// comparison and evicts `COLLATOR_CACHE` via `compare_strings`, the resumed comparison must
+/// re-validate the cache entry and still sort with the requested locale and options.
+#[test]
+fn interrupt_cache_eviction_preserves_collator_locale_and_options() {
+    use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+    use ep9_vm::{Isolate, IsolateConfig};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let compile = |src: &str| {
+        ep9_frontend::compile(
+            src,
+            SourceOpts::script(Strictness::Sloppy),
+            CompileOptions::default(),
+        )
+        .expect("compiles")
+    };
+    let mut iso = Isolate::new(IsolateConfig {
+        builtins: Some(&ep9_builtins::TABLE),
+        ..IsolateConfig::default()
+    })
+    .expect("isolate");
+
+    // Prepare long strings (> FLAT_UNITS, triggering > 10,000 poll units across both `units()`
+    // copies) and a fresh German phonebook collator (cache-miss path) where 'ä' == "ae" > "ab".
+    let setup = r#"
+        var __p = 'a'.repeat(1400000);
+        var __x = __p + '\u00E4';
+        var __y = __p + 'ab';
+        var __col = new Intl.Collator('de-u-co-phonebk');
+    "#;
+    iso.with_cx(|cx| cx.run_script(compile(setup), "setup.js").map(|_| ()))
+        .expect("setup runs");
+
+    let ran = Arc::new(AtomicBool::new(false));
+    let ran_cb = Arc::clone(&ran);
+    iso.interrupt_handle().request(Box::new(move || {
+        ran_cb.store(true, Ordering::SeqCst);
+        // Overwrite every slot in the 64-entry COLLATOR_CACHE with non-phonebk collators
+        // (where 'ä' < "ab"), forcing eviction of `de-u-co-phonebk`.
+        let variant = ep9_intl::collator::Packed(3 << 1);
+        for loc in ep9_intl::available::locales()
+            .iter()
+            .filter(|l| l.as_str() != "de")
+            .take(70)
+        {
+            let _ = ep9_intl::collator::compare_strings(
+                loc.as_str(),
+                variant,
+                &[b'a' as u16],
+                &[b'b' as u16],
+            );
+        }
+    }));
+
+    let got = iso
+        .with_cx(|cx| {
+            cx.run_script(
+                compile("var __res = __col.compare(__x, __y);"),
+                "compare.js",
+            )?;
+            let v = cx.global_binding("__res")?.expect("__res bound");
+            Ok(cx.display(v))
+        })
+        .expect("compare runs");
+    assert!(ran.load(Ordering::SeqCst), "interrupt callback must run");
+    assert_eq!(got, "1", "de-u-co-phonebk must still sort ä > ab");
+}

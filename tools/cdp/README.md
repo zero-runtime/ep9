@@ -8,7 +8,7 @@ reference: its transcripts are the goldens. No crate: the root `Cargo.toml` list
 directory in `exclude`.
 
 ```text
- script.json ──► cdp.mjs ──spawn──► endpoint (node --inspect-brk now; ep9 --inspect-brk with W9)
+ script.json ──► cdp.mjs ──spawn──► endpoint (node --inspect-brk, ep9 --inspect-brk)
                    │  ◄── stderr: "Debugger listening on ws://..."
                    │  ──WebSocket: send / wait──►
                    ▼
@@ -22,11 +22,14 @@ directory in `exclude`.
 | `scripts/session.json` | Exit 5: attach, a breakpoint, step in, over and out, scopes, eval on a frame, console eval |
 | `scripts/r18-local-write.json` | Exit 5, R18 probes B28 (`let`) and B28c (`const`): debugger writes to strict locals of frame 0 (T0 by H24) and frame 1 (any tier) |
 | `scripts/r18-interrupt-eval.json` | Exit 5, R18 interrupt-poll probe: `Runtime.evaluate` lands at a back edge of a call-free loop that has run with the old value (an `until` read waits for the count that the loop stores), and the loop sees the new value |
+| `scripts/attach-running.json` | Exit 5: attach to a program that runs a loop (with `--launch "... --inspect=0 {target}"`), pause in it, read and write its local, step. Its variant `written` is the form of ep9, in T0 and T1; node refuses the write |
+| `scripts/busy-builtins.json` | Exit 5: a program that spends its time in builtins or in their callbacks answers and pauses within 1 s each (with `--launch "... --inspect=0 {target}"`) |
 | `scripts/*.golden.jsonl` | The node 24.22.1 transcripts |
 | `fixtures/*.js` | The target programs |
 
-The test `crates/ep9_inspector/tests/cdp_harness.rs` runs all three scripts against node and
-checks a changed golden and a bad script; CI runs it in the `rt` job on the 4 targets.
+The test `crates/ep9_inspector/tests/cdp_harness.rs` runs the first three scripts against node and
+checks a changed golden and a bad script; CI runs it in the `rt` job on the 4 targets. The test
+`crates/ep9_cli/tests/cdp.rs` runs all five against ep9, in T0 and with `--force-tier=baseline`.
 
 ## Run
 
@@ -47,7 +50,7 @@ together), the "Debugger listening" line, the WebSocket connection and the exit 
 session. On a failure the endpoint gets SIGTERM, then SIGKILL after 5 s, and the harness lets go
 of it: a stuck endpoint gives exit 1, not a hang.
 
-## The endpoint contract (for W9)
+## The endpoint contract
 
 The `--launch` command (default: this node with `--inspect-brk=0 {target}`) must:
 print `Debugger listening on ws://HOST:PORT/PATH` on stderr; accept one WebSocket client that

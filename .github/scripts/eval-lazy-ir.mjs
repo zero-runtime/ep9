@@ -52,6 +52,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { t0Args } from "../../tools/bench/lib/t0.mjs";
 import { parseCgLog, parseCgOut } from "./bench-set.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -247,7 +248,7 @@ function child(cmd, args, env = {}) {
 async function count(o, mode, file, stem) {
   const args = ["--tool=cachegrind", "--cache-sim=no", `--cachegrind-out-file=${stem}.out`, `--log-file=${stem}.log`];
   const env = { EP9_HASH_SEED: "1", EP9_GC_HELPERS: "0" };
-  const { stdout } = await child("valgrind", [...args, o.ep9, `--lazy-eval=${mode}`, file], env);
+  const { stdout } = await child("valgrind", [...args, o.ep9, ...t0Args(o.ep9), `--lazy-eval=${mode}`, file], env);
   const { ir } = parseCgLog(readFileSync(`${stem}.log`, "utf8"));
   if (ir === null) throw new Error(`no "I refs" line in ${path.basename(stem)}.log`);
   return { ir, fns: parseCgOut(readFileSync(`${stem}.out`, "utf8")).fns, stdout };
@@ -256,7 +257,7 @@ async function count(o, mode, file, stem) {
 /** One run with no valgrind: the peak RSS in KiB and the output. */
 async function rss(o, mode, file, stem) {
   const time = process.env.EP9_MEM_TIME || "/usr/bin/time";
-  const { stdout } = await child(time, ["-f", "%M", "-o", `${stem}.rss`, o.ep9, `--lazy-eval=${mode}`, file]);
+  const { stdout } = await child(time, ["-f", "%M", "-o", `${stem}.rss`, o.ep9, ...t0Args(o.ep9), `--lazy-eval=${mode}`, file]);
   const kib = Number(readFileSync(`${stem}.rss`, "utf8").trim());
   if (!(kib > 0)) throw new Error(`${time} gave no peak RSS`);
   return { kib, stdout };

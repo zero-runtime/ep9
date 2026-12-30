@@ -16,6 +16,7 @@
 //! | wait for the whole budget | a major GC of a larger heap, and the GC after a quiet GC that kept more than a quarter (`backoff`) |
 //! | growth ([`QuietPolicy::floor`]) | a budget GC that kept half of the young bytes, with a quiet point since the GC before it, came in the middle of a turn: the budget is at least [`YOUNG_GROWN`] from then on, so the next turn may fit between two GCs |
 //! | end of the growth | a budget GC with no quiet point since the GC before it (the program is in one long job), 4 budget GCs in a row that kept less than 1/8, an explicit GC |
+//! | GC between two turns of an event loop ([`crate::Heap::end_turn`]) | a quiet GC that never starts a growth. 4 of them in a row that kept less than 1/8, each after a turn of less than the first budget, end it |
 //! | not part of the growth | the cap of the page cache: it follows the budget without the floor. A loop whose turns become small gets only quiet GCs, so its floor stays; its free pages go back to the OS in steps (`memory.rs`) |
 //!
 //! A program that reaches no quiet point has the floor `initial_budget`, which every budget rule
@@ -64,6 +65,9 @@ pub(crate) struct Ran {
     /// Bytes it marked, and of a minor GC the young bytes it kept.
     pub(crate) marked: usize,
     pub(crate) promoted: usize,
+    /// It ran between two turns of an event loop ([`crate::Heap::end_turn`]): the bytes that the last
+    /// turn allocated. Such a GC is quiet too.
+    pub(crate) turn: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +138,15 @@ impl QuietPolicy {
             )
         };
         self.backoff = gc.quiet && kept > seen / 4;
-        if !gc.quiet {
+        if let Some(turn) = gc.turn {
+            // All budget GCs of a server may come between its turns. Its turns are short: no growth.
+            let low = turn < gc.initial && kept_young < gc.young / 8;
+            self.low_keeps = if low { self.low_keeps + 1 } else { 0 };
+            if self.low_keeps >= LOW_KEEPS {
+                self.floor = gc.initial;
+                self.low_keeps = 0;
+            }
+        } else if !gc.quiet {
             if !self.offered {
                 self.floor = gc.initial;
                 self.low_keeps = 0;
@@ -198,6 +210,7 @@ mod tests {
             old_before: old_before * MIB,
             marked: kept * MIB,
             promoted: if kind == Minor { kept * MIB } else { 0 },
+            turn: None,
         }
     }
 
@@ -305,6 +318,33 @@ mod tests {
             });
             assert_eq!(p.floor(), floor);
         }
+    }
+
+    /// GCs between two turns of an event loop: they start no growth, whatever they keep. 4 low ones in
+    /// a row end a growth, but only after short turns: a long turn may need the larger budget.
+    #[test]
+    fn a_gc_between_turns_grows_nothing() {
+        let after_turn = |turn: usize, kept| Ran {
+            turn: Some(turn * MIB),
+            ..ran(Minor, true, 8, 0, kept)
+        };
+        let mut p = policy();
+        for kept in [8, 4, 0, 8] {
+            p.due(at(1, 0, 8, false));
+            p.after_gc(after_turn(1, kept));
+            assert_eq!(p.floor(), INITIAL);
+        }
+        let floor_after = |turns: [(usize, usize); 4]| {
+            let mut p = grown();
+            for (turn, kept) in turns {
+                assert_eq!(p.floor(), YOUNG_GROWN);
+                p.after_gc(after_turn(turn, kept));
+            }
+            p.floor()
+        };
+        assert_eq!(floor_after([(1, 0); 4]), INITIAL);
+        assert_eq!(floor_after([(1, 0), (1, 0), (1, 1), (1, 0)]), YOUNG_GROWN);
+        assert_eq!(floor_after([(1, 0), (1, 0), (8, 0), (1, 0)]), YOUNG_GROWN);
     }
 
     /// The growth ends: a GC inside one long job, 4 low GCs in a row, an explicit GC. Quiet GCs

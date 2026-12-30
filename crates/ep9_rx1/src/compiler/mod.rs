@@ -53,8 +53,11 @@ pub(crate) mod tonode;
 #[cfg(test)]
 pub(crate) mod walker;
 
+use ep9_mem::{AVec, Arena};
+
 use crate::error::Error;
 use crate::flags::Flags;
+use crate::memory;
 use crate::parser::Pattern;
 
 pub use boyer_moore::{BoyerMooreLookahead, FrequencyCollator, PositionInfo, SkipPlan};
@@ -103,9 +106,11 @@ impl CompileOptions {
 }
 
 /// A compiled pattern: the node graph after the analysis.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Program {
-    pub(crate) nodes: Vec<Node>,
+#[derive(Clone, Debug)]
+pub struct Program<'a> {
+    /// The memory of the compile: of the nodes, and of the code generator.
+    pub(crate) arena: &'a Arena,
+    pub(crate) nodes: &'a [Node<'a>],
     start: NodeId,
     accept: NodeId,
     register_count: u32,
@@ -114,11 +119,11 @@ pub struct Program {
     one_byte: bool,
     optimize: bool,
     has_search_prefix: bool,
-    backreferenced: Vec<bool>,
+    backreferenced: &'a [bool],
     position_from_end: Option<i32>,
 }
 
-impl Program {
+impl<'a> Program<'a> {
     /// V8 `RegExpCompiler::optimize` (from [`CompileOptions`]): without it the code
     /// generator makes no copy of a node for a trace.
     #[must_use]
@@ -140,14 +145,14 @@ impl Program {
 
     /// A node.
     #[must_use]
-    pub fn node(&self, id: NodeId) -> &Node {
+    pub fn node(&self, id: NodeId) -> &'a Node<'a> {
         &self.nodes[id.index()]
     }
 
     /// Every node, by index (some are not reachable from [`Program::start`], as in V8).
     #[must_use]
-    pub fn nodes(&self) -> &[Node] {
-        &self.nodes
+    pub fn nodes(&self) -> &'a [Node<'a>] {
+        self.nodes
     }
 
     /// The registers the program uses (V8 `next_register_`): two per capture, capture 0
@@ -343,7 +348,7 @@ impl Program {
                         return Err(at("an empty text node".into()));
                     }
                     let mut offset = 0;
-                    for e in &t.elements {
+                    for e in t.elements {
                         if e.cp_offset != offset {
                             return Err(at("text offsets".into()));
                         }
@@ -362,7 +367,7 @@ impl Program {
                     if c.alternatives.iter().any(|a| !in_range(a.node)) {
                         return Err(at("alternative out of range".into()));
                     }
-                    for a in &c.alternatives {
+                    for a in c.alternatives {
                         if let Some(g) = a.guard {
                             reg(g.register, "guard").map_err(at)?;
                         }
@@ -411,7 +416,11 @@ impl Program {
 ///
 /// An O(1) loose check using `source_length` handles normal patterns immediately; only huge
 /// patterns fall through to an iterative tree count before forcing an eager [`compile`].
-pub(crate) fn may_exceed_max_registers(pattern: &Pattern, source_length: usize) -> bool {
+pub(crate) fn may_exceed_max_registers(
+    pattern: &Pattern<'_>,
+    source_length: usize,
+    arena: &Arena,
+) -> bool {
     let base = (u64::from(pattern.capture_count) + 1) * 2;
     let expansion = if source_length <= MAX_OPTIMIZED_PATTERN_LENGTH {
         tonode::MAX_EXPANSION_FACTOR
@@ -426,16 +435,17 @@ pub(crate) fn may_exceed_max_registers(pattern: &Pattern, source_length: usize) 
     }
     // Stage 2: iterative walk counting only AST nodes that can allocate registers.
     let mut reg_nodes = 0u64;
-    let mut stack = vec![&pattern.tree];
+    let mut stack = Vec::new_in(arena);
+    stack.push(&pattern.tree);
     while let Some(tree) = stack.pop() {
         match tree {
             crate::ast::Tree::Quantifier(q) => {
                 reg_nodes += 1;
-                stack.push(&q.body);
+                stack.push(q.body);
             }
             crate::ast::Tree::Lookaround(l) => {
                 reg_nodes += 1;
-                stack.push(&l.body);
+                stack.push(l.body);
             }
             crate::ast::Tree::Assertion(crate::ast::AssertionType::EndOfLine) => {
                 reg_nodes += 1;
@@ -445,8 +455,8 @@ pub(crate) fn may_exceed_max_registers(pattern: &Pattern, source_length: usize) 
             | crate::ast::Tree::Text(list) => {
                 stack.extend(list.iter());
             }
-            crate::ast::Tree::Capture(c) => stack.push(&c.body),
-            crate::ast::Tree::Group(g) => stack.push(&g.body),
+            crate::ast::Tree::Capture(c) => stack.push(c.body),
+            crate::ast::Tree::Group(g) => stack.push(g.body),
             crate::ast::Tree::Assertion(_)
             | crate::ast::Tree::ClassRanges(_)
             | crate::ast::Tree::ClassSetOperand(_)
@@ -466,14 +476,19 @@ pub(crate) fn may_exceed_max_registers(pattern: &Pattern, source_length: usize) 
 /// # Errors
 ///
 /// [`Error::TooLarge`] when the pattern needs more than [`MAX_REGISTER`] registers.
-pub fn compile(pattern: &Pattern, flags: Flags, options: CompileOptions) -> Result<Program, Error> {
-    let mut compiler = Compiler::new(pattern.capture_count, flags, options);
-    let tree = ir::lower(&pattern.tree, flags);
+pub fn compile<'a>(
+    pattern: &Pattern<'a>,
+    flags: Flags,
+    options: CompileOptions,
+    arena: &'a Arena,
+) -> Result<Program<'a>, Error> {
+    let mut compiler = Compiler::new(pattern.capture_count, flags, options, arena);
+    let tree = ir::lower(&pattern.tree, flags, arena);
     let start = compiler.preprocess_regexp(&tree, pattern.contains_anchor);
     if compiler.too_big {
         return Err(Error::TooLarge);
     }
-    analysis::analyze(&mut compiler.nodes, start, options.one_byte);
+    analysis::analyze(&mut compiler.nodes, start, options.one_byte, arena);
     // V8 RegExpImpl::Compile, before Assemble.
     let max_length = tree.max_match();
     let position_from_end = (tree.is_certainly_anchored_at_end(RECURSION_BUDGET)
@@ -482,7 +497,8 @@ pub fn compile(pattern: &Pattern, flags: Flags, options: CompileOptions) -> Resu
         && max_length < MAX_BACKSEARCH_LIMIT)
         .then_some(max_length as i32);
     Ok(Program {
-        nodes: compiler.nodes,
+        arena,
+        nodes: memory::done(compiler.nodes),
         start,
         accept: compiler.accept,
         register_count: compiler.next_register,
@@ -497,8 +513,9 @@ pub fn compile(pattern: &Pattern, flags: Flags, options: CompileOptions) -> Resu
 }
 
 /// V8 `RegExpCompiler` (the part that makes nodes).
-pub(crate) struct Compiler {
-    pub(crate) nodes: Vec<Node>,
+pub(crate) struct Compiler<'a> {
+    pub(crate) arena: &'a Arena,
+    pub(crate) nodes: AVec<'a, Node<'a>>,
     pub(crate) accept: NodeId,
     pub(crate) next_register: u32,
     unicode_lookaround_stack_register: Option<u32>,
@@ -511,14 +528,21 @@ pub(crate) struct Compiler {
     pub(crate) current_expansion_factor: u32,
     pub(crate) has_search_prefix: bool,
     /// V8 `Capture::is_backreferenced`, by capture index.
-    pub(crate) backreferenced: Vec<bool>,
+    pub(crate) backreferenced: &'a mut [bool],
 }
 
-impl Compiler {
-    fn new(capture_count: u32, flags: Flags, options: CompileOptions) -> Compiler {
+impl<'a> Compiler<'a> {
+    fn new(
+        capture_count: u32,
+        flags: Flags,
+        options: CompileOptions,
+        arena: &'a Arena,
+    ) -> Compiler<'a> {
+        let captures = capture_count as usize + 1;
         let mut c = Compiler {
+            arena,
             // Room for a short pattern.
-            nodes: Vec::with_capacity(32),
+            nodes: Vec::with_capacity_in(32, arena),
             accept: NodeId(0),
             // V8 JSRegExp::RegistersForCaptureCount.
             next_register: (capture_count + 1) * 2,
@@ -531,14 +555,14 @@ impl Compiler {
             read_backward: false,
             current_expansion_factor: 1,
             has_search_prefix: false,
-            backreferenced: vec![false; capture_count as usize + 1],
+            backreferenced: memory::done(memory::filled(false, captures, arena)),
         };
         c.accept = c.add(NodeKind::End(End::Accept));
         c
     }
 
     /// Adds a node with the flags in force (V8 `zone->New<..>(.., compiler->flags())`).
-    pub(crate) fn add(&mut self, kind: NodeKind) -> NodeId {
+    pub(crate) fn add(&mut self, kind: NodeKind<'a>) -> NodeId {
         let eats = if matches!(kind, NodeKind::End(End::Backtrack)) {
             Eats::new(LARGE_EATS_AT_LEAST_VALUE)
         } else {
@@ -559,11 +583,11 @@ impl Compiler {
         self.add(NodeKind::End(End::Backtrack))
     }
 
-    pub(crate) fn node(&self, id: NodeId) -> &Node {
+    pub(crate) fn node(&self, id: NodeId) -> &Node<'a> {
         &self.nodes[id.index()]
     }
 
-    pub(crate) fn node_mut(&mut self, id: NodeId) -> &mut Node {
+    pub(crate) fn node_mut(&mut self, id: NodeId) -> &mut Node<'a> {
         &mut self.nodes[id.index()]
     }
 

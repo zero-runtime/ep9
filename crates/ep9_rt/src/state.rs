@@ -1,16 +1,19 @@
 //! The per-thread state of a runtime. A host function is a plain fn pointer with no captured
 //! state (`HostFn`), so it reaches the loop, the loader and the output through this thread-local.
 //! It holds no JS value (rule G-1; H40 rule 3), and no borrow of it lives across a call into JS
-//! (rule G-5): the loop and the loader borrow their own state inside each call only.
+//! (rule G-5; H40 rule 12): the loop and the loader borrow their own state inside each call only. A build
+//! with debug assertions tests it each time Rust starts bytecode ([`nothing_held`]).
 //!
 //! Rule A-1: one runtime per thread. [`install`] fails while one is installed; the runtime's
 //! drop removes it (HH-8, a host data slot on the isolate, would replace this thread-local).
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use ep9_vm::TerminateHandle;
@@ -37,15 +40,52 @@ pub(crate) struct Shared {
     /// empty, so a request turn does not read the list. An entry that JS code writes to `K.ticks`
     /// itself does not set it: the next turn of another kind finds that one.
     pub(crate) ticks_maybe: Cell<bool>,
-    /// The compiled units of `vm.Script` objects (`node/vm.rs`; Rust data by id, rule G-8).
+    /// A tick of the nextTick list threw in this turn, also if an `uncaughtException` listener took
+    /// it (`turn.rs`: node ends the pass over the messages of a port then).
+    pub(crate) tick_threw: Cell<bool>,
+    /// The message ports (`node/worker_threads.rs`).
+    pub(crate) threads: crate::node::worker_threads::State,
+    /// The worker threads of this runtime, and what it is itself if it is one (`node/worker.rs`).
+    pub(crate) workers: crate::node::worker::State,
+    /// The lines that show the place of the error that ends the program, for its report
+    /// (`module::place_of`).
+    pub(crate) uncaught_place: RefCell<Option<String>>,
+    /// The lines of its frames, if a `prepareStackTrace` of the program made a `stack` that is no string.
+    pub(crate) uncaught_lines: RefCell<Option<String>>,
+    /// The compiled units of `vm.Script` objects (`node/vm/`; Rust data by id, rule G-8).
     pub(crate) vm: RefCell<crate::node::vm::Units>,
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research
     /// 38 section 7, decision 4, while HH-8 is not built).
     pub(crate) patterns: RefCell<crate::web::Patterns>,
     /// The HTTP servers of `Ep9.serve` (`serve.rs`; R40 W4-4): empty until the first one.
     pub(crate) serve: crate::serve::State,
+    /// The places, numbers and warnings of the timers (`node/timers.rs`).
+    pub(crate) timers: crate::node::timers::State,
+    /// The open files of `node:fs` by their numbers (`node/fs/files.rs`).
+    pub(crate) files: crate::node::Files,
+    /// True once `node:module` is open: the program can have changed a step of `require`
+    /// (`module/class.rs`).
+    pub(crate) module_class: Cell<bool>,
+    /// True once the code of `module.registerHooks` is loaded: a hook can be there.
+    pub(crate) module_hooks: Cell<bool>,
+    /// The file name of the `node:vm` script that runs now, if node refuses its `import()` calls.
+    pub(crate) refused: RefCell<Option<String>>,
+    /// The entry, while no one has its module object (`module/cjs.rs`).
+    pub(crate) late_main: RefCell<Option<crate::module::cjs::LateMain>>,
+    /// The standard streams (`node/stdio.rs`).
+    pub(crate) stdio: crate::node::stdio::State,
+    /// The children of `node:child_process` that run beside the program (`node/child/watch.rs`).
+    pub(crate) children: crate::node::Children,
+    /// The open folders of `node:fs` by their numbers (`node/fs/dir.rs`).
+    pub(crate) dirs: crate::node::Dirs,
+    /// The signals that `process` listens to (`node/signals.rs`).
+    pub(crate) signals: crate::node::signals::State,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
+    /// The native addons (`node/addon.rs`).
+    pub(crate) addons: crate::node::addon::State,
+    /// The debugger endpoint of `--inspect` (`inspect/`): empty with no such flag.
+    pub(crate) inspect: std::cell::OnceCell<Rc<crate::inspect::Endpoint>>,
 }
 
 /// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).
@@ -55,10 +95,121 @@ pub(crate) struct ProcInfo {
     pub(crate) argv: Vec<String>,
     /// `process.execPath`.
     pub(crate) exec_path: String,
-    /// `process.cwd()`: `RuntimeOptions::cwd` (absolute), or the current directory at start.
-    pub(crate) cwd: PathBuf,
+    /// `process.cwd()`: `RuntimeOptions::cwd` (absolute), or the current directory at start; then what
+    /// `process.chdir` set.
+    pub(crate) cwd: Cwd,
+    /// `process.title`, if the program set one.
+    pub(crate) title: RefCell<Option<String>>,
     /// The time origin of `process.hrtime`.
     pub(crate) start: Instant,
+}
+
+/// The current directory of a runtime: a `PathBuf` that [`Cwd::set`] changes, also for the workers of the
+/// runtime. Each different value stays in memory until the process ends, once, so a borrow of an old one is good
+/// after a change.
+pub(crate) struct Cwd {
+    /// The value that this thread has seen, and its number.
+    now: Cell<&'static PathBuf>,
+    seen: Cell<u64>,
+    /// Fixed directory during a Windows `node:fs` async call.
+    fixed: Cell<Option<&'static PathBuf>>,
+    folder: Arc<Folder>,
+}
+
+/// The current directory of a program: its runtimes, one on each thread, share it.
+pub(crate) struct Folder {
+    /// The number of the value: it grows with each change.
+    changes: AtomicU64,
+    /// The value, and every value of [`Cwd::set`].
+    values: Mutex<(&'static PathBuf, BTreeSet<&'static PathBuf>)>,
+}
+
+impl Folder {
+    fn lock(&self) -> MutexGuard<'_, (&'static PathBuf, BTreeSet<&'static PathBuf>)> {
+        // A panic on another thread leaves the values whole.
+        self.values.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Cwd {
+    pub(crate) fn new(dir: PathBuf) -> Cwd {
+        let dir: &'static PathBuf = Box::leak(Box::new(dir));
+        Cwd::of(Arc::new(Folder {
+            changes: AtomicU64::new(0),
+            values: Mutex::new((dir, BTreeSet::new())),
+        }))
+    }
+
+    /// The directory of a worker.
+    pub(crate) fn of(folder: Arc<Folder>) -> Cwd {
+        let (now, seen) = {
+            let values = folder.lock();
+            (values.0, folder.changes.load(Ordering::Acquire))
+        };
+        Cwd {
+            now: Cell::new(now),
+            seen: Cell::new(seen),
+            fixed: Cell::new(None),
+            folder,
+        }
+    }
+
+    /// For [`Cwd::of`] on another thread.
+    pub(crate) fn folder(&self) -> Arc<Folder> {
+        Arc::clone(&self.folder)
+    }
+
+    pub(crate) fn set(&self, dir: PathBuf) {
+        let mut values = self.folder.lock();
+        let dir = values.1.get(&dir).copied().unwrap_or_else(|| {
+            let new: &'static PathBuf = Box::leak(Box::new(dir));
+            values.1.insert(new);
+            new
+        });
+        values.0 = dir;
+        self.folder.changes.fetch_add(1, Ordering::Release);
+    }
+}
+
+impl Cwd {
+    /// The value now.
+    pub(crate) fn now(&self) -> &'static PathBuf {
+        let changes = self.folder.changes.load(Ordering::Acquire);
+        if changes != self.seen.get() {
+            // (a change behind this read has a larger number: the next read sees it)
+            self.now.set(self.folder.lock().0);
+            self.seen.set(changes);
+        }
+        self.now.get()
+    }
+
+    /// The version counter of the directory, or `None` while fixed by an fs call.
+    pub(crate) fn version(&self) -> Option<u64> {
+        if self.fixed.get().is_some() {
+            return None;
+        }
+        Some(self.folder.changes.load(Ordering::Acquire))
+    }
+
+    /// This runtime sees `dir`, and no change, until `None` comes: a call that keeps the directory that it had
+    /// before (`node:fs` on Windows).
+    #[cfg(windows)]
+    pub(crate) fn fix(&self, dir: Option<&'static PathBuf>) {
+        self.fixed.set(dir);
+    }
+}
+
+impl std::ops::Deref for Cwd {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        self.fixed.get().unwrap_or_else(|| self.now())
+    }
+}
+
+impl PartialEq<Cwd> for PathBuf {
+    fn eq(&self, other: &Cwd) -> bool {
+        self == &**other
+    }
 }
 
 /// The exit codes of a run. `exit_code` is `process.exitCode`; `stop` is the code of a
@@ -113,6 +264,53 @@ pub(crate) fn current() -> Option<Rc<Shared>> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
+/// Runs `f` with a shared borrow of the current runtime without cloning its `Rc`.
+/// `f` must not re-enter JS or borrow `CURRENT`.
+pub(crate) fn with_current<R>(f: impl FnOnce(&Shared) -> R) -> Option<R> {
+    CURRENT.with(|c| c.borrow().as_deref().map(f))
+}
+
+impl Shared {
+    /// The cells of `Shared` itself that are borrowed now, by name. A new cell gets a line here. The cells in
+    /// its parts (`timers`, `files`, `stdio`, `serve`, `workers`, `children`, ..) and the thread-locals of
+    /// single modules are not tested yet.
+    #[cfg(debug_assertions)]
+    fn held(&self) -> Vec<&'static str> {
+        fn is_held<T>(c: &RefCell<T>) -> bool {
+            c.try_borrow_mut().is_err()
+        }
+        let cells = [
+            ("loader", is_held(&self.loader)),
+            ("uncaught_place", is_held(&self.uncaught_place)),
+            ("uncaught_lines", is_held(&self.uncaught_lines)),
+            ("vm", is_held(&self.vm)),
+            ("patterns", is_held(&self.patterns)),
+            ("refused", is_held(&self.refused)),
+            ("late_main", is_held(&self.late_main)),
+            ("proc.title", is_held(&self.proc.title)),
+        ];
+        cells
+            .into_iter()
+            .filter_map(|(name, held)| held.then_some(name))
+            .collect::<Vec<&'static str>>()
+    }
+}
+
+/// H40 rule 12, tested each time Rust starts bytecode or T1 code on this thread (`ep9_vm` `set_entry_check`): JS can
+/// enter each host function again, and a second borrow of a held cell is a panic, which ends the program in a
+/// release build.
+#[cfg(debug_assertions)]
+pub(crate) fn nothing_held() {
+    let held = CURRENT.with(|c| match c.try_borrow() {
+        Ok(c) => c.as_ref().map(|s| s.held()).unwrap_or_default(),
+        Err(_) => vec!["CURRENT"],
+    });
+    assert!(
+        held.is_empty(),
+        "H40 rule 12: a borrow lives across a call into JS: {held:?}"
+    );
+}
+
 /// Where `print` and the error reports go ([`Stdio`]).
 pub(crate) enum Out {
     Inherit,
@@ -133,7 +331,12 @@ impl Out {
     pub(crate) fn print(&self, bytes: &[u8]) {
         match self {
             Out::Inherit => {
-                let _ = std::io::stdout().lock().write_all(bytes);
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(bytes);
+                // (std keeps a line that has no end yet; node writes it at once)
+                if bytes.last() != Some(&b'\n') {
+                    let _ = out.flush();
+                }
             }
             Out::Capture(buf) => buf
                 .lock()
@@ -162,7 +365,10 @@ impl Out {
         match self {
             Out::Inherit => {
                 let _ = std::io::stdout().flush();
-                let _ = writeln!(std::io::stderr().lock(), "{text}");
+                // (one write: a line of another thread does not come before the line end)
+                let _ = std::io::stderr()
+                    .lock()
+                    .write_all(format!("{text}\n").as_bytes());
             }
             Out::Capture(buf) => {
                 let mut b = buf.lock().unwrap_or_else(PoisonError::into_inner);
@@ -175,6 +381,16 @@ impl Out {
     pub(crate) fn flush(&self) {
         if let Out::Inherit = self {
             let _ = std::io::stdout().flush();
+        }
+    }
+
+    /// The buffer of a captured output. For the streams of the process: `None`, after the text that
+    /// waits in std's buffer went out, so that a write to the file itself comes behind it (`Err`: the
+    /// write of that text failed).
+    pub(crate) fn captured(&self) -> std::io::Result<Option<&Mutex<Vec<u8>>>> {
+        match self {
+            Out::Inherit => std::io::stdout().flush().map(|()| None),
+            Out::Capture(buf) => Ok(Some(buf)),
         }
     }
 }

@@ -13,6 +13,8 @@
 //! - Each thread tells the front end where its stack ends (`run_small_jobs_here`). With the room for
 //!   a small job the skeleton of a text and the first call of a function compile right there, else on
 //!   the worker. The sizes around the least room find a walk that needs more than the job says.
+//! - Short eval texts and `Function()` texts take the full path right there. Their chains of operators and
+//!   members reach the end of the room of a small job, where the worker has to give the answer.
 //! - The crate is built as a program has it, with no `cfg(test)`: in a release build none of the
 //!   checks of the test builds runs. A walk that goes too deep ends this process.
 //! - The depths: far below the bounds of the recognizer, around them (its answer is then the skeleton
@@ -20,9 +22,12 @@
 
 use std::thread;
 
-use ep9_bytecode::{EvalContext, FunctionId, FunctionRequest};
+use ep9_bytecode::{
+    EvalContext, FunctionCtorKind, FunctionId, FunctionRequest, SlotNames, VerifiedUnit,
+};
 use ep9_frontend::{
-    CodegenError, CompileError, CompileOptions, LazyMode, compile_eval_lazy, compile_one,
+    CodegenError, CompileError, CompileOptions, LazyMode, compile_eval, compile_eval_lazy,
+    compile_function_ctor, compile_one,
 };
 
 /// A form of nesting: `open` n times, `mid`, `close` n times.
@@ -95,6 +100,7 @@ fn answer(text: &str) -> Answer {
             unit: &made.unit,
             function: FunctionId(1),
             context: &context,
+            names: &SlotNames::default(),
         })
     });
     Answer::Unit(Box::new((made, one.flatten())))
@@ -118,18 +124,62 @@ fn texts() -> Vec<(String, String)> {
     texts
 }
 
+/// The depths of [`short_texts`]. A chain has one level for each member; a small job has the room for about
+/// 2,750 levels in debug builds and 7,000 in release builds.
+const SHORT_DEPTHS: &[usize] = &[
+    1, 60, 190, 900, 2_000, 2_600, 2_700, 2_800, 5_000, 6_900, 7_100, 8_000,
+];
+
+/// Texts of at most 16 KB, the most that the front end compiles on the thread of the caller.
+fn short_texts() -> Vec<(String, String)> {
+    let mut texts = Vec::new();
+    for form in FORMS {
+        for &n in SHORT_DEPTHS {
+            let text = form.text(n);
+            if text.len() < 16_000 {
+                texts.push((format!("{}, {n}, short", form.0), text));
+            }
+        }
+    }
+    texts
+}
+
+/// What the front end says of the text as eval code, and as the body of a function.
+type Short = [Result<VerifiedUnit, CodegenError>; 2];
+
+fn short_answer(text: &str) -> Short {
+    let o = CompileOptions::default();
+    [
+        compile_eval(text, &EvalContext::default(), o),
+        compile_function_ctor(FunctionCtorKind::Normal, "a, b", text, o),
+    ]
+}
+
+/// The texts with their answers on a thread with a large stack.
+struct Want {
+    lazy: Vec<((String, String), Answer)>,
+    short: Vec<((String, String), Short)>,
+}
+
 /// Compiles each text on this thread and compares with `want`. Gives the number of differences.
-fn check(place: &str, texts: &[(String, String)], want: &[Answer]) -> usize {
+fn check(place: &str, want: &Want) -> usize {
     let low = ep9_platform::current_thread_stack_bounds().map_or(0, |bounds| bounds.low);
     ep9_frontend::run_small_jobs_here(low);
     let mut wrong = 0;
-    for ((name, text), want) in texts.iter().zip(want) {
-        if answer(text) != *want {
+    let mut same = |name: &str, same: bool| {
+        if !same {
             println!("{place}: another answer for {name}");
             wrong += 1;
         }
+    };
+    for ((name, text), want) in &want.lazy {
+        same(name, answer(text) == *want);
     }
-    println!("{place}: {} texts, {wrong} wrong", texts.len());
+    for ((name, text), want) in &want.short {
+        same(name, short_answer(text) == *want);
+    }
+    let texts = want.lazy.len() + want.short.len();
+    println!("{place}: {texts} texts, {wrong} wrong");
     wrong
 }
 
@@ -142,13 +192,23 @@ fn on_thread<R: Send>(bytes: usize, job: impl FnOnce() -> R + Send) -> R {
 }
 
 fn main() {
-    let texts = texts();
-    let want: Vec<_> = on_thread(256 << 20, || {
-        texts.iter().map(|(_, text)| answer(text)).collect()
+    let want = on_thread(256 << 20, || {
+        let with = |text: (String, String)| {
+            let answer = answer(&text.1);
+            (text, answer)
+        };
+        let short = |text: (String, String)| {
+            let answer = short_answer(&text.1);
+            (text, answer)
+        };
+        Want {
+            lazy: texts().into_iter().map(with).collect(),
+            short: short_texts().into_iter().map(short).collect(),
+        }
     });
     // The texts are what the test needs: lazy units with a first call, and RangeErrors.
     let (mut lazy, mut alone, mut range) = (0, 0, 0);
-    for ((name, _), answer) in texts.iter().zip(&want) {
+    for ((name, _), answer) in &want.lazy {
         match answer {
             Answer::Unit(made) => {
                 lazy += usize::from(made.0.lazy);
@@ -160,13 +220,17 @@ fn main() {
     }
     println!("{lazy} lazy units, {alone} functions alone, {range} RangeErrors");
     assert!(lazy > 200 && alone > 100 && range > 50);
+    let units = want.short.iter().flat_map(|(_, short)| short);
+    let units = units.filter(|made| made.is_ok()).count();
+    println!("{} short texts, {units} units", want.short.len());
+    assert!(want.short.len() > 150 && units > 300);
 
-    let mut wrong = check("the main thread", &texts, &want);
+    let mut wrong = check("the main thread", &want);
     // The least room for a small job is about 6.2 MiB in release builds and 15.1 MiB in debug builds.
     let least = if cfg!(debug_assertions) { 14 } else { 5 } << 20;
     let mut sizes = vec![512 << 10, 1 << 20, 2 << 20, 8 << 20, 64 << 20];
     sizes.extend((0..16).map(|i| least + i * (128 << 10)));
-    let (texts, want) = (&texts, &want);
+    let want = &want;
     // A few threads at a time: each one has a worker.
     for sizes in sizes.chunks(4) {
         wrong += thread::scope(|threads| {
@@ -175,7 +239,7 @@ fn main() {
                 .map(|&bytes| {
                     let place = format!("a stack of {} KiB", bytes >> 10);
                     let thread = thread::Builder::new().stack_size(bytes);
-                    let job = move || check(&place, texts, want);
+                    let job = move || check(&place, want);
                     thread.spawn_scoped(threads, job).expect("a thread")
                 })
                 .collect();

@@ -256,6 +256,12 @@ fn data_view_ctor<'s>(
     let Some(nt) = new_target.as_object() else {
         return Err(requires_new(cx, "DataView"));
     };
+    // (`new DataView(buffer, 4, 8)`: no step converts a value, throws or runs JS)
+    if let Some(proto) = cx.constant_prototype(nt)
+        && let Some(v) = cx.data_view_in_place(proto, buffer, byte_offset, byte_length)
+    {
+        return Ok(v.value());
+    }
     // 2. Perform ? RequireInternalSlot(buffer, [[ArrayBufferData]]).
     if !cx.is_array_buffer(buffer) && !cx.is_shared_array_buffer(buffer) {
         return Err(

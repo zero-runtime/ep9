@@ -1,0 +1,29 @@
+exit unlink e/
+exit rename e/ g=old
+exit mkdir d/ e/ f=old
+exit rmdir f=old
+exit write e/ f=old w=text
+exit writev e/ f=old w=ab
+exit writeFile of a path e/ f=
+exit writeFile of a number e/ f=old w=text
+exit copyFile c=old e/ f=old
+exit ftruncate e/ f=o
+exit promises.unlink e/
+exit promises.rm e/ f=old
+exit an error e/ f=old
+exit in the event e/
+throw unlink e/
+throw rename e/ g=old
+throw mkdir d/ e/ f=old
+throw rmdir f=old
+throw write e/ f=old w=text
+throw writev e/ f=old w=ab
+throw writeFile of a path e/ f=
+throw writeFile of a number e/ f=old w=text
+throw copyFile c=old e/ f=old
+throw ftruncate e/ f=o
+throw promises.unlink e/
+throw promises.rm e/ f=old
+throw an error e/ f=old
+throw in the event e/
+the last call

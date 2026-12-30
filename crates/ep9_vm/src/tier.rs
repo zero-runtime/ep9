@@ -12,7 +12,7 @@
 //!   slow::interrupt_at   after feedback::ensure     HotReason::LoopPoll
 //!   slow::call           the call poll, after ensure HotReason::CallPoll or DispatchCall
 //!   slow::call           the last budget unit        the same, for the callee (sample_callee)
-//!   slow::call forward   the last budget unit        DispatchCall: the target of f.call, f.apply
+//!   slow::call forward   the last budget unit        callee_reason: the target of f.call, f.apply
 //!   call::call_bytecode  the poll or the last unit   HotReason::DispatchCall
 //!   feedback::make       the vector is linked        HotReason::VectorMade
 //!   slow::count_entry    TierStart::FirstEntry only  HotReason::Forced
@@ -21,7 +21,9 @@
 //!   on_hot(&mut TierCx, FunctionRef, reason) ── TierCx::register ──> native::register_code
 //!                                            │  then Registered::commit (the slot, last)
 //!                                            │  (TierCx::install = the 2 steps)
-//!                                            └─ TierCx::refuse, TierCx::state (the isolate slot)
+//!                                            ├─ TierCx::refuse, TierCx::state (the isolate slot)
+//!                                            └─ TierCx::runs_on: in a server, does the function run
+//!                                               often in 1 request? (`Look`, at the end of this file)
 //! ```
 //!
 //! | Rule (S4 design §3) | Where |
@@ -49,6 +51,7 @@ use core::ops::Range;
 use ep9_heap::Heap;
 
 use crate::dispatch::{CodeEntry, CodeRegistry, DispatchKind};
+use crate::exec::Feedback;
 use crate::frame::{UNDEFINED, int32_of, slot};
 use crate::layout::RuntimeTable;
 use crate::runtime::Runtime;
@@ -198,6 +201,9 @@ pub enum TierState {
     Installed,
     /// The tier manager refused it ([`TierCx::refuse`]); the cause is in the word.
     Refused,
+    /// The tier manager wants code for it, but the function did not run often enough in 1 request of
+    /// the host yet ([`TierCx::runs_on`]).
+    Waiting,
 }
 
 impl TierWord {
@@ -233,6 +239,7 @@ impl TierWord {
         match (self.0 >> STATE_SHIFT) & 3 {
             1 => TierState::Installed,
             2 => TierState::Refused,
+            3 => TierState::Waiting,
             _ => TierState::Idle,
         }
     }
@@ -247,6 +254,7 @@ impl TierWord {
             TierState::Idle => 0,
             TierState::Installed => 1,
             TierState::Refused => 2,
+            TierState::Waiting => 3,
         };
         TierWord((self.0 & !(3 << STATE_SHIFT)) | (bits << STATE_SHIFT))
     }
@@ -353,6 +361,10 @@ pub struct TierCx<'t> {
     /// [`Registered`] is not committed or dropped yet, 0 if none. [`TierCx::register`] refuses
     /// while it is set; [`TierCx::refuse`] does not clear it.
     pending: &'t Cell<usize>,
+    /// The look of this function just ended with yes ([`TierCx::runs_on`]).
+    yes: bool,
+    /// `FunctionInfo::records` in the period that this sample ends.
+    mark: u8,
 }
 
 impl TierCx<'_> {
@@ -397,11 +409,8 @@ impl TierCx<'_> {
     /// hot trigger does not retry it at once (MC-w27-9).
     pub fn refuse(&mut self, f: FunctionRef<'_>, cause: u8) {
         let cause = u32::from(cause.min(CAUSE_MAX));
-        f.fi.tier.set(
-            TierWord(cause << CAUSE_SHIFT)
-                .with_state(TierState::Refused)
-                .0,
-        );
+        let word = TierWord(cause << CAUSE_SHIFT).with_state(TierState::Refused);
+        set_word(self.rt, f.fi, word.0);
     }
 }
 
@@ -452,8 +461,8 @@ impl<'t> TierCx<'t> {
         if TierWord(word).state() == TierState::Installed {
             return Err(InstallRefused::Install(InstallError::AlreadyNative));
         }
-        fi.tier
-            .set(TierWord(word).with_state(TierState::Installed).0);
+        let installed = TierWord(word).with_state(TierState::Installed);
+        set_word(self.rt, fi, installed.0);
         // SAFETY: the caller's contract.
         match unsafe { crate::native::register_code(self.rt, fi, kind, code) } {
             Ok(entry) => {
@@ -468,7 +477,7 @@ impl<'t> TierCx<'t> {
                 })
             }
             Err(e) => {
-                fi.tier.set(word);
+                set_word(self.rt, fi, word);
                 Err(InstallRefused::Install(e))
             }
         }
@@ -516,7 +525,7 @@ impl Drop for Registered<'_> {
     fn drop(&mut self) {
         if self.live.is_some() {
             self.rt.registry.borrow_mut().unregister(self.entry.start);
-            self.fi.tier.set(self.word);
+            set_word(self.rt, self.fi, self.word);
             self.pending.set(0);
         }
     }
@@ -541,9 +550,9 @@ fn breakpoint(fi: &FunctionInfo) -> bool {
 /// a frame, a root or a Rust local (a hook allocates no JS cell, so this is no GC point).
 #[inline(always)]
 pub(crate) fn sample(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
-    if let Some(table) = rt.exec.get().tier_table() {
-        sample_slow(rt, table, fi, reason);
-    }
+    // `sample_callee` comes next at a call poll. A new vector is no part of a poll.
+    rt.look.caller.set(reason != HotReason::VectorMade);
+    sample_as(rt, fi, reason, Role::Caller, false);
 }
 
 /// The sample of a budget poll whose result is `r` (0: the isolate terminates, no sample),
@@ -551,7 +560,7 @@ pub(crate) fn sample(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
 #[inline(always)]
 pub(crate) fn poll(rt: &Runtime, fi: &FunctionInfo, r: u64, reason: HotReason) -> u64 {
     if r != 0 {
-        sample(rt, fi, reason);
+        sample_as(rt, fi, reason, Role::Loop, false);
     }
     r
 }
@@ -564,25 +573,51 @@ pub(crate) fn entry(rt: &Runtime, fi: &FunctionInfo) {
     if let Some(table) = exec.tier_table()
         && exec.tier_start() == TierStart::FirstEntry
     {
-        sample_slow(rt, table, fi, HotReason::Forced);
+        sample_slow(rt, table, fi, HotReason::Forced, Use::Count);
     }
 }
 
 #[cold]
 #[inline(never)]
-fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reason: HotReason) {
+fn sample_slow(
+    rt: &Runtime,
+    table: &'static TierHooks,
+    fi: &FunctionInfo,
+    reason: HotReason,
+    used: Use,
+) {
+    // No code is made while a debugger is connected (`debug/park.rs`).
+    if crate::debug::connected(rt) {
+        return;
+    }
     if !fi.is_bytecode() || fi.host.is_some() || fi.code.is_null() {
         return;
     }
     let mut word = TierWord(fi.tier.get());
-    if matches!(
-        reason,
-        HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
-    ) {
+    let mark = fi.records.get();
+    // Each writer of the word is `set_word`, or the mark for the records is out of date.
+    debug_assert!(
+        crate::exec::feedback_mode(rt) != Feedback::WINDOW
+            || mark & AGAIN != 0
+            || mark & !MISSED == mark_of(word)
+    );
+    if used == Use::Count
+        && matches!(
+            reason,
+            HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
+        )
+    {
         word = word.sampled(reason);
-        fi.tier.set(word.0);
+        set_word(rt, fi, word.0);
+        // A poll in a loop is no call, so the question that waits for one goes on waiting.
+        if mark & AGAIN != 0 && reason == HotReason::LoopPoll {
+            fi.records.set(mark);
+        }
     }
     if word.state() == TierState::Installed || fi.feedback.get().is_null() || breakpoint(fi) {
+        return;
+    }
+    if used == Use::Ask && word.state() != TierState::Waiting {
         return;
     }
     let fp = rt.stack().fp();
@@ -601,6 +636,8 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
         offset,
         state: &mut state,
         pending: &pending,
+        yes: used == Use::Yes,
+        mark,
     };
     (table.on_hot)(&mut cx, FunctionRef::of(fi), reason);
     rt.tier_state.set(state);
@@ -611,7 +648,14 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
 pub const RT_INLINE_CAP: usize = 128;
 
 const RT_ENTRIES: usize = size_of::<RuntimeTable>() / size_of::<usize>();
-const _: () = assert!(RT_ENTRIES <= RT_INLINE_CAP - 2);
+/// The words of the inline copy after the entries, from the end: the 2 of the stub cache, the exit of
+/// [`FarJumps`], `t1_call::leave_site` (or its copy), `t1_call::call_site_realms`, and with [`FarJumps`] the
+/// handler of stub 0xFD that every other isolate has (`t1_call::way_in`).
+const EXIT_WORD: usize = RT_INLINE_CAP - 3;
+pub(crate) const LEAVE_WORD: usize = RT_INLINE_CAP - 4;
+pub(crate) const REALMS_WORD: usize = RT_INLINE_CAP - 5;
+pub(crate) const ENTER_WORD: usize = RT_INLINE_CAP - 6;
+const _: () = assert!(RT_ENTRIES <= ENTER_WORD);
 const _: () = assert!(size_of::<RuntimeTable>() == RT_ENTRIES * size_of::<usize>());
 
 /// The last field of `Cx` (VM_LAYOUT 2, S4 design §11 row 1): the words that T1 code reads
@@ -628,8 +672,10 @@ pub(crate) struct CxWords {
     pub tier_ops: [u64; 4],
     /// A copy of the process RuntimeTable (`native::RUNTIME_TABLE`), entry `i` at word `i`, so
     /// a table call is 1 load from the isolate register (S4 design §2, K4). Made once, with
-    /// the `Cx`; nothing writes it later. Words past the table are 0, but the last 2: the stub cache
-    /// entries of the loads, and of the stores and defines (`layout::CX_STUB_LOADS`).
+    /// the `Cx`; only a second realm writes 1 word later (`t1_call::more_realms`). Words past the
+    /// table are 0, but the last 6: [`ENTER_WORD`] to [`EXIT_WORD`], and the stub cache entries of
+    /// the loads, and of the stores and defines (`layout::CX_STUB_LOADS`). With [`FarJumps`] each
+    /// entry is a stub that goes to it.
     pub rt_inline: [usize; RT_INLINE_CAP],
 }
 
@@ -644,6 +690,10 @@ impl CxWords {
         let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), RT_ENTRIES) };
         rt_inline[..RT_ENTRIES].copy_from_slice(words);
         rt_inline[RT_INLINE_CAP - 2..].copy_from_slice(&rt.stub_cache.tables());
+        [rt_inline[REALMS_WORD], rt_inline[LEAVE_WORD]] = crate::t1_call::site_words();
+        if let Some(jumps) = rt.exec.get().jumps() {
+            jumps.write(&mut rt_inline);
+        }
         CxWords {
             out_acc: UNDEFINED,
             heap: core::ptr::from_ref(heap).cast(),
@@ -664,6 +714,9 @@ impl CxWords {
 /// block when its compile request asks (data, not this feature). The feature test itself is
 /// `interp::dsl::TIER_STATS`: this file names no build feature (R14).
 pub const STATS: bool = crate::interp::dsl::TIER_STATS;
+/// True in a `tier-stress` build: a poll each 300 units, and each function that asks at a sample gets
+/// code whatever it gains. Tests only.
+pub const STRESS: bool = crate::interp::dsl::TIER_STRESS;
 
 /// The index in `Cx.tier_ops` (`layout::CX_TIER_OPS`, 4 u64 words) of the instructions that
 /// T1 code ran inline (class I).
@@ -767,9 +820,8 @@ pub const fn family_of(op: ep9_bytecode::Opcode) -> Option<Family> {
 ///
 /// Form T needs the threaded dispatch of T0 (`Dispatch::Sibling` or `Become`): under the
 /// match loop the ENTER stub runs the bytecode instead (a correct fallback, no native code).
-/// Refused (`InstallError::Form`): form T with an AOT kind (unit code is form N, open item
-/// O-2), and form T on Windows (no form T there: the Win64 unwind of a jump-only frame is not
-/// built).
+/// Refused (`InstallError::Form`): form T with a kind other than `Baseline` (unit code is form N,
+/// open item O-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CodeForm {
     /// Form N: the `NativeEntry` ABI.
@@ -795,16 +847,14 @@ impl Registered<'_> {
         let form = self
             .live
             .map_or(crate::dispatch::FORM_NESTED, CodeForm::byte);
-        self.fi
-            .slot
-            .install_form(self.entry.kind, self.entry.start, form);
+        self.fi.install(self.entry.kind, self.entry.start, form);
     }
 }
 
 impl<'t> TierCx<'t> {
     /// [`TierCx::register`] for code of the form `form`. [`TierCx::register`] is this with
     /// [`CodeForm::Nested`]. Refused (`Install(InstallError::Form(form))`) before anything
-    /// changes when the kind or the target cannot run the form (`native::form_ok`).
+    /// changes when code of the kind cannot have the form (`native::form_ok`).
     ///
     /// # Safety
     /// As [`TierCx::install`], with the ABI of `form`: for [`CodeForm::Threaded`], `code.start`
@@ -924,6 +974,11 @@ impl<'t> FunctionRef<'t> {
 #[cold]
 #[inline(never)]
 pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
+    let role = if rt.look.caller.replace(false) {
+        Role::Callee
+    } else {
+        Role::Last
+    };
     if rt.exec.get().tier_table().is_none() || rt.heap.gc_asked() {
         return;
     }
@@ -937,15 +992,34 @@ pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
         } else {
             callee_reason(fp, callee)
         };
-        sample_with_vector(rt, callee, reason);
+        // A self-recursive call poll already sampled `callee` as the caller with no bytecode in between.
+        let same_as_caller =
+            role == Role::Callee && core::ptr::eq(crate::error::FrameRef(fp).info(), callee);
+        sample_called(rt, callee, reason, role, same_as_caller);
     }
 }
 
-/// [`sample`] of a function that has a vector; no sample of another one.
+/// The sample of `fi`, called with the last budget unit, if it has a vector; no sample of another one.
 pub(crate) fn sample_with_vector(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
+    sample_called(rt, fi, reason, Role::Last, false);
+}
+
+/// The sample of `fi`, called from Rust: the call `polled`, or it takes the last budget unit.
+pub(crate) fn sample_from_rust(rt: &Runtime, fi: &FunctionInfo, polled: bool) {
+    let role = if polled { Role::Callee } else { Role::Last };
+    sample_called(rt, fi, HotReason::DispatchCall, role, false);
+}
+
+fn sample_called(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    reason: HotReason,
+    role: Role,
+    same_as_caller: bool,
+) {
     // As `slow::call::sample_call_poll`: no sample while a GC waits for a loop poll.
     if !fi.feedback.get().is_null() && !rt.heap.gc_asked() {
-        sample(rt, fi, reason);
+        sample_as(rt, fi, reason, role, same_as_caller);
     }
 }
 
@@ -1170,6 +1244,27 @@ fn handler_steps(h: u64) -> bool {
 
 // ---- the sites whose table entry is no whole step in form T (T1-ACCESS, T1-STUB) ---------------
 
+/// The last operand of each opcode that names a feedback slot, and the kind of the slot. The choice of a
+/// function reads the site of each of its instructions, and the search in the operands took longer than
+/// the reads.
+pub(crate) static SLOT_OPERAND: [Option<(u8, ep9_bytecode::FeedbackSlotKind)>;
+    ep9_bytecode::OPCODE_COUNT] = {
+    let mut table = [None; ep9_bytecode::OPCODE_COUNT];
+    let mut op = 0;
+    while op < table.len() {
+        let operands = ep9_bytecode::OPCODES[op].operands;
+        let mut i = 0;
+        while i < operands.len() {
+            if let ep9_bytecode::OperandParam::Slot(kind) = operands[i].param {
+                table[op] = Some((i as u8, kind));
+            }
+            i += 1;
+        }
+        op += 1;
+    }
+    table
+};
+
 impl FunctionRef<'_> {
     /// The kind, the key half and the value half of the last feedback slot that `insn` names; `None`
     /// with no vector or no slot.
@@ -1177,12 +1272,9 @@ impl FunctionRef<'_> {
         self,
         insn: &ep9_bytecode::Instruction<'_>,
     ) -> Option<(ep9_bytecode::FeedbackSlotKind, u64, u64)> {
+        let (operand, kind) = SLOT_OPERAND[insn.opcode as usize]?;
         let v = crate::feedback::vector(self.fi)?;
-        let operands = insn.opcode.info().operands.iter().enumerate();
-        let (slot, kind) = operands.rev().find_map(|(i, o)| match o.param {
-            ep9_bytecode::OperandParam::Slot(kind) => Some((insn.operand(i) as u32, kind)),
-            _ => None,
-        })?;
+        let slot = insn.operand(usize::from(operand)) as u32;
         (slot < crate::feedback::slot_count(v)).then(|| {
             let (key, value) = (
                 crate::feedback::key(v, slot),
@@ -1190,6 +1282,19 @@ impl FunctionRef<'_> {
             );
             (kind, key, value)
         })
+    }
+
+    /// The samples of this function at the back edge `insn`, a `JumpLoop`, since it has its vector; 0 for
+    /// another instruction. (`profile::record_jump_loop` counts the back edges that poll.)
+    pub fn loop_polls(self, insn: &ep9_bytecode::Instruction<'_>) -> u32 {
+        match self.site(insn) {
+            Some((ep9_bytecode::FeedbackSlotKind::JumpLoop, _, n))
+                if n >= crate::frame::int32_bits(0) =>
+            {
+                int32_of(n) as u32
+            }
+            _ => 0,
+        }
     }
 
     /// True for a [`SiteUse::Step`] site of `GetNamedProperty`, `GetNamedPropertyStar` or
@@ -1271,7 +1376,10 @@ fn accessor_code(h: u64, load: bool) -> bool {
         } else {
             crate::accessor::setter(pair)
         };
-        crate::object::is_function(f) && crate::object::function_info(f).is_bytecode()
+        crate::object::is_function(f) && {
+            let fi = crate::object::function_info(f);
+            fi.is_bytecode() || (load && fi.leaf_key & !crate::leaf::GC_BIT == crate::leaf::GETTER)
+        }
     })
 }
 
@@ -1299,3 +1407,519 @@ macro_rules! lean_steps {
     };
 }
 ep9_bytecode::for_each_opcode!(lean_steps[]);
+
+// ---- the requests of a server, for the choice of the sampled tier (T1, H38 D8) ------------------
+//
+// A server runs a little JS for each request, then the kernel, the parser and the runtime. On some
+// processors these fill the caches and the branch predictor, so the T1 text of a function has to come
+// back from memory for each request. It pays only if the function runs often in 1 request. The host says
+// where a request ends (`Isolate::request_ended`). In an isolate whose host never says so, nothing here
+// does anything.
+//
+// A sample comes about each 10,000 units, that is once in some hundred requests, so the samples do not
+// say how often a function runs in 1 request. A *look* counts it:
+//
+// ```text
+// units      1111111111111111111111111111111111111       a call or a pass of a loop
+// requests   |-----|--|---|------------|--|----|--|      (some hundred in a period)
+// polls      ^period              ^^^^^^          ^
+//                                 a look: from 1 poll to the end of the request each unit polls, and
+//                                 each sample of the function is 1 run of it
+//   it ran often enough before the end   -> the tier manager is asked again, and `runs_on` says yes
+//   the request ends first               -> no; the next look comes some periods later
+//   no request ended for QUIET units     -> the work is long: `runs_on` says yes, with no look
+// ```
+//
+// A poll lands in a long request more often than in a short one, by their units, and a look says
+// something about the request that runs now, not about the past. Only samples count as runs: units of
+// the library (`Cx::poll_interrupt`) give none (H23, "Budget units and polls"). So a look cannot see a
+// function whose runs are far apart, with very much work of the library between them. In long work the
+// clock does: it counts each unit.
+
+/// The units of 1 look after which the work counts as long: no request ended, so the next run of the
+/// function is enough. The look ends after twice as many.
+const LONG: u32 = 1000;
+/// The polls of 1 look with no sample after which it ends: work of the library runs. It is enough for 16
+/// runs with 64 units of the library in each. (With 512 a function that searches 2 short lists got no code
+/// in a request with 100 calls of it: 14% fewer requests on a Neoverse N2. 4,096 won nothing more.)
+const SILENT: u32 = 1024;
+/// The units of the periods that began since the last end of a request, above which the work is long:
+/// each function that the tier manager wants gets its code, with no look. The period of the poll itself
+/// is one of them, so at least 1 whole period had no end of a request. (With 15,000 and with 40,000 the
+/// same 8 handlers answered as many requests.)
+const QUIET: i64 = 20_000;
+/// The units after a look that said no before the next one, about 8 periods: a unit of a look costs some
+/// times as much as another one.
+const PAUSE: i64 = 80_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// No look.
+    Off,
+    /// The poll of a period came. If it samples a waiting function, or the call after it calls one,
+    /// the look is for this function.
+    Open,
+    /// The look counts.
+    On,
+    /// The look is over. The next poll gives a full period, and it is no sample.
+    Over,
+}
+
+/// The part of a sampled function at its sample. All but the last one come right after a poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// It polls at a call that it makes.
+    Caller,
+    /// It is called, and the call polled: 1 unit.
+    Callee,
+    /// It polls at the end of a pass of a loop: 1 unit.
+    Loop,
+    /// It is called with the last unit of a period: 1 unit. In a look a call that polled has 1 unit left,
+    /// so it samples its callee a second time in this role (`slow::call`).
+    Last,
+}
+
+/// What a sample does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// It adds to the hotness, and the tier manager sees it.
+    Count,
+    /// The tier manager sees it if the function waits.
+    Ask,
+    /// The function that the look is for ran often enough.
+    Yes,
+}
+
+/// The state of the looks of an isolate.
+#[derive(Debug)]
+pub(crate) struct Look {
+    /// The host names the ends of its requests.
+    served: Cell<bool>,
+    /// A function waits ([`TierState::Waiting`]).
+    waits: Cell<bool>,
+    phase: Cell<Phase>,
+    /// The call that polls now sampled its caller, so the callee that comes next is its callee.
+    caller: Cell<bool>,
+    /// The poll that came last sampled a callee.
+    callee: Cell<bool>,
+    /// The poll that came last ended a look, so it is no sample.
+    skip: Cell<bool>,
+    /// The function of the look: the address of its FunctionInfo, 0 for none.
+    function: Cell<usize>,
+    /// The runs that it needs.
+    runs: Cell<u32>,
+    /// The units of the look, and its polls with no sample.
+    units: Cell<u32>,
+    silent: Cell<u32>,
+    /// A clock: the units of all periods that began. (Periods are shorter when a GC is near, so their
+    /// number says little.) The units of looks are not in it.
+    clock: Cell<i64>,
+    /// The clock at the last end of a request.
+    ended: Cell<i64>,
+    /// No look comes before this time.
+    next: Cell<i64>,
+}
+
+impl Look {
+    pub(crate) const fn new() -> Look {
+        Look {
+            served: Cell::new(false),
+            waits: Cell::new(false),
+            phase: Cell::new(Phase::Off),
+            caller: Cell::new(false),
+            callee: Cell::new(false),
+            skip: Cell::new(false),
+            function: Cell::new(0),
+            runs: Cell::new(0),
+            units: Cell::new(0),
+            silent: Cell::new(0),
+            clock: Cell::new(0),
+            ended: Cell::new(0),
+            next: Cell::new(0),
+        }
+    }
+
+    /// The host ends a request.
+    pub(crate) fn request_ended(&self) {
+        self.served.set(true);
+        self.ended.set(self.clock.get());
+        if matches!(self.phase.get(), Phase::Open | Phase::On) {
+            self.end();
+        }
+    }
+
+    /// The look ends, and the function did not run often enough.
+    fn end(&self) {
+        if self.phase.replace(Phase::Over) == Phase::On {
+            self.next.set(self.clock.get() + PAUSE);
+        }
+    }
+
+    /// No request ended for so long that the work is not a short request.
+    fn long(&self) -> bool {
+        self.clock.get() - self.ended.get() > QUIET
+    }
+
+    /// A period of `units` begins: gives `units`.
+    #[inline(always)]
+    pub(crate) fn period(&self, units: i64) -> i64 {
+        self.clock.set(self.clock.get() + units);
+        units
+    }
+
+    /// A poll: the units until the next one, or `None` for a period.
+    #[inline(always)]
+    pub(crate) fn poll(&self) -> Option<i64> {
+        if self.served.get() {
+            self.poll_served()
+        } else {
+            None
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn poll_served(&self) -> Option<i64> {
+        self.callee.set(false);
+        self.skip.set(false);
+        match self.phase.get() {
+            Phase::Off => {
+                if !self.waits.get() || self.clock.get() < self.next.get() {
+                    return None;
+                }
+                self.function.set(0);
+                self.phase.set(Phase::Open);
+                return Some(1);
+            }
+            Phase::Open if self.function.get() != 0 => {
+                self.units.set(0);
+                self.silent.set(0);
+                self.phase.set(Phase::On);
+                return Some(1);
+            }
+            Phase::On => {
+                // A sample of this poll takes it back (`unit`).
+                let silent = self.silent.get() + 1;
+                self.silent.set(silent);
+                if silent <= SILENT {
+                    return Some(1);
+                }
+                self.end();
+            }
+            Phase::Open | Phase::Over => {}
+        }
+        self.phase.set(Phase::Off);
+        self.skip.set(true);
+        None
+    }
+
+    /// What the sample of `fi` in the part `role` does.
+    fn sampled(&self, fi: &FunctionInfo, role: Role) -> Option<Use> {
+        if !self.served.get() {
+            return Some(Use::Count);
+        }
+        if role == Role::Callee {
+            self.callee.set(true);
+        }
+        let last = role == Role::Last;
+        match self.phase.get() {
+            Phase::Off if self.skip.get() && !last => None,
+            Phase::Off => Some(Use::Count),
+            // The second sample of the callee of 1 call.
+            Phase::Open | Phase::On if last && self.callee.get() => None,
+            Phase::Open if last => Some(Use::Ask),
+            Phase::Open => Some(Use::Count),
+            Phase::On if role != Role::Caller => self.unit(fi),
+            Phase::On | Phase::Over => None,
+        }
+    }
+
+    /// 1 unit of the look: a call of `fi`, or a pass of a loop of it.
+    fn unit(&self, fi: &FunctionInfo) -> Option<Use> {
+        self.silent.set(self.silent.get().saturating_sub(1));
+        let units = self.units.get() + 1;
+        self.units.set(units);
+        if core::ptr::from_ref(fi).addr() == self.function.get() {
+            let runs = self.runs.get().saturating_sub(1);
+            self.runs.set(runs);
+            if runs == 0 || units > LONG {
+                self.phase.set(Phase::Over);
+                return Some(Use::Yes);
+            }
+        }
+        if units >= 2 * LONG {
+            self.end();
+        }
+        None
+    }
+}
+
+/// The sample of `fi` in the part `role`: nothing but 1 test with no tier table.
+///
+/// When `same_as_caller` is true, the caller half of this same call poll already counted `fi` with no
+/// bytecode in between, so a second `Use::Count` sample is skipped (it would consume an `AGAIN` wait or
+/// skip a recording period before `fi` ran under the mark). `Look::sampled` still runs so server looks
+/// keep `callee` and count `Phase::On` units (`Use::Yes`).
+#[inline(always)]
+fn sample_as(rt: &Runtime, fi: &FunctionInfo, reason: HotReason, role: Role, same_as_caller: bool) {
+    if let Some(table) = rt.exec.get().tier_table()
+        && let Some(used) = rt.look.sampled(fi, role)
+        && !(same_as_caller && used == Use::Count)
+    {
+        sample_slow(rt, table, fi, reason, used);
+    }
+}
+
+impl TierCx<'_> {
+    /// Asks if `f` runs `runs` more times before the request of the host ends (a call of it is 1 run,
+    /// and a pass of a loop in it).
+    ///
+    /// Always yes in an isolate whose host never named the end of a request
+    /// ([`Isolate::request_ended`](crate::Isolate::request_ended)). In a server the answer needs a
+    /// look, so the first one is no: the state of `f` is [`TierState::Waiting`] from then on, and when a
+    /// look finds the runs, the hook is called for `f` again and the answer is yes. In long work (no
+    /// request ended for some time: a timer, a computation, a large request) the answer is yes too.
+    pub fn runs_on(&self, f: FunctionRef<'_>, runs: u32) -> bool {
+        let look = &self.rt.look;
+        if self.yes || !look.served.get() || look.long() {
+            return true;
+        }
+        let word = TierWord(f.fi.tier.get());
+        set_word(self.rt, f.fi, word.with_state(TierState::Waiting).0);
+        look.waits.set(true);
+        if look.phase.get() == Phase::Open {
+            look.function.set(f.id());
+            look.runs.set(runs);
+        }
+        false
+    }
+}
+
+/// (`debug/park.rs`) Whether a tier installed code for `fi`.
+pub(crate) fn installed(fi: &FunctionInfo) -> bool {
+    TierWord(fi.tier.get()).state() == TierState::Installed
+}
+
+/// (`debug/park.rs`) The code of `fi` is out of its slot for good: it can get hot again.
+pub(crate) fn forget(rt: &Runtime, fi: &FunctionInfo) {
+    let word = TierWord(fi.tier.get()).with_state(TierState::Idle);
+    set_word(rt, fi, word.0);
+}
+
+// ---- T1 code that ends (H38-Q4) -----------------------------------------------------------------
+
+mod end;
+pub use end::{CodeUse, ENDED, ENDS_MAX, Round};
+
+// ---- the jumps out of the code range (`ep9_tier` `far.rs`) ------------------------------------
+// At the end of the file, so no line above moves.
+
+/// A text next to T1 text, which goes on to the program text through 1 branch: the table calls, the exits
+/// and the leaves of T1 text take it in an isolate with
+/// [`ExecOptions::far_jumps`](crate::ExecOptions::far_jumps).
+///
+/// | At | Text |
+/// |---|---|
+/// | 0 | the exit: the 1 branch |
+/// | [`STUB_LEN`](Self::STUB_LEN) `* (1 + i)` | a stub for table entry `i` |
+/// | [`REALMS`](Self::REALMS) | a stub for the entry of a site in an isolate with more realms |
+/// | [`LEAVE`](Self::LEAVE), [`RESUME`](Self::RESUME) | the 2 routines of a site that jump (`t1_call.rs`) |
+#[derive(Debug, PartialEq, Eq)]
+pub struct FarJumps {
+    text: usize,
+}
+
+impl FarJumps {
+    /// The entries of the RuntimeTable.
+    pub const ENTRIES: usize = RT_ENTRIES;
+    /// The bytes of the exit, and of each stub.
+    pub const STUB_LEN: usize = 16;
+    /// The place of the stub for `layout::CX_SITE_REALMS`.
+    pub const REALMS: usize = Self::STUB_LEN * (1 + RT_ENTRIES);
+    /// The place of the leave of a site to T0.
+    pub const LEAVE: usize = Self::REALMS + Self::STUB_LEN;
+    /// The place of the code of a pad P.
+    pub const RESUME: usize = Self::LEAVE + 4 * Self::STUB_LEN;
+    /// The bytes of the text.
+    pub const LEN: usize = Self::RESUME + 4 * Self::STUB_LEN;
+
+    /// The table with the text at `text`.
+    ///
+    /// # Safety
+    /// The exit jumps to the address in x17. Stub `i` jumps to entry `i` of the table at
+    /// `layout::CX_RUNTIME_TABLE` of the isolate register, and the stub at [`REALMS`](Self::REALMS) to the
+    /// address in the word `layout::CX_SITE_REALMS`; both change x17 only, and not the stack. The other 2 are
+    /// the texts of [`FarJumps::site_text`]: the first one ends with a jump to the address in x16 that changes
+    /// x17 only, the second one with `br x16`. The text stays mapped and unchanged for as long as the process
+    /// runs.
+    pub const unsafe fn new(text: usize) -> FarJumps {
+        FarJumps { text }
+    }
+
+    /// The texts for [`LEAVE`](Self::LEAVE) and [`RESUME`](Self::RESUME), without the jumps at their ends;
+    /// empty but on aarch64.
+    pub fn site_text() -> [&'static [u32]; 2] {
+        crate::t1_call::site_text()
+    }
+
+    /// The stub that the sites call in an isolate with more realms.
+    pub(crate) const fn realms(&self) -> usize {
+        self.text + Self::REALMS
+    }
+
+    /// Puts the addresses of this text into the words of [`CxWords::rt_inline`].
+    fn write(&self, words: &mut [usize; RT_INLINE_CAP]) {
+        for (i, word) in words[..RT_ENTRIES].iter_mut().enumerate() {
+            *word = self.text + Self::STUB_LEN * (1 + i);
+        }
+        words[crate::layout::RT_RESUME_SITE / 8] = self.text + Self::RESUME;
+        words[LEAVE_WORD] = self.text + Self::LEAVE;
+        words[EXIT_WORD] = self.text;
+    }
+}
+
+impl TierCx<'_> {
+    /// True if the isolate has [`FarJumps`]: then an exit of T1 text goes through the word
+    /// `layout::CX_FAR_EXIT`. (The options of an isolate are written once, before its `Cx` is made.)
+    pub fn far_jumps(&self) -> bool {
+        self.rt.exec.get().jumps().is_some()
+    }
+}
+
+// ---- the records of T0 under the feedback mode `window` (H16, the part "recording policy") -------
+//
+// In a run with T1 two readers use the type records of a site: the question for code
+// (`FunctionRef::site_use`), which comes at the samples 2, 4, 8 and so on of a function and once more when its
+// calls become direct ones, and T1 text, which runs a case in line only when its site has the record of it.
+// With `Feedback::FULL` T0 pays for each record of each function in the whole run. With `Feedback::WINDOW` it
+// has the handlers with no record code, and the cold bodies record in a function while one of the two needs that:
+//
+// ```text
+// samples of the function    0     1     2     3     4 to 6   7     8 to 14   15   ..   with code
+// the cold bodies record     no    yes   no    yes   no       yes   no        yes       yes, in T0 and in the
+//                                    question    question        question     question  steps of T1 text
+// ```
+//
+// So the records are from the time right before a question at a power of 2, and a function that stays in T0
+// pays for 1 period in 2, in 4, in 8 and so on, 16 at most until its count goes on at the half. A hot function
+// has the more of these records, as each unit of its runs is in one of its periods.
+//
+// One question comes at any sample: the calls of the function became direct ones (`Ask::Direct` in the tier).
+// The period before it can have no mark. If a cold body had a case in that period, the case is not in the records
+// (`MISSED`, `profile::case_records_at`), and a function that would get code waits: it records for 1 period, and
+// the next direct call asks again ([`TierCx::waits_for_records`]). If none had, the records that are there
+// answer, also old ones: a site that found its new case in an inline cache or in the stub cache went on in the
+// fast body, and nothing says that it changed. (Without the wait, a helper that compares the elements of arrays
+// and then, from T1 code, the characters of texts gets the code of the old records, and that is slower than T0.)
+//
+// With code: a case that is new for a site leaves the text for a step, and the step records it. So a site
+// takes 1 step for each case and then none, however late the case comes, because the record of a site comes to
+// an end: an operator, a compare, `typeof` and a keyed access only add bits, and a site has less than 32 of them;
+// a call counts, and its key goes from none to a function and from there to the hole (2 or more), as the shape of
+// `for-in` does; a closure counts to 2. Without this a case that came after the code would take a step at every
+// run. (An earlier form was so, and a program of hash maps lost 13% of its time.)
+//
+// The fast bodies never record: they are the ones of `ics_only`. What they would record is a number that is
+// no int32, a compare of two texts, a callee with bytecode (a host function takes the cold body) and the like.
+// For the question almost all of it is a case that runs in line, with a record or without. There are 3 exceptions:
+//
+// - A double at an operator that T1 text has in line for an int32 only (`x + 1`, `x++`, `x >>> y`). `full` counts
+//   such a site as a step, `window` as one that runs in line, so a function of these can get code. That is good for
+//   `x + 1` and `x++`. A small function of nothing but `x >>> y` can take longer in its code than in T0, by the
+//   processor (H38, "Tuning", has the numbers).
+// - The proof that a block ran. A block with named loads from numbers, doubles and calls of functions with bytecode
+//   has records under `full` and none here (`FunctionRef::quiet_site`).
+// - A store into a typed array of a fixed length (`keyed_ic::set_fixed_view`). T1 text has no form in line for
+//   it, so `full` counts such a site as a step and `window` as one that runs in line. A function that fills or
+//   copies bytes can get code (in form T first), where `full` leaves it in T0. That is good for most of them (H38,
+//   "Tuning").
+//
+// The inline caches fill as in each mode, and so does the count of the loop polls (`profile::record_jump_loop`).
+
+/// Writes the tier word of `fi`, and under the feedback mode `window` what it says of the records.
+pub(crate) fn set_word(rt: &Runtime, fi: &FunctionInfo, word: u32) {
+    fi.tier.set(word);
+    if crate::exec::feedback_mode(rt) == Feedback::WINDOW {
+        fi.records.set(mark_of(TierWord(word)));
+    }
+}
+
+/// True if a function with this word records under the feedback mode `window` (the table above).
+fn needs_records(word: TierWord) -> bool {
+    let n = word.hotness();
+    match word.state() {
+        TierState::Installed => true,
+        // The next sample has a question: n + 1 is a power of 2.
+        TierState::Idle | TierState::Waiting => n != 0 && n & (n + 1) == 0,
+        TierState::Refused => false,
+    }
+}
+
+// The bits of `FunctionInfo::records`. A function of an `ics_only` isolate has none of them, one of a `full`
+// isolate has `RECORDS` only.
+
+/// Its cold bodies and its steps leave records now.
+pub(crate) const RECORDS: u8 = 1;
+/// The mode is `window`: `RECORDS` comes and goes with the samples.
+const WINDOW: u8 = 2;
+/// A cold body had a case that is not in the records, in the period that runs now ([`needs_records`] says no).
+pub(crate) const MISSED: u8 = 4;
+/// The last question for code waits for the records of the period that runs now.
+const AGAIN: u8 = 8;
+
+/// The mark of a function with this word under `window`.
+fn mark_of(word: TierWord) -> u8 {
+    WINDOW | if needs_records(word) { RECORDS } else { 0 }
+}
+
+/// The mark of a debug copy whose function has the mark `mark`: a copy has no vector and no sample
+/// (`FunctionInfo::debug_twin`).
+pub(crate) fn copy_mark(mark: u8) -> u8 {
+    mark & WINDOW
+}
+
+/// The mark of a new function with bytecode.
+pub(crate) fn first_mark(rt: &Runtime) -> u8 {
+    match crate::exec::feedback_mode(rt) {
+        Feedback::FULL => RECORDS,
+        Feedback::WINDOW => WINDOW,
+        _ => 0,
+    }
+}
+
+impl TierCx<'_> {
+    /// True if `f` had a case in the period before this sample that its records do not have (the feedback mode
+    /// `window`). Then `f` records in the next period, and a later sample says so ([`TierCx::records_came`]).
+    pub fn waits_for_records(&self, f: FunctionRef<'_>) -> bool {
+        let missed = self.mark & MISSED != 0;
+        if missed {
+            f.fi.records.set(WINDOW | RECORDS | AGAIN);
+        }
+        missed
+    }
+
+    /// True at the first sample at a call after [`TierCx::waits_for_records`] said yes.
+    pub fn records_came(&self) -> bool {
+        self.mark & AGAIN != 0
+    }
+}
+
+impl FunctionRef<'_> {
+    /// True for a [`SiteUse::Plain`] site of an operator, a compare or a call under the feedback mode `window`:
+    /// it can have run with doubles or with callees with bytecode, of which this mode keeps no record. (Under
+    /// `full` such a site is `Plain` only if it never ran, or with int32s only.)
+    pub fn quiet_site(self, insn: &ep9_bytecode::Instruction<'_>) -> bool {
+        use ep9_bytecode::FeedbackSlotKind as K;
+        self.fi.records.get() & WINDOW != 0
+            && insn.opcode != ep9_bytecode::Opcode::Construct
+            && matches!(
+                self.site(insn),
+                Some((K::BinaryOp | K::CompareOp | K::Call, ..))
+            )
+    }
+}
+
+/// True if the isolate samples for a tier.
+pub(crate) const fn samples(exec: &crate::exec::ExecOptions) -> bool {
+    exec.tier_table().is_some() && matches!(exec.tier_start(), TierStart::Sampled)
+}

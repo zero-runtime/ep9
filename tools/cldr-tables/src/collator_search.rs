@@ -7,7 +7,7 @@
 //! icuexport/<file> (sync-icuexport.sh; tag, file and sha256 in icuexport.pin)
 //!   collation/implicithan/<locale>_search*_meta.toml ──► CollationMetadataV1 ─┐
 //!   collation/implicithan/<locale>_search*_data.toml ──► CollationTailoringV1 ─┴► SEARCH_COLLATIONS
-//!   (icu_provider_source 2.4.0: the data conversion of ICU4X datagen)
+//!   (icu_provider_source 2.4.1: the data conversion of ICU4X datagen)
 //! ```
 //!
 //! The output is plain Rust data (numbers and strings): `ep9_intl` is `#![forbid(unsafe_code)]`
@@ -326,7 +326,7 @@ pub fn render(pin: &Pin, list: &[SearchCollation]) -> String {
          //   cargo run --locked --manifest-path tools/cldr-tables/Cargo.toml --features datagen -- collator-search\n\
          // and check it with `-- collator-search --check` (README.md there).\n\
          // Source: ICU export data {} ({}, sha256 {}),\n\
-         // collation/implicithan/*_search*_{{meta,data}}.toml, through icu_provider_source 2.4.0.\n\
+         // collation/implicithan/*_search*_{{meta,data}}.toml, through icu_provider_source 2.4.1.\n\
          // The root collation and the shared tailorings of that data equal the ICU4X compiled data.\n\
          // Data: Copyright (c) Unicode, Inc. SPDX-License-Identifier: Unicode-3.0\n\n\
          use crate::collator::search::{{SearchCollation, SearchTrie}};\n\n\

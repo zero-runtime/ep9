@@ -13,10 +13,12 @@
 //!
 //! The iterator is a slot object of `ObjectClass::RegExpStringIterator` (prototype
 //! `%RegExpStringIteratorPrototype%`): slot 0 `[[IteratingRegExp]]`, slot 1
-//! `[[IteratedString]]`, slot 2 the state bits ([`state`]). The spec writes the iterator as a
+//! `[[IteratedString]]`, slot 2 the state bits (`ep9_vm::internals::regexp_iterator`: the call
+//! instructions make most of these steps, `ep9_vm` `regexp/match_all.rs`). The spec writes the iterator as a
 //! generator closure (CreateRegExpStringIterator); `next` is its GeneratorResume: a call while
 //! the closure runs (from a user `exec`) is a TypeError, as GeneratorValidate makes it.
 
+use ep9_vm::internals::regexp_iterator::{self as state, COUNT, REGEXP, STATE, STRING};
 use ep9_vm::{
     Args, Cx, IntrinsicId, JsObject, JsResult, JsString, Local, ObjectClass, RegExpFast, RegExpUse,
 };
@@ -24,30 +26,6 @@ use ep9_vm::{
 use super::exec::{self, Exec, advance_string_index, set_last_index};
 use super::fast;
 use super::symbols::{flags_of, has, last_index, species_constructor};
-
-/// The slots of a RegExp String Iterator.
-mod slot {
-    /// `[[IteratingRegExp]]`.
-    pub const REGEXP: usize = 0;
-    /// `[[IteratedString]]`.
-    pub const STRING: usize = 1;
-    /// The state bits ([`super::state`]), an int32.
-    pub const STATE: usize = 2;
-    /// The slot count.
-    pub const COUNT: usize = 3;
-}
-
-/// The state bits of slot [`slot::STATE`].
-mod state {
-    /// `[[Global]]`.
-    pub const GLOBAL: i32 = 1 << 0;
-    /// `[[Unicode]]` (fullUnicode).
-    pub const UNICODE: i32 = 1 << 1;
-    /// `[[Done]]`: the closure returned.
-    pub const DONE: i32 = 1 << 2;
-    /// The closure runs (GeneratorState executing).
-    pub const RUNNING: i32 = 1 << 3;
-}
 
 /// RegExp.prototype [ %Symbol.matchAll% ] ( string ) (§22.2.6.9).
 pub(super) fn match_all<'s>(
@@ -124,13 +102,13 @@ fn create_iterator<'s>(
     bits: i32,
 ) -> JsResult<Local<'s>> {
     let proto = cx.intrinsic(IntrinsicId::RegExpStringIteratorPrototype);
-    let it = cx.new_object_with_slots(proto, ObjectClass::RegExpStringIterator, slot::COUNT);
-    cx.set_slot(it, ObjectClass::RegExpStringIterator, slot::REGEXP, matcher)?;
-    cx.set_slot(it, ObjectClass::RegExpStringIterator, slot::STRING, s)?;
+    let it = cx.new_object_with_slots(proto, ObjectClass::RegExpStringIterator, COUNT);
+    cx.set_slot(it, ObjectClass::RegExpStringIterator, REGEXP, matcher)?;
+    cx.set_slot(it, ObjectClass::RegExpStringIterator, STRING, s)?;
     cx.set_slot(
         it,
         ObjectClass::RegExpStringIterator,
-        slot::STATE,
+        STATE,
         Local::int32(bits),
     )?;
     Ok(it.value())
@@ -146,6 +124,9 @@ pub(super) fn next<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     const CLASS: ObjectClass = ObjectClass::RegExpStringIterator;
+    if let Some(r) = fast::next_direct(cx, this) {
+        return Ok(r);
+    }
     // GeneratorValidate: the brand (a RegExp String Iterator), and not executing.
     let it = match this.as_object() {
         Some(o) if cx.object_class(o) == Some(CLASS) => o,
@@ -158,7 +139,7 @@ pub(super) fn next<'s>(
         }
     };
     let bits = cx
-        .slot(it, CLASS, slot::STATE)?
+        .slot(it, CLASS, STATE)?
         .as_int32()
         .expect("the state is an int32");
     if bits & state::RUNNING != 0 {
@@ -168,17 +149,17 @@ pub(super) fn next<'s>(
     if bits & state::DONE != 0 {
         return Ok(cx.create_iterator_result(Local::undefined(), true).value());
     }
-    let r = cx.slot(it, CLASS, slot::REGEXP)?;
+    let r = cx.slot(it, CLASS, REGEXP)?;
     let r = r.as_object().expect("[[IteratingRegExp]] is an object");
-    let s = cx.slot(it, CLASS, slot::STRING)?;
+    let s = cx.slot(it, CLASS, STRING)?;
     let s = s.as_string().expect("[[IteratedString]] is a string");
-    cx.set_slot(it, CLASS, slot::STATE, Local::int32(bits | state::RUNNING))?;
+    cx.set_slot(it, CLASS, STATE, Local::int32(bits | state::RUNNING))?;
     let step = resume(cx, r, s, bits);
     // The closure stops at a yield, or ends (a return, a yield followed by a return, or an
     // abrupt completion: GeneratorState becomes completed).
     let ends = !matches!(step, Ok((Some(_), false)));
     let after = if ends { bits | state::DONE } else { bits };
-    cx.set_slot(it, CLASS, slot::STATE, Local::int32(after))?;
+    cx.set_slot(it, CLASS, STATE, Local::int32(after))?;
     match step? {
         (Some(m), _) => Ok(cx.create_iterator_result(m, false).value()),
         (None, _) => Ok(cx.create_iterator_result(Local::undefined(), true).value()),

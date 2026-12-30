@@ -1,0 +1,70 @@
+[3,null,[null,"to out\n","to err\n"],"to out\n","to err\n",null,"status,signal,output,pid,stdout,stderr"]
+true
+["x y","","5",null]
+
+["1",null]
+
+true true
+ENOENT
+<é1> <ab> <abcd>
+3c61623e <> <>
+3000000
+ null 3000000
+
+[0,null,[null,null,null],null,null,null,"status,signal,output,pid,stdout,stderr"] [0,null,[null,"to out\n",null],"to out\n",null,null,"status,signal,output,pid,stdout,stderr"]
+[0,null,[null,null,"to err\n",null],null,"to err\n",null,"status,signal,output,pid,stdout,stderr"]
+before
+["inherit"]
+["fd"]
+after
+"to out\nto err\n"
+EBADF
+[ 'spawnSync EXE ENOBUFS', null, 'SIGTERM', true ] [ 'spawnSync EXE ENOBUFS', null, 'SIGKILL', true ] 1000000
+1000 2000000
+ETIMEDOUT null SIGTERM true
+ETIMEDOUT null SIGTERM 0
+<Buffer 5b 22 61 22 5d 0a> ["a"]
+
+[
+  'Command failed: EXE HELPER both 4\nto err\n',
+  undefined,
+  4,
+  null,
+  'to out\n',
+  'to err\n',
+  'number',
+  'status,signal,output,pid,stdout,stderr'
+]
+Command failed: named HELPER both 5
+to err
+
+[
+  'spawnSync ep9-no-such-program ENOENT',
+  'ENOENT',
+  null,
+  null,
+  'undefined',
+  'undefined',
+  'number',
+  'errno,code,syscall,path,spawnargs,error,status,signal,output,pid,stdout,stderr'
+]
+one two three
+[
+  'Command failed: exit 7',
+  undefined,
+  7,
+  null,
+  '',
+  '',
+  'number',
+  'status,signal,output,pid,stdout,stderr'
+]
+<in the shell>
+{
+  status: null,
+  signal: null,
+  output: null,
+  pid: 0,
+  stdout: undefined,
+  stderr: undefined
+} spawnSync ep9-no-such-program ENOENT ENOENT spawnSync ep9-no-such-program ep9-no-such-program [ 'a' ] true errno,code,syscall,path,spawnargs

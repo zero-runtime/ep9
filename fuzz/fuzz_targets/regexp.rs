@@ -191,7 +191,7 @@ use std::cell::RefCell;
 use ep9_frontend::{CompileError, SourceOpts, Strictness};
 use ep9_regexp::{Backend, ExecResult, Input, Rx0, Rx0Scratch};
 use ep9_rx1::{
-    CharacterRange, Error, Flags, ParseError, Pattern, Tree, case_independent_letters,
+    Arena, CharacterRange, Error, Flags, ParseError, Pattern, Tree, case_independent_letters,
     class_ranges, class_set, simple_fold,
 };
 
@@ -214,7 +214,7 @@ const MAX_PROBE_SOURCES: usize = 48;
 
 /// The reviewed front-end/RX1 identifier difference of check 1 (the module doc): the
 /// code points, as inclusive ranges in order, that are ID_Continue for the front end
-/// (oxc_regular_expression 0.163.0 with `unicode-id-start` 1.5.0, Unicode 18.0.0) and not for
+/// (oxc_regular_expression 0.165.1 with `unicode-id-start` 1.5.0, Unicode 18.0.0) and not for
 /// RX1 (`ep9_rx1` unicode_tables.rs, UCD 17.0.0): 12,860 code points in 38 ranges (12,823 of
 /// them in 27 ranges are also ID_Start; the other way, 0). Made at the M9-P1 merge from a
 /// probe of every code point U+0080..U+10FFFF with a copy of [`probe_id_differs`],
@@ -292,7 +292,7 @@ fn probe_id_differs(c: u32) -> bool {
                 SourceOpts::script(Strictness::Sloppy),
             )
             .is_ok();
-            front != ep9_rx1::parse_str(name, Flags::UNICODE).is_ok()
+            front != ep9_rx1::parse_str(name, Flags::UNICODE, &Arena::new()).is_ok()
         })
 }
 
@@ -510,7 +510,7 @@ fn rx0_exec(
 }
 
 /// Check 2, the exec part: RX0 runs the pattern on its own text.
-fn check_rx0_exec(program: &<Rx0 as Backend>::Program, units: &[u16], rx1: &Pattern) {
+fn check_rx0_exec(program: &<Rx0 as Backend>::Program, units: &[u16], rx1: &Pattern<'_>) {
     let mut caps = Vec::new();
     let mut scratch = Rx0Scratch::default();
     if rx0_exec(program, units, &mut caps, &mut scratch) != ExecResult::Match {
@@ -532,7 +532,7 @@ fn check_rx0_exec(program: &<Rx0 as Backend>::Program, units: &[u16], rx1: &Patt
 }
 
 /// The one class of `tree`, if the pattern is one class.
-fn single_class(tree: &Tree) -> Option<&Tree> {
+fn single_class<'t, 'a>(tree: &'t Tree<'a>) -> Option<&'t Tree<'a>> {
     match tree {
         Tree::ClassRanges(_) | Tree::ClassSetOperand(_) | Tree::ClassSetExpression(_) => Some(tree),
         Tree::Text(v) | Tree::Alternative(v) | Tree::Disjunction(v) if v.len() == 1 => {
@@ -910,7 +910,7 @@ fn surrogate_pair(lead: Option<u16>, trail: Option<u16>) -> bool {
 /// every one-class pattern, also one with a known RX0 set difference: that skip leaves out
 /// only the compare, so the RX1 set code still runs (a crash or a hang in it is found; M7-P5
 /// Codex R2).
-fn check_class_set(units: &[u16], flags: Flags, rx1: &Pattern) {
+fn check_class_set<'a>(units: &[u16], flags: Flags, rx1: &Pattern<'a>, arena: &'a Arena) {
     let Some(class) = single_class(&rx1.tree) else {
         return;
     };
@@ -928,7 +928,7 @@ fn check_class_set(units: &[u16], flags: Flags, rx1: &Pattern) {
             (set.ranges, set.negated, Vec::new())
         }
         _ => {
-            let Some(set) = class_set(class, rx1_flags) else {
+            let Some(set) = class_set(class, rx1_flags, arena) else {
                 return;
             };
             let strings: Vec<Vec<u32>> = set.strings.keys().map(|k| k.0.to_vec()).collect();
@@ -997,7 +997,8 @@ libfuzzer_sys::fuzz_target!(init: check_known_id_difference(), |data: &[u8]| {
         return;
     };
     let units: Vec<u16> = text.encode_utf16().collect();
-    let rx1 = match ep9_rx1::parse(&units, flags) {
+    let arena = &Arena::new();
+    let rx1 = match ep9_rx1::parse(&units, flags, arena) {
         Ok(p) => Ok(p),
         Err(e) if e.error.is_stack_overflow() => return,
         Err(e) => Err(e),
@@ -1007,7 +1008,7 @@ libfuzzer_sys::fuzz_target!(init: check_known_id_difference(), |data: &[u8]| {
     match (&rx1, &rx0) {
         (Ok(p), Ok(program)) => {
             check_rx0_exec(program, &units, p);
-            check_class_set(&units, flags, p);
+            check_class_set(&units, flags, p, arena);
         }
         (Err(e), Ok(_)) if known_rx0_false_accept(e, &units, flags) => {}
         (Ok(_), Err(e)) if e.message.ends_with(RX0_TOO_DEEP) => {}

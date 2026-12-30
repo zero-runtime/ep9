@@ -114,11 +114,13 @@ use crate::error::{FrameRef, not_implemented, throw_error};
 use crate::exotic::probe;
 use crate::external_ref::ExternalRef;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits, int32_of};
+use crate::host::ModuleFailure;
 use crate::interp::Cx;
 use crate::key::{Probe, is_symbol_key, key_eq};
 use crate::kinds as kind;
 use crate::object::{self, attr, genf, init, modf, nsf, realmf};
 use crate::runtime::{ErrorKind, Root, Runtime, val};
+use crate::string::MAX_STRING_LENGTH;
 use crate::unit::{FunctionInfo, LoadedUnit};
 use crate::{atoms, conv, generator, jobs, property, string, symbol};
 
@@ -222,6 +224,12 @@ fn unit_of<'a>(m: u64) -> &'a LoadedUnit {
     // isolate keeps every unit until it drops (`Runtime::units` only grows). The word is an
     // `ExternalRef<LoadedUnit>` (H25, C-26).
     unsafe { &*ExternalRef::<LoadedUnit>::from_word(object::record_get(m, modf::UNIT)).get() }
+}
+
+/// The number of the unit of `m`. Each module record has a unit of its own, so this names the module in a
+/// set of Rust; the address of the cell may not (H12-Q2).
+fn number_of(m: u64) -> u32 {
+    unit_of(m).index
 }
 
 /// The module records of the module's unit (ABI 5 section 5).
@@ -336,41 +344,75 @@ pub(crate) fn import_meta(rt: &Runtime, m: u64) -> u64 {
 // ---- the module map of a realm ----------------------------------------------------------------
 //
 // `realmf::HOST_DEFINED`: an ELEMENTS list, entry 0 = the used count n, then n pairs
-// (name atom, MODULE record).
+// (name atom, MODULE record). Behind the room for `c` pairs comes an index of 2 * c places: the
+// number of a pair + 1, at the hash of its name or at the next free place after it.
+
+/// How many pairs the module list `list` has room for: 1 + 2 * c + 2 * c entries. A power of 2.
+fn map_room(list: u64) -> usize {
+    object::list_len(list) / 4
+}
+
+/// Walks the places of `name` in the index of `list`: the number of its pair, or the free place where a
+/// new pair goes. (At most half of the places are in use, so the walk ends.)
+fn map_find(list: u64, name: u64) -> Result<usize, usize> {
+    let room = map_room(list);
+    let mut at = string::hash(name) as usize;
+    loop {
+        at &= 2 * room - 1;
+        let place = 1 + 2 * room + at;
+        let i = object::list_get(list, place);
+        if i == UNDEFINED {
+            return Err(place);
+        }
+        let i = int32_of(i) as usize - 1;
+        if object::list_get(list, 1 + 2 * i) == name {
+            return Ok(i);
+        }
+        at += 1;
+    }
+}
 
 fn map_get(realm: u64, name: u64) -> Option<u64> {
     let list = object::record_get(realm, realmf::HOST_DEFINED);
     if !kind::is_cell_bits(list) || list == 0 || kind::cell_kind(list) != kind::ELEMENTS.get() {
         return None;
     }
-    let n = int32_of(object::list_get(list, 0)) as usize;
-    (0..n)
-        .find(|&i| object::list_get(list, 1 + 2 * i) == name)
-        .map(|i| object::list_get(list, 2 + 2 * i))
+    let i = map_find(list, name).ok()?;
+    Some(object::list_get(list, 2 + 2 * i))
 }
 
-/// Adds `name -> m` to the realm's map. GC point (the list grows): `realm`, `name` and `m`
-/// live in Rust locals.
+/// Adds `name -> m` to the realm's map, which has no `name`. GC point (the list grows): `realm`, `name`
+/// and `m` live in Rust locals.
 fn map_add(rt: &Runtime, realm: u64, name: u64, m: u64) {
+    fn put(rt: &Runtime, list: u64, i: usize, name: u64, m: u64) {
+        let Err(place) = map_find(list, name) else {
+            unreachable!("a module name that is there already")
+        };
+        object::list_set(rt, list, 1 + 2 * i, name);
+        object::list_set(rt, list, 2 + 2 * i, m);
+        object::list_set(rt, list, place, int32_bits((i + 1) as i32));
+        object::list_set(rt, list, 0, int32_bits((i + 1) as i32));
+    }
     let mut list = object::record_get(realm, realmf::HOST_DEFINED);
     let n = if list == UNDEFINED {
         0
     } else {
         int32_of(object::list_get(list, 0)) as usize
     };
-    if list == UNDEFINED || 1 + 2 * (n + 1) > object::list_len(list) {
-        let bigger = object::new_list(rt, 1 + 2 * (2 * n + 4), UNDEFINED);
-        if list != UNDEFINED {
-            for i in 1..1 + 2 * n {
-                object::list_set(rt, bigger, i, object::list_get(list, i));
-            }
+    if list == UNDEFINED || n == map_room(list) {
+        let room = (2 * n).max(4);
+        let bigger = object::new_list(rt, 1 + 4 * room, UNDEFINED);
+        for i in 0..n {
+            let (name, m) = (
+                object::list_get(list, 1 + 2 * i),
+                object::list_get(list, 2 + 2 * i),
+            );
+            put(rt, bigger, i, name, m);
         }
         object::record_set(rt, realm, realmf::HOST_DEFINED, bigger);
         list = bigger;
     }
-    object::list_set(rt, list, 1 + 2 * n, name);
-    object::list_set(rt, list, 2 + 2 * n, m);
-    object::list_set(rt, list, 0, int32_bits((n + 1) as i32));
+    put(rt, list, n, name, m);
 }
 
 // ---- loading ----------------------------------------------------------------------------------
@@ -380,8 +422,10 @@ fn map_add(rt: &Runtime, realm: u64, name: u64, m: u64) {
 fn load_unit<'a>(rt: &Runtime, unit: VerifiedUnit, file: &str) -> &'a LoadedUnit {
     let index = u32::try_from(rt.units.borrow().len()).expect("fewer than 2^32 units");
     let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
+    crate::lazy_eval::begin_file(&lu);
     let p: *const LoadedUnit = &*lu;
     rt.units.borrow_mut().push(lu);
+    crate::debug::unit_loaded(rt);
     // SAFETY: the box does not move and lives until the isolate drops.
     unsafe { &*p }
 }
@@ -444,7 +488,7 @@ fn new_module(rt: &Runtime, lu: &LoadedUnit, name: u64) -> u64 {
 /// only): the module type of the request. `type: "json"` (JSON modules) and `type: "text"`
 /// (import text) need a host with a text hook ([`Host::text`]); another `type` is a
 /// TypeError, another key a SyntaxError (§16.2.1.3.1, AllImportAttributesSupported).
-fn check_attributes(cx: &mut Cx, m: u64, r: u32) -> Res<ModuleType> {
+fn check_attributes(cx: &mut Cx, m: u64, r: u32, from: From<'_>) -> Res<ModuleType> {
     let lu = unit_of(m);
     let req = &records_of(m).requested_modules[r as usize];
     let attributes: Vec<(String, String)> = req
@@ -457,17 +501,26 @@ fn check_attributes(cx: &mut Cx, m: u64, r: u32) -> Res<ModuleType> {
             )
         })
         .collect();
-    check_attribute_list(cx, &attributes)
+    check_attribute_list(cx, &attributes, from)
 }
+
+/// The request whose attributes are checked: the referrer and the specifier (for the module error
+/// hook).
+type From<'a> = (&'a str, &'a str);
 
 /// The checks of [`check_attributes`] on a list of (key, value) pairs, sorted by key: a key
 /// other than `type` is a SyntaxError. No `type` is a JavaScript module. With a text hook in
 /// the module host of the isolate ([`Host::text`]), `type: "json"` is a JSON module and
 /// `type: "text"` a text module. With no text hook, `type: "json"` is the not-implemented
 /// Error. Another type is a TypeError.
-fn check_attribute_list(cx: &mut Cx, attributes: &[(String, String)]) -> Res<ModuleType> {
-    for (key, _) in attributes {
+fn check_attribute_list(
+    cx: &mut Cx,
+    attributes: &[(String, String)],
+    from: From<'_>,
+) -> Res<ModuleType> {
+    for (key, value) in attributes {
         if key != "type" {
+            bad_attribute(cx, key, value, from)?;
             let msg = format!("Import attribute \"{key}\" is not supported");
             return Err(throw_error(cx, ErrorKind::SyntaxError, &msg));
         }
@@ -484,14 +537,30 @@ fn check_attribute_list(cx: &mut Cx, attributes: &[(String, String)]) -> Res<Mod
         Some(ty) if has_text_hook(cx.rt()) => Ok(ty),
         Some(ModuleType::Json) => Err(not_implemented(cx, "JSON modules")),
         _ => {
+            bad_attribute(cx, "type", value, from)?;
             let msg = format!("Import attribute type \"{value}\" is not supported");
             Err(throw_error(cx, ErrorKind::TypeError, &msg))
         }
     }
 }
 
+/// Asks the module error hook for the error of an attribute that the VM does not know.
+fn bad_attribute(cx: &mut Cx, key: &str, value: &str, from: From<'_>) -> Res<()> {
+    let (referrer, specifier) = from;
+    let failure = ModuleFailure::Attribute {
+        key,
+        value,
+        referrer,
+        specifier,
+    };
+    host_error(cx, failure)
+}
+
 /// The error a failed `load` hook throws (as eval code's compile failures, `abi/script.rs`).
 fn throw_load_failure(cx: &mut Cx, name: &str, f: CompileFailure) -> ep9_value::Throw {
+    if let Err(t) = host_error(cx, ModuleFailure::Host) {
+        return t;
+    }
     match f {
         CompileFailure::Syntax(m) => throw_error(cx, ErrorKind::SyntaxError, &m),
         CompileFailure::Range(m) => throw_error(cx, ErrorKind::RangeError, &m),
@@ -593,12 +662,29 @@ pub(crate) fn has_host(rt: &Runtime) -> bool {
     HOSTS.with_borrow(|h| h.iter().any(|e| e.0 == key))
 }
 
+/// Asks the module error hook of the isolate (HH-9, [`crate::Isolate::set_module_error_hook`]):
+/// `Err` is the error that it threw, `Ok` lets the caller throw the VM's own. GC point.
+fn host_error(cx: &mut Cx, failure: ModuleFailure<'_>) -> Res<()> {
+    let Some(hook) = crate::host::module_error_hook_of(cx.rt()) else {
+        return Ok(());
+    };
+    let thrown = hook(&mut abi::Cx::new(cx), failure);
+    if thrown.is_err() && cx.rt().pending() == 0 {
+        let message = "the module error host hook failed with no exception";
+        return Err(throw_error(cx, ErrorKind::Error, message));
+    }
+    thrown
+}
+
 /// `resolve(referrer, specifier)` of the host of `cx`'s isolate: the module's name, or the
 /// thrown Error.
 fn host_resolve(cx: &mut Cx, referrer: &str, specifier: &str) -> Res<String> {
     match call_host(host_key(cx.rt()), |h| (h.resolve)(referrer, specifier)) {
         Some(Ok(name)) => Ok(name),
-        Some(Err(msg)) => Err(throw_error(cx, ErrorKind::Error, &msg)),
+        Some(Err(msg)) => {
+            host_error(cx, ModuleFailure::Host)?;
+            Err(throw_error(cx, ErrorKind::Error, &msg))
+        }
         None => Err(not_implemented(cx, "modules without a module host")),
     }
 }
@@ -609,12 +695,17 @@ fn host_resolve(cx: &mut Cx, referrer: &str, specifier: &str) -> Res<String> {
 /// host's `load(name)` (the thrown error of a failed load). A JSON or text module comes from
 /// [`synthetic_module`]; its map key has the type ([`map_key`]). GC point.
 fn host_module(cx: &mut Cx, realm: u64, name: &str, ty: ModuleType) -> Res<u64> {
+    check_length(cx, name, MAX_STRING_LENGTH - KEY_SUFFIX)?;
     if ty != ModuleType::JavaScript {
         return synthetic_module(cx, realm, name, ty);
     }
     let key = atoms::intern_str(cx.rt(), name);
     if let Some(t) = map_get(realm, key) {
         return Ok(t);
+    }
+    if let Some(hook) = crate::host::module_load_hook_of(cx.rt()) {
+        // GC point: `realm` lives in a Rust local.
+        hook(&mut abi::Cx::new(cx), name)?;
     }
     let unit = match call_host(host_key(cx.rt()), |h| (h.load)(name)) {
         Some(Ok(unit)) => unit,
@@ -659,9 +750,9 @@ fn load_graph(cx: &mut Cx, root: u64) -> Res<()> {
             for r in 0..n as u32 {
                 let mut target = loaded(m, r);
                 if target == UNDEFINED {
-                    let ty = check_attributes(cx, m, r)?;
                     let spec = object::list_get(object::record_get(m, modf::REQUESTED), r as usize);
                     let spec = string::to_rust_string(spec);
+                    let ty = check_attributes(cx, m, r, (&referrer, &spec))?;
                     let name = host_resolve(cx, &referrer, &spec)?;
                     target = host_module(cx, realm_of(m), &name, ty)?;
                     object::list_set(rt, object::record_get(m, modf::LOADED), r as usize, target);
@@ -676,7 +767,12 @@ fn load_graph(cx: &mut Cx, root: u64) -> Res<()> {
     })();
     if r.is_err() {
         for i in 0..next {
-            set_status(rt, work.get(i).to_bits(), status::NEW);
+            let m = work.get(i).to_bits();
+            // (JS of the host can run in the middle, in a hook of the loader, and it can load, link and
+            // run one of these modules: such a module keeps its state, so it never runs again)
+            if status_of(m) == status::UNLINKED {
+                set_status(rt, m, status::NEW);
+            }
         }
     }
     r
@@ -851,12 +947,19 @@ fn namespace_entries(rt: &Runtime, m: u64) -> Result<Vec<(NameAtom, Resolution)>
     let mut names = Vec::new();
     exported_names(rt, m, &mut Vec::new(), &mut names)?;
     let mut out = Vec::with_capacity(names.len());
+    // The first names are the module's own exports, in this order. One with a cell of its own is that
+    // binding: a search for each name would make a module with many exports take quadratic time.
+    let mut own = records_of(m).local_export_entries.iter();
     for n in names {
-        match resolve_export(rt, m, n.0, &mut Vec::new())? {
-            Resolution::None | Resolution::Ambiguous => {}
-            res => out.push((n, res)),
+        let res = match own.next() {
+            Some(e) if e.cell > 0 => Resolution::Binding(m, e.cell),
+            _ => resolve_export(rt, m, n.0, &mut Vec::new())?,
+        };
+        if !matches!(res, Resolution::None | Resolution::Ambiguous) {
+            out.push((n, res));
         }
     }
+    // A name that is there twice has the first binding, as in ResolveExport.
     out.sort_by(|a, b| string::compare(a.0.0, b.0.0));
     out.dedup_by(|a, b| a.0 == b.0);
     Ok(out)
@@ -1057,6 +1160,9 @@ pub(crate) fn own_property_keys(cx: &mut Cx, o: u64) -> Option<u64> {
 struct Stack<'r> {
     roots: ep9_heap::ScratchRoots<'r>,
     len: usize,
+    /// An evaluation that `require` started, while another one can be on the JS stack below: a module
+    /// that is evaluating can be one of that evaluation, and is not in this list then.
+    nested: bool,
 }
 
 impl Stack<'_> {
@@ -1077,6 +1183,10 @@ impl Stack<'_> {
     fn get(&self, i: usize) -> u64 {
         self.roots.get(i).to_bits()
     }
+
+    fn has(&self, m: u64) -> bool {
+        (0..self.len).rev().any(|i| self.get(i) == m)
+    }
 }
 
 /// The specifier of request `r` of `m`, for messages.
@@ -1091,11 +1201,34 @@ fn specifier_text(m: u64, r: u32) -> String {
 fn unresolved(cx: &mut Cx, m: u64, r: u32, name: u64, res: Resolution) -> ep9_value::Throw {
     let spec = specifier_text(m, r);
     let name = string::to_rust_string(name);
-    let msg = if res == Resolution::Ambiguous {
-        format!("The requested module '{spec}' contains conflicting star exports for name '{name}'")
+    let importer = string::to_rust_string(name_of(m));
+    let module = string::to_rust_string(name_of(loaded(m, r)));
+    let (importer, specifier, name) = (&*importer, &*spec, &*name);
+    let (failure, msg) = if res == Resolution::Ambiguous {
+        (
+            ModuleFailure::Ambiguous {
+                importer,
+                specifier,
+                name,
+            },
+            format!(
+                "The requested module '{spec}' contains conflicting star exports for name '{name}'"
+            ),
+        )
     } else {
-        format!("The requested module '{spec}' does not provide an export named '{name}'")
+        (
+            ModuleFailure::Export {
+                module: &module,
+                importer,
+                specifier,
+                name,
+            },
+            format!("The requested module '{spec}' does not provide an export named '{name}'"),
+        )
     };
+    if let Err(t) = host_error(cx, failure) {
+        return t;
+    }
     throw_error(cx, ErrorKind::SyntaxError, &msg)
 }
 
@@ -1113,6 +1246,11 @@ fn initialize_environment(cx: &mut Cx, m: u64) -> Res<()> {
             return Err(too_deep(cx));
         };
         if matches!(res, Resolution::None | Resolution::Ambiguous) {
+            // The name in the other module, as V8 says it.
+            let name = match e.import_name {
+                ExportImportName::Name(n) => lu.string(n.index()),
+                ExportImportName::All => name,
+            };
             return Err(unresolved(cx, m, e.module_request, name, res));
         }
     }
@@ -1239,6 +1377,7 @@ fn link(cx: &mut Cx, root: u64) -> Res<()> {
     let mut stack = Stack {
         roots: rt.heap.scratch_roots(),
         len: 0,
+        nested: false,
     };
     match inner_link(cx, root, &mut stack, 0) {
         Ok(_) => Ok(()),
@@ -1564,6 +1703,7 @@ fn async_execution_rejected(cx: &mut Cx, m: u64, error: u64) {
     let mut stack = Stack {
         roots: rt.heap.scratch_roots(),
         len: 0,
+        nested: false,
     };
     let mut next: Vec<usize> = Vec::new();
     stack.push(m);
@@ -1691,6 +1831,10 @@ fn inner_evaluate(cx: &mut Cx, m: u64, stack: &mut Stack<'_>, index: i32) -> Res
         let mut required = loaded(m, r);
         index = inner_evaluate(cx, required, stack, index)?;
         if status_of(required) == status::EVALUATING {
+            if stack.nested && !stack.has(required) {
+                // The evaluation that a `require` interrupted runs it: it is done for this one.
+                continue;
+            }
             let a = get_i32(m, modf::DFS_ANCESTOR_INDEX)
                 .min(get_i32(required, modf::DFS_ANCESTOR_INDEX));
             set_i32(rt, m, modf::DFS_ANCESTOR_INDEX, a);
@@ -1752,6 +1896,11 @@ fn inner_evaluate(cx: &mut Cx, m: u64, stack: &mut Stack<'_>, index: i32) -> Res
 /// top-level `await` (in a job) does the same for each module whose async evaluation is
 /// pending ([`abort_async_modules`]). GC point (the modules run).
 fn evaluate(cx: &mut Cx, module: u64, entry: bool) -> Res<u64> {
+    evaluate_on(cx, module, entry, false)
+}
+
+/// [`evaluate`]; `nested`: another evaluation can be on the JS stack below ([`Stack::nested`]).
+fn evaluate_on(cx: &mut Cx, module: u64, entry: bool, nested: bool) -> Res<u64> {
     let rt = cx.rt();
     let mut m = module;
     if matches!(status_of(m), status::EVALUATING_ASYNC | status::EVALUATED) {
@@ -1772,6 +1921,7 @@ fn evaluate(cx: &mut Cx, module: u64, entry: bool) -> Res<u64> {
     let mut stack = Stack {
         roots: rt.heap.scratch_roots(),
         len: 0,
+        nested,
     };
     match inner_evaluate(cx, m, &mut stack, 0) {
         Ok(_) => {
@@ -1863,6 +2013,156 @@ pub(crate) fn run_module(
         let p = evaluate(cx, m, true)?;
         settle_entry(cx, m, p)
     })
+}
+
+// ---- require() of an ES module (HH-4) ----------------------------------------------------------
+
+/// What [`Cx::require_module`](crate::Cx::require_module) did.
+#[derive(Debug)]
+pub enum RequiredModule<'s> {
+    /// The module ran, now or before: its namespace.
+    Done(Local<'s, JsObject>),
+    /// A module of the graph has a top-level `await`. Nothing ran.
+    Async,
+    /// The module `module` of the graph runs now: a cycle through `require`. Nothing ran.
+    Running {
+        module: String,
+        /// The name of the module that imports it, and the specifier there; `None`: it is the module
+        /// that was asked for.
+        importer: Option<(String, String)>,
+    },
+}
+
+impl<'s> abi::Cx<'s> {
+    /// The module `name` of the current realm, loaded, linked and evaluated at once: `require()` of an
+    /// ES module (HH-4). `name` is a name of the module host in use ([`Isolate::with_module_host`] or a
+    /// module run), whose hooks load the graph. JS can be on the stack, and no job runs.
+    ///
+    /// The graph is loaded first. If one of its modules runs now, nothing is linked and nothing runs
+    /// ([`RequiredModule::Running`]), so each later call looks again. `running` answers for a module
+    /// that is not linked yet and that the VM knows only as a small module of the host (a CommonJS file):
+    /// does its code run now, outside the VM's own records? A module that an earlier graph linked is a
+    /// reason only if it is evaluated now, and what it imports is no reason: those are modules of that
+    /// graph. If that graph runs now, their bindings can be in their TDZ.
+    ///
+    /// The throw is that of a load, a link or a module body. A graph that threw before gives the same
+    /// error again. A later `import` of the module finds it evaluated.
+    ///
+    /// [`Isolate::with_module_host`]: crate::Isolate::with_module_host
+    pub fn require_module(
+        &mut self,
+        name: &str,
+        running: &mut dyn FnMut(&str) -> bool,
+    ) -> JsResult<RequiredModule<'s>> {
+        let cx = self.inner();
+        if !has_host(cx.rt()) {
+            return Err(not_implemented(cx, "require() without a module host"));
+        }
+        let m = host_module(cx, cx.realm, name, ModuleType::JavaScript)?;
+        // The order of node: a graph that is linked and waits says so, also while it runs.
+        if status_of(m) >= status::LINKED && waits(m) {
+            return Ok(RequiredModule::Async);
+        }
+        if status_of(m) == status::EVALUATING {
+            let (module, importer) = (name.to_string(), None);
+            return Ok(RequiredModule::Running { module, importer });
+        }
+        if status_of(m) < status::LINKED {
+            load_graph(cx, m)?;
+            if let Some(found) = runs_now(m, running) {
+                return Ok(found);
+            }
+            link(cx, m)?;
+            if waits(m) {
+                return Ok(RequiredModule::Async);
+            }
+        }
+        // Nothing in the graph waits, so the promise is settled when this returns. With `entry` a
+        // throw comes back as a throw, and the promise counts as handled.
+        evaluate_on(cx, m, true, true)?;
+        // A graph that threw before: the promise is an old one.
+        rethrow_cached(cx, m)?;
+        Ok(RequiredModule::Done(Local::from_bits(get_namespace(
+            cx, m,
+        )?)))
+    }
+
+    /// Sets the binding behind the export `export` of the module `name` of the current realm to `v`:
+    /// SetSyntheticModuleExport (sec-setsyntheticmoduleexport) for a module of source text that the host
+    /// wrote, whose exports stand for something else. Every module that imports it sees the new value.
+    /// `false`, and nothing happens: the realm has no such module, it did not run to its end, or the
+    /// export is no binding of a module.
+    ///
+    /// The host must do this to its own modules only: the binding can be a `const`.
+    pub fn set_module_export(&mut self, name: &str, export: &str, v: impl Into<Local<'s>>) -> bool {
+        let v = v.into().bits();
+        let cx = self.inner();
+        let rt = cx.rt();
+        // GC points: `v` lives in a Rust local (CSS), the module in the map of the realm.
+        let (name, export) = (atoms::intern_str(rt, name), atoms::intern_str(rt, export));
+        let Some(m) = map_get(cx.realm, name) else {
+            return false;
+        };
+        if status_of(m) != status::EVALUATED {
+            return false;
+        }
+        match resolve_export(rt, m, export, &mut Vec::new()) {
+            Ok(Resolution::Binding(module, cell)) => cell_set(rt, module, cell, v),
+            _ => false,
+        }
+    }
+}
+
+/// The module that runs now among those that the loaded, not linked graph of `root` asks for (the rules
+/// of [`Cx::require_module`](crate::Cx::require_module)). It looks at each module once. Not a GC point:
+/// `work` holds cells.
+fn runs_now<'s>(root: u64, running: &mut dyn FnMut(&str) -> bool) -> Option<RequiredModule<'s>> {
+    let mut work = vec![ModuleCell(root)];
+    let mut seen = std::collections::HashSet::from([number_of(root)]);
+    while let Some(ModuleCell(m)) = work.pop() {
+        let n = object::list_len(object::record_get(m, modf::LOADED));
+        for r in 0..n as u32 {
+            let target = loaded(m, r);
+            if !seen.insert(number_of(target)) {
+                continue;
+            }
+            let is_new = status_of(target) < status::LINKED;
+            let runs = if is_new {
+                running(&string::to_rust_string(name_of(target)))
+            } else {
+                status_of(target) == status::EVALUATING
+            };
+            if runs {
+                return Some(RequiredModule::Running {
+                    module: string::to_rust_string(name_of(target)),
+                    importer: Some((string::to_rust_string(name_of(m)), specifier_text(m, r))),
+                });
+            }
+            if is_new {
+                work.push(ModuleCell(target));
+            }
+        }
+    }
+    None
+}
+
+/// Has a module of the linked graph of `root` a top-level `await`? Not a GC point, as [`runs_now`].
+fn waits(root: u64) -> bool {
+    let mut work = vec![ModuleCell(root)];
+    let mut seen = std::collections::HashSet::from([number_of(root)]);
+    while let Some(ModuleCell(m)) = work.pop() {
+        if has_tla(m) {
+            return true;
+        }
+        let n = object::list_len(object::record_get(m, modf::LOADED));
+        for r in 0..n as u32 {
+            let target = loaded(m, r);
+            if seen.insert(number_of(target)) {
+                work.push(ModuleCell(target));
+            }
+        }
+    }
+    false
 }
 
 // ---- import() (§13.3.10.1) ---------------------------------------------------------------------
@@ -2188,12 +2488,17 @@ fn import_load(cx: &mut Cx, referrer: &str, realm: u64, specifier: u64, options:
     let spec = string::to_rust_string(spec);
     // 8-11. The attributes. AllImportAttributesSupported false is a TypeError here (step
     // 11.c), not the SyntaxError of a static request (`check_attribute_list`); then the type.
-    let attributes = import_attributes(cx, options)?;
+    let mut attributes = import_attributes(cx, options)?;
+    if let Some(hook) = crate::host::import_hook_of(cx.rt()) {
+        // GC point: no Value is held here.
+        hook(&mut abi::Cx::new(cx), referrer, &spec, &mut attributes)?;
+    }
     if let Some((key, value)) = attributes.iter().find(|(k, _)| k != "type") {
+        bad_attribute(cx, key, value, (referrer, &spec))?;
         let msg = format!("Import attribute \"{key}\" with value \"{value}\" is not supported");
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
-    let ty = check_attribute_list(cx, &attributes)?;
+    let ty = check_attribute_list(cx, &attributes, (referrer, &spec))?;
     // HostLoadImportedModule.
     let name = host_resolve(cx, referrer, &spec)?;
     host_module(cx, realm, &name, ty)
@@ -2232,10 +2537,14 @@ fn import_link_and_evaluate<'s>(
         crate::realm::switch(icx, realm);
     }
     // Err((true, _)): Link threw (a rejection); Err((false, _)): a termination in Evaluate.
+    // (an async stack goes on with the code that waits for the import() promise)
+    let running = icx.rt().jobs.running_word();
+    icx.rt().jobs.set_running(p);
     let r = match link(icx, m) {
         Ok(()) => evaluate(icx, m, false).map_err(|t| (false, t)),
         Err(t) => Err((true, t)),
     };
+    icx.rt().jobs.set_running(running);
     if switch {
         crate::realm::switch(icx, saved);
     }
@@ -2354,6 +2663,23 @@ fn map_key(rt: &Runtime, name: &str, ty: ModuleType) -> u64 {
     }
 }
 
+/// The most code units that [`map_key`] adds to a name.
+const KEY_SUFFIX: usize = "\0json".len();
+
+/// RangeError "Invalid string length" for a text of the host with more than `max` code units: a program
+/// gives the length of a file, and of the name of a `data:` URL. GC point.
+fn check_length(cx: &mut Cx, text: &str, max: usize) -> Res<()> {
+    // (No text has more code units than bytes.)
+    if text.len() <= max || text.encode_utf16().count() <= max {
+        return Ok(());
+    }
+    Err(throw_error(
+        cx,
+        ErrorKind::RangeError,
+        "Invalid string length",
+    ))
+}
+
 /// The JSON or text module `name` (`ty`) of the module map of `realm`: the map's, or a new
 /// one from the host's text hook (HostLoadImportedModule with ParseJSONModule or
 /// CreateTextModule, then CreateDefaultExportSyntheticModule). A failed hook, or JSON text
@@ -2368,7 +2694,10 @@ pub(crate) fn synthetic_module(cx: &mut Cx, realm: u64, name: &str, ty: ModuleTy
         h.text.as_mut().map(|t| t(name, ty.attribute()))
     }) {
         Some(Some(Ok(text))) => text,
-        Some(Some(Err(msg))) => return Err(throw_error(cx, ErrorKind::Error, &msg)),
+        Some(Some(Err(msg))) => {
+            host_error(cx, ModuleFailure::Host)?;
+            return Err(throw_error(cx, ErrorKind::Error, &msg));
+        }
         // `check_attribute_list` saw a text hook, and no JS ran since.
         _ => {
             return Err(not_implemented(
@@ -2378,10 +2707,14 @@ pub(crate) fn synthetic_module(cx: &mut Cx, realm: u64, name: &str, ty: ModuleTy
         }
     };
     // GC points from here: the values live in Rust locals (CSS).
+    check_length(cx, &text, MAX_STRING_LENGTH)?;
     let rt = cx.rt();
     let s = string::new_string(rt, &text);
     let value = match ty {
-        ModuleType::Json => json_parse(cx, realm, s)?,
+        ModuleType::Json => match json_parse(cx, realm, s) {
+            Ok(value) => value,
+            Err(t) => return Err(json_error(cx, name, t)),
+        },
         _ => s,
     };
     let unit = match synthetic_unit() {
@@ -2403,6 +2736,44 @@ pub(crate) fn synthetic_module(cx: &mut Cx, realm: u64, name: &str, ty: ModuleTy
     object::context_set(rt, environment(m), cell_slot(SYNTHETIC_VALUE_CELL), b);
     map_add(rt, realm, key, m);
     Ok(m)
+}
+
+/// The error of the JSON module `name` whose parse threw `t`: the module error hook can throw another
+/// one for a SyntaxError, else it is that error. GC point.
+fn json_error(cx: &mut Cx, name: &str, t: Throw) -> Throw {
+    if crate::host::module_error_hook_of(cx.rt()).is_none() {
+        return t;
+    }
+    // GC points from here: the error lives in a Rust local (CSS).
+    let error = match catch(cx, t) {
+        Ok(error) => error,
+        Err(t) => return t,
+    };
+    // No getter of the program runs here: a load is not done, and it can take back what it did.
+    let rt = cx.rt();
+    let syntax = kind::is_object(error)
+        && object::proto_of(error) == intrinsic(rt, IntrinsicId::SyntaxErrorPrototype);
+    let key = atoms::intern_str(rt, "message");
+    let message = match syntax {
+        true => property::get_own_property(cx, error, key).map(|d| d.and_then(|d| d.value)),
+        false => Ok(None),
+    };
+    let failed = match message {
+        Ok(Some(text)) if kind::is_string(text) => {
+            let message = string::to_rust_string(text);
+            let failure = ModuleFailure::Json {
+                module: name,
+                message: &message,
+            };
+            host_error(cx, failure)
+        }
+        Ok(_) => Ok(()),
+        Err(t) => Err(t),
+    };
+    match failed {
+        Err(t) => t,
+        Ok(()) => abi::Cx::new(cx).throw(Local::<JsValue>::from_bits(error)),
+    }
 }
 
 /// The cell of the `default` export of the synthetic unit.

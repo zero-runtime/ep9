@@ -1,0 +1,9 @@
+caught timer true false
+caught interval 1 true false
+caught interval 2 true false
+caught interval 3 true true
+caught immediate true true
+behind true undefined false
+caught immediate._onImmediate is not a function true true
+caught timer._onTimeout is not a function true true
+true true

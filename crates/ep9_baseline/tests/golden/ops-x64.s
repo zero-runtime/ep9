@@ -36,10 +36,8 @@ mov r8, r13
 # op mov_imm_small
 mov rax, 10
 # op mov_imm_int32
-mov rax, -131072
-shl rax, 32
-mov r11d, 5
-or rax, r11
+mov eax, 0xbfffc000
+rol rax, 35
 # op mov_imm_int32_neg
 mov r10, -131072
 shl r10, 32
@@ -292,10 +290,8 @@ or rax, r11
 mov r11d, eax
 shl r11d, 2
 mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 or rax, rcx
 # op sar32_imm
 mov r11d, eax
@@ -478,18 +474,14 @@ cmp r9d, 7
 # op cmp32_imm_big
 cmp r9d, 70000
 # op is_int32_tag_low
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 cmp rax, rcx
 {disp32} jb .Lis_int32_tag_low
 .Lis_int32_tag_low:
 # op smi_off_tag_low
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 cmp r8, rcx
 {disp32} jb .Lsmi_off_tag_low
 mov r9d, r8d
@@ -500,16 +492,12 @@ cmp r11, 1
 shr r9, 4
 .Lsmi_off_tag_low:
 # op is_int32_pair_tag_low
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 cmp r10, rcx
 {disp32} jb .Lis_int32_pair_tag_low
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 cmp rax, rcx
 {disp32} jb .Lis_int32_pair_tag_low
 .Lis_int32_pair_tag_low:
@@ -536,6 +524,14 @@ mov rdi, r15
 mov rsi, r13
 {disp32} mov r11, qword ptr [r15 + 2248]
 call r11
+# op call_rt_case
+mov rcx, rax
+mov rdi, r15
+mov rsi, r13
+{disp32} mov r11, qword ptr [r15 + 2248]
+call r11
+# op set_off_slot
+mov rdx, qword ptr [r13 - 64]
 # op is_no_number
 mov r11, rax
 shr r11, 49
@@ -809,3 +805,98 @@ mov rax, 0x7ffa0000
 shl rax, 32
 {disp32} jmp .Lbox_num
 .Lbox_num:
+# op rem32
+mov r11d, eax
+mov eax, r10d
+xor edx, edx
+idiv r11d
+mov r11d, edx
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op rem32_acc
+mov r11d, r8d
+xor edx, edx
+idiv r11d
+mov r11d, edx
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op div32
+xorps xmm0, xmm0
+cvtsi2sd xmm0, r10d
+xorps xmm1, xmm1
+cvtsi2sd xmm1, eax
+divsd xmm0, xmm1
+cvttsd2si r11d, xmm0
+cvtsi2sd xmm2, r11d
+ucomisd xmm0, xmm2
+{disp32} jp .Ldiv32
+{disp32} jne .Ldiv32
+test r11d, r11d
+{disp32} jne .Ldiv32_int
+movq rcx, xmm0
+test rcx, rcx
+{disp32} jne .Ldiv32
+.Ldiv32_int:
+mov rax, -131072
+shl rax, 32
+or rax, r11
+.Ldiv32:
+# op tst32_imm
+test r10d, 16
+# op tst32_imm_long
+test r10d, 5
+# op kind_below
+movzx r11, byte ptr [rax + 5]
+cmp r11, 16
+{disp32} jb .Lkind_below
+.Lkind_below:
+# op add_off
+add r10, rdx
+
+# op lea_slot
+lea r8, [r13 + 112]
+# op lea_slot_far
+lea r8, [r13 + 4800]
+# op ld_pair
+mov r8, qword ptr [r13 - 64]
+mov r10, qword ptr [r13 - 56]
+# op ld_pair_base
+mov r10, qword ptr [r8 - 56]
+mov r8, qword ptr [r8 - 64]
+# op ld_pair_far
+mov r10, qword ptr [r13 + 1024]
+mov r9, qword ptr [r13 + 1032]
+# op ld_pair_far_base
+mov r10, qword ptr [r8 + 1032]
+mov r8, qword ptr [r8 + 1024]
+# op st_pair
+mov qword ptr [r8 - 88], r9
+mov qword ptr [r8 - 80], r10
+# op st_pair_far
+mov qword ptr [r8 - 520], r9
+mov qword ptr [r8 - 512], r10
+# op call_site
+mov ecx, 11
+call qword ptr [r15 + 2400]
+# op jmp_site
+jmp r11
+# op pad_resume
+endbr64
+{disp32} jmp qword ptr [rdi + 2408]
+# op leave_t_far
+mov rcx, rax
+mov rsi, r10
+mov rdx, r8
+mov rdi, r15
+movzx r11, byte ptr [rsi]
+shl r11, 3
+add r11, rdi
+mov r11, qword ptr [r11]
+add rsp, 8
+pop r15
+pop r14
+pop r13
+pop rbp
+jmp r11

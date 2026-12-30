@@ -21,27 +21,39 @@ description = "The ep9 runtime (lane L5, H40): the event loop, the turn and the 
 name = "ep9rt"
 path = "src/bin/ep9rt.rs"
 
-# The 5 engine crates of ep9_cli and the URL parser ep9_url, public items only (H40 rule A-2; DL
+# The engine crates of ep9_cli (ep9_platform: signals, child processes and the time zone, H28) and the URL parser ep9_url, public items only (H40 rule A-2; DL
 # URL-CRATE: "the 5 engine crates and ep9_url"), the HTTP/1.1 parser ep9_http (DL RT-NET-DEPS; R40
-# W4-4: the request bridge), the package resolver of plan 07:20 (lane L5 stage 2, design RT-D9),
+# W4-4: the request bridge), the protocol of the debugger ep9_inspector (H24; no dependency), the
+# system calls that std does not have, ep9_os, and the C border of native addons, ep9_napi (this crate
+# forbids unsafe code), the
+# package resolver of plan 07:20 (lane L5 stage 2, design RT-D9),
 # and tokio (DL RT-NET-DEPS: the POLL reactor, made at the first listen; the feature list of the
-# row), pinned exact. No feature list but tokio's (the list of DL RT-NET-DEPS), no build- or
-# dev-dependencies (rt-guards.mjs DEPS).
+# row), pinned exact, and mio (DL RT-TIMED-WAIT: the timed wait of the loop on macOS; tokio brings
+# the same mio in on every system, so there is no new package). No feature list but those of tokio
+# and mio (the lists of these rows), no build- or dev-dependencies (rt-guards.mjs DEPS).
 [dependencies]
 ep9_builtins = { path = "../ep9_builtins" }
 ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_heap = { path = "../ep9_heap" }
 ep9_http = { path = "../ep9_http" }
+ep9_inspector = { path = "../ep9_inspector" }
+ep9_napi = { path = "../ep9_napi", optional = true }
+ep9_os = { path = "../ep9_os" }
+ep9_platform = { path = "../ep9_platform" }
 ep9_url = { path = "../ep9_url" }
 ep9_vm = { path = "../ep9_vm" }
-oxc_resolver = "=11.25.0"
-tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }
+mio = { version = "=1.2.6", default-features = false, features = ["os-poll"] }
+oxc_resolver = "=11.25.1"
+tokio = { version = "=1.55.0", features = ["net", "rt", "time"] }
 
 [features]
 # As ep9_cli (H40 rule A-3; H27): the jitless runtime is `--no-default-features`.
 default = ["jit"]
 jit = ["ep9_vm/jit"]
+# Native addons (`node/addon.rs`): only the command `ep9` turns it on. With it a host can still say no
+# (`RuntimeOptions::addons`, off by default).
+napi = ["dep:ep9_napi"]
 # R39 ticket A-1 (BOUNDARY-SPLIT): the global ep9UrlBench (src/web/url/bench.rs), 4 host functions
 # for the boundary steps of tools/url-ref/url-new.js. A bench build only: no shipped build, CI job or
 # script turns it on.

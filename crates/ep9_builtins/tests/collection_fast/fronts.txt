@@ -1,0 +1,35 @@
+holes 0 
+runs 0  8,13,18,10,15,20,14,19,24,16,21,26,24,29,34,36,41,46,38,43,48,40,45,50,134,139,144,136,141,146,406,411,416,8197,8199,8201,8203,8611
+late true 24
+1,2,,ā,3 ā,,1 508 1,a,,Symbol.iterator,,,,true TypeError
+RangeError 799800 799801 true 39998
+1-2--a-o--6--8 1-2--a-o-Y-6--8 1-2--a-o----
+flat hole 0 
+flat inner 0 
+flat deep 0 
+flat proxy 0 
+flat inside 0 
+flat getter 0 
+flat far 0 
+[1,2,3,4,5,6,8] [1,2,3,4,new,[1],8] [1,2,3,4,5,6,last,8] [1,2,3,4] [1,2,3,4,5,6,7,8]
+3,true,7,true,7,true,7,true,3,true,8,true,8,true,8,true,3,true,9,true,9,true,9,true,3,true,10,true,10,true,10,true,3,true,13,true,13,true,13,true,3,true,31,true,31,true,31,true,3,true,32,true,32,true,32,true,3,true,33,true,33,true,33,true,3,true,34,true,34,true,34,true,3,true,35,true,35,true,35,true,3,true,71,true,71,true,71,true
+RangeError 83 65
+0,1,made
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+true true
+1,2.5 2.5
+1,2,0,0 0
+iterators 0 
+sets 0 
+forEach 0:1,2:3,3:p,4:5,6:7 0:1,2:3,3:p,4:5,6:7
+map 0:1,2:3,3:p,4:5,6:7 0:1,2:3,3:p,4:5,6:7
+filter 0:1,2:3,3:p,4:5,6:7 0:1,2:3,3:p,4:5,6:7
+some 0:1,2:3,3:p,4:5,6:7 0:1,2:3,3:p,4:5,6:7
+every 0:1,2:3,3:p,4:5,6:7 0:1,2:3,3:p,4:5,6:7
+reduce 0:1,2:3,3:p,4:5,6:7 0:1,2:3,3:p,4:5,6:7
+findIndex 0:1,1:undefined,2:3,3:p,4:5,5:undefined,6:7 0:1,1:undefined,2:3,3:p,4:5,5:undefined,6:7
+flatMap 0:1,2:3,3:p,4:5,6:7 0:1,2:3,3:p,4:5,6:7
+[G]xfalse[1,~,3] [G,3]xfalse[1,~,y] [G]3false[1,~] [G]xfalse[1.5,~,3] [G,3]xfalse[1.5,~,y] [G]3false[1.5,~] [G]xfalse[a,~,c,d] [G,c]xfalse[a,~,y,d] [G]cfalse[a,~,d] [G]xfalse[1,~,3] [G,3]xfalse[1,~,y] [G]3false[1,~] [G]xfalse[1.5,~,3] [G,3]xfalse[1.5,~,y] [G]3false[1.5,~] [G]xfalse[a,~,c,d] [G,c]xfalse[a,~,y,d] [G]cfalse[a,~,d]
+1-2--a-o-P-6--8
+[1,2,3,4,5,6,P,8]
+[1,P,3] [1,[P],3,4]

@@ -206,17 +206,107 @@ most 4 boxes), asked for by a request file (plan v9 rule 17, V9-A6, V9-D24). [20
 Fuzzilli log hold program text: they stay on the box or in the scratchpad, never in the repo
 or a public log (rule 14).
 
+### Fuzzilli on GitHub (`fuzz.yml`, `tool: fuzzilli`)
+
+One dispatch runs a campaign on up to 100 machines (4 cores each, at most 5.5 hours). The builds are
+made once for each system. No job needs a secret.
+
+```text
+ plan ─▶ build ep9, Fuzzilli ─▶ shard 01: self-test with a planted crash ─▶ campaign ─▶ seal ─┐
+         (each system once)     shard 02: ...                                                 ├─▶ summary
+                                shard ..: ...                                                 ┘   PASS / CRASH / FAIL
+```
+
+```sh
+gh workflow run fuzz.yml --ref <branch or tag> -f tool=fuzzilli -f seconds=19800 \
+  -f shards="linux-x64=10 linux-arm64=6" -f modes="t0-gc" -f need="linux-x64=192 linux-arm64=96"
+bash infra/fuzz/shard.sh modes         # the modes; the table at the top of that file says what each one runs
+```
+
+- **Modes.** The shards of a system take the modes in turn. All run the coverage build with debug
+  assertions and overflow checks: T0 as the month-end runs have it (`t0-gc`: GC stress 16), T0 as
+  `ep9 <file>` runs it (`t0`), lazy files and lazy eval (`lazy`), sampled T1 (`t1`), and T1 from the
+  first call, with GC stress and with the other call form (`t1-force`, `t1-force-gc`, `t1-nested`).
+  `t1` runs a build of its own, with the feature `tier-stress` (`build-ep9.sh --tier-stress`), which the
+  plan asks for only with this mode: most random programs end before a normal build takes a sample.
+  The RegExp code generator is on in every `t1` mode.
+- **Settings of the child** that the modes use, forwarded by the profile as those above:
+  `EP9_REPRL_TIER` (`interpreter`, `baseline`, `force`: as `--tier` and `--force-tier`; not set: T0
+  with all feedback), `EP9_REPRL_DISPATCH` (`match`, `sibling`; T1 has form T only with `sibling`) and
+  `EP9_REPRL_LAZY_FILES` (`off`, `on`, `force`: as `--lazy-files`; each lazy unit is checked against
+  the eager one).
+- **Seeds.** Fuzzilli has no seed: it asks the kernel for each random number. So no two shards do
+  the same work, and nothing has to be set. A run cannot be repeated; a crash can, from its file.
+- **No corpus from an earlier run.** A corpus is program text and may hold a crash, so it never
+  leaves a machine. Each shard makes its own again.
+- **What a program can reach.** The language, `print`, `gc` and `fuzzilli`: no file, no module of
+  node, no process, no worker, no network (the test `a_script_sees_only_the_language`).
+- **The record.** Each shard has one, campaign `fz-<date>-gh-<system>-<shard>-<run>-<attempt>`, with
+  the hours of the children that were seen. A shard that is cut counts what ran; a machine that is
+  lost counts 0. The artifact `fuzzilli-records` holds them all, for `cargo xtask m3-exit` (one `--fuzz`
+  for each file: `$(printf -- '--fuzz %s ' records/*.json)`).
+- **The result.** The end of the summary reads `verdict=PASS`, `CRASH` or `FAIL` (the table in
+  `infra/fuzz/summary.sh`). PASS means that every shard is explained. A shard whose machine went away is
+  lost: with enough hours in the others (`need`) that is no fault, and the summary names it, with a link to
+  its job. A shard that failed and whose files did not come out gives FAIL.
+- **The hours** count children that exist, not children that work. A shard whose children hang shows it in the
+  last table of the summary: few programs per second, many timeouts.
+- **A find in the self-test.** The self-test of a shard takes one minute, and a crash in it that nobody
+  planted is a find: the shard ends there, and its sealed artifact has the file.
+- **Timeouts.** A program that reaches the time limit (300 to 1500 ms) is a number in the summary,
+  not a file: most of them are endless loops of their own. The summary names each shard with more than 6%.
+- **A crash in time.** The child asks Linux for no core dump, and its backtrace gets 200 ms: a slower
+  crash would reach the time limit and count as a timeout. So a crash on a very busy machine can have
+  no frames, and then it has an id of its own beside the one with frames.
+- **The last 30 seconds.** Fuzzilli makes a crash program smaller before it writes the file. A crash that is
+  not ready when the time of the shard is over has no file. That is under 0.2% of a shard of 5.5 hours, but in
+  runs of 2 minutes it was 6 of 33: a short run with no crash file shows little.
+- Do not start a shard again with "re-run": dispatch a new campaign. An artifact name is taken once
+  in a run, so the files of the first try stay.
+
+**A sealed crash.** The artifacts `fuzzilli-sealed-<system>-<shard>` (kept 7 days) hold
+`program-<sha256>.p7m` (a crash program), `double-<sha256>.p7m` (one with no new coverage) and
+`triage-<sha256>.p7m` (the text of `infra/fuzz/triage.sh`: panic text, frames, file names). The
+summary names the mode. The holder of the private key opens a file and runs it again, off GitHub:
+
+```sh
+gh run download <run id> -n fuzzilli-sealed-linux-x64-07 -D sealed
+openssl cms -decrypt -inform DER -in sealed/program-<sha256>.p7m -recip fuzz/crash-recipient.pem \
+  -inkey <private key> -out crash.js
+shasum -a 256 crash.js                 # must be the hash in the name
+bash scripts/sync-fuzzilli.sh          # prints the REPRLRun path (needs Swift >= 6.3)
+bash infra/fuzz/build-ep9.sh           # prints the ep9 path (mode t1: build-ep9.sh --tier-stress)
+printf ':load %s\n' "$PWD/crash.js" | <REPRLRun> /usr/bin/env RUST_BACKTRACE=1 \
+  $(bash infra/fuzz/shard.sh env t1-force) <ep9> --reprl      # the mode of the shard
+```
+
+REPRLRun gives the child no environment, so `/usr/bin/env` sets it. A crash ends the child by a
+signal and prints the panic. Without Swift, `ep9 crash.js` with the flags of the mode often does it
+too (`--force-tier=baseline --dispatch=sibling`, `--gc-stress=16`, `--lazy-files=force`), with
+`globalThis.fuzzilli = () => {};` as a first line.
+
+The aarch64 Linux build (route FUZZ-AARCH64-LINK): GNU ld, the cc default there, does not link
+the sancov ep9 ("hidden symbol ... isn't defined": with the sancov pass and thin local LTO, some
+hidden references to dead local copies stay in sections that `--gc-sections` drops, and GNU ld
+checks them too). So on an aarch64 Linux host `build-ep9.sh` adds
+`-Clink-arg=-fuse-ld=lld -Clink-arg=-B<sysroot>/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld/`
+to RUSTFLAGS (`<sysroot>` = `rustc --print sysroot`): the same rust-lld that x86_64 Linux uses
+by default. It stops with exit 2 when the toolchain has no `gcc-ld/ld.lld`. The x86_64 build
+and a cross build keep their flags as they are.
+
 ## A1 targets (month-end fuzz only)
 
-The A1 code cache entry reader and bytecode unit opener (docs/plan/notes/a1-design.md section 6).
+The A1 code cache entry reader and bytecode unit opener (docs/plan/notes/a1-design.md section 6), and
+the readers of the startup snapshot.
 They run only in the month-end fuzz: not in `FUZZ_SMOKE` (CI `fuzz-smoke` builds them, as it
 builds every target, but runs none of them) and not in the `fuzz.yml` default list. They have no
-seeds yet. Neither enables the `aot` feature of ep9_unit.
+seeds yet. None enables the `aot` feature of ep9_unit.
 
 | Target | Entry | Input form |
 |---|---|---|
 | `cache_entry` | `ep9_unit::cache::read_entry` (A1 code cache steps 1-7, no file I/O); on `Ok` the unit fits the key and the text, and a store of it reads back to an equal unit (see the target's doc) | byte 0: mode (bits 0-1 kind, bit 2 strict, bit 3 the TypeScript bit, bit 7 fix-up form), bytes 1-2: text length (u16 LE), the text, then the entry (raw form) or the CompiledUnit bytes (fix-up form: the target writes the build id, the unit content hash and the envelope) |
 | `bunit_open` | `ep9_unit::bunit::open` against `ep9_unit::check` on `HostInfo::current()` (the outcome table of the target's doc) | byte 0: mode (bit 0 fix-up form: the target writes this host's build id into the header and into the bytecode section's unit, the unit content hash and the container content hash), then the container |
+| `snapshot_blob` | `ep9_unit::snapshot::validate` and `Embedded::open`, the two readers of the startup snapshot, against the snapshot of this build | byte 0: mode (bit 0 edit form, bit 1 the header hash again, bit 2 the sum again), then the bytes of an embedded blob, or edits of the good one (5 bytes each: place, xor) |
 
 ## URL targets (seed replay only)
 

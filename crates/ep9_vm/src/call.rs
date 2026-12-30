@@ -112,7 +112,7 @@ pub(crate) unsafe fn push_frame(
             *fp.offset(slot::PARAM0 - i as isize) = arg(i);
         }
         fill_undefined(base, fp.offset(slot::PARAM0 + 1 - argc as isize));
-        fill_undefined(fp, top);
+        fill_registers(fp, fi.register_count);
     }
     Some(fp)
 }
@@ -122,7 +122,7 @@ pub(crate) unsafe fn push_frame(
 /// have fewer than 10 registers), and the vector loop that LLVM makes of a plain fill costs
 /// more set-up instructions and registers than the T0 call handlers have free (M3-P2 PERF3:
 /// a64 cachegrind t0-call -1.5% against the vector loop; on a64 a loop of 2 stores per pass, or
-/// one counted down, costs more; on x86-64 that loop costs less: `fill_registers`, M10-P3).
+/// one counted down, costs more). The registers of a frame take `fill_registers`.
 /// The volatile store only keeps LLVM from making the vector loop again; it is a plain store.
 ///
 /// # Safety
@@ -183,7 +183,7 @@ pub(crate) unsafe fn push_resume_frame(
 ///
 /// ```text
 /// call site                          primitive receiver of a sloppy bytecode callee
-/// interp/ops.rs call_fast (2 cfgs)   None -> Flow::Cold -> slow::call
+/// interp/ops.rs call_fast (2 cfgs)   None -> Flow::Cold -> slow::call (interp/call_short.rs too)
 /// slow::call, enter_b_cold           None -> wrap_this before push_frame
 /// call_function_object (from Rust)   None -> push_frame, then wrap_this into the receiver slot
 /// call_host (host callee)            no bind, no wrap: the host function gets the raw receiver
@@ -466,9 +466,11 @@ fn call_bytecode(
         // recursion through Rust (a getter that reads itself).
         return call_native_from_rust(cx, f, this, argc, arg, new_target); // MC-w30-2
     }
-    if cx.budget <= 1 {
-        last_units(cx, caller, fi)?;
-    }
+    let fi = if cx.budget <= 1 {
+        last_units(cx, caller, fi)?
+    } else {
+        fi
+    };
     let bound_this = try_bind_this(fi, this, rt.global());
     let saved = rt.stack().scratch_top();
     let base = top_of(cx, caller);
@@ -546,6 +548,11 @@ pub(crate) fn run_resumed(
     let fi = function_info(f);
     // A1 EVAL-LAZY: a generator object exists only after its function ran, so resolved.
     debug_assert_ne!(fi.slot.kind_byte(), crate::dispatch::LAZY);
+    let fi = if fi.slot.is_debug_copy() {
+        crate::debug::twin(rt, fi)
+    } else {
+        fi
+    };
     if !fi.is_bytecode() || !resumable_slot(fi) {
         return Err(not_implemented(cx, "calling code of this dispatch kind"));
     }
@@ -573,7 +580,12 @@ fn resume_here(
     caller: *mut u64,
 ) -> Res<u64> {
     let rt = cx.rt();
-    poll(cx, caller)?;
+    let fi = if cx.budget <= 1 {
+        poll(cx, caller)?;
+        crate::debug::to_serve(rt, fi)
+    } else {
+        fi
+    };
     let saved = rt.stack().scratch_top();
     let base = top_of(cx, caller);
     // SAFETY: `base` is the first free slot above the current top frame and its scratch area.
@@ -751,13 +763,15 @@ fn poll(cx: &mut Cx, fp: *mut u64) -> Res<()> {
 }
 
 /// A call of `fi` from Rust that polls (a budget of 0 or less) or takes the last budget unit: the
-/// poll, then the T1 sample of the callee, whose frame is not pushed yet. No GC point.
+/// poll, then the T1 sample of the callee, whose frame is not pushed yet. Gives the info for that frame:
+/// `fi`, or its debug copy when a request of a debugger waits (`debug::to_serve`). No GC point.
 #[cold]
 #[inline(never)]
-fn last_units(cx: &mut Cx, caller: *mut u64, fi: &FunctionInfo) -> Res<()> {
+fn last_units<'a>(cx: &mut Cx, caller: *mut u64, fi: &'a FunctionInfo) -> Res<&'a FunctionInfo> {
+    let polled = cx.budget <= 0;
     poll(cx, caller)?;
-    crate::tier::sample_with_vector(cx.rt(), fi, crate::tier::HotReason::DispatchCall);
-    Ok(())
+    crate::tier::sample_from_rust(cx.rt(), fi, polled);
+    Ok(crate::debug::to_serve(cx.rt(), fi))
 }
 
 /// Most arguments a call keeps inline in an [`ArgBuf`] (M4-P1 OBJ-ALLOC, PERF3 step-2 item
@@ -1325,6 +1339,7 @@ fn host_return(cx: &mut Cx, r: Res<u64>, caller_fp: *mut u64, saved: *mut u64) -
     let rt = cx.rt();
     rt.stack().set_fp(caller_fp);
     restore_scratch(rt, saved);
+    spend_budget_if_asked(cx);
     r
 }
 
@@ -1734,7 +1749,8 @@ mod tail_tests {
 // in the same dispatch run (H20-Q3 rest). Two places take it:
 //
 // ```text
-// T0 call fast path (interp/ops.rs call_fast): a host callee with a FUNCTION receiver
+// T0 call fast path (interp/ops.rs call_fast; in the threaded handlers of aarch64
+//   interp/call_short.rs forward): a host callee with a FUNCTION receiver
 //   ──> forward_frame: no GC point, nothing thrown, the budget above 0 (else None: cold)
 //   (x86-64 without spike-native: from the cold body of the call, after the call record,
 //   interp/ops.rs call_receiver_cold ──> forward_or_call; M8-P0 X86-CALL-FWD)
@@ -2156,7 +2172,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 42] = [
+    pub const NAMES: [&str; 46] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2222,6 +2238,13 @@ pub(crate) mod fast_hits {
         "call-bound",
         // JOIN-HOLES (`natives.rs` next_element).
         "join-holes",
+        // PAST-DEFAULTS (`construct_ic.rs`; counted in `interp/slow/call.rs`: the first construct of a
+        // site is a cold one).
+        "construct-defaults",
+        // `interp/slow/call.rs` default_fields, construct_bound, reflect_construct.
+        "construct-default-fields",
+        "construct-bound",
+        "reflect-construct",
     ];
 
     thread_local! {
@@ -2303,6 +2326,9 @@ fn call_native_from_rust(
         // A1 EVAL-LAZY. No frame was pushed since `call_function_object` read the top frame.
         let caller = cx.rt().stack().fp();
         return call_lazy_from_rust(cx, f, this, argc, &arg, new_target, caller);
+    }
+    if function_info(f).slot.is_debug_copy() || cx.budget <= 1 && crate::debug::is_asked(cx.rt()) {
+        return call_twin_from_rust(cx, f, this, argc, &arg, new_target);
     }
     if let Some(nfi) = crate::native::native_callee_for(f, new_target) {
         return crate::native::enter_from_rust_with(cx, f, nfi, this, argc, arg, new_target);
@@ -2420,59 +2446,116 @@ pub(crate) fn call_host_from_bytecode(
     r
 }
 
-// ---- the x86-64 register fill of a T0 call frame (M10-P3 LEVER-13, CALL-FILL) ----------------
+// ---- the register fill of a new frame (M10-P3 LEVER-13, CALL-FILL; the lane t0-steps) --------
 //
-// On x86-64 (not `spike-native`: the `call_fast` form of `interp/ops.rs`), the registers of a
-// call frame get undefined in a loop of `FILL_STEP` scalar stores per pass (variant A). The
-// count is rounded up to a multiple of `FILL_STEP`, so the last pass of an odd count writes one
-// slot past the frame top, above the new top frame:
+// The registers of a new frame get undefined `FILL_STEP` slots at a time, so the last pass can write
+// slots past the frame top, above the new top frame:
 //
 // ```text
-// fp            fp + register_count = top    top + 1 (odd count only)
+// fp            fp + register_count = top          fp + filled(register_count)
 // |  r0 .. r(m-1): undefined  |  undefined: no frame owns it, the GC does not scan it  |
 //                             ^ top <= limit <= VmStack::end(); [end, end + GUARD) is allocated
 // ```
 //
-// Bytecode runs with no scratch top (frame.rs; the module doc above), so no Value lies above the
-// top frame there, and the GC scans `[base, top)` only. The next frame push writes that slot
-// again. A frame that ends at the stack limit has the `VmStack::GUARD` slot past the end for the
-// store. The other targets take `fill_undefined`, as before.
+// Bytecode runs with no scratch top (frame.rs; the module doc above), a push from Rust lies above the
+// scratch area, and the fill is the last step of a push. So no Value lies above the top there, and
+// the GC scans `[base, top)` only. The next frame push writes those slots again. A frame that ends at
+// the stack limit has the `VmStack::GUARD` slots past the end for the stores.
+//
+// | Target | A pass |
+// |---|---|
+// | x86-64 | 2 scalar stores |
+// | aarch64 | 1 store of 2 vector registers: 4 slots |
+// | others, Miri, `spike-native` on x86-64 | 1 store: the exact range |
+//
+// A frame with no registers (a host frame, a short method) gets no pass.
 
-/// The scalar stores per pass of the x86-64 register fill of a call frame (see above).
-const FILL_STEP: usize = 2;
+/// The slots that one pass of [`fill_registers`] writes.
+const FILL_STEP: usize = if cfg!(miri) {
+    1
+} else if cfg!(target_arch = "aarch64") {
+    4
+} else if cfg!(all(not(feature = "spike-native"), target_arch = "x86_64")) {
+    2
+} else {
+    1
+};
 
 impl crate::frame::VmStack {
     /// Slots past [`VmStack::end`](crate::frame::VmStack::end) that the stack allocates and no
-    /// frame owns: room for the store of [`fill_registers`] past the top of a frame that ends
-    /// at the stack end. 0 where [`fill_registers`] takes [`fill_undefined`].
-    pub(crate) const GUARD: usize =
-        if cfg!(all(not(feature = "spike-native"), target_arch = "x86_64")) {
-            FILL_STEP - 1
-        } else {
-            0
-        };
+    /// frame owns: room for the stores of [`fill_registers`] past the top of a frame that ends
+    /// at the stack end (`filled` of a count is at most the count + this).
+    pub(crate) const GUARD: usize = FILL_STEP - 1;
+
+    /// Slots past [`VmStack::end`](crate::frame::VmStack::end) for the stores of a call site of T1
+    /// text (`t1_call.rs`). They come before the size test of the new frame: the arguments, 255 at
+    /// most (or as many elements of the list of an `apply`), right above the registers of the caller, then
+    /// the receiver and the header. The fill of the registers there writes up to 4 slots past a frame that
+    /// fits. Any other text that writes words right above the registers before a size test (the 2 words of
+    /// an accessor call) has its room here too: these slots, and not the ones of `GUARD`, are for writes of
+    /// T1 text.
+    pub(crate) const SITE_ROOM: usize = 256 + HEADER;
+
+    /// All slots past the end that the stack allocates.
+    pub(crate) const PAST_END: usize = Self::GUARD + Self::SITE_ROOM;
 }
 
-/// Writes undefined to the `count` registers of the frame at `fp` ([`write_call_header`]). On
-/// x86-64 (not `spike-native`): a loop of `FILL_STEP` scalar stores per pass, so for an odd
-/// `count` the slot `fp + count` above the frame top gets undefined too. Else
-/// [`fill_undefined`]. The stores are volatile, as in [`fill_undefined`], so LLVM does not join
-/// them into vector stores.
+/// The slots from `fp` on that [`fill_registers`] writes for `count` registers.
+#[cfg(test)]
+pub(crate) const fn filled(count: usize) -> usize {
+    count.next_multiple_of(FILL_STEP)
+}
+
+/// Writes undefined to the `count` registers of the frame at `fp`, and to the slots above them up to
+/// `filled` (the table above). The scalar stores are volatile, as in [`fill_undefined`], so LLVM
+/// does not join them into vector stores with a set-up of their own.
 ///
 /// # Safety
-/// `[fp, fp + count)` is the register file of a call frame that ends at most at the stack limit
+/// `[fp, fp + count)` is the register file of a new frame that ends at most at the stack limit
 /// (`call_frame_fp`), above every live frame and scratch Value, and the stack limit is at most
 /// `VmStack::end()`.
 #[inline(always)]
-unsafe fn fill_registers(fp: *mut u64, count: u32) {
+pub(crate) unsafe fn fill_registers(fp: *mut u64, count: u32) {
+    // SAFETY: caller contract.
+    unsafe { fill_with(fp, count, UNDEFINED) }
+}
+
+/// [`fill_registers`] with undefined as the caller has it in a register.
+///
+/// # Safety
+/// As [`fill_registers`]; `undefined` is `UNDEFINED`.
+#[inline(always)]
+pub(crate) unsafe fn fill_with(fp: *mut u64, count: u32, undefined: u64) {
+    debug_assert_eq!(undefined, UNDEFINED);
     let top = fp.wrapping_add(count as usize);
-    #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    if count != 0 {
+        // SAFETY: the pass that starts at `p` writes `[p, p + 4)`, and `p` is below `top`: so each
+        // slot lies below `top + GUARD`, in the stack allocation. A slot past `top` is above the new
+        // top frame, where no live Value is (caller contract). The block changes the flags, one
+        // vector register and the copy of `fp`.
+        unsafe {
+            core::arch::asm!(
+                "dup {v}.2d, {u}",
+                "2:",
+                "stp {v:q}, {v:q}, [{p}], #32",
+                "cmp {p}, {top}",
+                "b.lo 2b",
+                p = inout(reg) fp => _,
+                top = in(reg) top,
+                u = in(reg) undefined,
+                v = out(vreg) _,
+                options(nostack)
+            );
+        }
+    }
+    #[cfg(all(not(miri), not(feature = "spike-native"), target_arch = "x86_64"))]
     {
         let mut p = fp;
         while p < top {
             // SAFETY: `p < top <= limit <= end` (caller contract), so `[p, p + FILL_STEP)` lies
             // below `end + GUARD`, in the stack allocation. A slot past `top` is above the new
-            // top frame, where no live Value is (bytecode runs with no scratch top).
+            // top frame, where no live Value is.
             unsafe {
                 p.write_volatile(UNDEFINED);
                 p.wrapping_add(1).write_volatile(UNDEFINED);
@@ -2480,7 +2563,11 @@ unsafe fn fill_registers(fp: *mut u64, count: u32) {
             p = p.wrapping_add(FILL_STEP);
         }
     }
-    #[cfg(not(all(not(feature = "spike-native"), target_arch = "x86_64")))]
+    #[cfg(any(
+        miri,
+        all(feature = "spike-native", target_arch = "x86_64"),
+        not(any(target_arch = "aarch64", target_arch = "x86_64"))
+    ))]
     // SAFETY: `[fp, fp + count)` is writable (caller contract).
     unsafe {
         fill_undefined(fp, top);
@@ -2792,45 +2879,110 @@ pub(crate) fn call_accessor(cx: &mut Cx, f: u64, this: u64, arg: Option<u64>) ->
         {
             return run_accessor(cx, f, fi, pc, this, arg);
         }
-        if fi.leaf_key == crate::leaf::GETTER {
-            return form_accessor(cx, f, fi, this, arg);
+        if arg.is_none()
+            && (fi.leaf_key == crate::leaf::GETTER
+                || (fi.leaf_key == crate::leaf::GETTER_GC && object::function_realm(f) == cx.realm))
+        {
+            return form_accessor(cx, f, fi, this);
         }
     }
     call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
 }
 
-/// [`call_accessor`] of `get size` of a Map or a Set: the form of the getter (`leaf.rs`), which runs no JS,
-/// throws nothing and reads nothing of a realm. (As a setter it does the same: nobody reads its result.) A
-/// stack with no room for the host frame throws in the host call. Out of line: other accessors save no
-/// register for it.
+/// [`call_accessor`] of a getter like `size` of a Map or a `short_getter_gc` host getter: runs the
+/// leaf form of the getter (`leaf.rs`), which runs no JS and throws nothing. A stack with no room
+/// for the host frame throws in the host call. Out of line: other accessors save no register for it.
 #[inline(never)]
-fn form_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64, arg: Option<u64>) -> u64 {
+fn form_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64) -> u64 {
     let base = top_of(cx, cx.rt().stack().fp());
-    if let Some(r) = getter_form(cx, fi, base, this) {
+    if let Some(r) = getter_form(cx, fi, base, this, function_context(f)) {
         return r;
     }
-    call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
+    call_function(cx, f, this, &[]).unwrap_or(0)
 }
 
-/// The answer of the leaf form of the getter `fi` (its key is `leaf::GETTER`) for the receiver `this`, with
-/// `base` as the first free slot of the VM stack; `None`, with nothing changed: the host call.
+/// The answer of the leaf form of the getter `fi` (its key is `leaf::GETTER` or `leaf::GETTER_GC`)
+/// for the receiver `this`, with `base` as the first free slot of the VM stack and `data` as the
+/// closure data of the getter (the first argument of the form); `None`, with nothing changed: the
+/// host call.
+///
+/// For `leaf::GETTER_GC`, the caller has already checked `function_realm(g) == cx.realm` and
+/// published the caller's frame (or calls [`getter_leaf`] / [`try_getter_leaf`] which do both).
 #[inline(always)]
 pub(crate) fn getter_form(
     cx: &mut Cx,
     fi: &FunctionInfo,
     base: *mut u64,
     this: u64,
+    data: u64,
 ) -> Option<u64> {
     let form = fi.leaf?;
     if !human_fast_paths(cx.rt()) || !leaf_stack_fits(cx, base, 0) {
         return None;
     }
-    let r = form(cx, this, UNDEFINED, UNDEFINED);
+    let r = form(cx, this, data, UNDEFINED);
     if r == crate::leaf::DECLINE {
         return None;
     }
     fast_hit!(39);
     Some(r)
+}
+
+/// [`getter_form`] for a getter `g` (its info `fi`, key `leaf::GETTER` or `leaf::GETTER_GC`) called
+/// from the live top frame `fp` at bytecode offset `off`: checks the realm and publishes `fp` with
+/// `off` before running a `GETTER_GC` form.
+///
+/// # Safety
+/// `fp` is the live top frame and `off` lies in its bytecode.
+#[inline(always)]
+pub(crate) unsafe fn getter_leaf(
+    cx: &mut Cx,
+    fp: *mut u64,
+    off: impl FnOnce() -> u32,
+    g: u64,
+    fi: &FunctionInfo,
+    base: *mut u64,
+    this: u64,
+) -> Option<u64> {
+    let form = fi.leaf?;
+    let gc = fi.leaf_key == crate::leaf::GETTER_GC;
+    if !human_fast_paths(cx.rt())
+        || (gc && object::function_realm(g) != cx.realm)
+        || !leaf_stack_fits(cx, base, 0)
+    {
+        return None;
+    }
+    if gc {
+        cx.rt().stack().set_fp(fp);
+        // SAFETY: caller contract: `fp` is the live top frame.
+        unsafe { *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(off() as i32) };
+    }
+    let r = form(cx, this, function_context(g), UNDEFINED);
+    if r == crate::leaf::DECLINE {
+        return None;
+    }
+    fast_hit!(39);
+    Some(r)
+}
+
+/// Out-of-line entry to [`getter_leaf`] for `interp::access_short::getter`: keeps the indirect call
+/// to `form` out of the `GetNamedProperty` tail-handler chain (`disasm-check` forbids `blr`/`call r`).
+/// Returns `0` when the form does not apply or declines; otherwise the result Value bits.
+///
+/// # Safety
+/// `fp` is the live top frame and `pc` lies in its bytecode.
+#[inline(never)]
+pub(crate) unsafe fn try_getter_leaf(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    g: u64,
+    fi: &FunctionInfo,
+    this: u64,
+) -> u64 {
+    let off = || (pc.addr() - FrameRef(fp).info().code.addr()) as u32;
+    // SAFETY: caller contract.
+    unsafe { getter_leaf(cx, fp, off, g, fi, frame_top(fp), this) }.unwrap_or(0)
 }
 
 /// The usual accessor of [`call_accessor`]; `pc` is its start ([`start_pc`]).
@@ -2952,6 +3104,51 @@ pub(crate) unsafe fn run_host_at(
     pc: *const u8,
     next: *const u8,
 ) -> Res<u64> {
+    // SAFETY: caller contract.
+    unsafe { run_host::<false>(cx, callee, fi, h, this, argc, arg, fp, pc, next) }
+}
+
+/// [`run_host_at`] for a call whose arguments are in the host frame already.
+///
+/// # Safety
+/// As [`run_host_at`]; argument `i` is in the slot `PARAM0 - i` of the host frame of this call, right
+/// above the registers of `fp`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(feature = "spike-native"), allow(dead_code))]
+pub(crate) unsafe fn run_host_placed(
+    cx: &mut Cx,
+    callee: u64,
+    fi: &FunctionInfo,
+    h: crate::host::HostFn,
+    this: u64,
+    argc: u32,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+) -> Res<u64> {
+    // SAFETY: caller contract.
+    unsafe { run_host::<true>(cx, callee, fi, h, this, argc, |_| UNDEFINED, fp, pc, next) }
+}
+
+/// The body of [`run_host_at`], and of [`run_host_placed`] (`PLACED`: `arg` is not read).
+///
+/// # Safety
+/// As those.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn run_host<const PLACED: bool>(
+    cx: &mut Cx,
+    callee: u64,
+    fi: &FunctionInfo,
+    h: crate::host::HostFn,
+    this: u64,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+) -> Res<u64> {
     let rt = cx.rt();
     debug_assert!(rt.stack().scratch_top().is_null());
     debug_assert!(fi.parameter_count == 0 && fi.register_count == 0);
@@ -2973,8 +3170,10 @@ pub(crate) unsafe fn run_host_at(
     unsafe {
         write_call_header::<false>(hfp, fi, callee, argc, fp, next, || UNDEFINED);
         *hfp.offset(slot::RECEIVER) = this;
-        for i in 0..argc {
-            *hfp.offset(slot::PARAM0 - i as isize) = arg(i);
+        if !PLACED {
+            for i in 0..argc {
+                *hfp.offset(slot::PARAM0 - i as isize) = arg(i);
+            }
         }
     }
     rt.stack().set_fp(hfp);
@@ -2994,4 +3193,37 @@ pub(crate) unsafe fn run_host_at(
         fi.name
     );
     r
+}
+
+/// (`debug/`) [`call_bytecode`] of a function whose calls run its debug copy, or of one with machine
+/// code while a request of the client waits ([`last_units`]): the same call with the info of the copy.
+/// Not generic, as [`call_lazy_from_rust`]. Making the copy is no GC point.
+#[cold]
+#[inline(never)]
+fn call_twin_from_rust(
+    cx: &mut Cx,
+    f: u64,
+    this: u64,
+    argc: u32,
+    arg: &dyn Fn(u32) -> u64,
+    new_target: u64,
+) -> Res<u64> {
+    let rt = cx.rt();
+    let caller = rt.stack().fp();
+    let fi = crate::debug::twin(rt, function_info(f));
+    call_bytecode(cx, f, fi, this, argc, arg, new_target, caller)
+}
+
+/// A prompt termination (`TerminateHandle::terminate_promptly`) that came by the end of a host call uses
+/// up the interrupt budget: the next loop back edge or call polls. The call itself takes no unit, and it
+/// can take long, so a loop of such calls would come to its poll after 10,000 of them.
+#[inline(always)]
+fn spend_budget_if_asked(cx: &mut Cx) {
+    // SAFETY: `cx.interrupt` points at the interrupt word of the runtime, which outlives the Cx (as in
+    // `slow::interrupt`).
+    let word = unsafe { &*cx.interrupt };
+    if word.load(core::sync::atomic::Ordering::Relaxed) & crate::interp::interrupt::PROMPT != 0 {
+        core::hint::cold_path();
+        cx.budget = cx.budget.min(0);
+    }
 }

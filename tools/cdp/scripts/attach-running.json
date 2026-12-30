@@ -1,0 +1,40 @@
+{
+  "name": "attach-running",
+  "target": "../fixtures/attach-running.js",
+  "note": "M4 exit 5: attach to a program that runs. With --launch \"<command> --inspect=0 {target}\" the loop runs before the client is there; with --inspect-brk step 2 starts it. Step 3 lands at an interrupt poll of the loop. The pause is asked for while the loop runs, so it comes at a poll or at the next break location after one: only the function is checked, not the place. The write to a local: node refuses it, because machine code runs the frame (-32603). ep9 writes in a frame of T0, and in one of T1, which goes on in T0 (the variant written).",
+  "steps": [
+    { "send": "Runtime.enable", "check": [] },
+    { "send": "Runtime.runIfWaitingForDebugger", "check": [] },
+    {
+      "send": "Runtime.evaluate",
+      "params": { "expression": "globalThis.flag.n > 0" },
+      "until": { "result.value": true },
+      "tries": 100000,
+      "check": ["result.value"]
+    },
+    { "send": "Debugger.enable", "check": [] },
+    { "send": "Debugger.pause", "check": [] },
+    { "wait": "Debugger.paused", "save": "p", "check": ["callFrames.0.functionName", "callFrames.0.scopeChain.0.type", "callFrames.1.functionName"] },
+    {
+      "send": "Debugger.evaluateOnCallFrame",
+      "params": { "callFrameId": { "$": "p.callFrames.0.callFrameId" }, "expression": "turns > 0 && turns >= flag.n" },
+      "check": ["result.type", "result.value"]
+    },
+    {
+      "send": "Debugger.setVariableValue",
+      "params": { "scopeNumber": 0, "variableName": "turns", "newValue": { "value": "str" }, "callFrameId": { "$": "p.callFrames.0.callFrameId" } },
+      "variant": { "written": { "result": {} } }
+    },
+    {
+      "send": "Debugger.evaluateOnCallFrame",
+      "params": { "callFrameId": { "$": "p.callFrames.0.callFrameId" }, "expression": "typeof turns" },
+      "check": ["result.value"],
+      "variant": { "written": { "result": { "result": { "value": "string" } } } }
+    },
+    { "send": "Debugger.stepOver", "check": [] },
+    { "wait": "Debugger.paused", "check": ["callFrames.0.functionName", "callFrames.1.functionName"] },
+    { "send": "Runtime.evaluate", "params": { "expression": "flag.stop = true" }, "check": ["result.value"] },
+    { "send": "Debugger.resume", "check": [] },
+    { "wait": "Runtime.consoleAPICalled", "check": ["type", "args.*.type"] }
+  ]
+}

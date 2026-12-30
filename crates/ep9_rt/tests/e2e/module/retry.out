@@ -1,0 +1,11 @@
+file SyntaxError undefined names the file
+graph SyntaxError undefined names the file
+file {"hooked":true}
+graph "1,vb,vcjs"
+json alone {"ok":1}
+b alone "vb"
+cjs alone "vcjs"
+data.json,v:root,v:json,data.json,v:root,v:json,v:b,v:cjs
+attribute TypeError ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE Module "<lib>/value.js" is not of type "json"
+unknown attribute TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute "other" with value "x" is not supported in <lib>/value.js
+ERR_MODULE_NOT_FOUND

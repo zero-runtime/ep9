@@ -8,6 +8,9 @@
 #                                             sibling in release, match in debug
 #   executor B = ep9 <b args> <file>          default: --dispatch=match (the other T0 loop in
 #                                             release); from S4b: --force-tier=baseline (T1)
+#   T0 by name: an executor whose args name no tier gets --tier=interpreter first, because the
+#   default tier of ep9 can change (then A would be T1 too). An ep9 from before that value refuses
+#   it, and T0 is its default: it gets nothing.
 #   A and B must differ: the same args, or 2 lists that give the same dispatch once the build
 #   default is filled in (debug: no args = --dispatch=match), is a usage error (exit 2). So a
 #   debug run needs --a= and --b=, e.g. --a=--dispatch=sibling or --b=--feedback-threshold=0.
@@ -53,6 +56,7 @@
 #   9. an ep9 panic on both sides (exit 70, same text): ERROR, exit 2
 #  10. a file put in $T1DIFF_OUT stays, and each compare has its own run dir
 #  11. the A/B check: no args = --dispatch=match in debug, = --dispatch=sibling in release
+#  12. an executor that names no tier gets --tier=interpreter
 # So the comparer can see a difference: a harness that compares nothing fails case 2.
 # The plants are T1DIFF_PLANT=<file name> (one more stdout line in B) and
 # T1DIFF_FAULT=<file name> (EP9_CLI_FAULT=panic in A and B), read only in self-test mode.
@@ -91,6 +95,14 @@ done
 # Dispatch::RELEASE = sibling).
 default_dispatch=sibling
 [ "$profile" = debug ] && default_dispatch=match
+t0=--tier=interpreter
+# with_tier <args>: the args with T0 filled in when they name no tier.
+with_tier() {
+  case ",$1," in
+    *,--tier=* | *,--tier,* | *,--force-tier=* | *,--force-tier,*) echo "$1" ;;
+    *) echo "$t0${t0:+${1:+,}}$1" ;;
+  esac
+}
 # with_default <args>: the args with the build default dispatch filled in when they name none.
 with_default() {
   case ",$1," in
@@ -103,7 +115,7 @@ if [ "$self_test" = 0 ]; then
     echo "t1-diff: A and B have the same args (${a_args:-no args}); pass --a= and --b= with 2 different executors" >&2
     exit 2
   fi
-  if [ "$(with_default "$a_args")" = "$(with_default "$b_args")" ]; then
+  if [ "$(with_default "$(with_tier "$a_args")")" = "$(with_default "$(with_tier "$b_args")")" ]; then
     echo "t1-diff: A (${a_args:-no args}) and B (${b_args:-no args}) run the same executor: in a $profile build A's default dispatch is $default_dispatch too; pass --a= and --b= with 2 different executors" >&2
     exit 2
   fi
@@ -120,6 +132,14 @@ if [ "$build" = 1 ]; then
   (cd "$root" && cargo build --locked -p ep9_cli ${flag[@]+"${flag[@]}"}) || { echo "t1-diff: build failed" >&2; exit 2; }
 fi
 [ -x "$bin" ] || { echo "t1-diff: no ep9 binary at $bin" >&2; exit 2; }
+said=$("$bin" "$t0" --version 2>&1 > /dev/null)
+case "$? $said" in
+  "0 "*) ;;
+  "2 "*"bad --tier value"* | "2 "*'unknown flag "--tier'*) t0="" ;;
+  *) echo "t1-diff: $bin $t0 --version failed: $said" >&2; exit 2 ;;
+esac
+a_args=$(with_tier "$a_args")
+b_args=$(with_tier "$b_args")
 
 # The comma list of an executor as words (an empty list gives none).
 split() { local IFS=,; read -r -a words <<< "$1"; }
@@ -328,6 +348,20 @@ if [ "$ab" = "debug-same debug-differ debug-threshold-differ release-differ rele
   echo "self-test 11 A/B check: PASS ($ab)"
 else
   echo "self-test 11 A/B check: FAIL (got: $ab)"
+  fails=$((fails + 1))
+fi
+# 12: T0 by name (a unit check of with_tier), also for an ep9 from before --tier=interpreter.
+cases=$((cases + 1))
+ti=$(
+  t0=--tier=interpreter
+  for a in "" --gc-stress --gc-stress,--force-tier=baseline --tier,baseline; do echo -n "$(with_tier "$a") "; done
+  t0=""
+  for a in "" --gc-stress; do echo -n "[$(with_tier "$a")]"; done
+)
+if [ "$ti" = "--tier=interpreter --tier=interpreter,--gc-stress --gc-stress,--force-tier=baseline --tier,baseline [][--gc-stress]" ]; then
+  echo "self-test 12 T0 by name: PASS"
+else
+  echo "self-test 12 T0 by name: FAIL (got: $ti)"
   fails=$((fails + 1))
 fi
 [ -z "$skipped" ] || echo "self-test: case$skipped not run (no timeout command)"

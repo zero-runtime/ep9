@@ -1,0 +1,10 @@
+true eventLoopUtilization 2 true
+false
+{ idle: 0, active: 0, utilization: 0 }
+idle,active,utilization true true true
+true true true
+true true
+{ idle: 0, active: 0, utilization: 0 }
+worker idle,active,utilization true
+true true
+{ idle: 0, active: 0, utilization: 0 }

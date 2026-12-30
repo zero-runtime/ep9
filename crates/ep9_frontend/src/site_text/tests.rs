@@ -2,11 +2,13 @@
 
 use std::thread;
 
-use ep9_bytecode::{CompiledUnit, EvalContext, FunctionId, Instructions, SiteText};
+use ep9_bytecode::{CompiledUnit, EvalContext, FunctionId, FunctionKind, Instructions, SiteText};
 
-use super::{Failed, What, find, site_text};
+use super::{Program, What, find, find_in, site_text, trace_place};
 use crate::l1::WORKER;
 use crate::{CompileOptions, LazyMode, SourceOpts, Strictness};
+
+const SLOPPY: SourceOpts = SourceOpts::script(Strictness::Sloppy);
 
 /// The unit of the script `text`, and the place of the last call in it.
 fn unit(text: &str) -> (CompiledUnit, FunctionId, u32) {
@@ -14,8 +16,7 @@ fn unit(text: &str) -> (CompiledUnit, FunctionId, u32) {
         embed_source: true,
         ..CompileOptions::default()
     };
-    let opts = SourceOpts::script(Strictness::Sloppy);
-    let unit = crate::compile(text, opts, options).expect("the text compiles");
+    let unit = crate::compile(text, SLOPPY, options).expect("the text compiles");
     let unit = CompiledUnit::clone(&unit);
     let calls = unit.functions.iter().enumerate().flat_map(|(f, code)| {
         let code = Instructions::new(&code.bytecode).map(|i| i.expect("valid code"));
@@ -173,29 +174,24 @@ fn no_worker_gives_no_answer() {
 /// H01 B3: layer 0 stops a text over its cap before the worker gets it.
 #[test]
 fn a_text_that_is_too_deep_has_no_answer() {
-    let failed = |at| Failed {
-        what: What::Call,
-        at,
-        nth: 0,
-        one_argument: false,
-    };
+    let look = |p: &Program<'_>, at| find_in(p, What::Call, at, 0);
     let nested = |n: usize| {
         let groups = format!("/{}a{}/", "(".repeat(n), ")".repeat(n));
         (format!("{groups}; o['k']()"), 2 * n as u32 + 5)
     };
     let (text, at) = nested(100);
     let answer = Some(Some(SiteText::Operand("o.k".into())));
-    assert_eq!(find(text, false, &failed(at), at), answer);
+    assert_eq!(find(text, SLOPPY, at, look), answer);
     // (a group counts as 4 units)
     let (text, at) = nested(super::PRESCAN_CAP as usize / 4 + 1);
     on_new_thread(move || {
-        assert_eq!(find(text, false, &failed(at), at), None);
+        assert_eq!(find(text, SLOPPY, at, look), None);
         let there = crate::l1::run(WORKER, crate::buffers::kept_bytes).unwrap();
         assert_eq!(there, None, "a parse");
     });
     // Deep, but below the caps: the worker has the stack for it.
     let brackets = |n: usize| format!("{}o['k'](){}", "(".repeat(n), ")".repeat(n));
-    assert_eq!(find(brackets(4_000), false, &failed(4_000), 4_000), answer);
+    assert_eq!(find(brackets(4_000), SLOPPY, 4_000, look), answer);
 }
 
 /// A throw can come with the stack nearly full: `ep9_vm` keeps at least 128 KiB free below the last
@@ -219,5 +215,148 @@ fn the_caller_needs_little_stack() {
             assert_eq!(got, answer);
             assert!(sp - low < 64 << 10, "{name}: {} B", sp - low);
         }
+    });
+}
+
+/// `«`: where the position table has an instruction of the function `f`; `»`: where V8 has it. All of them
+/// were measured with node 24.
+#[test]
+fn the_place_of_a_trace_is_the_one_of_v8() {
+    for text in [
+        // calls: the last word in front of `(`, else `(`
+        "return «»f(1)",
+        "return «(f)»(1)",
+        "return o.«»f(1)",
+        "return (o.«f)»(1)",
+        "return «o['k']»(1)",
+        "return «o[0][1]»(1)",
+        "return o.«catch»(1)",
+        "return o.«finally /* ( */ »(1)",
+        "return o.«»get(1)",
+        "return o.«f?.»(1)",
+        "return o?.«»f(1)",
+        "return «o?.['k']»(1)",
+        "return «(() => { x(1); })»()",
+        "return «(function () { return ')'; })»()",
+        "return «(0, o.f)»(1)",
+        "return «f»`x`",
+        "return «o.f»`x`",
+        "return «f(1)»(2)",
+        "return «f(1)(2)»(3)",
+        // loads
+        "return o.a.«»b",
+        "return o.a»[«b]",
+        "return o.a»[ «'b' ]",
+        "return o.f(1)».«b",
+        "return o»?.«b",
+        "«return o.»a",
+        "var a = 1, «b = o.»c",
+        // stores
+        "«o.a »= 1",
+        "«o['a'] »= 1",
+        "«o.a.b »= o.c + 1",
+        "«o.m.n »+= 1",
+        "«o.m.n»++",
+        "++«o.m.»n",
+        // operators
+        "return «x »+ y",
+        "return «x »in y",
+        "return «x »instanceof y",
+        "return «1 + 2 »+ y",
+        "return «x === 1 »== y",
+        "«x += »y",
+        // iterations and patterns
+        "const «[a] = »y",
+        "let a; «[a] »= y",
+        "return [1, «...»y]",
+        "return »f(«...y)",
+        "return f(«...»y, 1)",
+        "const «{ »a } = y",
+        "const «{ a: »{ b } } = y",
+        "let a; («{ »a } = y)",
+        "«for (const »a of y) f()",
+        "«for (const a in »y) f()",
+        "return «class extends »y {}",
+    ] {
+        let text = format!("function f(f, o, x, y) {{ {text} }}");
+        let place = |mark, other| {
+            let text = text.replace(other, "");
+            text.find(mark).expect("a mark") as u32
+        };
+        let (at, v8) = (place('«', '»'), place('»', '«'));
+        let text = text.replace(['«', '»'], "");
+        let options = CompileOptions {
+            embed_source: true,
+            ..CompileOptions::default()
+        };
+        let unit = crate::compile(&text, SLOPPY, options).expect(&text);
+        let index =
+            |f: &ep9_bytecode::Function| f.source_start == 0 && f.kind != FunctionKind::Script;
+        let f = unit.functions.iter().position(index).expect("f");
+        let code = &unit.functions[f];
+        let here = code.positions.iter().filter(|p| p.source_offset == at);
+        let answers: Vec<_> = here
+            .map(|p| {
+                let (f, at) = (FunctionId(f as u32), p.bytecode_offset);
+                let place = trace_place(&unit, f, at, true).expect("a parse can tell");
+                // (without one: the same, or no answer)
+                let quick = trace_place(&unit, f, at, false);
+                assert!(quick.is_none_or(|quick| quick == place), "{text}");
+                place
+            })
+            .collect();
+        let want = (v8 != at).then_some(v8);
+        assert!(answers.contains(&want), "{answers:?}, not {want:?}: {text}");
+    }
+}
+
+/// A text over [`super::MAX_TEXT`] is parsed too, but a thread does it for a few megabytes only. A long
+/// chain of operators needs no more stack than the worker has.
+#[test]
+fn a_long_text_has_places() {
+    let long = " ".repeat(100_000);
+    let long = format!("function f(o) {{ return o['k'](1); {long} }}");
+    let chain = format!(
+        "function f(o) {{ return o['k'](1){}; }}",
+        " + o".repeat(15_000)
+    );
+    on_new_thread(move || {
+        let (u, f, at) = unit(&chain);
+        assert_eq!(trace_place(&u, f, at, true), Some(Some(29)));
+        assert_eq!(trace_place(&u, f, at, false), None);
+        let (u, f, at) = unit(&long);
+        let answers = (0..60).filter(|_| trace_place(&u, f, at, true).flatten().is_some());
+        assert!((35..45).contains(&answers.count()));
+    });
+}
+
+/// All places of a function with many statements, and the callees of a call that is very deep: each answer looks at its own
+/// statement only, and with no recursion.
+#[test]
+fn a_long_function_has_places() {
+    let sums = "a + b; ".repeat(40_000);
+    let sums = format!("function f(a, b) {{ {sums} return f(1); }}");
+    let calls = format!("{}1{}", "g(".repeat(1_000), ")".repeat(1_000));
+    on_new_thread(move || {
+        let (u, f, _) = unit(&sums);
+        let start = std::time::Instant::now();
+        let places = &u.functions[f.0 as usize].positions;
+        assert!(places.len() > 40_000);
+        for p in places.iter() {
+            assert!(trace_place(&u, f, p.bytecode_offset, false).is_none_or(|p| p.is_none()));
+        }
+        // (0.1 s in a debug build; with a look at all later places 100 s and more)
+        let time = start.elapsed();
+        assert!(time < std::time::Duration::from_secs(10), "{time:?}");
+        let (u, f, _) = unit(&calls);
+        let loads: Vec<_> = Instructions::new(&u.functions[f.0 as usize].bytecode)
+            .map(|i| i.expect("valid code"))
+            .filter(|i| i.opcode == ep9_bytecode::Opcode::LdaGlobal)
+            .map(|i| i.offset)
+            .collect();
+        assert_eq!(loads.len(), 1_000);
+        // (V8: a callee has the place of the step before it, so all have the one of the statement)
+        let last = trace_place(&u, f, loads[999], true);
+        assert_eq!(last, trace_place(&u, f, loads[0], true));
     });
 }

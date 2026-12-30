@@ -40,7 +40,7 @@ pub(crate) enum Outcome {
 }
 
 pub(crate) struct Walker<'a> {
-    program: &'a Program,
+    program: &'a Program<'a>,
     subject: &'a [u16],
     steps: u64,
     limit: u64,
@@ -65,7 +65,7 @@ fn is_trail(c: u16) -> bool {
 }
 
 impl<'a> Walker<'a> {
-    pub(crate) fn new(program: &'a Program, subject: &'a [u16], limit: u64) -> Walker<'a> {
+    pub(crate) fn new(program: &'a Program<'a>, subject: &'a [u16], limit: u64) -> Walker<'a> {
         if program.one_byte() {
             assert!(
                 subject.iter().all(|&c| c <= 0xff),
@@ -310,7 +310,7 @@ impl<'a> Walker<'a> {
                 if base < 0 || base + length > self.subject.len() as i64 {
                     return Outcome::Fail;
                 }
-                for e in &t.elements {
+                for e in t.elements {
                     let at = base + i64::from(e.cp_offset);
                     match &e.kind {
                         TextElementKind::Atom(units) => {
@@ -323,9 +323,7 @@ impl<'a> Walker<'a> {
                         }
                         TextElementKind::Class(cr) => {
                             let c = self.at(at).expect("in bounds");
-                            let mut ranges = cr.ranges.clone();
-                            charset::canonicalize(&mut ranges);
-                            if charset::contains(&ranges, u32::from(c)) == cr.negated {
+                            if charset::contains(cr.ranges, u32::from(c)) == cr.negated {
                                 return Outcome::Fail;
                             }
                         }
@@ -405,7 +403,7 @@ impl<'a> Walker<'a> {
             }
             NodeKind::Choice(c) => {
                 debug_assert!(c.kind != ChoiceKind::NegativeLookaround);
-                for alt in &c.alternatives {
+                for alt in c.alternatives {
                     if let Some(g) = alt.guard {
                         let v = regs[g.register as usize];
                         let holds = match g.relation {

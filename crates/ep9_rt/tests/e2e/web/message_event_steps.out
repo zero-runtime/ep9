@@ -1,0 +1,39 @@
+lazy no isFrozen: 1 0
+proxy order: bubbles,cancelable,composed,data,lastEventId,origin,ports,source
+usv fffd
+usv fffd
+usv 61,fffd,62
+usv 61,fffd,62
+usv 1f600
+usv fffd,fffd
+iter ports 2 true true true
+switch iter 0 2
+non-iterable TypeError MessageEvent constructor: eventInitDict.ports is not iterable.
+throwing iter RangeError iter boom
+bad iter result TypeError MessageEvent constructor: Expected eventInitDict.ports[0] ("undefined") to be an instance of MessagePort.
+non-port elem TypeError MessageEvent constructor: Expected eventInitDict.ports[1] (""bad"") to be an instance of MessagePort.
+sym type TypeError MessageEvent constructor: type is a symbol, which cannot be converted to a DOMString.
+replaced freeze: isFrozen,freeze,isFrozen true true
+fake data TypeError undefined Cannot read private member #eventInit from an object whose class did not declare it
+fake origin TypeError undefined Cannot read private member #eventInit from an object whose class did not declare it
+fake lastEventId TypeError undefined Cannot read private member #eventInit from an object whose class did not declare it
+fake source TypeError undefined Cannot read private member #eventInit from an object whose class did not declare it
+fake ports TypeError undefined Cannot read private member #eventInit from an object whose class did not declare it
+fake init true hi payload https://a id1 true
+clone moved proto: DataCloneError 25
+sub fast true true ok true 9
+sub getter-only: TypeError
+sub setter: true c setter false 9
+vm vm,7,o,0,true
+late earlier: true ok
+late later: TypeError
+non-ext data: 42 false
+non-ext twice: TypeError 42
+non-ext clone: DataCloneError 25
+proxy newTarget: once 1
+omitted/undef/null bubbles: true true false
+ports reread: true false true
+toWellFormed: TWF: true TWF: true TWF:hi ||hi
+omitted ports iter: 1 1 true
+global Object order: isFrozen,TypeError,isFrozen,freeze
+port inherited origin: INHERITED

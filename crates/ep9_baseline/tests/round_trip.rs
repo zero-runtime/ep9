@@ -29,12 +29,15 @@ fn row_at(r: &UnwindRow) -> u32 {
         | UnwindRow::Remember { at }
         | UnwindRow::RestoreState { at }
         | UnwindRow::Push { at, .. }
-        | UnwindRow::Alloc { at, .. } => at,
+        | UnwindRow::Alloc { at, .. }
+        | UnwindRow::Frame { at, .. }
+        | UnwindRow::Pad { at, .. }
+        | UnwindRow::Leaf { at, .. } => at,
     }
 }
 
 /// Each instruction of `bytecode` has its pc in `table`, and the pcs rise; but the jump after a
-/// compare can be in a cold block, after the whole body.
+/// compare or after `x & n` can be in a cold block, after the whole body.
 fn pcs_rise(bytecode: &[u8], table: &SiteTable, what: &str) {
     let insns = Instructions::new(bytecode).map(|i| i.expect("verified code decodes"));
     let all: Vec<_> = insns
@@ -44,7 +47,11 @@ fn pcs_rise(bytecode: &[u8], table: &SiteTable, what: &str) {
             (i, pc)
         })
         .collect();
-    let jump = |op| matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse);
+    let jump = |op| {
+        use Opcode as O;
+        let compare = matches!(op, O::JumpIfTrue | O::JumpIfFalse);
+        compare || matches!(op, O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse)
+    };
     // The last instruction is never such a jump.
     let end = all.last().map_or(0, |&(_, pc)| pc);
     type Pcs<'a> = Vec<(Instruction<'a>, u32)>;
@@ -352,14 +359,16 @@ fn form_t_call_sequence_checks() {
 }
 
 /// Form T text leaves by jumps only (the S4 design :166): each epilogue (a remember row to a
-/// restore row) ends in the exit jump (`br x16` / `jmp r11`), and no aarch64 word outside the shared
-/// routines, whose caller is the text itself, is a `ret`.
+/// restore row) ends in the exit jump (`br x16` / `jmp r11`, on Windows with REX.W), or in the jump of a pad P to entry
+/// 27 (`br x16` / `jmp [rdi + disp32]`), and no aarch64 word outside the shared
+/// routines and the ones of the generator steps, whose caller is the text itself, is a `ret`.
 #[test]
 fn form_t_never_returns_by_ret() {
     for arch in [Arch::A64, Arch::X64] {
         let (t, text) = form_t_text(arch);
         let jump: &[u8] = match arch {
             Arch::A64 => &[0x00, 0x02, 0x1f, 0xd6],
+            Arch::X64 if cfg!(windows) => &[0x49, 0xff, 0xe3],
             Arch::X64 => &[0x41, 0xff, 0xe3],
         };
         let ends: Vec<u32> = t
@@ -371,17 +380,18 @@ fn form_t_never_returns_by_ret() {
             })
             .collect();
         assert!(!ends.is_empty(), "{arch:?}: the shared exit");
+        let l = common::layout();
+        let word = l.rt_word(l.rt.resume_site).to_le_bytes();
+        let pad = [&[0xff, 0xa7][..], &word].concat();
         for at in ends {
-            let at = at as usize;
-            assert_eq!(
-                &text[at - jump.len()..at],
-                jump,
+            let before = &text[..at as usize];
+            assert!(
+                before.ends_with(jump) || (arch == Arch::X64 && before.ends_with(&pad)),
                 "{arch:?}: the exit at {at}"
             );
         }
         if arch == Arch::A64 {
-            let [start, end] = t.share.routines.map(|at| at as usize);
-            let near = start..end;
+            let near = t.share.routines[0] as usize..t.share.generator_routines[1] as usize;
             for (i, w) in text.chunks(4).enumerate() {
                 let w = u32::from_le_bytes(w.try_into().expect("a word"));
                 let ret = w & 0xffff_fc1f == 0xd65f_0000;

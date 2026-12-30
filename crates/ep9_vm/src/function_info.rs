@@ -19,6 +19,7 @@ use crate::dispatch::{DispatchKind, DispatchSlot};
 use crate::feedback;
 use crate::host::HostFn;
 use crate::unit::LoadedUnit;
+use kept::{Kept, KeptSlot};
 
 /// FunctionInfo flag bits.
 pub(crate) mod fi_flags {
@@ -49,13 +50,26 @@ pub(crate) mod fi_flags {
     /// function object inherits from %AsyncGeneratorFunction.prototype% and its lazy
     /// `prototype` from %AsyncGeneratorPrototype% (§15.6.3, §15.6.4; M3-P2 ASYNCGEN).
     pub const ASYNC_GENERATOR: u32 = 1024;
+    /// The default constructor of a derived class without instance fields: its code is
+    /// `construct_ic::DEFAULT_DERIVED_CODE`, so it only passes its arguments on
+    /// (`construct_ic.rs`, PAST-DEFAULTS).
+    pub const DEFAULT_DERIVED: u32 = 2048;
+    /// The default constructor of a derived class with instance fields: its code is
+    /// `construct_ic::DEFAULT_FIELDS_CODE` (`slow::call`, `default_fields`).
+    pub const DEFAULT_FIELDS: u32 = 4096;
+    /// The debug copy of a function (`debug/twin.rs`): it runs its own bytes and has no feedback
+    /// vector. Only the FunctionInfo of a frame has it: a closure keeps the info of the function.
+    pub const DEBUG_TWIN: u32 = 8192;
+    /// A function of a builtin table (`builtins::function_infos`): a stack trace shows its frame. A host
+    /// function that an embedder made has none.
+    pub const BUILTIN: u32 = 16384;
 }
 
 /// Per-function data the VM needs at run time. `repr(C)`: the call path reads the dispatch
 /// slot, counts and flags at fixed offsets. New fields go at the end.
 #[repr(C)]
 pub(crate) struct FunctionInfo {
-    pub slot: DispatchSlot,
+    pub slot: KeptSlot,
     pub register_count: u32,
     pub parameter_count: u32,
     pub flags: u32,
@@ -74,7 +88,7 @@ pub(crate) struct FunctionInfo {
     /// This function's slot in its unit's feedback (H16 lazy FeedbackVector): null until the
     /// vector is made, then the unit slot that holds the FEEDBACK cell (`feedback.rs`). T0
     /// reads it through the frame's FunctionInfo word (fp-4).
-    pub feedback: Cell<*const feedback::Slot>,
+    pub feedback: Kept<*const feedback::Slot>,
     /// Calls counted while the function has no feedback vector (`feedback::count_call`):
     /// below the threshold until the call that makes the vector, then fixed.
     pub invocations: Cell<u32>,
@@ -90,6 +104,13 @@ pub(crate) struct FunctionInfo {
     /// `leaf::FORWARD` for `apply` and `call`.
     /// It lies in the padding after `slack_capacity`, so no field above or below moves.
     pub leaf_key: u8,
+    /// Whether a stack trace has a name for this function, which was compiled with none
+    /// (`stack_frames::has_name`, which reads the source text): 0 nobody asked yet, 1 yes, 2 no. In the padding too.
+    pub inferred: Cell<u8>,
+    /// Its cold bodies, the steps of its T1 code and its prefixed instructions leave type records if it has
+    /// the bit `tier::RECORDS` (`profile::records_at`): at all times under the feedback mode `full`, never under
+    /// `ics_only` (the byte is 0), and under `window` as the tier says (`tier::set_word`). In the padding too.
+    pub records: Cell<u8>,
     /// The unit code of this function (doc 13 §3.1, 13:263; M7-P4 A2-LOADER): its code set,
     /// the code ranges and the `select()` pick, set once by the unit loader
     /// (`unit_loader::load`). Empty while the function has only bytecode; no T0 path reads it,
@@ -102,14 +123,18 @@ pub(crate) struct FunctionInfo {
     /// nothing else writes it. Readers: the K side bodies with NL-1 (`ic::entry_fi`), 3
     /// dependent loads from fp-4 to a key in place of 4. An end field, so no offset of a field
     /// above moves (`layout::FI_*`); exported since VM_LAYOUT 2 (`layout::FI_VECTOR`, T1 S4a).
-    pub vector: Cell<u64>,
+    pub vector: Kept<u64>,
     /// The tier word (T1 stage S4a, `tier::TierWord`): hotness, tier state and refusal cause.
-    /// 0 from the 3 constructors; only `tier.rs` reads or writes it.
+    /// 0 from the 3 constructors; only `tier.rs` reads it, and only `tier::set_word` writes it.
     pub tier: Cell<u32>,
     /// The body of the leaf form of a host function (`leaf.rs`), which the call instructions run
     /// when `leaf_key` fits the call. The builtin tables set both
-    /// (`builtins::function_infos`). The last field.
+    /// (`builtins::function_infos`).
     pub leaf: Option<crate::leaf::LeafFn>,
+    /// The push word ([`push_word`]): what a push of a frame by T1 code asks of this function, in 1
+    /// load. Each write of the dispatch slot and of the vector writes it again, and no other code can write
+    /// one of them ([`kept`]). The last field.
+    pub push: Kept<u64>,
 }
 
 /// The FunctionInfo flags of a unit function.
@@ -138,6 +163,13 @@ fn bytecode_flags(f: &ep9_bytecode::Function) -> u32 {
     }
     if f.kind == FunctionKind::DerivedConstructor {
         flags |= fi_flags::DERIVED;
+        if !f.handlers.is_empty() {
+            // (The frontend makes none for a default constructor.)
+        } else if *f.bytecode == crate::construct_ic::DEFAULT_DERIVED_CODE {
+            flags |= fi_flags::DEFAULT_DERIVED;
+        } else if *f.bytecode == crate::construct_ic::DEFAULT_FIELDS_CODE {
+            flags |= fi_flags::DEFAULT_FIELDS;
+        }
     }
     if f.flags.contains(FunctionFlags::GENERATOR) && !f.flags.contains(FunctionFlags::ASYNC) {
         flags |= fi_flags::GENERATOR;
@@ -161,15 +193,23 @@ impl FunctionInfo {
         consts: *const Slot,
         unit: *const LoadedUnit,
         name: FnName,
+        records: u8,
     ) -> FunctionInfo {
+        let flags = bytecode_flags(f);
+        let slot = DispatchSlot::new(
+            DispatchKind::Interp,
+            f.bytecode.as_ptr().expose_provenance(),
+        );
+        slot.set_bytecode_call(
+            f.parameter_count,
+            flags & fi_flags::STRICT != 0,
+            flags & fi_flags::CLASS_CONSTRUCTOR != 0,
+        );
         FunctionInfo {
-            slot: DispatchSlot::new(
-                DispatchKind::Interp,
-                f.bytecode.as_ptr().expose_provenance(),
-            ),
+            slot: KeptSlot::new(slot),
             register_count: f.register_count,
             parameter_count: f.parameter_count,
-            flags: bytecode_flags(f),
+            flags,
             function_id,
             code: f.bytecode.as_ptr(),
             code_len: f.bytecode.len() as u32,
@@ -179,22 +219,25 @@ impl FunctionInfo {
             host: None,
             name,
             kind: Some(f.kind),
-            feedback: Cell::new(core::ptr::null()),
+            feedback: Kept::new(core::ptr::null()),
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             leaf_key: 0,
+            inferred: Cell::new(0),
+            records: Cell::new(records),
             code_set: OnceCell::new(),
-            vector: Cell::new(crate::frame::UNDEFINED),
+            vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
             leaf: None,
+            push: Kept::new(push_word::NEVER),
         }
     }
 
     pub fn host(f: HostFn, name: &str, length: u32, constructor: bool) -> FunctionInfo {
         let (leaf, leaf_key) = crate::leaf::of_host_function(f);
         FunctionInfo {
-            slot: DispatchSlot::empty(),
+            slot: KeptSlot::new(DispatchSlot::empty()),
             register_count: 0,
             parameter_count: 0,
             flags: fi_flags::HOST
@@ -213,22 +256,90 @@ impl FunctionInfo {
             host: Some(f),
             name: FnName::Own(name.into()),
             kind: None,
-            feedback: Cell::new(core::ptr::null()),
+            feedback: Kept::new(core::ptr::null()),
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             leaf_key,
+            inferred: Cell::new(0),
+            records: Cell::new(0),
             code_set: OnceCell::new(),
-            vector: Cell::new(crate::frame::UNDEFINED),
+            vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
             leaf,
+            push: Kept::new(push_word::NEVER),
         }
+    }
+
+    /// The info of the debug copy of this unit function, whose bytes are at `code` (`debug/twin.rs`,
+    /// which keeps them): the same function with no feedback, no tier code and a set breakpoint bit,
+    /// so that no tier takes it.
+    pub fn debug_twin(&self, code: *const u8) -> FunctionInfo {
+        use crate::select::{CodeSet, Pick};
+        debug_assert!(self.is_bytecode() && self.host.is_none());
+        let code_set = OnceCell::new();
+        let _ = code_set.set(Box::new(crate::unit_loader::UnitCode {
+            set: CodeSet {
+                breakpoint: true,
+                debug_copy: true,
+                ..CodeSet::default()
+            },
+            code: Box::new([]),
+            pick: Pick::InterpDebug,
+            text: None,
+            rw: None,
+        }));
+        FunctionInfo {
+            slot: KeptSlot::new(DispatchSlot::new(
+                DispatchKind::Interp,
+                code.expose_provenance(),
+            )),
+            register_count: self.register_count,
+            parameter_count: self.parameter_count,
+            flags: self.flags | fi_flags::DEBUG_TWIN,
+            function_id: self.function_id,
+            code,
+            code_len: self.code_len,
+            length: self.length,
+            consts: self.consts,
+            unit: self.unit,
+            host: None,
+            name: match &self.name {
+                FnName::Own(name) => FnName::Own(name.clone()),
+                FnName::InUnit(name) => FnName::InUnit(name),
+            },
+            kind: self.kind,
+            feedback: Kept::new(core::ptr::null()),
+            invocations: Cell::new(0),
+            shared_slots: OnceCell::new(),
+            slack_capacity: Cell::new(0),
+            leaf_key: 0,
+            inferred: Cell::new(0),
+            records: Cell::new(crate::tier::copy_mark(self.records.get())),
+            code_set,
+            vector: Kept::new(crate::frame::UNDEFINED),
+            tier: Cell::new(0),
+            leaf: None,
+            push: Kept::new(push_word::NEVER),
+        }
+    }
+
+    /// A function of a builtin table ([`fi_flags::BUILTIN`]).
+    #[inline(always)]
+    pub fn is_builtin(&self) -> bool {
+        self.flags & fi_flags::BUILTIN != 0
+    }
+
+    /// The debug copy of a function ([`fi_flags::DEBUG_TWIN`]).
+    #[inline(always)]
+    pub fn is_debug_twin(&self) -> bool {
+        self.flags & fi_flags::DEBUG_TWIN != 0
     }
 
     /// The frame info of a VM stub whose code is `code` (one internal opcode).
     pub fn stub(code: *const u8) -> FunctionInfo {
         FunctionInfo {
-            slot: DispatchSlot::empty(),
+            slot: KeptSlot::new(DispatchSlot::empty()),
             register_count: 0,
             parameter_count: 0,
             flags: fi_flags::STUB,
@@ -241,15 +352,18 @@ impl FunctionInfo {
             host: None,
             name: FnName::InUnit(""),
             kind: None,
-            feedback: Cell::new(core::ptr::null()),
+            feedback: Kept::new(core::ptr::null()),
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             leaf_key: 0,
+            inferred: Cell::new(0),
+            records: Cell::new(0),
             code_set: OnceCell::new(),
-            vector: Cell::new(crate::frame::UNDEFINED),
+            vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
             leaf: None,
+            push: Kept::new(push_word::NEVER),
         }
     }
 
@@ -276,6 +390,20 @@ impl FunctionInfo {
     #[inline(always)]
     pub fn is_derived(&self) -> bool {
         self.flags & fi_flags::DERIVED != 0
+    }
+
+    /// The default constructor of a derived class without instance fields
+    /// ([`fi_flags::DEFAULT_DERIVED`]).
+    #[inline(always)]
+    pub fn is_default_derived(&self) -> bool {
+        self.flags & fi_flags::DEFAULT_DERIVED != 0
+    }
+
+    /// The default constructor of a derived class with instance fields
+    /// ([`fi_flags::DEFAULT_FIELDS`]).
+    #[inline(always)]
+    pub fn is_default_fields(&self) -> bool {
+        self.flags & fi_flags::DEFAULT_FIELDS != 0
     }
 
     /// A (sync) generator function ([`fi_flags::GENERATOR`]).
@@ -463,8 +591,196 @@ mod tests {
             assert_eq!(matches!(name, FnName::InUnit(_)), text.is_ascii());
         }
         // A lone surrogate is shown as U+FFFD, as before.
-        let lone = UnitString::Utf16([0x61, 0xd800].into());
+        let lone = UnitString::from_utf16(&[0x61, 0xd800]);
         // SAFETY: as above.
         assert_eq!(unsafe { FnName::in_unit(&lone) }.as_str(), "a\u{fffd}");
+    }
+}
+
+/// The push word of a FunctionInfo ([`FunctionInfo::push`]): the 1 load and the 1 compare of a call from
+/// T1 code (`t1_call::call_site`).
+///
+/// ```text
+/// bit  63 ........ 34        33   32       31 ............. 0
+///      parameter count       T0   SLOPPY   8 * register count
+///
+/// (word >> 32) <= limit(argc)   <=>   T1 code can push a frame of this function, and argc covers
+///                                     its parameters
+/// ```
+///
+/// | Bits | Meaning |
+/// |---|---|
+/// | `T0` | the function runs in T0 and has a vector (a call has nothing to count); clear: it has form T code |
+/// | `SLOPPY` | not strict: a receiver that is no object is bound |
+/// | all 64 set ([`push_word::NEVER`]) | another path makes the call: a host function, a VM stub, a class constructor, form N or other native code, a function with no vector, a lazy stub |
+///
+/// It repeats what the dispatch slot, the flags, the counts and `feedback` say. So a tier change
+/// still writes the slot, which has the code address: this word has none.
+pub(crate) mod push_word {
+    pub(crate) const NEVER: u64 = u64::MAX;
+    /// Bit 32: the callee is sloppy.
+    pub(crate) const SLOPPY: u32 = 1;
+    /// Bit 33: the callee runs in T0.
+    pub(crate) const T0: u32 = 2;
+    /// Parameter and register counts from here on have no room.
+    pub(crate) const COUNT_END: u32 = 1 << 28;
+
+    /// The largest upper half of a push word that a call with `argc` arguments covers.
+    #[inline(always)]
+    pub(crate) const fn limit(argc: u32) -> u32 {
+        debug_assert!(argc < COUNT_END);
+        argc * 4 + 3
+    }
+}
+
+/// The fields of a FunctionInfo that the push word repeats, and the push word: every module reads them, and
+/// only the functions here write them, each one with the push word. So a write that leaves an old push word,
+/// with which T1 code calls code that is gone, does not compile.
+pub(crate) mod kept {
+    use super::{FunctionInfo, feedback, push_word};
+    use crate::dispatch::{DispatchKind, DispatchSlot, FORM_NESTED, FORM_THREADED};
+    use core::cell::Cell;
+
+    /// A field with no setter outside this module.
+    #[repr(transparent)]
+    pub(crate) struct Kept<T>(Cell<T>);
+
+    impl<T: Copy> Kept<T> {
+        pub(super) const fn new(v: T) -> Kept<T> {
+            Kept(Cell::new(v))
+        }
+
+        #[inline(always)]
+        pub(crate) fn get(&self) -> T {
+            self.0.get()
+        }
+    }
+
+    /// The dispatch slot of a FunctionInfo: the reads of [`DispatchSlot`].
+    #[repr(transparent)]
+    pub(crate) struct KeptSlot(DispatchSlot);
+
+    impl KeptSlot {
+        pub(super) const fn new(slot: DispatchSlot) -> KeptSlot {
+            KeptSlot(slot)
+        }
+
+        #[inline(always)]
+        pub(crate) fn kind(&self) -> Option<DispatchKind> {
+            self.0.kind()
+        }
+
+        #[inline(always)]
+        pub(crate) fn kind_byte(&self) -> u8 {
+            self.0.kind_byte()
+        }
+
+        #[inline(always)]
+        pub(crate) fn form(&self) -> u8 {
+            self.0.form()
+        }
+
+        #[inline(always)]
+        pub(crate) fn entry(&self) -> usize {
+            self.0.entry()
+        }
+
+        #[inline(always)]
+        pub(crate) fn call_word(&self) -> u32 {
+            self.0.call_word()
+        }
+
+        #[inline(always)]
+        pub(crate) fn call_word_again(&self) -> u32 {
+            self.0.call_word_again()
+        }
+
+        #[inline(always)]
+        pub(crate) fn is_lazy(&self) -> bool {
+            self.0.is_lazy()
+        }
+
+        #[inline(always)]
+        pub(crate) fn is_debug_copy(&self) -> bool {
+            self.0.is_debug_copy()
+        }
+
+        #[inline(always)]
+        pub(crate) fn compiled(&self) -> Option<core::ptr::NonNull<FunctionInfo>> {
+            self.0.compiled()
+        }
+    }
+
+    impl FunctionInfo {
+        /// Installs code of the form `form` in the dispatch slot.
+        pub(crate) fn install(&self, kind: DispatchKind, entry: usize, form: u8) {
+            self.slot.0.install_form(kind, entry, form);
+            self.push_changed();
+        }
+
+        /// Puts the function back on T0.
+        pub(crate) fn install_bytecode(&self) {
+            self.install(
+                DispatchKind::Interp,
+                self.code.expose_provenance(),
+                FORM_NESTED,
+            );
+        }
+
+        /// Makes the function a stub of a lazy eval unit ([`DispatchSlot::mark_lazy`]).
+        pub(crate) fn mark_lazy(&self) {
+            self.slot.0.mark_lazy();
+            self.push_changed();
+        }
+
+        /// Sets the compiled function of a stub ([`DispatchSlot::set_compiled`]).
+        pub(crate) fn set_compiled(&self, info: &FunctionInfo) {
+            self.slot.0.set_compiled(info);
+            self.push_changed();
+        }
+
+        /// Sends the calls of the function to its debug copy ([`DispatchSlot::set_debug_copy`]). Only
+        /// `debug::reselect` calls it. It has no push word then: entry 22 makes the calls from T1 code.
+        pub(crate) fn set_debug_copy(&self, twin: usize) {
+            self.slot.0.set_debug_copy(twin);
+            self.push_changed();
+        }
+
+        /// The function has its vector `v` now, in the unit slot `slot` (`feedback::make`).
+        #[inline(always)]
+        pub(crate) fn link_vector(&self, slot: *const feedback::Slot, v: u64) {
+            self.feedback.0.set(slot);
+            self.vector.0.set(v);
+            self.slot.0.vector_made();
+            self.push_changed();
+        }
+
+        /// Writes the push word again, right after a write of a field that it repeats.
+        fn push_changed(&self) {
+            self.push.0.set(self.push_now());
+        }
+
+        /// The push word that the other fields say.
+        pub(crate) fn push_now(&self) -> u64 {
+            let t0 = match self.slot.kind() {
+                Some(DispatchKind::Interp) if !self.feedback.get().is_null() => push_word::T0,
+                Some(DispatchKind::Baseline) if self.slot.form() == FORM_THREADED => 0,
+                _ => return push_word::NEVER,
+            };
+            if !self.is_bytecode()
+                || self.is_class_constructor()
+                || self.parameter_count >= push_word::COUNT_END
+                || self.register_count >= push_word::COUNT_END
+            {
+                return push_word::NEVER;
+            }
+            let sloppy = if self.is_strict() {
+                0
+            } else {
+                push_word::SLOPPY
+            };
+            let call = self.parameter_count << 2 | t0 | sloppy;
+            u64::from(call) << 32 | u64::from(8 * self.register_count)
+        }
     }
 }

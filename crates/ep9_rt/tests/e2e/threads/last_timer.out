@@ -1,0 +1,18 @@
+sends from a timer
+message from a timer
+broadcast from a timer
+timer
+sends from an immediate
+message from an immediate
+broadcast from an immediate
+sends from the last timer
+beforeExit 1
+message from the last timer
+broadcast from the last timer
+sends from a timer of beforeExit
+beforeExit 2
+message from a timer of beforeExit
+broadcast from a timer of beforeExit
+closes
+beforeExit 3
+exit

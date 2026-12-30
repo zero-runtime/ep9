@@ -11,7 +11,7 @@
 //!
 //! Each reader does one `[[Get]]` of the property, in the spec order of its caller.
 
-use ep9_vm::{Cx, JsObject, JsResult, JsString, Local};
+use ep9_vm::{Cx, FlatStr, JsObject, JsResult, JsStr, JsString, Local};
 
 /// GetOptionsObject ( options ) (9.2.10): undefined gives a new empty object with a null
 /// prototype, an object gives itself, any other value is a TypeError.
@@ -166,17 +166,50 @@ pub fn get_number_option<'s>(
     default_number_option(cx, value, property, minimum, maximum, fallback)
 }
 
+/// Enum-index form of [`get_string_option`] for a small closed ASCII `values` list: returns
+/// the index in `values`, or `default` if the property is `undefined`, with no heap allocation
+/// when the JS value is a flat string.
+pub(crate) fn get_enum_option<'s>(
+    cx: &mut Cx<'s>,
+    options: Local<'s, JsObject>,
+    property: &str,
+    values: &[&str],
+    default: Option<usize>,
+) -> JsResult<Option<usize>> {
+    let value = cx.get(options, property)?;
+    if value.is_undefined() {
+        return Ok(default);
+    }
+    if let Some(i) = values
+        .iter()
+        .position(|v| crate::intl::slot_str_eq(cx, value, v))
+    {
+        return Ok(Some(i));
+    }
+    let s = cx.to_rust_string(value)?;
+    match values.iter().position(|v| *v == s.as_str()) {
+        Some(i) => Ok(Some(i)),
+        None => Err(cx.throw_range_error(&format!("Value {s} out of range for {property}"))),
+    }
+}
+
 /// The `localeMatcher` option: GetOption(options, "localeMatcher", string, « "lookup",
 /// "best fit" », "best fit"). Both values run the LookupMatcher (INTL-I1 §5.3 row 15), so the
 /// result only checks the value.
 pub fn get_locale_matcher<'s>(cx: &mut Cx<'s>, options: Local<'s, JsObject>) -> JsResult<()> {
-    get_string_option(
-        cx,
-        options,
-        "localeMatcher",
-        &["lookup", "best fit"],
-        Some("best fit"),
-    )?;
+    let value = cx.get(options, "localeMatcher")?;
+    if value.is_undefined() {
+        return Ok(());
+    }
+    if crate::intl::slot_str_eq(cx, value, "best fit")
+        || crate::intl::slot_str_eq(cx, value, "lookup")
+    {
+        return Ok(());
+    }
+    let s = cx.to_rust_string(value)?;
+    if s != "lookup" && s != "best fit" {
+        return Err(cx.throw_range_error(&format!("Value {s} out of range for localeMatcher")));
+    }
     Ok(())
 }
 
@@ -188,15 +221,23 @@ pub const POLL_UNITS: usize = 256;
 /// copy takes one interrupt budget unit per [`POLL_UNITS`] code units.
 pub fn units<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Vec<u16>> {
     let len = cx.string_len(s);
-    let flat = cx.flatten(s)?;
+    let flat = match s.downcast::<FlatStr>() {
+        Some(f) => f,
+        None => cx.flatten(s)?,
+    };
     let mut out = Vec::with_capacity(len);
-    for i in 0..len {
-        if i % POLL_UNITS == POLL_UNITS - 1 {
-            cx.poll_interrupt()?;
+    loop {
+        // (no JS runs in a poll that changes a string, and the view is read again after it)
+        let end = len.min(out.len() + POLL_UNITS);
+        match cx.json_units(flat) {
+            JsStr::Latin1(t) => out.extend(t[out.len()..end].iter().map(|&b| u16::from(b))),
+            JsStr::Utf16(t) => out.extend_from_slice(&t[out.len()..end]),
         }
-        out.push(cx.code_unit_at(flat, i).unwrap_or(0));
+        if end == len {
+            return Ok(out);
+        }
+        cx.poll_interrupt()?;
     }
-    Ok(out)
 }
 
 /// The index of `v` in `list` (0 if absent): the packed form of an option value.

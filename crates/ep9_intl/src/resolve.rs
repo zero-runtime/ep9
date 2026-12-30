@@ -10,6 +10,7 @@
 //!       keywords }   ("de-u-co-phonebk", "de", [("co", "phonebk")])
 //! ```
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use ep9_vm::{Cx, JsResult, Local};
@@ -22,6 +23,20 @@ use crate::tag;
 /// service).
 pub const FALLBACK_LOCALE: &str = "en-US";
 
+/// Borrowed form of [`default_locale`]: returns the process-wide cached default locale `&str`
+/// with no allocation.
+pub(crate) fn default_locale_str(cx: &mut Cx<'_>) -> &'static str {
+    static DEFAULT: OnceLock<String> = OnceLock::new();
+    DEFAULT
+        .get_or_init(|| {
+            cx.default_locale()
+                .and_then(|t| tag::canonicalize_tag(&t).ok())
+                .and_then(|t| best_available_locale(&tag::without_unicode_extension(&t)))
+                .unwrap_or_else(|| FALLBACK_LOCALE.to_string())
+        })
+        .as_str()
+}
+
 /// DefaultLocale ( ) (6.2.4): the host locale (`Cx::default_locale`), canonical, without
 /// extensions, cut to its longest available prefix; [`FALLBACK_LOCALE`] if the host gives
 /// none or no prefix is available. So the result is always an available locale.
@@ -29,29 +44,18 @@ pub const FALLBACK_LOCALE: &str = "en-US";
 /// The host locale is read once per process, at the first use (as node: V8 sets the ICU
 /// default locale at start-up), so a later change of LC_ALL, LC_MESSAGES or LANG changes
 /// nothing. Every cached object made for the default locale (the default collator of
-/// `localeCompare`, a thread-local `crate::cache` slot) then stays right for every isolate
-/// (Codex r1 COLLATOR-2).
+/// `localeCompare`, a thread-local cache slot) then stays right for every isolate (Codex r1
+/// COLLATOR-2).
 pub fn default_locale(cx: &mut Cx<'_>) -> String {
-    static DEFAULT: OnceLock<String> = OnceLock::new();
-    DEFAULT
-        .get_or_init(|| {
-            cx.default_locale()
-                .and_then(|t| tag::canonicalize_tag(&t).ok())
-                .map(|t| tag::remove_unicode_extension(&t))
-                .and_then(|t| best_available_locale(&t))
-                .unwrap_or_else(|| FALLBACK_LOCALE.to_string())
-        })
-        .clone()
+    default_locale_str(cx).to_string()
 }
 
-/// The prefix walk of LookupMatchingLocaleByPrefix (and BestAvailableLocale): the longest
-/// available prefix of `locale` (canonical, no Unicode extension). A cut also drops a
-/// singleton before the last subtag ("de-x-foo" -> "de").
-pub fn best_available_locale(locale: &str) -> Option<String> {
+/// Borrowed form of [`best_available_locale`]: returns the longest available prefix slice.
+pub(crate) fn best_available_locale_str(locale: &str) -> Option<&str> {
     let mut prefix = locale;
     loop {
         if available::is_available(prefix) {
-            return Some(prefix.to_string());
+            return Some(prefix);
         }
         // b. If prefix contains "-": let pos be the index of the last "-"; if pos >= 2 and
         //    prefix[pos - 2] is "-", set pos to pos - 2.
@@ -61,6 +65,13 @@ pub fn best_available_locale(locale: &str) -> Option<String> {
         }
         prefix = &prefix[..pos];
     }
+}
+
+/// The prefix walk of LookupMatchingLocaleByPrefix (and BestAvailableLocale): the longest
+/// available prefix of `locale` (canonical, no Unicode extension). A cut also drops a
+/// singleton before the last subtag ("de-x-foo" -> "de").
+pub fn best_available_locale(locale: &str) -> Option<String> {
+    best_available_locale_str(locale).map(str::to_string)
 }
 
 /// The result of LookupMatchingLocaleByPrefix: the available locale and the Unicode locale
@@ -75,10 +86,15 @@ pub struct Match {
 /// requested locale (canonical) whose prefix is available.
 pub fn lookup_matching_locale(requested: &[String]) -> Option<Match> {
     requested.iter().find_map(|r| {
-        let no_ext = tag::remove_unicode_extension(r);
+        let no_ext = tag::without_unicode_extension(r);
+        let has_u = matches!(no_ext, Cow::Owned(_));
         best_available_locale(&no_ext).map(|locale| Match {
             locale,
-            extension: tag::unicode_keywords(r),
+            extension: if has_u {
+                tag::unicode_keywords(r)
+            } else {
+                Vec::new()
+            },
         })
     })
 }
@@ -140,15 +156,19 @@ pub fn resolve_locale(
         }
         // g-i. The option value, canonicalized as a Unicode extension value.
         if let Some((_, Some(option))) = options.iter().find(|(k, _)| k == key) {
-            let lower = option.to_ascii_lowercase();
-            let mut v = tag::canonicalize_unicode_value(key, &lower);
+            let lower: Cow<'_, str> = if option.bytes().all(|b| !b.is_ascii_uppercase()) {
+                Cow::Borrowed(option.as_str())
+            } else {
+                Cow::Owned(option.to_ascii_lowercase())
+            };
+            let mut v = tag::canonicalize_unicode_value_ref(key, &lower);
             if v.is_empty() {
-                v = "true".to_string();
+                v = "true";
             }
             // j. If SameValue(optionsValue, value) is false and keyLocaleData contains
             //    optionsValue, the option wins and the keyword goes.
-            if v != value && data.contains(&v) {
-                value = v;
+            if v != value && data.iter().any(|d| d == v) {
+                value = v.to_string();
                 supported_keyword = None;
             }
         }
@@ -203,7 +223,7 @@ pub fn insert_unicode_extension(
 pub fn lookup_supported_locales(requested: &[String]) -> Vec<String> {
     requested
         .iter()
-        .filter(|r| best_available_locale(&tag::remove_unicode_extension(r)).is_some())
+        .filter(|r| best_available_locale_str(&tag::without_unicode_extension(r)).is_some())
         .cloned()
         .collect()
 }
@@ -215,10 +235,12 @@ pub fn supported_locales<'s>(
     requested: &[String],
     options: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    // 1. Set options to ? CoerceOptionsToObject(options).
-    let options = coerce_options_to_object(cx, options)?;
-    // 2. Let matcher be ? GetOption(options, "localeMatcher", ...).
-    get_locale_matcher(cx, options)?;
+    if !options.is_undefined() {
+        // 1. Set options to ? CoerceOptionsToObject(options).
+        let options = coerce_options_to_object(cx, options)?;
+        // 2. Let matcher be ? GetOption(options, "localeMatcher", ...).
+        get_locale_matcher(cx, options)?;
+    }
     // 3-4. Both matchers: LookupSupportedLocales.
     let list = lookup_supported_locales(requested);
     // 5. Return CreateArrayFromList(supportedLocales).

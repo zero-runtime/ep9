@@ -19,7 +19,7 @@
 //!                                            to cx.table[*pc] (byte load, table load, record, `br`/`jmp`)
 //!           set_fp  jmp_at                   a jump to other T1 text with the record as it is, to
 //!           direct_entry_off                 the pad DE after the enter seam's record, or
-//!           resume_direct_off                the pad DP after a resume pad's record
+//!           resume_direct_off                the pad DP after a resume pad P
 //!  shared   near_call  near_pad  near_ret    a leaf routine of this text; its result is a flag
 //!           st32  shape_of  rep_in  has_room the parts of an add of a field and of a chain walk
 //!           bits32  shift32  f_to_int32      a bit field; a shift by a register; ToInt32
@@ -40,7 +40,7 @@
 //! | call target | x16 | r11 |
 //! | table arguments `(cx, fp, off, v)` | x0, x1, w2, x3 | rdi, rsi, edx, rcx |
 //! | handler arguments `(cx, pc, fp, acc)` (form T) | x0, x1, x2, x3 | rdi, rsi, rdx, rcx |
-//! | the jump target of `leave_t` | x16 | r11 |
+//! | the jump target of `leave_t` | x16 (the T0 handler: x16, or x17 for the shared jump) | r11 |
 //!
 //! The byte load, the table jump and the register jump of the S4 design section 8 (`ld8`,
 //! `jump_table`, `br_reg`) are parts of `leave_t` (the CALL car): the table load must come before
@@ -55,6 +55,21 @@ use ep9_masm::{Arch, Assembler, EmitError, Label};
 pub mod a64;
 pub mod known;
 pub mod x64;
+
+/// High-bit tag marking a [`Label`] as an external [`ep9_masm::Target::Stub`] id for
+/// [`Ops::near_call`] (used by [`crate::translate_shared`]; normal local labels never reach this
+/// range).
+pub(crate) const STUB_LABEL_BIT: u32 = 1 << 31;
+
+/// Extracts the external stub id from a tagged stub [`Label`], or `None` for a local label.
+#[inline]
+pub(crate) const fn stub_label_id(l: Label) -> Option<u32> {
+    if l.0 & STUB_LABEL_BIT != 0 {
+        Some(l.0 & !STUB_LABEL_BIT)
+    } else {
+        None
+    }
+}
 
 /// A template register (the temps and the accumulator; the fixed registers have their own
 /// ops).
@@ -292,6 +307,36 @@ pub enum UnwindRow {
         /// The bytes.
         size: u32,
     },
+    /// Win64 only: `reg` is the frame register from `at` on, and `reg - off` is the stack pointer
+    /// of this place (a prologue code). Form T only ([`Ops::enter_record_t`]).
+    Frame {
+        /// The end offset of the instruction that sets the register.
+        at: u32,
+        /// The frame register.
+        reg: UnwindReg,
+        /// The distance: a multiple of 16, at most 240.
+        off: u32,
+    },
+    /// Win64 only: a pad P. The text from `at` to `end` runs with the state of the entry and changes
+    /// nothing that the codes above name. Its last instruction starts before the place of the first
+    /// code, so they hold for it from `at` on. Behind `end` the whole record holds. Form T only
+    /// ([`Ops::pad_resume`]).
+    Pad {
+        /// The offset of P.
+        at: u32,
+        /// The end offset of its last instruction.
+        end: u32,
+    },
+    /// Win64 only: leaf routines from `at` to `end`, entered by [`Ops::near_call`] with a return
+    /// address on the native stack and exiting by [`Ops::near_ret`] with no frame of their own.
+    /// Excluded from the enclosing function's `RUNTIME_FUNCTION` table so the Win64 leaf rule pops
+    /// the return address back into the enclosing function before unwinding its frame.
+    Leaf {
+        /// The start offset of the leaf routines.
+        at: u32,
+        /// The end offset of the leaf routines.
+        end: u32,
+    },
 }
 
 /// The portable op set. One implementation per arch ([`a64::A64`], [`x64::X64`]).
@@ -416,15 +461,14 @@ pub trait Ops {
     fn pad_jc(&mut self) -> OpResult;
     /// Form T: the record with the handler arguments `(cx, pc, fp, acc)`: saves the native
     /// frame record and the 3 fixed registers (as [`Ops::enter_record`]), then takes cx, fp and
-    /// the accumulator. With `resume` (a pad P), the rows first give the entry state again (the
-    /// text before P runs with the record). Gives the unwind rows.
-    fn enter_record_t(&mut self, resume: bool) -> OpResult<Vec<UnwindRow>>;
+    /// the accumulator. The pad ([`Ops::pad_jc`]) is right before it. Gives the unwind rows.
+    fn enter_record_t(&mut self) -> OpResult<Vec<UnwindRow>>;
     /// Form T: leaves by a jump. The handler arguments are (cx, `pc`, `fp`, the accumulator);
     /// the target is the handler address at `[cx + table + 8 * byte at pc]`; then the record
-    /// is restored (as [`Ops::leave_record`]) and the code jumps to the target. `pc` and `fp`
-    /// are temps (not the accumulator). Gives the unwind rows (between a remember and a
-    /// restore).
-    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>>;
+    /// is restored (as [`Ops::leave_record`]) and the code jumps to the target. If `far` is not 0,
+    /// aarch64 code jumps to the address in `[cx + far]`, with the target in x17. `pc` and `fp` are
+    /// temps (not the accumulator). Gives the unwind rows (between a remember and a restore).
+    fn leave_t(&mut self, pc: R, fp: R, table: u32, far: u32) -> OpResult<Vec<UnwindRow>>;
     /// Jumps to `miss` unless the cell in `r` has the kind id `kind` (the byte at `off`).
     fn is_kind(&mut self, r: R, off: u32, kind: u8, miss: Label) -> OpResult;
     /// `dst = [base + at + 8 * i]`, `i` the int32 in `key` (not negative).
@@ -451,6 +495,13 @@ pub trait Ops {
     /// `dst` = the int32 product of `a` and `b` as a Value; jumps to `miss` when it is no int32
     /// (an overflow, or the -0 of a 0 and a negative factor).
     fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+    /// `dst` = the int32 remainder `a % b` as a Value, for 2 int32 with `a >= 0` and `b != 0`: it is
+    /// never -0 and never overflows. `dst` is the accumulator.
+    fn rem32(&mut self, dst: R, a: R, b: R, tag: u64) -> OpResult;
+    /// F0 = the quotient `a / b` of 2 int32 as a double, and `dst` = its Value when that is an int32.
+    /// Another quotient (a fraction, -0, an overflow, a zero `b`) goes to `over` with `dst`, `a` and
+    /// `b` unchanged. Changes F1.
+    fn div32(&mut self, dst: R, a: R, b: R, tag: u64, over: Label) -> OpResult;
     /// `dst` = the int32 in `r` as a double; with `unsigned` its 32 bits as a u32.
     fn int_to_f(&mut self, dst: F, r: R, unsigned: bool) -> OpResult;
     /// Takes 1 unit of the i64 budget at `[cx + budget]`: jumps to `head`, or to `poll` at 0 or below
@@ -483,6 +534,11 @@ pub trait Ops {
     fn set_off(&mut self, off: u32) -> OpResult;
     /// [`Ops::call_rt`] with the offset that [`Ops::set_off`] left in its argument register.
     fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32>;
+    /// [`Ops::call_rt_off`] with the accumulator as its value and 2 more operands, `T1` and `T2` (an
+    /// `RtFn3` entry).
+    fn call_rt_case(&mut self, entry: u32) -> OpResult<u32>;
+    /// [`Ops::set_off`] with the int32 Value in the frame slot `slot`.
+    fn set_off_slot(&mut self, slot: i64) -> OpResult;
     /// `r` is no number, else `l`. A number (an int32 or a double) is at or above `offset`, the
     /// offset of a double (a power of 2).
     fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult;
@@ -516,11 +572,12 @@ pub trait Ops {
     /// most 4095). The native record stays: the target runs in the same span.
     fn jmp_at(&mut self, r: R, disp: u32) -> OpResult;
     /// Form T: the distance from the entry to the direct entry DE, the second pad, which comes
-    /// after the entry pad, [`Ops::enter_record_t`] and [`Ops::native_stack_check`] of `limit`.
+    /// after the entry pad, [`Ops::enter_record_t`], [`Ops::native_stack_check`] of `limit`, the
+    /// FunctionInfo of the frame and the accumulator of a new one.
     /// It has no operand of the function: 1 value for each target and layout.
     fn direct_entry_off(&self, limit: u32) -> u32;
     /// Form T: the distance from a resume marker R to its direct pad DP, the second pad, which
-    /// comes after the marker, the pad P and [`Ops::enter_record_t`]: 1 value for each target.
+    /// comes after the marker and [`Ops::pad_resume`]: 1 value for each target.
     fn resume_direct_off(&self) -> u32;
 
     // The shared routines (`templates/shared.rs`).
@@ -568,6 +625,36 @@ pub trait Ops {
     /// [`Ops::stub_case`] with the second entry of the ShapeId and the name, for the operation in
     /// `h`. It changes the high half of `id`.
     fn stub_victim(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult;
+
+    // T1-TEXT.
+
+    /// The flags of `a & imm` over the low 32 bits: [`Cc::Eq`] when the result is 0.
+    fn tst32_imm(&mut self, a: R, imm: i32) -> OpResult;
+    /// Jumps to `l` when the cell in `r` has a kind id below `first` (the byte at `off`).
+    fn kind_below(&mut self, r: R, off: u32, first: u8, l: Label) -> OpResult;
+    /// `r += off`, the offset that [`Ops::set_off`] left in its argument register.
+    fn add_off(&mut self, r: R) -> OpResult;
+
+    // The call of a site (`templates/seam.rs`; the entries `call_site` and `resume_site`).
+
+    /// `dst = fp + 8 * slots`.
+    fn lea_slot(&mut self, dst: R, slots: i64) -> OpResult;
+    /// `lo = [base + disp]` and `hi = [base + disp + 8]`; one of them can be `base`.
+    fn ld_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult;
+    /// `[base + disp] = lo` and `[base + disp + 8] = hi`.
+    fn st_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult;
+    /// Form T: the table call of `call_site` (its address is in the `Cx` word `word`), with `limit` in the
+    /// operand register of [`Ops::call_rt`] and the offset that [`Ops::set_off`] left in its register. The
+    /// other operands are in the template registers. Gives the offset of the return address.
+    fn call_site(&mut self, word: u32, limit: u32) -> OpResult<u32>;
+    /// Form T, right after [`Ops::call_site`]: the jump to the address that it gave. `call_site` knows its
+    /// length: the marker comes after it.
+    fn jmp_site(&mut self) -> OpResult;
+    /// Form T: the resume pad P, right after a marker: the pad and the jump to `resume_site` (its address
+    /// is in the `Cx` word `word`), which pushes the native record. The handler arguments are in their
+    /// registers, so the isolate is the first one. Gives the unwind rows: this text runs with no
+    /// record, the text after it with one.
+    fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>>;
 }
 
 /// The stub byte at the start of a resume marker ([`Ops::marker`]): a return pc with this byte

@@ -924,7 +924,7 @@ fn a_far_index_makes_a_dictionary_array() {
     });
 }
 
-/// H18-Q4: 2^26 stays the dense limit, but an index or a `length` past it works: up to
+/// H18-Q4: an index or a `length` past the dense limit works: up to
 /// 2^32 - 2 for an index and 2^32 - 1 for `length` (ECMA-262), as DICTIONARY. Index
 /// 2^32 - 1 is not an array index: a property that leaves `length` alone.
 #[test]
@@ -970,6 +970,51 @@ fn an_index_or_a_length_past_the_dense_limit_works() {
         assert_eq!(object::array_len(b), 2);
         assert_eq!(object::rd(object::cell(b), object::arr::LENGTH), int(2));
         assert_eq!(elements::kind_of(b), ek::DICTIONARY, "one-way");
+        checked(rt, b);
+    });
+}
+
+/// The dense limit of an array with holes is half of that of a full one: its store can have few
+/// elements, and a DICTIONARY takes less memory then (`new Array(2 ** 26 + 5)`, or an array with one
+/// element in 1,000). A store that has more slots already was full when it grew: it stays dense. And
+/// the size doubles up to the first limit, not past it, until the elements are.
+#[test]
+fn an_array_with_holes_has_half_the_dense_limit() {
+    use object::arr::{MAX_HOLEY, MAX_LENGTH};
+    assert_eq!(object::dense_limit(0, false), MAX_LENGTH);
+    assert_eq!(object::dense_limit(MAX_HOLEY, false), MAX_LENGTH);
+    assert_eq!(object::dense_limit(MAX_HOLEY, true), MAX_HOLEY);
+    assert_eq!(object::dense_limit(MAX_HOLEY + 1, true), MAX_LENGTH);
+    let (half, all) = (MAX_HOLEY as usize, MAX_LENGTH as usize);
+    let grown = object::grown_capacity;
+    assert_eq!([grown(0, 1), grown(4, 5), grown(4, 900)], [1, 8, 900]);
+    assert_eq!(
+        [grown(half - 9, half - 8), grown(half, half + 1)],
+        [half, all]
+    );
+    assert_eq!(
+        [grown(half + 9, half + 10), grown(all - 1, all)],
+        [all, all]
+    );
+    each(|cx, rt| {
+        let lk = length_key(rt);
+        let mut lengthen = |a: u64, len: u32| {
+            let len = num_bits(f64::from(len));
+            assert!(property::define_own_property(cx, a, lk, vdesc(len)).unwrap());
+            elements::kind_of(a)
+        };
+        let a = object::new_array(rt, 0);
+        assert!(object::array_set(rt, a, 0, int(1)));
+        assert_eq!(lengthen(a, MAX_HOLEY), ek::HOLEY_INT32);
+        assert_eq!(lengthen(a, MAX_HOLEY + 1), ek::DICTIONARY);
+        assert_eq!(object::array_len(a), MAX_HOLEY + 1);
+        let b = object::new_array(rt, 0);
+        assert_eq!(lengthen(b, MAX_LENGTH), ek::DICTIONARY);
+        // An index key past it on another object is a property, as before.
+        let o = object::new_plain_object(rt);
+        assert!(!object::element_set(rt, o, MAX_HOLEY, int(1)));
+        assert_eq!(property::get_index(cx, a, 0).unwrap(), int(1));
+        checked(rt, a);
         checked(rt, b);
     });
 }
@@ -1112,7 +1157,7 @@ fn one_high_index_keeps_rss_flat() {
             property::set_index(cx, c, u64::from(object::arr::MAX_LENGTH) - 1, int(1)).unwrap()
         );
         let grew = rt.heap.stats().allocated_bytes - before;
-        assert!(grew < FLAT, "a[2**26 - 1] = 1 allocated {grew} B");
+        assert!(grew < FLAT, "a[2**27 - 1] = 1 allocated {grew} B");
         checked(rt, a);
         checked(rt, b);
         checked(rt, c);
@@ -2217,6 +2262,82 @@ fn sparse_array_with_the_old_colliding_indices_reads_back() {
         let mut want: Vec<String> = sorted.iter().map(u32::to_string).collect();
         want.push("length".into());
         assert_eq!(texts(property::own_property_keys(cx, a)), want);
+    });
+}
+
+/// The entries of a DICTIONARY array against a model, over 3,000 stores, removes and reads of 160
+/// indices, so that the cell grows and new entries take the places of removed ones
+/// (`elements::dict_place`: one search for a store). `length` is one past the last index stored, or
+/// less after a cut. Each value is a new array, so the barrier of a store into an old cell counts
+/// under GC stress.
+#[test]
+fn a_dictionary_array_follows_a_model() {
+    each(|cx, rt| {
+        const FAR: u32 = 5_000;
+        let a = object::new_array(rt, 0);
+        assert!(property::set_index(cx, a, u64::from(FAR), int(-1)).unwrap());
+        assert_eq!(elements::kind_of(a), ek::DICTIONARY);
+        let mut model = std::collections::BTreeMap::from([(FAR, -1)]);
+        let mut len = FAR + 1;
+        let mut x = 0x9E37_79B9_u32;
+        for step in 0..3_000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            // A cut of a few indices (`pop`: each one is looked up) or of many (one walk).
+            if step % 23 == 0 {
+                let by = if step % 46 == 0 {
+                    1 + x % 40
+                } else {
+                    x % 3_000
+                };
+                len = len.saturating_sub(by);
+                assert!(object::array_set_length(rt, a, len), "cut to {len}");
+                model.split_off(&len);
+            }
+            // Every eighth index is past `length`: an append.
+            let i = if x & 7 == 0 { len } else { (x >> 8) % 160 * 31 };
+            if x & 0x70 < 0x30 {
+                assert!(object::array_set(rt, a, i, HOLE), "remove {i}");
+                model.remove(&i);
+            } else {
+                let v = object::new_array(rt, 0);
+                assert!(object::array_set(rt, v, 0, int(step)));
+                assert!(object::array_set(rt, a, i, v), "store {i}");
+                model.insert(i, step);
+                len = len.max(i + 1);
+            }
+            assert_eq!(object::array_len(a), len);
+        }
+        // An entry that is not configurable stops a cut, a short one and a long one.
+        for by in [3, 2_000] {
+            let stop = len + 1;
+            elements::dict_put(rt, a, stop, int(-1), attr::DEFAULT & !attr::CONFIGURABLE);
+            object::set_array_len(rt, a, stop + by);
+            assert!(object::array_set(rt, a, stop + by - 1, int(-1)));
+            assert!(!object::array_set_length(rt, a, 0), "a cut over {stop}");
+            assert_eq!(object::array_len(a), stop + 1);
+            elements::dict_put(rt, a, stop, int(-1), attr::DEFAULT);
+            assert!(object::array_set_length(rt, a, len));
+        }
+        checked(rt, a);
+        let d = elements::dict_of(a).expect("a dictionary");
+        let word = |at| object::rd_i32(d, at) as usize;
+        let (count, used) = (word(elements::dict::COUNT), word(elements::dict::USED));
+        assert_eq!(count, model.len());
+        assert!(count <= used && used * 4 <= elements::dict_buckets(d) as usize * 3);
+        let indices: Vec<u32> = elements::dict_entries(d).iter().map(|&(i, _)| i).collect();
+        assert_eq!(indices, model.keys().copied().collect::<Vec<_>>());
+        for (&i, &want) in &model {
+            let (v, at) = elements::dict_get(d, i).expect("an element");
+            assert_eq!(at, attr::DEFAULT);
+            let v = if want < 0 {
+                Some(v)
+            } else {
+                object::array_get(v, 0)
+            };
+            assert_eq!(v, Some(int(want)), "element {i}");
+        }
     });
 }
 

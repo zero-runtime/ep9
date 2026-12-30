@@ -151,8 +151,10 @@ fi
 # 6) ep9_math has 0 normal and build dependencies (H36).
 deps_within 6 ep9_math
 
-# 7) ep9_facts depends on ep9_bytecode only (H16: a fact holds no VM or heap type).
+# 7) ep9_facts depends on ep9_bytecode only (H16: a fact holds no VM or heap type), and ep9_bytecode on ep9_mem
+#    only (H2, H41: the memory of the tables of a unit).
 deps_within 7 ep9_facts ep9_bytecode
+deps_within 7 ep9_bytecode ep9_mem
 
 # 8) ep9_builtins reaches the engine only through ep9_vm, plus ep9_math (Math, H20), ep9_temporal
 #    (Temporal; SPEC-T-D11, check 18 keeps its edges) and ep9_intl (Intl; INTL-I1-D1, check 24).
@@ -179,11 +181,11 @@ else
 fi
 
 # 11) The ep9_vm features `spike-native` (Spike B's native entry) and `ic-stats` (IC counters)
-#     and `fastdiff-hits` (FASTDIFF hit counts) and `tier-stats` (T1 report counts) are never in
+#     and `fastdiff-hits` (FASTDIFF hit counts), `tier-stats` (T1 report counts) and `tier-stress` (tests) are never in
 #     the ep9 graph, default or jitless (plan M0 month 2, rule 11; H27). Control: -p ep9_vm, all 4.
 if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm; then
-  for feat in spike-native ic-stats fastdiff-hits tier-stats; do
-    feature_check 11 ep9_vm "$feat" on "control: -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats" -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats
+  for feat in spike-native ic-stats fastdiff-hits tier-stats tier-stress; do
+    feature_check 11 ep9_vm "$feat" on "control: -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats,tier-stress" -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats,tier-stress
     feature_check 11 ep9_vm "$feat" off "the default ep9 (-p ep9_cli)" -p ep9_cli
     feature_check 11 ep9_vm "$feat" off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
   done
@@ -296,11 +298,13 @@ else
   if [ "$users" = ep9_vm ]; then ok "(14) only ep9_vm depends on ep9_regexp"; else bad "(14) ep9_regexp must have ep9_vm as its only dependent; it has: ${users:-none}"; fi
 fi
 
-# 15) ep9_cli: only the `reprl` module opts out of `#![deny(unsafe_code)]` (plan v9 V9-A3; a
+# 15) ep9_cli: only the modules `reprl` and `snapshot` (it vouches for the image inside the
+#     program file) opt out of `#![deny(unsafe_code)]` (plan v9 V9-A3; a
 #     crate-level `forbid` cannot be relaxed for one module, so the crate uses `deny`, which any
 #     later `allow` would relax). Every line of crates/ep9_cli/src that names `unsafe_code` must be
-#     main.rs `#![deny(unsafe_code)]` or main.rs `#[allow(unsafe_code)]` followed by `mod reprl;`.
-#     Controls: the rule accepts those two lines and rejects a sample with one more allow.
+#     main.rs `#![deny(unsafe_code)]` or main.rs `#[allow(unsafe_code)]` followed by `mod reprl;`
+#     or `mod snapshot;`. Controls: the rule accepts those three lines and rejects a sample with one
+#     more allow.
 # unsafe_code_lines <files...>: "<file>: <line>" per line that names unsafe_code; after an
 # allow, expect or warn line, " => <next line>" is added.
 unsafe_code_lines() {
@@ -310,20 +314,22 @@ unsafe_code_lines() {
 }
 cli_unsafe_ok() {
   [ "$1" = "crates/ep9_cli/src/main.rs: #![deny(unsafe_code)]
-crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod reprl;" ]
+crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod reprl;
+crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod snapshot;" ]
 }
 good='crates/ep9_cli/src/main.rs: #![deny(unsafe_code)]
-crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod reprl;'
+crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod reprl;
+crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod snapshot;'
 sample="$(unsafe_code_lines <(printf '#[allow(dead_code, unsafe_code)]\nfn f() {}\n'))"
 if ! cli_unsafe_ok "$good" || cli_unsafe_ok "$good
 $sample" || [ "${sample#*: }" != '#[allow(dead_code, unsafe_code)] => fn f() {}' ]; then
-  bad "(15) control: the ep9_cli unsafe_code rule does not accept the 2 lines or does not reject one more allow"
+  bad "(15) control: the ep9_cli unsafe_code rule does not accept the 3 lines or does not reject one more allow"
 else
   lines="$(unsafe_code_lines $(find crates/ep9_cli/src -name '*.rs' | LC_ALL=C sort))"
   if cli_unsafe_ok "$lines"; then
-    ok "(15) ep9_cli denies unsafe_code; only mod reprl allows it"
+    ok "(15) ep9_cli denies unsafe_code; only mod reprl and mod snapshot allow it"
   else
-    bad "(15) ep9_cli: only main.rs '#![deny(unsafe_code)]' and '#[allow(unsafe_code)] mod reprl;' may name unsafe_code; found: $(paste -sd ';' - <<< "$lines")"
+    bad "(15) ep9_cli: only main.rs '#![deny(unsafe_code)]' and '#[allow(unsafe_code)]' for mod reprl and mod snapshot may name unsafe_code; found: $(paste -sd ';' - <<< "$lines")"
   fi
 fi
 
@@ -408,23 +414,27 @@ else
 fi
 
 # 18) ep9_temporal (design SPEC-T-D11, D12, D19) reaches the engine only through ep9_vm's Cx;
-#     its other normal edges are temporal_rs, its time-zone provider and data reader, and libm
+#     its other normal edges are temporal, its time-zone provider and data reader, and libm
 #     (for `force-soft-floats` only).
-deps_within 18 ep9_temporal ep9_vm temporal_rs timezone_provider zoneinfo64 libm
+deps_within 18 ep9_temporal ep9_vm temporal timezone_provider zoneinfo64 libm
 
-# 19) temporal_rs, timezone_provider and zoneinfo64 have ep9_temporal as their only workspace
-#     dependent, so builtins reach Temporal only through ep9_temporal's modules. Control: check
-#     14's query on its sample graph (above) must find a second dependent.
+# 19) temporal, timezone_provider and zoneinfo64 have ep9_temporal as their only workspace
+#     dependent, so builtins reach Temporal only through ep9_temporal's modules. temporal_rs has
+#     none: that package is only `pub use temporal::*` since 1.0, a second way in (our alias
+#     `temporal_rs` is the package temporal). Control: check 14's query on its sample graph
+#     (above) must find a second dependent.
 if ! member_exists ep9_temporal; then
   ok "(19) ep9_temporal does not exist yet"
 else
-  for c in temporal_rs timezone_provider zoneinfo64; do
+  for c in temporal timezone_provider zoneinfo64; do
     users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
     if [ "$users" = ep9_temporal ]; then ok "(19) only ep9_temporal depends on $c"; else bad "(19) $c must have ep9_temporal as its only dependent; it has: ${users:-none}"; fi
   done
+  users="$(dependents_of temporal_rs "$meta" | paste -sd ' ' -)"
+  if [ -z "$users" ]; then ok "(19) no workspace crate depends on the old package temporal_rs"; else bad "(19) no workspace crate may depend on the old package temporal_rs; it has: $users"; fi
 fi
 
-# 20) Features in the shipped graph (-p ep9_cli, default and jitless): temporal_rs has no `sys`,
+# 20) Features in the shipped graph (-p ep9_cli, default and jitless): temporal has no `sys`,
 #     `sys-local`, `compiled_data` or `tzdb` (no host clock or zone outside ep9_platform, C20;
 #     no tzif provider, wrong at 0.2.6); timezone_provider has no `tzif` and has `zoneinfo64`
 #     (the control: a query that sees no features fails here); libm has `force-soft-floats`
@@ -440,7 +450,7 @@ if member_exists ep9_temporal; then
     # shellcheck disable=SC2086
     {
       for feat in sys sys-local compiled_data tzdb; do
-        feature_check 20 temporal_rs "$feat" off "$g" $g
+        feature_check 20 temporal "$feat" off "$g" $g
       done
       feature_check 20 timezone_provider tzif off "$g" $g
       feature_check 20 timezone_provider zoneinfo64 on "control: $g" $g
@@ -494,7 +504,7 @@ deps_within 24 ep9_intl ep9_vm ep9_temporal icu_locale_core icu_locale icu_colla
 
 # 25) The ICU4X components that only Intl uses have ep9_intl as their only workspace dependent
 #     (any edge kind, as check 19), so builtins and ep9_temporal reach them only through
-#     ep9_intl. Not listed: icu_calendar (temporal_rs), icu_segmenter (textwrap, through
+#     ep9_intl. Not listed: icu_calendar (temporal), icu_segmenter (textwrap, through
 #     oxc_diagnostics), icu_locale_core and icu_provider (base crates of every icu graph).
 #     Control: check 14's query on its sample graph (above).
 if ! member_exists ep9_intl; then
@@ -700,6 +710,87 @@ if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9
   feature_check 22 ep9_vm rx0 off "the default ep9 (-p ep9_cli)" -p ep9_cli
   feature_check 22 ep9_vm rx0 off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
   feature_check 22 ep9_vm rx0 off "the workspace with dev edges (--workspace)" --workspace
+fi
+
+# 36) ep9_os (the calls of the system: terminals, the facts of node:os, pipes, the random source, files) has
+#     no normal or build dependency but libc and windows-sys. .github/scripts/rt-guards.mjs OSCRATE keeps its
+#     unsafe code in the files of OS_UNSAFE. At the file end, as above.
+if member_exists ep9_os; then deps_within 36 ep9_os libc windows-sys; else bad "(36) ep9_os is no root member"; fi
+
+# 37) ep9_os is reached only from ep9_rt: the check 32 rule and controls.
+rt_only 37 ep9_os
+
+# 38) ep9_mem (the memory outside of the GC heap; H41) has no normal or build dependency but ep9_platform, which
+#     talks to the system, and the 2 crates for its map. No other member takes those 2 by itself, so 1 crate pins
+#     them. Its feature `check` (a build for ASan or valgrind) is never in the ep9 graph; control: -p ep9_mem.
+#     No crate sets a global allocator outside of its tests and examples: that is for the host. At the file end,
+#     as above.
+if member_exists ep9_mem; then
+  deps_within 38 ep9_mem ep9_platform allocator-api2 hashbrown
+  for dep in allocator-api2 hashbrown; do
+    users="$(dependents_of "$dep" "$meta" | paste -sd ' ' -)"
+    if [ "$users" = ep9_mem ]; then ok "(38) only ep9_mem depends on $dep"; else bad "(38) $dep must have ep9_mem as its only dependent; it has: ${users:-none}"; fi
+  done
+  feature_check 38 ep9_mem check on "control: -p ep9_mem --features check" -p ep9_mem --features check
+  feature_check 38 ep9_mem check off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 38 ep9_mem check off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+else
+  bad "(38) ep9_mem is no root member"
+fi
+# global_allocators <dir>: the files below it that set one, without the folders tests and examples.
+global_allocators() { grep -rlE '^[[:space:]]*#\[global_allocator\]' "$1" --include='*.rs' | grep -vE '/(tests|examples)/' || true; }
+sample38="$(mktemp -d)"
+mkdir "$sample38/src" "$sample38/tests"
+printf '#[global_allocator]\n' | tee "$sample38/src/a.rs" > "$sample38/tests/b.rs"
+if [ "$(global_allocators "$sample38")" != "$sample38/src/a.rs" ]; then bad "(38) control: the search does not find the one global allocator of a sample"; fi
+rm -r "$sample38"
+hits38="$(global_allocators crates | paste -sd ' ' -)"
+if [ -z "$hits38" ]; then ok "(38) no crate sets a global allocator"; else bad "(38) a crate sets a global allocator (H41): $hits38"; fi
+
+# 11, continued: the ep9_tier features `end-stress` and `small-cap` (tests of the end of T1 code) are never
+#     in the ep9 graph, default or jitless. Control: -p ep9_tier, both. At the file end, as above.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_tier; then
+  for feat in end-stress small-cap; do
+    feature_check 11 ep9_tier "$feat" on "control: -p ep9_tier --features end-stress,small-cap" -p ep9_tier --features end-stress,small-cap
+    feature_check 11 ep9_tier "$feat" off "the default ep9 (-p ep9_cli)" -p ep9_cli
+    feature_check 11 ep9_tier "$feat" off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  done
+fi
+
+# 39) ep9_napi (native addons in C, C++ and Rust: Node-API on the public ABI of ep9_vm) has no normal or
+#     build dependency but ep9_vm, libc and windows-sys, and what ep9_vm brings. At the file end, as above.
+# 40) ep9_napi is reached only from ep9_rt: the check 32 rule and controls.
+if member_exists ep9_napi; then
+  napi_deps="$(jq -r '.packages[] | select(.name == "ep9_napi") | .dependencies[].name' <<< "$meta" | sort -u | paste -sd ' ' -)"
+  if [ "$napi_deps" = "ep9_vm libc windows-sys" ]; then ok "(39) ep9_napi depends on $napi_deps"; else bad "(39) ep9_napi must depend on ep9_vm, libc and windows-sys; it has: $napi_deps"; fi
+else
+  bad "(39) ep9_napi is no root member"
+fi
+rt_only 40 ep9_napi
+
+# 41) Who may load native code. The feature `napi` of ep9_rt is in the default ep9 and not in the jitless
+#     one, nor in a build that Fuzzilli runs. In the default ep9 only `ep9 run` asks for it: the right to load
+#     (`Permit::host_asked`) is taken at 1 place, behind `RuntimeOptions::addons`, which is off unless
+#     crates/ep9_cli/src/runtime.rs turns it on (and one test of ep9 as a library); the hosts of the
+#     fuzzer, of test262 and of the shell name neither.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_napi; then
+  feature_check 41 ep9_rt napi on "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 41 ep9_rt napi off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  # Each build of the fuzzer: what cargo says for each `features=(...)` of the script.
+  fuzz_builds="$(sed -nE 's/^ *features=\(([^)]*)\).*/\1/p' infra/fuzz/build-ep9.sh)"
+  if [ "$(grep -cE '^[^#]*\bfeatures\+?=' infra/fuzz/build-ep9.sh)" = "$(grep -c . <<< "$fuzz_builds")" ]; then ok "(41) the builds of infra/fuzz/build-ep9.sh: $(grep -c . <<< "$fuzz_builds")"; else bad "(41) a build of infra/fuzz/build-ep9.sh has another form than features=(...)"; fi
+  while read -r -a flags; do
+    feature_check 41 ep9_rt napi off "the ep9 of the fuzzer (${flags[*]})" -p ep9_cli "${flags[@]}"
+  done <<< "$fuzz_builds"
+  # places <text> <path>...: the files with <text> in code (no comment line), with the count of each.
+  # (No place is an answer: grep then ends with 1, and only a higher status is a fault.)
+  found() { grep "$@" || [ $? = 1 ]; }
+  places() { found -rnE --include='*.rs' "$1" "${@:2}" | found -vE '^[^:]+:[0-9]+: *//' | cut -d: -f1 | sort | uniq -c | awk '{print $2 ":" $1}' | paste -sd ' ' -; }
+  napi_want() { if [ "$2" = "$3" ]; then ok "(41) $1: $3"; else bad "(41) $1 must be: $3; it is: $2"; fi; }
+  napi_want "the places that take the right to load" "$(places 'Permit::host_asked' crates tools)" crates/ep9_rt/src/node/addon.rs:1
+  napi_want "the places that turn addons on" "$(places '\baddons: (true|cfg!)' crates tools)" "crates/ep9_cli/src/runtime.rs:1 crates/ep9_cli/tests/addons_library.rs:1"
+  napi_hosts="$(places 'napi|addons|dlopen' crates/ep9_cli/src/reprl.rs crates/ep9_cli/src/run.rs crates/ep9_cli/src/main.rs tools/test262)"
+  if [ -z "$napi_hosts" ]; then ok "(41) no other host names addons"; else bad "(41) a host that must not load native code names it: $napi_hosts"; fi
 fi
 
 exit "$fail"

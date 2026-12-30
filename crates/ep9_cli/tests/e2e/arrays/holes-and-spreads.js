@@ -1,4 +1,4 @@
-// stress-every: 211
+// stress-every: 85
 // Array literals with values, holes and spreads (empty ones and full ones) in every order, up to 4
 // places, and patterns that read them. A hole after a spread counts for the length, also if nothing
 // but empty spreads comes after it.
@@ -9,13 +9,15 @@ function show(a) {
   for (let i = 0; i < a.length; i++) s += (i in a ? String(a[i]) : '_') + ' ';
   return s.trimEnd() + (Object.keys(a).some((k) => k >= a.length) ? ' KEYS' : '');
 }
-let hash = 0, count = 0;
+let hash = 0, count = 0, fours = 0;
 function add(s) {
   for (let i = 0; i < s.length; i++) hash = (Math.imul(hash, 31) + s.charCodeAt(i)) | 0;
   count++;
 }
+// Of the lists with 4 places every fourth one: any 3 of the 4 places still take every value.
+const wanted = (n) => n > 0 && (n < 4 || fours++ % 4 === 0);
 function all(places) {
-  if (places.length) {
+  if (wanted(places.length)) {
     const text = '[' + places.map((p) => p + ',').join('') + ']';
     const a = run('() => ' + text);
     const r = [show(a()), show(a())];

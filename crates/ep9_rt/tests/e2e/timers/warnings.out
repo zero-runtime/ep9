@@ -1,0 +1,55 @@
+0 1 null 1 1
+0.5 1 null 1 1
+undefined 1 null 1 1
+null 1 null 1 1
+ 1 null 1 1
+false 1 null 1 1
+true 1 null 1 1
+2 2 null 2 2
+ 1 null 1 1
+3 3 null 3 3
+1.5 1.5 null 1.5 1.5
+2147483647 2147483647 null 2147483647 2147483647
+2147483648 1 null 1 1
+2147483648 1 null 1 1
+1e+21 1 null 1 1
+Infinity 1 null 1 1
+-1 1 null 1 1
+0 1 null 1 1
+-5 1 null 1 1
+-Infinity 1 null 1 1
+NaN 1 null 1 1
+x 1 null 1 1
+[object Object] 1 null 1 1
+() => {} 1 null 1 1
+TypeError Cannot mix BigInt and other types, use explicit conversions
+TypeError Cannot mix BigInt and other types, use explicit conversions
+TypeError Cannot convert a Symbol value to a number
+TypeError Cannot convert a Symbol value to a number
+Error valueOf
+Error valueOf
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('text')
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('text')
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('text')
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received null
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received null
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received null
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5)
+TimeoutOverflowWarning "2147483648 does not fit into a 32-bit signed integer.\nTimeout duration was set to 1."
+TimeoutOverflowWarning "2147483648 does not fit into a 32-bit signed integer.\nTimeout duration was set to 1."
+TimeoutOverflowWarning "2147483648 does not fit into a 32-bit signed integer.\nTimeout duration was set to 1."
+TimeoutOverflowWarning "2147483648 does not fit into a 32-bit signed integer.\nTimeout duration was set to 1."
+TimeoutOverflowWarning "1e+21 does not fit into a 32-bit signed integer.\nTimeout duration was set to 1."
+TimeoutOverflowWarning "1e+21 does not fit into a 32-bit signed integer.\nTimeout duration was set to 1."
+TimeoutOverflowWarning "Infinity does not fit into a 32-bit signed integer.\nTimeout duration was set to 1."
+TimeoutOverflowWarning "Infinity does not fit into a 32-bit signed integer.\nTimeout duration was set to 1."
+TimeoutNegativeWarning "-1 is a negative number.\nTimeout duration was set to 1."
+TimeoutNaNWarning "NaN is not a number.\nTimeout duration was set to 1."

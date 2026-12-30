@@ -18,11 +18,14 @@
 //! | Row of the design (S4b, S6) | Here |
 //! |---|---|
 //! | constants and moves | I |
-//! | jumps, `JumpLoop` (budget + poll) | I; `JumpIfToBooleanTrue`/`False` are I with a step miss (the tag tests of TO-BOOL-2) |
+//! | jumps, `JumpLoop` (budget + poll) | I; `JumpIfToBooleanTrue`/`False` have no miss (`templates/value.rs`) |
 //! | `SwitchOnSmi`, `SwitchOnGeneratorState` | I with a `step1` miss (decision tree up to 256 entries; larger tables keep S) |
+//! | `SuspendGenerator`, `ResumeGenerator`; `CallRuntime` with `GeneratorGetResumeMode` | I with a `step1` miss (`templates/generator.rs`; a list of more than 64 registers keeps S) |
 //! | `Return`, `Throw`, `ReThrow` | seams (`ReThrow`: the step form of the throw seam) |
 //! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32; since S6 also `Sub`, `SubSmi`, `Dec`, the logic operators, the shifts by a constant, and the other compares | I, the miss is the number family entry |
-//! | other arithmetic (`Mul`, `Div`, `Mod`, `Exp`, the shifts by a register, `Negate`) | F (number family) |
+//! | `Mul`, `Div`, the shifts by a register, `Negate` | I, miss F (number family) |
+//! | `DivSmi`, `Mod`, `ModSmi` | F (number family) for the choice of the functions; the text has 2 int32 inline (`Emitter::class_here`) |
+//! | `Exp`, `ExpSmi` | F (number family) |
 //! | calls and constructs | the call seam (`call_any`), for the `Call*` opcodes `call_any` takes; `Construct`: the construct seam (`construct`); the others S |
 //! | named load `GetNamedProperty`, `GetNamedPropertyStar` (S6) | I, the miss is the access family entry; a site past the limits of the request (`IcFacts`) is F |
 //! | `DefineKeyedOwnProperty` with the flags of a private name | I: a routine finds the case in the stub cache, and the miss is `step1`; with other flags S |
@@ -108,6 +111,10 @@ impl Class {
     }
 }
 
+/// The longest register list of a `SuspendGenerator` or a `ResumeGenerator` with inline text: a longer one
+/// is a step, as T0 copies it faster than this text (`ep9_vm::generator::HOT_LIST`).
+pub const GENERATOR_LIST_MAX: i64 = 64;
+
 /// The class of `op` (rule T-1: no wildcard arm).
 pub const fn class_of(op: Opcode) -> Class {
     use Class::{Family as F, Inline as I, Seam as Z, Step as S};
@@ -177,9 +184,13 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::ShiftRightLogicalSmi => I(NUM),
         O::Mul | O::Div => I(NUM),
         O::ShiftLeft | O::ShiftRight | O::ShiftRightLogical | O::Negate | O::MulSmi => I(NUM),
-        O::Mod | O::Exp | O::DivSmi | O::ModSmi | O::ExpSmi => F(N),
+        // The text has the common cases of these inline (`Emitter::class_here`). The choice of the
+        // functions counts the call: a double and a negative left operand of `%` take it, and a function
+        // with 100 divisions of doubles by constants is faster in T0 on some x86-64 processors.
+        O::DivSmi | O::Mod | O::ModSmi => F(N),
+        O::Exp | O::ExpSmi => F(N),
         O::LogicalNot => I(NONE),
-        O::ToBooleanLogicalNot => I(Miss::Step),
+        O::ToBooleanLogicalNot => I(NONE),
         O::TypeOf => S,
         O::DeletePropertyStrict | O::DeletePropertySloppy => S,
         // ---- compares ----
@@ -198,7 +209,7 @@ pub const fn class_of(op: Opcode) -> Class {
         O::ToObject => I(Miss::Step),
         O::ToName | O::ToString => S,
         // ---- `!!x` and `x === undefined` (KNOWN-TRUTH, rule X7 of the front end) ----
-        O::ToBoolean => I(Miss::Step),
+        O::ToBoolean => I(NONE),
         O::TestUndefined => I(NONE),
         // ---- calls: the opcodes of call_any take the call seam ----
         O::CallAnyReceiver
@@ -240,7 +251,7 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::JumpIfUndefined
         | O::JumpIfNotUndefined
         | O::JumpIfUndefinedOrNull => I(NONE),
-        O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse => I(Miss::Step),
+        O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse => I(NONE),
         O::SwitchOnSmi => I(Miss::Step),
         O::JumpIfJSReceiver => I(NONE),
         O::JumpIfForInDone => S,
@@ -254,9 +265,8 @@ pub const fn class_of(op: Opcode) -> Class {
         O::ThrowSuperNotCalledIfHole
         | O::ThrowSuperAlreadyCalledIfNotHole
         | O::GetSuperConstructor => I(Miss::Step),
-        // ---- async / generators (sync and async generators stay refused; async functions compile) and the debugger ----
-        O::SwitchOnGeneratorState => I(Miss::Step),
-        O::SuspendGenerator | O::ResumeGenerator => S,
+        // ---- generators and async functions, and the debugger ----
+        O::SwitchOnGeneratorState | O::SuspendGenerator | O::ResumeGenerator => I(Miss::Step),
         O::Debugger => S,
     }
 }

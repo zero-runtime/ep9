@@ -1,3 +1,4 @@
+// stress-every: 30
 // node:vm contexts (map M4 W8): a context is a realm; its global reads and writes the sandbox.
 const vm = require('node:vm');
 const ctx = { x: 2, o: { a: 1 } };

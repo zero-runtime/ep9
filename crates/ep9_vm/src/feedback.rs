@@ -32,6 +32,7 @@
 use core::ptr::NonNull;
 
 use ep9_heap::{AllocError, CellKind, CellPtr, CellSize, Heap, RootStrength, Tracer};
+use ep9_mem::{CollectKept, KBox};
 use ep9_value::Value;
 
 use crate::kinds;
@@ -66,16 +67,17 @@ const MAX_SLOTS: usize = 1 << 24;
 /// The feedback slots of one unit (`LoadedUnit::feedback`), one per function. Each holds
 /// undefined until that function's vector exists.
 pub(crate) struct UnitFeedback {
-    slots: Box<[Slot]>,
+    slots: KBox<[Slot]>,
 }
 
 impl UnitFeedback {
     /// The feedback of a unit with `functions` functions, made in `LoadedUnit::load` before
     /// the unit's first allocation. Registers the slots as a strong root range.
     pub(crate) fn new(rt: &Runtime, functions: usize) -> UnitFeedback {
-        let slots: Box<[Slot]> = (0..functions)
+        let slots: KBox<[Slot]> = (0..functions)
             .map(|_| Slot::new(Value::UNDEFINED))
-            .collect();
+            .collect_kept()
+            .into();
         // SAFETY: the slots live in a box that moves with this value into its LoadedUnit,
         // which the isolate keeps until the Runtime drops (`Runtime::units`). The heap is the
         // Runtime's first field, so it drops (with this range) before the box. Moving the box
@@ -142,6 +144,12 @@ pub(crate) fn ensure(rt: &Runtime, threshold: u32, fi: &FunctionInfo) {
 /// A function with more than [`MAX_SLOTS`] slots, or whose vector is too large for one
 /// cell, gets none: its count starts again, so `invocations` stays below the threshold.
 fn make(rt: &Runtime, fi: &FunctionInfo) {
+    // A debug copy never gets one: its function has it, and an IC of that one must not see the
+    // steps of the copy (`debug/twin.rs`).
+    if fi.is_debug_twin() {
+        fi.invocations.set(0);
+        return;
+    }
     let Some(unit) = fi.loaded_unit() else {
         debug_assert!(false, "a feedback vector for a function without a unit");
         return;
@@ -297,8 +305,7 @@ pub(crate) fn size_forms() -> Vec<(&'static str, CellSize, ep9_heap::SizeFn)> {
 #[inline(always)]
 fn link(fi: &FunctionInfo, slot: &Slot, v: u64) {
     debug_assert_eq!(slot.bits(), v);
-    fi.feedback.set(slot);
-    fi.vector.set(v);
+    fi.link_vector(slot, v);
 }
 
 // ---- T1 stage S4a: the VectorMade sample (at the file end, so no line above moves) ----

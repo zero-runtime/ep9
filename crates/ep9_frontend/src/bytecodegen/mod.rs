@@ -34,13 +34,14 @@
 //! | G11 | Unsupported constructs fail the whole unit with [`CodegenError::Unsupported`] (async generators, `for await`, top-level `await`, class auto-accessors, decorators, ...) | No silent wrong code |
 //! | G12 | `FunctionMeta::source_start..source_end` is the function's `[[SourceText]]` (§15.4-§15.7): the function node for a declaration, an expression and an arrow; the MethodDefinition without `static` for a class method or accessor; the property for an object literal method or accessor; the Class for a class constructor, the default one too ([`SourceTexts`]). The scope pass span (`FunctionInfo::span`) stays the function node: throw and statement positions use it | `Function.prototype.toString` copies the range (M6-P2 FN-SMALL); positions do not move |
 
-use std::collections::{HashSet, VecDeque};
 use std::fmt;
+use std::hash::RandomState;
 
 use ep9_bytecode::{
     BuildError, CodeKind, FeedbackSlotKind, FunctionFlags, FunctionMeta, Register, RuntimeId,
-    ScopeFlags, UnitBuilder, UnitOptions, UnitString, VariableMode, VerifiedUnit,
+    ScopeFlags, SourceText, UnitBuilder, UnitOptions, UnitString, VariableMode, VerifiedUnit,
 };
+use ep9_mem::{AVec, Arena, hashbrown::HashSet};
 use oxc_ast::ast::{
     ArrowFunctionExpression, Class, FormalParameters, Function, MethodDefinition,
     MethodDefinitionKind, ObjectMethodProperty, Program,
@@ -48,6 +49,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 
 use self::literal::Name;
+use crate::buffers::{PVec, pvec, pvec_filled, release_host, release_pool, with_compile_arena};
 use crate::scope::{
     BindingId, BindingKind, BindingLocation, FunctionId, FunctionInfo, FunctionKind, Resolution,
     ScopeAnalysis, ScopeId, ScopeKind,
@@ -189,6 +191,24 @@ pub fn compile(
     })?
 }
 
+/// [`compile`], with `import defer * as x` and `import source x` as plain imports; [`compile`] refuses
+/// them, so that no program runs in another way than it says. For the test262 runner and the corpus:
+/// some files of test262 need no more than the syntax.
+///
+/// # Errors
+///
+/// See [`CodegenError`].
+pub fn compile_with_phases(
+    source: &str,
+    opts: SourceOpts,
+    options: CompileOptions,
+) -> Result<VerifiedUnit, CodegenError> {
+    with_front_end(source, opts, move |fe| {
+        let analysis = crate::scope::analyze(fe)?;
+        Ok(generate_with(fe, &analysis, options, regopt::DEFAULT))
+    })?
+}
+
 /// Test only: compile `source` twice from one scope analysis, with the register optimizer off
 /// and in the merged mode, and give the named-local count of each function (G1; the H24 R4
 /// guard test).
@@ -233,9 +253,10 @@ pub enum Determinism {
 ///
 /// The first compile error.
 pub fn check_determinism(source: &str, opts: SourceOpts) -> Result<Determinism, CodegenError> {
-    let first = compile(source, opts, CompileOptions::default())?;
+    let first = compile_with_phases(source, opts, CompileOptions::default())?;
     let owned = source.to_owned();
-    let second = std::thread::spawn(move || compile(&owned, opts, CompileOptions::default()))
+    let again = move || compile_with_phases(&owned, opts, CompileOptions::default());
+    let second = std::thread::spawn(again)
         .join()
         .map_err(|_| CodegenError::Internal("second build panicked".into()))??;
     let (a, b) = (first.to_bytes(), second.to_bytes());
@@ -251,6 +272,7 @@ pub fn check_determinism(source: &str, opts: SourceOpts) -> Result<Determinism, 
 // Unit generation
 
 /// One function to generate. Function nodes are queued when the walk of the parent meets them.
+#[derive(Clone, Copy)]
 pub(crate) enum Job<'a> {
     /// Function 0.
     Program,
@@ -288,15 +310,16 @@ impl<'a> Job<'a> {
 
 /// Unit-wide data shared by every function generator.
 pub(crate) struct UnitCtx<'s> {
+    pub(crate) arena: &'s Arena,
     pub(crate) source: &'s str,
     pub(crate) sa: &'s ScopeAnalysis,
     pub(crate) module: bool,
     /// The code kind of the unit (and of function 0).
     pub(crate) code: CodeKind,
     /// Contexts from the root down to each scope (inclusive).
-    pub(crate) depth: Vec<u32>,
+    pub(crate) depth: &'s [u32],
     /// Per binding: a TDZ binding that needs an explicit hole store at scope entry.
-    pub(crate) needs_hole: Vec<bool>,
+    pub(crate) needs_hole: PVec<bool>,
     /// Per function: the entry context must be saved in a register.
     pub(crate) needs_entry_ctx: Vec<bool>,
     /// Per binding: module cell index (> 0 export, < 0 import), 0 if none.
@@ -373,6 +396,8 @@ pub(crate) fn module_cells(sa: &ScopeAnalysis) -> Vec<i32> {
 #[derive(Clone, Copy)]
 pub(crate) struct Parsed<'a> {
     pub(crate) source: &'a str,
+    /// The object of `source`, if it is one that the unit can share.
+    pub(crate) shared: Option<&'a SourceText>,
     pub(crate) opts: SourceOpts,
     pub(crate) program: &'a Program<'a>,
 }
@@ -381,6 +406,7 @@ impl<'a> Parsed<'a> {
     pub(crate) fn from_front_end(fe: &FrontEnd<'a>) -> Self {
         Self {
             source: fe.source,
+            shared: Some(fe.source),
             opts: fe.opts,
             program: fe.program,
         }
@@ -394,6 +420,14 @@ pub(crate) fn generate(
     sa: &ScopeAnalysis,
     options: CompileOptions,
 ) -> Result<VerifiedUnit, CodegenError> {
+    if let Some((feature, span)) = module::phase_import(fe.program) {
+        let position = LineMap::new(fe.source.as_bytes()).position(span.start);
+        return Err(CodegenError::Unsupported(Unsupported {
+            feature,
+            span: ByteSpan::of(span),
+            position,
+        }));
+    }
     generate_with(fe, sa, options, regopt::DEFAULT)
 }
 
@@ -416,108 +450,198 @@ pub(crate) fn generate_unit(
     regopt: regopt::Mode,
     lazy: Option<Lazy<'_>>,
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
-    let module = parsed.opts.goal() == Goal::Module;
-    let code = if module {
-        CodeKind::Module
-    } else if sa.scopes()[0].kind == ScopeKind::Eval {
-        CodeKind::Eval
-    } else {
-        CodeKind::Script
-    };
-    let cx = UnitCtx {
-        source: parsed.source,
-        sa,
-        module,
-        code,
-        depth: context_depths(sa),
-        needs_hole: hole_bindings(sa),
-        needs_entry_ctx: Vec::new(),
-        cells: module_cells(sa),
-        script_ctx_scope: None,
-        lines: std::cell::OnceCell::new(),
-        source_texts: SourceTexts::of(parsed, sa),
-        regopt,
-        scratch: std::cell::Cell::new(None),
-        base: 0,
-    };
-    let mut cx = cx;
-    cx.needs_entry_ctx = entry_contexts(sa, &cx.depth);
-    let strict = sa.functions()[0].strict;
-    let mut scratch = regopt::Scratch::kept();
-    let mut unit = UnitBuilder::with_scratch(
-        parsed.source,
-        UnitOptions {
+    with_compile_arena(|arena| {
+        let module = parsed.opts.goal() == Goal::Module;
+        let code = if module {
+            CodeKind::Module
+        } else if sa.scopes()[0].kind == ScopeKind::Eval {
+            CodeKind::Eval
+        } else {
+            CodeKind::Script
+        };
+        let mut scratch = regopt::Scratch::kept();
+        let mut tables = std::mem::take(&mut scratch.tables);
+        tables.fill(sa);
+        let mut cx = UnitCtx {
+            arena,
+            source: parsed.source,
+            sa,
+            module,
+            code,
+            depth: sa.depths(),
+            needs_hole: tables.needs_hole,
+            needs_entry_ctx: tables.needs_entry_ctx,
+            cells: if module { module_cells(sa) } else { Vec::new() },
+            script_ctx_scope: None,
+            lines: std::cell::OnceCell::new(),
+            source_texts: SourceTexts::of(parsed, sa),
+            regopt,
+            scratch: std::cell::Cell::new(None),
+            base: 0,
+        };
+        let strict = sa.functions()[0].strict;
+        let unit_options = UnitOptions {
             code_kind: code,
             strict,
-            typescript: None,
+            typescript: parsed.opts.typescript(),
             engine_build_id: options.engine_build_id,
             embed_source: options.embed_source,
-        },
-        scratch.take_builder(),
-    );
-    cx.script_ctx_scope = add_scopes(&mut unit, sa, code, 0);
-    cx.scratch.set(Some(scratch.for_unit(&mut unit)));
+        };
+        let mut unit = match parsed.shared {
+            Some(text) if options.embed_source => {
+                debug_assert_eq!(text.as_ptr(), parsed.source.as_ptr());
+                UnitBuilder::with_text(text.clone(), unit_options, scratch.take_builder())
+            }
+            _ => UnitBuilder::with_scratch(parsed.source, unit_options, scratch.take_builder()),
+        };
+        cx.script_ctx_scope = add_scopes(&mut unit, sa, code, 0);
+        cx.scratch.set(Some(scratch.for_unit(&mut unit)));
 
-    let mut done = vec![false; sa.functions().len()];
-    let mut queue: VecDeque<Job<'_>> = VecDeque::new();
-    queue.push_back(Job::Program);
-    let mut stubs = false;
-    if let Some(lazy) = lazy.filter(|_| sa.functions().len() > 1) {
-        stubs = lazy_unit::program_then_stubs(&cx, parsed, &mut unit, &mut queue, &mut done, lazy)?;
-    }
-    while let Some(job) = queue.pop_front() {
-        let (id, code, jobs) = gen_job(&cx, parsed, job).map_err(|e| *e)?;
-        if std::mem::replace(&mut done[id.index()], true) {
+        let mut done = tables.done;
+        let mut queue: AVec<'_, Job<'_>> = Vec::with_capacity_in(sa.functions().len(), arena);
+        queue.push(Job::Program);
+        let mut head = 0usize;
+        let mut stubs = false;
+        if let Some(lazy) = lazy.filter(|_| sa.functions().len() > 1) {
+            stubs = lazy_unit::program_then_stubs(
+                &cx, parsed, &mut unit, &mut queue, &mut head, &mut done, lazy,
+            )?;
+        }
+        while head < queue.len() {
+            let job = queue[head];
+            head += 1;
+            let (id, code, jobs) = gen_job(&cx, parsed, job).map_err(|e| *e)?;
+            if std::mem::replace(&mut done[id.index()], true) {
+                return Err(CodegenError::Internal(format!(
+                    "function {} generated twice",
+                    id.0
+                )));
+            }
+            unit.set_function(ep9_bytecode::FunctionId(id.0), code);
+            queue.extend(jobs);
+        }
+        if let Some(missing) = done.iter().position(|d| !d) {
+            let f = &sa.functions()[missing];
             return Err(CodegenError::Internal(format!(
-                "function {} generated twice",
-                id.0
+                "function {missing} ({:?} at {}) was never generated",
+                f.kind, f.span.start
             )));
         }
-        unit.set_function(ep9_bytecode::FunctionId(id.0), code);
-        queue.extend(jobs);
-    }
-    if let Some(missing) = done.iter().position(|d| !d) {
-        let f = &sa.functions()[missing];
-        return Err(CodegenError::Internal(format!(
-            "function {missing} ({:?} at {}) was never generated",
-            f.kind, f.span.start
-        )));
-    }
-    let mut scratch = cx.scratch.take().unwrap_or_default();
-    scratch.give_back(&mut unit);
-    // ABI 5 section 5 (module.rs).
-    if module {
-        unit.set_module_records(
-            module::module_records(parsed.program, sa, &cx.cells).map_err(|e| *e)?,
-        );
-    }
-    let (unit, builder) = unit.finish_scratch();
-    scratch.keep_builder(builder);
-    scratch.keep();
-    unit.map_err(build_error).map(|unit| (unit, stubs))
+        drop(queue);
+        let mut scratch = cx.scratch.take().unwrap_or_default();
+        scratch.give_back(&mut unit);
+        scratch.tables = UnitTables {
+            needs_hole: cx.needs_hole,
+            needs_entry_ctx: cx.needs_entry_ctx,
+            done,
+        };
+        // ABI 5 section 5 (module.rs).
+        if module {
+            unit.set_module_records(
+                module::module_records(parsed.program, sa, &cx.cells).map_err(|e| *e)?,
+            );
+        }
+        let (unit, builder) = unit.finish_scratch();
+        scratch.keep_builder(builder);
+        scratch.keep();
+        unit.map_err(build_error).map(|unit| (unit, stubs))
+    })
 }
 
-fn gen_job<'a>(cx: &UnitCtx<'_>, parsed: Parsed<'a>, job: Job<'a>) -> func::Gen<Generated<'a>> {
+fn gen_job<'a, 's>(
+    cx: &'s UnitCtx<'s>,
+    parsed: Parsed<'a>,
+    job: Job<'a>,
+) -> func::Gen<Generated<'a, 's>> {
     let meta = nameless_meta(cx, &job);
     gen_with_meta(cx, parsed, job, meta)
 }
 
 /// A function's id, its code, and the functions that it makes.
-type Generated<'a> = (FunctionId, ep9_bytecode::FunctionCode, Vec<Job<'a>>);
+type Generated<'a, 's> = (FunctionId, ep9_bytecode::FunctionCode, AVec<'s, Job<'a>>);
+
+/// Hard cap on speculative per-function pre-reservation (covers ~32k statements / ~12 MiB of
+/// optimizer events; larger inputs still grow on demand).
+const MAX_SPECULATIVE_STMTS: usize = 32_768;
+
+/// Returns true for statements that emit bytecode (excluding empty statements, imports,
+/// re-exports without a declaration, and TypeScript-only declarations).
+fn emits_code(stmt: &oxc_ast::ast::Statement<'_>) -> bool {
+    use oxc_ast::ast::Statement as S;
+    !matches!(
+        stmt,
+        S::EmptyStatement(_)
+            | S::ImportDeclaration(_)
+            | S::ExportAllDeclaration(_)
+            | S::ExportNamedDeclaration(_)
+            | S::ExportFromDeclaration(_)
+            | S::TSTypeAliasDeclaration(_)
+            | S::TSInterfaceDeclaration(_)
+            | S::TSEnumDeclaration(_)
+            | S::TSExternalModuleDeclaration(_)
+            | S::TSNamespaceDeclaration(_)
+            | S::TSGlobalDeclaration(_)
+            | S::TSImportEqualsDeclaration(_)
+            | S::TSExportAssignment(_)
+            | S::TSNamespaceExportDeclaration(_)
+    )
+}
+
+/// Computes the speculative statement count for [`reserve_large_fn`]: excludes no-op declarations
+/// and caps against both the function's source span and [`MAX_SPECULATIVE_STMTS`].
+pub(crate) fn speculative_stmt_count(
+    body: &[oxc_ast::ast::Statement<'_>],
+    hoisted: usize,
+    span_len: usize,
+) -> (usize, usize) {
+    let cap = (span_len / 128).min(MAX_SPECULATIVE_STMTS);
+    if body.len().max(hoisted) <= 64 || cap <= 64 {
+        return (0, 0);
+    }
+    let stmts = body.iter().filter(|s| emits_code(s)).count().min(cap);
+    let big = stmts.max(hoisted).min(cap);
+    if big > 64 { (big, stmts) } else { (0, 0) }
+}
+
+/// Pre-reserves function buffers for large top-level scripts or bodies (best-effort, fallible),
+/// ignoring statements that emit no bytecode and capping speculative capacity so pathological
+/// inputs cannot exhaust commit limits on Windows.
+fn reserve_large_fn(
+    g: &mut func::FnGen<'_, '_>,
+    sa: &ScopeAnalysis,
+    info: &FunctionInfo,
+    body: &[oxc_ast::ast::Statement<'_>],
+) {
+    let hoisted = sa.scope(info.scope).hoisted_functions.len();
+    let span_len = info.span.end.saturating_sub(info.span.start) as usize;
+    let (big, stmts) = speculative_stmt_count(body, hoisted, span_len);
+    if big > 64 {
+        g.b.reserve_events(big.saturating_mul(12));
+        g.b.reserve_function(
+            big.saturating_mul(32),
+            big.saturating_mul(2) + 16,
+            stmts.saturating_mul(2) + 16,
+            big.saturating_mul(2),
+            big,
+        );
+        let _ = g.jobs.try_reserve(big.min(sa.functions().len()));
+    }
+}
 
 /// [`gen_job`] with the metadata `meta`.
-fn gen_with_meta<'a>(
-    cx: &UnitCtx<'_>,
+fn gen_with_meta<'a, 's>(
+    cx: &'s UnitCtx<'s>,
     parsed: Parsed<'a>,
     job: Job<'a>,
     meta: FunctionMeta,
-) -> func::Gen<Generated<'a>> {
+) -> func::Gen<Generated<'a, 's>> {
     let sa = cx.sa;
     let name = job.name();
     match job {
         Job::Program => {
             let info = &sa.functions()[0];
             let mut g = FnGen::new(cx, info, meta, name);
+            reserve_large_fn(&mut g, sa, info, &parsed.program.body);
             g.key_root = key_once::KeyRoot::Program(parsed.program);
             match cx.code {
                 CodeKind::Eval => g.gen_eval_program(parsed.program)?,
@@ -530,6 +654,9 @@ fn gen_with_meta<'a>(
         Job::Function { node, id, .. } => {
             let info = sa.function(id);
             let mut g = FnGen::new(cx, info, meta, name);
+            if let Some(body) = &node.body {
+                reserve_large_fn(&mut g, sa, info, &body.statements);
+            }
             g.key_root = key_once::KeyRoot::Function(node);
             g.gen_function(node)?;
             let (code, jobs) = g.finish()?;
@@ -823,20 +950,64 @@ fn skip_trivia(source: &str, mut i: usize) -> usize {
     }
 }
 
-/// Contexts from the root down to each scope, inclusive (the scope pass uses the same rule
-/// for `hops`).
-fn context_depths(sa: &ScopeAnalysis) -> Vec<u32> {
-    let mut depth = vec![0u32; sa.scopes().len()];
-    for s in sa.scopes() {
-        let parent = s.parent.map_or(0, |p| depth[p.index()]);
-        depth[s.id.index()] = parent + u32::from(s.needs_context);
+/// The tables of [`UnitCtx`] and of the loop over the functions. The units of a thread use the same
+/// buffers, one after the other (`regopt::Scratch`).
+#[derive(Debug)]
+pub(crate) struct UnitTables {
+    needs_hole: PVec<bool>,
+    needs_entry_ctx: Vec<bool>,
+    /// Per function: the unit has its code.
+    done: Vec<bool>,
+}
+
+impl Default for UnitTables {
+    fn default() -> Self {
+        Self {
+            needs_hole: pvec(),
+            needs_entry_ctx: Vec::new(),
+            done: Vec::new(),
+        }
     }
-    depth
+}
+
+impl UnitTables {
+    /// The tables of a unit with the analysis `sa`.
+    fn fill(&mut self, sa: &ScopeAnalysis) {
+        hole_bindings(sa, &mut self.needs_hole);
+        entry_contexts(sa, &mut self.needs_entry_ctx);
+        self.done.clear();
+        self.done.resize(sa.functions().len(), false);
+    }
+
+    pub(crate) fn release_pool(&mut self) {
+        release_pool(&mut self.needs_hole);
+        release_host(&mut self.needs_entry_ctx);
+        release_host(&mut self.done);
+    }
+
+    #[cfg(test)]
+    fn with_room(bytes: usize) -> Self {
+        Self {
+            needs_hole: Vec::with_capacity_in(bytes, ep9_mem::HugeParseBlocks),
+            ..Self::default()
+        }
+    }
+
+    /// The bytes that the buffers have room for.
+    fn capacity(&self) -> usize {
+        self.needs_hole.capacity() + self.needs_entry_ctx.capacity() + self.done.capacity()
+    }
 }
 
 /// Bindings that need a hole store at scope entry (G8).
-fn hole_bindings(sa: &ScopeAnalysis) -> Vec<bool> {
-    let mut needs = vec![false; sa.bindings().len()];
+fn hole_bindings(sa: &ScopeAnalysis, needs: &mut PVec<bool>) {
+    let n = sa.bindings().len();
+    if needs.capacity() < n {
+        *needs = pvec_filled(false, n);
+    } else {
+        needs.clear();
+        needs.resize(n, false);
+    }
     for r in sa.references() {
         match r.resolution {
             Resolution::Binding {
@@ -870,13 +1041,14 @@ fn hole_bindings(sa: &ScopeAnalysis) -> Vec<bool> {
             needs[i] = false;
         }
     }
-    needs
 }
 
 /// Functions that must save their entry context: a reference reaches more than 0 contexts out
 /// of the function while the function has pushed none (G2).
-fn entry_contexts(sa: &ScopeAnalysis, depth: &[u32]) -> Vec<bool> {
-    let mut needs = vec![false; sa.functions().len()];
+fn entry_contexts(sa: &ScopeAnalysis, needs: &mut Vec<bool>) {
+    let depth = sa.depths();
+    needs.clear();
+    needs.resize(sa.functions().len(), false);
     for r in sa.references() {
         let Resolution::Binding { binding, hops, .. } = r.resolution else {
             continue;
@@ -895,7 +1067,6 @@ fn entry_contexts(sa: &ScopeAnalysis, depth: &[u32]) -> Vec<bool> {
             needs[r.function.index()] = true;
         }
     }
-    needs
 }
 
 /// The runtime scope kind of an analysis scope.
@@ -969,6 +1140,10 @@ fn add_scopes(
         sa.scopes().len() - from + usize::from(shifted),
         sa.functions().len(),
     );
+    let strings = (sa.name_count() + sa.name_count() / 2).max(sa.functions().len() * 2);
+    if strings > 256 {
+        unit.reserve_strings(strings);
+    }
     for s in &sa.scopes()[from..] {
         let mut flags = ScopeFlags::default();
         if s.strict {
@@ -1034,6 +1209,9 @@ pub(crate) mod regopt;
 // A1 EVAL-LAZY: the lazy unit of eval code (function 0 and stubs). Declared here for
 // the reason above.
 pub(crate) mod lazy_unit;
+
+// TypeScript (H03): the lowering before the scope pass. Declared here for the reason above.
+pub(crate) mod ts;
 pub(crate) use lazy_unit::{Lazy, LazyEval, LazyMode};
 
 /// A fresh function builder with the named locals reserved, through the register optimizer
@@ -1178,10 +1356,14 @@ impl<'a> FnGen<'a, '_> {
     /// of function 0 ([`FnGen::eval_annex_b`]) until the block function declaration runs.
     fn declare_eval_bindings(&mut self, root: ScopeId) -> Gen {
         let root_info = self.sa.scope(root);
+        let arena = self.cx.arena;
         // functionsToInitialize: walk the declarations backwards, keep the first of each name,
         // and put it in front.
-        let mut functions: Vec<(BindingId, crate::scope::FunctionId)> = Vec::new();
-        let mut seen: HashSet<BindingId> = HashSet::new();
+        let hoisted = root_info.hoisted_functions.len();
+        let mut functions: AVec<'_, (BindingId, crate::scope::FunctionId)> =
+            Vec::with_capacity_in(hoisted, arena);
+        let mut seen: HashSet<BindingId, RandomState, &Arena> =
+            HashSet::with_capacity_and_hasher_in(hoisted, RandomState::new(), arena);
         for &(b, f) in root_info.hoisted_functions.iter().rev() {
             if seen.insert(b) {
                 functions.push((b, f));
@@ -1191,9 +1373,11 @@ impl<'a> FnGen<'a, '_> {
         // Annex B.3.2.3: the var bindings of the block functions, one per name. A var binding
         // that only Annex B made (the scope pass gives it the block function's span) is not a
         // `var` of the eval code: it gets no DeclareEvalVar.
-        let mut annex: Vec<BindingId> = Vec::new();
-        let mut annex_seen: HashSet<BindingId> = HashSet::new();
-        let mut annex_only: HashSet<BindingId> = HashSet::new();
+        let mut annex: AVec<'_, BindingId> = Vec::new_in(arena);
+        let mut annex_seen: HashSet<BindingId, RandomState, &Arena> =
+            HashSet::with_hasher_in(RandomState::new(), arena);
+        let mut annex_only: HashSet<BindingId, RandomState, &Arena> =
+            HashSet::with_hasher_in(RandomState::new(), arena);
         for b in self.sa.bindings() {
             let Some(var) = b.annex_b_var else { continue };
             if self.binding(var).scope != root {
@@ -1206,12 +1390,14 @@ impl<'a> FnGen<'a, '_> {
                 annex_only.insert(var);
             }
         }
-        let vars: Vec<BindingId> = root_info
-            .bindings
-            .iter()
-            .copied()
-            .filter(|&b| self.binding(b).kind == BindingKind::Var && !annex_only.contains(&b))
-            .collect();
+        let mut vars: AVec<'_, BindingId> = Vec::new_in(arena);
+        vars.extend(
+            root_info
+                .bindings
+                .iter()
+                .copied()
+                .filter(|&b| self.binding(b).kind == BindingKind::Var && !annex_only.contains(&b)),
+        );
         if functions.is_empty() && vars.is_empty() && annex.is_empty() {
             return Ok(());
         }

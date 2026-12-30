@@ -1,0 +1,23 @@
+lone custom: X\ud800Y
+lone tag: [Object: null prototype] [T\ud800] {}
+lone sym: Symbol(S\ud800)
+lone mixed: { a: '\uffffd800', b: X\ud800Y }
+lone self: \uffffd800\ud800
+lone stylize: [Symbol(K\ud800)] Symbol(K\ud800):symbol
+lone sorted true: { Symbol(a\ud800): 2, Symbol(b\ud800): 1 }
+lone sorted fn: { Symbol(b\ud800): 1, Symbol(a\ud800): 2 }
+emitter lone: ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received [Object: null prototype] [T\ud800] {}
+defaultOptions set: true 1
+defaultOptions null: ERR_INVALID_ARG_TYPE
+defaultOptions arr: ERR_INVALID_ARG_TYPE
+colors alias set: [31,39] [31,39]
+vm crossStylize throw: null:ok
+vm crossStylize ok: null:<special:ok>
+vm types: true,true,true,true,true,true,true,true,true,true,true
+inherits prim ctor: TypeError
+inherits prim proto ok: true
+inherits null: ERR_INVALID_ARG_TYPE
+inherits null super: ERR_INVALID_ARG_TYPE
+_extend order: c,b,a {"c":3,"b":2,"a":1}
+toUSVString: a\ufffdb\ufffdc\ud83d\ude00
+deepEq: true false

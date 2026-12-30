@@ -45,7 +45,7 @@ use core::mem::{align_of, size_of};
 
 use ep9_regexp::{Backend, ExecResult, Flags, Input, Rx0Scratch, Span, SyntaxErr};
 use ep9_rx1::interpreter::native::{NoSeat, Seat};
-use ep9_rx1::{Made, Outcome, Regex, Subject};
+use ep9_rx1::{Outcome, Regex, Subject};
 
 use crate::regexp::Poll;
 use crate::regexp::ready::Ended;
@@ -175,8 +175,8 @@ const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
 
 /// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
 /// debug build (larger frames). The probe test (`rx1_native_need_covers_the_deepest_patterns`)
-/// measures the deepest parse, node compile, code generation and drop: about 1.46 MB on arm64
-/// (`alt3-captures`, a capturing group of 4 alternatives under `*`, 255 deep). This value plus
+/// measures the deepest parse, node compile and code generation: about 0.99 MB on arm64
+/// (`alt-captures`, a capturing group of 2 alternatives under `*`, 255 deep). This value plus
 /// the 512 KiB that `isolate::margin_for` keeps below `native_limit` on a debug thread of 1 MiB
 /// or more holds it, with 64 KiB to spare. A debug-only limit: a value above about 1.3 MiB
 /// would stop every RegExp compile on the 2 MiB threads of the debug tests, and on a debug
@@ -184,8 +184,8 @@ const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
 #[cfg(debug_assertions)]
 pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 /// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes, in a
-/// release build: more than the deepest of the probe test on Windows x64 MSVC, 800,390 B
-/// (`alt-captures /v`), and ep9-arm64, 643,364 B (`alt-stars`), with room for other targets.
+/// release build: more than the deepest of the probe test on Windows x64 MSVC, 542,966 B
+/// (`alt-stars`), and arm64, 467,828 B (the same one), with room for other targets.
 #[cfg(not(debug_assertions))]
 pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
 
@@ -289,62 +289,67 @@ fn exec_native(
     result_of(program.exec_registers_with(subject, start, regs, memory, Some(&seat), poll))
 }
 
-/// What an exec of made code runs on.
-pub(crate) struct Ready<'a> {
-    made: Made<'a>,
+/// The code of a program for a subject. (Not a part of [`Ready`]: many execs end with
+/// [`Made::rejects`], and need no memory of the isolate.)
+pub(crate) struct Made<'a> {
+    made: ep9_rx1::Made<'a>,
     program: &'a Rx1Program,
     subject: Subject<'a>,
-    memory: &'a mut ep9_rx1::Scratch,
-    #[cfg(feature = "rx2")]
-    native: Option<&'a ep9_rx2::Isolate>,
 }
 
-impl<'a> Ready<'a> {
-    /// `None` if code must be made first (that recurses, so it needs the test of the native stack),
-    /// or if this is the first exec of the isolate.
+impl<'a> Made<'a> {
+    /// `None` if code must be made first (that recurses, so it needs the test of the native stack).
     #[inline(always)]
-    pub(crate) fn new(
-        program: &'a Rx1Program,
-        input: Input<'a>,
-        scratch: &'a mut Rx1Scratch,
-    ) -> Option<Ready<'a>> {
+    pub(crate) fn of(program: &'a Rx1Program, input: Input<'a>) -> Option<Made<'a>> {
         let subject = match input {
             Input::Latin1(units) => Subject::Latin1(units),
             Input::Utf16(units) => Subject::Utf16(units),
         };
-        Some(Ready {
+        Some(Made {
             made: program.made(subject)?,
             program,
             subject,
+        })
+    }
+
+    /// Whether the first units say that the exec from `start`, which is in the subject or its end,
+    /// finds no match. False says nothing.
+    #[inline(always)]
+    pub(crate) fn rejects(&self, start: usize) -> bool {
+        self.made.rejects(self.subject, start)
+    }
+
+    /// `None` if this is the first exec of the isolate.
+    #[inline(always)]
+    pub(crate) fn with(self, scratch: &'a mut Rx1Scratch) -> Option<Ready<'a>> {
+        Some(Ready {
+            code: self,
             memory: scratch.memory.as_deref_mut()?,
             #[cfg(feature = "rx2")]
             native: scratch.native.as_deref(),
         })
     }
+}
 
-    /// [`Backend::exec_regs`] from a `start` in the subject.
+/// What an exec of made code runs on.
+pub(crate) struct Ready<'a> {
+    code: Made<'a>,
+    memory: &'a mut ep9_rx1::Scratch,
+    #[cfg(feature = "rx2")]
+    native: Option<&'a ep9_rx2::Isolate>,
+}
+
+impl Ready<'_> {
+    /// [`Backend::exec_regs`] from a `start` in the subject that [`Made::rejects`] did not reject.
     #[inline(always)]
     pub(crate) fn exec(self, start: usize, regs: &mut Vec<i32>, poll: Poll<'_>) -> Ended {
-        // Many execs end here (a tokenizer tries each of its patterns at each place).
-        if self.made.rejects(self.subject, start) {
-            return Ended::NoMatch;
-        }
         #[cfg(feature = "rx2")]
-        if self.native.is_some() {
-            return self.exec_native(start, regs, poll);
+        if let Some(isolate) = self.native {
+            let native = &self.code.program.native;
+            let seat = ep9_rx2::Exec { isolate, native };
+            return self.run(start, regs, Some(&seat), poll);
         }
         self.run(start, regs, None::<&NoSeat>, poll)
-    }
-
-    #[cfg(feature = "rx2")]
-    #[inline(never)]
-    fn exec_native(self, start: usize, regs: &mut Vec<i32>, poll: Poll<'_>) -> Ended {
-        let Some(isolate) = self.native else {
-            return Ended::Other;
-        };
-        let native = &self.program.native;
-        let seat = ep9_rx2::Exec { isolate, native };
-        self.run(start, regs, Some(&seat), poll)
     }
 
     #[inline(always)]
@@ -355,12 +360,10 @@ impl<'a> Ready<'a> {
         seat: Option<&S>,
         poll: Poll<'_>,
     ) -> Ended {
-        let start = start_of(self.program, self.subject, start);
+        let (made, program, subject) = (self.code.made, self.code.program, self.code.subject);
+        let start = start_of(program, subject, start);
         let poll = &mut || poll.now();
-        Ended::of(
-            self.made
-                .exec(self.subject, start, regs, self.memory, seat, poll),
-        )
+        Ended::of(made.exec(subject, start, regs, self.memory, seat, poll))
     }
 
     /// The matches from `start` on, one after the other (`ep9_rx1::Made::exec_each`).
@@ -372,10 +375,7 @@ impl<'a> Ready<'a> {
         poll: Poll<'_>,
         mut each: impl FnMut(&mut Vec<i32>) -> Option<usize>,
     ) -> Ended {
-        let (made, program, subject) = (self.made, self.program, self.subject);
-        if made.rejects(subject, start) {
-            return Ended::NoMatch;
-        }
+        let (made, program, subject) = (self.code.made, self.code.program, self.code.subject);
         #[cfg(feature = "rx2")]
         let seat = self.native.map(|isolate| ep9_rx2::Exec {
             isolate,

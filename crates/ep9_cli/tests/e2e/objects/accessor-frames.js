@@ -118,3 +118,18 @@ class I extends H { stamp = 1; get g() { return 1; } }
 last(() => { delete kept.stamp; return new I() === kept && kept.stamp; });
 class V { [Symbol.toPrimitive] = () => this.k; k = 5; static s = new V().k; }
 last(() => new V() + V.s);
+
+// The arguments that an accessor sees: none for a getter, the value for a setter. With a parameter that is
+// joined to `arguments` (sloppy code), with one that is not, and with a rest list; on an object in
+// dictionary mode too.
+const args = () => Object.defineProperty({
+  z: 0,
+  get p() { return arguments.length; }, set p(v) { const n = arguments.length; v = 'new'; this.a = [n, arguments[0]]; },
+  get q() { 'use strict'; return arguments.length; }, set q(v) { 'use strict'; const n = arguments.length; v = 'new'; this.b = [n, arguments[0]]; },
+}, 'r', { get: function (...l) { return l.length; }, set: function (...l) { this.c = l; } });
+{
+  const usual = args(), table = args(); delete table.z;
+  for (let i = 0; i < 40; i++) table['t' + i] = i;
+  for (let i = 0; i < 40; i++) delete table['t' + i];
+  for (const o of [usual, table]) last((i) => { o.p = i; o.q = i; o.r = i; return [o.p, o.q, o.r, o.a, o.b, o.c]; });
+}

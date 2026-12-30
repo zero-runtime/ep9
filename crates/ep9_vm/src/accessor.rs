@@ -217,7 +217,18 @@ pub(crate) fn direct_read(rt: &Runtime, g: u64, o: u64) -> Option<u64> {
     if fi.vector.get() == UNDEFINED {
         return None;
     }
-    debug_assert!(fi.is_bytecode());
+    direct_read_of(rt, fi, f, o)
+}
+
+/// [`direct_read`] of the FUNCTION cell `f`, whose info `fi` has a vector.
+#[inline(always)]
+pub(crate) fn direct_read_of(
+    rt: &Runtime,
+    fi: &crate::unit::FunctionInfo,
+    f: CellPtr,
+    o: u64,
+) -> Option<u64> {
+    debug_assert!(fi.is_bytecode() && fi.vector.get() != UNDEFINED);
     let code = fi.code;
     // SAFETY: `code` is verified bytecode. Each byte that is read lies in an instruction whose
     // start is known, or it is the opcode byte after an instruction that does not end the
@@ -236,19 +247,43 @@ pub(crate) fn direct_read(rt: &Runtime, g: u64, o: u64) -> Option<u64> {
         CONTEXT
             if at(2) == KEYED && at(3) == THIS && at(5) == RETURN && !fi.is_class_constructor() =>
         {
-            // With type feedback the keyed load records its site (`profile::record_keyed_cold`),
-            // so the getter runs until the bits are there.
-            if crate::exec::records(rt) && !ic::private::recorded(fi, u32::from(at(4)), o) {
+            // A step or a breakpoint in the getter needs its frame (`debug/`).
+            if fi.slot.is_debug_copy() {
                 return None;
             }
-            let c = rd(f, object::fun::CONTEXT);
-            ic::private::load_this(rt, o, object::context_get(c, u32::from(at(1)))?)
+            // While the getter records, its keyed load does (`profile::record_keyed_cold`), so it runs
+            // until the bits are there.
+            if crate::profile::records_now(fi) && !ic::private::recorded(fi, u32::from(at(4)), o) {
+                return None;
+            }
+            let c = known_cell(rd(f, object::fun::CONTEXT));
+            ic::private::load_this(rt, o, object::context_slot(c, u32::from(at(1)))?)
         }
         _ => None,
     };
     #[cfg(test)]
     DIRECT_READS.with(|n| n.set(n.get() + u32::from(v.is_some())));
     v
+}
+
+/// False if [`direct_read`] has no answer for a getter `fi`: its code is neither of the 2 bodies. Two or
+/// three bytes are read, so a caller that pushes the frame of the getter itself asks this first
+/// (`interp::access_short`, and entry 28, `native::rt_access_frame`).
+///
+/// # Safety
+/// `fi` has bytecode.
+#[inline(always)]
+pub(crate) unsafe fn may_read_field(fi: &crate::unit::FunctionInfo) -> bool {
+    // SAFETY: caller contract; the bytes are those of `direct_read`: an opcode, and the one after 1 or 2
+    // instructions that do not end the function.
+    let at = |i: usize| unsafe { *fi.code.add(i) };
+    match at(0) {
+        op if op == Opcode::GetNamedProperty as u8 => at(4) == Opcode::Return as u8,
+        op if op == Opcode::LdaCurrentContextSlot as u8 => {
+            at(2) == Opcode::GetKeyedProperty as u8 && at(5) == Opcode::Return as u8
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

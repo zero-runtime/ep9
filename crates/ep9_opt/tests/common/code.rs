@@ -403,7 +403,11 @@ fn calls_of(
             facts.push((slot, fact));
             if rng.chance(90) {
                 let is = if math != rng.chance(3) {
-                    Callee::Math(rng.pick(&MathFn::ALL).1)
+                    if rng.chance(8) {
+                        Callee::ParseInt
+                    } else {
+                        Callee::Math(rng.pick(&MathFn::ALL).1)
+                    }
                 } else {
                     Callee::Body(if rng.chance(3) { 7 } else { i })
                 };

@@ -38,6 +38,7 @@ import { fileURLToPath } from "node:url";
 
 import { hostInfo as host } from "../lib/host.mjs";
 import { geomean, median, medianRanks, quantile, verdict as sharedVerdict } from "../lib/stats.mjs";
+import { t0Args } from "../lib/t0.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const KERNELS = ["t0-loop.js", "t0-branchy.js", "t0-call.js", "t0-prop.js", "ci-v0.js"];
@@ -108,7 +109,7 @@ export function verdict(ratios) {
 function runOnce(run, kernel, expect) {
   const file = path.join(DIR, kernel);
   const t0 = process.hrtime.bigint();
-  const r = spawnSync(run.bin, ["--dispatch", run.dispatch, file], { encoding: "utf8" });
+  const r = spawnSync(run.bin, [...t0Args(run.bin), "--dispatch", run.dispatch, file], { encoding: "utf8" });
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   if (r.error) throw r.error;
   const out = (r.stdout || "").trim();
@@ -171,6 +172,7 @@ function cachegrind(o) {
           "--cache-sim=no",
           `--cachegrind-out-file=${os.devNull}`,
           bin,
+          ...t0Args(bin),
           "--dispatch",
           dispatch,
           path.join(DIR, k),

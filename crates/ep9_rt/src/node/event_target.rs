@@ -1,6 +1,6 @@
 //! EventTarget, Event, CustomEvent, NodeEventTarget and MessageEvent (map M4 W6 piece P2 EVT;
 //! also the EventTarget piece of map M4 W7, owner call O3): the lazy globals and the 3 internal
-//! records that hold them, as embedded JS on a few host functions.
+//! records that hold them.
 //!
 //! ```text
 //!  first read or write of globalThis.EventTarget | Event | CustomEvent | MessageEvent
@@ -9,23 +9,27 @@
 //!           the global object keeps a fast shape (lazy_global.rs `settle`)
 //!    set ─► the receiver is the global: the same data property, with the value; another
 //!           receiver: node's [[Set]] of a writable data property on it (set_lazy)
-//!  K.mods["ep9:errors"]         lib/errors.js (node's NodeError codes and validators)
-//!  K.mods["ep9:event_target"]   lib/event_target.js (a port of node's
-//!                               lib/internal/event_target.js) on node:events and ep9:errors
-//!  K.mods["ep9:message_event"]  lib/message_event.js (a port of undici's MessageEvent, node's
-//!                               global) on the Event class of ep9:event_target
-//!  node:events                  lib/events.js gets `n` = { eventTarget, errors, process,
-//!                               queueMicrotask }
-//!                               (events.once/on/getEventListeners/... with an EventTarget)
+//!  K.mods["ep9:errors"]         errors/ (node's NodeError codes and validators)
+//!  K.mods["ep9:event_target"]   the host classes of event_target/ (node's
+//!                               lib/internal/event_target.js in Rust) on node:events
+//!    data.rs                    the record of the JS values that the functions need ([`Ev`])
+//!    event.rs                   Event, CustomEvent
+//!    listener.rs                the list of listeners of a type
+//!    target.rs                  EventTarget, NodeEventTarget, the `on..` attributes
+//!    js.rs                      steps of JS that they share
+//!    fail.rs                    the errors, with the codes of errors/
+//!  K.mods["ep9:message_event"]  message_event.rs (a port of undici's MessageEvent, node's
+//!                               global, in Rust) on the Event class of ep9:event_target
+//!  node:events                  events/ (Rust) takes the record of ep9:event_target for an EventTarget
+//!                               (events.once/on/getEventListeners/...)
 //! ```
 //!
 //! The ids `ep9:*` are not module ids: `require` and `import` cannot load them (the built-in
-//! table of `module/builtin.rs` does not have them). The records also hold the hooks of the
-//! later pieces: MessagePort (piece P3 PORT) uses `NodeEventTarget`, `defineEventHandler`,
-//! `kCreateEvent`, `kNewListener`, `kRemoveListener` and `createFastMessageEvent`,
-//! `setMessagePort`; AbortSignal (map M4 W7) uses `kTrustEvent`, `kWeakHandler` and
-//! `kResistStopPropagation`. A listener that throws is an uncaught exception on the next tick
-//! (node's `emitUncaughtException`): the process 'uncaughtException' rule of `turn.rs`.
+//! table of `module/builtin.rs` does not have them). CustomEvent and NodeEventTarget are made at the first
+//! read of their members: most programs with an EventTarget need neither. AbortSignal (`abort.rs`),
+//! MessageEvent (`message_event.rs`) and MessagePort (`worker_threads/io.rs`) use the record `Data` of
+//! `data.rs`; `events/` uses the members of the records. A listener that throws is an uncaught exception on
+//! the next tick (node's `emitUncaughtException`): the process 'uncaughtException' rule of `turn.rs`.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -34,75 +38,279 @@
     clippy::unreachable
 )]
 
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
+pub(crate) mod data;
+pub(crate) mod event;
+pub(crate) mod fail;
+pub(crate) mod js;
+mod listener;
+pub(crate) mod target;
 
-use super::{get, inspect, k_of, object_of, run_lib, settle, shared};
+use ep9_vm::{
+    Args, Cx, HostFn, HostKey, HostTable, IntrinsicId, JsObject, JsResult, Local,
+    PropertyDescriptor, WellKnownSymbol,
+};
 
-/// The `K.mods` key of the error codes and validators (`lib/errors.js`).
+use super::{get, k_of, settle, shared};
+use data::{Data, Item};
+
+/// The `K.mods` key of the error codes and validators (`errors/`).
 pub(crate) const ERRORS: &str = "ep9:errors";
-/// The `K.mods` key of the record of `lib/event_target.js`.
+/// The `K.mods` key of the record of the event classes ([`make_classes`]).
 pub(crate) const EVENT_TARGET: &str = "ep9:event_target";
-/// The `K.mods` key of the record of `lib/message_event.js`.
+/// The `K.mods` key of the record of `message_event.rs`.
 pub(crate) const MESSAGE_EVENT: &str = "ep9:message_event";
-
-/// The most depth that `n.inspect` passes on (node's `Infinity` is a deep inspect).
-const MAX_INSPECT_DEPTH: f64 = 1000.0;
 
 /// Makes the internal record `name` (one of the 3 keys above).
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
     match name {
-        ERRORS => {
-            let table: [(&str, u32, HostFn); 1] = [("inspect", 2, host_inspect)];
-            let n = object_of(cx, &table, k.into())?;
-            let f = run_lib(cx, "node:internal/errors", include_str!("lib/errors.js"))?;
-            cx.call(f, Local::undefined(), &[n.into()])
-        }
-        EVENT_TARGET => {
-            let events = get(cx, k, "node:events")?;
-            let errors = get(cx, k, ERRORS)?;
-            let table: [(&str, u32, HostFn); 3] = [
-                ("now", 0, host_now),
-                ("inspect", 2, host_inspect),
-                ("process", 0, host_process),
-            ];
-            let n = object_of(cx, &table, k.into())?;
-            let f = run_lib(
-                cx,
-                "node:internal/event_target",
-                include_str!("lib/event_target.js"),
-            )?;
-            cx.call(f, Local::undefined(), &[events, errors, n.into()])
-        }
-        MESSAGE_EVENT => {
-            let record = get(cx, k, EVENT_TARGET)?;
-            let event = member(cx, record, "Event")?;
-            let table: [(&str, u32, HostFn); 1] = [("inspect", 2, host_inspect)];
-            let n = object_of(cx, &table, k.into())?;
-            let f = run_lib(
-                cx,
-                "node:internal/deps/undici/undici",
-                include_str!("lib/message_event.js"),
-            )?;
-            cx.call(f, Local::undefined(), &[event, n.into()])
-        }
+        ERRORS => Ok(super::errors::make(cx)?.into()),
+        EVENT_TARGET => make_classes(cx, k),
+        MESSAGE_EVENT => super::message_event::make(cx, k),
         _ => Err(cx.throw_type_error(&format!("ep9_rt: no internal record {name}"))),
     }
 }
 
-/// The `n` of `lib/events.js`: `eventTarget()` and `errors()` (the records, made at the first
-/// call), `process()` (the warning of a listener leak) and `queueMicrotask(f)` (a VM job, as
-/// node's internal queueMicrotask).
-pub(crate) fn events_host<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-) -> JsResult<Local<'s, JsObject>> {
-    let table: [(&str, u32, HostFn); 4] = [
-        ("eventTarget", 0, host_event_target),
-        ("errors", 0, host_errors),
-        ("process", 0, host_process),
-        ("queueMicrotask", 1, host_queue_microtask),
+/// The file that a stack trace names.
+const FILE: &str = "node:internal/event_target";
+/// `Symbol.for('nodejs.util.inspect.custom')`.
+pub(crate) const INSPECT: HostKey = HostKey::For("nodejs.util.inspect.custom");
+
+/// The items of the record of the event classes ([`Data`]).
+#[derive(Clone, Copy)]
+pub(crate) enum Ev {
+    // private names of an event
+    Bits,
+    Time,
+    // symbols of an event
+    Type,
+    Target,
+    Dispatched,
+    Passive,
+    Detail,
+    Stop,
+    TrustEvent,
+    // symbols of a target
+    Events,
+    Max,
+    MaxWarned,
+    Handlers,
+    IsEventTarget,
+    IsNodeEventTarget,
+    WeakHandler,
+    ResistStopPropagation,
+    NodeStyle,
+    HybridDispatch,
+    RemoveWeak,
+    CreateEvent,
+    NewListener,
+    RemoveListener,
+    // the classes, their prototypes and model objects
+    Event,
+    EventProto,
+    LikeEvent,
+    Custom,
+    CustomProto,
+    LikeCustom,
+    EventTarget,
+    TargetProto,
+    LikeTarget,
+    NodeEventTarget,
+    LikeRoot,
+    ListenerProto,
+    LikeListener,
+    LikeWeak,
+    // names that a program can replace, and what they were
+    KeyType,
+    GetType,
+    KeyPrevented,
+    GetPrevented,
+    KeyConstructor,
+    KeyHandler,
+    HasInstance,
+    /// `[kNewListener]` and `[kRemoveListener]` of EventTarget.prototype and of AbortSignal.prototype.
+    HookNew,
+    HookRemove,
+    SignalNew,
+    SignalRemove,
+    // node:events
+    EventEmitter,
+    GetDefaultMax,
+    // the state of the weak listeners
+    WeakRegistry,
+    WeakMap,
+    // lib/internal/abort_controller.js (`abort.rs`): undefined until its first use
+    ControllerSignal,
+    Brand,
+    Aborted,
+    Reason,
+    Composite,
+    Timeout,
+    Following,
+    ResultRef,
+    Sources,
+    Dependants,
+    Signal,
+    SignalProto,
+    LikeSignal,
+    /// A signal that another one follows (`abort.rs`, `followed_model`).
+    LikeFollowed,
+    KeyAbort,
+    ControllerProto,
+    LikeController,
+    Branded,
+    Persistent,
+    ClearTimeouts,
+    DependantGone,
+    SourceGone,
+    /// How many items a record has.
+    Len,
+}
+
+impl Item for Ev {
+    #[inline(always)]
+    fn at(self) -> u64 {
+        self as u64
+    }
+}
+
+/// The item `i` as the key of a member of a table.
+pub(crate) const fn item(i: Ev) -> HostKey {
+    HostKey::Item(i as u32)
+}
+
+/// Makes the record of the event classes: node's `module.exports` of lib/internal/event_target.js. It has no
+/// prototype.
+fn make_classes<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let emitter = get(cx, k, "node:events")?;
+    let d = Data::make::<{ Ev::Len as usize }>(cx);
+    for (at, name) in [(Ev::Bits, "#bits"), (Ev::Time, "#timestamp")] {
+        let name = cx.new_private_name(name);
+        d.put(cx, at, name.value())?;
+    }
+    for (at, text) in [
+        (Ev::Type, "type"),
+        (Ev::Target, "kTarget"),
+        (Ev::Dispatched, "kIsBeingDispatched"),
+        (Ev::Passive, "kInPassiveListener"),
+        (Ev::Detail, "detail"),
+        (Ev::Stop, "kStop"),
+        (Ev::TrustEvent, "kTrustEvent"),
+        (Ev::Events, "kEvents"),
+        (Ev::Handlers, "kHandlers"),
+        (Ev::IsNodeEventTarget, "kIsNodeEventTarget"),
+        (Ev::WeakHandler, "kWeak"),
+        (Ev::ResistStopPropagation, "kResistStopPropagation"),
+        (Ev::NodeStyle, "kIsNodeStyleListener"),
+        (Ev::RemoveWeak, "kRemoveWeakListenerHelper"),
+        (Ev::CreateEvent, "kCreateEvent"),
+        (Ev::NewListener, "kNewListener"),
+        (Ev::RemoveListener, "kRemoveListener"),
+    ] {
+        let text = cx.key(text).value();
+        let symbol = cx.new_symbol(text)?;
+        d.put(cx, at, symbol)?;
+    }
+    for (at, text) in [
+        (Ev::IsEventTarget, "nodejs.event_target"),
+        (Ev::HybridDispatch, "nodejs.internal.kHybridDispatch"),
+    ] {
+        let text = cx.new_string(text)?;
+        let symbol = cx.symbol_for(text)?;
+        d.put(cx, at, symbol)?;
+    }
+    for (at, name) in [
+        (Ev::Max, "kMaxEventTargetListeners"),
+        (Ev::MaxWarned, "kMaxEventTargetListenersWarned"),
+    ] {
+        let symbol = cx.get_v(emitter, name)?;
+        d.put(cx, at, symbol)?;
+    }
+    d.put(cx, Ev::EventEmitter, emitter)?;
+    if let Some(emitter) = emitter.as_object() {
+        let own = cx.get_own_property(emitter, "defaultMaxListeners")?;
+        let get = own.and_then(|own| own.get).unwrap_or(Local::undefined());
+        d.put(cx, Ev::GetDefaultMax, get)?;
+    }
+    for (at, name) in [
+        (Ev::KeyConstructor, "constructor"),
+        (Ev::KeyHandler, "handler"),
+    ] {
+        let key = cx.key(name).value();
+        d.put(cx, at, key)?;
+    }
+    let function = cx.intrinsic(IntrinsicId::FunctionPrototype);
+    let key = cx.well_known_symbol(WellKnownSymbol::HAS_INSTANCE);
+    let has_instance = cx.get(function, key)?;
+    d.put(cx, Ev::HasInstance, has_instance)?;
+    event::make(cx, d)?;
+    listener::make(cx, d)?;
+    target::make(cx, d)?;
+    record_of(cx, d)
+}
+
+/// The members of node's `module.exports`, for the modules that use them (`events/`,
+/// `message_event.rs`, `timers_promises.rs`).
+fn record_of<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Local<'s>> {
+    let record = cx.new_object_with_proto(Local::null());
+    let functions: [(&str, u32, HostFn); 4] = [
+        ("defineEventHandler", 2, target::define_event_handler),
+        ("initEventTarget", 1, target::host_init),
+        ("initNodeEventTarget", 1, target::host_init),
+        ("isEventTarget", 1, target::is_event_target),
     ];
-    object_of(cx, &table, k.into())
+    let mut members = [("", Local::undefined()); 13];
+    let items = [
+        ("Event", Ev::Event),
+        ("EventTarget", Ev::EventTarget),
+        ("kCreateEvent", Ev::CreateEvent),
+        ("kNewListener", Ev::NewListener),
+        ("kTrustEvent", Ev::TrustEvent),
+        ("kRemoveListener", Ev::RemoveListener),
+        ("kEvents", Ev::Events),
+        ("kWeakHandler", Ev::WeakHandler),
+        ("kResistStopPropagation", Ev::ResistStopPropagation),
+    ];
+    let mut slots = members.iter_mut();
+    for ((name, at), slot) in items.into_iter().zip(slots.by_ref()) {
+        *slot = (name, d.item(cx, at));
+    }
+    for ((name, length, f), slot) in functions.into_iter().zip(slots) {
+        let f = cx.new_builtin_closure(f, name, length, d.value());
+        *slot = (name, f.into());
+    }
+    for (name, v) in members {
+        cx.create_data_property_or_throw(record, name, v)?;
+    }
+    cx.define_host_members(record, later_table, d.value())?;
+    Ok(record.into())
+}
+
+/// The 2 classes that are made at the first read of the member.
+fn later_table(t: &mut HostTable) {
+    t.getter("CustomEvent", |cx, _, args, _| {
+        let d = Data::of(cx, &args)?;
+        Ok(event::custom_class(cx, d)?.into())
+    })
+    .enumerable();
+    t.getter("NodeEventTarget", |cx, _, args, _| {
+        let d = Data::of(cx, &args)?;
+        target::node_class(cx, d)
+    })
+    .enumerable();
+}
+
+/// The record of the items of the realm of `k`, from the class that the record of [`make_classes`] has.
+pub(crate) fn data_of<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Data<'s>> {
+    let record = get(cx, k, EVENT_TARGET)?;
+    let class = member(cx, record, "EventTarget")?;
+    let data = class
+        .as_function()
+        .filter(|class| cx.runs_host(*class, target::new_target_class))
+        .and_then(|class| Data::from(cx.closure_data(class)));
+    match data {
+        Some(d) => Ok(d),
+        None => Err(cx.throw_type_error("ep9_rt: the record of the event classes is broken")),
+    }
 }
 
 /// `record[name]`; a record that is not an object (user code can write `K.mods`) is a
@@ -114,27 +322,43 @@ fn member<'s>(cx: &mut Cx<'s>, record: Local<'s>, name: &str) -> JsResult<Local<
     }
 }
 
-/// The lazy globals: `(global name, getter)`. Each getter reads its class from its record.
-const GLOBALS: [(&str, HostFn); 4] = [
-    ("EventTarget", global_event_target),
-    ("Event", global_event),
-    ("CustomEvent", global_custom_event),
-    ("MessageEvent", global_message_event),
+/// A lazy global: its name, the names of its getter and its setter (constant texts: the start of
+/// each program makes them), and the getter.
+pub(super) type LazyGlobal = ([&'static str; 3], HostFn);
+
+/// The 3 names of the lazy global `$name`.
+macro_rules! lazy_names {
+    ($name:literal) => {
+        [$name, concat!("get ", $name), concat!("set ", $name)]
+    };
+}
+pub(crate) use lazy_names;
+
+/// The lazy globals of this file. Each getter reads its class from its record.
+const GLOBALS: [LazyGlobal; 4] = [
+    (lazy_names!("EventTarget"), global_event_target),
+    (lazy_names!("Event"), global_event),
+    (lazy_names!("CustomEvent"), global_custom_event),
+    (lazy_names!("MessageEvent"), global_message_event),
 ];
 
-/// Defines the 4 lazy globals: an accessor (not enumerable, configurable) until the first read
-/// or the first write with the global as the receiver; then node's data property (writable, not
-/// enumerable, configurable), and the global object keeps a fast shape ([`settle`]). A write
-/// with another receiver lands on it ([`set_lazy`]).
+/// Defines the 4 lazy globals, the 2 of `abort.rs` and the 3 of `worker_threads.rs`: an accessor
+/// (not enumerable, configurable) until the first read or the first write with the global as the
+/// receiver; then node's data property (writable, not enumerable, configurable), and the global object keeps a fast shape
+/// ([`settle`]). A write with another receiver lands on it ([`set_lazy`]).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    for (name, getter) in GLOBALS {
+    let more = super::abort::GLOBALS
+        .into_iter()
+        .chain(super::worker_threads::GLOBALS);
+    for ([name, get, set], getter) in GLOBALS.into_iter().chain(more) {
         let g = cx.global();
-        let get_fn = cx.new_builtin_closure(getter, &format!("get {name}"), 0, k);
-        let name_str = cx.new_string(name)?;
-        let set_fn = cx.new_builtin_closure(set_lazy, &format!("set {name}"), 1, name_str);
+        let get_fn = cx.new_builtin_closure(getter, get, 0, k);
+        // One lookup of the atom, for the setter and for the define: each start does this.
+        let key = cx.key(name);
+        let set_fn = cx.new_builtin_closure(set_lazy, set, 1, key);
         cx.define_property_or_throw(
             g,
-            name,
+            key,
             PropertyDescriptor {
                 value: None,
                 get: Some(get_fn.into()),
@@ -269,75 +493,6 @@ pub(crate) fn host_now<'s>(
     Ok(Local::number(
         rt.proc.start.elapsed().as_secs_f64() * 1000.0,
     ))
-}
-
-/// `n.inspect(value, depth)`: the small inspect of `console` (node/inspect.rs) at `depth`.
-fn host_inspect<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let d = args.get(1).as_number().unwrap_or(2.0);
-    let depth = if d.is_nan() {
-        0.0
-    } else {
-        d.clamp(0.0, MAX_INSPECT_DEPTH)
-    };
-    let text = inspect::inspect(cx, args.get(0), depth as i32)?;
-    Ok(cx.new_string(&text)?.into())
-}
-
-/// `n.process()`: the runtime's own process object (made at the first call).
-fn host_process<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    get(cx, k, "node:process")
-}
-
-/// `n.eventTarget()`: the record of `lib/event_target.js`.
-fn host_event_target<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    get(cx, k, EVENT_TARGET)
-}
-
-/// `n.errors()`: the record of `lib/errors.js` (also in the `n` of `lib/process.js`).
-pub(super) fn host_errors<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    get(cx, k, ERRORS)
-}
-
-/// `n.queueMicrotask(f)`: a job of the VM queue (as the global `queueMicrotask`, which user
-/// code can replace).
-fn host_queue_microtask<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let f = args.get(0);
-    if !f.is_callable() {
-        return Err(cx.throw_error(
-            ErrorKind::TypeError,
-            "ep9_rt: queueMicrotask needs a function",
-        ));
-    }
-    cx.enqueue_job(f, Local::undefined())?;
-    Ok(Local::undefined())
 }
 
 #[cfg(test)]

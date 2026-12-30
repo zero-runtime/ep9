@@ -150,6 +150,8 @@ struct AgentConfig {
     exec: ExecOptions,
     /// `--lazy-eval`.
     lazy_eval: LazyEval,
+    /// `--lazy-files`.
+    lazy_files: LazyEval,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -443,6 +445,7 @@ pub(crate) fn run(cx: &mut RunCtx<'_>, rel: &str, src: &str, meta: &Meta, mode: 
         feedback_threshold: opts.feedback_threshold,
         exec: opts.exec,
         lazy_eval: opts.lazy_eval,
+        lazy_files: opts.lazy_files,
     };
     let session = Session::begin(config, opts.timeout, Hooks::for_test(rel), can_block);
     let run = cx.run(rel, src, meta, mode);
@@ -524,6 +527,7 @@ fn agent_body(
     hooks: Hooks,
 ) -> Result<(), String> {
     let name = format!("agent {index}");
+    ep9_frontend::set_lazy_files(config.lazy_files);
     let unit = exec::compile(src, SourceOpts::script(Strictness::Sloppy), &name)
         .map_err(|e| format!("the script does not compile: {e}"))?;
     let iso_config = exec::isolate_config(config.gc_stress, config.feedback_threshold);
@@ -1126,6 +1130,7 @@ var out = [first, stored, second, d.getInt32(0, true), errs.join()].join(' | ');
                 feedback_threshold: 0,
                 exec: ExecOptions::default(),
                 lazy_eval: LazyEval::DEFAULT,
+                lazy_files: LazyEval::FILES,
             };
             // The session deadline ends every wait (no hang); it is not a time bound.
             let session = Session::begin(config, Duration::from_secs(120), Hooks::default(), true);
@@ -1188,6 +1193,7 @@ try {
             feedback_threshold: 0,
             exec: ExecOptions::default(),
             lazy_eval: LazyEval::DEFAULT,
+            lazy_files: LazyEval::FILES,
         };
         let session = Session::begin(config, Duration::from_millis(300), Hooks::default(), true);
         let r = iso.with_cx(|cx| {

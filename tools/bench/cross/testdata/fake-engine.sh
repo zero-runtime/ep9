@@ -13,7 +13,17 @@
 #   FAKE_ENGINE_BUILD_n=TEXT  engine n's --version build line is TEXT (default
 #                      "features none; preset jitless"; the both-builds test gives ep9 the jit
 #                      preset line)
+#   FAKE_OLD=n         engine n is an ep9 from before --tier=interpreter: it refuses the flag
 name=$(basename "$0")
+if [ "$1" = "--tier=interpreter" ]; then
+  if [ "$FAKE_OLD" = "$name" ]; then
+    echo "ep9: bad --tier value \"interpreter\" (baseline; this ep9 has no other tier)" >&2
+    exit 2
+  fi
+  shift
+  # The question of lib/t0.mjs; $name can be this file's own name, no part of a variable name.
+  if [ "$1" = "--version" ]; then exit 0; fi
+fi
 if [ "$1" = "--version" ]; then
   echo "fake $name 0.0"
   # The build line of an M5-P0 ep9 (FAKE_NO_BUILD=1: a binary from before, with none).

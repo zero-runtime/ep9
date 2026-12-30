@@ -13,15 +13,22 @@
 //! Cx::new_private_name    a private name (`#x`) for the 3 below
 //! Cx::private_name        the private name of an object that a class of the host's own JS made
 //! Cx::private_get         o.#x, or None: then the caller has the step for a wrong receiver
+//! Cx::own_enumerable_fields  the enumerable own data fields of a plain object, in one step
+//! Cx::has_no_names        true: the own keys of an Array are its indices and `length`, of a TypedArray its indices
+//! Cx::may_have_private    false: the object has no private element, so it is of no class with a brand
 //! Cx::new_private_object  the object that the constructor of a class with the field #x makes
 //! Cx::new_object_like     the same from another object of the class, for less
 //! Cx::new_record, Cx::set_dense_item   an Array as the state of such an object: made, written
 //! Cx::new_builtin_constructor   a class of the host whose constructor is a host function
+//! Cx::new_host_function         a function of the host that `new` takes too, as an ordinary function
 //! Cx::as_key              a Value that is a property key already
 //! Cx::find_key            an interned string among each second element of an Array
 //! Cx::memo_get, Cx::memo_put   a small table in an Array: a key to what the host made of it
 //! Cx::reads_undefined     whether a [[Get]] gives undefined and runs no code
+//! Cx::known_instance      `instanceof`, or None when it could run code
 //! Cx::own_is              whether an own property is still the function that the host gave it
+//! Cx::own_is_as           the same, and whether it is still the same kind: a value or a getter
+//! Cx::prototype_changes   whether what the host saw on a prototype chain is still true
 //! Cx::clear_dead_stack    no old word on the native stack holds what the host is done with
 //! ```
 //!
@@ -32,7 +39,7 @@ use core::cell::RefCell;
 
 use ep9_value::JsResult;
 
-use super::{Cx, HostFn, JsArray, JsFunction, JsKey, JsObject, JsString, Local, dense};
+use super::{Cx, HostFn, JsArray, JsFunction, JsKey, JsObject, JsString, Local, dense, ready};
 use crate::accessor;
 use crate::array_buffer::{self as ab, Fail};
 use crate::elements::{self, Storage};
@@ -51,9 +58,10 @@ fn memo_place(memo: u64, key: u64) -> Option<u64> {
         .then(|| 2 * u64::from(string::hash(key) & (places - 1)))
 }
 
-/// The FunctionInfos of [`Cx::new_builtin_constructor`] (`Runtime::host_classes`): one per behaviour,
-/// name and length, boxed so function cells can point at them; never freed while the isolate lives. The
-/// host has a few constructors, so a list is enough.
+/// The FunctionInfos of [`Cx::new_builtin_constructor`] (`Runtime::host_classes`) or of
+/// [`Cx::new_host_function`] (`Runtime::host_functions`): one per behaviour, name and length, boxed so
+/// function cells can point at them; never freed while the isolate lives. The host has a few of them, so
+/// a list is enough.
 #[derive(Default)]
 #[allow(clippy::vec_box)] // The address of an info must stay when the list grows.
 pub(crate) struct HostClasses(RefCell<Vec<Box<FunctionInfo>>>);
@@ -152,6 +160,76 @@ impl<'s> Cx<'s> {
         Some(n)
     }
 
+    /// [`Cx::own_data_fields`] without the keys that are not enumerable: what `Object.entries(o)` lists,
+    /// with no code run. The room of `out` counts for all keys. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local, PropertyDescriptor};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let o = cx.new_object();
+    ///     for (key, n) in [("a", 1.0), ("b", 2.0), ("c", 3.0)] {
+    ///         let d = PropertyDescriptor::data(Local::number(n), true, key != "b", true);
+    ///         cx.define_property_or_throw(o, key, d)?;
+    ///     }
+    ///     let mut out = [(cx.key("x"), Local::undefined()); 3];
+    ///     assert_eq!(cx.own_enumerable_fields(o, &mut out), Some(2));
+    ///     assert!(out[1].0.is_same_bits(&cx.key("c")) && out[1].1.as_int32() == Some(3));
+    ///     assert_eq!(cx.own_enumerable_fields(o, &mut out[..2]), None);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn own_enumerable_fields(
+        &self,
+        o: impl Into<Local<'s, JsObject>>,
+        out: &mut [(Local<'s, JsKey>, Local<'s>)],
+    ) -> Option<usize> {
+        let o = o.into();
+        let all = self.own_data_fields(o, out)?;
+        // A fast shape, and its keys but the private names are those of `out`, in order.
+        let s = shape::shape_of(o.bits());
+        let (mut from, mut n) = (0, 0);
+        for i in 0..shape::count(s) {
+            if symbol::is_private_key(shape::key_at(s, i)) {
+                continue;
+            }
+            if shape::details_at(s, i).attrs() & attr::ENUMERABLE != 0 {
+                out[n] = out[from];
+                n += 1;
+            }
+            from += 1;
+        }
+        debug_assert_eq!(from, all);
+        Some(n)
+    }
+
+    /// True if the own keys of the Array `a` are its indices and `length`, or those of the TypedArray `a` its
+    /// indices, so a walk over its names has nothing to do. False says nothing, and for any other Value. Not a
+    /// GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (a, o) = (cx.create_array_from_list(&[Local::int32(1)])?, cx.new_object());
+    ///     assert!(cx.has_no_names(a) && !cx.has_no_names(o));
+    ///     cx.create_data_property(a, "name", Local::int32(1))?;
+    ///     assert!(!cx.has_no_names(a));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn has_no_names(&self, a: impl Into<Local<'s>>) -> bool {
+        let a = a.into().bits();
+        if !kinds::is_array(a) && !kinds::is_view(a) {
+            return false;
+        }
+        let s = shape::shape_of(a);
+        !shape::is_dictionary(s)
+            && (0..shape::count(s)).all(|i| symbol::is_private_key(shape::key_at(s, i)))
+    }
+
     /// Copies the elements of the Array `a` from index `from` on to `out`, up to the first index
     /// that is no own element (a hole, the end of the Array), and gives their count: a `[[Get]]` of
     /// each of those indices gives the same and runs no code. 0 for any other Value, and for an
@@ -225,6 +303,14 @@ impl<'s> Cx<'s> {
         Ok(Self::local(string::new_string_latin1(self.rt(), bytes)))
     }
 
+    /// The bytes of memory that the heap has from the system, and the bytes outside of it that its cells
+    /// keep alive (the ArrayBuffers): `process.memoryUsage()`. The heap does not count its live bytes
+    /// between two collections, so there is no third number.
+    pub fn heap_bytes(&mut self) -> (usize, usize) {
+        let heap = &self.rt().heap;
+        (heap.stats().committed_bytes, heap.external_bytes())
+    }
+
     /// Appends `count` bytes of `buffer` (an ArrayBuffer or a SharedArrayBuffer) from byte `from`
     /// on to `out`: GetValueFromBuffer (sec-getvaluefrombuffer) of each byte with order unordered,
     /// in one copy. A TypeError if `buffer` is not a buffer or is detached; a RangeError if the
@@ -269,6 +355,40 @@ impl<'s> Cx<'s> {
         self.bytes_result(r)
     }
 
+    /// Gives `f` the `count` bytes of the ArrayBuffer `buffer` from byte `to` on, to write into: a
+    /// read of the system puts the bytes of a file in their place, with no copy. `f` has no `Cx`, so
+    /// no JS and no collection runs in it. The errors of [`Cx::read_buffer_bytes`], and a TypeError
+    /// for a SharedArrayBuffer (another thread may use its bytes): then `f` does not run. A `count`
+    /// of 0 gives `f` no bytes and looks at no buffer.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let proto = cx.new_object();
+    ///     let b = cx.allocate_array_buffer(proto, 8, None)?;
+    ///     let n = cx.fill_buffer_bytes(b, 2, 3, |bytes| {
+    ///         bytes.copy_from_slice(&[1, 2, 3]);
+    ///         bytes.len()
+    ///     })?;
+    ///     let mut out = Vec::new();
+    ///     cx.read_buffer_bytes(b, 0, 8, &mut out)?;
+    ///     assert_eq!((n, &out[..]), (3, &[0, 0, 1, 2, 3, 0, 0, 0][..]));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn fill_buffer_bytes<R>(
+        &mut self,
+        buffer: impl Into<Local<'s>>,
+        to: u64,
+        count: u64,
+        f: impl FnOnce(&mut [u8]) -> R,
+    ) -> JsResult<R> {
+        let r = ab::fill_bytes(self.rt(), buffer.into().bits(), to, count, f);
+        self.bytes_result(r)
+    }
+
     /// A new private name (sec-newprivatename) with the description `description`: a key that no JS
     /// code can write or list. GC point.
     pub fn new_private_name(&mut self, description: &str) -> Local<'s, JsKey> {
@@ -278,18 +398,47 @@ impl<'s> Cx<'s> {
 
     /// The private name of the one private element of the plain object `o`, or `None` when it has
     /// none, or more than one. The host's JS makes an instance of its class for this, once.
-    /// Not a GC point.
+    /// (A program that finds the instance can make it a key of a Map: the identity hash that it gets
+    /// then is no private element.) Not a GC point.
     pub fn private_name(&self, o: impl Into<Local<'s, JsObject>>) -> Option<Local<'s, JsKey>> {
         let o = o.into().bits();
         let s = shape::shape_of(o);
         if kinds::cell_kind(o) != kinds::OBJECT.get() || shape::is_dictionary(s) {
             return None;
         }
+        let hash = symbol::identity_hash_key(self.rt());
         let mut names = (0..shape::count(s))
             .map(|i| shape::key_at(s, i))
-            .filter(|&k| symbol::is_private_key(k));
+            .filter(|&k| symbol::is_private_key(k) && k != hash);
         let name = names.next()?;
         names.next().is_none().then(|| Self::local(name))
+    }
+
+    /// False if `o` has no private element: then `#x in o` is false for each class, and the caller
+    /// needs no brand check. True if it has one, and for an object with a dictionary of properties.
+    /// (The identity hash of a key of a Map is not one, but it is kept in the same way.) Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local, ObjectClass};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let o = cx.new_object();
+    ///     cx.create_data_property(o, "a", Local::number(1.0))?;
+    ///     let name = cx.new_private_name("#x");
+    ///     let branded = cx.new_private_object(o, name, Local::undefined());
+    ///     // (a key of a Map gets an identity hash)
+    ///     let map = cx.new_collection(Local::null(), ObjectClass::Map);
+    ///     cx.collection_set(map, ObjectClass::Map, o, o)?;
+    ///     assert!(!cx.may_have_private(o) && cx.may_have_private(branded));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn may_have_private(&self, o: impl Into<Local<'s, JsObject>>) -> bool {
+        let s = shape::shape_of(o.into().bits());
+        let hash = symbol::identity_hash_key(self.rt());
+        let private = |k: u64| symbol::is_private_key(k) && k != hash;
+        shape::is_dictionary(s) || (0..shape::count(s)).any(|i| private(shape::key_at(s, i)))
     }
 
     /// `o.#x` for the private name `name` of a field: the value, or `None` when `o` (any value) has
@@ -493,6 +642,51 @@ impl<'s> Cx<'s> {
         Self::local(f)
     }
 
+    /// A new function whose `[[Call]]` and `[[Construct]]` run `behaviour`, with `data` as
+    /// [`Cx::new_builtin_closure`]. As a function expression without a name it has `length` 0, the
+    /// name `""` ([`Cx::set_function_name`] gives another) and an own `prototype`, an object that is
+    /// made at its first use. `behaviour` gets new.target, which is undefined for a call, and makes the
+    /// object itself. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Args, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local};
+    /// fn make<'s>(
+    ///     cx: &mut Cx<'s>,
+    ///     _this: Local<'s>,
+    ///     args: Args<'s>,
+    ///     new_target: Local<'s>,
+    /// ) -> JsResult<Local<'s>> {
+    ///     match new_target.as_object() {
+    ///         Some(t) => {
+    ///             let o = cx.ordinary_create_from_constructor(t, IntrinsicId::ObjectPrototype)?;
+    ///             Ok(o.into())
+    ///         }
+    ///         None => Ok(cx.closure_data(args.callee())),
+    ///     }
+    /// }
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let f = cx.new_host_function(make, Local::int32(7));
+    ///     assert_eq!(cx.call(f, Local::undefined(), &[])?.as_int32(), Some(7));
+    ///     let o = cx.construct(f, &[], f)?;
+    ///     let proto = cx.get(f, "prototype")?;
+    ///     assert!(cx.get_prototype_of(o)?.is_same_bits(&proto));
+    ///     assert!(cx.get(o, "constructor")?.is_same_bits(&f));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn new_host_function(
+        &mut self,
+        behaviour: HostFn,
+        data: impl Into<Local<'s>>,
+    ) -> Local<'s, JsFunction> {
+        let (rt, data) = (self.rt(), data.into().bits());
+        let info = rt.host_functions.info(behaviour, "", 0);
+        // GC point: `data` lives in a Rust local (CSS).
+        Self::local(object::new_function(rt, info, data))
+    }
+
     /// Zeroes the free part of the native stack below the caller, as far as the frames of a call of the
     /// host go (`ep9_platform::stack_clear`). The GC reads that stack conservatively, so a word that an
     /// ended call left in a hole of a later frame keeps its cell alive. A host that is done with a large
@@ -652,6 +846,38 @@ impl<'s> Cx<'s> {
         true
     }
 
+    /// `v instanceof class` (§13.10.2), if it runs no code: `class` is a function whose own `prototype` is an
+    /// object and whose `Symbol.hasInstance` is that of `Function.prototype`, and there is no proxy and no long
+    /// chain above `v`. `None` says nothing: the caller takes the steps. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let proto = cx.new_object();
+    ///     let class = cx.new_builtin_constructor(|_, this, _, _| Ok(this), "C", 0, proto, proto);
+    ///     let (one, other) = (cx.new_object_with_proto(proto), cx.new_object());
+    ///     assert_eq!(cx.known_instance(one, class), Some(true));
+    ///     assert_eq!(cx.known_instance(other, class), Some(false));
+    ///     assert_eq!(cx.known_instance(Local::null(), class), Some(false));
+    ///     assert_eq!(cx.known_instance(one, other), None);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn known_instance(
+        &self,
+        v: impl Into<Local<'s>>,
+        class: impl Into<Local<'s>>,
+    ) -> Option<bool> {
+        let class = class.into().bits();
+        if !kinds::is_function(class) || !call::human_fast_paths(self.rt()) {
+            return None;
+        }
+        crate::instance_ic::known(self.rt(), v.into().bits(), class)
+    }
+
     /// Whether `o` (no proxy) has the own property `key` with the function `f` as its value, or as
     /// its getter. Runs no code. Not a GC point.
     ///
@@ -681,8 +907,130 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// [`Cx::own_is`] for one kind of property: with `getter`, `o` has the accessor `key` with the getter
+    /// `f`; else the data property `key` with the value `f`. A fast path that stands for a read asks this
+    /// one: a read of an accessor calls `f`, and a read of a data property gives it. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{IntrinsicId, Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let p = cx.intrinsic(IntrinsicId::ArrayPrototype);
+    ///     let values = cx.key("values");
+    ///     let f = cx.get(p, values)?;
+    ///     assert!(cx.own_is_as(p, values, f, false) && !cx.own_is_as(p, values, f, true));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn own_is_as(
+        &self,
+        o: impl Into<Local<'s, JsObject>>,
+        key: Local<'s, JsKey>,
+        f: impl Into<Local<'s>>,
+        getter: bool,
+    ) -> bool {
+        let (o, key, f) = (o.into().bits(), key.bits(), f.into().bits());
+        match props::own_get_with(self.rt(), o, key, key::probe(key)) {
+            Some((pair, attrs)) if attrs & attr::ACCESSOR != 0 => {
+                getter && accessor::getter(pair) == f
+            }
+            Some((v, _)) => !getter && v == f,
+            None => false,
+        }
+    }
+
+    /// How often an object that is a prototype was changed so far: a property that it got, lost or that was
+    /// defined again (a new getter too), another prototype, a freeze. A write of a value does not count. Between
+    /// two equal answers no such change happened, so what a host function saw on a prototype chain is still true,
+    /// and one compare is the whole check. `None`, which is equal to no answer: too many changes to count, or the
+    /// human fast paths are off ([`Cx::set_human_fast_paths`]). Runs no code. Not a GC point.
+    ///
+    /// An object is a prototype from the first object below it on. The prototype of a primitive value can have none
+    /// (`String.prototype`): make one ([`Cx::new_object_with_proto`]) before the first answer that is kept.
+    ///
+    /// ```
+    /// # use ep9_vm::{IntrinsicId, Isolate, IsolateConfig, Local, PropertyDescriptor};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (p, o) = (cx.intrinsic(IntrinsicId::ObjectPrototype), cx.new_object());
+    ///     let seen = cx.prototype_changes();
+    ///     cx.set(o, "x", Local::int32(1), true)?;
+    ///     assert!(seen.is_some() && cx.prototype_changes() == seen);
+    ///     cx.set(p, "x", Local::int32(1), true)?;
+    ///     let now = cx.prototype_changes();
+    ///     assert!(now != seen);
+    ///     cx.set(p, "x", Local::int32(2), true)?;
+    ///     assert!(cx.prototype_changes() == now);
+    ///     cx.define_property_or_throw(p, "x", PropertyDescriptor::data(o.into(), false, false, true))?;
+    ///     assert!(cx.prototype_changes() != now);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn prototype_changes(&self) -> Option<u32> {
+        let n = self.rt().shapes.proto_epoch.get();
+        (n != shape::EPOCH_SATURATED && call::human_fast_paths(self.rt())).then_some(n)
+    }
+
+    /// Whether each read of `length`, `byteLength`, `byteOffset` and `buffer` of each of the TypedArrays `all` runs the
+    /// getter of the engine: the steps of a host function that has such reads can take the values of the view itself.
+    /// One of `all` can also be the prototype object of a TypedArray. False with any other value. The answer is kept
+    /// until a prototype changes.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let list = cx.new_array();
+    ///     assert!(!cx.have_plain_view_members([list.into()]));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline(always)]
+    pub fn have_plain_view_members<const N: usize>(&mut self, all: [Local<'s>; N]) -> bool {
+        const { assert!(N > 0) };
+        let (all, rt) = (all.map(|o| o.bits()), self.rt());
+        // Views of one shape are one question.
+        if all.iter().all(|o| kinds::is_view(*o)) {
+            let s = shape::shape_of(all[0]);
+            if all.iter().all(|o| shape::shape_of(*o) == s) && ready::is_plain_view_shape(rt, s) {
+                return true;
+            }
+        } else if N == 1 {
+            return ready::plain_views(rt, all[0]);
+        }
+        ready::are_plain_views(rt, &all)
+    }
+
+    /// IsLooselyEqual (§7.2.15): `a == b`. May run JS (`ToPrimitive` on an object against a primitive)
+    /// and throw. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let one_str = cx.new_string("1")?;
+    ///     assert!(cx.is_loosely_equal(Local::int32(1), one_str)?);
+    ///     assert!(cx.is_loosely_equal(Local::null(), Local::undefined())?);
+    ///     assert!(!cx.is_loosely_equal(Local::number(f64::NAN), Local::number(f64::NAN))?);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn is_loosely_equal(
+        &mut self,
+        a: impl Into<Local<'s>>,
+        b: impl Into<Local<'s>>,
+    ) -> JsResult<bool> {
+        crate::conv::loose_equals(self.cx, a.into().bits(), b.into().bits())
+    }
+
     /// The pending error of a byte copy (ABI rule R4).
-    fn bytes_result(&mut self, r: Result<(), Fail>) -> JsResult<()> {
+    fn bytes_result<T>(&mut self, r: Result<T, Fail>) -> JsResult<T> {
         r.map_err(|f| match f {
             Fail::Type(m) => self.throw_type_error(m),
             Fail::Range(m) => self.throw_range_error(m),
@@ -936,6 +1284,12 @@ mod tests {
                 let other = cx.new_private_object(proto, b, o);
                 assert!(cx.private_get(other, b).is_some_and(|v| v.is_same_bits(&o)));
                 assert!(cx.private_get(other, a).is_none());
+                // (a key of a Map gets an identity hash, which is kept as a private element)
+                let map = cx.new_collection(Local::null(), crate::ObjectClass::Map);
+                cx.collection_set(map, crate::ObjectClass::Map, o, o)
+                    .unwrap();
+                assert!(cx.private_name(o).is_some_and(|n| n.is_same_bits(&a)));
+                assert_eq!(cx.private_get(o, a).and_then(|v| v.as_int32()), Some(i));
                 // A key that JS code adds later, and an object that is frozen.
                 cx.set(o, "x", Local::int32(-1), true).unwrap();
                 cx.prevent_extensions(o).unwrap();
@@ -1222,9 +1576,13 @@ mod tests {
             };
             cx.define_property_or_throw(o, b, get).unwrap();
             assert!(cx.own_is(o, a, f) && cx.own_is(o, b, f));
+            assert!(cx.own_is_as(o, a, f, false) && !cx.own_is_as(o, a, f, true));
+            assert!(cx.own_is_as(o, b, f, true) && !cx.own_is_as(o, b, f, false));
+            assert!(!cx.own_is_as(o, a, g, false) && !cx.own_is_as(o, b, g, true));
+            assert!(!cx.own_is_as(o, x, f, false) && !cx.own_is_as(o, x, f, true));
             assert!(!cx.own_is(o, a, g) && !cx.own_is(o, b, g) && !cx.own_is(o, x, f));
             let child = cx.new_object_with_proto(o);
-            assert!(!cx.own_is(child, a, f));
+            assert!(!cx.own_is(child, a, f) && !cx.own_is_as(child, a, f, false));
             cx.set(o, a, g, true).unwrap();
             assert!(!cx.own_is(o, a, f));
         });
@@ -1261,6 +1619,125 @@ mod tests {
             let length = cx.key("length");
             assert!(!cx.reads_undefined(text, length));
             assert!(cx.reads_undefined(text, sym.into()));
+        });
+    }
+
+    /// The indices of a TypedArray are no names; a property and a dictionary of properties are.
+    #[test]
+    fn has_no_names_of_a_typed_array() {
+        with_cx(|cx, _rt| {
+            let b = cx.allocate_array_buffer(Local::null(), 8, None).unwrap();
+            for element in 0..crate::kinds::VIEW_KINDS {
+                let v = cx.new_typed_array(Local::null(), element, b, 0, None);
+                let v = v.unwrap();
+                assert!(cx.has_no_names(v));
+                cx.set(v, "x", Local::int32(1), true).unwrap();
+                assert!(!cx.has_no_names(v));
+                assert!(cx.delete(v, "x").unwrap());
+                for i in 0..200 {
+                    let key = format!("k{i}");
+                    cx.set(v, key.as_str(), Local::int32(i), true).unwrap();
+                }
+                assert!(cx.delete(v, "k7").unwrap() && !cx.has_no_names(v));
+            }
+            let view = cx.new_data_view(Local::null(), b, 0, None).unwrap();
+            assert!(!cx.has_no_names(view) && !cx.has_no_names(b));
+        });
+    }
+
+    /// `prototype_changes` counts each change that can give a `[[Get]]` or a `[[Set]]` another way, also of a
+    /// prototype in dictionary mode, and nothing that another object or a plain write does.
+    #[test]
+    fn prototype_changes_counts_each_change() {
+        with_cx(|cx, rt| {
+            let (a, x) = (cx.key("a"), cx.key("x"));
+            let base = plain(cx);
+            let o = cx.new_object_with_proto(base);
+            let one = Local::int32(1);
+            let mut last = cx.prototype_changes();
+            let mut step = |cx: &mut Cx<'_>, changes: bool, what: &str| {
+                let now = cx.prototype_changes();
+                assert!(now.is_some(), "{what}");
+                assert_eq!(now != last, changes, "{what}");
+                last = now;
+            };
+            cx.set(o, x, one, true).unwrap();
+            step(cx, false, "a property of another object");
+            cx.set(base, a, one, true).unwrap();
+            step(cx, false, "a value");
+            for round in ["fast", "dictionary"] {
+                cx.set(base, x, one, true).unwrap();
+                step(cx, true, round);
+                let get = |f| PropertyDescriptor {
+                    get: Some(f),
+                    configurable: Some(true),
+                    ..PropertyDescriptor::default()
+                };
+                let nop: HostFn = |_, _, _, _| Ok(Local::undefined());
+                let f = cx.new_builtin_closure(nop, "f", 0, Local::undefined());
+                cx.define_property_or_throw(base, x, get(Local::undefined()))
+                    .unwrap();
+                step(cx, true, "an accessor");
+                cx.define_property_or_throw(base, x, get(f.into())).unwrap();
+                step(cx, true, "another getter");
+                cx.define_property_or_throw(
+                    base,
+                    x,
+                    PropertyDescriptor::data(one, false, false, true),
+                )
+                .unwrap();
+                step(cx, true, "read only");
+                // (the first delete of a key that is not the last one gives the next round its dictionary)
+                assert!(cx.delete(base, x).unwrap());
+                step(cx, true, "a delete");
+                for i in 0..200 {
+                    cx.set(base, format!("k{i}").as_str(), one, true).unwrap();
+                }
+                assert!(cx.delete(base, "k7").unwrap());
+                step(cx, true, "many keys");
+            }
+            let above = cx.new_object();
+            assert!(cx.set_prototype_of(base, above).unwrap());
+            step(cx, true, "another prototype");
+            cx.set(above, x, one, true).unwrap();
+            step(cx, true, "a property of the new one");
+            assert!(cx.prevent_extensions(base).unwrap());
+            step(cx, true, "not extensible");
+            let n = rt.shapes.proto_epoch.replace(shape::EPOCH_SATURATED);
+            assert_eq!(cx.prototype_changes(), None, "the count is full");
+            rt.shapes.proto_epoch.set(n);
+        });
+    }
+
+    /// `is_loosely_equal` matches §7.2.15 across numbers, strings, booleans, nullish, BigInts,
+    /// symbols and ToPrimitive objects.
+    #[test]
+    fn is_loosely_equal_follows_abstract_equality() {
+        with_cx(|cx, _rt| {
+            let one_s = cx.new_string("1").unwrap();
+            let zero_s = cx.new_string("").unwrap();
+            let big1 = cx.bigint_from_i128(1).unwrap();
+            let sym = cx.new_symbol(Local::undefined()).unwrap();
+            assert!(cx.is_loosely_equal(Local::int32(1), one_s).unwrap());
+            assert!(cx.is_loosely_equal(Local::int32(0), zero_s).unwrap());
+            assert!(cx.is_loosely_equal(Local::boolean(true), one_s).unwrap());
+            assert!(
+                cx.is_loosely_equal(Local::null(), Local::undefined())
+                    .unwrap()
+            );
+            assert!(
+                cx.is_loosely_equal(Local::number(-0.0), Local::number(0.0))
+                    .unwrap()
+            );
+            assert!(cx.is_loosely_equal(big1, Local::int32(1)).unwrap());
+            assert!(cx.is_loosely_equal(big1, one_s).unwrap());
+            assert!(!cx.is_loosely_equal(Local::null(), Local::int32(0)).unwrap());
+            assert!(
+                !cx.is_loosely_equal(Local::number(f64::NAN), Local::number(f64::NAN))
+                    .unwrap()
+            );
+            assert!(!cx.is_loosely_equal(sym, one_s).unwrap());
+            assert!(cx.is_loosely_equal(sym, sym).unwrap());
         });
     }
 }

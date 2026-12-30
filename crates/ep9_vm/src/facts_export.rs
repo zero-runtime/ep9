@@ -136,6 +136,7 @@ use ep9_facts::{
     LiteralFacts, LoopFacts, ObjectKind, PropAttrs, PropertyCase, PropertyFacts, ProtoRef,
     RecordFlags, RecordMeta, ShapeDesc, ShapeFlags, SlotFacts, TargetFacts, TypeSet, UnitHash,
 };
+use ep9_mem::KBox;
 
 use crate::Isolate;
 use crate::atoms::Atom;
@@ -189,12 +190,20 @@ const POLY_CASE: usize = 16;
 ///
 /// # Errors
 ///
-/// "no loaded unit has this content hash" if the isolate has no such unit.
+/// "no loaded unit has this content hash" if the isolate has no such unit. An isolate with the feedback
+/// mode `window` gives no facts: it keeps only the records that the tier needs, so an empty slot there does
+/// not mean "int32 or never ran" (F-R9).
 pub fn export_facts(
     isolate: &Isolate,
     unit_hash: &ep9_facts::UnitHash,
 ) -> Result<ep9_facts::FactSnapshot, &'static str> {
     let rt: &Runtime = &isolate.rt;
+    if crate::exec::feedback_mode(rt) == crate::exec::Feedback::WINDOW {
+        return Err(
+            "this run kept only the type records of a sampled tier (the feedback mode window), \
+             so it has no profile: run with the feedback mode full",
+        );
+    }
     let mut ex = Exporter::new(rt);
     let units = rt.units.borrow();
     let mut target = None;
@@ -409,7 +418,7 @@ impl<'a> Exporter<'a> {
     /// `None` if no T0 site writes it (the module docs).
     fn slot(
         &mut self,
-        units: &[Box<LoadedUnit>],
+        units: &[KBox<LoadedUnit>],
         v: u64,
         i: u32,
         k: FeedbackSlotKind,
@@ -506,7 +515,7 @@ impl<'a> Exporter<'a> {
     /// function 0, which no closure has, H02, and those of a fragment), found by the address range
     /// of its unit's dense info array (only that unit is hashed); `Builtin` for a table builtin
     /// ([`Exporter::builtin_infos`]); else `None` (a host function, a stub, no info).
-    fn target_at(&mut self, units: &[Box<LoadedUnit>], addr: usize) -> Option<FunctionRef> {
+    fn target_at(&mut self, units: &[KBox<LoadedUnit>], addr: usize) -> Option<FunctionRef> {
         let size = size_of::<FunctionInfo>();
         for u in units {
             let base = u.infos.as_ptr().addr();
@@ -550,7 +559,7 @@ impl<'a> Exporter<'a> {
 
     /// The name of the function cell `f` (a FUNCTION cell of a unit function or a table
     /// builtin), else `None` (a bound function, a proxy, a host function, a dead key).
-    fn function_ref(&mut self, units: &[Box<LoadedUnit>], f: u64) -> Option<FunctionRef> {
+    fn function_ref(&mut self, units: &[KBox<LoadedUnit>], f: u64) -> Option<FunctionRef> {
         if !is_cell_bits(f) || !kind::is_function(f) {
             return None;
         }
@@ -572,7 +581,7 @@ impl<'a> Exporter<'a> {
     /// A Call slot that only `Call*` sites use (`profile.rs`): the key is the native word of
     /// the one sampled callee's FunctionInfo, the hole or undefined; the value is the count
     /// of the **sampled calls** (F-R7).
-    fn call(&mut self, units: &[Box<LoadedUnit>], v: u64, i: u32) -> CallFacts {
+    fn call(&mut self, units: &[KBox<LoadedUnit>], v: u64, i: u32) -> CallFacts {
         let key = feedback::key(v, i);
         let target = match key {
             UNDEFINED | HOLE => None,
@@ -599,7 +608,7 @@ impl<'a> Exporter<'a> {
     /// constructor (weak; undefined after it died) or the hole; the value is the count of the
     /// **constructs of the cold path** (F-R7), an int32 or the +16 of a `CONSTRUCT_SITE`
     /// handler.
-    fn construct(&mut self, units: &[Box<LoadedUnit>], v: u64, i: u32) -> CallFacts {
+    fn construct(&mut self, units: &[KBox<LoadedUnit>], v: u64, i: u32) -> CallFacts {
         let key = feedback::key(v, i);
         let target = self.function_ref(units, key);
         let h = feedback::value(v, i);
@@ -620,7 +629,7 @@ impl<'a> Exporter<'a> {
     /// An InstanceOf slot (IC_LAYOUT 2: the rhs function (weak) or the hole, and a handler, a
     /// POLY_IC cell or an int32 state; `instance_ic.rs`, IC2 M4-P3): the state and the
     /// functions that have a name (the others are left out).
-    fn instance_of(&mut self, units: &[Box<LoadedUnit>], v: u64, i: u32) -> TargetFacts {
+    fn instance_of(&mut self, units: &[KBox<LoadedUnit>], v: u64, i: u32) -> TargetFacts {
         let (state, keys) = self.entry(v, i);
         let mut targets: Vec<FunctionRef> = keys
             .into_iter()
@@ -1067,8 +1076,8 @@ fn chain_depth(mut p: u64, holder: Option<u64>) -> Option<u8> {
 /// `Call*` site, keyed kind (its facts are the record bits and a key half that only StoreKeyed
 /// keeps live, MC-w15-1), BinaryOp, CompareOp, TypeOf, ForIn, JumpLoop or CreateClosure. A
 /// `full` export keeps every kind. The header and the format are the same. No wildcard: a new
-/// slot kind must say which it is. The mode test is `exec::records`, the one that
-/// `profile::records` makes too (MC-w22-13).
+/// slot kind must say which it is. The mode test is `exec::records` (MC-w22-13). ([`export_facts`]
+/// refuses an isolate with the mode `window`.)
 fn keep(rt: &Runtime, k: FeedbackSlotKind, u: &SlotUse) -> bool {
     use FeedbackSlotKind as K;
     let record_only = match k {

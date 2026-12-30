@@ -20,9 +20,15 @@
 //! Handlers return the accumulator bits to the host only through the VM-internal `Exit`
 //! opcode (byte 0xFF, never in verified bytecode). 0 means "exception pending".
 
+pub(crate) mod access_short;
+pub(crate) mod call_short;
 pub(crate) mod dsl;
+pub(crate) mod load_short;
+#[cfg(target_arch = "x86_64")]
+mod num;
 pub(crate) mod ops;
 pub(crate) mod slow;
+pub(crate) mod tag;
 
 use core::sync::atomic::AtomicU32;
 
@@ -66,8 +72,8 @@ const _: () = {
     assert!(Opcode::from_u8(OP_EXIT).is_none());
     assert!(Opcode::from_u8(OP_CONSTRUCT_RETURN).is_none());
 };
-
 /// Interrupt budget: one unit per loop back edge and per function entry (04 §2).
+#[cfg(not(feature = "tier-stress"))]
 pub(crate) const BUDGET: i64 = 10_000;
 
 /// The dispatch expansion an isolate runs (H15). All of them are built; the choice is a
@@ -176,6 +182,19 @@ pub(crate) mod interrupt {
     /// Run the queued embedder callbacks (`InterruptHandle::request`,
     /// `Runtime::interrupt_requests`); the poll clears it, then runs them (M2-P3).
     pub const REQUEST: u32 = 2;
+    /// A debugger has requests for the isolate (`debug::DebugHandle::request`). Only the 2 polls of
+    /// bytecode and the start of a function that Rust code calls serve and clear it (`debug::at_poll`,
+    /// `debug::to_serve`): the poll of a builtin runs no JS, and asks for the next one of these. A new
+    /// request sets `REQUEST` too, which a match of a regular expression looks for.
+    pub const DEBUG: u32 = 4;
+    /// Only with `TERMINATE` ([`STOP`]): the end of a host call uses up the budget (`call::host_return`).
+    pub const PROMPT: u32 = 8;
+    /// `TerminateHandle::terminate_promptly`; the poll clears both.
+    pub const STOP: u32 = TERMINATE | PROMPT;
+    const _: () = assert!(
+        (TERMINATE | REQUEST | DEBUG | PROMPT).count_ones() == 4,
+        "each request has a bit of its own"
+    );
 }
 
 const _: () = assert!(core::mem::offset_of!(Cx, table) == 0);
@@ -191,16 +210,16 @@ impl Cx {
     }
 }
 
-/// Runs the dispatch from `pc` in frame `fp` until an `Exit`. Returns the accumulator bits,
-/// or 0 if an exception is pending.
-///
-/// An entry at the first instruction counts as a call of the function for its feedback
-/// vector (`feedback.rs`), as the `Call*` paths do for calls from JS.
+/// Runs the dispatch from `pc` in frame `fp` until an `Exit`. Returns the accumulator bits, or 0 if an
+/// exception is pending. An entry at the first instruction counts as a call of the function for its
+/// feedback vector (`feedback.rs`), as the `Call*` paths do for calls from JS.
 ///
 /// # Safety
 /// `fp` is the live top frame for the function whose verified code holds `pc`, and every
 /// Value the caller needs after this call is in a frame, a root or a Rust local.
 pub(crate) unsafe fn run(cx: &mut Cx, pc: *const u8, fp: *mut u64) -> u64 {
+    entry_check::run();
+
     // SAFETY: header slot 4 of the live frame `fp` holds its FunctionInfo native word.
     let fi = unsafe { &*native_ptr::<FunctionInfo>(*fp.offset(slot::FUNCTION_INFO)) };
     if fi.feedback.get().is_null() && pc == fi.code {
@@ -248,7 +267,7 @@ pub(crate) unsafe fn construct_return(
     } else if this != HOLE {
         (ret, caller, this)
     } else {
-        derived_construct_error(cx, caller, ret, acc)
+        derived_construct_error(cx, fp, caller, ret, acc)
     }
 }
 
@@ -292,17 +311,25 @@ pub(crate) unsafe fn construct_result(fp: *mut u64, acc: u64) -> (*const u8, *mu
 /// object. The stub frame is popped: `caller` is the top frame, and the throw is at its
 /// construct instruction ([`construct_throw_pc`]: the return pc `ret` minus one, or for a
 /// resume marker the caller's offset slot). Returns the state of the handler that catches it.
+///
+/// The stub frame `stub`, which nothing overwrote yet, is on top while the error is made: it has the line
+/// of a default constructor (`FrameRef::line_info`).
 #[cold]
 #[inline(never)]
 fn derived_construct_error(
     cx: &mut Cx,
+    stub: *mut u64,
     caller: *mut u64,
     ret: *const u8,
     acc: u64,
 ) -> (*const u8, *mut u64, u64) {
     let pc = construct_throw_pc(caller, ret);
     let (kind, msg) = derived_result_error(acc);
-    slow::throw_msg(cx, caller, pc, kind, msg);
+    cx.rt().enter(caller, pc);
+    cx.rt().stack().set_fp(stub);
+    // The stub frame has no bytecode, so its own offset slot stays.
+    slow::throw_msg(cx, stub, pc, kind, msg);
+    cx.rt().stack().set_fp(caller);
     let acc = crate::error::unwind(cx, caller, pc);
     (cx.out_pc, cx.out_fp, acc)
 }
@@ -531,6 +558,22 @@ impl<'a> St<'a> {
     }
 }
 
+/// [`construct_return`] for the cold block of the `ConstructReturn` handler: returns the
+/// accumulator, and leaves the pc and the frame in `cx.out_pc` and `cx.out_fp`. A result of 3
+/// words would go through the memory of the handler. In a build without LTO its frame would then
+/// have to live on, and the jump to the next handler would be a call. Not `#[cold]`: its caller
+/// calls it on every path, so the caller would be cold too (its doc says why that must not be).
+///
+/// # Safety
+/// `fp` is a live construct stub frame.
+#[inline(never)]
+pub(crate) unsafe fn construct_throw(cx: &mut Cx, fp: *mut u64, acc: u64) -> u64 {
+    // SAFETY: the same contract.
+    let (pc, fp, acc) = unsafe { construct_return(cx, fp, acc) };
+    (cx.out_pc, cx.out_fp) = (pc, fp);
+    acc
+}
+
 /// (a) The match loop.
 pub(crate) mod match_loop {
     use super::*;
@@ -570,12 +613,12 @@ pub(crate) mod tail_ics {
 }
 
 /// The handler table of an expansion for the type-feedback mode `f` ([`Dispatch::table`];
-/// MODES-D11, D11 of M5-P3, orchestrator M5-P3-ORCH-4): `ics_only` gives the expansion's second
-/// table, `ics` (its fast handlers have no `profile.rs` record code, `dsl::record_exit`), every
-/// other mode the `full` one. The choice is made once per `Cx` (`Isolate::new_with` copies the
-/// table into `Cx::table`), so it costs no instruction in either table. The `ics_only` table
-/// shares the cold handlers of the `full` one, whose record hooks test the mode
-/// (`profile::records`, on cold paths only); the match loop (a) and the prefixed step read the
+/// MODES-D11, D11 of M5-P3, orchestrator M5-P3-ORCH-4): `ics_only` and `window` give the expansion's
+/// second table, `ics` (its fast handlers have no `profile.rs` record code, `dsl::record_exit`), and
+/// `full` gives the `full` one. The choice is made once per `Cx` (`Isolate::new_with` copies the
+/// table into `Cx::table`), so it costs no instruction in either table. The `ics` table
+/// shares the cold handlers of the `full` one, whose record hooks ask the function
+/// (`profile::records_at`, on cold paths only); the match loop (a) and the prefixed step read the
 /// mode at run time (once per loop entry; on the rare prefixed path), and a `Cx` of the match
 /// loop holds the sibling table of its mode (native code and stubs dispatch through it).
 fn pick(
@@ -583,10 +626,10 @@ fn pick(
     ics: &'static [Handler; 256],
     f: crate::exec::Feedback,
 ) -> &'static [Handler; 256] {
-    if f == crate::exec::Feedback::ICS_ONLY {
-        ics
-    } else {
+    if f == crate::exec::Feedback::FULL {
         full
+    } else {
+        ics
     }
 }
 
@@ -614,15 +657,15 @@ pub(crate) mod step_one {
     ep9_bytecode::for_each_opcode!(expand_step[]);
 }
 
-/// Runs the T0 dispatch of `cx` from the state `(pc, fp, acc)` until a frame returns to the
-/// `Exit` stub, and gives the accumulator there (0: an exception is pending). [`run`] with an
-/// accumulator and without the entry count: the leave seam `native::rt_run_t0` resumes a
-/// function that runs already.
+/// Runs the T0 dispatch of `cx` from the state `(pc, fp, acc)` until a frame returns to the `Exit` stub, and gives
+/// the accumulator there (0: an exception is pending). [`run`] with an accumulator and without the entry count: the
+/// leave seam `native::rt_run_t0` resumes a function that runs already.
 ///
 /// # Safety
 /// `pc` is an instruction start of verified code (or a VM stub) in the live frame `fp`, and the
 /// frames from `fp` down to an entry frame (return pc = the `Exit` stub) are live.
 pub(crate) unsafe fn run_from(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
+    entry_check::run();
     // SAFETY: caller contract; each expansion takes this state.
     unsafe {
         match cx.dispatch {
@@ -694,7 +737,7 @@ fn construct_throw_pc(caller: *mut u64, ret: *const u8) -> *const u8 {
         && fi.is_bytecode()
         // SAFETY: a return pc is the address of a VM stub, of bytecode or of a resume marker in
         // the text of form T code: each is a readable byte.
-        && unsafe { *ret } == OP_RESUME_NATIVE
+        && (unsafe { *ret } == OP_RESUME_NATIVE || crate::debug::is_back(ret))
     {
         fi.code.wrapping_add(f.saved_offset() as usize)
     } else {
@@ -723,3 +766,45 @@ pub(crate) mod step_call {
 /// The budget GC at an interrupt poll, over a clear native stack (H10); at the file end, so no
 /// cited line moves.
 pub(crate) mod stack_clear;
+
+/// The budget of a `tier-stress` build ([`crate::tier::STRESS`]).
+#[cfg(feature = "tier-stress")]
+pub(crate) const BUDGET: i64 = 300;
+
+// ---- the debugger (`debug/`): at the file end, so no cited line moves ------------------------
+
+/// VM-internal opcode of the bytes of a debug copy (`debug/twin.rs`): the instruction here is a
+/// break location that is armed. Its handler and the arm of the match loop call `debug::trap`,
+/// which pauses if it must and runs the instruction. Not a stub in the sense of [`is_stub_byte`]:
+/// a return pc can point at it, and its offset is that of the instruction.
+pub(crate) const OP_DEBUG_TRAP: u8 = 0xFA;
+
+const _: () = {
+    assert!(Opcode::from_u8(OP_DEBUG_TRAP).is_none());
+    assert!(OP_DEBUG_TRAP < FIRST_STUB);
+};
+
+/// The test of the embedder at each start of bytecode or of T1 code from Rust ([`run`], [`run_from`],
+/// `native::run_entry`): `internals::set_entry_check`.
+pub(crate) mod entry_check {
+    #[cfg(debug_assertions)]
+    thread_local! {
+        static CHECK: core::cell::Cell<Option<fn()>> = const { core::cell::Cell::new(None) };
+    }
+
+    /// Sets the test of this thread. A build with no debug assertions has none.
+    pub(crate) fn set(check: Option<fn()>) {
+        #[cfg(debug_assertions)]
+        CHECK.set(check);
+        #[cfg(not(debug_assertions))]
+        let _ = check;
+    }
+
+    #[inline(always)]
+    pub(crate) fn run() {
+        #[cfg(debug_assertions)]
+        if let Some(check) = CHECK.get() {
+            check();
+        }
+    }
+}

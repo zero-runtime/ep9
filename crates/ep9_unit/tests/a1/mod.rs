@@ -136,14 +136,14 @@ pub fn bytecode_unit(
     unit: &CompiledUnit,
     source: &str,
     host: &ep9_unit::HostInfo,
-) -> crate::common::TestUnit {
-    let mut header = crate::common::header_for(host, 0);
+) -> super::common::TestUnit {
+    let mut header = super::common::header_for(host, 0);
     header.source_flags = cache::unit_source_flags(&unit.header);
     header.runtime_table_len = 0;
     header.unit_data_slot = 0;
     header.root_shapes = [0; 8];
     header.codegen_flags = [0; 8];
-    crate::common::TestUnit {
+    super::common::TestUnit {
         header,
         sections: vec![
             (
@@ -171,9 +171,9 @@ pub fn changed_unit_bytes(
 }
 
 /// A change of a test unit.
-pub type Change = Box<dyn Fn(&mut crate::common::TestUnit)>;
+pub type Change = Box<dyn Fn(&mut super::common::TestUnit)>;
 
-fn ch(f: impl Fn(&mut crate::common::TestUnit) + 'static) -> Change {
+fn ch(f: impl Fn(&mut super::common::TestUnit) + 'static) -> Change {
     Box::new(f)
 }
 
@@ -237,7 +237,7 @@ pub fn step4_changes(host: &ep9_unit::HostInfo) -> Vec<(&'static str, Change)> {
         "extension the native code needs",
         ch(|t| {
             t.extensions
-                .push(crate::common::extension(0x1234, true, 3, vec![2; 8]))
+                .push(super::common::extension(0x1234, true, 3, vec![2; 8]))
         }),
     ));
     out

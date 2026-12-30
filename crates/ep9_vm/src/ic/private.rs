@@ -44,11 +44,11 @@
 //!   key has only a `Load` case, of an own data property ([`learn_symbol`]). An atom key has cases of
 //!   its own operation, `Name` ([`learn_name`], [`learn_chain_name`]).
 //! - **No entry** for a proxy (an add asks its `isExtensible` trap), a module namespace or a
-//!   dictionary-mode object (every non-extensible object is one, OM-10). No `Define` entry for a
+//!   dictionary-mode object. No `Define` entry for a non-extensible object (its add throws), a
 //!   prototype-mode object (each add makes a new unique shape) and for a FUNCTION (a lazy
 //!   `prototype` is made before any other key, and the shape does not tell; [`super::store_pre`]).
 //! - A `Define` hit needs no test that `o` lacks `k` and is extensible: its shape is the shape
-//!   before an add that ran, and a fast shape is always extensible.
+//!   before an add that ran, and a shape says both.
 //! - A `Store` case is the case of a named store ([`super::checked_case`]): none while the field
 //!   is const, and a value that does not fit the field's representation misses.
 //! - Every GC empties the table (H16 safety rule), so an entry keeps neither the symbol, the
@@ -195,9 +195,9 @@ const _: () = {
 /// fast body (KEYS); `o` and `k` are any values. The primary entry only, and only for the one-byte
 /// form. `None`: the cold body. No allocation, no call: not a GC point.
 ///
-/// With type feedback a hit needs a site that has the bits of this access already
-/// (`profile::record_keyed_cold`: a symbol key, an Array or another object), because the fast body
-/// records nothing. So the record of a site is the same as with no fast path.
+/// In a function that records now (`profile::records_at`) a hit needs a site that has the bits of
+/// this access already (`profile::record_keyed_cold`: a symbol key, an Array or another object), because
+/// the fast body records nothing. So the record of a site is the same as with no fast path.
 ///
 /// The x86-64 handler saves no register on entry (5 are free there) because few values are live at
 /// once: one test for both cells, no other use of the cell mask (`known_cell`), the operand, the
@@ -225,7 +225,8 @@ pub(crate) unsafe fn fast_load(
     // SAFETY: the block has no instructions. It may write memory, so the reads below stay below
     // it: with the slot operand read on entry, the Array path has one value more live.
     unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
-    if crate::profile::records(cx) {
+    // The mode first: a run with no reader of records does not read the frame here.
+    if crate::exec::records(cx.rt()) && crate::profile::records_at(fp) {
         // SAFETY: the slot operand of the one-byte form (caller contract).
         let slot = unsafe { *pc.add(GET_KEYED_SLOT_AT) };
         if !recorded(FrameRef(fp).info(), u32::from(slot), o) {
@@ -581,7 +582,9 @@ pub(crate) fn chain_name_hit(rt: &Runtime, o: u64, k: u64, h: u64) -> Option<u64
     if !is_cell_bits(h) {
         return None;
     }
-    let v = super::load_lean(rt, o, super::shape_id(o), move || k, h)?;
+    let v = super::load_lean(rt, o, super::shape_id(o), move || k, h, &mut {
+        super::NO_CASE
+    })?;
     debug_assert!(v != HOLE, "a case for a lazy property that is not made yet");
     note(Access::Load, Event::Hit);
     Some(v)

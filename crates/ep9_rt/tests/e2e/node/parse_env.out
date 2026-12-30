@@ -1,0 +1,58 @@
+forms {
+  '1': 'one',
+  '2': 'two',
+  A: 'last',
+  B: 'two words',
+  C: 'quoted # no comment',
+  D: 'single \\n "double" ',
+  E: `back 'a' "b"`,
+  F: 'line 1\nline 2',
+  G: 'over\ntwo lines',
+  H: 'exported',
+  I: 'more',
+  J: '',
+  K: '"open',
+  L: "'open",
+  M: 'a=b=c',
+  N: '',
+  O: '3',
+  'é': 'ü'
+}
+ends of lines {"A":"1","B":"x\ny","C":"","D":"4"}
+"" {}
+"\n" {}
+"=" {"":""}
+"=a" {}
+"A" {}
+"A=" {"A":""}
+"A= " {"A":""}
+"A=\"" {"A":"\""}
+"A=\"\"" {"A":""}
+"A='b" {"A":"'b"}
+"A=\"b\" c=d\nB=1" {"A":"b","B":"1"}
+"export A=" {"export A":""}
+"#" {}
+"# a=b" {}
+" # a=b" {}
+"A=1\n # b=2" {"A":"1"}
+"A= \nB=2" {"A":"B=2"}
+"A=\"a\"\n # b=2" {"# b":"2","A":"a"}
+type TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received undefined code
+type TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received null code
+type TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received type number (5) code
+type TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received an instance of Object code
+type TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received an instance of Buffer code
+load undefined
+first x
+y
+load undefined
+x
+y
+load undefined
+3
+missing Error ENOENT ENOENT: no such file or directory, open 'ep9-no-such-file' errno,code,syscall,path
+missing Error ENOENT ENOENT: no such file or directory, open '.env' errno,code,syscall,path
+type TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5) code
+type TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object code
+type TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type boolean (true) code
+parseEnv 1 loadEnvFile 0

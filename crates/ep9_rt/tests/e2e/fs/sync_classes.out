@@ -1,0 +1,111 @@
+Stats Stats 14 false true
+constructor:wc:Stats/14/true atime:ec:get/0/false,set/1/false mtime:ec:get/0/false,set/1/false ctime:ec:get/0/false,set/1/false birthtime:ec:get/0/false,set/1/false _checkModeProperty:wec:/1/true
+length,name,prototype
+BigIntStats BigIntStats 14 false true
+constructor:wc:BigIntStats/14/true atime:ec:get/0/false,set/1/false mtime:ec:get/0/false,set/1/false ctime:ec:get/0/false,set/1/false birthtime:ec:get/0/false,set/1/false _checkModeProperty:wec:/1/true
+length,name,prototype
+Dirent Dirent 3 true false
+constructor:wc:Dirent/3/true isDirectory:wc:isDirectory/0/false isFile:wc:isFile/0/false isBlockDevice:wc:isBlockDevice/0/false isCharacterDevice:wc:isCharacterDevice/0/false isSymbolicLink:wc:isSymbolicLink/0/false isFIFO:wc:isFIFO/0/false isSocket:wc:isSocket/0/false
+length,name,prototype
+StatsBase StatsBase 10 true false
+constructor:wc:StatsBase/10/true isDirectory:wec:/0/true isFile:wec:/0/true isBlockDevice:wec:/0/true isCharacterDevice:wec:/0/true isSymbolicLink:wec:/0/true isFIFO:wec:/0/true isSocket:wec:/0/true
+length,name,prototype
+dev:wec:number mode:wec:number nlink:wec:number uid:wec:number gid:wec:number rdev:wec:number blksize:wec:number ino:wec:number size:wec:number blocks:wec:number atimeMs:wec:number mtimeMs:wec:number ctimeMs:wec:number birthtimeMs:wec:number
+dev:wec:bigint mode:wec:bigint nlink:wec:bigint uid:wec:bigint gid:wec:bigint rdev:wec:bigint blksize:wec:bigint ino:wec:bigint size:wec:bigint blocks:wec:bigint atimeMs:wec:bigint mtimeMs:wec:bigint ctimeMs:wec:bigint birthtimeMs:wec:bigint atimeNs:wec:bigint mtimeNs:wec:bigint ctimeNs:wec:bigint birthtimeNs:wec:bigint
+name:wec:string parentPath:wec:string Symbol(type):wec:number name,parentPath,Symbol(type)
+true true false true
+true
+1500 1234567890500 2009-02-13T23:31:30.500Z 1970-01-01T00:00:01.500Z mtime,atime
+true mtime,atime atime:wec:object
+1234567890500n 1234567890500000000n 2009-02-13T23:31:30.500Z bigint mtime
+5 ctime:wec:number
+2
+date of number -1.5 -1,false,true
+date of number -0.5 0,false,true
+date of number 0.49999999999999994 0,false,true
+date of number 2.5 3,false,true
+date of number NaN NaN,false,true
+date of number Infinity NaN,false,true
+date of number 8640000000000000 8640000000000000,false,true
+date of number 8640000000000001 NaN,false,true
+date of string 12.6 13,false,true
+date of bigint 5 5,false,true
+date of object null 0,false,true
+date of undefined undefined NaN,false,true
+date of object [object Object] NaN,false,true
+date of a symbol TypeError undefined Cannot convert a Symbol value to a number
+get of a plain object 7 mtimeMs,mtime
+get of a number TypeError undefined Object.defineProperty called on non-object
+get of undefined TypeError undefined Cannot read properties of undefined (reading 'mtimeMs')
+set of null TypeError undefined Object.defineProperty called on non-object
+get of a frozen object TypeError undefined Cannot define property mtime, object is not extensible
+set gives undefined
+new Stats {"dev":0,"mode":1,"nlink":2,"uid":3,"gid":4,"rdev":5,"blksize":6,"ino":7,"size":8,"blocks":9,"atimeMs":10,"mtimeMs":11,"ctimeMs":12,"birthtimeMs":13}
+new Stats() dev=undefined,mode=undefined,nlink=undefined,uid=undefined,gid=undefined,rdev=undefined,blksize=undefined,ino=undefined,size=undefined,blocks=undefined,atimeMs=undefined,mtimeMs=undefined,ctimeMs=undefined,birthtimeMs=undefined
+Stats() TypeError undefined Cannot set properties of undefined (setting 'dev')
+Stats.call 14 1 2
+Stats.call of a frozen object TypeError undefined Cannot add property dev, object is not extensible
+new BigIntStats 0,1000000000,2000000000,3000000000,4000000000,5000000000,6000000000,7000000000,8000000000,9000000000,10000,11000,12000,13000,10000000000,11000000000,12000000000,13000000000
+new BigIntStats of a long number true
+new BigIntStats of numbers TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+new BigIntStats() TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+new Dirent {"name":"a","parentPath":"b"}
+Dirent() TypeError undefined Class constructor Dirent cannot be invoked without 'new'
+class extends Stats mine true,false,true,Mine
+class extends Dirent true,false,name,parentPath,more,x,y
+Reflect.construct true
+Reflect.construct Stats TypeError undefined Cannot set property size of #<Map> which has only a getter
+mode 16384 1000000
+mode 33188 0100000
+mode 8192 0001000
+mode 40960 0000100
+mode 0 0000000
+mode -1 0000000
+mode 1099511660544 0100000
+mode NaN 0000000
+mode 32768 0100000
+mode null 0000000
+mode undefined 0000000
+mode 16384n 1000000
+mode 33188n 0100000
+mode 0n 0000000
+mode -1n 0000000
+mode 1180591620717411336192n 0100000
+mode 5n TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+number stats with a BigInt TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+isFile of a plain object TypeError undefined this._checkModeProperty is not a function
+isFile of undefined TypeError undefined Cannot read properties of undefined (reading '_checkModeProperty')
+new isFile TypeError undefined this._checkModeProperty is not a function
+new _checkModeProperty object
+_checkModeProperty true,false,false,false
+_checkModeProperty big true,true,true,false
+_checkModeProperty big null TypeError undefined Cannot convert null to a BigInt
+_checkModeProperty big half RangeError undefined The number 1.5 cannot be converted to a BigInt because it is not an integer
+000,111,000,000,000,000,000
+Symbol(type) 1 a true
+true false
+isFile of another object true,false,false
+Dirent isFile of null TypeError undefined Cannot read properties of null (reading 'Symbol(type)')
+true true true 14
+32768
+true true
+Stats {
+  dev: 0,
+  mode: 1,
+  nlink: 2,
+  uid: 3,
+  gid: 4,
+  rdev: 5,
+  blksize: 6,
+  ino: 7,
+  size: 8,
+  blocks: 9,
+  atimeMs: 10,
+  mtimeMs: 11,
+  ctimeMs: 12,
+  birthtimeMs: 13
+}
+Dirent { name: 'a', parentPath: 'b', Symbol(type): 1 } BigIntStats {}
+{"name":"a","parentPath":DIR} dev,mode,nlink,uid,gid,rdev,blksize,ino,size,blocks,atimeMs,mtimeMs,ctimeMs,birthtimeMs,mtime,atime,ctime,birthtime
+[object Object] [object Object] undefined 3
+true,false,3

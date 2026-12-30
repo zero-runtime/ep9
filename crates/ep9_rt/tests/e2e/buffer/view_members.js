@@ -1,0 +1,44 @@
+// Where node's JS reads length, byteLength, byteOffset and buffer of a view, a program that has replaced one of them sees the read:
+// toString(), subarray, slice, copy, write, Buffer.from(text). Buffer.poolSize is read one time for a call, and again for a new pool.
+// node: 24.22.1
+// stress-every: 11
+'use strict';
+let log = []; const result = (f) => { log = []; let r; try { r = f(); } catch (e) { r = `${e.name} ${e.code} ${e.message}`; } return `${typeof r === 'string' ? JSON.stringify(r) : String(r)}${log.length ? ` <${log.join(' ')}>` : ''}`; }, lines = [], say = (line) => lines.push(line), show = (name, f) => say(`${name}: ${result(f)}`); // (node's console.log reads `length` too: all lines are written at the end)
+const Typed = Object.getPrototypeOf(Uint8Array.prototype), P = Buffer.prototype, names = ['length', 'byteLength', 'byteOffset', 'buffer'];
+const swapped = (o, key, change, run) => { const old = Object.getOwnPropertyDescriptor(o, key); Object.defineProperty(o, key, { configurable: true, ...change(old) }); try { run(); } finally { if (old) Object.defineProperty(o, key, old); else delete o[key]; } };
+// (few bytes of the pool: node reads `buffer` for a new pool too)
+const digits = Uint8Array.from('0123456789abcdef', (c) => c.charCodeAt(0)), mk = () => { const ab = new ArrayBuffer(16); new Uint8Array(ab).set(digits); return Buffer.from(ab, 4, 8); };
+const target = () => Buffer.alloc(8, 'x'), latin1 = (b) => Buffer.prototype.latin1Slice.call(b);
+const calls = {
+  'toString()': (b) => b.toString(), 'toString(utf8)': (b) => b.toString('utf8'), 'toString(undefined)': (b) => b.toString(undefined),
+  subarray: (b) => latin1(b.subarray(1, 3)), 'subarray()': (b) => latin1(b.subarray()), 'subarray 1.5': (b) => latin1(b.subarray(1.5, '4')), slice: (b) => latin1(b.slice(1, 3)),
+  copy: (b) => { const t = target(); return `${b.copy(t)} ${latin1(t)}`; }, 'copy a part': (b) => { const t = target(); return `${b.copy(t, 1, 2, 5)} ${latin1(t)}`; }, 'copy to it': (b) => `${Buffer.from('zyx').copy(b, 6)} ${latin1(b)}`, 'copy from a place': (b) => { const t = target(); return `${b.copy(t, 0, 3)} ${latin1(t)}`; },
+  write: (b) => `${b.write('AB')} ${latin1(b)}`, 'write at 7': (b) => `${b.write('AB', 7)} ${latin1(b)}`, 'write latin1': (b) => `${b.write('AB', 1, 1, 'latin1')} ${latin1(b)}`, 'write hex': (b) => `${b.write('4142', 'hex')} ${latin1(b)}`, utf8Write: (b) => `${b.utf8Write('AB', 2)} ${latin1(b)}`,
+  'from a text': () => latin1(Buffer.from('abc')), 'from latin1': () => latin1(Buffer.from('abc', 'latin1')), 'from hex': () => latin1(Buffer.from('616263', 'hex')), 'from a long text': () => { const b = Buffer.from('x'.repeat(40000)); return latin1(b).length; }, 'from a long hex text': () => latin1(Buffer.from('61'.repeat(40000), 'hex')).length,
+};
+// Each call: only the results that are not the plain ones are shown.
+const plain = {}; for (const k in calls) { plain[k] = result(() => calls[k](mk())); say(`${k}: ${plain[k]}`); }
+const other = (title, make) => { const seen = []; for (const k in calls) { const r = result(() => calls[k](make())); if (r !== plain[k]) seen.push(`  ${k}: ${r}`); } say([`${title}: ${seen.length}`, ...seen].join('\n')); };
+const all = (title) => other(title, mk);
+const own = (key, d) => other(`own ${key} ${'value' in d ? Object.is(d.value, -0) ? '-0' : typeof d.value === 'object' ? 'object' : typeof d.value === 'bigint' ? 'BigInt' : d.value : 'getter'}`, () => Object.defineProperty(mk(), key, d));
+for (const [key, ...values] of [['length', 2, 20, -1, '3', undefined, 1n, null], ['byteLength', 2, 0, '3', undefined, NaN, null, 1n], ['byteOffset', 0, '1', 5, undefined, 1n, 99], ['buffer', new ArrayBuffer(20), undefined, [1, 2, 3], 4]]) for (const value of values) own(key, { value });
+for (const key of names) { own(key, { get() { log.push(key); return Reflect.get(Typed, key, this); } }); own(key, { value: { valueOf() { log.push('valueOf'); return 2; } } }); }
+for (const o of [Typed, Uint8Array.prototype, P]) for (const key of names) {
+  const where = `${o === Typed ? 'Typed' : o === P ? 'Buffer' : 'Uint8Array'}.prototype.${key}`, real = Object.getOwnPropertyDescriptor(Typed, key).get;
+  swapped(o, key, () => ({ get() { log.push(key); return Reflect.apply(real, this, []); } }), () => all(`${where} logs`));
+  swapped(o, key, () => ({ value: real }), () => all(`${where} is the getter as a value`));
+  swapped(o, key, () => ({ get: real }), () => all(`${where} is the getter`));
+  swapped(o, key, () => ({ value: key === 'buffer' ? new ArrayBuffer(20) : key === 'byteLength' ? 0 : 3 }), () => all(`${where} is a value`));
+}
+all('after it');
+// A prototype of the program between.
+{ class Mine extends P.constructor[Symbol.species] {} const m = new Mine(4); m.fill('abcd'); show('a class', () => m.toString() + latin1(m.subarray(1)) + latin1(m.slice(2))); Object.defineProperty(Mine.prototype, 'length', { get() { log.push('length'); return 2; }, configurable: true }); show('its length', () => m.toString()); Object.defineProperty(Mine.prototype, 'byteOffset', { value: m.byteOffset + 1 }); show('its byteOffset', () => latin1(m.subarray(0, 2))); delete Mine.prototype.length; show('no length any more', () => m.toString()); Object.setPrototypeOf(m, Object.create(P, { length: { value: 1 } })); show('another prototype', () => m.toString()); Object.setPrototypeOf(m, null); show('no prototype', () => P.toString.call(m)); show('no prototype, slice', () => latin1(P.subarray.call(m, 1))); Object.setPrototypeOf(m, new Proxy(P, { get(o, k, r) { log.push(String(k)); return Reflect.get(o, k, r); } })); show('a proxy', () => P.toString.call(m)); show('a proxy, subarray', () => latin1(P.subarray.call(m, 1, 3))); }
+// More prototypes in turn than the engine keeps, then a change of one of them.
+{ const many = Array.from({ length: 40 }, (_, i) => { const b = Buffer.from(new Uint8Array([97 + i % 26, 98]).buffer); return Object.setPrototypeOf(b, Object.create(P)); }); let text = ''; for (let r = 0; r < 3; r++) for (const b of many) text += b.toString() + latin1(b.subarray(1)); Object.defineProperty(Object.getPrototypeOf(many[7]), 'length', { value: 1 }); for (let r = 0; r < 70; r++) if (many[7].toString() !== 'h') throw new Error(`round ${r}`); say(`${text.length} ${text.slice(0, 40)}`); }
+// The reads of Buffer.poolSize.
+const pool = (value) => ({ get() { log.push('poolSize'); return value; } });
+swapped(Buffer, 'poolSize', () => pool(65536), () => { show('from a view', () => Buffer.from(new Uint8Array(3)).length); show('from a text', () => Buffer.from('abc').length); show('from an array', () => Buffer.from([1, 2]).length); show('allocUnsafe', () => Buffer.allocUnsafe(3).length); show('allocUnsafe(0)', () => Buffer.allocUnsafe(0).length); show('allocUnsafe, large', () => Buffer.allocUnsafe(40000).length); show('concat', () => Buffer.concat([Buffer.from([1])]).length); show('from no text', () => Buffer.from('').length); show('alloc', () => Buffer.alloc(3).length); show('copyBytesFrom', () => Buffer.copyBytesFrom(new Uint8Array(3)).length); show('a new pool', () => { const next = () => { const { buffer } = Buffer.allocUnsafe(1); let n = 0; while (Buffer.allocUnsafe(20000).buffer === buffer) n++; return n; }; next(); log = []; return next(); }); });
+for (const value of [0, 8, 64, -1, NaN, undefined, null, '64', '0x40', 1.5, 2 ** 32 + 16, 2 ** 40, {}, 5n, Symbol('p')]) swapped(Buffer, 'poolSize', () => pool(value), () => { const word = typeof value === 'symbol' ? 'symbol' : typeof value === 'bigint' ? '5n' : typeof value === 'object' && value ? 'object' : JSON.stringify(value) ?? 'undefined'; show(`poolSize ${word}, a text`, () => latin1(Buffer.from('abcdef'))); show(`poolSize ${word}, allocUnsafe`, () => Buffer.allocUnsafe(6).length); show(`poolSize ${word}, an array`, () => latin1(Buffer.from([97, 98, 99, 100, 101]))); });
+// A pool of the size that a program wants, and one that gets smaller between the 2 reads.
+{ Buffer.poolSize = 100; while (Buffer.allocUnsafe(40).buffer.byteLength !== 100); say([3, 49, 50].map((n) => Buffer.from('a'.repeat(n)).buffer.byteLength).join()); let n = 0; Object.defineProperty(Buffer, 'poolSize', { configurable: true, get() { return n++ ? 10 : 100; } }); for (const [k, f] of [['allocUnsafe', () => Buffer.allocUnsafe(45).length], ['text', () => Buffer.from('b'.repeat(45)).length], ['hex', () => latin1(Buffer.from('61'.repeat(20), 'hex'))], ['array', () => Buffer.from(Array(45).fill(1)).length]]) { n = 1; const other = Buffer.allocUnsafe(4).buffer; Object.defineProperty(Buffer, 'poolSize', { configurable: true, value: 100, writable: true }); while (Buffer.allocUnsafe(45).buffer.byteLength !== 100); Buffer.allocUnsafe(45); Object.defineProperty(Buffer, 'poolSize', { configurable: true, get() { return n++ ? 10 : 100; } }); n = 0; show(`a smaller pool, ${k}`, f); if (other === null) break; } }
+console.log(lines.join('\n'));

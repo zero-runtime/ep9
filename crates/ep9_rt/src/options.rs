@@ -7,6 +7,7 @@ use ep9_frontend::LazyEval;
 use ep9_heap::HeapConfig;
 use ep9_vm::{Dispatch, ExecOptions, IsolateConfig};
 
+use crate::inspect::InspectOptions;
 use crate::load::UnitFolder;
 
 /// The settings of one [`Runtime`](crate::Runtime). [`Default`] gives the values of the ep9
@@ -25,6 +26,10 @@ pub struct RuntimeOptions {
     /// code and of `Function()` bodies compile. No execution mode: a program sees it only in R2,
     /// an unsupported construct that throws at the first call, not at the eval.
     pub lazy_eval: LazyEval,
+    /// The same for the files of the program: which modules and scripts compile only the
+    /// functions that run (`ep9_frontend::set_lazy_files`). A program sees nothing of it. Off
+    /// when `lazy_eval` is off, and with `units`: a unit file has every function.
+    pub lazy_files: LazyEval,
     /// The native stack of the isolate thread that [`run`](crate::run) spawns, in MiB.
     pub stack_mib: usize,
     pub entry: Entry,
@@ -47,6 +52,17 @@ pub struct RuntimeOptions {
     /// `--load-stats`: the counts of the compiles and the units on stderr, after turn 0 and at the
     /// end ([`crate::load::stats_text`]).
     pub load_stats: bool,
+    /// `--debug-stress` (a test mode, not in the usage text): `Isolate::debug_stress`.
+    pub debug_stress: bool,
+    /// `process.dlopen` and `require` of a `.node` file load native code. Off by default: only the user of
+    /// a program can say that it may run code outside the engine (`ep9 run` says it; `--no-addons` takes it
+    /// back). It does nothing in a build with no feature `napi`.
+    pub addons: bool,
+    /// An exception in a callback of a thread-safe function of an addon below Node-API version 10 is an uncaught
+    /// exception, not a warning (`--force-node-api-uncaught-exceptions-policy`).
+    pub addon_errors: bool,
+    /// `--inspect`, `--inspect-brk`: listen for a debugger. `None`: no endpoint.
+    pub inspect: Option<InspectOptions>,
 }
 
 impl Default for RuntimeOptions {
@@ -57,6 +73,7 @@ impl Default for RuntimeOptions {
             dispatch: Dispatch::DEFAULT,
             feedback_threshold: IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
             lazy_eval: LazyEval::DEFAULT,
+            lazy_files: LazyEval::FILES,
             stack_mib: 64,
             entry: Entry::Eval {
                 code: String::new(),
@@ -69,6 +86,24 @@ impl Default for RuntimeOptions {
             port: None,
             units: None,
             load_stats: false,
+            debug_stress: false,
+            addons: false,
+            addon_errors: false,
+            inspect: None,
+        }
+    }
+}
+
+impl RuntimeOptions {
+    /// What `lazy_files` comes to with the other options. With a debugger a file is whole: a unit with
+    /// stubs is no script for it (`register` in `ep9_vm/src/debug/mod.rs`).
+    pub(crate) fn files_mode(&self) -> LazyEval {
+        let whole =
+            self.lazy_eval == LazyEval::Off || self.units.is_some() || self.inspect.is_some();
+        if whole {
+            LazyEval::Off
+        } else {
+            self.lazy_files
         }
     }
 }
@@ -156,5 +191,6 @@ mod tests {
         assert_eq!(o.port, None);
         assert!(o.units.is_none());
         assert!(!o.load_stats);
+        assert_eq!(o.inspect, None);
     }
 }

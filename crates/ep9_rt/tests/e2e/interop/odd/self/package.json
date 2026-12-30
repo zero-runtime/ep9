@@ -1,0 +1,1 @@
+{ "name": "self", "exports": { ".": "./nested/index.mjs", "./n": "./nested/n.mjs", "./null": null } }

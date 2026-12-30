@@ -346,7 +346,8 @@ fn object_of_shape(cx: &mut Cx, fi: &FunctionInfo, props: &Props, shape: u64) ->
 fn template_object(cx: &mut Cx, fp: *mut u64, k: u32) -> Res<u64> {
     let rt = cx.rt();
     let fi = info(fp);
-    let key = (core::ptr::from_ref(fi).addr(), k);
+    // A function and its debug copy have one object (`debug/twin.rs`).
+    let key = (crate::debug::origin(fi).addr(), k);
     let hit = rt.templates.borrow().get(&key).copied();
     if let Some(v) = hit.and_then(|h| rt.heap.weak(h)) {
         return Ok(v.to_bits());

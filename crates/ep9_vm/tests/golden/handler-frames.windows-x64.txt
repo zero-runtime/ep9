@@ -5,56 +5,49 @@
 # in the CI disasm job (rule 81: no new entry save on a hot x86 handler; docs/plan/10-quality.md,
 # 2026-11-16 note). A new row, a lost row or a changed count fails. A change that is meant
 # updates this file in the same PR: run that command with `--bless`, or copy the CI `frame` rows.
-# x86-64 alignment column (H15 x64 function alignment; M10-PRE-ALIGN-FORM): one
+# Alignment column (H15 function alignment; M10-PRE-ALIGN-FORM, ARM-ALIGN): one
 # `align64 <expansion> <aligned>/<total>` line. Of the <total> hot handlers, <aligned> start on a
 # 64-byte line: the alignment of the handler's section is 64 or more and its offset in that section
-# is a multiple of 64. A handler that does not fails the check (the x86-64 rustflags of the root
+# is a multiple of 64. A handler that does not fails the check (the [target] rustflags of the root
 # .cargo/config.toml are lost: RUSTFLAGS in the environment replaces them), and so does a line that
 # differs from this file.
 target x86_64-pc-windows-msvc
 align64 ics 171/171
 align64 sib 171/171
 ics BadOpcode 0
-ics CallAnyReceiver 5
-ics CallProperty 5
-ics CallProperty0 4
-ics CallProperty1 3
-ics CallProperty2 6
-ics CallUndefinedReceiver 5
-ics CallUndefinedReceiver1 2
-ics CallUndefinedReceiver2 3
+ics CallAnyReceiver 2
+ics CallProperty 2
+ics CallProperty2 1
+ics CallUndefinedReceiver 1
+ics CallUndefinedReceiver2 1
 ics CloneObject 6
 ics Construct 6
 ics CreateArrayLiteral 6
-ics CreateBlockContext 4
+ics CreateBlockContext 6
 ics CreateClosure 6
 ics CreateEmptyArrayLiteral 6
-ics CreateFunctionContext 4
+ics CreateFunctionContext 6
 ics CreateObjectLiteral 6
-ics GetKeyedProperty 0
 ics GetNamedPropertyFromSuper 0
 ics GetSuperConstructor 0
 ics SetKeyedProperty 2
 ics TestInstanceOf 4
 sib BadOpcode 0
-sib CallAnyReceiver 5
-sib CallProperty 5
-sib CallProperty0 4
+sib CallAnyReceiver 2
+sib CallProperty 2
 sib CallProperty0_cold 0
-sib CallProperty1 3
 sib CallProperty1_cold 0
-sib CallProperty2 6
+sib CallProperty2 1
 sib CallProperty2_cold 0
-sib CallUndefinedReceiver 5
-sib CallUndefinedReceiver1 2
-sib CallUndefinedReceiver2 3
+sib CallUndefinedReceiver 1
+sib CallUndefinedReceiver2 1
 sib CloneObject 6
 sib Construct 6
 sib CreateArrayLiteral 6
-sib CreateBlockContext 4
+sib CreateBlockContext 6
 sib CreateClosure 6
 sib CreateEmptyArrayLiteral 6
-sib CreateFunctionContext 4
+sib CreateFunctionContext 6
 sib CreateObjectLiteral 6
 sib ExtraWide_cold 1
 sib GetKeyedProperty 0

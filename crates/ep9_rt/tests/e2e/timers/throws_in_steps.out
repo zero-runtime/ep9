@@ -1,0 +1,16 @@
+_idleNext
+_idleStart
+a getter for _idlePrev
+a symbol for _repeat
+behind them
+caught RangeError
+caught RangeError
+caught RangeError
+caught RangeError
+caught RangeError
+caught TypeError
+caught TypeError
+caught TypeError
+frozen in its callback
+refresh RangeError
+still waits

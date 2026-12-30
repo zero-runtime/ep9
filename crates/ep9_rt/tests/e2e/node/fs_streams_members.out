@@ -1,0 +1,39 @@
+ReadStream length number --c
+ReadStream name string --c
+ReadStream prototype object w--
+ReadStream.prototype constructor fn ReadStream|2|C|false w-c
+ReadStream.prototype autoClose get get|0|m|true set set|1|m|true ---
+ReadStream.prototype open fn deprecated|0|C|false wec
+ReadStream.prototype _construct fn _construct|1|C|true wec
+ReadStream.prototype _read fn |1|C|true wec
+ReadStream.prototype _destroy fn |2|C|true wec
+ReadStream.prototype close fn |1|C|true wec
+ReadStream.prototype pending get get|0|m|true set - --c
+WriteStream length number --c
+WriteStream name string --c
+WriteStream prototype object w--
+WriteStream.prototype constructor fn WriteStream|2|C|false w-c
+WriteStream.prototype autoClose get get|0|m|true set set|1|m|true ---
+WriteStream.prototype open fn deprecated|0|C|false wec
+WriteStream.prototype _construct fn _construct|1|C|true wec
+WriteStream.prototype _write fn |3|C|true wec
+WriteStream.prototype _writev fn |2|C|true wec
+WriteStream.prototype _destroy fn |2|C|true wec
+WriteStream.prototype close fn |1|C|true wec
+WriteStream.prototype destroySoon fn |3|C|true wec
+WriteStream.prototype pending get get|0|m|true set - --c
+identities: true true true true true true true true object object createReadStream 2 createWriteStream 2
+open shapes: deprecated 0 C  0 true deprecated 0 C  0 true
+R.autoClose get {} TypeError ERR_INVALID_THIS
+R.autoClose set {} TypeError ERR_INVALID_THIS
+W.autoClose get {} TypeError ERR_INVALID_THIS
+W.autoClose set {} TypeError ERR_INVALID_THIS
+R.autoClose get null TypeError ERR_INVALID_THIS
+pending: true false true false
+rs keys: fd,path,flags,mode,start,end,pos,bytesRead,_events,_readableState,_maxListeners,_eventsCount,Symbol(kFs),Symbol(kIsPerformingIO),Symbol(shapeMode),Symbol(kCapture)
+ws keys: fd,path,flags,mode,flush,start,pos,bytesWritten,_events,_writableState,_maxListeners,_eventsCount,Symbol(kFs),Symbol(kIsPerformingIO),Symbol(shapeMode),Symbol(kCapture)
+rsFd keys: fd,start,end,pos,bytesRead,_events,_readableState,_maxListeners,_eventsCount,Symbol(kFs),Symbol(kIsPerformingIO),Symbol(shapeMode),Symbol(kCapture)
+wsFd keys: fd,flush,start,pos,bytesWritten,_events,_writableState,_maxListeners,_eventsCount,Symbol(kFs),Symbol(kIsPerformingIO),Symbol(shapeMode),Symbol(kCapture)
+fhRs keys: fd,start,end,pos,bytesRead,_events,_readableState,_maxListeners,_eventsCount,Symbol(kHandle),Symbol(kFs),Symbol(kIsPerformingIO),Symbol(shapeMode),Symbol(kCapture)
+new open instanceof: true
+warnings: [["DeprecationWarning","DEP0135","ReadStream.prototype.open() is deprecated"]]

@@ -445,7 +445,7 @@ fn deleting_the_last_property_goes_back_to_the_parent_shape() {
 // ---- OM-10: one test per dictionary-mode trigger ------------------------------------------------
 
 #[test]
-fn om10_a_delete_that_is_not_the_last_makes_a_dictionary() {
+fn a_delete_that_is_not_the_last_gives_the_shape_of_the_other_adds() {
     each(|cx, rt| {
         let o = object::new_plain_object(rt);
         for (i, name) in ["a", "b", "c"].into_iter().enumerate() {
@@ -455,14 +455,18 @@ fn om10_a_delete_that_is_not_the_last_makes_a_dictionary() {
         assert!(property::delete(cx, o, k(rt, "b"), true).unwrap());
         let s = shape::shape_of(o);
         assert_ne!(s, before);
-        assert!(shape::is_dictionary(s) && shape::is_extensible(s));
+        assert!(!shape::is_dictionary(s) && shape::is_extensible(s));
+        let direct = object::new_plain_object(rt);
+        put(rt, direct, "a", int(0), attr::DEFAULT);
+        put(rt, direct, "c", int(2), attr::DEFAULT);
+        assert_eq!(s, shape::shape_of(direct));
         assert_eq!(shape::proto(s), rt.root(Root::ObjectPrototype));
         assert_eq!(own_keys(cx, o), ["a", "c"]);
         assert_eq!(
             (own(rt, o, "a"), own(rt, o, "c")),
             (Some(int(0)), Some(int(2)))
         );
-        // Dictionary objects take new properties at the end of the order.
+        // A new property is at the end of the order.
         put(rt, o, "b", int(9), attr::DEFAULT);
         assert_eq!(own_keys(cx, o), ["a", "c", "b"]);
         assert_eq!(for_in(cx, o), ["a", "c", "b"]);
@@ -471,7 +475,7 @@ fn om10_a_delete_that_is_not_the_last_makes_a_dictionary() {
 }
 
 #[test]
-fn om10_an_attribute_change_makes_a_dictionary() {
+fn an_attribute_change_gives_the_shape_of_the_adds_with_it() {
     each(|cx, rt| {
         let o = object::new_plain_object(rt);
         put(rt, o, "a", int(1), attr::DEFAULT);
@@ -486,7 +490,11 @@ fn om10_an_attribute_change_makes_a_dictionary() {
             ..Desc::default()
         };
         assert!(property::define_own_property(cx, o, k(rt, "a"), desc).unwrap());
-        assert!(shape::is_dictionary(shape::shape_of(o)));
+        let direct = object::new_plain_object(rt);
+        put(rt, direct, "a", int(1), attr::DEFAULT & !attr::WRITABLE);
+        put(rt, direct, "b", int(2), attr::DEFAULT);
+        assert!(!shape::is_dictionary(shape::shape_of(o)));
+        assert_eq!(shape::shape_of(o), shape::shape_of(direct));
         let d = property::get_own_property(cx, o, k(rt, "a"))
             .unwrap()
             .unwrap();
@@ -500,14 +508,16 @@ fn om10_an_attribute_change_makes_a_dictionary() {
 }
 
 #[test]
-fn om10_a_data_to_accessor_switch_makes_a_dictionary() {
+fn a_data_to_accessor_switch_keeps_the_fast_shape() {
     // Accessor values come with P3-ACC; the switch itself is a storage attribute change.
     each(|cx, rt| {
         let o = object::new_plain_object(rt);
         put(rt, o, "a", int(1), attr::DEFAULT);
         put(rt, o, "b", int(2), attr::DEFAULT);
+        let data = shape::shape_of(o);
         put(rt, o, "a", UNDEFINED, attr::DEFAULT | attr::ACCESSOR);
-        assert!(shape::is_dictionary(shape::shape_of(o)));
+        assert!(!shape::is_dictionary(shape::shape_of(o)));
+        assert_ne!(shape::shape_of(o), data);
         assert_eq!(
             props::own_get(o, k(rt, "a")),
             Some((UNDEFINED, attr::DEFAULT | attr::ACCESSOR))
@@ -515,6 +525,7 @@ fn om10_a_data_to_accessor_switch_makes_a_dictionary() {
         // And back to data.
         put(rt, o, "a", int(3), attr::DEFAULT);
         assert_eq!(props::own_get(o, k(rt, "a")), Some((int(3), attr::DEFAULT)));
+        assert_eq!(shape::shape_of(o), data);
         assert_eq!(own_keys(cx, o), ["a", "b"]);
     });
 }
@@ -652,7 +663,7 @@ fn om10_a_new_index_stays_fast_after_a_proxy_became_a_prototype() {
 }
 
 #[test]
-fn om10_set_prototype_of_with_own_properties_makes_a_dictionary() {
+fn set_prototype_of_with_own_properties_gives_the_shape_under_the_new_prototype() {
     each(|cx, rt| {
         let other = object::new_plain_object(rt);
         // No own properties: a fast root shape of the new prototype.
@@ -662,13 +673,18 @@ fn om10_set_prototype_of_with_own_properties_makes_a_dictionary() {
         assert!(!shape::is_dictionary(se));
         assert_eq!((shape::proto(se), shape::count(se)), (other, 0));
         assert_eq!(object::proto_of(e), other);
-        // Own properties: dictionary mode.
+        // Own properties: the shape that the same adds give under the new prototype.
         let o = object::new_plain_object(rt);
         put(rt, o, "a", int(1), attr::DEFAULT);
         put(rt, o, "b", int(2), attr::DEFAULT);
         assert!(property::set_prototype_of(rt, o, other));
         let so = shape::shape_of(o);
-        assert!(shape::is_dictionary(so) && shape::is_extensible(so));
+        assert!(!shape::is_dictionary(so) && shape::is_extensible(so));
+        let direct = object::new_plain_object(rt);
+        assert!(property::set_prototype_of(rt, direct, other));
+        put(rt, direct, "a", int(1), attr::DEFAULT);
+        put(rt, direct, "b", int(2), attr::DEFAULT);
+        assert_eq!(so, shape::shape_of(direct));
         assert_eq!(shape::proto(so), other);
         assert_eq!(own_keys(cx, o), ["a", "b"]);
         // To null and back.
@@ -685,7 +701,7 @@ fn om10_set_prototype_of_with_own_properties_makes_a_dictionary() {
 }
 
 #[test]
-fn om10_prevent_extensions_makes_a_non_extensible_dictionary() {
+fn prevent_extensions_gives_a_shape_of_the_locked_tree() {
     each(|cx, rt| {
         let o = object::new_plain_object(rt);
         put(rt, o, "a", int(1), attr::DEFAULT);
@@ -693,7 +709,7 @@ fn om10_prevent_extensions_makes_a_non_extensible_dictionary() {
         assert!(property::prevent_extensions(rt, o));
         let s = shape::shape_of(o);
         assert_ne!(s, before);
-        assert!(shape::is_dictionary(s) && !shape::is_extensible(s));
+        assert!(!shape::is_dictionary(s) && !shape::is_extensible(s));
         assert!(!property::is_extensible(o));
         assert_eq!(own(rt, o, "a"), Some(int(1)));
         // Existing properties stay writable and deletable; new ones are refused.
@@ -708,7 +724,9 @@ fn om10_prevent_extensions_makes_a_non_extensible_dictionary() {
             property::prevent_extensions(rt, o),
             "a second time is a no-op"
         );
-        assert_eq!(shape::shape_of(o), s);
+        // (the last property is gone: the locked root)
+        assert_eq!(shape::shape_of(o), shape::parent(s));
+        assert!(!shape::is_extensible(shape::parent(s)));
     });
 }
 
@@ -807,7 +825,7 @@ fn object_keys_and_for_in_order_survive_layout_changes() {
         assert_eq!(own_keys(cx, o), want);
         assert_eq!(for_in(cx, o), want);
         assert!(property::define_own_property(cx, o, k(rt, "y"), hidden).unwrap());
-        assert!(shape::is_dictionary(shape::shape_of(o)));
+        assert!(!shape::is_dictionary(shape::shape_of(o)));
         assert_eq!(own_keys(cx, o), want);
         assert_eq!(for_in(cx, o), ["b", "x", "a", "c"]);
         // Inherited enumerable keys come after own ones; shadowed ones are skipped.
@@ -1072,6 +1090,7 @@ fn plain_with(cx: &mut VmCx, rt: &Runtime, name: &str, dict: bool) -> u64 {
     put(rt, o, name, int(1), attr::DEFAULT);
     if dict {
         assert!(property::delete(cx, o, k(rt, "pad"), true).unwrap());
+        props::to_dictionary(rt, o);
     }
     assert_eq!(shape::is_dictionary(shape::shape_of(o)), dict);
     o
@@ -1138,6 +1157,7 @@ fn array_with(cx: &mut VmCx, rt: &Runtime, dict: bool) -> u64 {
     put(rt, a, "a", int(0), attr::DEFAULT);
     if dict {
         assert!(property::delete(cx, a, k(rt, "pad"), true).unwrap());
+        props::to_dictionary(rt, a);
     }
     assert_eq!(shape::is_dictionary(shape::shape_of(a)), dict);
     a

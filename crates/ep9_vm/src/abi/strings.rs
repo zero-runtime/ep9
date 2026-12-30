@@ -56,7 +56,7 @@ impl<'s> Cx<'s> {
         search: impl Into<Local<'s, JsString>>,
         from: usize,
     ) -> JsResult<Option<usize>> {
-        let (s, search) = (s.into().bits(), search.into().bits());
+        let (mut s, mut search) = (s.into().bits(), search.into().bits());
         let (len, n) = (string::str_len(s), string::str_len(search));
         if n == 0 {
             return Ok((from <= len).then_some(from));
@@ -64,7 +64,44 @@ impl<'s> Cx<'s> {
         if from >= len || n > len - from {
             return Ok(None);
         }
-        self.search(Dir::Forward, s, search, from)
+        // GC points only for ropes: both strings live in this frame.
+        if !string::is_flat(s) {
+            s = string::flatten(self.cx, s);
+        }
+        if !string::is_flat(search) {
+            search = string::flatten(self.cx, search);
+        }
+        let k = if crate::call::human_fast_paths(self.rt()) {
+            search::Kernel::detect()
+        } else {
+            search::Kernel::scalar()
+        };
+        if k != search::Kernel::scalar() {
+            crate::call::fast_hit!(7);
+        }
+        // Single-byte Latin-1 fast path: one straight SIMD scan with exact poll-budget deduction,
+        // avoiding `Cursor` / loop / `Step` overhead when the slice fits inside `self.cx.budget`.
+        if n == 1
+            && self.cx.budget > 1
+            && let (JsStr::Latin1(h), JsStr::Latin1(nb)) =
+                (string::view(self.cx, s), string::view(self.cx, search))
+        {
+            let avail = usize::try_from(self.cx.budget - 1).unwrap_or(usize::MAX);
+            let rem = h.len() - from;
+            if rem <= avail.saturating_add(1).saturating_mul(search::POLL_UNITS) {
+                return match k.find_u8(&h[from..], nb[0]) {
+                    Some(d) => {
+                        self.cx.budget -= (d / search::POLL_UNITS) as i64;
+                        Ok(Some(from + d))
+                    }
+                    None => {
+                        self.cx.budget -= ((rem - 1) / search::POLL_UNITS) as i64;
+                        Ok(None)
+                    }
+                };
+            }
+        }
+        self.search_forward(k, s, search, from)
     }
 
     /// The scan of String.prototype.lastIndexOf (§22.1.3.11 steps 10-12) on UTF-16 code
@@ -99,7 +136,7 @@ impl<'s> Cx<'s> {
         if n == 0 {
             return Ok(Some(start));
         }
-        self.search(Dir::Backward, s, search, start)
+        self.search_backward(s, search, start)
     }
 
     /// Appends the code units `from..to` of the flat string `s` to `out` in one bulk copy. Not
@@ -114,30 +151,86 @@ impl<'s> Cx<'s> {
         string::push_units(s.bits(), from, to, out);
     }
 
-    /// The search loop of [`Cx::string_index_of`] and [`Cx::string_last_index_of`]: `search`
-    /// is not empty, and `start` is a valid first candidate.
-    fn search(&mut self, dir: Dir, s: u64, search: u64, start: usize) -> JsResult<Option<usize>> {
-        // GC points: both strings are in the caller's Locals, and a flat form is held by its
-        // CONS (V9-D13), so neither flat cell can die; cells never move (H19).
-        let s = string::flatten(self.cx, s);
-        let search = string::flatten(self.cx, search);
-        let k = if crate::call::human_fast_paths(self.rt()) {
-            search::Kernel::detect()
-        } else {
-            search::Kernel::scalar()
-        };
-        if dir == Dir::Forward && k != search::Kernel::scalar() {
-            crate::call::fast_hit!(7);
-        }
+    /// Forward search loop on flat strings `s` and `search` (`search` non-empty, `start` valid).
+    #[inline(always)]
+    fn search_forward(
+        &mut self,
+        k: search::Kernel,
+        s: u64,
+        search: u64,
+        start: usize,
+    ) -> JsResult<Option<usize>> {
         let mut c = search::Cursor::new(start);
         loop {
-            // Not a GC point: the step takes the views and drops them before it returns.
-            match string::search_step(k, dir, s, search, &mut c) {
+            let avail = if self.cx.budget > 1 {
+                usize::try_from(self.cx.budget - 1).unwrap_or(usize::MAX)
+            } else {
+                0
+            };
+            // Not a GC point: the views end before `poll_interrupt` below.
+            let (step, used) = match (string::view(self.cx, s), string::view(self.cx, search)) {
+                (JsStr::Latin1(h), JsStr::Latin1(n)) => {
+                    search::index_of_budgeted(k, h, n, &mut c, avail)
+                }
+                (JsStr::Utf16(h), JsStr::Utf16(n)) => {
+                    search::index_of_budgeted(k, h, n, &mut c, avail)
+                }
+                (h, n) => search_forward_mixed(k, h, n, &mut c, avail),
+            };
+            self.cx.budget -= used as i64;
+            match step {
                 search::Step::Found(i) => return Ok(Some(i)),
                 search::Step::NotFound => return Ok(None),
                 search::Step::Poll => self.poll_interrupt()?,
             }
         }
+    }
+
+    /// Backward search loop of [`Cx::string_last_index_of`].
+    #[inline(never)]
+    fn search_backward(&mut self, s: u64, search: u64, start: usize) -> JsResult<Option<usize>> {
+        // GC points: both strings live in the caller's Locals; cells never move (H19).
+        let s = if string::is_flat(s) {
+            s
+        } else {
+            string::flatten(self.cx, s)
+        };
+        let search = if string::is_flat(search) {
+            search
+        } else {
+            string::flatten(self.cx, search)
+        };
+        let k = if crate::call::human_fast_paths(self.rt()) {
+            search::Kernel::detect()
+        } else {
+            search::Kernel::scalar()
+        };
+        let mut c = search::Cursor::new(start);
+        loop {
+            // Not a GC point: the step takes the views and drops them before it returns.
+            match string::search_step(k, Dir::Backward, s, search, &mut c) {
+                search::Step::Found(i) => return Ok(Some(i)),
+                search::Step::NotFound => return Ok(None),
+                search::Step::Poll => self.poll_interrupt()?,
+            }
+        }
+    }
+}
+
+/// Out-of-line mixed-encoding forward search (`Latin1`/`Utf16` and `Utf16`/`Latin1`) so
+/// `Cx::search_forward` stays compact for the hot same-encoding paths.
+#[inline(never)]
+fn search_forward_mixed(
+    k: search::Kernel,
+    h: JsStr<'_>,
+    n: JsStr<'_>,
+    c: &mut search::Cursor,
+    avail: usize,
+) -> (search::Step, usize) {
+    match (h, n) {
+        (JsStr::Latin1(h), JsStr::Utf16(n)) => search::index_of_budgeted(k, h, n, c, avail),
+        (JsStr::Utf16(h), JsStr::Latin1(n)) => search::index_of_budgeted(k, h, n, c, avail),
+        _ => unreachable!(),
     }
 }
 
@@ -206,6 +299,33 @@ impl<'s> Cx<'s> {
         Ok(())
     }
 
+    /// The strings `parts` in one string. RangeError "Invalid string length" past the length limit. No JS. A GC
+    /// point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let r = iso
+    ///     .with_cx(|cx| {
+    ///         let (a, b) = (cx.new_string("a")?, cx.new_string("\u{4e2d}")?);
+    ///         let r = cx.concat_all(&[a, b, a])?;
+    ///         cx.to_rust_string(r)
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(r, "a\u{4e2d}a");
+    /// ```
+    pub fn concat_all(&mut self, parts: &[Local<'s, JsString>]) -> JsResult<Local<'s, JsString>> {
+        const MOST: usize = 8;
+        assert!(parts.len() <= MOST);
+        // GC point: the strings live in the frame of the caller, and here.
+        let mut bits = [0; MOST];
+        bits.iter_mut().zip(parts).for_each(|(b, p)| *b = p.bits());
+        match string::concat_all(self.rt(), &bits[..parts.len()]) {
+            Some(s) => Ok(Self::local(s)),
+            None => Err(self.throw_range_error("Invalid string length")),
+        }
+    }
+
     /// `s` with each span of `spans` (UTF-16 code units; in order, none starts before the end of
     /// the one before it) replaced by a string: `with[i]` for span `i`, or `with[0]` for all if
     /// `with` has one string. RangeError "Invalid string length" past the length limit. One
@@ -230,6 +350,31 @@ impl<'s> Cx<'s> {
         spans: &[(u32, u32)],
         with: &[Local<'s, JsString>],
     ) -> JsResult<Local<'s, JsString>> {
+        #[inline(always)]
+        fn has_wide(u: &[u16]) -> bool {
+            u.first().is_some_and(|&c| c > 0xFF) || string::any_wide(u)
+        }
+        #[inline(always)]
+        fn slice_str<'a>(s: JsStr<'a>, from: usize, to: usize) -> JsStr<'a> {
+            match s {
+                JsStr::Latin1(b) => JsStr::Latin1(&b[from..to]),
+                JsStr::Utf16(u) => JsStr::Utf16(&u[from..to]),
+            }
+        }
+        #[inline(always)]
+        fn write_u16(dst: &mut [u16], src: JsStr<'_>) {
+            match src {
+                JsStr::Latin1(b) => dst.iter_mut().zip(b).for_each(|(t, &c)| *t = u16::from(c)),
+                JsStr::Utf16(u) => dst.copy_from_slice(u),
+            }
+        }
+        #[inline(always)]
+        fn write_u8(dst: &mut [u8], src: JsStr<'_>) {
+            match src {
+                JsStr::Latin1(b) => string::copy_bytes(dst, b),
+                JsStr::Utf16(u) => dst.iter_mut().zip(u).for_each(|(t, &c)| *t = c as u8),
+            }
+        }
         let s = s.into().bits();
         if spans.is_empty() {
             return Ok(Self::local(s));
@@ -237,6 +382,97 @@ impl<'s> Cx<'s> {
         assert!(with.len() == 1 || with.len() == spans.len());
         let n = string::str_len(s);
         let one = with.len() == 1;
+        // Fast path for the common 1-span replacement (`String.prototype.replace`).
+        if let &[(from, to)] = spans {
+            assert!(from <= to && to as usize <= n);
+            let w0 = with[0].bits();
+            let len = (n as u64) - u64::from(to - from) + string::str_len(w0) as u64;
+            if len > MAX_STRING_LENGTH as u64 {
+                return Err(self.throw_range_error("Invalid string length"));
+            }
+            let len = len as usize;
+            for _ in 0..len >> 9 {
+                self.poll_interrupt()?;
+            }
+            if len == 0 {
+                return Ok(Self::local(self.rt().atom(crate::atoms::Atom::Empty)));
+            }
+            let s = if string::is_flat(s) {
+                s
+            } else {
+                string::flatten(self.cx, s)
+            };
+            let w0 = if string::is_flat(w0) {
+                w0
+            } else {
+                string::flatten(self.cx, w0)
+            };
+            let rt = self.rt();
+            if crate::call::human_fast_paths(rt) {
+                crate::call::fast_hit!(34);
+                let (from, to) = (from as usize, to as usize);
+                let (is_l1_s, is_l1_w) = (
+                    matches!(string::view(self.cx, s), JsStr::Latin1(_)),
+                    matches!(string::view(self.cx, w0), JsStr::Latin1(_)),
+                );
+                let made = if is_l1_s && is_l1_w {
+                    string::new_latin1_with(rt, len, |out| {
+                        let (JsStr::Latin1(text), JsStr::Latin1(rep)) =
+                            (string::view(self.cx, s), string::view(self.cx, w0))
+                        else {
+                            unreachable!("checked above")
+                        };
+                        let (pre, rest) = out.split_at_mut(from);
+                        let (mid, post) = rest.split_at_mut(rep.len());
+                        string::copy_bytes(pre, &text[..from]);
+                        string::copy_bytes(mid, rep);
+                        string::copy_bytes(post, &text[to..]);
+                    })
+                } else {
+                    let wide = matches!(string::view(self.cx, w0), JsStr::Utf16(u) if has_wide(u))
+                        || matches!(
+                            string::view(self.cx, s),
+                            JsStr::Utf16(u) if has_wide(&u[..from]) || has_wide(&u[to..])
+                        );
+                    if wide {
+                        string::new_utf16_with(rt, len, |out| {
+                            let (text, rep) = (string::view(self.cx, s), string::view(self.cx, w0));
+                            let (pre, rest) = out.split_at_mut(from);
+                            let (mid, post) = rest.split_at_mut(rep.len());
+                            write_u16(pre, slice_str(text, 0, from));
+                            write_u16(mid, rep);
+                            write_u16(post, slice_str(text, to, text.len()));
+                        })
+                    } else {
+                        string::new_latin1_with(rt, len, |out| {
+                            let (text, rep) = (string::view(self.cx, s), string::view(self.cx, w0));
+                            let (pre, rest) = out.split_at_mut(from);
+                            let (mid, post) = rest.split_at_mut(rep.len());
+                            write_u8(pre, slice_str(text, 0, from));
+                            write_u8(mid, rep);
+                            write_u8(post, slice_str(text, to, text.len()));
+                        })
+                    }
+                };
+                return Ok(Self::local(made));
+            }
+            let mut out = JsonText::new();
+            let (text, rep) = (string::view(self.cx, s), string::view(self.cx, w0));
+            let (from, to) = (from as usize, to as usize);
+            match slice_str(text, 0, from) {
+                JsStr::Latin1(b) => out.push_ascii(b),
+                JsStr::Utf16(u) => out.push_units(u),
+            }
+            match rep {
+                JsStr::Latin1(b) => out.push_ascii(b),
+                JsStr::Utf16(u) => out.push_units(u),
+            }
+            match slice_str(text, to, text.len()) {
+                JsStr::Latin1(b) => out.push_ascii(b),
+                JsStr::Utf16(u) => out.push_units(u),
+            }
+            return self.json_text_finish(out);
+        }
         let new_text = |i: usize| with[if one { 0 } else { i }].bits();
         let (mut len, mut last) = (n as u64, 0);
         for (i, &(from, to)) in spans.iter().enumerate() {
@@ -252,48 +488,194 @@ impl<'s> Cx<'s> {
         for _ in 0..len >> 9 {
             self.poll_interrupt()?;
         }
-        // GC points: the strings live in this frame and in `with`; each holds its flat form.
-        let s = string::flatten(self.cx, s);
-        let mut latin1 = matches!(string::view(self.cx, s), JsStr::Latin1(_));
-        for w in with {
-            let w = string::flatten(self.cx, w.bits());
-            latin1 &= matches!(string::view(self.cx, w), JsStr::Latin1(_));
+        if len == 0 {
+            return Ok(Self::local(self.rt().atom(crate::atoms::Atom::Empty)));
         }
+        // GC points: the strings live in this frame and in `with`; each holds its flat form.
+        let s = if string::is_flat(s) {
+            s
+        } else {
+            string::flatten(self.cx, s)
+        };
+        let mut latin1 = matches!(string::view(self.cx, s), JsStr::Latin1(_));
+        let w0 = if one {
+            let w = with[0].bits();
+            let w = if string::is_flat(w) {
+                w
+            } else {
+                string::flatten(self.cx, w)
+            };
+            latin1 &= matches!(string::view(self.cx, w), JsStr::Latin1(_));
+            w
+        } else {
+            for w in with {
+                let w = w.bits();
+                let w = if string::is_flat(w) {
+                    w
+                } else {
+                    string::flatten(self.cx, w)
+                };
+                latin1 &= matches!(string::view(self.cx, w), JsStr::Latin1(_));
+            }
+            0
+        };
         let rt = self.rt();
-        if latin1 && len != 0 && crate::call::human_fast_paths(rt) {
+        let fast = crate::call::human_fast_paths(rt);
+        let view = |b: u64| string::view(self.cx, b);
+        if fast && latin1 {
             crate::call::fast_hit!(34);
-            let bytes = |b: u64| match string::view(self.cx, b) {
+            let bytes = |b: u64| match view(b) {
                 JsStr::Latin1(b) => b,
                 JsStr::Utf16(_) => unreachable!("checked above"),
             };
-            let made = string::new_latin1_with(rt, len, |mut out| {
-                let mut put = |b: &[u8]| {
-                    let (head, rest) = core::mem::take(&mut out).split_at_mut(b.len());
-                    head.copy_from_slice(b);
-                    out = rest;
+            let made = if one {
+                string::new_latin1_with(rt, len, |out| {
+                    let (text, rep) = (bytes(s), bytes(w0));
+                    let (mut at, mut last) = (0, 0);
+                    for &(from, to) in spans {
+                        let (from, to) = (from as usize, to as usize);
+                        let head = from - last;
+                        string::copy_bytes(&mut out[at..at + head], &text[last..from]);
+                        at += head;
+                        string::copy_bytes(&mut out[at..at + rep.len()], rep);
+                        at += rep.len();
+                        last = to;
+                    }
+                    string::copy_bytes(&mut out[at..], &text[last..]);
+                })
+            } else {
+                string::new_latin1_with(rt, len, |out| {
+                    let text = bytes(s);
+                    let (mut at, mut last) = (0, 0);
+                    for (i, &(from, to)) in spans.iter().enumerate() {
+                        let (from, to) = (from as usize, to as usize);
+                        let head = from - last;
+                        string::copy_bytes(&mut out[at..at + head], &text[last..from]);
+                        at += head;
+                        let rep = bytes(with[i].bits());
+                        string::copy_bytes(&mut out[at..at + rep.len()], rep);
+                        at += rep.len();
+                        last = to;
+                    }
+                    string::copy_bytes(&mut out[at..], &text[last..]);
+                })
+            };
+            return Ok(Self::local(made));
+        }
+        if fast {
+            crate::call::fast_hit!(34);
+            // Short-circuiting check before allocating: a result with no unit above U+00FF is
+            // stored as SEQ_LATIN1. Check replacements first so a wide replacement skips scanning
+            // the preserved spans of `s`.
+            let wide = {
+                let mut wide = if one {
+                    matches!(view(w0), JsStr::Utf16(u) if has_wide(u))
+                } else {
+                    with.iter()
+                        .any(|w| matches!(view(w.bits()), JsStr::Utf16(u) if has_wide(u)))
                 };
-                let (text, mut last) = (bytes(s), 0);
-                for (i, &(from, to)) in spans.iter().enumerate() {
-                    put(&text[last..from as usize]);
-                    put(bytes(new_text(i)));
-                    last = to as usize;
+                if !wide && let JsStr::Utf16(u) = view(s) {
+                    let mut last = 0;
+                    for &(from, to) in spans {
+                        let (from, to) = (from as usize, to as usize);
+                        if has_wide(&u[last..from]) {
+                            wide = true;
+                            break;
+                        }
+                        last = to;
+                    }
+                    if !wide && has_wide(&u[last..]) {
+                        wide = true;
+                    }
                 }
-                put(&text[last..]);
-            });
+                wide
+            };
+            let made = if wide {
+                if one {
+                    string::new_utf16_with(rt, len, |out| {
+                        let (text, rep) = (view(s), view(w0));
+                        let (mut at, mut last) = (0, 0);
+                        for &(from, to) in spans {
+                            let (from, to) = (from as usize, to as usize);
+                            let head = from - last;
+                            write_u16(&mut out[at..at + head], slice_str(text, last, from));
+                            at += head;
+                            write_u16(&mut out[at..at + rep.len()], rep);
+                            at += rep.len();
+                            last = to;
+                        }
+                        write_u16(&mut out[at..], slice_str(text, last, text.len()));
+                    })
+                } else {
+                    string::new_utf16_with(rt, len, |out| {
+                        let text = view(s);
+                        let (mut at, mut last) = (0, 0);
+                        for (i, &(from, to)) in spans.iter().enumerate() {
+                            let (from, to) = (from as usize, to as usize);
+                            let head = from - last;
+                            write_u16(&mut out[at..at + head], slice_str(text, last, from));
+                            at += head;
+                            let rep = view(with[i].bits());
+                            write_u16(&mut out[at..at + rep.len()], rep);
+                            at += rep.len();
+                            last = to;
+                        }
+                        write_u16(&mut out[at..], slice_str(text, last, text.len()));
+                    })
+                }
+            } else if one {
+                string::new_latin1_with(rt, len, |out| {
+                    let (text, rep) = (view(s), view(w0));
+                    let (mut at, mut last) = (0, 0);
+                    for &(from, to) in spans {
+                        let (from, to) = (from as usize, to as usize);
+                        let head = from - last;
+                        write_u8(&mut out[at..at + head], slice_str(text, last, from));
+                        at += head;
+                        write_u8(&mut out[at..at + rep.len()], rep);
+                        at += rep.len();
+                        last = to;
+                    }
+                    write_u8(&mut out[at..], slice_str(text, last, text.len()));
+                })
+            } else {
+                string::new_latin1_with(rt, len, |out| {
+                    let text = view(s);
+                    let (mut at, mut last) = (0, 0);
+                    for (i, &(from, to)) in spans.iter().enumerate() {
+                        let (from, to) = (from as usize, to as usize);
+                        let head = from - last;
+                        write_u8(&mut out[at..at + head], slice_str(text, last, from));
+                        at += head;
+                        let rep = view(with[i].bits());
+                        write_u8(&mut out[at..at + rep.len()], rep);
+                        at += rep.len();
+                        last = to;
+                    }
+                    write_u8(&mut out[at..], slice_str(text, last, text.len()));
+                })
+            };
             return Ok(Self::local(made));
         }
         let mut out = JsonText::new();
-        let mut put = |b: u64, from: usize, to: usize| match string::view(self.cx, b) {
-            JsStr::Latin1(b) => out.push_ascii(&b[from..to]),
-            JsStr::Utf16(u) => out.push_units(&u[from..to]),
-        };
+        let text = view(s);
         let mut last = 0;
         for (i, &(from, to)) in spans.iter().enumerate() {
-            put(s, last, from as usize);
-            put(new_text(i), 0, string::str_len(new_text(i)));
-            last = to as usize;
+            let (from, to) = (from as usize, to as usize);
+            match slice_str(text, last, from) {
+                JsStr::Latin1(b) => out.push_ascii(b),
+                JsStr::Utf16(u) => out.push_units(u),
+            }
+            match view(if one { w0 } else { with[i].bits() }) {
+                JsStr::Latin1(b) => out.push_ascii(b),
+                JsStr::Utf16(u) => out.push_units(u),
+            }
+            last = to;
         }
-        put(s, last, n);
+        match slice_str(text, last, text.len()) {
+            JsStr::Latin1(b) => out.push_ascii(b),
+            JsStr::Utf16(u) => out.push_units(u),
+        }
         self.json_text_finish(out)
     }
 

@@ -199,7 +199,7 @@ fn a_split_gives_a_new_array_each_time() {
         let slow = cx.new_substrings(s, &spans).unwrap();
         assert_eq!(pieces(cx, slow), want);
         cx.set_human_fast_paths(true);
-        // One string per code unit: only for Latin-1, and only inside the string.
+        // One string per code unit, only inside the string.
         let units = cx.single_units(s, 4).unwrap();
         assert_eq!(pieces(cx, units), ["a", "b", ",", "c"]);
         assert!(cx.single_units(s, 51).is_none());
@@ -213,7 +213,8 @@ fn a_split_gives_a_new_array_each_time() {
             assert!(cx.split_kept(few, sep).is_none());
         }
         let two = cx.new_string("a\u{3b1}").unwrap();
-        assert!(cx.single_units(two, 2).is_none());
+        let units = cx.single_units(two, 2).unwrap();
+        assert_eq!(pieces(cx, units), ["a", "\u{3b1}"]);
         let none = cx.single_units(s, 0).unwrap();
         assert_eq!(cx.array_length(none), Some(0));
     });
@@ -514,22 +515,27 @@ fn new_regexp_answers_from_the_second_time_on() {
             // The first time the program is compiled just now: not noted.
             assert_eq!((h, made()), (hit, places));
         }
-        // One text with 5 flag sets in turn: a place for each. (The places come from the keyed hash
-        // of the process, so by chance two of them can be one.)
+        // One text with 5 flag sets in turn: 2-way set-associative (`place >> 1`), so up to two
+        // flag sets sharing a 2-way set both survive across rounds.
+        let sets = ["", "g", "i", "m", "gi"].map(|flags| match flags {
+            "" => (flags, none),
+            _ => (flags, atom(cx, flags).value()),
+        });
+        let buckets = sets.map(|(_, f)| results::made_place(p.bits(), f.bits()) >> 1);
+        let fits = |i: usize| buckets.iter().filter(|&&b| b == buckets[i]).count() <= 2;
+        let own = (0..sets.len()).filter(|&i| fits(i)).count();
         for round in 0..4 {
             let mut hits = 0;
-            for flags in ["", "g", "i", "m", "gi"] {
-                let f = if flags.is_empty() {
-                    none
-                } else {
-                    atom(cx, flags).value()
-                };
+            for (flags, f) in sets {
                 let (o, h) = realm.make(cx, p, f);
                 assert_eq!(slots_of(cx, o), ("a(b)c".into(), flags.into()));
                 keep.push(cx, o);
                 hits += usize::from(h);
             }
-            assert!(round < 2 || hits >= 2, "round {round}: {hits} hits");
+            assert!(
+                round < 2 || (hits >= own && (own < sets.len() || hits == sets.len())),
+                "round {round}: {hits} hits (own {own})"
+            );
         }
         // (the last one with no flags can have lost its place)
         while cx.regexp_made_before(realm.ctor, p, none).is_none() {
@@ -635,32 +641,232 @@ fn a_literal_takes_the_slots_of_the_last_one() {
         let g = atom(cx, "g");
         let bits = 2u16; // g
         let (p, q) = (atom(cx, "p(.)"), atom(cx, "q(.)"));
-        let again = |p: Local<'_, JsString>| results::literal_again(rt, p.bits(), bits);
+        // (Any word that names the realm.)
+        let mut realm = a.proto.bits();
+        let again =
+            |realm: u64, p: Local<'_, JsString>| results::literal_again(rt, realm, p.bits(), bits);
         let slots =
             |o: u64| crate::object::rd(crate::object::cell(o), crate::object::slot_obj::SLOTS);
         a.enter(rt);
         let first = cx.regexp_create(a.proto, p, g).unwrap();
-        assert!(again(p).is_none(), "the realm is not known yet");
-        let o = again(p).expect("the second evaluation");
+        assert!(again(realm, p).is_none(), "the realm is not known yet");
+        results::note_literal(rt, realm);
+        let o = again(realm, p).expect("the second evaluation");
         assert_ne!(o, first.bits());
         assert_eq!(slots(o), slots(first.bits()));
         assert_eq!(shape::shape_of(o), shape::shape_of(first.bits()));
         // Other flags, another text, the fast paths off.
-        assert!(results::literal_again(rt, p.bits(), 0).is_none());
-        assert!(again(q).is_none());
+        assert!(results::literal_again(rt, realm, p.bits(), 0).is_none());
+        assert!(again(realm, q).is_none());
         cx.set_human_fast_paths(false);
-        assert!(again(p).is_none());
+        assert!(again(realm, p).is_none());
         cx.set_human_fast_paths(true);
         // In another realm the last object and the pair of the realm are the new ones, but the
         // slots of `p` still name the first %RegExp%.
         b.enter(rt);
-        assert!(again(p).is_none());
+        realm = b.proto.bits();
+        assert!(again(realm, p).is_none());
+        results::note_literal(rt, realm);
+        assert!(
+            again(realm, p).is_none(),
+            "the last object is of the first realm"
+        );
         let other = cx.regexp_create(b.proto, q, g).unwrap();
-        assert_eq!(slots(again(q).unwrap()), slots(other.bits()));
-        assert!(again(p).is_none(), "the slots of the first realm");
+        results::note_literal(rt, realm);
+        assert_eq!(slots(again(realm, q).unwrap()), slots(other.bits()));
+        assert!(again(realm, p).is_none(), "the slots of the first realm");
         let own = cx.regexp_create(b.proto, p, g).unwrap();
         assert_ne!(slots(own.bits()), slots(first.bits()));
-        assert_eq!(slots(again(p).unwrap()), slots(own.bits()));
+        assert_eq!(slots(again(realm, p).unwrap()), slots(own.bits()));
         core::hint::black_box((&first, &other, &own));
     });
+}
+
+#[test]
+fn made_cache_retains_thirty_two_similar_patterns() {
+    with_cx(false, |cx, rt| {
+        let realm = Realm::new(cx);
+        realm.enter(rt);
+        let flags = atom(cx, "i");
+        let pats: [Local<'_, JsString>; 32] =
+            core::array::from_fn(|k| cx.new_string(&format!("^user_{k}_(\\d+)$")).unwrap());
+        let keep = Keep::new(cx);
+        for _round in 0..2 {
+            for &p in &pats {
+                let (o, _) = realm.make(cx, p.value(), flags.value());
+                keep.push(cx, o);
+            }
+        }
+        let mut hits = 0usize;
+        for &p in &pats {
+            let (o, hit) = realm.make(cx, p.value(), flags.value());
+            if hit {
+                hits += 1;
+            }
+            keep.push(cx, o);
+        }
+        assert!(
+            hits >= 28,
+            "expected >=28/32 hits for 32 similar patterns, got {hits}"
+        );
+        core::hint::black_box(&keep.0);
+    });
+}
+
+#[test]
+fn made_cache_hits_for_freshly_rebuilt_left_deep_rope() {
+    with_cx(false, |cx, rt| {
+        let realm = Realm::new(cx);
+        realm.enter(rt);
+        let none: Local<'_> = Local::undefined();
+        let base = cx.new_string("abcdefghijklmnop").unwrap().value();
+        let x = cx.new_string("x").unwrap().value();
+        let make_rope = || {
+            let mut s = base;
+            for _ in 0..20 {
+                let b = crate::string::concat(rt, s.bits(), x.bits()).expect("short concat");
+                s = Local::from_bits(b);
+            }
+            s
+        };
+        let keep = Keep::new(cx);
+        let r0 = make_rope();
+        let flat = cx
+            .new_string(&format!("abcdefghijklmnop{}", "x".repeat(20)))
+            .unwrap()
+            .value();
+        assert_eq!(
+            results::made_place(r0.bits(), none.bits()),
+            results::made_place(flat.bits(), none.bits()),
+            "left-deep rope and flattened string must map to the exact same slot"
+        );
+        // Also verify a long (>64 code units) left-deep rope maps to the same slot as its flat
+        // form via the single-pass rope sampler.
+        let mut long_rope = base;
+        for _ in 0..80 {
+            let b = crate::string::concat(rt, long_rope.bits(), x.bits()).expect("long concat");
+            long_rope = Local::from_bits(b);
+        }
+        let long_flat = cx
+            .new_string(&format!("abcdefghijklmnop{}", "x".repeat(80)))
+            .unwrap()
+            .value();
+        assert_eq!(
+            results::made_place(long_rope.bits(), none.bits()),
+            results::made_place(long_flat.bits(), none.bits()),
+            "long left-deep rope and flattened string must map to the exact same slot"
+        );
+        // Round 0 compiles, round 1 notes the flattened form, rounds 2..4 hit on fresh ropes.
+        for (round, want_hit) in [(0, false), (1, false), (2, true), (3, true)] {
+            let rope = make_rope();
+            let (o, hit) = realm.make(cx, rope, none);
+            assert_eq!(hit, want_hit, "round {round}");
+            assert_eq!(
+                slots_of(cx, o),
+                (format!("abcdefghijklmnop{}", "x".repeat(20)), "".into())
+            );
+            keep.push(cx, o);
+        }
+        core::hint::black_box(&keep.0);
+    });
+}
+
+#[test]
+fn has_indices_exec_direct_warms_and_matches_spec() {
+    use crate::abi::{RegExpIds, RegExpUse};
+    use crate::{BuiltinId, IntrinsicId, builtins};
+
+    static NO_IDS: RegExpIds = {
+        let none = BuiltinId::new(63, 511);
+        RegExpIds {
+            exec: none,
+            flags: [none; 9],
+            species: none,
+            match_: none,
+            match_all: none,
+            replace: none,
+            search: none,
+            split: none,
+        }
+    };
+
+    for stress in [false, true] {
+        with_cx(stress, |cx, rt| {
+            let (ctor, proto) = (cx.new_object().value(), cx.new_object().value());
+            builtins::load_intrinsic(rt, IntrinsicId::RegExp, ctor.bits());
+            builtins::load_intrinsic(rt, IntrinsicId::RegExpPrototype, proto.bits());
+
+            let pat = cx.new_string(r"(\w+)=(\d+)").unwrap();
+            let d_flag = cx.new_string("d").unwrap();
+            let re = cx.regexp_create(proto, pat, d_flag).unwrap();
+            let s = cx.new_string("foo=123").unwrap();
+
+            // `regexp_last_array` must preserve its H20 contract: return `None` for `/d`.
+            assert!(cx.regexp_fast(re, &NO_IDS, RegExpUse::Exec).is_some());
+            assert!(cx.regexp_exec_last(re, s, 0).unwrap().is_some());
+            assert!(cx.regexp_last_array(s).unwrap().is_none());
+
+            // Warm `/d` shapes via `regexp_exec_direct`: call 1 runs `ready::learn`, call 2 warms
+            // the `/d` shapes and declines, and call 3 succeeds directly in one step with exact
+            // `indices` pairs and `groups: undefined`.
+            for _ in 0..2 {
+                let _ = cx.regexp_exec_direct(re, s, &NO_IDS, RegExpUse::Exec);
+            }
+            let a = cx
+                .regexp_exec_direct(re, s, &NO_IDS, RegExpUse::Exec)
+                .expect("warm /d direct exec")
+                .as_object()
+                .expect("match array");
+            for (i, want) in ["foo=123", "foo", "123"].into_iter().enumerate() {
+                let v = cx.get_index(a, i as u64).unwrap();
+                assert_eq!(cx.to_rust_string(v).unwrap(), want);
+            }
+            let indices = cx
+                .get(a, "indices")
+                .unwrap()
+                .as_object()
+                .expect("indices array");
+            assert!(cx.get(indices, "groups").unwrap().is_undefined());
+            for (i, (want_start, want_end)) in [(0, 7), (0, 3), (4, 7)].into_iter().enumerate() {
+                let pair = cx
+                    .get_index(indices, i as u64)
+                    .unwrap()
+                    .as_object()
+                    .expect("pair array");
+                assert_eq!(cx.get_index(pair, 0).unwrap().as_int32(), Some(want_start));
+                assert_eq!(cx.get_index(pair, 1).unwrap().as_int32(), Some(want_end));
+            }
+
+            // With human fast paths off, `regexp_exec_direct` declines `/d`. Serialize under
+            // `RUN_HOST` with a panic-safe guard so `ANY_OFF` is always restored before unlock.
+            struct RestoreFast<'a>(&'a Runtime);
+            impl Drop for RestoreFast<'_> {
+                fn drop(&mut self) {
+                    crate::call::set_human_fast_paths(self.0, true);
+                }
+            }
+            let off_declined = {
+                let _one = super::calls::RUN_HOST
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cx.set_human_fast_paths(false);
+                let _restore = RestoreFast(rt);
+                cx.regexp_exec_direct(re, s, &NO_IDS, RegExpUse::Exec)
+                    .is_none()
+            };
+            assert!(off_declined);
+
+            // Named `/d` patterns decline `regexp_exec_direct` so `indices.groups` runs spec steps.
+            let named_pat = cx.new_string(r"(?<k>\w+)=(?<v>\d+)").unwrap();
+            let named_re = cx.regexp_create(proto, named_pat, d_flag).unwrap();
+            assert!(
+                cx.regexp_exec_direct(named_re, s, &NO_IDS, RegExpUse::Exec)
+                    .is_none()
+            );
+            assert!(
+                cx.regexp_exec_direct(named_re, s, &NO_IDS, RegExpUse::Exec)
+                    .is_none()
+            );
+        });
+    }
 }

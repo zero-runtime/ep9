@@ -962,7 +962,21 @@ static FORWARDERS: crate::BuiltinTable = crate::BuiltinTable::new(
             ],
         }],
     }],
-);
+)
+.with_leaves(&FORWARD_MARKS);
+
+/// The mark of `apply` and `call` for the definitions 0 and 1 of block 104, as the table of
+/// `ep9_builtins` has it: the T0 call path of aarch64 forwards only a function with the mark.
+pub(super) static FORWARD_MARKS: [(crate::BuiltinId, crate::leaf::Leaf); 2] = [
+    (
+        crate::BuiltinId::new(104, 0),
+        crate::leaf::forms::FUNCTION_FORWARD,
+    ),
+    (
+        crate::BuiltinId::new(104, 1),
+        crate::leaf::forms::FUNCTION_FORWARD,
+    ),
+];
 
 /// The 9 fixed-operand call shapes.
 #[derive(Clone, Copy, Debug)]
@@ -2268,31 +2282,28 @@ fn a_host_method_call_saves_the_caller_offset_as_the_general_path() {
     }
 }
 
-// ---- the x86-64 register fill of a call frame (M10-P3 LEVER-13, CALL-FILL) ----------------
+// ---- the register fill of a new frame (M10-P3 LEVER-13, CALL-FILL; the lane t0-steps) ---------
 //
-// On x86-64 (not `spike-native`), `call::write_call_header` writes the registers of a new frame
-// 2 slots per pass, so for an odd register count it writes undefined to the slot at the frame
-// top too (`VmStack::GUARD` is 1 there, else 0). The frame tests read `VmStack::GUARD`, not the
-// target, so they check the round-up wherever the fill has it; the bytecode tests run the T0
-// call fast path where the target has it (x86-64) and the frame push of the other paths.
+// `call::fill_registers` writes the registers of a new frame 2 (x86-64) or 4 (aarch64) slots per
+// pass, so it can write undefined to slots at and above the frame top too (`call::filled`). The tests
+// read `call::filled` and `VmStack::GUARD`, not the target, so they check the round-up wherever the
+// fill has it.
 
-/// The buffer compare of the fast-frame tests: `fast` (the writes of the fast path) is `push`
-/// (the writes of `call::push_frame`) slot for slot, but for the slot at the frame top: with
-/// the round-up (`VmStack::GUARD` 1) and an odd `regs`, `fast` has undefined there, else that
-/// slot is not written. `fp` is the frame in `push` (`None`: no frame; the buffers are equal).
+/// The buffer compare of the fast-frame tests: `fast` (the writes of the fast path) is `push` (the
+/// writes of `call::push_frame`) slot for slot, and the slots from the frame top on are undefined up
+/// to `call::filled`, then not written. `fp` is the frame in `push` (`None`: no frame).
 fn assert_fill_eq(push: &[u64], fast: &[u64], fp: Option<*mut u64>, regs: u32, case: &str) {
     use crate::frame::{UNDEFINED, VmStack};
-    // Not a constant for the compare (it is 0 on most targets).
-    let guard = std::hint::black_box(VmStack::GUARD);
-    assert!(guard <= 1, "the fill writes at most 1 slot past the top");
-    let mut want = push.to_vec();
-    if let Some(fp) = fp {
-        let top = (fp.addr() - push.as_ptr().addr()) / 8 + regs as usize;
-        if guard == 1 && regs % 2 == 1 {
-            want[top] = UNDEFINED;
-        }
-    }
-    assert_eq!(fast, &want[..], "{case}");
+    assert_eq!(fast, push, "{case}");
+    let Some(fp) = fp else { return };
+    let at = (fp.addr() - push.as_ptr().addr()) / 8;
+    let (regs, filled) = (regs as usize, crate::call::filled(regs as usize));
+    assert!(regs <= filled && filled <= regs + VmStack::GUARD, "{case}");
+    assert!(
+        fast[at..at + filled].iter().all(|&v| v == UNDEFINED),
+        "{case}"
+    );
+    assert_ne!(fast[at + filled], UNDEFINED, "{case}: past the last pass");
 }
 
 /// Writes the frame of `fi` with `argc` arguments at slot 4 of two `len`-slot buffers full of
@@ -2317,8 +2328,8 @@ fn write_both(
     let return_pc = core::ptr::without_provenance::<u8>(0x2000);
     let arg = |i: u32| int32_bits(100 + i as i32);
     let (mut a, mut b) = (vec![MARK; len], vec![MARK; len]);
-    assert!(room + 4 < len, "room for the round-up slot");
-    // SAFETY: base + room + 1 lies inside each buffer (checked above).
+    assert!(room + 9 < len, "room for the round-up slots");
+    // SAFETY: base + room + VmStack::GUARD lies inside each buffer (checked above).
     let pa = unsafe {
         let base = a.as_mut_ptr().add(4);
         push_frame(
@@ -2401,8 +2412,8 @@ fn fast_frames_of_0_1_7_8_9_and_17_registers_equal_push_frame() {
 /// LEVER-13: a frame that ends at the end of a real `VmStack` (the stack limit of an isolate,
 /// `isolate.rs` `stack_limit: rt.stack().end()`). `end()` stays `base + slots`; the fast path
 /// and `call::push_frame` take the frame and refuse one slot more alike; with the round-up the
-/// store past the top lands in the guard slot past `end()` (allocated, no frame owns it), else
-/// that slot is not written.
+/// stores past the top land in the guard slots past `end()` (allocated, no frame owns them), else
+/// those slots are not written.
 #[test]
 fn a_fast_frame_that_ends_at_the_stack_end_puts_the_round_up_in_the_guard_slot() {
     use crate::call::{
@@ -2484,12 +2495,13 @@ fn a_fast_frame_that_ends_at_the_stack_end_puts_the_round_up_in_the_guard_slot()
                 )
             };
             assert_eq!(a, b, "{case}: the slots below the end");
-            if std::hint::black_box(VmStack::GUARD) > 0 {
+            let past = crate::call::filled(regs as usize) - regs as usize;
+            assert!(past <= VmStack::GUARD, "{case}");
+            for k in 0..VmStack::GUARD {
                 // SAFETY: `VmStack::new` allocates `GUARD` slots past `end()`.
-                let (ga, gb) = unsafe { (*pushed.end(), *fast.end()) };
-                assert_eq!(ga, 0, "{case}: push_frame writes no guard slot");
-                let want = if regs % 2 == 1 { UNDEFINED } else { 0 };
-                assert_eq!(gb, want, "{case}: the guard slot");
+                let guard = unsafe { (*pushed.end().add(k), *fast.end().add(k)) };
+                let want = if k < past { UNDEFINED } else { 0 };
+                assert_eq!(guard, (want, want), "{case}: guard slot {k}");
             }
         }
     }
@@ -2606,10 +2618,9 @@ fn peek<'s>(
 /// and 17 registers, in each of the 9 call forms (0 to 3 arguments, 2 parameters: missing and
 /// extra arguments), each time after `dirty` left 42 in the slots of the new frame; under
 /// every dispatch expansion, with and without GC stress. After each call, `peek` reads the
-/// slot at the top of the callee frame: undefined (1) shows that the call wrote the frame by
-/// `fill_registers` with the round-up (`VmStack::GUARD` 1, an odd count), 42 (0) that it did
-/// not write there. Each reader is called 8 times first, so the threshold-8 cold call
-/// (`count_call`) is used up before the shapes.
+/// slot at the top of the callee frame: undefined (1) shows that the last pass of `fill_registers`
+/// wrote past the frame (`call::filled`), 42 (0) that it did not write there. Each reader is called
+/// 8 times first, so the threshold-8 cold call (`count_call`) is used up before the shapes.
 #[test]
 fn every_register_of_a_new_frame_reads_undefined_after_a_dirty_frame() {
     const SHAPES: [Shape; 9] = [
@@ -2667,7 +2678,7 @@ fn every_register_of_a_new_frame_reads_undefined_after_a_dirty_frame() {
     let want: Vec<&str> = READER_REGS
         .iter()
         .flat_map(|&regs| {
-            let top = if std::hint::black_box(crate::frame::VmStack::GUARD) == 1 && regs % 2 == 1 {
+            let top = if crate::call::filled(regs as usize) > regs as usize {
                 "1"
             } else {
                 "0"
@@ -2941,7 +2952,7 @@ fn the_gc_root_range_after_a_fast_call_with_the_round_up() {
 /// script (a 14-slot frame at the stack base) catches the error and returns its name and
 /// `depth`. Over 16 VM stack sizes in a row (one frame size), the error is a RangeError and
 /// the depth is `(slots - 14) / 15 - 1`: it grows by 1 at 1034 slots, where the last frame
-/// ends at the stack end (on x86-64 the round-up store goes to the guard slot). Every dispatch
+/// ends at the stack end (the fill stores past it go to the guard slots). Every dispatch
 /// expansion, with and without GC stress, gives the same depths.
 #[test]
 fn the_overflow_depth_steps_once_per_frame_size_of_stack() {

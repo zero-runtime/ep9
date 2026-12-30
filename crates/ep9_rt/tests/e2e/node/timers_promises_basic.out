@@ -1,0 +1,31 @@
+same: true
+keys: setTimeout,setImmediate,setInterval,scheduler
+tp.setTimeout: setTimeout|2|C|true true true true
+tp.setImmediate: setImmediate|1|C|true true true true
+tp.setInterval: setInterval|2|m|false true true true
+setInterval.proto: AsyncGeneratorFunction
+promisify: true true
+sched.ctor: Scheduler|0|C|true
+sched.proto: constructor,yield,wait
+sched.yield: yield|0|m|true true false true
+sched.wait: wait|2|m|true true false true
+sched.syms: Symbol(kScheduler)
+si-undef: undefined
+si-val: hello
+si-new: 7
+si-thenable: 42
+st-undef: undefined
+st-val: world
+st-new: 8
+st-thenable: 99
+st-zero: z
+st-undef-delay: ud
+yield: undefined
+wait: undefined
+wait-extra: undefined
+child-yield: undefined
+child-wait: undefined
+interval: tick,tick,tick
+gen: g false done true
+unref: u-si,u-st,u-iv
+globals: 0 gp-st gp-si gp-iv

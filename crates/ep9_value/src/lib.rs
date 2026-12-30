@@ -25,7 +25,9 @@ mod conv;
 mod header;
 mod value;
 
-pub use conv::{to_int32, to_uint32};
+pub use conv::{
+    double_to_int32, int32_to_double, number_bits, to_int32, to_uint32, uint32_to_double,
+};
 pub use header::{ShapeId, Word0};
 pub use value::{Unpacked, Value, encoding};
 

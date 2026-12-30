@@ -14,7 +14,7 @@
 //! - `engine_*`: the flags (`vs`, `vis`), the null prototype, a refused regex, the nesting cap
 //!   of a regexp group, and the error of the engine that passes out of a match (ada #1309: a
 //!   throw of `Cx::regexp_exec`, and a termination in a long match).
-//! - `make_*`: the arguments of a constructor that the fast copy of an array does not give.
+//! - `make_*`: the forms of the arguments of a constructor.
 //! - `slab_*`: the ids, and the entry of a collected instance freed by the registry.
 #![allow(
     clippy::unwrap_used,
@@ -813,10 +813,9 @@ fn engine_a_patch_of_regexp_prototype_takes_no_part() {
 
 // ---- the arguments of the constructor ----------------------------------------------------------
 
-/// `n.make` reads each argument that `Cx::dense_items` does not copy: it copies none of an array of
-/// doubles, and none at all with the human fast paths off.
+/// The forms of the arguments, with the human fast paths on and off.
 #[test]
-fn make_reads_the_arguments_that_the_copy_leaves_out() {
+fn make_reads_the_arguments() {
     let code = "const t = (...a) => {\n\
           try { const p = new URLPattern(...a); return p.hostname + p.pathname; } catch (e) { return e.code; }\n\
         };\n\
@@ -865,7 +864,7 @@ fn slab_ids_are_reused_after_a_free() {
 
 /// Decision 4: the registry frees the slab entry of a collected instance. The count is checked
 /// in release builds only: a debug build keeps objects that its larger native frames still
-/// name (the conservative scan; the test of `node/vm.rs` has the same rule).
+/// name (the conservative scan; the test of `node/vm/mod.rs` has the same rule).
 #[test]
 fn slab_entries_of_collected_instances_are_freed() {
     let code = "let kept = new URLPattern({ pathname: '/kept/:id' });\n\
@@ -884,35 +883,28 @@ fn slab_entries_of_collected_instances_are_freed() {
     }
 }
 
-/// Review round 1 (C-F1): a constructor that throws after `n.make` returned (a RangeError at the
-/// stack edge, in `State` or in the register call) frees the slab entry that it made. The
-/// program keeps every instance that it made, so no GC frees an entry, and the slab must hold
-/// exactly those (as built, each descent left one entry that no registry cell named, never
-/// freed). The second number proves that a throw came after `n.make`: the init getter ran, and
-/// no later step of `n.make` throws a RangeError (a refused regex is `ERR_INVALID_URL_PATTERN`).
+/// Review round 1 (C-F1): a constructor at the edge of the stack leaves no slab entry without an
+/// instance: it throws before the entry is there, or gives the instance. The program keeps every
+/// instance that it made, so no GC frees an entry, and the slab must hold exactly those.
 #[test]
-fn slab_a_throw_after_make_frees_the_entry() {
+fn slab_a_throw_of_the_constructor_leaves_no_entry() {
     let code = "'use strict';\n\
-        let ran = false, budget = 0, n = 0, m = 0;\n\
-        const kept = [], errs = [];\n\
-        const init = { get pathname() { ran = true; return '/a/:x'; } };\n\
-        function attempt() {\n\
-          ran = false;\n\
-          try { const p = new URLPattern(init); kept[n++] = p; } catch (e) { if (ran) errs[m++] = e; }\n\
-        }\n\
+        let budget = 0, n = 0;\n\
+        const kept = [];\n\
+        const init = { get pathname() { return '/a/:x'; } };\n\
+        function attempt() { try { const p = new URLPattern(init); kept[n++] = p; } catch {} }\n\
         function down() { try { down(); } catch (e) {} if (budget > 0) { budget--; attempt(); } }\n\
         for (let i = 0; i < 4; i++) { budget = 16; down(); }\n\
-        print(n, errs.filter((e) => e instanceof RangeError).length);\n";
+        print(n);\n";
     let (out, joined) = run_code(code, |_, _| (), |rt| rt.shared().patterns.borrow().live());
     let Some((status, live)) = joined else {
         panic!("no run: {out}");
     };
     assert_eq!(status, 0, "{out}");
-    let mut words = out.split_whitespace().map(str::parse::<usize>);
-    let (Some(Ok(kept)), Some(Ok(late))) = (words.next(), words.next()) else {
+    let Ok(kept) = out.trim().parse::<usize>() else {
         panic!("output: {out}");
     };
-    assert!(kept > 0 && late > 0, "no throw after n.make: {out}");
+    assert!(kept > 0, "{out}");
     assert_eq!(
         live,
         kept,
@@ -923,7 +915,7 @@ fn slab_a_throw_after_make_frees_the_entry() {
 
 /// Review round 1 (R2-3b): the registry lives as long as the runtime. Held by the class closure
 /// only, it died together with the last instances once user code had dropped every holder of
-/// the class (the global and the 2 entries of the record `K.mods["ep9:url"]`; `node:url` is not
+/// the class (the global and the entry of the record `K.mods["ep9:url"]`; `node:url` is not
 /// loaded), and a dead registry runs no callback: every entry stayed. The global is set to
 /// undefined before its delete: a delete alone of a global property still keeps its old value
 /// alive in this engine (seen here: the registry then lived on). The `n` instances must die in
@@ -953,7 +945,7 @@ fn entries_freed_with_no_holder_of_the_class(n: usize, gc_stress: bool) {
         const rec = K.mods['ep9:url'];\n\
         let P = URLPattern;\n\
         globalThis.URLPattern = undefined;\n\
-        print(delete globalThis.URLPattern, delete rec.URLPattern, delete rec.isURLPattern, 'node:url' in K.mods);\n\
+        print(delete globalThis.URLPattern, delete rec.URLPattern, 'node:url' in K.mods);\n\
         {make}\
         P = undefined;\n\
         setTimeout(() => {{ gc(); setTimeout(() => {{ gc(); setTimeout(() => print('done'), 1); }}, 1); }}, 1);\n"
@@ -967,7 +959,7 @@ fn entries_freed_with_no_holder_of_the_class(n: usize, gc_stress: bool) {
     let Some((status, live)) = joined else {
         panic!("no run: {out}");
     };
-    assert_eq!((status, out.as_str()), (0, "true true true false\ndone\n"));
+    assert_eq!((status, out.as_str()), (0, "true true false\ndone\n"));
     if !gc_stress || !cfg!(debug_assertions) {
         assert!(live * 10 <= n, "{live} of {n} entries live");
     }

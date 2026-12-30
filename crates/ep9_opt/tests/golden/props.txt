@@ -155,7 +155,7 @@ shapes 2 -> 1, chains 1 -> 1, loads 1 -> 0
 
 // function f(o, v) { o.q = o; o.r = v; o.x = o.r; return o.q === o; }
 // after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), S("u")]]
-CheckShapes(i0) ; CheckValid(h0) ; CheckNoNumber ; AddField(i0 -> i1, slots+24) ; CheckNoNumber ; AddField(i1 -> i2, slots+32) ; StoreField(+24, barrier) ; Step(number)
+CheckShapes(i0) ; CheckValid(h0) ; CheckNoNumber ; AddField(i0 -> i1, slots+24) ; CheckNoNumber ; AddField(i1 -> i2, slots+32) ; StoreField(+24, barrier)
 shapes 5 -> 1, chains 2 -> 1, loads 2 -> 0
 
 // function f(a, b) { var o = { x: a, y: b }; o.z = a; return o.x + o.y + o.z; }
@@ -235,7 +235,7 @@ shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
 
 // function f(v) { if (v > 3) later = v; made = v; return made; }
 // after [[N(1.0)]]
-Step(step1) ; Step(step1) ; Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadSlotsField(+176) ; CheckNotHole
+Step(step1) ; Step(step1) ; Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadSlotsField(+192) ; CheckNotHole
 shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
 
 // function f(a, v) { var s = 0; for (var i = 0; i < a.length; i++) { var o = a[i]; o.x = o.x + 1; s = s + o.x * o.y; a[i] = o; s = s + o.y; } return s; }

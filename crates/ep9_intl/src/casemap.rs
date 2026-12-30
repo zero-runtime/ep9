@@ -20,6 +20,8 @@
 //! SpecialCasing.txt (Final_Sigma, After_Soft_Dotted, More_Above, Before_Dot, After_I) passes
 //! one: each run maps alone.
 
+use std::sync::OnceLock;
+
 use ep9_vm::{Cx, JsResult, Local};
 use icu_casemap::CaseMapper;
 use icu_locale_core::LanguageIdentifier;
@@ -88,6 +90,13 @@ pub fn map_units(s: &[u16], language: &str, target: TargetCase) -> Vec<u16> {
     }
     flush(&mut run, &mut out);
     out
+}
+
+/// True if [`transform_case`] gives `None` when `locales` is undefined: the default locale has no case
+/// mapping of its own. The default locale of a process never changes ([`resolve::default_locale`]).
+pub fn default_locale_is_plain(cx: &mut Cx<'_>) -> bool {
+    static PLAIN: OnceLock<bool> = OnceLock::new();
+    *PLAIN.get_or_init(|| case_locale(&[], || resolve::default_locale(cx)).is_none())
 }
 
 /// TransformCase ( S, locales, targetCase ) (20.1.2.1) for the code units `s` (steps 1-2 of

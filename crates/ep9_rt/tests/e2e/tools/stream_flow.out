@@ -1,0 +1,47 @@
+== pipe errors
+unpipe
+dst Error undefined "dst"
+false 0
+q q
+== flow
+true 
+r,d1,d2,p,d3,R3
+once z
+== duplex
+dw x
+d end
+d finish
+d close
+r
+true true
+construct
+late write q
+undefined
+== state
+true 1 false null [ 1 ] 0 true false true false false false true
+true false true true
+== legacy
+L 5
+L end
+function
+== abort
+AbortError ABORT_ERR "The operation was aborted" true
+AbortError ABORT_ERR "The operation was aborted"
+fin AbortError ABORT_ERR "The operation was aborted"
+== unknown encoding
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: {}
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: {}
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: { a: [Object] }
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: { a: [Object] }
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: Symbol(x)
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: Symbol(x)
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: null
+ok
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: 5
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: 5
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: [ 1 ]
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: [ 1 ]
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: () => {}
+ok

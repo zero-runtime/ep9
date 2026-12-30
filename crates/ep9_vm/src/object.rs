@@ -260,8 +260,8 @@ pub(crate) mod realmf {
     /// `[[TemplateMap]]`: an ELEMENTS list (entry 0 = the used count) that owns the template
     /// objects this realm made (`realm::add_template`); undefined until the first one.
     pub const TEMPLATES: usize = 32;
-    /// `[[HostDefined]]`: the realm's module map (`module.rs` `map_get`, `map_add`): an
-    /// ELEMENTS list, entry 0 the count n, then n pairs (name atom, MODULE record).
+    /// `[[HostDefined]]`: the realm's module map (`module.rs` `map_get`, `map_add`): an ELEMENTS list,
+    /// entry 0 the count n, then n pairs (name atom, MODULE record), then an index of the names.
     pub const HOST_DEFINED: usize = 40;
     /// OBJECT_LAYOUT 5 (V10-D11): the cached shape of this realm's mapped arguments objects,
     /// or undefined (M5-P2 VMIC builds the ARGS fast path).
@@ -283,13 +283,22 @@ pub(crate) mod arr {
     #[allow(dead_code)] // filled by M5-P2 ELEM2
     pub const ALLOC_SITE: usize = 32;
     pub const FIXED: usize = 2;
-    /// The length limit of an array's elements store (every kind of H18; M5-P1 ELEM1): a
-    /// store or `length` past it is refused (`array_set`, `array_set_length`).
-    pub const MAX_LENGTH: u32 = 1 << 26;
+    /// The dense limit (H18 "elements tuning"): the most elements of an array in a dense store, 1 GiB
+    /// of values. A store or a `length` past it makes the array a DICTIONARY (`array_set`,
+    /// `array_set_length`), which takes 6 to 12 times the memory of the same dense elements. So the
+    /// limit is where node has its own: a full array that fits there is dense here too.
+    pub const MAX_LENGTH: u32 = 1 << 27;
+    /// The dense limit of an array with holes (a HOLEY kind) and of an object that is no Array: their
+    /// store can have few elements, and then it takes much more memory than a DICTIONARY. A store that
+    /// went past it while it was full stays dense ([`super::is_past_dense_limit`]).
+    pub const MAX_HOLEY: u32 = 1 << 26;
 }
 
 pub(crate) mod err {
+    /// The unit of the place of the error, or the cell of its frames (`stack_frames.rs`).
     pub const UNIT: usize = 24;
+    /// The source offset of the place. Next to a cell of frames: the note of the host
+    /// (`Cx::set_error_note`), else undefined.
     pub const OFFSET: usize = 32;
     pub const FIXED: usize = 2;
 }
@@ -843,7 +852,9 @@ pub(crate) fn set_proto(rt: &Runtime, o: u64, p: u64) -> bool {
     let s = shape::shape_of(o);
     if !shape::is_dictionary(s) && shape::flags(s) & shape::flag::UNIQUE == 0 && shape::count(s) > 0
     {
-        // OM-10: an object with properties in a shared fast shape goes to dictionary mode.
+        if crate::props::refit::prototype(rt, o, s, p) {
+            return true;
+        }
         crate::props::to_dictionary(rt, o);
     }
     crate::fuse::note_initial_set_proto(rt, o); // GC point below: `o` and `p` are Rust locals.
@@ -871,9 +882,9 @@ pub(crate) fn flags_of(o: u64) -> i32 {
 // ---- arrays and elements (H18) -------------------------------------------------------------
 
 /// A new empty Array with an elements cell of `capacity` holes (none for 0). The capacity is
-/// a hint: at most [`arr::MAX_LENGTH`] is allocated. GC point.
+/// a hint: at most [`arr::MAX_HOLEY`] is allocated. GC point.
 pub(crate) fn new_array(rt: &Runtime, capacity: usize) -> u64 {
-    let capacity = capacity.min(arr::MAX_LENGTH as usize);
+    let capacity = capacity.min(arr::MAX_HOLEY as usize);
     // GC points: the elements, the shape (when it is not kept), the Array. `e` and `s` live in
     // Rust locals (CSS).
     let e = if capacity > 0 {
@@ -1057,11 +1068,16 @@ pub(crate) fn double_value(bits: u64) -> u64 {
     debug_assert!(bits != delems::HOLE);
     debug_assert!(!f64::from_bits(bits).is_nan() || bits == delems::CANONICAL_NAN);
     let d = f64::from_bits(bits);
-    let i = d as i32; // saturates; NaN gives 0
-    if i as f64 == d && (i != 0 || bits == 0) {
-        int32_bits(i)
-    } else {
-        bits.wrapping_add(ep9_value::encoding::DOUBLE_ENCODE_OFFSET)
+    #[cfg(target_arch = "x86_64")]
+    let int = ep9_value::double_to_int32(d);
+    #[cfg(not(target_arch = "x86_64"))]
+    let int = {
+        let i = d as i32; // saturates; NaN gives 0
+        (i as f64 == d && (i != 0 || bits == 0)).then_some(i)
+    };
+    match int {
+        Some(i) => int32_bits(i),
+        None => bits.wrapping_add(ep9_value::encoding::DOUBLE_ENCODE_OFFSET),
     }
 }
 
@@ -1151,16 +1167,23 @@ pub(crate) fn dense_end(o: u64) -> u32 {
 /// (`elements::transition`, one-way: a hole or an index past `length` makes it holey, a double
 /// makes it DOUBLE, another Value ELEMENTS), then stores in the kind's storage form; a DOUBLE
 /// store writes `v`'s f64 with a canonical NaN ([`double_bits`]). An index at or past
-/// [`arr::MAX_LENGTH`], or `elements::ARRAY_GAP` or more past the capacity, moves the array to
-/// DICTIONARY (M5-P2 ELEM2, H18-Q2, Q4), whose stores take [`array_set_sparse`]. False (nothing
+/// the dense limit ([`is_past_dense_limit`]), or `elements::ARRAY_GAP` or more past the capacity,
+/// moves the array to DICTIONARY (M5-P2 ELEM2, H18-Q2, Q4), whose stores take [`array_set_sparse`]. False (nothing
 /// stored) for `i` = 2^32 - 1, for the DICTIONARY cases that need the attribute-aware path of
 /// `property.rs`, and for a store that the array's level forbids (`elements::store_kind`).
 /// GC point (a new cell or shape): `a` and `v` live in Rust locals.
 pub(crate) fn array_set(rt: &Runtime, a: u64, i: u32, v: u64) -> bool {
     let (from, refuse) = crate::elements::store_kind(a, v);
-    if i >= arr::MAX_LENGTH || from == crate::elements::kind::DICTIONARY || refuse {
-        return !refuse && array_set_sparse(rt, a, i, v);
+    if i >= arr::MAX_HOLEY || from == crate::elements::kind::DICTIONARY || refuse {
+        return !refuse && array_set_far(rt, a, i, v, from);
     }
+    array_set_dense(rt, a, i, v, from);
+    true
+}
+
+/// [`array_set`] of an element that the dense store of `a`, of the kind `from`, can have. GC point.
+#[inline(always)]
+fn array_set_dense(rt: &Runtime, a: u64, i: u32, v: u64, from: u8) {
     // Not DICTIONARY: `length` is at most the dense limit, an int32 Value.
     let len = array_len_dense(a);
     // At or below `length`, an int32 fits every kind (INT32 is the bottom of the lattice) and
@@ -1184,10 +1207,54 @@ pub(crate) fn array_set(rt: &Runtime, a: u64, i: u32, v: u64) -> bool {
     if i >= len {
         wr(&rt.heap, cell(a), arr::LENGTH, int32_bits(i as i32 + 1));
     }
-    true
 }
 
-/// [`array_set`] of a DICTIONARY array, or at an index at or past [`arr::MAX_LENGTH`] (the
+/// Whether `len` elements are more than the Array `a` of a dense kind can have in its store, if it is
+/// `holey` then: [`arr::MAX_LENGTH`], or [`arr::MAX_HOLEY`] with holes. A store that has more slots
+/// than that already had as many elements when it grew: it stays dense with holes too.
+#[cold]
+pub(crate) fn is_past_dense_limit(a: u64, len: u64, holey: bool) -> bool {
+    let cap = elements_of(a).map_or(0, |e| rd_i32(e, elems::CAPACITY) as u32);
+    len > u64::from(dense_limit(cap, holey))
+}
+
+/// The dense limit of a store of `cap` slots ([`is_past_dense_limit`]).
+pub(crate) fn dense_limit(cap: u32, holey: bool) -> u32 {
+    if holey && cap <= arr::MAX_HOLEY {
+        arr::MAX_HOLEY
+    } else {
+        arr::MAX_LENGTH
+    }
+}
+
+/// The slots of a dense store of `cap` slots that grows to have `end` elements: twice as many, but not
+/// past [`arr::MAX_HOLEY`] before the elements are, and not past [`arr::MAX_LENGTH`].
+pub(crate) fn grown_capacity(cap: usize, end: usize) -> usize {
+    let limit = if end <= arr::MAX_HOLEY as usize {
+        arr::MAX_HOLEY
+    } else {
+        arr::MAX_LENGTH
+    };
+    end.max((cap * 2).min(limit as usize))
+}
+
+/// [`array_set`] of a DICTIONARY array (`from` is the kind), or of an index at or past
+/// [`arr::MAX_HOLEY`]: a full array goes on in its dense store up to [`arr::MAX_LENGTH`]. The hot
+/// function ends with this call, so it keeps nothing over it. GC point.
+#[cold]
+#[inline(never)]
+fn array_set_far(rt: &Runtime, a: u64, i: u32, v: u64, from: u8) -> bool {
+    if from != crate::elements::kind::DICTIONARY {
+        let holey = crate::elements::is_holey(from) || v == HOLE || i > array_len_dense(a);
+        if !is_past_dense_limit(a, u64::from(i) + 1, holey) {
+            array_set_dense(rt, a, i, v, from);
+            return true;
+        }
+    }
+    array_set_sparse(rt, a, i, v)
+}
+
+/// [`array_set`] of a DICTIONARY array, or at an index at or past its dense limit (the
 /// array moves to DICTIONARY first): a {w, e, c} entry `i` = `v`, new or in place of a
 /// {w, e, c} data entry; [`HOLE`] removes the entry. `length` becomes `i` + 1 when `i` is at or
 /// past it. False (nothing stored): `i` = 2^32 - 1; an existing entry with other attributes
@@ -1202,10 +1269,14 @@ pub(crate) fn array_set_sparse(rt: &Runtime, a: u64, i: u32, v: u64) -> bool {
     }
     let len = array_len(a);
     if let Some(d) = el::dict_of(a) {
-        match el::dict_get(d, i) {
-            Some((_, at)) if at != attr::DEFAULT => return false,
-            None if v != HOLE && i >= len && !el::length_writable(a) => return false,
-            _ => {}
+        // No entry is at or past `length`: an append searches once, in `dict_put`.
+        debug_assert!(i < len || el::dict_get(d, i).is_none());
+        if i < len {
+            if el::dict_get(d, i).is_some_and(|(_, at)| at != attr::DEFAULT) {
+                return false;
+            }
+        } else if v != HOLE && !el::length_writable(a) {
+            return false;
         }
     } else if v == HOLE {
         // A hole at or past the dense limit: no element is there.
@@ -1213,17 +1284,16 @@ pub(crate) fn array_set_sparse(rt: &Runtime, a: u64, i: u32, v: u64) -> bool {
     }
     // GC point: `a` and `v` live in Rust locals.
     el::to_dictionary(rt, a);
-    let d = el::dict_of(a).expect("a dictionary");
-    let present = el::dict_get(d, i).is_some();
-    if v == HOLE {
-        el::dict_remove(d, i);
+    let present = if v == HOLE {
+        el::dict_remove(el::dict_of(a).expect("a dictionary"), i)
     } else {
         // GC point (a growth).
-        el::dict_put(rt, a, i, v, attr::DEFAULT);
+        let present = el::dict_put(rt, a, i, v, attr::DEFAULT);
         if i >= len {
             set_array_len(rt, a, i + 1);
         }
-    }
+        present
+    };
     if shape::is_prototype_object(a) && present != (v != HOLE) {
         if v != HOLE {
             shape::note_proto_index_key(rt, a);
@@ -1267,14 +1337,14 @@ fn store_element(rt: &Runtime, o: u64, i: u32, v: u64, from: u8, to: u8) {
 
 /// Stores element `i` of the elements store of `o`, an object that is not an Array
 /// (`elements::plain_elements_kind`); [`HOLE`] removes it. False (nothing stored) for a new
-/// element at or past [`arr::MAX_LENGTH`] or one that `elements::sparse_growth` refuses: the
+/// element at or past [`arr::MAX_HOLEY`] or one that `elements::sparse_growth` refuses: the
 /// caller keeps such an index as a stored property (v0). A raw store, as [`array_set`]: the
 /// callers check `[[Extensible]]`, the chain and that the property storage has no such key.
 /// The kind is always holey (no `length`). GC point.
 pub(crate) fn element_set(rt: &Runtime, o: u64, i: u32, v: u64) -> bool {
     debug_assert!(crate::elements::plain_elements_kind(cell_kind(o)));
     let cap = elements_of(o).map_or(0, |e| rd_i32(e, elems::CAPACITY) as u32);
-    if i >= cap && (i >= arr::MAX_LENGTH || crate::elements::sparse_growth(rt, o, cap, i)) {
+    if i >= cap && (i >= arr::MAX_HOLEY || crate::elements::sparse_growth(rt, o, cap, i)) {
         if v == HOLE {
             return true;
         }
@@ -1323,7 +1393,7 @@ fn store_element_slow(rt: &Runtime, o: u64, i: u32, v: u64, from: u8, to: u8) {
         elements_of(o).expect("elements")
     } else {
         // GC point: `o` and `v` live in Rust locals.
-        let new_cap = (i as usize + 1).max(cap * 2).max(4);
+        let new_cap = grown_capacity(cap, i as usize + 1).max(4);
         let n = if doubles {
             crate::elements::new_double_cell(rt, new_cap)
         } else {
@@ -1365,13 +1435,16 @@ fn store_element_slow(rt: &Runtime, o: u64, i: u32, v: u64, from: u8, to: u8) {
 /// past `len` goes, from the highest index down. False if a non-configurable element stops it
 /// (a DICTIONARY entry: a SEALED array moves there before a cut over one, `elements::level_cut`):
 /// `length` is then that index + 1. The callers check the value (ToUint32) and that `length`
-/// is writable. A `len` past [`arr::MAX_LENGTH`] moves the array to DICTIONARY (H18-Q4), so any
-/// length up to 2^32 - 1 works. A cut that removes an element is a structural change of a
+/// is writable. A `len` past the dense limit ([`is_past_dense_limit`]) moves the array to DICTIONARY
+/// (H18-Q4), so any length up to 2^32 - 1 works. A cut that removes an element is a structural change of a
 /// prototype (OM-8); growth and a cut over holes only change the value of `length`. Growth
 /// makes the kind holey (the new indices are holes; GC point); a cut keeps it.
 pub(crate) fn array_set_length(rt: &Runtime, a: u64, len: u32) -> bool {
     use crate::elements as el;
-    if (len > arr::MAX_LENGTH || el::level_cut(a, len)) && el::kind_of(a) != el::kind::DICTIONARY {
+    if el::kind_of(a) != el::kind::DICTIONARY
+        && (len > arr::MAX_HOLEY && is_past_dense_limit(a, u64::from(len), true)
+            || el::level_cut(a, len))
+    {
         // GC point: `a` lives in a Rust local.
         el::to_dictionary(rt, a);
     }
@@ -1380,10 +1453,15 @@ pub(crate) fn array_set_length(rt: &Runtime, a: u64, len: u32) -> bool {
         let mut ok = true;
         let mut new_len = len;
         if len < old {
-            let cut: Vec<(u32, i32)> = el::dict_entries(d)
-                .into_iter()
-                .filter(|&(i, _)| i >= len)
-                .collect();
+            // A short cut (`pop`) looks its indices up; a long one reads the whole cell once.
+            let cut: Vec<(u32, i32)> = if old - len <= el::dict_buckets(d) / 8 {
+                (len..old)
+                    .filter_map(|i| Some((i, el::dict_get(d, i)?.1)))
+                    .collect()
+            } else {
+                let entries = el::dict_entries(d).into_iter();
+                entries.filter(|&(i, _)| i >= len).collect()
+            };
             let mut removed = false;
             for &(i, at) in cut.iter().rev() {
                 if at & attr::CONFIGURABLE == 0 {
@@ -1715,7 +1793,12 @@ pub(crate) fn context_previous(c: u64) -> u64 {
 
 /// Slot `i`, or `None` if out of range (H02-Q2: the VM bounds-checks context slots).
 pub(crate) fn context_get(c: u64, i: u32) -> Option<u64> {
-    let cc = cell(c);
+    context_slot(cell(c), i)
+}
+
+/// [`context_get`] of the context cell `cc`, in line.
+#[inline(always)]
+pub(crate) fn context_slot(cc: CellPtr, i: u32) -> Option<u64> {
     ((i as usize) < rd_i32(cc, ctxf::LENGTH) as usize).then(|| rd(cc, ctxf::SLOTS + 8 * i as usize))
 }
 
@@ -1738,6 +1821,9 @@ pub(crate) fn new_error_object(rt: &Runtime, proto: u64) -> u64 {
 pub(crate) fn error_site(e: u64) -> Option<(u32, u32)> {
     let c = cell(e);
     let u = rd(c, err::UNIT);
+    if cell_kind(u) == kind::ELEMENTS.get() {
+        return crate::stack_frames::site_of(u);
+    }
     (u != UNDEFINED).then(|| (int32_of(u) as u32, int32_of(rd(c, err::OFFSET)) as u32))
 }
 
@@ -1770,7 +1856,9 @@ pub(crate) fn new_slot_object(rt: &Runtime, proto: u64, class: u16, n: usize) ->
         }
         c.to_value().to_bits()
     };
-    let o = new_js_object(rt, kind::SLOT_OBJECT, proto, 0);
+    // `new_js_object` with a kept shape. GC points: `proto` and `slots` live in Rust locals (CSS).
+    let s = crate::abi::ready::of(rt).slot_shape(rt, proto);
+    let o = alloc_with_shape(rt, kind::SLOT_OBJECT, s, 0);
     init(o, slot_obj::CLASS, int32_bits(i32::from(class)));
     init(o, slot_obj::SLOTS, slots);
     o.to_value().to_bits()
@@ -2107,6 +2195,18 @@ pub(crate) fn new_iter_result(rt: &Runtime, value: u64, done: bool) -> u64 {
         return o.to_value().to_bits();
     }
     new_iter_result_slow(rt, value, done)
+}
+
+/// The `value` and the `done` of an object with the shape of [`new_iter_result`] and a boolean `done`: two own
+/// data properties. Not a GC point.
+#[inline(always)]
+pub(crate) fn iter_result_parts(rt: &Runtime, o: u64) -> Option<(u64, bool)> {
+    if !kind::is_object(o) || shape::made_iter_result_shape(rt) != Some(shape::shape_of(o)) {
+        return None;
+    }
+    let done = rd(cell(o), obj::FIXED + 8);
+    let is = |b: bool| done == crate::conv::boolean(b);
+    (is(true) || is(false)).then(|| (rd(cell(o), obj::FIXED), is(true)))
 }
 
 /// The spec steps of [`new_iter_result`]: OrdinaryObjectCreate(%Object.prototype%), then

@@ -19,6 +19,8 @@ struct Rec {
     log: Vec<String>,
     /// `waiters()` answers 1 this many times.
     waiters: usize,
+    /// The last task was an immediate that threw (its name ends with `!`), so its drain is left.
+    owes: bool,
 }
 
 impl Rec {
@@ -35,6 +37,7 @@ impl Rec {
             actions: HashMap::new(),
             log: Vec::new(),
             waiters: 0,
+            owes: false,
         }
     }
 
@@ -73,14 +76,28 @@ impl Rec {
 impl TurnHost for Rec {
     fn run_task(&mut self, task: Task) -> Turn {
         let now = self.clock.now_ms();
+        let immediate = matches!(task, Task::Immediate(_));
+        self.owes = false;
         let id = match task {
-            Task::Timer(id) | Task::Immediate(id) | Task::Close(id) => id,
+            Task::Timer(id)
+            | Task::Immediate(id)
+            | Task::Wake(id)
+            | Task::Close(id)
+            | Task::Signal(id)
+            | Task::End(id) => id,
             Task::Completion { op, result } => {
                 self.log.push(format!("completion {op} {result:?}"));
+                if let Some(f) = self.actions.get_mut(&op) {
+                    f(&self.lp);
+                }
                 return Turn::Continue;
             }
             Task::Drain => {
                 self.log.push(format!("drain@{now}"));
+                return Turn::Continue;
+            }
+            Task::Stream => {
+                self.log.push(format!("stream@{now}"));
                 return Turn::Continue;
             }
             Task::Io { handle, token } => {
@@ -96,11 +113,19 @@ impl TurnHost for Rec {
         if name == "exit" {
             return Turn::Exit(3);
         }
+        self.owes = immediate && name.ends_with('!');
+        if self.owes {
+            self.lp.add_immediate(self.lp.next_id());
+        }
         Turn::Continue
     }
 
     fn waiters(&mut self) -> usize {
         usize::from(self.waiters > 0)
+    }
+
+    fn owes_drain(&self) -> bool {
+        self.owes
     }
 }
 
@@ -253,6 +278,8 @@ fn f_an_unrefd_timer_does_not_keep_the_loop_alive() {
     assert!(r.lp.set_timer_ref(u, false));
     assert_eq!(r.run(RunMode::Default), Stop::Done);
     assert_eq!(log(&r), "ref@1");
+    // The run ends when the last ref'd timer ran: it does not wait for the other one.
+    assert_eq!(r.clock.now_ms(), 1);
     // It runs while another timer keeps the loop alive.
     let mut r = Rec::new();
     let u = r.timer("unref", 10);
@@ -268,6 +295,46 @@ fn f_an_unrefd_timer_does_not_keep_the_loop_alive() {
     r.run(RunMode::Default);
     assert_eq!(log(&r), "unref@10");
     assert!(!r.lp.set_timer_ref(u, false), "the timer ran: not live");
+}
+
+/// [`Loop::start_in_poll`]: the caller was in POLL, so the run goes on with CHECK and CLOSE, then the
+/// timers, and only the first run does.
+#[test]
+fn a_run_that_starts_in_poll_goes_on_with_check() {
+    let mut r = Rec::new();
+    r.lp.start_in_poll();
+    // (handles have ids of their own, 1 and 2 here: the tasks take others, so each has its own action)
+    while r.lp.next_id() < 10 {}
+    r.timer("timer", 0);
+    let (closes, _) = r.lp.open_handle().expect("a handle");
+    r.names.insert(closes, "close".into());
+    r.lp.close_handle(closes);
+    let (woken, signal) = r.lp.open_handle().expect("a handle");
+    r.names.insert(woken, "wake".into());
+    signal.send();
+    r.on(woken, move |lp| lp.close_handle(woken));
+    let outer = r.immediate("immediate");
+    r.names.insert(1_000, "inner".into());
+    r.on(outer, |lp| lp.add_immediate(1_000));
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "immediate@0 close@0 timer@0 wake@0 inner@0 wake@0");
+    // The next run is a common one.
+    r.log.clear();
+    r.immediate("immediate");
+    r.timer("timer", 0);
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "timer@0 immediate@0");
+}
+
+/// With nothing alive, such a run ends after the timers that are due, also those with no reference.
+#[test]
+fn a_run_that_starts_in_poll_with_nothing_alive() {
+    let mut r = Rec::new();
+    r.lp.start_in_poll();
+    let id = r.timer("timer", 0);
+    r.lp.set_timer_ref(id, false);
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "timer@0");
 }
 
 #[test]
@@ -287,6 +354,81 @@ fn g_immediates_run_in_check_and_one_queued_there_runs_next_iteration() {
     });
     r.run(RunMode::Default);
     assert_eq!(log(&r), "x@0 y@0 t@0 z@0");
+}
+
+/// An immediate that threw leaves its drain to the next one, and an empty immediate (`?`) waits after each
+/// throw. If the last one of the phase threw, those that wait by then run in the same phase.
+#[test]
+fn a_throw_leaves_its_drain_to_the_next_immediate() {
+    // The rest of the phase runs; the new one waits for the next phase, behind the timer.
+    let mut r = Rec::new();
+    r.timer("t", 5);
+    let first = r.immediate("i1!");
+    r.immediate("i2");
+    let new = r.lp.next_id();
+    r.names.insert(new, "new".into());
+    let clock = r.clock.clone();
+    r.on(first, move |lp| {
+        clock.advance(10);
+        lp.add_immediate(new);
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "i1!@0 i2@10 t@10 new@10 ?@10");
+
+    // The last one of the phase: the new ones run before the timer. One of them is never the last one, as
+    // the empty one is behind it: the new one that it makes waits for the next phase.
+    let mut r = Rec::new();
+    r.timer("t", 5);
+    let first = r.immediate("i1!");
+    let new = ["new", "new!", "newer"].map(|name| {
+        let id = r.lp.next_id();
+        r.names.insert(id, name.into());
+        id
+    });
+    let clock = r.clock.clone();
+    r.on(first, move |lp| {
+        clock.advance(10);
+        lp.add_immediate(new[0]);
+        lp.add_immediate(new[1]);
+    });
+    r.on(new[1], move |lp| lp.add_immediate(new[2]));
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "i1!@0 new@10 new!@10 ?@10 t@10 newer@10 ?@10");
+}
+
+/// The end of a run is that of libuv's `uv_run`: after the last CHECK the timers run once more, also one
+/// that keeps nothing alive, and after the last timer that did no CHECK comes.
+#[test]
+fn a_run_ends_after_its_timers() {
+    let mut r = Rec::new();
+    let t = r.timer("unref", 5);
+    assert!(r.lp.set_timer_ref(t, false));
+    let i = r.immediate("i");
+    let clock = r.clock.clone();
+    r.on(i, move |_| _ = clock.advance(10));
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "i@0 unref@10");
+
+    let mut r = Rec::new();
+    let t = r.timer("t", 20);
+    let i = r.lp.next_id();
+    r.names.insert(i, "never".into());
+    r.on(t, move |lp| {
+        lp.add_immediate(i);
+        lp.set_immediate_ref(i, false);
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "t@20");
+}
+
+/// A JS interval whose host function threw before it started the interval again is over: the run ends.
+#[test]
+fn an_interval_of_a_place_that_did_not_start_again_ends() {
+    let mut r = Rec::new();
+    r.lp.add_timer(SLOT | 7, 5, true);
+    r.names.insert(SLOT | 7, "iv".into());
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "iv@5");
 }
 
 #[test]
@@ -315,10 +457,66 @@ fn h_once_and_nowait_run_one_iteration() {
     assert_eq!(log(&r), "exit@1");
 }
 
+/// A step of a file operation runs in POLL, in the order of the calls. What it sets with
+/// `setImmediate` runs before what it sets with `setTimeout`, and the next step in the next POLL.
+#[test]
+fn h2_an_op_runs_in_poll_and_the_op_that_it_starts_in_the_next_one() {
+    let mut r = Rec::new();
+    let [a, b, c, j, t] = [(); 5].map(|()| r.lp.next_id());
+    r.names.insert(j, "j".into());
+    r.names.insert(t, "t".into());
+    r.lp.start_op(a);
+    r.lp.start_op(b);
+    r.immediate("i");
+    r.on(a, move |lp| {
+        lp.start_op(c);
+        lp.add_timer(t, 1, false);
+        lp.add_immediate(j);
+        lp.core.borrow_mut().last_id = c - 1;
+        assert!(lp.next_id() > t, "no id of an op that waits");
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    let steps = [a, b].map(|n| format!("completion {n} Ok(0)")).join(" ");
+    assert_eq!(log(&r), format!("{steps} i@0 j@0 completion {c} Ok(0) t@1"));
+    assert!(!r.lp.alive());
+}
+
+/// A read of stdin or a write to a full pipe holds the loop; its task ends the wait of POLL.
+#[test]
+fn a_hold_keeps_the_loop_alive_and_its_task_ends_the_wait() {
+    let mut r = Rec::new();
+    assert!(!r.lp.alive());
+    r.lp.hold();
+    r.lp.hold();
+    for text in ["stream@0", "stream@0 stream@0"] {
+        let waker = r.lp.waker();
+        let poster = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            waker.post(Task::Stream);
+        });
+        assert_eq!(r.run(RunMode::Once), Stop::Alive);
+        poster.join().unwrap();
+        assert_eq!(log(&r), text);
+    }
+    r.lp.release();
+    assert!(r.lp.alive());
+    r.lp.release();
+    assert!(!r.lp.alive());
+    // One release too many changes nothing.
+    r.lp.release();
+    r.lp.hold();
+    assert!(r.lp.alive());
+    r.lp.release();
+    // A task that waits is no reason to run on.
+    r.lp.waker().post(Task::Stream);
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "stream@0 stream@0");
+}
+
 #[test]
 fn i_a_completion_posted_from_another_thread_wakes_poll() {
     let mut r = Rec::new();
-    r.lp.begin_op();
+    r.lp.begin_op(7);
     let waker = r.lp.waker();
     let poster = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
@@ -616,7 +814,7 @@ fn no_io_runtime_before_the_first_io_handle() {
     let mut r = Rec::new();
     r.timer("t", 5);
     r.immediate("i");
-    r.lp.begin_op();
+    r.lp.begin_op(3);
     r.lp.waker().post(Task::Completion {
         op: 3,
         result: Ok(0),
@@ -639,10 +837,10 @@ fn no_io_runtime_before_the_first_io_handle() {
 }
 
 /// K6 (review A1): an IO wait of `t` lasts about `t`, as the condvar wait, and never less. A
-/// plain tokio timeout of `t` lasts `t` + 1 ms: tokio rounds a deadline up to the next ms tick,
-/// then parks from the floor tick of now. The waits of the two reactors alternate, so a load on
-/// the host slows both. The OS timer of Windows (about 15.6 ms) hides a 1 ms step, so the
-/// medians are compared on Linux only.
+/// plain tokio timeout of `t` lasts up to `t` + 1 ms: tokio rounds a deadline up to the next ms
+/// tick, and epoll rounds the time to that tick up to whole ms. The waits of the two reactors
+/// alternate, so a load on the host slows both. The OS timer of Windows (about 15.6 ms) hides a
+/// 1 ms step, so the medians are compared on Linux only.
 #[test]
 fn io_wait_lasts_its_timeout_as_the_condvar_wait() {
     const N: usize = 60;
@@ -673,6 +871,120 @@ fn io_wait_lasts_its_timeout_as_the_condvar_wait() {
     );
 }
 
+/// K8: with no IO runtime, a post or a wake from another thread ends a wait with a limit, each time, and a
+/// post that comes as the wait ends does not make the next one end before its limit.
+#[test]
+fn timed_wait_ends_on_a_post_and_never_early() {
+    const N: u32 = 100;
+    let _guard = abort_guard("timed_wait_ends_on_a_post_and_never_early", 60);
+    let mut reactor = ParkReactor::new();
+    let mut out = Vec::new();
+    // Each round: the other thread posts at about the end of a wait of 1 ms. Then a wait of 1 ms with
+    // no post, and a wait of 30 s that the next post ends.
+    let (go, went) = std::sync::mpsc::channel::<u32>();
+    let w = reactor.waker();
+    let poster = std::thread::spawn(move || {
+        for i in went {
+            std::thread::sleep(Duration::from_micros(u64::from(i * 14 % 1_400)));
+            if i % 3 == 0 {
+                w.wake();
+            } else {
+                w.post(Task::Completion {
+                    op: i,
+                    result: Ok(1),
+                });
+            }
+        }
+    });
+    let start = std::time::Instant::now();
+    for i in 0..N {
+        go.send(i).unwrap();
+        let ended = reactor.wait_with_idle(
+            Some(Duration::from_millis(1)),
+            &mut (),
+            &mut out,
+            &mut || {},
+        );
+        if !ended {
+            // The post is still to come: it ends this wait.
+            assert!(reactor.wait_with_idle(
+                Some(Duration::from_secs(30)),
+                &mut (),
+                &mut out,
+                &mut || {},
+            ));
+        }
+        let s = std::time::Instant::now();
+        let t = Duration::from_micros(500);
+        assert!(!reactor.wait_with_idle(Some(t), &mut (), &mut out, &mut || {}));
+        assert!(s.elapsed() >= t, "round {i}: {:?}", s.elapsed());
+    }
+    drop(go);
+    poster.join().unwrap();
+    assert_eq!(out.len(), (N - N.div_ceil(3)) as usize);
+    assert!(
+        start.elapsed() < Duration::from_secs(25),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// K9: macOS ends a condition variable up to 150 ms late, so a timed wait is on a kqueue there, and it
+/// does not end early. (How late it ends is no test: a busy host decides it. DL RT-TIMED-WAIT has times.)
+#[test]
+#[cfg(target_os = "macos")]
+fn timed_wait_is_on_a_kqueue() {
+    let _guard = abort_guard("timed_wait_is_on_a_kqueue", 30);
+    let mut reactor = ParkReactor::new();
+    let mut out = Vec::new();
+    assert!(
+        !reactor.waits_on_kqueue(),
+        "no kqueue before the first wait"
+    );
+    for t in [Duration::from_micros(200), Duration::from_millis(20)] {
+        let s = std::time::Instant::now();
+        reactor.wait(Some(t), &mut (), &mut out);
+        assert!(s.elapsed() >= t, "{:?}", s.elapsed());
+        assert!(reactor.waits_on_kqueue());
+    }
+}
+
+/// K10: a thread that took the bell of a timed wait can ring it after the reactor is gone.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_late_ring_after_the_reactor_is_harmless() {
+    let _guard = abort_guard("a_late_ring_after_the_reactor_is_harmless", 60);
+    let mut reactor = ParkReactor::new();
+    let w = reactor.waker();
+    // Takes the bell out of the slot while the wait lasts, as a post does. Its first ring ends the wait.
+    let taker = std::thread::spawn(move || {
+        loop {
+            if let Some(bell) = w.take_bell() {
+                bell.wake_by_ref();
+                break bell;
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    });
+    let mut out = Vec::new();
+    // A ring with no task and no wake ends no wait of the loop, so the reactor is in its second wait on
+    // the kqueue (with a new bell) until the wake.
+    let waker = reactor.waker();
+    let bell = std::thread::scope(|s| {
+        let ender = s.spawn(move || {
+            let bell = taker.join().unwrap();
+            waker.wake();
+            bell
+        });
+        // Longer than the guard: a ring that got lost does not pass.
+        reactor.wait(Some(Duration::from_secs(120)), &mut (), &mut out);
+        ender.join().unwrap()
+    });
+    assert!(out.is_empty());
+    drop(reactor);
+    bell.wake();
+}
+
 /// K7 (W4-4, review R2-1): `io_age` counts from the last POLL that looked for OS events. A POLL that
 /// ends on a posted task before that is no look: here each turn posts the next one and takes 20 ms, so
 /// every second POLL is none, and the turn behind it sees an age of 20 ms or more. The turn behind a
@@ -700,7 +1012,7 @@ fn io_age_counts_from_the_last_look_for_events() {
         Box::new(MonotonicClock::new()),
         Box::new(io_reactor()),
     ));
-    lp.begin_op();
+    lp.begin_op(1);
     lp.waker().post(Task::Drain);
     let mut h = Posts {
         lp: Rc::clone(&lp),
@@ -773,7 +1085,7 @@ fn on_idle_runs_before_blocking_poll_only() {
         rec: Rec::new(),
         idle_calls: 0,
     };
-    h.rec.lp.begin_op();
+    h.rec.lp.begin_op(1);
     let waker = h.rec.lp.waker();
     let poster = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(10));
@@ -845,7 +1157,8 @@ fn on_idle_runs_before_blocking_poll_only() {
     let lp = Rc::clone(&h.rec.lp);
     assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
     assert_eq!(h.idle_calls, 0);
-    assert_eq!(log(&h.rec), "io 1 9@10 done@10 io 1 9@10");
+    // (nothing is alive after the timer: the run ends with it)
+    assert_eq!(log(&h.rec), "io 1 9@10 done@10");
 
     // Same on the real tokio IO reactor and condvar reactor with `timeout = None` (unlimited):
     // pre-queued Task::Io or wake signal returns immediately without calling `on_idle`.
@@ -930,7 +1243,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 1. Two contiguous Io batches split by a Completion.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op();
+    lp.begin_op(7);
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -975,7 +1288,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 2. Exit from the first Io batch stops before the completion and second batch.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op();
+    lp.begin_op(8);
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -1001,7 +1314,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 3. Termination set during the completion prevents the trailing Io batch from running.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op();
+    lp.begin_op(9);
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -1024,4 +1337,228 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
     };
     assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Terminated);
     assert_eq!(h.events, ["batch:[1:1]", "completion:9"]);
+}
+
+/// A host with memory to give back `due` times: it logs each trim.
+struct Trims {
+    rec: Rec,
+    due: usize,
+    /// A request waits before this time: no trim.
+    held_until: u64,
+}
+
+impl TurnHost for Trims {
+    fn run_task(&mut self, task: Task) -> Turn {
+        if matches!(task, Task::Drain) {
+            self.rec.waiters = self.rec.waiters.saturating_sub(1);
+        }
+        self.rec.run_task(task)
+    }
+    fn waiters(&mut self) -> usize {
+        self.rec.waiters()
+    }
+    fn trim_due(&mut self) -> bool {
+        self.due > 0
+    }
+    fn trim(&mut self) -> bool {
+        if self.rec.clock.now_ms() < self.held_until {
+            self.rec
+                .log
+                .push(format!("held@{}", self.rec.clock.now_ms()));
+            return false;
+        }
+        self.due -= 1;
+        self.rec
+            .log
+            .push(format!("trim@{}", self.rec.clock.now_ms()));
+        true
+    }
+}
+
+/// A wait longer than `IDLE_TRIM_MS` ends there for a trim, once if the host then has nothing left. The
+/// timers keep their times.
+#[test]
+fn a_long_wait_trims_once() {
+    let run = |due: usize, mode: RunMode| {
+        let mut rec = Rec::new();
+        rec.timer("a", 500);
+        rec.timer("b", 1400);
+        rec.timer("c", 5000);
+        let lp = Rc::clone(&rec.lp);
+        let mut h = Trims {
+            rec,
+            due,
+            held_until: 0,
+        };
+        let stop = lp.run(&mut h, mode);
+        (stop, log(&h.rec))
+    };
+    // 500 and 900 ms are no long waits; the third wait is.
+    let (stop, log) = run(1, RunMode::Default);
+    assert_eq!(
+        (stop, log.as_str()),
+        (Stop::Done, "a@500 b@1400 trim@2400 c@5000")
+    );
+    let (_, log) = run(0, RunMode::Default);
+    assert_eq!(log, "a@500 b@1400 c@5000");
+    // One iteration waits for the event, as before.
+    let mut rec = Rec::new();
+    rec.timer("c", 5000);
+    let lp = Rc::clone(&rec.lp);
+    let mut h = Trims {
+        rec,
+        due: 1,
+        held_until: 0,
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Once), Stop::Done);
+    assert_eq!((h.rec.log.join(" ").as_str(), h.due), ("c@5000", 1));
+}
+
+/// An event in the first part of a long wait: no trim.
+#[test]
+fn an_event_in_the_wait_puts_the_trim_off() {
+    let mut rec = Rec::new();
+    rec.lp.begin_op(1);
+    rec.lp.waker().post(Task::Completion {
+        op: 1,
+        result: Ok(0),
+    });
+    rec.timer("t", 1200);
+    let lp = Rc::clone(&rec.lp);
+    let mut h = Trims {
+        rec,
+        due: 1,
+        held_until: 0,
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    // The virtual clock goes on by the whole wait (1000 ms), so the timer waits only 200 ms more.
+    assert_eq!(log(&h.rec), "completion 1 Ok(0) t@1200");
+    assert_eq!(h.due, 1);
+}
+
+/// The servers have an interval that does not keep the loop alive: it is no work, so the loop is idle
+/// although it never waits long. An interval that keeps the loop alive is work.
+#[test]
+fn an_unref_interval_does_not_put_the_trim_off() {
+    for (refed, want) in [
+        (false, "s@300 s@600 s@900 trim@1000 s@1200 s@1500 end@1600"),
+        (true, "s@300 s@600 s@900 s@1200 s@1500 end@1600"),
+    ] {
+        let mut rec = Rec::new();
+        let s = rec.interval("s", 300);
+        rec.lp.set_timer_ref(s, refed);
+        let end = rec.timer("end", 1600);
+        rec.on(end, move |lp| {
+            lp.clear_timer(s);
+        });
+        let lp = Rc::clone(&rec.lp);
+        let mut h = Trims {
+            rec,
+            due: 1,
+            held_until: 0,
+        };
+        assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+        assert_eq!(log(&h.rec), want);
+    }
+}
+
+/// The host of the next test: a loop with one trim due and `end`, a timer at `ms`.
+fn trims_with_end(ms: u64) -> Trims {
+    let mut rec = Rec::new();
+    rec.timer("end", ms);
+    Trims {
+        rec,
+        due: 1,
+        held_until: 0,
+    }
+}
+
+/// The host says that a request waits: the loop asks again after another second, not at once.
+#[test]
+fn a_waiting_request_puts_the_trim_off() {
+    let mut h = trims_with_end(5000);
+    h.held_until = 2500;
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    assert_eq!(log(&h.rec), "held@1000 held@2000 trim@3000 end@5000");
+}
+
+/// The trim must not hold up what the loop has to do next: a timer that is due just after it runs first,
+/// and so does an immediate that a background interval queued.
+#[test]
+fn a_trim_makes_no_timer_and_no_immediate_late() {
+    let run = |mut h: Trims| {
+        let lp = Rc::clone(&h.rec.lp);
+        assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+        log(&h.rec)
+    };
+    let last = IDLE_TRIM_MS + TRIM_ROOM_MS;
+    assert_eq!(run(trims_with_end(1002)), "end@1002");
+    assert_eq!(run(trims_with_end(last - 1)), "end@1049");
+    assert_eq!(run(trims_with_end(last)), "trim@1000 end@1050");
+    // The background interval at 1020 ms puts the trim off too, but it is no work: with no immediate the trim
+    // would follow it at once, as it does at 2040 ms.
+    let mut h = trims_with_end(5000);
+    let s = h.rec.interval("s", 1020);
+    h.rec.lp.set_timer_ref(s, false);
+    let i = h.rec.lp.next_id();
+    h.rec.names.insert(i, "immediate".into());
+    let mut first = true;
+    h.rec.on(s, move |lp| {
+        if std::mem::take(&mut first) {
+            lp.add_immediate(i);
+        } else {
+            lp.clear_timer(s);
+        }
+    });
+    assert_eq!(
+        run(h),
+        "s@1020 immediate@1020 s@2040 trim@2040 end@5000",
+        "the second after the immediate ends at 2020 ms, too near to the interval at 2040"
+    );
+}
+
+/// No trim while another thread can give the loop work at any moment: an op or a waiter of
+/// `Atomics.waitAsync`. The second without work begins when it is over.
+#[test]
+fn no_trim_while_an_op_or_a_waiter_waits() {
+    let mut h = trims_with_end(4000);
+    h.rec.lp.begin_op(7);
+    let lp = Rc::clone(&h.rec.lp);
+    let done = h.rec.timer("done", 1500);
+    h.rec.timer("next", 1600);
+    h.rec.on(done, |lp| {
+        lp.waker().post(Task::Completion {
+            op: 7,
+            result: Ok(0),
+        });
+    });
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    assert_eq!(
+        log(&h.rec),
+        "done@1500 completion 7 Ok(0) next@1600 trim@2600 end@4000"
+    );
+    // A waiter: POLL waits in slices of 5 ms. It waits for 1500 ms here, then it is gone.
+    let mut h = trims_with_end(4000);
+    h.rec.waiters = 300;
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    let log: Vec<_> = h
+        .rec
+        .log
+        .iter()
+        .filter(|l| !l.starts_with("drain"))
+        .collect();
+    assert_eq!(log, ["trim@2500", "end@4000"]);
+}
+
+/// A wait that ends with no task is no idle time: a wake, or bytes that are only a part of a request.
+#[test]
+fn a_wake_puts_the_trim_off() {
+    let mut h = trims_with_end(3000);
+    let lp = Rc::clone(&h.rec.lp);
+    lp.waker().wake();
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    // The virtual clock goes on by the whole wait, 1000 ms.
+    assert_eq!(log(&h.rec), "trim@2000 end@3000");
 }

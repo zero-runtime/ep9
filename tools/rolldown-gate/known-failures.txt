@@ -1,0 +1,14 @@
+# The steps of tools/rolldown-gate/run.mjs that give another result in ep9 than in node 24.22.1.
+#   <test>: <step> [<kind>]  # <reason>            on every system, in T0 and T1, and in both the same result
+#   <test>: *  # <reason>                          no step of this program is equal (it does not start); not for cli
+#   T1 <test>: <step> [<kind>]  # <reason>         in T1 only, or in T1 with another result than in T0 (also T0)
+#   <system> <test>: <step> [<kind>]  # <reason>   on one system (linux-x64, linux-arm64, macos-arm64, windows-x64)
+# The kind of the difference: value (another one), error (node gives a value), no error (node gives an
+# error), missing (no such line), status <n> (of the end), text (stdout or stderr), calls (of Rolldown's
+# library), no library (it was not loaded), late (the command ends more than 5 s late).
+# Parts that are no steps: (end) = the program ends with another status, (tape) = the calls of the library,
+# (more) = lines that node does not print, (order) = the steps come in another order, (stderr) = its text.
+# The reason says what is missing. A crash, a program that does not end and a missing report of the calls
+# are never known. This list may only get shorter: a line whose step is equal now is a warning, and an error
+# with --strict (CI: a push). --write-known takes such lines out; when a program with a * starts, it writes
+# the steps of the program.

@@ -271,7 +271,7 @@ impl<'a> FnGen<'a, '_> {
     pub(crate) fn function_declaration(&mut self, f: &'a Function<'a>) -> Gen {
         let name =
             f.id.as_ref()
-                .map_or_else(|| Name::Text("default"), |id| Name::Text(id.name.as_str()));
+                .map_or(Name::Text("default"), |id| Name::Text(id.name.as_str()));
         self.closure(f, Some(name))?;
         // Annex B.3.2: copy the block binding into the var binding when the declaration runs.
         if let Some(id) = &f.id {
@@ -322,7 +322,7 @@ impl<'a> FnGen<'a, '_> {
         self.stmt_pos(c.span);
         let name =
             c.id.as_ref()
-                .map_or_else(|| Name::Text("default"), |id| Name::Text(id.name.as_str()));
+                .map_or(Name::Text("default"), |id| Name::Text(id.name.as_str()));
         self.class(c, Some(name), None)?;
         let b = match (binding, &c.id) {
             (Some(b), _) => b,

@@ -46,6 +46,35 @@ pub(super) struct Known {
 }
 
 impl Known {
+    /// Threshold above which `Known`'s vectors are released before caching `Scratch` in TLS.
+    const MAX_KEPT_BYTES: usize = 64 << 10;
+
+    pub(super) fn clear(&mut self) {
+        self.nodes.clear();
+        self.here = 0;
+        self.labels.clear();
+    }
+
+    pub(super) fn capacity_bytes(&self) -> usize {
+        self.nodes.capacity() * size_of::<Node>() + self.labels.capacity() * size_of::<u32>()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drop_buffers(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Clears `Known` and releases oversized buffers so idle compiler threads never retain
+    /// megabyte hole-check tables from a branch-heavy function.
+    #[inline]
+    pub(super) fn release_large(&mut self) {
+        if self.capacity_bytes() >= Self::MAX_KEPT_BYTES {
+            self.drop_buffers();
+        } else {
+            self.clear();
+        }
+    }
     /// Whether `binding` is initialized here.
     pub(super) fn has(&self, binding: u32) -> bool {
         let mut s = self.here;

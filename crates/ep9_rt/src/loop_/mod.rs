@@ -3,21 +3,33 @@
 //! so the tests drive the loop with a host that only records the order.
 //!
 //! ```text
-//!  run: while alive():                            (a termination ─► stop: before each task,
+//!  run: alive()? then without end:                (a termination ─► stop: before each task,
 //!                                                   each iteration and after the POLL wait)
 //!    now = clock                                   (one read per iteration, one before POLL,
 //!                                                   one after POLL)
-//!    1 TIMERS   every timer with due <= now, in (due, seq) order ─► one turn each
+//!    1 TIMERS   every timer with due <= now, list by list as in node (timers.rs) ─► one turn each
 //!               (an interval reads the clock again just before its callback)
+//!               not alive() ─► the end, but not in the first iteration (libuv's uv_run: the
+//!               timers are the end of an iteration, and run once before the first one)
 //!    2 PENDING  completions left from the last poll                    (stage 4; none yet)
 //!    3 POLL     timeout 0 if immediates wait; else the next due time; else no limit
 //!               (at most WAITER_SLICE while an Atomics.waitAsync waiter is pending)
 //!               reactor.wait ─► IO events (net/; a byte handler may push Task::Io), then
-//!               completions ─► one turn each; a drain turn if waiters wait
-//!               (no limit while only ops or open sockets keep the loop alive)
+//!               completions (the operations of node:fs) ─► one turn each; then the handles
+//!               that got a signal, one Task::Wake each (handles.rs: which ones, in which
+//!               order); a drain turn if waiters wait
+//!               (no limit while only ops, handles or open sockets keep the loop alive;
+//!               0 if a handle has a signal or closes)
+//!               no work for IDLE_TRIM_MS: the host may give free memory back, once
+//!               before the wait: the signals of the system that wait in ep9_platform mark the
+//!               handles of their listeners
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
-//!    5 CLOSE    close callbacks                                       (stage 4; none yet)
-//!  alive() = ref'd timers + immediates + pending ops + open sockets > 0
+//!               (one that threw leaves its drain to the next one: owes_drain)
+//!    5 CLOSE    the handles that close, the last one closed first ─► one turn each
+//!  a worker (Loop::start_in_poll): its entry is a callback of POLL, so the first iteration goes on
+//!               at 4 CHECK
+//!  alive() = ref'd timers and immediates + pending ops + ref'd or closing handles + open sockets
+//!            + holds > 0 (a hold: a read of stdin, a write to a pipe that is full)
 //!            (an Atomics.waitAsync waiter does not keep the loop alive: node's rule, RT call R3)
 //!
 //!  add_timer: due = clock + delay      (a fresh read, as node's setTimeout: GetNow calls
@@ -25,18 +37,29 @@
 //! ```
 
 mod clock;
+mod handles;
+#[cfg(test)]
+mod handles_tests;
+mod immediates;
 mod reactor;
+mod slots;
 #[cfg(test)]
 mod tests;
 mod timers;
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
-use std::time::Duration;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use handles::{Handles, Order, Sweep};
+pub(crate) use handles::{Signal, Source};
 
 pub(crate) use clock::{Clock, MonotonicClock, TestClock};
+use immediates::Immediates;
 pub use reactor::Waker;
 pub(crate) use reactor::{IoSources, ParkReactor, Reactor};
+pub(crate) use slots::SLOT;
 use timers::Timers;
 
 use crate::net::{ByteHandler, ListenOptions, Net};
@@ -70,21 +93,25 @@ pub(crate) type OpResult = Result<i64, String>;
 #[derive(Debug)]
 pub(crate) enum Task {
     Timer(u32),
+    /// An immediate. One with no [`SLOT`] is the empty one of [`Loop::run_immediates`]: only the drain.
     Immediate(u32),
-    /// An op ended on another thread ([`Waker::post`]).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "stage 4: an async op posts it; test T1.1 (i) posts one now"
-        )
-    )]
+    /// An op can go on: [`Loop::start_op`] posts it for the callback forms and promises of
+    /// `node:fs`, whose work runs in this turn (stage 4: a thread that did the work posts it with
+    /// [`Waker::post`]).
     Completion {
         op: u32,
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "stage 4: the turn gives it to the op")
+        )]
         result: OpResult,
     },
+    /// A handle got a [`Signal`] (a message port: its messages, a worker or a child process: its events,
+    /// each with its drain).
+    Wake(u32),
+    /// The child process with this handle has ended ([`Source::End`]).
+    End(u32),
     /// A handle closed: its close callback.
-    #[expect(dead_code, reason = "stage 4: the first handle that closes")]
     Close(u32),
     /// A byte handler asks for one turn (`net::ConnCx::push`; W4-4: a request id): the
     /// connection `handle` and the handler's `token`.
@@ -92,6 +119,10 @@ pub(crate) enum Task {
         handle: u32,
         token: u32,
     },
+    /// A signal of the system came for the listener with this handle ([`Source::Signal`]).
+    Signal(u32),
+    /// A standard stream has an event: the next one of its list (`node/stdio.rs`).
+    Stream,
     /// No callback: only the drain (the `Atomics.waitAsync` waiters that ended; a checkpoint
     /// resolves their promises).
     Drain,
@@ -144,12 +175,41 @@ pub(crate) trait TurnHost {
     fn terminated(&mut self) -> bool {
         false
     }
+    /// True after an immediate or a signal that threw, if the run goes on: its drain did not run yet. node runs the
+    /// next callback first.
+    fn owes_drain(&self) -> bool {
+        false
+    }
     /// Called right before POLL actually blocks (`timeout != Some(Duration::ZERO)` and no IO
     /// work, queued task, or wake signal is already ready). The product host releases any kept
     /// lazy-eval parse state immediately so an idle loop holds 0 bytes of parse state. Must not
     /// re-enter the `Loop`.
     fn on_idle(&mut self) {}
+    /// True if the host holds memory that [`TurnHost::trim`] would give back. The loop asks before
+    /// each POLL.
+    fn trim_due(&mut self) -> bool {
+        false
+    }
+    /// No task ran for [`IDLE_TRIM_MS`]: gives free memory back to the system. False: not now, as a request
+    /// waits for its answer. The loop asks again after another second without work.
+    fn trim(&mut self) -> bool {
+        true
+    }
+    /// Called after the POLL wait, before the tasks of this POLL run: the product host serves the
+    /// debugger, whose endpoint wakes the wait.
+    fn polled(&mut self) -> Turn {
+        Turn::Continue
+    }
 }
+
+/// How long the loop has no work before [`TurnHost::trim`]. A loop under load never waits that long, so
+/// it keeps its pages.
+pub(crate) const IDLE_TRIM_MS: u64 = 1_000;
+
+/// No trim if a timer is due less than this after it: the timer would wait for its end. A trim takes 15 to
+/// 20 ms with 25 MB alive on a server core, and it marks no more than 32 MiB of old cells (`ep9_heap`
+/// `Heap::idle_trim_due`).
+pub(crate) const TRIM_ROOM_MS: u64 = 50;
 
 /// The longest POLL wait while an `Atomics.waitAsync` waiter is pending (and something else
 /// keeps the loop alive).
@@ -171,13 +231,62 @@ struct Core {
     now: u64,
     /// The time after the last POLL that looked for new OS events ([`Reactor::saw_io`]).
     io_seen: u64,
+    /// The time of the first POLL since the loop had work (`None`: it had some since the last POLL): a
+    /// task, bytes of a connection, a wake, an `Atomics.waitAsync` waiter. An interval that does not keep
+    /// the loop alive, as the sweep of the servers, is no work here.
+    idle_from: Option<u64>,
     /// The last id given out (timers and immediates share the ids: the keep table key).
     last_id: u32,
     timers: Timers,
-    immediates: VecDeque<u32>,
-    live_immediates: HashSet<u32>,
-    /// Ops that will post a completion (stage 4).
-    pending_ops: usize,
+    live_immediates: Immediates,
+    /// Ops whose completion has not run yet.
+    live_ops: HashSet<u32>,
+    /// The wake-up handles (message ports, child processes, workers).
+    handles: Handles,
+    /// What [`Loop::hold`] counts.
+    holds: usize,
+    /// The time of the first [`Loop::run`], or of [`Loop::start_in_poll`].
+    started: Option<Instant>,
+    /// [`Loop::start_in_poll`]: the next run starts at CHECK.
+    in_poll: bool,
+}
+
+/// How long a loop has waited in POLL (libuv's `uv_metrics_idle_time`): any thread can read it, also in
+/// the middle of a wait.
+#[derive(Default)]
+pub(crate) struct Idle(Mutex<Waits>);
+
+#[derive(Default)]
+struct Waits {
+    /// The waits that have ended.
+    done: Duration,
+    /// The start of the one that runs now.
+    since: Option<Instant>,
+}
+
+impl Idle {
+    fn lock(&self) -> MutexGuard<'_, Waits> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn begin(&self) {
+        let now = Instant::now();
+        self.lock().since = Some(now);
+    }
+
+    fn end(&self) {
+        let mut w = self.lock();
+        if let Some(since) = w.since.take() {
+            w.done += since.elapsed();
+        }
+    }
+
+    /// The waits so far, in ms.
+    pub(crate) fn ms(&self) -> f64 {
+        let w = self.lock();
+        let now = w.since.map_or(Duration::ZERO, |since| since.elapsed());
+        (w.done + now).as_secs_f64() * 1000.0
+    }
 }
 
 /// The loop of one runtime. Its methods take `&self` and borrow the state only inside the
@@ -189,6 +298,8 @@ pub(crate) struct Loop {
     /// before the IO runtime they are registered with.
     net: RefCell<Net>,
     reactor: RefCell<Box<dyn Reactor>>,
+    /// The time that POLL waited (`performance.eventLoopUtilization`; the parent of a worker reads it too).
+    idle: Arc<Idle>,
     /// The task list of POLL, empty between 2 polls: kept, so a POLL allocates nothing in the
     /// steady state (R40 W4-4: a request allocates nothing on the Rust side).
     polled: RefCell<Vec<Task>>,
@@ -201,12 +312,17 @@ impl Loop {
             core: RefCell::new(Core {
                 now,
                 io_seen: now,
+                idle_from: None,
                 last_id: 0,
                 timers: Timers::default(),
-                immediates: VecDeque::new(),
-                live_immediates: HashSet::new(),
-                pending_ops: 0,
+                live_immediates: Immediates::default(),
+                live_ops: HashSet::new(),
+                handles: Handles::new(Order::SYSTEM),
+                holds: 0,
+                started: None,
+                in_poll: false,
             }),
+            idle: Arc::default(),
             clock,
             net: RefCell::new(Net::default()),
             reactor: RefCell::new(reactor),
@@ -214,8 +330,8 @@ impl Loop {
         }
     }
 
-    /// A new id for a timer or an immediate: 1 to `i32::MAX` (a JS int32), never the id of a
-    /// live one.
+    /// A new id for a timer, an immediate or an op: 1 to `i32::MAX` (a JS int32), never the id of
+    /// a live one.
     pub(crate) fn next_id(&self) -> u32 {
         let mut c = self.core.borrow_mut();
         loop {
@@ -225,7 +341,9 @@ impl Loop {
                 c.last_id + 1
             };
             let id = c.last_id;
-            if !c.timers.contains(id) && !c.live_immediates.contains(&id) {
+            let live =
+                c.timers.contains(id) || c.live_immediates.contains(id) || c.live_ops.contains(&id);
+            if !live {
                 return id;
             }
         }
@@ -236,12 +354,26 @@ impl Loop {
     /// (a long entry, a slow callback) does not make the timer due early. Node reads the clock
     /// here too (`insert` calls `getLibuvNow`).
     pub(crate) fn add_timer(&self, id: u32, delay: u64, repeat: bool) {
-        let now = self.update_now();
-        let due = now.saturating_add(delay);
+        self.add_timer_at(id, self.update_now(), delay, repeat);
+    }
+
+    /// [`Loop::add_timer`] with the delay from the time `start` on.
+    pub(crate) fn add_timer_at(&self, id: u32, start: u64, delay: u64, repeat: bool) {
         self.core
             .borrow_mut()
             .timers
-            .insert(id, due, repeat.then_some(delay));
+            .insert(id, start, delay, repeat);
+    }
+
+    /// The cached time: after [`Loop::add_timer`] its clock read, in the callback of an interval the
+    /// one just before it.
+    pub(crate) fn now(&self) -> u64 {
+        self.core.borrow().now
+    }
+
+    /// True if the timer `id` waits for its due time ([`Timers::waits`]).
+    pub(crate) fn timer_waits(&self, id: u32) -> bool {
+        self.core.borrow().timers.waits(id)
     }
 
     /// Clears the timer `id`; false if it is not live.
@@ -249,7 +381,22 @@ impl Loop {
         self.core.borrow_mut().timers.remove(id)
     }
 
+    /// Clears the timer or the immediate with the id of a place ([`SLOT`]).
+    pub(crate) fn clear_place(&self, id: u32) {
+        let mut c = self.core.borrow_mut();
+        c.timers.remove(id);
+        c.live_immediates.remove(id);
+    }
+
+    /// No place is given out any more: the lists of the places go.
+    pub(crate) fn drop_places(&self) {
+        let mut c = self.core.borrow_mut();
+        c.timers.drop_list();
+        c.live_immediates.drop_list();
+    }
+
     /// True while the timer `id` can run again: set and not run yet, or an interval.
+    #[cfg(test)]
     pub(crate) fn timer_live(&self, id: u32) -> bool {
         self.core.borrow().timers.contains(id)
     }
@@ -261,27 +408,123 @@ impl Loop {
 
     /// Queues the immediate `id` for the CHECK phase.
     pub(crate) fn add_immediate(&self, id: u32) {
-        let mut c = self.core.borrow_mut();
-        c.immediates.push_back(id);
-        c.live_immediates.insert(id);
+        self.core.borrow_mut().live_immediates.push(id);
+    }
+
+    /// `Immediate.ref()` and `unref()`: nothing if `id` is not queued.
+    pub(crate) fn set_immediate_ref(&self, id: u32, refed: bool) {
+        self.core.borrow_mut().live_immediates.set_ref(id, refed);
     }
 
     /// Clears the immediate `id`; false if it is not queued.
+    #[cfg(test)]
     pub(crate) fn clear_immediate(&self, id: u32) -> bool {
-        self.core.borrow_mut().live_immediates.remove(&id)
+        self.core.borrow_mut().live_immediates.remove(id)
     }
 
-    /// An op starts that will post one [`Task::Completion`] (stage 4).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "stage 4: an async op; test T1.1 (i) uses it now")
-    )]
-    pub(crate) fn begin_op(&self) {
-        self.core.borrow_mut().pending_ops += 1;
+    /// The op `id` ([`Loop::next_id`]) starts: it will post one [`Task::Completion`].
+    pub(crate) fn begin_op(&self, id: u32) {
+        self.core.borrow_mut().live_ops.insert(id);
+    }
+
+    /// The op `id` runs in the next POLL phase, in the order of the calls. In node the result of a
+    /// file operation comes there: before the immediates of that iteration, and after those that
+    /// waited when an immediate started it.
+    pub(crate) fn start_op(&self, id: u32) {
+        self.begin_op(id);
+        self.waker().post(Task::Completion {
+            op: id,
+            result: Ok(0),
+        });
+    }
+
+    /// The ops that are to end, in the order of their starts.
+    pub(crate) fn ops(&self) -> Vec<u32> {
+        let mut ops: Vec<u32> = self.core.borrow().live_ops.iter().copied().collect();
+        ops.sort_unstable();
+        ops
+    }
+
+    /// Something waits for another thread, which will [`Waker::post`]: the loop stays alive until
+    /// [`Loop::release`].
+    pub(crate) fn hold(&self) {
+        self.core.borrow_mut().holds += 1;
+    }
+
+    /// Ends one [`Loop::hold`].
+    pub(crate) fn release(&self) {
+        let mut c = self.core.borrow_mut();
+        c.holds = c.holds.saturating_sub(1);
+    }
+
+    /// The timers and the immediates that keep the loop alive (`process.getActiveResourcesInfo`).
+    pub(crate) fn refed(&self) -> (usize, usize) {
+        let c = self.core.borrow();
+        (c.timers.refed(), c.live_immediates.len())
     }
 
     pub(crate) fn waker(&self) -> Waker {
         self.reactor.borrow().waker()
+    }
+
+    /// The code that the caller runs now, before the first [`Loop::run`], is a callback of POLL: that run
+    /// goes on with CHECK. The entry of a worker is one (in node it runs in the message that brings
+    /// it), so its immediates come before its timers and before what comes from outside.
+    pub(crate) fn start_in_poll(&self) {
+        let mut c = self.core.borrow_mut();
+        c.started = Some(Instant::now());
+        c.in_poll = true;
+    }
+
+    /// Was this loop busy until long after the time `at`, at which a worker ended (`handles.rs`)?
+    pub(crate) fn was_busy(&self, at: Instant) -> bool {
+        self.core.borrow().handles.was_busy(at)
+    }
+
+    /// [`Loop::was_busy`] says yes from `limit` on: a test does not depend on the speed of the machine.
+    #[cfg(test)]
+    pub(crate) fn set_worker_busy(&self, limit: Duration) {
+        self.core.borrow_mut().handles.worker_busy = limit;
+    }
+
+    /// The messages of the worker with the handle `id` come to the port `port`: its end comes behind them.
+    pub(crate) fn set_worker_port(&self, id: u32, port: u32) {
+        self.core.borrow_mut().handles.set_port(id, port);
+    }
+
+    /// The time of the first [`Loop::run`], or of [`Loop::start_in_poll`].
+    pub(crate) fn started(&self) -> Option<Instant> {
+        self.core.borrow().started
+    }
+
+    /// The idle time of this loop.
+    pub(crate) fn idle(&self) -> Arc<Idle> {
+        Arc::clone(&self.idle)
+    }
+
+    /// A new handle: its id and its signal (`handles.rs`). It has a reference. `None`: no id is left.
+    pub(crate) fn open_handle(&self) -> Option<(u32, Signal)> {
+        self.core.borrow_mut().handles.open(|| self.waker())
+    }
+
+    /// Closes the handle `id`: its [`Task::Close`] runs in the next CLOSE phase.
+    pub(crate) fn close_handle(&self, id: u32) {
+        self.core.borrow_mut().handles.close(id);
+    }
+
+    /// The handle `id` is there and does not close.
+    pub(crate) fn handle_open(&self, id: u32) -> bool {
+        self.core.borrow().handles.is_open(id)
+    }
+
+    /// A handle with a reference keeps the loop alive.
+    pub(crate) fn set_handle_ref(&self, id: u32, refed: bool) {
+        self.core.borrow_mut().handles.set_ref(id, refed);
+    }
+
+    /// The handle `id` has a reference; `None` for a closed one.
+    pub(crate) fn handle_ref(&self, id: u32) -> Option<bool> {
+        self.core.borrow().handles.has_ref(id)
     }
 
     /// True once the IO runtime is made (the first listen).
@@ -308,20 +551,22 @@ impl Loop {
         f(&self.net.borrow())
     }
 
-    /// Ref'd timers, immediates, pending ops or open sockets. An `Atomics.waitAsync` waiter
+    /// Ref'd timers and immediates, pending ops, handles or open sockets. An `Atomics.waitAsync` waiter
     /// does not count (node's rule; RT call R3).
     pub(crate) fn alive(&self) -> bool {
         let c = self.core.borrow();
         c.timers.refed() > 0
             || !c.live_immediates.is_empty()
-            || c.pending_ops > 0
+            || !c.live_ops.is_empty()
+            || c.handles.alive()
+            || c.holds > 0
             || self.net.borrow().live() > 0
     }
 
     /// Reads the clock into the cached time (it never goes back) and gives it. Node's `GetNow`
     /// does the same (it calls `uv_update_time`). POLL reads the clock first, so its timeout
     /// counts from a fresh read: a long callback in TIMERS does not make POLL oversleep.
-    fn update_now(&self) -> u64 {
+    pub(crate) fn update_now(&self) -> u64 {
         let t = self.clock.now_ms();
         let mut c = self.core.borrow_mut();
         c.now = c.now.max(t);
@@ -348,21 +593,47 @@ impl Loop {
 
     /// Runs the loop in `mode` (the phases in the module doc).
     pub(crate) fn run(&self, host: &mut dyn TurnHost, mode: RunMode) -> Stop {
+        let mut first = true;
+        let in_poll = {
+            let mut c = self.core.borrow_mut();
+            c.started.get_or_insert_with(Instant::now);
+            std::mem::take(&mut c.in_poll)
+        };
+        if in_poll {
+            // The rest of the iteration that the caller has begun.
+            first = false;
+            if host.terminated() {
+                return Stop::Terminated;
+            }
+            if let Some(s) = self.run_immediates(host) {
+                return s;
+            }
+            if let Some(s) = self.run_closes(host) {
+                return s;
+            }
+        }
         loop {
             if host.terminated() {
                 return Stop::Terminated;
             }
-            if !self.alive() {
+            if first && !self.alive() {
                 return Stop::Done;
             }
             self.update_now();
             if let Some(s) = self.run_timers(host) {
                 return s;
             }
+            // (libuv's uv_run: an iteration ends with its timers, and then it asks what is alive)
+            if !std::mem::take(&mut first) && !self.alive() {
+                return Stop::Done;
+            }
             if let Some(s) = self.poll(host, mode) {
                 return s;
             }
             if let Some(s) = self.run_immediates(host) {
+                return s;
+            }
+            if let Some(s) = self.run_closes(host) {
                 return s;
             }
             if mode == RunMode::Default {
@@ -384,7 +655,7 @@ impl Loop {
     }
 
     /// TIMERS: every live timer due at the time the phase began (`now`, kept for the whole
-    /// phase), in `(due, seq)` order. A timer that a callback sets with a delay of 1 ms or more
+    /// phase), in the order of `timers.rs`. A timer that a callback sets with a delay of 1 ms or more
     /// (the globals never set less) is due after `now` (its base is a fresh read, never less
     /// than `now`), so it runs in a later iteration. An interval reads the clock just before
     /// its callback and runs again `repeat` ms after that time (node's `listOnTimeout`).
@@ -394,6 +665,9 @@ impl Loop {
             let (id, interval) = {
                 let mut c = self.core.borrow_mut();
                 let id = c.timers.pop_due(now)?;
+                if !c.timers.in_background(id) {
+                    c.idle_from = None;
+                }
                 (id, c.timers.repeats(id))
             };
             let start = if interval { self.update_now() } else { now };
@@ -404,19 +678,34 @@ impl Loop {
         }
     }
 
-    /// POLL: waits for the next due time (0 if immediates wait or `mode` is NoWait; no limit if
-    /// only ops or open sockets keep the loop alive), then runs the tasks of the IO pass and
-    /// the completions, then a drain turn if waiters are pending.
+    /// POLL: waits for the next due time (0 if immediates wait, a handle has a signal or closes, `mode`
+    /// is NoWait or nothing keeps the loop alive any more; no limit if
+    /// only ops, handles or open sockets keep the loop alive), then runs the tasks of the IO pass and
+    /// the completions, then the handles with a signal, then a drain turn if waiters
+    /// are pending.
     fn poll(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<Stop> {
         let waiters = host.waiters();
+        // One that the program sent to itself is at its handle now, before the immediates of this iteration.
+        ep9_platform::signal::dispatch();
         self.update_now();
+        // The last timer that counts can have run in TIMERS: an unref'd timer is no reason to wait
+        // (libuv's uv_backend_timeout).
+        let alive = self.alive();
         let timeout = {
             let mut c = self.core.borrow_mut();
-            if mode == RunMode::NoWait || !c.live_immediates.is_empty() {
+            if mode == RunMode::NoWait
+                || !alive
+                || !c.live_immediates.is_empty()
+                || c.handles.ready()
+            {
                 Some(Duration::ZERO)
             } else if let Some(due) = c.timers.next_due() {
                 Some(Duration::from_millis(due.saturating_sub(c.now)))
-            } else if c.pending_ops > 0 || self.net.borrow().live() > 0 {
+            } else if !c.live_ops.is_empty()
+                || c.handles.alive()
+                || c.holds > 0
+                || self.net.borrow().live() > 0
+            {
                 None
             } else {
                 Some(Duration::ZERO)
@@ -427,36 +716,51 @@ impl Loop {
         } else {
             timeout
         };
+        // The wait ends at the time of the trim, if there is one.
+        let trim_at = self.trim_time(host, mode);
+        let timeout = trim_at.map_or(timeout, |at| {
+            let left = Duration::from_millis(at.saturating_sub(self.core.borrow().now));
+            Some(timeout.map_or(left, |t| t.min(left)))
+        });
         // The kept list: a turn never polls, so nobody else needs it until it is back. An end of
         // the run drops it.
         let mut out = self.polled.take();
-        let saw_io = {
+        let mut parked = false;
+        let (ready, saw_io) = {
             let mut r = self.reactor.borrow_mut();
             let mut net = self.net.borrow_mut();
-            let mut on_idle = || host.on_idle();
-            match timeout {
+            let mut on_idle = || {
+                host.on_idle();
+                self.idle.begin();
+                parked = true;
+            };
+            let ready = match timeout {
                 Some(t) if !t.is_zero() => {
                     if self.clock.advance(0) {
                         // Virtual clock (TestClock): drain ready work first so `on_idle` does not
                         // fire when work is already queued, then always advance virtual time so
                         // sustained ready work cannot starve virtual timers.
                         let mut noop = || {};
-                        if !r.wait_with_idle(Some(Duration::ZERO), &mut *net, &mut out, &mut noop) {
+                        let ready =
+                            r.wait_with_idle(Some(Duration::ZERO), &mut *net, &mut out, &mut noop);
+                        if !ready {
                             on_idle();
                         }
                         let _ = self
                             .clock
                             .advance(u64::try_from(t.as_millis()).unwrap_or(u64::MAX));
+                        ready
                     } else {
-                        r.wait_with_idle(Some(t), &mut *net, &mut out, &mut on_idle);
+                        r.wait_with_idle(Some(t), &mut *net, &mut out, &mut on_idle)
                     }
                 }
-                _ => {
-                    r.wait_with_idle(timeout, &mut *net, &mut out, &mut on_idle);
-                }
-            }
-            r.saw_io()
+                _ => r.wait_with_idle(timeout, &mut *net, &mut out, &mut on_idle),
+            };
+            (ready, r.saw_io())
         };
+        if parked {
+            self.idle.end();
+        }
         let now = self.update_now();
         if saw_io {
             self.core.borrow_mut().io_seen = now;
@@ -465,6 +769,29 @@ impl Loop {
         if host.terminated() {
             return Some(Stop::Terminated);
         }
+        if let Turn::Exit(s) = host.polled() {
+            return Some(Stop::Exit(s));
+        }
+        if ready || waiters > 0 || (trim_at.is_some_and(|at| now >= at) && !host.trim()) {
+            self.core.borrow_mut().idle_from = None;
+        }
+        let stop = self.run_polled(host, out, parked);
+        self.core.borrow_mut().handles.end_sweep();
+        if stop.is_none() && waiters > 0 {
+            return self.task(host, Task::Drain);
+        }
+        stop
+    }
+
+    /// The tasks `out` of a POLL, then the handles with a signal (`handles.rs`).
+    /// `waited`: this POLL has waited for them.
+    fn run_polled(
+        &self,
+        host: &mut dyn TurnHost,
+        mut out: Vec<Task>,
+        waited: bool,
+    ) -> Option<Stop> {
+        let mut sweep = self.core.borrow_mut().handles.start_sweep(waited);
         let mut i = 0;
         while i < out.len() {
             if matches!(out.get(i), Some(Task::Io { .. })) {
@@ -484,9 +811,10 @@ impl Loop {
                 };
                 let task = std::mem::replace(slot, Task::Drain);
                 i += 1;
-                if matches!(task, Task::Completion { .. }) {
+                if let Task::Completion { op, .. } = &task {
                     let mut c = self.core.borrow_mut();
-                    c.pending_ops = c.pending_ops.saturating_sub(1);
+                    c.live_ops.remove(op);
+                    c.handles.completion(&mut sweep);
                 }
                 if let Some(s) = self.task(host, task) {
                     return Some(s);
@@ -495,33 +823,98 @@ impl Loop {
         }
         out.clear();
         self.polled.replace(out);
-        if waiters > 0 {
-            return self.task(host, Task::Drain);
+        self.run_handles(host, sweep?)
+    }
+
+    /// The end of POLL: the marked handles of the pass `sweep`.
+    fn run_handles(&self, host: &mut dyn TurnHost, mut sweep: Sweep) -> Option<Stop> {
+        loop {
+            let (id, source) = {
+                let mut c = self.core.borrow_mut();
+                let next = c.handles.next(&mut sweep)?;
+                c.idle_from = None;
+                next
+            };
+            let task = match source {
+                Source::End => Task::End(id),
+                Source::Signal => Task::Signal(id),
+                Source::First | Source::Async | Source::Pipe => Task::Wake(id),
+            };
+            if let Some(s) = self.task(host, task) {
+                return Some(s);
+            }
         }
-        None
+    }
+
+    /// CLOSE: the handles that close (the order: `handles.rs`).
+    fn run_closes(&self, host: &mut dyn TurnHost) -> Option<Stop> {
+        let mut pass = {
+            let mut c = self.core.borrow_mut();
+            if !c.handles.closes() {
+                return None;
+            }
+            c.handles.start_closes()
+        };
+        loop {
+            let id = {
+                let mut c = self.core.borrow_mut();
+                let id = c.handles.next_close(&mut pass)?;
+                c.idle_from = None;
+                id
+            };
+            if let Some(s) = self.task(host, Task::Close(id)) {
+                return Some(s);
+            }
+        }
+    }
+
+    /// The time at which this POLL would trim ([`TurnHost::trim`]). None while something waits for the
+    /// loop or soon will: an immediate, a timer due less than [`TRIM_ROOM_MS`] after it, or an op that
+    /// another thread can end at any moment. And none if the host has nothing to give back. An
+    /// `Atomics.waitAsync` waiter puts it off in another way: it sets `idle_from` back at each POLL. (A
+    /// request can also wait for another request: the host looks at that in [`TurnHost::trim`].)
+    fn trim_time(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<u64> {
+        let at = {
+            let mut c = self.core.borrow_mut();
+            let now = c.now;
+            let at = (*c.idle_from.get_or_insert(now) + IDLE_TRIM_MS).max(now);
+            let free = c.live_immediates.is_empty() && c.live_ops.is_empty();
+            let room = |due| due >= at + TRIM_ROOM_MS;
+            (free && c.timers.next_due().is_none_or(room)).then_some(at)?
+        };
+        (mode == RunMode::Default && host.trim_due()).then_some(at)
     }
 
     /// CHECK: the immediates that were queued when the phase began, in order. One that a
     /// callback queues runs in the next iteration.
+    ///
+    /// After a throw that a listener took, node queues an empty immediate (here the host does it) and
+    /// calls `processImmediate` again: it runs the rest of the phase, or if that was the last one, those
+    /// that wait by then (at least the empty one). A drain that the last signal of POLL owes comes first: node has a
+    /// callback with nothing in it before the phase.
     fn run_immediates(&self, host: &mut dyn TurnHost) -> Option<Stop> {
-        let n = self.core.borrow().immediates.len();
-        for _ in 0..n {
+        if host.owes_drain()
+            && let Some(s) = self.task(host, Task::Drain)
+        {
+            return Some(s);
+        }
+        self.core.borrow_mut().live_immediates.begin_phase();
+        loop {
             let id = {
                 let mut c = self.core.borrow_mut();
-                let Some(id) = c.immediates.pop_front() else {
-                    break;
-                };
-                // A cleared immediate is skipped.
-                if !c.live_immediates.remove(&id) {
-                    continue;
+                let mut id = c.live_immediates.pop();
+                if id.is_none() && host.owes_drain() {
+                    c.live_immediates.begin_phase();
+                    id = c.live_immediates.pop();
                 }
+                let id = id?;
+                c.idle_from = None;
                 id
             };
             if let Some(s) = self.task(host, Task::Immediate(id)) {
                 return Some(s);
             }
         }
-        None
     }
 }
 
@@ -579,6 +972,11 @@ impl Loop {
     /// Ends a [`Loop::net_watch`]; the connection stays paused.
     pub(crate) fn net_unwatch(&self, id: u32) {
         self.net.borrow_mut().unwatch(id);
+    }
+
+    /// Closes every listener and connection now. The system still sends what they wrote.
+    pub(crate) fn close_sockets(&self) {
+        drop(self.net.take());
     }
 
     /// Ends the write side of the connection `id` after its out buffer; reads go on.

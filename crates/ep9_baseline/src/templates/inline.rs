@@ -6,14 +6,16 @@
 //! | `Ldar`, `Star`, `Mov`, `LdaCurrentFunction`, `LdaNewTarget` | frame slot moves | none |
 //! | `Jump`, `JumpIfTrue` .. `JumpIfUndefinedOrNull` | bit compares of the accumulator | none |
 //! | `JumpLoop` | 1 budget unit, then the jump; at 0 the poll block (`poll_loop`) | none |
-//! | `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse` | the T0 `fast_truthy` tests: true, false / undefined / null, int32 | `step1` (it may jump) |
+//! | `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse` | true, false / undefined / null, an object; the rest in a block or a shared routine (`templates/value.rs`) | none |
 //! | `SwitchOnSmi`, `SwitchOnGeneratorState` | direct-branch decision tree (`templates/switch.rs`, up to 256 entries) | `step1` |
+//! | `SuspendGenerator`, `ResumeGenerator`, `CallRuntime` with `GeneratorGetResumeMode` | the saved registers, 1 field (`templates/generator.rs`) | `step1` |
 //! | `Add`, `AddSmi`, `Inc`, `Sub`, `SubSmi`, `Dec` | int32 add or subtract with the overflow test | `family_number` |
 //! | `Add`, `Sub`, `Mul`, `Div` and the compares on other numbers, `Mul` on 2 int32, `x == null` | `templates/number.rs` | `family_number` |
 //! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32; the ToInt32 of a double first (`templates/shared.rs`) | `family_number` |
 //! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32 (`<<` and `>>`: the ToInt32 of a double first); a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
 //! | `ShiftLeft`, `ShiftRight`, `ShiftRightLogical` | the same for 2 int32; a `>>>` whose result is no int32 misses | `family_number` |
 //! | `MulSmi`, `Negate` | the product with the constant, with -1 (`templates/number.rs`) | `family_number` |
+//! | `Div`, `DivSmi` on 2 int32, `Mod`, `ModSmi` on an int32 that is not negative | an int32 result (`templates/number.rs`) | `family_number` |
 //! | `TestInstanceOf` | the cached hit (`templates/shared.rs`) | `step1` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
 //! | `LdaConstant`, the context loads, `LogicalNot`, `TestNull`, .. , `ToNumeric` | `templates/value.rs` | by opcode |
@@ -68,6 +70,7 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         match insn.opcode {
+            O::LdaZero | O::LdaSmi if self.constant_operand(insn)? => {}
             O::LdaZero => self.ops.mov_imm(R::Acc, int32(0))?,
             O::LdaSmi => self.ops.mov_imm(R::Acc, int32(insn.operand(0)))?,
             O::LdaUndefined => self.ops.mov_imm(R::Acc, v.undefined)?,
@@ -136,7 +139,7 @@ impl Emitter<'_, '_> {
                 } else {
                     (next, target)
                 };
-                self.truthy(insn, miss, yes, no)?;
+                self.truthy(insn, yes, no)?;
             }
             O::LdaConstant => self.constant(insn)?,
             O::PushContext => {
@@ -160,11 +163,11 @@ impl Emitter<'_, '_> {
             | O::LdaCurrentContextSlotStar
             | O::LdaContextSlot
             | O::LdaImmutableContextSlot
-            | O::LdaContextSlotStar => self.context_load(insn, miss)?,
+            | O::LdaContextSlotStar => self.context_load(insn)?,
             O::StaCurrentContextSlot | O::StaContextSlot => self.context_store(insn, miss)?,
             O::LdaModuleVariable => self.module_load(insn, miss)?,
             O::LogicalNot | O::TestNull | O::ToBooleanLogicalNot | O::ThrowReferenceErrorIfHole => {
-                self.acc_test(insn, miss)?
+                self.acc_test(insn)?
             }
             O::ThrowSuperNotCalledIfHole
             | O::ThrowSuperAlreadyCalledIfNotHole
@@ -176,14 +179,15 @@ impl Emitter<'_, '_> {
                 self.bool_result(insn, Cc::Eq)?;
             }
             O::TestTypeOf => self.test_type_of(insn)?,
-            O::TestUndefined | O::ToBoolean => self.acc_test(insn, miss)?,
+            O::TestUndefined | O::ToBoolean => self.acc_test(insn)?,
             O::ToNumeric | O::ToNumber => {
                 self.int32_acc(miss, insn)?;
             }
             O::Add => self.number_arith(insn, miss, FOp::Add)?,
             O::Sub => self.number_arith(insn, miss, FOp::Sub)?,
             O::Mul => self.number_arith(insn, miss, FOp::Mul)?,
-            O::Div => self.number_arith(insn, miss, FOp::Div)?,
+            O::Div | O::DivSmi => self.quotient(insn, miss)?,
+            O::Mod | O::ModSmi => self.remainder(insn, miss)?,
             O::Negate => self.product(insn, miss, -1)?,
             O::MulSmi => self.product(insn, miss, insn.operand(0) as i32)?,
             O::AddSmi | O::Inc | O::SubSmi | O::Dec => {
@@ -207,6 +211,7 @@ impl Emitter<'_, '_> {
                 };
                 self.ops.bit32(op, R::Acc, R::T0, R::Acc, tag)?;
             }
+            O::BitwiseAndSmi if self.mask_test(insn, miss)? => {}
             O::BitwiseOrSmi | O::BitwiseXorSmi | O::BitwiseAndSmi | O::BitwiseNot => {
                 self.int32_operands(miss, insn, false)?;
                 let (op, imm) = match insn.opcode {
@@ -261,7 +266,10 @@ impl Emitter<'_, '_> {
                 }
                 let lhs = Lhs::Slot(self.slot(insn.operand(0)));
                 self.number_pair(insn, miss, lhs, NumberOp::Compare { cc })?;
-                self.ops.cmp32(R::T0, R::Acc)?;
+                match self.constant_here(insn) {
+                    Some(k) => self.ops.cmp32_imm(R::T0, k as u32)?,
+                    None => self.ops.cmp32(R::T0, R::Acc)?,
+                }
                 self.bool_result(insn, cc)?;
             }
             O::GetNamedProperty | O::GetNamedPropertyStar => self.named_load(insn, miss)?,
@@ -275,6 +283,10 @@ impl Emitter<'_, '_> {
             O::TestInstanceOf => self.instance_of(insn, miss)?,
             O::SwitchOnSmi => self.switch_on_smi(insn)?,
             O::SwitchOnGeneratorState => self.switch_on_generator_state(insn, miss)?,
+            O::SuspendGenerator => self.suspend_generator(insn)?,
+            O::ResumeGenerator => self.resume_generator(insn)?,
+            // Only `GeneratorGetResumeMode` has a template (`Emitter::class_here`).
+            O::CallRuntime => self.resume_mode(insn)?,
             // Every other opcode of class I: a class table row with no template here is a
             // translator bug (the `TEMPLATED` test); the step entry runs it (S4b compiles
             // every opcode).
@@ -313,7 +325,7 @@ impl Emitter<'_, '_> {
     /// T0 = the left operand with `pair`; each operand (the accumulator is the other one) is an
     /// int32, or a double whose ToInt32 the shared routine puts in its place. For a bit operator
     /// that has no miss after these tests: a miss after them would see the converted operand.
-    fn int32_operands(
+    pub(super) fn int32_operands(
         &mut self,
         miss: Miss,
         insn: &Instruction<'_>,
@@ -321,6 +333,10 @@ impl Emitter<'_, '_> {
     ) -> Result<Label, Refusal> {
         let entry = self.miss_entry(miss, insn)?;
         let (miss, go) = (self.new_label(), self.new_label());
+        if !pair && self.facts.int32 && Self::has_text(insn) {
+            // No test, and so no block. (No template jumps to this label.)
+            return Ok(miss);
+        }
         let hints = self.hint_word(insn)?.map(|w| (R::T1, w));
         let other = if hints.is_some() {
             let to = Near::Int32 { pair };
@@ -341,25 +357,38 @@ impl Emitter<'_, '_> {
         Ok(miss)
     }
 
-    /// Where the `JumpIfTrue` or `JumpIfFalse` after the compare `insn` goes on true and on false;
+    /// False for a bit operator with a constant that changes no int32: without the test of its operand it
+    /// has no text, and each instruction needs a site of its own.
+    fn has_text(insn: &Instruction<'_>) -> bool {
+        use Opcode as O;
+        match insn.opcode {
+            O::BitwiseOrSmi | O::BitwiseXorSmi => insn.operand(0) != 0,
+            O::BitwiseAndSmi => insn.operand(0) != -1,
+            O::ShiftLeftSmi | O::ShiftRightSmi => insn.operand(0) & 31 != 0,
+            _ => true,
+        }
+    }
+
+    /// Where the jump after the compare `insn` goes on true and on false, for one of the 2 jumps `on`;
     /// `None` when the compare does not jump for it: another instruction comes next, the request
     /// counts each instruction (the count of the jump must stay exact), or the test leave is at
     /// the jump.
     pub(super) fn fused_jump(
         &mut self,
         insn: &Instruction<'_>,
+        on: [Opcode; 2],
     ) -> Result<Option<(Label, Label)>, Refusal> {
         let at = insn.next_offset();
         if self.req.count || self.req.tests.leave_at == Some(at) {
             return Ok(None);
         }
         let jump = decode_at(self.req.bytecode, at).map_err(|_| Refusal::Bytecode(at))?;
-        if !matches!(jump.opcode, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
+        if !on.contains(&jump.opcode) {
             return Ok(None);
         }
         let target = self.jump_label(&jump)?;
         let next = self.label(jump.next_offset())?;
-        Ok(Some(if jump.opcode == Opcode::JumpIfTrue {
+        Ok(Some(if jump.opcode == on[0] {
             (target, next)
         } else {
             (next, target)
@@ -472,6 +501,8 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::DefineNamedOwnProperty,
     Opcode::SwitchOnSmi,
     Opcode::SwitchOnGeneratorState,
+    Opcode::SuspendGenerator,
+    Opcode::ResumeGenerator,
     Opcode::PushContext,
     Opcode::PopContext,
     Opcode::LdaCurrentContext,

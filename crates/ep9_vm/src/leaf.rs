@@ -8,15 +8,16 @@
 //! first, as `charCodeAt` had it since M15-P1 CHARCODE and `new Array()` since LIST-FIT:
 //!
 //! ```text
-//! CallProperty0-2, CallUndefinedReceiver0-2 (cold body: interp/slow/call.rs call_fixed;
+//! CallProperty0-2, CallUndefinedReceiver0-2 (cold body: interp/slow/call.rs call_fixed, bound_answer;
 //!                                            T1: entry 23, native.rs rt_call_host)
 //!     the callee is a FUNCTION whose FunctionInfo has a leaf form for this argument count
 //!       answer: the fast paths are on, the 2 stack tests of the host call hold
 //!               a GC form: the callee is of this realm, and the caller's frame is published
 //!         --> the form: a result, or DECLINE with no state changed
 //!     DECLINE, or no form --> the host call with its frame, as before
-//! a read of a property that ends in a getter (call.rs call_accessor): a Leaf::getter form; a named load
-//!   whose site has a case for the getter makes the host call (interp/slow/property.rs get_cached)
+//! a read of a property that ends in a getter (call.rs call_accessor; a named load whose site has a case
+//!   for the getter: interp/slow/property.rs get_cached; the same in T1: entry 28, native.rs
+//!   rt_access_getter): a Leaf::getter form
 //! Construct with no argument (interp/slow/call.rs host_construct): a Leaf::new form
 //! ```
 //!
@@ -71,18 +72,38 @@ pub struct Leaf {
     key: u8,
 }
 
-/// The bit of [`Leaf::key`] of a GC form ([`Leaf::gc`]).
+/// The bit of [`Leaf::key`] of a GC form ([`Leaf::gc`], [`Leaf::getter_gc`], [`Leaf::short_data`]).
 pub(crate) const GC_BIT: u8 = 0x80;
+
+/// The bit of [`Leaf::key`] of a method form that takes closure data alongside its arguments
+/// ([`DATA1`], [`DATA2`]). Always combined with [`GC_BIT`], so it cannot collide with [`ANY`] or
+/// [`LIST`].
+pub(crate) const DATA_BIT: u8 = 0x40;
+
+/// The key of a 1-argument GC form that receives closure data in `b` (`form(cx, this, arg0, data)`).
+pub(crate) const DATA1: u8 = key(1) | GC_BIT | DATA_BIT;
+
+/// The key of a 2-argument GC form that receives `[arg0, arg1].as_ptr()` in `a` and closure data in
+/// `b` (`form(cx, this, ab_ptr, data)`).
+pub(crate) const DATA2: u8 = key(2) | GC_BIT | DATA_BIT;
 
 /// The key of `Function.prototype.apply` and `call`: the key of no argument count, and no form. A
 /// hint only: entry 23 of T1 code gives such a call to entry 22 with no more tests
 /// (`native::call_frame`). An embedder's own `apply` does not have it.
 pub(crate) const FORWARD: u8 = 0x7F;
 
+/// The key of `Reflect.construct`: as [`FORWARD`], a mark with no form, whose call entry 23 gives to
+/// entry 22 (`slow::call`, `reflect_construct`).
+pub(crate) const CONSTRUCT: u8 = 0x7C;
+
 /// The key of the form of a getter ([`Leaf::getter`]): the key of no argument count that a call
 /// instruction with a form has (they have 2 arguments at most), so only a read of the property takes
 /// the form (`call::call_accessor`).
 pub(crate) const GETTER: u8 = 0x7E;
+
+/// The key of the form of an allocating getter ([`Leaf::getter_gc`]): runs in the current realm with
+/// the caller's frame published, as a GC form. Its first argument is the closure data of the getter.
+pub(crate) const GETTER_GC: u8 = GETTER | GC_BIT;
 
 /// The key of the form of a constructor ([`Leaf::new`]): `new C()` with no argument, whose new.target
 /// is `C` itself (`interp/slow/call.rs` `host_construct`). As [`GETTER`], no call has it.
@@ -113,11 +134,21 @@ impl Leaf {
         }
     }
 
-    /// The form of a getter that allocates nothing and reads nothing of a realm.
+    /// The form of a getter that allocates nothing and reads nothing of a realm. Its first argument is
+    /// the closure data of the getter.
     const fn getter(f: LeafFn) -> Leaf {
         Leaf {
             f: Some(f),
             key: GETTER,
+        }
+    }
+
+    /// The form of a getter that may allocate in the current realm, with the caller's frame published.
+    /// Its first argument is the closure data of the getter.
+    const fn getter_gc(f: LeafFn) -> Leaf {
+        Leaf {
+            f: Some(f),
+            key: GETTER_GC,
         }
     }
 
@@ -567,6 +598,14 @@ fn other_next(cx: &mut Cx, it: u64, target: u64, i: u32) -> u64 {
         };
     }
     let of = kinds::cell_kind(target);
+    // (an element of a view of a fixed length)
+    if kinds::is_view_kind(of)
+        && object::iterator_kind(it) == object::iter_kind::VALUES
+        && i != u32::MAX
+        && let Some(v) = crate::typed_array::plain_get(rt, target, u64::from(i))
+    {
+        return step(cx, it, i, object::iter_kind::VALUES, v);
+    }
     let len = if kinds::is_view_kind(of) {
         crate::typed_array::length(rt, target)
     } else if of == kinds::OBJECT.get() {
@@ -619,10 +658,9 @@ fn step(cx: &mut Cx, it: u64, i: u32, kind: i32, value: u64) -> u64 {
     let value = match kind {
         object::iter_kind::VALUES => value,
         object::iter_kind::KEYS => number(f64::from(i)),
-        _ => match abi::Cx::new(cx).entry_array(number(f64::from(i)), value) {
-            Ok(entry) => entry.bits(),
-            Err(_) => unreachable!("an Array of 2 elements"),
-        },
+        _ => abi::Cx::new(cx)
+            .entry_array(number(f64::from(i)), value)
+            .bits(),
     };
     object::new_iter_result(cx.rt(), value, false)
 }
@@ -856,7 +894,8 @@ fn push(cx: &mut Cx, a: u64, v: u64, _: u64) -> u64 {
 #[inline(never)]
 fn push_grows(cx: &Cx, a: u64, v: u64, n: u32) -> u64 {
     // At the dense limit the Array moves to DICTIONARY: the builtin's.
-    if n >= object::arr::MAX_LENGTH {
+    let holey = crate::elements::is_holey(crate::elements::kind_of(a));
+    if n >= object::arr::MAX_HOLEY && object::is_past_dense_limit(a, u64::from(n) + 1, holey) {
         return DECLINE;
     }
     publish(cx);
@@ -1027,6 +1066,8 @@ fn char_code_at(_: &mut Cx, s: u64, i: u64, _: u64) -> u64 {
 /// The forms, by name. The builtin table names them (`ep9_vm::internals::leaf`).
 pub mod forms {
     use super::Leaf;
+    pub use super::more::forms::*;
+    pub use super::scalar::forms::*;
 
     pub const MATH_FLOOR: Leaf = Leaf::pure(1, super::floor);
     pub const MATH_CEIL: Leaf = Leaf::pure(1, super::ceil);
@@ -1086,10 +1127,17 @@ pub mod forms {
     pub const STRING_SEARCH: Leaf = Leaf::gc(1, crate::regexp::ready::search);
     pub const STRING_SPLIT: Leaf = Leaf::gc(1, crate::regexp::ready::split);
     pub const STRING_REPLACE: Leaf = Leaf::gc(2, crate::regexp::ready::replace);
+    pub const STRING_MATCH_ALL: Leaf = Leaf::gc(1, crate::regexp::match_all::match_all);
+    pub const REGEXP_ITERATOR_NEXT: Leaf = Leaf::gc(0, crate::regexp::match_all::next);
     /// The mark of `Function.prototype.apply` and `call`.
     pub const FUNCTION_FORWARD: Leaf = Leaf {
         f: None,
         key: super::FORWARD,
+    };
+    /// The mark of `Reflect.construct`.
+    pub const REFLECT_CONSTRUCT: Leaf = Leaf {
+        f: None,
+        key: super::CONSTRUCT,
     };
 }
 
@@ -1105,9 +1153,24 @@ pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
         Leaf::pure(1, push).parts()
     } else if is(crate::natives::iterator_next) {
         Leaf::gc(0, array_iterator_next).parts()
+    } else if is(crate::natives::object_to_string) {
+        Leaf::gc(0, more::object_to_string).parts()
+    } else if is(crate::natives::string_iterator_next) {
+        Leaf::gc(0, more::string_iterator_next).parts()
+    } else if is(crate::natives::object_constructor) {
+        Leaf::gc(1, scalar::object_of).parts()
     } else {
         (None, 0)
     }
 }
+
+// The forms of the String, Number, Math, Date and other functions (lane builtin-map).
+mod more;
+pub(crate) use more::{ANY, LIST, MOST_LISTED, ShortData, is_view_getter, with_list};
+pub use more::{DateField, Short, ShortList};
+// The forms of functions of one Number, BigInt, Symbol, Error or Date.
+mod scalar;
+// Math.max, Math.min, Math.hypot and String.fromCharCode of many values.
+pub(crate) mod many;
 
 const _: () = assert!(NULL != DECLINE && UNDEFINED != DECLINE && FALSE != DECLINE);

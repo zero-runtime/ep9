@@ -1,0 +1,35 @@
+path resolve,main,extensions,cache paths true true 1 2 require
+path {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/x.js","path":"<dir>/none","filename":"<dir>/none/x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[],"plain":true,"parent":"undefined"}
+url resolve,main,extensions,cache paths true true 1 2 require
+url {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/x.js","path":"<dir>/none","filename":"<dir>/none/x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[["Symbol(kURL)","<url>/none/x.js"]],"plain":true,"parent":"undefined"}
+object resolve,main,extensions,cache paths true true 1 2 require
+object {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/x.js","path":"<dir>/none","filename":"<dir>/none/x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[["Symbol(kURL)","<url>/none/x.js"]],"plain":true,"parent":"undefined"}
+folder resolve,main,extensions,cache paths true true 1 2 require
+folder {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/noop.js","path":"<dir>/none","filename":"<dir>/none/noop.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[],"plain":true,"parent":"undefined"}
+folderURL resolve,main,extensions,cache paths true true 1 2 require
+folderURL {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/noop.js","path":"<dir>/none","filename":"<dir>/none/noop.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[["Symbol(kURL)","<url>/none/"]],"plain":true,"parent":"undefined"}
+query resolve,main,extensions,cache paths true true 1 2 require
+query {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/x.js","path":"<dir>/none","filename":"<dir>/none/x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[["Symbol(kURL)","<url>/none/x.js?a#b"]],"plain":true,"parent":"undefined"}
+escaped resolve,main,extensions,cache paths true true 1 2 require
+escaped {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/x.js","path":"<dir>/none","filename":"<dir>/none/x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[["Symbol(kURL)","<url>/none/%78.js"]],"plain":true,"parent":"undefined"}
+dots resolve,main,extensions,cache paths true true 1 2 require
+dots {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/a/../x.js","path":"<dir>/none/a/..","filename":"<dir>/none/a/../x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[],"plain":true,"parent":"undefined"}
+localhost resolve,main,extensions,cache paths true true 1 2 require
+localhost {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/x.js","path":"<dir>/none","filename":"<dir>/none/x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[["Symbol(kURL)","<url>/none/x.js"]],"plain":true,"parent":"undefined"}
+double resolve,main,extensions,cache paths true true 1 2 require
+double {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none//x.js","path":"<dir>/none/","filename":"<dir>/none//x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs"],"symbols":[],"plain":true,"parent":"undefined"}
+true true
+children {"keys":["id","path","exports","filename","loaded","children","paths"],"id":"<dir>/none/x.js","path":"<dir>/none","filename":"<dir>/none/x.js","loaded":false,"paths":["<dir>/none/node_modules","<dir>/node_modules"],"exports":{},"children":["value.js","created.cjs","child.cjs","created.cjs"],"symbols":[],"plain":true,"parent":"undefined"}
+_load ../lib/value.js value.js,created.cjs,child.cjs
+_load ../lib/nested.js value.js,created.cjs,child.cjs
+_load ./value.js 
+["<dir>/none/node_modules","<dir>/node_modules"] "<dir>/lib/value.js"
+["<dir>/none/mine"]
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received ''
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received 'x.js'
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received './x.js'
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received 'https://a.b/c.js'
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received 1
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received null
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received {}

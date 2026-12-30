@@ -1,0 +1,38 @@
+st-delay-str TypeError ERR_INVALID_ARG_TYPE
+st-opts-null TypeError ERR_INVALID_ARG_TYPE
+st-opts-arr TypeError ERR_INVALID_ARG_TYPE
+st-opts-prim TypeError ERR_INVALID_ARG_TYPE
+st-bad-sig TypeError ERR_INVALID_ARG_TYPE
+st-bad-ref TypeError ERR_INVALID_ARG_TYPE
+si-opts-null TypeError ERR_INVALID_ARG_TYPE
+si-bad-sig TypeError ERR_INVALID_ARG_TYPE
+si-bad-ref TypeError ERR_INVALID_ARG_TYPE
+iv-delay-str TypeError ERR_INVALID_ARG_TYPE
+iv-opts-null TypeError ERR_INVALID_ARG_TYPE
+iv-bad-sig TypeError ERR_INVALID_ARG_TYPE
+iv-bad-ref TypeError ERR_INVALID_ARG_TYPE
+st-undef-sig signal,ref,ref,signal,ref
+si-undef-sig signal,ref,ref,signal,ref
+iv-undef-sig signal,ref,ref,signal,ref
+pre-st AbortError ABORT_ERR pre-pre-st
+pre-si AbortError ABORT_ERR pre-pre-si
+pre-iv AbortError ABORT_ERR pre-pre-iv
+pre-wait AbortError ABORT_ERR pre-pre-wait
+mid-st AbortError ABORT_ERR mid-mid-st
+mid-si AbortError ABORT_ERR mid-mid-si
+mid-iv AbortError ABORT_ERR mid-mid-iv
+mid-wait AbortError ABORT_ERR mid-mid-wait
+sig-order: add:abort:true:1,rem:abort:true,then:ok
+rem-throw: rem-boom
+add-throw-sync: add-boom
+dbl-sig: ABORT_ERR twice rem: 1
+tamper: 0 safe
+new-sched TypeError ERR_ILLEGAL_CONSTRUCTOR
+call-sched TypeError none
+yield-bad TypeError ERR_INVALID_THIS
+wait-bad TypeError ERR_INVALID_THIS
+yield-null TypeError none
+wait-undef TypeError none
+proto-clean: clean-si clean-st clean-iv
+vm: vm-ok
+worker: w-si,w-st,w-iv

@@ -5,24 +5,21 @@
 # in the CI disasm job (rule 81: no new entry save on a hot x86 handler; docs/plan/10-quality.md,
 # 2026-11-16 note). A new row, a lost row or a changed count fails. A change that is meant
 # updates this file in the same PR: run that command with `--bless`, or copy the CI `frame` rows.
-# x86-64 alignment column (H15 x64 function alignment; M10-PRE-ALIGN-FORM): one
+# Alignment column (H15 function alignment; M10-PRE-ALIGN-FORM, ARM-ALIGN): one
 # `align64 <expansion> <aligned>/<total>` line. Of the <total> hot handlers, <aligned> start on a
 # 64-byte line: the alignment of the handler's section is 64 or more and its offset in that section
-# is a multiple of 64. A handler that does not fails the check (the x86-64 rustflags of the root
+# is a multiple of 64. A handler that does not fails the check (the [target] rustflags of the root
 # .cargo/config.toml are lost: RUSTFLAGS in the environment replaces them), and so does a line that
 # differs from this file.
 target x86_64-unknown-linux-gnu
 align64 ics 171/171
 align64 sib 171/171
 ics BadOpcode 0
-ics CallAnyReceiver 4
-ics CallProperty 4
-ics CallProperty0 1
-ics CallProperty1 2
-ics CallProperty2 5
-ics CallUndefinedReceiver 4
-ics CallUndefinedReceiver1 1
-ics CallUndefinedReceiver2 2
+ics CallAnyReceiver 2
+ics CallProperty 2
+ics CallProperty2 1
+ics CallUndefinedReceiver 1
+ics CallUndefinedReceiver2 1
 ics CloneObject 6
 ics Construct 6
 ics CreateArrayLiteral 6
@@ -34,17 +31,14 @@ ics CreateObjectLiteral 6
 ics SetKeyedProperty 2
 ics TestInstanceOf 4
 sib BadOpcode 0
-sib CallAnyReceiver 4
-sib CallProperty 4
-sib CallProperty0 1
+sib CallAnyReceiver 2
+sib CallProperty 2
 sib CallProperty0_cold 1
-sib CallProperty1 2
 sib CallProperty1_cold 1
-sib CallProperty2 5
+sib CallProperty2 1
 sib CallProperty2_cold 1
-sib CallUndefinedReceiver 4
-sib CallUndefinedReceiver1 1
-sib CallUndefinedReceiver2 2
+sib CallUndefinedReceiver 1
+sib CallUndefinedReceiver2 1
 sib CloneObject 6
 sib Construct 6
 sib CreateArrayLiteral 6

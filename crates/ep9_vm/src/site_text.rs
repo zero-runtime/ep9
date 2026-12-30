@@ -35,7 +35,7 @@ use crate::{object, property, string, symbol, wrapper};
 
 /// A place in the code: the unit, the function and the bytecode offset. (The index of a unit is never
 /// given to another one.)
-type Place = (u32, u32, u32);
+pub(crate) type Place = (u32, u32, u32);
 
 /// The most answers of one of the two tables, and the most bytes of their texts.
 const KEPT: usize = 1024;
@@ -329,7 +329,7 @@ pub(crate) fn shown(cx: &mut Cx, v: u64) -> String {
         o = target;
     }
     if is_callable(o) {
-        return function_text(o);
+        return function_text(cx, o);
     }
     if is_error(o) {
         return error_header(cx, o);
@@ -378,14 +378,15 @@ pub(crate) const VIEW_NAMES: [&str; 12] = [
 ];
 
 /// The source text of the callable object `f`, or V8's text of a function without one.
-fn function_text(f: u64) -> String {
+fn function_text(cx: &Cx, f: u64) -> String {
     if !is_function(f) {
         return "function () { [native code] }".into();
     }
     let info = object::function_info(f);
     match info.source_text() {
         Some(text) => text.to_owned(),
-        None => format!("function {}() {{ [native code] }}", &*info.name),
+        None => (cx.rt().host_tables.text(info))
+            .unwrap_or_else(|| format!("function {}() {{ [native code] }}", &*info.name)),
     }
 }
 

@@ -30,6 +30,9 @@ use ep9_vm::{
     ObjectProps, PropDef, PropKey,
 };
 
+mod percent;
+use percent::Inverse;
+
 /// This module's block of builtin ids.
 pub const BLOCK: u8 = 9;
 
@@ -326,6 +329,10 @@ fn decode_uri<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (a one-byte text: in one pass)
+    if let Some(r) = percent::unescaped(cx, args.get(0), Inverse::Uri)? {
+        return Ok(r);
+    }
     // 1. Let uriString be ? ToString(encodedURI).
     let units = string_units(cx, args.get(0))?;
     // 2. Let preserveEscapeSet be ";/?:@&=+$,#".
@@ -341,6 +348,10 @@ fn decode_uri_component<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (a one-byte text: in one pass)
+    if let Some(r) = percent::unescaped(cx, args.get(0), Inverse::Component)? {
+        return Ok(r);
+    }
     // 1. Let componentString be ? ToString(encodedURIComponent).
     let units = string_units(cx, args.get(0))?;
     // 2. Let preserveEscapeSet be the empty String.
@@ -356,6 +367,10 @@ fn encode_uri<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (a one-byte text: in one pass)
+    if let Some(r) = percent::escaped(cx, args.get(0), &percent::URI)? {
+        return Ok(r);
+    }
     // 1. Let uriString be ? ToString(uri).
     let units = string_units(cx, args.get(0))?;
     // 2. Let extraUnescaped be ";/?:@&=+$,#".
@@ -371,6 +386,10 @@ fn encode_uri_component<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (a one-byte text: in one pass)
+    if let Some(r) = percent::escaped(cx, args.get(0), &percent::COMPONENT)? {
+        return Ok(r);
+    }
     // 1. Let componentString be ? ToString(uriComponent).
     let units = string_units(cx, args.get(0))?;
     // 2. Let extraUnescaped be the empty String.
@@ -510,6 +529,10 @@ fn escape<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (a one-byte text: in one pass)
+    if let Some(r) = percent::escaped(cx, args.get(0), &percent::ESCAPE)? {
+        return Ok(r);
+    }
     // 1. Set string to ? ToString(string).
     let units = string_units(cx, args.get(0))?;
     // A text above the String length limit is the RangeError of `new_string_utf16`, before
@@ -528,6 +551,10 @@ fn unescape<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (a one-byte text: in one pass)
+    if let Some(r) = percent::unescaped(cx, args.get(0), Inverse::Unescape)? {
+        return Ok(r);
+    }
     // 1. Set string to ? ToString(string).
     let units = string_units(cx, args.get(0))?;
     let r = unescape_units(&units);

@@ -1,0 +1,50 @@
+function true resolve,load ModuleHooks
+nested one
+{"a":[1,2]}
+object object
+<dir>/lib/child.cjs node:fs fs
+resolve ./lib/nested.js ModuleResolveContext {"parentURL":"<url>/hooks_require.cjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} nextStep -> {"url":"<url>/lib/nested.js","format":"undefined","importAttributes":"undefined"}
+load <url>/lib/nested.js ModuleLoadContext {"format":"commonjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} -> commonjs string 57
+resolve ./value.js ModuleResolveContext {"parentURL":"<url>/lib/nested.js","importAttributes":"undefined","conditions":["require","node","module-sync"]} nextStep -> {"url":"<url>/lib/value.js","format":"undefined","importAttributes":"undefined"}
+load <url>/lib/value.js ModuleLoadContext {"format":"commonjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} -> commonjs string 23
+resolve ./lib/data.json ModuleResolveContext {"parentURL":"<url>/hooks_require.cjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} nextStep -> {"url":"<url>/lib/data.json","format":"undefined","importAttributes":"undefined"}
+load <url>/lib/data.json ModuleLoadContext {"format":"json","importAttributes":"undefined","conditions":["require","node","module-sync"]} -> json string 16
+resolve node:os ModuleResolveContext {"parentURL":"<url>/hooks_require.cjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} nextStep -> {"url":"node:os","format":"builtin","importAttributes":"undefined"}
+load node:os ModuleLoadContext {"format":"builtin","importAttributes":"undefined","conditions":["require","node","module-sync"]} -> builtin null
+resolve path ModuleResolveContext {"parentURL":"<url>/hooks_require.cjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} nextStep -> {"url":"node:path","format":"undefined","importAttributes":"undefined"}
+load node:path ModuleLoadContext {"format":"builtin","importAttributes":"undefined","conditions":["require","node","module-sync"]} -> builtin null
+resolve ./lib/child.cjs ModuleResolveContext {"parentURL":"<url>/hooks_require.cjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} nextStep -> {"url":"<url>/lib/child.cjs","format":"undefined","importAttributes":"undefined"}
+resolve node:fs ModuleResolveContext {"parentURL":"<url>/hooks_require.cjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} nextStep -> {"url":"node:fs","format":"undefined","importAttributes":"undefined"}
+resolve fs ModuleResolveContext {"parentURL":"<url>/hooks_require.cjs","importAttributes":"undefined","conditions":["require","node","module-sync"]} nextStep -> {"url":"node:fs","format":"undefined","importAttributes":"undefined"}
+nested one 0
+virtual:cjs virtual:cjs,virtual:cjs,function,true
+virtual:json {"virtual":true}
+virtual:esm {"__esModule":true,"default":2,"x":1}
+again true
+resolve virtual:cjs
+createRequire virtual:cjs,virtual:cjs,function,true
+cache virtual:cjs,virtual:json,virtual:esm
+cached virtual:cjs,virtual:cjs,function,true
+{"value":"one","a":1,"b":2,"c":3} c resolve,b resolve,a resolve,c load,b load,a load
+{"value":"one","a":1,"c":2} c resolve,a resolve,c load,a load
+{"value":"one"}
+no shortCircuit TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+no url TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "resolve" hook but got undefined.
+format TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "resolve" hook but got type number (1).
+importAttributes TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected an object to be returned for the "importAttributes" from the "resolve" hook but got type number (1).
+no source TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got undefined.
+load without shortCircuit TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "load" hook but got undefined.
+load format TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "load" hook but got type number (1).
+undefined TypeError undefined Cannot read properties of undefined (reading 'shortCircuit')
+a throw RangeError undefined from the hook
+not there Error MODULE_NOT_FOUND Cannot find module './lib/not-there.js'
+conditions TypeError ERR_INVALID_ARG_VALUE The property 'context.conditions' expected an array. Received 'x'
+unknown builtin Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:nope
+unknown format RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: nope for URL <url>/lib/value.js
+registerHooks TypeError undefined Cannot destructure property 'resolve' of 'hooks' as it is undefined.
+registerHooks TypeError undefined Cannot destructure property 'resolve' of 'hooks' as it is null.
+registerHooks object
+registerHooks TypeError ERR_INVALID_ARG_TYPE The "hooks.resolve" property must be of type function. Received type number (1)
+registerHooks TypeError ERR_INVALID_ARG_TYPE The "hooks.load" property must be of type function. Received type string ('x')
+with my-condition
+{"mine":true} {"mine":true}

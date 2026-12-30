@@ -1,0 +1,105 @@
+typeof function Module 0 true
+module instanceof Module true true
+  Module wec function Module/0
+  SourceMap wec function SourceMap/1
+  _cache wec object
+  _debug wec function deprecated/0
+  _extensions wec object
+  _findPath wec function /3
+  _initPaths wec function /0
+  _load wec function /3
+  _nodeModulePaths wec function /1
+  _pathCache wec object
+  _preloadModules wec function /1
+  _readPackage --c get|set
+  _resolveFilename wec function /4
+  _resolveLookupPaths wec function /2
+  _stat --c get|set
+  builtinModules wec object
+  constants wec object
+  createRequire wec function createRequire/1
+  enableCompileCache wec function enableCompileCache/1
+  findPackageJSON wec function findPackageJSON/1
+  findSourceMap wec function findSourceMap/1
+  flushCompileCache wec function flushCompileCache/0
+  getCompileCacheDir wec function getCompileCacheDir/0
+  getSourceMapsSupport wec function getSourceMapsSupport/0
+  globalPaths wec object
+  isBuiltin wec function isBuiltin/1
+  length --c number
+  name --c string
+  prototype w-- object
+  register wec function register/1
+  registerHooks wec function registerHooks/1
+  runMain wec function executeUserEntryPoint/0
+  setSourceMapsSupport wec function setSourceMapsSupport/1
+  stripTypeScriptTypes wec function stripTypeScriptTypes/1
+  syncBuiltinESMExports wec function syncBuiltinESMExports/0
+  wrap --- get|set
+  wrapper --- get|set
+prototype
+  constructor --- get|undefined
+  isPreloading --- get|undefined
+  parent --- deprecated|deprecated
+  load wec function /1
+  require wec function /1
+  _compile wec function /3
+module
+  id wec string
+  path wec string
+  exports wec object
+  filename wec string
+  loaded wec boolean
+  children wec object
+  paths wec object
+  Symbol(kIsMainSymbol) wec boolean
+  Symbol(kIsCachedByESMLoader) wec boolean
+  Symbol(kURL) wec undefined
+  Symbol(kFormat) wec string
+  Symbol(kIsExecuting) wec boolean
+. <dir> <dir>/surface.cjs false 0
+parent null isPreloading false
+paths true <dir>/node_modules
+require
+  length --c number
+  name --c string
+  resolve wec function resolve/2
+  main wec object
+  extensions wec object
+  cache wec object
+  resolve: length --c number
+  resolve: name --c string
+  resolve: paths wec function paths/1
+main true cache true extensions true
+<dir>/surface.cjs
+extensions .js,.json,.node null
+child true true true true
+children 1 true
+children 1
+keys id,path,exports,filename,loaded,children,paths,main,Symbol(kIsMainSymbol),Symbol(kIsCachedByESMLoader),Symbol(kURL),Symbol(kFormat),Symbol(kIsExecuting)
+data {"a":[1,2]} 2 true
+keys id,path,exports,filename,loaded,children,paths,Symbol(kIsMainSymbol),Symbol(kIsCachedByESMLoader),Symbol(kURL),Symbol(kFormat)
+threw from throws 2 false
+(function (exports, require, module, __filename, __dirname) { x
+});
+["(function (exports, require, module, __filename, __dirname) { ","\n});"]
+builtinModules true true true false
+_http_agent,_http_client,_http_common,_http_incoming,_http_outgoing,_http_server,_stream_duplex,_stream_passthrough,_stream_readable,_stream_transform,_stream_wrap,_stream_writable,_tls_common,_tls_wrap,assert,assert/strict,async_hooks,buffer,child_process,cluster,console,constants,crypto,dgram,diagnostics_channel,dns,dns/promises,domain,events,fs,fs/promises,http,http2,https,inspector,inspector/promises,module,net,os,path,path/posix,path/win32,perf_hooks,process,punycode,querystring,readline,readline/promises,repl,stream,stream/consumers,stream/promises,stream/web,string_decoder,sys,timers,timers/promises,tls,trace_events,tty,url,util,util/types,v8,vm,wasi,worker_threads,zlib,node:sea,node:sqlite,node:test,node:test/reporters
+isBuiltin "fs" true
+isBuiltin "node:fs" true
+isBuiltin "test" false
+isBuiltin "node:test" true
+isBuiltin "fs/promises" true
+isBuiltin "nope" false
+isBuiltin "node:nope" false
+isBuiltin "" false
+isBuiltin 1 false
+isBuiltin undefined false
+constants {"compileCacheStatus":{"FAILED":0,"ENABLED":1,"ALREADY_ENABLED":2,"DISABLED":3}} true true
+getSourceMapsSupport {"enabled":false,"nodeModules":false,"generatedCode":false}
+globalPaths true true
+/a/b.js /a null false 0 undefined true 3
+id,path,exports,filename,loaded,children
+true .
+<dir> null
+<dir>/lib/child.cjs fs

@@ -29,3 +29,6 @@
      23     184  call_frame  RtFn1
      24     192  access_push  RtFn1
      25     200  construct_frame  RtFn1
+     26     208  call_site  RtSite
+     27     216  resume_site  RtSite
+     28     224  access_frame  RtFn3

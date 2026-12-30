@@ -305,7 +305,9 @@ pub enum RuntimeId {
     DefineClassAccessor = 16,
     /// `LoadKeyedFromSuper(receiver, home, key)`: `super[key]`.
     LoadKeyedFromSuper = 17,
-    /// `StoreToSuper(receiver, home, key, value)`: `super[key] = value` and `super.x = value`.
+    /// `StoreToSuper(receiver, home, key, value)`: `super[key] = value` and `super.x = value`. With
+    /// `home` = the hole: `receiver[key] = value` in strict code, whatever the function is (a class
+    /// heritage or computed key in a sloppy function).
     StoreToSuper = 18,
     /// `CreateGeneratorObject(function, receiver)`: the generator object of the running
     /// generator (or async) function `function`, with `receiver` as its `this`. The VM takes the

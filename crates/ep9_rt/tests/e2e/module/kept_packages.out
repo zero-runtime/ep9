@@ -1,0 +1,13 @@
+no package Error MODULE_NOT_FOUND
+a package that comes later Error MODULE_NOT_FOUND
+a bad package Error ERR_INVALID_PACKAGE_CONFIG
+a repaired one Error MODULE_NOT_FOUND
+a changed one Error MODULE_NOT_FOUND
+self {"y":"gone"}
+a package that is gone {"y":"gone"}
+the folder below it {"z":"gone"}
+y.js,y.js,z.js,z.js,z.js,y.js,x.js,y.js,z.js,x.js
+odd [true,true]
+odd [true,true]
+odd [true,true]
+x.js,x.js,x.js,x.js,x.js,x.js,x.js,x.js,x.js

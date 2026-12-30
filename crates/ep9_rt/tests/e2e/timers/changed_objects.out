@@ -1,0 +1,16 @@
+true 1
+true,true,true,true
+TypeError
+TypeError true
+true true
+patched
+extra arg false null
+deleted arg false null
+proto arg false null
+from a getter
+used as a prototype arg false null
+many arg false null
+sealed arg false null
+mine true true
+patched arg false null
+true true true true

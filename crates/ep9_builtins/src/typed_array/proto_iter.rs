@@ -20,12 +20,13 @@
 //! get @@toStringTag     [[TypedArrayName]], else undefined (no throw)
 //! ```
 //!
-//! Elements are read only through `Cx::get_index` and `Cx::has_index` (the TypedArray
+//! Elements are read only through `Cx::typed_element` and `Cx::has_index` (the TypedArray
 //! `[[Get]]` and `[[HasProperty]]`): no buffer byte is read here, so a SharedArrayBuffer view
-//! takes the `ep9_vm` shared-memory accessors. Each loop polls interrupts once per index.
+//! takes the `ep9_vm` shared-memory accessors. Each loop polls interrupts once per index. The searches
+//! and `join` first take all elements in one piece where they can (`Cx::typed_find`, `typed_join`).
 
 use ep9_vm::abi::JsObject;
-use ep9_vm::{Args, ArrayIterKind, Cx, JsResult, JsString, Local};
+use ep9_vm::{Args, ArrayIterKind, Cx, JsResult, JsString, Local, TypedFind};
 
 use super::VIEWS;
 use super::from_of::validate_typed_array;
@@ -169,16 +170,16 @@ fn every_or_some<'s>(
     let (o, len) = validated(cx, this)?;
     // 4. If IsCallable(callbackfn) is false, throw a TypeError exception.
     let f = callback(cx, args.get(0), method)?;
-    let this_arg = args.get(1);
+    let f = cx.callback(f, args.get(1));
     // 5. Let k be 0.
     // 6. Repeat, while k < len,
     for k in 0..len {
         cx.poll_interrupt()?;
         // a. Let Pk be ! ToString(𝔽(k)).
         // b. Let kValue be ! Get(O, Pk).
-        let k_value = cx.get_index(o, k)?;
+        let k_value = cx.typed_element(o, k);
         // c. Let testResult be ToBoolean(? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »)).
-        let r = cx.call(f, this_arg, &[k_value, number(k), o.value()])?;
+        let r = cx.call_back(&f, [k_value, number(k), o.value()])?;
         // d. (every) If testResult is false, return false.
         //    (some) If testResult is true, return true.
         if cx.to_boolean(r) == want {
@@ -224,7 +225,7 @@ fn find_via_predicate<'s>(
     let (o, len) = validated(cx, this)?;
     // 1. If IsCallable(predicate) is false, throw a TypeError exception.
     let predicate = callback(cx, args.get(0), method)?;
-    let this_arg = args.get(1);
+    let predicate = cx.callback(predicate, args.get(1));
     // 2-3. The indices from 0 to len - 1 (ascending), or from len - 1 to 0 (descending).
     for i in 0..len {
         cx.poll_interrupt()?;
@@ -233,9 +234,9 @@ fn find_via_predicate<'s>(
         // 4.b. NOTE: If O is a TypedArray, the following invocation of Get will return a
         //      normal completion.
         // 4.c. Let kValue be ? Get(O, Pk).
-        let k_value = cx.get_index(o, k)?;
+        let k_value = cx.typed_element(o, k);
         // 4.d. Let testResult be ? Call(predicate, thisArg, « kValue, 𝔽(k), O »).
-        let r = cx.call(predicate, this_arg, &[k_value, number(k), o.value()])?;
+        let r = cx.call_back(&predicate, [k_value, number(k), o.value()])?;
         // 4.e. If ToBoolean(testResult) is true, return the Record { [[Index]]: 𝔽(k),
         //      [[Value]]: kValue }.
         if cx.to_boolean(r) {
@@ -313,16 +314,16 @@ pub(super) fn for_each<'s>(
     let (o, len) = validated(cx, this)?;
     // 4. If IsCallable(callbackfn) is false, throw a TypeError exception.
     let f = callback(cx, args.get(0), "forEach")?;
-    let this_arg = args.get(1);
+    let f = cx.callback(f, args.get(1));
     // 5. Let k be 0.
     // 6. Repeat, while k < len,
     for k in 0..len {
         cx.poll_interrupt()?;
         // a. Let Pk be ! ToString(𝔽(k)).
         // b. Let kValue be ! Get(O, Pk).
-        let k_value = cx.get_index(o, k)?;
+        let k_value = cx.typed_element(o, k);
         // c. Perform ? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »).
-        cx.call(f, this_arg, &[k_value, number(k), o.value()])?;
+        cx.call_back(&f, [k_value, number(k), o.value()])?;
         // d. Set k to k + 1.
     }
     // 7. Return undefined.
@@ -361,10 +362,21 @@ pub(super) fn includes<'s>(
     };
     // 11. Repeat, while k < len, (the len of step 3: no re-read after a `valueOf` of fromIndex)
     let mut k = k.min(len as f64) as u64;
+    match cx.typed_find(o, search_element, k, len, true, true) {
+        TypedFind::Found(at) => {
+            cx.typed_poll(at - k)?;
+            return Ok(Local::boolean(true));
+        }
+        TypedFind::Absent => {
+            cx.typed_poll(len - k)?;
+            return Ok(Local::boolean(false));
+        }
+        TypedFind::Steps => {}
+    }
     while k < len {
         cx.poll_interrupt()?;
         // a. Let elementK be ! Get(O, ! ToString(𝔽(k))). (Undefined past a shrink.)
-        let element_k = cx.get_index(o, k)?;
+        let element_k = cx.typed_element(o, k);
         // b. If SameValueZero(searchElement, elementK) is true, return true.
         if same_value_zero(cx, search_element, element_k) {
             return Ok(Local::boolean(true));
@@ -408,13 +420,24 @@ pub(super) fn index_of<'s>(
     };
     // 11. Repeat, while k < len,
     let mut k = k.min(len as f64) as u64;
+    match cx.typed_find(o, search_element, k, len, true, false) {
+        TypedFind::Found(at) => {
+            cx.typed_poll(at - k)?;
+            return Ok(number(at));
+        }
+        TypedFind::Absent => {
+            cx.typed_poll(len - k)?;
+            return Ok(Local::int32(-1));
+        }
+        TypedFind::Steps => {}
+    }
     while k < len {
         cx.poll_interrupt()?;
         // a. Let kPresent be ! HasProperty(O, ! ToString(𝔽(k))). (False past a shrink.)
         // b. If kPresent is true, then
         if cx.has_index(o, k)? {
             // i. Let elementK be ! Get(O, ! ToString(𝔽(k))).
-            let element_k = cx.get_index(o, k)?;
+            let element_k = cx.typed_element(o, k);
             // ii. If IsStrictlyEqual(searchElement, elementK) is true, return 𝔽(k).
             if cx.is_strictly_equal(search_element, element_k) {
                 return Ok(number(k));
@@ -465,13 +488,24 @@ pub(super) fn last_index_of<'s>(
         return Ok(Local::int32(-1));
     }
     let mut k = k as u64;
+    match cx.typed_find(o, search_element, 0, k + 1, false, false) {
+        TypedFind::Found(at) => {
+            cx.typed_poll(k - at)?;
+            return Ok(number(at));
+        }
+        TypedFind::Absent => {
+            cx.typed_poll(k)?;
+            return Ok(Local::int32(-1));
+        }
+        TypedFind::Steps => {}
+    }
     loop {
         cx.poll_interrupt()?;
         // a. Let kPresent be ! HasProperty(O, ! ToString(𝔽(k))). (False past a shrink.)
         // b. If kPresent is true, then
         if cx.has_index(o, k)? {
             // i. Let elementK be ! Get(O, ! ToString(𝔽(k))).
-            let element_k = cx.get_index(o, k)?;
+            let element_k = cx.typed_element(o, k);
             // ii. If IsStrictlyEqual(searchElement, elementK) is true, return 𝔽(k).
             if cx.is_strictly_equal(search_element, element_k) {
                 return Ok(number(k));
@@ -507,6 +541,11 @@ pub(super) fn join<'s>(
         push_string(cx, &mut units, s)?;
         units
     };
+    //    (Numbers and a one-byte separator: the text of all elements at once.)
+    if let Some(text) = cx.typed_join(o, len, &sep) {
+        cx.typed_poll(len)?;
+        return Ok(text.value());
+    }
     // 6. Let R be the empty String. (Code units; the string is made once, at the end.)
     let mut r: Vec<u16> = Vec::new();
     // 7. Let k be 0.
@@ -519,7 +558,7 @@ pub(super) fn join<'s>(
             push_units(cx, &mut r, &sep)?;
         }
         // b. Let element be ! Get(O, ! ToString(𝔽(k))).
-        let element = cx.get_index(o, k)?;
+        let element = cx.typed_element(o, k);
         // c. If element is undefined, let next be the empty String; otherwise, let next be
         //    ! ToString(element). (A Number or a BigInt: no user code runs.)
         if !element.is_undefined() {
@@ -550,6 +589,7 @@ fn reduce_in<'s>(
     if len == 0 && !has_initial {
         return Err(cx.throw_type_error(crate::messages::EMPTY_REDUCE));
     }
+    let f = cx.callback(f, Local::undefined());
     // 6. Let k be 0 (reduce) or len - 1 (reduceRight); here `i` counts the steps.
     // 7. Let accumulator be undefined.
     // 8. If initialValue is present, set accumulator to initialValue.
@@ -560,7 +600,7 @@ fn reduce_in<'s>(
         args.get(1)
     } else {
         i = 1;
-        cx.get_index(o, index(0))?
+        cx.typed_element(o, index(0))
     };
     // 10. Repeat, while k < len (reduce) or k ≥ 0 (reduceRight),
     while i < len {
@@ -568,14 +608,10 @@ fn reduce_in<'s>(
         let k = index(i);
         // a. Let Pk be ! ToString(𝔽(k)).
         // b. Let kValue be ! Get(O, Pk).
-        let k_value = cx.get_index(o, k)?;
+        let k_value = cx.typed_element(o, k);
         // c. Set accumulator to ? Call(callbackfn, undefined, « accumulator, kValue, 𝔽(k),
         //    O »).
-        accumulator = cx.call(
-            f,
-            Local::undefined(),
-            &[accumulator, k_value, number(k), o.value()],
-        )?;
+        accumulator = cx.call_back(&f, [accumulator, k_value, number(k), o.value()])?;
         // d. Set k to k + 1 (reduce) or k - 1 (reduceRight).
         i += 1;
     }

@@ -27,7 +27,9 @@
 #![allow(clippy::needless_return)]
 
 use ep9_bytecode::{RuntimeId, TypeOfLiteral};
-use ep9_value::Value;
+use ep9_value::int32_to_double;
+#[cfg(any(not(target_arch = "x86_64"), test))]
+use ep9_value::number_bits;
 
 use crate::call;
 use crate::conv::BinOp;
@@ -37,8 +39,12 @@ use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits, native_ptr, s
 use crate::interp::dsl::{
     self, Back, CSlot, Count, Depth, FSlot, Fwd, K, R, RList, RtId, S2, S4, TyLit,
 };
+#[cfg(target_arch = "x86_64")]
+use crate::interp::num::{
+    binop_fast, binop_smi_fast, bitwise_not_fast, dec_fast, inc_fast, negate_fast, relational_fast,
+};
 use crate::interp::slow::{self, CmpOp, CtxKind, Lit, NameMsg, PropOp, UnOp};
-use crate::interp::{Done, Flow, St};
+use crate::interp::{Done, Flow, St, load_short};
 use crate::runtime::{ErrorKind, Runtime};
 use crate::unit::FunctionInfo;
 use crate::{
@@ -91,6 +97,7 @@ fn int(i: i32) -> u64 {
     int32_bits(i)
 }
 
+#[cfg(any(not(target_arch = "x86_64"), test))]
 #[inline(always)]
 fn num(d: f64) -> u64 {
     number_bits(d)
@@ -112,7 +119,7 @@ fn boolean(b: bool) -> u64 {
 #[inline(always)]
 fn number(b: u64) -> Option<f64> {
     if is_i32(b) {
-        Some(f64::from(i32_of(b)))
+        Some(int32_to_double(i32_of(b)))
     } else if b & INT32_TAG != 0 {
         Some(f64::from_bits(
             b.wrapping_sub(ep9_value::encoding::DOUBLE_ENCODE_OFFSET),
@@ -152,6 +159,7 @@ pub(crate) fn fast_truthy(v: u64) -> Option<bool> {
 /// ToInt32 (§7.1.6) of a number below 2^63 in magnitude: the low 32 bits of its integer part,
 /// with one conversion instruction. `None` (the cold path) for a larger one, an infinity and
 /// NaN. The bit operators of T0 read a double operand with it.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn low32(x: f64) -> Option<i32> {
     const LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
@@ -166,6 +174,7 @@ fn low32(x: f64) -> Option<i32> {
 
 /// `l OP r` for numbers, or `None` for the cold path (other types, `**`, `%` on doubles, and a
 /// bit operator with an operand that [`low32`] does not take).
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn fast_binop(op: BinOp, l: u64, r: u64) -> Option<u64> {
     if is_i32(l) && is_i32(r) {
@@ -221,6 +230,7 @@ fn fast_binop(op: BinOp, l: u64, r: u64) -> Option<u64> {
 /// difference that fits is the hit path, with no record and no test of the result; the
 /// overflow arm (the checked operation failed) makes the double and records
 /// [`profile::INT32_OVERFLOW`] (MODES-D16, M5-P1 PROFILE5).
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn binop_fast(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: u64) -> Flow {
     if matches!(op, BinOp::Mul | BinOp::Div) {
@@ -257,8 +267,16 @@ fn binop_fast(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: u64) -> Flow {
     }
 }
 
+/// [`binop_fast`] with the constant of a `*Smi` opcode on the right.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn binop_smi_fast(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: i32) -> Flow {
+    binop_fast(st, s, op, l, int(r))
+}
+
 /// The fast body of `*` and `/` (see [`binop_fast`]): the int32 arm and the double arm each
 /// end in their own constant record.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn binop_fast_boxed(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: u64) -> Flow {
     if is_i32(l) && is_i32(r) {
@@ -338,6 +356,7 @@ fn compare_cold(st: &mut St<'_>, op: CmpOp, l: u64) -> Done {
 }
 
 /// `l < r` style comparisons on two numbers (`None`: cold path).
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn fast_relational(l: u64, r: u64, op: Rel) -> Option<u64> {
     if is_i32(l) && is_i32(r) {
@@ -355,6 +374,7 @@ fn fast_relational(l: u64, r: u64, op: Rel) -> Option<u64> {
 /// where the closure gave two conversions, a double compare and a select (`scvtf`, `scvtf`,
 /// `fcmp`, `csel`): LLVM does not turn a compare of two exact int32 conversions back into an
 /// integer compare. Other number pairs take [`Rel::num`], as before.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn relational_fast(st: &mut St<'_>, s: FSlot, l: u64, r: u64, op: Rel) -> Flow {
     let bits = if is_i32(l) && is_i32(r) {
@@ -470,7 +490,7 @@ fn jump_if(st: &St<'_>, c: bool, t: Fwd) -> Done {
 /// (`profile::record_call` in `call_record_cold`; M4-P1 PROFILE-X64). x86-64: at file end.
 #[cfg(all(not(feature = "spike-native"), not(target_arch = "x86_64")))]
 #[inline(always)]
-fn call_fast<const LIST: bool, const EARLY: bool>(
+pub(super) fn call_fast<const LIST: bool, const EARLY: bool>(
     st: &mut St<'_>,
     s: FSlot,
     callee: u64,
@@ -616,7 +636,7 @@ fn uncount_call(fi: &FunctionInfo) {
 /// cold, as in the default build. The match loop runs the callee's code at both stubs (D4).
 #[cfg(feature = "spike-native")]
 #[inline(always)]
-fn call_fast<const LIST: bool, const EARLY: bool>(
+pub(super) fn call_fast<const LIST: bool, const EARLY: bool>(
     st: &mut St<'_>,
     s: FSlot,
     callee: u64,
@@ -731,7 +751,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
 /// load), so the value `call_fast` decremented is not kept in a register across the frame
 /// push: on x86-64 that register would be one more save on entry (M4-P1 PROFILE-X64).
 #[inline(always)]
-fn jump_to_callee(st: &St<'_>, t: *const u8, s: FSlot) -> Flow {
+pub(super) fn jump_to_callee(st: &St<'_>, t: *const u8, s: FSlot) -> Flow {
     // SAFETY: a read of a field of the live `Cx`.
     let budget = unsafe { core::ptr::read_volatile(&raw const st.cx.budget) };
     if profile::call_window_after_unit(budget) {
@@ -773,14 +793,23 @@ fn call_cold(st: &mut St<'_>) -> Done {
     st.switch(v)
 }
 
-/// The cold path of `Construct` (`SPREAD` false) and `ConstructWithSpread` (true): the direct
-/// frames of `slow::construct`, else `slow::call`.
+/// The cold path of `Construct`. 2 kinds have a function of their own, with less to save and to test than
+/// `slow::construct`: a constructor in Rust, and the usual site that most often only lacks its object.
 #[inline(always)]
-fn construct_cold<const SPREAD: bool>(st: &mut St<'_>) -> Done {
+fn construct_cold(st: &mut St<'_>, ctor: R, s: FSlot) -> Done {
+    let f = st.reg(ctor);
+    let function = object::is_function(f);
     // SAFETY: the cold handler's state: `fp` is the live top frame (bytecode runs with no scratch
-    // area) and `pc` its current instruction (or its prefix) of verified code, the opcode of
-    // `SPREAD`.
-    let v = unsafe { slow::construct::<SPREAD>(st.cx, st.fp, st.pc, st.acc) };
+    // area) and `pc` its current `Construct` (or its prefix) of verified code, `f` its constructor.
+    let v = unsafe {
+        if function && object::function_info(f).host.is_some() {
+            slow::construct_rust(st.cx, st.fp, st.pc, st.acc, f)
+        } else if function && construct_ic::is_usual(st, f, s) {
+            slow::construct_usual(st.cx, st.fp, st.pc, st.acc, f)
+        } else {
+            slow::construct::<false>(st.cx, st.fp, st.pc, st.acc)
+        }
+    };
     st.switch(v)
 }
 
@@ -808,7 +837,7 @@ fn call_operand(st: &St<'_>, r: R) -> u64 {
 /// instruction until a RangeError (15 Spike C unit tests on 2 MiB test threads). The readers
 /// hold copies only (`fp`, the list operand, the operand values), so they are `Copy`.
 #[inline(always)]
-fn list_at(fp: *mut u64, l: RList, i: u32) -> u64 {
+pub(super) fn list_at(fp: *mut u64, l: RList, i: u32) -> u64 {
     // SAFETY: as `St::list`: `fp` is the live top frame of the current instruction, the
     // verifier checked that the whole list lies in the frame, and callers pass `i` below the
     // count operand of the same instruction.
@@ -1377,7 +1406,7 @@ macro_rules! smi_ops {
     ($($Name:ident => $op:ident,)*) => {$(
         op!($Name(st, value: i32, s: FSlot) {
             let l = st.acc;
-            binop_fast(st, s, BinOp::$op, l, int(value))
+            binop_smi_fast(st, s, BinOp::$op, l, value)
         } cold {
             let l = st.acc;
             binop_cold(st, s, BinOp::$op, l, int(value))
@@ -1402,7 +1431,10 @@ smi_ops! {
 
 // ---- unary operators -----------------------------------------------------------------------
 
-op!(Inc(st, s: FSlot) {
+/// The fast body of `++`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn inc_fast(st: &mut St<'_>, s: FSlot) -> Flow {
     let v = st.acc;
     if is_i32(v) {
         // An int32 operand whose result fits is implicit (H16-Q2); the overflow arm records
@@ -1422,11 +1454,12 @@ op!(Inc(st, s: FSlot) {
         }
         None => Flow::Cold,
     }
-} cold {
-    profile::record_unary(st, s, st.acc);
-    unary_cold(st, UnOp::Inc)
-});
-op!(Dec(st, s: FSlot) {
+}
+
+/// The fast body of `--`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn dec_fast(st: &mut St<'_>, s: FSlot) -> Flow {
     let v = st.acc;
     if is_i32(v) {
         // An int32 operand whose result fits is implicit (H16-Q2); the overflow arm records
@@ -1446,11 +1479,12 @@ op!(Dec(st, s: FSlot) {
         }
         None => Flow::Cold,
     }
-} cold {
-    profile::record_unary(st, s, st.acc);
-    unary_cold(st, UnOp::Dec)
-});
-op!(Negate(st, s: FSlot) {
+}
+
+/// The fast body of Unary `-`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn negate_fast(st: &mut St<'_>, s: FSlot) -> Flow {
     let v = st.acc;
     if is_i32(v) {
         st.acc = num(-f64::from(i32_of(v)));
@@ -1463,11 +1497,12 @@ op!(Negate(st, s: FSlot) {
         }
         None => Flow::Cold,
     }
-} cold {
-    profile::record_unary(st, s, st.acc);
-    unary_cold(st, UnOp::Negate)
-});
-op!(BitwiseNot(st, s: FSlot) {
+}
+
+/// The fast body of `~`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn bitwise_not_fast(st: &mut St<'_>, s: FSlot) -> Flow {
     let v = st.acc;
     if is_i32(v) {
         st.acc = int(!i32_of(v));
@@ -1480,6 +1515,28 @@ op!(BitwiseNot(st, s: FSlot) {
         }
         None => Flow::Cold,
     }
+}
+
+op!(Inc(st, s: FSlot) {
+    inc_fast(st, s)
+} cold {
+    profile::record_unary(st, s, st.acc);
+    unary_cold(st, UnOp::Inc)
+});
+op!(Dec(st, s: FSlot) {
+    dec_fast(st, s)
+} cold {
+    profile::record_unary(st, s, st.acc);
+    unary_cold(st, UnOp::Dec)
+});
+op!(Negate(st, s: FSlot) {
+    negate_fast(st, s)
+} cold {
+    profile::record_unary(st, s, st.acc);
+    unary_cold(st, UnOp::Negate)
+});
+op!(BitwiseNot(st, s: FSlot) {
+    bitwise_not_fast(st, s)
 } cold {
     profile::record_unary(st, s, st.acc);
     unary_cold(st, UnOp::BitNot)
@@ -1815,12 +1872,14 @@ op!(CallRuntime(st, id: RtId, args: RList, argc: Count) {
 op!(Construct(st, ctor: R, args: RList, argc: Count, s: FSlot) {
     construct_ic::fast::<false>(st, ctor, args, argc, s)
 } cold {
-    construct_cold::<false>(st)
+    construct_cold(st, ctor, s)
 });
 op!(ConstructWithSpread(st, ctor: R, args: RList, argc: Count, s: FSlot) {
     construct_ic::fast::<true>(st, ctor, args, argc, s)
 } cold {
-    construct_cold::<true>(st)
+    // SAFETY: as in `construct_cold`.
+    let v = unsafe { slow::construct::<true>(st.cx, st.fp, st.pc, st.acc) };
+    st.switch(v)
 });
 // Reserved (D7): the verifier rejects it.
 op!(TailCall(st, _callee: R, _args: RList, _argc: Count, _s: FSlot) { Flow::Cold } cold {
@@ -1948,7 +2007,7 @@ op!(JumpLoop(st, target: Back, _depth: i32, s: FSlot) {
     if slow::interrupt_at(st.cx, st.fp, st.pc) == 0 {
         return st.unwind();
     }
-    Done::Jump(st.back(target))
+    Done::Jump(crate::debug::pc_after_poll(st.cx, st.fp, st.back(target)))
 });
 op!(Jump(st, target: Fwd) { Done::Jump(st.fwd(target)) });
 op!(JumpIfTrue(st, target: Fwd) { jump_if(st, st.acc == TRUE, target) });
@@ -1978,9 +2037,21 @@ op!(JumpIfJSReceiver(st, target: Fwd) { jump_if(st, object::is_object(st.acc), t
 op!(JumpIfForInDone(st, target: Fwd, index: R, cache_length: R) {
     jump_if(st, st.reg(index) == st.reg(cache_length), target)
 });
-// A non-int32 accumulator falls through (V8).
+// A value that is no int32, or outside of the table, falls through (V8). Every `await`, every step of a
+// generator and every `finally` runs it. The cold body is for a constant that is no table: the verifier
+// refuses it.
 op!(SwitchOnSmi(st, table: K, base: i32) {
-    if is_i32(st.acc) { Flow::Cold } else { Flow::Next }
+    if !is_i32(st.acc) {
+        return Flow::Next;
+    }
+    let Some(offsets) = generator::jump_table(st.info(), table) else {
+        return Flow::Cold;
+    };
+    let i = i64::from(i32_of(st.acc)) - i64::from(base);
+    match usize::try_from(i).ok().and_then(|i| offsets.get(i)) {
+        Some(&off) => Flow::Jump(st.pc.wrapping_add(off as usize)),
+        None => Flow::Next,
+    }
 } cold {
     Done::Jump(slow::switch_target(st.fp, st.pc, st.next, table.0, base, i32_of(st.acc)))
 });
@@ -2341,7 +2412,7 @@ pub(crate) const COLD_COUNT: usize = {
 /// about 9 instructions per call (Mac a64: t0-call +3.0%, deltablue +2.8%).
 #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
 #[inline(always)]
-fn call_fast<const LIST: bool, const EARLY: bool>(
+pub(super) fn call_fast<const LIST: bool, const EARLY: bool>(
     st: &mut St<'_>,
     s: FSlot,
     callee: u64,
@@ -2860,46 +2931,11 @@ unsafe fn forward_or_call(cx: &mut crate::interp::Cx, pc: *const u8, fp: *mut u6
     UNDEFINED
 }
 
-/// The bits of `Value::number(d)` (the [`num`] box of the handlers). x86-64: the int32 test
-/// takes the `cvttsd2si` result as it is (`i32::MIN` for NaN and for a `d` out of the int32
-/// range) and compares bits (`number_bits_from_trunc`). Rust's saturating `d as i32` of
-/// `Value::number` adds the clamp (`maxsd`, `minsd`) and a NaN select there, and its -0 test
-/// 6 more instructions. Other targets: `Value::number` (their code does not change).
-#[inline(always)]
-fn number_bits(d: f64) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        use core::arch::x86_64::{_mm_cvttsd_si32, _mm_set_sd};
-        // SAFETY: `cvttsd2si` and `movsd` are SSE2, which every x86-64 CPU has (the target
-        // baseline enables it).
-        let i = unsafe { _mm_cvttsd_si32(_mm_set_sd(d)) };
-        number_bits_from_trunc(d, i)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        Value::number(d).to_bits()
-    }
-}
-
-/// [`number_bits`] from `i`, the `cvttsd2si` result for `d`: `d` truncated when that fits
-/// in int32, else `i32::MIN` (also for NaN). `f64::from(i)` has the bits of `d` exactly when
-/// `d` is the int32 `i` and not -0 (`f64::from(0)` is +0; a NaN never matches), which is the
-/// int32 case of `Value::number`. It builds on every target for the test.
-#[cfg(any(target_arch = "x86_64", test))]
-#[inline(always)]
-fn number_bits_from_trunc(d: f64, i: i32) -> u64 {
-    if f64::from(i).to_bits() == d.to_bits() {
-        int32_bits(i)
-    } else {
-        Value::double(d).to_bits()
-    }
-}
-
 // ---- int32 arms (M7-P5 Q6 DISPATCH) -------------------------------------------------------
 
 /// A relational operator of the `Test*` compares (`<`, `>`, `<=`, `>=`).
 #[derive(Clone, Copy)]
-enum Rel {
+pub(super) enum Rel {
     Lt,
     Gt,
     Le,
@@ -2911,7 +2947,7 @@ impl Rel {
     /// [`Rel::num`] on the two doubles (test `int32_fast_paths`), with one integer compare in
     /// place of two conversions and a double compare.
     #[inline(always)]
-    fn int(self, a: i32, b: i32) -> bool {
+    pub(super) fn int(self, a: i32, b: i32) -> bool {
         match self {
             Rel::Lt => a < b,
             Rel::Gt => a > b,
@@ -2922,7 +2958,7 @@ impl Rel {
 
     /// The operator on two numbers (false if one is NaN, IsLessThan §7.2.13).
     #[inline(always)]
-    fn num(self, x: f64, y: f64) -> bool {
+    pub(super) fn num(self, x: f64, y: f64) -> bool {
         match self {
             Rel::Lt => x < y,
             Rel::Gt => x > y,
@@ -2939,7 +2975,7 @@ impl Rel {
 /// `int32_fast_paths`): one integer multiply in place of two conversions, a double multiply
 /// and the int32 test of the boxing.
 #[inline(always)]
-fn int32_mul(a: i32, b: i32) -> Option<i32> {
+pub(super) fn int32_mul(a: i32, b: i32) -> Option<i32> {
     let i = a.checked_mul(b)?;
     if i == 0 {
         // Rare: a 0 product. Its sign test stays off the path of the other products.
@@ -3021,6 +3057,24 @@ fn for_in_prepare_cold(st: &mut St<'_>, cache: R) -> Done {
 pub(crate) fn get_keyed<const RECORDS: bool>(st: &mut St<'_>, object: R, s: FSlot) -> Flow {
     let (o, k) = (st.reg(object), st.acc);
     profile::record_keyed(st, s, o, k);
+    if !RECORDS && !cfg!(no_tail_calls) {
+        let v = load_short::element(o, k);
+        debug_assert_eq!(
+            v,
+            (is_i32(k) && i32_of(k) >= 0 && object::is_array(o))
+                .then(|| object::array_get(o, i32_of(k) as u32))
+                .flatten()
+        );
+        return match v {
+            Some(v) => {
+                #[cfg(test)]
+                dsl::star_count::ELEMENT.with(|n| n.set(n.get() + 1));
+                st.acc = v;
+                Flow::Next
+            }
+            None => keyed_ic::fast_get(st, o, k, s),
+        };
+    }
     if is_i32(k)
         && i32_of(k) >= 0
         && object::is_array(o)
@@ -3033,85 +3087,6 @@ pub(crate) fn get_keyed<const RECORDS: bool>(st: &mut St<'_>, object: R, s: FSlo
         return next_or_record(s, profile::keyed_hit_kind(st, o));
     }
     keyed_ic::fast_get(st, o, k, s)
-}
-
-/// `number_bits` against `Value::number`: the int32 edges, -0, NaN payloads, infinities,
-/// fractions and 200,000 random bit patterns.
-#[cfg(test)]
-mod number_box {
-    use super::*;
-
-    /// `cvttsd2si` (SSE2) as a model, for the targets without it.
-    fn cvttsd2si(d: f64) -> i32 {
-        if d > -2_147_483_649.0 && d < 2_147_483_648.0 {
-            d as i32
-        } else {
-            i32::MIN
-        }
-    }
-
-    fn check(d: f64) {
-        let want = Value::number(d).to_bits();
-        let bits = d.to_bits();
-        assert_eq!(
-            number_bits_from_trunc(d, cvttsd2si(d)),
-            want,
-            "{d} ({bits:#x})"
-        );
-        assert_eq!(number_bits(d), want, "{d} ({bits:#x})");
-    }
-
-    #[test]
-    fn number_bits_is_value_number() {
-        let edges = [
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            0.5,
-            -0.5,
-            2_147_483_647.0,
-            2_147_483_647.5,
-            2_147_483_648.0,
-            -2_147_483_648.0,
-            -2_147_483_648.5,
-            -2_147_483_648.9,
-            -2_147_483_649.0,
-            4_294_967_296.0,
-            -4_294_967_296.0,
-            f64::MIN_POSITIVE,
-            -f64::MIN_POSITIVE,
-            f64::from_bits(1),
-            f64::from_bits(1 | 1 << 63),
-            f64::MAX,
-            f64::MIN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NAN,
-            -f64::NAN,
-            f64::from_bits(0x7ff0_0000_0000_0001),
-            f64::from_bits(0xfff8_0000_0000_0001),
-            f64::from_bits(0xfffe_0000_0000_0000),
-        ];
-        for d in edges {
-            check(d);
-        }
-        for i in -1_000..=1_000 {
-            let d = f64::from(i);
-            for x in [d, d + 0.25, d - 0.25, d * 65_536.0, d * 1e9] {
-                check(x);
-            }
-        }
-        // A fixed xorshift sequence: random doubles, and random int32 values as doubles.
-        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-        for _ in 0..100_000 {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            check(f64::from_bits(x));
-            check(f64::from(x as i32));
-        }
-    }
 }
 
 // ---- the fused Star forms (ABI 7, the STAR-DST probe; DL M11-P3-PICK) ----------------------
@@ -3880,17 +3855,7 @@ fn access_zero(st: &mut St<'_>) -> Done {
 pub(crate) fn access_load(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
     let (o, k) = (st.reg(object), st.constant(name));
     if let Some(g) = ic::setter::getter_front(st.rt(), st.info(), o, s.0, k) {
-        if let Some(v) = crate::accessor::direct_read(st.rt(), g, o) {
-            st.acc = v;
-            return Done::Next;
-        }
-        if slow::access::getter_frame(st.cx, st.fp, st.pc, g, o) {
-            st.fp = st.cx.out_fp;
-            st.acc = UNDEFINED;
-            return Done::Jump(st.cx.out_pc);
-        }
-        let r = slow::access::getter_call(st.cx, st.fp, st.pc, g, o);
-        return st.result(r);
+        return access_getter(st, g, o);
     }
     let r = slow::property::get_named_as::<true>(st.cx, st.fp, st.pc, o, k, s.0);
     if r == 0 {
@@ -3898,6 +3863,86 @@ pub(crate) fn access_load(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done
     }
     st.acc = r;
     Done::Next
+}
+
+/// The fast body of `GetNamedProperty` in a threaded handler: `GetNamedProperty::fast`, which gives the case
+/// of the site for `interp::access_short` to `case` ([`ic::load_case_len_k`]).
+#[inline(always)]
+pub(crate) fn load_case(st: &mut St<'_>, o: u64, name: K, s: FSlot, case: &mut u64) -> Flow {
+    match ic::load_case_len_k::<{ ic::GET_NAMED_LEN }, MH_V>(
+        st.cx,
+        st.fp,
+        st.pc,
+        st.next,
+        st.info(),
+        o,
+        s.0,
+        name.0,
+        case,
+    ) {
+        Some(v) => {
+            ic::ic_count!(hit, Load);
+            st.acc = v;
+            Flow::Next
+        }
+        None => {
+            ic::ic_count!(miss, Load, st.info(), s.0);
+            Flow::Cold
+        }
+    }
+}
+
+/// The fast body of `SetNamedProperty` in a threaded handler, as [`load_case`] ([`ic::store_case_k`]).
+#[inline(always)]
+pub(crate) fn store_case(st: &mut St<'_>, o: u64, name: K, s: FSlot, case: &mut u64) -> Flow {
+    let v = st.acc;
+    if ic::store_case_k::<true, MH_V>(
+        st.cx,
+        st.fp,
+        st.pc,
+        st.next,
+        st.info(),
+        o,
+        s.0,
+        name.0,
+        v,
+        case,
+    ) {
+        ic::ic_count!(hit, Store);
+        Flow::Next
+    } else {
+        ic::ic_count!(miss, Store, st.info(), s.0);
+        Flow::Cold
+    }
+}
+
+/// [`access_load`] of a site whose case gives the getter `g` (undefined: none) for the object `o`.
+#[inline(always)]
+pub(crate) fn access_getter(st: &mut St<'_>, g: u64, o: u64) -> Done {
+    if let Some(v) = crate::accessor::direct_read(st.rt(), g, o) {
+        st.acc = v;
+        return Done::Next;
+    }
+    if slow::access::getter_frame(st.cx, st.fp, st.pc, g, o) {
+        st.fp = st.cx.out_fp;
+        st.acc = UNDEFINED;
+        return Done::Jump(st.cx.out_pc);
+    }
+    let r = slow::access::getter_call(st.cx, st.fp, st.pc, g, o);
+    st.result(r)
+}
+
+/// [`access_store`] of the accumulator at a site whose case gives the setter `f` for the object `o`.
+#[inline(always)]
+pub(crate) fn access_setter(st: &mut St<'_>, f: u64, o: u64) -> Done {
+    let v = st.acc;
+    if slow::access::setter_frame(st.cx, st.fp, st.pc, f, o, v) {
+        st.fp = st.cx.out_fp;
+        st.acc = UNDEFINED;
+        return Done::Jump(st.cx.out_pc);
+    }
+    let r = slow::property::set_cached(st.cx, st.fp, st.pc, f, o, v);
+    st.result(r)
 }
 
 /// The cold body of `SetNamedProperty`. A `SETTER` or a `SLOW` case is no case of `store_logged` and
@@ -3908,15 +3953,14 @@ pub(crate) fn access_store(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Don
     // As `slow::property::set_named_miss`, but the setter gets a frame of this loop if it can.
     let r = match ic::setter::store_front(st.rt(), st.info(), o, s.0, k) {
         Some(ic::setter::StoreFront::Setter(f)) => {
-            if slow::access::setter_frame(st.cx, st.fp, st.pc, f, o, v) {
-                st.fp = st.cx.out_fp;
-                st.acc = UNDEFINED;
-                return Done::Jump(st.cx.out_pc);
-            }
-            slow::property::set_cached(st.cx, st.fp, st.pc, f, o, v)
+            return access_setter(st, f, o);
         }
         Some(ic::setter::StoreFront::Dictionary) => {
-            slow::property::set_named_guessed(st.cx, st.fp, st.pc, o, k, v, s.0)
+            let r = slow::property::set_named_guessed::<true>(st.cx, st.fp, st.pc, o, k, v, s.0);
+            if r == 0 {
+                return access_zero(st);
+            }
+            r
         }
         None => {
             if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, false)
@@ -3939,4 +3983,10 @@ pub(crate) fn access_initializer(st: &mut St<'_>, args: RList) -> Done {
     }
     st.acc = r;
     Done::Next
+}
+
+/// Two int32s: the tag bits of both are set, and only an int32 has them all.
+#[inline(always)]
+pub(super) fn int32s(l: u64, r: u64) -> bool {
+    is_i32(l & r)
 }

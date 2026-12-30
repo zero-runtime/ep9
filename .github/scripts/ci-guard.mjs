@@ -38,7 +38,7 @@ export const PROFILE = ".github/ci-debug-fast.toml";
 export const CI = ".github/workflows/ci.yml";
 export const FEATURES = "tools/xtask/src/features.rs";
 const MAX_JOBS = 220;
-const MAX_MAC = 27;
+const MAX_MAC = 28;
 
 /** The crates of crates/ that the profile must not name, each with the reason. */
 export const LEVEL0 = {
@@ -49,6 +49,8 @@ export const LEVEL0 = {
   ep9_rt: "host code; the engine below it is in the profile",
   ep9_url: "no engine in its graph",
   ep9_http: "no engine in its graph",
+  ep9_os: "no engine in its graph",
+  ep9_napi: "host code; the engine below it is in the profile",
   ep9_inspector: "its own workspace",
   ep9c: "its own workspace",
 };
@@ -80,7 +82,7 @@ const ALWAYS = "if: ${{ !cancelled() }}";
 const FAST = `cargo --config ${PROFILE}`;
 const T_A = "probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?";
 /** The packages that `build + test` leaves out. */
-const OUT = ["ep9_builtins", "xtask", "ep9_frontend", "ep9_intl", "ep9_temporal", "ep9_bigint", "ep9_rx1", "ep9_rt", "ep9_url", "ep9_http"]
+const OUT = ["ep9_builtins", "xtask", "ep9_frontend", "ep9_intl", "ep9_temporal", "ep9_bigint", "ep9_rx1", "ep9_rt", "ep9_url", "ep9_http", "ep9_os", "ep9_napi"]
   .map((p) => `--exclude ${p}`)
   .join(" ");
 /** A set-up step of a split job, which each of its rows runs: only these may have no part in `if`. */
@@ -108,7 +110,11 @@ export const PARTS = {
   },
   test262: { key: "job", on: { "test262 parse + exec": ALL4, "front end digests": ALL4 } },
   spikes: { key: "job", on: { "spike gates": ALL4, "Zen 3 report": ["linux-x64", "windows-x64"] } },
+  "test262-t1": { key: "parts", on: { forced: ALL4, sampled: ALL4 } },
 };
+/** The run of a T1 step of `test262-t1`. */
+const t1Run = (flag, json) =>
+  `run: >- "target/release/ep9-test262\${{ runner.os == 'Windows' && '.exe' || '' }}" exec ${flag} baseline --timeout 60 --json ${json}`;
 
 const upload = (cond, name, path, none = "warn") => `- uses: actions/upload-artifact if: \${{ ${cond} }} with: name: ${name} path: ${path} if-no-files-found: ${none}`;
 /** Job -> its head (the text above `steps:`) and its guarded steps: `steps` as `flat` writes them
@@ -143,7 +149,7 @@ export const JOBS = {
     head: `name: \${{ matrix.job }} (\${{ matrix.name }}) ${ON_ROWS}`,
     steps: [
       `- { name: T-A measure_forms (release), if: "\${{ !cancelled() && matrix.job == 'front end digests' }}", run: 'rc=0; cargo test --locked -p ep9_frontend --release --lib ${T_A}; grep "^T-[AD] " t-a.log | tee -a "$GITHUB_STEP_SUMMARY"; exit "$rc"' }`,
-      upload("always()", "half-m0-exit-inputs-${{ matrix.name }}-${{ matrix.job == 'test262 parse + exec' && 'exec' || 'digests' }}", "| test262-parse.json test262-exec.json test262-exec-eager.json corpus-release.log corpus-debug.log nesting.log") +
+      upload("always()", "half-m0-exit-inputs-${{ matrix.name }}-${{ matrix.job == 'test262 parse + exec' && 'exec' || 'digests' }}", "| test262-parse.json test262-exec.json test262-exec-eager.json corpus-release.log corpus-debug.log nesting.log m4-exit.log") +
         " retention-days: 3",
     ],
     where: {
@@ -157,8 +163,17 @@ export const JOBS = {
       "matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' && matrix.name == 'linux-x64'": ["test262 exec, no-jit build (jitless, ics_only)"],
       "matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' && steps.bench.outcome == 'success' && matrix.name != 'windows-x64'": ["bytecodegen corpus digest (debug)"],
       "matrix.job == 'front end digests' && steps.sync.outcome == 'success' && steps.bench.outcome == 'success'": ["bytecodegen corpus digest (release)"],
-      "matrix.job == 'front end digests' && matrix.name != 'windows-x64'": ["nesting caps (m0-exit item 7 log)"],
+      "matrix.job == 'front end digests'": ["nesting caps (m0-exit item 7 log)", "M4 exit log"],
     },
+  },
+  "test262-t1": {
+    head: `name: test262 in T1 (\${{ matrix.name }}, ${PARTS_NAME}) ${ON_ROWS}`,
+    steps: [
+      "- name: Build the test262 runner (tier-stress) if: ${{ !cancelled() && (contains(matrix.parts, 'forced') || contains(matrix.parts, 'sampled')) }}" +
+        " run: cargo build --release --locked -p ep9_test262 --features ep9_vm/tier-stress",
+      `- name: test262 exec, forced T1 ${inPart("forced")} ${t1Run("--force-tier", "test262-exec-t1.json")}`,
+      `- name: test262 exec, sampled T1 ${inPart("sampled")} ${t1Run("--tier", "test262-exec-t1s.json")}`,
+    ],
   },
   "exit-input-files": {
     head: `name: exit input files ${CODE_RUN.replace("needs: scope", "needs: [scope, test262]")} runs-on: ubuntu-24.04`,
@@ -225,6 +240,22 @@ export const JOBS = {
       `- name: no-jit unit tests (ep9_vm, ep9_builtins) env: EP9_EXPECT_NO_JIT: "1" run: ${FAST} test --locked -p ep9_vm -p ep9_builtins --no-default-features`,
     ],
   },
+  // The only job whose ep9 has a startup snapshot inside. Without the last command it passes with none.
+  snapshot: {
+    head: `name: startup snapshot (linux-x64) ${CODE_RUN} runs-on: ubuntu-24.04`,
+    steps: [
+      "- run: cargo xtask snapshot --profile dev-opt --locked",
+      "- name: ep9_cli tests with the snapshot inside env: EP9_SNAPSHOT_FILE: ${{ github.workspace }}/target/dev-opt/startup.snapshot EP9_SNAPSHOT: check" +
+        " run: cargo test --profile dev-opt --locked -p ep9_cli && target/dev-opt/ep9 snapshot check",
+    ],
+  },
+  // STD-RUST section 8: ep9_rt embedded TypeScript lib files must pass ep9-typecheck with 0 errors and 0 any.
+  "lib-types": {
+    head: `name: lib-types (linux-x64) ${CODE_RUN} runs-on: ubuntu-24.04`,
+    steps: [
+      "- name: Check ep9_rt TypeScript lib files (cargo xtask lib-types) run: cargo xtask lib-types",
+    ],
+  },
   miri: {
     head: `name: Miri (linux-x64, \${{ matrix.lanes }}) ${CODE_RUN} strategy: fail-fast: false matrix: lanes: [ep9_url, all but ep9_url] runs-on: ubuntu-24.04 env:`,
     steps: [
@@ -265,17 +296,19 @@ export const JOBS = {
       `- if: \${{ matrix.leg == 'debug' }} env: { EP9_RT_BIN: target/debug/ep9rt } run: ${FAST} test --locked -p ep9_cli --test run -- --include-ignored`,
       `- if: \${{ matrix.leg == 'jitless' }} run: ${FAST} test --locked -p ep9_rt --no-default-features`,
       `- if: \${{ matrix.leg == 'jitless' }} env: { EP9_RT_BIN: target/debug/ep9rt } run: ${FAST} test --locked -p ep9_cli --no-default-features --test run -- --include-ignored`,
-      "- if: ${{ matrix.leg == 'release' }} run: cargo test --locked -p ep9_rt --release",
+      "- if: ${{ matrix.leg == 'release' }} run: cargo test --locked -p ep9_rt --release ${{ matrix.target.name == 'linux-arm64' && '-j 2' || '' }}",
       "- if: ${{ matrix.leg == 'release run' || (matrix.leg == 'release' && matrix.target.name != 'windows-x64') }} env: { EP9_RT_BIN: target/release/ep9rt }" +
-        " run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release --test run -- --include-ignored",
+        " run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release --test run --test debugger --test cdp -- --include-ignored",
     ],
     where: {
       "matrix.leg == 'debug'": [
-        "cold.mjs tests (fake engines)",
+        "cold.mjs and g13.mjs tests (fake engines)",
         "ep9_inspector (fmt, clippy, rustdoc, tests in debug and release)",
         "Fetch the Unicode 17.0.0 files of ep9_url",
         "ep9_url (fmt, clippy, rustdoc, tests in debug and release)",
         "ep9_http (fmt, clippy, rustdoc, tests in debug and release)",
+        "ep9_os (fmt, clippy, rustdoc, tests in debug and release)",
+        "ep9_napi (fmt, clippy, rustdoc, tests in debug and release)",
       ],
       "matrix.leg == 'debug' && matrix.target.name == 'linux-x64'": ["ep9_url wasm32 builds and twin tests (simd128 off and on)"],
       "matrix.target.name == 'linux-x64' && matrix.leg == 'debug'": ["rt-guards.mjs and hono-vendor.mjs (self-test, then the checks)", "gc-lint of crates/ep9_rt/src"],

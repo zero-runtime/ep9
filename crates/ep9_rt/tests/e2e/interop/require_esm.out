@@ -1,0 +1,47 @@
+./esm/plain.mjs [object Module] a,f,Symbol(Symbol.toStringTag)
+true 1
+./esm/def.mjs [object Module] __esModule,bump,default,live,Symbol(Symbol.toStringTag)
+true 1 undefined 2 true 1
+./esm/es.mjs [object Module] __esModule,default,Symbol(Symbol.toStringTag)
+./esm/me.mjs [object Object] me
+1
+./esm/tla.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead.
+Required module: <dir>/esm/tla.mjs
+Require stack:
+- <dir>/require_esm.cjs code <dir>/require_esm.cjs
+./esm/tla2.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead.
+Required module: <dir>/esm/tla2.mjs
+Require stack:
+- <dir>/require_esm.cjs code <dir>/require_esm.cjs
+./esm/throws.mjs Error undefined esm throws 1  undefined
+./esm/throws.mjs Error undefined esm throws 1  undefined
+1
+./esm/imp.mjs [object Module] a,c,y,Symbol(Symbol.toStringTag)
+dep y 1
+./esm/noexp.mjs SyntaxError undefined The requested module './plain.mjs' does not provide an export named 'zip'  undefined
+./esm/miss.mjs Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/esm/zip.mjs' imported from <dir>/esm/miss.mjs code,url undefined
+./esm/detect.js [object Module] __esModule,default,det,Symbol(Symbol.toStringTag)
+./esm/syn.mjs SyntaxError undefined Unexpected token ';'  undefined
+true true true
+cyc1.cjs ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/esm/cyc1.mjs in a cycle. (from <dir>/require_esm.cjs)
+./esm/cyc1.mjs [object Module] z,Symbol(Symbol.toStringTag)
+cyc2.cjs Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./cyc2.cjs in a cycle. (from <dir>/esm/cyc2.mjs)
+./esm/cyc2.cjs [object Object] before,after
+./esm/cyc3.cjs [object Object] 
+cyc4b 1
+./esm/cyc4.mjs [object Module] z,Symbol(Symbol.toStringTag)
+lazyc runs
+lazyb gets 2
+lazy runs
+./esm/lazy.mjs [object Module] Symbol(Symbol.toStringTag)
+again true
+module commonjs
+both true module
+import true
+2 true false
+await 1
+./esm/tla.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead.
+Required module: <dir>/esm/tla.mjs
+Require stack:
+- <dir>/require_esm.cjs code <dir>/require_esm.cjs
+throws esm throws 1 1

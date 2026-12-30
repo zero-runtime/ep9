@@ -1,0 +1,41 @@
+eval("1+1") throws there EvalError undefined Code generation from strings disallowed for this context
+(function () { return eval("1+1"); })() throws there EvalError undefined Code generation from strings disallowed for this context
+(function () { "use strict"; return eval("1+1"); })() throws there EvalError undefined Code generation from strings disallowed for this context
+(0, eval)("1+1") throws there EvalError undefined Code generation from strings disallowed for this context
+eval?.("1+1") throws there EvalError undefined Code generation from strings disallowed for this context
+eval(...["1+1"]) throws there EvalError undefined Code generation from strings disallowed for this context
+["1+1"].map(eval) throws there EvalError undefined Code generation from strings disallowed for this context
+eval("") throws there EvalError undefined Code generation from strings disallowed for this context
+eval("1+") throws there EvalError undefined Code generation from strings disallowed for this context
+eval() throws there EvalError undefined Code generation from strings disallowed for this context
+eval(7) throws there EvalError undefined Code generation from strings disallowed for this context
+(0, eval)({ a: 1 }).a throws there EvalError undefined Code generation from strings disallowed for this context
+new Function("return 1")() throws there EvalError undefined Code generation from strings disallowed for this context
+Function("a", "return a")(4) throws there EvalError undefined Code generation from strings disallowed for this context
+Function() throws there EvalError undefined Code generation from strings disallowed for this context
+Function("}{") throws there EvalError undefined Code generation from strings disallowed for this context
+Function.prototype.constructor("return 2")() throws there EvalError undefined Code generation from strings disallowed for this context
+new (class extends Function { constructor() { super("return  throws there EvalError undefined Code generation from strings disallowed for this context
+Object.getPrototypeOf(function* () {}).constructor("yield 1" throws there EvalError undefined Code generation from strings disallowed for this context
+typeof (async () => {}).constructor("await 1") throws there EvalError undefined Code generation from strings disallowed for this context
+typeof Object.getPrototypeOf(async function* () {}).construc throws there EvalError undefined Code generation from strings disallowed for this context
+with ({ eval: (x) => x + 1 }) eval(3) gives 4
+[eval.name, eval.length, String(eval), typeof eval.prototype gives eval,1,function eval() { [native code] },undefined
+Object.keys(globalThis).includes("eval") gives false
+new eval("1") throws there TypeError undefined eval is not a constructor
+try { eval("1"); } catch (e) { [e instanceof EvalError, e.na gives true,EvalError,Code generation from strings disallowed for this context
+try { Function("1"); } catch (e) { [e instanceof EvalError,  gives true,EvalError,Code generation from strings disallowed for this context
+var log = []; try { Function({ toString() { log.push("a"); r gives a,b,EvalError
+try { Function({ toString() { throw new RangeError("mine");  gives mine
+eval of the context, called here throws there EvalError undefined Code generation from strings disallowed for this context
+Function of the context, called here throws there EvalError undefined Code generation from strings disallowed for this context
+constructed here throws there EvalError undefined Code generation from strings disallowed for this context
+eval of here, called there gives 3
+Function of here, called there gives 6
+here gives 10
+compileFunction gives 9
+Script gives 10
+a context already throws there EvalError undefined Code generation from strings disallowed for this context
+strings 1 throws here TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type number (1)
+strings null throws here TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received null
+context strings 2 throws here TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type number (2)

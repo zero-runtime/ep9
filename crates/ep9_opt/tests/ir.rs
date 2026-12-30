@@ -82,6 +82,10 @@ fn the_table_of_the_ops() {
         Op::Clz32,
         Op::Float64ToInt32,
         Op::CheckIs(3),
+        Op::Is(3),
+        Op::ContextOf(3),
+        Op::CheckObject,
+        Op::Truthy,
         Op::BoolNot,
         Op::Float64ToBool,
         Op::BoxInt32,
@@ -151,6 +155,7 @@ fn the_table_of_the_ops() {
         Op::Branch,
         Op::Return,
         Op::LeaveT0,
+        Op::Exit,
     ]);
     let mut text =
         String::from("op | gives | guard | safepoint | effect | proven | goes with no use\n");
@@ -937,6 +942,39 @@ fn v10_the_nodes_of_a_body() {
         good(&make(false, op));
         assert_eq!(rules(&make(true, op)), [Rule::Body], "{op:?}");
     }
+}
+
+/// A path of a body with a `throw` ends with an exit: a guard that ends its block. It has the state of the
+/// call, so no store of the body may be above it on its path, and a store on the other path is good.
+#[test]
+fn v3_an_exit_is_a_guard() {
+    let make = |above: bool, return_too: bool| {
+        let (mut m, [p, q], f) = two_objects();
+        let ids = m.g.add_ids(&[0x80]);
+        let c = m.guard(Op::CheckShapes(ids), &[p], f);
+        m.at(4);
+        let f = m.state(None, &[(a(0), c), (a(1), q)]);
+        let null = m.op(Op::Const(V.null), &[]);
+        let test = m.op(Op::Truthy, &[q]);
+        if above {
+            m.op(store(X), &[c, null]);
+        }
+        let (yes, no) = (m.g.add_block(4), m.g.add_block(4));
+        m.branch(test, yes, no);
+        m.b = yes;
+        m.guard(Op::Exit, &[], f);
+        if return_too {
+            m.op(Op::Return, &[null]);
+        }
+        m.b = no;
+        m.op(store(X), &[c, null]);
+        m.op(Op::Return, &[null]);
+        m.g.bodies.push((4, FunctionRef::Builtin(0)));
+        m.g
+    };
+    good(&make(false, false));
+    assert_eq!(rules(&make(true, false)), [Rule::GuardPlace]);
+    assert!(!rules(&make(false, true)).is_empty(), "nothing is below it");
 }
 
 /// An added field needs the exact shape, changes it, and its shape is one that an object can lose.

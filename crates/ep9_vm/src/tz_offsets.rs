@@ -167,6 +167,11 @@ pub(crate) fn offset_ms(t_ms: f64, is_utc: bool) -> f64 {
     TABLE.with(|t| t.offset_ms(t_ms, is_utc))
 }
 
+/// Forgets every answer: the next one asks the system.
+pub(crate) fn forget() {
+    TABLE.with(OffsetTable::forget);
+}
+
 /// How many times the table of the thread was made new: while the number stays, each answer of
 /// [`offset_ms`] for a whole number of milliseconds is about the zone that the system had then.
 pub(crate) fn epoch() -> u64 {

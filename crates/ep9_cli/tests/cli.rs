@@ -56,6 +56,63 @@ fn the_default_reaches_eval() {
     }
 }
 
+/// `--lazy-files` reaches the script, the module and an imported module: `string-compiles` counts the
+/// functions that compiled alone. Each file has 2 functions that are too long to compile with the
+/// code around them, and 1 of them runs. No flag = `LazyEval::FILES`.
+#[test]
+fn the_default_reaches_files() {
+    use ep9_frontend::LazyEval;
+
+    let dir = std::env::temp_dir().join(format!("ep9-cli-lazy-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a test directory");
+    let pad = "a".repeat(ep9_frontend::MIN_FILE);
+    let f = |name: &str| format!("function {name}() {{ return 1; /* {pad} */ }}\n");
+    let text = format!("{}{}one();", f("one"), f("two"));
+    let write = |name: &str, text: String| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("a file");
+        path.to_str().expect("a UTF-8 path").to_owned()
+    };
+    let script = write("script.js", text.clone());
+    write("imported.mjs", text.clone());
+    let module = write("module.mjs", format!("import './imported.mjs'; {text}"));
+    let mut cases = vec![(None, LazyEval::FILES)];
+    cases.extend(LazyEval::ALL.map(|l| (Some(l.name()), l)));
+    for (flag, l) in cases {
+        let compiles = |flags: &[&str], file: &str| {
+            let mut args = vec!["--load-stats"];
+            args.extend(flag.iter().flat_map(|l| ["--lazy-files", l]));
+            args.extend(flags);
+            args.push(file);
+            let o = ep9(&args);
+            assert_eq!(o.code, Some(0), "{args:?}: {}", o.stderr);
+            let mut lines = o.stderr.lines();
+            let line = lines.find_map(|l| l.strip_prefix("load-stats: string-compiles "));
+            line.expect("the count").to_owned()
+        };
+        let (one, both) = if l == LazyEval::Off {
+            ("0", "0")
+        } else {
+            ("1", "2")
+        };
+        assert_eq!(compiles(&[], &script), one, "{l:?}");
+        assert_eq!(compiles(&["--module"], &module), both, "{l:?}");
+        // These need the whole unit, or have no lazy form.
+        for flags in [
+            &["--strict"][..],
+            &["--lazy-eval=off"],
+            &["--print-bytecode"],
+        ] {
+            assert_eq!(compiles(flags, &script), "0", "{l:?} {flags:?}");
+        }
+        // The text of `-e` is 1 string compile, and has no lazy form.
+        let short = "function one() { return 1; } /*".to_owned() + &"-".repeat(200) + "*/ one();";
+        assert_eq!(compiles(&["-e"], &short), "1", "{l:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn eval_prints_and_exits_0() {
     let o = ep9(&[
@@ -800,11 +857,11 @@ fn tier_samples_the_callee_of_each_call_form() {
 /// A JS call from T1 code to T1 code takes the direct path in `ep9 --tier=baseline`: a deep
 /// recursion of a function with T1 code gives the output of the run with no flag. The stack of
 /// 8 MiB holds no native frame per JS call at this depth. Release only (a debug build runs the
-/// match loop, so the code has form N); not Windows (form N there).
+/// match loop, so the code has form N).
 #[cfg(all(
     feature = "jit",
     not(debug_assertions),
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[test]
@@ -830,11 +887,11 @@ fn tier_baseline_depth_is_the_t0_depth() {
 
 /// `f.call` and `f.apply` in T1 code count as direct calls of `f` at both of its samples: the call that
 /// takes the last unit, and the poll at a call of its own. So a small `f` gets its code, as with a plain
-/// call, and then the function that it calls. Release only, not Windows: as above.
+/// call, and then the function that it calls. Release only: as above.
 #[cfg(all(
     feature = "jit",
     not(debug_assertions),
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[test]
@@ -856,24 +913,56 @@ fn tier_counts_a_forwarded_call_as_a_direct_one() {
     }
 }
 
-/// The T1 flag errors are usage errors (exit 2, the usage text), in every build; with no T1
-/// flag there is no report line (default OFF).
+/// A builtin that T1 code runs in place through `f.call`, `f.apply` or a bound function may allocate. The GC
+/// must see the frame that makes the call, although nothing in this frame allocated before: only its registers
+/// hold `q`. Release only: as above.
+#[cfg(all(
+    feature = "jit",
+    not(debug_assertions),
+    any(unix, windows),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn tier_a_forwarded_builtin_shows_its_frame_to_the_gc() {
+    let src = "var m = new Map([[1, 'one']]), values = m.values, bound = values.bind(m), none = [];
+        function byCall(o) { var q = o.v; o.v = null; var it = values.call(m); var y = { w: 'y' }, z = { w: 'z' }; return q.w; }
+        function byApply(o) { var q = o.v; o.v = null; var it = values.apply(m, none); var y = { w: 'y' }, z = { w: 'z' }; return q.w; }
+        function byBound(o) { var q = o.v; o.v = null; var it = bound(); var y = { w: 'y' }, z = { w: 'z' }; return q.w; }
+        var good = 0;
+        for (var i = 0; i < 400; i++) { var o = { v: { w: 'w' + i } }; if (RUN(o) === 'w' + i) good++; }
+        print(good)";
+    for run in ["byCall", "byApply", "byBound"] {
+        let src = src.replace("RUN", run);
+        let o = ep9_guarded(&["--force-tier=baseline", "--gc-stress=1", "-e", &src]);
+        assert_eq!(o.code, Some(0), "{run}: {}", o.stderr);
+        assert_eq!(o.stdout, "400\n", "{run}");
+    }
+}
+
+/// The tier flag errors are usage errors (exit 2, the usage text), in every build. With no flag
+/// (default OFF) and with `--tier=interpreter` the program runs and there is no report line, also in
+/// a build with no T1.
 #[test]
 fn tier_flag_usage_errors() {
     for args in [
         &["--force-tier=opt", "-e", "1"][..],
         &["--tier=x", "-e", "1"][..],
         &["--tier-report", "-e", "1"][..],
+        &["--tier=interpreter", "--tier-report", "-e", "1"][..],
+        &["--tier=interpreter", "--force-tier=baseline", "-e", "1"][..],
     ] {
         let o = ep9_guarded(args);
         assert_eq!(o.code, Some(2), "{args:?}: {}", o.stderr);
         assert!(o.stderr.contains("usage: ep9"), "{args:?}: {}", o.stderr);
         assert!(o.stderr.contains("--force-tier"), "{args:?}: {}", o.stderr);
     }
-    let o = ep9_guarded(&["-e", "function f(x) { return x; } f(1); f(2); print(3)"]);
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert_eq!(o.stdout, "3\n");
-    assert!(!o.stderr.contains("ep9: t1"), "{}", o.stderr);
+    let src = "function f(x) { return x; } f(1); f(2); print(3)";
+    for args in [&["-e", src][..], &["--tier=interpreter", "-e", src][..]] {
+        let o = ep9_guarded(args);
+        assert_eq!(o.code, Some(0), "{args:?}: {}", o.stderr);
+        assert_eq!(o.stdout, "3\n", "{args:?}");
+        assert!(!o.stderr.contains("ep9: t1"), "{args:?}: {}", o.stderr);
+    }
 }
 
 /// A build with no T1 (the jitless ep9, or a target with no T1) refuses the flag: exit 2, and

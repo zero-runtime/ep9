@@ -1,0 +1,32 @@
+require marks/x.js marks/x.js
+import marks/x.js marks/x.js
+require marks/x.js?a marks/x.js
+import marks/x.js?a marks/x.js
+require marks/x.js#a marks/x.js
+import marks/x.js#a marks/x.js
+require marks/none.js?a MODULE_NOT_FOUND Cannot find module '<dir>/lib/marks/none.js'
+import marks/none.js?a ERR_MODULE_NOT_FOUND Cannot find module '<dir>/lib/marks/none.js' imported from <dir>/lib/marks/ask.cjs
+require #l/x.js marks/x.js
+import #l/x.js marks/x.js
+require #l/x.js?a marks/x.js
+import #l/x.js?a marks/x.js
+require #l/x.js#a marks/x.js
+import #l/x.js#a marks/x.js
+require #l/none.js?a MODULE_NOT_FOUND Cannot find module '<dir>/lib/marks/none.js'
+import #l/none.js?a ERR_MODULE_NOT_FOUND Cannot find module '<dir>/lib/marks/none.js' imported from <dir>/lib/marks/ask.cjs
+require #x marks/x.js
+import #x marks/x.js
+require p/x.js p/x.js
+import p/x.js p/x.js
+require p/x.js?a ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './x.js?a' is not defined by "exports" in <dir>/lib/marks/node_modules/p/package.json
+import p/x.js?a ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './x.js?a' is not defined by "exports" in <dir>/lib/marks/node_modules/p/package.json imported from <dir>/lib/marks/ask.cjs
+require p/exact p/x.js
+import p/exact p/x.js
+require p/exact?a ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './exact?a' is not defined by "exports" in <dir>/lib/marks/node_modules/p/package.json
+import p/exact?a ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './exact?a' is not defined by "exports" in <dir>/lib/marks/node_modules/p/package.json imported from <dir>/lib/marks/ask.cjs
+require p/exact#a ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './exact#a' is not defined by "exports" in <dir>/lib/marks/node_modules/p/package.json
+import p/exact#a ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './exact#a' is not defined by "exports" in <dir>/lib/marks/node_modules/p/package.json imported from <dir>/lib/marks/ask.cjs
+require ./x.js?a MODULE_NOT_FOUND Cannot find module './x.js?a'
+import ./x.js?a marks/x.js
+require ./x.js#a MODULE_NOT_FOUND Cannot find module './x.js#a'
+import ./x.js#a marks/x.js

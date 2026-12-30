@@ -11,8 +11,10 @@
 //!   T1 flag, the permit has no T1   -> Err (doc 13 L-P; set_permit before the first isolate)
 //!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
 //!   --tier=baseline   (t1)          -> .tier_hooks(SAMPLED or SAMPLED_T, TierStart::Sampled)
+//!                                      .feedback(WINDOW): T0 records only what the tier needs
+//!                                      (a host that wants the profile of the run sets FULL)
 //!   --force-tier=baseline (force)   -> .tier_hooks(FORCED or FORCED_T, TierStart::FirstEntry)
-//!                                      (the _T tables: form T code, for a threaded dispatch on unix)
+//!                                      (the _T tables: form T code, for a threaded dispatch)
 //! ```
 //!
 //! | Rule | Where |
@@ -74,7 +76,7 @@ pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'s
 
 /// [`exec_options`] for an isolate with the dispatch `dispatch` (its `IsolateConfig::dispatch`).
 /// The T1 code form follows it: form T (a JS call is a frame push and a jump) under a threaded
-/// dispatch on unix, else form N (a JS call nests a native frame). Another dispatch in the
+/// dispatch, else form N (a JS call nests a native frame). Another dispatch in the
 /// isolate than here is safe: form T code never runs under the match loop (T0 runs), and form N
 /// code runs under every dispatch.
 ///
@@ -112,7 +114,7 @@ fn with_hooks(
     dispatch: Dispatch,
     permit: crate::permit::Permit,
 ) -> Result<ExecOptions, &'static str> {
-    use ep9_vm::tier::TierStart;
+    use ep9_vm::{Feedback, tier::TierStart};
     if !permit.allows_t1() {
         return Err(
             "T1 is not in the process permit (ep9_tier::set_permit before the first isolate)",
@@ -122,12 +124,13 @@ fn with_hooks(
         return Err("T1 needs the jit preset");
     }
     let hooks = crate::t1::hooks(force, crate::t1::control_for(dispatch));
-    let start = if force {
-        TierStart::FirstEntry
+    let base = base.far_jumps(crate::far::jumps());
+    Ok(if force {
+        base.tier_hooks(hooks, TierStart::FirstEntry)
     } else {
-        TierStart::Sampled
-    };
-    Ok(base.tier_hooks(hooks, start))
+        base.tier_hooks(hooks, TierStart::Sampled)
+            .feedback(Feedback::WINDOW)
+    })
 }
 
 /// No T1 in this build.
@@ -235,15 +238,68 @@ pub(crate) static REFUSED_TEXT: AtomicU64 = AtomicU64::new(0);
 /// The text bytes of the largest function that T1 translated, in this process.
 pub(crate) static LARGEST_TEXT: AtomicU64 = AtomicU64::new(0);
 
-/// The lines of the T1 report about sizes and named steps (a diagnostic, as [`Report`]):
+/// What the rounds of `crate::end` did in this process.
+#[derive(Debug)]
+pub(crate) struct Rounds {
+    /// Rounds, their time in nanoseconds, the longest one, the functions that went back to T0 and the
+    /// chunks given back.
+    counts: [AtomicU64; 5],
+    /// The functions that got code again after their code ended or found no room.
+    pub again: AtomicU64,
+    /// The asks for code that found no room (`TierCx::later`).
+    pub later: AtomicU64,
+}
+
+pub(crate) static ROUNDS: Rounds = Rounds {
+    counts: [const { AtomicU64::new(0) }; 5],
+    again: AtomicU64::new(0),
+    later: AtomicU64::new(0),
+};
+
+impl Rounds {
+    /// One round took `time`, ended the code of `ended` functions and gave `chunks` chunks back.
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(crate) fn add(&self, time: std::time::Duration, ended: usize, chunks: usize) {
+        let ns = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+        let [rounds, total, longest, all_ended, all_chunks] = &self.counts;
+        rounds.fetch_add(1, Ordering::Relaxed);
+        total.fetch_add(ns, Ordering::Relaxed);
+        longest.fetch_max(ns, Ordering::Relaxed);
+        all_ended.fetch_add(ended as u64, Ordering::Relaxed);
+        all_chunks.fetch_add(chunks as u64, Ordering::Relaxed);
+    }
+
+    /// Rounds, ended functions, chunks given back, functions that got code again, asks with no room.
+    #[cfg(all(test, feature = "jit"))]
+    pub(crate) fn totals(&self) -> [u64; 5] {
+        let [rounds, _, _, ended, chunks] = &self.counts;
+        [rounds, ended, chunks, &self.again, &self.later].map(|n| n.load(Ordering::Relaxed))
+    }
+
+    /// The line `t1 ended ..` of [`detail_lines`].
+    fn line(&self) -> String {
+        let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        let [rounds, total, longest, ended, chunks] = self.counts.each_ref().map(get);
+        format!(
+            "t1 ended={ended} chunks={chunks} rounds={rounds} us={} longest_us={} again={} later={}",
+            total / 1000,
+            longest / 1000,
+            get(&self.again),
+            get(&self.later)
+        )
+    }
+}
+
+/// The lines of the T1 report about sizes, ended code and named steps (a diagnostic, as [`Report`]):
 ///
 /// ```text
 /// t1 bytes load=SITES:HIT/MISS/COLD store=.. number=.. context=.. truth=.. step=.. ..
 /// t1 refused_text=BYTES largest=BYTES
+/// t1 ended=N chunks=N rounds=N us=N longest_us=N again=N later=N     the rounds of crate::end
 /// t1 named load=N,.. store=N,.. define=N,..     the 14 states of ep9_vm::tier::named_step_counts
 /// ```
 ///
-/// The third one only with a count: a build with the `ep9_vm` feature `tier-stats`.
+/// The last one only with a count: a build with the `ep9_vm` feature `tier-stats`.
 pub fn detail_lines() -> Vec<String> {
     let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
     let rows: Vec<String> = TEXT_CLASSES
@@ -261,6 +317,7 @@ pub fn detail_lines() -> Vec<String> {
             get(&REFUSED_TEXT),
             get(&LARGEST_TEXT)
         ),
+        ROUNDS.line(),
     ];
     lines.extend(named_text(&ep9_vm::tier::named_step_counts()));
     lines
@@ -280,9 +337,11 @@ fn named_text(counts: &[[u64; 14]; 3]) -> Option<String> {
     })
 }
 
-/// The calls of T1 code through the RuntimeTable entry 23 (`ep9_vm::tier::call_frame_counts`):
-/// the direct calls, those of a callee that runs in T0, and those that took the slow way, by
-/// cause. `None` with no count: every build without the `ep9_vm` feature `tier-stats`.
+/// The calls of T1 code through the RuntimeTable entries 23, 25 and 26
+/// (`ep9_vm::tier::call_frame_counts`): the direct calls, those of a callee that runs in T0, and those
+/// that took the slow way, by cause. Not among them: the calls of a plain function that entry 26 leaves
+/// to entry 22 (the budget, the stack, the receiver, the realm). `None` with no count: every build
+/// without the `ep9_vm` feature `tier-stats`.
 pub fn calls_line() -> Option<String> {
     calls_text(ep9_vm::tier::call_frame_counts())
 }
@@ -379,33 +438,32 @@ mod tests {
             )
         ))]
         {
-            use ep9_vm::tier::TierStart;
+            use ep9_vm::{Feedback, tier::TierStart};
             for flags in [t1, force] {
                 assert_eq!(
                     exec_options(Preset::JITLESS, flags),
                     Err("T1 needs the jit preset")
                 );
             }
-            // Equal by the table's address and the start: the form N tables for the match loop
-            // and on Windows, the form T tables for a threaded dispatch.
+            // Equal by the table's address and the start: the form N tables for the match loop,
+            // the form T tables for a threaded dispatch. On an Apple M1 the options have the far
+            // jumps too.
+            let base = ExecOptions::jit().far_jumps(crate::far::jumps());
             use crate::t1::{FORCED, FORCED_T, SAMPLED, SAMPLED_T};
-            let threaded = if cfg!(windows) {
-                (&FORCED, &SAMPLED)
-            } else {
-                (&FORCED_T, &SAMPLED_T)
-            };
             for (dispatch, (f, s)) in [
                 (Dispatch::Match, (&FORCED, &SAMPLED)),
-                (Dispatch::Sibling, threaded),
+                (Dispatch::Sibling, (&FORCED_T, &SAMPLED_T)),
             ] {
                 assert_eq!(
                     exec_options_for(Preset::JIT, force, dispatch),
-                    Ok(ExecOptions::jit().tier_hooks(f, TierStart::FirstEntry)),
+                    Ok(base.tier_hooks(f, TierStart::FirstEntry)),
                     "{dispatch:?}"
                 );
                 assert_eq!(
                     exec_options_for(Preset::JIT, t1, dispatch),
-                    Ok(ExecOptions::jit().tier_hooks(s, TierStart::Sampled)),
+                    Ok(base
+                        .tier_hooks(s, TierStart::Sampled)
+                        .feedback(Feedback::WINDOW)),
                     "{dispatch:?}"
                 );
             }
@@ -461,7 +519,8 @@ mod tests {
         assert!(lines[0].starts_with("t1 bytes load="), "{lines:?}");
         assert_eq!(lines[0].split(' ').count(), 2 + TEXT_CLASSES.len());
         assert!(lines[1].starts_with("t1 refused_text="), "{lines:?}");
-        assert!(ep9_vm::tier::STATS || lines.len() == 2, "{lines:?}");
+        assert!(lines[2].starts_with("t1 ended="), "{lines:?}");
+        assert!(ep9_vm::tier::STATS || lines.len() == 3, "{lines:?}");
     }
 
     #[test]

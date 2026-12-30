@@ -1,5 +1,5 @@
-//! The sized-stack worker: every parse, semantic and scope pass runs on a thread whose stack is
-//! sized for the depth cap (01-front-end §5 "Parse path", §6).
+//! The sized-stack worker: every parse, semantic and scope pass runs on a thread whose stack is sized for the
+//! depth cap (01-front-end §5 "Parse path", §6), but for the small jobs that the caller runs itself (l1.rs).
 //!
 //! ```text
 //! caller thread                          front-end worker (one per caller thread, kept alive)
@@ -10,6 +10,9 @@
 //!
 //! - One worker per calling thread, kept in a thread local. The caller blocks until the job ends,
 //!   so one worker and one job slot are enough, and isolates on one thread (D14) share it.
+//! - One kind of job runs beside its caller: the helper of the recognizer ([`offer`],
+//!   `recognize/ahead.rs`). The caller takes it back out of the slot, or tells it to stop, before it
+//!   goes on to a job of the other kind. That one starts after the function that the helper reads.
 //! - A job that runs on a worker thread runs inline: a nested call does not spawn a second worker.
 //! - The job of a lazy eval text can answer and then park with its parse state (keep.rs).
 //! - A panic inside the job is caught on the worker and resumed on the caller. The worker lives on.
@@ -22,12 +25,13 @@
 //!   and the lock stays locked for ever (CI 42484485512). Nothing is freed: the worker thread's
 //!   own references keep the mailbox, its `Thread` and any kept key inside the mailbox alive.
 //! - No job is left in the slot at the close: `run` waits for its reply, which the job sends after
-//!   the thread took it out. The loop reads the flag before the slot, so such a job would run.
+//!   the thread took it out, and [`take_back`] takes out that of a helper. The loop reads the flag before the
+//!   slot, so such a job would run.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 
@@ -66,6 +70,26 @@ struct Worker {
     stack_bytes: usize,
     mailbox: Arc<Mailbox>,
     thread: thread::Thread,
+    _counted: Counted,
+}
+
+/// The workers of the process, so the threads that compile. Only [`has_a_spare_processor`] reads it.
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// One of [`WORKERS`].
+struct Counted;
+
+impl Counted {
+    fn new() -> Self {
+        WORKERS.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        WORKERS.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 thread_local! {
@@ -77,6 +101,8 @@ thread_local! {
 thread_local! {
     /// Test only: this thread cannot start a worker, as when the OS has no thread left.
     pub(crate) static NO_THREADS: Cell<bool> = const { Cell::new(false) };
+    /// Test only: this thread takes a processor for spare, whatever the other tests do.
+    pub(crate) static CROWDED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run `job` on this thread's front-end worker, which has a `stack_bytes` stack.
@@ -147,6 +173,49 @@ pub(crate) fn post(stack_bytes: usize, job: Job) -> Result<(), SpawnError> {
             message: "the front-end worker stopped twice".into(),
         })
     })
+}
+
+/// Whether the worker of this thread can run beside its caller with a processor that no other caller needs.
+pub(crate) fn has_a_spare_processor() -> bool {
+    #[cfg(test)]
+    if CROWDED.get() {
+        return true;
+    }
+    spare(ep9_bytecode::cpus(), WORKERS.load(Ordering::Relaxed))
+}
+
+/// So many threads may compile for one of them to have a helper: 1, or a quarter of the processors, which
+/// can be cores with 2 threads each. (Measured on 4 processors with isolates that evaluate long texts all
+/// the time, each one with a helper, and an idle one. 1 isolate took 0.93 to 0.96 of the time. 2 took 1.03
+/// to 1.04 on x64 and 0.94 on arm64, 4 took 1.05 to 1.08.)
+fn spare(cpus: usize, workers: usize) -> bool {
+    cpus > 1 && workers <= (cpus / 4).max(1)
+}
+
+/// Gives `job` to the worker of this thread, if there is one that waits, and does not wait for it. The
+/// caller calls [`take_back`] before it returns: the next job needs the slot. On a worker thread, or
+/// with a kept parse state: false.
+pub(crate) fn offer(job: Job) -> bool {
+    if ON_WORKER.with(Cell::get) {
+        return false;
+    }
+    WORKER.with(|cell| {
+        let slot = cell.borrow();
+        slot.as_ref().is_some_and(|worker| {
+            worker.mailbox.keep_state.load(Ordering::Acquire) & KEEP_ACTIVE == 0
+                && worker.send(job).is_ok()
+        })
+    })
+}
+
+/// Drops the job of [`offer`] if the worker has not started it.
+pub(crate) fn take_back() {
+    // No thread local any more: the thread ends, and nothing offers a job then.
+    let job = WORKER.try_with(|cell| {
+        let slot = cell.borrow();
+        slot.as_ref().and_then(|w| w.mailbox.lock().job.take())
+    });
+    drop(job);
 }
 
 fn resume<R>(payload: Box<dyn Any + Send>) -> R {
@@ -409,6 +478,7 @@ impl Worker {
             stack_bytes,
             mailbox,
             thread: handle.thread().clone(),
+            _counted: Counted::new(),
         })
     }
 
@@ -469,7 +539,8 @@ impl Drop for Worker {
         if n != 0 {
             let _ = RETIRED_DROPPED.try_with(|c| c.set(c.get() + n));
         }
-        // The fields drop next: two `Arc` decrements that the thread's references keep above 0.
+        // The fields drop next: two `Arc` decrements that the thread's references keep above 0, and
+        // that of [`WORKERS`].
     }
 }
 
@@ -556,6 +627,27 @@ mod tests {
         );
         // The caller thread has no limit of its own.
         assert_eq!(crate::l1::thread_limit(), 0);
+    }
+
+    #[test]
+    fn a_helper_needs_a_spare_processor() {
+        let most = |cpus| (0..99).take_while(|&workers| spare(cpus, workers)).last();
+        assert_eq!(
+            [0, 1, 2, 4, 7].map(most),
+            [None, None, Some(1), Some(1), Some(1)]
+        );
+        assert_eq!([8, 16, 64].map(most), [Some(2), Some(4), Some(16)]);
+    }
+
+    /// Other tests run beside this one, but not hundreds of them.
+    #[test]
+    fn a_worker_that_ended_counts_no_more() {
+        for _ in 0..600 {
+            thread::spawn(|| run(SMALL, || ()).unwrap()).join().unwrap();
+        }
+        run(SMALL, || ()).unwrap();
+        let now = WORKERS.load(Ordering::Relaxed);
+        assert!((1..300).contains(&now), "{now} workers");
     }
 
     /// Sends one message when dropped. Kept in a thread local, it signals the end of a thread.
@@ -757,6 +849,7 @@ mod tests {
             stack_bytes: SMALL,
             mailbox,
             thread: thread_end,
+            _counted: Counted::new(),
         };
         let refused = again.send(Box::new(|_| ()));
         assert!(refused.is_err(), "a send to a gone thread was taken");

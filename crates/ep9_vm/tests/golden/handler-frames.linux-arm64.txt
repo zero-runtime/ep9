@@ -5,30 +5,32 @@
 # in the CI disasm job (rule 81: no new entry save on a hot x86 handler; docs/plan/10-quality.md,
 # 2026-11-16 note). A new row, a lost row or a changed count fails. A change that is meant
 # updates this file in the same PR: run that command with `--bless`, or copy the CI `frame` rows.
+# Alignment column (H15 function alignment; M10-PRE-ALIGN-FORM, ARM-ALIGN): one
+# `align64 <expansion> <aligned>/<total>` line. Of the <total> hot handlers, <aligned> start on a
+# 64-byte line: the alignment of the handler's section is 64 or more and its offset in that section
+# is a multiple of 64. A handler that does not fails the check (the [target] rustflags of the root
+# .cargo/config.toml are lost: RUSTFLAGS in the environment replaces them), and so does a line that
+# differs from this file.
 target aarch64-unknown-linux-gnu
+align64 ics 166/166
+align64 sib 166/166
 ics BadOpcode 2
-ics CallAnyReceiver 1
-ics CallProperty 1
-ics CallProperty2 1
 ics CloneObject 12
-ics Construct 12
+ics Construct 8
 ics CreateArrayLiteral 12
-ics CreateBlockContext 8
+ics CreateBlockContext 10
 ics CreateClosure 11
-ics CreateEmptyArrayLiteral 10
-ics CreateFunctionContext 8
-ics CreateObjectLiteral 11
+ics CreateEmptyArrayLiteral 11
+ics CreateFunctionContext 10
+ics CreateObjectLiteral 12
 ics TestInstanceOf 2
 sib BadOpcode 2
-sib CallAnyReceiver 1
-sib CallProperty 1
-sib CallProperty2 1
 sib CloneObject 12
-sib Construct 12
+sib Construct 8
 sib CreateArrayLiteral 12
-sib CreateBlockContext 8
+sib CreateBlockContext 10
 sib CreateClosure 11
-sib CreateEmptyArrayLiteral 10
-sib CreateFunctionContext 8
-sib CreateObjectLiteral 11
+sib CreateEmptyArrayLiteral 11
+sib CreateFunctionContext 10
+sib CreateObjectLiteral 12
 sib TestInstanceOf 2

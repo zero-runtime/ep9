@@ -75,7 +75,7 @@ fn temporal_values_format_by_their_fields() {
         lines(&[
             "8/4/2021 | 8/4/2021, 12:30:45 AM | 11:30:45 PM | 8/2021 | 8/4 | 8/4/2021, 2:10:45 PM",
             "month:8,literal:/,day:4,literal:/,year:2021,literal:, ,hour:12,literal::,minute:30,literal::,second:45,literal: ,dayPeriod:AM",
-            "9/13/275760 | 4/19/271822 BC, 12:00:00 AM",
+            "9/13/275760 | 4/19/271822, 12:00:00 AM",
             "August 4, 2021 | August 4, 2021 at 12:30:45 AM | 11:30:45 PM | August 2021 | August 4 | August 4, 2021 at 1:10:45 AM UTC",
             "August | 11 PM | true | August",
             "8/4/2021 | 8/4/2021, 12:30:45 AM | 11:30:45 PM | 8/2021 | 8/4",

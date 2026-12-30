@@ -27,6 +27,7 @@
 //! (stop the script) and [`InterruptHandle`] (run a callback on the isolate thread at the
 //! next interrupt poll).
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, PoisonError};
 
@@ -248,7 +249,16 @@ pub struct Isolate {
     // Drop order: `cx` points into `rt`, so it goes first.
     pub(crate) cx: Box<Cx>,
     pub(crate) rt: Box<Runtime>,
+    /// [`Isolate::pool_trim_due`]: the bytes that the heap had given out at the last [`Isolate::trim_idle`].
+    trimmed_at: u64,
+    /// The last answer of [`Isolate::idle_trim_due`] was true, and only for the pool.
+    pool_only: Cell<bool>,
+    /// The cells came from a snapshot.
+    from_snapshot: bool,
 }
+
+/// Less than this of free blocks is not worth a wake-up ([`Isolate::idle_trim_due`]).
+const IDLE_POOL: usize = 1 << 20;
 
 /// Native stack kept free below the lowest JS entry or host call (debug frames are big).
 fn native_margin(stack_size: usize) -> usize {
@@ -257,9 +267,9 @@ fn native_margin(stack_size: usize) -> usize {
 
 impl Isolate {
     /// Creates an isolate on the current thread: the heap, the VM stack, and a realm with the
-    /// VM's builtins and those of `config.builtins` (checked first, once per table). It runs
-    /// the default options of the build ([`ExecOptions::default`]); [`Isolate::new_with`]
-    /// takes others.
+    /// VM's builtins and those of `config.builtins` (checked first, once per table; a release
+    /// build does not check the engine's own again, which a test checks). It runs the default
+    /// options of the build ([`ExecOptions::default`]); [`Isolate::new_with`] takes others.
     pub fn new(config: IsolateConfig) -> Result<Isolate, IsolateError> {
         Isolate::new_with(config, ExecOptions::default())
     }
@@ -275,6 +285,30 @@ impl Isolate {
     /// assert!(Isolate::new_with(IsolateConfig::default(), exec).is_ok());
     /// ```
     pub fn new_with(config: IsolateConfig, exec: ExecOptions) -> Result<Isolate, IsolateError> {
+        Isolate::from_snapshot(config, exec, None)
+    }
+
+    /// [`Isolate::new_with`] from the startup snapshot `snapshot`, if it fits `config`. If not, and with
+    /// `None`, the isolate makes its realm itself. No JS code can see the difference.
+    pub fn from_snapshot(
+        config: IsolateConfig,
+        exec: ExecOptions,
+        snapshot: Option<crate::Snapshot>,
+    ) -> Result<Isolate, IsolateError> {
+        let snapshot = snapshot.or_else(|| crate::snapshot::own(config.builtins));
+        Isolate::new_from(config, exec, snapshot)
+    }
+
+    /// True if this isolate started from a snapshot ([`Isolate::from_snapshot`]).
+    pub fn started_from_snapshot(&self) -> bool {
+        self.from_snapshot
+    }
+
+    pub(crate) fn new_from(
+        config: IsolateConfig,
+        exec: ExecOptions,
+        snapshot: Option<crate::Snapshot>,
+    ) -> Result<Isolate, IsolateError> {
         if !exec.preset().available() {
             // Name the preset (MC-w18-3): only the jit preset is known and can be missing.
             return Err(IsolateError::Config(
@@ -291,8 +325,19 @@ impl Isolate {
             ));
         }
         builtins::check(config.builtins).map_err(IsolateError::BuiltinTable)?;
+        let rt = Isolate::runtime_of(&config, exec)?;
+        Isolate::start(rt, config, exec, snapshot)
+    }
+
+    /// The first step of a start: the runtime before its first realm. Both forms of the second step
+    /// ([`Isolate::start`]) begin with it.
+    pub(crate) fn runtime_of(
+        config: &IsolateConfig,
+        exec: ExecOptions,
+    ) -> Result<Box<Runtime>, IsolateError> {
         crate::set_arm_init::set_arm_init();
-        let heap = Heap::new(shape::heap_config(config.heap)).map_err(IsolateError::Heap)?;
+        let heap =
+            Heap::new(shape::heap_config(config.heap.clone())).map_err(IsolateError::Heap)?;
         let bounds = ep9_platform::current_thread_stack_bounds()
             .map_err(|e| IsolateError::Heap(HeapError::Stack(e)))?;
         let native_limit = bounds.low + native_margin(bounds.size());
@@ -305,11 +350,24 @@ impl Isolate {
         );
         builtins::prepare(&rt, config.builtins);
         crate::exec::install(&rt, exec, config.feedback_threshold).map_err(IsolateError::Config)?;
-        realm::init(&rt);
+        Ok(rt)
+    }
+
+    /// The second step: the first realm, from `snapshot` if it fits, else from the bootstrap.
+    pub(crate) fn start(
+        rt: Box<Runtime>,
+        config: IsolateConfig,
+        exec: ExecOptions,
+        snapshot: Option<crate::Snapshot>,
+    ) -> Result<Isolate, IsolateError> {
+        let from_snapshot = snapshot.is_some_and(|s| crate::snapshot::load(&rt, &s).is_ok());
+        if !from_snapshot {
+            realm::init(&rt);
+        }
         let mut cx = Box::new(Cx {
             table: *config.dispatch.table(crate::exec::feedback_mode(&rt)),
             rt: &*rt,
-            stack_limit: rt.stack().end(),
+            stack_limit: rt.stack().limit(),
             budget: BUDGET,
             global_this: rt.global(),
             out_fp: core::ptr::null_mut(),
@@ -326,11 +384,20 @@ impl Isolate {
             realm: rt.root(Root::Realm),
             unit_data: 0,
         });
-        realm::install(&mut cx).map_err(IsolateError::BuiltinTable)?;
+        crate::t1_call::way_in(&mut cx);
+        if !from_snapshot {
+            realm::install(&mut cx).map_err(IsolateError::BuiltinTable)?;
+        }
         rt.jobs.set_tracker(config.promise_rejection_tracker);
         // From here on a budget GC waits for an interrupt poll (`interp::stack_clear`).
         rt.heap.set_gc_at_polls(true);
-        Ok(Isolate { cx, rt })
+        Ok(Isolate {
+            cx,
+            rt,
+            trimmed_at: 0,
+            pool_only: Cell::new(false),
+            from_snapshot,
+        })
     }
 
     /// Makes a new realm (H22-Q3) with the isolate's builtin tables, and runs `f` in it: its
@@ -601,6 +668,26 @@ impl Isolate {
         self.rt.jobs.rejected_head() != UNDEFINED
     }
 
+    /// The end of a request: a server calls this while no JS runs, after the answer went to the kernel
+    /// (once for the answers of 1 write), or when it came too late for its client.
+    ///
+    /// The sampled tier (`--tier=baseline`) then makes code only for functions that run often in 1
+    /// request (`tier::TierCx::runs_on`). It changes no result. A host that serves no requests does not
+    /// call it, and nothing changes for it.
+    ///
+    /// ```
+    /// use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// for _ in 0..3 {
+    ///     iso.with_cx_checkpoint(|cx| Ok(cx.global_binding("handler")?.is_none())).unwrap();
+    ///     // The host writes the answer.
+    ///     iso.request_ended();
+    /// }
+    /// ```
+    pub fn request_ended(&mut self) {
+        self.rt.look.request_ended();
+    }
+
     /// A handle that stops the running script from another thread.
     pub fn terminate_handle(&self) -> TerminateHandle {
         TerminateHandle(Arc::clone(&self.rt.terminate))
@@ -617,6 +704,70 @@ impl Isolate {
     /// Runs a full garbage collection.
     pub fn collect_garbage(&mut self) {
         self.rt.heap.collect();
+    }
+
+    /// The end of a turn of the host's event loop: the host calls it between two calls of
+    /// [`Isolate::with_cx`], when the answer of the turn is out. If the next turn would run a garbage
+    /// collection in its middle, it runs now, where only what waits for a later turn is alive
+    /// (`ep9_heap` `Heap::end_turn`). Most calls cost a few loads.
+    #[inline]
+    pub fn end_turn(&mut self) {
+        if self.rt.heap.end_turn() {
+            self.rt.heap.collect_between_turns();
+        }
+    }
+
+    /// The host has nothing to do. True if [`Isolate::trim_idle`] would be short now and give memory
+    /// back to the system: memory of the heap (`ep9_heap` `Heap::idle_trim_due`), or free blocks of the pool
+    /// of the process (`ep9_mem`).
+    pub fn idle_trim_due(&self) -> bool {
+        let heap = self.rt.heap.idle_trim_due();
+        let pool_only = !heap && self.pool_trim_due();
+        self.pool_only.set(pool_only);
+        heap || pool_only
+    }
+
+    /// The pool belongs to all isolates of the process. While this one waits, another one may free blocks all
+    /// the time. So this is true at most once for each time that this isolate worked, and working takes memory
+    /// from its heap.
+    fn pool_trim_due(&self) -> bool {
+        ep9_mem::trim_bytes() >= IDLE_POOL && self.rt.heap.allocated_bytes() != self.trimmed_at
+    }
+
+    /// Gives free memory back to the system at once: the free blocks of the pool of the process (`ep9_mem`),
+    /// and memory of the heap by a full garbage collection, or only that of large dead cells when a collection
+    /// would be long (`ep9_heap` `Heap::trim_idle`). If the last answer of [`Isolate::idle_trim_due`] was true for
+    /// the pool only, the next call leaves the heap as it is, unless the heap is due by then. This holds however
+    /// old the answer is: a host that wants a collection calls [`Isolate::collect_garbage`].
+    pub fn trim_idle(&mut self) {
+        // The answer, and not the pool of now: since then another thread can have taken its free blocks.
+        if !self.pool_only.take() || self.rt.heap.idle_trim_due() {
+            self.rt.heap.trim_idle();
+        }
+        ep9_mem::trim(0);
+        self.trimmed_at = self.rt.heap.allocated_bytes();
+    }
+
+    /// The bytes that the code of this isolate takes outside of its heap: the tables and the texts of its
+    /// units, which live as long as the isolate. The heap limit does not count them (H23), and no garbage
+    /// collection frees them. The memory of a compile and the free blocks are not in it: they belong to the
+    /// process (`ep9_mem::stats`).
+    ///
+    /// It reads each function of each unit: for a report, not for each turn.
+    ///
+    /// ```
+    /// use ep9_vm::{Isolate, IsolateConfig};
+    /// let iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// assert!(iso.off_heap_bytes() < 1 << 20);
+    /// ```
+    pub fn off_heap_bytes(&self) -> usize {
+        let units = self.rt.units.borrow();
+        let tables: usize = units.iter().map(|unit| unit.table_bytes()).sum();
+        // Units can share a text: a lazy unit and the parts of it that were compiled later.
+        let texts = units.iter().filter_map(|unit| unit.unit.source.as_deref());
+        let texts: std::collections::HashMap<_, _> =
+            texts.map(|text| (text.as_ptr(), text.len())).collect();
+        tables + texts.values().sum::<usize>()
     }
 
     /// Runs the heap verifier.
@@ -684,7 +835,7 @@ impl Isolate {
             terminated: true,
         };
         let constructor = constructor_name(&mut self.cx, exc);
-        let (err_site, stack) = error::describe_exception(rt, exc);
+        let (err_site, stack) = error::describe_exception(&mut self.cx, exc);
         let site = if is_error(exc) { err_site } else { site };
         let message = if is_error(exc) {
             error::error_header(&mut self.cx, exc)
@@ -800,13 +951,16 @@ impl Isolate {
 /// `this` is the global object for a script and undefined for module code. The body of
 /// [`abi::Cx::run_script`] and of the test helper `run_raw`. Works from Rust with no frame and from
 /// a host call (a nested run on top of the caller's frames).
-fn run_unit(cx: &mut Cx, unit: VerifiedUnit, file: &str) -> Res<u64> {
+fn run_unit(cx: &mut Cx, unit: VerifiedUnit, file: &str, head: u32) -> Res<u64> {
     let rt = cx.rt();
     let module = unit.header.code_kind == ep9_bytecode::CodeKind::Module;
     let index = u32::try_from(rt.units.borrow().len()).expect("fewer than 2^32 units");
     let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
+    lu.head.set(head);
+    crate::lazy_eval::begin_file(&lu);
     let entry: *const FunctionInfo = &lu.infos[0];
     rt.units.borrow_mut().push(lu);
+    crate::debug::unit_loaded(rt);
     let f = object::new_function(rt, entry, UNDEFINED);
     let this = if module { UNDEFINED } else { rt.global() };
     call::call_function(cx, f, this, &[])
@@ -941,7 +1095,20 @@ impl<'s> abi::Cx<'s> {
     /// }
     /// ```
     pub fn run_script(&mut self, unit: VerifiedUnit, file: &str) -> JsResult<Local<'s>> {
-        let b = run_unit(self.inner(), unit, file)?;
+        self.run_script_in_wrapper(unit, file, 0)
+    }
+
+    /// [`run_script`](Self::run_script) of a text that the host made from the text of `file` (HH-5): the
+    /// first `head` characters of line 1 (ASCII) are not in the file, so a stack text and the position
+    /// of an error count the columns of line 1 behind them. The text of a CommonJS module is such a
+    /// text: a function head, the text of the file on the same line, and the end of the function.
+    pub fn run_script_in_wrapper(
+        &mut self,
+        unit: VerifiedUnit,
+        file: &str,
+        head: u32,
+    ) -> JsResult<Local<'s>> {
+        let b = run_unit(self.inner(), unit, file, head)?;
         // The hole never leaves the VM.
         Ok(Local::from_bits(if b == HOLE { UNDEFINED } else { b }))
     }
@@ -1243,5 +1410,16 @@ pub(crate) fn margin_for(stack_size: usize, debug: bool) -> usize {
         margin.max(512 << 10)
     } else {
         margin
+    }
+}
+
+impl TerminateHandle {
+    /// [`Self::terminate`], and a loop of long host calls ends after the call that runs: a host call
+    /// that ends with this request there uses up the interrupt budget ([`InterruptHandle`]), so the next
+    /// back edge or function entry polls. With `terminate` such a loop goes on until its budget is out,
+    /// because a host call takes no unit.
+    pub fn terminate_promptly(&self) {
+        self.0
+            .fetch_or(crate::interp::interrupt::STOP, Ordering::Release);
     }
 }

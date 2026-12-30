@@ -7,6 +7,11 @@ The crate is a member of the root workspace since the join (stage 6). Two binari
 one command line (`src/cli.rs`): `ep9 run <file>` (`crates/ep9_cli/src/runtime.rs`; its default
 port is the env var `PORT`, else 3000) and the dev binary `ep9rt` (no default port).
 
+The command `ep9` raises the soft limit of open files of the process at its start, as node does, with
+`ep9_platform::raise_open_file_limit()`. The library does not, and neither does `ep9rt`: a host that
+embeds `ep9_rt` calls that function itself if its programs open many files or connections at once
+(macOS gives a shell 256, Linux 1,024).
+
 ## Commands
 
 Run these from the repo root. Sync the 3 forks first (a missing path fails every cargo command):
@@ -33,20 +38,22 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | Stage | Content | On the switch path list? |
 |---|---|---|
 | 1 RT-SKEL | own workspace; the loop core; timers, immediates, `queueMicrotask`; the turn and the drain; the keep table; the loader (`./`, `../`, `/`, `file:`; format by extension; built-in ids); `ep9rt`; the `rt` CI job | no |
-| 2 RT-PKG | `oxc_resolver` 11.25.0 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
+| 2 RT-PKG | `oxc_resolver` 11.25.1 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
 | 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
-| 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
-| 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] | yes |
+| 4 RT-NODE-B | `node:util`, `node:buffer` (built with M4 exit 3, below), async `fs` (built: the callback and promise forms on the sync calls), the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
+| 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); 2026-12-25: HH-4 (`Cx::require_module`), HH-5 (`Cx::run_script_in_wrapper`) and HH-9 (`Isolate::set_module_error_hook`) built; `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] [2026-12-30: also built: HH-10 (host fast forms, H20:122), HH-11 (`Isolate::attach_debugger`, PR #267), HH-13 (`Isolate::set_import_hook`) and HH-14 (`Isolate::set_module_load_hook`, PR #274), HH-16/HH-17/HH-21 (Node-API, PR #341/#362), and HH-18/HH-19/HH-20 (async host helpers, PR #328)] | yes |
 | 6 RT-JOIN | a root member; `ep9 run` (built; DL RT-JOIN) [MVP W3-3 AOT-RUN, not on the list: `src/load.rs`, the host hook for the bytecode units of ES module files (the binary gives the unit loader: `ep9 run --unit-dir`, `crates/ep9_cli/src/units.rs`; `ep9rt` has none), the compile counts, `--load-stats`] | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
-| M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |
+| M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs, src/node/event_target/) | no |
 | M4 W7 P1 ENC | TextEncoder, TextDecoder (src/web/) | no |
-| M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
-| R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
-| R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
-| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
-| MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
-| MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, lib/serve.js) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
+| M4 W7 P4a USP | URLSearchParams (src/web/url_params.rs, src/web/url_params/) | no |
+| R38 U4 URL | URL (src/web/url.rs, src/web/url/class.rs, on the ada-url port crates/ep9_url) | no |
+| R38 U4b node:url | `node:url`, its WHATWG part (src/web/url/node_url.rs) | no |
+| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, src/web/url_pattern/class.rs, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`)] [2026-12-30: also built, with no row here: TypeScript files (`src/module/typescript.rs`, PR #256), the debugger (`src/inspect/`, PR #267), and Node-API 10 (`ep9_napi`, PR #341/#362)] | no |
+| MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, in Rust), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
+| M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
+| M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `src/node/worker/class.rs`; its section below) | no |
+| MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, src/serve/ep9.rs) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
 
 ## Stage 1 rules
 
@@ -54,7 +61,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   module host `Cx::with_module_text_host` (rule 10).
 - A JS value that lives across turns is in the keep table `K` (`globalThis[Symbol.for("ep9.rt")]`);
   Rust holds `u32` ids (rule 4). User code can reach `K`, so every read of it is checked: a bad
-  value throws a `TypeError`, never a panic (rule 9).
+  value throws a `TypeError`, never a panic (rule 9). What Rust code needs and a program must not be able
+  to take away is in the private record of the realm (`src/keep.rs`, `Own`).
 - Uncaught errors follow node with no `uncaughtException` listener: a throw in a callback or a
   job ends the run with status 1 (or the code that an `exit` listener sets, below). A throw of
   the entry script still runs the jobs it queued (one drain), as the ep9 CLI does. An
@@ -62,61 +70,65 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - A module entry runs through `import()` of a small host script, so a top-level `await` can
   wait for a timer.
 - An `Atomics.waitAsync` waiter does not keep the loop alive (node's rule; RT call R3).
+- No borrow of a cell lives across a call into JS or across a wait (H40 rule 12). A build with debug
+  assertions tests the cells of `Shared::held` (`src/state.rs`) each time Rust starts bytecode or T1 code; a
+  new cell of `Shared` gets a line there. The cells in its parts (timers, files, streams, servers, workers)
+  and the thread-locals of single modules are not tested yet.
+- A library function that waits for a value of the program is a flow of steps (`src/flow.rs`, H40 HH-18 and
+  HH-19): it makes the same jobs in the same order as an `async` function, and its line stays in
+  `error.stack`. A member that node writes as `async` and that never waits takes `flow::promise_of`: a flow
+  with no wait costs more than the `async` function of JS (68 against 40 ns on Neoverse-N2), `promise_of`
+  less (37 ns).
 
 ## URLSearchParams (map M4 W7, piece P4a USP)
 
-- A global from the bootstrap, as node's: a data property (writable, not enumerable,
-  configurable; owner call OC-W6, no lazy accessor). `src/web/lib/url.js` is a port of the
-  URLSearchParams part of node's `lib/internal/url.js` and of the querystring helpers it uses
-  (MIT: `THIRD-PARTY-LICENSE`): the iterator objects, node's error codes and texts, and node's
-  steps in JS as the way out of the host functions. The parser is that of the URL Standard
-  (`src/web/url_params.rs`; decisions-log row URL-JS, USP-DECODE-STD), the serializer runs over
-  `ep9_url::form_urlencode_append`, and 8 methods are host functions
-  (`src/web/url_params/methods.rs`).
-  `src/web/url.rs` runs the file and keeps its record in `K.mods["ep9:url"]`.
-- The file reads the built-ins it calls when it runs (owner policy RT-PRIMORDIALS;
-  `tests/e2e/web/usp_primordials.js`). Where node calls a method on its own values
-  (`indexOf`, `slice`, `replaceAll`, `push`, `callback.call`), a patch of that method changes
-  node's results and not ep9's. The 2 tables of the file serve only a list with a hole or a lone
-  surrogate; they are made at their first use, so user
-  code may run before (node makes them when its files load). The steps that make them use no
-  array iterator, no `Array[Symbol.species]` and no write that an index setter on a prototype
-  can see (`tests/e2e/web/usp_primordials_tables.js`).
-- Where node pushes to an array, the file does the steps of push (ToLength of the length, the
+- The 3 classes URL, URLSearchParams and URLPattern and the WHATWG part of `node:url` are tables of
+  host functions (`ep9_vm::HostTable`; a port of node's files, MIT: `THIRD-PARTY-LICENSE`). No JS file
+  runs for them, and each global is a data property from the bootstrap, as node's (writable, not
+  enumerable, configurable; owner call OC-W6, no lazy accessor). The classes share one record
+  (`src/web/class_data.rs`): the private names of their fields, a model object of each class, and the
+  first built-ins that node's files keep. What a program sees that is not as in node:
+
+  | What | node v24.22.1 | ep9 |
+  |---|---|---|
+  | `Function.prototype.toString` of a class, a method or a function | its JS source | `class URL { [native code] }`, `function get() { [native code] }` |
+  | a setter named `href`, `port`, `search_start`, .. on `Object.prototype` | runs in `new URL` (the fields of its URLContext) | does not run: the state is in private fields |
+  | the numbers of a URL after an update that failed (`href` is `false` then, in both) | those of the last parse of the process | its own |
+  | a stack trace | names `node:internal/url` with a line, and the helpers of the file | the called function alone, with no line |
+  | a method that node calls on its own values (`slice`, `replaceAll`, `indexOf`), patched | changes the results | does not |
+  | an accessor for an index on `Array.prototype` while `util.inspect` shows a URLSearchParams | its values are in the text (node collects the pairs in an array) | the text has the pairs |
+
+- Errors have node's form (`src/web/class_errors.rs`): the own properties and their order, the code in the
+  head of the stack, `input` and `base` (`tests/e2e/web/url_class.js`).
+- URLSearchParams: `src/web/url_params.rs` has the parser (that of the URL Standard; decisions-log row
+  URL-JS, USP-DECODE-STD), the serializer (`ep9_url::form_urlencode_append`) and the lists of a plain
+  object and of an array of arrays. `url_params/class.rs` has the methods, for strings and other
+  arguments with no code of the program and a list with no hole. Each other input takes node's steps one
+  by one (`url_params/steps.rs`): the order of the reads and of the errors is node's.
+- Where node pushes to an array, the steps of push run (ToLength of the length, the
   2**53-1 check, the index writes, then the length), so an index setter on `Array.prototype`
   sees the same writes as in node, and a copy's list from a user species constructor gets its
   length converted as in node. `getAll` pushes as node v24.22.1 does (node v26 writes by index
-  there; the e2e reference is v24.22.1). The error builders pass
-  their arguments with no array iterator, as node's do (`tests/e2e/web/usp_late_patches.js`).
-- The hooks of node's static blocks (the list and the URL context of an instance) stay inside
-  `lib/url.js`, not in the record: user code can reach `K` (debt KEEP-SYM;
-  `tests/e2e/web/usp_record.js`). `url.searchParams` and the custom inspect methods came with
-  `URL` (below).
+  there; the e2e reference is v24.22.1; `tests/e2e/web/usp_late_patches.js`). A patch of a built-in does
+  not change the steps (owner policy RT-PRIMORDIALS; `tests/e2e/web/usp_primordials.js`).
 - Gap (M, RT-PRIMORDIALS): node's `ERR_INVALID_ARG_TYPE` runs the array iterator over its
   expected types (a `for...of`), so after a patch of `%ArrayIteratorPrototype%.next` or
   `Array.prototype[Symbol.iterator]`, `forEach(1)` throws the patch's Error in node v24.22.1;
-  ep9 keeps `ERR_INVALID_ARG_TYPE` (an index loop, no user code).
-- Startup (piece P4a): the bootstrap compiles the file (about 46 KB then): `ep9rt -e 0` 2.5 ms
-  -> 4.5 ms, the median of 300 runs (M, release, Mac). Its 2 tables and the error classes are
-  made at their first use.
+  ep9 keeps `ERR_INVALID_ARG_TYPE` (no user code).
 
 ## URL (research 38 phase U4)
 
-- A global from the bootstrap, a data property as node's (owner call OC-W6). `lib/url.js` adds
-  the URL class of node v24.22.1's `lib/internal/url.js`: the state is in JS (the href and 9
-  numbers in a `URLContext`), the getters slice the href, the constructor, `URL.parse`
-  and the setters call 2 host functions, and `URL.canParse` is one itself (`n.canParseMethod`), of `src/web/url.rs` over `crates/ep9_url`
-  (the port of ada-url v4.1.1; node v24.22.1 has ada 4.0.0):
+- The class of node v24.22.1's `lib/internal/url.js` (`src/web/url/class.rs`) over `crates/ep9_url`
+  (the port of ada-url v4.1.1; node v24.22.1 has ada 4.0.0). A URL has 12 private fields
+  (`src/web/url/record.rs`): the href, the URLSearchParams, a flag, 8 offsets and the scheme type. A getter
+  gives a part of the href.
 
   ```text
-  new URL(input, base) ─► n.parse(input, base, out) ─► href | undefined (lib/url.js throws)
-  URL.canParse(input, base): the host function itself ─► bool
-  url.x = v ─► n.update(href, action, v, out) ─► href | false (the URL stays)
-  out: the array of 9 numbers that lib/url.js keeps (node's urlComponents, a Uint32Array)
+  new URL(input, base) ─► parse ─► the 12 values ─► a copy of the model object with them | the throw
+  url.x = v ─► update(href, action, v) ─► the new values | the URL stays
   ```
 
-  A host function throws nothing for a URL that does not parse; it writes the 9 numbers to
-  `out` and gives back the input string itself when the href equals it (node's flow). A
+  The input string itself is the href when their texts are equal (node's flow). A
   Latin-1 or ASCII string goes to ep9_url with no copy; a UTF-16 string becomes UTF-8 in a
   scratch buffer (a lone surrogate is U+FFFD, as node's `Utf8Value`).
 - Errors as node v24.22.1: the constructor's error is node's binding error, a plain TypeError
@@ -130,51 +142,48 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   list reaches the URL at its next read (node's lazy step); a write of `href` or `search` gives
   the list the new search (`tests/e2e/web/url_search_params.js`).
 - `structuredClone` refuses a URL and a URLSearchParams, also inside another value, with node's
-  `DataCloneError` "Cannot clone object of unsupported type." (code 25). The record's
-  `isURL(v)` (node's `isURLInstance`) and `isURLSearchParams(v)` are the brand checks
-  (`src/clone/write.rs`; `tests/e2e/web/url_clone.js`).
+  `DataCloneError` "Cannot clone object of unsupported type." (code 25). The private names of the classes
+  are the brand checks (`web::is_uncloneable`, `src/clone/write.rs`; `tests/e2e/web/url_clone.js`).
 - `util.inspect` and `console.log` give node's text for a URL, a URLSearchParams and its
   iterators (node's `[util.inspect.custom]` methods). As in node, the methods call their own
-  `util.inspect` (`n.inspect`), so a direct call with 2 arguments gives the text and a third
+  `util.inspect`, so a direct call with 2 arguments gives the text and a third
   argument is not called (`tests/e2e/web/url_inspect.js`).
 - The e2e copies of node's `test-whatwg-url-*` files that need no `node:url` (28 files in
   `tests/e2e/web/`: 26 of the node-test pin and the 2 node v26 files of piece P4a), each with
   its "Rows out" comment, and ep9's own `url_*.js` programs. The 3 files of the pin that load
   `node:url` came with phase U4b (below). The WPT data rows
   (`urltestdata.json`, `setters_tests.json`) run in `crates/ep9_url`'s tests: the rt job has no
-  node-test checkout. The 269 failure rows of `urltestdata.json` also run through the JS
+  node-test checkout. The 269 failure rows of `urltestdata.json` also run through the
   constructor, as in node's `-custom-parsing` (a copy of the rows:
   `tests/e2e/web/usp/urltestdata-failures.js`).
 - Gap: `URL.createObjectURL` and `URL.revokeObjectURL` (they need Blob).
-- Gap (engine texts): for a set of a property with only a getter, V8 names a URL receiver
-  `[object URL]` and ep9_vm `#<Object>`; for a private member read on `undefined` or `null`,
-  V8 names the class and ep9_vm writes `#<brand>`. The e2e copy of
-  `test-whatwg-url-custom-properties.js` matches the rest of the text.
-- Startup (U4): the bootstrap compiles `lib/url.js` (about 71 KB, was 46.6 KB): `ep9rt -e 0`
-  5.60 ms -> 6.39 ms, the median of 300 runs (hyperfine -N; 60.1 M -> 70.2 M instructions; M,
-  release, Mac, both binaries in one run), and the boot under `--gc-stress` 4.18 s -> 5.14 s
-  (5 runs; M, debug, Mac). The URL-STARTUP gate of research 38 section 8.4 reads the gc-stress
-  leg on the VM.
+- Gap (engine text): for a set of a property with only a getter, V8 names a URL receiver
+  `[object URL]` and ep9_vm `#<Object>`. The e2e copy of `test-whatwg-url-custom-properties.js`
+  matches the rest of the text.
+- Calls with no host frame (T0): `href`, `searchParams`, the parts that a URL does not have, `toString`,
+  `toJSON`, and `size`, an unchanged `toString` and a step of a loop over a list have a short form
+  (`ep9_vm::HostForm`, `tests/e2e/web/url_short_calls.js`). T1 code takes the form of a getter, and the host call for a method.
+- Startup: the bootstrap of a runtime with all web classes takes 0.28 ms (2026-12-27, a GitHub machine
+  each: linux-x64 EPYC 9V74 and linux-arm64 Neoverse-N2), 0.34 to 0.36 ms less than with the classes in
+  JS files; a run of an empty file takes 0.88 of the time before.
 
 ## node:url (research 38 phase U4b)
 
 - `require('url')`, `require('node:url')` and `import 'node:url'` give one object, made at the
-  first use from the record of `lib/url.js` (`src/node/mod.rs`): `URL`, `URLSearchParams`,
+  first use (`make_node_url` of `src/web/url.rs`): `URL`, `URLSearchParams`,
   `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath` and `urlToHttpOptions`,
   data properties in node's order. `URL` and `URLSearchParams` are the classes of the globals
-  even after user code wrote the globals. `lib/url.js` ports the 5 functions from node v24.22.1
-  (`lib/url.js`, `lib/internal/url.js`) with node's error codes, and the 2 path forms of the
-  constructor; 4 more host functions of `src/web/url.rs` port node's binding
-  (`src/node_url.cc`):
+  even after user code wrote the globals. `src/web/url/node_url.rs` ports the 5 functions from node
+  v24.22.1 (`lib/url.js`, `lib/internal/url.js`) with node's error codes, and `src/web/url.rs` node's
+  binding (`src/node_url.cc`):
 
   ```text
-  domainToASCII(d)   ─► n.domainToASCII(`${d}`)   ─► "ws://x" + the hostname setter ─► hostname | ""
-  domainToUnicode(d) ─► n.domainToUnicode(`${d}`) ─► the same, then idna::to_unicode
-  pathToFileURL(p)   ─► path.posix/win32.resolve, a UNC host ─► new URL(p, {windows}) ─►
-                        n.pathToFileURL(p, windows, host, out) ─► href | undefined | false
+  domainToASCII(d)   ─► domain_to(`${d}`): "ws://x" + the hostname setter ─► hostname | ""
+  domainToUnicode(d) ─► the same, then idna::to_unicode
+  pathToFileURL(p)   ─► path_resolve (posix or win32), a UNC host ─► path_to_file_url
                         ("file://" + p with node's table of 15 escaped ASCII bytes, parsed,
-                        then the host set; undefined: the path does not parse, false: the host)
-  getURLOrigin(s)    ─► n.getOrigin(s) ─► origin | undefined (lib/url.js throws ERR_INVALID_URL)
+                        then the host set) ─► a URL | BadPath | BadHost
+  getURLOrigin(s)    ─► origin_of(s) ─► the origin | the throw of ERR_INVALID_URL
   ```
 
   `getURLOrigin` is a record entry, not an export (node's one caller is `http2`).
@@ -182,8 +191,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   or no share), `ERR_INVALID_URL` (a UNC host that does not parse: `input` and `base`),
   `ERR_INVALID_URL_SCHEME`, `ERR_INVALID_FILE_URL_HOST` (with the platform name),
   `ERR_INVALID_FILE_URL_PATH` (with `input`), `ERR_MISSING_ARGS`.
-- `n.platform` is `process.platform`: the default of `{ windows }`. The path step calls
-  `path.posix.resolve` and `path.win32.resolve` of `src/node/path.rs` itself (node reads them
+- The default of `{ windows }` is the platform. The path step calls the resolve
+  of `src/node/path.rs` itself (node reads them
   from the path module at each call, so a patch of that module changes node's step, not ep9's).
 - e2e: the 3 `test-whatwg-url-*` files of the pin that load `node:url` (`-canparse`,
   `-invalidthis`, `-properties`) and 5 of the 15 `test-url-*` files of the pin, each with its
@@ -192,16 +201,16 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   `test-url-pathtofileurl.js` in `tests/plain/url_path_all_chars.js` (too slow under
   `--gc-stress`). The `test-url-*` files of the pin:
 
-  | File | In? | Why |
+  | File | In? | Why (the older part has its own program, `tests/e2e/rolldown/url_legacy.js`) |
   |---|---|---|
   | test-url-domain-ascii-unicode.js | in | domainToASCII, domainToUnicode (the ASCII part of 5 domains is `example`) |
   | test-url-fileurltopath.js | in | fileURLToPath |
   | test-url-invalid-file-url-path-input.js | in | fileURLToPath |
   | test-url-pathtofileurl.js | in | pathToFileURL (one row in `tests/plain/`) |
   | test-url-urltooptions.js | in | urlToHttpOptions (the host is `foo.bar.invalid`) |
-  | test-url-format.js | out | `url.format` (legacy: route NODE-URL) |
+  | test-url-format.js | out | `url.format` |
   | test-url-format-invalid-input.js | out | `url.format` |
-  | test-url-format-whatwg.js | out | `url.format` of a URL with its 4 flags (NODE-URL) |
+  | test-url-format-whatwg.js | out | `url.format` of a URL with its 4 flags |
   | test-url-is-url-internal.js | out | node's internal `isURL` on `url.parse` objects |
   | test-url-parse-deprecation.js | out | `url.parse` |
   | test-url-parse-format.js | out | `url.parse`, `url.format` |
@@ -216,32 +225,28 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   909,740 domains (`domainToASCII`, `domainToUnicode`). Differ: 2,035, 1,800 and 2,560, each
   explained by the rule R-UCD replay; 0 unexplained; ep9rt gave the port's answer on every
   case (`tools/url-ref/README.md`).
-- Gap: the legacy part of `node:url` (`url.parse`, `url.format`, `url.resolve`,
-  `url.resolveObject`, `url.Url`: route NODE-URL), `url.fileURLToPathBuffer` (ep9rt has no
-  Buffer). `url.URLPattern` came with phase U6c (below).
-- Startup (U4b): the bootstrap compiles `lib/url.js` (about 85 KB, was 70 KB): `ep9rt -e 0`
-  6.27 ms -> 6.79 ms, the median of 300 runs (hyperfine -N; 69.9 M -> 74.7 M instructions,
-  peak RSS 11.6 MiB -> 12.4 MiB; M, release, Mac, both binaries in one run), and the boot under
-  `--gc-stress` 5.15 s -> 5.51 s (the median of 5 runs; M, debug, Mac).
+- The older part (`url.parse`, `url.format`, `url.resolve`, `url.resolveObject`, `url.Url`) and
+  `url.fileURLToPathBuffer` came with Rolldown's plugins (the section below: `node/url_legacy.rs`, in Rust);
+  `url.URLPattern` with phase U6c (below).
 
 ## URLPattern (research 38 phase U6c)
 
 - A global from the bootstrap, a data property as node's (owner call OC-W6), and an export of
-  `node:url` (after `URL`, node's order). `lib/url_pattern.js` has the class shape of node
+  `node:url` (after `URL`, node's order). `src/web/url_pattern/class.rs` has the class shape of node
   v24.22.1 (`src/node_url_pattern.cc`): the 8 component getters and `hasRegExpGroups`
-  (enumerable accessors, not configurable), `exec` and `test`, `@@toStringTag`, `length` 0. The
-  host functions of `src/web/url_pattern.rs` port node's argument forms and its 4 error codes
+  (enumerable accessors, not configurable), `exec` and `test`, `@@toStringTag`, `length` 0.
+  `src/web/url_pattern.rs` ports node's argument forms and its 4 error codes
   (`ERR_CONSTRUCT_CALL_REQUIRED`, `ERR_INVALID_ARG_TYPE`, `ERR_INVALID_URL_PATTERN`,
   `ERR_OPERATION_FAILED`: TypeErrors with an own `code`), over the URLPattern port of
   `crates/ep9_url` (ada-url v4.1.1):
 
   ```text
-  new URLPattern(a, b, c) ─► n.make([a, b, c]) ─► UrlPattern::new(Engine) ─► state
+  new URLPattern(a, b, c) ─► make(a, b, c) ─► UrlPattern::new(Engine) ─► state
      state: the id, or [id, RegExp, ..] when a component needs a RegExp object
      Engine (the regex provider): Cx::regexp_create(null, source, "vs" | "vis") ─► list[i]
-  p.test(a, b) ─► n.test(state, a, b)
-  p.exec(a, b) ─► n.exec(state, a, b) ─► 17 values ─► result(values)
-  getters ─► n.get(state, 0..8)    a collected instance ─► FinalizationRegistry ─► n.free(id)
+  p.test(a, b) ─► test(state, a, b)
+  p.exec(a, b) ─► exec(state, a, b) ─► null | the result object
+  getters ─► get(state, 0..8)    a collected instance ─► FinalizationRegistry ─► free(id)
   ```
 
 - State (research 38 section 7, decision 4): HH-8, the host data slot, is not built, so a
@@ -250,13 +255,13 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   objects (most patterns have none: `pattern/steps.rs` of ep9_url). A
   FinalizationRegistry frees the slab entry after a GC collected the instance (RK-13: memory of
   a pattern stays until that callback runs; route URLPATTERN-HOSTDATA moves the state to HH-8).
-  A private field on the global object keeps the registry (user code can drop every holder of
-  the class, and a dead registry runs no callback), and a constructor that throws after the slab
-  add (a RangeError at the stack edge) frees its entry at once. The RegExp objects have a null
+  The registry is made with the first instance. An object of the realm that no program gets keeps it
+  (user code can drop every holder of the class, and a dead registry runs no callback), and a
+  constructor that throws after the slab add frees its entry at once. The RegExp objects have a null
   prototype and never reach user code (decision 3).
 - The result of `exec` is node's: a null prototype, the keys in node's order, `{ groups, input }`
   per component (`groups` has a new `{}` as its prototype), `inputs` as given. structuredClone
-  refuses an instance (`isURLPattern` of the record; node: a BaseObject with no clone step).
+  refuses an instance (node: a BaseObject with no clone step).
 - Tests: node's 3 `test-urlpattern*.js` files of the pin (each with its "Rows out" comment; no
   input of a K7 class), ep9's own `url_pattern.js` and `url_pattern_args.js` (an argument that
   is not given is not read), and the 2 small WPT urlpattern files that node runs
@@ -286,51 +291,56 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   - a regexp group with more than 255 levels of groups nested in it with RX1, 254 with RX0
     (one less in `pathname`), is `ERR_INVALID_URL_PATTERN`: RX1 takes 256 nested groups, RX0
     255, and the source that ada makes adds levels (node takes far deeper);
-  - `Function.prototype.toString` of the class, its getters, `exec` and `test` gives their JS
-    source (node's are C++ functions: `[native code]`);
   - a getter called with `new` throws (in node it makes an object); the class and its getters
-    have no own `arguments` and `caller`.
-- Startup (U6c): the bootstrap compiles `lib/url_pattern.js` (about 7 KB): `ep9rt -e 0` 6.47 ms
-  -> 6.77 ms, the median of 300 runs (hyperfine -N; 74.8 M -> 77.9 M instructions; M, release,
-  Mac, both binaries in one run; the base binary is this tree with the URLPattern install taken
-  out), and the boot under `--gc-stress` 5.39 s -> 5.90 s (the median of 5 runs; M, debug, Mac).
+    have no own `arguments` and `caller`;
+  - a stack trace has a frame of the function, `at new URLPattern (<anonymous>)`; node's has none (a C++
+    function).
 
 ## fetch classes, atob, btoa, performance, global (R40 MVP W2-1, W2-2)
 
 - `Headers`, `Request` and `Response` are lazy globals in the form of the EventTarget globals:
   accessors (`get X`/`set X`, not enumerable) from the bootstrap, so the boot compiles no JS for
-  them. The first read of one of them runs `lib/fetch.js` and keeps its record in
+  them. The first read of one of them makes the 3 classes (Rust, no JS) and their record
   `K.mods["ep9:fetch"]`; that global becomes node's data property (writable, not enumerable,
-  configurable). A write first keeps the written value (the lib does not run). node has data
+  configurable). A write first keeps the written value (the classes are not made). node has data
   properties from the start (an owner call: row G1 of `docs/plan/notes/mvp-fetch-gaps.md`; the
   switch is one function, `src/web/fetch/mod.rs` `install`).
 
   ```text
-  first read ─► node::get(K, "ep9:fetch") ─► fetch::make: run lib/fetch.js with n
-  n.headerName, n.headerValue, n.isToken   src/web/fetch/headers.rs (a header name, a value,
-                                           a method; the input string itself when it is normal)
-  n.wideAt                                 src/web/fetch/headers.rs (the ByteString step: the
-                                           first char above 0xFF)
-  n.headersMethods(env), n.copyList(list)  src/web/fetch/headers.rs (append, delete, get, has, set
-                                           and forEach of Headers on its flat list)
-  n.headerRecord(v, type)                  src/web/fetch/list.rs (the list of a plain record of
-                                           strings, checked; undefined: the JS steps run)
-  n.sortedList(list)                       src/web/fetch/list.rs (the sort-and-combine view)
-  n.textSource(s), n.sourceText(src),      src/web/fetch/body.rs (a string body, the text of a
-  n.bufferSource(v, copy)                  body, the bytes of a BufferSource)
-  n.requestUrl(s, any)                     src/web/fetch/request.rs (over crates/ep9_url)
-  n.encode                                 src/web/encoding.rs (the UTF-8 bytes of a string)
-  n.isURLSearchParams                      the brand check of the record of lib/url.js
+  first read ─► node::get(K, "ep9:fetch") ─► fetch::make ─► fetch::lib: the classes, made once
+                                                           (class::make: tables of host functions)
+  src/web/fetch/class.rs      the record of the classes, the model objects, the brand check
+                webidl.rs     the conversions of undici's webidl and their errors
+                init.rs       the reads of an init object; a HeadersInit as a header list
+                headers.rs    Headers and its iterator, the checks of a name and of a value
+                list.rs       a header list: search, copy, sort and combine
+                body.rs       the body of a Request and of a Response, the stream of `.body`
+                request.rs, response.rs
   ```
 
-- `lib/fetch.js` is own code; the error texts, the init read order and the conversion steps
-  follow undici 7.30.1 as bundled in node v24.22.1 (MIT; THIRD-PARTY-LICENSE, "undici"). Each
-  class has one private field `#s` (a record of one shape); a wrong receiver is node's TypeError
-  `Illegal invocation` (code `ERR_INVALID_THIS`). The lib takes its built-ins at its start and
-  uses host functions, not `TextEncoder`, `TextDecoder` or `URL`, so a patch of those does not
-  change it.
+  ```text
+  an object        private fields of the object itself (as a class with `#fields`), all made at once
+  a member         1 test of the shape is the brand check, then a field is 1 load
+  a subclass       its object holds an object of the class in 1 private field
+  a changed object (more properties, frozen, another prototype): the private names, one by one
+  ```
+
+- The error texts, the order of the reads and of the conversions follow undici 7.30.1 as bundled in
+  node v24.22.1 (MIT; THIRD-PARTY-LICENSE, "undici"). A wrong receiver is node's TypeError
+  `Illegal invocation` (code `ERR_INVALID_THIS`). `error.stack` has the line of the function that the
+  program called, as node (`at new Headers (node:internal/deps/undici/undici)`), and no line of a
+  helper. `JSON.parse`, `JSON.stringify` and `Headers.prototype.entries` are read at each use, as
+  undici does; a patch of another built-in, or of `TextEncoder`, `TextDecoder` or `URL`, does not
+  change a step.
+- Rust code takes the classes from the private record of the realm (`src/keep.rs`, `Own`), which no
+  program reaches, and never from `K.mods`. So a program that deletes or replaces an export there
+  changes nothing for `Ep9.serve` or for a class that it has.
+- A header list is an Array that only Rust writes, and no program reaches it: `[name, value, ..]`.
+  2 objects can share one; the first change makes a copy.
 - Bodies: a string, or a copy of the bytes of a BufferSource (made at construction); a
-  URLSearchParams body is its text. `text`, `json`, `arrayBuffer` and `bytes` give a settled
+  URLSearchParams body is what its `toString()` gives, with no conversion: a string, or the bytes of
+  a Uint8Array (for any other value the body has no end, as in undici: its promise never settles, and
+  `Ep9.serve` answers 500). `text`, `json`, `arrayBuffer` and `bytes` give a settled
   promise (node reads through a stream: its promise settles some jobs later). `res.body` is a
   handle object (`[object ReadableStream]`, `locked`, `cancel`) made at its first read; `new
   Response(res.body, res)` shares its state, as hono does, so a read of one sets `bodyUsed` on
@@ -357,27 +367,163 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - A file runs in node's format (rule R4): `.mjs` an ES module, `.cjs` CommonJS, `.js` by the
   `type` of the nearest `package.json` (`"module"`: an ES module, else CommonJS), `.json` a JSON
   module. `--module` and `--script` force a form. `-e` code is a classic script with node's
-  CommonJS names (`require`, `module`, `exports`, `__filename`, `__dirname`).
-- Resolution is `oxc_resolver` with node's conditions (`node`, `import` or `require`,
+  CommonJS names (`require`, `module`, `exports`, `__filename`, `__dirname`). `.mts` is an ES module, `.cts` CommonJS, `.ts` goes by the `package.json`, else by the syntax; `.tsx`, and any of them under `node_modules`, is an error.
+- Resolution is `oxc_resolver` with node's conditions (`node`, `import` or `require`, `module-sync`,
   `default`). `import` takes the exact file; `require` searches `.js`, `.json`, `.node` and
-  directories. No `NODE_PATH`. Errors carry node's codes (as text under `import` until HH-9; as
-  `code` under `require`).
+  directories. No `NODE_PATH`. In a `package.json`, `exports` that is null is no `exports`, and a null
+  under a condition that fits in `exports` ends the search. Under `import` a Windows path with a drive is a URL with
+  an unknown scheme, as in node. The errors of `import`, `import()` and `require` have node's class,
+  `code`, text and own properties (`url`, `requireStack`, `path`; `src/module/error.rs`,
+  `package.rs`). A text that does not compile has the file, the line and the marks in front of its
+  `stack`.
 - `require` runs a CommonJS file in the wrapper `(function (exports, require, module,
-  __filename, __dirname) { ... })` (HH-5 gives true columns on line 1). The require cache is
-  `K.cjs`, keyed by file name (`require.cache`); a module that throws leaves it. A `require` of
-  an ES module throws `ERR_REQUIRE_ESM` until HH-4; of a built-in module until stage 3.
-- An `import` of a CommonJS module gets one default export, `module.exports` (named exports:
-  stage 4; live bindings: HH-3).
+  __filename, __dirname) { ... })`; the columns of line 1 are those of the file. The require cache is
+  `K.cjs`, keyed by file name (`require.cache`); a module that throws leaves it.
+- A `require` of an ES module runs it with its graph and gives its namespace, with `__esModule` if it
+  has a default export, as in node 24. A top-level `await` in the graph is
+  `ERR_REQUIRE_ASYNC_MODULE`, a module of it that runs now `ERR_REQUIRE_CYCLE_MODULE`.
+- An `import` of a CommonJS module gets the default export and `"module.exports"`, both
+  `module.exports`, and one export for each name that a scan of the text finds, before any code runs
+  (`src/module/names.rs`: the rules of the scanner of node 24.22.1; `src/module/facade.rs`). The values
+  are copies from the moment when the file ran, as in node. The names of a TypeScript file are those of
+  its text without the types.
+- `import defer` and `import source`, in both forms, are a `SyntaxError`, as in node 24.
 - The root `Cargo.lock` has the `oxc_resolver` graph (the crate has no lock of its own:
   `rt-guards.mjs` MEMBER).
+- A `file:` URL with a query or a fragment is a module of its own (`src/module/custom.rs` `name_of`:
+  its name is the URL), and `import` takes `data:` URLs of JavaScript and JSON
+  (`src/module/data_url.rs`).
+
+## node:module (the class Module, the hooks)
+
+```text
+ require("x") ── the same text again? ──► node's relativeResolveCache (cjs.rs `again`)
+      │ did the program change a step of the load (Module._load, an extension, a hook, …)?
+      ├─ no ──► the loader in Rust (src/module/cjs.rs)
+      └─ yes ─► node's own steps in src/node/module/ (`load.rs`, `resolve.rs`), from then on for each module
+ import … ───── hooks? ─► HH-13 (`Isolate::set_import_hook`): src/node/module/hooks.rs runs the hooks
+                          for the whole graph first and gives the answers and the texts to
+                          src/module/custom.rs; then the VM walks the graph and runs no JS (rule G-5)
+```
+
+- `src/module/class.rs` holds what each module object needs: `Module.prototype`, `Module._extensions`, the
+  symbols, `module.paths`, `module.children`. The class itself (`src/node/module/`, Rust `HostTable` port
+  of node's loader, `package.json` resolver, and `Module.registerHooks` in `hooks.rs`) loads when a
+  program imports `node:module` or reads a property that only the class has (`module.constructor`,
+  `module.require`, ...). `Module.registerHooks` initializes its hook state lazily on first call.
+- A CommonJS entry whose code does not name `module` or `require` runs with no module object
+  (`src/module/cjs.rs` `run_alone`): the first `require` or `node:module` of another module makes it.
+- `Module.registerHooks` runs its hooks for `require`, `import` and `import()`, in node's order. A built-in
+  module, a module that the VM has already and the entry of the program see no hook, as in node.
+- While a hook is registered, `import()` from a `node:vm` context is a TypeError "not supported yet" (G: node
+  runs the hooks; here a context has modules of its own). With no hook a context imports as before.
+- What the loader knows of a CommonJS file (its format, its export names) lives as long as its module object
+  in `require.cache`, as in node: a file that changed and was deleted there is read again, also by an `import`
+  with another query. HH-14 (`Isolate::set_module_load_hook`) asks before each load (`src/module/mod.rs`
+  `load_hook`, `src/module/facade.rs` `Loader::settle`). A file that `import` scanned and that never ran is
+  read again at the next `import`; node keeps the first scan.
+- `createRequire` of a plain path or `file:` URL is one step in Rust (`src/node/module/mod.rs`
+  `create_require_steps`).
+- `Module.register`, `Module.stripTypeScriptTypes` and `Module.setSourceMapsSupport(true)` throw
+  `ERR_METHOD_NOT_IMPLEMENTED`.
+- `Module.enableCompileCache()`, `getCompileCacheDir()` and `flushCompileCache()` are the front of the code
+  cache (the next section). `ep9rt` has none: the status is `DISABLED`.
+- Gaps (M, node v24.22.1): `Module._pathCache` has no entry of a load in Rust; the exports of a module in a
+  cycle have no prototype that warns; the condition `node-addons` is not set; `require` of a JSON file by
+  `import` does not go through `require.cache`; an `import` that failed because a file is missing gives the
+  same error again when a hook that supplies the file comes later (node asks the hook; with the hook there
+  before the first `import`, or under a URL with a query, it works here too).
+
+## The code cache
+
+The second run of a program does not parse its files: `ep9` can keep the bytecode of each file in a folder.
+It is off until somebody switches it on. The first line that says something wins:
+
+| Who | What |
+|---|---|
+| `--no-code-cache` | off; the program cannot switch it on |
+| `--code-cache`, `--code-cache=<dir>` | on, in the cache folder of the user or in `<dir>` |
+| `EP9_CODE_CACHE` | `off`, `0`, `no`, `false`, `none`; `on`, `1`, `yes`, `true` (in upper or lower case); else a folder |
+| `NODE_DISABLE_COMPILE_CACHE` | off, as in node (`ep9 run` only, as the next 2) |
+| `NODE_COMPILE_CACHE=<dir>` | on, as in node |
+| `module.enableCompileCache()` | on, by the program (the commands of tsc, prettier, vite and rolldown do this) |
+
+```text
+ the text of a file, as the front end gets it (src/load.rs `file_code`)
+   ─► key = SHA-256 of { build of ep9, bytecode ABI, kind, strict and TypeScript flags, length, SHA-256 of the text }
+   ─► <dir>/cc1/<build>/<2 hex>/<key>.ep9cc is there, and passes every check ─► the unit: no parse
+   ─► else: compile ─► a thread writes a file of its own, then renames it
+```
+
+- **What is in the key.** All of the input of a compile and nothing else (`crates/ep9_unit/src/cache.rs`,
+  KR-1 to KR-7). The build id has the commit of ep9, the target and the Rust compiler. No path and no time is
+  in it, so a moved or touched file keeps its entry, and `portable` of node has no meaning. The Cargo features
+  of ep9 change no bytecode, so the builds with and without the JIT share entries; no flag of a run changes the
+  bytecode of a file (`crates/ep9_cli/tests/code_cache.rs` `inv_f2_flag_ledger` asks each new flag).
+- **What is stored.** The text of a regular file with 1,024 bytes or more. Never the text of `eval`, of
+  `Function()`, of `node:vm`, of `-e`, of stdin, of a `data:` URL or of a virtual module of a hook. The text that
+  a hook gives for a file has its own key: a run without the hook does not find it.
+- **Whole units only.** An entry has the code of all functions of a file. With `--lazy-files` a file that goes
+  into the folder is compiled whole, so its first run takes as long as without that flag; a file that does not go
+  there is compiled function by function as before.
+- **Size.** 512 MiB, counted in blocks of 4 KiB. Each run that stores adds 16 bytes to `<dir>/cc1/log`; when
+  their sum says that the folder is full, or once a day, one process removes the entries that nobody used for the
+  longest time, and the folders of builds that nobody used for 30 days. The end of a run stops this after 50 ms (if
+  one call of the system takes longer, the run waits for that call): a folder with very many entries becomes
+  smaller in several runs, so it can be larger than the limit for a while. An entry that was stored or used in the
+  last minute stays. A run that only reads writes nothing.
+- **Errors change nothing.** A folder that cannot be read or written, a full disk, a damaged entry: the program
+  runs as with no cache. `--load-stats` shows the counts and the reason.
+- **A build of a checkout with changes has no cache** (KR-7): its build id names the commit, not the changes.
+
+**The threat model.** An entry is code, as a native addon is. Who can write into the folder can run code as each
+user who reads it, and no check of the content can stop that: the author of an entry makes its hashes right too.
+So:
+
+| Who | Can he make ep9 run something else? | Why |
+|---|---|---|
+| This user, root | yes | they can change the program itself too |
+| Another user of the machine | no (Linux, macOS) | the folders are made with mode 0700, the files with 0600. ep9 opens `<dir>`, `cc1` in it and the folder of the build in that one, checks each open folder, and keeps the last two open: every file is reached through them and never by a path. So a folder that somebody puts in their place later is not read and not written before it passed the same checks |
+| The program that runs | what it can do without the cache | it runs as this user. A run of code that must not reach other programs of the user needs another user, or `--no-code-cache` for them |
+| Damage: a cut file, a changed bit, a file under another name | no | each load checks the key, the build, the hash of the whole unit, the hash of the text, and runs the bytecode verifier |
+| Another version of ep9 | no | it has a folder of its own, and the build id is in each entry |
+
+What is checked on Linux and macOS:
+
+- `<dir>`, `cc1` and the folder of the build belong to this user or to root, and nobody else can write into them
+  (`<dir>` itself may be as `/tmp`, with its sticky bit). None of them is a link; `<dir>` can be one if this user
+  or root made it.
+- On macOS their volume keeps the owners of its files. A disk image or an external disk is mounted with them ignored in
+  most cases (`noowners` in the list of `mount`), and then the system gives no answer to the question who owns a file.
+  On such a volume ep9 has no cache, also if the machine has one user only.
+- An entry and the log are regular files of this user, nobody else can write into them, and they have one name:
+  a link counts for nothing, also one of this user, and a hard link neither.
+- Not checked: the folders above `<dir>`. Do not put it into a folder where others can rename your folders (one
+  that they can write and that has no sticky bit). ep9 looks at the owner and the mode, not at access lists. And it
+  believes what the file system says: who can change the files on the server of a network folder, or may mount a file
+  system of his own for all users (FUSE with `allow_other`, which root has to permit), can write entries there.
+- An entry that root made for another user is not read: a cache that is filled as root in an image and used as
+  another user gives no hits.
+
+**On Windows ep9 looks at no owner, no rights and no links**, and reaches the files by their paths. The default
+folder is in the profile of the user, which the system keeps private. Give another folder only if you know who can
+write into it. `enableCompileCache()` with no folder takes one in `TEMP`: for a normal user that is in the profile
+too, but for a service it can be a folder that all users can write.
+
+`enableCompileCache()` with no folder takes `node-compile-cache` in the folder for temporary files, as node does. On
+a machine with several users the one who comes first owns that folder, and the call of the others gives `FAILED`.
+With `NODE_COMPILE_CACHE` node makes the folder at the start; ep9 makes it with the first entry, so
+`getCompileCacheDir()` can name a folder that is not there yet. And if a program removes its folder and then loads one more
+file, ep9 makes the folder again, with those above it; node leaves it away.
 
 ## TextEncoder and TextDecoder (map M4 W7, piece P1 ENC)
 
 - Globals from the bootstrap, as node's: data properties (writable, not enumerable,
-  configurable; owner call OC-W6, no lazy accessor). `src/web/lib/encoding.js` is a port of
+  configurable; owner call OC-W6, no lazy accessor). `src/web/encoding/class.rs` is a port of
   node's `lib/internal/encoding.js` (MIT: `THIRD-PARTY-LICENSE`) with node's checks, error
-  codes and prototype shape; `src/web/encoding.rs` holds the WHATWG label table (all 228
-  labels) and the byte moves; `src/web/codec.rs` the UTF-8 and UTF-16 decoders (std only:
+  codes and prototype shape: two host classes (`Cx::new_host_class`), so no JS file runs for
+  them. A stack trace names their functions with no line, and `Function.prototype.toString` gives
+  `[native code]`; `src/web/encoding.rs` holds the WHATWG label table (all 228 labels) and the byte moves; `src/web/codec.rs` the UTF-8 and UTF-16 decoders (std only:
   `Utf8Chunks`, `char::decode_utf16`).
 - `TextDecoder` decodes `utf-8`, `utf-16le` and `utf-16be` with `fatal`, `ignoreBOM` and
   `stream` (one U+FFFD per maximal subpart of bad UTF-8; the BOM only at the start of a
@@ -399,31 +545,70 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 
 - Syntax detection (rule R4): a `.js` file with no `type` in its `package.json` (or no
   `package.json`), a file with no extension, and `-e` code run as CommonJS unless the text does
-  not compile as CommonJS and compiles as a module; then they run as an ES module. A `require`
-  of such an ES module throws `ERR_REQUIRE_ESM` until HH-4.
-- Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
-  `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
-  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os`, `node:fs` (the sync subset), `node:module` and
-  `console` are Rust. `node:timers` holds the 6 timer globals. Under `import` a built-in module
-  has its default export and one named export per property (copies until HH-3). Any other id of
-  the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
+  not compile as CommonJS and compiles as a module; then they run as an ES module. A text that
+  compiles as neither gives the error of the module if its first fault is an `import` or an `export`.
+- Built-in modules are made at their first use and kept in `K.mods`: all built-in modules and web
+  classes are Rust (`HostTable`) — `node:process` and the `process` object (`src/node/process.rs`,
+  `src/node/process/`), `node:events` (`src/node/events/`, its own section below), `node:path`
+  (posix; win32 on Windows, and `path.win32` everywhere), `node:os`, `console`, `node:module` (its
+  own section above), and the modules of M4 exit 3 below — with only 4 lazy strict-TypeScript async
+  generators in `src/node/lib/` (see "Library code is Rust"). `node:timers` holds the 6 timer
+  globals. Under `import` a built-in module has its default export and one named export per property
+  (copies until HH-3). Any other id of the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The globals `process` (an accessor, as node's) and `console` are made at their first read.
-- The V8 stack API shim (map M4 W16 piece S1; `src/node/stack.rs` and `lib/stack.js`; piece
-  R1 on the VM frame walk of HH-12 replaces both): `Error.captureStackTrace(obj, fn)`,
-  `Error.stackTraceLimit` (10, a data property) and node's default `Error.prepareStackTrace`
-  (`ErrorPrepareStackTrace`) in the main realm, and `captureStackTrace` and `stackTraceLimit`
-  in each node:vm context (made in its realm). `captureStackTrace` gives `obj` node's own
-  accessor `stack`; the first read makes the text (the head from `obj`'s name and message at
-  that time) or calls `Error.prepareStackTrace(obj, callSites)`, and keeps the result. The
-  frames come from the stack text of an error that the host function makes (form H, at most
-  the VM's 10 frames); the frames above and including `fn` are cut by `fn`'s name (its `name`
-  property, else the name in its source text). A CallSite is parsed from one frame line: no
-  receiver, no `new`, no eval origin (see `lib/stack.js`).
-- Not in the shim: `new Error().stack` keeps form H (`Error.prepareStackTrace` and
-  `Error.stackTraceLimit` act only inside `captureStackTrace`; node uses both for every
-  error); a node:vm context error goes to its own realm's prepare function or the default
-  text (node falls back to the main realm's `Error.prepareStackTrace`); the report of an
-  uncaught error does not read an accessor `stack` (no `at` lines; node prints the stack).
+- The stack trace API of V8 (`src/node/stack.rs`; the VM side is
+  `crates/ep9_vm/src/stack_frames.rs` and `abi/stack.rs`): each error, also one of the engine, and
+  each object of `Error.captureStackTrace(obj, fn)` keeps its frames as data (at most
+  `Error.stackTraceLimit`, 10; what runs, no text) and gets node's own accessor `stack` (`{ get,
+  set }`, not enumerable). The first read of `stack` makes the value:
+  `Error.prepareStackTrace(error, callSites)` of the realm's `Error`, then the one of the main
+  realm; if there is only node's default function, the text with the first line from `name` and
+  `message` AS THEY ARE THEN. A write replaces the value. The class
+  `CallSite` of a realm is made at the first call that needs it. In a node:vm context `Error` has no
+  `prepareStackTrace`, as in node.
+- The name of a function that has none (`o.a = b || function () {}` gives `o.a`) comes from the text in front of
+  it, 1,000 bytes at most; in a list or a group the text behind it counts too.
+- A text that is read while another one is made has the own `message` of that error as it is then; V8 keeps the
+  one that the error was made with.
+- What an error keeps alive: 2 words for each frame, the names, and nothing else (no function, no
+  receiver, no context). Only while the program has its own `Error.prepareStackTrace` do the
+  frames of sloppy code above the first one of strict code keep their function and receiver, for
+  `CallSite.getThis` and `getFunction`. V8 keeps both for every frame until the first read.
+- The column of a frame is the one that V8 shows (`ep9_frontend::trace_place`): at the read of
+  `stack` the text of the function is parsed if only its syntax can tell the place (`(0, f)()`, `a
+  + b`; `f()` and `o.f()` need none). An isolate keeps these answers and asks for 4,096 at most,
+  about 20 us each. After them, for a function text over 256 KiB, and for texts over 8 KiB after 4
+  MiB of them, the column is the one of the position table.
+- `ep9 FILE`, the shell with no runtime, has the engine's own form of the text, made with the
+  error.
+- Gaps (stack traces), lines: node's own files have no frames (its loader, `processTicksAndRejections`), so fewer
+  frames count for the limit; the frame below a static block has the place of the class; an error that
+  `Reflect.apply`, `Reflect.construct`, `call` or `apply` makes itself has a line for that function, in node none; the
+  one of `Promise.any([])` has frames, in node none; the async lines go on through `Promise.try` and the `resolve` of
+  a subclass of Promise, where node stops, and have one line less behind `finally` of a subclass, for a promise that
+  is resolved with itself, and behind more than 10,000 `then` calls.
+- Gaps, names: the class of a receiver comes from the `constructor` of its prototype when the error is made, where
+  V8 knows the function that made the object; `Array.prototype` is an `Object`, and two iterators are `Map Iterator` and
+  `String Iterator` (V8: `MapIterator`, `StringIterator`); with more than 48 properties in the chain of a receiver,
+  or a Proxy in it, `[as x]` is the name in the text of the call, also where V8 shows another one or none; V8 infers the
+  name of a function in a few more forms (`x.f || (x.f = function () {})`, a comment in front of `.bind`), and only
+  one of the two in `c ? (a) => {} : (b) => {}`.
+- Gaps, columns: `yield*` of an object literal, `with (u)`, `delete o[k]`, a value in `${}` that does not convert to a
+  string and some class parts have the table's column; the call that closes an iterator has the one of the `for`, in node
+  the one of the `break`; `x is not iterable` for an array pattern in the parameters of an arrow function or with a value
+  that is no plain name, and `x is not defined` in some long expressions, are a few columns off.
+- Gaps, files: a CommonJS file with types has its path, not its URL; `//# sourceURL=` counts in the last 2,048 bytes
+  of a file only; for a text of node:vm a negative `lineOffset` or `columnOffset` does not count, `getPosition` counts
+  the offsets and `getEnclosingLineNumber` does not, and `toString()` of a function of `vm.compileFunction` shows them as
+  empty lines and spaces.
+- Gaps, realms: `Error.captureStackTrace(o)` gives `o` the accessor of the realm of that function, so the
+  `prepareStackTrace` of that realm makes the text; node takes the realm in which `o` was made.
+- Gaps, order of steps: a getter at `Error.prepareStackTrace` or `globalThis.Error` that reads the `stack` which is being
+  read takes its frames away. `process.exitCode` that `prepareStackTrace` sets in the report of an error does not count, and
+  a job that it queues still runs.
+- The report of an uncaught error starts with `file:line:column: Uncaught`, not with node's source lines, and then has the
+  `at` lines of `stack`. If the program made that text (`prepareStackTrace`, a write to `stack`), all of it stands there; if it
+  made no string, the usual lines.
 - Exit codes are node's: `process.exit(n)` gives n (it stores n, then terminates the isolate:
   nothing after the call runs; RT call C1); `process.exitCode` (a safe integer); 1 for an
   uncaught error or an unhandled rejection (an `exit` listener can set `process.exitCode`
@@ -438,28 +623,244 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   program can add `--expose-internals` or `--expose-gc` with a `// node-flag:` line). A
   CommonJS or `-e` entry that throws runs no drain (node's form); a `--script` entry still runs
   one (the ep9 CLI form).
-- `node:fs` (sync): a relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`); a
-  write takes node's flag strings (an `x` flag throws `EEXIST` if the file is there), `mode`
-  (unix), the `utf8`, `latin1` and `ascii` encodings and the bytes of any TypedArray or
-  DataView; `recursive` and `force` must be booleans. Another encoding name (`hex`, `base64`:
-  `node:buffer`, stage 4) throws `ERR_INVALID_ARG_VALUE`.
+- `node:fs`: a relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`); the rest is in
+  the section of M4 exit 3 below.
 - A rejection that no handler took in the drain goes to the `unhandledRejection` listeners, else to
   those of `uncaughtException` with the origin `unhandledRejection` (`turn.rs`).
+- Signals: `process.on('SIGINT', f)` works as in node (`node/signals.rs`). ep9 takes a signal of the process
+  only while a program listens to it (SIGINT and SIGTERM also while a terminal is in raw mode, which gets its mode
+  back before the end), and puts back what was there: the last listener goes, or the `Runtime` drops. In a worker a
+  listener is never called. Differences: a signal that the parent has switched off (`nohup`) stays off until
+  somebody has listened to it (node switches all on at its start); `SIGUSR1` with no listener ends the process
+  (node starts its debugger); a crash (a real SIGSEGV) ends the process also with a listener; a listener of
+  `SIGCHLD` can run before the event `exit` of the child; with no free file or thread for the way back to the first
+  mode, `setRawMode(true)` is an error; at the end of the program a SIGINT, SIGTERM, SIGHUP, SIGQUIT or SIGBREAK for a
+  listener makes the 10 seconds of the next point a quarter of one.
+- A write to a pipe never waits (Linux, macOS): what does not fit goes to a thread, and the callback comes
+  later, as in node. One difference: at the end of the process (`process.exit()`, an uncaught error, the
+  event `exit`) ep9 writes what still waits, also in the stream, as long as the reader takes it (it gives up
+  after 10 seconds in which the reader takes nothing); node drops it. The callbacks of these writes do not run,
+  as in node. The text of an uncaught error and of a warning comes behind what waits; one of `fs.writeSync(1, s)`
+  does not (node gives EAGAIN there).
+- `process.env.TZ = 'Asia/Tokyo'` changes the zone of `Date`, as in node. Not on Windows: its C library
+  does not know such names, so there the zone stays (node reads it from its own data).
+- `console` writes to the file at once while nobody can see a difference; if the program has changed the
+  stream (its own `write`, a listener, another object in `process.stdout`), through the stream.
+- Not in `process`: these throw and name themselves: `execve`, `binding`,
+  `setSourceMapsEnabled(true)`, `report.reportOnFatalError = true`, `report.reportOnUncaughtException =
+  true`. `memoryUsage().heapUsed` is `heapTotal` (ep9 counts the live bytes only in a collection);
+  `allowedNodeEnvironmentFlags` is empty (ep9 reads no `NODE_OPTIONS`); `process.config` has no list of
+  node's source files; `process.env` is a Proxy; `getActiveResourcesInfo()` does not count the timer that
+  runs.
 - `console` (`console.rs`, `console_state.rs`): the output functions, `assert`, `count`, `group`,
   `table`, `time`, `trace`.
-- Not yet: the `Timeout` object (a timer is an int32 id), `node:buffer` (a read
-  with no encoding gives a `Uint8Array`), the event `rejectionHandled` (the VM tells no late
+- Timers (`src/node/timers.rs`): `setTimeout` and `setInterval` give node's `Timeout`, `setImmediate` its
+  `Immediate`, with node's fields, methods, number and `util.inspect` text; `clearTimeout` and
+  `clearInterval` take the object, its number (once a program has read it: `+t`) or the text of the number.
+  A delay above 2^31-1, below 0 or NaN is 1, with node's warning; one above it in a field is the largest. A
+  timer or an immediate with `unref()` does not keep the process alive. A Proxy of a timer, or an object that
+  inherits from one, works as the timer. Timers with the same delay are one list, and a due list runs before
+  the next one starts. As in node, an error that an `uncaughtException` listener takes queues an empty immediate, and
+  after an immediate the next one runs before the ticks and jobs. Not as in node: after a timer they run first, and a
+  `refresh()` in them counts for the next timer; a Timeout shows one `TimersList` for all lists, an
+  Immediate does not show the next one, `Symbol(triggerId)` is 1 (no async hooks), and a setter for a
+  field on a prototype does not run when a timer is made.
+- Not yet: the event `rejectionHandled` (the VM tells no late
   handler), the `Console` class, the `MODULE_TYPELESS_PACKAGE_JSON` warning.
+
+## Library code is Rust
+
+A built-in module or a web class is a table (`fn(&mut HostTable)`) in its own Rust file, made at the first
+use. State that node shows is a property; state that node hides is a private field; Rust keeps ids. A
+member that node calls by its public name is read at each step. Async work is an answer (F1) or a flow of
+steps (F2, `src/flow.rs`). No `.js` or `.mjs` library files remain; the 7 files that stay are strict
+TypeScript with 0 `any` (`tsconfig.lib.json`, checked by `cargo xtask lib-types`, compiled with 0 bytecode
+overhead): the 4 lazy async generators (`src/node/lib/stream_iter.ts`, `stream_from.ts`,
+`timers_interval.ts`, `fs_lines.ts`, R2) and the 3 start lines (`src/module/lib/boot.ts`, `entry.mts`,
+`entry_serve.mts`). A new JS/TS file needs the measured number of H40 row 6 at its head. Accepted
+host-function differences from node: `Function.prototype.toString` returns `[native code]`, library stack
+frames omit internal helpers and line/column positions, and `async` library members are host functions
+(F1 / `flow::Flow`) rather than `AsyncFunction`.
+
+## The errors of node
+
+`src/node/errors/` is the one maker of the errors that node makes in its JS part, for `ep9_rt` (ports of
+parts of node's `lib/internal/errors.js`, `lib/internal/validators.js` and `lib/internal/error_serdes.js`;
+MIT: `THIRD-PARTY-LICENSE`).
+
+| What | Where |
+|---|---|
+| The codes with their classes and messages (`enum Code`); a test holds that each `ERR_..` of the sources has a row | `codes.rs` |
+| The messages that a function makes, with `determineSpecificType` | `messages.rs` |
+| The checks (`validateString`, ..), with no line in `error.stack` | `validate.rs` |
+| The internal record `ep9:errors`: `new codes.ERR_X(..)`, `makeNodeErrorWithCode`, `AbortError` | `classes.rs` |
+| The errors of system calls (`ErrnoException`, `UVException`, `SystemError`) on the numbers of `uv.rs` | `system.rs` |
+| An uncaught error on its way out of a worker | `serdes.rs` |
+
+- An error with a code has the own keys `stack`, `message`, `code`, or `stack`, `code`, `message` where a
+  function of node makes the message, and the prototype of its code: `constructor` (a getter for the class
+  above), `toString`, `Symbol(kIsNodeError)`. Not as in node: an error of a check has no second prototype
+  before that one.
+- An error of a binding of node is a plain error with a `code` (`throw_code`).
+- A new code needs a row in `codes.rs`: from Rust `coded_error(cx, kind, message, "ERR_X")` or
+  `errors::throw_with(cx, Code::X, &[..])`.
+
+## The modules that tsc and prettier use (M4 exit 3)
+
+`tsc` 6.0.3 and prettier 3.10.2, as npm gives them, run in ep9 with the output of node 24.22.1:
+376 files of a build of hono and 100 formatted files, equal byte by byte. `tools/m4-tools/run.mjs`
+checks it (CI: the release legs of the job `rt`, on the 4 targets, T0 and T1). Each module holds what
+the two programs load or call, not all of node's; the header comments of each Rust module under
+`src/node/` name what is left out. A function that is not here is absent (a call is a TypeError), a
+module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
+
+| Module | Files | What is here |
+|---|---|---|
+| `node:buffer`, the global `Buffer` | `src/node/buffer/` (Rust only) | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`, `read*` and `write*` for numbers, `swap16` to `swap64`, `asciiSlice` to `utf8Write`, `copyBytesFrom`; `transcode`, `isUtf8`, `isAscii`, `SlowBuffer`, `atob`, `btoa`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool. Not here: `Blob`, `File`, `resolveObjectURL` |
+| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/` (Rust), lazy `lib/fs_lines.ts`; the section below | all but the functions named below |
+| `node:string_decoder` | `string_decoder.rs` (Rust only) | all |
+| `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all but `CallTracker` |
+| `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts`, `lib/stream_from.ts` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `pipeline`, `Readable.from`, `addAbortSignal`; `text` (`flow::Flow`, not `AsyncFunction`) |
+| `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `argon2`, `argon2Sync`, `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
+| `node:child_process` | `child.rs`, `child/` (Rust only) | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
+| `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` (Rust only) | all |
+| `node:readline` | `readline.rs` (Rust only) | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
+| `node:perf_hooks`, `node:v8` | `perf_hooks.rs` (Rust only) | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
+| `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` (Rust only) | the ports and the Worker (their sections below) |
+| the globals `AbortController`, `AbortSignal` | `abort.rs` (Rust only) | all but the transfer to another thread |
+| `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `tty.rs`, `stdio.rs`, `util/colors.rs` (Rust only) | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
+| `node:os` | `os.rs`, `sys.rs` (Rust only) | all |
+| `node:process`, the global `process` | `process.rs`, `process/`, `signals.rs`, `sys.rs`, `errors/system.rs` (Rust only) | all but the parts below |
+
+- Each is made at its first use, so the start of a program does not pay for them.
+- Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
+  that the view has at that moment, and the engine checks the range again. A view on a detached or
+  shrunk buffer has 0 bytes (`tests/e2e/buffer/memory.js`).
+- `node:fs`: the sync, callback, and promise functions and the classes `Stats`, `StatFs`, `Dirent`,
+  `Dir`, `FileHandle`, `StatWatcher`, `ReadStream`, `WriteStream`, `createReadStream`/`createWriteStream`,
+  and `cp`/`cpSync` are Rust (`fs/front.rs`, `fs/promises.rs`, `fs/promises_iter.rs`, `fs/checks.rs`,
+  `fs/stats.rs`, `fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`, `fs/watch.rs`, `fs/streams.rs`): node's steps,
+  one by one, with each read of an option of the program in node's order. Each operation has one Rust core
+  and three shells (sync, callback, promise) from the same table; `writeFile` over a sync or async iterable
+  and `cp` with an async `filter` run as `flow::Flow`; `FileHandle.prototype.readLines()[Symbol.asyncIterator]`
+  stays lazy strict TypeScript (`lib/fs_lines.ts`, R2). No JS files remain in `node:fs`.
+- A step of a sync function that is a function of `fs` in node (`fs.openSync` in `fs.readFileSync`) is one here
+  too: the usual call takes it in Rust, and a program that put its own function there sees it called
+  (`tests/e2e/fs/sync_replaced.js`).
+- A sync function that takes away, moves or overwrites something asks the system what the path is, in the call that
+  does it. What a program's own `fs.lstatSync` or `Stats` says never decides it (but in `rmdirSync` with
+  `recursive`, as in node): `rm_at` in `fs.rs` looks itself, and without `recursive` it takes no folder
+  (`tests/e2e/fs/sync_deletes.js`). A relative path belongs to the folder of that call, also when a getter of an
+  option called `process.chdir` (`tests/e2e/fs/sync_order.js`).
+- That call comes behind every step of node that can throw or run code of the program: each check, each getter of
+  an option, a path or a URL. A short way is only for values that run no code (`tests/e2e/fs/sync_first.js`). Gaps:
+  a program's own `Buffer.isEncoding` is not asked; `fs/cp.rs` (`cp` / `cpSync`)
+  reads the bytes of a Buffer path before the last getter.
+- The async forms check the arguments at the call. Then each step that node gives to a thread (open,
+  size, read, close) runs in the calling thread, in the next POLL phase of the loop. There is no thread
+  pool. One read takes 512 KB at most, as in node, so timers run and an abort counts between two
+  pieces of a long file. The phase of a callback and the places where an `AbortSignal` is asked are node's.
+  Two operations that a program starts together end in the order of the calls; in node that is a race.
+- A call that would wait for another program (the open of a FIFO, a read of a pipe with no bytes, a write
+  to a full one) goes to a helper thread: at most one for the reads and one for the writes of an open
+  file (`fs/work.rs`). The others, and all regular files but for a large copy, stay in the calling thread.
+- Errors have node's `code`, `errno`, `syscall`, `path` and text on each system (`fs/error.rs`).
+- A failed `assert.ok(x)` shows the expression, as node does, from the unit's in-memory source
+  (including `eval`) or by reading the file from disk when a unit embeds no source.
+- A `Hash` becomes a stream at the first use of a name of a stream (node: LazyTransform). It keeps up to
+  1 MiB of the strings, in at most 1,024 pieces, and gives them to the hash in one call. A view goes there
+  at once (its owner can write into it before `digest()`), and so do more than 4 KiB of decoded text; a
+  string of more than 128 units goes there before a `copy()`.
+- Random bytes come from the system (`ep9_os`: getrandom, getentropy, BCryptGenRandom). The small ones
+  come from a store of 4 KiB per thread, and each byte leaves it once.
+- The hash functions run on the instructions of the processor where it has them: sha1 and sha256 on
+  x86-64 (SHA-NI) and aarch64, sha512 on aarch64 (`ep9_platform::digest`, `ep9_bytecode::sha256`).
+- `node:child_process`: a blocking call has a thread for each pipe and one for the end of the child. A
+  child beside the program has the same threads, which wake a handle of the loop (`child/watch.rs`);
+  the thread of the loop alone takes the status, so `kill` hits no other process. The bell of a child
+  (`ep9_os::pipe`) ends a read or a write that waits, so nothing stays for a pipe that was closed.
+- A write to the stdin of a child never waits: the pipe gets what fits in the call, so the child reads it
+  also if the program ends right after it. What does not fit goes to a thread, and the callback comes later,
+  as in node. At the end of the process the bytes that still wait there are lost, as in node.
+- `ep9_platform::child` starts the child on Linux and macOS: node's rules for the signals, the session,
+  the ids and the descriptors (a child gets none that the parent of the program left open for it). On
+  Windows it is std's `Command`; the search for the program and the quotes of the command line are
+  libuv's (`child/windows.rs`), and a `.bat` or `.cmd` file with no shell is EINVAL.
+- The globals `Crypto`, `CryptoKey` and `SubtleCrypto` of node are not there: each lazy global costs
+  4,800 instructions at each start. `crypto.constructor` is the class.
+- Gaps of `node:child_process` to node: on Windows `argv0` is the path of the program, and a child does
+  not end with this process; on Linux a stream of a child is a pipe of 64 KB (node: a pair of sockets), so
+  a longer `write` gives false.
+- The pool of the small Buffers cannot be transferred away (it has a detach key).
+- Gaps: a path of bytes that are no UTF-8 on Windows (it throws); `console.log` of a Buffer above
+  1 MiB does not show keys that a program added.
+
+## The rest of node:fs
+
+```text
+fs.Dir, opendir*, cp*, watchFile, promises.open ─► Rust HostTable (`fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`, `fs/watch.rs`)
+  FileHandle.readLines()[Symbol.asyncIterator]  ─► lazy strict TS (`lib/fs_lines.ts`, R2)
+  fs/streams.rs      ReadStream, WriteStream    ─► Rust HostTable + lazy Proxy (`fs/more.rs`)
+  fs/copy.rs copyFile      fs/remove.rs the removal of a folder      fs/work.rs work of more than one step
+fs/ops.rs, fs/cp.rs, .. ─► std, and crates/ep9_os (ep9_rt has no unsafe code)
+```
+
+- `ep9_os` has what std does not have (`access`, `statfs`, a clone of a file, junctions and file ids of
+  Windows). On Linux it has `rename`, `chmod`, `utimes`, the copy of bytes and their like too, as direct
+  calls of the kernel: in std each of them needs one more name of the C library, and the loader looks up
+  every name at every start of ep9 (20 names: 13,000 instructions, 0.46% of `ep9 -e 0`).
+- Each function has its three forms (sync, callback, promise) from one body, with the names, checks,
+  errors and order of events of node 24.22.1 (`tests/e2e/fs/`).
+- Not built; each throws an error with its name: `watch`, `promises.watch`, `glob` (3 forms),
+  `openAsBlob`, `Utf8Stream`, `FileHandle.readableWebStream`, the stream option `windowsHandle`.
+- There is no thread pool: one call of the system blocks the loop while it runs. The long operations go
+  in steps, one for each POLL phase: `cp` of a folder one call of the system, `rm` 2 ms, `copyFile` at most
+  16 MB (Linux: the kernel copies) or 1 MB. A large `copyFile` goes to a helper thread as one call on Windows,
+  and where it writes over a file (ext4 writes that file to the disk at its close: 3 s for 1 GB).
+- At most 16 removals run at once; the others wait, so that many `rm` calls do not use up the open files.
+- A `write`, `writev`, `writeFile`, `appendFile` or `ftruncate` with a file number is `EBADF` if that number was
+  closed after the call; a read is not checked. `writev` and `readv` keep the list as it is at the call.
+- `cpSync` of a folder leaves the old file if it cannot write to it.
+- At the end of a program or a worker (`process.exit()`, an uncaught error) the calls that wait for their turn are
+  made before the event `exit` runs, as node's threads have made them by then (node can lose those of a worker);
+  their callbacks do not run. A copy that runs ends first (in a worker it has 2 seconds when the program ends), and a
+  write to a pipe ends after 10 seconds in which its reader takes nothing. ep9 does not wait for an open of a FIFO or
+  a read of a pipe that nobody serves (node waits without end). A worker that is stopped from outside
+  (`terminate()`, the end of its parent) can lose the calls that still wait for their turn; node makes them.
+- `process.chdir` behind an async call with a relative path: on Windows the call keeps the directory that it had, on
+  Linux and macOS it uses the new one, as in node. (`fs.realpath` with a callback keeps the old one on each system.)
+- The removal of a folder calls `rmdir` first, as node does: a path that `rmdir` refuses (`dir/.`) loses
+  nothing. It goes through open folders and not through paths, so a link that another program puts at the
+  place of a folder meanwhile is not followed (node follows it).
+- ep9 differs from node on purpose in four places. A copy of a folder into itself through a link is an
+  error at the start (node copies until a path is too long). A copy with `COPYFILE_FICLONE_FORCE` on a
+  system with no clone leaves the target as it is (node deletes it). An async write of a buffer that was
+  transferred or cut before its turn is an error (node writes what is in the memory). A `FileHandle` or a
+  `Dir` that a program forgets stays open until the end of the process (node closes it at some garbage
+  collection).
+
+## The modules that Rolldown and its plugins use
+
+Rolldown 1.6.0, its command line and its official plugins load these too. `tools/rolldown-gate/run.mjs`
+checks them: each public entry loads, the hooks of each plugin give the bytes of node.
+
+| Module | Files | What is here |
+|---|---|---|
+| `node:querystring` | `querystring.rs` (Rust only) | all (reads `exports.unescape` and `exports.escape` at each call; `Function.prototype.toString` shows `[native code]` and host frames have no line number) |
+| `node:url` | `url_legacy.rs` (the older functions, `Url` and `fileURLToPathBuffer`, in Rust), `web/url/node_url.rs` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part (`Function.prototype.toString` shows `[native code]` and host frames have no line number) |
+| `node:timers/promises` | `timers_promises.rs` (Rust), lazy strict-TS `lib/timers_interval.ts` | all (`setTimeout`, `setImmediate`, and `scheduler.{wait,yield}` are Rust F1 answer promises on `HostTable`; `setInterval` stays `async function*` in lazy strict-TS, R2). `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
+| `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
+| `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 
 - `node:util`, `node:util/types` and `node:sys` (DEP0025) are made at their first use (no cost
-  at startup). `src/node/util.rs` holds the Rust parts (the `util.types` checks, `format`,
-  `formatWithOptions`, `markPromiseAsHandled`); `src/node/lib/util.js` (a port of node's
-  `lib/util.js` and its internal files), `lib/inspect.js` (inspect options, colors, styles,
-  node's error builders) and `lib/comparisons.js` (`isDeepStrictEqual`, a port of
-  `lib/internal/util/comparisons.js`) are embedded JS (MIT: `THIRD-PARTY-LICENSE`). Each one
-  takes the built-ins that it calls when it runs (a later user patch does not change it).
+  at startup). `src/node/util.rs`, `src/node/util/` (`colors.rs`, `inspect_glue.rs`,
+  `text.rs`, `types.rs`, `wrap.rs`), and `src/node/assert/compare.rs` (`isDeepStrictEqual`,
+  loaded lazily on the first deep compare) are Rust host functions on `HostTable` (ports of
+  node's `lib/util.js`, `lib/internal/util*.js`, `lib/internal/util/comparisons.js`,
+  `lib/internal/tty.js`, MIT: `THIRD-PARTY-LICENSE`). Built-in primordials are taken from
+  `ep9_builtins::TABLE` (a later or earlier user patch does not change them).
 - `src/node/inspect.rs` is node's `formatValue` in Rust for `util.inspect`, `console.log`,
   `util.format` and the `%o`/`%O`/`%s` directives: all 12 options, `inspect.defaultOptions`,
   `util.inspect.custom` (called as node calls it: depth, node's options object with
@@ -467,20 +868,20 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   DataViews, cycles (`<ref *1>`), errors with `cause` and `errors`, node's 2 ** 27 budget.
 - Built: `_extend`, `callbackify`, `debug`, `debuglog` (`NODE_DEBUG` at the first call),
   `deprecate` (once per code; `process.noDeprecation` as node reads it; ep9rt has no
-  `--no-deprecation` or `--throw-deprecation` flags, and ep9's `process.emitWarning` does not
-  read `process.throwDeprecation`), `format`,
+  `--no-deprecation` or `--throw-deprecation` flags; ep9's `process.emitWarning` reads
+  `process.throwDeprecation`, as node's does), `format`,
   `formatWithOptions`, `inherits`, `inspect`, `isArray`, `isDeepStrictEqual`,
-  `markPromiseAsHandled`, `promisify` (with the custom forms of `setTimeout` and
-  `setImmediate`), `stripVTControlCharacters`, `styleText`, `toUSVString`, `types` (43
-  checks).
-- Not yet (later pieces): `TextEncoder`, `TextDecoder`, `MIMEType`, `MIMEParams`,
-  `parseArgs`, `parseEnv`, `getCallSites`, `aborted`, `transferableAbortSignal`,
+  `markPromiseAsHandled`, `parseEnv`, `promisify` (with the custom forms of `setTimeout` and
+  `setImmediate`), `stripVTControlCharacters`, `styleText`, `TextDecoder`, `TextEncoder`,
+  `toUSVString`, `types` (43 checks).
+- Not yet (later pieces): `MIMEType`, `MIMEParams`,
+  `parseArgs`, `getCallSites`, `aborted`, `transferableAbortSignal`,
   `transferableAbortController`, `getSystemErrorName`, `getSystemErrorMap`,
-  `getSystemErrorMessage` (no errno table), `_errnoException`, `_exceptionWithHostPort`,
+  `getSystemErrorMessage` (the table is in `src/node/uv.rs`), `_errnoException`, `_exceptionWithHostPort`,
   `convertProcessSignalToExitCode`, `diff`, `debounce`, `throttle`, `setTraceSigInt`.
 - Gaps (route W6-HOOKS, an ep9_vm hook): `types.isArgumentsObject`, `isGeneratorObject` and
   `isModuleNamespaceObject` are near forms (shape checks); `isAsyncFunction` and
-  `isGeneratorFunction` read the source text; `isExternal`, `isKeyObject` and `isCryptoKey`
+  `isGeneratorFunction` read the source text; `isKeyObject` and `isCryptoKey`
   are false; a
   null-prototype object has no name of the constructor that made it (V8's map constructor).
 - Gaps (inspect, other): node's east Asian width
@@ -488,15 +889,50 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   forms; long outputs are built as flat strings (node's V8 ropes: a 135M-unit output takes
   node 46 ms and ep9rt release 39 s).
 
+## node:events (lane SR-EVENTS)
+
+- `src/node/events/` is a port of node v24.22.1's `lib/events.js` (MIT: `THIRD-PARTY-LICENSE`) to Rust: the class
+  `EventEmitter`, its static members, the async iterator of `on`. No JS file is left.
+- An emitter has node's own properties, and nothing else holds its state: `_events`, `_eventsCount`, `[shapeMode]`,
+  `_maxListeners`, `[kCapture]`. So a program that reads, replaces or freezes them sees what it sees in node. Each
+  step reads them again after a call into JS.
+- A member that node calls by its public name (`this.on`, `target.removeListener`, `EventEmitter.init`) is read at
+  that step. If it is still the function of the module, its steps run with no call; if not, it is called. The same
+  for the 3 members of the builtins that node reaches in the open: `init.call`, `handler.apply`, `then.call`.
+- The speed is in 4 things of `ep9_vm` (`src/abi/host_props.rs`). Each guard has a test for its way out:
+  - a read and a write of a property that find its place in the shape lookup cache (`Cx::read_prop`, `Cx::write_prop`);
+  - a read site for each read that all calls make (`static INIT: ReadSite`, `Cx::read_site`): the place of the property
+    for the last shape, as an inline cache has it. The numbers 0 to 5 of the 32 sites belong to `emitter.rs`;
+  - all fields of a new emitter in one store of a shape (`Cx::plan_puts`), when no setter, proxy, read-only or true
+    inherited value can tell the difference;
+  - the function that `once` adds, as a copy of a model (`Cx::new_closure_like`).
+- A library function has the text `function on() { [native code] }`. The stack of an error has the line of the called
+  function (`at EventEmitter.on (node:events)`), not the lines of node's helpers (`checkListener`, `_addListener`).
+- Not there: `EventEmitterAsyncResource` (no `node:async_hooks` yet); the second part of the stack of an 'error' event
+  that nobody handles (`Emitted 'error' event at:`).
+- Tests: `tests/e2e/node/events_*.js` (against node, also with collections): `ways_out` (each way out of a short form),
+  `order` (the order of all reads, puts and traps of 122 operations), `replaced` (which replaced builtins are called),
+  `apply`, `statics`, `members`, `own_lists` (lists that a program made, long lists, many names), `given` (the functions
+  that a program gets: a `function` of node has a `prototype` and runs with `new`), `once_stack` (deeply nested
+  `once` wrappers throw a catchable `RangeError`), `worker_end` (a worker ends in the
+  middle of each loop); node's own `test-event-emitter-*.js` and `test-events-*.js` in `tests/e2e/web/`;
+  `crates/ep9_vm/src/abi/host_props/tests.rs`.
+
 ## EventTarget and the events links (map M4 W6, piece P2 EVT)
 
-- `src/node/event_target.rs` and 3 embedded files: `lib/event_target.js` (a port of node's
-  `lib/internal/event_target.js`: `Event`, `CustomEvent`, `EventTarget`, `NodeEventTarget`,
-  `defineEventHandler`), `lib/errors.js` (node's error builders and validators) and
-  `lib/message_event.js` (undici's `MessageEvent`, which is node's global). All 3 are read from
-  the sources in the node v24.22.1 binary (MIT: `THIRD-PARTY-LICENSE`, "Node.js" and
-  "undici"). Each record is made at its first use and kept in `K.mods` (`ep9:event_target`,
-  `ep9:errors`, `ep9:message_event`); these ids are not module ids.
+- `src/node/event_target.rs` and `src/node/event_target/`: node's `lib/internal/event_target.js` in Rust, as
+  host classes (`event.rs`: `Event`, `CustomEvent`; `target.rs`: `EventTarget`, `NodeEventTarget`, the `on..`
+  attributes; `listener.rs`: the list of listeners), and `src/node/message_event.rs` (undici's
+  `MessageEvent`, which is node's global, in Rust). Both are read from the sources in the node v24.22.1 binary (MIT:
+  `THIRD-PARTY-LICENSE`, "Node.js" and "undici"). Each record is made at its first use and kept in `K.mods`
+  (`ep9:event_target`, `ep9:message_event`); these ids are not module ids. The errors and checks are those of
+  `src/node/errors/` ("The errors of node").
+- State that a program can reach in node is the same property here: the 4 symbol keys of a target, the Map of the
+  types, the root and the listeners of a type, the 4 symbol keys of an event. The 7 private values of an event are
+  2 private fields. A read has a short path for an object whose own data property is in the place that the class gives
+  it (also one of a subclass, or with more properties), a write for an object with the shape of the class; node's
+  steps run for any other one (a Proxy, a deleted or redefined property). A member that a program can replace is read
+  at the step where node reads it.
 - The globals `EventTarget`, `Event`, `CustomEvent` and `MessageEvent` are accessors until the
   first read or the first write to the global itself; then node's data property (writable, not
   enumerable, configurable). A write through another receiver (an object that inherits from
@@ -505,10 +941,11 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   `Headers`, `Request`, `Response`, `console`, `structuredClone`, `DOMException` and a write of
   `process`): it keeps the global object in a fast shape, so the inline caches of global reads
   stay. Some cases still move the global to dictionary mode (correct, slower), for example: a
-  key behind the lazy one is not configurable (`var` of a classic script) or a symbol; more
-  than 256 keys are behind it; the global is not extensible; user code changes attributes on
-  it, deletes a key that is not the last one, gives it a new prototype, or adds so many keys
-  that it has more than 1,020 properties (the private names of the runtime count too). Each
+  symbol is behind the lazy one; more than 256 keys are behind it, or more than 64 and one of
+  them is not configurable (`var` of a classic script); the global is not extensible; user code
+  changes attributes on it, deletes keys that are not the last one or gives it a new prototype,
+  with more than 64 keys behind the changed one or again and again; it has more than 1,020
+  properties (the private names of the runtime count too). Each
   first read or write also gives the global a new shape, and the cache of one read in the code
   holds 4 shapes: a read that runs under 5 or more of them has no cache from then on.
 - `node:events` takes an EventTarget in `once`, `on`, `getEventListeners`, `listenerCount`,
@@ -521,17 +958,15 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   `stopImmediatePropagation`, `ERR_EVENT_RECURSION`. A listener that throws (or returns a
   promise that rejects) is an uncaught exception on the next tick: a process
   `uncaughtException` listener takes it, else exit 1 and the report.
-- The hooks of the later pieces are in the records: MessagePort (piece P3 PORT) uses
-  `NodeEventTarget`, `defineEventHandler`, `kCreateEvent`, `kNewListener`, `kRemoveListener`,
-  `createFastMessageEvent` and `setMessagePort` (until a call gives the class, no value is a
-  MessagePort); AbortSignal (map M4 W7) uses `kTrustEvent`, `kWeakHandler` and
-  `kResistStopPropagation`. A `signal` option takes any object with an `aborted` key, as
+- AbortSignal (`abort.rs`) and MessagePort (`worker_threads/io.rs`) use the steps in Rust, and `create_fast_for_port`
+  and `set_port_class` of `src/node/message_event.rs` (until a call gives the class, no value is a
+  MessagePort). A `signal` option takes any object with an `aborted` key, as
   node's check does.
-- Tests: `tests/e2e/web/` has 15 programs and 35 of node's tests (`test-event-*.js`,
-  `test-events-*.js`, `test-eventtarget*.js` of v26.14.0, on the helpers in
+- Tests: `tests/e2e/web/` has programs of its own (`event_*.js`, `target_*.js`, `abort_*.js` and others) and 35
+  of node's tests (`test-event-*.js`, `test-events-*.js`, `test-eventtarget*.js` of v26.14.0, on the helpers in
   `tests/e2e/web/lib/`). A program with `// node-flag: --expose-internals` reads node's
   internal modules in node and the same `K.mods` records in ep9rt. `tests/plain/` has
-  `events_on_rings.js` (`events.on` past many rings of node's FixedQueue): a test of
+  `events_on_rings.js` (`events.on` with more waiting events than one ring of node's FixedQueue holds): a test of
   `tests/e2e.rs` runs it in plain mode only (a `--gc-stress` run of it takes too long).
 - Gap (route `node:util`, stage 4): `console.log` of an Event or an EventTarget does not use
   their `util.inspect.custom` method (node/inspect.rs has no custom inspect), so the text
@@ -541,35 +976,185 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - Gap (route ep9_vm, the GC): a weak listener (`kWeakHandler`) can live after a GC that would
   drop it in node: ep9's GC can keep the newest objects of a turn (a FinalizationRegistry probe
   keeps the last 2 of 4 objects; node drops all 4).
-- Not here yet: MessagePort (P3), the uncloneable mark of a MessageEvent (P5), AbortSignal
-  (W7), `captureRejections` of an EventEmitter.
+- Not here yet: `captureRejections` of an EventEmitter.
+
+## Native addons (Node-API)
+
+`ep9 run` loads addons that were built for node: `require('./x.node')`, `import` of one (with node's warning),
+`module.createRequire`, `process.dlopen`. The C API is in `crates/ep9_napi`; `src/node/addon.rs` is its border here.
+
+```text
+ require('./x.node') ─► process.dlopen(module, path) ─► ep9_napi::load ─► dlopen, napi_register_module_v1
+                                                                              │ calls back
+ a turn of the loop ◄── Signal ◄── a native thread               napi_* ◄─────┘ exported by the program ep9
+```
+
+| Works | How it is checked |
+|---|---|
+| All 161 functions of Node-API version 10 are there | `crates/ep9_napi/tests/exports.rs` |
+| node's own tests of Node-API | `node tools/napi-gate/run.mjs --ep9 <ep9> --strict`; those that do not pass are in `known-failures.txt`, each with its reason |
+| The native library of Rolldown | `node tools/rolldown-gate/run.mjs --ep9 <ep9> --native`: node and ep9 run the same steps with the same library |
+| Addons in workers, thread-safe functions, async work | the two above; `cases/race`, `waits`, `quits` of the gate |
+| A wrong call (another thread, a closed scope, a deleted reference, NULL, a pending exception) gives a status | `tools/napi-gate/cases/misuse` |
+
+Who loads addons: only the command `ep9 run`; `--no-addons` switches it off as in node, also in the `execArgv` of a
+worker. A program that has ep9_rt as a library sets `RuntimeOptions::addons` (the default is false), and only the
+feature `napi` of the crate has the code. When a runtime goes, also by `process.exit()`, the async work of its addons
+comes to its end first; work that waits for ever holds the process, as in node.
+`ep9 <file>`, the host of the fuzzer, the test262 host and `ep9rt` have no way to a library.
+
+What does not work, or is not as in node:
+
+- An addon that uses V8, nan or libuv is refused: `ERR_DLOPEN_FAILED`, which a program can catch. The text says that the
+  addon needs a version for Node-API, or `Module did not self-register`, or names the function that the system does not
+  find (`uv_*`). `napi_get_uv_event_loop` gives `napi_generic_failure`.
+- There is no `node:async_hooks`, so no hook sees the async work of an addon.
+- The finalizers of an addon run after the garbage collection, in a turn of their own. Those of the experimental API
+  version run right behind it.
+- `node_api_create_external_string_*` copies the text (`*copied` is false, the finalizer runs later).
+- `ArrayBuffer.prototype.transfer` of a buffer that an addon owns throws. A typed array of such a buffer whose address
+  does not fit its element size is a RangeError.
+- A cleanup hook that is added twice is one hook (node ends the program).
+- `process.exit()`, or an uncaught error in `napi_fatal_exception`, below a call of an addon: node ends the process
+  there. In ep9 the code of the addon goes on until it returns (its calls that can run JS give `napi_pending_exception`,
+  from version 10 `napi_cannot_run_js`), then the process ends with the same exit code.
+- An exception of C++ that leaves a function of an addon ends the process. In node one that is thrown below another
+  function of an addon, with no JS between them, can reach a handler of that one.
+- Calls from a stack that the addon made itself (a coroutine): a garbage collection there ends the process, as in node.
+- Windows: an addon that imports `node.exe` itself, without the delay-load of node-gyp, is refused.
+- No library is closed before the process ends.
+- Small differences (the status of rare calls): [the table of ep9_napi](../ep9_napi/README.md).
+
+## node:worker_threads: the message ports (map M4 W6, piece P3 PORT)
+
+```text
+port1.postMessage(v, list) ─► clone::serialize ─► the queue of the other end (port.rs) ─► its Signal
+POLL, after the tasks (loop_/handles.rs) ─► one turn for each message (turn.rs `messages`)
+CLOSE ─► the end of a closed port leaves; the other end gets a close letter ─► the event 'close'
+```
+
+- MessageChannel, MessagePort and BroadcastChannel (also the 3 lazy globals), `receiveMessageOnPort`,
+  the marks, the environment data and the constants of the main thread. `worker_threads/io.rs` is node's
+  `lib/internal/worker/io.js` in Rust, `worker_threads.rs` the exports of the module and the native part following
+  `src/node_messaging.cc` (async members `postMessageToThread`, `locks.request`, `locks.query` and
+  `Worker.prototype[Symbol.asyncDispose]` are host functions via `src/flow.rs`, not `AsyncFunction`s).
+- The order is node's. On Linux and macOS a POLL looks at the ports in the order of a list: a new port
+  goes to its end, and one that a listener makes or gets goes right behind the port of that listener
+  (`loop_/handles.rs`). On Windows it is the order of the first message. A POLL takes at most
+  max(1000, what waits) messages of one port. A listener or a tick that throws, with a listener of
+  `uncaughtException`, leaves the other messages to the next POLL. The CLOSE phase runs after CHECK, the
+  last closed port first.
+- A port with a `message` listener keeps the loop alive until `close()` or `unref()`. After the last
+  timer the program ends, or `beforeExit` comes: what that timer sends to a port with no reference is
+  not read before.
+- A port moves in a transfer list, also through `structuredClone`; the messages that wait go with it.
+  A message holds no object of the isolate that sent it: the bytes of a transferred ArrayBuffer are
+  copied out and in again, two copies (`structuredClone` in one isolate copies nothing), a SharedArrayBuffer goes
+  as its shared store, a port as its queue.
+- `src/port.rs` and `loop_/handles.rs` hold no JS value and work from any thread (the test
+  `two_loops_on_two_threads_talk`).
+- Gaps: `moveMessagePortToContext` and the functions of `locks` throw an error that names them, and so
+  does `postMessageToThread` while there is another thread. A closed port in
+  `structuredClone` gives a DataCloneError, and `receiveMessageOnPort` of a port that was moved in the
+  same tick gives undefined; node 24.22.1 ends with a segmentation fault in both.
+- Tests: `loop_/handles_tests.rs`, the unit tests of `port.rs`, `tests/e2e/threads/`.
+
+## node:worker_threads: the Worker
+
+```text
+ the thread of the parent                          the thread "ep9-worker-<id>"
+ new Worker(entry, options)  worker/class.rs
+   n.open()   a loop handle, a Link
+   n.start()  the start record, cloned ──────────► a Runtime of its own: isolate, loop, loader
+ 'online'  ◄── the loop handle ◄── Link ◄───────── before the entry runs
+ 'message' ◄── the public port ◄────────────────── parentPort.postMessage()
+ 'error'   ◄── Link: serializeError(e), cloned ◄── an uncaught error
+ terminate()  Link::stop ────────────────────────► TerminateHandle + Waker
+ 'exit'    ◄── Link: the code; the thread is joined
+```
+
+- One worker is one OS thread with one `Runtime` (`src/node/worker.rs`). No JS value and no object of
+  an isolate crosses: only the queues of the ports, the `Link` (Rust data) and the shared blocks of
+  SharedArrayBuffers. A program that loads no `node:worker_threads` runs no code of this file but one
+  test at its end.
+- The entry is a file (also without its extension), a folder as `require` takes it, a file: or data: URL,
+  or a text (`eval: true`). It runs in a callback of the poll phase, as in node: its immediates come
+  first, then its timers, then what comes from outside.
+  `process` of a worker is node's: no `chdir`, no `abort`, an own copy of `env`, a `stdin` that has
+  ended. `process.exit()` ends the worker only. An exit code is any int32.
+- The end of a runtime (the last turn, `process.exit()`, an uncaught error, a termination) stops its
+  workers and joins them, for at most 2 s: a call into the system that does not return would hold it.
+  Then the main thread ends the process beside such a worker (node 24.22.1 on macOS waits without an end
+  if a worker reads a pipe that has no writer). A text of a worker that nobody reads is output of the
+  program: the end waits for its reader as it does for a text of the main thread, 10 s (node drops it).
+- `terminate()` ends JS code, `Atomics.wait`, a RegExp and the wait of a loop at their next look. A
+  loop of long calls of builtins ends after the call that runs (`ep9_vm`: `call::host_return`). One long
+  step of the engine is finished first: `<` on two strings of 16 MB, a long rope as a key, `toUpperCase`
+  of 8 MB, `eval` of a large text, a spread of a large object.
+- What the threads of a program share besides the ports: the current folder (`process.chdir()` of the
+  main thread is seen by every worker at its next read), the writes that wait for stdout and stderr (one
+  queue for each, so a line of one thread is never cut by another one), and on Windows the numbers of
+  open files. `process.title` and `process.env.TZ` of a worker change only what the worker itself reads.
+- A child process of a worker outlives it, as in node; a blocking call (`spawnSync`) of a worker that is
+  terminated kills its child and ends (node waits for the child). One waiting thread stays for each child
+  that still runs.
+- If a loop comes back late and several events wait, they come in node's order: the ends of workers and
+  the ports, the streams of children, the ends of children, then the immediates (`loop_/handles.rs`). One
+  thing is not copied: on Linux and macOS what node read in the pass just before keeps its place in front.
+- The end of a worker comes in a callback of its own, behind the messages and the error, each of which has
+  one too: a promise that waits for a message goes on before `exit`. One case is node's other form: a
+  parent that was busy until 100 ms after the end gets the messages, `online`, `error` and `exit` in one
+  callback, with no tick and no promise job between them. In node about 1 ms is enough for that, and a slow
+  machine too: with 6 busy processes beside it, a program that waits for `message` and then listens for
+  `exit` lost the end in 27 of 40 runs on linux-x64 (node 24.22.1).
+- `process.hrtime()`, `process.uptime()` and `performance.now()` count from the start of the program in
+  every thread. On Windows the threads take the numbers of their files from one set.
+- At the end of a worker still run: the promise jobs behind an error, those that an `exit` listener
+  queues, and the ticks behind an error of the entry. One difference: an `exit` listener that throws
+  in `process.exit()` runs once, in node twice.
+- A worker writes to the stdout and stderr of the process at once. In node the text goes through the
+  parent's loop, so two threads that write can give another order. On Windows such a write to a pipe
+  waits for the reader, so `write` never gives `false` there. A pipe with no reader: in node the main
+  thread gets the error `EPIPE`, which ends the program; here the worker that writes gets it (the console
+  drops it, as that of the main thread does).
+- glibc: from the first worker on, freed blocks above 128 KB go back to the system
+  (`ep9_os::return_big_blocks`): 70 MB in place of 320 after 160 workers, but 1 MiB moved to a worker and
+  back takes 0.63 ms in place of 0.14.
+- The stack of a worker is `resourceLimits.stackSizeMb` (default: that of the main thread, reserved,
+  not used memory). The other three limits are shown and not enforced.
+- Gaps, each throws an error that names it: the options `stdin`, `stdout`, `stderr`, `env: SHARE_ENV`
+  and `trackUnmanagedFds: false`, `worker.stdout`, `worker.stderr`, `getHeapSnapshot`,
+  `getHeapStatistics`, `cpuUsage`, `startCpuProfile`, `startHeapProfile`. The names in `execArgv` are
+  not checked. A file number of one thread is not open in another one.
+- Tests: `node/worker/tests.rs`, `tests/e2e/workers/`.
 
 ## node:vm (map M4 W8)
 
 - A context is a realm of the isolate (`Cx::create_realm`, `Cx::with_realm`; the public API).
-  `src/node/vm.rs` makes the realm (with V8's `console`, whose methods do nothing), compiles
-  and runs; `src/node/lib/vm.js` holds `Script`, `createContext`, `isContext`, the `runIn*`
-  functions, `compileFunction`, `constants` and node's argument checks and error codes (the
-  checks and error texts are a port of node's `lib/vm.js`, `lib/internal/errors.js` and
-  `lib/internal/validators.js`, MIT: `THIRD-PARTY-LICENSE`).
+  All of it is Rust (`src/node/vm/`; a port of node's `lib/vm.js`, MIT: `THIRD-PARTY-LICENSE`):
+  `mod.rs` the exports and `createContext`, `context.rs` the realm (with V8's `console`, whose
+  methods do nothing) and the sync with the sandbox, `script.rs` the classes and the `runIn*`
+  functions, `function.rs` `compileFunction`, `compile.rs` the compile, the run and `import()`,
+  `arrow.rs` the arrow lines. The order of the checks and of the reads of the options is node's,
+  and so are the calls: `vm.runInThisContext` calls `Script.prototype.runInThisContext`, and that
+  the `runInContext` of the parent class, if a program replaced them.
 - The sandbox object is not the global object of the context. The global reads and writes it
-  through accessors (one per own key of the sandbox, made on each entry; functions of the
-  context's realm, strict, that read the sandbox with a plain `[[Get]]` and write it with the
-  realm's own `Reflect.set`, so a read makes no call into the main realm; their maker is
-  compiled once per runtime) and through a Proxy as its prototype (any other name). A `var` or
+  through accessors (one per own key of the sandbox, made on each entry; host functions of the
+  context's realm that read the sandbox with a plain `[[Get]]` and write it as `Reflect.set`
+  does) and through a Proxy as its prototype (any other name). A `var` or
   `function` of the context is copied to the sandbox on each exit as a plain data property; a
   property that the context defines (data or accessor) keeps its descriptor. The exit reads no
   getter of the sandbox, and a throw of the run wins over a throw of the exit.
 - The entry skips its walk over the keys of the sandbox, and the exit its walk over the keys of
   the global, when nothing that the walk reads changed since the last walk: the same own keys
-  in the same order, each accessor still in place, no accessor made or removed (`lib/vm.js`
+  in the same order, each accessor still in place, no accessor made or removed (`context.rs`
   `enter` and `exit` give the reason). The entry then only copies the sandbox values of the
   context's `var` names, and the exit only copies the context's own names. A Proxy sandbox
   always gets the walks (its traps run at each read).
 - Errors have node's arrow lines (`file:line`, the source line, `^`) before the stack: a
   SyntaxError always; a thrown error when `displayErrors` is true and its first frame is in
   the script's file. node marks the throw, but ep9's stack names where the error was made, so
-  `lib/vm.js` reads only the source line of that frame. It shows the arrow for the head of a
+  `arrow.rs` reads only the source line of that frame. It shows the arrow for the head of a
   `throw` statement (`throw new E()`, `throw E()`; the arrow marks `throw`) and for text that
   looks like the load of a name or a property (`null.x`, a name that is not defined). It shows
   no arrow for `new`, `super(`, a class (its default constructor) and a call whose `(`,
@@ -583,13 +1168,13 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   name with `(` on the next line, a tag with its template on the next line); an error that the
   code catches and throws again on another line; an error that a built-in error constructor
   makes as a getter or a Proxy trap (`get: Error`).
-- `compileFunction` is a wrapper script; before it runs, `vm.rs` checks the body alone with
+- `compileFunction` is a wrapper script; before it runs, `compile.rs` checks the body alone with
   the `Function` constructor's frontend (`compile_function_ctor`), so a body that closes the
   function early is a SyntaxError (`Unexpected token '}'`, no arrow line) and none of its code
   runs.
 - Gaps (G; node uses V8 interceptors): a written built-in global (`Array = 1`) stays in the
   context; a function of the context that runs outside vm sees its `var` names as of the last
-  exit; `compileFunction` columns on the first line move by the wrapper text; a sandbox key is
+  exit; a sandbox key is
   an accessor on the context's global (node: a data property); a `defineProperty` with the
   attributes of a `var` (writable, enumerable, not configurable) reaches the sandbox as a var
   does (configurable); `Object.getPrototypeOf(globalThis)` in a context is the Proxy (no own
@@ -603,27 +1188,29 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - Gap, `delete` of a sandbox key: after `delete x` in the context, the same run still reads the
   sandbox's `x` (`delete x; typeof x` gives `'number'` in ep9, `'undefined'` in node). The
   sandbox loses `x` at the exit.
-- The 2 gaps above: node is M (v24.22.2); the ep9 side is `lib/vm.js` run with node's realms
-  in place of `vm.rs` (not run in ep9 itself; no e2e row, as the e2e programs expect node's
-  output).
+- The 2 gaps above have no e2e row, as the e2e programs expect node's output.
 - Refused, never dropped (`ERR_INVALID_ARG_VALUE`, "is not supported by ep9_rt", after node's
   checks of that option group and before any code runs): `timeout` (no script timeout),
   `breakOnSigint: true` (no SIGINT watch), `microtaskMode: 'afterEvaluate'` (one job queue per
-  isolate; a host function runs no checkpoint, H40), `codeGeneration.strings: false` and
-  `contextCodeGeneration.strings: false` (one compile-strings hook per isolate).
-  `codeGeneration.wasm: false` holds as it is (no WebAssembly). Gap (G): in `runInNewContext`
-  (the function and `Script#runInNewContext`) these refusals of context options come before
-  some of node's later checks: `contextCodeGeneration.strings: false` before createContext's
-  object check and its `microtaskMode` one-of check, and both before the script checks (the
-  script options, a SyntaxError) and the run option checks. So a call with 2 bad options can
-  name another option than node does. An object that is a context already is not refused:
+  isolate; a host function runs no checkpoint, H40). `codeGeneration.wasm: false` holds as it is
+  (no WebAssembly). Gap (G): in `runInNewContext` (the function and `Script#runInNewContext`) the
+  refusal of `microtaskMode` comes before some of node's later checks (the script options, a
+  SyntaxError, the run options). So a call with 2 bad options can name another option than node
+  does. An object that is a context already is not refused:
   node uses no context option for it.
+- `codeGeneration.strings: false` (`contextCodeGeneration` of `runInNewContext`): in that realm
+  `eval` and the 4 function constructors throw node's EvalError before a parse, also `eval` of a
+  value that is not a string (as node; ECMA-262 returns the value). The mark is on the realm
+  (`src/node/vm/mod.rs`, `compile_strings`), so a function of the realm that other code calls throws
+  too, and an `eval` of another realm works inside it.
 - `import()` in vm code (`importModuleDynamically` of a Script and of the `runIn*` functions):
   while the script runs, an `import()` of its code (also of eval code it makes) is rejected as
   node rejects it: `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` with no option,
   `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG` for a function (node 24 without
   `--experimental-vm-modules`); with `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` it uses the
-  ep9_rt loader. The code is at the end of the message (HH-9). Gap (G): an `import()` that runs
+  ep9_rt loader, and the modules run in the context of the script (node: in the main one). So a CommonJS
+  or built-in module is refused there with a `TypeError` (G: `require` lives in the main context). Gap
+  (G): an `import()` that runs
   after the script returns (a function of the script called later, a job, a timer, the
   function of `compileFunction`) uses the ep9_rt loader, as the VM keeps no host data per
   script (route RT-VM-IMPORT, ep9_vm). The check is by the referrer's file name: while the
@@ -655,8 +1242,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - `src/clone/`: a serializer (`write.rs`) and a deserializer (`read.rs`) of the V8 wire format,
   version 15 (node 24's), for the tags in the table of `src/clone/mod.rs`; the steps are V8's
   (`value-serializer.cc`, BSD: `THIRD-PARTY-LICENSE`). `structuredClone` writes the value, then
-  reads it back in the same isolate, as node does. `DOMException` is embedded JS
-  (`src/node/lib/domexception.js`, a port of node's, MIT), made at the first read of the global
+  reads it back in the same isolate, as node does. `DOMException` is Rust
+  (`src/clone/domexception.rs`, a `HostTable` port of node's, MIT), made at the first read of the global
   or the first DataCloneError, kept as `K.mods["ep9:domexception"]`.
 - Both globals are accessors until the first read or write (as `console`); then data properties
   as node's (`structuredClone` enumerable, `DOMException` not).
@@ -674,6 +1261,10 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   host object list). As node, the name, message and stack of each DOMException come after the
   value: the stack is read after the transferred buffers are detached, and it is cloned as a
   value (an object keeps its identity in the clone).
+- Fast forms of the writer (`write.rs`; the ways out: `tests/e2e/clone/fast_forms.js`): an object with
+  at most 16 keys, all of them names of data properties (`Writer::fields`), and an extensible Array
+  whose elements are a dense store with no hole (`Writer::elements`). After each value that is an
+  object the rest is read again, because a getter in it can have changed anything.
 - Gaps (G), each needs an API outside the public embedding API (route W6-HOOKS):
   - A generator, an array or string iterator, an `arguments` object and a module namespace
     clone as plain objects; node throws a DataCloneError (no public read of the object kind).
@@ -684,7 +1275,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - Other gaps (G): `new structuredClone()` throws (a built-in closure is no constructor; node's
   is a JS function); the text of a native function uses its `name` property; a Number is `I`
   when its value is an int32 (V8: when it is a Smi; a V8 double-kind array writes `N`, which
-  ep9 does when one element is not an int32). No MessagePort (piece P3).
+  ep9 does when one element is not an int32). No host objects of node but DOMException and MessagePort.
 - Gap (a product call; M, node v24.22.1): a getter that detaches an ArrayBuffer after it is
   written and before a view on it is written gives a DataCloneError in ep9 (the view is out of
   bounds) and no listed buffer is detached; node writes the view's stored offset and length (a
@@ -693,15 +1284,15 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 
 ## The network reactor (MVP item W4-2)
 
-- Lazy start: `loop_/reactor.rs` makes one tokio current-thread runtime (tokio =1.54.2, the
+- Lazy start: `loop_/reactor.rs` makes one tokio current-thread runtime (tokio =1.55.0, the
   features `net`, `rt`, `time`; DL RT-NET-DEPS) at the first listen. Before it, POLL is the
   stage 1 condvar wait. Startup: a run with no listen makes no tokio runtime; `ep9rt -e 0`:
-  row RT-NET-START-READ.
+  row RT-NET-START-READ. [2026-12-25, PR #261: on macOS a wait with a time limit is a wait on a kqueue of its own (mio), because the condvar ends late there]
 - The POLL pass: one `block_on` per POLL wait. It serves only the sockets that tokio woke (the
   ready list), at most 64 accepts and 4 reads per socket per pass; a post, a wake or IO work
   ends it. A 0 timeout still turns the IO driver once; so does the wait after a pass that
   ended before the driver turned (a socket with work in every pass cannot starve the others).
-  A wait of t ms ends at t ms, as the condvar wait (a plain tokio timeout ends at t + 1 ms). A
+  A wait of t ms ends at t ms, as the condvar wait (macOS: up to 1 ms later). A
   listen that fails keeps no socket and, if it was the first, no tokio runtime.
 - `ByteHandler` (src/net/): Rust only, no JS; it runs inside POLL and reaches its connection
   only through `ConnCx` (no `Loop` call: the loop is borrowed then). `ConnCx::push` asks for a
@@ -722,24 +1313,23 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   backpressure, a part request, the task of a closed connection, a task with no IO work, a
   steady write backlog, a watched peer that leaves, reads after `finish`, the room of an empty
   out buffer), `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop
-  budget: a budget stop in a pass that ends Ready loses the wake of that socket.
+  budget: before tokio 1.55 a budget stop in a pass that ends Ready lost the wake of that socket.
 
 ## The HTTP server (MVP item W4-4)
 
 ```text
  POLL   net/http.rs  HttpHandler: ep9_http::Conn parses; 1 complete request ─► Task::Io
- turn   serve.rs     dispatch ─► lib/serve.js ─► fetch(req) ─► a Response, or a promise
+ turn   serve/ep9.rs dispatch ─► fetch(req) ─► a Response, or a promise
  drain               a fulfilled promise: the answer now; a pending one: in its own turn
  flush               1 write for all answers of the task (at most 16 pipelined requests, and
                      none starts after 64 KiB of answers)
 ```
 
-- A request turn looks up no name in Rust: the keep table `K` has the functions `dispatch` and
-  `settle` of `lib/serve.js` at `K[0]` and `K[1]`, and the turn reads the nextTick list only after
-  a `process.nextTick`. So an entry that code writes to `K.ticks` itself in a handler runs at the
-  next turn of another kind (`K` is internal: debt KEEP-SYM).
-- `Ep9.serve` binds `fetch` to the options once. A Proxy, or a getter of `name` or `length`, sees
-  the reads of `bind`; when one throws, each request calls `fetch` with `Reflect.apply`.
+- A request turn looks up no name: the state of the servers is in the private record of the realm
+  (`src/keep.rs`, `Own`), which no program reaches. The turn stays in Rust up to the call of `fetch`,
+  and it reads the nextTick list only after a `process.nextTick`. So an entry that code writes to
+  `K.ticks` itself in a handler runs at the next turn of another kind (`K` is internal: debt KEEP-SYM).
+- `Ep9.serve` reads `fetch` of the options once, and each request calls it with the options as `this`.
 - `Ep9.serve({ fetch, port, hostname, maxBodyBytes, headerTimeoutMs, idleTimeoutMs })` gives
   `{ port, hostname, stop() }`. Defaults: 127.0.0.1, 1 MiB, 60 s (the head and the body), 5 s.
   `hostname` is an IP address or `localhost`.
@@ -747,7 +1337,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   one that is half read, gets its answer with `Connection: close`; a request behind it gets no
   answer. An answer that was made before `stop()` does not have this line, and its connection
   closes too. A stopped server with no connection left is dropped from the table of
-  `lib/serve.js` by the next sweep (the timer of the servers), so its options can be collected.
+  `serve/ep9.rs` by the next sweep (the timer of the servers), so its options can be collected. A new
+  server can have its id: no code of a program runs while the sweep drops the old ones.
 - A slow client: the next pipelined request starts only when the answers before it left the
   process, and the idle timer starts then. So a client that does not read holds at most the
   answers of one task. A client that stops reading keeps its connection, and so the process after

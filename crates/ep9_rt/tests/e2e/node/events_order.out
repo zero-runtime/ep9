@@ -1,0 +1,1269 @@
+== on, first: object
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== on, second: object
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+== on, third: object
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  get e._maxListeners
+== on, hooks: object
+  newListener
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e.emit
+  get f.listener
+  get e._events
+  get e._events.newListener
+  newListener
+  get e.@kCapture
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== on, over the limit: object
+  set e._maxListeners
+  own e._maxListeners
+  define e._maxListeners value
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+  get e._maxListeners
+== on, bad listener: throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received an instance of Object
+  get e.on
+  get bad.constructor
+== on, bare object: object
+  get o._events
+  set o._events
+  own o._events
+  define o._events value,writable,enumerable,configurable
+  set o._eventsCount
+  own o._eventsCount
+  define o._eventsCount value,writable,enumerable,configurable
+  get o._eventsCount
+  set o._eventsCount
+  own o._eventsCount
+  define o._eventsCount value
+== addListener, first: object
+  get e.addListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== addListener, second: object
+  get e.addListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+== addListener, third: object
+  get e.addListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  get e._maxListeners
+== addListener, hooks: object
+  newListener
+  get e.addListener
+  get e._events
+  get e._events.newListener
+  get e.emit
+  get f.listener
+  get e._events
+  get e._events.newListener
+  newListener
+  get e.@kCapture
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== addListener, over the limit: object
+  set e._maxListeners
+  own e._maxListeners
+  define e._maxListeners value
+  get e.addListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+  get e._maxListeners
+== addListener, bad listener: throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received an instance of Object
+  get e.addListener
+  get bad.constructor
+== addListener, bare object: object
+  get o._events
+  set o._events
+  own o._events
+  define o._events value,writable,enumerable,configurable
+  set o._eventsCount
+  own o._eventsCount
+  define o._eventsCount value,writable,enumerable,configurable
+  get o._eventsCount
+  set o._eventsCount
+  own o._eventsCount
+  define o._eventsCount value
+== prependListener, first: object
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== prependListener, second: object
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+== prependListener, third: object
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  get e._maxListeners
+== prependListener, hooks: object
+  newListener
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e.emit
+  get f.listener
+  get e._events
+  get e._events.newListener
+  newListener
+  get e.@kCapture
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== prependListener, over the limit: object
+  set e._maxListeners
+  own e._maxListeners
+  define e._maxListeners value
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+  get e._maxListeners
+== prependListener, bad listener: throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received an instance of Object
+  get e.prependListener
+  get bad.constructor
+== prependListener, bare object: object
+  get o._events
+  set o._events
+  own o._events
+  define o._events value,writable,enumerable,configurable
+  set o._eventsCount
+  own o._eventsCount
+  define o._eventsCount value,writable,enumerable,configurable
+  get o._eventsCount
+  set o._eventsCount
+  own o._eventsCount
+  define o._eventsCount value
+== once, first: object
+  get e.once
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== once, second: object
+  get e.once
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+== once, third: object
+  get e.once
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  get e._maxListeners
+== once, hooks: object
+  newListener
+  get e.once
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e.emit
+  get e._events
+  get e._events.newListener
+  newListener
+  get e.@kCapture
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== once, over the limit: object
+  set e._maxListeners
+  own e._maxListeners
+  define e._maxListeners value
+  get e.once
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+  get e._maxListeners
+== once, bad listener: throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received an instance of Object
+  get e.once
+  get bad.constructor
+== once, bare object: throws TypeError undefined this.on is not a function
+  get o.on
+== prependOnceListener, first: object
+  get e.prependOnceListener
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== prependOnceListener, second: object
+  get e.prependOnceListener
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+== prependOnceListener, third: object
+  get e.prependOnceListener
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  get e._maxListeners
+== prependOnceListener, hooks: object
+  newListener
+  get e.prependOnceListener
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e.emit
+  get e._events
+  get e._events.newListener
+  newListener
+  get e.@kCapture
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== prependOnceListener, over the limit: object
+  set e._maxListeners
+  own e._maxListeners
+  define e._maxListeners value
+  get e.prependOnceListener
+  get e.prependListener
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._maxListeners
+  get e._maxListeners
+== prependOnceListener, bad listener: throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received an instance of Object
+  get e.prependOnceListener
+  get bad.constructor
+== prependOnceListener, bare object: throws TypeError undefined this.prependListener is not a function
+  get o.prependListener
+== off, only one: object
+  get e.off
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  set e._events
+  own e._events
+  define e._events value
+  get e._events.removeListener
+== off, of two: object
+  get e.off
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.a
+  get e._events.removeListener
+== off, list of 2: object
+  get e.off
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._events.removeListener
+== off, list of 3: object
+  get e.off
+  get e._events
+  get e._events.a
+  get e._events.removeListener
+== off, first of 3: object
+  get e.off
+  get e._events
+  get e._events.a
+  get e._events.removeListener
+== off, by listener: object
+  get e.off
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  set e._events
+  own e._events
+  define e._events value
+  get e._events.removeListener
+== off, hooks: object
+  newListener
+  get f.listener
+  newListener
+  get e.off
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.a
+  get e._events.removeListener
+  get e.emit
+  get f.listener
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+== off, hooks, list: object
+  newListener
+  get f.listener
+  newListener
+  newListener
+  newListener
+  get e.off
+  get e._events
+  get e._events.a
+  get e._events.removeListener
+  get e.emit
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+== off, none: object
+  get e.off
+  get e._events
+  get e._events.a
+== off, bad listener: throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received null
+  get e.off
+== off, bare object: object
+  get o._events
+== removeListener, only one: object
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  set e._events
+  own e._events
+  define e._events value
+  get e._events.removeListener
+== removeListener, of two: object
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.a
+  get e._events.removeListener
+== removeListener, list of 2: object
+  get e.removeListener
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._events.removeListener
+== removeListener, list of 3: object
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._events.removeListener
+== removeListener, first of 3: object
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._events.removeListener
+== removeListener, by listener: object
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  set e._events
+  own e._events
+  define e._events value
+  get e._events.removeListener
+== removeListener, hooks: object
+  newListener
+  get f.listener
+  newListener
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.a
+  get e._events.removeListener
+  get e.emit
+  get f.listener
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+== removeListener, hooks, list: object
+  newListener
+  get f.listener
+  newListener
+  newListener
+  newListener
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._events.removeListener
+  get e.emit
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+== removeListener, none: object
+  get e.removeListener
+  get e._events
+  get e._events.a
+== removeListener, bad listener: throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received null
+  get e.removeListener
+== removeListener, bare object: object
+  get o._events
+== emit, one: true
+  get e.emit
+  get e._events
+  get e._events.a
+  get f.apply
+  apply f 1
+  run f
+== emit, two: true
+  get e.emit
+  get e._events
+  get e._events.a
+  apply f 4
+  run f
+  apply g 4
+  run g
+== emit, once: true
+  get e.emit
+  get e._events
+  get e._events.a
+  apply f 1
+  run f
+== emit, once, hooks: true
+  newListener
+  newListener
+  get e.emit
+  get e._events
+  get e._events.a
+  removeListener
+  apply f 1
+  run f
+== emit, none: false
+  get e.emit
+  get e._events
+  get e._events.a
+== emit, error: throws Error undefined x
+  get e.emit
+  get e._events
+  get e._events.@events.errorMonitor
+  get e._events.error
+== emit, error, a value: throws Error ERR_UNHANDLED_ERROR Unhandled error. ({ a: 1 })
+  get e.emit
+  get e._events
+  get e._events.@events.errorMonitor
+  get e._events.error
+  proto er
+== emit, error, null: throws Error ERR_UNHANDLED_ERROR Unhandled error. (null)
+  get e.emit
+  get e._events
+  get e._events.@events.errorMonitor
+  get e._events.error
+== emit, error, monitor: throws Error ERR_UNHANDLED_ERROR Unhandled error. (1)
+  get e.emit
+  get e._events
+  get e._events.@events.errorMonitor
+  get e.emit
+  get e._events
+  get e._events.@events.errorMonitor
+  get m.apply
+  apply m 1
+  run m
+  get e._events.error
+== emit, error, inspect throws: throws Error ERR_UNHANDLED_ERROR Unhandled error. ([object Object])
+  get e.emit
+  get e._events
+  get e._events.@events.errorMonitor
+  get e._events.error
+  inspect
+== emit, error, no prototype: throws Error ERR_UNHANDLED_ERROR Unhandled error. ([Object: null prototype] {})
+  get e.emit
+  get e._events
+  get e._events.@events.errorMonitor
+  get e._events.error
+== emit, capture: throws TypeError undefined Method Promise.prototype.then called on incompatible receiver #<Promise>
+  get e.emit
+  get e._events
+  get e.@kCapture
+  get p.then
+  get e.emit
+  get e._events
+== emit, bare object: false
+  get o._events
+== listenerCount: 1
+  get e.listenerCount
+  get e._events
+  get e._events.a
+== listenerCount, listener: 2
+  get e.listenerCount
+  get e._events
+  get e._events.a
+  get f.listener
+== listenerCount, one, listener: 1
+  get e.listenerCount
+  get e._events
+  get e._events.a
+  get f.listener
+== listenerCount, static: 1
+  get e.listenerCount
+  get e.listenerCount
+  get e._events
+  get e._events.a
+== listenerCount, static, no method: throws TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+  get o.listenerCount
+  get o.constructor
+  get o.constructor
+== listeners: 2
+  get e.listeners
+  get e._events
+  get e._events.a
+  get f.listener
+  get g.listener
+== listeners, one: 1
+  get e.listeners
+  get e._events
+  get e._events.a
+  get f.listener
+== rawListeners: 2
+  get e.rawListeners
+  get e._events
+  get e._events.a
+== eventNames: object
+  get e.eventNames
+  get e._eventsCount
+  get e._events
+  keys e._events
+  get e._events.a
+  get e._events.b
+== removeAllListeners : object
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  set e._events
+  own e._events
+  define e._events value
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  set e.@shapeMode
+  own e.@shapeMode
+  define e.@shapeMode value
+== removeAllListeners , hooks: object
+  newListener
+  get f.listener
+  newListener
+  newListener
+  newListener
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  keys e._events
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  get e._events.newListener
+  get e.removeListener
+  get e._events
+  get e._events.newListener
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.newListener
+  get e._events.removeListener
+  get e.emit
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  get e._events.a
+  get e.removeListener
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._events.removeListener
+  get e.emit
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.a
+  get e._events.removeListener
+  get e.emit
+  get f.listener
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  get e._events.c
+  get e.removeListener
+  get e._events
+  get e._events.c
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.c
+  get e._events.removeListener
+  get e.emit
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  get e._events.removeListener
+  get e.removeListener
+  get e._events
+  get e._events.removeListener
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  set e._events
+  own e._events
+  define e._events value
+  get e._events.removeListener
+  get e.emit
+  get e._events
+  get e._events.removeListener
+  set e._events
+  own e._events
+  define e._events value
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  set e.@shapeMode
+  own e.@shapeMode
+  define e.@shapeMode value
+== removeAllListeners a: object
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  delete e._events.a
+  set e.@shapeMode
+  own e.@shapeMode
+  define e.@shapeMode value
+== removeAllListeners a, hooks: object
+  newListener
+  get f.listener
+  newListener
+  newListener
+  newListener
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  get e._events.a
+  get e.removeListener
+  get e._events
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value
+  get e._events.removeListener
+  get e.emit
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.a
+  get e._events.removeListener
+  get e.emit
+  get f.listener
+  get e._events
+  get e._events.removeListener
+  removeListener
+  get e.@kCapture
+== removeAllListeners b: object
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  get e._events.b
+  set e.@shapeMode
+  own e.@shapeMode
+  define e.@shapeMode value
+== removeAllListeners b, hooks: object
+  newListener
+  get f.listener
+  newListener
+  newListener
+  newListener
+  get e.removeAllListeners
+  get e._events
+  get e._events.removeListener
+  get e._events.b
+== setMaxListeners: object
+  get e.setMaxListeners
+  set e._maxListeners
+  own e._maxListeners
+  define e._maxListeners value
+== setMaxListeners, bad: throws TypeError ERR_INVALID_ARG_TYPE The "setMaxListeners" argument must be of type number. Received an instance of Object
+  get e.setMaxListeners
+  get n.constructor
+== getMaxListeners: 10
+  get e.getMaxListeners
+  get e._maxListeners
+== new: object
+  get opts.captureRejections
+== new, capture: object
+  get opts.captureRejections
+  get opts.captureRejections
+  get opts.captureRejections
+== new, bad capture: throws TypeError ERR_INVALID_ARG_TYPE The "options.captureRejections" property must be of type boolean. Received type number (1)
+  get opts.captureRejections
+  get opts.captureRejections
+== call: undefined
+  get o._events
+  set o._events
+  own o._events
+  define o._events value,writable,enumerable,configurable
+  set o._eventsCount
+  own o._eventsCount
+  define o._eventsCount value,writable,enumerable,configurable
+  set o.@shapeMode
+  own o.@shapeMode
+  define o.@shapeMode value,writable,enumerable,configurable
+  get o._maxListeners
+  set o._maxListeners
+  own o._maxListeners
+  define o._maxListeners value,writable,enumerable,configurable
+  get opts.captureRejections
+  get opts.captureRejections
+  get opts.captureRejections
+  set o.@kCapture
+  own o.@kCapture
+  define o.@kCapture value,writable,enumerable,configurable
+== Reflect.construct: object
+  get nt.prototype
+== static setMaxListeners: undefined
+  get e.constructor
+  get e.setMaxListeners
+  get e.setMaxListeners
+  set e._maxListeners
+  own e._maxListeners
+  define e._maxListeners value
+  get o.constructor
+  get o.setMaxListeners
+  get o.setMaxListeners
+== static setMaxListeners, target: undefined
+  get t.constructor
+  set t.@events.maxEventTargetListeners
+  own t.@events.maxEventTargetListeners
+  define t.@events.maxEventTargetListeners value
+  set t.@events.maxEventTargetListenersWarned
+  own t.@events.maxEventTargetListenersWarned
+  define t.@events.maxEventTargetListenersWarned value
+== static setMaxListeners, bad: throws TypeError ERR_INVALID_ARG_TYPE The "eventTargets" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+  get o.constructor
+  get o.setMaxListeners
+  get o.constructor
+== static getMaxListeners: 10
+  get e.getMaxListeners
+  get e._maxListeners
+== static getMaxListeners, bad: throws TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+  get o.getMaxListeners
+  get o.@events.maxEventTargetListeners
+  get o.constructor
+== getEventListeners: 1
+  get e.listeners
+  get e.listeners
+  get e._events
+== getEventListeners, bad: throws TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+  get o.listeners
+  get o.constructor
+  get o.constructor
+== addAbortListener: object
+  
+== addAbortListener, bad: throws TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received an instance of Object
+  has s.aborted
+  get s.constructor
+== addAbortListener, no signal: throws TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received undefined
+  
+== addAbortListener, bad listener: throws TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received type number (1)
+  
+== defaultMaxListeners, bad: throws RangeError ERR_OUT_OF_RANGE The value of "defaultMaxListeners" is out of range. It must be >= 0. Received -1
+  
+== on: object
+  get opts.signal
+  get opts.highWaterMark
+  get opts.lowWaterMark
+  get opts.@kFirstEventParam
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.on
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.error
+  set e._events.error
+  own e._events.error
+  define e._events.error value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get opts.close
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.end
+  set e._events.end
+  own e._events.end
+  define e._events.end value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== on, old names: object
+  get opts.signal
+  get opts.highWaterMark
+  get opts.highWatermark
+  get opts.lowWaterMark
+  get opts.lowWatermark
+  get opts.@kFirstEventParam
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.on
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.error
+  set e._events.error
+  own e._events.error
+  define e._events.error value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get opts.close
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.end
+  set e._events.end
+  own e._events.end
+  define e._events.end value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== on, bad mark: throws RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+  get opts.signal
+  get opts.highWaterMark
+== on, bad options: throws TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+  
+== on, bad signal: throws TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+  get opts.signal
+== on, aborted: throws AbortError ABORT_ERR The operation was aborted
+  get opts.signal
+  has s.aborted
+  get s.aborted
+  get s.@kAborted
+  get s.@kComposite
+  get s.@kAborted
+  get s.reason
+  get s.@kAborted
+  get s.@kComposite
+  get s.@kReason
+== on, bad emitter: throws TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter. Received an instance of Object
+  get o.on
+  get o.addEventListener
+  get o.constructor
+== on, target: 1
+  get t.on
+  get t.addEventListener
+  get t.addEventListener
+  get t.on
+  get t.removeListener
+  get t.removeEventListener
+  get t.removeEventListener
+== on, return: 1
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.on
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.error
+  set e._events.error
+  own e._events.error
+  define e._events.error value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.end
+  set e._events.end
+  own e._events.end
+  define e._events.end value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.removeListener
+  get e.removeListener
+  get e._events
+  get e._events.end
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.end
+  get e._events.removeListener
+  get e.removeListener
+  get e.removeListener
+  get e._events
+  get e._events.error
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  delete e._events.error
+  get e._events.removeListener
+  get e.removeListener
+  get e.removeListener
+  get e._events
+  get e._events.a
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.@shapeMode
+  get e._eventsCount
+  set e._events
+  own e._events
+  define e._events value
+  get e._events.removeListener
+== on, throw: throws TypeError ERR_INVALID_ARG_TYPE The "EventEmitter.AsyncIterator" property must be an instance of Error. Received type number (1)
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.on
+  get e.on
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.error
+  set e._events.error
+  own e._events.error
+  define e._events.error value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== once, emitter: 1
+  get e.on
+  get e.once
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.a
+  set e._events.a
+  own e._events.a
+  define e._events.a value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+  get e.once
+  get e.once
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.error
+  set e._events.error
+  own e._events.error
+  define e._events.error value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== once, error: 1
+  get opts.signal
+  get e.on
+  get e.once
+  get e.on
+  get e._events
+  get e._events.newListener
+  get e._events.error
+  set e._events.error
+  own e._events.error
+  define e._events.error value,writable,enumerable,configurable
+  get e._eventsCount
+  set e._eventsCount
+  own e._eventsCount
+  define e._eventsCount value
+== once, target: 1
+  get t.on
+  get t.addEventListener
+  get t.addEventListener
+  get t.once
+== once, bad emitter: 1
+  get o.on
+  get o.addEventListener
+  get o.constructor
+== once, bad signal: 1
+  get opts.signal
+== once, aborted: 1
+  get opts.signal
+  has s.aborted
+  get s.aborted
+  get s.@kAborted
+  get s.@kComposite
+  get s.@kAborted
+  get s.reason
+  get s.@kAborted
+  get s.@kComposite
+  get s.@kReason
+== once, bad options: 1
+  
+once, bad signal: TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+once, aborted: AbortError ABORT_ERR The operation was aborted
+once, bad options: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+once, bad emitter: TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter. Received an instance of Object

@@ -11,7 +11,7 @@
 //!  write_blob(&key, sections) -> blob bytes -> validate(bytes, &key) -> Verified  every byte
 //!                                                   |    (validate_layout -> Blob: no digests;
 //!                                                   |     a Blob is not a loader input)
-//!                                              deserialize (takes a Verified), rewrite
+//!                                              deserialize (a Verified or an Embedded), rewrite
 //!                                              pointers, fill the root table, set
 //!                                              HostInfo::root_shapes, load units
 //! ```
@@ -63,8 +63,8 @@
 //!
 //! [`validate_layout`] = [`read_layout`] + [`check_binding`] and gives a [`Blob`]; [`validate`]
 //! adds [`Blob::check_sections`] and gives a [`Verified`]. No other function makes a
-//! [`Verified`], so each one passed the binding check. Only a [`Verified`] is a loader input
-//! (SB3). [`write_blob`] refuses the sizes that [`read_layout`] refuses, so every blob it writes
+//! [`Verified`], so each one passed the binding check. Only a [`Verified`] and an [`Embedded`] are
+//! loader inputs (SB3). [`write_blob`] refuses the sizes that [`read_layout`] refuses, so every blob it writes
 //! validates against its key; it also refuses this build's key when the id names no source
 //! (SB10). A refusal never panics; what the caller does next (start the isolate without the
 //! blob, or a clean error) is the loader's (C1-b).
@@ -93,7 +93,7 @@
 //! |---|---|---|
 //! | SB1 | The binding is the build id, the 10 contract versions and the heap page size. Any difference refuses the blob; there is no fallback form | H13-Q1 (2), (3): root slots and root ShapeIds hold within one engine build only, and a snapshot of another build is rejected (H35 S3). A unit can fall back to its bytecode or source; a snapshot has nothing to fall back to inside it. The versions keep each refusal named, as H35 S4 keeps them for units |
 //! | SB2 | No target, CPU, RuntimeTable length or codegen-flag field | A1 ships no machine code (07 §3); these fields bind native code (H35 S3, S4 step 4). The build id text names the target |
-//! | SB3 | Two depths, two types: [`read_layout`] checks the header hash and the layout, [`validate_layout`] the binding too; both give a [`Blob`]. [`validate`] also checks every section digest and is the only function that makes a [`Verified`]. [`Blob::check_sections`] checks the digests only and gives no [`Verified`]. The loader (C1-b) takes a [`Verified`] only | The header hash covers the digests, not the section bytes, so a `Blob` can hold changed bytes under the id of the original; only the type tells the loader that each byte was checked (plan 10: the snapshot loader is fuzzed, no panics). A [`Verified`] from the digests alone would skip the build id, the versions, the page size and SB10, so only [`validate`] makes one. V8 (932ddd7ca4) checks its snapshot checksum only in debug builds or with `--verify-snapshot-checksum` (`Snapshot::ShouldVerifyChecksum`). A start path that skips the digests is not in v1: it is an owner call, for bytes that the binary itself holds |
+//! | SB3 | Two depths, two types: [`read_layout`] checks the header hash and the layout, [`validate_layout`] the binding too; both give a [`Blob`]. [`validate`] also checks every section digest and is the only function that makes a [`Verified`]. [`Blob::check_sections`] checks the digests only and gives no [`Verified`]. The loader takes a [`Verified`], or an [`Embedded`]: the data of the program file itself, with the binding and a sum of all bytes in place of the digests (owner, 2026-12-27) | The header hash covers the digests, not the section bytes, so a `Blob` can hold changed bytes under the id of the original; only the type tells the loader that each byte was checked (plan 10: the snapshot loader is fuzzed, no panics). A [`Verified`] from the digests alone would skip the build id, the versions, the page size and SB10, so only [`validate`] makes one. V8 (932ddd7ca4) checks its snapshot checksum only in debug builds or with `--verify-snapshot-checksum` (`Snapshot::ShouldVerifyChecksum`). Who can change the bytes in the program file can change the code beside them, so there the check is against damage. Debug builds and `EP9_SNAPSHOT=check` check the digests of those bytes too |
 //! | SB4 | `header_hash` covers every header byte, the counts too | V8's checksum leaves out the context count and the rehash flag (a TODO in `src/snapshot/snapshot.cc`); here a changed count is a refusal, not a misread |
 //! | SB5 | `header_hash` is the snapshot id | It names every byte through the section digests. V8's code cache names its read-only snapshot checksum (`src/snapshot/code-serializer.h`) |
 //! | SB6 | `root_shapes` = the first 8 bytes of SHA-256 of the `root_shapes` section, 0 when it is empty | One value that units compare (route MC-w31-9: a unit bakes a ShapeId only if it is in the snapshot root-shape table). 0 is the value of a build with no snapshot (`HostInfo::current`) |
@@ -102,21 +102,22 @@
 //! | SB9 | No `aot` gate | `ep9 snapshot build` runs in any build (07 §4); H27 gates the unit writer only |
 //! | SB10 | A build whose id names no source refuses snapshots: for a key with this build's id, [`write_blob`] and [`check_binding`] give [`BadSnapshot::UnpinnedBuild`] when `build.rs` found no git and `EP9_BUILD_ID` is not set ([`build_id_is_pinned`]) | Without git the id text says "commit unknown" (`build.rs`), so builds of other sources with one toolchain, target and embedder string share one id, and SB1 needs one id per build. A unit falls back to its bytecode or source (H35 S4); a snapshot has nothing to fall back to. To build a snapshot from a source archive, set `EP9_BUILD_ID` |
 //!
-//! # Rules for the heap walk and the loader (C1-b; not checked here)
+//! # Rules for the heap walk and the loader (`ep9_vm`, `src/snapshot/`; not checked here)
 //!
-//! - The loader takes a [`Verified`] only (SB3), from [`validate`] with the key of this build
-//!   ([`BuildKey::current`]).
+//! - The loader takes the sections of a [`Verified`] from [`validate`] with the key of this build
+//!   ([`BuildKey::current`]), or of an [`Embedded`] (SB3).
 //! - `validate` does not compare the word count of `roots` and `intrinsics` with the VM's root
 //!   slot count and `IntrinsicId` count: the root slot count is private to `ep9_vm`. The loader
 //!   refuses a count that differs, with a typed refusal, before it fills a slot.
 //! - A blob does not name the builtin table (`IsolateConfig::builtins`) of the isolate that
-//!   wrote it. Which isolate configs a snapshot serves is an owner call.
+//!   wrote it. Who makes an `ep9_vm::Snapshot` names it, and an isolate with another table runs its
+//!   normal start.
 //! - No per-run state in the blob (doc 13 6.2, MC-w15-17, MC-w23-13): no hash seed, and no value
 //!   or order made from it. A table keyed by the per-process SipHash key is rehashed at load;
 //!   the string hash field and the BigInt hash cache word (+12) are 0 in the blob (route
 //!   A1-SNAP-SLOT327).
-//! - Route A1-SNAP-SLOT327 is open: root slot 327 (`Root::ArrayValues`, a fill-on-first-use
-//!   cache of the module-slot function) is kept with the module slots or written as undefined.
+//! - Route A1-SNAP-SLOT327: root slot 327 (`Root::ArrayValues`, a fill-on-first-use cache of the
+//!   module-slot function) is written as the start leaves it.
 //! - Route MC-w31-9: the ShapeIds of a lazy group's objects depend on first-use order, so only
 //!   the shapes in the `root_shapes` section are stable; a unit bakes no other ShapeId.
 
@@ -124,6 +125,7 @@ use core::fmt;
 use std::fmt::Write as _;
 
 use ep9_bytecode::sha256::{Digest, Sha256, sha256, to_hex};
+use ep9_vm::BuiltinTable;
 
 use crate::codes::{Contract, Versions};
 use crate::header::{HASH_SHA256, le_u32, le_u64};
@@ -432,8 +434,8 @@ impl<'a> Blob<'a> {
 /// A blob that passed every check of [`validate`] (decision SB3): the layout, the binding to
 /// the key given to [`validate`] (SB10 first; so `header().key` is that key) and every section
 /// digest. [`validate`] is the only function that makes one: [`Blob::check_sections`] gives
-/// `()`, and the field is private. The loader (C1-b) takes this type only, from [`validate`]
-/// with the key of this build ([`BuildKey::current`]).
+/// `()`, and the field is private. For bytes from outside of the program file the loader takes this type
+/// only, from [`validate`] with the key of this build ([`BuildKey::current`]).
 ///
 /// Code outside this module cannot make one from a [`Blob`]:
 ///
@@ -532,6 +534,8 @@ pub enum BadSnapshot {
     HeaderHash,
     /// `root_shapes` is not the hash of the `root_shapes` section.
     RootShapes,
+    /// The sum of an [`Embedded`] blob is not that of its bytes.
+    Sum,
     /// The key is this build's, and its id names no source: `build.rs` found no git and
     /// `EP9_BUILD_ID` is not set (decision SB10).
     UnpinnedBuild,
@@ -599,6 +603,7 @@ impl fmt::Display for BadSnapshot {
             Self::TrailingBytes => f.write_str("snapshot: bytes after the last section"),
             Self::HeaderHash => f.write_str("snapshot: header hash mismatch"),
             Self::RootShapes => f.write_str("snapshot: root_shapes is not the root-shape hash"),
+            Self::Sum => f.write_str("snapshot: the sum of its bytes is wrong"),
             Self::UnpinnedBuild => f.write_str(
                 "snapshot: this engine build id names no commit (no git at build time); \
                  set EP9_BUILD_ID to use snapshots",
@@ -672,6 +677,18 @@ fn root_shapes_hash(section: &[u8]) -> [u8; 8] {
 ///
 /// The first failed check, in the order of the module doc.
 pub fn read_layout(bytes: &[u8]) -> Result<Blob<'_>, BadSnapshot> {
+    let blob = read_fields(bytes)?;
+    if header_hash(bytes) != blob.header.header_hash {
+        return Err(BadSnapshot::HeaderHash);
+    }
+    if root_shapes_hash(blob.section(Kind::RootShapes)) != blob.header.root_shapes {
+        return Err(BadSnapshot::RootShapes);
+    }
+    Ok(blob)
+}
+
+/// [`read_layout`] without its two hashes.
+fn read_fields(bytes: &[u8]) -> Result<Blob<'_>, BadSnapshot> {
     if bytes.len() < FROZEN_PREFIX_SIZE {
         return Err(BadSnapshot::Truncated);
     }
@@ -724,10 +741,7 @@ pub fn read_layout(bytes: &[u8]) -> Result<Blob<'_>, BadSnapshot> {
     }
     let mut header_hash_field = [0u8; 32];
     header_hash_field.copy_from_slice(&bytes[offsets::HEADER_HASH..offsets::HEADER_HASH + 32]);
-    if header_hash(bytes) != header_hash_field {
-        return Err(BadSnapshot::HeaderHash);
-    }
-    let blob = Blob {
+    Ok(Blob {
         bytes,
         header: Header {
             total_size,
@@ -736,11 +750,7 @@ pub fn read_layout(bytes: &[u8]) -> Result<Blob<'_>, BadSnapshot> {
             root_shapes: eight(offsets::ROOT_SHAPES),
         },
         entries,
-    };
-    if root_shapes_hash(blob.section(Kind::RootShapes)) != blob.header.root_shapes {
-        return Err(BadSnapshot::RootShapes);
-    }
-    Ok(blob)
+    })
 }
 
 /// Reads the table of `bytes` (at least [`TABLE_END`] long, `total_size` = its length) and
@@ -839,7 +849,7 @@ fn check_binding_with(header: &Header, key: &BuildKey, id_text: &str) -> Result<
 
 /// [`read_layout`] and [`check_binding`]: every check but the section digests (decision SB3).
 /// The [`Blob`] is for tools that read the header and the table; it is not a loader input
-/// (that is a [`Verified`], from [`validate`]).
+/// (that is a [`Verified`] from [`validate`], or an [`Embedded`]).
 ///
 /// # Errors
 ///
@@ -851,8 +861,8 @@ pub fn validate_layout<'a>(bytes: &'a [u8], key: &BuildKey) -> Result<Blob<'a>, 
 }
 
 /// Every check: [`validate_layout`] (the layout and the binding to `key`), then
-/// [`Blob::check_sections`]. The only function that makes a [`Verified`], the loader's input
-/// (decision SB3).
+/// [`Blob::check_sections`]. The only function that makes a [`Verified`], the loader's input for
+/// bytes from outside of the program file (decision SB3).
 ///
 /// # Errors
 ///
@@ -1128,6 +1138,111 @@ pub fn layout_text() -> String {
     }
     let _ = writeln!(s, "magic hex: {}", to_hex(&MAGIC));
     s
+}
+
+// ---- a snapshot of this engine, and one inside the program file ----------------------------------
+
+/// The snapshot of this build for isolates with the builtin table `table`: the sections of
+/// [`ep9_vm::build_snapshot`] in a blob for the key of this build.
+///
+/// # Errors
+///
+/// What the writer has no form for, or [`write_blob`]'s refusal, as text.
+pub fn build(table: Option<&'static BuiltinTable>) -> Result<Vec<u8>, String> {
+    let sections = ep9_vm::build_snapshot(table)?;
+    let sections = sections.each_ref().map(Vec::as_slice);
+    write_blob(&BuildKey::current(), sections).map_err(|e| e.to_string())
+}
+
+const _: () = assert!(SECTION_COUNT == ep9_vm::SNAPSHOT_SECTIONS);
+
+/// The form of a blob for the constant data of a program: 8 bytes with a sum of it, then the blob.
+pub fn embed(blob: &[u8]) -> Vec<u8> {
+    let mut b = sum(blob).to_le_bytes().to_vec();
+    b.extend_from_slice(blob);
+    b
+}
+
+/// Whether `embedded` ([`embed`]) is as long as a header and names the build id of this engine. For the
+/// build of a program: [`Embedded::open`] refuses the bytes of another build at each start.
+pub const fn names_this_build(embedded: &[u8]) -> bool {
+    let first = 8 + offsets::ENGINE_BUILD_ID;
+    if embedded.len() < 8 + TABLE_END {
+        return false;
+    }
+    let mut i = 0;
+    while i < crate::ENGINE_BUILD_ID.len() {
+        if embedded[first + i] != crate::ENGINE_BUILD_ID[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A blob of this build inside the program file ([`embed`]). Its layout, its build key and the sum of
+/// its bytes are checked, not its SHA-256 digests: who can change these bytes can change the code
+/// beside them, so the check is against damage, and it costs a start some microseconds. Bytes from
+/// any other place need [`validate`].
+#[derive(Clone, Copy, Debug)]
+pub struct Embedded(Blob<'static>);
+
+impl Embedded {
+    /// The snapshot in `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`BadSnapshot::Sum`], or the first failed check of [`validate_layout`] without its hashes.
+    pub fn open(bytes: &'static [u8]) -> Result<Embedded, BadSnapshot> {
+        let (want, blob) = bytes.split_first_chunk().ok_or(BadSnapshot::Truncated)?;
+        if sum(blob) != u64::from_le_bytes(*want) {
+            return Err(BadSnapshot::Sum);
+        }
+        let blob = read_fields(blob)?;
+        check_binding(blob.header(), &BuildKey::current())?;
+        Ok(Embedded(blob))
+    }
+
+    /// The blob.
+    pub fn blob(&self) -> &Blob<'static> {
+        &self.0
+    }
+
+    /// The sections in the order of [`Kind`], for `ep9_vm::Snapshot::new`.
+    pub fn sections(&self) -> [&'static [u8]; SECTION_COUNT] {
+        Kind::ALL.map(|k| self.0.section(k))
+    }
+}
+
+impl<'a> Verified<'a> {
+    /// The sections in the order of [`Kind`], for `ep9_vm::Snapshot::new`. (The digests show that no byte
+    /// changed since the blob was written, not who wrote it: the caller of that function vouches for it.)
+    pub fn sections(&self) -> [&'a [u8]; SECTION_COUNT] {
+        Kind::ALL.map(|k| self.0.section(k))
+    }
+}
+
+/// A sum of `bytes` that a changed, moved or lost word changes: two running sums (the second one adds
+/// up the first) in 4 lanes of 64 bits, so it runs at the speed of the memory. No protection against a
+/// person.
+fn sum(bytes: &[u8]) -> u64 {
+    let (mut a, mut b) = ([1u64; 4], [0u64; 4]);
+    let mut add = |block: &[u8; 32]| {
+        let words = block.as_chunks::<8>().0;
+        for i in 0..4 {
+            a[i] = a[i].wrapping_add(u64::from_le_bytes(words[i]));
+            b[i] = b[i].wrapping_add(a[i]);
+        }
+    };
+    let (blocks, rest) = bytes.as_chunks::<32>();
+    blocks.iter().for_each(&mut add);
+    let mut last = [0; 32];
+    last[..rest.len()].copy_from_slice(rest);
+    add(&last);
+    let lanes = a.into_iter().chain(b);
+    lanes.fold(bytes.len() as u64, |h, w| {
+        (h.rotate_left(29) ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    })
 }
 
 #[cfg(test)]

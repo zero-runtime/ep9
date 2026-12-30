@@ -1,0 +1,5 @@
+list by list: a1 a2 b1 b2
+a list keeps its time when its first timer goes: a b
+a list that got empty starts again: b a
+a refresh moves a timer to the end of its list: a2 a1 b
+an interval goes behind the timers of its delay: run 1 a b run 2

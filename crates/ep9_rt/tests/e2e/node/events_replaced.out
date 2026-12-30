@@ -1,0 +1,89 @@
+new: Function.prototype.call -> EventEmitter
+new with options: Function.prototype.call -> EventEmitter
+a subclass: Function.prototype.call -> 
+on, 0 before:  -> EventEmitter
+prependListener, 0 before:  -> EventEmitter
+once, 0 before:  -> EventEmitter
+on, 1 before:  -> EventEmitter
+prependListener, 1 before:  -> EventEmitter
+once, 1 before:  -> EventEmitter
+on, 2 before: Array.prototype.push -> EventEmitter
+prependListener, 2 before: Array.prototype.unshift -> EventEmitter
+once, 2 before: Array.prototype.push -> EventEmitter
+emit, 0 listeners:  -> false
+off, 0 listeners:  -> EventEmitter
+listeners, 0:  -> 0
+rawListeners, 0:  -> 0
+listenerCount, 0:  -> 0
+eventNames, 0:  -> 0
+removeAllListeners, 0:  -> EventEmitter
+static listenerCount, 0:  -> 0
+getEventListeners, 0:  -> 0
+emit, 1 listeners: Function.prototype.apply -> true
+off, 1 listeners:  -> EventEmitter
+listeners, 1:  -> 1
+rawListeners, 1:  -> 1
+listenerCount, 1:  -> 1
+eventNames, 1: Array.prototype.iterator -> 1
+removeAllListeners, 1:  -> EventEmitter
+static listenerCount, 1:  -> 1
+getEventListeners, 1:  -> 1
+emit, 2 listeners:  -> true
+off, 2 listeners: Array.prototype.pop -> EventEmitter
+listeners, 2:  -> 2
+rawListeners, 2:  -> 2
+listenerCount, 2:  -> 2
+eventNames, 2: Array.prototype.iterator -> 1
+removeAllListeners, 2:  -> EventEmitter
+static listenerCount, 2:  -> 2
+getEventListeners, 2:  -> 2
+emit, 3 listeners:  -> true
+off, 3 listeners: Array.prototype.pop -> EventEmitter
+listeners, 3:  -> 3
+rawListeners, 3:  -> 3
+listenerCount, 3:  -> 3
+eventNames, 3: Array.prototype.iterator -> 1
+removeAllListeners, 3:  -> EventEmitter
+static listenerCount, 3:  -> 3
+getEventListeners, 3:  -> 3
+off in the middle: Array.prototype.iterator Array.prototype.pop -> EventEmitter
+emit of once: Function.prototype.apply -> true
+on in an emit: Array.prototype.unshift Array.prototype.shift Array.prototype.push -> true
+newListener: Function.prototype.apply -> EventEmitter
+removeListener: Array.prototype.pop Function.prototype.apply Function.prototype.apply -> EventEmitter
+removeListener, all: Array.prototype.iterator Array.prototype.pop Function.prototype.apply Function.prototype.apply -> EventEmitter
+emit an Error: Array.prototype.iterator -> Error undefined
+a rejection: Function.prototype.apply Function.prototype.call Promise.prototype.then -> true
+setMaxListeners:  -> EventEmitter
+getMaxListeners:  -> 10
+getEventListeners of a target: Array.prototype.push Array.prototype.push -> 2
+getEventListeners of a target, none:  -> 0
+getMaxListeners of a target:  -> 10
+a setter Object.prototype.listener: end set function length,name,prototype 1 set function length,name,prototype 2 set function true true
+read-only Object.prototype.listener: TypeError listener 
+a value Object.prototype.listener: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a setter Object.prototype.prototype: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+read-only Object.prototype.prototype: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a value Object.prototype.prototype: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a setter Object.prototype.name: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+read-only Object.prototype.name: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a value Object.prototype.name: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a setter Object.prototype.context: end length,name,prototype,listener 0 length,name,prototype,listener 0 true set number false
+read-only Object.prototype.context: end length,name,prototype,listener 0 length,name,prototype,listener 0 true false
+a value Object.prototype.context: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a setter Object.prototype.warned: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+read-only Object.prototype.warned: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a value Object.prototype.warned: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a setter Function.prototype.listener: end set function length,name,prototype 1 set function length,name,prototype 2 set function true true
+read-only Function.prototype.listener: TypeError listener 
+a value Function.prototype.listener: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a setter Function.prototype.prototype: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+read-only Function.prototype.prototype: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a value Function.prototype.prototype: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a setter Function.prototype.context: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+read-only Function.prototype.context: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a value Function.prototype.context: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a setter Function.prototype.warned: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+read-only Function.prototype.warned: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+a value Function.prototype.warned: end length,name,prototype,listener 0 length,name,prototype,listener 0 true true
+none above: length,name,prototype,listener

@@ -12,7 +12,7 @@
 //! eager entry, the same input
 //!   resume ----------------- a request -------> the eager unit E from the same state
 //!   E <------------------------ E ------------- the frame returned: the state is dropped
-//! any other job, release_kept, 2 s idle timeout, thread end -> the frame returns: state dropped
+//! any other job of the worker, release_kept, 2 s idle timeout, thread end -> the frame returns: state dropped
 //! ```
 //!
 //! | # | Rule | Why |
@@ -31,7 +31,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use ep9_bytecode::{EvalContext, VerifiedUnit};
+use ep9_bytecode::{EvalContext, SourceText, VerifiedUnit};
 
 use crate::bytecodegen::{CodegenError, CompileOptions};
 use crate::l1::Stack;
@@ -57,23 +57,28 @@ pub(crate) type Reply = mpsc::SyncSender<thread::Result<Answer>>;
 /// The input of a kept state. The job and the caller share it.
 #[derive(Debug)]
 pub(crate) struct Key {
-    text: String,
+    text: SourceText,
     ctx: EvalContext,
     options: CompileOptions,
 }
 
 impl Key {
-    pub(crate) fn new(text: String, ctx: EvalContext, options: CompileOptions) -> Arc<Self> {
+    pub(crate) fn new(
+        text: impl Into<SourceText>,
+        ctx: EvalContext,
+        options: CompileOptions,
+    ) -> Arc<Self> {
+        let text = text.into();
         Arc::new(Self { text, ctx, options })
     }
 
-    pub(crate) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &SourceText {
         &self.text
     }
 
     /// K4. The text last: it is the long compare.
     fn is(&self, text: &str, ctx: &EvalContext, options: CompileOptions) -> bool {
-        self.options == options && self.ctx == *ctx && self.text == text
+        self.options == options && self.ctx == *ctx && *self.text == *text
     }
 }
 
@@ -142,7 +147,7 @@ impl Desk<'_> {
 
     /// Answers with the lazy unit `unit`, then waits in this frame up to `idle_timeout`. True:
     /// the eager unit of the same state is asked for, and the job answers once more. False: return.
-    /// Keeps `run_lazy`'s `catch_unwind` on line 188 (H23:44).
+    /// H23:44 cites the line of `run_lazy`'s `catch_unwind`.
     pub(crate) fn park(&self, unit: VerifiedUnit) -> bool {
         let state = self.mailbox.begin_kept(Arc::clone(&self.key));
         let compiled = Ok((unit, true));
@@ -216,7 +221,7 @@ pub(crate) fn run_lazy(
 }
 
 /// K8: how long a kept parse state stays parked on an idle worker before dropping itself.
-/// Placed below `run_lazy` so the H23:44 cite (`keep.rs:188`) stays on line 188.
+/// Placed below `run_lazy` so the line that H23:44 cites moves less often.
 pub(crate) const KEEP_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn keep_limits() -> (usize, Duration) {
@@ -235,7 +240,7 @@ fn keep_limits() -> (usize, Duration) {
 
 impl Desk<'_> {
     /// The source text of this lazy eval job.
-    pub(crate) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &SourceText {
         self.key.text()
     }
 }
@@ -518,6 +523,24 @@ mod tests {
             assert!(lazy("(function anonymous(a\n) {\nreturn a\n})", &ctx));
             assert_eq!(function().to_bytes(), want.to_bytes());
             assert_eq!(keep_counts(), counts(1, 0, 1));
+        });
+    }
+
+    /// A short text that compiles on the thread of the caller is no job of the worker: the state stays.
+    #[test]
+    fn a_short_text_on_the_thread_of_the_caller_leaves_the_state() {
+        guarded_on(thread::Builder::new().stack_size(64 << 20), || {
+            let bounds = ep9_platform::current_thread_stack_bounds().expect("bounds");
+            let ctx = EvalContext::default();
+            let want = fresh(TEXT, &ctx).expect("compiles").to_bytes();
+            for (here, after) in [(true, counts(1, 1, 0)), (false, counts(2, 1, 1))] {
+                crate::run_small_jobs_here(if here { bounds.low } else { 0 });
+                assert!(lazy(TEXT, &ctx));
+                assert!(eager("1 + 1", &ctx).is_ok() && eager("1 +", &ctx).is_err());
+                assert_eq!(worker::kept_key().is_some(), here);
+                assert_eq!(eager(TEXT, &ctx).expect("compiles").to_bytes(), want);
+                assert_eq!(keep_counts(), after);
+            }
         });
     }
 

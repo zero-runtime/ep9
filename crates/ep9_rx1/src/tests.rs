@@ -1,6 +1,7 @@
 //! Unit tests of the parser port: verdicts and error texts against node (V8), and tree shapes.
 
 use super::*;
+use crate::memory::kept;
 
 fn flags(s: &str) -> Flags {
     let units: Vec<u16> = s.encode_utf16().collect();
@@ -36,7 +37,7 @@ static NODE_CASES: &[(&str, &str, Option<&str>)] = &[
     ("*", "", Some("Nothing to repeat")),
     ("a**", "", Some("Nothing to repeat")),
     ("a{99999999999}", "", None),
-    // Above 2^53 - 1: no early error in ECMA-262 (oxc_regular_expression 0.163 has one).
+    // Above 2^53 - 1: no early error in ECMA-262 (oxc_regular_expression 0.165 has one).
     ("a{9007199254740992}", "u", None),
     ("a{99999999999999999999}", "", None),
     ("a{1,99999999999999999999}", "v", None),
@@ -381,7 +382,9 @@ fn verdicts_and_error_texts_match_node() {
             .iter()
             .find(|r| r.0 == pattern && r.1 == f)
             .map_or(node, |r| r.2);
-        let got = parse_str(pattern, flags(f)).err().map(|e| e.error.text());
+        let got = parse_str(pattern, flags(f), kept())
+            .err()
+            .map(|e| e.error.text());
         if got != want {
             bad.push(format!("/{pattern}/{f}: rx1 {got:?}, want {want:?}"));
         }
@@ -407,8 +410,8 @@ fn spec_rows_differ_from_node() {
     }
 }
 
-fn tree(pattern: &str, f: &str) -> Tree {
-    parse_str(pattern, flags(f)).expect("parses").tree
+fn tree(pattern: &str, f: &str) -> Tree<'static> {
+    parse_str(pattern, flags(f), kept()).expect("parses").tree
 }
 
 #[test]
@@ -418,7 +421,7 @@ fn text_and_quantifier_shapes() {
     let Tree::Alternative(terms) = t else {
         panic!("{t:?}")
     };
-    assert_eq!(terms[0], Tree::Atom(vec![0x61, 0x62]));
+    assert_eq!(terms[0], Tree::Atom(&[0x61, 0x62]));
     let Tree::Quantifier(q) = &terms[1] else {
         panic!()
     };
@@ -426,7 +429,7 @@ fn text_and_quantifier_shapes() {
         (q.min, q.max, q.kind),
         (0, INFINITY, QuantifierType::Greedy)
     );
-    assert_eq!(*q.body, Tree::Atom(vec![0x63]));
+    assert_eq!(*q.body, Tree::Atom(&[0x63]));
     // An atom and a class join into one Text.
     assert!(matches!(tree("a[b]", ""), Tree::Text(e) if e.len() == 2));
     // A quantifier on an empty group is dropped when its minimum is 0 (V8 max_match == 0).
@@ -444,17 +447,14 @@ fn text_and_quantifier_shapes() {
 #[test]
 fn unicode_text_shapes() {
     // A supplementary character is a 2-unit atom in Unicode mode, 2 characters without it.
-    assert_eq!(tree("\u{1F600}", "u"), Tree::Atom(vec![0xd83d, 0xde00]));
-    assert_eq!(tree("\\u{1F600}", "u"), Tree::Atom(vec![0xd83d, 0xde00]));
-    assert_eq!(
-        tree("\\uD83D\\uDE00", "u"),
-        Tree::Atom(vec![0xd83d, 0xde00])
-    );
+    assert_eq!(tree("\u{1F600}", "u"), Tree::Atom(&[0xd83d, 0xde00]));
+    assert_eq!(tree("\\u{1F600}", "u"), Tree::Atom(&[0xd83d, 0xde00]));
+    assert_eq!(tree("\\uD83D\\uDE00", "u"), Tree::Atom(&[0xd83d, 0xde00]));
     // Without u, \u{1F600} is u repeated 1F600 times? No: {1F600} is not a quantifier, so
     // the text is "u{1F600}".
     assert_eq!(
         tree("\\u{1F600}", ""),
-        Tree::Atom("u{1F600}".encode_utf16().collect())
+        Tree::Atom(&[0x75, 0x7b, 0x31, 0x46, 0x36, 0x30, 0x30, 0x7d])
     );
     // A lone surrogate in Unicode mode is its own class term.
     let t = tree("a\\uD83D", "u");
@@ -464,7 +464,7 @@ fn unicode_text_shapes() {
     assert_eq!(
         terms[1],
         Tree::ClassRanges(ClassRanges {
-            items: vec![ClassItem::Range(0xd83d, 0xd83d)],
+            items: &[ClassItem::Range(0xd83d, 0xd83d)],
             negated: false
         })
     );
@@ -472,19 +472,19 @@ fn unicode_text_shapes() {
     let Tree::Quantifier(q) = tree("\u{1F600}+", "u") else {
         panic!()
     };
-    assert_eq!(*q.body, Tree::Atom(vec![0xd83d, 0xde00]));
+    assert_eq!(*q.body, Tree::Atom(&[0xd83d, 0xde00]));
     let Tree::Alternative(t) = tree("\u{1F600}+", "") else {
         panic!()
     };
-    assert_eq!(t[0], Tree::Atom(vec![0xd83d]));
+    assert_eq!(t[0], Tree::Atom(&[0xd83d]));
 }
 
 #[test]
 fn captures_and_names() {
-    let p = parse_str("(?<a>x)|(?<a>y)(z)\\k<a>", Flags::empty()).unwrap();
+    let p = parse_str("(?<a>x)|(?<a>y)(z)\\k<a>", Flags::empty(), kept()).unwrap();
     assert_eq!(p.capture_count, 3);
     let a: Vec<u16> = "a".encode_utf16().collect();
-    assert_eq!(p.named_captures, vec![(a.clone(), 1), (a.clone(), 2)]);
+    assert_eq!(p.named_captures, [(&*a, 1), (&*a, 2)]);
     // The named back reference gets both groups.
     let Tree::Disjunction(alts) = &p.tree else {
         panic!()
@@ -495,24 +495,24 @@ fn captures_and_names() {
     assert_eq!(
         terms[2],
         Tree::BackReference(BackReference {
-            captures: std::sync::Arc::from([1, 2]),
-            name: Some(a)
+            captures: &std::cell::Cell::new(&[1, 2]),
+            name: Some(&a)
         })
     );
     // A forward numbered reference is a back reference (the scan counts the groups).
-    let p = parse_str("\\2(a)(b)", Flags::empty()).unwrap();
+    let p = parse_str("\\2(a)(b)", Flags::empty(), kept()).unwrap();
     let Tree::Alternative(terms) = &p.tree else {
         panic!()
     };
-    assert!(matches!(&terms[0], Tree::BackReference(r) if *r.captures == [2]));
+    assert!(matches!(&terms[0], Tree::BackReference(r) if r.captures.get() == [2]));
     // \2 with one group is the octal escape \2 without u.
     let Tree::Alternative(terms) = tree("(a)\\2", "") else {
         panic!()
     };
-    assert_eq!(terms[1], Tree::Atom(vec![2]));
+    assert_eq!(terms[1], Tree::Atom(&[2]));
     // A name with a surrogate pair escape is one code point (two units).
-    let p = parse_str("(?<\\uD835\\uDC9C>x)", Flags::empty()).unwrap();
-    assert_eq!(p.named_captures[0].0, vec![0xd835, 0xdc9c]);
+    let p = parse_str("(?<\\uD835\\uDC9C>x)", Flags::empty(), kept()).unwrap();
+    assert_eq!(p.named_captures[0].0, [0xd835, 0xdc9c]);
 }
 
 #[test]
@@ -556,10 +556,7 @@ fn classes_keep_escapes_and_properties_by_name() {
         }]
     );
     // Without u, \p is the identity escape p.
-    assert_eq!(
-        tree("\\p{L}", ""),
-        Tree::Atom("p{L}".encode_utf16().collect())
-    );
+    assert_eq!(tree("\\p{L}", ""), Tree::Atom(&[0x70, 0x7b, 0x4c, 0x7d]));
 }
 
 #[test]
@@ -582,13 +579,68 @@ fn v_mode_set_expressions() {
         op.items,
         vec![ClassItem::Range(0x64, 0x64), ClassItem::Range(0x61, 0x61)]
     );
-    let keys: Vec<&[u32]> = op.strings.keys().map(|k| k.0.as_slice()).collect();
+    let keys: Vec<&[u32]> = op.strings.iter().map(|s| s.0.0).collect();
     assert_eq!(keys, vec![&[0x61, 0x62, 0x63][..], &[][..]]);
     let Tree::ClassSetExpression(e) = tree("[\\p{RGI_Emoji}&&\\p{Emoji}]", "v") else {
         panic!()
     };
     assert_eq!(e.operation, ClassSetOperation::Intersection);
     assert!(!e.may_contain_strings);
+}
+
+#[test]
+fn duplicate_class_strings_do_not_grow_arena_memory() {
+    let repeats = if cfg!(miri) { 400 } else { 50_000 };
+
+    // Repeated empty alternatives in `\q{||||...}` deduplicate on insertion.
+    let empty_pattern = format!("[\\q{{{}}}]", "|".repeat(repeats));
+    let arena = ep9_mem::Arena::new();
+    let parsed = parse_str(&empty_pattern, Flags::UNICODE_SETS, &arena).unwrap();
+    let Tree::ClassSetExpression(expr) = parsed.tree else {
+        panic!()
+    };
+    let Tree::ClassSetOperand(op) = expr.operands[0] else {
+        panic!()
+    };
+    assert_eq!(op.strings, &[(ClassString(&[]), Tree::Empty)]);
+    assert!(
+        arena.used_bytes() < 4 << 10,
+        "arena used {} bytes for {repeats} duplicate empty alternatives",
+        arena.used_bytes()
+    );
+
+    // Repeated non-empty (including astral + ignore-case) strings keep only the first entry and
+    // scale with the number of distinct strings, not total alternatives.
+    let chunk = "ab|\u{1F600}a|";
+    let dup_pattern = format!("[\\q{{{}}}]", chunk.repeat(repeats / 2));
+    let arena = ep9_mem::Arena::new();
+    let parsed = parse_str(&dup_pattern, flags("vi"), &arena).unwrap();
+    let Tree::ClassSetExpression(expr) = parsed.tree else {
+        panic!()
+    };
+    let Tree::ClassSetOperand(op) = expr.operands[0] else {
+        panic!()
+    };
+    let keys: Vec<&[u32]> = op.strings.iter().map(|s| s.0.0).collect();
+    assert_eq!(keys, vec![&[0x61, 0x62][..], &[0x1F600, 0x61][..], &[][..]]);
+    assert!(
+        arena.used_bytes() < 4 << 10,
+        "arena used {} bytes for {repeats} duplicate string alternatives",
+        arena.used_bytes()
+    );
+
+    // Multiple `\q{...}` in one union deduplicate across disjunctions too.
+    let Tree::ClassSetExpression(expr) = tree("[\\q{ab|cd}\\q{ab|ef}]", "v") else {
+        panic!()
+    };
+    let Tree::ClassSetOperand(op) = expr.operands[0] else {
+        panic!()
+    };
+    let keys: Vec<&[u32]> = op.strings.iter().map(|s| s.0.0).collect();
+    assert_eq!(
+        keys,
+        vec![&[0x61, 0x62][..], &[0x63, 0x64][..], &[0x65, 0x66][..]]
+    );
 }
 
 #[test]
@@ -601,8 +653,8 @@ fn latin1_input_never_pairs_surrogates() {
     ] {
         let bytes: Vec<u8> = p.chars().map(|c| c as u32 as u8).collect();
         assert_eq!(
-            parse_latin1(&bytes, flags(f)),
-            parse_str(p, flags(f)),
+            parse_latin1(&bytes, flags(f), kept()),
+            parse_str(p, flags(f), kept()),
             "{p}"
         );
     }
@@ -610,11 +662,11 @@ fn latin1_input_never_pairs_surrogates() {
 
 #[test]
 fn error_positions_are_v8s() {
-    let e = parse_str("ab)", Flags::empty()).unwrap_err();
+    let e = parse_str("ab)", Flags::empty(), kept()).unwrap_err();
     assert_eq!((e.error, e.pos), (Error::UnmatchedParen, 2));
-    let e = parse_str("a{2,1}", Flags::empty()).unwrap_err();
+    let e = parse_str("a{2,1}", Flags::empty(), kept()).unwrap_err();
     assert_eq!(e.error, Error::RangeOutOfOrder);
-    let e = parse_str("(", Flags::empty()).unwrap_err();
+    let e = parse_str("(", Flags::empty(), kept()).unwrap_err();
     assert_eq!((e.error, e.pos), (Error::UnterminatedGroup, 1));
 }
 
@@ -628,7 +680,7 @@ fn error_positions_are_v8s() {
 fn buffer_boundary_escapes_are_errors_in_unicode_mode() {
     let fuzz_flags = Flags::from_bits(0xc7);
     assert_eq!(fuzz_flags.to_letters(), "dgivy");
-    let e = parse_str("\\z", fuzz_flags).unwrap_err();
+    let e = parse_str("\\z", fuzz_flags, kept()).unwrap_err();
     assert_eq!((e.error, e.pos), (Error::InvalidEscape, 1));
     for f in ["u", "v", "iu", "dgivy"] {
         for (pattern, pos) in [
@@ -638,7 +690,7 @@ fn buffer_boundary_escapes_are_errors_in_unicode_mode() {
             ("a\\z", 2),
             ("(?:^\\A)", 5),
         ] {
-            let e = parse_str(pattern, flags(f)).unwrap_err();
+            let e = parse_str(pattern, flags(f), kept()).unwrap_err();
             assert_eq!(
                 (e.error, e.pos),
                 (Error::InvalidEscape, pos),
@@ -647,17 +699,20 @@ fn buffer_boundary_escapes_are_errors_in_unicode_mode() {
         }
     }
     for pattern in ["\\A", "\\z", "\\Z", "^\\Aa\\z\\Z$"] {
-        assert!(parse_str(pattern, Flags::empty()).is_ok(), "/{pattern}/");
+        assert!(
+            parse_str(pattern, Flags::empty(), kept()).is_ok(),
+            "/{pattern}/"
+        );
     }
 }
 
 #[test]
 fn too_many_captures() {
     let max = "()".repeat(MAX_CAPTURES as usize);
-    assert!(parse_str(&max, Flags::empty()).is_ok());
+    assert!(parse_str(&max, Flags::empty(), kept()).is_ok());
     let over = format!("{max}()");
     assert_eq!(
-        parse_str(&over, Flags::empty()).unwrap_err().error,
+        parse_str(&over, Flags::empty(), kept()).unwrap_err().error,
         Error::TooManyCaptures
     );
 }
@@ -670,12 +725,12 @@ fn too_many_captures() {
 #[test]
 fn repeated_names_across_alternatives_merge_their_intervals() {
     let three = "(?<a>x)()|(?<a>x)()|(?<a>x)()";
-    let p = parse_str(three, Flags::empty()).expect("parses");
+    let p = parse_str(three, Flags::empty(), kept()).expect("parses");
     assert_eq!(p.capture_count, 6);
     for n in [1_000u64, 8_000] {
         let pattern = vec!["(?<a>x)()"; n as usize].join("|");
         let before = parser::INTERVAL_STEPS.with(core::cell::Cell::get);
-        let p = parse_str(&pattern, Flags::empty()).expect("parses");
+        let p = parse_str(&pattern, Flags::empty(), kept()).expect("parses");
         let steps = parser::INTERVAL_STEPS.with(core::cell::Cell::get) - before;
         assert_eq!(u64::from(p.capture_count), 2 * n);
         // About n^2 / 2 with merged intervals; about n^3 / 6 without.
@@ -683,7 +738,7 @@ fn repeated_names_across_alternatives_merge_their_intervals() {
     }
 }
 
-/// The nesting cap: at the cap the parse and the drop of the tree fit in a 1 MiB thread stack
+/// The nesting cap: at the cap the parse fits in a 1 MiB thread stack
 /// (the Windows main thread size), and one more level is a StackOverflow error, not a crash.
 #[test]
 fn nesting_cap_is_an_error_not_a_crash() {
@@ -698,11 +753,10 @@ fn nesting_cap_is_an_error_not_a_crash() {
 fn nesting_cap_body() {
     let depth = MAX_NESTING - 1;
     let groups = format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
-    let p = parse_str(&groups, Flags::empty()).unwrap();
+    let p = parse_str(&groups, Flags::empty(), kept()).unwrap();
     assert_eq!(p.capture_count as usize, depth);
-    drop(p);
     let classes = format!("{}a{}", "[".repeat(depth), "]".repeat(depth));
-    assert!(parse_str(&classes, flags("v")).is_ok());
+    assert!(parse_str(&classes, flags("v"), kept()).is_ok());
     for deep in [
         format!(
             "{}a{}",
@@ -720,7 +774,7 @@ fn nesting_cap_body() {
             ")".repeat(MAX_NESTING - 1)
         ),
     ] {
-        let e = parse_str(&deep, flags("v")).unwrap_err();
+        let e = parse_str(&deep, flags("v"), kept()).unwrap_err();
         assert_eq!(e.error, Error::StackOverflow);
         assert!(e.error.is_stack_overflow());
     }
@@ -735,7 +789,7 @@ fn three_hundred_nested_groups_are_a_stack_overflow() {
         .stack_size(1 << 20)
         .spawn(|| {
             let deep = format!("{}{}", "(".repeat(300), ")".repeat(300));
-            let e = parse_str(&deep, Flags::empty()).unwrap_err();
+            let e = parse_str(&deep, Flags::empty(), kept()).unwrap_err();
             assert_eq!(e.error, Error::StackOverflow);
             assert_eq!(e.pos, MAX_NESTING + 1);
         })
@@ -758,16 +812,16 @@ fn named_back_references_share_one_list() {
     let k = 300;
     let groups = vec!["(?<a>x)"; n].join("|");
     let pattern = format!("(?:{groups}){}", "\\k<a>".repeat(k));
-    let p = parse_str(&pattern, Flags::empty()).unwrap();
+    let p = parse_str(&pattern, Flags::empty(), kept()).unwrap();
     let Tree::Alternative(terms) = &p.tree else {
         panic!()
     };
     let mut lists = std::collections::BTreeSet::new();
     let mut refs = 0;
-    for t in terms {
+    for t in *terms {
         if let Tree::BackReference(b) = t {
-            assert_eq!(b.captures.len(), n);
-            lists.insert(b.captures.as_ptr() as usize);
+            assert_eq!(b.captures.get().len(), n);
+            lists.insert(b.captures.get().as_ptr() as usize);
             refs += 1;
         }
     }

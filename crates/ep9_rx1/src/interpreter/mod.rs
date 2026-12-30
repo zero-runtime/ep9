@@ -52,6 +52,7 @@ pub use stack::{BacktrackStack, KEEP_BYTES, MAX_ENTRIES};
 pub use verify::{Bad, verify};
 
 use crate::bytecode::{BIT_TABLE_BYTES, Code, StandardCharacterSet};
+use crate::memory::with_arena;
 use crate::simd::scan::UnitSet;
 use crate::special_case::{self, Mode};
 use decode::{Case, Masked, Masked3, Op, Ops, Scan, Until};
@@ -918,7 +919,7 @@ fn masked3_step<C: Char>(
 /// `i32::MAX` units or more, or the code breaks a fact [`verify()`] checks or cannot check (a
 /// code generator bug).
 pub fn run<C: Char>(
-    code: &Code,
+    code: &Code<'_>,
     subject: &[C],
     start: usize,
     registers: &mut Vec<i32>,
@@ -929,7 +930,7 @@ pub fn run<C: Char>(
     if poll() {
         return Outcome::Interrupted;
     }
-    let ops = decode::decode(code);
+    let ops = with_arena(|arena| decode::decode(code, arena));
     run_ops(&ops, subject, start, registers, stack, limits, poll)
 }
 

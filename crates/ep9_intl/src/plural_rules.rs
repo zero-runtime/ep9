@@ -7,12 +7,13 @@
 //! Intl.PluralRules.prototype   %Intl.PluralRules.prototype%  constructor {w, c},
 //!                                resolvedOptions, select, selectRange {w, c},
 //!                                [@@toStringTag] "Intl.PluralRules" {c}
-//! slots (ObjectClass::IntlPluralRules, SLOTS = 4):
+//! slots (ObjectClass::IntlPluralRules, SLOTS = 5):
 //!   0 [[Locale]]   a String (PluralRules has no relevant extension key: no "-u-")
 //!   1 options      an int32: [[Type]], [[Notation]], [[CompactDisplay]], [[RoundingMode]],
 //!                  [[RoundingType]], [[ComputedRoundingPriority]], [[TrailingZeroDisplay]]
 //!   2 digits       an int32: [[MinimumIntegerDigits]] .. [[MaximumSignificantDigits]]
 //!   3 increment    an int32: [[RoundingIncrement]]
+//!   4 cache index  an int32 index into the thread-local PluralRules handle cache (or undefined)
 //! select(v) ─ ToIntlMathematicalValue ─ ResolvePlural:
 //!   FormatNumericToString (crate::digits, on Decimal) ─> [[FormattedString]]
 //!   the notation exponent (ComputeExponent: compact from the ICU4X compact data, scientific,
@@ -34,11 +35,12 @@
 
 mod cldr_extra;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
-    IntrinsicValue, JsResult, Local, ObjectClass, ObjectProps, PropAttrs, PropDef, PropKey,
+    IntrinsicValue, JsResult, JsStr, Local, ObjectClass, ObjectProps, PropAttrs, PropDef, PropKey,
     WellKnownSymbol,
 };
 use fixed_decimal::CompactDecimal;
@@ -56,6 +58,7 @@ use crate::digits::{
     DecimalValue, DigitOptions, Interrupted, POLL_DIGITS, RoundingMode, RoundingType, Work,
     format_numeric_to_string, polled, set_number_format_digit_options,
 };
+use crate::intl;
 use crate::number_format::decimal::{self, Exponent, IntlMv, to_intl_mv};
 use crate::options::index_of;
 use crate::options::{coerce_options_to_object, get_locale_matcher, get_string_option};
@@ -77,8 +80,10 @@ pub const SLOT_OPTIONS: usize = 1;
 pub const SLOT_DIGITS: usize = 2;
 /// Slot 3: `[[RoundingIncrement]]` (an int32).
 pub const SLOT_INCREMENT: usize = 3;
+/// Slot 4: index into the thread-local PluralRules handle cache (an int32; undefined until cached).
+const SLOT_CACHE_IDX: usize = 4;
 /// The slot count of an Intl.PluralRules object.
-pub const SLOTS: usize = 4;
+pub const SLOTS: usize = 5;
 
 /// Definition indices.
 mod def {
@@ -355,15 +360,15 @@ fn constructor<'s>(
     // 3-13.
     let r = initialize(cx, args.get(0), args.get(1))?;
     let locale = cx.new_string(&r.locale)?;
-    cx.set_slot(pr, CLASS, SLOT_LOCALE, locale)?;
-    cx.set_slot(pr, CLASS, SLOT_OPTIONS, Local::int32(r.pack_options()))?;
-    cx.set_slot(pr, CLASS, SLOT_DIGITS, Local::int32(r.pack_digits()))?;
-    cx.set_slot(
-        pr,
-        CLASS,
+    let slots = cx.slots(pr, CLASS).expect("new IntlPluralRules");
+    cx.put_slot(&slots, SLOT_LOCALE, locale);
+    cx.put_slot(&slots, SLOT_OPTIONS, Local::int32(r.pack_options()));
+    cx.put_slot(&slots, SLOT_DIGITS, Local::int32(r.pack_digits()));
+    cx.put_slot(
+        &slots,
         SLOT_INCREMENT,
         Local::int32(i32::from(r.digits.rounding_increment)),
-    )?;
+    );
     // 14. Return pluralRules.
     Ok(pr.into())
 }
@@ -382,15 +387,148 @@ fn supported_locales_of<'s>(
     resolve::supported_locales(cx, &requested, args.get(1))
 }
 
-/// The resolved options of the PluralRules `o` (TypeError if `o` is not one:
-/// RequireInternalSlot(pr, `[[InitializedPluralRules]]`)).
-fn read<'s>(cx: &mut Cx<'s>, o: Local<'s>) -> JsResult<Resolved> {
-    let locale = cx.slot(o, CLASS, SLOT_LOCALE)?;
-    let options = cx.slot(o, CLASS, SLOT_OPTIONS)?.as_int32().unwrap_or(0) as u32;
-    let digits = cx.slot(o, CLASS, SLOT_DIGITS)?.as_int32().unwrap_or(0) as u32;
-    let increment = cx.slot(o, CLASS, SLOT_INCREMENT)?.as_int32().unwrap_or(1);
-    let locale = cx.to_rust_string(locale)?;
-    Ok(Resolved::unpack(locale, options, digits, increment as u16))
+// ---- slot-indexed handle cache ----------------------------------------------------------------
+
+/// Number of entries in the thread-local PluralRules handle cache.
+const PR_CACHE_CAP: usize = 32;
+
+/// Pre-resolved PluralRules handle cached by slot index in `SLOT_CACHE_IDX`.
+struct CachedPr {
+    options_slot: i32,
+    digits_slot: i32,
+    increment_slot: i32,
+    resolved: Resolved,
+    icu: Option<Rc<Icu>>,
+    /// True when exact integers (`|n| < 1e15`) map directly to `PluralOperands::from(n)`:
+    /// standard notation, `FractionDigits`, `roundingIncrement == 1`, `minimumFractionDigits == 0`.
+    is_default_int_fast: bool,
+    /// True when non-scientific finite decimals can be rounded on stack with `HalfExpand` to
+    /// `0..=maximum_fraction_digits` (`<= 18`).
+    is_default_frac_fast: bool,
+}
+
+impl CachedPr {
+    fn new(
+        options_slot: i32,
+        digits_slot: i32,
+        increment_slot: i32,
+        resolved: Resolved,
+    ) -> CachedPr {
+        let icu = icu_for(&resolved);
+        let d = &resolved.digits;
+        let is_default_int_fast = resolved.notation() == "standard"
+            && d.rounding_type == RoundingType::FractionDigits
+            && d.rounding_increment == 1
+            && d.minimum_fraction_digits == 0;
+        let is_default_frac_fast = is_default_int_fast
+            && d.rounding_mode == RoundingMode::HalfExpand
+            && d.maximum_fraction_digits <= 18;
+        CachedPr {
+            options_slot,
+            digits_slot,
+            increment_slot,
+            resolved,
+            icu,
+            is_default_int_fast,
+            is_default_frac_fast,
+        }
+    }
+}
+
+struct PrCache {
+    entries: [Option<Rc<CachedPr>>; PR_CACHE_CAP],
+    next: usize,
+}
+
+impl PrCache {
+    const fn new() -> PrCache {
+        PrCache {
+            entries: [const { None }; PR_CACHE_CAP],
+            next: 0,
+        }
+    }
+}
+
+thread_local! {
+    /// Slot-indexed cache of PluralRules handles (32 entries, zero-alloc hit validation).
+    static PR_CACHE: RefCell<PrCache> = const { RefCell::new(PrCache::new()) };
+}
+
+/// Looks up (or populates) the slot-cached [`CachedPr`] handle for `o` (TypeError if `o` is
+/// not an Intl.PluralRules: RequireInternalSlot(pr, `[[InitializedPluralRules]]`)).
+fn cached_pr<'s>(cx: &mut Cx<'s>, o: Local<'s>) -> JsResult<Rc<CachedPr>> {
+    let Some(slots) = cx.slots(o, CLASS) else {
+        cx.slot(o, CLASS, SLOT_LOCALE)?;
+        unreachable!();
+    };
+    let options_slot = slots.get(SLOT_OPTIONS).as_int32().unwrap_or(0);
+    let digits_slot = slots.get(SLOT_DIGITS).as_int32().unwrap_or(0);
+    let increment_slot = slots.get(SLOT_INCREMENT).as_int32().unwrap_or(1);
+    if let Some(idx) = slots.get(SLOT_CACHE_IDX).as_int32()
+        && let Ok(idx) = usize::try_from(idx)
+        && idx < PR_CACHE_CAP
+    {
+        let locale_val = slots.get(SLOT_LOCALE);
+        let hit = PR_CACHE.with(|cache| {
+            let cache = cache.borrow();
+            let entry = cache.entries[idx].as_ref()?;
+            if entry.options_slot == options_slot
+                && entry.digits_slot == digits_slot
+                && entry.increment_slot == increment_slot
+                && intl::slot_str_eq(cx, locale_val, &entry.resolved.locale)
+            {
+                Some(Rc::clone(entry))
+            } else {
+                None
+            }
+        });
+        if let Some(entry) = hit {
+            return Ok(entry);
+        }
+    }
+    let locale = cx.to_rust_string(slots.get(SLOT_LOCALE))?;
+    let found = PR_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        cache.entries.iter().enumerate().find_map(|(i, slot)| {
+            let entry = slot.as_ref()?;
+            if entry.options_slot == options_slot
+                && entry.digits_slot == digits_slot
+                && entry.increment_slot == increment_slot
+                && entry.resolved.locale == locale
+            {
+                Some((i, Rc::clone(entry)))
+            } else {
+                None
+            }
+        })
+    });
+    let (idx, entry) = match found {
+        Some(pair) => pair,
+        None => {
+            let resolved = Resolved::unpack(
+                locale,
+                options_slot as u32,
+                digits_slot as u32,
+                increment_slot as u16,
+            );
+            let entry = Rc::new(CachedPr::new(
+                options_slot,
+                digits_slot,
+                increment_slot,
+                resolved,
+            ));
+            let idx = PR_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                let idx = cache.next;
+                cache.next = (idx + 1) % PR_CACHE_CAP;
+                cache.entries[idx] = Some(Rc::clone(&entry));
+                idx
+            });
+            (idx, entry)
+        }
+    };
+    cx.put_slot(&slots, SLOT_CACHE_IDX, Local::int32(idx as i32));
+    Ok(entry)
 }
 
 // ---- the ICU4X objects (crate::cache) ---------------------------------------------------------
@@ -774,13 +912,76 @@ fn same_text(a: &str, b: &str, work: &mut Work) -> Result<bool, Interrupted> {
     Ok(true)
 }
 
-/// The cached ICU4X objects of `r`, or a TypeError if the data has none (not reached: the
-/// "und" data is there).
-fn icu_or_throw(cx: &mut Cx<'_>, r: &Resolved) -> JsResult<Rc<Icu>> {
-    match icu_for(r) {
-        Some(icu) => Ok(icu),
-        None => Err(cx.throw_type_error("Intl.PluralRules: no plural data")),
+/// The `[[PluralCategory]]` of ResolvePlural ( pluralRules, n ) (17.5.2) without running a
+/// second `FormatNumericToString` pass or allocating `[[FormattedString]]` (only `selectRange`
+/// reads `[[FormattedString]]`).
+fn resolve_category(
+    r: &Resolved,
+    icu: &Icu,
+    n: &IntlMv,
+    work: &mut Work,
+) -> Result<PluralCategory, Interrupted> {
+    Ok(match n {
+        IntlMv::Finite(x) => icu.category_for(operands(r, icu, x, work)?),
+        IntlMv::Wide(x) => icu.category_for(operands(r, icu, x, work)?),
+        IntlMv::NaN | IntlMv::PosInf | IntlMv::NegInf => PluralCategory::Other,
+    })
+}
+
+/// Computes exact `PluralOperands` from an unsigned non-scientific ASCII decimal string
+/// (`Number::toString(|x|)`) rounded with `HalfExpand` to `0..=max_frac` (`max_frac <= 18`)
+/// fraction digits (standard notation, `roundingIncrement = 1`, `minimumFractionDigits = 0`).
+/// Returns `None` for scientific notation or integer parts wider than 17 digits.
+fn operands_from_decimal_bytes(bytes: &[u8], max_frac: u8) -> Option<PluralOperands> {
+    let (int, frac) = match bytes.iter().position(|&b| b == b'.') {
+        Some(p) => (&bytes[..p], &bytes[p + 1..]),
+        None => (bytes, &bytes[..0]),
+    };
+    if int.is_empty()
+        || int.len() > 17
+        || (int.len() > 1 && int[0] == b'0')
+        || !int.iter().chain(frac).all(u8::is_ascii_digit)
+    {
+        return None;
     }
+    let max_f = usize::from(max_frac);
+    // 1 carry slot + up to 17 integer digits + up to 18 fraction digits = 36 bytes.
+    let mut kept = [b'0'; 36];
+    let shown = frac.len().min(max_f);
+    let mut end = 1 + int.len() + shown;
+    kept[1..=int.len()].copy_from_slice(int);
+    kept[1 + int.len()..end].copy_from_slice(&frac[..shown]);
+    if frac.get(max_f).is_some_and(|&b| b >= b'5') {
+        let mut at = end - 1;
+        while kept[at] == b'9' {
+            kept[at] = b'0';
+            at -= 1;
+        }
+        kept[at] += 1;
+    }
+    while end > 1 + int.len() && kept[end - 1] == b'0' {
+        end -= 1;
+    }
+    let from = usize::from(kept[0] == b'0');
+    let int_slice = &kept[from..=int.len()];
+    let frac_slice = &kept[1 + int.len()..end];
+    let mut i_val = 0u64;
+    for &b in int_slice {
+        i_val = i_val * 10 + u64::from(b - b'0');
+    }
+    let mut f_val = 0u64;
+    for &b in frac_slice {
+        f_val = f_val * 10 + u64::from(b - b'0');
+    }
+    let v = frac_slice.len();
+    Some(PluralOperands::from(RawPluralOperands {
+        i: i_val,
+        v,
+        w: v,
+        f: f_val,
+        t: f_val,
+        c: 0,
+    }))
 }
 
 /// Intl.PluralRules.prototype.select ( value ) (17.3.3).
@@ -791,13 +992,53 @@ fn select<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-2. Let pr be the this value; ? RequireInternalSlot(pr, [[InitializedPluralRules]]).
-    let r = read(cx, this)?;
+    let cached = cached_pr(cx, this)?;
+    let arg0 = args.get(0);
+    // Fast path 1: int32 argument under default standard fraction-digit options (0 allocs).
+    if cached.is_default_int_fast
+        && let Some(n) = arg0.as_int32()
+        && let Some(icu) = cached.icu.as_ref()
+    {
+        let cat = icu.category_for(PluralOperands::from(n));
+        return Ok(cx.key(category_name(cat)).value());
+    }
+    // Fast path 2: Number (f64) argument — NaN/Inf, exact integer < 1e15, or simple decimal.
+    if let Some(x) = arg0.as_number()
+        && let Some(icu) = cached.icu.as_ref()
+    {
+        if !x.is_finite() {
+            return Ok(cx.key("other").value());
+        }
+        if cached.is_default_int_fast {
+            let abs = x.abs();
+            let n = abs as u64;
+            if (n as f64) == abs && n < 1_000_000_000_000_000 {
+                let cat = icu.category_for(PluralOperands::from(n));
+                return Ok(cx.key(category_name(cat)).value());
+            }
+            if cached.is_default_frac_fast {
+                let digits_js = cx.to_string(Local::number(abs))?;
+                let flat = cx.flatten(digits_js)?;
+                if let JsStr::Latin1(bytes) = cx.json_units(flat)
+                    && let Some(op) = operands_from_decimal_bytes(
+                        bytes,
+                        cached.resolved.digits.maximum_fraction_digits,
+                    )
+                {
+                    let cat = icu.category_for(op);
+                    return Ok(cx.key(category_name(cat)).value());
+                }
+            }
+        }
+    }
     // 3. Let n be ? ToIntlMathematicalValue(value).
-    let n = to_intl_mv(cx, args.get(0))?;
+    let n = to_intl_mv(cx, arg0)?;
     // 4. Return ResolvePlural(pr, n).[[PluralCategory]].
-    let icu = icu_or_throw(cx, &r)?;
-    let p = polled(cx, |w| resolve_plural(&r, &icu, &n, w))?;
-    Ok(cx.new_string(category_name(p.category))?.into())
+    let Some(icu) = cached.icu.as_ref() else {
+        return Err(cx.throw_type_error("Intl.PluralRules: no plural data"));
+    };
+    let cat = polled(cx, |w| resolve_category(&cached.resolved, icu, &n, w))?;
+    Ok(cx.key(category_name(cat)).value())
 }
 
 /// Intl.PluralRules.prototype.selectRange ( start, end ) (17.3.4).
@@ -808,7 +1049,7 @@ fn select_range<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-2. Let pr be the this value; ? RequireInternalSlot(pr, [[InitializedPluralRules]]).
-    let r = read(cx, this)?;
+    let cached = cached_pr(cx, this)?;
     // 3. If start is undefined or end is undefined, throw a TypeError exception.
     let (start, end) = (args.get(0), args.get(1));
     if start.is_undefined() || end.is_undefined() {
@@ -825,9 +1066,13 @@ fn select_range<'s>(
             "Intl.PluralRules.prototype.selectRange: start and end must not be NaN",
         ));
     }
-    let icu = icu_or_throw(cx, &r)?;
-    let c = polled(cx, |w| resolve_plural_range(&r, &icu, &x, &y, w))?;
-    Ok(cx.new_string(category_name(c))?.into())
+    let Some(icu) = cached.icu.as_ref() else {
+        return Err(cx.throw_type_error("Intl.PluralRules: no plural data"));
+    };
+    let c = polled(cx, |w| {
+        resolve_plural_range(&cached.resolved, icu, &x, &y, w)
+    })?;
+    Ok(cx.key(category_name(c)).value())
 }
 
 /// The plural categories of `icu` in the order zero, one, two, few, many, other (17.3.2 step
@@ -849,13 +1094,16 @@ fn resolved_options<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-2. Let pr be the this value; ? RequireInternalSlot(pr, [[InitializedPluralRules]]).
-    let r = read(cx, this)?;
+    let cached = cached_pr(cx, this)?;
+    let r = &cached.resolved;
     // 3. Let options be OrdinaryObjectCreate(%Object.prototype%).
     let o = cx.new_object();
     // 4. Let pluralCategories be the categories of PluralRuleSelect, in the order "zero",
     //    "one", "two", "few", "many", "other".
-    let icu = icu_or_throw(cx, &r)?;
-    let categories = plural_categories(&icu);
+    let Some(icu) = cached.icu.as_ref() else {
+        return Err(cx.throw_type_error("Intl.PluralRules: no plural data"));
+    };
+    let categories = plural_categories(icu);
     // 5. For each row of Table 32, in table order: the slots that are not undefined.
     let put_str = |cx: &mut Cx<'s>, key: &str, v: &str| -> JsResult<()> {
         let v = cx.new_string(v)?;
@@ -903,7 +1151,7 @@ fn resolved_options<'s>(
         )?;
     }
     // A new Array on every call.
-    let list = crate::intl::string_array(cx, &categories)?;
+    let list = intl::string_array(cx, &categories)?;
     cx.create_data_property_or_throw(o, "pluralCategories", list)?;
     put_int(cx, "roundingIncrement", d.rounding_increment)?;
     put_str(cx, "roundingMode", d.rounding_mode.name())?;
@@ -1165,5 +1413,106 @@ mod tests {
         let got = resolve_plural_range(&r, &icu, &x, &x, &mut Work::new(&mut stop_after_n));
         assert_eq!(got, Err(Interrupted));
         assert_eq!(calls, n + 1);
+    }
+
+    /// `is_default_int_fast` (`PluralOperands::from(i32 / u64)`), `operands_from_decimal_bytes`,
+    /// and `resolve_category` match `resolve_plural` across integers (`-100..=100`, large
+    /// integers, `i32::MIN`), fractional floats, and locales (both cardinal and ordinal,
+    /// ICU4X and `cldr_extra`).
+    #[test]
+    fn fast_paths_match_resolve_plural() {
+        let locales = [
+            "en", "ru", "pl", "ar", "cy", "sr-Latn", "fr", "sl", "gv", "kw", "lag",
+        ];
+        let large_ints: &[i64] = &[
+            1000,
+            1001,
+            1002,
+            1005,
+            100_000,
+            1_000_000,
+            -1_000_000,
+            i64::from(i32::MIN),
+            i64::from(i32::MAX),
+            999_999_999_999_999,
+            -999_999_999_999_999,
+        ];
+        let frac_cases: &[&str] = &[
+            "0.0004",
+            "0.0005",
+            "0.5",
+            "0.9999",
+            "1.0001",
+            "1.0504",
+            "1.5",
+            "2.5",
+            "9.9995",
+            "999.9999",
+            "1234567.89",
+        ];
+        for locale in locales {
+            for plural_type in [0u32, 1u32] {
+                let r = resolved(locale, plural_type, "standard", false);
+                let cached = CachedPr::new(
+                    r.pack_options(),
+                    r.pack_digits(),
+                    i32::from(r.digits.rounding_increment),
+                    r.clone(),
+                );
+                assert!(cached.is_default_int_fast);
+                assert!(cached.is_default_frac_fast);
+                let icu = cached.icu.as_ref().unwrap();
+                for n in -100i32..=100 {
+                    let mv = IntlMv::Finite(decimal_from_literal(&n.to_string()).unwrap());
+                    let expected = unpolled(|w| resolve_plural(&r, icu, &mv, w)).category;
+                    let fast = icu.category_for(PluralOperands::from(n));
+                    let cat_only = unpolled(|w| resolve_category(&r, icu, &mv, w));
+                    assert_eq!(
+                        fast, expected,
+                        "i32 locale={locale} type={plural_type} n={n}"
+                    );
+                    assert_eq!(cat_only, expected);
+                }
+                for &n in large_ints {
+                    let mv = IntlMv::Finite(decimal_from_literal(&n.to_string()).unwrap());
+                    let expected = unpolled(|w| resolve_plural(&r, icu, &mv, w)).category;
+                    let fast = icu.category_for(PluralOperands::from(n.unsigned_abs()));
+                    assert_eq!(
+                        fast, expected,
+                        "u64 locale={locale} type={plural_type} n={n}"
+                    );
+                }
+                for &s in frac_cases {
+                    for neg in [false, true] {
+                        let signed = if neg { format!("-{s}") } else { s.to_string() };
+                        let mv = IntlMv::Finite(decimal_from_literal(&signed).unwrap());
+                        let expected = unpolled(|w| resolve_plural(&r, icu, &mv, w)).category;
+                        let op = operands_from_decimal_bytes(
+                            s.as_bytes(),
+                            r.digits.maximum_fraction_digits,
+                        )
+                        .expect("frac fast path");
+                        let fast = icu.category_for(op);
+                        assert_eq!(
+                            fast, expected,
+                            "frac locale={locale} type={plural_type} s={signed}"
+                        );
+                    }
+                }
+            }
+        }
+        // Options that MUST disable `is_default_int_fast`:
+        let compact = resolved("fr", 0, "compact", false);
+        let c_cached = CachedPr::new(compact.pack_options(), compact.pack_digits(), 1, compact);
+        assert!(!c_cached.is_default_int_fast);
+        let mut min_frac = resolved("en", 0, "standard", false);
+        min_frac.digits.minimum_fraction_digits = 1;
+        let mf_cached = CachedPr::new(min_frac.pack_options(), min_frac.pack_digits(), 1, min_frac);
+        assert!(!mf_cached.is_default_int_fast);
+        let mut inc5 = resolved("en", 0, "standard", false);
+        inc5.digits.rounding_increment = 5;
+        inc5.digits.maximum_fraction_digits = 0;
+        let inc_cached = CachedPr::new(inc5.pack_options(), inc5.pack_digits(), 5, inc5);
+        assert!(!inc_cached.is_default_int_fast);
     }
 }

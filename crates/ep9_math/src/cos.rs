@@ -18,73 +18,63 @@
 //! i/2^11 + r, then the SC table) runs, and its rounding test sends the rest to the 128-bit path
 //! `cos_accurate`, a separate entry point.
 
+use crate::asin::{fastsum, muldd, roundeven_small};
 use crate::exact::FmaOps;
 use crate::hf;
+use crate::sin::{PIH, PIL, U1, U2};
 use crate::trig::{
     C, MAGIC, S, SC, T, a_mul, add_dint, dint_fromd, dint_tod, eval_pc, eval_pc_fast, eval_ps,
     eval_ps_fast, fast_two_sum, mul_dint, reduce, reduce2, s_mul, set_dd,
 };
 
-/// For 0x1.6a09e667f3bccp-27 < x < +Inf, return `(i, h, l, err1)` such that i/2^11 + h + l
+/// For 2^31 <= x < +Inf, return `(i, h, l, err1)` such that i/2^11 + h + l
 /// approximates frac(x/(2pi)), with absolute error < err1.
 #[inline(always)]
 fn reduce_fast<F: FmaOps>(x: f64) -> (usize, f64, f64, f64) {
-    let (mut h, l, err1);
-    if x <= const { hf("0x1.921fb54442d17p+2") } {
-        // x < 2*pi; | CH+CL - 1/(2pi) | < 2^-110.523
-        const CH: f64 = hf("0x1.45f306dc9c883p-3");
-        const CL: f64 = hf("-0x1.6b01ec5417056p-57");
-        let (hh, ll) = a_mul::<F>(CH, x); // exact
-        h = hh;
-        l = F::fma(CL, x, ll);
-        err1 = const { hf("0x1.d9p-105") } * h; // error < 2^-104.116 * h
+    let tu = x.to_bits();
+    let mut e = ((tu >> 52) & 0x7ff) as i64; // 1054 <= e <= 2046
+    let m = (1u64 << 52) | (tu & 0xfffffffffffff);
+    let mut c = [0u64; 3];
+    let mm = u128::from(m);
+    // x = m/2^53 * 2^(e-1022)
+    if e <= 1074 {
+        // 1054 <= e <= 1074: 2^31 <= x < 2^52
+        let mut u = mm * u128::from(T[1]);
+        c[0] = u as u64;
+        c[1] = (u >> 64) as u64;
+        u = mm * u128::from(T[0]);
+        c[1] = c[1].wrapping_add(u as u64);
+        c[2] = ((u >> 64) as u64) + u64::from(c[1] < u as u64);
+        e = 1075 - e; // 1 <= e <= 21
     } else {
-        // x > 0x1.921fb54442d17p+2
-        let tu = x.to_bits();
-        let mut e = ((tu >> 52) & 0x7ff) as i64; // 1025 <= e <= 2046
-        let m = (1u64 << 52) | (tu & 0xfffffffffffff);
-        let mut c = [0u64; 3];
-        let mm = u128::from(m);
-        // x = m/2^53 * 2^(e-1022)
-        if e <= 1074 {
-            // 1025 <= e <= 1074: 2^2 <= x < 2^52
-            let mut u = mm * u128::from(T[1]);
-            c[0] = u as u64;
-            c[1] = (u >> 64) as u64;
-            u = mm * u128::from(T[0]);
-            c[1] = c[1].wrapping_add(u as u64);
-            c[2] = ((u >> 64) as u64) + u64::from(c[1] < u as u64);
-            e = 1075 - e; // 1 <= e <= 50
-        } else {
-            // 1075 <= e <= 2046, 2^52 <= x < 2^1024
-            let i = ((e - 1138 + 63) / 64) as usize; // ceil((e-1138)/64), 0 <= i <= 15
-            let mut u = mm * u128::from(T[i + 2]);
-            c[0] = u as u64;
-            c[1] = (u >> 64) as u64;
-            u = mm * u128::from(T[i + 1]);
-            c[1] = c[1].wrapping_add(u as u64);
-            c[2] = ((u >> 64) as u64) + u64::from(c[1] < u as u64);
-            u = mm * u128::from(T[i]);
-            c[2] = c[2].wrapping_add(u as u64);
-            e = 1139 + ((i as i64) << 6) - e; // 1 <= e <= 64
-        }
-        // e is the number of low bits of c[2] contributing to frac(x/(2pi))
-        if e == 64 {
-            c[0] = c[1];
-            c[1] = c[2];
-        } else {
-            c[0] = (c[1] << (64 - e)) | c[0] >> e;
-            c[1] = (c[2] << (64 - e)) | c[1] >> e;
-        }
-        (h, l) = set_dd(c[1], c[0]);
-        err1 = const { hf("0x1.01p-76") };
+        // 1075 <= e <= 2046, 2^52 <= x < 2^1024
+        let i = ((e - 1138 + 63) / 64) as usize; // ceil((e-1138)/64), 0 <= i <= 15
+        let mut u = mm * u128::from(T[i + 2]);
+        c[0] = u as u64;
+        c[1] = (u >> 64) as u64;
+        u = mm * u128::from(T[i + 1]);
+        c[1] = c[1].wrapping_add(u as u64);
+        c[2] = ((u >> 64) as u64) + u64::from(c[1] < u as u64);
+        u = mm * u128::from(T[i]);
+        c[2] = c[2].wrapping_add(u as u64);
+        e = 1139 + ((i as i64) << 6) - e; // 1 <= e <= 64
     }
-    let i = (h * const { hf("0x1p11") }).floor();
-    h = F::fma(i, const { hf("-0x1p-11") }, h);
-    (i as usize, h, l, err1)
+    // e is the number of low bits of c[2] contributing to frac(x/(2pi))
+    if e == 64 {
+        c[0] = c[1];
+        c[1] = c[2];
+    } else {
+        c[0] = (c[1] << (64 - e)) | c[0] >> e;
+        c[1] = (c[2] << (64 - e)) | c[1] >> e;
+    }
+    let (mut h, l) = set_dd(c[1], c[0]);
+    let err1 = const { hf("0x1.01p-76") };
+    let i = (h * const { hf("0x1p11") }) as usize;
+    h = F::fma(i as f64, const { hf("-0x1p-11") }, h);
+    (i, h, l, err1)
 }
 
-/// For x > 0x1.6a09e667f3bccp-27: `(h, l, err)` with | h + l - cos(x) | < err.
+/// For 2^31 <= x < +Inf: `(h, l, err)` with | h + l - cos(x) | < err.
 #[inline(always)]
 fn cos_fast<F: FmaOps>(x: f64) -> (f64, f64, f64) {
     let (mut i, mut h, mut l, err1) = reduce_fast::<F>(x);
@@ -219,21 +209,55 @@ fn cos_accurate(x: f64) -> f64 {
     dint_tod(&u)
 }
 
+/// Fast path for 0x1.6a09e667f3bccp-27 < |x| < 2^31 using `sin`'s pi/2^14 tables.
+#[inline(always)]
+fn cos_moderate<F: FmaOps>(ax: f64) -> f64 {
+    let k = roundeven_small(const { hf("0x1.45f306dc9c883p+12") } * ax);
+    let rh = F::fma(k, PIH, ax);
+    let rl = k * PIL;
+    let r = rh + rl;
+    let r2 = r * r;
+    // cos(k * pi/2^14 + r) = sin((k + 2^13) * pi/2^14 + r)
+    let j = (k as i64) + 8192;
+    let sbit = ((j >> 14) & 1) as usize;
+    let i1 = ((j >> 7) & 0x7f) as usize;
+    let i2 = (j & 0x7f) as usize;
+    let (s1h, s1l) = muldd::<F>(U1[i1][0], U1[i1][1], U2[i2][2], U2[i2][3]);
+    let (s2h, s2l) = muldd::<F>(U2[i2][0], U2[i2][1], U1[i1][2], U1[i1][3]);
+    let (sh_, sl_) = fastsum(s1h, s1l, s2h, s2l);
+    let ch_ = U1[i1][2] * U2[i2][2] - U1[i1][0] * U2[i2][0];
+    let sh = r * (1.0 - const { hf("0x1.55555553068fp-3") } * r2);
+    let ch = r2 * (-0.5 + const { hf("0x1.55555553bfd3p-5") } * r2);
+    let sg = if sbit != 0 { -1.0 } else { 1.0 };
+    let fh = sg * sh_;
+    let fl = sg * (sl_ + sh_ * ch + ch_ * sh);
+    const EPS: f64 = hf("0x1.dep-64");
+    let lb = fh + (fl - EPS);
+    let ub = fh + (fl + EPS);
+    if ub == lb {
+        return lb;
+    }
+    cos_accurate(ax)
+}
+
 #[inline(always)]
 fn cos_with<F: FmaOps>(x: f64) -> f64 {
     let tu = x.to_bits();
     let e = (tu >> 52) & 0x7ff;
+    let ax = f64::from_bits(tu & 0x7fffffffffffffff);
+    if e < 0x3ff + 31 {
+        // For |x| <= 0x1.6a09e667f3bccp-27, cos(x) rounds to 1 - tiny (to nearest).
+        if ax.to_bits() <= 0x3e46a09e667f3bcc {
+            return F::fma(ax, const { hf("-0x1p-28") }, 1.0);
+        }
+        return cos_moderate::<F>(ax);
+    }
     if e == 0x7ff {
         // NaN, +Inf and -Inf
         if tu << 1 == 0x7ff << 53 {
             return f64::NAN; // the C code returns 0.0 / 0.0
         }
         return x + x;
-    }
-    // For |x| <= 0x1.6a09e667f3bccp-27, cos(x) rounds to 1 - tiny (to nearest).
-    let ax = f64::from_bits(tu & 0x7fffffffffffffff);
-    if ax.to_bits() <= 0x3e46a09e667f3bcc {
-        return F::fma(ax, const { hf("-0x1p-28") }, 1.0);
     }
     let (h, l, err) = cos_fast::<F>(ax);
     let left = h + (l - err);
@@ -272,10 +296,19 @@ mod tests {
     #[test]
     fn cos_accurate_agrees() {
         for &x in &[
+            hf("0x1.6a09e667f3bcdp-27"),
+            hf("0x1.8000000000009p-23"),
+            hf("0x1.8000000000024p-22"),
+            hf("0x1.800000000009p-21"),
+            hf("0x1.20000000000f3p-20"),
+            hf("0x1.800000000024p-20"),
             0.5,
             1.0,
+            std::f64::consts::FRAC_PI_2,
             3.0,
             100.0,
+            2_147_483_647.0,
+            2_147_483_648.0,
             1e10,
             1e22,
             1e300,

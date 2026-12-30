@@ -909,21 +909,25 @@ fn the_results_of_every_maker_have_one_shape() {
             cx.create_data_property_index_or_throw(a, 0, Local::int32(7))?;
             let s = cx.new_string("s")?;
             let iter = well_known(cx, WellKnownSymbol::Iterator);
-            let mut results = Vec::new();
-            for (proto, this) in [
+            // No Vec: the stack scan does not read one, and each result is a GC point.
+            let mut results = [(Local::undefined(), Local::undefined()); 3];
+            for (i, (proto, this)) in [
                 (IntrinsicId::ArrayPrototype, a.value()),
                 (IntrinsicId::StringPrototype, s.value()),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let proto = cx.intrinsic(proto);
                 let make = cx.get(proto, iter)?;
                 let it = cx.call(make, this, &[])?.as_object().expect("an iterator");
                 let next = cx.get(it, "next")?;
-                results.push((cx.call(next, it, &[])?, cx.call(next, it, &[])?));
+                results[i] = (cx.call(next, it, &[])?, cx.call(next, it, &[])?);
             }
-            results.push((
+            results[2] = (
                 cx.create_iterator_result(s, false).value(),
                 cx.create_iterator_result(Local::undefined(), true).value(),
-            ));
+            );
             let rt: &Runtime = cx.inner().rt();
             let proto = rt.root(Root::ObjectPrototype);
             let kept = shape::kept_iter_result_shape(rt);

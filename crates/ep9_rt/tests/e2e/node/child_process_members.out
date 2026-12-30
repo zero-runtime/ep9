@@ -1,0 +1,16 @@
+exports: _forkChild:fn:_forkChild:2:C:wec | ChildProcess:fn:ChildProcess:0:C:wec | exec:fn:exec:3:C:wec | execFile:fn:execFile:4:C:wec | execFileSync:fn:execFileSync:3:C:wec | execSync:fn:execSync:2:C:wec | fork:fn:fork:1:C:wec | spawn:fn:spawn:3:C:wec | spawnSync:fn:spawnSync:3:C:wec
+cpProto: true true
+cpProtoKeys: constructor:fn:ChildProcess:0:C:w-c | spawn:fn:spawn:1:C:wec | kill:fn:kill:1:C:wec | ref:fn:ref:0:C:wec | unref:fn:unref:0:C:wec | Symbol(Symbol.dispose):fn::0:C:wec
+execCustom: Symbol(nodejs.util.promisify.custom):fn:exec:0:C:---
+execFileCustom: Symbol(nodejs.util.promisify.custom):fn:execFile:0:C:---
+callRet: undefined callKeys: _events,_eventsCount,_maxListeners,_closesNeeded,_closesGot,connected,signalCode,exitCode,killed,spawnfile,_handle
+sub: true true true ok _events,_eventsCount,_maxListeners,_closesNeeded,_closesGot,connected,signalCode,exitCode,killed,spawnfile,_handle,tag
+directSpawn: 0 true 3 pipe pipe
+socket: true true Socket false false writeOnly open 0 0 0 0 true true true
+exec syncThrow: TypeError ERR_INVALID_ARG_TYPE
+execFile syncThrow: TypeError ERR_INVALID_ARG_TYPE
+afterClose: true true null null
+p1.child: true
+p1.res: stdout,stderr {"stdout":"A","stderr":"B"}
+p2.err: 2 "O" "E"
+destroySoon: true 0

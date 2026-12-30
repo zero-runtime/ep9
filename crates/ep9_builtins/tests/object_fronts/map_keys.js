@@ -15,5 +15,5 @@ print(bad, [...m.keys()].slice(-6).join());
 // Objects, symbols and strings (equal text in another cell) as keys, and a key in 2 tables.
 var o = {}, f = () => 1, y = Symbol('y'), w = new WeakMap([[o, 1], [f, 2]]), n = new Map([[o, 'o'], [f, 'f'], [y, 'y'], ['ab', 'ab']]);
 var fz = Object.freeze({ a: 1 }); print(w.get(fz), n.get(fz)); w.set(fz, 3); n.set(fz, 'fz');
-for (var i = 0; i < 40; i++) o['p' + i] = i; delete o.p3;
+for (var i = 0; i < 40; i++) o['p' + i] = i; for (i = 3; i < 33; i++) delete o['p' + i];
 print(w.get(o), w.get(f), w.get(fz), w.get({}), n.get(o), n.get(f), n.get(y), n.get('a' + 'b'.slice(0)), n.get(fz), n.get({}), n.get(Symbol('y')), w.has(1), w.get(undefined));

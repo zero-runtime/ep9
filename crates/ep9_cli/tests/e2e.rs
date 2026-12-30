@@ -120,8 +120,10 @@ struct Output {
     stderr: String,
 }
 
+/// A run in T0: T1 has its own arms ([`run_ep9_guarded`]).
 fn run_ep9(args: &[&str], file: &Path) -> Output {
     let out = Command::new(env!("CARGO_BIN_EXE_ep9"))
+        .arg("--tier=interpreter")
         .args(args)
         .arg(file)
         .output()
@@ -203,6 +205,32 @@ fn programs_print_the_expected_output() {
         failures.join("\n")
     );
     println!("{} programs passed", files.len());
+}
+
+/// The debugger's copies of the functions (`ep9_vm/src/debug/`): every instruction runs behind a trap,
+/// and nothing pauses. In both dispatch forms the program must not see it.
+#[test]
+fn programs_run_the_same_in_the_debug_copies() {
+    let files = programs();
+    let failures = par_check(&files, |f| {
+        let mut errs = check_run(f, "debug-stress", &["--debug-stress"]).0;
+        errs.extend(
+            check_run(
+                f,
+                "debug-stress, match",
+                &["--debug-stress", "--dispatch=match"],
+            )
+            .0,
+        );
+        errs
+    });
+    assert!(
+        failures.is_empty(),
+        "{} of {} programs failed under --debug-stress:\n{}",
+        failures.len(),
+        files.len(),
+        failures.join("\n")
+    );
 }
 
 /// The collection count that `--gc-stats` prints, if any.
@@ -515,7 +543,8 @@ fn type_error_texts_of_the_forced_tier_in_each_dispatch() {
     // A build with no optimization keeps a native frame for each handler that ran, and no stack is big
     // enough for these programs (`handlers_jump` in t1_shared.rs): it runs the match dispatch only.
     let jumps = Command::new(env!("CARGO_BIN_EXE_ep9"))
-        .args(["--dispatch=sibling", "-e", "for (var i = 0; i < 1e5; i++);"])
+        .args(["--tier=interpreter", "--dispatch=sibling"])
+        .args(["-e", "for (var i = 0; i < 1e5; i++);"])
         .output()
         .expect("run ep9")
         .status

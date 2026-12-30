@@ -61,8 +61,6 @@ use crate::request::Refusal;
 impl Emitter<'_, '_> {
     /// `GetKeyedProperty object, slot`.
     pub(super) fn keyed_load(&mut self, insn: &Instruction<'_>, miss: Miss) -> Result<(), Refusal> {
-        let l = self.req.layout;
-        let (v, h) = (l.values, l.heap);
         let object = self.slot(insn.operand(0));
         let entry = self.miss_entry(miss, insn)?;
         let miss = self.new_label();
@@ -84,14 +82,30 @@ impl Emitter<'_, '_> {
             None => miss,
         };
         self.miss_at(miss, entry, insn)?;
-        self.ops.is_int32(R::Acc, v.int32_tag, other)?;
+        self.ops
+            .is_int32(R::Acc, self.req.layout.values.int32_tag, other)?;
+        let doubles = self.doubles(insn, None, miss)?;
+        self.element(Some(object), doubles, miss)
+    }
+
+    /// acc = element acc (an int32) of the Array in the frame slot `object`, or with none in T0: a
+    /// present element of an elements cell with Values. Raw f64 elements go to `doubles`.
+    pub(super) fn element(
+        &mut self,
+        object: Option<i64>,
+        doubles: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, h) = (l.values, l.heap);
         self.ops.ld(R::T1, Base::Cx, i64::from(l.cx_budget))?;
         self.ops.cmp_imm(R::T1, h.window_floor)?;
         self.ops.jcc(Cc::Gt, miss)?;
-        self.ops.ld_slot(R::T0, object)?;
+        if let Some(s) = object {
+            self.ops.ld_slot(R::T0, s)?;
+        }
         self.array(miss, miss)?;
         self.element_cell(R::Acc, miss)?;
-        let doubles = self.doubles(insn, None, miss)?;
         self.ops
             .is_kind(R::T0, h.kind_off, h.kind_elements, doubles)?;
         self.ops.ld_elem(R::T1, R::T0, R::Acc, self.elements_at())?;

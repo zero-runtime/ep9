@@ -1,0 +1,4 @@
+Script runInNewContext EvalError: Code generation from strings disallowed for this context,EvalError: Code generation from strings disallowed for this context,EvalError: Code generation from strings disallowed for this context,EvalError: Code generation from strings disallowed for this context
+no contextify EvalError: Code generation from strings disallowed for this context,EvalError: Code generation from strings disallowed for this context,EvalError: Code generation from strings disallowed for this context,EvalError: Code generation from strings disallowed for this context
+strings undefined 2,3,4,7
+strings true 2,3,4,7

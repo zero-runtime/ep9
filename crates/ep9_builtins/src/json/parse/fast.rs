@@ -82,6 +82,7 @@ fn parse_units<'s, U: Unit, S: JsonScan>(
     let mut parse = Fast::<U, S> {
         text,
         at: 0,
+        start: 0,
         polls: 0,
         top,
         frames: Frames {
@@ -231,8 +232,9 @@ enum Kind {
     Object,
 }
 
-/// One open container.
+/// One open container. 16 bytes at a multiple of 16: a copy of it never crosses the end of a page.
 #[derive(Clone, Copy)]
+#[repr(align(16))]
 struct Frame {
     kind: Kind,
     /// Its first entry in the values. (A text has fewer than 2^32 units.)
@@ -243,6 +245,7 @@ struct Frame {
     /// objects in this container (the others).
     place: JsonNode,
 }
+const _: () = assert!(size_of::<Frame>() == 16 && size_of::<Step>() == 1);
 
 /// The containers around the innermost one, innermost last. The first ones are in place: a text of
 /// the usual depth needs no allocation for them.
@@ -286,15 +289,18 @@ enum State {
     Key,
 }
 
-/// Why a scan stops, with the read position behind what it names.
+/// Why a scan stops, with the read position behind what it names. One byte, so it comes back in a
+/// register ([`Fast::scan`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     /// Before a value: the polls are many, or the stack of values has no room.
     Pause,
-    /// A string with no escape, a new one: the units of this range.
-    String(usize, usize),
+    /// A string with no escape, a new one: the units from [`Fast::start`] up to its quote, which is
+    /// before the read position.
+    String,
     /// A string with an escape or an error: the read position is the first unit that is not plain
-    /// of the string that starts here.
-    OtherString(usize),
+    /// of the string that starts at [`Fast::start`].
+    OtherString,
     /// `{}`.
     EmptyObject,
     /// `[]`.
@@ -311,17 +317,20 @@ enum Step {
     Error,
 }
 
-/// The fast parse of one text.
+/// The fast parse of one text. The window of `values` is at offset 0 ([`Fast::scan`]).
+#[repr(C)]
 struct Fast<'s, U: Unit, S: JsonScan> {
+    values: JsonValues<'s>,
     text: Local<'s, FlatStr>,
     at: usize,
+    /// The start of the string that [`Step::String`] or [`Step::OtherString`] names.
+    start: usize,
     /// The polls of the values since the last one.
     polls: u32,
     /// The innermost open container.
     top: Frame,
     /// The containers around it.
     frames: Frames,
-    values: JsonValues<'s>,
     objects: JsonObjects<'s>,
     units: core::marker::PhantomData<(U, S)>,
 }
@@ -381,8 +390,8 @@ impl<'s, U: Unit, S: JsonScan> Fast<'s, U, S> {
                     self.values.push(o);
                     self.close();
                 }
-                Step::String(start, end) => {
-                    let s = cx.json_string(self.text, start, end);
+                Step::String => {
+                    let s = cx.json_string(self.text, self.start, self.at - 1);
                     self.values.push(s);
                 }
                 Step::Elements => {
@@ -399,8 +408,8 @@ impl<'s, U: Unit, S: JsonScan> Fast<'s, U, S> {
                     let o = cx.json_object(&mut self.objects, JsonNode::ROOT, &mut self.values)?;
                     self.values.push(o);
                 }
-                Step::OtherString(start) => {
-                    let s = self.other_string(cx, start)?;
+                Step::OtherString => {
+                    let s = self.other_string(cx, self.start)?;
                     self.values.push(s);
                 }
                 Step::Key => {
@@ -443,6 +452,13 @@ impl<'s, U: Unit, S: JsonScan> Fast<'s, U, S> {
     }
 
     /// Reads the text from the read position on until something needs the Cx (module docs).
+    ///
+    /// Its loop keeps no value on the native stack (route JSON-SCAN). On aarch64 the compiler moves
+    /// two such values as one pair of 16 bytes. At an odd multiple of 8 the pair lies across the end
+    /// of a page for one place of the stack in 256, and there each store and load of it takes 11 to
+    /// 22 cycles in place of 1 to 5: a parse took up to 1.9 times as long. So few values are alive at
+    /// a call in the loop: a [`Step`] is one byte (no pointer to a result), `self` is also the address
+    /// of the window of the values, and the compare of a long text is a call of its own.
     #[inline(never)]
     fn scan(&mut self, cx: &Cx<'s>, mut state: State) -> Step {
         let t = view::<U>(cx, self.text);
@@ -466,14 +482,17 @@ impl<'s, U: Unit, S: JsonScan> Fast<'s, U, S> {
                         let start = at + 1;
                         at = S::plain_end(t, start);
                         if unit(t, at) != Some(0x22) {
-                            stop!(Step::OtherString(start));
+                            self.start = start;
+                            stop!(Step::OtherString);
                         }
                         let run = U::str(&t[start..at]);
-                        let end = at;
                         at += 1;
                         match cx.json_known_string(run) {
                             Some(s) => s.value(),
-                            None => stop!(Step::String(start, end)),
+                            None => {
+                                self.start = start;
+                                stop!(Step::String);
+                            }
                         }
                     }
                     Some(0x2D | 0x30..=0x39) => match number::short_integer(t, at) {

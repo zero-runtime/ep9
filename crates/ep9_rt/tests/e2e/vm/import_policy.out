@@ -1,7 +1,7 @@
-this ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING
-new context ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING
-script ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING
-eval in vm ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING
-function ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG
+this TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING A dynamic import callback was not specified.
+new context TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING A dynamic import callback was not specified.
+script TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING A dynamic import callback was not specified.
+eval in vm TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING A dynamic import callback was not specified.
+function TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG A dynamic import callback was invoked without --experimental-vm-modules
 loader loaded function
 program code loaded function

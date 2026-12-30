@@ -1,3 +1,4 @@
+// stress-every: 35
 // node:vm sandbox sync (R32 rank 1, RT-VM-FAST-CONTEXT): the forwarders read the sandbox with a
 // plain [[Get]], and the entry and exit skip their walks when nothing changed. Each block runs
 // a context several times, with changes to the sandbox or the global between and during runs.

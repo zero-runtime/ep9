@@ -1,0 +1,32 @@
+arch,availableParallelism,cpus,endianness,freemem,getPriority,homedir,hostname,loadavg,networkInterfaces,platform,release,setPriority,tmpdir,totalmem,type,userInfo,uptime,version,machine,constants,EOL,devNull
+hostname string true true wrappedFn
+homedir string true true wrappedFn
+tmpdir string true true tmpdir
+type string true true getOSType
+version string true true getOSVersion
+release string true true getOSRelease
+machine string true true getMachine
+arch string true true arch
+platform string true true platform
+endianness string true true endianness
+true true true 3 true
+true model,speed,times user,nice,sys,idle,irq number
+true
+true
+uid,gid,username,homedir,shell null true true
+true true
+true
+number true
+TypeError ERR_INVALID_ARG_TYPE The "pid" argument must be of type number. Received type string ('a')
+RangeError ERR_OUT_OF_RANGE The value of "pid" is out of range. It must be an integer. Received 1.5
+TypeError ERR_INVALID_ARG_TYPE The "priority" argument must be of type number. Received type string ('a')
+RangeError ERR_OUT_OF_RANGE The value of "priority" is out of range. It must be >= -20 && <= 19. Received 20
+RangeError ERR_OUT_OF_RANGE The value of "priority" is out of range. It must be >= -20 && <= 19. Received -21
+RangeError ERR_OUT_OF_RANGE The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received 1_099_511_627_776
+SystemError ERR_SYSTEM_ERROR A system error occurred: uv_os_getpriority returned ESRCH (no such process) ["errno","code","message","syscall"] ESRCH uv_os_getpriority true
+zz string false
+hex string false
+Buffer object true
+UTF-8 string false
+UV_UDP_REUSEADDR,dlopen,errno,signals,priority true null 2 19
+2 4 15

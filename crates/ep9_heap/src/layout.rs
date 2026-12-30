@@ -122,7 +122,9 @@ pub(crate) struct LargeHeader {
     pub(crate) kind: u8,
     /// Mark bit of the one cell (side metadata for LOS).
     pub(crate) mark: AtomicU8,
-    _pad: [u8; 2],
+    /// 1: the GC policy does not count this cell ([`crate::Heap::never_dies`]).
+    pub(crate) lasting: AtomicU8,
+    _pad: [u8; 1],
     pub(crate) chunks: u32,
     pub(crate) chunk: u32,
     /// Cell size in bytes (from `cell_size_for`).
@@ -203,7 +205,10 @@ impl Page {
         self.vo_word(w).load(Relaxed) & m != 0
     }
 
-    pub(crate) fn set_vo(&self, addr: usize) {
+    /// By value: an allocation in an interpreter handler holds the page, and the address of it in
+    /// a call that is not inlined (a build without LTO) would keep the handler's frame alive, so
+    /// the jump to the next handler would be a call.
+    pub(crate) fn set_vo(self, addr: usize) {
         let (w, m) = self.bit(addr);
         let word = self.vo_word(w);
         // Only the mutator thread writes VO bits (allocation and sweep), so load + store is
@@ -299,7 +304,8 @@ impl Large {
                 magic: PAGE_MAGIC,
                 kind: PAGE_KIND_LARGE,
                 mark: AtomicU8::new(0),
-                _pad: [0; 2],
+                lasting: AtomicU8::new(0),
+                _pad: [0; 1],
                 chunks,
                 chunk,
                 size,

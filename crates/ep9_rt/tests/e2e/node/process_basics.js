@@ -1,3 +1,4 @@
+// stress-every: 23
 // process (lane L5 stage 3): the lazy global, node:process, and the basic fields.
 const EventEmitter = require('events');
 const path = require('path');

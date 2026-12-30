@@ -12,6 +12,7 @@
 //! | `t1_frame_a_made_frame_is_the_frame_of_the_t0_push` | a bound function with 1, 2 and 5 bound arguments on each call form: entry 23 makes the frame, and after entry 22 each word is the one that entry 22 alone leaves, and the accumulator is undefined; or it changes nothing: a wrapper object for `this`, 1 slot too few, a poll, a record |
 //! | `t1_frame_a_result_0_changes_nothing` | each reason of a 0 with no call: the budget, the counts, the stack words, `Cx::out_fp` and `Cx::out_pc` are as before |
 //! | `t1_frame_a_forwarder_with_no_mark_is_left_to_entry_22` | a host function that forwards and has no mark: entry 23 changes nothing when it gets a FUNCTION |
+//! | `t1_frame_reflect_construct_is_left_to_entry_22` | a host function with the mark of `Reflect.construct`: entry 23 changes nothing on each call form, so the construct takes the budget units of T0 |
 //! | `t1_frame_the_switch_leaves_these_calls_to_entry_22` | with the fast paths off, entry 23 changes nothing for a host function, one with a leaf form, and a bound function with arguments |
 //! | `t1_frame_the_unit_and_the_window_are_those_of_t0` | budgets at the edges: the direct call takes the unit of entry 22, and it never takes a call that entry 22 records or polls |
 //! | `t1_frame_the_count_of_a_callee_with_no_vector` | the calls of a T0 callee count as in entry 22, up to the threshold, where the vector is entry 22's |
@@ -21,7 +22,7 @@
 //! | `t1_frame_the_layout` | the site word fields and the stub bytes |
 //! | `t1_frame_a_construct_is_the_2_frames_of_the_t0_push` | entry 25 for callees with form T code and in T0, 0 to 3 arguments, a site with a handler and a megamorphic one: each word but the receiver, the argument slots and the return pc of the stub frame is the word of entry 22; the receivers have 1 shape; the budget, the offset slot, `Cx::out_fp`, `Cx::out_pc` too; 1 slot too few |
 //! | `t1_frame_a_construct_that_t0_must_make_changes_nothing` | each reason of a result 0: the last budget unit, a poll, a site with no record, with a count, with another key, another realm, a host function, a function that is no constructor, a derived class with a wrong new.target |
-//! | `t1_frame_a_construct_in_dictionary_mode` | a constructor in dictionary mode is direct, until its `prototype` changes |
+//! | `t1_frame_a_construct_of_a_function_with_a_new_parent` | a constructor with a new `[[Prototype]]`, fast or in dictionary mode, is direct, until its `prototype` changes |
 //! | `t1_frame_the_reason_of_a_sample_names_the_caller` | the reason of a call sample, for the callee and for the function that polls: form T code, T0, Rust, a construct of a class and of a plain function, and the function itself as the caller |
 //! | `t1_frame_a_cold_step_sees_the_return_pc_of_its_form` | `native::step_cold`: the cold body of a step runs with the `Exit` stub as the return pc in a frame with no form T code, and with the own return pc in a form T frame |
 
@@ -36,7 +37,7 @@ use crate::error::FrameRef;
 use crate::frame::{HEADER, NULL, UNDEFINED, int32_bits, native_of, slot};
 use crate::interp::{BUDGET, Cx, EXIT_STUB};
 use crate::layout::{self, NativeCx, RtFn1};
-use crate::native::{form_ok, install_code_form};
+use crate::native::install_code_form;
 use crate::object::{function_context, function_info};
 use crate::profile::CALL_WINDOW;
 use crate::tests::{Asm, config, meta, unit};
@@ -44,19 +45,19 @@ use crate::tier::CodeForm;
 use crate::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Value};
 
 /// The word of a stack slot that nothing wrote.
-const MARK: u64 = 0x7FF8_0000_DEAD_BEEF;
+pub(super) const MARK: u64 = 0x7FF8_0000_DEAD_BEEF;
 /// The stack words that the tests mark and read, from the top of the caller frame.
-const WORDS: usize = 64;
+pub(super) const WORDS: usize = 64;
 /// A budget with no poll and no record.
-const QUIET: i64 = BUDGET / 2;
+pub(super) const QUIET: i64 = BUDGET / 2;
 
 /// A resume marker: its first byte is the RESUME stub.
-static MARKER: [u8; 4] = [crate::interp::OP_RESUME_NATIVE; 4];
+pub(super) static MARKER: [u8; 4] = [crate::interp::OP_RESUME_NATIVE; 4];
 /// Fake code starts: no test here calls the code.
-static TEXT: [u8; 16] = [0; 16];
+pub(super) static TEXT: [u8; 16] = [0; 16];
 
 /// The callees: the name (`s<n>` is sloppy and `t<n>` strict), the formals `n`, the registers.
-const CALLEES: [(&str, bool, u32, u32); 8] = [
+pub(super) const CALLEES: [(&str, bool, u32, u32); 8] = [
     ("s0", false, 0, 0),
     ("s1", false, 1, 1),
     ("s2", false, 2, 2),
@@ -69,7 +70,7 @@ const CALLEES: [(&str, bool, u32, u32); 8] = [
 
 /// The callees, `cold` (a function that stays in T0), `nested` and `bare` (as `cold`; a test gives them
 /// code), the class constructor `C`, and `caller` with a call of each kind.
-fn program() -> VerifiedUnit {
+pub(super) fn program() -> VerifiedUnit {
     let mut fns: Vec<(&str, FunctionCode)> = Vec::new();
     for (name, strict, formals, registers) in CALLEES {
         let mut m = meta(name, formals, 0, 0, 0);
@@ -135,13 +136,13 @@ fn program() -> VerifiedUnit {
 
 /// A call instruction of `caller`, as T1 text passes it to entry 23.
 #[derive(Clone, Debug)]
-struct Site {
-    off: u32,
-    op: Opcode,
-    callee: isize,
-    receiver: Option<isize>,
-    args: Vec<isize>,
-    registers: u32,
+pub(super) struct Site {
+    pub off: u32,
+    pub op: Opcode,
+    pub callee: isize,
+    pub receiver: Option<isize>,
+    pub args: Vec<isize>,
+    pub registers: u32,
 }
 
 impl Site {
@@ -158,7 +159,7 @@ impl Site {
 }
 
 /// The calls of the bytecode of frame `fp`, by `call::decode_call`'s rule.
-fn sites(fp: *mut u64) -> Vec<Site> {
+pub(super) fn sites(fp: *mut u64) -> Vec<Site> {
     let fi = FrameRef(fp).info();
     // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode.
     let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
@@ -191,14 +192,13 @@ fn sites(fp: *mut u64) -> Vec<Site> {
 }
 
 /// The raw bits of the global `name`.
-fn global(iso: &Isolate, name: &str) -> u64 {
+pub(super) fn global(iso: &Isolate, name: &str) -> u64 {
     iso.global_raw(name).unwrap().to_bits()
 }
 
 /// An isolate with [`program`], a vector for each function, and a live frame of `caller` at the
-/// stack base; with `code`, form T code (a fake range) for [`CALLEES`]. `None` on a target with
-/// no form T.
-fn setup(full: bool, code: bool) -> Option<(Isolate, *mut u64)> {
+/// stack base; with `code`, form T code (a fake range) for [`CALLEES`].
+pub(super) fn setup(full: bool, code: bool) -> (Isolate, *mut u64) {
     setup_with(full, code, None)
 }
 
@@ -207,12 +207,23 @@ fn setup_with(
     full: bool,
     code: bool,
     builtins: Option<&'static crate::BuiltinTable>,
-) -> Option<(Isolate, *mut u64)> {
-    form_ok(DispatchKind::Baseline, CodeForm::Threaded).ok()?;
+) -> (Isolate, *mut u64) {
+    setup_in(Dispatch::DEFAULT, full, code, builtins)
+}
+
+/// [`setup_with`] in the dispatch `dispatch`. A test whose calls run a callee to its end from Rust
+/// (another realm, `apply` as a host call) takes the match loop, which runs the bytecode of a
+/// function with form T code: the other loops would jump into the fake range.
+pub(super) fn setup_in(
+    dispatch: Dispatch,
+    full: bool,
+    code: bool,
+    builtins: Option<&'static crate::BuiltinTable>,
+) -> (Isolate, *mut u64) {
     let c = IsolateConfig {
         feedback_threshold: 0,
         builtins,
-        ..config(Dispatch::DEFAULT, false)
+        ..config(dispatch, false)
     };
     let mode = if full {
         Feedback::FULL
@@ -269,26 +280,26 @@ fn setup_with(
     // Published: a later script run of the test pushes its frames above it.
     cx.rt().stack().set_fp(fp);
     cx.budget = QUIET;
-    Some((iso, fp))
+    (iso, fp)
 }
 
 /// What a call can change, but the heap.
 #[derive(Clone, Debug, PartialEq)]
-struct State {
-    budget: i64,
-    out_fp: usize,
-    out_pc: usize,
-    offset: u64,
+pub(super) struct State {
+    pub budget: i64,
+    pub out_fp: usize,
+    pub out_pc: usize,
+    pub offset: u64,
     /// The stack from the top of the caller frame.
-    words: Vec<u64>,
+    pub words: Vec<u64>,
 }
 
 /// The first free slot above the frame `fp`.
-fn top(fp: *mut u64) -> *mut u64 {
+pub(super) fn top(fp: *mut u64) -> *mut u64 {
     fp.wrapping_add(FrameRef(fp).info().register_count as usize)
 }
 
-fn state(cx: &Cx, fp: *mut u64) -> State {
+pub(super) fn state(cx: &Cx, fp: *mut u64) -> State {
     State {
         budget: cx.budget,
         out_fp: cx.out_fp.addr(),
@@ -304,7 +315,7 @@ fn state(cx: &Cx, fp: *mut u64) -> State {
 
 /// Marks the words of [`State`] and sets the registers of the site: the callee, the receiver,
 /// and the arguments 100, 101, ..
-fn prepare(cx: &mut Cx, fp: *mut u64, s: &Site, callee: u64, this: u64, budget: i64) {
+pub(super) fn prepare(cx: &mut Cx, fp: *mut u64, s: &Site, callee: u64, this: u64, budget: i64) {
     // SAFETY: as in `state`; the registers of the site are slots of the live frame `fp`.
     unsafe {
         for i in 0..WORDS {
@@ -345,7 +356,7 @@ fn call_frame(cx: &mut Cx, fp: *mut u64, s: &Site) -> u64 {
 }
 
 /// The T0 call path of `s`: entry 22 with [`MARKER`].
-fn call_push(cx: &mut Cx, fp: *mut u64, s: &Site) -> u64 {
+pub(super) fn call_push(cx: &mut Cx, fp: *mut u64, s: &Site) -> u64 {
     let resume = MARKER.as_ptr().addr() + crate::interp::MARKER_LEN;
     entry(cx, layout::RT_CALL_PUSH, fp, s.off, resume as u64)
 }
@@ -369,9 +380,7 @@ fn t1_frame_of_a_bound_function_is_the_frame_of_the_t0_push() {
 /// The body of the 2 tests above for callees with form T code (`code`) or in T0; `bound`: the callee
 /// is a bound function of it with no bound arguments, and the receivers are the bound `this`.
 fn frames_equal(code: bool, bound: bool) {
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let object = global(&iso, "O");
     let name = iso.with_cx(|cx| cx.new_string("a string").map(|s| s.bits()));
     let string = name.unwrap();
@@ -489,9 +498,7 @@ fn t1_frame_a_made_frame_is_the_frame_of_the_t0_push() {
 /// The frame that entry 23 makes with all its words, against entry 22 alone: bound functions with bound
 /// arguments, over callees with form T code (`code`) or in T0.
 fn made_frames_equal(code: bool) {
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let object = global(&iso, "O");
     let sites = sites(fp);
     let (mut made, mut left) = (0, 0);
@@ -597,9 +604,7 @@ fn made_frames_equal(code: bool) {
 #[test]
 fn t1_frame_a_result_0_changes_nothing() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         // A function of another realm with form T code, and a bound function.
         let f = global(&iso, "s1");
         let cx = &mut iso.cx;
@@ -741,15 +746,17 @@ fn t1_frame_a_result_0_changes_nothing() {
     });
 }
 
+/// The functions of [`super::t1_call::HOST`] with no mark.
+static NO_MARK: crate::BuiltinTable =
+    crate::BuiltinTable::new("no-mark", super::t1_call::HOST.modules);
+
 /// `fcall`, a host function of an embedder that forwards as `Function.prototype.call`, has no mark
 /// (`leaf::FORWARD`): entry 23 leaves its call with a FUNCTION as the receiver to entry 22, which pushes the
 /// frame of that function.
 #[test]
 fn t1_frame_a_forwarder_with_no_mark_is_left_to_entry_22() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup_with(false, true, Some(&super::t1_call::HOST)) else {
-            return;
-        };
+        let (mut iso, fp) = setup_with(false, true, Some(&NO_MARK));
         let [fcall, cold, t1, object] = ["fcall", "cold", "t1", "O"].map(|n| global(&iso, n));
         let sites = sites(fp);
         // Its first run records it as the one of its realm.
@@ -775,14 +782,44 @@ fn t1_frame_a_forwarder_with_no_mark_is_left_to_entry_22() {
     });
 }
 
+/// `hid` of [`super::t1_call::HOST`] with the mark of `Reflect.construct` (`leaf::CONSTRUCT`).
+static CONSTRUCT_MARK: crate::BuiltinTable =
+    crate::BuiltinTable::new("construct-mark", super::t1_call::HOST.modules).with_leaves(&[(
+        crate::BuiltinId::new(104, 3),
+        crate::leaf::forms::REFLECT_CONSTRUCT,
+    )]);
+
+/// Entry 22 pushes the frame of the constructor (`slow::call`, `reflect_construct`), as T0 does. In entry 23
+/// the builtin would run a default constructor that T0 passes, with 1 budget unit more.
+#[test]
+fn t1_frame_reflect_construct_is_left_to_entry_22() {
+    guarded_for(60, || {
+        let (mut iso, fp) = setup_with(false, true, Some(&CONSTRUCT_MARK));
+        let [marked, plain, object] = ["hid", "mark", "O"].map(|n| global(&iso, n));
+        for s in sites(fp) {
+            let cx = &mut iso.cx;
+            for (callee, runs) in [(marked, false), (plain, true)] {
+                let mut kept = || {
+                    prepare(cx, fp, &s, callee, object, QUIET);
+                    let before = state(cx, fp);
+                    assert_eq!(call_frame(cx, fp, &s), 0, "{s:?}");
+                    let _ = cx.rt().take_pending();
+                    state(cx, fp) == before
+                };
+                let (kept, on) = crate::call::with_all_fast_paths_on(&mut kept);
+                assert!(kept != runs || (runs && !on), "{s:?}: {callee:x}");
+                cx.out_fp = core::ptr::null_mut();
+            }
+        }
+    });
+}
+
 /// With the fast paths of the isolate off, entry 23 runs no host call and makes no frame of a bound
 /// function with arguments: it changes nothing, and entry 22 makes the call.
 #[test]
 fn t1_frame_the_switch_leaves_these_calls_to_entry_22() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         iso.register_host_function("charCodeAt", 1, crate::abi::strings::char_code_at);
         let [host, leaf, f] = ["host", "charCodeAt", "t1"].map(|name| global(&iso, name));
         let bound = crate::bound::new_bound_function(&mut iso.cx, f, UNDEFINED, &[NULL]).unwrap();
@@ -828,7 +865,7 @@ fn t1_frame_the_switch_leaves_these_calls_to_entry_22() {
 }
 
 /// The count in the Call slot of the instruction at `off` of frame `fp`.
-fn call_count(fp: *mut u64, off: u32) -> i32 {
+pub(super) fn call_count(fp: *mut u64, off: u32) -> i32 {
     let fi = FrameRef(fp).info();
     let v = crate::feedback::vector(fi).expect("a vector");
     // SAFETY: as in `sites`.
@@ -845,9 +882,7 @@ fn call_count(fp: *mut u64, off: u32) -> i32 {
 #[test]
 fn t1_frame_the_unit_and_the_window_are_those_of_t0() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(true, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(true, true);
         let f = global(&iso, "t2");
         let s = sites(fp)
             .into_iter()
@@ -896,9 +931,7 @@ fn t1_frame_the_unit_and_the_window_are_those_of_t0() {
 #[test]
 fn t1_frame_the_count_of_a_callee_with_no_vector() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         let cold = global(&iso, "cold");
         let fi = function_info(cold);
         assert!(fi.feedback.get().is_null());
@@ -998,6 +1031,8 @@ enum Way {
     /// Entry 23, which gives 0 for a host callee, then entry 22: the way of the T1 text. The value:
     /// entry 23 makes the call.
     Direct(bool),
+    /// Entry 26, as a site of T1 text calls it.
+    Site,
 }
 
 /// The call of `s` on one [`Way`].
@@ -1011,6 +1046,9 @@ fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, way: Way) -> HostCall {
     crate::feedback::set_slot(&iso.rt, v, slot, UNDEFINED, UNDEFINED);
     let cx = &mut iso.cx;
     let r = counted(s.op, || {
+        if way == Way::Site {
+            return super::t1_site::site(cx, fp, s).0;
+        }
         if way != Way::Table {
             if let Way::Direct(runs) = way {
                 let (r, on) = crate::call::with_all_fast_paths_on(|| call_frame(cx, fp, s));
@@ -1046,7 +1084,7 @@ fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, way: Way) -> HostCall {
     let acc = if r == 0 { cx.tier.out_acc } else { 0 };
     let thrown = cx.rt().take_pending();
     let thrown = (thrown != 0).then(|| {
-        let (site, stack) = crate::error::describe_exception(cx.rt(), thrown);
+        let (site, stack) = crate::error::describe_exception(cx, thrown);
         format!("{:?} {stack:?}", site.map(|s| s.offset))
     });
     (r, after, acc, site, thrown)
@@ -1074,9 +1112,7 @@ fn t1_frame_a_host_method_is_the_t0_call() {
     }
     guarded_for(60, || {
         for full in [false, true] {
-            let Some((mut iso, fp)) = setup(full, false) else {
-                return;
-            };
+            let (mut iso, fp) = setup(full, false);
             iso.register_host_function("last", 2, last);
             iso.register_host_function("thrower", 0, thrower);
             let receivers = [
@@ -1105,7 +1141,7 @@ fn t1_frame_a_host_method_is_the_t0_call() {
                             let want = host_call(&mut iso, fp, &s, Way::Table);
                             // Not a poll or a call that T0 records.
                             let runs = (1..=BUDGET - CALL_WINDOW).contains(&budget);
-                            for way in [Way::Push, Way::Direct(runs)] {
+                            for way in [Way::Push, Way::Direct(runs), Way::Site] {
                                 prepare(&mut iso.cx, fp, &s, f, this, budget);
                                 let got = host_call(&mut iso, fp, &s, way);
                                 assert_eq!(got, want, "{way:?} {what}");
@@ -1179,9 +1215,7 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
         ("next", |_| UNDEFINED, None, false),
     ];
     guarded_for(60, move || {
-        let Some((mut iso, fp)) = setup(false, false) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, false);
         let hits = || crate::call::LEAF_HITS.with(|h| h.replace(0));
         let mut runs = [0; 2];
         iso.register_host_function("charCodeAt", 1, crate::abi::strings::char_code_at);
@@ -1247,6 +1281,13 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
                 let (want, table) = call(Way::Table, None);
                 let (got, direct) = call(Way::Direct(true), None);
                 assert_eq!(got, want, "{what}");
+                let (got, site) = call(Way::Site, None);
+                let mut whole = want.clone();
+                if site > table {
+                    // A form for a list call: nothing reads the offset slot.
+                    whole.2.offset = 0;
+                }
+                assert_eq!(got, whole, "{what}: a site");
                 // The last host frame that fits, and 1 slot too few: the RangeError.
                 let size = s.args.len() + 1 + HEADER;
                 for room in [size, size - 1] {
@@ -1256,10 +1297,16 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
                         room < size || want.4.is_some(),
                         "{what}"
                     );
-                    let got = call(Way::Direct(true), Some(room)).0;
-                    assert_eq!(got, want, "{what}: {room} slots");
+                    for way in [Way::Direct(true), Way::Site] {
+                        let (got, hits) = call(way, Some(room));
+                        let mut want = want.clone();
+                        if hits > table {
+                            want.2.offset = 0;
+                        }
+                        assert_eq!(got, want, "{what}: {way:?}: {room} slots");
+                    }
                 }
-                // A form is for the opcodes with no list.
+                // In T0 and in entry 23 a form is for the opcodes with no list, in entry 26 for each call.
                 let short = ![
                     Opcode::CallProperty,
                     Opcode::CallAnyReceiver,
@@ -1272,6 +1319,8 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
                     (u64::from(takes), u64::from(takes)),
                     "{what}"
                 );
+                let takes_list = leaf && s.receiver.is_some();
+                assert_eq!(site, u64::from(takes_list), "{what}: a site");
                 runs[usize::from(takes)] += 1;
             }
         }
@@ -1294,9 +1343,7 @@ fn t1_frame_the_short_ways_of_the_t0_path_are_its_general_way() {
 /// (`code`) or in T0, and bound functions of them, of a host function, of a bound function, of a class.
 fn short_ways_equal(code: bool) {
     use crate::interp::slow;
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let object = global(&iso, "O");
     let host = global(&iso, "host");
     let mut callees: Vec<(String, u64, bool)> = Vec::new();
@@ -1390,9 +1437,8 @@ fn short_ways_equal(code: bool) {
                     };
                     let after = state(cx, fp);
                     let thrown = cx.rt().take_pending();
-                    let thrown = (thrown != 0).then(|| {
-                        format!("{:?}", crate::error::describe_exception(cx.rt(), thrown))
-                    });
+                    let thrown = (thrown != 0)
+                        .then(|| format!("{:?}", crate::error::describe_exception(cx, thrown)));
                     // The end of the new frame: the fill may write undefined to slots past it.
                     let end = if after.out_fp > fp.addr() {
                         let new = FrameRef(cx.out_fp).info().register_count as usize;
@@ -1455,7 +1501,7 @@ fn t1_frame_the_layout() {
             offset_of!(layout::RuntimeTable, tail.call_frame),
             size_of::<layout::RuntimeTable>()
         ),
-        (184, 184, 208)
+        (184, 184, 232)
     );
     let s = Site {
         off: 0,
@@ -1511,9 +1557,7 @@ fn t1_frame_the_reason_of_a_sample_names_the_caller() {
     use crate::tier::HotReason::{CallPoll, DispatchCall};
     use crate::tier::{callee_reason, caller_reason};
     guarded_for(60, || {
-        let Some((iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (iso, fp) = setup(false, true);
         let info = |name: &str| function_info(global(&iso, name));
         let (code, cold, caller) = (info("s0"), info("cold"), info("caller"));
         // `caller` runs in T0 and calls a function with code, one without, and itself.
@@ -1577,9 +1621,7 @@ fn t1_frame_a_cold_step_sees_the_return_pc_of_its_form() {
         int32_bits(7)
     }
     guarded_for(60, move || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         let bytecode = function_info(global(&iso, "caller")).code;
         for (name, own) in [("s0", true), ("cold", false)] {
             let f = push_above(&iso, fp, name, bytecode);
@@ -1639,7 +1681,7 @@ fn set_record(iso: &Isolate, fp: *mut u64, slot: u32, key: u64, value: u64) {
 }
 
 /// The word index of `Cx::out_fp`, moved by `i` slots, in the words of [`State`].
-fn word_at(cx: &Cx, fp: *mut u64, i: isize) -> usize {
+pub(super) fn word_at(cx: &Cx, fp: *mut u64, i: isize) -> usize {
     let word = (cx.out_fp.addr() - top(fp).addr()) / 8;
     word.checked_add_signed(i).expect("in the frames")
 }
@@ -1653,9 +1695,7 @@ fn t1_frame_a_construct_is_the_2_frames_of_the_t0_push() {
 }
 
 fn construct_frames_equal(code: bool) {
-    let Some((mut iso, fp)) = setup(false, code) else {
-        return;
-    };
+    let (mut iso, fp) = setup(false, code);
     let sites = construct_sites(fp);
     assert_eq!(sites.len(), 4);
     let mut cases = 0;
@@ -1747,9 +1787,7 @@ fn construct_frames_equal(code: bool) {
 #[test]
 fn t1_frame_a_construct_that_t0_must_make_changes_nothing() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
+        let (mut iso, fp) = setup(false, true);
         let (f, host, class) = (global(&iso, "s1"), global(&iso, "host"), global(&iso, "C"));
         // The same function of another realm, with form T code, a vector and a first shape.
         let other = iso.with_cx(|cx| {
@@ -1817,40 +1855,374 @@ fn t1_frame_a_construct_that_t0_must_make_changes_nothing() {
     });
 }
 
+/// A constructor with a new `[[Prototype]]` (ES5 classes): it keeps a fast shape (`props/refit.rs`), or
+/// is in dictionary mode.
 #[test]
-fn t1_frame_a_construct_in_dictionary_mode() {
-    guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
-        let (f, object) = (global(&iso, "s2"), global(&iso, "O"));
-        crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
-        // As `Object.setPrototypeOf(f, O)`.
-        assert!(crate::object::set_proto(&iso.rt, f, object));
-        assert!(crate::shape::is_dictionary(crate::shape::shape_of(f)));
-        iso.collect_garbage();
-        let (s, slot) = construct_sites(fp).swap_remove(2);
-        let run = |iso: &mut Isolate| {
-            prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
-            construct_frame(&mut iso.cx, fp, &s, slot)
-        };
-        let t0 = |iso: &mut Isolate| {
-            prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
-            assert_eq!(call_push(&mut iso.cx, fp, &s), 0);
-        };
-        assert_eq!(run(&mut iso), 0, "no record");
-        t0(&mut iso);
-        assert_ne!(run(&mut iso), 0, "after 1 construct of T0");
-        // Another object as `prototype`: T0 makes the constructs until the table replaces the entry.
-        let key = iso.rt.atom(crate::runtime::Atom::Prototype);
-        assert!(crate::props::own_replace(&iso.rt, f, key, object));
-        assert_eq!(run(&mut iso), 0, "the old first shape");
-        for _ in 0..520 {
+fn t1_frame_a_construct_of_a_function_with_a_new_parent() {
+    for table in [false, true] {
+        guarded_for(60, move || {
+            let (mut iso, fp) = setup(false, true);
+            let (f, object) = (global(&iso, "s2"), global(&iso, "O"));
+            crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
+            // As `Object.setPrototypeOf(f, O)`.
+            assert!(crate::object::set_proto(&iso.rt, f, object));
+            if table {
+                crate::props::to_dictionary(&iso.rt, f);
+            }
+            assert_eq!(
+                crate::shape::is_dictionary(crate::shape::shape_of(f)),
+                table
+            );
+            iso.collect_garbage();
+            let (s, slot) = construct_sites(fp).swap_remove(2);
+            let run = |iso: &mut Isolate| {
+                prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
+                construct_frame(&mut iso.cx, fp, &s, slot)
+            };
+            let t0 = |iso: &mut Isolate| {
+                prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
+                assert_eq!(call_push(&mut iso.cx, fp, &s), 0);
+            };
+            assert_eq!(run(&mut iso), 0, "no record");
             t0(&mut iso);
+            assert_ne!(run(&mut iso), 0, "after 1 construct of T0");
+            // Another object as `prototype`: T0 makes the next construct. For a function in fast mode
+            // the handler of the site has the new shape then; else the table must replace its entry.
+            let key = iso.rt.atom(crate::runtime::Atom::Prototype);
+            assert!(crate::props::own_replace(&iso.rt, f, key, object));
+            assert_eq!(run(&mut iso), 0, "the old first shape");
+            for _ in 0..if table { 520 } else { 1 } {
+                t0(&mut iso);
+            }
+            assert_ne!(run(&mut iso), 0, "the new first shape");
+            let this = layout::CONSTRUCT_FRAME_STUB as isize + slot::RECEIVER;
+            let this = state(&iso.cx, fp).words[this as usize];
+            assert_eq!(crate::object::proto_of(this), object);
+        });
+    }
+}
+
+/// Host leaf forms with closure data (`short(0)`, `short_with_data(0|1|2)`), `leaf::ANY`, and
+/// `leaf::LIST` across T0 (`Way::Table`), entry 23 (`Way::Direct`), and entry 26 (`Way::Site`),
+/// including bare calls, declines, stack limits, cross-realm calls, and bound/forwarded calls.
+#[test]
+fn t1_frame_host_leaf_data_any_and_list() {
+    use crate::{Args, HostDataForm, HostForm, HostTable, JsResult, Local};
+    use core::marker::PhantomData;
+
+    fn full<'s>(
+        cx: &mut crate::Cx<'s>,
+        this: Local<'s>,
+        args: Args<'s>,
+        _: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        let data = cx.closure_data(args.callee());
+        let tag = data
+            .as_object()
+            .and_then(|o| cx.dense_element(o, 0))
+            .and_then(|v| v.as_int32())
+            .unwrap_or(0);
+        let a = args.get(0).as_int32().unwrap_or(-1);
+        let b = args.get(1).as_int32().unwrap_or(-1);
+        let c = args.get(2).as_int32().unwrap_or(-1);
+        let t = this.as_int32().unwrap_or(-1);
+        Ok(Local::int32(tag * 1000 + t * 100 + a + b * 2 + c * 3 + 1))
+    }
+
+    struct Short0;
+    impl HostForm for Short0 {
+        fn answer<'s>(
+            cx: &mut crate::Cx<'s>,
+            this: Local<'s>,
+            data: Local<'s>,
+            _: Local<'s>,
+        ) -> Option<Local<'s>> {
+            let t = this.as_int32()?;
+            let tag = cx.dense_element(data.as_object()?, 0)?.as_int32()?;
+            // Allocate so GC-form frame publishing is exercised too.
+            let _ = cx.new_string("s0").ok()?;
+            Some(Local::int32(tag * 1000 + t * 100 - 1 - 2 - 3 + 1))
         }
-        assert_ne!(run(&mut iso), 0, "the new first shape");
-        let this = layout::CONSTRUCT_FRAME_STUB as isize + slot::RECEIVER;
-        let this = state(&iso.cx, fp).words[this as usize];
-        assert_eq!(crate::object::proto_of(this), object);
+    }
+
+    struct Data1;
+    impl HostDataForm for Data1 {
+        fn answer<'s>(
+            cx: &mut crate::Cx<'s>,
+            data: Local<'s>,
+            this: Local<'s>,
+            a: Local<'s>,
+            _: Local<'s>,
+        ) -> Option<Local<'s>> {
+            let a = a.as_int32()?;
+            let t = if this.is_undefined() {
+                -1
+            } else {
+                this.as_int32()?
+            };
+            let tag = cx.dense_element(data.as_object()?, 0)?.as_int32()?;
+            let _ = cx.new_string("d1").ok()?;
+            Some(Local::int32(tag * 1000 + t * 100 + a - 2 - 3 + 1))
+        }
+    }
+
+    struct Data2;
+    impl HostDataForm for Data2 {
+        fn answer<'s>(
+            cx: &mut crate::Cx<'s>,
+            data: Local<'s>,
+            this: Local<'s>,
+            a: Local<'s>,
+            b: Local<'s>,
+        ) -> Option<Local<'s>> {
+            let (a, b) = (a.as_int32()?, b.as_int32()?);
+            let t = if this.is_undefined() {
+                -1
+            } else {
+                this.as_int32()?
+            };
+            let tag = cx.dense_element(data.as_object()?, 0)?.as_int32()?;
+            let _ = cx.new_string("d2").ok()?;
+            Some(Local::int32(tag * 1000 + t * 100 + a + b * 2 - 3 + 1))
+        }
+    }
+
+    struct AnyForm;
+    impl crate::leaf::Short for AnyForm {
+        fn answer<'s>(
+            _: &mut crate::Cx<'s>,
+            this: Local<'s>,
+            a: Local<'s>,
+            b: Local<'s>,
+        ) -> Option<Local<'s>> {
+            let t = this.as_int32()?;
+            // Must NOT receive closure data in `a` when called with 0 args!
+            let a = if a.is_undefined() { -1 } else { a.as_int32()? };
+            let b = if b.is_undefined() { -1 } else { b.as_int32()? };
+            Some(Local::int32(t * 100 + a + b * 2 - 3 + 1))
+        }
+    }
+
+    struct ListForm;
+    impl crate::leaf::ShortList for ListForm {
+        fn answer<'s>(
+            _: &mut crate::Cx<'s>,
+            this: Local<'s>,
+            args: &[Local<'s>],
+        ) -> Option<Local<'s>> {
+            let t = this.as_int32()?;
+            let mut vals = [-1i32; 3];
+            for (i, v) in args.iter().take(3).enumerate() {
+                vals[i] = v.as_int32()?;
+            }
+            Some(Local::int32(
+                t * 100 + vals[0] + vals[1] * 2 + vals[2] * 3 + 1,
+            ))
+        }
+    }
+
+    fn host_methods(t: &mut HostTable) {
+        t.method("hs0", 0, full).short::<Short0>(0);
+        t.method("d1", 1, full).short_with_data::<Data1>(1);
+        t.method("d2", 2, full).short_with_data::<Data2>(2);
+    }
+
+    static EXTRA_DEFS: [crate::BuiltinDef; 2] = [
+        crate::BuiltinDef::method("anyFn", 0, full),
+        crate::BuiltinDef::method("listFn", 0, full),
+    ];
+    static EXTRA_LEAVES: [(crate::BuiltinId, crate::leaf::Leaf); 2] = [
+        (
+            crate::BuiltinId::new(2, 0),
+            crate::leaf::Leaf::short_any(PhantomData::<AnyForm>),
+        ),
+        (
+            crate::BuiltinId::new(2, 1),
+            crate::leaf::Leaf::short_list(PhantomData::<ListForm>),
+        ),
+    ];
+    static EXTRA_PROPS: [crate::PropDef; 2] = [
+        crate::PropDef::method(crate::PropKey::Str("anyFn"), 0),
+        crate::PropDef::method(crate::PropKey::Str("listFn"), 1),
+    ];
+    static EXTRA_OBJECTS: [crate::ObjectProps; 1] = [crate::ObjectProps {
+        target: crate::IntrinsicId::GlobalObject,
+        props: &EXTRA_PROPS,
+    }];
+    static EXTRA_MODULES: [crate::BuiltinModule; 1] = [crate::BuiltinModule {
+        name: "leaf_extra",
+        block: 2,
+        defs: &EXTRA_DEFS,
+        intrinsics: &[],
+        props: &EXTRA_OBJECTS,
+    }];
+    static EXTRA_TABLE: crate::BuiltinTable =
+        crate::BuiltinTable::new("leaf_extra", &EXTRA_MODULES).with_leaves(&EXTRA_LEAVES);
+
+    guarded_for(60, || {
+        let (mut iso, fp) = setup_with(false, false, Some(&EXTRA_TABLE));
+        iso.with_cx(|cx| {
+            let g = cx.global();
+            let d = cx.new_record(&[Local::int32(7)]);
+            cx.define_host_members(g, host_methods, d)?;
+            // Also install a cross-realm copy of `hs0` and `d1`.
+            let other = cx.create_realm()?;
+            let (xs0, xd1) = cx.with_realm(other, |cx| {
+                let og = cx.global();
+                let od = cx.new_record(&[Local::int32(9)]);
+                cx.define_host_members(og, host_methods, od)?;
+                Ok((cx.get(og, "hs0")?, cx.get(og, "d1")?))
+            })?;
+            cx.create_data_property(g, "xhs0", xs0)?;
+            cx.create_data_property(g, "xd1", xd1)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let hits = || crate::call::LEAF_HITS.with(|h| h.replace(0));
+        let cases: [(&str, usize, u64, bool, bool); 11] = [
+            // (global name, argc, receiver, should hit leaf on short/site, allow bare receiver)
+            ("hs0", 0, int32_bits(5), true, false),
+            ("hs0", 0, NULL, false, false),
+            ("d1", 1, int32_bits(5), true, true),
+            ("d1", 1, UNDEFINED, true, true),
+            ("d2", 2, int32_bits(5), true, true),
+            ("d2", 2, UNDEFINED, true, true),
+            ("anyFn", 0, int32_bits(5), true, false),
+            ("anyFn", 1, int32_bits(5), true, false),
+            ("anyFn", 2, int32_bits(5), true, false),
+            ("listFn", 2, int32_bits(5), true, false),
+            ("listFn", 3, int32_bits(5), true, false),
+        ];
+
+        for (name, argc, this, expect_hit, bare_ok) in cases {
+            let f = global(&iso, name);
+            for s in sites(fp) {
+                if s.args.len() != argc {
+                    continue;
+                }
+                if s.receiver.is_none() && this != UNDEFINED {
+                    continue;
+                }
+                let what = format!("{name} {s:?} this {this:#x}");
+                let mut run_way = |way: Way, room: Option<usize>| {
+                    let cx = &mut iso.cx;
+                    prepare(cx, fp, &s, f, this, QUIET);
+                    let _ = hits();
+                    let limit = cx.stack_limit;
+                    cx.stack_limit = room.map_or(limit, |n| top(fp).wrapping_add(n));
+                    cx.rt().stack().set_fp(core::ptr::null_mut());
+                    let (r, mut after, acc, _, thrown) = host_call(&mut iso, fp, &s, way);
+                    let published = iso.cx.rt().stack().fp();
+                    iso.cx.rt().stack().set_fp(fp);
+                    iso.cx.stack_limit = limit;
+                    let n = hits();
+                    assert!(n == 0 || published == fp, "{what}: GC frame not published");
+                    after.words.clear();
+                    ((r, after, acc, thrown), n)
+                };
+                let (want, table_hits) = run_way(Way::Table, None);
+                // `host_call(Way::Direct(_))` acquires `with_all_fast_paths_on` internally; never
+                // wrap it in an outer `with_all_fast_paths_on` (the lock is non-reentrant).
+                let (got_d, direct_hits) = run_way(Way::Direct(true), None);
+                let ((got_s, site_hits), on_s) =
+                    crate::call::with_all_fast_paths_on(|| run_way(Way::Site, None));
+                assert_eq!(got_d, want, "{what}: direct");
+                assert_eq!(got_s, want, "{what}: site");
+
+                let short = ![
+                    Opcode::CallProperty,
+                    Opcode::CallAnyReceiver,
+                    Opcode::CallUndefinedReceiver,
+                ]
+                .contains(&s.op);
+                let ok_recv = s.receiver.is_some() || bare_ok;
+                // T0 `host_entry` also dispatches `leaf::LIST` on list opcodes (`CallProperty`,
+                // `CallAnyReceiver`, `CallUndefinedReceiver`), while entry 23 (`rt_call_host`)
+                // only dispatches leaves on short opcodes and entry 26 (`call_placed`) handles all.
+                let takes_table =
+                    expect_hit && ok_recv && ((short && argc <= 2) || name == "listFn");
+                let takes_direct = expect_hit && short && ok_recv && argc <= 2;
+                let takes_site = expect_hit && ok_recv;
+                assert_eq!(table_hits, u64::from(takes_table), "{what}: table hits");
+                // When another parallel test has fast paths off, `Way::Direct` falls back to
+                // `call_push` (T0), which still takes `takes_table`.
+                assert!(
+                    direct_hits == u64::from(takes_direct) || direct_hits == u64::from(takes_table),
+                    "{what}: direct hits {direct_hits}"
+                );
+                if on_s {
+                    assert_eq!(site_hits, u64::from(takes_site), "{what}: site hits");
+                }
+
+                // Stack limit edge: `size` fits, `size - 1` throws RangeError.
+                let size = argc + 1 + HEADER;
+                for room in [size, size - 1] {
+                    let want_r = run_way(Way::Table, Some(room)).0;
+                    assert_eq!(want_r.0 == 0, room < size, "{what}: room {room}");
+                    for way in [Way::Direct(true), Way::Site] {
+                        let got_r = run_way(way, Some(room)).0;
+                        assert_eq!(got_r, want_r, "{what}: {way:?} room {room}");
+                    }
+                }
+            }
+        }
+
+        // Cross-realm calls must NEVER run the GC leaf form in the wrong realm, and must match T0.
+        for (name, argc) in [("xhs0", 0usize), ("xd1", 1)] {
+            let f = global(&iso, name);
+            for s in sites(fp).into_iter().filter(|s| s.args.len() == argc) {
+                let this = if s.receiver.is_some() {
+                    int32_bits(5)
+                } else {
+                    UNDEFINED
+                };
+                let what = format!("xrealm {name} {s:?}");
+                prepare(&mut iso.cx, fp, &s, f, this, QUIET);
+                let _ = hits();
+                let want = host_call(&mut iso, fp, &s, Way::Table);
+                assert_eq!(hits(), 0, "{what}: table hit cross-realm");
+                for way in [Way::Direct(false), Way::Site] {
+                    prepare(&mut iso.cx, fp, &s, f, this, QUIET);
+                    let _ = hits();
+                    let got = host_call(&mut iso, fp, &s, way);
+                    assert_eq!(hits(), 0, "{what}: {way:?} hit cross-realm");
+                    assert_eq!(got.0, want.0, "{what}: {way:?} result");
+                    assert_eq!(got.4, want.4, "{what}: {way:?} throw");
+                }
+            }
+        }
+
+        // Bound host functions through `Way::Site` (`bound_placed` -> `target_placed`).
+        for (name, argc, bound_args) in [
+            ("hs0", 0usize, &[][..]),
+            ("d1", 0, &[int32_bits(42)][..]),
+            ("d2", 1, &[int32_bits(11)][..]),
+            ("anyFn", 0, &[][..]),
+            ("listFn", 1, &[int32_bits(2), int32_bits(3)][..]),
+        ] {
+            let target = global(&iso, name);
+            let bound =
+                crate::bound::new_bound_function(&mut iso.cx, target, int32_bits(5), bound_args)
+                    .unwrap();
+            let s = sites(fp)
+                .into_iter()
+                .find(|s| s.args.len() == argc && s.receiver.is_some())
+                .unwrap();
+            let what = format!("bound {name} {s:?}");
+            prepare(&mut iso.cx, fp, &s, bound, UNDEFINED, QUIET);
+            let want = host_call(&mut iso, fp, &s, Way::Table);
+            prepare(&mut iso.cx, fp, &s, bound, UNDEFINED, QUIET);
+            let ((got, bound_hits), on) = crate::call::with_all_fast_paths_on(|| {
+                let _ = hits();
+                let got = host_call(&mut iso, fp, &s, Way::Site);
+                (got, hits())
+            });
+            assert_eq!(got.0, want.0, "{what}");
+            assert_eq!(got.4, want.4, "{what}");
+            if on {
+                assert_eq!(bound_hits, 1, "{what}: bound target_placed leaf hit");
+            }
+        }
     });
 }

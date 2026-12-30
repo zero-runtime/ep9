@@ -1,0 +1,384 @@
+prototype constructor CallSite/0 true false true
+prototype getColumnNumber getColumnNumber/0 false false false
+prototype getEnclosingColumnNumber getEnclosingColumnNumber/0 false false false
+prototype getEnclosingLineNumber getEnclosingLineNumber/0 false false false
+prototype getEvalOrigin getEvalOrigin/0 false false false
+prototype getFileName getFileName/0 false false false
+prototype getFunction getFunction/0 false false false
+prototype getFunctionName getFunctionName/0 false false false
+prototype getLineNumber getLineNumber/0 false false false
+prototype getMethodName getMethodName/0 false false false
+prototype getPosition getPosition/0 false false false
+prototype getPromiseIndex getPromiseIndex/0 false false false
+prototype getScriptNameOrSourceURL getScriptNameOrSourceURL/0 false false false
+prototype getScriptHash getScriptHash/0 false false false
+prototype getThis getThis/0 false false false
+prototype getTypeName getTypeName/0 false false false
+prototype isAsync isAsync/0 false false false
+prototype isConstructor isConstructor/0 false false false
+prototype isEval isEval/0 false false false
+prototype isNative isNative/0 false false false
+prototype isPromiseAll isPromiseAll/0 false false false
+prototype isToplevel isToplevel/0 false false false
+prototype toString toString/0 false false false
+class length number false false true
+class name string false false true
+class prototype object false false false
+true 0 true true
+true true true
+[object Object] {} function CallSite() { [native code] }
+a call Error: Not supported
+new Error: Not supported
+new with arguments Error: Not supported
+Reflect.construct true
+getColumnNumber TypeError: Method getColumnNumber called on incompatible receiver undefined
+getColumnNumber TypeError: Method getColumnNumber called on incompatible receiver null
+getColumnNumber TypeError: Method getColumnNumber called on incompatible receiver 1
+getColumnNumber TypeError: Method getColumnNumber called on incompatible receiver a
+getColumnNumber TypeError: Method getColumnNumber called on incompatible receiver Symbol(q)
+getColumnNumber TypeError: CallSite method getColumnNumber expects CallSite as receiver
+getColumnNumber TypeError: CallSite method getColumnNumber expects CallSite as receiver
+getColumnNumber TypeError: CallSite method getColumnNumber expects CallSite as receiver
+getColumnNumber TypeError: CallSite method getColumnNumber expects CallSite as receiver
+getColumnNumber TypeError: CallSite method getColumnNumber expects CallSite as receiver
+getColumnNumber TypeError: Method getColumnNumber called on incompatible receiver 1
+getColumnNumber TypeError: CallSite method getColumnNumber expects CallSite as receiver
+getColumnNumber TypeError: Method getColumnNumber called on incompatible receiver [object Object]
+getColumnNumber TypeError: CallSite method getColumnNumber expects CallSite as receiver
+getEnclosingColumnNumber TypeError: Method getEnclosingColumnNumber called on incompatible receiver undefined
+getEnclosingColumnNumber TypeError: Method getEnclosingColumnNumber called on incompatible receiver null
+getEnclosingColumnNumber TypeError: Method getEnclosingColumnNumber called on incompatible receiver 1
+getEnclosingColumnNumber TypeError: Method getEnclosingColumnNumber called on incompatible receiver a
+getEnclosingColumnNumber TypeError: Method getEnclosingColumnNumber called on incompatible receiver Symbol(q)
+getEnclosingColumnNumber TypeError: CallSite method getEnclosingColumnNumber expects CallSite as receiver
+getEnclosingColumnNumber TypeError: CallSite method getEnclosingColumnNumber expects CallSite as receiver
+getEnclosingColumnNumber TypeError: CallSite method getEnclosingColumnNumber expects CallSite as receiver
+getEnclosingColumnNumber TypeError: CallSite method getEnclosingColumnNumber expects CallSite as receiver
+getEnclosingColumnNumber TypeError: CallSite method getEnclosingColumnNumber expects CallSite as receiver
+getEnclosingColumnNumber TypeError: Method getEnclosingColumnNumber called on incompatible receiver 1
+getEnclosingColumnNumber TypeError: CallSite method getEnclosingColumnNumber expects CallSite as receiver
+getEnclosingColumnNumber TypeError: Method getEnclosingColumnNumber called on incompatible receiver [object Object]
+getEnclosingColumnNumber TypeError: CallSite method getEnclosingColumnNumber expects CallSite as receiver
+getEnclosingLineNumber TypeError: Method getEnclosingLineNumber called on incompatible receiver undefined
+getEnclosingLineNumber TypeError: Method getEnclosingLineNumber called on incompatible receiver null
+getEnclosingLineNumber TypeError: Method getEnclosingLineNumber called on incompatible receiver 1
+getEnclosingLineNumber TypeError: Method getEnclosingLineNumber called on incompatible receiver a
+getEnclosingLineNumber TypeError: Method getEnclosingLineNumber called on incompatible receiver Symbol(q)
+getEnclosingLineNumber TypeError: CallSite method getEnclosingLineNumber expects CallSite as receiver
+getEnclosingLineNumber TypeError: CallSite method getEnclosingLineNumber expects CallSite as receiver
+getEnclosingLineNumber TypeError: CallSite method getEnclosingLineNumber expects CallSite as receiver
+getEnclosingLineNumber TypeError: CallSite method getEnclosingLineNumber expects CallSite as receiver
+getEnclosingLineNumber TypeError: CallSite method getEnclosingLineNumber expects CallSite as receiver
+getEnclosingLineNumber TypeError: Method getEnclosingLineNumber called on incompatible receiver 1
+getEnclosingLineNumber TypeError: CallSite method getEnclosingLineNumber expects CallSite as receiver
+getEnclosingLineNumber TypeError: Method getEnclosingLineNumber called on incompatible receiver [object Object]
+getEnclosingLineNumber TypeError: CallSite method getEnclosingLineNumber expects CallSite as receiver
+getEvalOrigin TypeError: Method getEvalOrigin called on incompatible receiver undefined
+getEvalOrigin TypeError: Method getEvalOrigin called on incompatible receiver null
+getEvalOrigin TypeError: Method getEvalOrigin called on incompatible receiver 1
+getEvalOrigin TypeError: Method getEvalOrigin called on incompatible receiver a
+getEvalOrigin TypeError: Method getEvalOrigin called on incompatible receiver Symbol(q)
+getEvalOrigin TypeError: CallSite method getEvalOrigin expects CallSite as receiver
+getEvalOrigin TypeError: CallSite method getEvalOrigin expects CallSite as receiver
+getEvalOrigin TypeError: CallSite method getEvalOrigin expects CallSite as receiver
+getEvalOrigin TypeError: CallSite method getEvalOrigin expects CallSite as receiver
+getEvalOrigin TypeError: CallSite method getEvalOrigin expects CallSite as receiver
+getEvalOrigin TypeError: Method getEvalOrigin called on incompatible receiver 1
+getEvalOrigin TypeError: CallSite method getEvalOrigin expects CallSite as receiver
+getEvalOrigin TypeError: Method getEvalOrigin called on incompatible receiver [object Object]
+getEvalOrigin TypeError: CallSite method getEvalOrigin expects CallSite as receiver
+getFileName TypeError: Method getFileName called on incompatible receiver undefined
+getFileName TypeError: Method getFileName called on incompatible receiver null
+getFileName TypeError: Method getFileName called on incompatible receiver 1
+getFileName TypeError: Method getFileName called on incompatible receiver a
+getFileName TypeError: Method getFileName called on incompatible receiver Symbol(q)
+getFileName TypeError: CallSite method getFileName expects CallSite as receiver
+getFileName TypeError: CallSite method getFileName expects CallSite as receiver
+getFileName TypeError: CallSite method getFileName expects CallSite as receiver
+getFileName TypeError: CallSite method getFileName expects CallSite as receiver
+getFileName TypeError: CallSite method getFileName expects CallSite as receiver
+getFileName TypeError: Method getFileName called on incompatible receiver 1
+getFileName TypeError: CallSite method getFileName expects CallSite as receiver
+getFileName TypeError: Method getFileName called on incompatible receiver [object Object]
+getFileName TypeError: CallSite method getFileName expects CallSite as receiver
+getFunction TypeError: Method getFunction called on incompatible receiver undefined
+getFunction TypeError: Method getFunction called on incompatible receiver null
+getFunction TypeError: Method getFunction called on incompatible receiver 1
+getFunction TypeError: Method getFunction called on incompatible receiver a
+getFunction TypeError: Method getFunction called on incompatible receiver Symbol(q)
+getFunction TypeError: CallSite method getFunction expects CallSite as receiver
+getFunction TypeError: CallSite method getFunction expects CallSite as receiver
+getFunction TypeError: CallSite method getFunction expects CallSite as receiver
+getFunction TypeError: CallSite method getFunction expects CallSite as receiver
+getFunction TypeError: CallSite method getFunction expects CallSite as receiver
+getFunction TypeError: Method getFunction called on incompatible receiver 1
+getFunction TypeError: CallSite method getFunction expects CallSite as receiver
+getFunction TypeError: Method getFunction called on incompatible receiver [object Object]
+getFunction TypeError: CallSite method getFunction expects CallSite as receiver
+getFunctionName TypeError: Method getFunctionName called on incompatible receiver undefined
+getFunctionName TypeError: Method getFunctionName called on incompatible receiver null
+getFunctionName TypeError: Method getFunctionName called on incompatible receiver 1
+getFunctionName TypeError: Method getFunctionName called on incompatible receiver a
+getFunctionName TypeError: Method getFunctionName called on incompatible receiver Symbol(q)
+getFunctionName TypeError: CallSite method getFunctionName expects CallSite as receiver
+getFunctionName TypeError: CallSite method getFunctionName expects CallSite as receiver
+getFunctionName TypeError: CallSite method getFunctionName expects CallSite as receiver
+getFunctionName TypeError: CallSite method getFunctionName expects CallSite as receiver
+getFunctionName TypeError: CallSite method getFunctionName expects CallSite as receiver
+getFunctionName TypeError: Method getFunctionName called on incompatible receiver 1
+getFunctionName TypeError: CallSite method getFunctionName expects CallSite as receiver
+getFunctionName TypeError: Method getFunctionName called on incompatible receiver [object Object]
+getFunctionName TypeError: CallSite method getFunctionName expects CallSite as receiver
+getLineNumber TypeError: Method getLineNumber called on incompatible receiver undefined
+getLineNumber TypeError: Method getLineNumber called on incompatible receiver null
+getLineNumber TypeError: Method getLineNumber called on incompatible receiver 1
+getLineNumber TypeError: Method getLineNumber called on incompatible receiver a
+getLineNumber TypeError: Method getLineNumber called on incompatible receiver Symbol(q)
+getLineNumber TypeError: CallSite method getLineNumber expects CallSite as receiver
+getLineNumber TypeError: CallSite method getLineNumber expects CallSite as receiver
+getLineNumber TypeError: CallSite method getLineNumber expects CallSite as receiver
+getLineNumber TypeError: CallSite method getLineNumber expects CallSite as receiver
+getLineNumber TypeError: CallSite method getLineNumber expects CallSite as receiver
+getLineNumber TypeError: Method getLineNumber called on incompatible receiver 1
+getLineNumber TypeError: CallSite method getLineNumber expects CallSite as receiver
+getLineNumber TypeError: Method getLineNumber called on incompatible receiver [object Object]
+getLineNumber TypeError: CallSite method getLineNumber expects CallSite as receiver
+getMethodName TypeError: Method getMethodName called on incompatible receiver undefined
+getMethodName TypeError: Method getMethodName called on incompatible receiver null
+getMethodName TypeError: Method getMethodName called on incompatible receiver 1
+getMethodName TypeError: Method getMethodName called on incompatible receiver a
+getMethodName TypeError: Method getMethodName called on incompatible receiver Symbol(q)
+getMethodName TypeError: CallSite method getMethodName expects CallSite as receiver
+getMethodName TypeError: CallSite method getMethodName expects CallSite as receiver
+getMethodName TypeError: CallSite method getMethodName expects CallSite as receiver
+getMethodName TypeError: CallSite method getMethodName expects CallSite as receiver
+getMethodName TypeError: CallSite method getMethodName expects CallSite as receiver
+getMethodName TypeError: Method getMethodName called on incompatible receiver 1
+getMethodName TypeError: CallSite method getMethodName expects CallSite as receiver
+getMethodName TypeError: Method getMethodName called on incompatible receiver [object Object]
+getMethodName TypeError: CallSite method getMethodName expects CallSite as receiver
+getPosition TypeError: Method getPosition called on incompatible receiver undefined
+getPosition TypeError: Method getPosition called on incompatible receiver null
+getPosition TypeError: Method getPosition called on incompatible receiver 1
+getPosition TypeError: Method getPosition called on incompatible receiver a
+getPosition TypeError: Method getPosition called on incompatible receiver Symbol(q)
+getPosition TypeError: CallSite method getPosition expects CallSite as receiver
+getPosition TypeError: CallSite method getPosition expects CallSite as receiver
+getPosition TypeError: CallSite method getPosition expects CallSite as receiver
+getPosition TypeError: CallSite method getPosition expects CallSite as receiver
+getPosition TypeError: CallSite method getPosition expects CallSite as receiver
+getPosition TypeError: Method getPosition called on incompatible receiver 1
+getPosition TypeError: CallSite method getPosition expects CallSite as receiver
+getPosition TypeError: Method getPosition called on incompatible receiver [object Object]
+getPosition TypeError: CallSite method getPosition expects CallSite as receiver
+getPromiseIndex TypeError: Method getPromiseIndex called on incompatible receiver undefined
+getPromiseIndex TypeError: Method getPromiseIndex called on incompatible receiver null
+getPromiseIndex TypeError: Method getPromiseIndex called on incompatible receiver 1
+getPromiseIndex TypeError: Method getPromiseIndex called on incompatible receiver a
+getPromiseIndex TypeError: Method getPromiseIndex called on incompatible receiver Symbol(q)
+getPromiseIndex TypeError: CallSite method getPromiseIndex expects CallSite as receiver
+getPromiseIndex TypeError: CallSite method getPromiseIndex expects CallSite as receiver
+getPromiseIndex TypeError: CallSite method getPromiseIndex expects CallSite as receiver
+getPromiseIndex TypeError: CallSite method getPromiseIndex expects CallSite as receiver
+getPromiseIndex TypeError: CallSite method getPromiseIndex expects CallSite as receiver
+getPromiseIndex TypeError: Method getPromiseIndex called on incompatible receiver 1
+getPromiseIndex TypeError: CallSite method getPromiseIndex expects CallSite as receiver
+getPromiseIndex TypeError: Method getPromiseIndex called on incompatible receiver [object Object]
+getPromiseIndex TypeError: CallSite method getPromiseIndex expects CallSite as receiver
+getScriptNameOrSourceURL TypeError: Method getScriptNameOrSourceUrl called on incompatible receiver undefined
+getScriptNameOrSourceURL TypeError: Method getScriptNameOrSourceUrl called on incompatible receiver null
+getScriptNameOrSourceURL TypeError: Method getScriptNameOrSourceUrl called on incompatible receiver 1
+getScriptNameOrSourceURL TypeError: Method getScriptNameOrSourceUrl called on incompatible receiver a
+getScriptNameOrSourceURL TypeError: Method getScriptNameOrSourceUrl called on incompatible receiver Symbol(q)
+getScriptNameOrSourceURL TypeError: CallSite method getScriptNameOrSourceUrl expects CallSite as receiver
+getScriptNameOrSourceURL TypeError: CallSite method getScriptNameOrSourceUrl expects CallSite as receiver
+getScriptNameOrSourceURL TypeError: CallSite method getScriptNameOrSourceUrl expects CallSite as receiver
+getScriptNameOrSourceURL TypeError: CallSite method getScriptNameOrSourceUrl expects CallSite as receiver
+getScriptNameOrSourceURL TypeError: CallSite method getScriptNameOrSourceUrl expects CallSite as receiver
+getScriptNameOrSourceURL TypeError: Method getScriptNameOrSourceUrl called on incompatible receiver 1
+getScriptNameOrSourceURL TypeError: CallSite method getScriptNameOrSourceUrl expects CallSite as receiver
+getScriptNameOrSourceURL TypeError: Method getScriptNameOrSourceUrl called on incompatible receiver [object Object]
+getScriptNameOrSourceURL TypeError: CallSite method getScriptNameOrSourceUrl expects CallSite as receiver
+getScriptHash TypeError: Method getScriptHash called on incompatible receiver undefined
+getScriptHash TypeError: Method getScriptHash called on incompatible receiver null
+getScriptHash TypeError: Method getScriptHash called on incompatible receiver 1
+getScriptHash TypeError: Method getScriptHash called on incompatible receiver a
+getScriptHash TypeError: Method getScriptHash called on incompatible receiver Symbol(q)
+getScriptHash TypeError: CallSite method getScriptHash expects CallSite as receiver
+getScriptHash TypeError: CallSite method getScriptHash expects CallSite as receiver
+getScriptHash TypeError: CallSite method getScriptHash expects CallSite as receiver
+getScriptHash TypeError: CallSite method getScriptHash expects CallSite as receiver
+getScriptHash TypeError: CallSite method getScriptHash expects CallSite as receiver
+getScriptHash TypeError: Method getScriptHash called on incompatible receiver 1
+getScriptHash TypeError: CallSite method getScriptHash expects CallSite as receiver
+getScriptHash TypeError: Method getScriptHash called on incompatible receiver [object Object]
+getScriptHash TypeError: CallSite method getScriptHash expects CallSite as receiver
+getThis TypeError: Method getThis called on incompatible receiver undefined
+getThis TypeError: Method getThis called on incompatible receiver null
+getThis TypeError: Method getThis called on incompatible receiver 1
+getThis TypeError: Method getThis called on incompatible receiver a
+getThis TypeError: Method getThis called on incompatible receiver Symbol(q)
+getThis TypeError: CallSite method getThis expects CallSite as receiver
+getThis TypeError: CallSite method getThis expects CallSite as receiver
+getThis TypeError: CallSite method getThis expects CallSite as receiver
+getThis TypeError: CallSite method getThis expects CallSite as receiver
+getThis TypeError: CallSite method getThis expects CallSite as receiver
+getThis TypeError: Method getThis called on incompatible receiver 1
+getThis TypeError: CallSite method getThis expects CallSite as receiver
+getThis TypeError: Method getThis called on incompatible receiver [object Object]
+getThis TypeError: CallSite method getThis expects CallSite as receiver
+getTypeName TypeError: Method getTypeName called on incompatible receiver undefined
+getTypeName TypeError: Method getTypeName called on incompatible receiver null
+getTypeName TypeError: Method getTypeName called on incompatible receiver 1
+getTypeName TypeError: Method getTypeName called on incompatible receiver a
+getTypeName TypeError: Method getTypeName called on incompatible receiver Symbol(q)
+getTypeName TypeError: CallSite method getTypeName expects CallSite as receiver
+getTypeName TypeError: CallSite method getTypeName expects CallSite as receiver
+getTypeName TypeError: CallSite method getTypeName expects CallSite as receiver
+getTypeName TypeError: CallSite method getTypeName expects CallSite as receiver
+getTypeName TypeError: CallSite method getTypeName expects CallSite as receiver
+getTypeName TypeError: Method getTypeName called on incompatible receiver 1
+getTypeName TypeError: CallSite method getTypeName expects CallSite as receiver
+getTypeName TypeError: Method getTypeName called on incompatible receiver [object Object]
+getTypeName TypeError: CallSite method getTypeName expects CallSite as receiver
+isAsync TypeError: Method isAsync called on incompatible receiver undefined
+isAsync TypeError: Method isAsync called on incompatible receiver null
+isAsync TypeError: Method isAsync called on incompatible receiver 1
+isAsync TypeError: Method isAsync called on incompatible receiver a
+isAsync TypeError: Method isAsync called on incompatible receiver Symbol(q)
+isAsync TypeError: CallSite method isAsync expects CallSite as receiver
+isAsync TypeError: CallSite method isAsync expects CallSite as receiver
+isAsync TypeError: CallSite method isAsync expects CallSite as receiver
+isAsync TypeError: CallSite method isAsync expects CallSite as receiver
+isAsync TypeError: CallSite method isAsync expects CallSite as receiver
+isAsync TypeError: Method isAsync called on incompatible receiver 1
+isAsync TypeError: CallSite method isAsync expects CallSite as receiver
+isAsync TypeError: Method isAsync called on incompatible receiver [object Object]
+isAsync TypeError: CallSite method isAsync expects CallSite as receiver
+isConstructor TypeError: Method isConstructor called on incompatible receiver undefined
+isConstructor TypeError: Method isConstructor called on incompatible receiver null
+isConstructor TypeError: Method isConstructor called on incompatible receiver 1
+isConstructor TypeError: Method isConstructor called on incompatible receiver a
+isConstructor TypeError: Method isConstructor called on incompatible receiver Symbol(q)
+isConstructor TypeError: CallSite method isConstructor expects CallSite as receiver
+isConstructor TypeError: CallSite method isConstructor expects CallSite as receiver
+isConstructor TypeError: CallSite method isConstructor expects CallSite as receiver
+isConstructor TypeError: CallSite method isConstructor expects CallSite as receiver
+isConstructor TypeError: CallSite method isConstructor expects CallSite as receiver
+isConstructor TypeError: Method isConstructor called on incompatible receiver 1
+isConstructor TypeError: CallSite method isConstructor expects CallSite as receiver
+isConstructor TypeError: Method isConstructor called on incompatible receiver [object Object]
+isConstructor TypeError: CallSite method isConstructor expects CallSite as receiver
+isEval TypeError: Method isEval called on incompatible receiver undefined
+isEval TypeError: Method isEval called on incompatible receiver null
+isEval TypeError: Method isEval called on incompatible receiver 1
+isEval TypeError: Method isEval called on incompatible receiver a
+isEval TypeError: Method isEval called on incompatible receiver Symbol(q)
+isEval TypeError: CallSite method isEval expects CallSite as receiver
+isEval TypeError: CallSite method isEval expects CallSite as receiver
+isEval TypeError: CallSite method isEval expects CallSite as receiver
+isEval TypeError: CallSite method isEval expects CallSite as receiver
+isEval TypeError: CallSite method isEval expects CallSite as receiver
+isEval TypeError: Method isEval called on incompatible receiver 1
+isEval TypeError: CallSite method isEval expects CallSite as receiver
+isEval TypeError: Method isEval called on incompatible receiver [object Object]
+isEval TypeError: CallSite method isEval expects CallSite as receiver
+isNative TypeError: Method isNative called on incompatible receiver undefined
+isNative TypeError: Method isNative called on incompatible receiver null
+isNative TypeError: Method isNative called on incompatible receiver 1
+isNative TypeError: Method isNative called on incompatible receiver a
+isNative TypeError: Method isNative called on incompatible receiver Symbol(q)
+isNative TypeError: CallSite method isNative expects CallSite as receiver
+isNative TypeError: CallSite method isNative expects CallSite as receiver
+isNative TypeError: CallSite method isNative expects CallSite as receiver
+isNative TypeError: CallSite method isNative expects CallSite as receiver
+isNative TypeError: CallSite method isNative expects CallSite as receiver
+isNative TypeError: Method isNative called on incompatible receiver 1
+isNative TypeError: CallSite method isNative expects CallSite as receiver
+isNative TypeError: Method isNative called on incompatible receiver [object Object]
+isNative TypeError: CallSite method isNative expects CallSite as receiver
+isPromiseAll TypeError: Method isPromiseAll called on incompatible receiver undefined
+isPromiseAll TypeError: Method isPromiseAll called on incompatible receiver null
+isPromiseAll TypeError: Method isPromiseAll called on incompatible receiver 1
+isPromiseAll TypeError: Method isPromiseAll called on incompatible receiver a
+isPromiseAll TypeError: Method isPromiseAll called on incompatible receiver Symbol(q)
+isPromiseAll TypeError: CallSite method isPromiseAll expects CallSite as receiver
+isPromiseAll TypeError: CallSite method isPromiseAll expects CallSite as receiver
+isPromiseAll TypeError: CallSite method isPromiseAll expects CallSite as receiver
+isPromiseAll TypeError: CallSite method isPromiseAll expects CallSite as receiver
+isPromiseAll TypeError: CallSite method isPromiseAll expects CallSite as receiver
+isPromiseAll TypeError: Method isPromiseAll called on incompatible receiver 1
+isPromiseAll TypeError: CallSite method isPromiseAll expects CallSite as receiver
+isPromiseAll TypeError: Method isPromiseAll called on incompatible receiver [object Object]
+isPromiseAll TypeError: CallSite method isPromiseAll expects CallSite as receiver
+isToplevel TypeError: Method isToplevel called on incompatible receiver undefined
+isToplevel TypeError: Method isToplevel called on incompatible receiver null
+isToplevel TypeError: Method isToplevel called on incompatible receiver 1
+isToplevel TypeError: Method isToplevel called on incompatible receiver a
+isToplevel TypeError: Method isToplevel called on incompatible receiver Symbol(q)
+isToplevel TypeError: CallSite method isToplevel expects CallSite as receiver
+isToplevel TypeError: CallSite method isToplevel expects CallSite as receiver
+isToplevel TypeError: CallSite method isToplevel expects CallSite as receiver
+isToplevel TypeError: CallSite method isToplevel expects CallSite as receiver
+isToplevel TypeError: CallSite method isToplevel expects CallSite as receiver
+isToplevel TypeError: Method isToplevel called on incompatible receiver 1
+isToplevel TypeError: CallSite method isToplevel expects CallSite as receiver
+isToplevel TypeError: Method isToplevel called on incompatible receiver [object Object]
+isToplevel TypeError: CallSite method isToplevel expects CallSite as receiver
+toString TypeError: Method toString called on incompatible receiver undefined
+toString TypeError: Method toString called on incompatible receiver null
+toString TypeError: Method toString called on incompatible receiver 1
+toString TypeError: Method toString called on incompatible receiver a
+toString TypeError: Method toString called on incompatible receiver Symbol(q)
+toString TypeError: CallSite method toString expects CallSite as receiver
+toString TypeError: CallSite method toString expects CallSite as receiver
+toString TypeError: CallSite method toString expects CallSite as receiver
+toString TypeError: CallSite method toString expects CallSite as receiver
+toString TypeError: CallSite method toString expects CallSite as receiver
+toString TypeError: Method toString called on incompatible receiver 1
+toString TypeError: CallSite method toString expects CallSite as receiver
+toString TypeError: Method toString called on incompatible receiver [object Object]
+toString TypeError: CallSite method toString expects CallSite as receiver
+new of a method TypeError: proto.getFileName is not a constructor
+a write TypeError: Cannot assign to read only property 'toString' of object '[object Object]'
+a delete TypeError: Cannot delete property 'toString' of [object Object]
+an own property f1
+a property of the prototype 5
+a frozen site true
+no sites Error: q
+other values Error: q
+    at 1
+    at b
+    at 
+    at 
+    at c
+no error N: M
+no name Error
+no object TypeError: Cannot use 'in' operator to search for 'Symbol(kIsNodeError)' in undefined
+no object TypeError: Cannot use 'in' operator to search for 'Symbol(kIsNodeError)' in null
+no object TypeError: Cannot use 'in' operator to search for 'Symbol(kIsNodeError)' in 1
+no object TypeError: Cannot use 'in' operator to search for 'Symbol(kIsNodeError)' in a
+no object TypeError: Cannot use 'in' operator to search for 'Symbol(kIsNodeError)' in Symbol(q)
+no list TypeError: Cannot read properties of undefined (reading 'length')
+null for a list TypeError: Cannot read properties of null (reading 'length')
+a list with a length Error: q
+    at x
+    at 
+a list with no length Error: q
+    at 
+a list in itself Error: q
+    at a
+    at 
+    at b
+an error of node TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5.5)
+its heir TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5.5)
+its proxy TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5.5)
+a replaced join Error: q
+    at x
+    at y
+the order N: M
+    at 1
+    at 2
+has Symbol(kIsNodeError); get name; N; get message; M; list length; list length; list 0; list 1
+own sites true
+cross-realm false ctx.js f

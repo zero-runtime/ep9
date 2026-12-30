@@ -1,7 +1,7 @@
 //! T1 S6 code runs: the inline int32 paths and the inline named load. The hook of `common/t1.rs` translates each function
 //! at its offer under `TierStart::FirstEntry`, and the next calls of the function enter the code.
 //! Each script runs in 2 arms against T0: form N with the default dispatch, and form T with
-//! `Dispatch::Sibling` (Windows: the hook makes form N there).
+//! `Dispatch::Sibling`.
 //!
 //! | Test | It shows |
 //! |---|---|
@@ -39,7 +39,7 @@ mod t1;
 
 use ep9_baseline::Control;
 use ep9_vm::{Args, Cx, Dispatch, Feedback, Isolate, JsResult, Local};
-use t1::{Plan, control_here, isolate_of, plan, seen};
+use t1::{Plan, isolate_of, plan, seen};
 
 /// Runs `f` on a thread with a 512 MiB stack; fails the test if it has no result after `secs`
 /// seconds (the queue has no job time limit). A hung thread ends with the test process. A panic
@@ -244,14 +244,10 @@ fn same_text(got: &Result<String, String>, want: &Result<String, String>, what: 
     panic!("{what}: T1 gives {got:?}, T0 gives {want:?}");
 }
 
-/// Each function of `offers` got code (but the script, and a generator, which T1 refuses:
-/// `Refusal::Generator`). Class constructors compile since route T1-CLASS-CTOR.
+/// Each function of `offers` got code (but the script). Class constructors compile since route
+/// T1-CLASS-CTOR.
 fn all_compiled(offers: &[t1::Seen], what: &str) {
-    let refused = |s: &t1::Seen| matches!(&s.result, Err(e) if e == "refused Generator");
-    let functions: Vec<_> = offers
-        .iter()
-        .filter(|s| s.function_id != 0 && !refused(s))
-        .collect();
+    let functions: Vec<_> = offers.iter().filter(|s| s.function_id != 0).collect();
     assert!(!functions.is_empty(), "{what}: no function got an offer");
     for s in functions {
         assert!(s.result.is_ok(), "{what}: no code: {s:?}");
@@ -386,7 +382,7 @@ fn the_inline_int32_op_is_what_runs() {
                 };
                 let same = format!("{real},{real},{real}");
                 assert_eq!(go(Plan::default()), Ok(same), "{what}");
-                let first = if control_here(control) == Control::Threaded {
+                let first = if control == Control::Threaded {
                     changed
                 } else {
                     real
@@ -730,7 +726,7 @@ fn same_fact(control: Control, allow_nested_construct_count: bool, g: &str, w: &
     if g == w {
         return true;
     }
-    if !allow_nested_construct_count || control_here(control) != Control::Nested {
+    if !allow_nested_construct_count || control != Control::Nested {
         return false;
     }
     const HEAD: &str = " Call(CallFacts { count: ";
@@ -1093,11 +1089,22 @@ fn the_head_2_path_is_what_runs() {
             (
                 "a slot 1 context up",
                 "const f = (function () { let a = 1, b = 2; const g = () => a + b;
-                   return function f() { let c = 5; const h = () => c; return a; }; })();",
+                   return (function () { let c = 5; const h = () => c;
+                     return function f() { return a; }; })(); })();",
                 "go();",
                 "go(); go();",
                 "1,1",
                 "2,2",
+                SLOT,
+            ),
+            (
+                "the last slot of a context: the count of the slots leaves for T0",
+                "const f = (function () { let a = 1; const g = () => a;
+                   return function f() { return a; }; })();",
+                "go();",
+                "go(); go();",
+                "1,1",
+                "1,1",
                 SLOT,
             ),
             (
@@ -1115,6 +1122,60 @@ fn the_head_2_path_is_what_runs() {
                 SLOT,
             ),
             (
+                "a remainder: a negative left side, a zero and a double miss",
+                "function f(a, b) { return a % b; }",
+                "go(5, 4);",
+                "go(5, 4); go(5, -4); go(-5, 4); go(5, 0); go(5.5, 4);",
+                "1,1,-1,NaN,1.5",
+                "3,3,-1,NaN,1.5",
+                TAG,
+            ),
+            (
+                "a remainder by a constant",
+                "function f(a) { return a % 7; }",
+                "go(8);",
+                "go(8); go(-8); go(8.5);",
+                "1,-1,1.5",
+                "3,-1,1.5",
+                TAG,
+            ),
+            (
+                "an exact quotient: a site with no hint",
+                "function f(a, b) { return a / b; }",
+                "go(20, 4);",
+                "go(20, 4); go(-20, -4);",
+                "5,5",
+                "7,7",
+                TAG,
+            ),
+            (
+                "a quotient that is no int32: a site with the hint",
+                "function f(a, b) { return a / b; }",
+                "go(7, 2);",
+                "go(7, 2); go(20, 4); go(1, 0);",
+                "3.5,5,Infinity",
+                "3.5,7,Infinity",
+                TAG,
+            ),
+            (
+                "a quotient by a constant",
+                "function f(a) { return a / 6; }",
+                "go(30); go(9); go(0.75);",
+                "go(30); go(9); go(0.75);",
+                "5,1.5,0.125",
+                "7,1.5,0.125",
+                TAG,
+            ),
+            (
+                "a double by a constant",
+                "function f(a) { return a / 4; }",
+                "go(20); go(7); go(0.5);",
+                "go(20); go(0.5);",
+                "5,0.125",
+                "5,0.25",
+                SLOT,
+            ),
+            (
                 "a null test",
                 "function f(a) { return a === null; }",
                 "go(1);",
@@ -1124,12 +1185,12 @@ fn the_head_2_path_is_what_runs() {
                 FLIP,
             ),
             (
-                "a not of a value: strings and objects are inline; doubles and BigInts miss",
+                "a not of a value has no miss",
                 "function f(a) { return !a; }",
                 "go(1);",
                 "go(1); go(0); go(null); go(''); go('s'); go({}); go([]); go(0.5); go(0n); go(1n);",
                 "false,true,true,true,false,false,false,false,true,false",
-                "true,false,false,false,true,true,true,false,true,false",
+                "true,false,false,false,true,true,true,true,false,true",
                 FLIP,
             ),
             (
@@ -1147,7 +1208,8 @@ fn the_head_2_path_is_what_runs() {
                 "a store of a context slot 1 context up",
                 "var read;
                  const f = (function () { let a = 1, b = 2; read = () => a + '/' + b;
-                   return function f(v, r) { let c = 5, d = 6; const h = () => c + d; if (v) a = v; h(); return r(); }; })();",
+                   return (function () { let c = 5, d = 6; const h = () => c + d;
+                     return function f(v, r) { if (v) a = v; return r(); }; })(); })();",
                 "go(0, read);",
                 "go(3, read); go(4, read);",
                 "3/2,4/2",
@@ -1345,6 +1407,16 @@ fn the_head_2_path_is_what_runs() {
                 "go(1, 2); go(0.5, 1); go(0.5, 1); go(NaN, 1); go('a', 'b');",
                 "true,true,true,false,true",
                 "false,true,false,true,true",
+                FLIP,
+            ),
+            (
+                // The text writes no boolean here, but it reads the one of a miss with the wrong sense.
+                "a double and a constant before a jump: the first one and a string miss",
+                "function f(a) { if (a < 5) return 1; return 2; }",
+                "go(1);",
+                "go(1); go(0.5); go(0.5); go(9.5); go('1');",
+                "1,1,1,2,1",
+                "1,2,1,2,2",
                 FLIP,
             ),
             (
@@ -2081,7 +2153,7 @@ fn head_3_facts_are_the_t0_facts() {
     guarded(|| {
         facts_are_the_t0_facts(|| {
             let mut runs = head_3_runs();
-            runs.retain(|((control, _), _)| control_here(*control) == Control::Threaded);
+            runs.retain(|((control, _), _)| *control == Control::Threaded);
             runs
         });
     });

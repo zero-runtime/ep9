@@ -16,6 +16,8 @@
 //! | `extref-lint` | `extref_lint.rs` | native words in heap cells only through `ExternalRef` (H25-Q2, C-26; M5-P0: the task name only, exits 2) |
 //! | `api-list` | `api_list.rs` | the public API of `ep9_vm` from rustdoc JSON (nightly), against `crates/ep9_vm/tests/golden/public-api.txt` (H20-Q6) |
 //! | `oxc-sites` | `oxc_sites.rs` | T-SITES: every recursion of the patched oxc_parser checkout passes a layer-1 stack check site (H01) |
+//! | `snapshot` | `snapshot.rs` | no check but a build: `ep9` with its startup snapshot inside, in 2 passes (`ep9_vm::Snapshot`) |
+//! | `lib-types` | `lib_types.rs` | checks `crates/ep9_rt/src/tsconfig.lib.json` with `tools/ep9-typecheck` (0 type errors, 0 `any` in lib files; STD-RUST §8) |
 //!
 //! `m0_exit.rs`, `m1_exit.rs`, `m2_exit.rs`, `m3_exit.rs` and `m4_exit.rs` share the input
 //! readers and the cell type in `exit/`; `m3_exit.rs` also uses the fresh-input checks and the
@@ -38,12 +40,14 @@ mod extref_lint;
 mod features;
 mod fpcheck;
 mod gc_lint;
+mod lib_types;
 mod m0_exit;
 mod m1_exit;
 mod m2_exit;
 mod m3_exit;
 mod m4_exit;
 mod oxc_sites;
+mod snapshot;
 
 use std::process::ExitCode;
 
@@ -64,6 +68,8 @@ fn main() -> ExitCode {
         "extref-lint" => extref_lint::main(&args[1..]),
         "api-list" => api_list::main(&args[1..]),
         "oxc-sites" => oxc_sites::main(&args[1..]),
+        "snapshot" => snapshot::main(&args[1..]),
+        "lib-types" => lib_types::main(&args[1..]),
         _ => {
             eprintln!("xtask: task {task:?} is not implemented yet");
             return ExitCode::from(2);

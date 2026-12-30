@@ -11,7 +11,7 @@ use ep9_vm::{
 };
 
 use crate::args::{GcStatsMode, Options, Source};
-use crate::units::with_stats;
+use crate::{snapshot, units::with_stats};
 
 /// Exit status of a run (see the usage text).
 pub const EXIT_OK: u8 = 0;
@@ -154,7 +154,7 @@ fn run_program(opts: &Options, file: &str, source: &str) -> u8 {
         compiler: Some(&crate::units::COMPILER),
         ..IsolateConfig::default()
     };
-    let mut isolate = match Isolate::new_with(config, exec_options()) {
+    let mut isolate = match Isolate::from_snapshot(config, exec_options(), snapshot::image()) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("ep9: cannot create the isolate: {e}");
@@ -163,7 +163,7 @@ fn run_program(opts: &Options, file: &str, source: &str) -> u8 {
     };
     isolate.register_host_function("print", 1, print);
     isolate.register_host_function("gc", 0, gc);
-    isolate.set_lazy_eval_hooks(crate::lazy::hooks(opts.lazy_eval)); // `--lazy-eval`
+    crate::lazy::set_up(&mut isolate, opts); // `--lazy-eval`, `--debug-stress`
     isolate.set_site_text_hook(Some(ep9_frontend::site_text));
     // `with_cx_checkpoint` drains the microtask queue (promise jobs) before it returns; a
     // module run does the same (`run_module`). The file loader is the module host of the run
@@ -360,7 +360,7 @@ fn load_module(name: &str) -> CompileResult {
         Err(e) => return Err(CompileFailure::Internal(format!("cannot read {name}: {e}"))),
     };
     // Never from a unit: `--unit` is for the entry file only.
-    crate::units::compile_module(&source).map_err(hook_failure)
+    crate::units::compile_module(name, &source).map_err(hook_failure)
 }
 
 /// The text of the file `name` (a canonical path) for a JSON module or a text module
@@ -448,8 +448,18 @@ fn internal_error(info: &std::panic::PanicHookInfo<'_>) {
     std::process::exit(i32::from(EXIT_INTERNAL));
 }
 
-/// Runs the script of `opts` on a new thread with a `stack_mib` MiB stack. Returns the exit status.
-pub fn main(opts: Options) -> u8 {
+/// Runs the script of `opts` on a new thread with a `stack_mib` MiB stack, then `report`, and ends the
+/// process with the exit status. It returns the status only if no script ran, or in a build that
+/// prints counts when the thread ends.
+pub fn main(opts: Options, report: Option<fn()>) -> u8 {
+    let status = run_on_a_thread(opts, report);
+    if let Some(report) = report {
+        report();
+    }
+    status
+}
+
+fn run_on_a_thread(opts: Options, report: Option<fn()>) -> u8 {
     let (file, source) = match &opts.source {
         Source::Eval(code) => (EVAL_NAME.to_string(), code.clone()),
         Source::File(path) => match std::fs::read(path) {
@@ -471,7 +481,19 @@ pub fn main(opts: Options) -> u8 {
     let worker = std::thread::Builder::new()
         .name("ep9-isolate".into())
         .stack_size(stack)
-        .spawn(move || run_on_this_thread(&opts, &file, &source));
+        .spawn(move || {
+            let status = run_on_this_thread(&opts, &file, &source);
+            // This build prints its counts when the thread ends.
+            if ep9_vm::build_info().features.contains(&"ic-stats") {
+                return status;
+            }
+            if let Some(report) = report {
+                report();
+            }
+            // As `ep9 run`: nobody waits for the end of this thread and the unmap of its stack.
+            // Flushes stdout.
+            std::process::exit(i32::from(status))
+        });
     match worker.map(std::thread::JoinHandle::join) {
         Ok(Ok(status)) => status,
         // Not reached while the hook exits first; kept in case a panic skips the hook.
@@ -489,6 +511,7 @@ pub fn main(opts: Options) -> u8 {
 /// One program on the isolate thread, then the `--load-stats` block if the flag is set.
 fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
     ep9_frontend::set_eval_recognizer(opts.eval_recognizer);
+    ep9_frontend::set_lazy_files(opts.files_mode()); // `--lazy-files`
     with_stats(&opts.unit, || run_program(opts, file, source))
 }
 

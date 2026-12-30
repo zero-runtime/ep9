@@ -1,0 +1,12 @@
+beforeExit 1 false false
+message a
+message b
+beforeExit 2 false false
+message c
+immediate
+beforeExit 3 false false
+timer
+beforeExit 4 false false
+port1 close
+beforeExit 5 false false
+exit 0

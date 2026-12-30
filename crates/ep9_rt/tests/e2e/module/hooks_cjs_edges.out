@@ -1,0 +1,9 @@
+remap-load from-B
+cjs-bin 101 202 303 404
+resolve-proxy <dir>/b.cjs paths
+cjs-reentrant re:one C:two B:one,A:one,LC:re:one,C:two,LC:C:two
+flaky-1 ERR RangeError undefined load-boom
+flaky-2 OK recovered
+builtin-override 999 999
+builtin-cached 999 undefined
+builtin-restored function

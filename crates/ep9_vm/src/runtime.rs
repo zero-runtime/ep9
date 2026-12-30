@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use ep9_heap::{AllocError, CellPtr, Heap, KindId, WeakHandle};
+use ep9_mem::KBox;
 use ep9_value::Value;
 
 use crate::atoms::AtomTable;
@@ -209,21 +210,23 @@ impl Shared {
     /// realm roots, the `atoms!` list and the single-character atoms.
     fn trace(&self, t: &mut ep9_heap::Tracer<'_>) {
         let fp = self.stack.fp();
-        let base = self.stack.base();
-        let top = if fp.is_null() { base } else { frame_top(fp) };
         let scratch = self.stack.scratch_top();
-        let end = if scratch.addr() > top.addr() {
-            scratch
-        } else {
-            top
-        };
-        debug_assert!(end.addr() >= base.addr() && end.addr() <= self.stack.end().addr());
-        let n = (end.addr() - base.addr()) / 8;
-        for i in 0..n {
-            // SAFETY: [base, end) lies inside the stack allocation; every slot below the top
-            // frame was written with a valid Value at frame push (frame.rs), and Rust code
-            // writes valid Values before it raises the scratch top past them.
-            t.visit_bits(unsafe { *base.add(i) });
+        if !fp.is_null() || !scratch.is_null() {
+            let base = self.stack.base();
+            let top = if fp.is_null() { base } else { frame_top(fp) };
+            let end = if scratch.addr() > top.addr() {
+                scratch
+            } else {
+                top
+            };
+            debug_assert!(end.addr() >= base.addr() && end.addr() <= self.stack.limit().addr());
+            let n = (end.addr() - base.addr()) / 8;
+            for i in 0..n {
+                // SAFETY: [base, end) lies inside the stack allocation; every slot below the top
+                // frame was written with a valid Value at frame push (frame.rs), and Rust code
+                // writes valid Values before it raises the scratch top past them.
+                t.visit_bits(unsafe { *base.add(i) });
+            }
         }
         let p = self.pending.get();
         if p != 0 {
@@ -250,7 +253,7 @@ pub(crate) struct Runtime {
     pub shared: Rc<Shared>,
     /// Boxed: frames, function cells and dispatch slots point into them.
     #[allow(clippy::vec_box)]
-    pub units: RefCell<Vec<Box<LoadedUnit>>>,
+    pub units: RefCell<Vec<KBox<LoadedUnit>>>,
     /// FunctionInfos of embedder host functions (`Isolate::register_host_function`). Boxed:
     /// frames and function cells point at them. Table builtins use the dense arrays of
     /// `builtins`.
@@ -290,6 +293,10 @@ pub(crate) struct Runtime {
     pub jobs: crate::jobs::JobState,
     /// The FunctionInfos of the host constructors (`Cx::new_builtin_constructor`, `abi/host_forms.rs`).
     pub(crate) host_classes: crate::abi::host_forms::HostClasses,
+    /// The FunctionInfos of the host tables that the isolate used (`Cx::new_host_class`, `abi/host_class.rs`).
+    pub(crate) host_tables: crate::abi::host_class::HostTables,
+    /// The FunctionInfos of `Cx::new_host_function` (`abi/host_forms.rs`).
+    pub(crate) host_functions: crate::abi::host_forms::HostClasses,
     /// A number that no other runtime of the process gets ([`NEXT_ID`]): the key of the
     /// isolate's module hosts (`module::host_key`). An address can come again after a drop;
     /// this number does not.
@@ -350,6 +357,16 @@ pub(crate) struct Runtime {
     pub(crate) first_shapes: crate::construct_ic::FirstShapes,
     /// The texts for the messages of TypeErrors (`site_text.rs`). Rust memory, no Value.
     pub(crate) site_texts: crate::site_text::SiteTexts,
+    /// How often a function runs in 1 request of a server (`tier.rs`, `TierCx::runs_on`).
+    pub(crate) look: crate::tier::Look,
+    /// Stack traces as data, for a host that asks for them (`stack_frames.rs`).
+    pub(crate) stack_api: crate::stack_frames::StackApi,
+    /// The strong and weak roots of a host by id (`global.rs`, H40 HH-1): empty until its first use.
+    pub(crate) host_roots: crate::global::HostRoots,
+    /// The handle stack of a host (`handle_stack.rs`, H40 HH-21): nothing reserved until its first use.
+    pub(crate) handles: crate::handle_stack::HandleStack,
+    /// The debugger (`debug/`): empty until an embedder attaches one. The last field.
+    pub(crate) debug: core::cell::OnceCell<Box<crate::debug::DebugState>>,
 }
 
 /// The next [`Runtime::id`].
@@ -391,6 +408,10 @@ impl Runtime {
         const { assert!(crate::string::strf::DATA == Heap::RAW_TEXT_OFFSET) };
         heap.set_raw_text(crate::kinds::SEQ_LATIN1);
         heap.set_raw_text(crate::kinds::SEQ_UTF16);
+        // The makers of a cell of raw doubles write each element (`elements::new_double_cell` and
+        // `abi::dense`).
+        const { assert!(crate::object::delems::DATA == Heap::RAW_TEXT_OFFSET) };
+        heap.set_raw_text(crate::kinds::ELEMENTS_DOUBLE);
         let shared = Rc::new(Shared::new(stack_slots));
         let sh = Rc::clone(&shared);
         heap.add_root_source(move |t| sh.trace(t));
@@ -399,6 +420,8 @@ impl Runtime {
             // The fields that register a heap source come before `heap` moves in.
             jobs: crate::jobs::JobState::new(&heap),
             host_classes: crate::abi::host_forms::HostClasses::default(),
+            host_tables: crate::abi::host_class::HostTables::default(),
+            host_functions: crate::abi::host_forms::HostClasses::default(),
             stub_cache: crate::stub_cache::StubCache::new(&heap),
             shape_cache: crate::shape_cache::ShapeCache::new(&heap),
             for_in_cache: crate::property::ForInCache::new(&heap),
@@ -414,6 +437,11 @@ impl Runtime {
             tier_state: Cell::new(None),
             first_shapes: crate::construct_ic::FirstShapes::new(&heap),
             site_texts: crate::site_text::SiteTexts::default(),
+            look: crate::tier::Look::new(),
+            stack_api: crate::stack_frames::StackApi::new(&heap),
+            host_roots: crate::global::HostRoots::default(),
+            handles: crate::handle_stack::HandleStack::default(),
+            debug: core::cell::OnceCell::new(),
             heap,
             shared,
             units: RefCell::new(Vec::new()),
@@ -468,6 +496,19 @@ impl Runtime {
     #[inline]
     pub fn alloc(&self, kind: KindId, size: usize) -> CellPtr {
         match self.heap.alloc(kind, size) {
+            Ok(c) => c,
+            Err(e) => alloc_failed(e),
+        }
+    }
+
+    /// [`Runtime::alloc`] of a cell whose words the caller writes itself. GC point.
+    ///
+    /// # Safety
+    /// As [`Heap::alloc_unfilled`].
+    #[inline]
+    pub unsafe fn alloc_unfilled(&self, kind: KindId, size: usize) -> CellPtr {
+        // SAFETY: caller contract.
+        match unsafe { self.heap.alloc_unfilled(kind, size) } {
             Ok(c) => c,
             Err(e) => alloc_failed(e),
         }
@@ -877,6 +918,13 @@ impl Runtime {
     #[inline(always)]
     pub(crate) fn root_checked(&self, r: Root) -> Option<u64> {
         self.shared.roots.get(root_slot(r)).map(Cell::get)
+    }
+}
+
+impl Runtime {
+    /// The isolate root table: every root slot, in slot order (the startup snapshot, `snapshot/`).
+    pub(crate) fn root_words(&self) -> &[Cell<u64>] {
+        &self.shared.roots
     }
 }
 

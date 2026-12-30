@@ -1,0 +1,27 @@
+plain one
+cached one
+hooked ONE of value.js
+nested nested ONE of value.js
+undone one
+.foo from .foo x.foo no extension from .foo x.foo
+.foo is text again SyntaxError undefined Unexpected token '%'
+.ts typed
+.txt a note .js,.json,.node,.txt
+stubbed nested a stub true
+<lib>/nested.js < patch.cjs false; ./value.js < nested.js false; path < patch.cjs false
+restored nested one
+alias one value.js
+no alias Error MODULE_NOT_FOUND Cannot find module '@lib/value.js'
+before Error MODULE_NOT_FOUND Cannot find module 'extra-package'
+module.paths extra
+after Error MODULE_NOT_FOUND Cannot find module 'extra-package-2'
+other paths extra 2
+from a string true,one,object
+a bad text SyntaxError undefined Unexpected token '*'
+require <lib>/nested.js; load nested.js false; _compile nested.js commonjs; require ./value.js
+no file Error MODULE_NOT_FOUND Cannot find module './lib/made.js'
+mock a mock
+os my os object
+os object
+wrap in the wrapper
+wrapper in wrapper[0]

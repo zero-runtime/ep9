@@ -1,0 +1,124 @@
+compare DataView 0,1,0,1 |  | -1
+compare DataView 0,1,0,9 |  | -1
+compare DataView ,,,2 |  | -1
+compare DataView 0,1,0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+compare DataView 0,1,0,1.5 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be an integer. Received 1.5
+fill DataView 0,1 |  | TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<DataView>
+fill DataView 0,3 |  | <120 121 120 0 0>
+fill DataView 1,3,hex |  | <0 122 122 0 0>
+fill DataView 0,1 |  | <0 0 0 0 0>
+fill DataView 0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+fill DataView 2,1 |  | <0 0 0 0 0>
+fill DataView 0,9 |  | RangeError ERR_BUFFER_OUT_OF_BOUNDS Attempt to access memory outside buffer bounds
+compare object 0,1,0,1 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare object 0,1,0,9 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare object ,,,2 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare object 0,1,0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+compare object 0,1,0,1.5 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be an integer. Received 1.5
+fill object 0,1 |  | TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<Object>
+fill object 0,3 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill object 1,3,hex |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill object 0,1 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill object 0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+fill object 2,1 |  | true
+fill object 0,9 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare number 0,1,0,1 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare number 0,1,0,9 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare number ,,,2 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare number 0,1,0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+compare number 0,1,0,1.5 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be an integer. Received 1.5
+fill number 0,1 |  | TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver 5
+fill number 0,3 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill number 1,3,hex |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill number 0,1 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill number 0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+fill number 2,1 |  | true
+fill number 0,9 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare own length 0,1,0,1 |  | 0
+compare own length 0,1,0,9 |  | 1
+compare own length ,,,2 |  | -1
+compare own length 0,1,0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+compare own length 0,1,0,1.5 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be an integer. Received 1.5
+fill own length 0,1 |  | <1 98 99 100 101 102>
+fill own length 0,3 |  | <120 121 120 100 101 102>
+fill own length 1,3,hex |  | <97 122 122 100 101 102>
+fill own length 0,1 |  | <0 98 99 100 101 102>
+fill own length 0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+fill own length 2,1 |  | <97 98 99 100 101 102>
+fill own length 0,9 |  | RangeError ERR_BUFFER_OUT_OF_BOUNDS Attempt to access memory outside buffer bounds
+compare length NaN 0,1,0,1 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare length NaN 0,1,0,9 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare length NaN ,,,2 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare length NaN 0,1,0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= NaN. Received -1
+compare length NaN 0,1,0,1.5 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be an integer. Received 1.5
+fill length NaN 0,1 |  | TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<Object>
+fill length NaN 0,3 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill length NaN 1,3,hex |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill length NaN 0,1 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill length NaN 0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= NaN. Received -1
+fill length NaN 2,1 |  | true
+fill length NaN 0,9 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare length text 0,1,0,1 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare length text 0,1,0,9 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= 3. Received 9
+compare length text ,,,2 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+compare length text 0,1,0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= 3. Received -1
+compare length text 0,1,0,1.5 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be an integer. Received 1.5
+fill length text 0,1 |  | TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<Object>
+fill length text 0,3 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill length text 1,3,hex |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill length text 0,1 |  | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill length text 0,-1 |  | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= 3. Received -1
+fill length text 2,1 |  | true
+fill length text 0,9 |  | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= 3. Received 9
+compare with a target |  | 0
+fill length object number 1 | valueOf | TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<Object>
+compare length object number 1 | valueOf | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill length object bigint 1 | valueOf | TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<Object>
+compare length object bigint 1 | valueOf | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+fill length object number 4 | valueOf toString | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= text. Received 4
+compare length object number 4 | valueOf toString | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= text. Received 4
+fill length object number -1 | toString | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= text. Received -1
+compare length object number -1 | toString | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= text. Received -1
+fill length object number 1.5 |  | RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be an integer. Received 1.5
+compare length object number 1.5 |  | RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be an integer. Received 1.5
+fill length object number x |  | TypeError ERR_INVALID_ARG_TYPE The "end" argument must be of type number. Received type string ('x')
+compare length object number x |  | TypeError ERR_INVALID_ARG_TYPE The "sourceEnd" argument must be of type number. Received type string ('x')
+concat length 0 | length length length length | <>
+concat length 0, 3 | length length length length | <0 0 0>
+concat length null | length length length length | <>
+concat length null, 3 | length length length length | <0 0 0>
+concat length 0 | length length | <>
+concat length 0, 3 | length length | <>
+concat length 1 | length length length 0 length length 0 length | <97>
+concat length 1, 3 | length length length 0 length length 0 length | <97 0 0>
+concat length NaN | length length length length | <>
+concat length NaN, 3 | length length length length | <0 0 0>
+concat item  | 1 | TypeError ERR_INVALID_ARG_TYPE The "list[1]" argument must be an instance of Buffer or Uint8Array. Received type number (5)
+concat item 5 | 1 1 | TypeError ERR_INVALID_ARG_TYPE The "list[1]" argument must be an instance of Buffer or Uint8Array. Received type number (5)
+toJSON setter | set 98 | 0,2 g 3
+toJSON fixed |  | TypeError
+toJSON |  | {"type":"Buffer","data":[97,98,99]}
+long text | slow 40000 true slow 40000 true slow 30000 true | 40000,aaa,0,5
+long text, other view | slow 40000 true slow 27001 true | Uint8Array,40000,120,Buffer,27000
+long text, throws | slow 40000 true | Error undefined mine
+long text, no function |  | TypeError undefined Buffer.allocUnsafeSlow is not a function
+long text, no view | slow 40000 true | TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+long text, null | slow 40000 true | TypeError undefined Cannot read properties of null (reading 'byteLength')
+long text, own byteLength | slow 40000 true byteLength byteLength | 40000
+long text, less memory, utf8 | slow 40000 true | RangeError ERR_BUFFER_OUT_OF_BOUNDS "length" is outside of buffer bounds
+long text, less memory, latin1 | slow 40000 true | RangeError ERR_BUFFER_OUT_OF_BOUNDS "length" is outside of buffer bounds
+long text, less memory, ascii | slow 40000 true | RangeError ERR_BUFFER_OUT_OF_BOUNDS "length" is outside of buffer bounds
+long text, less memory, utf16le | slow 80000 true | 79996,0,79997
+long text, less memory, hex | slow 40000 true | 39997,171,39997
+long text, less memory, base64 | slow 60000 true | 59997,99,59997
+alloc getter | alloc | 616263646566
+other alloc | alloc call | 616263646566
+state getter | state state state state state state state | abcdef,�,0
+state 0 |  | TypeError ERR_INVALID_THIS Value of "this" must be of type StringDecoder
+state null |  | TypeError ERR_INVALID_THIS Value of "this" must be of type StringDecoder
+state "" |  | TypeError ERR_INVALID_THIS Value of "this" must be of type StringDecoder
+lastChar {} |  | TypeError undefined Method %TypedArray%.prototype.subarray called on incompatible receiver undefined
+lastChar 5 |  | TypeError undefined Method %TypedArray%.prototype.subarray called on incompatible receiver undefined
+lastChar {} |  | TypeError undefined Method %TypedArray%.prototype.subarray called on incompatible receiver null
+inspect all |  | Error ERR_STRING_TOO_LONG Cannot create a string longer than 0x1fffffe8 characters
+slice places | subarray | bcd,,bcd,true,98,Uint8Array,3

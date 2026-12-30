@@ -1,6 +1,6 @@
 # ep9 plan v2: one engine, JIT and AOT
 
-Date: 2026-10-20. This overview replaces the JIT-only plan v1. Detail: [plan/](plan/). Evidence: [research/](research/README.md).
+Date: 2026-10-20. This overview replaces the JIT-only plan v1. Detail: [plan/](plan/). Evidence: [research/](research/README.md). [2026-12-30: M0, M1 and M2 are closed; M3, M4 and M5 are open, and the formal exit of none of the three is claimed. The state of each: section 7 and plan/09 section 9. The speed on this date: section 2, Q3. No new features or optimizations are starting on `m3/m18`; finished work is merged and docs are synced.] [2026-12-31: the line `m3/m18` goes into `main` with oxc 0.165.1, Rust 1.101.0 and newer crates (row LINE-M3M19); the work goes on in `m3/m19`.]
 
 - **One engine, three modes, one optimizer.** JIT mode, AOT-jitless mode and hybrid mode share the bytecode ABI, frames, ICs, deopt metadata, GC and optimizer. The dual-mode contracts cost about 1-2 PM (est.) in M0/M1.
 - **Honest AOT line.** The JIT owns peak on general JS. AOT owns startup, warm-up, jitless speed, predictable latency and no JIT compile CPU. "Faster than V8" means only FV1-FV3, each gated.
@@ -66,44 +66,44 @@ Full answer, ladders, trust levels, unit format and stages: [plan/05-aot.md](pla
 ## 2. Answers to your questions
 
 **Q1. Use: embeddable engine plus a Node/Deno-like runtime?** Yes ([plan/07-runtime.md](plan/07-runtime.md)).
-- Embedders use an unstable `ep9` facade (N1). Units and snapshots also load through it.
-- Runtime: tokio loop per isolate thread, ESM + CJS + `.ts`, `node:*`, web APIs, workers, inspector (M4), Node-API (M6).
-- Gates: tsc and prettier output equals node in each shipped mode. node/test ≥ 80% (M4), ≥ 90% (M6). `ep9 -e 0` ≤ 1.0x node (est.).
+- Embedders use an unstable `ep9` facade (N1). Units and snapshots also load through it. [2026-12-30: the facade crate does not exist yet. The runtime uses the public API of `ep9_vm`; bytecode units load by `ep9 run --unit-dir`, and the startup snapshot is built (`ep9 snapshot build|check`, `cargo xtask snapshot`, `EP9_SNAPSHOT=off`, #327, row SNAPSHOT).]
+- Runtime: tokio loop per isolate thread, ESM + CJS + `.ts`, `node:*`, web APIs, workers, inspector (M4), Node-API (M6). [2026-12-30: built are the event loop, ESM, CommonJS, `.ts`, `.mts` and `.cts` files (#256, #262, #264), the inspector (#267), MessageChannel, MessagePort and BroadcastChannel (#272), `new Worker()`, a thread and an isolate of its own (#283), OS signals (#317), Node-API 10 (`ep9_napi`, #341, #362; `ep9 run` loads `.node` addons unless `--no-addons`), and all `ep9_rt` library code in Rust (0 JS files, 7 strict TS/MTS files; #383, row SR-END). The list of the `node:*` modules and the web APIs: crates/ep9_rt/README.md.]
+- Gates: tsc and prettier output equals node in each shipped mode. node/test ≥ 80% (M4), ≥ 90% (M6). `ep9 -e 0` ≤ 1.0x node (est.). [2026-12-30: read on 2026-12-30: `ep9 -e 0` is 0.103–0.283x node plain (0.108–0.285x with startup snapshot) across the 4 systems (provisional); the tsc and prettier gates are met in T0 and in T1 and run in CI (the jitless build is not checked); node/test is 513 of 788 = 65.1% of node-passing files on linux-x64 with native Rust `node:assert` (up from 18/788 = 2.3%; 520/942 = 55.2% total; below the 80% line). Numbers and rows: plan/09 section 2.2, M4 exits 1, 3 and 4.]
 
 **Q2. Spec: full ECMAScript incl. Intl and Temporal?** Yes ([plan/06-object-model-and-spec.md](plan/06-object-model-and-spec.md), [plan/10-quality.md](plan/10-quality.md)).
 - The SPEC lane uses agents with test262 as the oracle. Intl uses ICU4X 2.3; Temporal uses temporal_rs 0.2.6 [R08]. [2026-12-14: the ICU4X pins are `=2.4.0` and icu_experimental is `=0.7.0` since INTL W2-0 (row INTL-V2-D4; root `Cargo.toml`).]
-- test262 per file: ≥ 97.5% at M3, ≥ 98.5% at v1, in every tier and shipped mode. V8 is at 97.69% [R07].
+- test262 per file: ≥ 97.5% at M3, ≥ 98.5% at v1, in every tier and shipped mode. V8 is at 97.69% [R07]. [2026-12-30: ep9 passes 53,131 of 53,616 files = 99.10% on each of the 4 targets, in T0 and in T1; the jitless build has the same result on linux-x64. The 485 known failures are in `expectations/test262.*.jit.txt`, and each file counts by its real result (row M3-G1-READING). This is no exit read of M3 (section 7).] [2026-12-31: 486 known failures = 99.09%: `intl402/Temporal/ZonedDateTime/links.js` came in with newer time zone data (row DEPS-BUMP-6-CRATES).]
 - eval, `new Function` and `toString` work in every mode, so the compiler and T0 are always linked (H5).
 
 **Q3. Speed: can ep9 reach V8 class?** Close on the TS workload. Not on general JS (Octane-7) in v1 ([plan/04-execution.md](plan/04-execution.md)).
 - v1 JIT mode targets about 39-55% of V8 full on Octane-7 (T2 = 10-14x QuickJS) and about V8 speed on the TS workload. Near-V8 Octane peak needs the optional T3 (M9, ≥ 20x QuickJS = about 78%).
-- Contracts first (M0). Then T0 must reach V8-jitless parity: the M2 hard gate (Octane-7 ≥ 1.33x QuickJS). [2026-12-14: M2 is closed (tag `m2-exit`, 2026-12-03). The speed work now aims at d8 13.8.258.54 `--jitless` as the tracked line TL-138 (row R37-PIN-RULE). TL-138 is not a gate, and no gate comparator changes. Status: plan/09 section 9.3.]
-- T1 at M5 (≥ 3.5x QuickJS). T2 at M7 (≥ 10x, aim 14x; TS workload ≤ 0.6 s). Optional T3 at M9 (≥ 20x).
+- Contracts first (M0). Then T0 must reach V8-jitless parity: the M2 hard gate (Octane-7 ≥ 1.33x QuickJS). [2026-12-14: M2 is closed (tag `m2-exit`, 2026-12-03). The speed work now aims at d8 13.8.258.54 `--jitless` as the tracked line TL-138 (row R37-PIN-RULE). TL-138 is not a gate, and no gate comparator changes. Status: plan/09 section 9.3.] [2026-12-30: T0 against node 24.22.1 `--jitless`, JetStream 3 M2 list, 34 programs, median of GitHub machines (no gate host, so provisional): geomean 1.586 on linux-x64 (34/34 >= 1.0, lowest `Basic` 1.173~5.8%), 1.665 on linux-arm64 (34/34, lowest `octane-code-load` 1.186~3.5%), 1.617 on macos-arm64 (34/34, lowest `octane-code-load` 1.196~11.2%) and 1.545 on windows-x64 (34/34, lowest `mobx-startup` 1.109~5.4%; overall lowest across all 136 cells; run 52685183800, row DOCS-SYNC). TL-138 has one read, of 2026-12-17 on linux-x64, provisional: 0.586 in the jit build and 0.597 in the jitless build (row V8-138-2X2-READ).]
+- T1 at M5 (≥ 3.5x QuickJS). T2 at M7 (≥ 10x, aim 14x; TS workload ≤ 0.6 s). Optional T3 at M9 (≥ 20x). [2026-12-30: T1 runs JS code by flag (`--tier=baseline`) and is off by default. Row T1-DEFAULT (2026-12-25) lists what must come before that changes; parts of that list are done since then (rows T1-FIRST, T1-WIN, T1-CODEMEM, T1-GEN, T1-FAR-JUMPS, T1-WIN-FLIP, T1-RECORDS, T1-HOST-CALL, T1-ONE-COPY-SPACE). The two T1 lines against QuickJS are not read. T1 against Sparkplug (`node --no-maglev --no-turbofan`), the list and kind of machines of the line above, provisional: geomean 1.388 on linux-x64 (32/34 >= 1.0; lowest `mobx-startup` 0.806~16.4%), 1.424 on linux-arm64 (31/34; lowest `OfflineAssembler` 0.939~2.5%), 1.669 on macos-arm64 (33/34; lowest `mobx-startup` 0.912~9.3%) and 1.332 on windows-x64 (27/34; lowest `mobx-startup` 0.663~15.1%; runs 52685180610 and 52685187702, row DOCS-SYNC). T2 is the crate `ep9_opt`, which no other crate links yet (row T2-CRATE).]
 - T2 is the tier that matters: Maglev/DFG reach about 54% of V8 full on Octane and match V8 on the TS workload (0.53 vs 0.55 s) [R06].
 - AOT adds start, warm-up and jitless speed. It does not replace T2.
 
 **Q4. tsrs as the JS/TS parser?** Not as the engine parser ([plan/01-front-end.md](plan/01-front-end.md)).
 - tsrs catches 26.8% of test262 early errors (oxc: 100%). Its binder is always strict (868-889 false errors) [R01][R02][R04].
 - Linked in process, it reserves a fixed 32 GiB. Its Unicode 15.1 pin makes oxc fail 16 test262 tests [R02][R09].
-- Yes for `ep9 check` (tsrs CLI, out of process) and as the offline type oracle `ep9-typecheck`: 99.94% span join on 556,724 nodes [R13].
+- Yes for `ep9 check` (tsrs CLI, out of process) and as the offline type oracle `ep9-typecheck`: 99.94% span join on 556,724 nodes [R13]. [2026-12-27: `ep9 check` is built on the 4 targets (#279, row EP9-CHECK; how to use it: README.md). If a release carries tsrs is open for the owner.]
 - The gap is by design: TypeScript reports most early errors in the checker, and tsrs is a faithful port [R01][R09].
 
 **Q5. GC: "hybrid like V8"?** Hybrid like JSC, not V8 ([plan/03-gc.md](plan/03-gc.md)).
-- Generations through sticky mark bits, concurrent retreating-wavefront marking (JSC Riptide, not SATB), non-moving first. Stages S0 -> S1 -> S2 -> S3 (opportunistic evacuation).
+- Generations through sticky mark bits, concurrent retreating-wavefront marking (JSC Riptide, not SATB), non-moving first. Stages S0 -> S1 -> S2 -> S3 (opportunistic evacuation). [2026-12-27: S0, S1 (the default) and S2a (parallel marking in the pause, one sweeper thread) are built. S2b, the concurrent marking, has a design only (row S2B-DESIGN), and S3 is not built.]
 - Conservative scan of Rust, JIT and AOT frames; precise heap. Objects never move under live Rust pointers [R05][R09].
 - V8's own young generation is still the copying Scavenger; MinorMS and sticky marks are experimental there [R05]. AOT changes no GC algorithm.
 
 **Q6. Where is `unsafe`, and how is it contained?** ([plan/08-repo.md](plan/08-repo.md), [plan/10-quality.md](plan/10-quality.md))
-- `unsafe` lives in reviewed crates: `ep9_platform`, `ep9_value`, `ep9_heap`, `ep9_vm`, `ep9_snapshot`, `ep9_masm`, `ep9_baseline`, `ep9_opt`, the `ep9_unit` loader, `ep9_napi`. `ep9_frontend` and `ep9_regexp` hold small contained parts. [2026-12-15: 4 more crates hold `unsafe` under `#![deny(unsafe_code)]`: in one module each `ep9_math` (the FMA dispatch of `exact.rs`), `ep9_cli` (`reprl`, the Fuzzilli REPRL mode) and `ep9_url` (`simd`, since phase U5b; row URL-CRATE); and `ep9_tier` in 2 modules (`space` and `vm`, since T1 PR 3, PR #94). `ep9_masm` has `#![forbid(unsafe_code)]` today, and `ep9_baseline` has no `unsafe` today (the code space moved to `ep9_tier`).]
+- `unsafe` lives in reviewed crates: `ep9_platform`, `ep9_value`, `ep9_heap`, `ep9_vm`, `ep9_snapshot`, `ep9_masm`, `ep9_baseline`, `ep9_opt`, the `ep9_unit` loader, `ep9_napi`. `ep9_frontend` and `ep9_regexp` hold small contained parts. [2026-12-15: 4 more crates hold `unsafe` under `#![deny(unsafe_code)]`: in one module each `ep9_math` (the FMA dispatch of `exact.rs`), `ep9_cli` (`reprl`, the Fuzzilli REPRL mode) and `ep9_url` (`simd`, since phase U5b; row URL-CRATE); and `ep9_tier` in 2 modules (`space` and `vm`, since T1 PR 3, PR #94). `ep9_masm` has `#![forbid(unsafe_code)]` today, and `ep9_baseline` has no `unsafe` today (the code space moved to `ep9_tier`).] [2026-12-30: 2 more reviewed `unsafe` crates exist: `ep9_mem` (H41, #325) and `ep9_napi` (H42, #341). 3 more crates hold `unsafe` in named modules under `#![deny(unsafe_code)]`: `ep9_os` (calls of the system), `ep9_rx1` (`simd`) and `ep9_rx2` (`enter`, the way into machine code for RegExp); `ep9_tier` has 4 unsafe modules (`space`, `vm`, `t1`, `far`), and `ep9_cli` also has `snapshot` beside `reprl`. `ep9_opt` and `ep9_regexp` have `#![forbid(unsafe_code)]`, `ep9_unit` and `ep9_baseline` have `#![deny(unsafe_code)]` with no `unsafe` today, and `ep9_snapshot` does not exist as its own crate (snapshot code lives in `ep9_unit`, `ep9_vm` and `ep9_cli`).]
 - `ep9_builtins_*`, `ep9_intl` and `ep9_temporal` use `#![forbid(unsafe_code)]` and reach the heap only through ObjectOps. [2026-12-14: the spec layer is one crate today, `ep9_builtins` (plan/08 section 2, row W4-BUILTINS-CRATE).]
-- Checks: Miri, ASan, TSan, loom, GC-stress, barrier verifiers V1-V3 and a barrier model test, loader fuzzing, CODEOWNERS and adversarial review of every `unsafe` change.
+- Checks: Miri, ASan, TSan, loom, GC-stress, barrier verifiers V1-V3 and a barrier model test, loader fuzzing, CODEOWNERS and adversarial review of every `unsafe` change. [2026-12-27: loom runs in the Miri job of CI, on the parallel marking and the sweep of `ep9_heap`. ASan runs only in the cargo-fuzz builds. No CI job runs TSan. Of the verifiers V1 is built; V2 and V3 come with S2b.]
 
 **Q7. Out of scope?** A stable embedding API (N1), a WASM build target of ep9, and no_std (N2). The facade and the unit-loading API stay unstable.
 
 **Q8. Dependencies in `third_party/`?** ([plan/08-repo.md](plan/08-repo.md))
 - Each dependency has `third_party/<name>.commit`, `scripts/sync-<name>.sh` and optional patches. The root workspace excludes `third_party`.
 - tsrs never enters the engine graph. Its CLI builds in tsrs's workspace; `ep9-typecheck` builds in `tools/ep9-typecheck`.
-- oxc comes from crates.io with an exact `=0.160.0` pin and ≤ 3 local patches. CI guards check `cargo tree`.
+- oxc comes from crates.io with an exact `=0.160.0` pin and ≤ 3 local patches. CI guards check `cargo tree`. [2026-12-30: the pin is `=0.164.0` since 2026-12-27 (#315, row DEPS-OXC-164), with 2 of the 3 source patches in use (`0002-parser-recursion-check.patch` and `0003-identifier-byte-scan.patch`).] [2026-12-30, OXC-165: `=0.165.1`, the same 2 source patches.]
 
 ## 3. Key diagram
 
@@ -111,7 +111,7 @@ Full answer, ladders, trust levels, unit format and stages: [plan/05-aot.md](pla
  .js .mjs .cjs .ts .mts .cts                                   eval / new Function text (every mode, H5)
    |                                                              |
    v                                                              v
- ep9_frontend: oxc =0.160.0 parse + semantic | 3-layer depth guard | scope pass
+ ep9_frontend: oxc =0.164.0 parse + semantic | 3-layer depth guard | scope pass [2026-12-30: =0.165.1 since OXC-165]
                TS lowering in BytecodeGen (H3) | hint join on the pre-lowering AST <-- .ep9h (optional)
    |
    v
@@ -177,7 +177,7 @@ Full diagram and crate layers: [plan/02-architecture.md](plan/02-architecture.md
 |---|---|---|---|
 | H1 | Front-end boundary | AST stays in `ep9_frontend`; GC-free CompiledUnit with ABI header | M0 wk3 |
 | H2 | Bytecode is a serialized ABI | Deterministic, hashed, versioned; stable function ids; offset = deopt id | M0 wk3; CI at M0 |
-| H3 | TS runtime semantics | Lowered in BytecodeGen; TS flags in header, `.ep9h` and cache key | Fields M0 wk3; built M4 |
+| H3 | TS runtime semantics | Lowered in BytecodeGen; TS flags in header, `.ep9h` and cache key | Fields M0 wk3; built M4 [2026-12-27: built (#256, #262, row TS-RUN), without decorators, which are refused with a clear error] |
 | H5 | Compiler, T0, source | Always linked in every build and mode | M0 wk3 |
 | H6 | Value encoding | JSC NaN-box in `Value(NonZeroU64)`; empty/hole = 0x22; no 0 in a heap slot | M0 wk2 |
 | H8 | Header and ShapeId | Stable ShapeIds only for snapshot root shapes; AOT guards compare RW cells | M0 wk2 |
@@ -191,7 +191,7 @@ Full diagram and crate layers: [plan/02-architecture.md](plan/02-architecture.md
 | H36 | FP semantics | No FMA; exact IEEE-754 and ToInt32; one Rust Math (`ep9_math`, correctly rounded) | M0 wk2 |
 | H37 | Hint side table | `ep9_hints` binary schema; key (start, end, kind) + text hash | v0 by M4 exit; frozen at A4 start |
 
-All 37 rows, with evidence: [plan/02-architecture.md](plan/02-architecture.md) §6. [2026-12-14: the note in plan/02 section 6 adds the rows H38 (its ADR is Accepted) and H40 (Draft); H39 is a record ADR with no row. The ADR files are H01-H40.]
+All 37 rows, with evidence: [plan/02-architecture.md](plan/02-architecture.md) §6. [2026-12-14: the note in plan/02 section 6 adds the rows H38 (its ADR is Accepted) and H40 (Draft); H39 is a record ADR with no row. The ADR files are H01-H40.] [2026-12-30: H40 is Accepted since 2026-12-17, H41 (`ep9_mem`) is Accepted since 2026-12-28 (#342), H42 (Node-API) is a Draft, and H39 is still a Draft (docs/adr/README.md section 5 table: 3 Draft, 0 Not started, 4 Accepted, 35 Frozen).]
 
 ## 7. Milestone map
 
@@ -215,9 +215,9 @@ Rules: no JIT tier code runs JS before M2. Unit machinery (A2) may start after M
 | M0 | Contracts, spikes, skeleton [2026-12-14: closed 2026-10-26, tag `m0-exit`] | A0 part 1 | Spikes green incl. SP-Unit on 4 targets; identical bytecode hashes | 12.5-19 | all |
 | M1 | Perf vertical slice (M1a checkpoint) [2026-12-14: closed 2026-11-06, tag `m1-exit`] | A0 part 2 | Octane-7 ≥ 1.0x QuickJS; Spike C + SP-Facts green; H29-H34 frozen | 12.5-22 | CORE |
 | M2 | Interpreter parity (hard gate) [2026-12-13: closed 2026-12-03, tag `m2-exit`; status in plan/09 section 9] | - | Octane-7 ≥ 1.33x QuickJS; v8-v7 ≥ 1.0x node --jitless; TS ≤ 2.8 s | 14-28 | CORE |
-| M3 | Compliance complete [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] | - | test262 ≥ 97.5% per file | 22-42 | SPEC |
-| M4 | Runtime alpha [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] | A1; A1h due | Unit load ≥ 2x (G13); `ep9 -e 0` ≤ 1.0x node; join ≥ 99.5% (all est.) | 18-36 (+AOT 2-4) | RT |
-| M5 | Baseline JIT + GC S2b [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] | A2 due at start; A3 built | Octane-7 ≥ 3.5x QuickJS; TS ≤ 1.1 s; A3 gate if D16 = yes; K-A3 pre-check recorded | 26-52 | CORE |
+| M3 | Compliance complete [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] [2026-12-30: still open, no exit read of any item on a tagged head. The test262 rate holds in CI (section 2, Q2), and the nightly GC-stress series has 6 consecutive clean nights (2026-12-25 to 2026-12-30, 0 new failures, 55/55 shards each night; meets the at-least-4-night rule of row M3X-M18). Work is still missing for two items: the M2 gates on this line (item 3) and the 2,000 counted Fuzzilli hours (item 5: 0 so far). Details: plan/09 section 2.2] | - | test262 ≥ 97.5% per file | 22-42 | SPEC |
+| M4 | Runtime alpha [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] [2026-12-30: still open. The unit load is 5.1–6.2x faster than source (5.19–6.18x plain, 5.27–6.20x with snapshot) (provisional), `ep9 -e 0` is met on all 4 systems (0.103–0.283x node cold plain, 0.108–0.285x with snapshot) (provisional), the join is 100%, and the startup snapshot is built (#327, row SNAPSHOT). Exit 2 (snapshot start warm 1.00–1.17x over `EP9_SNAPSHOT=off` on whole-process `ep9 -e 0` because spawn/dyld dominates, warm tsc 1.05–1.14x on full `tsc/small-project` vs 1.5x line, 5.1–6.1x on `tsc -v`) and exit 4 (node/test, WPT: node/test 513/788 = 65.1% on linux-x64, WPT 34/52 = 65.4% files / 8,650/8,911 = 97.1% subtests on all 4 systems — both below the 80%/90% lines). Numbers and rows: plan/09 section 2.2] | A1; A1h due | Unit load ≥ 2x (G13); `ep9 -e 0` ≤ 1.0x node; join ≥ 99.5% (all est.) | 18-36 (+AOT 2-4) | RT |
+| M5 | Baseline JIT + GC S2b [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] [2026-12-30: still open, no exit read. T1 is built and runs by flag (section 2, Q3); GC S2b is not built (section 2, Q5). A2 was due at the start of M5 and still misses one of its 6 gate items, which waits for A3 code (row M9-PRE-A2GATE, 2026-11-16). `ep9c` writes bytecode units only, the native code of units is held (row LINE-M3M18), so there is no K-A3 pre-check yet] | A2 due at start; A3 built | Octane-7 ≥ 3.5x QuickJS; TS ≤ 1.1 s; A3 gate if D16 = yes; K-A3 pre-check recorded | 26-52 | CORE |
 | M6 | Runtime beta | - | node/test ≥ 90%; napi-rs suites pass | 14-28 | RT |
 | M7 | Speculative mid tier + fact inputs | A4 built; SP-TypedBound, SP-RegionBound | Octane-7 ≥ 10x QuickJS; TS ≤ 0.6 s; test262 equal from PROFILED | 120-200 (+A4 16-32) | CORE |
 | M8 | v1 hardening and release | A3, A4 gates; AOT ship review | test262 ≥ 98.5% and equal per shipped mode x code kind; G15 report | 18-40 | all |
@@ -233,8 +233,8 @@ v1 (M8) ships JIT mode, A1 artifacts and AOT-jitless mode. Its jitless top tier 
 | K-A3 | Pre-check at M5 exit (every case); final at the A3 gate | baseline-AOT < 1.3x T0 on JITLESS-SET | Stop baseline-AOT emit; M5c generated interpreter (3-6 PM est., AOT lane) becomes the jitless top tier |
 | K-A4J | M8 exit | optimized-AOT < 1.5x baseline-AOT on JITLESS-SET | Jitless ships baseline-AOT only |
 | K-A4P | M8 exit | Hybrid misses FV2 time-to-peak or steady state, or test262 differs | No hybrid mode in v1 |
-| K-A4H | M8 exit (early off-ramp at A1h: class receivers and slot found < 5% on ≥ 2 of 3 real-app groups) | < 3% HINT-SET gain in every mode and < 10% better time-to-peak; or any HINT-SET workload > 1% slower; or upkeep > 1 PM/yr | Remove HINTED consumers; keep `ep9 check` |
-| K-A5v-cov | A1h (SP-RegionCoverage) | hot share in finder-v1 regions < 15% on ≥ 2 of 3 real-app groups | No real-app A5v; kernels only by the D17 rule |
+| K-A4H | M8 exit (early off-ramp at A1h: class receivers and slot found < 5% on ≥ 2 of 3 real-app groups) [2026-12-27: the off-ramp was read on 2026-12-03 and did not trip, 1 of 3 groups (row A1H-HINTSET-READ-2)] | < 3% HINT-SET gain in every mode and < 10% better time-to-peak; or any HINT-SET workload > 1% slower; or upkeep > 1 PM/yr | Remove HINTED consumers; keep `ep9 check` |
+| K-A5v-cov | A1h (SP-RegionCoverage) | hot share in finder-v1 regions < 15% on ≥ 2 of 3 real-app groups | No real-app A5v; kernels only by the D17 rule [2026-12-27: applied on 2026-12-25, and it trips: the TypeScript compiler and hono are below 15% on both Linux systems (row M4-REGION-COV-READ; numbers: plan/05 section 13)] |
 | K-A5pre | M7 (SP-TypedBound) | T2 without guards < 1.15x normal T2 on TYPED-KERNELS | No (c) (D17 rule) |
 | K-A5v-bound | M7 (SP-RegionBound) | region code < 1.1x A4 code inside regions on TYPED-KERNELS | No A5v |
 | K-A5v | After the A5v prototype | Real-app gain < 3% AND FV3 missed | Stop A5v; one failed part drops only its claim |
@@ -242,7 +242,7 @@ v1 (M8) ships JIT mode, A1 artifacts and AOT-jitless mode. Its jitless top tier 
 
 - **K-A3 risk is real.** Naive untyped AOT gives 1.3-2.0x its interpreter, so the low end sits on the K-A3 line [R15][R17].
 - **M2 hard gate.** No JIT tier code before T0 parity; one slow kernel becomes parity debt, cleared by M5 exit.
-- **P-gates P1-P5.** An own parser starts only if oxc fails one: patch cap, bump cost, compile speed, lone surrogates, parse share of cold start.
+- **P-gates P1-P5.** An own parser starts only if oxc fails one: patch cap, bump cost, compile speed, lone surrogates, parse share of cold start. [2026-12-30: P1, P2 and P4 did not trip at M2 exit; on 2026-12-30 P3 passes with L1 (`--lazy-files=on` via `require('typescript.js')`: 0.77x time / 0.76x kept memory on linux-x64, 0.72x / 0.76x on linux-arm64; eager `vm.Script` still over caps) and P5 does not trip (25.0% total / 4.2% median on linux-x64, 22.4% / 3.9% on linux-arm64 over 361 packages; row DOCS-SYNC); numbers: plan/01 section 7.]
 
 ## 9. Effort (PM as a size of work; D3)
 
@@ -265,11 +265,11 @@ You said: "Don't ask me questions. Deepresearch and descide yourself". So the ag
 | D1 | Parser path | E: oxc pinned, ≤ 3 patches, own parser only on a P-gate | P-gates |
 | D2 | v1 platforms | macOS arm64, Linux x64/arm64, Windows x64; iOS only if D16 = yes. A Windows gate counts only after a Windows run | first Windows run |
 | D3 | Team | AI agents led by an orchestrator; you review at will. Required reviews follow ADR-P1 (reviewer agent + Codex adversarial review). PM = size; no calendar | M0 exit |
-| D4 | Node depth | ESM, CJS, V8 stack API (M4); Node-API (M6); legacy decorators (no hints); rule-based node/test exclusions | M4 start |
-| D5 | WebAssembly | wasmtime JS API after v1 | before M4 |
+| D4 | Node depth | ESM, CJS, V8 stack API (M4); Node-API (M6); legacy decorators (no hints); rule-based node/test exclusions | M4 start [2026-12-27: M4 started on 2026-12-24 (row M4-START); the exclusion list is not made yet, so this re-check is open] |
+| D5 | WebAssembly | wasmtime JS API after v1 | before M4 [2026-12-27: M4 started on 2026-12-24, and the count of this rule has no row in the decisions log: the re-check is overdue] |
 | D6 | Sandbox | None in v1; units are trusted code | M1a (your request only) |
 | D7 | Tail calls | Accept the gap | - |
-| D8 | Toolchain | Stable 1.99.1 | - |
+| D8 | Toolchain | Stable 1.99.1 [2026-12-27: 1.100.1 since 2026-12-23 (row RUST-1100)] [2026-12-30: 1.101.0 (row RUST-1101)] | - |
 | D9 | C++ | Pure Rust | M5 exit (RX1 debt rule) |
 | D10 | Intl data | Full baked data | - |
 | D11 | JIT-free mode | Yes; gate data picks only its top tier | K-A3, A3 gate, M8 exit |
@@ -278,8 +278,8 @@ You said: "Don't ask me questions. Deepresearch and descide yourself". So the ag
 | D14 | Worker heap | Isolate per thread | - |
 | D15 | AOT claim; v1 timing | (a); (b) only as gated A5; (c) rejected. Timing (t1): v1 waits for the A4 gates; A4 parts that fail K-A4J, K-A4P or K-A4H leave v1 by their rule; (t2) only on your request | M8 exit |
 | D16 | iOS near-term | No; v1.x only by rule | M5 exit, A3 gate |
-| D17 | Sound typed code | M7-exit rule: (d) automatic VERIFIED regions > (c) opt-in subset > (a) none; (b) rejected | A1h, M7 exit, M8 exit |
-| D18 | Hint investment | (b), with the A1h off-ramp | A1h, M8 exit |
+| D17 | Sound typed code | M7-exit rule: (d) automatic VERIFIED regions > (c) opt-in subset > (a) none; (b) rejected | A1h, M7 exit, M8 exit [2026-12-27: the A1h point is done: (d) is out for real applications and stays possible for kernels only (K-A5v-cov, section 8)] |
+| D18 | Hint investment | (b), with the A1h off-ramp | A1h, M8 exit [2026-12-27: the off-ramp was read on 2026-12-03 and did not trip (1 of 3 groups, 2 needed), so (b) stays (row A1H-HINTSET-READ-2)] |
 | D19 | Compile scope | Hybrid: hot set. Jitless: baseline-AOT all + optimized hot set; A3 size switch | A3 SIZE-REPORT |
 | D20 | Class fields | Follow tsconfig, else [[Define]] | - |
 | D21 | Frame home | (a) Hermes model; Spike B places JIT frames | Spike B |

@@ -1,0 +1,32 @@
+//--- to_string.ts
+1z 8 7 [ 'a' ]
+false
+//--- async_arrow_to_string.ts
+3
+{ q: 1 }
+//--- eval_reads_names.ts
+[ 4, 3, 'undefined', 1 ]
+SyntaxError
+//--- eval_is_javascript.ts
+SyntaxError let a: number = 1
+SyntaxError enum E { A }
+SyntaxError x as any
+SyntaxError 1 satisfies number
+SyntaxError class A { private a }
+SyntaxError
+//--- new_function.ts
+3 true
+[ 1, 2 ]
+5
+//--- eval_in_class.ts
+2 5 4 s undefined
+//--- eval_in_derived.ts
+ReferenceError
+//--- sloppy_eval_vars.ts
+dyn number
+1
+//--- with_statement.cts
+1 with
+3
+//--- function_text_with_enum.ts
+true { '1': 'A', A: 1 }

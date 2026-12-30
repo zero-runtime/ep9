@@ -157,7 +157,7 @@ fn sample(form: &Form, n: usize, paint: usize) -> Sample {
     };
     let module = opts.goal() == Goal::Module;
     let (prescan_bytes, est) = measure(paint, || prescan::estimate(src.as_bytes(), module));
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(src.len());
     // The parse as the worker runs it (see `worker_parse`): the T-A slope is of that call.
     let (parse_bytes, parsed) = measure(paint, || worker_parse(&allocator, &src, module));
     let program = assert_parsed(form, n, parsed).program;
@@ -176,7 +176,7 @@ fn sample(form: &Form, n: usize, paint: usize) -> Sample {
     );
     let semantic = built.semantic;
     let fe = crate::FrontEnd {
-        source: &src,
+        source: &src.as_str().into(),
         opts,
         program: &program,
         semantic: &semantic,
@@ -305,12 +305,13 @@ fn a_use_deeper_than_the_region_does_not_fit() {
         .unwrap();
 }
 
-/// The 4 walks of the eval path after layer 2 (`eval::measure_walks`): the T-PASS columns.
-const WALKS: [&str; 4] = [
+/// The 5 walks of the eval path after layer 2 (`eval::measure_walks`): the T-PASS columns.
+const WALKS: [&str; 5] = [
     "Allowed::collect",
     "Shim::patch",
     "rewrite_completion",
     "post_checks",
+    "Cuts::restore",
 ];
 
 /// The text of a form at n levels.
@@ -345,7 +346,7 @@ const T_A_ASSERT: bool = true;
 /// Measures every form, and fails when a slope does not fit its share of the worker stack or
 /// its unit: parse per pre-scan unit (the whole worker parse call, [`worker_parse`]); a regex
 /// row per group, against the unit of the regex budget check (`stack::REGEX_PER_GROUP`); the
-/// depth pass, oxc_semantic, the scope pass and the 4 walks of the eval path per AST level,
+/// depth pass, oxc_semantic, the scope pass and the 5 walks of the eval path per AST level,
 /// against the unit of the run-time budget check (`stack::PASS_PER_LEVEL`); the join walk
 /// (`hints::walk`, the join column and its T-PASS row) per AST level, against the same unit.
 #[test]
@@ -382,10 +383,10 @@ fn measure_forms() {
             .unwrap();
             writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|").unwrap();
             let mut eval_out = String::new();
-            writeln!(eval_out, "| form | {} B/AST |\n|---|---|---|---|---|", WALKS.join(" B/AST | "))
+            writeln!(eval_out, "| form | {} B/AST |\n|---|---|---|---|---|---|", WALKS.join(" B/AST | "))
                 .unwrap();
             let mut eval_over = Vec::new();
-            let mut eval_worst: [Option<(usize, &'static str)>; 4] = [None; 4];
+            let mut eval_worst: [Option<(usize, &'static str)>; 5] = [None; 5];
             // The worst join walk slope per AST level (T-PASS).
             let mut join_worst: Option<(usize, &'static str)> = None;
             // The painted region of 1 measurement of `n` levels. The deepest row takes 20 KiB a
@@ -480,7 +481,7 @@ fn measure_forms() {
                         over.push(format!("{} {phase}: {problem}", form.name));
                     }
                 }
-                // T-PASS columns: the 4 walks of the eval path per AST level.
+                // T-PASS columns: the 5 walks of the eval path per AST level.
                 if !form.module {
                     let walks = |n: usize| {
                         // A lone surrogate (shim text), so that `Shim::patch` walks.
@@ -494,10 +495,10 @@ fn measure_forms() {
                             wa.iter().for_each(|&used| assert_fits(used, paint(n1), form.name));
                             wb.iter().for_each(|&used| assert_fits(used, paint(n2), form.name));
                             let cols: Vec<String> =
-                                (0..4).map(|k| per(wb[k].saturating_sub(wa[k]), dast)).collect();
+                                (0..5).map(|k| per(wb[k].saturating_sub(wa[k]), dast)).collect();
                             writeln!(eval_out, "| {} | {} |", form.name, cols.join(" | "))
                                 .unwrap();
-                            for k in 0..4 {
+                            for k in 0..5 {
                                 if let Some(problem) =
                                     over_budget(wb[k].saturating_sub(wa[k]), dast, PASS_UNIT)
                                 {
@@ -511,7 +512,7 @@ fn measure_forms() {
                                 }
                             }
                         }
-                        _ => writeln!(eval_out, "| {} | no eval code | | | |", form.name).unwrap(),
+                        _ => writeln!(eval_out, "| {} | no eval code | | | | |", form.name).unwrap(),
                     }
                 }
             }
@@ -520,7 +521,7 @@ fn measure_forms() {
             for (name, build) in COVER {
                 let bytes = |n: usize| {
                     let src = build(n);
-                    let allocator = Allocator::default();
+                    let allocator = crate::buffers::arena(src.len());
                     let (used, parsed) = measure(paint(n), || worker_parse(&allocator, &src, false));
                     assert!(parsed.is_ok_and(|p| !p.diagnostics.has_errors()), "T-COVER {name}");
                     assert_fits(used, paint(n), name);
@@ -715,7 +716,7 @@ fn scanner_matches_oxc_on_corpus() {
                 };
                 let est = prescan::estimate(src.as_bytes(), module);
                 let paint = (512usize << 10).max((usize::try_from(est.depth).unwrap() * 8) << 10);
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 let options = oxc_parser::ParseOptions {
                     parse_regular_expression: true,
                     ..oxc_parser::ParseOptions::default()
@@ -723,6 +724,7 @@ fn scanner_matches_oxc_on_corpus() {
                 let (used, parsed, full) = measure_or_full(paint, || {
                     oxc_parser::Parser::new(&allocator, &src, source_type)
                         .with_options(options)
+                        .with_config(crate::l1::L1Config::unlimited())
                         .parse()
                 });
                 assert!(!full, "{}: painted region too small", path.display());
@@ -1333,7 +1335,7 @@ fn parse_stack_at_the_cap() {
                 let src = (form.build)(n);
                 let e = prescan::estimate(src.as_bytes(), form.module).depth;
                 assert!(e <= crate::PRESCAN_CAP, "{} n {n}: estimate {e}", form.name);
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 // The whole worker parse call (`worker_parse`: both debug passes and the
                 // regex literal check).
                 let (bytes, parsed, full) =

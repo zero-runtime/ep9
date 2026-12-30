@@ -22,6 +22,17 @@ use ep9_masm::{Arch, CodeDesc, JitEnv, finalize_jit};
 use ep9_opt::ir::{BlockId, FrameId, FrameState, Graph, Guard, NodeId, Op, Repr};
 use ep9_opt::request::*;
 
+/// The seed of the program of a random test, which prints it if the test fails there.
+pub struct Seed(pub u64);
+
+impl Drop for Seed {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("seed {}", self.0);
+        }
+    }
+}
+
 /// Numbers in the form of the VM layout. The Value encoding is the real one. The offsets are a
 /// sample: `ep9_tier` gives the real ones, and no test here depends on one of them.
 pub const LAYOUT: OptLayout = OptLayout {
@@ -56,6 +67,7 @@ pub const LAYOUT: OptLayout = OptLayout {
         flag_async: 512,
         flag_async_generator: 1024,
         flag_class_constructor: 64,
+        flag_strict: 1,
     },
     rt: RtFacts {
         call_any: 1,
@@ -94,7 +106,12 @@ pub const LAYOUT: OptLayout = OptLayout {
         slots_data: 16,
         slots_capacity: 8,
         string_last: 4,
+        first_object: 13,
+        function_context: 8,
         string_length: 8,
+        bigint: 6,
+        // Not the offset of a string here, so that the code of one can not pass for that of the other.
+        bigint_length: 12,
         validity_state: 8,
         validity_valid: 0xFFFE << 48 | 1,
         realm_lexical: 40,

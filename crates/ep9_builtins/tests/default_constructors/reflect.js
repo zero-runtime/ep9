@@ -1,0 +1,8 @@
+class A { constructor(...a) { this.v = a.join(); this.t = new.target.name; } } class B extends A {} class C extends B { c = 1; }
+function F(a, b) { this.v = a + '-' + b + arguments.length; this.t = typeof new.target; }
+const say = (o) => o.v + ' ' + o.t + ' ' + (o instanceof B); const args = function () { return arguments; };
+for (let i = 0; i < 3; i++) print(say(Reflect.construct(A, [i, 1])), say(Reflect.construct(B, [i], C)), say(Reflect.construct(C, args(i, 2, 3))), say(Reflect.construct(F, [i, 2, 3], B)), say(Reflect.construct(F, { length: 2, 1: i })), say(Reflect.construct(B, [, i, , 4])), Reflect.construct(Array, [3], B).length, Reflect.construct(B, [], Object) instanceof A);
+const gets = []; const log = (n, v) => new Proxy({}, { get(t, k) { gets.push(n + String(k)); return k === 'length' ? 1 : v; } });
+const nt = new Proxy(B, { get(t, k) { gets.push('nt ' + String(k)); return t[k]; } }); print(say(Reflect.construct(A, log('l ', 5), nt)), gets.join());
+function G() {} Object.defineProperty(G, 'prototype', { writable: false, value: null }); class H { static get prototype2() { return 1; } } print(Object.getPrototypeOf(Reflect.construct(A, [], G)) === Object.prototype);
+for (const f of [() => Reflect.construct(A), () => Reflect.construct(A, 1), () => Reflect.construct(A, null), () => Reflect.construct(() => 1, []), () => Reflect.construct(A, [], () => 1), () => Reflect.construct(A, [], undefined), () => Reflect.construct(), () => Reflect.construct(class extends A { constructor() {} }, []), () => Reflect.construct(class extends A { constructor() { return 1; } }, [])]) try { f(); print('no error'); } catch (e) { print(e.name); }

@@ -84,9 +84,86 @@ fn same_content_type<'s>(
     Ok(result)
 }
 
+/// True if the species of `o` is the constructor of its own type, with no step that can be seen
+/// (`Cx::typed_species_is_intrinsic`).
+#[inline(always)]
+fn is_plain<'s>(cx: &Cx<'s>, o: Local<'s, JsObject>) -> bool {
+    let (ctor, proto, ..) = VIEWS[usize::from(row(cx, o))];
+    cx.typed_species_is_intrinsic(o, ctor, proto, super::MODULE.id(super::def::SPECIES))
+}
+
+/// `%TypedArray%.prototype.slice` of a non-shared view whose species is intrinsic, in one step.
+pub(crate) fn slice_plain<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    from: u64,
+    count: u64,
+) -> Option<Local<'s, JsObject>> {
+    let (ctor, proto, ..) = VIEWS[usize::from(row(cx, o))];
+    cx.typed_slice_plain(
+        o,
+        from,
+        count,
+        ctor,
+        proto,
+        super::MODULE.id(super::def::SPECIES),
+    )
+}
+
+/// `%TypedArray%.prototype.with ( index, value )` of a non-shared Number view, in one step.
+pub(crate) fn with_plain<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    index: i32,
+    value: Local<'s>,
+    most: u64,
+) -> Option<Local<'s, JsObject>> {
+    let r = cx.typed_array_element(this)?;
+    let (_, proto, ..) = VIEWS[usize::from(r)];
+    cx.typed_with_plain(this, index, value, proto, most)
+}
+
+/// The view of `subarray`: `length` elements from `start` on of `o`, on its buffer, under the condition of
+/// [`is_plain`].
+#[inline(always)]
+pub(crate) fn part_of<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    start: u64,
+    length: u64,
+) -> Option<Local<'s, JsObject>> {
+    is_plain(cx, o).then(|| cx.typed_part(o, start, length))?
+}
+
+/// [`typed_array_species_create`], and whether no JS code can have the result: then nobody sees when its elements
+/// are set before the builtin returns it.
+pub(super) fn typed_array_species_create_hidden<'s>(
+    cx: &mut Cx<'s>,
+    exemplar: Local<'s, JsObject>,
+    length: u64,
+) -> JsResult<(Local<'s, JsObject>, bool)> {
+    // (the constructor is the one of the type of `exemplar`: AllocateTypedArray of that type)
+    if is_plain(cx, exemplar) {
+        return Ok((typed_array_create_same_type(cx, exemplar, length)?, true));
+    }
+    Ok((
+        typed_array_species_create_by_steps(cx, exemplar, length)?,
+        false,
+    ))
+}
+
 /// TypedArraySpeciesCreate ( exemplar, « 𝔽(length) » ) (`sec-typedarray-species-create`), the
 /// form of `filter`, `map` and `slice`.
 pub(super) fn typed_array_species_create<'s>(
+    cx: &mut Cx<'s>,
+    exemplar: Local<'s, JsObject>,
+    length: u64,
+) -> JsResult<Local<'s, JsObject>> {
+    Ok(typed_array_species_create_hidden(cx, exemplar, length)?.0)
+}
+
+/// The steps of [`typed_array_species_create`].
+fn typed_array_species_create_by_steps<'s>(
     cx: &mut Cx<'s>,
     exemplar: Local<'s, JsObject>,
     length: u64,
@@ -110,6 +187,12 @@ pub(super) fn typed_array_species_create_view<'s>(
     byte_offset: u64,
     length: Option<u64>,
 ) -> JsResult<Local<'s, JsObject>> {
+    // (as above; the errors of `new_typed_array` are those of the constructor)
+    if is_plain(cx, exemplar) {
+        let r = row(cx, exemplar);
+        let proto = cx.intrinsic(VIEWS[usize::from(r)].1);
+        return cx.new_typed_array(proto, r, buffer, byte_offset, length);
+    }
     // 1-2. defaultConstructor, constructor.
     let constructor = species_of(cx, exemplar)?;
     // 3. Let result be ? TypedArrayCreateFromConstructor(constructor, argumentList):

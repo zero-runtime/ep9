@@ -11,7 +11,8 @@
 //!
 //! ```text
 //! caller thread: prescan (layer 0) of each of the 3 texts
-//! front-end worker (one job; the nested compile_eval runs inline):
+//! one job, for short texts on the caller thread too (l1.rs `short_text_here`), else on the front-end
+//! worker (the compile of (c) runs inside it):
 //!   (a) "(<prefix> anonymous(" + P + "\n) {\n})"        parse, layer 2; one statement: a
 //!       parenthesized function expression whose parameter list ends at the wrapper's `)`  --> Syntax
 //!   (b) "(<prefix> anonymous(\n) {\n" + body + "\n})"   parse, layer 2; the same shape, and
@@ -32,7 +33,7 @@
 //! | F4 | (c) is the function expression `(<prefix> anonymous(P\n) {\nbody\n})`, so the unit's source range of function 1 is the CreateDynamicFunction `sourceText` (`<prefix> anonymous(P\n) {\nbody\n}`, §20.2.1.1.1 step 20; `Function.prototype.toString`, M6-P2 FN-SMALL). Before M6-P2 it was `({anonymous: <prefix>(...) {...}}).anonymous`, whose range had no `anonymous` | node 26: `new Function("a", "return a").toString()` is `"function anonymous(a\n) {\nreturn a\n}"` |
 //! | F5 | The Async and AsyncGenerator kinds run the same checks. An async function compiles (M3-P1 ASYNC); an async generator compiles (M3-P2 ASYNCGEN; before, BytecodeGen answered `Unsupported`, "generator functions") | A text that is not valid for the kind is a SyntaxError; a valid one compiles (D7) |
 //! | F6 | Error messages and positions refer to the wrapper text | The VM throws the message only (`CompileFailure`) |
-//! | F7 | The name `anonymous` of (c) gets no binding: while (c) compiles, [`DYNAMIC_FUNCTION`] is set on the worker thread, and the scope pass makes no name scope for function 1 (`scope::collect`). Function 1 keeps the name `anonymous` | A named function expression binds its own name inside its body; CreateDynamicFunction does not (OrdinaryFunctionCreate over the global env, then SetFunctionName(F, "anonymous")). node 26: `new Function("return typeof anonymous")()` is `"undefined"`. The flag is per thread and set only around (c), so eval code and nested functions keep their name scopes |
+//! | F7 | The name `anonymous` of (c) gets no binding: while (c) compiles, [`DYNAMIC_FUNCTION`] is set on the thread of the job, and the scope pass makes no name scope for function 1 (`scope::collect`). Function 1 keeps the name `anonymous` | A named function expression binds its own name inside its body; CreateDynamicFunction does not (OrdinaryFunctionCreate over the global env, then SetFunctionName(F, "anonymous")). node 26: `new Function("return typeof anonymous")()` is `"undefined"`. The flag is per thread and set only around (c), so eval code and nested functions keep their name scopes |
 
 use std::cell::Cell;
 
@@ -43,8 +44,7 @@ use oxc_span::SourceType;
 
 use crate::bytecodegen::{CodegenError, CompileOptions};
 use crate::{
-    ByteSpan, CompileError, DepthLayer, EarlyErrors, LineMap, PRESCAN_CAP, RangeError,
-    RangeErrorKind, SyntaxError,
+    ByteSpan, CompileError, DepthLayer, EarlyErrors, LineMap, PRESCAN_CAP, RangeError, SyntaxError,
 };
 
 /// Compile a function of `kind` from the parameter text `params` (the arguments joined with
@@ -98,36 +98,21 @@ fn function_ctor(
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
     let texts = Texts::new(kind, params, body);
     // Layer 0 on the caller's thread, in the spec order (parameters, body, whole).
+    let mut depth = 0;
     for text in [&texts.params, &texts.body, &texts.joined] {
         let estimate = crate::prescan::estimate(text.as_bytes(), false);
+        depth = depth.max(estimate.depth);
         if estimate.depth > PRESCAN_CAP && !crate::depth::layer0_off() {
             return Err(too_deep(DepthLayer::PreScan, text, estimate.at));
         }
     }
-    let job = move || {
-        check_part(&texts.params, Part::Params)?;
-        check_part(&texts.body, Part::Body)?;
-        // On the worker, compile_eval runs inline (worker::run), so the flag reaches its scope
-        // pass (F7).
-        let _flag = DynamicFunction::set();
-        crate::eval::compile_lazy_at(
-            &texts.joined,
-            &EvalContext::default(),
-            options,
-            crate::l1::WORKER,
-            lazy,
-        )
-    };
-    match crate::worker::run(crate::stack::WORKER_STACK_BYTES, job) {
-        Ok(result) => result,
-        Err(spawn) => Err(CompileError::Range(RangeError {
-            kind: RangeErrorKind::StackUnavailable,
-            message: spawn.message,
-            span: None,
-            position: None,
-        })
-        .into()),
+    // Short texts: here if the stack has the room, else on the worker.
+    let here = || texts.compile(options, lazy, crate::l1::Stack::Here);
+    if let Some(made) = crate::l1::short_text_here(texts.joined.len(), depth, here) {
+        return made;
     }
+    let job = move || texts.compile(options, lazy, crate::l1::WORKER);
+    crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).map_err(crate::eval::no_worker)?
 }
 
 thread_local! {
@@ -158,6 +143,17 @@ impl Drop for DynamicFunction {
     }
 }
 
+/// (`debug_info.rs`) The debug information of the joined text (c).
+pub(crate) fn debug_info(joined: &str) -> Result<ep9_bytecode::DebugInfo, CodegenError> {
+    let text = joined.to_owned();
+    let job = move || {
+        // (as in [`function_ctor`])
+        let _flag = DynamicFunction::set();
+        crate::eval::debug_info(&text, &EvalContext::default())
+    };
+    crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).map_err(crate::eval::no_worker)?
+}
+
 /// The three source texts (F1, F4).
 struct Texts {
     /// (a): the parameters in an empty function.
@@ -177,6 +173,20 @@ impl Texts {
             joined: format!("({prefix} anonymous({params}\n) {{\n{body}\n}})"),
         }
     }
+
+    /// (a), (b), then (c), in a job.
+    fn compile(
+        &self,
+        options: CompileOptions,
+        lazy: Option<crate::LazyMode>,
+        stack: crate::l1::Stack,
+    ) -> Result<(VerifiedUnit, bool), CodegenError> {
+        check_part(&self.params, Part::Params)?;
+        check_part(&self.body, Part::Body)?;
+        // The compile of (c) runs on this thread, so the flag reaches its scope pass (F7).
+        let _flag = DynamicFunction::set();
+        crate::eval::compile_lazy_at(&self.joined, &EvalContext::default(), options, stack, lazy)
+    }
 }
 
 /// Which part a wrapper text checks.
@@ -186,7 +196,7 @@ enum Part {
     Body,
 }
 
-/// Parse `text`, wrapper (a) or (b), and check its shape (F1, F2). On the worker.
+/// Parse `text`, wrapper (a) or (b), and check its shape (F1, F2). In the job.
 ///
 /// The part is shim text (H05-Q3), as the joined text (c) is: it is decoded first, as
 /// [`compile_eval`](crate::compile_eval) decodes (c), so (a) and (b) parse the same parse
@@ -196,7 +206,7 @@ enum Part {
 fn check_part(text: &str, part: Part) -> Result<(), CodegenError> {
     let (text, shim) = crate::surrogate::decode(text);
     let text: &str = &text;
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(text.len());
     let program = parse_part(&allocator, text, &shim)?;
     // The wrapper ends in `\n) {\n})` (a) or `\n})` (b): the part must end right before it.
     let ok = the_function(&program).is_some_and(|f| match part {
@@ -237,7 +247,7 @@ pub(crate) fn parse_part<'a>(
         // A layer-1 stop is read before the diagnostics.
         Err(stopped) => return Err(stopped.into_error(text)),
     };
-    shim.check_regex_literals(text, &parsed.tokens, &mut parsed.diagnostics);
+    shim.check_regex_literals(text, &mut parsed);
     if parsed.diagnostics.has_errors() {
         return Err(crate::early_errors(text, parsed.diagnostics.errors()).into());
     }
@@ -279,7 +289,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::AST_CAP;
+    use crate::{AST_CAP, RangeErrorKind};
 
     fn compile(
         kind: FunctionCtorKind,

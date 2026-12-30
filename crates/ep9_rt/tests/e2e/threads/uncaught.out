@@ -1,0 +1,56 @@
+listener 1
+listener second 1
+listener tick 1
+listener 2
+listener second 2
+listener tick 2
+uncaught in a listener
+immediate after in a listener
+listener 3
+listener second 3
+listener tick 3
+listener 4
+listener second 4
+listener tick 4
+tick 1
+tick second 1
+tick tick 1
+tick 2
+tick second 2
+tick tick 2
+uncaught in a tick
+immediate after in a tick
+tick 3
+tick second 3
+tick tick 3
+tick 4
+tick second 4
+tick tick 4
+job 1
+job second 1
+job tick 1
+job 2
+job second 2
+job tick 2
+uncaught in a job
+job 3
+job second 3
+job tick 3
+job 4
+job second 4
+job tick 4
+immediate after in a job
+rejection 1
+rejection second 1
+rejection tick 1
+rejection 2
+rejection second 2
+rejection tick 2
+uncaught in a promise
+rejection 3
+rejection second 3
+rejection tick 3
+rejection 4
+rejection second 4
+rejection tick 4
+immediate after in a promise

@@ -12,23 +12,29 @@ path = "src/main.rs"
 
 # Engine crates (the T1 tier manager ep9_tier among them), and the runtime ep9_rt for `ep9 run`
 # (src/runtime.rs). The default features of ep9_rt are off: they are the jit, so the jitless ep9
-# would have it. ep9_unit opens bytecode units (src/units.rs), never with its feature `aot`, the
-# unit writer (H27; dep-guards check 10). crates.io: serde_json for units.json, the version that
-# oxc_resolver (ep9_rt) links already, so Cargo.lock gets no new package; and libc (unix, below).
+# would have it. ep9_platform raises the limit of open files (src/main.rs). ep9_unit opens bytecode
+# units (src/units.rs), never with its feature `aot`, the unit writer (H27; dep-guards check 10).
+# crates.io: serde_json for units.json, the version that oxc_resolver (ep9_rt) links already, so
+# Cargo.lock gets no new package; and libc (unix, below).
 [dependencies]
 ep9_builtins = { path = "../ep9_builtins" }
 ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_heap = { path = "../ep9_heap" }
+ep9_platform = { path = "../ep9_platform" }
 ep9_rt = { path = "../ep9_rt", default-features = false }
 ep9_tier = { path = "../ep9_tier", default-features = false }
 ep9_unit = { path = "../ep9_unit" }
 ep9_vm = { path = "../ep9_vm" }
 serde_json = "=1.0.157"
 
-# build_host_units.rs compiles the JS files of ep9_rt with the front end of this tree. The crate is in
-# [dependencies] too, so Cargo.lock does not change.
+[dev-dependencies]
+ep9_mem = { path = "../ep9_mem" } # tests/unit_memory.rs
+
+# build_host_units.rs compiles the JS and TS files of ep9_rt with the front end of this tree. Both
+# crates are in [dependencies] too, so Cargo.lock does not change.
 [build-dependencies]
+ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 
 # The Fuzzilli REPRL mode (`ep9 --reprl`, src/reprl.rs): fds, shared memory and the sancov
@@ -37,13 +43,16 @@ ep9_frontend = { path = "../ep9_frontend" }
 libc = "0.2.191"
 
 [features]
-default = ["jit"]
+default = ["jit", "napi"]
 # H27: the JIT chain ep9_cli -> ep9_vm -> ep9_platform, and the T1 chain ep9_cli -> ep9_tier ->
 # ep9_baseline, ep9_masm (the `--tier` and `--force-tier` flags). The jitless ep9 is
 # `cargo build -p ep9_cli --no-default-features`; .github/scripts/dep-guards.sh checks 5, 9 and
 # 29 keep `jit` and the T1 crates out of it (ep9_tier with no feature stays: `exec_options`).
 # The runtime forwards its `jit` to ep9_vm too (H40 rule A-3).
 jit = ["ep9_rt/jit", "ep9_vm/jit", "ep9_tier/jit"]
+# Native addons (Node-API) for `ep9 run`: the crate ep9_napi, and its functions in the export table of the
+# program (build.rs). The fuzz build is without it (infra/fuzz/build-ep9.sh).
+napi = ["ep9_rt/napi"]
 
 [lints]
 workspace = true

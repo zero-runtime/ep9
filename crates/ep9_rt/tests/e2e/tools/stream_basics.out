@@ -1,0 +1,45 @@
+function Stream true 20 11 16
+true true false false true [Symbol.hasInstance]
+== object readable + merge
+a0,a1,a2,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15,b16,b17,b18,b19 end,end,end
+== bytes
+héllo wörld!€
+<Buffer 61 62 63> <Buffer 64 65 66 67 68 69> null 1 <Buffer 6a>
+null
+end2
+read 4
+xy false 4
+read 4
+xy false 4
+read 4
+xy false 4
+read 4
+xy false 4
+ab
+== writable
+w abc buffer
+true false 6 true false
+false true false
+w def buffer
+w zz buffer
+cb def
+w fin buffer
+final
+ev prefinish
+end cb
+ev finish
+ev close
+undefined true
+writev 1utf8|2utf8
+writev 3utf8|4utf8
+undefined
+== transform
+AB-CD-END
+false
+false
+false
+false
+{ v: 0 }
+{ v: 2 }
+{ v: 4 }
+{ v: 6 }

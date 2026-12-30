@@ -28,16 +28,19 @@
 
 use std::rc::Rc;
 
-use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit};
+use ep9_bytecode::{
+    CodeKind, EvalContext, FunctionCtorKind, SourceText, VerifiedUnit, with_shared_text,
+};
 use ep9_value::{JsResult, Throw};
 
 use super::{Args, Cx, JsFunction, JsString, Local};
 use crate::builtins::{self, IntrinsicId};
 use crate::compiler::{CompileFailure, CompileResult, CompilerHooks, LazyCompileResult};
 use crate::eval_cache::{self, Compiled, EvalSite, Form, Key, calling_function};
+use crate::eval_text::EvalText;
 use crate::frame::{HOLE, UNDEFINED};
 use crate::runtime::{ErrorKind, Root};
-use crate::string::{self, JsStr};
+use crate::string::{self, JsStr, MAX_STRING_LENGTH};
 use crate::unit::{EvalPrivateName, EvalReceiver, FunctionInfo, LoadedUnit};
 use crate::{kinds, object};
 
@@ -50,7 +53,7 @@ pub(crate) const NO_COMPILER: &str =
 pub(crate) const EVAL_FILE: &str = "<eval>";
 
 /// The file name of `Function()` units.
-const FUNCTION_FILE: &str = "<anonymous>";
+pub(crate) const FUNCTION_FILE: &str = "<anonymous>";
 
 impl<'s> Cx<'s> {
     /// Runs `source` as a sloppy Script (ScriptEvaluation, §16.1.6) through the compiler hook
@@ -86,6 +89,22 @@ impl<'s> Cx<'s> {
         Ok(text)
     }
 
+    /// [`Cx::source_text`] of an eval, as the object that its unit keeps (`with_shared_text`): the
+    /// bytes of a long string itself (`eval_text.rs`), else a copy.
+    pub(crate) fn eval_text(&mut self, s: Local<'s, JsString>) -> JsResult<EvalText> {
+        let b = string::flatten(self.cx, s.bits());
+        if let Some(lent) = EvalText::lent(b) {
+            return Ok(lent);
+        }
+        if let JsStr::Latin1(bytes) = string::view(self.cx, b)
+            && bytes.is_ascii()
+            && let Ok(text) = str::from_utf8(bytes)
+        {
+            return Ok(EvalText::own(text));
+        }
+        self.source_text(s).map(EvalText::own)
+    }
+
     /// Runs `compile` with the isolate's compiler hooks and turns a failure into the thrown
     /// error (see the module doc). First HostEnsureCanCompileStrings(`strings`) for eval and
     /// `Function()` (`host.rs`; it may throw); `None`, a host's own script, asks no hook.
@@ -119,6 +138,7 @@ impl<'s> Cx<'s> {
     /// the default and empty for everything else), and
     /// returns a closure of its function 0 over `context` (undefined: no context). GC point
     /// (the unit's strings and constants, the closure).
+    #[inline(always)]
     pub(crate) fn load_entry(
         &mut self,
         unit: VerifiedUnit,
@@ -136,9 +156,13 @@ impl<'s> Cx<'s> {
             // The ScriptOrModule of the code that runs eval or `Function()` now: `import()`
             // in the new code and in its functions resolves from there (M3-P3).
             lu.script_or_module = Some(Rc::new(crate::module::eval_referrer(rt, context)));
+            if rt.stack_api.is_on() {
+                lu.origin.set(crate::stack_frames::caller(rt));
+            }
         }
         let entry: *const FunctionInfo = &lu.infos[0];
         rt.units.borrow_mut().push(lu);
+        crate::debug::unit_loaded(rt);
         Self::local(object::new_function(rt, entry, context))
     }
 
@@ -154,9 +178,15 @@ impl<'s> Cx<'s> {
         site: EvalSite,
         private: Box<[EvalPrivateName]>,
     ) -> JsResult<Local<'s, JsFunction>> {
-        let text = self.source_text(source)?;
-        let c = self.compile_eval_cached(&text, ctx, Some(&site))?;
-        Ok(self.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private))
+        // With a debugger: the condition of a breakpoint compiles once.
+        if crate::debug::is_attached(self.rt()) {
+            return crate::debug::direct_eval(self, source, ctx, site, private);
+        }
+        let text = self.eval_text(source)?;
+        let c = self.compile_eval_cached(&text.text, ctx, Some(&site))?;
+        let f = self.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private);
+        self.keep_text(f, text);
+        Ok(f)
     }
 
     /// PerformEval (§19.2.1.1) of indirect eval code: `x` is the argument of `%eval%`. A value
@@ -168,10 +198,10 @@ impl<'s> Cx<'s> {
         let Some(s) = x.as_string() else {
             return Ok(x);
         };
-        let text = self.source_text(s)?;
+        let text = self.eval_text(s)?;
         let ctx = EvalContext::default();
         // Through the eval cache (`eval_cache.rs`): no call site, the default context.
-        let unit = self.compile_eval_cached(&text, &ctx, None)?;
+        let unit = self.compile_eval_cached(&text.text, &ctx, None)?;
         let f = self.load_kept(
             unit,
             EVAL_FILE,
@@ -179,8 +209,16 @@ impl<'s> Cx<'s> {
             EvalReceiver::default(),
             Box::new([]),
         );
+        self.keep_text(f, text);
         let this: Local<'s> = Self::local(self.cx.global_this);
         self.call(f, this, &[])
+    }
+
+    /// The unit of `f`, which was loaded from `text`, keeps the string that lent it (`eval_text.rs`).
+    pub(crate) fn keep_text(&self, f: Local<'s, JsFunction>, text: EvalText) {
+        if let Some(u) = object::function_info(f.bits()).loaded_unit() {
+            text.keep_in(self.rt(), u);
+        }
     }
 
     /// CreateDynamicFunction (§20.2.1.1.1) for the constructor `args.callee()` and
@@ -211,9 +249,18 @@ impl<'s> Cx<'s> {
         };
         let n = args.len();
         let mut strings = Vec::with_capacity(n);
+        // The length of the source text of step 14 (`compile_function_cached` has its pieces): above the
+        // longest string it is a RangeError, after the last ToString. A text that is too long gets no copy.
+        let mut units = "( anonymous(\n) {\n\n})".len() + kind.prefix().len();
         for i in 0..n {
             let p = self.to_string(args.get(i))?;
-            strings.push(self.source_text(p)?);
+            units += self.string_len(p) + usize::from(i + 2 < n);
+            if units <= MAX_STRING_LENGTH {
+                strings.push(self.source_text(p)?);
+            }
+        }
+        if units > MAX_STRING_LENGTH {
+            return Err(self.throw_range_error("Invalid string length"));
         }
         let body = strings.pop().unwrap_or_default();
         let params = strings.join(",");
@@ -264,7 +311,7 @@ impl<'s> Cx<'s> {
     /// `text` decoded). GC point.
     pub(crate) fn compile_eval_cached<'a>(
         &mut self,
-        text: &'a str,
+        text: &'a SourceText,
         ctx: &'a EvalContext,
         site: Option<&EvalSite>,
     ) -> JsResult<Compiled<'a>> {
@@ -279,17 +326,20 @@ impl<'s> Cx<'s> {
         let strings: (&[String], &str, bool) = (&[], text, site.is_some());
         let pieces = [Piece::Shim(text)];
         // A text with no U+FDD0 has no lone surrogate.
-        let plain = !text.contains(SHIM_ESC);
+        let plain = text.is_ascii() || !text.contains(SHIM_ESC);
         let pieces: &[Piece<'_>] = if plain { &[] } else { &pieces };
         // A1 EVAL-LAZY: the lazy hook, if the isolate has one and the text has no U+FDD0.
         let lazy = crate::host::lazy_eval_hooks(self.rt())
             .filter(|_| plain)
-            .map(|h| (h.compile_eval as usize, move || (h.compile_eval)(text, ctx)));
+            .map(|h| {
+                let compile = move || with_shared_text(text, || (h.compile_eval)(text, ctx));
+                (h.compile_eval as usize, compile)
+            });
         let lazy = lazy
             .as_ref()
             .map(|(a, f)| (*a, f as &dyn Fn() -> LazyCompileResult));
         self.compile_cached(strings, form, text, pieces, lazy, |h| {
-            (h.compile_eval)(text, ctx)
+            with_shared_text(text, || (h.compile_eval)(text, ctx))
         })
     }
 

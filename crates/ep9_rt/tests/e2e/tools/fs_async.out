@@ -1,0 +1,57 @@
+stat tick,job,immediate,timeout
+lstat tick,job,immediate,timeout
+readFile tick,job,immediate,timeout
+readdir tick,job,immediate,timeout
+enoent tick,job,immediate,timeout
+readFile true later AbortError | ABORT_ERR |  | Error: late | The operation was aborted
+readFile false in the call AbortError | ABORT_ERR |  | early | The operation was aborted
+stat true later object
+stat false in the call AbortError | ABORT_ERR |  | early | The operation was aborted
+promise true rejects AbortError | ABORT_ERR |  | Error: late | The operation was aborted
+promise false rejects AbortError | ABORT_ERR |  | early | The operation was aborted
+write true rejects AbortError | ABORT_ERR |  | Error: late | The operation was aborted
+write false rejects AbortError | ABORT_ERR |  | early | The operation was aborted
+readFile rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+stat rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+readdir rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+readFile rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+stat rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+readdir rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+readFile throws TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+readFile rejects TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+stat rejects TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+readdir rejects TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+readFile throws TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+readFile rejects TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'encoding' is invalid encoding. Received 'nope'
+stat rejects object
+readdir rejects TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'encoding' is invalid encoding. Received 'nope'
+readFile throws TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'encoding' is invalid encoding. Received 'nope'
+readFile rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options.signal" property must be an instance of AbortSignal. Received type number (5)
+stat rejects object
+readdir rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options.signal" property must be an instance of AbortSignal. Received type number (5)
+readFile throws TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options.signal" property must be an instance of AbortSignal. Received type number (5)
+readFile rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options" argument must be one of type string or object. Received type number (5)
+stat rejects object
+readdir rejects TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options" argument must be one of type string or object. Received type number (5)
+readFile throws TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options" argument must be one of type string or object. Received type number (5)
+readFile rejects TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'flags' is invalid. Received 'q'
+stat rejects object
+readdir rejects Error | ENOTDIR | scandir | - | ENOTDIR: not a directory, scandir '<dir>/f'
+readFile throws TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'flags' is invalid. Received 'q'
+TypeError | ERR_INVALID_ARG_TYPE |  | - | The "cb" argument must be of type function. Received undefined
+lstat rejects TypeError
+f a/g
+{"recursive":true} a a/b a/b/h a/b/i a/g f w = a a/b a/b/h a/b/i a/g f w = a a/b a/b/h a/b/i a/g f w
+{"recursive":true,"withFileTypes":true} a::true b:a:true f::false g:a:false h:a/b:false i:a/b:false w::false = a::true b:a:true f::false g:a:false h:a/b:false i:a/b:false w::false = a::true b:a:true f::false g:a:false h:a/b:false i:a/b:false w::false
+{"withFileTypes":true} a::true f::false w::false = a::true f::false w::false = a::true f::false w::false
+"utf8" a f w = a f w = a f w
+null a f w = a f w = a f w
+"buffer" 62,67 62,67 62,67
+{"encoding":"hex"} 62,67 62,67 62,67
+{"encoding":"buffer","withFileTypes":true} 62,false,67,true 62,false,67,true 62,false,67,true
+"a\u0000¬ " "A\u0000B\u0000" "xyz" "qr" "qr+"
+TypeError | ERR_INVALID_ARG_TYPE |  | - | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) TypeError | ERR_INVALID_ARG_TYPE |  | - | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options.flush" property must be of type boolean. Received type number (1) TypeError | ERR_INVALID_ARG_TYPE |  | - | The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (5)
+1300002
+undefined undefined m undefined
+true
+false

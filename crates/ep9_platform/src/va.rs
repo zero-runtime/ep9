@@ -96,8 +96,10 @@ pub struct Reservation {
 /// How the range was mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// Inaccessible until committed (every reservation except the one below).
+    /// Inaccessible until committed (every reservation except the last one).
     Plain,
+    /// The same from [`Reservation::reserve_counted`]: a decommit keeps the count.
+    Counted,
     /// macOS arm64 code range: one `MAP_JIT` mapping, RWX from the start (see the module doc).
     MapJit,
 }
@@ -111,6 +113,19 @@ impl Reservation {
             base,
             size,
             kind: Kind::Plain,
+        })
+    }
+
+    /// [`Reservation::reserve`] for one large buffer: Linux counts what is committed of it as it counts the
+    /// memory of `malloc`. So a commit of more than the machine has is an error there, and not a fault at the
+    /// first use. The same as `reserve` on other systems.
+    pub fn reserve_counted(size: usize) -> io::Result<Self> {
+        check_size(size)?;
+        let base = sys::reserve_counted(size)?;
+        Ok(Self {
+            base,
+            size,
+            kind: Kind::Counted,
         })
     }
 
@@ -220,6 +235,17 @@ impl Reservation {
         }
     }
 
+    /// Takes the pages of a committed range from the OS in one call, for a caller that writes all of them
+    /// soon: one call costs less than one page fault for each (Linux 5.14, `MADV_POPULATE_WRITE`; nothing
+    /// on other systems and in an older kernel). Contents and access stay. A page that does not come here
+    /// comes at its first use.
+    pub fn populate(&self, offset: usize, len: usize) {
+        if let Ok(addr) = self.subrange(offset, len) {
+            // SAFETY: `subrange` checked that the range lies inside this reservation.
+            unsafe { sys::populate(addr, len) };
+        }
+    }
+
     /// Drops the pages of `[base + offset, base + offset + len)` and makes them inaccessible.
     /// The range stays reserved. A later commit gives zero-filled pages.
     ///
@@ -230,7 +256,52 @@ impl Reservation {
         self.check_plain()?;
         // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees
         // nothing still uses it.
-        unsafe { sys::decommit(addr, len) }
+        unsafe {
+            match self.kind {
+                Kind::Counted => sys::decommit_counted(addr, len),
+                _ => sys::decommit(addr, len),
+            }
+        }
+    }
+
+    /// Drops the pages of a committed range, which stays committed and then reads as zero (Linux; an
+    /// error on other systems). It needs no new mapping: [`Reservation::decommit`] of a part splits a
+    /// mapping, and Linux refuses that when the process has as many as it may have (`vm.max_map_count`,
+    /// 65,530 by default).
+    ///
+    /// # Safety
+    /// As [`Reservation::decommit`].
+    pub unsafe fn discard(&self, offset: usize, len: usize) -> io::Result<()> {
+        let addr = self.subrange(offset, len)?;
+        self.check_plain()?;
+        // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees that
+        // nothing still uses it.
+        unsafe { sys::discard(addr, len) }
+    }
+
+    /// Gives the pages of a committed range to the OS, which takes them when it wants. The range stays
+    /// committed, but its bytes are unknown from now on: a page reads as before or as zero (that is the
+    /// difference to [`Reservation::discard`]). Call [`Reservation::reuse`] before the next use. macOS:
+    /// `MADV_FREE_REUSABLE`, no new mapping, and the pages leave the footprint of the process at once. An
+    /// error on other systems.
+    ///
+    /// # Safety
+    /// As [`Reservation::decommit`].
+    pub unsafe fn discard_lazy(&self, offset: usize, len: usize) -> io::Result<()> {
+        let addr = self.subrange(offset, len)?;
+        self.check_plain()?;
+        // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees that
+        // nothing still uses it.
+        unsafe { sys::discard_lazy(addr, len) }
+    }
+
+    /// The range of a [`Reservation::discard_lazy`] is used again: its pages count for the process from now
+    /// on. macOS: `MADV_FREE_REUSE`; nothing on other systems. It changes no byte and no access.
+    pub fn reuse(&self, offset: usize, len: usize) {
+        if let Ok(addr) = self.subrange(offset, len) {
+            // SAFETY: `subrange` checked that the range lies inside this reservation.
+            unsafe { sys::reuse(addr, len) };
+        }
     }
 
     /// Splits the huge page around the page at `offset`, if there is one ([`Reservation::advise_huge`]).
@@ -898,6 +969,70 @@ fn default_seed() -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+/// The size of a huge page: x86-64, and aarch64 with pages of 4 KiB.
+pub const HUGE_PAGE: usize = 2 << 20;
+
+/// Tells the OS that the buffer of `v`, which the caller is about to fill from its start, is worth huge pages
+/// ([`Reservation::advise_huge`]). Room that nobody writes takes no memory, but the end of the written part can
+/// take up to one huge page more than it needs.
+///
+/// The advice is for each page of the buffer, also for the ends that hold no whole huge page. For a part of a
+/// mapping Linux would split it, and `mremap` moves only a whole one: `realloc` would copy the buffer.
+pub fn advise_huge_room<T>(v: &mut Vec<T>) {
+    let page = page_size();
+    let start = v.as_ptr().addr() / page * page;
+    let end = (v.as_ptr().addr() + v.capacity() * size_of::<T>()).next_multiple_of(page);
+    if end - start >= HUGE_PAGE {
+        // SAFETY: each page of the range has a byte of the allocation of `v`, so it is mapped. The advice
+        // changes no content and no access, so the other bytes of the first and the last page may be anyone's.
+        unsafe { sys::advise_huge(start, end - start) };
+    }
+}
+
+impl Reservation {
+    /// Tells the OS to use no huge page in the range, for memory that most programs use a few pages of. A
+    /// Linux system can give huge pages to every program with no advice (`transparent_hugepage/enabled` is
+    /// `always`): then the first touch takes 2 MiB. (`MADV_NOHUGEPAGE`; nothing on other systems.) A huge page
+    /// that holds a part of the range is not used either. Advice only, as [`Reservation::advise_huge`].
+    pub fn advise_small(&self, offset: usize, len: usize) {
+        if let Ok(addr) = self.subrange(offset, len) {
+            // SAFETY: `subrange` checked that the range lies inside this reservation.
+            unsafe { sys::advise_small(addr, len) };
+        }
+    }
+}
+
+/// True if the OS gives huge pages of [`HUGE_PAGE`] bytes for an advice. Linux: the setting is not "never", and a
+/// page has 4 KiB (with pages of 64 KiB the setting is there too, but a huge page has 512 MiB). It asks once.
+pub fn has_huge_pages() -> bool {
+    #[cfg(all(target_os = "linux", not(miri)))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            page_size() == 4 << 10
+                && std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
+                    .is_ok_and(|modes| !modes.contains("[never]"))
+        })
+    }
+    #[cfg(not(all(target_os = "linux", not(miri))))]
+    false
+}
+
+/// The memory that this process holds now for itself: its resident set without the pages of files (its own
+/// binary) and without shared memory. Linux: a read of `/proc/self/statm`, about 6 us. `None` on other systems,
+/// and where that file cannot be read.
+pub fn own_resident_bytes() -> Option<usize> {
+    #[cfg(all(target_os = "linux", not(miri)))]
+    {
+        let text = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let mut pages = text.split(' ').skip(1).map(str::parse::<usize>);
+        let (held, shared) = (pages.next()?.ok()?, pages.next()?.ok()?);
+        held.saturating_sub(shared).checked_mul(page_size())
+    }
+    #[cfg(not(all(target_os = "linux", not(miri))))]
+    None
 }
 
 #[cfg(test)]

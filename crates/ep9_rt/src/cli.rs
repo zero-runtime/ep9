@@ -39,6 +39,8 @@ pub struct Front {
     /// What opens the folder of `--unit-dir`. `None`: the binary has no unit loader, so the flag is
     /// unknown.
     pub units: Option<OpenUnits>,
+    /// `RuntimeOptions::addons` when the command line has no `--no-addons`. False: the flag is unknown.
+    pub addons: bool,
     /// Extra lines appended to the usage text of [`usage_text`] (binary-specific flags).
     pub extra_usage: &'static str,
     /// Hook called on the isolate thread right after `Runtime::run_main` and stdout flush, before
@@ -52,6 +54,7 @@ pub fn usage_text(front: &Front) -> String {
     let program = front.program;
     let extra = front.extra_usage;
     let (lazy_kib, lazy_default) = (LazyEval::MIN_TEXT / 1024, LazyEval::DEFAULT.name());
+    let (file_kib, files_default) = (ep9_frontend::MIN_FILE / 1024, LazyEval::FILES.name());
     let default = match front.default_port {
         Some(port) => format!(
             "; default {port}; the
@@ -68,6 +71,15 @@ pub fn usage_text(front: &Front) -> String {
 "
         }
         None => "",
+    };
+    let addons = match front.addons {
+        true => {
+            "  --no-addons          load no native addon (a .node file)
+  --force-node-api-uncaught-exceptions-policy
+                       an exception in a callback of an old addon is an uncaught exception, not a warning
+"
+        }
+        false => "",
     };
     format!(
         "\
@@ -86,14 +98,25 @@ options:
   --stack-size <MiB>   native stack of the isolate thread (default 64; RegExp needs 2 or more)
 {unit_dir}  --load-stats         print the counts of the compiles and the units to stderr, after the first
                        turn and at the end
+  --inspect[=<port>]   listen for a debugger (Chrome DevTools Protocol) on this port of 127.0.0.1
+                       (default 9229; 0: a free one). A client can read files and run code as
+                       this program, so no other address is possible
+  --inspect-brk[=<port>]  the same, and wait for a client before the first statement
+  --inspect-port=<port>   the port for the 2 flags above
   --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
                        (eval code of {lazy_kib} KiB or more) or force (all eval code and
                        Function() bodies); default: {lazy_default}
+  --lazy-files <mode>  the same for the files of the program (no TypeScript): off, on (a file of
+                       {file_kib} KiB or more) or force (all); off with --lazy-eval off;
+                       default: {files_default}
+{addons}  --expose-gc          nothing: the function gc() is always there
   -h, --help           print this text
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
 nearest package.json (module: an ES module, commonjs: CommonJS, none: node's syntax detection),
-.json a JSON module. -e code with ES module syntax runs as a module.
+.json a JSON module. -e code with ES module syntax runs as a module. TypeScript runs with no
+build step and no type check: .mts, .cts and .ts as .mjs, .cjs and .js (no .tsx, no decorators);
+class fields follow useDefineForClassFields and target of the file's tsconfig.json.
 
 exit status (node's codes): 0 = ok (or process.exitCode), n = process.exit(n), 1 = uncaught
 error, unhandled rejection (or the process.exitCode that an exit listener sets) or compile
@@ -101,17 +124,24 @@ error, 7 = an uncaughtException listener threw, 13 = a top-level await that neve
 2 = usage or I/O error, 70 = an ep9 bug.
 globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
 clearImmediate, queueMicrotask, process, console, Ep9.serve({{ fetch, port, hostname }}),
-print(...args), gc(); require in CommonJS modules. Built-in modules: node:process, node:events, node:path, node:os, node:fs (sync),
-node:module, node:timers, node:console.
+print(...args), gc(); require in CommonJS modules. Built-in modules: node:assert, node:buffer, node:console,
+node:crypto (createHash), node:events, node:fs, node:fs/promises, node:module, node:os, node:path,
+node:perf_hooks, node:process, node:readline (the cursor functions), node:stream, node:timers,
+node:tty, node:url, node:util, node:v8 (startupSnapshot), node:vm.
 {extra}"
     )
 }
 
 fn lazy_eval(v: &str) -> Result<LazyEval, String> {
+    lazy_switch("--lazy-eval", v)
+}
+
+/// The value of the switch `flag`.
+fn lazy_switch(flag: &str, v: &str) -> Result<LazyEval, String> {
     LazyEval::ALL
         .into_iter()
         .find(|l| l.name() == v)
-        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+        .ok_or_else(|| format!("bad {flag} value {v:?} (one of: off, on, force)"))
 }
 
 /// The value of `--port`: decimal digits, 0 to 65535.
@@ -133,6 +163,21 @@ fn unit_folder(front: &Front, v: &str) -> Result<Option<UnitFolder>, String> {
     }))
 }
 
+/// Matches a `--` flag where Node normalizes `_` to `-` in the flag name (before any `=`).
+fn is_node_flag(arg: &str, canonical: &str) -> bool {
+    if arg.len() != canonical.len() || !arg.starts_with("--") {
+        return false;
+    }
+    let (a_name, a_val) = arg.split_once('=').unwrap_or((arg, ""));
+    let (c_name, c_val) = canonical.split_once('=').unwrap_or((canonical, ""));
+    a_val == c_val
+        && a_name.len() == c_name.len()
+        && a_name
+            .bytes()
+            .zip(c_name.bytes())
+            .all(|(a, c)| a == c || (a == b'_' && c == b'-'))
+}
+
 /// The command line as runtime options; `None` for `--help`. `extra_flag` receives any
 /// unrecognized flag before the entry (`<file>` or `-e <code>`) together with the remaining
 /// arguments iterator: `None` treats the flag as unknown, `Some(Ok(()))` accepts it, and
@@ -144,11 +189,13 @@ pub fn parse_with(
 ) -> Result<Option<RuntimeOptions>, String> {
     let mut opts = RuntimeOptions {
         exec: front.exec,
+        addons: front.addons,
         ..RuntimeOptions::default()
     };
     let mut module = false;
     let mut script = false;
     let mut entry: Option<Entry> = None;
+    let mut inspect = crate::inspect::Flags::default();
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
         if entry.is_some() {
@@ -168,6 +215,10 @@ pub fn parse_with(
             "--module" => module = true,
             "--script" => script = true,
             "--gc-stress" => opts.heap.gc_stress = 1,
+            "--lazy-files" => {
+                let v = it.next().ok_or("--lazy-files needs a value")?;
+                opts.lazy_files = lazy_switch("--lazy-files", v)?;
+            }
             "--lazy-eval" => {
                 opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
             }
@@ -179,10 +230,27 @@ pub fn parse_with(
                     .filter(|n| (1..=4096).contains(n))
                     .ok_or_else(|| format!("bad --stack-size value {v:?} (1..=4096)"))?;
             }
+            a if a.starts_with("--lazy-files=") => {
+                opts.lazy_files = lazy_switch("--lazy-files", &a["--lazy-files=".len()..])?;
+            }
             a if a.starts_with("--lazy-eval=") => {
                 opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
             "--load-stats" => opts.load_stats = true,
+            "--debug-stress" => opts.debug_stress = true,
+            a if front.addons && is_node_flag(a, "--no-addons") => opts.addons = false,
+            a if front.addons
+                && (is_node_flag(a, "--force-node-api-uncaught-exceptions-policy")
+                    || is_node_flag(a, "--force-node-api-uncaught-exceptions-policy=true")) =>
+            {
+                opts.addon_errors = true;
+            }
+            a if front.addons
+                && is_node_flag(a, "--no-force-node-api-uncaught-exceptions-policy") =>
+            {
+                opts.addon_errors = false;
+            }
+            "--expose-gc" | "--expose_gc" => {}
             "--unit-dir" if front.units.is_some() => {
                 let v = it.next().ok_or("--unit-dir needs a value")?;
                 opts.units = unit_folder(front, v)?;
@@ -200,6 +268,10 @@ pub fn parse_with(
                     .filter(|n| *n > 0)
                     .ok_or_else(|| format!("bad --gc-stress value {v:?}"))?;
             }
+            a if a.starts_with("--inspect") => match inspect.take(a) {
+                Some(taken) => taken?,
+                None => return Err(format!("unknown flag {a:?}")),
+            },
             a if a.starts_with('-') && a != "-" => match extra_flag(a, &mut it) {
                 Some(res) => res?,
                 None => return Err(format!("unknown flag {a:?}")),
@@ -221,6 +293,7 @@ pub fn parse_with(
         (Entry::File(p), _, true) => Entry::Script(p),
         (e, _, _) => e,
     };
+    opts.inspect = inspect.options();
     // The runtime uses the port for a file entry only.
     opts.port = opts.port.or(front.default_port);
     if opts.heap.gc_stress > 0 {
@@ -271,6 +344,8 @@ fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> Exi
     let after_run = front.after_run;
     trace.mark("args");
     std::panic::set_hook(Box::new(move |info| internal_error(program, info)));
+    // There is no host here whose handlers of signals must come back.
+    ep9_platform::signal::own_process();
     let worker = spawn(opts, move |start| {
         trace.mark("thread start");
         // Test hook (tests/cli.rs): a panic on the isolate thread.
@@ -278,7 +353,18 @@ fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> Exi
             panic!("injected panic (EP9_RT_FAULT=panic)");
         }
         let status = match start.runtime() {
-            Ok(mut rt) => rt.run_main(),
+            Ok(mut rt) => {
+                let status = rt.run_main();
+                // The process ends now, so its memory goes back as a whole: no walk over the heap, the
+                // units and the tables. A debug build drops them: the checks of the drop run. The
+                // sockets close in both: Windows resets a connection that the end of a process
+                // closes, and its client loses the bytes that it did not read yet.
+                if !cfg!(debug_assertions) {
+                    rt.close_sockets();
+                    core::mem::forget(rt);
+                }
+                status
+            }
             Err(e) => {
                 eprintln!("{program}: {e}");
                 e.exit_status()
@@ -335,6 +421,7 @@ mod tests {
             exec: ExecOptions::default(),
             default_port,
             units: None,
+            addons: false,
             extra_usage: "",
             after_run: None,
         }

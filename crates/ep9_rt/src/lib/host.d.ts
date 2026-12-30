@@ -1,0 +1,141 @@
+// Typed host bindings for the embedded TypeScript files of `crates/ep9_rt/src/**/lib/`.
+// Checked by `cargo xtask lib-types` (`crates/ep9_rt/src/tsconfig.lib.json`).
+
+declare const EP9_RT_KEY: unique symbol;
+
+/** The keep table `K` installed on `globalThis[Symbol.for("ep9.rt")]` (`src/keep.rs`). */
+interface Ep9Keep {
+  readonly serveMain: (ns: object) => void;
+}
+
+/** `globalThis` with the runtime keep-table slot (`src/keep.rs`). */
+type Ep9Global = typeof globalThis & {
+  readonly [EP9_RT_KEY]: Ep9Keep;
+};
+
+/**
+ * Virtual specifier resolved by `ep9_rt::module::Loader` (`ENTRY_TOKEN`) to the program's
+ * entry module when running `module/lib/entry.mts` or `module/lib/entry_serve.mts`.
+ */
+declare module "[ep9rt entry]" {
+  export {};
+}
+
+/** Readable stream surface inspected by `node/lib/stream_iter.ts`. */
+interface Ep9AsyncIterReadableState {
+  readonly autoDestroy: boolean;
+}
+
+/** Stream passed into `createAsyncIterator` (`node/lib/stream_iter.ts`). */
+interface Ep9AsyncIterStream {
+  readonly destroyed?: boolean;
+  readonly allowHalfOpen?: boolean;
+  readonly writable?: boolean;
+  readonly writableEnded?: boolean;
+  readonly _readableState: Ep9AsyncIterReadableState;
+  on(event: string, listener: (this: unknown) => void): unknown;
+  off(event: string, listener: (this: unknown) => void): unknown;
+  read(): unknown;
+}
+
+/** Options accepted by `Readable.prototype.iterator(options)` (`node/lib/stream_iter.ts`). */
+interface Ep9StreamIterOptions {
+  readonly destroyOnReturn?: boolean;
+}
+
+/** Host helpers supplied by `node/stream/readable.rs` to `node/lib/stream_iter.ts`. */
+interface Ep9StreamIterHost {
+  readonly nop: () => void;
+  readonly eos: (
+    stream: Ep9AsyncIterStream,
+    options: { readonly writable: boolean },
+    callback: (err?: unknown) => void,
+  ) => () => void;
+  readonly aggregateTwoErrors: (inner: unknown, outer: unknown) => unknown;
+  readonly destroyer: (stream: Ep9AsyncIterStream, err: null) => void;
+}
+
+type Ep9CreateAsyncIterator = (
+  stream: Ep9AsyncIterStream,
+  options?: Ep9StreamIterOptions,
+) => AsyncGenerator<unknown, void, undefined>;
+
+/** UTF-8 string decoder used by `node/lib/fs_lines.ts`. */
+interface Ep9LinesDecoder {
+  write(chunk: Uint8Array | string): string;
+  end(): string;
+}
+
+/** Async-iterable chunk source passed to `readLinesIterator` (`node/lib/fs_lines.ts`). */
+interface Ep9AsyncIterableChunkSource {
+  [Symbol.asyncIterator](): AsyncIterator<Uint8Array | string>;
+}
+
+/** Host helpers supplied by `node/fs/handle.rs` to `node/lib/fs_lines.ts`. */
+interface Ep9FsLinesHost {
+  readonly createDecoder: () => Ep9LinesDecoder;
+  readonly splitLines: (text: string) => string[];
+}
+
+type Ep9CreateLinesIterator = (
+  input: Ep9AsyncIterableChunkSource,
+) => AsyncGenerator<string, void, undefined>;
+
+/** Readable.prototype surface used by `node/lib/stream_from.ts`. */
+interface Ep9ReadableProtoAsyncIter {
+  [Symbol.asyncIterator](this: unknown): AsyncIterable<unknown>;
+}
+
+/** Host helpers supplied by `node/stream/pipeline.rs` to `node/lib/stream_from.ts`. */
+interface Ep9StreamFromHost {
+  readonly Readable: {
+    readonly prototype: Ep9ReadableProtoAsyncIter;
+  };
+}
+
+type Ep9FromReadable = (val: unknown) => AsyncGenerator<unknown, void, undefined>;
+
+/** Minimal `%Promise%` constructor surface without `any`, for `node/lib/timers_interval.ts`. */
+interface Ep9PromiseCtor {
+  new <T>(
+    executor: (
+      resolve: (value: T | PromiseLike<T>) => void,
+      reject: (reason?: unknown) => void,
+    ) => void,
+  ): Promise<T>;
+  reject(reason?: unknown): Promise<never>;
+}
+
+/** AbortSignal surface observed by `node/lib/timers_interval.ts`. */
+interface Ep9AbortSignalLike {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  removeEventListener(type: string, listener: (() => void) | undefined): void;
+}
+
+/** Options object passed to `timers/promises.setInterval` (`node/lib/timers_interval.ts`). */
+interface Ep9TimerOptions {
+  readonly signal?: Ep9AbortSignalLike;
+  readonly ref?: boolean;
+}
+
+/** Host helpers supplied by `node/timers_promises.rs` to `node/lib/timers_interval.ts`. */
+interface Ep9TimersIntervalHost {
+  readonly startInterval: (callback: () => void, after?: number) => object;
+  readonly clearInterval: (timer: object | undefined) => void;
+  readonly unref: (timer: object) => void;
+  readonly SafePromise: Ep9PromiseCtor;
+  readonly kEmptyObject: Ep9TimerOptions;
+  readonly validateNumber: (value: unknown, name: string) => void;
+  readonly validateObject: (value: unknown, name: string) => void;
+  readonly validateAbortSignal: (value: unknown, name: string) => void;
+  readonly validateBoolean: (value: unknown, name: string) => void;
+  readonly abortError: (cause: unknown) => Error;
+  readonly addAbort: (signal: Ep9AbortSignalLike, listener: () => void) => void;
+}
+
+type Ep9TimersPromisesSetInterval = (
+  after?: number,
+  value?: unknown,
+  options?: Ep9TimerOptions,
+) => AsyncGenerator<unknown, void, undefined>;

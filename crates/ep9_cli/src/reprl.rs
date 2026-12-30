@@ -44,7 +44,7 @@
 //! usage error, never a silent downgrade, M-R6), `EP9_REPRL_GENERATIONAL` (1 = S1, the
 //! generational heap, the default; 0 = S0. REPRL fuzzes S1, the coming default of M5-P2, from
 //! M5-P1 on: decision M5-P1-ORCH-1), `EP9_REPRL_LAZY_EVAL` (`off`, `on` or `force`, as
-//! `--lazy-eval`; default the engine's, `ep9_frontend::LazyEval::DEFAULT`). The isolate
+//! `--lazy-eval`; default the engine's, `ep9_frontend::LazyEval::DEFAULT`), and the 3 of `More` (the tier, the dispatch, lazy files). The isolate
 //! config is the CLI's: no fuzz-only `IsolateConfig` field (doc 13, MC-w14). Per-isolate fuzz hooks go in the `ExecOptions` seat
 //! of `ep9_vm` (w16 O7, V10-D27), never in a static here: each script gets fresh options.
 //!
@@ -88,11 +88,11 @@ mod unix {
     use std::os::fd::{FromRawFd as _, RawFd};
     use std::sync::OnceLock;
 
-    use ep9_bytecode::{EvalContext, FunctionCtorKind};
-    use ep9_frontend::{CodegenError, CompileOptions, LazyEval, SourceOpts, Strictness};
+    use ep9_bytecode::{EvalContext, FunctionCtorKind, VerifiedUnit};
+    use ep9_frontend::{CodegenError, CompileOptions, FileKind, LazyEval, SourceOpts, Strictness};
     use ep9_heap::HeapConfig;
     use ep9_vm::{
-        Args, CompileFailure, CompileResult, CompilerHooks, Cx, ExecOptions, Isolate,
+        Args, CompileFailure, CompileResult, CompilerHooks, Cx, Dispatch, ExecOptions, Isolate,
         IsolateConfig, JsResult, LazyCompileResult, LazyEvalHooks, Local, Preset,
     };
 
@@ -125,8 +125,8 @@ mod unix {
         pub(super) generational: bool,
         /// The execution options of each script's isolate (`EP9_REPRL_PRESET`).
         pub(super) exec: ExecOptions,
-        /// The lazy compiler hooks of each isolate (`EP9_REPRL_LAZY_EVAL`).
-        pub(super) lazy_eval: LazyEval,
+        /// The lazy compiler hooks (`EP9_REPRL_LAZY_EVAL`), the tier, the dispatch, lazy files.
+        pub(super) more: More,
     }
 
     impl Settings {
@@ -190,7 +190,7 @@ mod unix {
                 gc_stress: number("EP9_REPRL_GC_STRESS", 0, 0..=u32::MAX)?,
                 generational: number("EP9_REPRL_GENERATIONAL", 1, 0..=1)? == 1,
                 exec,
-                lazy_eval,
+                more: More::from_lookup(&get, lazy_eval)?,
             })
         }
     }
@@ -228,7 +228,7 @@ mod unix {
                 thread.name().unwrap_or("?")
             );
         }
-        let trace = std::backtrace::Backtrace::capture();
+        let trace = backtrace_in_time();
         if trace.status() == std::backtrace::BacktraceStatus::Captured {
             let _ = writeln!(err, "{trace}");
         }
@@ -411,7 +411,7 @@ mod unix {
     /// rejection. An internal BytecodeGen error is an ep9 bug: it panics (a crash for Fuzzilli).
     fn execute(settings: &Settings, source: &str) -> u8 {
         let opts = SourceOpts::script(Strictness::Sloppy);
-        let unit = match ep9_frontend::compile(source, opts, CompileOptions::default()) {
+        let unit = match compile_file(settings.more.lazy_files, source, opts) {
             Ok(unit) => unit,
             Err(CodegenError::Internal(m)) => panic!("internal BytecodeGen error: {m}"),
             Err(e) => {
@@ -452,15 +452,15 @@ mod unix {
                 generational: settings.generational,
                 ..HeapConfig::default()
             },
+            dispatch: settings.more.dispatch,
             builtins: Some(&ep9_builtins::TABLE),
             compiler: Some(&COMPILER),
             ..IsolateConfig::default()
         };
-        let mut isolate = match Isolate::new_with(config, settings.exec) {
-            Ok(i) => i,
-            Err(e) => panic!("cannot create the isolate: {e}"),
-        };
-        isolate.set_lazy_eval_hooks(lazy_hooks(settings.lazy_eval));
+
+        let mut isolate = Isolate::new_with(config, settings.exec)
+            .unwrap_or_else(|e| panic!("cannot create the isolate: {e}"));
+        isolate.set_lazy_eval_hooks(lazy_hooks(settings.more.lazy_eval));
         isolate.set_site_text_hook(Some(ep9_frontend::site_text));
         isolate.register_host_function("print", 1, run::print);
         isolate.register_host_function("gc", 1, gc);
@@ -499,7 +499,7 @@ mod unix {
         match op.as_str() {
             "FUZZILLI_CRASH" => {
                 let kind = cx.to_int32(args.get(1))?;
-                crash(kind);
+                crash(named(kind));
             }
             "FUZZILLI_PRINT" if args.len() > 1 => {
                 let mut line = cx.to_rust_string(args.get(1))?;
@@ -567,7 +567,7 @@ mod unix {
     const DATA_OUT: RawFd = 103;
 
     pub(super) fn main() -> u8 {
-        let settings = match Settings::from_env() {
+        let settings = match Settings::from_env().and_then(with_tier) {
             Ok(s) => s,
             Err(msg) => {
                 eprintln!("ep9 --reprl: {msg}");
@@ -605,6 +605,7 @@ mod unix {
             return EXIT_USAGE;
         }
         let _ = FUZZ_OUT.set(data_out);
+        no_core_dump();
         std::panic::set_hook(Box::new(abort_on_panic));
         // One isolate thread with the configured stack runs every script (a fresh isolate
         // each); the stack-limit RangeError then behaves as in `ep9 <file>`.
@@ -613,7 +614,7 @@ mod unix {
             .stack_size(settings.stack_bytes)
             .spawn(move || serve(&settings, ctrl_in, ctrl_out, data_in));
         match worker.map(std::thread::JoinHandle::join) {
-            Ok(Ok(status)) => status,
+            Ok(Ok(status)) => tier_report(&settings, status),
             // The hook aborts first; kept in case a panic skips it.
             Ok(Err(_)) => std::process::abort(),
             Err(e) => {
@@ -681,6 +682,181 @@ mod unix {
     #[cfg(not(test))]
     fn test_eager(_: &[&str], _fault: &str) -> Option<CompileResult> {
         None
+    }
+
+    /// A crash of this child makes no core dump. A dump holds the program, and the dump program of a
+    /// Linux host (`core_pattern`) takes most of a second, in which the child counts as running: over
+    /// the time limit of Fuzzilli, which then counts a timeout and loses the crash.
+    fn no_core_dump() {
+        // SAFETY: PR_SET_DUMPABLE takes one number and changes a flag of this process.
+        #[cfg(target_os = "linux")]
+        let _ = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
+    }
+
+    /// The most time that the backtrace of a panic gets, in milliseconds. Fuzzilli gives a script
+    /// 300 ms or more (its ep9 profile, `third_party/patches/fuzzilli`).
+    const BACKTRACE_MS: u64 = 200;
+
+    /// The backtrace of a panic. After [`BACKTRACE_MS`] a thread aborts the process, with a backtrace
+    /// or without one: Fuzzilli kills a child at its time limit and then counts a timeout, so a crash
+    /// with a slow backtrace would be lost. (The first one of a process reads the debug info of the
+    /// binary: about 50 ms, and a second or more when that comes from the disk.)
+    fn backtrace_in_time() -> std::backtrace::Backtrace {
+        // With no thread there is only no limit.
+        let _ = std::thread::Builder::new().spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(BACKTRACE_MS));
+            std::process::abort()
+        });
+        std::backtrace::Backtrace::capture()
+    }
+
+    /// `kind` of an injected fault, after its name on stderr when it dies with no panic text (1 and 2).
+    /// So a crash file says whether its crash was asked for: `infra/fuzz/shard.sh self-test` plants
+    /// kind 0, a mutation of that call makes the others, and every other crash is a find.
+    fn named(kind: i32) -> i32 {
+        if let 1 | 2 = kind {
+            eprintln!("ep9: injected fault {kind}");
+        }
+        kind
+    }
+
+    use ep9_tier::TierFlags;
+
+    /// The settings that say which engine a script runs in (`infra/fuzz/shard.sh` gives each shard
+    /// a set of them):
+    ///
+    /// | Setting | Values | Unset |
+    /// |---|---|---|
+    /// | `EP9_REPRL_TIER` | `interpreter`: T0 as `ep9 <file>` runs it. `baseline`: hot functions get T1 code (`--tier=baseline`). `force`: each function at its first call (`--force-tier=baseline`). With T1 on the RegExp code generator (RX2) is on too: hot programs, with `force` each one | T0 with all type feedback, which nothing reads (the options of the preset) |
+    /// | `EP9_REPRL_DISPATCH` | `match`, `sibling` (`--dispatch`). T1 makes the code form of the dispatch: form T with `sibling`, form N with `match` | the default of the build: `match` with debug assertions, else `sibling` |
+    /// | `EP9_REPRL_LAZY_FILES` | `off`, `on`, `force` (`--lazy-files`): the script itself is a lazy unit, checked against the eager one | `off` |
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct More {
+        /// `EP9_REPRL_LAZY_EVAL`: the lazy compiler hooks of each isolate.
+        pub(super) lazy_eval: LazyEval,
+        /// `None`: `EP9_REPRL_TIER` is unset.
+        pub(super) tier: Option<TierFlags>,
+        pub(super) dispatch: Dispatch,
+        pub(super) lazy_files: LazyEval,
+    }
+
+    impl More {
+        fn from_lookup(
+            get: &impl Fn(&str) -> Result<String, std::env::VarError>,
+            lazy_eval: LazyEval,
+        ) -> Result<More, String> {
+            let text = |name: &str| match get(name) {
+                Err(std::env::VarError::NotPresent) => Ok(None),
+                Ok(v) => Ok(Some(v)),
+                Err(e) => Err(format!("bad {name} value: {e}")),
+            };
+            let tier = match text("EP9_REPRL_TIER")?.as_deref() {
+                None => None,
+                Some("interpreter") => Some(TierFlags::OFF),
+                Some("baseline") => Some(TierFlags {
+                    t1: true,
+                    force: false,
+                }),
+                Some("force") => Some(TierFlags {
+                    t1: false,
+                    force: true,
+                }),
+                Some(v) => {
+                    return Err(format!(
+                        "bad EP9_REPRL_TIER value {v:?} (interpreter, baseline, force)"
+                    ));
+                }
+            };
+            let dispatch = match text("EP9_REPRL_DISPATCH")? {
+                None => Dispatch::DEFAULT,
+                Some(v) => Dispatch::ALL
+                    .iter()
+                    .copied()
+                    .find(|d| d.name() == v)
+                    .ok_or_else(|| {
+                        let names: Vec<&str> = Dispatch::ALL.iter().map(|d| d.name()).collect();
+                        format!("bad EP9_REPRL_DISPATCH value {v:?} ({})", names.join(", "))
+                    })?,
+            };
+            let lazy_files = match text("EP9_REPRL_LAZY_FILES")? {
+                None => LazyEval::Off,
+                Some(v) => LazyEval::from_name(&v).ok_or_else(|| {
+                    format!("bad EP9_REPRL_LAZY_FILES value {v:?} (off, on, force)")
+                })?,
+            };
+            // A stub needs the lazy hooks (`ep9_frontend::set_lazy_files`, L3).
+            if lazy_files != LazyEval::Off && lazy_eval == LazyEval::Off {
+                return Err("EP9_REPRL_LAZY_FILES needs EP9_REPRL_LAZY_EVAL=on or force".into());
+            }
+            Ok(More {
+                lazy_eval,
+                tier,
+                dispatch,
+                lazy_files,
+            })
+        }
+    }
+
+    /// The settings with the execution options that `EP9_REPRL_TIER` asks for, as `main.rs` makes
+    /// them for `ep9 <file>`. It sets the process permit (doc 13 L-P), so the child calls it once,
+    /// before its first isolate. An error for a T1 value in a build with no T1 or with the preset
+    /// `jitless` (M-R6: never a silent T0 run).
+    fn with_tier(mut settings: Settings) -> Result<Settings, String> {
+        let Some(flags) = settings.more.tier else {
+            return Ok(settings);
+        };
+        let permit = if flags.on() {
+            ep9_tier::Permit::BUILD
+        } else {
+            ep9_tier::Permit::NONE
+        };
+        ep9_tier::set_permit(permit)?;
+        let preset = settings.exec.preset();
+        let exec = ep9_tier::exec_options_for(preset, flags, settings.more.dispatch)?;
+        settings.exec = crate::needed_feedback(exec, flags.on(), false);
+        Ok(settings)
+    }
+
+    /// With T1 on, the T1 counts of the child on stderr when the parent closes the control channel
+    /// (Fuzzilli kills its children, so there it prints nothing). Returns `status`.
+    fn tier_report(settings: &Settings, status: u8) -> u8 {
+        if settings.more.tier.is_some_and(TierFlags::on) {
+            eprintln!("ep9: {}", ep9_tier::report());
+        }
+        status
+    }
+
+    /// The unit of a script. With `files` on it is the lazy unit, if the text has one. A lazy unit
+    /// that differs from the eager unit of the same text, or a text with a lazy unit whose eager
+    /// compile finds an early error, is an ep9 bug: it panics (the table of [`crash_on_difference`]).
+    fn compile_file(
+        files: LazyEval,
+        source: &str,
+        opts: SourceOpts,
+    ) -> Result<VerifiedUnit, CodegenError> {
+        let eager = || ep9_frontend::compile(source, opts, CompileOptions::default());
+        let lazy = files
+            .eval_mode()
+            .and_then(|mode| ep9_frontend::compile_file_lazy(source, FileKind::Script, mode));
+        let Some(unit) = lazy else {
+            return eager();
+        };
+        let other = test_eager(&[source], TEST_LAZY_FAULT);
+        match other.unwrap_or_else(|| eager().map_err(run::hook_failure)) {
+            Ok(e) => {
+                if let Err(m) = ep9_frontend::lazy_unit_matches(&unit, &e) {
+                    panic!("the lazy unit of the script differs from the eager unit: {m}");
+                }
+            }
+            Err(CompileFailure::Internal(m)) => {
+                panic!("internal BytecodeGen error: {m} (the eager unit of a lazy script)")
+            }
+            Err(CompileFailure::Syntax(m)) => {
+                panic!("the lazy script gave no early error, the eager entry gave: {m}")
+            }
+            Err(CompileFailure::Range(_) | CompileFailure::Unsupported(_)) => {}
+        }
+        Ok(unit)
     }
 }
 
@@ -1103,6 +1279,15 @@ mod tests {
         p.finish();
     }
 
+    /// A script of the fuzzer reaches nothing that loads native code (`tests/no_addons.rs`).
+    #[test]
+    fn a_script_reaches_no_loader() {
+        let mut p = FakeParent::spawn(&[]);
+        let outcome = p.exec(include_str!("../tests/host_walk/walk.js"));
+        assert_eq!((outcome, p.stderr()), (OK, String::new()));
+        p.finish();
+    }
+
     /// The three crash kinds end the child by a signal, with no status word. Kind 0 (a
     /// panic) prints the panic text the triage script keys on.
     #[test]
@@ -1133,6 +1318,10 @@ mod tests {
                     ),
                     "{err}"
                 );
+            } else {
+                // `infra/fuzz/shard.sh self-test` reads this line in a crash file.
+                let line = format!("ep9: injected fault {kind}\n");
+                assert!(p.stderr().contains(&line), "{}", p.stderr());
             }
         }
     }
@@ -1190,9 +1379,9 @@ mod tests {
                 _ => Err(std::env::VarError::NotPresent),
             })
         };
-        assert_eq!(with(None).unwrap().lazy_eval, LazyEval::DEFAULT);
+        assert_eq!(with(None).unwrap().more.lazy_eval, LazyEval::DEFAULT);
         for l in LazyEval::ALL {
-            assert_eq!(with(Some(l.name())).unwrap().lazy_eval, l);
+            assert_eq!(with(Some(l.name())).unwrap().more.lazy_eval, l);
             // Both tables drop the kept parse state at a collection (lazy.rs tests the hook).
             let release = super::unix::lazy_hooks(l).map(|h| h.release.is_some());
             assert_eq!(release, l.eval_mode().map(|_| true), "{l:?}");
@@ -1452,5 +1641,229 @@ mod tests {
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&out.stderr).contains("bad EP9_REPRL_PRESET value"));
+    }
+
+    /// `EP9_REPRL_TIER`, `EP9_REPRL_DISPATCH` and `EP9_REPRL_LAZY_FILES`: their values, their
+    /// defaults, and an error for every other value and for lazy files with no lazy hooks.
+    #[test]
+    fn the_engine_settings() {
+        use super::unix::Settings;
+        use ep9_frontend::LazyEval;
+        use ep9_tier::TierFlags;
+        use ep9_vm::Dispatch;
+
+        let with = |set: &[(&str, &str)]| {
+            Settings::from_lookup(|name| {
+                let v = set.iter().find(|(n, _)| *n == name);
+                v.map(|(_, v)| (*v).to_string())
+                    .ok_or(std::env::VarError::NotPresent)
+            })
+        };
+        let more = with(&[]).unwrap().more;
+        assert_eq!(more.tier, None);
+        assert_eq!(more.dispatch, Dispatch::DEFAULT);
+        assert_eq!(more.lazy_files, LazyEval::Off);
+        for (v, t1, force) in [
+            ("interpreter", false, false),
+            ("baseline", true, false),
+            ("force", false, true),
+        ] {
+            let more = with(&[("EP9_REPRL_TIER", v)]).unwrap().more;
+            assert_eq!(more.tier, Some(TierFlags { t1, force }), "{v}");
+        }
+        for d in Dispatch::ALL {
+            let more = with(&[("EP9_REPRL_DISPATCH", d.name())]).unwrap().more;
+            assert_eq!(more.dispatch, *d);
+        }
+        for l in LazyEval::ALL {
+            let more = with(&[("EP9_REPRL_LAZY_FILES", l.name())]).unwrap().more;
+            assert_eq!(more.lazy_files, l);
+        }
+        for name in [
+            "EP9_REPRL_TIER",
+            "EP9_REPRL_DISPATCH",
+            "EP9_REPRL_LAZY_FILES",
+        ] {
+            for bad in ["", "1", "Force", "match "] {
+                let e = with(&[(name, bad)]).unwrap_err();
+                assert!(e.starts_with(&format!("bad {name} value")), "{bad:?}: {e}");
+            }
+        }
+        let e = with(&[
+            ("EP9_REPRL_LAZY_FILES", "force"),
+            ("EP9_REPRL_LAZY_EVAL", "off"),
+        ]);
+        assert!(e.unwrap_err().contains("needs EP9_REPRL_LAZY_EVAL"));
+    }
+
+    /// `EP9_REPRL_TIER` reaches the isolates of the child, with each dispatch: T1 compiles
+    /// functions with `baseline` (hot ones) and `force` (all), and the report on stderr says so;
+    /// `interpreter` prints no report. The results are the same, over 2 isolates, with GC stress in
+    /// one run. With no T1 in the build, or with the preset `jitless`, a T1 value is a usage error.
+    #[test]
+    fn the_tier_reaches_the_isolates() {
+        // Few calls of `f` with a long loop: that gets code at the second sample in each form
+        // (crates/ep9_tier/src/choose.rs).
+        let hot = "function f(s, n) { for (let i = 0; i < n; i++) s = (s ^ i) & 1023; return s }\
+                   var s = 0; for (var i = 0; i < 4; i++) s = f(s + i, 30000);\
+                   var r = 0; for (var i = 0; i < 300; i++) r += 'aab12xx'.replace(/b(\\d+)x/, '$1').length;\
+                   if (s !== 6 || r !== 1500) throw new Error(s + ' ' + r)";
+        let has_t1 = cfg!(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ));
+        for d in ep9_vm::Dispatch::ALL {
+            // The sibling loop needs tail calls, and a build of the tests with debug assertions has
+            // none (the coverage build has both: it is optimized).
+            if cfg!(debug_assertions) && *d == ep9_vm::Dispatch::Sibling {
+                continue;
+            }
+            for (tier, stress) in [
+                ("interpreter", "0"),
+                ("baseline", "0"),
+                ("force", "0"),
+                ("force", "997"),
+            ] {
+                if tier != "interpreter" && !has_t1 {
+                    continue;
+                }
+                let what = format!("{tier}, {}, stress {stress}", d.name());
+                let mut p = FakeParent::spawn(&[
+                    ("EP9_REPRL_TIER", tier),
+                    ("EP9_REPRL_DISPATCH", d.name()),
+                    ("EP9_REPRL_GC_STRESS", stress),
+                ]);
+                for _ in 0..2 {
+                    assert_eq!(p.exec(hot), OK, "{what}: {}", p.stderr());
+                }
+                let stderr = p.stderr.try_clone().unwrap();
+                p.finish();
+                let err = FakeParent::written(&stderr);
+                let compiled = err
+                    .split_once("ep9: t1 compiled=")
+                    .map(|(_, t)| t.split(' ').next().unwrap().parse::<u32>().unwrap());
+                if tier == "interpreter" {
+                    assert_eq!(compiled, None, "{what}: {err}");
+                } else {
+                    // `f` (and with `force` the script code) in each of the 2 isolates.
+                    assert!(compiled >= Some(2), "{what}: {err}");
+                }
+            }
+        }
+        let mut bad = vec![vec![("EP9_REPRL_TIER", "fast")]];
+        for tier in ["baseline", "force"] {
+            bad.push(vec![
+                ("EP9_REPRL_TIER", tier),
+                ("EP9_REPRL_PRESET", "jitless"),
+            ]);
+            if !has_t1 {
+                bad.push(vec![("EP9_REPRL_TIER", tier)]);
+            }
+        }
+        for env in bad {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "reprl::tests::child_entry", "--nocapture", "-q"])
+                .env(CHILD_ENV, "1")
+                .envs(env.iter().copied())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{env:?}");
+        }
+    }
+
+    /// `EP9_REPRL_LAZY_FILES`: the script is a lazy unit (its functions compile at their first
+    /// call), a difference from the eager unit ends the child by SIGABRT, and a script with an
+    /// error fails as before.
+    #[test]
+    fn the_script_is_a_lazy_unit() {
+        let differs = super::unix::TEST_LAZY_FAULT;
+        let text = "function f(a) { return a + 1 } var g = () => f(1); if (g() !== 2) throw 1";
+        for files in ["off", "on", "force"] {
+            let mut p = FakeParent::spawn(&[
+                ("EP9_REPRL_LAZY_FILES", files),
+                ("EP9_REPRL_LAZY_EVAL", "force"),
+            ]);
+            assert_eq!(p.exec(text), OK, "{files}: {}", p.stderr());
+            assert_eq!(p.exec("function f() {} let a; let a"), FAILED, "{files}");
+            assert_eq!(p.exec("function f() { throw 1 } f()"), FAILED, "{files}");
+            // Only a script with a lazy unit is compared.
+            let script = format!("{text} // {differs}");
+            if files == "force" {
+                assert_eq!(p.exec(&script), Outcome::Signaled(libc::SIGABRT));
+                let err = p.stderr();
+                assert!(
+                    err.contains("the lazy unit of the script differs from the eager unit: "),
+                    "{err}"
+                );
+            } else {
+                assert_eq!(p.exec(&script), OK, "{files}: {}", p.stderr());
+                p.finish();
+            }
+        }
+    }
+
+    /// A panic ends the child by SIGABRT soon, also when its backtrace takes long: here the first one
+    /// of the process, with the debug info of the test binary. The panic text comes in any case.
+    #[test]
+    fn a_panic_with_a_backtrace_ends_in_time() {
+        let mut p = FakeParent::spawn(&[("RUST_BACKTRACE", "full")]);
+        assert_eq!(p.exec("1"), OK, "{}", p.stderr());
+        let start = std::time::Instant::now();
+        assert_eq!(
+            p.exec("fuzzilli('FUZZILLI_CRASH', 0)"),
+            Outcome::Signaled(libc::SIGABRT),
+            "{}",
+            p.stderr()
+        );
+        let took = start.elapsed();
+        assert!(p.stderr().contains("injected panic"), "{}", p.stderr());
+        // The limit is 0.2 s; a full test machine gets 10 times that.
+        assert!(took.as_millis() < 2000, "{took:?}");
+    }
+
+    /// What a random program can reach: the globals of ECMA-262 and ECMA-402, and `print`, `gc`
+    /// and `fuzzilli`. No worker, no module of node, no file, no process, no network, no timer; and
+    /// `import()` has no module host, so it opens no file. A new global here is a decision: a random
+    /// program must never touch the machine.
+    #[test]
+    fn a_script_sees_only_the_language() {
+        const GLOBALS: &str = "AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt \
+            BigInt64Array BigUint64Array Boolean DataView Date DisposableStack Error \
+            EvalError FinalizationRegistry Float16Array Float32Array Float64Array Function \
+            Infinity Int16Array Int32Array Int8Array Intl Iterator JSON Map Math NaN \
+            Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set \
+            SharedArrayBuffer String SuppressedError Symbol SyntaxError Temporal TypeError \
+            URIError Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef \
+            WeakSet decodeURI decodeURIComponent encodeURI encodeURIComponent escape eval \
+            fuzzilli gc globalThis isFinite isNaN parseFloat parseInt print undefined \
+            unescape";
+        let mut p = FakeParent::spawn(&[]);
+        let list = "var n = Object.getOwnPropertyNames(globalThis).sort();\
+                    fuzzilli('FUZZILLI_PRINT', n.join(' '))";
+        assert_eq!(p.exec(list), OK, "{}", p.stderr());
+        let got = p.fuzz_out();
+        let want: Vec<&str> = GLOBALS.split_whitespace().chain(["n"]).collect();
+        let mut got: Vec<&str> = got.split_whitespace().collect();
+        got.sort_unstable();
+        let mut want = want;
+        want.sort_unstable();
+        assert_eq!(got, want);
+        // This file exists on every unix; an import of it fails before any file is read.
+        for spec in ["/etc/hosts", "node:fs", "fs", "./reprl"] {
+            let script = format!(
+                "var e; try {{ import({spec:?}).then(() => fuzzilli('FUZZILLI_PRINT', 'loaded'),\
+                 (x) => fuzzilli('FUZZILLI_PRINT', 'rejected')) }}\
+                 catch (x) {{ fuzzilli('FUZZILLI_PRINT', 'thrown') }}"
+            );
+            assert_eq!(p.exec(&script), OK, "{spec}: {}", p.stderr());
+            let got = p.fuzz_out();
+            assert!(
+                ["thrown\n", "rejected\n"].contains(&got.as_str()),
+                "{spec}: {got}"
+            );
+        }
+        p.finish();
     }
 }

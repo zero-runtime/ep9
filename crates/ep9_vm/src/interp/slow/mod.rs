@@ -63,9 +63,12 @@ pub(crate) use call::DIRECT_FRAMES;
 pub(crate) use call::call_forwarder;
 #[cfg(feature = "ic-stats")]
 pub(crate) use call::char_code_seam_count;
-pub(crate) use call::{call, call_property, call_spread, call_undefined, construct};
+pub(crate) use call::{
+    call, call_property, call_spread, call_undefined, construct, construct_rust, construct_usual,
+};
 #[cfg(test)]
 pub(crate) use eval::PROLOGUE_DECODES;
+pub(crate) use eval::debug_eval;
 pub(crate) use generator::{resume_generator, suspend_generator, switch_on_generator_state};
 #[cfg(test)]
 pub(crate) use iter::{RESTS_DIRECT, SPREADS_IN_PLACE};
@@ -144,9 +147,15 @@ pub(crate) fn bad_opcode(cx: &mut Cx, _fp: *mut u64, pc: *const u8) -> u64 {
 pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
     // A jittered reset, so the sampled-call window does not come at a fixed period
     // (`profile::budget_after_poll`, M5-P1 PROFILE5). Less when a GC is near: it runs at a poll
-    // (`interp::stack_clear`).
+    // (`interp::stack_clear`). 1 unit in a look of the sampled tier (`tier::Look`).
     let rt = cx.rt();
-    cx.budget = rt.heap.poll_units(crate::profile::budget_after_poll(rt));
+    cx.budget = match rt.look.poll() {
+        Some(units) => units,
+        None => {
+            let full = crate::profile::budget_after_poll(rt);
+            rt.look.period(rt.heap.poll_units(full))
+        }
+    };
     // SAFETY: `cx.interrupt` points at the runtime's interrupt word (`Runtime::terminate`, an
     // Arc the Runtime holds), and the Runtime outlives the Cx (Isolate drop order).
     let word = unsafe { &*cx.interrupt };
@@ -159,8 +168,16 @@ pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
     {
         rt.run_interrupt_requests();
     }
-    let bit = crate::interp::interrupt::TERMINATE;
-    if rt.terminating.get() || word.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
+    // This can be the poll of a builtin, which serves no debugger: then the next poll of bytecode or
+    // the next call from Rust comes with the last unit, and does (`debug::at_poll`, `debug::to_serve`).
+    // Behind the clear of `REQUEST`: `DebugHandle::request` sets `DEBUG` first, so no request is lost.
+    if word.load(Ordering::Relaxed) & crate::interp::interrupt::DEBUG != 0
+        && !crate::debug::evaluates(rt)
+    {
+        cx.budget = 1;
+    }
+    let bits = crate::interp::interrupt::STOP;
+    if rt.terminating.get() || word.fetch_and(!bits, Ordering::AcqRel) & bits != 0 {
         rt.terminating.set(true);
         return rt.throw_value(UNDEFINED);
     }
@@ -190,7 +207,10 @@ pub(crate) fn interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
 #[inline(never)]
 pub(crate) fn interrupt_at_now(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     enter(cx, fp, pc);
-    let r = interrupt(cx, fp);
+    let mut r = interrupt(cx, fp);
+    if r != 0 {
+        r = crate::debug::at_poll(cx);
+    }
     if r != 0 {
         feedback::ensure(cx.rt(), cx.feedback_threshold, info(fp));
     }

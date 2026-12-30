@@ -92,6 +92,7 @@ use core::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind, VerifiedUnit, same_text};
+use ep9_mem::KBox;
 
 use crate::error::FrameRef;
 use crate::runtime::{Runtime, val};
@@ -316,7 +317,7 @@ trait Sources {
     fn source(&self, unit: u32) -> Option<&str>;
 }
 
-impl Sources for [Box<LoadedUnit>] {
+impl Sources for [KBox<LoadedUnit>] {
     fn source(&self, unit: u32) -> Option<&str> {
         self.get(unit as usize)?.unit.source.as_deref()
     }
@@ -595,7 +596,9 @@ impl EvalCache {
             let old = self.entries.swap_remove(i);
             self.bytes -= old.bytes;
         }
-        let in_unit = sources.source(unit) == Some(key.text);
+        let in_unit = sources
+            .source(unit)
+            .is_some_and(|text| std::ptr::eq(text, key.text) || text == key.text);
         self.tick += 1;
         self.entries.push(Entry {
             key: key.to_kept(in_unit),

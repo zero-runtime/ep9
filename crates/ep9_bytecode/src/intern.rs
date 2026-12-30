@@ -19,9 +19,80 @@
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::OnceLock;
 
+use ep9_mem::HugeParseBlocks;
+
 use crate::latin1::Latin1;
 use crate::same::same_slice;
 use crate::string::UnitString;
+
+/// Pool threshold (`HugeParseBlocks::MIN_BLOCK`, 256 KiB): buffers at or above this live in the
+/// pool and return there when cleared for TLS reuse so idle threads pin no pool blocks.
+const POOL_UNIT: usize = HugeParseBlocks::MIN_BLOCK;
+
+pub(crate) type PVec<T> = Vec<T, HugeParseBlocks>;
+
+pub(crate) fn pvec<T>() -> PVec<T> {
+    Vec::new_in(HugeParseBlocks)
+}
+
+pub(crate) fn pvec_filled<T: Clone>(value: T, len: usize) -> PVec<T> {
+    let mut v = Vec::with_capacity_in(len, HugeParseBlocks);
+    v.resize(len, value);
+    v
+}
+
+/// Threshold above which host-backed scratch buffers are dropped before caching `Scratch` in TLS.
+const HOST_KEPT: usize = 64 << 10;
+
+#[inline]
+pub(crate) fn pvec_reserve<T>(v: &mut PVec<T>, n: usize) {
+    if n <= v.capacity() - v.len() {
+        return;
+    }
+    pvec_reserve_slow(v, n);
+}
+
+#[cold]
+#[inline(never)]
+fn pvec_reserve_slow<T>(v: &mut PVec<T>, n: usize) {
+    if v.is_empty() {
+        let mut fresh = pvec();
+        if fresh.try_reserve_exact(n).is_ok() {
+            *v = fresh;
+        }
+    } else {
+        let _ = v.try_reserve(n);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn drop_pvec<T>(v: &mut PVec<T>) {
+    *v = pvec();
+}
+
+#[cold]
+#[inline(never)]
+fn drop_vec<T>(v: &mut Vec<T>) {
+    *v = Vec::new();
+}
+
+#[inline]
+pub(crate) fn release_pool<T>(v: &mut PVec<T>) {
+    v.clear();
+    if v.capacity().saturating_mul(size_of::<T>()) >= POOL_UNIT {
+        drop_pvec(v);
+    }
+}
+
+/// Drops host-backed scratch buffers at or above 64 KiB while keeping small TLS buffers warm.
+#[inline]
+pub(crate) fn release_host<T>(v: &mut Vec<T>) {
+    v.clear();
+    if v.capacity().saturating_mul(size_of::<T>()) >= HOST_KEPT {
+        drop_vec(v);
+    }
+}
 
 /// The keys of the hash: random, one pair per process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,14 +215,25 @@ impl Hasher for KeyedHasher {
 
 /// The strings of a unit under construction. Each text has one id: 0, 1, ... in the order in
 /// which it is seen. `UnitBuilder::finish` gives the strings their order in the unit.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct StringPool {
     keys: HashKeys,
-    list: Vec<UnitString>,
+    list: PVec<UnitString>,
     /// Per string: its hash.
-    hashes: Vec<u32>,
+    hashes: PVec<u32>,
     /// Open addressing with linear probes, a power of two, at most half full: id + 1, or 0.
-    table: Vec<u32>,
+    table: PVec<u32>,
+}
+
+impl Default for StringPool {
+    fn default() -> Self {
+        Self {
+            keys: HashKeys::default(),
+            list: pvec(),
+            hashes: pvec(),
+            table: pvec(),
+        }
+    }
 }
 
 /// Two pools are equal if they hold the same strings: the keys are not part of the value.
@@ -176,11 +258,37 @@ impl StringPool {
         &self.list[id as usize]
     }
 
-    /// Drops every string and keeps the buffers.
+    /// Drops every string and keeps the small buffers; returns pool-backed buffers to the pool.
     pub(crate) fn clear(&mut self) {
         self.list.clear();
         self.hashes.clear();
         self.table.clear();
+    }
+
+    pub(crate) fn reserve(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        pvec_reserve(&mut self.list, n);
+        pvec_reserve(&mut self.hashes, n);
+        if self.list.is_empty() && self.table.is_empty() {
+            let size = (n.saturating_mul(2)).next_power_of_two().max(64);
+            if self.table.capacity() < size {
+                let mut table = pvec();
+                if table.try_reserve_exact(size).is_ok() {
+                    table.resize(size, 0);
+                    self.table = table;
+                }
+            } else {
+                self.table.resize(size, 0);
+            }
+        }
+    }
+
+    pub(crate) fn release_pool(&mut self) {
+        release_pool(&mut self.list);
+        release_pool(&mut self.hashes);
+        release_pool(&mut self.table);
     }
 
     /// Moves the string `id` out: only [`StringPool::clear`] may follow for its id.
@@ -189,7 +297,7 @@ impl StringPool {
         std::mem::replace(&mut self.list[id as usize], empty)
     }
 
-    pub(crate) fn into_strings(self) -> Vec<UnitString> {
+    pub(crate) fn into_strings(self) -> PVec<UnitString> {
         self.list
     }
 
@@ -246,8 +354,7 @@ impl StringPool {
         self.hashes.push(hash);
         if self.list.len() * 2 > self.table.len() {
             let size = (self.table.len() * 2).max(64);
-            self.table.clear();
-            self.table.resize(size, 0);
+            self.table = pvec_filled(0, size);
             for id in 0..self.hashes.len() as u32 {
                 self.place(id);
             }
@@ -269,14 +376,25 @@ impl StringPool {
 
 /// A map from 64-bit ids to 32-bit ids. [`IdMap::clear`] costs nothing, so one map serves every
 /// function of a unit.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct IdMap {
     keys: HashKeys,
     /// Open addressing with linear probes, a power of two, at most half full. An entry of an
     /// older round is empty.
-    table: Vec<IdEntry>,
+    table: PVec<IdEntry>,
     round: u32,
     len: usize,
+}
+
+impl Default for IdMap {
+    fn default() -> Self {
+        Self {
+            keys: HashKeys::default(),
+            table: pvec(),
+            round: 0,
+            len: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -288,6 +406,34 @@ struct IdEntry {
 }
 
 impl IdMap {
+    /// The bytes of the table, which [`IdMap::clear`] keeps.
+    pub fn buffer_bytes(&self) -> usize {
+        self.table.capacity() * size_of::<IdEntry>()
+    }
+
+    /// Makes the table of an empty map large enough for `n` ids (best-effort; leaves the map
+    /// unchanged if allocation fails so speculative reservations cannot abort).
+    pub fn try_reserve(&mut self, n: usize) {
+        let size = (n.saturating_mul(2)).max(16).next_power_of_two();
+        if self.len == 0 && self.table.len() < size {
+            let mut table = pvec();
+            if table.try_reserve_exact(size).is_ok() {
+                table.resize(size, IdEntry::default());
+                self.table = table;
+                self.round = 1;
+            }
+        }
+    }
+
+    /// Makes the table of an empty map large enough for `n` ids.
+    pub fn reserve(&mut self, n: usize) {
+        let size = (n * 2).max(16).next_power_of_two();
+        if self.len == 0 && self.table.len() < size {
+            self.table = pvec_filled(IdEntry::default(), size);
+            self.round = 1;
+        }
+    }
+
     /// Drops every entry.
     pub fn clear(&mut self) {
         if self.len != 0 {
@@ -296,6 +442,15 @@ impl IdMap {
             if self.round == 0 {
                 self.table.clear();
             }
+        }
+    }
+
+    /// Drops every entry and returns a pool-backed table (`>= 64 KiB`) to the pool.
+    pub fn release_pool(&mut self) {
+        self.clear();
+        if self.buffer_bytes() >= POOL_UNIT {
+            self.table = pvec();
+            self.round = 0;
         }
     }
 
@@ -312,7 +467,7 @@ impl IdMap {
     /// Sets the value of `id`.
     pub fn insert(&mut self, id: u64, value: u32) {
         if self.len * 2 >= self.table.len() {
-            let empty = vec![IdEntry::default(); (self.table.len() * 2).max(16)];
+            let empty = pvec_filled(IdEntry::default(), (self.table.len() * 2).max(16));
             let old = std::mem::replace(&mut self.table, empty);
             let round = std::mem::replace(&mut self.round, 1);
             for e in old {
@@ -452,6 +607,30 @@ mod tests {
                     "{probes} probes, {keys:x?}, pattern {p}"
                 );
             }
+        }
+    }
+
+    /// A map with room finds and misses, also with no room asked for; a map with entries keeps them.
+    #[test]
+    fn id_map_with_room() {
+        for n in [0, 1, 8, 9, 1000] {
+            let mut map = IdMap::default();
+            map.reserve(n);
+            let bytes = map.buffer_bytes();
+            for id in 0..n as u64 {
+                assert_eq!(map.get(id), None);
+                map.insert(id, 7);
+            }
+            assert_eq!((map.get(n as u64), map.buffer_bytes()), (None, bytes));
+            map.insert(5000, 1);
+            map.reserve(100_000);
+            assert_eq!(
+                (map.get(5000), map.buffer_bytes() < 100_000),
+                (Some(1), true)
+            );
+            map.clear();
+            map.reserve(2000);
+            assert_eq!(map.get(5000), None);
         }
     }
 

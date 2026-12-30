@@ -1,0 +1,63 @@
+qs.keys unescapeBuffer[wec:function] unescape[wec:function] escape[wec:function] stringify[wec:function] encode[wec:function] parse[wec:function] decode[wec:function]
+qs.meta unescapeBuffer:unescapeBuffer/2 unescape:qsUnescape/2 escape:qsEscape/1 stringify:stringify/4 encode:stringify/4 parse:parse/4 decode:parse/4 true true
+url.legacy Url[wec:function]:Url/0 parse[wec:function]:urlParse/3 resolve[wec:function]:urlResolve/2 resolveObject[wec:function]:urlResolveObject/2 format[wec:function]:urlFormat/2 fileURLToPathBuffer[wec:function]:fileURLToPathBuffer/1
+Url.proto constructor[wc:function] parse[wec:function] format[wec:function] resolve[wec:function] resolveObject[wec:function] parseHost[wec:function]
+Url.inst protocol[wec:object] slashes[wec:object] auth[wec:object] host[wec:object] port[wec:object] hostname[wec:object] hash[wec:object] search[wec:object] query[wec:object] pathname[wec:object] path[wec:object] href[wec:object]
+patch qs.unescape {"[a]":"[%41]","[b]":"[2%203]"} u:a:undefined,u:%41:undefined,u:b:undefined,u:2%203:undefined
+patch qs.escape <a>=<1>&<b>=<x y> e:a,e:1,e:b,e:x y
+patch qs.unescapeBuffer FB ub:%ZZ:true
+patch qs in url {"custom":"a=1"} http://example.com/?a=1 h?k=v qp:a=1,qs:{"custom":"a=1"},qs:{"x":1}
+patch qs0 in url http://example.com/?z=1 qs0:0
+patch parseHost patched.host:99
+patch proto.parse CUSTOM:http://example.com/a
+patch proto.format <h> <http://a/c>
+patch proto.resolveObject RO!
+patch Buffer.allocUnsafe a b alloc:5
+patch Buffer f2pb \\測試.test\s\a b from:string,from:object,from:string,from:string,concat:3
+no Array.pop {"a":[["1","2"],"3"]}
+proto setter /hello [null,"/hello"]
+primordial A uA http://a/b?c=1 /a b
+order qs.parse sep,eq,opt.maxKeys,opt.maxKeys,opt.maxKeys,opt.decodeURIComponent,opt.decodeURIComponent,dec:a,dec:1,dec:b,dec:2
+order qs.stringify a:1;c:2;c:3 opt.encodeURIComponent,opt.encodeURIComponent,obj.a,enc:a,eq,enc:1,obj.b,enc:b,eq,obj.c,enc:c,eq,sep,enc:2,sep,enc:3
+order url.format legacy http://u@[::1]:80/p?a=1#h auth,protocol,pathname,hash,host,hostname,hostname,hostname,hostname,port,port,query,query,query,search,slashes,slashes
+order url.format whatwg http://münchen.de/a fragment,fragment,unicode,unicode,search,search,auth,auth
+new fns {"a":"1"} true true true true true
+qs edge %F0%90%81%A1 %F0%90%81%A1 a,b,c a,b,c {"a":""} {"":["a=1","b=2"]} {"a":"%4 1","b":"c d"}
+reuse Url {"protocol":"http:","slashes":true,"auth":"u:p","host":"example.com:8080","port":"8080","hostname":"example.com","hash":"#d","search":"?c=1","query":"c=1","pathname":"/only/path","path":"/only/path","href":"/only/path"}
+proto case foo foo xn--i-9bb.example
+bad href not a url
+duck f2pb /a b
+vm 1:x=1
+rev #1 getters |,get:parse,get:stringify
+rev #1 unescape {"[a]":"[%41]"} a,%41
+rev #2 unc EXAMPLE.COM \\example.com\s\p
+rev #2 unc XN--G6W251D.TEST \\測試.test\s\p
+rev #2 unc 0x7f.1 \\127.0.0.1\s\p
+rev #2 unc [::0:1] \\[::1]\s\p
+rev #2 unc a b \\\s\p
+rev #3 format a%23b%3Fc
+rev #3 resolve http://a.b/z
+rev #4 noLeak {"aA":"%4","bB":"","c":"2"} 
+rev #4 valEnc a%41,1,b%42,c,2
+rev #5 prim TypeError
+rev #6 raw OK true
+rev #7 auth a%20@h ERR_INVALID_URI @h a b@h
+rev #8 proto :/a :/a ::/a
+rev #9 bigint 52 52552 a413b42
+rev #10 arr0 \\example.com\s\p
+rev #11 bigint keep /b
+rev #12 order a b len,len,len,str,len,str,len,str,len
+rev R2 hexrun 1 2 3
+rev R3 sym {"a":"1","b":"2"} {"a":"1","b":"2"} {"a":"1","b":"2"}
+rev R3 pop-stringify BOOM_STRINGIFY 1
+rev R3 buf-lone URIError:ERR_INVALID_URI
+rev R3 ro-nonstr TypeError TypeError TypeError TypeError http://a.com/custom/p mailto:usr@dom.test?q=1
+rev R3 hn-empty TypeError:ERR_INVALID_URL
+rev R3 hn-forbid TypeError:ERR_INVALID_URL
+rev R3 protoRel-snap http://b.com/next /next
+rev R3 maxKeys {"a":"1","b":"2"} {"a":"1"} 0
+rev R3 proxy-len a=1;b=10;b=20 sep,len,len,sep,len a=1&|a=1&|a=1&|a=1&
+rev R4 qs-oom RangeError:Invalid string length
+rev R4 protoRel-dunder http://b.com/p true false
+rev R4 empty-auth "" http://example.com/a "" http://example.com/
+worker ["a=b%20c","1","http://münchen.de/"]

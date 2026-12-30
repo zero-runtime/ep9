@@ -13,7 +13,7 @@ tools/calprobe/run.sh
   3 cargo build    the probe with the copies patched in (a copy of this crate), release profile
                    of ep9 (fat LTO, one codegen unit, panic abort)
   4 run            icu      18 icu_calendar kinds x 24,580 ISO dates          0 and 0
-                   temporal 17 ids x 297 years, every Temporal operation      0 and 0
+                   temporal 16 ids x 297 years, every Temporal operation      0 and 0
                    control  China::gb_t_33661_2017 and its Korean form        all > 0
 ```
 

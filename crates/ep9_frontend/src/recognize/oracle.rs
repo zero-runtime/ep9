@@ -140,6 +140,9 @@ fn facts(r: &Recognized, program: &Program<'_>, sa: &ScopeAnalysis) -> Vec<Facts
             RefKind::HomeObject if own => facts.uses |= HOME_OBJECT,
             RefKind::Callee if own => facts.uses |= SUPER_CALL,
             RefKind::This | RefKind::NewTarget | RefKind::HomeObject | RefKind::Callee => {}
+            // Such a function is joined, or its class stands in the same arrow function, which
+            // compiles before it.
+            RefKind::PrivateName => {}
             _ if bound_here => {
                 let mine = |b| {
                     functions[sa.scope(sa.binding(b).scope).function.index()]

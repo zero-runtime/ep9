@@ -4,8 +4,7 @@
 
 use ep9_bytecode::{EvalContext, FragmentUnit, FunctionCtorKind, FunctionRequest};
 use ep9_frontend::{
-    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval, LazyMode, SourceOpts,
-    Strictness,
+    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval, LazyMode, Strictness,
 };
 use ep9_vm::{
     CompileFailure, CompileResult, CompilerHooks, LazyCompileResult, LazyEvalHooks, LazyUnit,
@@ -30,10 +29,10 @@ fn hook_compile_function(kind: FunctionCtorKind, params: &str, body: &str) -> Co
         .map_err(hook_failure)
 }
 
+/// A text of `Cx::evaluate_script`: in this crate only the debugger evaluates one, for its value.
 fn hook_compile_script(source: &str) -> CompileResult {
     load::count(Compile::Text);
-    let opts = SourceOpts::script(Strictness::Sloppy);
-    ep9_frontend::compile(source, opts, CompileOptions::default()).map_err(hook_failure)
+    ep9_frontend::compile_script_with_completion(source, Strictness::Sloppy).map_err(hook_failure)
 }
 
 /// The lazy hooks of `RuntimeOptions::lazy_eval` (A1 EVAL-LAZY); `None`: every eval and
@@ -104,7 +103,11 @@ pub(crate) fn hook_failure(e: CodegenError) -> CompileFailure {
             CompileFailure::Syntax(errors.first().message.clone())
         }
         CodegenError::Compile(CompileError::Range(r)) => CompileFailure::Range(r.message),
-        CodegenError::Unsupported(u) => CompileFailure::Unsupported(u.feature.to_string()),
+        // As for a file. node gives a SyntaxError for an `accessor` field and `import.defer()` too.
+        CodegenError::Unsupported(u) => CompileFailure::Syntax(format!(
+            "ep9 BytecodeGen v0 does not support {} yet",
+            u.feature
+        )),
         CodegenError::Limit(m) => CompileFailure::Range(m),
         CodegenError::Internal(m) => CompileFailure::Internal(m),
     }

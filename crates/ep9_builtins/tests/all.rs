@@ -54,6 +54,8 @@ mod generator;
 mod getter_direct;
 #[path = "global.rs"]
 mod global;
+#[path = "import_hook.rs"]
+mod import_hook;
 #[path = "intern_at_load.rs"]
 mod intern_at_load;
 #[path = "iterator.rs"]
@@ -70,6 +72,8 @@ mod lookup_cache;
 mod math;
 #[path = "module.rs"]
 mod module;
+#[path = "module_hooks.rs"]
+mod module_hooks;
 #[path = "module_source.rs"]
 mod module_source;
 #[path = "number.rs"]
@@ -100,6 +104,8 @@ mod reflect;
 mod regexp;
 #[path = "rx_mjsunit.rs"]
 mod rx_mjsunit;
+#[path = "snapshot.rs"]
+mod snapshot;
 #[path = "spec_builtins2.rs"]
 mod spec_builtins2;
 #[path = "spec_builtins3.rs"]

@@ -1,0 +1,92 @@
+-- Duplex
+length --c 1
+name --c Duplex
+prototype w-- object
+-- Duplex.prototype
+constructor w-c function "Duplex" 1 [length,name,prototype]
+write wec function "" 3 [length,name,prototype]
+cork wec function "" 0 [length,name,prototype]
+uncork wec function "" 0 [length,name,prototype]
+setDefaultEncoding wec function "setDefaultEncoding" 1 [length,name,prototype]
+_write wec function "" 3 [length,name,prototype]
+_writev wec null
+end wec function "" 3 [length,name,prototype]
+destroy wec function "" 2 [length,name,prototype]
+writable --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+writableHighWaterMark --- get no constructor "get" 0 [length,name] set undefined
+writableObjectMode --- get no constructor "get" 0 [length,name] set undefined
+writableBuffer --- get no constructor "get" 0 [length,name] set undefined
+writableLength --- get no constructor "get" 0 [length,name] set undefined
+writableFinished --- get no constructor "get" 0 [length,name] set undefined
+writableCorked --- get no constructor "get" 0 [length,name] set undefined
+writableEnded --- get no constructor "get" 0 [length,name] set undefined
+writableNeedDrain --- get no constructor "get" 0 [length,name] set undefined
+destroyed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+-- Transform
+length --c 1
+name --c Transform
+prototype w-- object
+-- Transform.prototype
+constructor w-c function "Transform" 1 [length,name,prototype]
+_final wec function "final" 1 [length,name,prototype]
+_transform wec function "" 3 [length,name,prototype]
+_write wec function "" 3 [length,name,prototype]
+_read wec function "" 0 [length,name,prototype]
+-- PassThrough
+length --c 1
+name --c PassThrough
+prototype w-- object
+-- PassThrough.prototype
+constructor w-c function "PassThrough" 1 [length,name,prototype]
+_transform wec function "" 3 [length,name,prototype]
+-- stream/promises
+finished wec function "finished" 2 [length,name,prototype]
+pipeline wec function "pipeline" 0 [length,name,prototype]
+-- stream/consumers
+text wec no constructor "text" 1 [length,name]
+-- Stream.pipeline
+length --c 0
+name --c pipeline
+prototype w-- object
+Symbol(nodejs.util.promisify.custom) -e- get no constructor "get" 0 [length,name] set undefined
+-- new Duplex()
+_events wec object
+_readableState wec object
+_writableState wec object
+allowHalfOpen wec true
+_maxListeners wec undefined
+Symbol(shapeMode) wec true
+Symbol(kCapture) wec false
+-- new Transform()
+_events wec object
+_readableState wec object
+_writableState wec object
+allowHalfOpen wec true
+_maxListeners wec undefined
+_eventsCount wec 1
+Symbol(shapeMode) wec true
+Symbol(kCapture) wec false
+Symbol(kCallback) wec null
+-- new PassThrough()
+_events wec object
+_readableState wec object
+_writableState wec object
+allowHalfOpen wec true
+_maxListeners wec undefined
+_eventsCount wec 1
+Symbol(shapeMode) wec true
+Symbol(kCapture) wec false
+Symbol(kCallback) wec null
+identities true true true true true true true true true true true true true true true true true true true true true close,error,prefinish,finish,drain,data,end,readable close,error,prefinish,finish,drain,data,end,readable true false false 1 function prefinish 0
+no-new true true true
+dest-missing false
+dest-only-r false
+dest-only-w false
+dest-null TypeError
+dest-custom-falsy 0
+dest-custom-truthy yes
+dest-shadow true
+dest-swap true
+dest-set-true true true true
+dest-set-false false false false
+dest-set-bare false

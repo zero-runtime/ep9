@@ -8,7 +8,6 @@ use crate::{
     AST_CAP, CompileError, DepthLayer, PRESCAN_CAP, RangeErrorKind, SourceOpts, Strictness,
     check_early_errors, depth, parse,
 };
-use oxc_allocator::Allocator;
 
 fn form(name: &str) -> &'static Form {
     FORMS
@@ -29,7 +28,7 @@ fn opts(form: &Form) -> SourceOpts {
 /// limit on this thread (l1.rs); a test thread has at least 2 MiB.
 fn ast_depth(form: &Form, n: usize) -> u32 {
     let src = (form.build)(n);
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(src.len());
     let program = crate::l1::with_limit(2 << 20, || parse(&allocator, &src, opts(form)))
         .expect("small instances parse");
     depth::check_ast_depth(&program, u32::MAX).expect("no cap")
@@ -975,7 +974,7 @@ fn passes_stop_on_a_small_stack() {
     let src = chain.clone();
     let kinds = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
         let opts = SourceOpts::script(Strictness::Sloppy);
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(src.len());
         let program = parse(&allocator, &src, opts).expect("parses on the real worker");
         // The layer-2 walk itself (review V9): its backstop stops it (`stack_limit`). Through
         // `check_depth` the run-time budget check gives the same word without the backstop.
@@ -992,7 +991,7 @@ fn passes_stop_on_a_small_stack() {
         };
         let semantic = crate::semantic(&src, &program).expect("semantic");
         let fe = crate::FrontEnd {
-            source: &src,
+            source: &src.as_str().into(),
             opts,
             program: &program,
             semantic: &semantic,
@@ -1569,7 +1568,7 @@ fn with_chain<R>(case: usize, n: usize, f: impl FnOnce(&oxc_ast::ast::Program<'_
     use oxc_parser::Parser;
     use oxc_span::SourceType;
 
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(0);
     let (src, source_type) = match case {
         0..=2 => (type_name_chain(case, n), SourceType::ts()),
         3 => (format!("<a{} />", ".a".repeat(n)), SourceType::jsx()),
@@ -1577,9 +1576,11 @@ fn with_chain<R>(case: usize, n: usize, f: impl FnOnce(&oxc_ast::ast::Program<'_
         5 => ("<a></a>".to_owned(), SourceType::jsx()),
         _ => unreachable!("case {case}"),
     };
-    let mut parsed = Parser::new(&allocator, &src, source_type).parse();
+    let mut parsed = Parser::new(&allocator, &src, source_type)
+        .with_config(crate::l1::L1Config::unlimited())
+        .parse();
     assert!(!parsed.diagnostics.has_errors(), "{}", CHAINS[case]);
-    let ast = AstBuilder::new(&allocator);
+    let ast = AstBuilder::from_program(&allocator, &parsed.program);
     match &mut parsed.program.body[0] {
         Statement::TSNamespaceDeclaration(decl) if case == 4 => {
             // `namespace a.a.a... {}`: each level is the body of the one above.
@@ -1690,9 +1691,10 @@ fn a_deep_type_name_chain_is_too_deep() {
     if let Some(i) = l1_child(TEST) {
         let w = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
             let src = format!("let x: {};", &type_name_chain(0, sizes[i])[5..]);
-            let allocator = Allocator::default();
-            let parsed =
-                oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::ts()).parse();
+            let allocator = crate::buffers::arena(src.len());
+            let parsed = oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::ts())
+                .with_config(crate::l1::L1Config::unlimited())
+                .parse();
             assert!(!parsed.diagnostics.has_errors());
             word(&crate::check_depth(&parsed.program, &src).map_err(CompileError::Range))
         })
@@ -1749,7 +1751,7 @@ fn chain_walk_cost() {
                     with_chain(i, n, |program| {
                         let semantic = crate::semantic("", program).expect("semantic");
                         let fe = crate::FrontEnd {
-                            source: "",
+                            source: &"".into(),
                             opts: SourceOpts::script(Strictness::Sloppy),
                             program,
                             semantic: &semantic,
@@ -1777,7 +1779,7 @@ fn chain_walk_cost() {
             }
             let bytes = per_level(&|n| {
                 let src = format!("a{}", ".a".repeat(n));
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 let parsed =
                     oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::script())
                         .parse();
@@ -1799,10 +1801,10 @@ fn chain_walk_cost() {
 // only when the child env var is set; `PRESCAN_CAP` keeps its value). Each T-HOLES abort row of
 // tests/stack_holes.tsv (at its `n_abort` and at 2,000,000 levels) and each FORMS row (at
 // 2,000,000 levels) must give a RangeError of layer 1 or 2 in its child: never a signal, never
-// `Range(PreScan)`. The one exception is the T-HOLES row rule: an abort row whose text is not a
+// `Range(PreScan)`. The T-HOLES row rule is an exception: an abort row whose text is not a
 // valid program (`valid` no) may also give a SyntaxError (a parse that fits the stack ends at
-// the error). Before them, 4 site jobs show that each of the 4 compares is off in a child and
-// on in this process.
+// the error). In the profile dev-opt a valid text may also give Ok at its `n_abort`. Before them,
+// 4 site jobs show that each of the 4 compares is off in a child and on in this process.
 
 /// The T-HOLES table (`tests/stack_holes.tsv`; its header has the column rules).
 const NO_L0_TABLE: &str = include_str!("../tests/stack_holes.tsv");
@@ -1920,15 +1922,30 @@ fn no_l0_site_text() -> String {
 
 /// Is `word` a right T-NO-L0 result of `job`? A RangeError of layer 1 or 2; for an abort row
 /// also a kind of its `expect` column (STOP, and Syntax when the text is not valid).
-fn no_l0_allowed(job: &NoL0Job, word: &str) -> bool {
+///
+/// `n_abort` was hunted with the parser frames of the profiles `dev` and `release`. In `dev-opt`
+/// ([`other_frames`]) they are smaller, so at that size a valid text may fit on the worker stack
+/// (linux-arm64, `((a))=0`: 432 bytes for each level, 448 in `release`; 237,398 levels fit). Then
+/// `Ok` is the right result. At [`NO_L0_BIG`] each row must stop in every profile.
+fn no_l0_allowed(job: &NoL0Job, word: &str, other_frames: bool) -> bool {
     let range = matches!(word, "Range(StackLimit)" | "Range(Ast)" | "Range(Pass)");
     match job {
-        NoL0Job::Row(.., expect) => {
-            expect.split('|').any(|k| k == word)
-                && (range || (word == "Syntax" && expect.ends_with("|Syntax")))
+        NoL0Job::Row(.., n, expect) => {
+            let valid = !expect.ends_with("|Syntax");
+            (word == "Ok" && other_frames && valid && *n != NO_L0_BIG)
+                || (expect.split('|').any(|k| k == word) && (range || (word == "Syntax" && !valid)))
         }
         _ => range,
     }
+}
+
+/// Is this test binary of a profile with other frames than `dev` and `release`? The folder of
+/// the binary has the name of the profile (`dev-opt`: no LTO, 16 codegen units).
+fn other_frames() -> bool {
+    std::env::current_exe()
+        .unwrap()
+        .components()
+        .any(|c| c.as_os_str() == "dev-opt")
 }
 
 /// The jobs: the 4 sites, the T-HOLES abort rows, the FORMS rows.
@@ -2052,6 +2069,7 @@ fn t_no_l0_layers_1_and_2_stop_every_deep_input() {
     let free = Condvar::new();
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
+    let other_frames = other_frames();
     let start = Instant::now();
     std::thread::scope(|s| {
         for _ in 0..width {
@@ -2113,7 +2131,9 @@ fn t_no_l0_layers_1_and_2_stop_every_deep_input() {
                         .lines()
                         .find_map(|l| l.find(&mark).map(|at| l[at + mark.len()..].to_owned()));
                     let ok = status.is_some_and(|s| s.success())
-                        && word.as_deref().is_some_and(|w| no_l0_allowed(job, w));
+                        && word
+                            .as_deref()
+                            .is_some_and(|w| no_l0_allowed(job, w, other_frames));
                     results
                         .lock()
                         .unwrap()

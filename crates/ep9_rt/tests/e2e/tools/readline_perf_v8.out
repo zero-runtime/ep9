@@ -1,0 +1,23 @@
+rl true "\u001b[1G"
+rl true "\u001b[5;4H"
+rl true "\u001b[2G"
+rl true "null"
+rl TypeError ERR_INVALID_ARG_VALUE "The argument 'x' is invalid. Received NaN" code TypeError [ERR_INVALID_ARG_VALUE]: The argument 'x' is invalid. Received NaN
+rl TypeError ERR_INVALID_CURSOR_POS "Cannot set cursor row without setting its column" code TypeError [ERR_INVALID_CURSOR_POS]: Cannot set cursor row without setting its column
+rl TypeError ERR_INVALID_ARG_VALUE "The argument 'y' is invalid. Received NaN" code TypeError [ERR_INVALID_ARG_VALUE]: The argument 'y' is invalid. Received NaN
+rl true "null"
+rl TypeError ERR_INVALID_ARG_TYPE "The \"callback\" argument must be of type function. Received type number (5)" code TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type number (5)
+rl true "\u001b[1A"
+rl true "\u001b[2C\u001b[3B"
+rl true "\u001b[2D"
+rl true "null"
+rl TypeError ERR_INVALID_ARG_TYPE "The \"callback\" argument must be of type function. Received type string ('x')" code TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type string ('x')
+rl true "\u001b[2K"
+rl true "\u001b[1K"
+rl true "\u001b[0K"
+rl true "null"
+rl true "\u001b[0J"
+rl TypeError ERR_INVALID_ARG_TYPE "The \"callback\" argument must be of type function. Received type number (1)" code TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type number (1)
+perf true,number,true,number
+v8 0
+perf2 true,5

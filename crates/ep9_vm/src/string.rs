@@ -405,6 +405,20 @@ fn non_seq_units<'a>(b: u64) -> Option<JsStr<'a>> {
     }
 }
 
+/// The SEQ_LATIN1 cell that holds the bytes of the flat string `b` (the result of [`flatten`]), and
+/// these bytes: all of the cell, or those of a slice. `None` for a two-byte text. The bytes are there
+/// as long as the cell lives, so the caller holds the cell, not `b`. Not a GC point.
+pub(crate) fn one_byte_cell<'a>(b: u64) -> Option<(u64, &'a [u8])> {
+    let seq = match cell_kind(b) {
+        4 => rd(cell(b), strf::PARENT),
+        _ => b,
+    };
+    match units(b) {
+        JsStr::Latin1(bytes) if cell_kind(seq) == kind::SEQ_LATIN1.get() => Some((seq, bytes)),
+        _ => None,
+    }
+}
+
 /// The SEQ atom that the THIN cell `b` forwards to.
 #[inline]
 fn thin_actual(b: u64) -> u64 {
@@ -579,7 +593,7 @@ impl FlatUnit for u16 {
                     *d = u16::from(u);
                 }
             }
-            JsStr::Utf16(x) => dst.copy_from_slice(x),
+            JsStr::Utf16(x) => ep9_platform::copy::copy_units(dst, x),
         }
     }
 }
@@ -866,10 +880,32 @@ fn alloc_string(rt: &Runtime, len: usize, utf16: bool) -> CellPtr {
 pub(crate) fn new_string_latin1(rt: &Runtime, bytes: &[u8]) -> u64 {
     let c = alloc_string(rt, bytes.len(), false);
     // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string).
-    unsafe {
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), c.field::<u8>(strf::DATA), bytes.len())
-    };
+    unsafe { copy_text(bytes, c.field::<u8>(strf::DATA)) };
     c.to_value().to_bits()
+}
+
+/// Copies `bytes` to `to`. A short text takes two copies of a fixed size that can overlap, and no call.
+///
+/// # Safety
+/// `to` has room for the bytes, in a cell that is not the one of `bytes`.
+#[inline(always)]
+unsafe fn copy_text(bytes: &[u8], to: *mut u8) {
+    let (n, from) = (bytes.len(), bytes.as_ptr());
+    // SAFETY: each copy is inside the `n` bytes of both ranges.
+    unsafe {
+        let ends = |k: usize| {
+            core::ptr::copy_nonoverlapping(from, to, k);
+            core::ptr::copy_nonoverlapping(from.add(n - k), to.add(n - k), k);
+        };
+        match n {
+            0 => {}
+            1 => *to = *from,
+            2..4 => ends(2),
+            4..8 => ends(4),
+            8..=16 => ends(8),
+            _ => ep9_platform::copy::copy_bytes(core::slice::from_raw_parts_mut(to, n), bytes),
+        }
+    }
 }
 
 /// A string from UTF-16 code units. Latin-1 storage when every unit fits.
@@ -885,10 +921,10 @@ pub(crate) fn new_string_utf16(rt: &Runtime, units: &[u16]) -> u64 {
 /// test wants the cross-encoding case).
 pub(crate) fn new_seq_utf16(rt: &Runtime, units: &[u16]) -> u64 {
     let c = alloc_string(rt, units.len(), true);
-    // SAFETY: the new cell has room for `len` u16 at +16 (8-aligned).
-    unsafe {
-        core::ptr::copy_nonoverlapping(units.as_ptr(), c.field::<u16>(strf::DATA), units.len())
-    };
+    // SAFETY: the new cell has room for `len` u16 at +16 (8-aligned), and no other reference to it
+    // exists yet.
+    let text = unsafe { core::slice::from_raw_parts_mut(c.field::<u16>(strf::DATA), units.len()) };
+    ep9_platform::copy::copy_units(text, units);
     c.to_value().to_bits()
 }
 
@@ -1033,6 +1069,66 @@ pub(crate) fn substring(rt: &Runtime, s: u64, from: usize, to: usize) -> u64 {
     init(c, strf::PARENT, parent);
     init(c, strf::OFFSET, int32_bits(off as i32));
     c.to_value().to_bits()
+}
+
+/// The most units of a result that [`concat_all`] writes in one piece.
+const MOST_JOINED: usize = 256;
+
+/// The strings `parts` in one string, as [`concat()`] of them from the left; `None` past [`MAX_STRING_LENGTH`]. A short
+/// result is flat. GC point: the parts live in the frame of the caller.
+pub(crate) fn concat_all(rt: &Runtime, parts: &[u64]) -> Option<u64> {
+    let len: usize = parts.iter().map(|&p| str_len(p)).sum();
+    if len == 0 || len > MOST_JOINED {
+        let mut all = rt.atom(Atom::Empty);
+        for &p in parts {
+            all = concat(rt, all, p)?;
+        }
+        return Some(all);
+    }
+    // (a rope with a two-byte part has the mark, though its units may all fit one byte: then the steps)
+    if parts.iter().any(|&p| is_two_byte(p)) {
+        let mut units = [0; MOST_JOINED];
+        let mut rest = &mut units[..len];
+        for &p in parts {
+            let (to, more) = rest.split_at_mut(str_len(p));
+            write_flat(p, to);
+            rest = more;
+        }
+        return Some(new_string_utf16(rt, &units[..len]));
+    }
+    Some(new_latin1_with(rt, len, |mut rest| {
+        for &p in parts {
+            let (to, more) = core::mem::take(&mut rest).split_at_mut(str_len(p));
+            write_flat(p, to);
+            rest = more;
+        }
+    }))
+}
+
+/// True if `s` is a SEQ_LATIN1 string with the bytes `text`.
+#[inline(always)]
+pub(crate) fn is_latin1_text(s: u64, text: &[u8]) -> bool {
+    cell_kind(s) == kind::SEQ_LATIN1.get()
+        && matches!(seq_units(cell(s), false), JsStr::Latin1(b) if eq_latin1(b, text))
+}
+
+/// True if a unit of `u` is above U+00FF.
+#[inline]
+pub(crate) fn any_wide(u: &[u16]) -> bool {
+    if u.len() > WIDE_BLOCK {
+        return any_wide_of_long(u);
+    }
+    u.iter().fold(0, |all, &c| all | c) > 0xFF
+}
+
+/// The units that [`any_wide_of_long`] looks at in one vector loop.
+const WIDE_BLOCK: usize = 512;
+
+/// [`any_wide`] of a long text: it ends at the first block that has such a unit.
+#[inline(never)]
+fn any_wide_of_long(u: &[u16]) -> bool {
+    u.chunks(WIDE_BLOCK)
+        .any(|b| b.iter().fold(0, |all, &c| all | c) > 0xFF)
 }
 
 // ---- thin strings (H19-Q4; used by atoms.rs) -------------------------------------------------
@@ -1200,6 +1296,49 @@ pub(crate) fn array_index(b: u64) -> Option<u32> {
     }
 }
 
+/// A string that a loop compares with many others ([`equals`]).
+pub(crate) struct Wanted<'a> {
+    bits: u64,
+    len: usize,
+    /// Two atoms with other bits are other texts.
+    atom: bool,
+    /// The bytes, and the last one of them, of a flat one-byte text that is not empty.
+    flat: Option<(&'a [u8], u8)>,
+}
+
+impl Wanted<'_> {
+    /// The string `b` stays alive while the answer lives.
+    #[inline]
+    pub(crate) fn new(b: u64) -> Self {
+        let flat = match flat_units(b) {
+            Some(JsStr::Latin1(t)) => t.last().map(|&l| (t, l)),
+            _ => None,
+        };
+        Wanted {
+            bits: b,
+            len: str_len(b),
+            atom: is_atom(b),
+            flat,
+        }
+    }
+
+    /// Equal code units with the string `v`. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn equals(&self, v: u64) -> bool {
+        if v == self.bits {
+            return true;
+        }
+        if str_len(v) != self.len || self.atom && is_atom(v) {
+            return false;
+        }
+        if let (Some((t, last)), Some(JsStr::Latin1(x))) = (self.flat, flat_units(v)) {
+            // (the last units differ most of the time: k1, k2, ...)
+            return x.last() == Some(&last) && x == t;
+        }
+        equals(self.bits, v)
+    }
+}
+
 /// Equal code units (any string kinds; not a GC point).
 pub(crate) fn equals(a: u64, b: u64) -> bool {
     if a == b {
@@ -1252,6 +1391,16 @@ pub(crate) fn equals_text(a: u64, text: JsStr<'_>) -> bool {
         Some(v) => v.eq(&text),
         None => str_len(a) == text.len() && Units::new(a).eq((0..text.len()).map(|i| text.at(i))),
     }
+}
+
+/// The first 8 code units of the flat string `b` as one number (`Cx::string_order_key`). Not a GC point.
+pub(crate) fn order_key(b: u64) -> u128 {
+    let mut key = [0u16; 8];
+    match flat_units(b).expect("a flat string") {
+        JsStr::Latin1(t) => key.iter_mut().zip(t).for_each(|(k, &u)| *k = u16::from(u)),
+        JsStr::Utf16(t) => key.iter_mut().zip(t).for_each(|(k, &u)| *k = u),
+    }
+    key.iter().fold(0, |all, &u| all << 16 | u128::from(u))
 }
 
 /// Code-unit order of two strings (IsLessThan, §7.2.13; any kinds; not a GC point).
@@ -1451,6 +1600,7 @@ pub(crate) enum Dir {
 /// their own code units (no copy). Not a GC point: it takes the views itself, and they end
 /// when it returns, so the caller may poll (a GC point) between two steps. The cursor must
 /// hold a valid start ([`search::index_of_step`], [`search::last_index_of_step`]).
+#[inline(always)]
 pub(crate) fn search_step(
     k: search::Kernel,
     dir: Dir,
@@ -1458,6 +1608,7 @@ pub(crate) fn search_step(
     search: u64,
     c: &mut search::Cursor,
 ) -> search::Step {
+    #[inline(always)]
     fn step<H: search::Unit, N: search::Unit>(
         k: search::Kernel,
         dir: Dir,
@@ -1580,7 +1731,7 @@ pub(crate) fn new_string_joined(rt: &Runtime, pre: &[u8], mid: JsStr<'_>, post: 
         let d = unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), len) };
         d[..a].copy_from_slice(pre);
         match mid {
-            JsStr::Latin1(m) => d[a..b].copy_from_slice(m),
+            JsStr::Latin1(m) => copy_bytes(&mut d[a..b], m),
             JsStr::Utf16(u) => narrow_into(&mut d[a..b], u),
         }
         d[b..].copy_from_slice(post);
@@ -1754,9 +1905,20 @@ fn short_substring(rt: &Runtime, f: u64, from: usize, to: usize) -> u64 {
 /// GC point before `fill`, none in it: `fill` may read views of live strings.
 pub(crate) fn new_latin1_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [u8])) -> u64 {
     let c = alloc_string(rt, len, false);
-    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), the heap fills new
-    // memory, and no other reference to the cell exists yet.
+    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), they are bytes of mapped memory
+    // (old ones, or 0) that `fill` only writes, and no other reference to the cell exists yet.
     fill(unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), len) });
+    c.to_value().to_bits()
+}
+
+/// [`new_latin1_with`] for a SEQ_UTF16 string of `len` units: one of them is above U+00FF.
+pub(crate) fn new_utf16_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [u16])) -> u64 {
+    let c = alloc_string(rt, len, true);
+    // SAFETY: the new cell has room for `len` units at +16, which is aligned for them (alloc_string), they
+    // are mapped memory (old units, or 0) that `fill` only writes, and no other reference to the cell exists yet.
+    let units = unsafe { core::slice::from_raw_parts_mut(c.field::<u16>(strf::DATA), len) };
+    fill(units);
+    debug_assert!(units.iter().any(|&u| u > 0xFF));
     c.to_value().to_bits()
 }
 
@@ -1767,7 +1929,7 @@ pub(crate) fn copy_bytes(dst: &mut [u8], src: &[u8]) {
     let n = src.len();
     assert!(n == dst.len());
     if n > json_quote::SMALL {
-        dst.copy_from_slice(src);
+        ep9_platform::copy::copy_bytes(dst, src);
         return;
     }
     // SAFETY: both slices have `n <= SMALL` bytes, and a `&mut` does not overlap a `&`.
@@ -1851,4 +2013,27 @@ pub(crate) fn compare_flat(a: u64, b: u64) -> Option<core::cmp::Ordering> {
         return None;
     }
     Some(flat_units(a)?.cmp(&flat_units(b)?))
+}
+
+pub(crate) mod steps;
+
+// ---- the startup snapshot (`snapshot/`) ---------------------------------------------------------
+
+/// Changes `words`, the words of the flat string cell `c` after its word0, to those of an image: no
+/// hash (its key is of the process; the index of an array index is not made with it), and 0 in the
+/// bytes behind the text.
+pub(crate) fn image_words(c: CellPtr, words: &mut [u64]) {
+    // The header word: +8 length, +12 hash field (little-endian, as every target of the engine).
+    if hash_field_raw(c) & HASH_IS_INDEX == 0 {
+        words[0] &= u64::from(u32::MAX);
+    }
+    let end = if cell_kind(c.to_value().to_bits()) == kind::SEQ_LATIN1.get() {
+        latin1_size(c)
+    } else {
+        utf16_size(c)
+    };
+    if !end.is_multiple_of(8) {
+        let last = words.last_mut().expect("a text of 1 byte or more");
+        *last &= (1 << (end % 8 * 8)) - 1;
+    }
 }

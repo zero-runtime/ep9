@@ -1,0 +1,6 @@
+Error ERR_REQUIRE_CYCLE_MODULE done
+{ a: [ 1, 2 ] }
+{ a: [ 1, 2 ] }
+dep
+dep Error MODULE_NOT_FOUND
+dep { a: [ 1, 2 ] }

@@ -137,8 +137,9 @@ test("matrix: each run step of a split job names its part, and only a part that 
     ["small-gates", "      - name: ep9_vm handlers\n"],
     ["builtins", "      - name: xtask tests\n"],
     ["release-tests", "      - name: release tests (ep9_opt)\n"],
+    ["test262-t1", "      - name: test262 exec, forced T1\n"],
     ["rx1", "      - name: rx-compare tests\n"],
-    ["rt", "      - name: cold.mjs tests (fake engines)\n"],
+    ["rt", "      - name: cold.mjs and g13.mjs tests (fake engines)\n"],
   ]) {
     const want = (name) => `matrix: ${job}: the step "${name}" names no part in its \`if\``;
     const own = "cargo xtask new-check";
@@ -168,10 +169,10 @@ test("matrix: every set of the feature matrix is there with and without its slow
     const faults = check(broken("ci", from, to)).filter((f) => !f.startsWith("count: "));
     assert.ok(faults.length >= 2 && faults.every((f) => f.startsWith("matrix: feature-matrix, only=")), faults.join("\n"));
   }
-  // A new set of the tool, and a new set with the slow test, need a row on each target. The rows
-  // of macos-arm64 and linux-x64 with `--slow skip` alone run a new set already.
+  // A new set of the tool, and a new set with the slow test, need a row on each target. The row
+  // of macos-arm64 with `--slow skip` alone runs a new set already.
   const set = '    ("default", &["-p", "ep9_cli"]),\n';
-  assert.equal(check(broken("features", set, `${set}    ("new", &["-p", "ep9_new"]),\n`)).length, 3);
+  assert.equal(check(broken("features", set, `${set}    ("new", &["-p", "ep9_new"]),\n`)).length, 5);
   assert.equal(check(broken("features", '["default", "jitless"];', '["default", "jitless", "aot"];')).length, 6);
 });
 
@@ -182,8 +183,8 @@ test("count: the header has the number of the jobs, within the limits", () => {
   const two = [["level 0"], ["xtask"]].map((p) => row("macos-arm64", "macos-15", { parts: p })).join(", ");
   const more = broken("ci", parts, two);
   more.ci = more.ci.replace(`${jobs} jobs (${mac} on macOS)`, `${jobs + 1} jobs (${mac + 1} on macOS)`);
-  assert.equal(mac, 27);
-  red(more, `count: ${mac + 1} jobs on macOS, at most 27`);
+  assert.equal(mac, 28);
+  red(more, `count: ${mac + 1} jobs on macOS, at most 28`);
   // Every job of the file has a matrix that rowsOf can read, for a pull request.
   for (const [job, lines] of Object.entries(jobsOf(REAL.ci))) assert.ok(rowsOf(lines, "all")?.length > 0, job);
   assert.deepEqual(rowsOf(jobsOf(REAL.ci).rt, "only").length, 7);
@@ -245,8 +246,12 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
     ["rt", rtDebug, "run: true\n"],
     ["rt", "test --locked -p ep9_cli --test run -- --include-ignored", "test --locked -p ep9_cli --test run"],
     ["rt", "-p ep9_cli --no-default-features --test run -- --include-ignored", "-p ep9_cli --no-default-features --test run --no-run"],
-    ["rt", "run: cargo test --locked -p ep9_rt --release\n", "run: cargo test --locked -p ep9_rt --release --lib\n"],
+    ["rt", "run: cargo test --locked -p ep9_rt --release ${{ matrix.target.name == 'linux-arm64' && '-j 2' || '' }}\n", "run: cargo test --locked -p ep9_rt --release --lib ${{ matrix.target.name == 'linux-arm64' && '-j 2' || '' }}\n"],
     ["feature-matrix", "feature-matrix ${{ matrix.args }}\n", "feature-matrix ${{ matrix.args }} --step clippy\n"],
+    ["snapshot", " && target/dev-opt/ep9 snapshot check\n", "\n"],
+    ["snapshot", "          EP9_SNAPSHOT: check\n", "          EP9_SNAPSHOT: off\n"],
+    ["snapshot", "run: cargo xtask snapshot --profile dev-opt --locked\n", "run: cargo build -p ep9_cli --profile dev-opt --locked\n"],
+    ["lib-types", "run: cargo xtask lib-types\n", "run: cargo xtask lib-types || true\n"],
   ]) {
     const faults = check(broken("ci", from, to)).filter((f) => f.startsWith("jobs: "));
     assert.equal(faults.length, 1, faults.join("\n"));

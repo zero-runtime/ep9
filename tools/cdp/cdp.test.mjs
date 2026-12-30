@@ -260,16 +260,17 @@ test("an until step that never holds fails after its tries, names what the last 
     path.join(dir, "alive.js"),
     [`require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, "pid"))}, String(process.pid));`, 'console.log("ready");', "setInterval(() => {}, 1000);"].join("\n"),
   );
+  // `--inspect`, not `--inspect-brk`: in one CI run (macOS, node 24.22.1) no "ready" came in 20 s after
+  // Runtime.runIfWaitingForDebugger. A "ready" from before Runtime.enable comes again after it.
   const steps = [
     { send: "Runtime.enable", check: [] },
-    { send: "Runtime.runIfWaitingForDebugger", check: [] },
     { wait: "Runtime.consoleAPICalled" },
     { ...COUNT, until: { "result.value": 99 }, tries: 3 },
   ];
   const script = checkScript({ name: "t", target: "alive.js", steps }, path.join(dir, "t.json"));
   await assert.rejects(
-    runScript(script, [process.execPath, "--inspect-brk=0", "{target}"], { grace: 500 }),
-    (e) => e.message === 'step 4 (send Runtime.evaluate): "until" {"result.value":99} did not hold in 3 tries; last reply {"result.value":3}',
+    runScript(script, [process.execPath, "--inspect=0", "{target}"], { grace: 500 }),
+    (e) => e.message === 'step 3 (send Runtime.evaluate): "until" {"result.value":99} did not hold in 3 tries; last reply {"result.value":3}',
   );
   assertGone(Number(readFileSync(path.join(dir, "pid"), "utf8")));
 });

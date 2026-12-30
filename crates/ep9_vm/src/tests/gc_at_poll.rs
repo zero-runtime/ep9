@@ -33,6 +33,7 @@ use core::mem::MaybeUninit;
 
 use ep9_bytecode::{FunctionId, Opcode, OperandKind, VerifiedUnit};
 use ep9_heap::{GlobalHandle, WeakHandle};
+use ep9_value::Value;
 
 use super::{Asm, config, isolate, meta, on_big_stack, unit};
 use crate::error::FrameRef;
@@ -57,6 +58,8 @@ const HOLE: usize = 512;
 struct List {
     last: GlobalHandle,
     first: WeakHandle,
+    /// The first node while `link` runs, if it still lives: see `hold_first`.
+    held: GlobalHandle,
     not_first: usize,
     /// At the end of each step: GCs so far, and is the first node alive.
     seen: Vec<(u64, bool)>,
@@ -66,6 +69,20 @@ thread_local! {
     static LIST: RefCell<Option<List>> = const { RefCell::new(None) };
     /// `step` allocates this many strings, or (0) until a GC waits.
     static STRINGS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Holds the first node, if it still lives, or lets it go. A step of the control allocates a bit
+/// more than a budget, so after some steps its GC can run in `link`, before the stack is painted.
+/// That GC must not free the list. A GC after `link` finds no more than the painted words.
+#[inline(never)]
+fn hold_first(cx: &mut Cx<'_>, hold: bool) {
+    let heap = &cx.inner().rt().heap;
+    LIST.with_borrow(|l| {
+        if let Some(l) = l {
+            let first = heap.weak(l.first).filter(|_| hold);
+            heap.set_global(l.held, first.unwrap_or(Value::UNDEFINED));
+        }
+    });
 }
 
 /// Adds a node at the end of the list and gives the number of nodes before it.
@@ -81,6 +98,7 @@ fn link(cx: &mut Cx<'_>) -> JsResult<usize> {
         LIST.set(Some(List {
             last: heap.new_global(val(first)),
             first: heap.new_weak(val(first)),
+            held: heap.new_global(Value::UNDEFINED),
             not_first: !(first as usize),
             seen: Vec::new(),
         }));
@@ -130,7 +148,9 @@ fn step<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    hold_first(cx, true);
     let n = link(cx)?;
+    hold_first(cx, false);
     if n > 0 {
         paint();
     }

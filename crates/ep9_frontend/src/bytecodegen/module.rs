@@ -60,7 +60,8 @@
 //! entries sorted into local, indirect and star entries (step 10). Each import and local
 //! export entry names its module cell (`module_cells`: exports `1, 2, ...`, imports `-1, -2,
 //! ...`). Import attribute keys are sorted (WithClauseToAttributes). The `source` and `defer`
-//! import phases (stage 3 proposals) are not recorded.
+//! import phases (stage 3 proposals) are not recorded; [`phase_import`] finds them, and `compile`
+//! refuses a module with one.
 
 use std::collections::HashMap;
 
@@ -593,6 +594,17 @@ impl<'a> Visit<'a> for TopLevelAwait {
     }
 
     fn visit_static_block(&mut self, _it: &StaticBlock<'a>) {}
+}
+
+/// The first `import defer * as x` or `import source x` of the module, and its name in an error.
+pub(crate) fn phase_import(program: &Program<'_>) -> Option<(&'static str, oxc_span::Span)> {
+    program.body.iter().find_map(|s| match s {
+        Statement::ImportDeclaration(d) => match d.phase? {
+            ImportPhase::Defer => Some(("import defer", d.span)),
+            ImportPhase::Source => Some(("import source", d.span)),
+        },
+        _ => None,
+    })
 }
 
 /// The module records of a module (ParseModule, §16.2.1.6 steps 4-10): `cells` is the module

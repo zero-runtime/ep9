@@ -1,0 +1,2 @@
+# The steps that may differ with --native (the real library in node and in ep9); the form: known-failures.txt.
+# None. --strict makes a line an error when its step is equal.

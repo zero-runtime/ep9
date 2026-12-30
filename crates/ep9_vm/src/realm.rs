@@ -114,6 +114,7 @@ pub(crate) fn new_host_function(
 /// realm key. Every new cell goes into a root before the next allocation (GC-stress safe).
 /// `builtins::prepare` ran first; [`install`] runs next.
 pub(crate) fn init(rt: &Runtime) {
+    crate::shape::make_null_proto(rt);
     atoms::init_static(rt);
     init_core(rt, true);
 }
@@ -262,6 +263,7 @@ pub(crate) fn create(cx: &mut Cx) -> conv::Res<u64> {
     let rt = cx.rt();
     let saved = cx.realm;
     debug_assert!(saved == rt.root(Root::Realm));
+    crate::t1_call::more_realms(cx);
     // GC point: the install list; the current realm is still in its roots.
     builtins::begin_realm_install(rt);
     rt.clear_realm_roots();

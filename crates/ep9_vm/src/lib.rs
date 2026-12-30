@@ -65,6 +65,7 @@ pub mod abi;
 mod accessor;
 mod arguments;
 mod atoms;
+mod block;
 mod bound;
 mod builtins;
 mod call;
@@ -72,6 +73,7 @@ mod closure_site;
 mod compiler;
 mod construct_ic;
 mod conv;
+pub mod debug;
 mod deopt;
 mod descriptor;
 mod dispatch;
@@ -87,6 +89,8 @@ mod frame;
 mod function_info;
 mod fuse;
 mod generator;
+mod global;
+mod handle_stack;
 mod host;
 mod ic;
 mod instance_ic;
@@ -119,14 +123,17 @@ mod shape;
 mod shape_cache;
 mod site_text;
 mod slack;
+mod stack_frames;
 mod string;
 mod stub_cache;
 mod symbol;
+mod t1_call;
 mod unit;
 mod unit_loader;
 mod validity;
 pub mod versions;
 mod weakref;
+mod words;
 mod wrapper;
 
 // Month-6 modules (M6-P0 VM6, plan v11 §2.4 step 0; V11-A21), stubs that their owners fill:
@@ -153,7 +160,7 @@ pub use abi::{
     JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
     PromiseCombination, PromiseCombinator, PromiseListState, PromiseRejectionOperation,
     PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest, ScratchList, SharedBlockRef,
-    ToPrimitiveHint,
+    StackFrame, StackHooks, ToPrimitiveHint,
 };
 pub use atoms::Atom;
 pub use builtins::{
@@ -167,7 +174,7 @@ pub use dispatch::{
 };
 pub use ep9_value::{JsResult, Throw, Value};
 pub use exec::{BuildInfo, ExecOptions, Feedback, Preset, build_info};
-pub use host::HostCx;
+pub use host::{HostCx, ModuleFailure};
 pub use interp::Dispatch;
 pub use isolate::{
     Exception, InterruptHandle, Isolate, IsolateConfig, IsolateError, SourceLocation,
@@ -228,18 +235,40 @@ pub mod internals {
     /// (`BuiltinTable::with_leaves`): a call instruction answers such a builtin with no host
     /// frame when nothing can see the difference.
     #[doc(hidden)]
-    pub use crate::leaf::{Leaf, forms as leaf};
+    pub use crate::leaf::{DateField, Leaf, Short, ShortList, forms as leaf};
+    /// The internal slots of a RegExp String Iterator: the builtin and its leaf forms share them.
+    #[doc(hidden)]
+    pub use crate::regexp::match_all::iterator as regexp_iterator;
+    /// The addresses of the VM stack of `iso`: its slots and then the ones past its end that a call
+    /// site may write. For the test that puts a page with no access there
+    /// (`crates/ep9_tier/tests/t1_stack_end.rs`).
+    #[doc(hidden)]
+    pub fn vm_stack_addresses(iso: &crate::Isolate) -> core::ops::Range<usize> {
+        iso.rt.stack().addresses()
+    }
+
+    /// In a build with debug assertions `check` runs on this thread each time Rust starts bytecode or T1
+    /// code: a call, a getter, a job. `ep9_rt` tests there that it holds no borrow (H40 rule 12); a failed test
+    /// panics. In any other build this does nothing.
+    #[doc(hidden)]
+    pub fn set_entry_check(check: Option<fn()>) {
+        crate::interp::entry_check::set(check);
+    }
 }
 
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
 // above, so their line numbers stay.
 mod eval_cache;
+mod eval_text;
 
 // Lazy eval units (A1 EVAL-LAZY): `lazy_eval.rs`, and the host's hooks. Here for the same reason.
 mod lazy_eval;
 // The leaf forms of builtins (lane host-calls). Here for the same reason.
 mod leaf;
 pub use compiler::{LazyCompileResult, LazyEvalHooks, LazyUnit};
+// The startup snapshot (lane snapshot). Here for the same reason.
+mod snapshot;
+pub use snapshot::{SECTIONS as SNAPSHOT_SECTIONS, Snapshot, build_snapshot, check_snapshot};
 
 // The tier hooks (T1 stage S4a, H38 R14): `tier.rs`, in every build. Declared here, after the
 // cited lines above, so their line numbers stay.
@@ -257,11 +286,19 @@ mod regexp_rx1;
 pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
 // The span that stands for undefined in `Cx::push_substrings` (H20 part 2, `abi/strings.rs`).
 pub use abi::NO_SPAN;
+// HOST-ROOTS and HANDLE-STACK (H20 part 2; H40 HH-1, HH-21).
+pub use abi::{GlobalId, HANDLE_STACK_SLOTS, WeakId};
 // The calls, the walks and the own keys of the builtin loops (H20 part 2, `abi/callback.rs`,
 // `abi/walk.rs`, `abi/own.rs`).
-pub use abi::{COLLECTION_IDS, Callback, LateArray, OwnKind, Walk, WalkIds};
+pub use abi::{
+    COLLECTION_IDS, Callback, DATE_IDS, DenseRead, LateArray, OwnKind, SetIds, SetOp, SlotsOf,
+    TypedFind, Walk, WalkIds,
+};
 // The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
 pub use set_arm_init::prepare_process;
+
+// `require()` of an ES module (HH-4, `module.rs`).
+pub use module::RequiredModule;
 
 // The answers of the local time zone lookup, per thread: `tz_offsets.rs`, for `abi/time.rs`.
 // Here, after the cited lines above, so their line numbers stay.
@@ -282,3 +319,10 @@ pub fn regexp_code_made(iso: &Isolate) -> Option<u32> {
         None
     }
 }
+
+// The table form of a class or a module of host functions (HH-10, `abi/host_class.rs`).
+pub use abi::{HostDataForm, HostForm, HostKey, HostMember, HostTable, HostTableFn};
+// The steps of a host flow (HH-18, `abi/host_flow.rs`).
+pub use abi::HostStep;
+// The fields of an object behind one look at its shape (HH-10, `abi/host_props.rs`).
+pub use abi::{Fields, Puts, ReadSite};

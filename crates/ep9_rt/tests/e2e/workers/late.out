@@ -1,0 +1,16 @@
+fs.readFileSync: online | exit 1
+fs.readFileSync ends soon
+Array.prototype.join: online | exit 1
+Array.prototype.join ends soon
+TextDecoder: online | exit 1
+TextDecoder ends soon
+a hash: online | exit 1
+a hash ends soon
+a constructor: online | exit 1
+a constructor ends soon
+a callback: online | exit 1
+a callback ends soon
+promise jobs: online | exit 1
+promise jobs ends soon
+spread: online | exit 1
+spread ends soon

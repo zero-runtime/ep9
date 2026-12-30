@@ -1,0 +1,10 @@
+vm-sub true false vm vm-chunk
+vm-old true true old:a
+vm-bare true true
+vm-make true m:z
+vm-err ERR_STREAM_NULL_VALUES:false
+hwm 21
+disposed true true
+eos true true
+worker-hwm-isolated true
+worker-rest-same true

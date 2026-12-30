@@ -50,6 +50,7 @@ mod realm;
 mod regexp;
 mod script;
 mod slots;
+mod stack;
 mod time;
 mod weakref;
 
@@ -67,6 +68,7 @@ pub use self::local::{
 };
 use self::ready::Name;
 pub use self::regexp::MatchRecord;
+pub use self::stack::{StackFrame, StackHooks};
 pub use self::{collections::CollectionCursor, iter::IteratorRecord, slots::ObjectClass};
 use crate::builtins::{self, IntrinsicId};
 use crate::conv::{self, Hint};
@@ -80,7 +82,7 @@ use crate::kinds;
 use crate::object;
 use crate::property;
 use crate::runtime::{Atom, ErrorKind, Runtime};
-use crate::string::{self, MAX_STRING_LENGTH};
+use crate::string::{self, JsStr, MAX_STRING_LENGTH};
 use crate::{atoms, bound, call, elements, symbol, wrapper};
 
 /// A host function: a builtin or an embedder function (H20 signature). `this`, the
@@ -220,6 +222,11 @@ impl<'s> Rest<'s> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Local<'s>> + use<'s> {
+        self.items()
+    }
+
+    /// [`Rest::iter`] with its count.
+    fn items(&self) -> impl ExactSizeIterator<Item = Local<'s>> + Clone + use<'s> {
         let r = *self;
         (0..r.len()).map(move |k| r.get(k))
     }
@@ -513,6 +520,16 @@ pub struct Cx<'s> {
     cx: &'s mut interp::Cx,
 }
 
+/// OrdinaryObjectCreate(`proto`) with `capacity` slots in the object, as `object::new_object`, by the kept first
+/// shape. GC point: `proto` lives in a Rust local (CSS).
+#[inline]
+fn new_ordinary(rt: &Runtime, proto: u64, capacity: u8) -> u64 {
+    let s = ready::of(rt).root_shape(rt, proto, kinds::OBJECT, capacity);
+    object::alloc_from_shape(rt, kinds::OBJECT, s)
+        .to_value()
+        .to_bits()
+}
+
 impl<'s> Cx<'s> {
     pub(crate) fn new(cx: &'s mut interp::Cx) -> Cx<'s> {
         Cx { cx }
@@ -524,7 +541,7 @@ impl<'s> Cx<'s> {
     }
 
     #[inline(always)]
-    fn rt(&self) -> &'s Runtime {
+    pub(crate) fn rt(&self) -> &'s Runtime {
         self.cx.rt()
     }
 
@@ -681,7 +698,8 @@ impl<'s> Cx<'s> {
 
     /// The property key for the text `s` (an atom, H19).
     pub fn key(&mut self, s: &str) -> Local<'s, JsKey> {
-        Self::local(atoms::intern_str(self.rt(), s))
+        let rt = self.rt();
+        Self::local(ready::of(rt).atom_of_text(rt, s))
     }
 
     /// The property key (atom) for the string `s`. A rope or slice is flattened or copied
@@ -719,6 +737,25 @@ impl<'s> Cx<'s> {
         Ok(Self::local(string::flatten(self.cx, s.into().bits())))
     }
 
+    /// The code units of the flat string `s`, to read in place: it borrows the `Cx`, so nothing moves or
+    /// frees them meanwhile. For a host that copies a text out ([`Cx::code_unit_at`] reads one).
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, JsStr};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let s = cx.new_string("abc")?;
+    ///     let s = cx.flatten(s)?;
+    ///     assert!(matches!(cx.string_units(s), JsStr::Latin1(b"abc")));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn string_units(&self, s: Local<'s, FlatStr>) -> JsStr<'_> {
+        string::view(self.cx, s.bits())
+    }
+
     /// Code unit `i` of the flat string `s`, or `None` past its end.
     pub fn code_unit_at(&self, s: Local<'s, FlatStr>, i: usize) -> Option<u16> {
         let v = string::view(self.cx, s.bits());
@@ -741,7 +778,19 @@ impl<'s> Cx<'s> {
     /// An intrinsic object of the current realm (§6.1.7.4). A lazy group's intrinsic installs
     /// its group first (INTL-I1-D8), a GC point then. Panics if no table made it (a table names
     /// only existing intrinsics: `builtins::check_tables`) or `id` is `IntrinsicId::RealmFuses`.
+    #[inline]
     pub fn intrinsic(&self, id: IntrinsicId) -> Local<'s, JsObject> {
+        let v = builtins::intrinsic(self.rt(), id);
+        if kinds::is_object(v) && id != IntrinsicId::RealmFuses {
+            return Self::local(v);
+        }
+        self.lazy_intrinsic(id)
+    }
+
+    /// [`Cx::intrinsic`] of a lazy group that is not installed.
+    #[cold]
+    #[inline(never)]
+    fn lazy_intrinsic(&self, id: IntrinsicId) -> Local<'s, JsObject> {
         assert!(id != IntrinsicId::RealmFuses, "RealmFuses is VM-internal");
         let rt = self.rt();
         // A lazy group's intrinsic installs its group first (INTL-I1-D8; a GC point then).
@@ -761,7 +810,8 @@ impl<'s> Cx<'s> {
 
     /// OrdinaryObjectCreate(%Object.prototype%).
     pub fn new_object(&mut self) -> Local<'s, JsObject> {
-        Self::local(object::new_plain_object(self.rt()))
+        let proto = self.rt().root(crate::runtime::Root::ObjectPrototype);
+        Self::local(new_ordinary(self.rt(), proto, 4))
     }
 
     /// OrdinaryObjectCreate(proto); `proto` is an object or null.
@@ -964,6 +1014,16 @@ impl<'s> Cx<'s> {
         bound::bind_plain(self.rt(), target, this, args.len, |i| args.bits(i)).map(Self::local)
     }
 
+    /// [`Cx::bind_plain`] with no bound argument.
+    pub fn bind_plain_this(
+        &mut self,
+        target: impl Into<Local<'s, JsFunction>>,
+        bound_this: impl Into<Local<'s>>,
+    ) -> Option<Local<'s, JsFunction>> {
+        let (target, this) = (target.into().bits(), bound_this.into().bits());
+        bound::bind_plain(self.rt(), target, this, 0, |_| UNDEFINED).map(Self::local)
+    }
+
     /// `[[InitialName]]` of the built-in function object `f` (§10.3): the name it was made
     /// with (CreateBuiltinFunction §10.3.4, then SetFunctionName §10.2.9 steps 4-5, with the
     /// optional step 5.b: "get x" / "set x" for an accessor's functions, as V8). It stays the
@@ -1007,7 +1067,7 @@ impl<'s> Cx<'s> {
     ) -> JsResult<Local<'s>> {
         let o = o.into().bits();
         let k = key.into_key(self).bits();
-        property::get(self.cx, o, k).map(Self::local)
+        ready::get(self.cx, o, k).map(Self::local)
     }
 
     /// O.`[[Get]]`(P, Receiver) (§10.1.8.1 OrdinaryGet): a getter found on the chain from `o`
@@ -1027,7 +1087,7 @@ impl<'s> Cx<'s> {
     pub fn get_v(&mut self, v: impl Into<Local<'s>>, key: impl IntoKey<'s>) -> JsResult<Local<'s>> {
         let v = v.into().bits();
         let k = key.into_key(self).bits();
-        property::get(self.cx, v, k).map(Self::local)
+        ready::get(self.cx, v, k).map(Self::local)
     }
 
     /// Set(O, P, V, Throw) (§7.3.4). `Ok(false)` if the assignment failed and `throw` is
@@ -1234,6 +1294,15 @@ impl<'s> Cx<'s> {
     /// O.`[[IsExtensible]]`() (§10.1.3).
     pub fn is_extensible(&mut self, o: impl Into<Local<'s, JsObject>>) -> JsResult<bool> {
         property::try_is_extensible(self.cx, o.into().bits())
+    }
+
+    /// Whether `o` is an object whose internal methods for a key that is a String or a Symbol run no JS and
+    /// throw nothing, but for the calls of accessors: no Proxy, no module namespace, no arguments object.
+    /// Not a GC point.
+    #[inline]
+    pub fn is_quiet_object(&self, o: impl Into<Local<'s>>) -> bool {
+        let o = o.into().bits();
+        kinds::is_object(o) && !crate::exotic::is_routed(kinds::cell_kind(o))
     }
 
     /// O.`[[PreventExtensions]]`() (§10.1.4).
@@ -1525,6 +1594,7 @@ impl<'s> Cx<'s> {
         };
         let len = match crate::arguments::list_length(self.rt(), o.bits()) {
             Some(n) => n, // an unmodified arguments object (V10-D11): no getter, no conversion
+            None if kinds::is_array(o.bits()) => u64::from(object::array_len(o.bits())),
             None => self
                 .get(o, self.atom(Atom::Length))
                 .and_then(|l| self.to_length(l))?,
@@ -1555,6 +1625,9 @@ impl<'s> Cx<'s> {
         default: IntrinsicId,
     ) -> JsResult<Local<'s, JsObject>> {
         let constructor = constructor.into();
+        if let Some(p) = ready::of(self.rt()).prototype_of(self.rt(), constructor.bits()) {
+            return Ok(Self::local(p));
+        }
         let key = self.atom(Atom::Prototype);
         let p = self.get(constructor, key)?;
         Ok(match p.as_object() {
@@ -1757,10 +1830,14 @@ impl<'s> Cx<'s> {
                 let units = crate::unit::with_lone_units(text, start, lone);
                 self.new_string_utf16(&units).map(Some)
             }
-            None => match self.rt().host_classes.text(info) {
-                Some(text) => self.new_string(&text).map(Some),
-                None => Ok(None),
-            },
+            None => {
+                let rt = self.rt();
+                let text = rt.host_classes.text(info);
+                match text.or_else(|| rt.host_tables.text(info)) {
+                    Some(text) => self.new_string(&text).map(Some),
+                    None => Ok(None),
+                }
+            }
         }
     }
 
@@ -1845,15 +1922,26 @@ pub use self::dense::{DenseFind, DenseShift, LateArray};
 // CALLBACK-READY, WALK and READY (H20 part 2): the calls, the iteration and the ready-made shapes
 // of the builtins on arrays, maps, sets, bound functions and descriptors.
 mod callback;
-pub use self::callback::Callback;
 pub(crate) use self::callback::call_with_args;
-mod own;
+pub use self::callback::{Callback, DenseRead};
+pub(crate) mod own;
 pub use self::own::OwnKind;
 pub(crate) mod ready;
 mod walk;
+// The steps of the String builtins in place, and the element loops of the TypedArray builtins (lane
+// builtin-map).
+mod text;
+mod typed_bulk;
+pub use typed_bulk::TypedFind;
+mod set_ops;
+pub use set_ops::{SetIds, SetOp};
+pub use slots::SlotsOf;
+pub(crate) mod date_value;
+pub(crate) mod tag;
 pub(crate) use self::dense::{copy_elements, copy_plain, room_for};
 pub(crate) use self::walk::collection_to_array;
 pub use self::walk::{COLLECTION_IDS, Walk, WalkIds};
+pub use date_value::DATE_IDS;
 // JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
 // and the member add through the shape tree.
 mod json_parse;
@@ -1872,3 +1960,24 @@ pub use self::strings::NO_SPAN;
 // HOST-FORMS (H20 part 2; H40 HH-10): the fields of a plain object and the byte runs of a buffer
 // for the host functions of `ep9_rt`.
 pub(crate) mod host_forms;
+// (`debug/`) The name that tells the text of a `Function()` call from other eval code.
+pub(crate) use self::script::{EVAL_FILE, FUNCTION_FILE};
+// HOST-OBJECTS (H20 part 2; H40 HH-10): objects of one form (a `Timeout`, an `Immediate`): a copy of
+// the first one with other values, and its fields behind one test of the shape.
+mod host_objects;
+// HOST-CLASS (H20 part 2; H40 HH-10): the table form of a class, an object or a module whose functions
+// are all host functions.
+pub(crate) mod host_class;
+pub use self::host_class::{HostDataForm, HostForm, HostKey, HostMember, HostTable, HostTableFn};
+// HOST-AWAIT (H20 part 2; H40 HH-18 to HH-20): a flow of host steps that waits for values of the program.
+pub(crate) mod host_flow;
+pub use self::host_flow::HostStep;
+// HOST-PROPS (H20 part 2; H40 HH-10): `base[key]` and `base[key] = v` for library code that has no inline
+// cache.
+mod host_props;
+pub use self::host_props::{Fields, Puts, ReadSite};
+// HOST-ROOTS and HANDLE-STACK (H20 part 2; H40 HH-1, HH-7, HH-21): what a host keeps of the heap, by id.
+mod global;
+pub use self::global::{GlobalId, WeakId};
+mod handles;
+pub use self::handles::HANDLE_STACK_SLOTS;

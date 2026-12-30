@@ -15,11 +15,12 @@
 //! | SLOTS | 71 | +8 capacity, +16 values (`shape.rs` owns the kind) | 16 + 8 cap |
 //! | PROPS_INDEXED | 84 | +8 capacity, +16 count (int32s), +24 index, +32 entries as PROPS (Dictionary v1, `props_index.rs`) | 32 + 24 cap |
 //!
-//! Fast shapes only grow by appending a property and shrink by removing the last one (back
-//! to the parent shape). Everything else moves the object to dictionary mode (OM-10,
-//! [`to_dictionary`]): a delete that is not the last property, an attribute change (data and
-//! accessor included), an array-index key on a non-array, `[[SetPrototypeOf]]` with own
-//! properties (`object::set_proto`), PreventExtensions, and the shape limits (1020
+//! An add takes a transition of the fast shape, and a delete of the last property goes back to the
+//! parent shape. A **refit** ([`refit`], OBJECTS-FAST) finds the fast shape after another delete, an
+//! attribute change (data and accessor included), `[[SetPrototypeOf]]` with own properties
+//! (`object::set_proto`) and PreventExtensions of a plain object or a function. Dictionary mode
+//! ([`to_dictionary`], OM-10) is for the rest: an object that had enough refits, PreventExtensions of
+//! another kind or with elements, an array-index key on a non-array, and the shape limits (1020
 //! properties, 64 transitions). Stored keys are atoms or symbols (`key::intern_key`); a
 //! lookup classifies its probe once (`key::probe`).
 
@@ -595,7 +596,7 @@ pub(crate) fn own_replace_with(rt: &Runtime, o: u64, key: u64, how: Probe, v: u6
 /// Defines or overwrites an own property with `attrs` (`attr` bits; ACCESSOR for an accessor
 /// pair). A raw store: it checks neither `[[Extensible]]` nor the current attributes. The key
 /// is stored as an atom. A new key appends (insertion order); new attributes on an existing
-/// key move a fast object to dictionary mode (OM-10). A new pair in place of an accessor's
+/// key give a fast object another shape, or dictionary mode ([`refit`]). A new pair in place of an accessor's
 /// old one is a structural change (`accessor.rs`): it bumps the epoch of a prototype. GC
 /// point.
 pub(crate) fn own_define(rt: &Runtime, o: u64, key: u64, v: u64, attrs: i32) {
@@ -613,7 +614,10 @@ pub(crate) fn own_define(rt: &Runtime, o: u64, key: u64, v: u64, attrs: i32) {
             }
         }
         Some((hit, _, _)) => {
-            if let Hit::Fast(..) = hit {
+            if let Hit::Fast(s, f) = hit {
+                if refit::attributes(rt, o, s, f, v, attrs) {
+                    return;
+                }
                 to_dictionary(rt, o);
             }
             let (p, e) = dict_find(o, key, how).expect("the key after dictionary mode");
@@ -648,7 +652,12 @@ pub(crate) fn own_add(rt: &Runtime, o: u64, key: u64, v: u64, attrs: i32) {
     if !shape::is_dictionary(s) {
         // GC points: `o`, `key`, `v` and `child` live in Rust locals (CSS); `child` is also
         // a (weak) transition of `s`, or a unique shape nothing else holds yet.
-        match shape::add_with(rt, s, key, attrs, crate::field_rep::initial(v)) {
+        let added = if refit::may_add(rt, o, s, key, attrs) {
+            shape::add_with(rt, s, key, attrs, crate::field_rep::initial(v))
+        } else {
+            Added::Dictionary
+        };
+        match added {
             Added::Shape(child) => {
                 let f = shape::count(child) - 1;
                 reserve_field(rt, o, child, f);
@@ -680,7 +689,7 @@ pub(crate) fn own_add_on(rt: &Runtime, o: u64, child: u64, v: u64) {
 
 /// Removes an own property. Returns its attributes, or `None` if it was absent. Deleting the
 /// last-added property of a fast object goes back to the parent shape; any other delete
-/// moves it to dictionary mode first (OM-10). GC point.
+/// is a refit, or moves it to dictionary mode first ([`refit`]). GC point.
 pub(crate) fn own_delete(rt: &Runtime, o: u64, key: u64) -> Option<i32> {
     let how = key::probe(key);
     let (hit, _, attrs) = find_own(rt, o, key, how)?;
@@ -691,11 +700,13 @@ pub(crate) fn own_delete(rt: &Runtime, o: u64, key: u64) -> Option<i32> {
             let parent = if unique {
                 shape::remove_last_unique(rt, s)
             } else {
+                shape::refit::leave(rt, s, f);
                 shape::remove_last(s)
             };
             field_clear(o, s, f);
             shape::install(rt, o, parent);
         }
+        Hit::Fast(s, f) if refit::remove(rt, o, s, f) => {}
         Hit::Fast(..) => {
             to_dictionary(rt, o);
             let (p, e) = dict_find(o, key, how).expect("the key after dictionary mode");
@@ -716,8 +727,9 @@ pub(crate) fn to_dictionary(rt: &Runtime, o: u64) {
     if shape::is_dictionary(s) {
         return;
     }
+    refit::gives_up(rt, o, s);
     // GC points first: the shape, then the table (filled with initializing stores, E2).
-    let ds = shape::dictionary_shape_of(rt, s, true);
+    let ds = shape::dictionary_shape_of(rt, s, shape::is_extensible(s));
     let n = shape::count(s);
     let indexed = n > LINEAR_MAX;
     let p = if indexed {
@@ -748,9 +760,12 @@ pub(crate) fn to_dictionary(rt: &Runtime, o: u64) {
     shape::note_change(rt, o);
 }
 
-/// Makes `o` non-extensible: dictionary mode (OM-10) with a non-extensible dictionary shape.
-/// GC point.
+/// Makes `o` non-extensible: a shape of the locked tree ([`refit::lock`]), or dictionary mode with a
+/// non-extensible dictionary shape. GC point.
 pub(crate) fn prevent_extensions(rt: &Runtime, o: u64) {
+    if refit::lock(rt, o, 0) {
+        return;
+    }
     to_dictionary(rt, o);
     // GC point: `o` lives in a Rust local.
     let ds = shape::dictionary_shape_of(rt, shape::shape_of(o), false);
@@ -804,3 +819,7 @@ const PROPS_SIZE: CellSize = CellSize::Field(ep9_heap::FieldSize::int32(
 pub(crate) fn size_forms() -> Vec<(&'static str, CellSize, ep9_heap::SizeFn)> {
     vec![("property-table", PROPS_SIZE, props_size)]
 }
+
+// ---- refits (OBJECTS-FAST) ---------------------------------------------------------------------
+
+pub(crate) mod refit;

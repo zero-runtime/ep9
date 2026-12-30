@@ -43,6 +43,12 @@ impl<'s> Cx<'s> {
         tz_offsets::epoch()
     }
 
+    /// Forgets the offsets that [`Cx::local_tz_offset_ms`] keeps for a part of a second: the host has
+    /// changed the zone (`process.env.TZ = "UTC"`).
+    pub fn local_tz_changed(&mut self) {
+        tz_offsets::forget();
+    }
+
     /// The host time zone identifier (the host part of the Temporal operation
     /// SystemTimeZoneIdentifier): an IANA name, or `None` when the host gives none. The caller
     /// (Temporal.Now) checks it with its tz data, maps it to its primary identifier, and uses

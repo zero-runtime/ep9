@@ -1,7 +1,7 @@
 //! The front end and the only crate that imports oxc: parse, semantic, depth guard, scope pass,
 //! `BytecodeGen` with TS lowering, hint join from `.ep9h`, lone-surrogate shim and L1 cache.
 //!
-//! F1 (M0 week 3) pipeline. Everything after the pre-scan runs on the sized-stack worker:
+//! F1 (M0 week 3) pipeline. Everything after the pre-scan runs on the sized-stack worker (small jobs: l1.rs):
 //!
 //! ```text
 //! source --layer 0: prescan::estimate--> estimate > PRESCAN_CAP? --> Err(Range)
@@ -52,14 +52,14 @@ mod worker;
 
 pub use bytecodegen::{
     CodegenError, CompileOptions, Determinism, Unsupported, check_determinism, compile,
-    compile_module, compile_script, compile_script_with_completion,
+    compile_module, compile_script, compile_script_with_completion, compile_with_phases,
 };
 pub use depth::{AST_CAP, DepthLayer, PRESCAN_CAP};
 pub use eval::{compile_eval, compile_shim_script_with_completion};
 pub use function_ctor::compile_function_ctor;
 pub use position::{LineMap, Position};
 pub use scope::ScopeAnalysis;
-pub use site_text::site_text;
+pub use site_text::{site_text, trace_place};
 pub use surrogate::eval_source_text;
 
 /// The ECMA-262 goal symbol of a source text.
@@ -82,12 +82,12 @@ pub enum Strictness {
 
 /// How to parse a source text: goal and strictness.
 ///
-/// The fields are private, so a sloppy module cannot exist. Later stages add TS flags (H3).
+/// The fields are private, so a sloppy module cannot exist.
 ///
-/// The language is crate-private (`Lang`): every public constructor gives JS, so no public
-/// entry parses TS and no codegen sees a TS program (H37 S9). Only the hint join (hints.rs)
-/// asks for a TS parse, for its node keys; the TS lowering and the per-module TS flags of H3
-/// come with M4.
+/// The language is crate-private (`Lang`): every public constructor gives JS. TypeScript has
+/// entries of its own ([`compile_typescript`], H3), which make JavaScript of the AST before any
+/// codegen sees it. Two readers ask for a TS parse with no lowering: the hint join (hints.rs),
+/// for its node keys, and the texts of error messages (site_text.rs).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceOpts {
     goal: Goal,
@@ -378,7 +378,8 @@ pub fn analyze(source: &str, opts: SourceOpts) -> Result<ScopeAnalysis, CompileE
 
 /// What a consumer of the front end (the scope pass, later BytecodeGen) gets, on the worker.
 pub(crate) struct FrontEnd<'a> {
-    pub(crate) source: &'a str,
+    /// The unit has it too, with no copy.
+    pub(crate) source: &'a ep9_bytecode::SourceText,
     pub(crate) opts: SourceOpts,
     pub(crate) program: &'a Program<'a>,
     pub(crate) semantic: &'a Semantic<'a>,
@@ -416,9 +417,9 @@ where
     if estimate.depth > PRESCAN_CAP && !depth::layer0_off() {
         return Err(RangeError::too_deep(DepthLayer::PreScan, source, Some(estimate.at)).into());
     }
-    let owned = source.to_owned();
+    let owned: ep9_bytecode::SourceText = source.into();
     let job = move || {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(owned.len());
         let program = parse(&allocator, &owned, opts)?;
         let semantic = semantic(&owned, &program)?;
         consumer(&FrontEnd {
@@ -428,7 +429,9 @@ where
             semantic: &semantic,
         })
     };
-    match l1::run(stack, job) {
+    let ran = l1::run(stack, job);
+    buffers::make_room(source.len(), false);
+    match ran {
         Ok(result) => result,
         Err(spawn) => Err(CompileError::Range(RangeError {
             kind: RangeErrorKind::StackUnavailable,
@@ -440,16 +443,18 @@ where
 }
 
 /// The language of a parse. Crate-private: every public constructor of [`SourceOpts`] gives
-/// [`Lang::Js`], so no public entry parses TS and no codegen sees a TS program (H37 S9). Only
-/// the hint join (hints.rs) parses a `.ts` text (not `.mts` or `.cts`) as TS, for its keys (H37
-/// A1h; the TS lowering and the per-module TS flags of H3 come with M4). Its items stand below
-/// the line that H01 cites last (`with_front_end_at`), so no cited line moves.
+/// [`Lang::Js`]. The hint join (hints.rs) parses a `.ts` text (not `.mts` or `.cts`) as TS, for its
+/// keys (H37 A1h), and site_text.rs the text of a unit from TypeScript. That unit has the flags of
+/// H3 here (`bytecodegen/ts`). The items stand below the line that H01 cites last
+/// (`with_front_end_at`), so no cited line moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Lang {
     /// JavaScript, no JSX.
     Js,
-    /// TypeScript, no JSX (not a `.d.ts` file).
+    /// TypeScript, no JSX (not a `.d.ts` file): the AST of the parser.
     Ts,
+    /// TypeScript that the lowering made JavaScript, with the flags of its unit.
+    Unit(bytecodegen::ts::PackedFlags),
 }
 
 impl SourceOpts {
@@ -462,7 +467,7 @@ impl SourceOpts {
         }
     }
 
-    /// These options with the language `lang` (the hint join only; [`Lang`]).
+    /// These options with the language `lang` ([`Lang`]).
     #[must_use]
     pub(crate) const fn with_lang(self, lang: Lang) -> Self {
         Self { lang, ..self }
@@ -532,9 +537,9 @@ pub(crate) fn parse<'a>(
     opts: SourceOpts,
 ) -> Result<Program<'a>, CompileError> {
     let source_type = match (opts.lang, opts.goal) {
-        (Lang::Js, Goal::Script) => SourceType::script(),
-        (Lang::Js, Goal::Module) => SourceType::mjs(),
-        // The hint join only (Lang): a TS text, with the goal that its path or caller gives.
+        (Lang::Js | Lang::Unit(_), Goal::Script) => SourceType::script(),
+        (Lang::Js | Lang::Unit(_), Goal::Module) => SourceType::mjs(),
+        // (Lang) A TS text, with the goal that its path or caller gives.
         (Lang::Ts, Goal::Script) => SourceType::ts().with_script(true),
         (Lang::Ts, Goal::Module) => SourceType::ts().with_module(true),
     };
@@ -590,8 +595,20 @@ pub(crate) fn semantic<'a>(
     source: &str,
     program: &'a Program<'a>,
 ) -> Result<Semantic<'a>, CompileError> {
+    semantic_of(source, program, true)
+}
+
+/// [`semantic`]. `report` is false for the TypeScript lowering, which reads the scopes of a program
+/// that is not JavaScript yet: its errors come after the lowering. One function for both, because a
+/// second caller of oxc's builder makes the code of the first one slower (measured).
+#[inline(never)]
+pub(crate) fn semantic_of<'a>(
+    source: &str,
+    program: &'a Program<'a>,
+    report: bool,
+) -> Result<Semantic<'a>, CompileError> {
     let built = SemanticBuilder::new_compiler().build(program);
-    if built.diagnostics.has_errors() {
+    if built.diagnostics.has_errors() && report {
         let (ids, errors) = (built.semantic.scoping(), built.diagnostics.errors());
         scope::redeclare::declaration_errors(source, program, ids, errors)?;
     }
@@ -600,7 +617,7 @@ pub(crate) fn semantic<'a>(
 
 /// Make a Script strict without changing the source text.
 ///
-/// oxc 0.163 has no strict-script option: only the Module goal is strict. But its parser has no
+/// oxc 0.165 has no strict-script option: only the Module goal is strict. But its parser has no
 /// strict state either. Every strict-only early error is in oxc_semantic, which makes the
 /// top-level scope strict when `Program::has_use_strict_directive()` holds. So a synthetic
 /// directive at index 0 gives the same result as a `"use strict";` source prefix, keeps every
@@ -613,7 +630,7 @@ fn force_strict<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
     if program.has_use_strict_directive() {
         return;
     }
-    let ast = AstBuilder::new(allocator);
+    let ast = AstBuilder::from_program(allocator, program);
     let literal = StringLiteral::new(SPAN, "use strict", None, &ast);
     program
         .directives
@@ -667,7 +684,22 @@ pub use l1::run_small_jobs_here;
 pub use recognize::set_eval_recognizer;
 // The buffers that a thread keeps from one skeleton or first call to the next.
 mod buffers;
+
+mod file;
+pub use file::{
+    FileKind, MIN_FILE, compile_file, compile_file_lazy, compile_whole_if, set_lazy_files,
+};
+// TypeScript (H03).
+pub use bytecodegen::ts::{
+    check_typescript, compile_typescript, compile_typescript_script_with_completion,
+    compile_typescript_wrapper,
+};
+// The scopes and spans for a debugger: made from the text again, on demand.
+mod debug_info;
+pub use debug_info::{DebugGoal, debug_info};
+mod body_error;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
 mod tests;
+pub use body_error::body_error;

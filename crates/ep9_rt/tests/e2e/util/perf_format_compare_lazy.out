@@ -1,0 +1,70 @@
+lazy fmt json flat: item:7:{"a":1,"b":"ok","c":true}
+lazy fmt json nested: {"a":{"b":2}}
+lazy fmt int float: 42 3.5
+lazy inspect: { a: 1 }
+lazy extend: {"a":1,"b":2}
+lazy isArray: true false
+lazy debuglog: function false
+lazy callbackify: fCallbackified 2
+lazy depCodes: DEP0060,DEP0044
+promisify keys: length,name,prototype,custom
+setTimeout custom: function
+types isView: true
+types ctor proto: object true
+defaultOptions: true true false false
+defaultOptions null err: ERR_INVALID_ARG_TYPE
+fmt 0: ""
+fmt 1: "%%"
+fmt plain: hello world 123 -0 NaN Infinity -Infinity true false null undefined Symbol(k) 1000n
+fmt non-str first: 123 -0 true { a: 1 }
+fmt spec: a %
+fmt spec: % a
+fmt spec: a % %s
+fmt spec: a %s %
+fmt spec: %% a
+fmt spec: %q% a
+fmt spec: %qa
+fmt spec: %q% a
+fmt spec: %s a
+fmt spec: %a
+fmt spec: hi
+fmt spec: Symbol(s) NaN NaN NaN
+fmt spec: -0 -0 0
+fmt spec: undefined undefined null null undefined
+fmt spec: 5 "hi" false
+fmt lone: a\ud800b c\udc00d "e\ud800f"
+fmt json esc key len: 12009 true
+fmt json mixed len: 1137 true true
+fmt json 17: {"k0":0,"k1":1,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15,"k16":16}
+fmt json non-enum bigint: {"a":1}
+fmt json idx: {"0":"z","a":1}
+fmt json sym: {"a":2}
+fmt json nullproto: {"x":1,"y":"a"}
+fmt json non-enum toJSON: {"custom":42}
+fmt json proto toJSON: 42 "PROTO_JSON"
+fmt json bigint toJSON: "123n" {"n":"456n"}
+fmt json circular: [Circular]
+fmt json getter err: RangeError:boom
+fmt sep on: 10_000 x 10_000 x 10_000n
+fmt sep override false: 10000
+fmt sep override null: 10_000
+fmt colors on: x \u001b[33m10_000\u001b[39m
+fmt mid-mutate: M 10_000
+map basic: true false
+map empty: true true
+map zero strict: false
+map zero loose: true
+partial coll: true true
+map own props: false true
+map subclass: false true
+map proto get: true true
+set proto has: true true
+map proto ctor: true false
+map iter next: true true
+set iter next: true true
+map iter return: false 1
+set iter return: false 1
+map tag getter: true true
+map size getter: true true
+coll undef tag: true true
+map mid-mutate: true true

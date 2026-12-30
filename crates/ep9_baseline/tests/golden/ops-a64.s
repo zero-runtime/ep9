@@ -478,6 +478,16 @@ mov x0, x28
 mov x1, x26
 ldr x16, [x28, #2248]
 blr x16
+// op call_rt_case
+mov x4, x10
+mov x5, x11
+mov x3, x0
+mov x0, x28
+mov x1, x26
+ldr x16, [x28, #2248]
+blr x16
+// op set_off_slot
+ldur x2, [x26, #-64]
 // op is_no_number
 tst x0, #0xfffe000000000000
 b.ne .Lis_no_number
@@ -710,3 +720,85 @@ cbnz x12, .Lbox_num_double
 orr x0, x17, #0xfffe000000000000
 b .Lbox_num
 .Lbox_num:
+// op rem32
+sdiv w17, w9, w0
+msub w17, w17, w0, w9
+orr x0, x17, #0xfffe000000000000
+// op rem32_acc
+sdiv w17, w0, w10
+msub w17, w17, w10, w0
+orr x0, x17, #0xfffe000000000000
+// op div32
+scvtf d0, w9
+scvtf d1, w0
+fdiv d0, d0, d1
+fcvtzs w17, d0
+scvtf d2, w17
+fcmp d0, d2
+b.ne .Ldiv32
+cbnz x17, .Ldiv32_int
+fmov x12, d0
+cbnz x12, .Ldiv32
+.Ldiv32_int:
+orr x0, x17, #0xfffe000000000000
+.Ldiv32:
+// op tst32_imm
+tst w9, #16
+// op tst32_imm_long
+mov x17, #5
+tst w9, w17
+// op kind_below
+ldrb w17, [x0, #5]
+cmp x17, #16
+b.lo .Lkind_below
+.Lkind_below:
+// op add_off
+add x9, x9, x2
+
+// op lea_slot
+add x10, x26, #112
+// op lea_slot_far
+movz x17, #4800
+add x10, x26, x17
+// op ld_pair
+ldp x10, x9, [x26, #-64]
+// op ld_pair_base
+ldp x10, x9, [x10, #-64]
+// op ld_pair_far
+ldr x9, [x26, #1024]
+ldr x11, [x26, #1032]
+// op ld_pair_far_base
+ldr x9, [x10, #1032]
+ldr x10, [x10, #1024]
+// op st_pair
+stp x11, x9, [x10, #-88]
+// op st_pair_far
+movz x17, #520
+sub x17, x10, x17
+str x11, [x17]
+movz x17, #512
+sub x17, x10, x17
+str x9, [x17]
+// op call_site
+movz x3, #11
+ldr x16, [x28, #2400]
+blr x16
+// op jmp_site
+br x16
+// op pad_resume
+bti jc
+ldr x16, [x0, #2408]
+br x16
+// op leave_t_far
+mov x3, x0
+mov x1, x9
+mov x2, x10
+mov x0, x28
+ldrb w17, [x1]
+add x17, x0, x17, lsl #3
+ldr x17, [x17]
+ldp x26, x27, [sp, #16]
+ldr x28, [sp, #32]
+ldp x29, x30, [sp], #48
+ldr x16, [x0, #3000]
+br x16

@@ -1,0 +1,14 @@
+0,1 A false 0 C true 0,2,3 C true 0-23 function true undefined-02 function false ,0,,4 B true 3 false
+1,1 A false 1 C true 1,2,3 C true 1-23 function true undefined-12 function false ,1,,4 B true 3 false
+2,1 A false 2 C true 2,2,3 C true 2-23 function true undefined-22 function false ,2,,4 B true 3 false
+5 B true l length,l 0,nt prototype,nt name
+true
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+ReferenceError
+TypeError

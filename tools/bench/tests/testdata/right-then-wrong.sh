@@ -4,6 +4,8 @@
 # answer is the `const want = ...` value of the script (its last argument), as in cross/testdata.
 #   RIGHT_RUNS=N       how many runs are right (default 1; 0: every run is wrong)
 #   RIGHT_STATE=FILE   counts the runs (`--version` is not a run); remove it to start again
+# It takes `--tier=interpreter` and ignores it (lib/t0.mjs asks for it with `--version`).
+if [ "$1" = "--tier=interpreter" ]; then shift; fi
 if [ "$1" = "--version" ]; then
   echo "right-then-wrong 0.0"
   exit 0

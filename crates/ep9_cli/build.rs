@@ -38,7 +38,57 @@ fn main() {
         // the chains at the start before that).
         println!("cargo::rustc-link-arg-bins=-Wl,-fixup_chains");
     }
+    if target_is("OS", "linux") && target_is("ENV", "gnu") {
+        // The C library first in the list of the needed libraries: the loader looks for each of the
+        // 150 functions of the system there before libgcc_s and libm. Measured on linux-arm64:
+        // 15,600 of the 2,868,000 instructions of `ep9 -e 0`.
+        println!("cargo::rustc-link-lib=dylib=c");
+    }
     println!("cargo::rustc-env=EP9_FRESHNESS={line}");
+    startup_snapshot(Path::new(&out));
+    if std::env::var_os("CARGO_FEATURE_NAPI").is_some() {
+        export_napi(&root.join("crates/ep9_napi/exports.txt"), Path::new(&out));
+    }
+}
+
+/// `startup.snapshot` and the cfg `ep9_snapshot_inside` for `src/snapshot.rs`, if `EP9_SNAPSHOT_FILE`
+/// names a file, which `ep9 snapshot build` of the same source wrote. `cargo xtask snapshot`, which runs both
+/// builds, sets it: `src/snapshot.rs` says who may, and what a file of another tree can do.
+fn startup_snapshot(out: &Path) {
+    println!("cargo::rerun-if-env-changed=EP9_SNAPSHOT_FILE");
+    println!("cargo::rustc-check-cfg=cfg(ep9_snapshot_inside)");
+    let file = std::env::var("EP9_SNAPSHOT_FILE").unwrap_or_default();
+    if !file.is_empty() {
+        println!("cargo::rerun-if-changed={file}");
+        println!("cargo::rustc-cfg=ep9_snapshot_inside");
+        std::fs::copy(&file, out.join("startup.snapshot"))
+            .unwrap_or_else(|e| panic!("EP9_SNAPSHOT_FILE={file}: {e}"));
+    }
+}
+
+/// The functions of Node-API in the export table of `ep9`, and no other name: native addons look for them
+/// in the program that loads them. The list also keeps the functions: no code of `ep9` calls them.
+fn export_napi(list: &Path, out: &Path) {
+    println!("cargo::rerun-if-changed={}", list.display());
+    let names = std::fs::read_to_string(list).expect("the list of the functions");
+    let names: Vec<&str> = names.lines().filter(|n| !n.is_empty()).collect();
+    let each = |f: fn(&str) -> String| names.iter().map(|n| f(n)).collect::<String>();
+    let (file, text, flag) = if target_is("OS", "macos") {
+        let text = each(|n| format!("_{n}\n"));
+        ("napi.txt", text, "-Wl,-exported_symbols_list,")
+    } else if target_is("OS", "windows") {
+        let text = format!("EXPORTS\n{}", each(|n| format!("    {n}\n")));
+        ("napi.def", text, "/DEF:")
+    } else {
+        // The list alone takes no function out of a library: a build with no LTO needs `-u`.
+        let wanted = each(|n| format!(",-u,{n}"));
+        println!("cargo::rustc-link-arg-bin=ep9=-Wl{wanted}");
+        let text = format!("{{\n{}}};\n", each(|n| format!("  {n};\n")));
+        ("napi.list", text, "-Wl,--dynamic-list=")
+    };
+    let file = out.join(file);
+    std::fs::write(&file, text).expect("the list for the linker");
+    println!("cargo::rustc-link-arg-bin=ep9={flag}{}", file.display());
 }
 
 /// Whether `CARGO_CFG_TARGET_<key>` of the target is `value`.

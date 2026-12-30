@@ -3,7 +3,7 @@
 //!
 //! M0 (week 3): `ep9 <file.js>` and `ep9 -e <code>` run one script through the whole engine.
 //! `ep9 run <file>` runs a program in the runtime `ep9_rt` (`runtime.rs`, H40); what follows is
-//! about the first form.
+//! about the first form. `ep9 check` gives its place to the type checker tsrs (`check.rs`).
 //!
 //! ```text
 //! source --ep9_frontend::compile--> VerifiedUnit --Cx::run_script, then the jobs--> result
@@ -16,24 +16,52 @@
 //! 64 MiB), so the stack-limit RangeError behaves the same on every target (the main thread
 //! of a Windows process has only 1 MiB).
 //!
-//! Only the `reprl` module may opt out of the lint below: the Fuzzilli REPRL mode needs raw
-//! fds, shared memory and exported sancov callbacks. A crate-level `forbid` cannot be relaxed
-//! for one module, so the crate uses `deny` and `reprl` alone has the `allow`.
+//! Only 2 modules may opt out of the lint below: the Fuzzilli REPRL mode (`reprl`) needs raw
+//! fds, shared memory and exported sancov callbacks, and `snapshot` vouches for the startup snapshot
+//! inside this program file. A crate-level `forbid` cannot be relaxed for one module, so the crate
+//! uses `deny` and these two have the `allow`.
 #![deny(unsafe_code)]
 
 mod args;
+mod check;
+mod code_cache;
 mod lazy;
 #[allow(unsafe_code)]
 mod reprl;
 mod run;
 mod runtime;
+#[allow(unsafe_code)]
+mod snapshot;
 mod units;
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 
+/// An argument of every other command: Unicode text, or a panic as in [`std::env::args`].
+fn unicode(argument: OsString) -> String {
+    argument
+        .into_string()
+        .expect("the arguments of ep9 are Unicode text")
+}
+
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let (opts, tier) = match args::parse(&argv) {
+    let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // First, because an argument of the checker can be a file name that is no Unicode text.
+    if let Some(rest) = check::arguments(&argv) {
+        return check::main(rest);
+    }
+    let argv: Vec<String> = argv.into_iter().map(unicode).collect();
+    if let [first, rest @ ..] = &argv[..]
+        && first == "snapshot"
+    {
+        return snapshot::main(rest);
+    }
+    let command = args::parse(&argv);
+    if let Ok(args::Command::Run(..) | args::Command::Runtime(_)) = command {
+        // As node at its start: a program can open more files than the shell gives (1,024, macOS 256).
+        ep9_platform::raise_open_file_limit();
+    }
+    let (opts, tier) = match command {
         Ok(args::Command::Run(opts, tier)) => (opts, tier),
         Ok(args::Command::Version) => {
             print!("{}", args::version_text());
@@ -44,6 +72,7 @@ fn main() -> ExitCode {
         }
         Ok(args::Command::Help) => {
             print!("{}{}{}", args::usage_text(), args::TIER_USAGE, units::USAGE);
+            print!("{}", code_cache::USAGE);
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Reprl) => return ExitCode::from(reprl::main()),
@@ -55,6 +84,7 @@ fn main() -> ExitCode {
                 args::TIER_USAGE,
                 units::USAGE
             );
+            eprint!("{}", code_cache::USAGE);
             return ExitCode::from(2);
         }
     };
@@ -70,21 +100,23 @@ fn main() -> ExitCode {
             return ExitCode::from(run::EXIT_USAGE);
         }
     }
-    let status = run::main(opts);
-    if tier.report {
-        // A `tier-stats` build of `ep9_vm` only; the T1 counts stay the last line.
-        for line in [ep9_tier::steps_line(), ep9_tier::calls_line()]
-            .into_iter()
-            .flatten()
-        {
-            eprintln!("ep9: {line}");
-        }
-        for line in ep9_tier::detail_lines() {
-            eprintln!("ep9: {line}");
-        }
-        eprintln!("ep9: {}", ep9_tier::report());
+    code_cache::set_up(opts.code_cache.clone(), false);
+    ExitCode::from(run::main(opts, tier.report.then_some(tier_report)))
+}
+
+/// `--tier-report`: the T1 counts of the process, after its one run.
+fn tier_report() {
+    // A `tier-stats` build of `ep9_vm` only; the T1 counts stay the last line.
+    for line in [ep9_tier::steps_line(), ep9_tier::calls_line()]
+        .into_iter()
+        .flatten()
+    {
+        eprintln!("ep9: {line}");
     }
-    ExitCode::from(status)
+    for line in ep9_tier::detail_lines() {
+        eprintln!("ep9: {line}");
+    }
+    eprintln!("ep9: {}", ep9_tier::report());
 }
 
 /// The execution options of a run with the T1 flags `tier` (W1-7): no flag gives the preset's
@@ -101,17 +133,21 @@ fn exec_of(
         tier.flags,
         dispatch,
     )?;
-    Ok(needed_feedback(exec, tier.flags.on() || facts))
+    Ok(needed_feedback(exec, tier.flags.on(), facts))
 }
 
 /// `exec` with no more type feedback than the run needs (MODES-D11): T0 runs its record hooks
-/// only if something reads the records, which is T1 or `--facts-out` (`read`). With no reader
-/// the run is as one of the jitless preset: `ics_only`.
-fn needed_feedback(exec: ep9_vm::ExecOptions, read: bool) -> ep9_vm::ExecOptions {
-    if read {
-        exec
+/// only if something reads the records, which is T1 (`tier`) or `--facts-out` (`facts`). With no reader
+/// the run is as one of the jitless preset: `ics_only`. T1 needs less than a profile
+/// (`Feedback::WINDOW`), so `--facts-out` asks for each record of the run.
+fn needed_feedback(exec: ep9_vm::ExecOptions, tier: bool, facts: bool) -> ep9_vm::ExecOptions {
+    use ep9_vm::Feedback;
+    if !tier && !facts {
+        exec.feedback(Feedback::ICS_ONLY)
+    } else if facts && exec.feedback_mode() == Feedback::WINDOW {
+        exec.feedback(Feedback::FULL)
     } else {
-        exec.feedback(ep9_vm::Feedback::ICS_ONLY)
+        exec
     }
 }
 
@@ -150,6 +186,9 @@ mod tests {
         let lean = default.map(|d| d.feedback(ep9_vm::Feedback::ICS_ONLY));
         for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
             assert_eq!(exec_of(tier_of(&["x.js"]), false, dispatch), lean);
+            let t0 = tier_of(&["--tier=interpreter", "x.js"]);
+            assert_eq!(exec_of(t0, false, dispatch), lean);
+            assert_eq!(exec_of(t0, true, dispatch), default);
             assert_eq!(exec_of(args::Tier::default(), false, dispatch), lean);
             assert_eq!(exec_of(args::Tier::default(), true, dispatch), default);
         }
@@ -158,11 +197,21 @@ mod tests {
             &["--tier=baseline", "x.js"][..],
         ] {
             for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
-                let exec = exec_of(tier_of(a), false, dispatch);
-                assert_ne!(exec, default, "{a:?}, {dispatch:?}");
-                // T1 reads the records.
-                if let Ok(exec) = exec {
-                    assert_eq!(exec.feedback_mode(), ep9_vm::Feedback::FULL);
+                // T1 reads the records: the sampled one of new functions, the forced one all of them.
+                let sampled = a[0].starts_with("--tier");
+                let modes = [sampled, false].map(|s| {
+                    if s {
+                        ep9_vm::Feedback::WINDOW
+                    } else {
+                        ep9_vm::Feedback::FULL
+                    }
+                });
+                for (facts, mode) in [false, true].into_iter().zip(modes) {
+                    let exec = exec_of(tier_of(a), facts, dispatch);
+                    assert_ne!(exec, default, "{a:?}, {dispatch:?}");
+                    if let Ok(exec) = exec {
+                        assert_eq!(exec.feedback_mode(), mode, "{a:?}, facts {facts}");
+                    }
                 }
             }
         }
@@ -177,6 +226,8 @@ mod tests {
         use ep9_tier::Permit;
         assert_eq!(permit_of(args::Tier::default()), Permit::NONE);
         assert_eq!(permit_of(tier_of(&["x.js"])), Permit::NONE);
+        let t0 = tier_of(&["--tier=interpreter", "x.js"]);
+        assert_eq!(permit_of(t0), Permit::NONE);
         let force = permit_of(tier_of(&["--force-tier=baseline", "x.js"]));
         assert_eq!(force, Permit::BUILD);
         assert_eq!(

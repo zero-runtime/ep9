@@ -1,0 +1,76 @@
+desc argon2 true true true argon2 3 object undefined
+desc argon2Sync true true true argon2Sync 2 object undefined
+vec argon2d true 32 32 0 512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb
+vec argon2i true 32 32 0 c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8
+vec argon2id true 32 32 0 0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659
+vec argon2d true 64 64 0 d16ad773b1c6400d3193bc3e66271603e9de72bace20af3f89c236f5434cdec99072ddfc6b9c77ea9f386c0e8d7cb0c37cec6ec3277a22c92d5be58ef67c7eaa
+vec argon2id true 32 32 0 0a34f1abde67086c82e785eaf17c68382259a264f4e61b91cd2763cb75ac189a
+vec argon2i true 32 32 0 a9a7510e6db4d588ba3414cd0e094d480d683f97b9ccb612a544fe8ef65ba8e0
+vec argon2id true 32 32 0 03aab965c12001c9d7d0d2de33192c0494b684bb148196d73c1df1acaf6d0c2e
+vec argon2id true 64 64 0 509fa5d06cdeb30aa3ae36410116bdbd98da46bbe034d50810ba8518de40867849ffdc2d57c5562abe837602ac0035c612fab842582e00009bd7733f4e6fd49e
+vec argon2id true 64 64 0 509fa5d06cdeb30aa3ae36410116bdbd98da46bbe034d50810ba8518de40867849ffdc2d57c5562abe837602ac0035c612fab842582e00009bd7733f4e6fd49e
+views true true true true d2d54c97b18e51afc70e87a909d7753e89ce932c95e4b71604b617c32cdaf053
+utf8-nonce d367accc7811ea5fd8a41cd4b59df642b2c653a15d3c90e50d448f0acc5aaa18
+detached-msg true true
+detached-nonce-ab RangeError ERR_OUT_OF_RANGE The value of "parameters.nonce.byteLength" is out of range. It must be >= 8 && <= 4294967295. Received 0 code
+detached-nonce-view RangeError ERR_OUT_OF_RANGE The value of "parameters.nonce.byteLength" is out of range. It must be >= 8 && <= 4294967295. Received 0 code
+new-sync true true
+construct-order nt.proto,async:NT_BOOM,nt.proto,sync:NT_BOOM
+getter-order parallelism,tagLength,memory,passes,message,nonce,secret,associatedData
+getter-second-sync s1,s2,a1,a2 true
+getter-second-undef TypeError ERR_INVALID_ARG_TYPE The "parameters.secret" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined code
+alg=undefined TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received undefined code
+alg=null TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received null code
+alg=123 TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (123) code
+alg=ARGON2ID TypeError ERR_INVALID_ARG_VALUE The argument 'algorithm' must be one of: 'argon2d', 'argon2i', 'argon2id'. Received 'ARGON2ID' code
+alg=argon2 TypeError ERR_INVALID_ARG_VALUE The argument 'algorithm' must be one of: 'argon2d', 'argon2i', 'argon2id'. Received 'argon2' code
+alg= TypeError ERR_INVALID_ARG_VALUE The argument 'algorithm' must be one of: 'argon2d', 'argon2i', 'argon2id'. Received '' code
+params=undefined TypeError ERR_INVALID_ARG_TYPE The "parameters" argument must be of type object. Received undefined code
+params=null TypeError ERR_INVALID_ARG_TYPE The "parameters" argument must be of type object. Received null code
+params=str TypeError ERR_INVALID_ARG_TYPE The "parameters" argument must be of type object. Received type string ('str') code
+params=123 TypeError ERR_INVALID_ARG_TYPE The "parameters" argument must be of type object. Received type number (123) code
+params=[] TypeError ERR_INVALID_ARG_TYPE The "parameters" argument must be of type object. Received an instance of Array code
+params=fn TypeError ERR_INVALID_ARG_TYPE The "parameters" argument must be of type object. Received function  code
+sync-msg-undef TypeError ERR_INVALID_ARG_TYPE The "parameters.message" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined code
+async-msg-undef TypeError ERR_INVALID_ARG_TYPE The "parameters.message" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined code
+sync-msg-null TypeError ERR_INVALID_ARG_TYPE The "parameters.message" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null code
+async-msg-null TypeError ERR_INVALID_ARG_TYPE The "parameters.message" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null code
+sync-msg-num TypeError ERR_INVALID_ARG_TYPE The "parameters.message" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (123) code
+async-msg-num TypeError ERR_INVALID_ARG_TYPE The "parameters.message" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (123) code
+sync-nonce-undef TypeError ERR_INVALID_ARG_TYPE The "parameters.nonce" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined code
+async-nonce-undef TypeError ERR_INVALID_ARG_TYPE The "parameters.nonce" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined code
+sync-nonce-short RangeError ERR_OUT_OF_RANGE The value of "parameters.nonce.byteLength" is out of range. It must be >= 8 && <= 4294967295. Received 7 code
+async-nonce-short RangeError ERR_OUT_OF_RANGE The value of "parameters.nonce.byteLength" is out of range. It must be >= 8 && <= 4294967295. Received 7 code
+sync-p-undef TypeError ERR_INVALID_ARG_TYPE The "parameters.parallelism" property must be of type number. Received undefined code
+async-p-undef TypeError ERR_INVALID_ARG_TYPE The "parameters.parallelism" property must be of type number. Received undefined code
+sync-p-zero RangeError ERR_OUT_OF_RANGE The value of "parameters.parallelism" is out of range. It must be >= 1 && <= 16777215. Received 0 code
+async-p-zero RangeError ERR_OUT_OF_RANGE The value of "parameters.parallelism" is out of range. It must be >= 1 && <= 16777215. Received 0 code
+sync-p-float RangeError ERR_OUT_OF_RANGE The value of "parameters.parallelism" is out of range. It must be an integer. Received 1.5 code
+async-p-float RangeError ERR_OUT_OF_RANGE The value of "parameters.parallelism" is out of range. It must be an integer. Received 1.5 code
+sync-p-nan RangeError ERR_OUT_OF_RANGE The value of "parameters.parallelism" is out of range. It must be an integer. Received NaN code
+async-p-nan RangeError ERR_OUT_OF_RANGE The value of "parameters.parallelism" is out of range. It must be an integer. Received NaN code
+sync-p-high RangeError ERR_OUT_OF_RANGE The value of "parameters.parallelism" is out of range. It must be >= 1 && <= 16777215. Received 16777216 code
+async-p-high RangeError ERR_OUT_OF_RANGE The value of "parameters.parallelism" is out of range. It must be >= 1 && <= 16777215. Received 16777216 code
+sync-tag-low RangeError ERR_OUT_OF_RANGE The value of "parameters.tagLength" is out of range. It must be >= 4 && <= 4294967295. Received 3 code
+async-tag-low RangeError ERR_OUT_OF_RANGE The value of "parameters.tagLength" is out of range. It must be >= 4 && <= 4294967295. Received 3 code
+sync-tag-high RangeError ERR_OUT_OF_RANGE The value of "parameters.tagLength" is out of range. It must be >= 4 && <= 4294967295. Received 4294967296 code
+async-tag-high RangeError ERR_OUT_OF_RANGE The value of "parameters.tagLength" is out of range. It must be >= 4 && <= 4294967295. Received 4294967296 code
+sync-mem-low RangeError ERR_OUT_OF_RANGE The value of "parameters.memory" is out of range. It must be >= 32 && <= 4294967295. Received 31 code
+async-mem-low RangeError ERR_OUT_OF_RANGE The value of "parameters.memory" is out of range. It must be >= 32 && <= 4294967295. Received 31 code
+sync-mem-high RangeError ERR_OUT_OF_RANGE The value of "parameters.memory" is out of range. It must be >= 8 && <= 4294967295. Received 4294967296 code
+async-mem-high RangeError ERR_OUT_OF_RANGE The value of "parameters.memory" is out of range. It must be >= 8 && <= 4294967295. Received 4294967296 code
+sync-passes-zero RangeError ERR_OUT_OF_RANGE The value of "parameters.passes" is out of range. It must be >= 1 && <= 4294967295. Received 0 code
+async-passes-zero RangeError ERR_OUT_OF_RANGE The value of "parameters.passes" is out of range. It must be >= 1 && <= 4294967295. Received 0 code
+sync-passes-high RangeError ERR_OUT_OF_RANGE The value of "parameters.passes" is out of range. It must be >= 1 && <= 4294967295. Received 4294967296 code
+async-passes-high RangeError ERR_OUT_OF_RANGE The value of "parameters.passes" is out of range. It must be >= 1 && <= 4294967295. Received 4294967296 code
+sync-secret-null TypeError ERR_INVALID_ARG_TYPE The "parameters.secret" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null code
+async-secret-null TypeError ERR_INVALID_ARG_TYPE The "parameters.secret" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null code
+sync-ad-num TypeError ERR_INVALID_ARG_TYPE The "parameters.associatedData" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (42) code
+async-ad-num TypeError ERR_INVALID_ARG_TYPE The "parameters.associatedData" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (42) code
+async-order-alg-first TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (123) code
+async-order-params-before-cb TypeError ERR_INVALID_ARG_TYPE The "parameters" argument must be of type object. Received type number (456) code
+async-bad-cb TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (789) code
+async-missing-cb TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined code
+runtime-err-sync true Error true
+sync-events [["ret",true],["new-async","object",true],["nextTick"]]
+async-events [["cb",null,true,32,true],["err-async",true,"Error",true,true],["getter-second-async",null,2,2,true],["immune-cb",null,true],["new-cb",null,true],["promisify",true,true],["snapshot-cb",null,true]]

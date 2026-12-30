@@ -57,7 +57,7 @@ fn base() -> CompiledUnit {
 /// Replaces f1's bytecode (and drops its positions, which point into the old code).
 fn with_code(code: &[u8]) -> CompiledUnit {
     let mut u = base();
-    u.functions[1].bytecode = code.to_vec();
+    u.functions[1].bytecode = kvec_from(code);
     u.functions[1].positions.clear();
     u
 }
@@ -121,7 +121,7 @@ fn entry_frame_rules() {
         O::LdaNewTarget,
     ] {
         let mut u = base();
-        u.functions[0].bytecode = vec![op as u8, RET];
+        u.functions[0].bytecode = kvec_from(&[op as u8, RET]);
         u.functions[0].positions.clear();
         assert!(matches!(err(u), VerifyErrorKind::EntryFrame(_)), "{op}");
     }
@@ -270,7 +270,7 @@ fn generator_opcode_rules() {
     let mut u = with_code(&[O::SwitchOnGeneratorState as u8, 0, 3, RET]);
     u.functions[1]
         .constants
-        .push(Constant::JumpTable(Box::new([3]))); // k3
+        .push(Constant::JumpTable(kvec_from(&[3]).into())); // k3
     assert_eq!(
         err(u.clone()),
         VerifyErrorKind::GeneratorOpcode(O::SwitchOnGeneratorState)
@@ -333,7 +333,7 @@ fn register_rules() {
     verify(u).unwrap();
     let mut u = base();
     u.functions[1].feedback_slots.push(FeedbackSlotKind::ForIn); // s2
-    u.functions[1].bytecode = vec![O::ForInPrepare as u8, 1, 2, RET]; // r1-r3
+    u.functions[1].bytecode = kvec_from(&[O::ForInPrepare as u8, 1, 2, RET]); // r1-r3
     u.functions[1].positions.clear();
     assert_eq!(err(u), VerifyErrorKind::Register(0));
     // ABI 3: the RegOutPair of CallRuntimeForPair is two locals inside the frame. f1 has 3
@@ -392,11 +392,11 @@ fn flag_runtime_and_typeof_rules() {
     let mut u = base();
     u.functions[1]
         .constants
-        .push(Constant::ObjectBoilerplate(Box::new([]))); // k3
+        .push(Constant::ObjectBoilerplate(kvec_from(&[]).into())); // k3
     u.functions[1]
         .feedback_slots
         .push(FeedbackSlotKind::Literal); // s2
-    u.functions[1].bytecode = vec![O::CreateObjectLiteral as u8, 3, 2, 0x03, RET];
+    u.functions[1].bytecode = kvec_from(&[O::CreateObjectLiteral as u8, 3, 2, 0x03, RET]);
     u.functions[1].positions.clear();
     verify(u.clone()).unwrap();
     u.functions[1].bytecode[3] = 0x04;
@@ -410,7 +410,7 @@ fn flag_runtime_and_typeof_rules() {
     u.functions[1].positions.clear();
     let define = |u: &CompiledUnit, op: Opcode, flags: u8| {
         let mut u = u.clone();
-        u.functions[1].bytecode = vec![op as u8, 0, 1, flags, 2, RET];
+        u.functions[1].bytecode = kvec_from(&[op as u8, 0, 1, flags, 2, RET]);
         u
     };
     for flags in [0x00, 0x01, 0x02, 0x03] {
@@ -489,7 +489,7 @@ fn jump_rules() {
     u.functions[1]
         .feedback_slots
         .push(FeedbackSlotKind::JumpLoop); // s2
-    u.functions[1].bytecode = vec![O::LdaZero as u8, O::JumpLoop as u8, 1, 0, 2];
+    u.functions[1].bytecode = kvec_from(&[O::LdaZero as u8, O::JumpLoop as u8, 1, 0, 2]);
     u.functions[1].positions.clear();
     verify(u.clone()).unwrap();
     u.functions[1].bytecode[2] = 0; // JumpLoop to itself: allowed
@@ -508,8 +508,8 @@ fn jump_table_rules() {
         let mut u = base();
         u.functions[1]
             .constants
-            .push(Constant::JumpTable(entries.into())); // k3
-        u.functions[1].bytecode = vec![O::SwitchOnSmi as u8, 3, 0, O::LdaZero as u8, RET];
+            .push(Constant::JumpTable(kvec_from(entries).into())); // k3
+        u.functions[1].bytecode = kvec_from(&[O::SwitchOnSmi as u8, 3, 0, O::LdaZero as u8, RET]);
         u.functions[1].positions.clear();
         u
     };
@@ -572,24 +572,21 @@ fn constant_pool_rules() {
     assert!(matches!(err(u), VerifyErrorKind::Constant(3, _)));
     // Boilerplate references must point to earlier entries.
     let mut u = base();
-    u.functions[1]
-        .constants
-        .push(Constant::ArrayBoilerplate(Box::new([Some(ConstIndex(3))])));
+    u.functions[1].constants.push(Constant::ArrayBoilerplate(
+        kvec_from(&[Some(ConstIndex(3))]).into(),
+    ));
     assert!(matches!(err(u), VerifyErrorKind::Constant(3, _)));
     // Object keys are Strings or Numbers; k2 is a Scope.
     let mut u = base();
-    u.functions[1]
-        .constants
-        .push(Constant::ObjectBoilerplate(Box::new([(
-            ConstIndex(2),
-            None,
-        )])));
+    u.functions[1].constants.push(Constant::ObjectBoilerplate(
+        kvec_from(&[(ConstIndex(2), None)]).into(),
+    ));
     assert!(matches!(err(u), VerifyErrorKind::Constant(3, _)));
     // Template strings must exist.
     let mut u = base();
-    u.functions[1]
-        .constants
-        .push(Constant::TemplateObject(Box::new([(StringId(50), None)])));
+    u.functions[1].constants.push(Constant::TemplateObject(
+        kvec_from(&[(StringId(50), None)]).into(),
+    ));
     assert!(matches!(err(u), VerifyErrorKind::Constant(3, _)));
     // A BigInt must be canonical.
     let mut u = base();
@@ -605,7 +602,7 @@ fn handler_rules() {
     // f1 code: 0 LdaZero, 1 LdaZero, 2 Return, 3 Return.
     let mk = |hs: &[Handler]| {
         let mut u = with_code(&[O::LdaZero as u8, O::LdaZero as u8, RET, RET]);
-        u.functions[1].handlers = hs.to_vec();
+        u.functions[1].handlers = kvec_from(hs);
         u
     };
     let h = |start, end, target| Handler {
@@ -653,7 +650,7 @@ fn handler_rules() {
     ));
     // A range end inside an instruction.
     let mut u = with_code(&[O::LdaSmi as u8, 1, RET, RET]);
-    u.functions[1].handlers = vec![h(0, 1, 3)];
+    u.functions[1].handlers = kvec_from(&[h(0, 1, 3)]);
     assert!(matches!(err(u), VerifyErrorKind::Handler(0, "range")));
 }
 
@@ -672,13 +669,13 @@ fn handler_back_edge_does_not_load() {
             O::Throw as u8,
             RET,
         ]);
-        u.functions[1].handlers = vec![Handler {
+        u.functions[1].handlers = kvec_from(&[Handler {
             start: 3,
             end: 5,
             target,
             context: Register::local(0),
             kind: HandlerKind::Caught,
-        }];
+        }]);
         u
     };
     CompiledUnit::from_bytes(&mk(5).to_bytes()).unwrap();
@@ -723,7 +720,7 @@ fn builder_output_meets_the_reader_rules() {
     }
     let cases = [
         (
-            (sf, ff, UnitString::Utf16(Box::new([0x61]))),
+            (sf, ff, UnitString::Utf16(kvec_from(&[0x61]).into())),
             VerifyErrorKind::NonCanonicalString(0),
         ),
         (
@@ -744,7 +741,7 @@ fn builder_output_meets_the_reader_rules() {
     // The same units, written without the builder: the reader rejects their bytes too.
     let good = build(sf, ff, UnitString::new("a")).unwrap().into_inner();
     let edits: [fn(&mut CompiledUnit); 3] = [
-        |u| u.strings[0] = UnitString::Utf16(Box::new([0x61])),
+        |u| u.strings[0] = UnitString::Utf16(kvec_from(&[0x61]).into()),
         |u| u.scopes[0].flags = ScopeFlags(0x80),
         |u| u.functions[0].flags = FunctionFlags(0x80),
     ];
@@ -886,10 +883,13 @@ fn mapped() -> CompiledUnit {
         O::CreateMappedArguments as u8,
         RET,
     ]);
-    u.functions[1].mapped_parameters = Some(Box::new(MappedParameters {
-        scope: ScopeId(0),
-        slots: vec![Some(0), None],
-    }));
+    u.functions[1].mapped_parameters = Some(Box::new_in(
+        MappedParameters {
+            scope: ScopeId(0),
+            slots: kvec_from(&[Some(0), None]),
+        },
+        Kept,
+    ));
     u
 }
 
@@ -941,16 +941,19 @@ fn a_stub_is_checked_without_its_code() {
         VerifyErrorKind::ScopeId(9)
     );
     assert!(matches!(
-        bad(&|f| f.constants = vec![Constant::String(StringId(99))]),
+        bad(&|f| f.constants = kvec_from(&[Constant::String(StringId(99))])),
         VerifyErrorKind::Constant(0, _)
     ));
     // A list of mapped parameters takes the full way.
     assert!(matches!(
         bad(&|f| {
-            f.mapped_parameters = Some(Box::new(MappedParameters {
-                scope: ScopeId(0),
-                slots: vec![Some(0), None],
-            }));
+            f.mapped_parameters = Some(Box::new_in(
+                MappedParameters {
+                    scope: ScopeId(0),
+                    slots: kvec_from(&[Some(0), None]),
+                },
+                Kept,
+            ));
         }),
         VerifyErrorKind::MappedParameters(_)
     ));
@@ -987,8 +990,9 @@ fn abi5_mapped_parameter_rules() {
         }
     };
     let list = |u: &mut CompiledUnit| u.functions[1].mapped_parameters.as_mut().unwrap().clone();
-    let set =
-        |u: &mut CompiledUnit, m: Box<MappedParameters>| u.functions[1].mapped_parameters = Some(m);
+    let set = |u: &mut CompiledUnit, m: KBox<MappedParameters>| {
+        u.functions[1].mapped_parameters = Some(m)
+    };
     // A slot out of range of the scope (scope0 has 2 slots).
     bad("slot out of range", &|u| {
         let mut m = list(u);
@@ -998,13 +1002,13 @@ fn abi5_mapped_parameter_rules() {
     // A slot that holds no var (`b` is a let).
     bad("slot is not a var binding", &|u| {
         let mut m = list(u);
-        m.slots = vec![Some(0), Some(1)];
+        m.slots = kvec_from(&[Some(0), Some(1)]);
         set(u, m);
     });
     // Two parameters on one slot.
     bad("slot twice", &|u| {
         let mut m = list(u);
-        m.slots = vec![Some(0), Some(0)];
+        m.slots = kvec_from(&[Some(0), Some(0)]);
         set(u, m);
     });
     // One entry per formal parameter (f1 has 2), never empty.
@@ -1020,11 +1024,11 @@ fn abi5_mapped_parameter_rules() {
     });
     // A non-empty list on a function with no CreateMappedArguments.
     bad("list in a function without CreateMappedArguments", &|u| {
-        u.functions[1].bytecode = vec![O::CreateFunctionContext as u8, 2, 2, RET];
+        u.functions[1].bytecode = kvec_from(&[O::CreateFunctionContext as u8, 2, 2, RET]);
     });
     // The function must make a context of the list's scope.
     bad("the function makes no context of the scope", &|u| {
-        u.functions[1].bytecode = vec![O::CreateMappedArguments as u8, RET];
+        u.functions[1].bytecode = kvec_from(&[O::CreateMappedArguments as u8, RET]);
     });
     // The scope must be a function scope with a context.
     bad("scope is not a function scope with a context", &|u| {

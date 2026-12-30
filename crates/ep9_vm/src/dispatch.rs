@@ -76,6 +76,8 @@ pub const NO_CODE: u8 = 0xFF;
 #[repr(C)]
 pub struct DispatchSlot {
     kind: [Cell<u8>; 2],
+    /// The call word ([`call_word`]), in bytes that were padding.
+    call: Cell<u32>,
     entry: Cell<usize>,
 }
 
@@ -86,6 +88,7 @@ impl DispatchSlot {
     pub const fn new(kind: DispatchKind, entry: usize) -> DispatchSlot {
         DispatchSlot {
             kind: [Cell::new(kind as u8), Cell::new(FORM_NESTED)],
+            call: Cell::new(call_word::NEVER),
             entry: Cell::new(entry),
         }
     }
@@ -94,6 +97,7 @@ impl DispatchSlot {
     pub const fn empty() -> DispatchSlot {
         DispatchSlot {
             kind: [Cell::new(NO_CODE), Cell::new(FORM_NESTED)],
+            call: Cell::new(call_word::NEVER),
             entry: Cell::new(0),
         }
     }
@@ -112,7 +116,8 @@ impl DispatchSlot {
         self.entry.get()
     }
 
-    /// Installs new code: one slot write, no call-site patch (H14). The code form is N.
+    /// Installs new code: one slot write, no call-site patch (H14). The code form is N. (For the slot of a
+    /// FunctionInfo: `FunctionInfo::install`.)
     pub fn install(&self, kind: DispatchKind, entry: usize) {
         self.entry.set(entry);
         self.set_kind_form(kind as u8, FORM_NESTED);
@@ -186,6 +191,10 @@ pub trait CodeRegistry {
 pub struct RangeRegistry {
     by_start: RefCell<BTreeMap<usize, CodeEntry>>,
     later: RefCell<Vec<CodeEntry>>,
+    /// Holds each range of `later`: its start and its end. (It can be larger than they are.) New code outside
+    /// it goes to `by_start` alone: the first T1 code of a large unit does not wait for the ranges of all its
+    /// functions.
+    span: Cell<(usize, usize)>,
 }
 
 impl RangeRegistry {
@@ -193,10 +202,29 @@ impl RangeRegistry {
         RangeRegistry::default()
     }
 
-    /// [`CodeRegistry::register`] for the bytecode ranges of one unit. The unit owns the code, so
-    /// the ranges overlap no other one; a range that does is not added, and nobody hears of it.
+    /// [`CodeRegistry::register`] for the bytecode ranges of one unit. A range that is there already is
+    /// not added again, and nobody hears of it: the clones of a unit share its code, and an isolate can load
+    /// more than one (a hit of the eval cache, a module that a second realm loads too). So for such code the
+    /// registry names the function that was loaded first. A T0 frame names its own one in its header.
     pub(crate) fn register_unit(&mut self, entries: impl Iterator<Item = CodeEntry>) {
-        self.later.get_mut().extend(entries);
+        let later = self.later.get_mut();
+        let none = (usize::MAX, 0);
+        let (mut start, mut end) = if later.is_empty() {
+            none
+        } else {
+            self.span.get()
+        };
+        later.extend(entries.inspect(|e| {
+            start = start.min(e.start);
+            end = end.max(e.start + e.len);
+        }));
+        self.span.set((start, end));
+    }
+
+    /// The ranges that wait in `later`.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.later.borrow().len()
     }
 
     /// The map with every entry of `later`.
@@ -225,10 +253,19 @@ fn insert(map: &mut BTreeMap<usize, CodeEntry>, entry: CodeEntry) -> Result<(), 
 
 impl CodeRegistry for RangeRegistry {
     fn register(&mut self, entry: CodeEntry) -> Result<(), RegistryError> {
+        let (start, end) = self.span.get();
+        if entry.start >= end || entry.start + entry.len <= start {
+            return insert(self.by_start.get_mut(), entry);
+        }
         insert(&mut self.settle(), entry)
     }
 
     fn unregister(&mut self, start: usize) -> Option<CodeEntry> {
+        // Ranges never overlap, so an entry of the map with this start is the one. The end of T1 code does
+        // not wait for the bytecode ranges of all units.
+        if let Some(entry) = self.by_start.get_mut().remove(&start) {
+            return Some(entry);
+        }
         self.settle().remove(&start)
     }
 
@@ -279,6 +316,12 @@ impl DispatchSlot {
     fn set_kind_form(&self, kind: u8, form: u8) {
         self.kind[1].set(form);
         self.kind[0].set(kind);
+        let call = self.call.get() & !call_word::NATIVE;
+        self.call.set(if kind == DispatchKind::Interp as u8 {
+            call
+        } else {
+            call | call_word::NATIVE
+        });
     }
 }
 
@@ -328,6 +371,42 @@ impl DispatchSlot {
     }
 }
 
+/// (`debug/`) The kind byte of a function whose calls run its debug copy while a debugger is
+/// connected: a breakpoint, a `debugger` statement or a step. H24 Q3 "debug copy": the copy is an
+/// Interp variant, so this is no code kind; it marks the slot as [`LAZY`] does. VM-private: no
+/// `DispatchKind` variant (`from_u8` gives `None`). Every call path that tests the kind sends it
+/// cold, where `debug::twin` gives the FunctionInfo of the copy. The entry is the address of that
+/// FunctionInfo, 0 until the first call makes it.
+pub(crate) const DEBUG_COPY: u8 = 6;
+
+impl DispatchSlot {
+    /// Sends the calls of this function to its debug copy ([`DEBUG_COPY`]) at `twin` (0: not made
+    /// yet). Only `debug::reselect` calls it.
+    pub(crate) fn set_debug_copy(&self, twin: usize) {
+        self.entry.set(twin);
+        self.set_kind_form(DEBUG_COPY, FORM_NESTED);
+    }
+
+    /// Whether the calls of this function run its debug copy.
+    #[inline(always)]
+    pub(crate) fn is_debug_copy(&self) -> bool {
+        self.kind_byte() == DEBUG_COPY
+    }
+}
+
+impl RangeRegistry {
+    /// Calls `f` for each entry that starts in `range`, by address. (No entry of `later` lies outside `span`.)
+    pub(crate) fn each_in(&self, range: &Range<usize>, f: impl FnMut(CodeEntry)) {
+        let (start, end) = self.span.get();
+        let map = if range.start >= end || range.end <= start {
+            self.by_start.borrow_mut()
+        } else {
+            self.settle()
+        };
+        map.range(range.clone()).map(|(_, e)| *e).for_each(f);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +429,9 @@ mod tests {
         // LAZY (VM-private): the byte after the last variant, and no variant itself.
         assert_eq!(DispatchKind::from_u8(LAZY), None);
         assert_eq!(LAZY as usize, DispatchKind::ALL.len());
+        // DEBUG_COPY (VM-private): the byte after it.
+        assert_eq!(DispatchKind::from_u8(DEBUG_COPY), None);
+        assert_eq!(DEBUG_COPY, LAZY + 1);
         assert!(DispatchKind::AotOpt.is_aot() && !DispatchKind::Opt.is_aot());
         assert_eq!(DispatchKind::AotBaseline.name(), "aot-baseline");
     }
@@ -413,4 +495,107 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r.lookup(50).map(|e| e.function), Some(6));
     }
+
+    /// The entries in a range, and the ranges of a unit wait when it is another place.
+    #[test]
+    fn registry_gives_the_entries_in_a_range() {
+        let mut reg = RangeRegistry::new();
+        reg.register_unit([e(0x3000, 0x100, 1), e(0x2000, 0x100, 2)].into_iter());
+        for at in [0x1000, 0x1100, 0x8000] {
+            reg.register(e(at, 0x100, at)).unwrap();
+        }
+        let starts = |range: Range<usize>| {
+            let mut all = Vec::new();
+            reg.each_in(&range, |e| all.push(e.start));
+            all
+        };
+        assert_eq!(starts(0x1000..0x2000), [0x1000, 0x1100]);
+        assert_eq!(starts(0x3100..0x8000), []);
+        assert_eq!(starts(0x3100..0x8001), [0x8000]);
+        assert_eq!(reg.waiting(), 2);
+        assert_eq!(starts(0x1100..0x3001), [0x1100, 0x2000, 0x3000]);
+        assert_eq!(reg.waiting(), 0);
+        // New code that ends leaves the ranges of a unit where they wait; one of them comes out too.
+        reg.register_unit([e(0x4000, 0x100, 4), e(0x7000, 0x100, 5)].into_iter());
+        for at in [0x8000, 0x1000] {
+            assert_eq!(reg.unregister(at).map(|e| e.start), Some(at));
+        }
+        assert_eq!(reg.waiting(), 2);
+        assert_eq!(reg.unregister(0x4000).map(|e| e.function), Some(4));
+        assert_eq!(reg.unregister(0x8000).map(|e| e.start), None);
+        assert_eq!(reg.waiting(), 0);
+    }
 }
+
+/// The call word of a slot (bytes 4 to 7; the lane t0-steps): what the short call path of T0
+/// (`interp::call_short`) asks about a callee, as one number that it compares once.
+///
+/// ```text
+/// bit  31      30     29      28 ........ 1      0
+///      NATIVE  NEVER  COUNTS  parameter count    SLOPPY
+///
+/// word <= limit(argc)  <=>  no bit of the top 3 is set, and argc covers the parameters
+/// ```
+///
+/// | Bit | Meaning | Who changes it |
+/// |---|---|---|
+/// | `NATIVE` | the kind byte is not `Interp` | each write of the kind byte (`set_kind_form`) |
+/// | `NEVER` | no call pushes a frame here: a host function, a VM stub, a class constructor, a function with 2^28 parameters or more | nobody (set where the slot is made) |
+/// | `COUNTS` | the function has no feedback vector: a call counts | `feedback::link`, once |
+/// | `SLOPPY` | not strict: undefined as the receiver is the global object | nobody |
+///
+/// It repeats what the kind byte, the flags, the parameter count and the vector word say, so no
+/// other code needs it.
+pub(crate) mod call_word {
+    pub(crate) const SLOPPY: u32 = 1;
+    pub(crate) const COUNTS: u32 = 1 << 29;
+    pub(crate) const NEVER: u32 = 1 << 30;
+    pub(crate) const NATIVE: u32 = 1 << 31;
+    /// Parameter counts are below this. An argument count is too: the arguments lie in registers of
+    /// a live frame, and the VM stack is far smaller.
+    pub(crate) const COUNT_END: u32 = 1 << 28;
+
+    /// The largest call word that a call with `argc` arguments takes at once.
+    #[inline(always)]
+    pub(crate) const fn limit(argc: u32) -> u32 {
+        debug_assert!(argc < COUNT_END);
+        argc * 2 + 1
+    }
+}
+
+impl DispatchSlot {
+    /// The call word ([`call_word`]).
+    #[inline(always)]
+    pub(crate) fn call_word(&self) -> u32 {
+        self.call.get()
+    }
+
+    /// [`DispatchSlot::call_word`] with a read of its own, at the place of the call of this function.
+    #[inline(always)]
+    pub(crate) fn call_word_again(&self) -> u32 {
+        // SAFETY: a live field, and no other thread writes it (the slot is not `Sync`).
+        unsafe { self.call.as_ptr().read_volatile() }
+    }
+
+    /// The call word of a new function with bytecode and no vector.
+    pub(crate) fn set_bytecode_call(&self, parameters: u32, strict: bool, class_constructor: bool) {
+        debug_assert!(self.kind_byte() == DispatchKind::Interp as u8);
+        self.call
+            .set(if class_constructor || parameters >= call_word::COUNT_END {
+                call_word::NEVER
+            } else {
+                call_word::COUNTS | (parameters << 1) | u32::from(!strict)
+            });
+    }
+
+    /// The function has its vector now.
+    #[inline(always)]
+    pub(crate) fn vector_made(&self) {
+        self.call.set(self.call.get() & !call_word::COUNTS);
+    }
+}
+
+const _: () = {
+    assert!(core::mem::offset_of!(DispatchSlot, call) == 4);
+    assert!(call_word::limit(call_word::COUNT_END - 1) < call_word::COUNTS);
+};

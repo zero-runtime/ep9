@@ -80,9 +80,9 @@
 //!   cell was made (the runtime's `ShapeState::proto_epoch` equals the cell's). It reads the
 //!   epoch from the runtime itself (M5-P0: `Cx` has no epoch field and the hit paths take no
 //!   epoch argument). Release builds do not read the epoch.
-//! - A fast shape is always extensible and a non-extensible object has a dictionary shape
-//!   (OM-10), so an add-property case, which is made only for a fast shape, can never match a
-//!   non-extensible receiver. [`store`] also asserts it.
+//! - A non-extensible object has a dictionary shape or a fast one with no `flag::EXTENSIBLE`
+//!   (`shape::refit`). An add-property case is made only after an add that was done, so its shape is
+//!   extensible and it can never match a non-extensible receiver. [`store`] also asserts it.
 //! - The megamorphic stub cache (M4-P3 IC2, `stub_cache.rs`, H16-Q3): a megamorphic named site
 //!   misses in [`load`] and [`store`] (a monomorphic hit costs no more). A probe of a table
 //!   per isolate by (operation, receiver ShapeId, name) runs the handler it finds with the
@@ -263,11 +263,12 @@ pub(crate) mod hk {
     /// IC_LAYOUT 4 (M6-P0, plan v11 §2.3; H17 "Accessor ICs"): a getter case (M6-P1 ACCIC).
     /// Own accessor: +16 int32 0, +24 undefined; inherited: +16 the chain's validity cell,
     /// +24 the holder (weak); both: +32 the field location (a smi field handler) of the
-    /// ACCESSOR_PAIR. The fast handler misses; the cold body calls the getter ([`super::cold_load`]).
+    /// ACCESSOR_PAIR. The fast handler reads no value: `interp::access_short` or the cold body
+    /// ([`super::cold_load`]) runs the getter.
     /// No stub cache entry (v1).
     pub const GETTER: i32 = 9;
     /// IC_LAYOUT 4: a setter case of a 0x24 store, the fields of [`GETTER`] (M6-P1 ACCIC);
-    /// the cold body calls the setter ([`super::cold_setter`]).
+    /// `interp::access_short` or the cold body ([`super::cold_setter`]) runs the setter.
     /// A 0x25 define over an accessor stays `SLOW` (it redefines the property).
     pub const SETTER: i32 = 10;
     /// IC_LAYOUT 4 (H17 "Dictionary v1"): a data property of a dictionary-mode holder on the
@@ -1162,7 +1163,7 @@ pub(crate) fn store_pre(rt: &Runtime, o: u64, name: u64, define: bool) -> Option
             }));
         }
         // 0x24: a writable data property takes the value. 0x25: only a {w, e, c} data
-        // property keeps its attributes (anything else is redefined, OM-10).
+        // property keeps its attributes (anything else is redefined).
         let ok = if define {
             a == attr::DEFAULT
         } else {
@@ -1282,7 +1283,8 @@ fn key_proto(rt: &Runtime, key: u64) -> u64 {
 
 /// The case of a store that ran: a decided case, or for an add, the transition from `from`
 /// to the shape `o` has now, if the store added `name` as the next data property {w, e, c}
-/// of a fast shape. Anything else (dictionary mode, another shape) is `SLOW`. Not a GC point.
+/// of a fast shape. Anything else (dictionary mode, another shape) is `SLOW`; no case if only `o` is
+/// the reason. Not a GC point.
 pub(crate) fn store_case_after(rt: &Runtime, pre: StorePre, o: u64, name: u64) -> Option<Case> {
     let (from, chain) = match pre {
         StorePre::Done(c) => return checked_case(rt, c, name),
@@ -1304,6 +1306,10 @@ pub(crate) fn store_case_after(rt: &Runtime, pre: StorePre, o: u64, name: u64) -
             location: int32_of(field_location(to, n)),
             chain,
         }
+    } else if shape::is_dictionary(to) && crate::props::refit::lost(o) {
+        // `o` could not pay for its add (`props/refit.rs`), and another object of the shape can do it:
+        // no case, and the next miss here asks again.
+        return None;
     } else {
         Handler::Smi(SLOW)
     };
@@ -1673,8 +1679,8 @@ fn cold_case(h: &Handler) -> bool {
 // - An own case never caches a pair or a holder: two objects of one shape hold their own pairs
 //   (H17 Accessor ICs row). A pair is immutable; a redefine stores a new pair in the field
 //   (and, on a prototype, bumps the epoch), so the next hit reads and calls the new pair.
-// - Data <-> accessor and an attribute change are dictionary moves (OM-10), so a case keyed on
-//   a fast shape keeps its kind of property. A holder that turns dictionary, a property added
+// - Data <-> accessor and an attribute change give the object another shape, so a case keyed on
+//   a fast shape keeps its kind of property. A holder that gets another shape, a property added
 //   or deleted on the chain, or a new prototype pops the chain's validity cell (`shape::note_change`).
 // - A load site and a store site have their own slots (BytecodeGen; [`init_vector`]), so a warm
 //   GETTER case never answers a store: a store to an accessor calls the setter every time
@@ -2421,7 +2427,7 @@ fn load_with_x86(rt: &Runtime, o: u64, id: u32, key: impl Fn() -> u64, h: u64) -
 /// The length of a one-byte-scale `GetNamedProperty`, from the opcode table (the length that
 /// the threaded handler adds to `pc` for `next`, `interp::dsl::one_byte_len`). A constant, so
 /// the `next` test of [`load_or_mega`] folds and adds no load.
-const GET_NAMED_LEN: usize = crate::interp::dsl::one_byte_len(Opcode::GetNamedProperty);
+pub(crate) const GET_NAMED_LEN: usize = crate::interp::dsl::one_byte_len(Opcode::GetNamedProperty);
 
 /// The byte offset of the name operand of a one-byte-scale `GetNamedProperty` from its opcode
 /// byte, from the opcode table ([`mega_fast`] reads it).
@@ -2704,7 +2710,7 @@ mod x86_form_tests {
                     // The lean form trusts its handler: the IC makes an out-of-line case only
                     // for an object with a SLOTS cell.
                     if k != smi::FIELD_OUT_OF_LINE || o == big {
-                        let lean = load_lean(rt, o, id, || UNDEFINED, h);
+                        let lean = load_lean(rt, o, id, || UNDEFINED, h, &mut { NO_CASE });
                         assert_eq!(lean, want, "lean: kind {k} offset {off} {o:#x}");
                     }
                     fields += usize::from(want.is_some());
@@ -3024,6 +3030,32 @@ pub(crate) fn load_or_mega_len_k<const LEN: usize, const V: u8>(
     slot: u32,
     name: u32,
 ) -> Option<u64> {
+    load_case_len_k::<LEN, V>(cx, fp, pc, next, fi, o, slot, name, &mut { NO_CASE })
+}
+
+/// No case ([`load_case_len_k`], [`store_case_k`]).
+pub(crate) const NO_CASE: u64 = 0;
+
+/// [`load_or_mega_len_k`]. If the case of the site for the shape of `o` is a `GETTER` cell, that cell goes to
+/// `case`, which is [`NO_CASE`] before.
+///
+/// In line in each build with optimization, also with debug assertions: a handler that gives the address of
+/// its `case` to a call that is not inlined ends with no tail call, so each access would leave a native frame
+/// behind. With no optimization no handler calls this itself (`interp::dsl::access_case`).
+#[cfg_attr(no_tail_calls, inline(never))]
+#[cfg_attr(not(no_tail_calls), inline(always))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_case_len_k<const LEN: usize, const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+    case: &mut u64,
+) -> Option<u64> {
     if !is_cell_bits(o) {
         return None;
     }
@@ -3054,7 +3086,7 @@ pub(crate) fn load_or_mega_len_k<const LEN: usize, const V: u8>(
         return None;
     };
     // `move`: as in [`load`].
-    let r = load_lean(cx.rt(), o, id, move || fi.constant(name), h);
+    let r = load_lean(cx.rt(), o, id, move || fi.constant(name), h, case);
     #[cfg(any(test, feature = "ic-stats"))]
     if stub && r.is_some() {
         // SAFETY: as above.
@@ -3130,6 +3162,28 @@ pub(crate) fn store_or_mega_k<const CHECK_EPOCH: bool, const V: u8>(
     name: u32,
     v: u64,
 ) -> bool {
+    store_case_k::<CHECK_EPOCH, V>(cx, fp, pc, next, fi, o, slot, name, v, &mut { NO_CASE })
+}
+
+/// [`store_or_mega_k`]. If the case of the site for the shape of `o` is a `SETTER` cell, that cell goes to
+/// `case`, which is [`NO_CASE`] before.
+///
+/// The attributes: as [`load_case_len_k`].
+#[cfg_attr(no_tail_calls, inline(never))]
+#[cfg_attr(not(no_tail_calls), inline(always))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn store_case_k<const CHECK_EPOCH: bool, const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+    v: u64,
+    case: &mut u64,
+) -> bool {
     if next != pc.wrapping_add(named_store_len::<CHECK_EPOCH>()) {
         return store::<CHECK_EPOCH>(cx.rt(), fi, o, slot, name, v);
     }
@@ -3166,7 +3220,7 @@ pub(crate) fn store_or_mega_k<const CHECK_EPOCH: bool, const V: u8>(
         return false;
     };
     // `move`: as in [`store`].
-    let r = store_quiet::<CHECK_EPOCH>(cx, o, move || fi.constant(name), v, h);
+    let r = store_quiet::<CHECK_EPOCH>(cx, o, move || fi.constant(name), v, h, case);
     #[cfg(any(test, feature = "ic-stats"))]
     if stub && r {
         // SAFETY: as above.
@@ -3499,21 +3553,35 @@ fn global_poly(key: u64, value: u64, g: CellPtr, lex: CellPtr) -> Option<(CellPt
 ///
 /// x86-64 needs no form of its own here (as [`load_with_x86`] is for [`load_with`]): the kinds
 /// after the first are behind an empty `asm!` block, so LLVM makes no jump table of all 4.
+///
+/// A `GETTER` cell goes to `case`. A `PROTO_DICT_LOAD` cell does not: its load is for the cold body.
 #[inline(always)]
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
-fn load_lean(rt: &Runtime, o: u64, id: u32, key: impl Fn() -> u64, h: u64) -> Option<u64> {
+fn load_lean(
+    rt: &Runtime,
+    o: u64,
+    id: u32,
+    key: impl Fn() -> u64,
+    h: u64,
+    case: &mut u64,
+) -> Option<u64> {
     // An int32 has the top bit set and a cell has not (`ep9_value::encoding`).
     debug_assert!(is_i32(h) || is_cell_bits(h));
     if (h as i64) < 0 {
         let x = int32_of(h);
         if x & smi::KIND_MASK == smi::FIELD_IN_OBJECT {
-            return Some(rd(known_cell(o), (x >> smi::SHIFT) as usize));
+            // `opaque`: else LLVM joins this exit with those of the other kinds, and a load of a field in
+            // the object takes one more jump and a dispatch that it shares (x86-64).
+            return Some(opaque(rd(known_cell(o), (x >> smi::SHIFT) as usize)));
         }
         return load_other(o, opaque(u64::from(x as u32)) as i32);
     }
     let c = known_cell(h);
     let k = rd_i32(c, hc::KIND);
     if k != hk::PROTO_LOAD && k != hk::MISSING {
+        if k == hk::GETTER {
+            *case = h;
+        }
         return None;
     }
     if !chain_valid(c) {
@@ -3594,7 +3662,7 @@ use crate::interp::keepcall::{host_fires, opaque, put, put_quiet, rt_late};
 /// The store of [`store_with`] through the handler `h`, with the tests that can fail only
 /// ([`load_lean`] says what the words hold), and false, before anything is stored, if the store
 /// has to log its host. Each word of the handler cell is read where it is used, so at most 5
-/// values are live at once. Not a GC point.
+/// values are live at once. A `SETTER` cell goes to `case`. Not a GC point.
 #[inline(always)]
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
 fn store_quiet<const CHECK_EPOCH: bool>(
@@ -3603,6 +3671,7 @@ fn store_quiet<const CHECK_EPOCH: bool>(
     key: impl Fn() -> u64,
     v: u64,
     h: u64,
+    case: &mut u64,
 ) -> bool {
     if !QUIET {
         return store_with::<CHECK_EPOCH>(cx.rt(), o, key, v, h);
@@ -3623,8 +3692,16 @@ fn store_quiet<const CHECK_EPOCH: bool>(
         return put_quiet(cx, host, (x >> smi::SHIFT) as usize, v);
     }
     let hcell = known_cell(h);
-    let case = rd_i32(hcell, hc::KIND);
-    if case != hk::ADD || (CHECK_EPOCH && !chain_valid(hcell)) {
+    let k = rd_i32(hcell, hc::KIND);
+    if k != hk::ADD {
+        if k == hk::SETTER {
+            // The plain store is in the same handler and keeps its place (x86-64: up to 5% of its time).
+            core::hint::cold_path();
+            *case = h;
+        }
+        return false;
+    }
+    if CHECK_EPOCH && !chain_valid(hcell) {
         return false;
     }
     let target = rd(hcell, hc::REF);
@@ -3740,7 +3817,7 @@ pub(crate) fn load_this(
     } else {
         handler_for(key, value, id)?
     };
-    load_lean(rt, o, id, move || fi.constant(name), h)
+    load_lean(rt, o, id, move || fi.constant(name), h, &mut { NO_CASE })
 }
 
 /// The case of a named load that the front of `slow::get_named` takes ([`front`]).

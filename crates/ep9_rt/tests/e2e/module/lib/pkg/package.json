@@ -1,0 +1,1 @@
+{"name":"pkg-self","type":"module","exports":{".":"./main.js","./sub/*":"./inner/*.cjs","./none":null},"imports":{"#inner":"./inner/a.cjs","#os":"node:os"}}

@@ -1,0 +1,17 @@
+loop: online | exit 1
+recursion: online | exit 1
+Atomics.wait: online | exit 1
+RegExp: online | exit 1
+timers: online | exit 1
+sleep: online | exit 1
+port: online | exit 1
+waitAsync: online | exit 1
+promise jobs: online | exit 1
+ticks: online | exit 1
+nothing after it runs: online | exit 1
+a catch does not see it: online | exit 1
+exitCode does not count: online | exit 1
+three calls [ 1, 1, 1 ] undefined -1
+DeprecationWarning DEP0132 Passing a callback to worker.terminate() is deprecated. It returns a Promise instead.
+callback null 1
+promise 1

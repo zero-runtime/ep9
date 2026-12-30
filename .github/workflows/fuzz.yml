@@ -21,18 +21,38 @@
 # the `counted` input. Default: 6 targets x 2 h x 4 workers = 48 CPU-h. A counted run is
 # pre-registered: a decisions-log row names the tool, campaign and tree before the dispatch
 # (plan v10 rule 41); a bug-finding run keeps the default `counted: false`.
+#
+# The second tool, Fuzzilli (input `tool: fuzzilli`; the default stays cargo-fuzz): random JavaScript
+# programs for `ep9 --reprl`, on many machines at the same time. fuzz/README.md, "Fuzzilli on GitHub",
+# has the modes, the commands and how to open a sealed crash.
+#
+#   fuzzilli-plan ─▶ fuzzilli-build ─────────▶ fuzzilli-shard ─────────────▶ fuzzilli-summary
+#   the inputs,      for each system: ep9      up to 100 machines: a          hours, programs,
+#   the matrix       (sancov, debug asserts;   planted crash (self-test),     crash ids once,
+#                    t1: one more), Fuzzilli   then the campaign, then seal   PASS / CRASH / FAIL
+#
+# The output rule above holds for it too: infra/fuzz/shard.sh keeps the Fuzzilli log, the corpus and
+# each plain crash program on the machine, and reads every file of the upload folder before the upload.
 name: fuzz
 
 on:
   workflow_dispatch:
     inputs:
+      tool:
+        description: "cargo-fuzz (the inputs runner, max_len) or fuzzilli (the inputs shards, modes, need, plant)"
+        required: true
+        default: cargo-fuzz
+        type: choice
+        options:
+          - cargo-fuzz
+          - fuzzilli
       seconds:
         description: "mutation time per job, in seconds (at most 19800: the 360-min job limit)"
         required: true
         default: "7200"
         type: string
       jobs:
-        description: "libFuzzer -fork workers per job (the runner has 4 vCPU)"
+        description: "libFuzzer -fork workers, or Fuzzilli --jobs, per job (the runner has 4 vCPU)"
         required: true
         default: "4"
         type: string
@@ -54,12 +74,33 @@ on:
         required: true
         default: false
         type: boolean
+      shards:
+        description: "fuzzilli: machines for each system, 1 to 100 in all"
+        required: true
+        default: "linux-x64=2 linux-arm64=2"
+        type: string
+      modes:
+        description: "fuzzilli: modes of infra/fuzz/shard.sh, in turn for the shards of each system"
+        required: true
+        default: "t0-gc t0 lazy t1 t1-force t1-force-gc t1-nested"
+        type: string
+      need:
+        description: "fuzzilli: CPU hours that a PASS needs, for example linux-x64=192 linux-arm64=96"
+        required: false
+        default: ""
+        type: string
+      plant:
+        description: "fuzzilli: a planted crash in shard 01 of each system (a test of the way out, never counted)"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
+# One cargo-fuzz campaign at a time for a branch and a runner; Fuzzilli campaigns do not wait.
 concurrency:
-  group: fuzz-${{ github.ref }}
+  group: fuzz-${{ inputs.tool == 'fuzzilli' && github.run_id || github.ref }}-${{ inputs.runner }}
   cancel-in-progress: false
 
 env:
@@ -74,6 +115,7 @@ defaults:
 jobs:
   campaign:
     name: cargo-fuzz ${{ matrix.target }} (${{ inputs.runner }})
+    if: ${{ inputs.tool != 'fuzzilli' }}
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +148,21 @@ jobs:
           workspaces: fuzz -> target
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+      # linux-arm64 only. The build needs about 24 GB (ASan; the rustc of ep9_vm alone more than 13), and the
+      # machine has 16: without swap it is lost. And GNU ld does not link unit_loader ("relocation truncated
+      # to fit: R_AARCH64_CALL26"); the rust-lld of the toolchain does, as in infra/fuzz/build-ep9.sh.
+      - name: Swap and rust-lld for the build (linux-arm64)
+        if: ${{ runner.arch == 'ARM64' }}
+        run: |
+          sudo swapoff -a
+          sudo fallocate -l 16G /mnt/fuzz-swap
+          sudo chmod 600 /mnt/fuzz-swap
+          sudo mkswap /mnt/fuzz-swap > /dev/null
+          sudo swapon /mnt/fuzz-swap
+          chan="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' fuzz/rust-toolchain.toml)"
+          lld="$(rustc "+$chan" --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
+          [ -x "$lld/ld.lld" ] || { echo "::error::the toolchain has no rust-lld"; exit 1; }
+          { echo "CARGO_BUILD_JOBS=2"; echo "RUSTFLAGS=-Clink-arg=-fuse-ld=lld -Clink-arg=-B$lld/"; } >> "$GITHUB_ENV"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/test262
@@ -181,4 +238,206 @@ jobs:
           name: fuzz-record-${{ matrix.target }}
           path: fuzz-record-${{ matrix.target }}.json
           if-no-files-found: warn
+          retention-days: 90
+
+  # ---- Fuzzilli ------------------------------------------------------------------------------------
+  fuzzilli-plan:
+    name: fuzzilli plan
+    if: ${{ inputs.tool == 'fuzzilli' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      systems: ${{ steps.plan.outputs.systems }}
+      parts: ${{ steps.plan.outputs.parts }}
+      minutes: ${{ steps.plan.outputs.minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the inputs, make the matrix
+        id: plan
+        env:
+          SECONDS_IN: ${{ inputs.seconds }}
+          JOBS_IN: ${{ inputs.jobs }}
+          SHARDS_IN: ${{ inputs.shards }}
+          MODES_IN: ${{ inputs.modes }}
+          COUNTED: ${{ inputs.counted }}
+          NEED_IN: ${{ inputs.need }}
+          PLANT: ${{ inputs.plant }}
+        run: |
+          plan="$(bash infra/fuzz/plan.sh "$(git rev-parse HEAD)" "$SECONDS_IN" "$JOBS_IN" "$SHARDS_IN" "$MODES_IN" "$COUNTED" "$NEED_IN" "$PLANT")"
+          {
+            echo "plan=$plan"
+            echo "systems=$(jq -c '[.shards[] | {system, runner}] | unique' <<< "$plan")"
+            # The third build only for a plan with mode t1: no other campaign waits for it or fails with it.
+            echo "parts=$(jq -c '["ep9", "fuzzilli"] + (if any(.shards[]; .mode == "t1") then ["ep9-tier-stress"] else [] end)' <<< "$plan")"
+            echo "minutes=$(jq '.seconds / 60' <<< "$plan")"
+          } >> "$GITHUB_OUTPUT"
+          jq -r '"commit \(.commit), \(.seconds) s, \(.jobs) jobs, counted \(.counted)", (.shards[] | "\(.system)-\(.shard) \(.mode)")' <<< "$plan"
+          printf '%s\n' "$plan" > plan.json
+      # For the download of the summary job: when only one artifact fits its pattern, the action puts
+      # the files of that one in no folder of its own, and the shard of it would count as lost.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzzilli-linux-plan
+          path: plan.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+      - name: Self-test with stubs (record, seal, upload check, summary)
+        run: bash infra/fuzz/self-test.sh
+
+  fuzzilli-build:
+    name: fuzzilli build ${{ matrix.part }} (${{ matrix.target.system }})
+    needs: fuzzilli-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.fuzzilli-plan.outputs.systems) }}
+        part: ${{ fromJSON(needs.fuzzilli-plan.outputs.parts) }}
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        if: ${{ matrix.part != 'fuzzilli' }}
+      - name: Build ep9 (coverage, debug assertions, overflow checks)
+        if: ${{ matrix.part != 'fuzzilli' }}
+        env:
+          PART: ${{ matrix.part }}
+          FORM: ${{ matrix.part == 'ep9-tier-stress' && '--tier-stress' || '' }}
+        run: |
+          before="$(git status --porcelain --untracked-files=no)"
+          bin="$(bash infra/fuzz/build-ep9.sh ${FORM:+"$FORM"} | tail -n 1)"
+          dirty=false
+          [ -z "$before$(git status --porcelain --untracked-files=no)" ] || dirty=true
+          mkdir -p "$RUNNER_TEMP/build"
+          cp "$bin" "$RUNNER_TEMP/build/$PART"
+          printf 'commit=%s\ndirty=%s\n' "$(git rev-parse HEAD)" "$dirty" | tee "$RUNNER_TEMP/build/SOURCE-$PART"
+          "$RUNNER_TEMP/build/$PART" --version
+          sha256sum "$RUNNER_TEMP/build/$PART" | cut -c1-64
+      - name: Build Fuzzilli (the swift image by its sha256, the Swift packages by commit)
+        if: ${{ matrix.part == 'fuzzilli' }}
+        run: |
+          bash infra/fuzz/build-fuzzilli.sh "$RUNNER_TEMP/build"
+          sha256sum "$RUNNER_TEMP/build/FuzzilliCli" | cut -c1-64
+      # Programs made from public sources only. The shards of this run take them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-build-${{ matrix.part }}-${{ matrix.target.system }}
+          path: ${{ runner.temp }}/build/
+          if-no-files-found: error
+          retention-days: 3
+
+  fuzzilli-shard:
+    name: fuzzilli ${{ matrix.system }}-${{ matrix.shard }} ${{ matrix.mode }}
+    needs: [fuzzilli-plan, fuzzilli-build]
+    strategy:
+      fail-fast: false
+      max-parallel: 100
+      matrix:
+        include: ${{ fromJSON(needs.fuzzilli-plan.outputs.plan).shards }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    env:
+      EP9: ${{ github.workspace }}/fuzz-build/ep9
+      FUZZILLI: ${{ github.workspace }}/fuzz-build/FuzzilliCli
+      EP9_SOURCE: ${{ github.workspace }}/fuzz-build/SOURCE-ep9${{ matrix.mode == 't1' && '-tier-stress' || '' }}
+      MODE: ${{ matrix.mode }}
+      JOBS: ${{ inputs.jobs }}
+      COUNTED: ${{ inputs.counted }}
+      FUZZ_PLANT: ${{ matrix.plant && '1' || '' }}
+      FUZZ_BOX: gh-${{ matrix.system }}-${{ matrix.shard }}
+      FUZZ_SESSION: ${{ github.run_id }}-${{ github.run_attempt }}
+      FUZZ_RUNNER: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-build-*-${{ matrix.system }}
+          path: fuzz-build
+          merge-multiple: true
+      - run: chmod +x fuzz-build/ep9* "$FUZZILLI"
+      - name: Output rule self-test (a planted crash comes out sealed only)
+        run: bash infra/fuzz/shard.sh self-test "$RUNNER_TEMP/fz-self-test" "$RUNNER_TEMP/fz-up"
+      - name: Campaign
+        env:
+          MINUTES: ${{ needs.fuzzilli-plan.outputs.minutes }}
+        run: bash infra/fuzz/shard.sh run "$MINUTES" "$RUNNER_TEMP/fz-plain" "$RUNNER_TEMP/fz-up"
+      # After a cancelled or stopped campaign step: the record of what ran, the crash files sealed.
+      - name: Finish a cut run
+        if: ${{ !success() }}
+        run: bash infra/fuzz/shard.sh finish "$RUNNER_TEMP/fz-plain" "$RUNNER_TEMP/fz-up"
+      # The sealed crash programs only (.p7m). A name is taken once in a run: a shard that runs again
+      # cannot replace the files of the first try, so a crash is never lost that way.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !success() }}
+        with:
+          name: fuzzilli-sealed-${{ matrix.system }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fz-up/sealed/*.p7m
+          if-no-files-found: ignore
+          retention-days: 7
+      # summary.sh reads the names of these steps in the list of jobs: self-test, campaign, finish, and this one.
+      - name: The record and the numbers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: fuzzilli-${{ matrix.system }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/fz-up/record.json
+            ${{ runner.temp }}/fz-up/numbers.json
+          if-no-files-found: warn
+          retention-days: 90
+
+  fuzzilli-summary:
+    name: fuzzilli summary
+    needs: [fuzzilli-plan, fuzzilli-shard]
+    if: ${{ always() && needs.fuzzilli-plan.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read # the list of the jobs of this run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The records and numbers, and the sealed files: a shard whose numbers did not come out can have a crash.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzzilli-*linux-*
+          path: results
+      # What became of a shard that has no files: its machine went away, or its files did not come out.
+      - name: The jobs of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wait in 20 60 0; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq '.jobs[] | {name, url: .html_url, steps: [.steps[] | {name, conclusion}]}' | jq -s . > jobs.json && break
+            rm -f jobs.json
+            sleep "$wait"
+          done
+          echo "$(jq length jobs.json) jobs"
+      - name: Summary
+        env:
+          PLAN: ${{ needs.fuzzilli-plan.outputs.plan }}
+        run: |
+          mkdir -p results
+          printf '%s\n' "$PLAN" > plan.json
+          rc=0
+          bash infra/fuzz/summary.sh plan.json results records jobs.json > summary.md || rc=$?
+          cat summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      # One ep9-fuzz/v1 record for each shard that came back: the input of `cargo xtask m3-exit --fuzz`.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: fuzzilli-records
+          path: |
+            records/
+            summary.md
+            plan.json
+          if-no-files-found: warn
+          overwrite: true # this job alone may run again
           retention-days: 90

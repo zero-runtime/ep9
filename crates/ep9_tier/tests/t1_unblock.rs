@@ -310,6 +310,11 @@ fn to_object_gives_an_object_for_each_value() {
 
 #[test]
 fn class_constructor_r1_leave_at_every_offset() {
+    // On Windows, a build with no optimization needs more stack than the 2 MiB of a test thread.
+    guarded(class_constructor_leaves);
+}
+
+fn class_constructor_leaves() {
     // Rule R1: leaving to T0 at every bytecode offset of BOTH a base class constructor and a
     // derived class constructor produces identical results to T0 (including super(), return
     // override, missing super() ReferenceError, and calling without `new` TypeError).
@@ -431,7 +436,8 @@ fn context_and_elements_stores_fire_the_gc_write_barrier() {
             "StaContextSlot depth 1",
             "var read, getA;
              const f = (function () { let a = 'x', b = 'x'; read = () => b; getA = () => a;
-               return function f(v) { let c = 1, d = 2; const h = () => c + d; a = v; h(); }; })();
+               return (function () { let c = 1, d = 2; const h = () => c + d;
+                 return function f(v) { a = v; }; })(); })();
              f('y'); f('y'); 0;",
             "let r = 0;
              for (let k = 0; k < 3; k++) { const v = {k}; f(v); r = r * 10 + (read() === v ? 2 : 1); } r;",
@@ -537,9 +543,6 @@ fn context_and_elements_stores_fire_the_gc_write_barrier() {
 
 #[test]
 fn form_t_class_construct_hits_cached_allocation_with_exact_t0_facts() {
-    if t1::control_here(Control::Threaded) != Control::Threaded {
-        return;
-    }
     guarded(|| {
         let src = "
             class Boxed { constructor(x) { this.x = x; this.y = x + 1; } }

@@ -2,9 +2,10 @@
 // require('node:url') give one object, made at the first load; its URL and URLSearchParams are
 // the classes of the globals even when user code wrote the globals first (node's internal/url
 // keeps them). Each export is a data property (node's module.exports is an object literal). The
-// legacy part (url.parse, url.format, url.resolve, url.Url: route NODE-URL) and
-// url.fileURLToPathBuffer (a Buffer) are not checked here: ep9rt does not have them yet.
+// older part (url.parse, url.format, url.resolve, url.Url) and url.fileURLToPathBuffer have their
+// own program, ../rolldown/url_legacy.js.
 // url.URLPattern came with phase U6c.
+// stress-every: 4
 'use strict';
 const GURL = URL;
 const GUSP = URLSearchParams;

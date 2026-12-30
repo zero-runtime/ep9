@@ -1,0 +1,53 @@
+writable-opts objectMode,highWaterMark,highWaterMark,decodeStrings,emitClose,autoDestroy,defaultEncoding,write,writev,destroy,final,construct,signal,captureRejections
+wstate-duplex-opts objectMode,writableObjectMode,highWaterMark,highWaterMark,decodeStrings,emitClose,autoDestroy,defaultEncoding
+wstate-duplex-empty objectMode,writableObjectMode,highWaterMark,writableHighWaterMark,decodeStrings,emitClose,autoDestroy,defaultEncoding
+rstate-duplex-empty objectMode,readableObjectMode,highWaterMark,readableHighWaterMark,emitClose,autoDestroy,defaultEncoding,encoding
+eos-opts signal,readable,writable,signal,error,signal
+null-write TypeError:ERR_STREAM_NULL_VALUES:May not write null values to stream
+bad-chunk TypeError:ERR_INVALID_ARG_TYPE:The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (123)
+bad-enc-str TypeError:ERR_UNKNOWN_ENCODING:Unknown encoding: not-an-enc
+bad-enc-buf TypeError:ERR_UNKNOWN_ENCODING:Unknown encoding: buffer
+bad-enc-sym TypeError:ERR_UNKNOWN_ENCODING:Unknown encoding: Symbol(s)
+bad-hwm-neg TypeError:ERR_INVALID_ARG_VALUE:The property 'options.highWaterMark' is invalid. Received -1
+bad-hwm-float TypeError:ERR_INVALID_ARG_VALUE:The property 'options.highWaterMark' is invalid. Received 1.5
+bad-hwm-str TypeError:ERR_INVALID_ARG_VALUE:The property 'options.highWaterMark' is invalid. Received '8'
+bad-default-hwm RangeError:ERR_OUT_OF_RANGE:The value of "value" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+add-abort-null TypeError::Cannot use 'in' operator to search for 'aborted' in null
+add-abort-num TypeError:ERR_INVALID_ARG_TYPE:The "signal" argument must be an instance of AbortSignal. Received type number (1)
+add-abort-stream TypeError:ERR_INVALID_ARG_TYPE:The "stream" argument must be an instance of ReadableStream, WritableStream, or Stream. Received an instance of Object
+eos-bad-opts TypeError:ERR_INVALID_ARG_TYPE:The "options" argument must be of type object. Received type number (123)
+eos-bad-cb TypeError:ERR_INVALID_ARG_TYPE:The "callback" argument must be of type function. Received type number (123)
+eos-bad-stream TypeError:ERR_INVALID_ARG_TYPE:The "stream" argument must be an instance of ReadableStream, WritableStream, or Stream. Received an instance of Object
+eos-bad-sig TypeError:ERR_INVALID_ARG_TYPE:The "options.signal" property must be an instance of AbortSignal. Received an instance of Object
+not-impl Error:ERR_METHOD_NOT_IMPLEMENTED:The _write() method is not implemented
+proto-setter 1 0
+byte-sync-pendingcb 0
+obj-sync-pendingcb 1
+hwm-updated 4096 32
+hwm-applied 4096 32
+single-uncork-ok 0
+opt-write-real
+missing-ws undefined 0 undefined 0
+nt-destroy-bits true
+proxy-buf-bits false true
+isenc-decode-bits string
+final-destroy-bits false true
+stack-cork-bits 1
+push-destroy-bits false true
+sub-state-hwm 16 16
+unicode-enc TypeError:ERR_UNKNOWN_ENCODING:Unknown encoding: ü
+bad-proto-new TypeError::Function has non-object prototype 'null' in instanceof check
+array-push-patched 3 x
+array-proto-0 3 x
+own-arr-push 1 false true
+sub-and-full-arr 1 RangeError::Invalid array length
+mid-ctor-order set-hwm:false:dec=false,get-dec ok:0 set-buf,get-emitClose
+clear-buf-throw Error::boom-chunk true
+hwm-reenter-drain true false true false
+eos-short-circuit ok 1
+tick-count-str 1 0
+rstate-enc-3reads ascii 233
+cb-receivers wv1:buffer|wv2:buffer|end:true
+lifecycle w:one|err:ERR_MULTIPLE_CALLBACK
+tick-count-frac-order 1 drain,valueOf,cb ERR_STREAM_DESTROYED
+reentrant-len reenter|start:inner|end:inner|start:outer|cb-inner:null|end:outer|cb-outer:null

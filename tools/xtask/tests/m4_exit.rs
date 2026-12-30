@@ -1,20 +1,25 @@
 //! `cargo xtask m4-exit` on the fixture tree `tests/m4_exit/tree` (README there): the report is
 //! the golden `tests/m4_exit/golden.md`. The test copies the tree into a scratch git repo (the
-//! tool reads a tree file only when the work tree holds HEAD's bytes of it), adds the 3 built
-//! producer paths, commits, runs the binary with no input flag, and writes `<HEAD>` for the
+//! tool reads a tree file only when the work tree holds HEAD's bytes of it), adds the producer paths
+//! and the invalidation list of this tree, commits, runs the binary with no input flag, and writes `<HEAD>` for the
 //! scratch commit. `EP9_BLESS=1` rewrites the golden after a review.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The built producer paths of `m4_exit.rs` (parts 6, 8c and 8d, 8e). The fixture tree holds
-/// none of them: the test writes each one as a 1-line file.
-const PRODUCERS: [&str; 3] = [
+/// The producer paths of `m4_exit.rs`. The fixture tree holds none of them: the test writes each one
+/// as a 1-line file.
+const PRODUCERS: [&str; 7] = [
+    "crates/ep9_cli/tests/cdp.rs",
     "crates/ep9_cli/tests/cli.rs",
     "scripts/hint-set-run.sh",
-    "tools/hint-set/region/setup.sh",
+    "scripts/m4-exit-log.sh",
+    "tools/bench/startup/g13.mjs",
+    "tools/hint-set/region/run.sh",
+    "tools/m4-tools/run.mjs",
 ];
+const INVALIDATION: &str = include_str!("../../../expectations/a1-invalidation.txt");
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/m4_exit")
@@ -77,6 +82,7 @@ fn the_report_of_the_fixture_tree_is_the_golden() {
     for p in PRODUCERS {
         write(&root, p, "fixture: a producer path\n");
     }
+    write(&root, "expectations/a1-invalidation.txt", INVALIDATION);
     git(&root, &["init", "-q"]);
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-q", "-m", "m4-exit fixture"]);
@@ -99,8 +105,8 @@ fn the_report_of_the_fixture_tree_is_the_golden() {
         "{stdout}"
     );
     let count = |p: &str| stdout.lines().filter(|l| l.starts_with(p)).count();
-    assert_eq!(count("missing producer: "), 12, "{stdout}");
-    assert_eq!(count("missing input: "), 4, "{stdout}");
+    assert_eq!(count("missing producer: "), 4, "{stdout}");
+    assert_eq!(count("missing input: "), 15, "{stdout}");
     let got = fs::read_to_string(&out).unwrap().replace(&head, "<HEAD>");
     let golden = dir().join("golden.md");
     if std::env::var_os("EP9_BLESS").is_some_and(|v| v == "1") {

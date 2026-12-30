@@ -14,10 +14,15 @@
 //!   registration fails and native code does not start. Windows has one form only.
 //! - The encoders build on every host, so their tests run everywhere.
 //! - [`walk_native_stack`] walks the current thread with the same system unwinder. Tests and
-//!   SP-JIT-mem use it to prove that a walk passes through generated code.
+//!   SP-JIT-mem use it to prove that a walk passes through generated code. On Windows
+//!   `unwind_step` asks it for 1 step from any place of a text.
 
 pub mod cfi;
 pub mod win64;
+
+// One registration for a chunk of code that gets one piece after the other.
+mod chunk;
+pub use chunk::ChunkUnwind;
 
 #[cfg(unix)]
 mod mode;
@@ -38,7 +43,7 @@ mod windows;
 #[cfg(windows)]
 use windows as os;
 #[cfg(windows)]
-pub use windows::FunctionTableRegistration;
+pub use windows::{FrameRegisters, FunctionTableRegistration, unwind_step};
 
 #[cfg(test)]
 mod tests;

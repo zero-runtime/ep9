@@ -10,6 +10,7 @@
 //! | `deep_recursion_gives_the_range_error_of_t0` | the VM stack ends at the depth of T0, and the program goes on after the catch |
 //! | `termination_stops_direct_calls` | a terminate request stops a loop of calls and a recursion with no loop (only its calls poll) |
 //! | `from_a_host_callback` | T1 code under a host call under T1 code; a callee that becomes a host function |
+//! | `each_call_from_rust_runs_the_test_of_the_embedder` | `internals::set_entry_check` (`ep9_rt` looks there for a borrow that it holds) runs before T1 code too, in form T and in form N |
 //!
 //! Entry 23 leaves each call in the record window to entry 22, and a new isolate starts in the
 //! window (64 budget units). So a test with few calls starts with [`PAST_THE_WINDOW`]: with no
@@ -18,7 +19,7 @@
 //! Every test body runs on a worker thread with a time guard of 60 s.
 #![cfg(all(
     feature = "jit",
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 
@@ -365,7 +366,7 @@ fn construct_returning_internal_cell_matches_t0() {
             .expect("C has CreateFunctionContext");
         let mut bc = c.bytecode[cfc.offset as usize..cfc.next_offset() as usize].to_vec();
         bc.push(Opcode::Return as u8);
-        c.bytecode = bc;
+        c.bytecode = ep9_bytecode::kvec_from(&bc);
         c.handlers.clear();
         c.positions.clear();
         verify(u).expect("truncated constructor still verifies")
@@ -421,4 +422,24 @@ fn construct_returning_internal_cell_matches_t0() {
         let lib_got = run_unit(&mut lib_iso, unit);
         assert_eq!(lib_got, want, "Form T (library producer) must match T0");
     });
+}
+
+/// `internals::set_entry_check` in a build with debug assertions: a host function that calls T1 code runs the test.
+#[test]
+#[cfg(debug_assertions)]
+fn each_call_from_rust_runs_the_test_of_the_embedder() {
+    use std::cell::Cell;
+    std::thread_local!(static RUNS: Cell<u32> = const { Cell::new(0) });
+    const SRC: &str = "function f(x) { return x + 1; }
+        let n = 0; for (let i = 0; i < 100; i++) n = hcall(f, n); n;";
+    for control in [Control::Threaded, Control::Nested] {
+        let runs = guarded(64, move || {
+            ep9_vm::internals::set_entry_check(Some(|| RUNS.set(RUNS.get() + 1)));
+            let p = Plan { control, ..arm() };
+            assert_eq!(t1(SRC, p), Ok("100".to_string()), "{control:?}");
+            RUNS.get()
+        });
+        // (the script, and each of the 100 calls)
+        assert!(runs > 100, "{control:?}: {runs}");
+    }
 }

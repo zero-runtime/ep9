@@ -1,0 +1,6 @@
+worker: word
+end of the worker
+port
+child: bye
+end of the child
+immediate

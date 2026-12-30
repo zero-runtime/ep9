@@ -1,0 +1,88 @@
+s2 none,one 1,3,3,none,one 1,3,3
+s4 undefined,undefined,undefined,undefined|1,undefined,undefined,undefined|1,2,undefined,undefined|1,2,3,undefined|1,2,3,4|1,2,3,4
+o.s4 undefined,undefined,undefined,undefined|1,undefined,undefined,undefined|1,2,undefined,undefined|1,2,3,undefined|1,2,3,4|1,2,3,4
+count 0,1,2,3,0,1,3
+counted 0,110,212,312,140,245
+strict true,true,true
+sloppy true,true,true
+number number,object,number1,object1,5
+wrapper true,false,212
+string string,object,130
+others boolean,object,symbol,object,function,function
+number number,object,number1,object1,5
+wrapper true,false,212
+string string,object,130
+others boolean,object,symbol,object,function,function
+number number,object,number1,object1,5
+wrapper true,false,212
+string string,object,130
+others boolean,object,symbol,object,function,function
+s0 object | object | object | object | object | object | object | object
+s2 none | none | none | none | none | none | none | none
+big NaN | NaN | NaN | NaN | NaN | NaN | NaN | NaN
+deflt 78 | 78 | 702 | 702 | 78 | 78 | 702 | 702
+rest undefined:0: | undefined:0: | undefined:1:2 | undefined:2:23 | undefined:0: | undefined:0: | undefined:1:2 | undefined:2:23
+pattern 7 | 7 | 5 | 5 | 7 | 7 | 5 | 5
+arrow 0 | 0 | 2 | 2 | 0 | 0 | 2 | 2
+bound counted 170 | 270 | 370 | 470 | 170 | 270 | 370 | 470
+max -Infinity | NaN | NaN | NaN | -Infinity | NaN | NaN | NaN
+count 0 | 1 | 2 | 3 | 0 | 1 | 2 | 3
+counted 0 | 100 | 202 | 302 | 0 | 100 | 202 | 302
+Object [object Object] | [object Object] | [object Object] | [object Object] | [object Object] | [object Object] | [object Object] | [object Object]
+K TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new'
+Sub TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new'
+gen [object Generator] | [object Generator] | [object Generator] | [object Generator] | [object Generator] | [object Generator] | [object Generator] | [object Generator]
+arrow 0 | 0 | 2 | 2 | 0 | 0 | 2 | 2
+s0 object | object | object | object | object | object | object | object
+s2 none | none | none | none | none | none | none | none
+big NaN | NaN | NaN | NaN | NaN | NaN | NaN | NaN
+deflt 78 | 78 | 702 | 702 | 78 | 78 | 702 | 702
+rest undefined:0: | undefined:0: | undefined:1:2 | undefined:2:23 | undefined:0: | undefined:0: | undefined:1:2 | undefined:2:23
+pattern 7 | 7 | 5 | 5 | 7 | 7 | 5 | 5
+arrow 0 | 0 | 2 | 2 | 0 | 0 | 2 | 2
+bound counted 170 | 270 | 370 | 470 | 170 | 270 | 370 | 470
+max -Infinity | NaN | NaN | NaN | -Infinity | NaN | NaN | NaN
+count 0 | 1 | 2 | 3 | 0 | 1 | 2 | 3
+counted 0 | 100 | 202 | 302 | 0 | 100 | 202 | 302
+Object [object Object] | [object Object] | [object Object] | [object Object] | [object Object] | [object Object] | [object Object] | [object Object]
+K TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new' | TypeError: Class constructor K cannot be invoked without 'new'
+Sub TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new' | TypeError: Class constructor Sub cannot be invoked without 'new'
+gen [object Generator] | [object Generator] | [object Generator] | [object Generator] | [object Generator] | [object Generator] | [object Generator] | [object Generator]
+arrow 0 | 0 | 2 | 2 | 0 | 0 | 2 | 2
+gen 1,false,2,false
+getter 110,312,true,2502
+apply 312,110,0,0,p,undefined,undefined,undefined
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+TypeError true
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3
+RangeError Maximum call stack size exceeded true 3

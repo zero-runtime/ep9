@@ -66,9 +66,13 @@
 //! - The AVX2 length gate in the plain wrapper: memchr 2.7.6
 //!   src/arch/x86_64/avx2/memchr.rs:179-217.
 //!
-//! The file uses only `core`, `std` and `ep9_platform::simd` (itself `core` and `std` only), so a
-//! standalone build of the two proves the wasm32 forms: ep9_vm itself does not build for wasm32.
+//! **The buffer** of a text is memory of [`ep9_mem::Text`]: up to 64 KiB a block of malloc, then a range of
+//! addresses in which it grows with no further copy. The next text gets it (`shape_cache/json.rs`).
+//!
+//! Beside that the file uses only `core`, `std` and `ep9_platform::simd` (itself `core` and `std` only), so a
+//! standalone build with a plain `Vec` proves the wasm32 forms: ep9_vm itself does not build for wasm32.
 
+use ep9_mem::Text;
 use ep9_platform::simd;
 
 /// The most source units per reserve (a 6x reserve of a long string would be huge).
@@ -106,9 +110,9 @@ pub struct JsonText {
 #[derive(Debug)]
 pub(crate) enum Repr {
     /// Every unit is at most 0xFF.
-    One(Vec<u8>),
+    One(Vec<u8, Text>),
     /// Some unit is above 0xFF (the widen ran when the first one came).
-    Two(Vec<u16>),
+    Two(Vec<u16, Text>),
 }
 
 impl Default for JsonText {
@@ -119,9 +123,9 @@ impl Default for JsonText {
 
 impl JsonText {
     /// An empty one-byte text.
-    pub const fn new() -> JsonText {
+    pub fn new() -> JsonText {
         JsonText {
-            repr: Repr::One(Vec::new()),
+            repr: Repr::One(Vec::new_in(Text)),
         }
     }
 
@@ -191,14 +195,21 @@ impl JsonText {
         }
     }
 
-    /// Turns a one-byte text into a two-byte one (one pass). Nothing for a two-byte text.
+    /// Turns a one-byte text into a two-byte one (one pass, a long text at its place). Nothing for a two-byte
+    /// text.
     #[cold]
     #[inline(never)]
     pub(crate) fn widen(&mut self) {
-        if let Repr::One(v) = &self.repr {
-            let mut w = Vec::with_capacity(v.capacity().max(v.len() + SLACK));
-            w.extend(v.iter().map(|&b| u16::from(b)));
-            self.repr = Repr::Two(w);
+        if let Repr::One(v) = &mut self.repr {
+            // A long text already sits in a room that grows in place: do not double all unwritten capacity
+            // (a short UTF-16 text reusing a kept 16 MiB room must not commit 32 MiB).
+            let more = if v.capacity() > Text::SHORT {
+                SLACK
+            } else {
+                (v.capacity() - v.len()).max(SLACK)
+            };
+            let one = core::mem::replace(v, Vec::new_in(Text));
+            self.repr = Repr::Two(Text::widen(one, more));
         }
     }
 
@@ -213,7 +224,7 @@ impl JsonText {
     pub(crate) fn to_utf16(&self) -> Vec<u16> {
         match &self.repr {
             Repr::One(v) => v.iter().map(|&b| u16::from(b)).collect(),
-            Repr::Two(v) => v.clone(),
+            Repr::Two(v) => v.to_vec(),
         }
     }
 }
@@ -221,7 +232,7 @@ impl JsonText {
 /// Appends `text` to `v`: a short one (the text of a member key, a number, a bracket) with
 /// [`copy_small`], not a call of `memcpy`.
 #[inline(always)]
-fn push_bytes(v: &mut Vec<u8>, text: &[u8]) {
+fn push_bytes(v: &mut Vec<u8, Text>, text: &[u8]) {
     let n = text.len();
     if n > SMALL || v.capacity() - v.len() < n {
         return push_long(v, text);
@@ -241,14 +252,30 @@ const ROOM: usize = 256;
 /// [`push_bytes`] of a long text, or without room for it.
 #[cold]
 #[inline(never)]
-fn push_long(v: &mut Vec<u8>, text: &[u8]) {
-    v.reserve(text.len().max(ROOM));
+fn push_long(v: &mut Vec<u8, Text>, text: &[u8]) {
+    reserve(v, text.len().max(ROOM));
     v.extend_from_slice(text);
+}
+
+/// Makes room for `more` units after those of `v`.
+#[inline(always)]
+fn reserve<D: Copy>(v: &mut Vec<D, Text>, more: usize) {
+    if v.capacity() - v.len() < more {
+        grow(v, more);
+    }
+}
+
+/// [`reserve`] without the room. A call of its own: with `Vec::reserve` in the loops the compiler gives them
+/// other registers (short strings 2 to 7% slower on x86-64).
+#[cold]
+#[inline(never)]
+fn grow<D: Copy>(v: &mut Vec<D, Text>, more: usize) {
+    v.reserve(more);
 }
 
 /// [`JsonText::push_ascii`] of a two-byte text.
 #[inline(never)]
-fn push_wide(v: &mut Vec<u16>, text: &[u8]) {
+fn push_wide(v: &mut Vec<u16, Text>, text: &[u8]) {
     v.extend(text.iter().map(|&b| u16::from(b)));
 }
 
@@ -297,7 +324,7 @@ pub(crate) unsafe fn copy_small(s: *const u8, d: *mut u8, n: usize) {
 /// Appends the decimal digits of `n` to `v`, each ASCII byte as a unit (`unit`): one reserve
 /// of the exact length, then the digits from the last one back to the first.
 #[inline(always)]
-fn int_digits<D: Copy>(v: &mut Vec<D>, n: i32, unit: impl Fn(u8) -> D) {
+fn int_digits<D: Copy>(v: &mut Vec<D, Text>, n: i32, unit: impl Fn(u8) -> D) {
     let mut rest = n.unsigned_abs();
     let sign = usize::from(n < 0);
     let len = sign + rest.checked_ilog10().map_or(1, |l| l as usize + 1);
@@ -575,10 +602,17 @@ pub(crate) fn quote_latin1(k: Kernel, src: &[u8], out: &mut JsonText) {
     loop {
         let end = (i + CHUNK).min(n);
         let need = (end - i) * GROW + 2 + SLACK;
-        if v.capacity() - v.len() < need {
-            v.reserve(need.max(ROOM));
-        }
         let mut len = v.len();
+        if v.capacity() - len < need {
+            // `grow` alone would do, but then the compiler gives the loop other registers: 2 to 4% of a text on
+            // some x86-64 processors.
+            let more = need.max(ROOM);
+            if len + more > Text::SHORT {
+                grow(v, more);
+            } else {
+                v.reserve(more);
+            }
+        }
         // SAFETY: the reserve has a quote, `(end - i) * GROW + SLACK` units for the body (it writes
         // at most `(end - i) * GROW` that count) and a quote behind them. i < end <= n at the call.
         // The quotes and the body initialize the units up to `len`.
@@ -653,15 +687,15 @@ struct Done {
 /// body's raw stores, then one `set_len`. `Some(i)` if the body stopped for a widen at `i`.
 #[inline(always)]
 fn chunks<D: Copy>(
-    v: &mut Vec<D>,
+    v: &mut Vec<D, Text>,
     n: usize,
     mut i: usize,
     mut body: impl FnMut(usize, usize, *mut D) -> Done,
 ) -> Option<usize> {
     while i < n {
         let end = (i + CHUNK).min(n);
-        v.reserve((end - i) * GROW + 2 + SLACK);
         let len = v.len();
+        reserve(v, (end - i) * GROW + 2 + SLACK);
         // SAFETY: `len <= capacity`, so the pointer is inside (or one past) the allocation.
         let dst = unsafe { v.as_mut_ptr().add(len) };
         let d = body(i, end, dst);

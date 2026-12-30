@@ -1,0 +1,43 @@
+tty isatty fn isatty|1|C|true wec
+tty ReadStream fn ReadStream|2|C|false wec
+tty WriteStream fn WriteStream|1|C|false wec
+ReadStream length number --c
+ReadStream name string --c
+ReadStream prototype object w--
+ReadStream.prototype constructor fn ReadStream|2|C|false w-c
+ReadStream.prototype setRawMode fn |1|C|true wec
+WriteStream length number --c
+WriteStream name string --c
+WriteStream prototype object w--
+WriteStream.prototype constructor fn WriteStream|1|C|false w-c
+WriteStream.prototype isTTY boolean wec
+WriteStream.prototype getColorDepth fn getColorDepth|0|C|true wec
+WriteStream.prototype hasColors fn hasColors|2|C|true wec
+WriteStream.prototype _refreshSize fn |0|C|true wec
+WriteStream.prototype cursorTo fn |3|C|true wec
+WriteStream.prototype moveCursor fn |3|C|true wec
+WriteStream.prototype clearLine fn |2|C|true wec
+WriteStream.prototype clearScreenDown fn |1|C|true wec
+WriteStream.prototype getWindowSize fn |0|C|true wec
+proto chain: true true true true true
+isatty edge: false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false
+isatty -0 bool: boolean
+RS -1 RangeError ERR_INVALID_FD "fd" must be a positive integer: -1
+RS 1.5 RangeError ERR_INVALID_FD "fd" must be a positive integer: 1.5
+RS NaN RangeError ERR_INVALID_FD "fd" must be a positive integer: NaN
+RS 2**31 RangeError ERR_INVALID_FD "fd" must be a positive integer: 2147483648
+RS str RangeError ERR_INVALID_FD "fd" must be a positive integer: 1
+RS sym TypeError - Cannot convert a Symbol value to a number
+RS big TypeError - Cannot mix BigInt and other types, use explic
+RS obj RangeError ERR_INVALID_FD "fd" must be a positive integer: { valueOf: [
+WS -1 RangeError ERR_INVALID_FD "fd" must be a positive integer: -1
+WS no-new RangeError ERR_INVALID_FD "fd" must be a positive integer: -1
+RS no-new RangeError ERR_INVALID_FD "fd" must be a positive integer: -1
+colors: 1 1 4 8 24 true true false true true false
+cursorTo xy: true
+cursorTo x: true
+moveCursor: true
+clearLine -1/0/1: true true true
+clearScreenDown: true
+mock writes: ["\u001b[4;6H","cb1","\u001b[1G","cb2","\u001b[2C\u001b[1A","cb3","\u001b[1K","\u001b[2K","\u001b[0K","cb4","\u001b[0J","cb5"]
+cursorTo no-x: TypeError ERR_INVALID_CURSOR_POS

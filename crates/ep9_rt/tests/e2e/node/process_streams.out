@@ -1,0 +1,16 @@
+true 1 undefined false true
+true 2 true
+function function function true false
+function undefined true true
+first
+second
+true true
+third
+true
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+TypeError ERR_STREAM_NULL_VALUES May not write null values to stream
+cb1,cb2,cb3,tick,job,immediate
+["caught 1\n","function","{ a: 1 }\n","function","\u001b[1;1H","undefined","\u001b[0J","undefined"]
+false
+last
+endcb,finish,close,true,false,object

@@ -596,10 +596,12 @@ pub struct RuntimeTableTail {
     /// Entry 20, the construct seam of form N (route T1-CONSTRUCT-RECORD): runs the
     /// `Construct` instruction at `off` to its end with its T0 code: the T0 arm (the construct
     /// IC fast body, else the cold path, which records the site through `construct_ic::miss`),
-    /// then, when the arm pushed the construct stub frame and the callee frame, the callee in
-    /// T0 with the `Exit` stub as the return pc of the stub frame and of `fp`. So the site holds
-    /// what T0 writes. Operand: the accumulator (new.target). The step result rule; never a
-    /// frame push. Another opcode at `off` is an internal error.
+    /// then, when the arm pushed frames, their code in T0 with the `Exit` stub as the return pc of
+    /// the lowest new frame and of `fp`. These are the construct stub frame and the callee frame;
+    /// a class with fields and no constructor of its own has the 2 frames of each parent that runs
+    /// above its own 2 (`slow::call`, `default_fields`). So the site holds what T0 writes.
+    /// Operand: the accumulator (new.target). The step result rule; never a frame push. Another
+    /// opcode at `off` is an internal error.
     pub construct: RtFn1,
     /// Entry 21, the throw seam of form N (route T1-UNWIND-AT-FP): `error::unwind` from the
     /// instruction at `off` of frame `fp`, with the `Exit` stub as the return pc of `fp`, so the
@@ -652,6 +654,25 @@ pub struct RuntimeTableTail {
     /// registers of `fp`. 0: nothing that JS or a later step sees changed, and the text makes the
     /// construct through entry 22. GC point (the receiver), before the first write to a frame.
     pub construct_frame: RtFn1,
+    /// Entry 26, the call of a `Call*` site of form T with no spread (`t1_call.rs` has its registers and
+    /// its rules). It makes the call as entries 23 and 22 do, with the arguments and the return pc in the
+    /// new frame, and gives the address where the text goes on: the code of the callee, the leave to T0,
+    /// or the direct pad of the site. No C function: a site in form T text calls it.
+    pub call_site: RtSite,
+    /// Entry 27, the code after each pad P of form T: the native record, then the direct pad after the
+    /// marker (`t1_call.rs`). A jump of the text reaches it, with the handler arguments.
+    pub resume_site: RtSite,
+    /// Entry 28, a named access of form T that is no field of its receiver: `(cx, fp, off, v, h, o)`
+    /// for the `GetNamedProperty`, `GetNamedPropertyStar` or `SetNamedProperty` at `off`, with the
+    /// receiver `o`, the case `h` that the site has for its shape (a handler cell; undefined: none) and
+    /// the accumulator `v`. It does what entry 24 does, and gives its results. One is new, for a getter or a
+    /// setter with form T code whose call T0 makes with no poll and no sample: [`ACCESS_ENTERED`], with the
+    /// frame in `Cx::out_fp` and the start of the code in `Cx::out_pc`; the text writes the return pc before
+    /// a GC point can come. The text writes both [`ACCESS_SLOTS`] before it asks: a native word, and `v` (the
+    /// value of a store). After a value the first one has that word and the last one the value; after a 0 the
+    /// offset slot of `fp` has `off`. Above a frame that ends at the end of the VM stack they lie in its
+    /// `SITE_ROOM` slots.
+    pub access_frame: RtFn3,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -824,6 +845,8 @@ pub const COMPARE_HINT_OTHER: u32 = ep9_facts::CompareHint::OTHER.bits() as u32;
 pub const KIND_SYMBOL: u8 = crate::kinds::SYMBOL.get();
 /// OBJECT_LAYOUT. Kind id of a BigInt cell (`kinds::BIGINT`, 9).
 pub const KIND_BIGINT: u8 = crate::kinds::BIGINT.get();
+/// OBJECT_LAYOUT. A BigInt cell: a u32 with the count of its digits and its sign, 0 for `0n` only.
+pub const BIGINT_CELL_LENGTH: u32 = crate::bigint::bf::LEN as u32;
 /// OBJECT_LAYOUT. Kind id of a Function cell (`kinds::FUNCTION`, 17).
 pub const KIND_FUNCTION: u8 = crate::kinds::FUNCTION.get();
 /// OBJECT_LAYOUT. Kind id of a BoundFunction cell (`kinds::BOUND_FUNCTION`, 22).
@@ -977,3 +1000,74 @@ pub const CONSTRUCT_FRAME_SLOT: u32 = CALL_FRAME_RECEIVER;
 /// The slots from the registers of the caller to the `fp` of the construct stub frame
 /// (`construct_ic::STUB_SLOTS`).
 pub const CONSTRUCT_FRAME_STUB: usize = crate::construct_ic::STUB_SLOTS;
+
+// ---- the call of a site of T1 text: entries 26 and 27 (`t1_call.rs`) ----
+// Appended at the end, so no line above moves: 2 more fields at the end of [`RuntimeTableTail`], H13
+// indices (H13-Q3), and the distances in the text that the entries jump over; no version moves (C-18).
+/// A table entry with a convention of its own (`t1_call.rs`): only T1 text calls it or jumps to it.
+#[cfg(target_arch = "x86_64")]
+pub type RtSite = unsafe extern "sysv64" fn();
+/// A table entry with a convention of its own (`t1_call.rs`): only T1 text calls it or jumps to it.
+#[cfg(not(target_arch = "x86_64"))]
+pub type RtSite = unsafe extern "C" fn();
+/// VM_LAYOUT. Entry 26: the call of a site of form T `call_site`.
+pub const RT_CALL_SITE: usize = offset_of!(RuntimeTable, tail.call_site);
+/// VM_LAYOUT. Entry 27: the code after a pad P `resume_site`.
+pub const RT_RESUME_SITE: usize = offset_of!(RuntimeTable, tail.resume_site);
+/// The bytes of the jump between the return address of the table call of a site and its resume marker R:
+/// `br x16`, `jmp r11`.
+pub const SITE_JUMP: u32 = if cfg!(target_arch = "x86_64") { 3 } else { 4 };
+/// Form T text: the distance from the entry of a function to its direct entry DE. The text of every
+/// function has its pad there (`ep9_baseline` refuses a function that has not).
+pub const DIRECT_ENTRY: u32 = if cfg!(target_arch = "x86_64") { 59 } else { 60 };
+/// Form T text: the distance from a resume marker R to its direct pad DP.
+pub const RESUME_DIRECT: u32 = if cfg!(target_arch = "x86_64") { 11 } else { 16 };
+/// The limit operand of entry 26 (`function_info::push_word::limit`): the first bit of the argument
+/// count.
+pub const CALL_SITE_ARGC_SHIFT: u32 = 2;
+/// The limit operand of entry 26: the bits below the argument count, set in every limit.
+pub const CALL_SITE_LOW_BITS: u32 = crate::function_info::push_word::limit(0);
+const _: () = {
+    let limit = crate::function_info::push_word::limit(5);
+    assert!(limit == 5 << CALL_SITE_ARGC_SHIFT | CALL_SITE_LOW_BITS);
+};
+
+// ---- the direct call of a getter or a setter from T1 text: entry 28 ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an
+// H13 index (H13-Q3), and 1 result of it; no version moves (C-18).
+/// VM_LAYOUT. Entry 28: the direct accessor call of form T `access_frame`.
+pub const RT_ACCESS_FRAME: usize = offset_of!(RuntimeTable, tail.access_frame);
+/// The result of entry 28 for a pushed frame whose callee has form T code: no Value has these bits.
+pub const ACCESS_ENTERED: u64 = 3;
+/// IC_LAYOUT. IC_HANDLER cell [`IC_HANDLER_KIND`]: a load whose property is in the table of a prototype in
+/// dictionary mode (`ic::hk::PROTO_DICT_LOAD`), so no field and no accessor. A fact that exists already.
+pub const IC_HANDLER_PROTO_DICT_LOAD: i32 = crate::ic::hk::PROTO_DICT_LOAD;
+
+// ---- the generator steps in T1 text ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+/// OBJECT_LAYOUT. GENERATOR cell: its mode (`object::genf::MODE`, an int32 Value).
+pub const GEN_MODE: u32 = crate::object::genf::MODE as u32;
+/// OBJECT_LAYOUT. [`GEN_MODE`] of an async function (`object::genf::MODE_ASYNC_FUNCTION`).
+pub const GEN_MODE_ASYNC_FUNCTION: i32 = crate::object::genf::MODE_ASYNC_FUNCTION;
+/// OBJECT_LAYOUT. GENERATOR cell: its function (`object::genf::FUNCTION`).
+pub const GEN_FUNCTION: u32 = crate::object::genf::FUNCTION as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: the context of the suspended frame (`object::genf::CONTEXT`).
+pub const GEN_CONTEXT: u32 = crate::object::genf::CONTEXT as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: its REGS cell, or undefined (`object::genf::REGS`): an ELEMENTS cell
+/// with the input at [`ELEMENTS_DATA`], then the parameters, then the registers.
+pub const GEN_REGS: u32 = crate::object::genf::REGS as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: how it was resumed (`object::genf::RESUME_MODE`, an int32 Value).
+pub const GEN_RESUME_MODE: u32 = crate::object::genf::RESUME_MODE as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: the promise of an async function (`object::genf::ASYNC`).
+pub const GEN_ASYNC: u32 = crate::object::genf::ASYNC as u32;
+const _: () = assert!(crate::object::genf::REGS_INPUT == 0);
+
+// ---- the jumps out of the code range (`tier::FarJumps`) ----
+// Appended at the end, so no line above moves. The 3 words held 0 before, so no version moves.
+/// VM_LAYOUT. `Cx` word: where an exit of T1 text goes with the address of the T0 handler in x17; 0 in an
+/// isolate with no `tier::FarJumps`.
+pub const CX_FAR_EXIT: usize = CX_STUB_LOADS - 8;
+/// VM_LAYOUT. `Cx` word: where a site of T1 text goes to leave to T0 (`t1_call.rs`).
+pub const CX_LEAVE_SITE: usize = CX_STUB_LOADS - 16;
+/// VM_LAYOUT. `Cx` word: the entry of a site in an isolate with more than 1 realm (`t1_call.rs`).
+pub const CX_SITE_REALMS: usize = CX_STUB_LOADS - 24;

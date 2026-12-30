@@ -44,13 +44,14 @@ use oxc_ast::ast::{
     TemplateElement,
 };
 use oxc_ast_visit::VisitMut;
-use oxc_diagnostics::{Diagnostics, OxcDiagnostic};
-use oxc_parser::{Kind, Parser, Token};
-use oxc_regular_expression::{LiteralParser, Options};
+use oxc_diagnostics::OxcDiagnostic;
+use oxc_parser::{Parser, ParserReturn};
+use oxc_regular_expression::Options;
 use oxc_span::{SourceType, Span};
 
 use crate::bytecodegen::CodegenError;
 use crate::l1::L1Config;
+use crate::regex_check::pattern_error;
 
 /// The escape of the shim text (a noncharacter: Unicode keeps it for internal use).
 pub(crate) const ESC: char = '\u{FDD0}';
@@ -93,7 +94,7 @@ pub(crate) struct Lone {
 
 /// The shim state of one eval compile: the lone surrogates of the parse text, then the
 /// placeholder swaps that [`Shim::patch`] makes and [`Shim::finish`] applies.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Shim {
     /// Sorted by `at`.
     lone: Vec<Lone>,
@@ -101,9 +102,18 @@ pub(crate) struct Shim {
     swaps: Vec<(String, Vec<u16>)>,
 }
 
+/// Whether `text` has the first byte of `c`: false for nearly every text with no `c`, in a tenth of
+/// the time of `contains`.
+fn may_hold(text: &str, c: char) -> bool {
+    let first = c.encode_utf8(&mut [0; 4]).as_bytes()[0];
+    // A block has no branch in it, so it compiles to vector compares.
+    let has = |block: &[u8]| block.iter().fold(false, |has, &b| has | (b == first));
+    text.as_bytes().chunks(256).any(has)
+}
+
 /// Decode the shim text `source` (S3). The text is borrowed when it holds no ESC.
 pub(crate) fn decode(source: &str) -> (Cow<'_, str>, Shim) {
-    if !source.contains(ESC) {
+    if !may_hold(source, ESC) || !source.contains(ESC) {
         return (Cow::Borrowed(source), Shim::default());
     }
     // Shim text -> WTF-16 code units.
@@ -196,20 +206,16 @@ impl Shim {
     /// Step 5 of 07 §7 on the oxc result: for each regex literal that holds a lone surrogate,
     /// the regex check error of the U+FFFD text (the one that `regex_check::check` pushed, if
     /// any) goes, and the error of the pattern with each lone surrogate written as an escape
-    /// (if there is one) comes instead. The parser's own errors stay. `tokens` is the final
-    /// token list of the parse of `text` (as `regex_check::check`).
-    pub(crate) fn check_regex_literals(
-        &self,
-        text: &str,
-        tokens: &[Token],
-        diagnostics: &mut Diagnostics,
-    ) {
+    /// (if there is one) comes instead. The parser's own errors stay. `parsed` is the parse of
+    /// `text` (`regex_check::parse`).
+    pub(crate) fn check_regex_literals(&self, text: &str, parsed: &mut ParserReturn<'_>) {
         if self.is_empty() {
             return;
         }
-        let mut scratch = Allocator::default();
-        for token in tokens.iter().filter(|t| t.kind() == Kind::RegExp) {
-            let (start, end) = (token.start(), token.end());
+        let literals = crate::regex_check::literals_of(text, parsed);
+        let diagnostics = &mut parsed.diagnostics;
+        let mut scratch = crate::buffers::arena(0);
+        for (start, end) in literals {
             if self.within(start, end).is_empty() {
                 continue;
             }
@@ -225,16 +231,14 @@ impl Shim {
                 flags_span_offset: pattern_end + 1,
             };
             let fffd = &text[start as usize + 1..pattern_end as usize];
-            if let Err(e) = LiteralParser::new(&scratch, fffd, Some(flags), options).parse()
+            if let Some(e) = pattern_error(&scratch, fffd, flags, options)
                 && let Some(i) = diagnostics.iter().position(|d| *d == e)
             {
                 let _dropped = diagnostics.remove(i);
             }
             let unicode = flags.contains('u') || flags.contains('v');
             let escaped = self.escaped_pattern(text, start + 1, pattern_end, unicode);
-            if let Err(e) =
-                LiteralParser::new(&scratch, &escaped, Some(flags), Options::default()).parse()
-            {
+            if let Some(e) = pattern_error(&scratch, &escaped, flags, Options::default()) {
                 let message = e.message.to_string();
                 diagnostics.push(OxcDiagnostic::error(message).with_label(Span::new(start, end)));
             }
@@ -549,18 +553,18 @@ impl<'a> Patcher<'_, 'a, '_> {
     /// reads from it, copied into the program's arena.
     ///
     /// The parse is the script `(source)` with the front end's own parser configuration
-    /// (`L1Config<true>`, as `regex_check::parse`): a second configuration would link a
-    /// second copy of the oxc parser (+337 KB, and more start-up work in every run). A layer-1
-    /// stop sets `stack_stop`: `patch` then gives RangeError(StackLimit).
+    /// (`L1Config`, as `regex_check::parse`): a second configuration would link a
+    /// second copy of the oxc parser (+337 KB, and more start-up work in every run). Nothing reads its
+    /// tokens. A layer-1 stop sets `stack_stop`: `patch` then gives RangeError(StackLimit).
     fn reparse<R>(
         &mut self,
         source: &str,
         take: impl for<'b> FnOnce(&Expression<'b>, &'a Allocator) -> Option<R>,
     ) -> Option<R> {
-        let scratch = Allocator::default();
+        let scratch = crate::buffers::arena(source.len());
         let script = format!("({source})");
         let parsed = Parser::new(&scratch, &script, SourceType::script())
-            .with_config(L1Config::<true>::for_this_thread())
+            .with_config(L1Config::for_this_thread(false))
             .parse();
         if parsed.stack_limit_hit {
             self.stack_stop = true;

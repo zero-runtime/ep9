@@ -1,23 +1,23 @@
 //! The T1 hook of the translator run tests (`tests/t1_run.rs`; the T1 S4 design section 18 row
 //! 4): at each offer under `TierStart::FirstEntry` it fills a `CompileRequest` from the
 //! `FunctionRef` and `ep9_vm::layout`, translates it with `ep9_baseline`, finalizes the text
-//! with `finalize_jit` at the address that the code space reserved, maps the unwind rows to the
-//! host unwind form, and publishes it through `ep9_tier::publish` (the D6 order). A refusal
+//! with `finalize_jit` at the address that the code space reserved, takes the unwind info that the
+//! library makes of the rows, and publishes it through `ep9_tier::publish` (the D6 order). A refusal
 //! goes to `TierCx::refuse` with its cause. The hook is test code; the library hook is
 //! `ep9_tier::exec_options` (`src/t1.rs`), which `ep9 --force-tier=baseline` installs.
 //!
 //! The plan of a thread says which function ids to compile, the control form (form N, or form
-//! T of the CALL car: it runs only under `Dispatch::Sibling`, and Windows keeps form N), and the
+//! T of the CALL car: it runs only under `Dispatch::Sibling`), and the
 //! test controls: the R1 leave offset and a VM layout change (the negative control: code made
 //! with another int32 tag gives another result, so a result shows which tier ran).
 
 use std::cell::RefCell;
 
-use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
+use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
-    LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
-    ValueBits, VmLayout, translate,
+    Arch, CallFrameFacts, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts,
+    HeapFacts, IcFacts, LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts,
+    TestControls, Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
@@ -60,7 +60,7 @@ pub struct Plan {
     /// The code counts each instruction (`Cx.tier_ops`). The library code does not, and only
     /// code that does not count has a compare that jumps for the `JumpIf` after it.
     pub count: bool,
-    /// The control form of the code (default: form N). Windows makes form N for either.
+    /// The control form of the code (default: form N).
     pub control: Control,
     /// Another number of the sites with an inline path (`IcFacts::sites_max`): the named accesses
     /// after them are the call of the shared routine.
@@ -90,16 +90,6 @@ impl Default for Plan {
             own_sites: None,
             as_sloppy: false,
         }
-    }
-}
-
-/// The control form that the hook makes for `asked`: form N on Windows (the VM refuses form T
-/// there: one prolog per range in the Win64 unwind info), else `asked`.
-pub fn control_here(asked: Control) -> Control {
-    if cfg!(windows) {
-        Control::Nested
-    } else {
-        asked
     }
 }
 
@@ -155,6 +145,8 @@ pub fn layout() -> VmLayout {
         cx_out_acc: l::CX_OUT_ACC as u32,
         cx_unit_data: l::CX_UNIT_DATA as u32,
         cx_table: l::CX_TABLE as u32,
+        cx_rt_inline: l::CX_RT_INLINE as u32,
+        cx_far_exit: 0,
         cx_tier_ops: l::CX_TIER_OPS as u32,
         fp_function_info: l::FP_FUNCTION_INFO as i32,
         fp_callee: l::FP_CALLEE as i32,
@@ -184,9 +176,11 @@ pub fn layout() -> VmLayout {
             construct: rt(l::RT_CONSTRUCT),
             unwind_frame: rt(l::RT_UNWIND_FRAME),
             call_push: rt(l::RT_CALL_PUSH),
-            call_frame: rt(l::RT_CALL_FRAME),
             access_push: rt(l::RT_ACCESS_PUSH),
             construct_frame: rt(l::RT_CONSTRUCT_FRAME),
+            call_site: rt(l::RT_CALL_SITE),
+            resume_site: rt(l::RT_RESUME_SITE),
+            access_frame: rt(l::RT_ACCESS_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -273,6 +267,7 @@ pub fn layout() -> VmLayout {
             string: l::SMI_STRING_LENGTH as u32,
             string_length: l::STRING_CELL_LENGTH,
             kind_last: l::KIND_STRING_LAST,
+            bigint_length: l::BIGINT_CELL_LENGTH,
         },
         store: StoreFacts {
             int32: l::SMI_FIELD_INT32_IN_OBJECT as u32,
@@ -283,8 +278,10 @@ pub fn layout() -> VmLayout {
         },
         access: ep9_baseline::AccessFacts {
             pushed: l::ACCESS_PUSHED,
+            entered: l::ACCESS_ENTERED,
             slots: l::ACCESS_SLOTS as u32,
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
+            offset_slot: (l::FP_BYTECODE_OFFSET / 8) as i32,
         },
         construct: ep9_baseline::ConstructFacts {
             slot: l::CONSTRUCT_FRAME_SLOT,
@@ -293,16 +290,26 @@ pub fn layout() -> VmLayout {
         },
         call_frame: CallFrameFacts {
             callee: l::CALL_FRAME_CALLEE,
-            receiver: l::CALL_FRAME_RECEIVER,
             argc: l::CALL_FRAME_ARGC,
             registers: l::CALL_FRAME_REGISTERS,
-            receiver_bias: l::CALL_FRAME_RECEIVER_BIAS,
             t0: l::CALL_FRAME_T0,
+        },
+        call_site: CallSiteFacts {
+            argc_shift: l::CALL_SITE_ARGC_SHIFT,
+            low_bits: l::CALL_SITE_LOW_BITS,
         },
         generator: GeneratorFacts {
             kind: l::KIND_GENERATOR,
             state_off: l::GEN_STATE,
             executing: Value::int32(l::GEN_STATE_EXECUTING).to_bits(),
+            mode_off: l::GEN_MODE,
+            async_function: Value::int32(l::GEN_MODE_ASYNC_FUNCTION).to_bits(),
+            function_off: l::GEN_FUNCTION,
+            context_off: l::GEN_CONTEXT,
+            regs_off: l::GEN_REGS,
+            resume_mode_off: l::GEN_RESUME_MODE,
+            async_off: l::GEN_ASYNC,
+            regs_data: l::ELEMENTS_DATA,
         },
         module: ModuleFacts {
             kind: l::KIND_MODULE,
@@ -313,6 +320,7 @@ pub fn layout() -> VmLayout {
             own_sites: OWN_SITES,
             kind_poly: l::KIND_POLY_IC,
             missing: l::IC_HANDLER_MISSING as u32,
+            dictionary_holder: l::IC_HANDLER_PROTO_DICT_LOAD as u32,
             add: l::IC_HANDLER_ADD as u32,
             slots_capacity: l::SLOTS_CAPACITY,
             slots_data: l::SLOTS_DATA,
@@ -375,8 +383,9 @@ pub fn layout() -> VmLayout {
 }
 
 /// The JIT env of T1 code: the table slot of entry i is `CX_RT_INLINE + 8i` (K4).
-struct Env {
-    at: u64,
+pub struct Env {
+    /// The address of text byte 0.
+    pub at: u64,
 }
 
 impl JitEnv for Env {
@@ -412,92 +421,13 @@ impl JitEnv for Env {
     }
 }
 
-/// The unwind info of the T1 record rows, in the host form.
-pub fn unwind_spec(rows: &[UnwindRow]) -> UnwindSpec {
-    #[cfg(unix)]
-    {
-        use ep9_platform::unwind::cfi::CfiProgram;
-        let dwarf = |r: UnwindReg| -> u16 {
-            match r {
-                UnwindReg::X26 => 26,
-                UnwindReg::X27 => 27,
-                UnwindReg::X28 => 28,
-                UnwindReg::X29 => 29,
-                UnwindReg::X30 => 30,
-                UnwindReg::Sp => 31,
-                UnwindReg::Rbp => 6,
-                UnwindReg::R13 => 13,
-                UnwindReg::R14 => 14,
-                UnwindReg::R15 => 15,
-                UnwindReg::Rsp => 7,
-            }
-        };
-        let unit: u32 = if HOST == Arch::A64 { 4 } else { 1 };
-        let mut p = CfiProgram::new();
-        let mut pc = 0u32;
-        for row in rows {
-            let at = match *row {
-                UnwindRow::Cfa { at, .. }
-                | UnwindRow::Saved { at, .. }
-                | UnwindRow::Restored { at, .. }
-                | UnwindRow::Remember { at }
-                | UnwindRow::RestoreState { at } => at,
-                UnwindRow::Push { .. } | UnwindRow::Alloc { .. } => continue,
-            };
-            if at > pc {
-                p.advance_loc((at - pc) / unit);
-                pc = at;
-            }
-            match *row {
-                UnwindRow::Cfa { reg, off, .. } => {
-                    p.def_cfa(dwarf(reg), u64::from(off));
-                }
-                UnwindRow::Saved { reg, off, .. } => {
-                    p.offset(dwarf(reg), u64::from(off / 8));
-                }
-                UnwindRow::Restored { reg, .. } => {
-                    p.restore(dwarf(reg));
-                }
-                UnwindRow::Remember { .. } => {
-                    p.remember_state();
-                }
-                UnwindRow::RestoreState { .. } => {
-                    p.restore_state();
-                }
-                UnwindRow::Push { .. } | UnwindRow::Alloc { .. } => {}
-            }
-        }
-        // SAFETY: the rows follow the enter seam's record and the return seam's epilogue at
-        // each instruction boundary (`ep9_baseline::ops`, `enter_record`, `leave_record`); the
-        // body and the cold blocks run with the whole record (after the restore of the state).
-        unsafe { UnwindSpec::cfi(p) }
-    }
-    #[cfg(windows)]
-    {
-        use ep9_platform::unwind::win64::{UnwindInfoBuilder, reg};
-        let mut b = UnwindInfoBuilder::new();
-        for row in rows {
-            match *row {
-                UnwindRow::Push { at, reg: r } => {
-                    let n = match r {
-                        UnwindReg::Rbp => reg::RBP,
-                        UnwindReg::R13 => reg::R13,
-                        UnwindReg::R14 => reg::R14,
-                        UnwindReg::R15 => reg::R15,
-                        other => panic!("no Win64 push of {other:?}"),
-                    };
-                    b.push_nonvol(u8::try_from(at).expect("a short prolog"), n);
-                }
-                UnwindRow::Alloc { at, size } => {
-                    b.alloc(u8::try_from(at).expect("a short prolog"), size);
-                }
-                _ => {}
-            }
-        }
-        // SAFETY: the codes follow the prolog of the enter seam (push rbp, mov rbp rsp, 3
-        // pushes, sub rsp 8); the epilogue has the form the Win64 unwinder reads from the bytes.
-        unsafe { UnwindSpec::win64(b.encode()) }
-    }
+/// The unwind info that the library makes of the rows of `t` (`src/t1.rs`).
+///
+/// # Safety
+/// The object that gets this info holds the text of `t`.
+pub unsafe fn unwind_spec(t: &Translation) -> UnwindSpec {
+    // SAFETY: the rows are those of `t`, and the caller gives the object its text.
+    unsafe { ep9_tier::unwind_spec(&t.unwind) }.expect("each row has a host form")
 }
 
 fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
@@ -520,7 +450,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
     }
     lay.ic.sites_max = plan.sites_max.unwrap_or(lay.ic.sites_max);
     lay.shared.own_sites = plan.own_sites.unwrap_or(lay.shared.own_sites);
-    let control = control_here(plan.control);
+    let control = plan.control;
     let req = CompileRequest {
         bytecode: f.bytecode(),
         handlers: f.handlers(),
@@ -546,6 +476,8 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
             ic_bias: plan.ic_bias,
             slot_bias: plan.slot_bias,
             drop_barrier: plan.drop_barrier,
+            // With a slot bias the test of the last slot fails, and has to.
+            context_trap: plan.slot_bias == 0,
         },
     };
     let result = match translate(&req) {
@@ -555,10 +487,12 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
         }
         Ok(t) => {
             let mut held = Held::take(cx).expect("the tier state");
+            // SAFETY: the object gets the text of `t` below.
+            let info = unsafe { unwind_spec(&t) };
             let unwound = {
                 let r = held
                     .space()
-                    .reserve(t.desc.text.len(), unwind_spec(&t.unwind))
+                    .reserve(t.desc.text.len(), info)
                     .expect("reserve");
                 let code = finalize_jit(
                     &t.desc,
@@ -639,6 +573,36 @@ pub fn isolate_of(dispatch: Dispatch, feedback: Feedback, gc_stress: bool) -> Is
 /// An isolate with no hook: T0 only.
 pub fn t0_isolate() -> Isolate {
     Isolate::new_with(IsolateConfig::default(), ExecOptions::jit()).expect("an isolate")
+}
+
+/// Whether the handlers of `Dispatch::Sibling` are tail calls in this build. In a build with no
+/// optimization they are plain calls: each instruction that T0 runs takes native stack until its run
+/// ends, so a loop that T0 runs with no end stops the process (`interp/dsl.rs`,
+/// `debug_native_stack_check`). Measured: the native stack that 4 rounds of a T0 loop take.
+#[allow(dead_code)] // not every test file of the harness uses it
+pub fn sibling_is_a_tail_call() -> bool {
+    use ep9_vm::{Args, Cx, JsResult, Local};
+    use std::cell::Cell;
+    std::thread_local! {
+        /// The address of a local of the last `here`, and its distance to the one before.
+        static AT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+    #[inline(never)]
+    fn here<'s>(_: &mut Cx<'s>, x: Local<'s>, _: Args<'s>, _: Local<'s>) -> JsResult<Local<'s>> {
+        let local = 0u64;
+        let at = std::hint::black_box(&raw const local).addr();
+        AT.with(|c| c.set((at, c.get().0.abs_diff(at))));
+        Ok(x)
+    }
+    let config = IsolateConfig {
+        dispatch: Dispatch::Sibling,
+        ..IsolateConfig::default()
+    };
+    let mut iso = Isolate::new_with(config, ExecOptions::jit()).expect("an isolate");
+    iso.register_host_function("here", 0, here);
+    let loops = "here(); let n = 0; for (let i = 0; i < 4; i++) n += i; here(); n;";
+    assert_eq!(run(&mut iso, loops), Ok(Some(6)));
+    AT.with(|c| c.get().1 < 1 << 10)
 }
 
 /// Runs `src` as a script: its completion value as an int32, or the message of the uncaught

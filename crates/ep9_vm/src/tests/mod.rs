@@ -28,6 +28,7 @@ mod accessors;
 mod arguments;
 mod async_fn;
 mod async_gen;
+mod at_once;
 mod basic;
 mod bigint;
 mod builtins;
@@ -38,6 +39,7 @@ mod deopt;
 mod dict;
 mod elements;
 mod eval;
+mod eval_text;
 mod exceptions;
 mod exec;
 mod external_ref;
@@ -47,6 +49,7 @@ mod field_rep;
 mod fuse;
 mod gc;
 mod generator;
+mod host_roots;
 mod ic;
 mod ic_ops;
 mod instance_ic;
@@ -62,6 +65,7 @@ mod layout5;
 mod layout6;
 mod literal_site;
 mod module;
+mod names_above;
 #[cfg(feature = "spike-native")]
 mod native;
 mod objects;
@@ -114,6 +118,8 @@ mod eval_fragments;
 mod spread;
 // What `join` reads to leave out a long run of holes.
 mod join_holes;
+// The Rust memory of an isolate, for the test of the startup snapshot.
+pub(crate) mod rust_memory;
 
 #[path = "../../../ep9_bytecode/tests/common/mod.rs"]
 pub(crate) mod common;
@@ -434,6 +440,9 @@ mod t1_lean;
 // T1 S6 head 3: entry 23 `call_frame`, the direct call (t1_frame.rs). At the file end.
 mod t1_frame;
 
+// Entry 26 `call_site`, the call of a site of T1 text (t1_site.rs).
+mod t1_site;
+
 // QUIET-GC: the GC between two jobs of a checkpoint (`abi/jobs.rs`). At the file end.
 mod jobs_quiet;
 // The layout facts of the T1 shared routines, on live cells (layout_shared.rs). At the file end.
@@ -448,7 +457,7 @@ mod lookup_cache;
 mod regexp_rx2;
 // The budget GC at an interrupt poll (`interp/stack_clear.rs`). At the file end.
 mod gc_at_poll;
-// The `Star` that the dispatch before it runs on x86-64 (star_ahead.rs). At the file end.
+// The `Star` that the dispatch before it runs (star_ahead.rs). At the file end.
 mod star_ahead;
 // The layout facts of the stub cache for T1 text, on a live isolate (layout_stub.rs).
 mod layout_stub;
@@ -458,3 +467,19 @@ mod json_scan;
 
 // The `Return` that the dispatch before it runs (return_ahead.rs). At the file end.
 mod return_ahead;
+// The first steps for an int32 compare with a branch and for an Array element (short_steps.rs).
+mod short_steps;
+// The short call path of T0 (call_short.rs).
+mod call_short;
+
+// T1-ACCESS-FRAME: entry 28 `access_frame` against entry 24 (t1_access_frame.rs). At the file end.
+mod t1_access_frame;
+
+// The frames of an error as data (`stack_frames.rs`, `abi/stack.rs`). At the file end.
+mod stack_frames;
+
+// OBJECTS-FAST: refits (`shape/refit.rs`, `props/refit.rs`). At the file end.
+mod refits;
+
+// The waits of the flows of host steps (`abi/host_flow.rs`). At the file end.
+mod host_flow;

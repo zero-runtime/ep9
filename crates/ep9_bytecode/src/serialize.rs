@@ -39,6 +39,8 @@
 
 use std::sync::Mutex;
 
+use ep9_mem::{CollectKept, KVec, Kept, kvec, kvec_from};
+
 use crate::beside::{HASH_BESIDE, MORE_THREADS, beside, share};
 use crate::feedback::FeedbackSlotKind;
 use crate::operand::{ConstIndex, FunctionId, Register, ScopeId, StringId};
@@ -250,6 +252,7 @@ fn write_strings(unit: &CompiledUnit) -> Vec<u8> {
 }
 
 fn write_scopes(unit: &CompiledUnit) -> Vec<u8> {
+    debug_assert!(unit.places.is_empty(), "a fragment unit has no file form");
     let mut out = Vec::new();
     put_len(&mut out, unit.scopes.len());
     for s in &unit.scopes {
@@ -474,6 +477,13 @@ impl CompiledUnit {
     /// Panics if a count or size does not fit in u32. A unit that fails [`crate::verify()`] may
     /// serialize to bytes that do not load.
     pub fn to_bytes(&self) -> Vec<u8> {
+        self.to_bytes_for(&self.header.engine_build_id, true)
+    }
+
+    /// [`CompiledUnit::to_bytes`] of this unit with the engine build id `build_id`, and with no source
+    /// inside if `source` is false: what a cache of units writes, without a copy of the unit.
+    pub fn to_bytes_for(&self, build_id: &[u8; 16], source: bool) -> Vec<u8> {
+        let source = self.source.as_deref().filter(|_| source);
         let sections: [Vec<u8>; SECTION_COUNT] = [
             write_strings(self),
             write_scopes(self),
@@ -485,9 +495,7 @@ impl CompiledUnit {
                 }
                 out
             },
-            self.source
-                .as_deref()
-                .map_or(Vec::new(), |s| s.as_bytes().to_vec()),
+            source.map_or(Vec::new(), |s| s.as_bytes().to_vec()),
             self.hints.clone().unwrap_or_default(),
             self.module_records.as_ref().map_or(Vec::new(), |m| {
                 let mut out = Vec::new();
@@ -504,13 +512,13 @@ impl CompiledUnit {
         put_u32(&mut out, total);
         put_u32(
             &mut out,
-            unit_flags(&self.header, self.source.is_some(), self.hints.is_some()),
+            unit_flags(&self.header, source.is_some(), self.hints.is_some()),
         );
         out.push(HASH_SHA256);
         out.extend_from_slice(&[0; 7]);
         out.extend_from_slice(&[0; 32]); // content hash, filled below
         out.extend_from_slice(self.header.source_hash.get());
-        out.extend_from_slice(&self.header.engine_build_id);
+        out.extend_from_slice(build_id);
         put_u32(&mut out, self.header.source_len);
         put_u32(&mut out, 0);
         let mut at = HEADER_SIZE as u32;
@@ -662,9 +670,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn read_strings(r: &mut Reader<'_>) -> Result<Vec<UnitString>, LoadError> {
+fn read_strings(r: &mut Reader<'_>) -> Result<KVec<UnitString>, LoadError> {
     let n = r.count(4)?;
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity_in(n, Kept);
     for _ in 0..n {
         let head = r.u32()?;
         let len = (head >> 1) as usize;
@@ -675,13 +683,13 @@ fn read_strings(r: &mut Reader<'_>) -> Result<Vec<UnitString>, LoadError> {
                 section: Section::Strings,
                 what: "length",
             })?)?;
-            let units: Box<[u16]> = bytes
+            let units = bytes
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|&c| u16::from_le_bytes(c))
-                .collect();
-            let s = UnitString::Utf16(units);
+                .collect_kept();
+            let s = UnitString::Utf16(units.into());
             if !s.is_canonical() {
                 return r.err("UTF-16 string that fits Latin-1");
             }
@@ -692,9 +700,9 @@ fn read_strings(r: &mut Reader<'_>) -> Result<Vec<UnitString>, LoadError> {
     Ok(out)
 }
 
-fn read_scopes(r: &mut Reader<'_>) -> Result<Vec<Scope>, LoadError> {
+fn read_scopes(r: &mut Reader<'_>) -> Result<KVec<Scope>, LoadError> {
     let n = r.count(10)?;
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity_in(n, Kept);
     for _ in 0..n {
         let Some(kind) = ScopeKind::from_u8(r.u8()?) else {
             return r.err("scope kind");
@@ -705,7 +713,7 @@ fn read_scopes(r: &mut Reader<'_>) -> Result<Vec<Scope>, LoadError> {
         }
         let outer = r.opt()?.map(ScopeId);
         let slots_n = r.count(5)?;
-        let mut slots = Vec::with_capacity(slots_n);
+        let mut slots = Vec::with_capacity_in(slots_n, Kept);
         for _ in 0..slots_n {
             let name = StringId(r.u32()?);
             let Some(mode) = VariableMode::from_u8(r.u8()?) else {
@@ -755,7 +763,7 @@ fn read_constant(r: &mut Reader<'_>) -> Result<Constant, LoadError> {
         4 => Constant::Scope(ScopeId(r.u32()?)),
         5 => {
             let n = r.count(4)?;
-            let mut t = Vec::with_capacity(n);
+            let mut t = Vec::with_capacity_in(n, Kept);
             for _ in 0..n {
                 t.push(r.u32()?);
             }
@@ -763,7 +771,7 @@ fn read_constant(r: &mut Reader<'_>) -> Result<Constant, LoadError> {
         }
         6 => {
             let n = r.count(4)?;
-            let mut e = Vec::with_capacity(n);
+            let mut e = Vec::with_capacity_in(n, Kept);
             for _ in 0..n {
                 e.push(r.opt()?.map(ConstIndex));
             }
@@ -771,7 +779,7 @@ fn read_constant(r: &mut Reader<'_>) -> Result<Constant, LoadError> {
         }
         7 => {
             let n = r.count(8)?;
-            let mut p = Vec::with_capacity(n);
+            let mut p = Vec::with_capacity_in(n, Kept);
             for _ in 0..n {
                 let k = ConstIndex(r.u32()?);
                 p.push((k, r.opt()?.map(ConstIndex)));
@@ -780,7 +788,7 @@ fn read_constant(r: &mut Reader<'_>) -> Result<Constant, LoadError> {
         }
         8 => {
             let n = r.count(8)?;
-            let mut p = Vec::with_capacity(n);
+            let mut p = Vec::with_capacity_in(n, Kept);
             for _ in 0..n {
                 let raw = StringId(r.u32()?);
                 p.push((raw, r.opt()?.map(StringId)));
@@ -815,9 +823,9 @@ fn read_function(r: &mut Reader<'_>) -> Result<Function, LoadError> {
     let length = r.u32()?;
     let register_count = r.u32()?;
     let n = r.count(1)?;
-    let bytecode = r.take(n)?.to_vec();
+    let bytecode = kvec_from(r.take(n)?);
     let n = r.count(2)?;
-    let mut constants = Vec::with_capacity(n);
+    let mut constants = Vec::with_capacity_in(n, Kept);
     for _ in 0..n {
         constants.push(read_constant(r)?);
     }
@@ -831,9 +839,9 @@ fn read_function(r: &mut Reader<'_>) -> Result<Function, LoadError> {
     let feedback_slots = slots
         .iter()
         .map(|&k| FeedbackSlotKind::from_u8(k).unwrap_or(last))
-        .collect();
+        .collect_kept();
     let n = r.count(17)?;
-    let mut handlers = Vec::with_capacity(n);
+    let mut handlers = Vec::with_capacity_in(n, Kept);
     for _ in 0..n {
         let start = r.u32()?;
         let end = r.u32()?;
@@ -862,11 +870,11 @@ fn read_function(r: &mut Reader<'_>) -> Result<Function, LoadError> {
         None => return r.err("mapped parameters without a scope"),
         Some(_) if n == 0 => return r.err("empty mapped-parameter list"),
         Some(scope) => {
-            let mut slots = Vec::with_capacity(n);
+            let mut slots = Vec::with_capacity_in(n, Kept);
             for _ in 0..n {
                 slots.push(r.opt()?);
             }
-            Some(Box::new(MappedParameters { scope, slots }))
+            Some(Box::new_in(MappedParameters { scope, slots }, Kept))
         }
     };
     Ok(Function {
@@ -1018,10 +1026,10 @@ fn no_function() -> Function {
         parameter_count: 0,
         length: 0,
         register_count: 0,
-        bytecode: Vec::new(),
-        constants: Vec::new(),
-        feedback_slots: Vec::new(),
-        handlers: Vec::new(),
+        bytecode: kvec(),
+        constants: kvec(),
+        feedback_slots: kvec(),
+        handlers: kvec(),
         positions: Positions::default(),
         mapped_parameters: None,
     }
@@ -1041,7 +1049,7 @@ const FUNCTIONS_AT_A_TIME: usize = 64;
 ///  this thread   goes past them ─► the start of each part ─► a place for each function
 ///  each thread   the next part ─► its functions into their places ─► the next part ..
 /// ```
-fn read_functions_together(r: &Reader<'_>) -> Option<Vec<Function>> {
+fn read_functions_together(r: &Reader<'_>) -> Option<KVec<Function>> {
     let more = (r.b.len() / FUNCTION_BYTES_PER_THREAD).min(MORE_THREADS);
     let mut at = Reader { ..*r };
     let n = at.count(FUNCTION_FIXED_SIZE).ok()?;
@@ -1057,7 +1065,7 @@ fn read_functions_together(r: &Reader<'_>) -> Option<Vec<Function>> {
     }
     starts.push(at.at);
     at.done().ok()?;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity_in(n, Kept);
     out.resize_with(n, no_function);
     let parts = out.chunks_mut(FUNCTIONS_AT_A_TIME).zip(starts.windows(2));
     let parts = Mutex::new(parts);
@@ -1079,7 +1087,7 @@ fn read_functions_together(r: &Reader<'_>) -> Option<Vec<Function>> {
     Some(out)
 }
 
-fn read_functions(r: &mut Reader<'_>) -> Result<Vec<Function>, LoadError> {
+fn read_functions(r: &mut Reader<'_>) -> Result<KVec<Function>, LoadError> {
     match read_functions_together(r) {
         Some(functions) => Ok(functions),
         None => read_functions_alone(r),
@@ -1087,9 +1095,9 @@ fn read_functions(r: &mut Reader<'_>) -> Result<Vec<Function>, LoadError> {
 }
 
 /// [`read_functions`] on this thread.
-fn read_functions_alone(r: &mut Reader<'_>) -> Result<Vec<Function>, LoadError> {
+fn read_functions_alone(r: &mut Reader<'_>) -> Result<KVec<Function>, LoadError> {
     let n = r.count(FUNCTION_FIXED_SIZE)?;
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity_in(n, Kept);
     for _ in 0..n {
         out.push(read_function(r)?);
     }
@@ -1227,6 +1235,7 @@ fn read_sections(
         source,
         hints,
         module_records,
+        places: kvec(),
     })
 }
 
@@ -1236,7 +1245,7 @@ mod tests {
     use crate::unit::PositionEntry;
 
     /// A functions section with `count` functions that have each kind of part, and the functions.
-    fn section(count: usize) -> (Vec<u8>, Vec<Function>) {
+    fn section(count: usize) -> (Vec<u8>, KVec<Function>) {
         let function = |i: usize| {
             let id = i as u32;
             let some = |n: usize| (!i.is_multiple_of(n)).then_some(id);
@@ -1249,12 +1258,14 @@ mod tests {
                 }),
                 Constant::Function(FunctionId(id)),
                 Constant::Scope(ScopeId(id)),
-                Constant::JumpTable(vec![id; i % 5].into()),
-                Constant::ArrayBoilerplate(vec![some(2).map(ConstIndex); i % 4].into()),
+                Constant::JumpTable(kvec_from(&vec![id; i % 5]).into()),
+                Constant::ArrayBoilerplate(kvec_from(&vec![some(2).map(ConstIndex); i % 4]).into()),
                 Constant::ObjectBoilerplate(
-                    vec![(ConstIndex(3), some(3).map(ConstIndex)); 2].into(),
+                    kvec_from(&[(ConstIndex(3), some(3).map(ConstIndex)); 2]).into(),
                 ),
-                Constant::TemplateObject(vec![(StringId(1), some(2).map(StringId)); i % 3].into()),
+                Constant::TemplateObject(
+                    kvec_from(&vec![(StringId(1), some(2).map(StringId)); i % 3]).into(),
+                ),
                 Constant::Oddball(Oddball::Null),
             ];
             let entry = |k: usize| PositionEntry {
@@ -1268,15 +1279,15 @@ mod tests {
                 source_start: id,
                 source_end: id + 9,
                 register_count: 3,
-                bytecode: vec![id as u8; i % 300],
+                bytecode: kvec_from(&vec![id as u8; i % 300]),
                 constants: constants
                     .into_iter()
                     .cycle()
                     .skip(i % 10)
                     .take(i % 25)
-                    .collect(),
-                feedback_slots: vec![FeedbackSlotKind::LoadNamed; i % 11],
-                handlers: vec![
+                    .collect_kept(),
+                feedback_slots: kvec_from(&vec![FeedbackSlotKind::LoadNamed; i % 11]),
+                handlers: kvec_from(&vec![
                     Handler {
                         start: 1,
                         end: 2,
@@ -1285,18 +1296,17 @@ mod tests {
                         kind: HandlerKind::Caught,
                     };
                     i % 3
-                ],
+                ]),
                 positions: (0..i % 40).map(entry).collect(),
                 mapped_parameters: i.is_multiple_of(7).then(|| {
-                    Box::new(MappedParameters {
-                        scope: ScopeId(id),
-                        slots: vec![some(2); i % 4 + 1],
-                    })
+                    let slots = kvec_from(&vec![some(2); i % 4 + 1]);
+                    let scope = ScopeId(id);
+                    Box::new_in(MappedParameters { scope, slots }, Kept)
                 }),
                 ..no_function()
             }
         };
-        let functions: Vec<Function> = (0..count).map(function).collect();
+        let functions = (0..count).map(function).collect_kept();
         let mut bytes = Vec::new();
         put_len(&mut bytes, count);
         functions.iter().for_each(|f| write_function(&mut bytes, f));

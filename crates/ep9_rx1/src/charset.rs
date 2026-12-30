@@ -26,7 +26,12 @@
 //! v26.13.0: `/[^\0-\u{10FFFE}]/u.test("\u{10FFFF}")` is false). ECMA-262
 //! CharacterComplement keeps it; RX1 adds the range when `from <= MAX_CODE_POINT`.
 
+use std::alloc::{Allocator, Global};
+
+use ep9_mem::Arena;
+
 use crate::ast::StandardSet;
+use crate::memory;
 use crate::special_case::{self, Mode};
 
 /// The largest code point (V8 `kMaxCodePoint`).
@@ -100,55 +105,64 @@ pub fn is_canonical(ranges: &[CharacterRange]) -> bool {
     ranges.windows(2).all(|w| w[0].to + 1 < w[1].from)
 }
 
-/// The canonical list of the characters in `ranges`: the list itself (no copy) when it is
-/// canonical, as almost every list of a parsed pattern is.
-#[inline]
-#[must_use]
-pub(crate) fn canonical(ranges: &[CharacterRange]) -> std::borrow::Cow<'_, [CharacterRange]> {
-    if is_canonical(ranges) {
-        return ranges.into();
-    }
-    let mut ranges = ranges.to_vec();
-    canonicalize(&mut ranges);
-    ranges.into()
-}
-
 /// The part of a canonical list that a Latin-1 subject can hold ([`clamp_to_one_byte`]), with no
 /// copy when no range goes past U+00FF.
-pub(crate) fn clamped_to_one_byte(
-    ranges: std::borrow::Cow<'_, [CharacterRange]>,
-) -> std::borrow::Cow<'_, [CharacterRange]> {
+pub(crate) fn clamped_to_one_byte<'r>(
+    ranges: &'r [CharacterRange],
+    arena: &'r Arena,
+) -> &'r [CharacterRange] {
     if ranges.last().is_none_or(|r| r.to() <= 0xff) {
         return ranges;
     }
-    let mut ranges = ranges.into_owned();
-    clamp_to_one_byte(&mut ranges);
-    ranges.into()
+    let first_out = ranges.partition_point(|r| r.from() <= MAX_ONE_BYTE_CHAR_CODE);
+    let part = memory::copy(arena, &ranges[..first_out]);
+    if let Some(last) = part.last_mut() {
+        last.to = last.to.min(MAX_ONE_BYTE_CHAR_CODE);
+    }
+    part
 }
 
 /// Sorts `ranges` and merges the ranges that overlap or touch (V8 `Canonicalize`; V8 inserts
 /// each range into a sorted prefix, which gives the same list).
-pub fn canonicalize(ranges: &mut Vec<CharacterRange>) {
+pub fn canonicalize<A: Allocator>(ranges: &mut Vec<CharacterRange, A>) {
     if is_canonical(ranges) {
         return;
     }
-    ranges.sort_unstable();
-    let mut out: Vec<CharacterRange> = Vec::with_capacity(ranges.len());
-    for &r in ranges.iter() {
-        match out.last_mut() {
+    canonicalize_from(ranges, 0);
+}
+
+/// [`canonicalize`] of the ranges from `start` on, by themselves.
+pub(crate) fn canonicalize_from<A: Allocator>(ranges: &mut Vec<CharacterRange, A>, start: usize) {
+    let part = &mut ranges[start..];
+    part.sort_unstable();
+    let mut kept = 0;
+    for i in 0..part.len() {
+        let r = part[i];
+        match part[..kept].last_mut() {
             Some(last) if r.from <= last.to.saturating_add(1) => last.to = last.to.max(r.to),
-            _ => out.push(r),
+            _ => {
+                part[kept] = r;
+                kept += 1;
+            }
         }
     }
-    *ranges = out;
+    ranges.truncate(start + kept);
 }
 
 /// The complement of a canonical list over `0..=MAX_CODE_POINT` (V8 `Negate`; see the module
 /// doc for the U+10FFFF change).
 #[must_use]
 pub fn negate(ranges: &[CharacterRange]) -> Vec<CharacterRange> {
+    negate_in(ranges, Global)
+}
+
+/// [`negate`], the list in `memory`.
+pub(crate) fn negate_in<A: Allocator>(
+    ranges: &[CharacterRange],
+    memory: A,
+) -> Vec<CharacterRange, A> {
     debug_assert!(is_canonical(ranges));
-    let mut out = Vec::with_capacity(ranges.len() + 1);
+    let mut out = Vec::with_capacity_in(ranges.len() + 1, memory);
     let mut from = 0u32;
     let mut rest = ranges;
     if let Some(first) = ranges.first()
@@ -170,8 +184,17 @@ pub fn negate(ranges: &[CharacterRange]) -> Vec<CharacterRange> {
 /// The code points in both canonical lists (V8 `Intersect`).
 #[must_use]
 pub fn intersect(lhs: &[CharacterRange], rhs: &[CharacterRange]) -> Vec<CharacterRange> {
+    intersect_in(lhs, rhs, Global)
+}
+
+/// [`intersect`], the list in `memory`.
+pub(crate) fn intersect_in<A: Allocator>(
+    lhs: &[CharacterRange],
+    rhs: &[CharacterRange],
+    memory: A,
+) -> Vec<CharacterRange, A> {
     debug_assert!(is_canonical(lhs) && is_canonical(rhs));
-    let mut out = Vec::new();
+    let mut out = Vec::new_in(memory);
     let (mut l, mut r) = (0, 0);
     while l < lhs.len() && r < rhs.len() {
         if lhs[l].to < rhs[r].from {
@@ -214,8 +237,17 @@ pub fn intersects(lhs: &[CharacterRange], rhs: &[CharacterRange]) -> bool {
 /// The code points of `src` that are not in `to_remove`, both canonical (V8 `Subtract`).
 #[must_use]
 pub fn subtract(src: &[CharacterRange], to_remove: &[CharacterRange]) -> Vec<CharacterRange> {
+    subtract_in(src, to_remove, Global)
+}
+
+/// [`subtract`], the list in `memory`.
+pub(crate) fn subtract_in<A: Allocator>(
+    src: &[CharacterRange],
+    to_remove: &[CharacterRange],
+    memory: A,
+) -> Vec<CharacterRange, A> {
     debug_assert!(is_canonical(src) && is_canonical(to_remove));
-    let mut out = Vec::new();
+    let mut out = Vec::new_in(memory);
     let Some(&first) = src.first() else {
         return out;
     };
@@ -270,7 +302,7 @@ pub fn subtract(src: &[CharacterRange], to_remove: &[CharacterRange]) -> Vec<Cha
 }
 
 /// Drops the code points above U+00FF (V8 `ClampToOneByte`).
-pub fn clamp_to_one_byte(ranges: &mut Vec<CharacterRange>) {
+pub fn clamp_to_one_byte<A: Allocator>(ranges: &mut Vec<CharacterRange, A>) {
     debug_assert!(is_canonical(ranges));
     while let Some(last) = ranges.last_mut() {
         if last.from <= MAX_ONE_BYTE_CHAR_CODE {
@@ -313,15 +345,15 @@ const DIGIT_RANGES: &[(u32, u32)] = &[(0x30, 0x3a)];
 const LINE_TERMINATOR_RANGES: &[(u32, u32)] = &[(0x0a, 0x0b), (0x0d, 0x0e), (0x2028, 0x202a)];
 
 /// V8 `AddClass`.
-fn add_class(elems: &[(u32, u32)], ranges: &mut Vec<CharacterRange>) {
-    for &(from, end) in elems {
-        ranges.push(CharacterRange::range(from, end - 1));
-    }
+fn add_class<A: Allocator>(elems: &[(u32, u32)], ranges: &mut Vec<CharacterRange, A>) {
+    let list = elems.iter();
+    ranges.extend(list.map(|&(from, end)| CharacterRange::range(from, end - 1)));
 }
 
 /// V8 `AddClassNegated`.
-fn add_class_negated(elems: &[(u32, u32)], ranges: &mut Vec<CharacterRange>) {
+fn add_class_negated<A: Allocator>(elems: &[(u32, u32)], ranges: &mut Vec<CharacterRange, A>) {
     debug_assert_ne!(elems[0].0, 0);
+    ranges.reserve(elems.len() + 1);
     let mut last = 0;
     for &(from, end) in elems {
         ranges.push(CharacterRange::range(last, from - 1));
@@ -333,9 +365,9 @@ fn add_class_negated(elems: &[(u32, u32)], ranges: &mut Vec<CharacterRange>) {
 /// Appends the code points of a standard set (V8 `AddClassEscape`). With
 /// `add_unicode_case_equivalents` (`u` or `v` with `i`), `\w` and `\W` take the case closure
 /// of the word characters before the complement (ECMA-262 WordCharacters, 22.2.2.9.4).
-pub fn add_class_escape(
+pub fn add_class_escape<A: Allocator>(
     set: StandardSet,
-    ranges: &mut Vec<CharacterRange>,
+    ranges: &mut Vec<CharacterRange, A>,
     add_unicode_case_equivalents: bool,
 ) {
     if add_unicode_case_equivalents {
@@ -392,7 +424,7 @@ fn contains_range(ranges: &[CharacterRange], from: u32, to: u32) -> bool {
 /// (`-> U+00FF`) and U+039C/U+03BC (`-> U+00B5`) fold from above Latin-1 into Latin-1; with
 /// `unicode = true` (`u`/`v` with `i`), U+017F (`-> 'S'/'s'`), U+212A (`-> 'K'/'k'`), U+212B
 /// (`-> U+00C5/U+00E5`) and U+1E9E (`-> U+00DF`) also fold into Latin-1.
-fn add_latin1_case_equivalents(ranges: &mut Vec<CharacterRange>, unicode: bool) {
+fn add_latin1_case_equivalents<A: Allocator>(ranges: &mut Vec<CharacterRange, A>, unicode: bool) {
     debug_assert!(is_canonical(ranges));
     let orig_len = ranges.len();
     for i in 0..orig_len {
@@ -418,7 +450,7 @@ fn add_latin1_case_equivalents(ranges: &mut Vec<CharacterRange>, unicode: bool) 
             }
         }
     }
-    let push_if_missing = |ranges: &mut Vec<CharacterRange>, c: u32| {
+    let push_if_missing = |ranges: &mut Vec<CharacterRange, A>, c: u32| {
         if !contains(&ranges[..orig_len], c) {
             ranges.push(CharacterRange::singleton(c));
         }
@@ -456,7 +488,10 @@ fn add_latin1_case_equivalents(ranges: &mut Vec<CharacterRange>, unicode: bool) 
 /// at the end (V8 canonicalizes later). With `is_one_byte`, a range with no Latin-1
 /// equivalent is clamped to U+00FF first (preserving V8's closure, which still adds
 /// above-Latin-1 equivalents of Latin-1 characters such as U+0178 for U+00FF).
-pub fn add_case_equivalents(ranges: &mut Vec<CharacterRange>, is_one_byte: bool) {
+pub fn add_case_equivalents<A: Allocator + Clone>(
+    ranges: &mut Vec<CharacterRange, A>,
+    is_one_byte: bool,
+) {
     canonicalize(ranges);
     if !is_one_byte {
         if ranges
@@ -468,7 +503,7 @@ pub fn add_case_equivalents(ranges: &mut Vec<CharacterRange>, is_one_byte: bool)
         special_case::append_non_unicode_equivalents(ranges);
         return;
     }
-    let mut others = Vec::new();
+    let mut others = Vec::new_in(ranges.allocator().clone());
     for &range in ranges.iter() {
         let from = range.from;
         if from > MAX_UTF16_CODE_UNIT {
@@ -484,25 +519,25 @@ pub fn add_case_equivalents(ranges: &mut Vec<CharacterRange>, is_one_byte: bool)
         others.push(CharacterRange::range(from, to));
     }
     canonicalize(&mut others);
-    let mut added = special_case::collect_non_unicode_equivalents(&others);
-    if !added.is_empty() {
-        canonicalize(&mut added);
-        ranges.extend(added);
-    }
+    let old = others.len();
+    special_case::append_non_unicode_equivalents(&mut others);
+    ranges.extend_from_slice(&others[old..]);
 }
 
 /// Adds the Latin-1 (`0..=0xFF`) case equivalents of `i` without `u` for a one-byte subject
 /// program (internal compiler path where every downstream matcher clamps to `0..=0xFF`).
 /// Canonicalizes `ranges` first and appends missing Latin-1 equivalents in O(1) per Latin-1
 /// range (including U+00FF from U+0178 and U+00B5 from U+039C/U+03BC).
-pub(crate) fn add_case_equivalents_one_byte(ranges: &mut Vec<CharacterRange>) {
+pub(crate) fn add_case_equivalents_one_byte<A: Allocator>(ranges: &mut Vec<CharacterRange, A>) {
     canonicalize(ranges);
     add_latin1_case_equivalents(ranges, false);
 }
 
 /// Adds the Latin-1 (`0..=0xFF`) `Simple_Case_Folding` equivalents of `u` or `v` with `i`
 /// for a one-byte subject program; `ranges` must be canonical and is canonical after.
-pub(crate) fn add_unicode_case_equivalents_one_byte(ranges: &mut Vec<CharacterRange>) {
+pub(crate) fn add_unicode_case_equivalents_one_byte<A: Allocator>(
+    ranges: &mut Vec<CharacterRange, A>,
+) {
     debug_assert!(is_canonical(ranges));
     let orig_len = ranges.len();
     add_latin1_case_equivalents(ranges, true);
@@ -513,12 +548,12 @@ pub(crate) fn add_unicode_case_equivalents_one_byte(ranges: &mut Vec<CharacterRa
 
 /// Adds the case equivalents of `u` or `v` with `i` (V8 `AddUnicodeCaseEquivalents`): the
 /// Simple_Case_Folding closure. `ranges` must be canonical; it is canonical after.
-pub fn add_unicode_case_equivalents(ranges: &mut Vec<CharacterRange>) {
+pub fn add_unicode_case_equivalents<A: Allocator>(ranges: &mut Vec<CharacterRange, A>) {
     debug_assert!(is_canonical(ranges));
     add_unicode_case_equivalents_to(ranges);
 }
 
-fn add_unicode_case_equivalents_to(ranges: &mut Vec<CharacterRange>) {
+fn add_unicode_case_equivalents_to<A: Allocator>(ranges: &mut Vec<CharacterRange, A>) {
     canonicalize(ranges);
     // V8: skip the frequent {0, 0x10FFFF} range (crbug.com/v8/6727).
     if ranges.len() == 1 && ranges[0].is_everything(MAX_CODE_POINT) {

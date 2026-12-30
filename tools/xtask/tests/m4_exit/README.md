@@ -1,10 +1,11 @@
 # m4-exit fixtures
 
-`tests/m4_exit.rs` copies `tree/` into a scratch git repo, adds the 3 built producer paths of
-`src/m4_exit.rs` as 1-line files, commits, and runs `cargo xtask m4-exit --root <repo> --out
+`tests/m4_exit.rs` copies `tree/` into a scratch git repo, adds the producer paths of
+`src/m4_exit.rs` as 1-line files and the live `expectations/a1-invalidation.txt`, commits, and runs `cargo xtask m4-exit --root <repo> --out
 <file>` with no input flag. The report must equal `golden.md` (`<HEAD>` stands for the scratch
 commit). `EP9_BLESS=1` rewrites `golden.md` after a review. The unit tests of `src/m4_exit.rs`
-start from the same tree and change one file per case. A change of the JSON changes its sha256,
+start from the same tree and change one file per case; those of `src/m4_exit/reader_tests.rs` write
+the logs and JSON files that the readers get (the report of tools/m4-tools is the example of its README). A change of the JSON changes its sha256,
 so a case that reads another run also puts the new sha256 in AOT-MERGE and the report.
 
 The tree is small and made by hand. It is not a live file of the repo.
@@ -16,4 +17,4 @@ The tree is small and made by hand. It is not a live file of the repo.
 | `tree/docs/measurements/2026-12-03-sp-hint-precision.md` | a report with the SP-HintPrecision title that names the sha256 of the JSON (part 8d) |
 | `tree/expectations/startup-set.txt` | the 3 STARTUP-SET rows, all TBD (parts 1, 2b, 8a) |
 | `tree/expectations/hint-set.txt` | 3 pinned groups and 1 TBD group (parts 8c, 8d) |
-| `golden.md` | the report of the tree: 8c and 8d PASS; 6, 7 and 8e NOT-RUN; the other parts OPEN |
+| `golden.md` | the report of the tree: 8c and 8d PASS; 3, 5, 6, 7, 8b and 8e NOT-RUN; the other parts OPEN |

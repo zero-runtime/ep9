@@ -1,0 +1,189 @@
+Symbol(kOnMessage) bound onMessageEvent 1 false length,name
+Symbol(kOnMessageError) bound onMessageEvent 1 false length,name
+Symbol(kEvents): object 111
+  Symbol(events.maxEventTargetListeners): number 111
+  Symbol(events.maxEventTargetListenersWarned): boolean 111
+  Symbol(kHandlers): undefined 111
+  Symbol(kNewListener): fn  2 object 111
+  Symbol(kRemoveListener): fn  2 object 111
+  Symbol(nodejs.internal.kCurrentlyReceivingPorts): undefined 111 postMessage: fn postMessage 0 undefined 111
+  start: fn start 0 undefined 111
+  constructor: fn MessagePort 0 object 101
+  ref: fn ref 0 undefined 111
+  unref: fn unref 0 undefined 111
+  hasRef: fn hasRef 0 object 111
+  onmessage: get get onmessage set set onmessage 011
+  onmessageerror: get get onmessageerror set set onmessageerror 011
+  close: fn close 1 object 111
+  Symbol(kCreateEvent): fn [kCreateEvent] 2 object 000
+  Symbol(oninit): fn oninit 0 object 010
+  Symbol(handle_onclose): fn onclose 0 object 000
+  Symbol(nodejs.util.inspect.custom): fn inspect 0 object 000 constructor: fn BroadcastChannel 1 object 101
+  name: get get name set undefined 011
+  close: fn close 0 undefined 111
+  postMessage: fn postMessage 1 undefined 111
+  ref: fn ref 0 undefined 101
+  unref: fn unref 0 undefined 101
+  onmessage: get get onmessage set set onmessage 011
+  onmessageerror: get get onmessageerror set set onmessageerror 011
+  Symbol(nodejs.util.inspect.custom): fn [nodejs.util.inspect.custom] 2 undefined 101
+true true
+NodeEventTarget newListener,removeListener
+newListener "" 1 object
+removeListener "" 1 object
+new MessagePort throws TypeError ERR_CONSTRUCT_CALL_INVALID Constructor cannot be called
+MessagePort() throws TypeError ERR_CONSTRUCT_CALL_INVALID Constructor cannot be called
+MessageChannel() throws TypeError ERR_CONSTRUCT_CALL_REQUIRED Cannot call constructor without `new`
+BroadcastChannel() throws TypeError undefined Class constructor BroadcastChannel cannot be invoked without 'new'
+new BroadcastChannel throws TypeError ERR_MISSING_ARGS The "name" argument must be specified
+symbol throws TypeError undefined Cannot convert a Symbol value to a string
+postMessage throws TypeError undefined Illegal invocation
+start throws TypeError undefined Illegal invocation
+ref throws TypeError undefined Illegal invocation
+unref throws TypeError undefined Illegal invocation
+hasRef throws TypeError undefined Illegal invocation
+close throws TypeError undefined Illegal invocation
+receive throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+postMessage throws TypeError undefined Illegal invocation
+start throws TypeError undefined Illegal invocation
+ref throws TypeError undefined Illegal invocation
+unref throws TypeError undefined Illegal invocation
+hasRef throws TypeError undefined Illegal invocation
+close throws TypeError undefined Illegal invocation
+receive throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+postMessage throws TypeError undefined Illegal invocation
+start throws TypeError undefined Illegal invocation
+ref throws TypeError undefined Illegal invocation
+unref throws TypeError undefined Illegal invocation
+hasRef throws TypeError undefined Illegal invocation
+close throws TypeError undefined Illegal invocation
+receive throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+postMessage throws TypeError undefined Illegal invocation
+start throws TypeError undefined Illegal invocation
+ref throws TypeError undefined Illegal invocation
+unref throws TypeError undefined Illegal invocation
+hasRef throws TypeError undefined Illegal invocation
+close throws TypeError undefined Illegal invocation
+receive throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+postMessage throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel
+close throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel
+ref throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel
+unref throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel
+name throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel
+false
+true
+true
+false
+true true newListener,removeListener,message
+false null
+false 1
+new unref on newListener on removeListener unref on newListener on removeListener
+hooks ref count newListener count message ref count newListener count removeListener count message unref unref
+undefined
+number,MessageEvent,,true,false,0
+CustomEvent,6
+ref throws TypeError undefined this[kHandle].ref is not a function
+unref throws TypeError undefined this[kHandle].unref is not a function
+handle object
+handle get get
+handle object
+handle get get
+handle undefined
+handle get get
+handle undefined
+handle get get get get set undefined
+handle undefined
+handle get
+new Symbol(kNewListener) object  false
+new Symbol(kNewListener) object  false
+new Symbol(kRemoveListener) object  false
+new Symbol(kCreateEvent) object CustomEvent false
+new Symbol(kCreateEvent) object MessageEvent false
+new Symbol(oninit) throws TypeError undefined port.unref is not a function
+new Symbol(handle_onclose) throws TypeError undefined this.dispatchEvent is not a function
+new Symbol(nodejs.util.inspect.custom) object inspect false
+new close throws TypeError undefined Illegal invocation
+new close throws TypeError undefined this.once is not a function
+new hasRef throws TypeError undefined Illegal invocation
+new hook object  false
+new hook object  false
+new receive object receiveMessageOnPort false
+subclass object  false
+size bigint throws TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+size bigint false
+size string true
+size string true
+size string true
+size string true
+size object true
+size object true
+size symbol throws TypeError undefined Cannot convert a Symbol value to a number
+size symbol throws TypeError undefined Cannot convert a Symbol value to a number
+emit bigint true
+emit bigint false
+emit string true
+emit string false
+emit undefined false
+emit object true
+emit symbol throws TypeError undefined Cannot convert a Symbol value to a number
+max bigint true
+max bigint false
+max string true
+max object true
+null null true 2 1 1 true 1 false 0
+undefined null true 2 1 1 true 1 false 0
+on null true 2 1 1 true 1 false 0
+null on true 1 1 false 0 false 0
+null undefined true 1 1 false 0 false 0
+on 1 once fine 2 true once 1
+on 1 capture fine 2 true capture 1 1
+on 1 passive fine 2 true passive 1 1
+on 1 signal TypeError ERR_INVALID_ARG_TYPE 2 false signal
+on 1 all TypeError ERR_INVALID_ARG_TYPE 2 false once capture passive signal
+on 2 once fine 2 true once 1
+on 2 capture fine 2 true capture 1 1
+on 2 passive fine 2 true passive 1 1
+on 2 signal TypeError ERR_INVALID_ARG_TYPE 2 false signal
+on 2 all TypeError ERR_INVALID_ARG_TYPE 2 false once capture passive signal
+on 3 once fine 2 true 1 1
+on 3 capture fine 2 true 1 1
+on 3 passive fine 2 true 1 1
+on 3 signal fine 2 true 1 1
+on 3 all fine 2 true 1 1
+once 1 once fine 2 true 1
+once 1 capture fine 2 true capture 1
+once 1 passive fine 2 true passive 1
+once 1 signal TypeError ERR_INVALID_ARG_TYPE 2 false signal
+once 1 all TypeError ERR_INVALID_ARG_TYPE 2 false capture passive signal
+once 2 once fine 2 true 1
+once 2 capture fine 2 true capture 1
+once 2 passive fine 2 true passive 1
+once 2 signal TypeError ERR_INVALID_ARG_TYPE 2 false signal
+once 2 all TypeError ERR_INVALID_ARG_TYPE 2 false capture passive signal
+once 3 once fine 2 true 1
+once 3 capture fine 2 true 1
+once 3 passive fine 2 true 1
+once 3 signal fine 2 true 1
+once 3 all fine 2 true 1
+object,MessageEvent,1,true,false,0
+MessageEvent data,target,type,ports plain message 0 true 4
+hybrid 3 own message undefined object
+NodeEventTarget [EventTarget] 
+false
+close 1 MessagePortCloseEvent
+close close MessagePortCloseEvent true false true
+callback 1 true
+false undefined undefined undefined
+name Symbol(kEvents),Symbol(events.maxEventTargetListeners),Symbol(events.maxEventTargetListenersWarned),Symbol(kHandlers),Symbol(kType),Symbol(kName),Symbol(kHandle),Symbol(kOnMessage),Symbol(kOnMessageError)
+bound onMessageEvent 1 undefined true
+postMessage throws TypeError ERR_MISSING_ARGS The "message" argument must be specified
+postMessage throws DataCloneError 25 () => {} could not be cloned.
+true true
+dispatch message
+MessageEvent to b true 0
+off message bound onMessageEvent
+off messageerror bound onMessageEvent
+undefined undefined undefined true
+closed throws InvalidStateError 11 BroadcastChannel is closed.
+closed throws TypeError ERR_MISSING_ARGS The "message" argument must be specified
+BroadcastChannel { name: 'name', active: false } BroadcastChannel

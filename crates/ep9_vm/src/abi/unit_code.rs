@@ -181,6 +181,7 @@ impl<'s> Cx<'s> {
         }
         let entry: *const FunctionInfo = &lu.infos[0];
         rt.units.borrow_mut().push(lu);
+        crate::debug::unit_loaded(rt);
         let f = object::new_function(rt, entry, UNDEFINED);
         let this = if module { UNDEFINED } else { rt.global() };
         let r = call::call_function(cx, f, this, &[])

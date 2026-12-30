@@ -15,12 +15,16 @@ mod await_fast;
 mod charcode_arm;
 #[path = "collection_fast.rs"]
 mod collection_fast;
+#[path = "default_constructors.rs"]
+mod default_constructors;
 #[path = "eval.rs"]
 mod eval;
 #[path = "fastpath_diff.rs"]
 mod fastpath_diff;
 #[path = "host_leaf.rs"]
 mod host_leaf;
+#[path = "host_stop.rs"]
+mod host_stop;
 #[path = "iter_result.rs"]
 mod iter_result;
 #[path = "json_parse_fast.rs"]
@@ -31,6 +35,8 @@ mod json_stringify_fast;
 mod lazy_force;
 #[path = "noelem_scoped.rs"]
 mod noelem_scoped;
+#[path = "object_refits.rs"]
+mod object_refits;
 #[path = "promise.rs"]
 mod promise;
 #[path = "promise_all_fast.rs"]

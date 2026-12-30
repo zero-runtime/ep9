@@ -25,6 +25,14 @@ use ep9_vm::{LazyCompileResult, LazyEvalHooks, LazyUnit};
 
 use crate::run::hook_failure;
 
+/// The settings of an isolate that `--lazy-eval` and `--debug-stress` give.
+pub(crate) fn set_up(isolate: &mut ep9_vm::Isolate, opts: &crate::args::Options) {
+    isolate.set_lazy_eval_hooks(hooks(opts.lazy_eval));
+    if opts.debug_stress {
+        isolate.debug_stress();
+    }
+}
+
 /// The hooks of `l`; `None`: every eval and `Function()` unit is eager.
 pub(crate) fn hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
     match l {

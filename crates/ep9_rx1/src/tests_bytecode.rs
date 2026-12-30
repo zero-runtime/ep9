@@ -19,6 +19,7 @@ use crate::bytecode::{Bytecode, BytecodeGenerator, Code, runner};
 use crate::compiler::walker::Walker;
 use crate::compiler::{AssembleOptions, FrequencyCollator};
 use crate::macro_assembler::MacroAssembler;
+use crate::memory::kept;
 use crate::tests_compiler::{STEPS, WALK_STACK, flags, parse_result, rows, unescape};
 
 // The corpus helpers live with the integration tests, outside `src/`. `cfg(test)` on the
@@ -31,7 +32,7 @@ pub(crate) mod corpus;
 /// The bytecode budget of one run.
 pub(crate) const RUN_STEPS: u64 = 20_000_000;
 
-fn assemble(program: &Program, peephole: bool) -> Code {
+fn assemble<'a>(program: &Program<'a>, peephole: bool) -> Code<'a> {
     let options = AssembleOptions {
         peephole,
         ..AssembleOptions::default()
@@ -112,8 +113,8 @@ fn the_layout_is_v8s() {
 /// `x*` search by hand: the loop `Load; CheckCharacter; AdvanceCpAndGoto` becomes
 /// `SkipUntilChar`. With `into_middle`, a jump from outside goes to the CheckCharacter, so
 /// the pass keeps it (and what follows) after the fused bytecode.
-fn skip_until_char_program(into_middle: bool, peephole: bool) -> Code {
-    let mut g = BytecodeGenerator::new(true);
+fn skip_until_char_program(into_middle: bool, peephole: bool) -> Code<'static> {
+    let mut g = BytecodeGenerator::new(true, kept());
     let top = g.new_label();
     let mid = g.new_label();
     let found = g.new_label();
@@ -175,7 +176,7 @@ fn the_peephole_pass_fuses_a_scan_loop() {
 
 #[test]
 fn a_program_with_no_sequence_keeps_its_bytes() {
-    let mut g = BytecodeGenerator::new(false);
+    let mut g = BytecodeGenerator::new(false, kept());
     g.write_current_position_to_register(0, 0);
     g.write_current_position_to_register(1, 0);
     g.succeed();
@@ -193,14 +194,15 @@ fn compiled_bytecode_matches_node() {
         let mut report = Vec::new();
         for row in &rows {
             let f = flags(&row.flags);
-            let pattern = parse(&row.pattern, f).expect("the fixture parses");
+            let arena = &Arena::new();
+            let pattern = parse(&row.pattern, f, arena).expect("the fixture parses");
             let latin1 = row.subject.iter().all(|&c| c <= 0xff);
             for one_byte in [false, true] {
                 if one_byte && !latin1 {
                     continue;
                 }
                 let options = CompileOptions::for_source(one_byte, row.pattern.len());
-                let program = compile(&pattern, f, options).expect("the fixture compiles");
+                let program = compile(&pattern, f, options, arena).expect("the fixture compiles");
                 for peephole in [false, true] {
                     let code = assemble(&program, peephole);
                     if peephole && has_scan(&code) {
@@ -283,14 +285,15 @@ fn compiled_bytecode_matches_node_from_a_start() {
         let mut report = Vec::new();
         for row in &rows {
             let f = flags(&row.flags);
-            let pattern = parse(&row.pattern, f).expect("the fixture parses");
+            let arena = &Arena::new();
+            let pattern = parse(&row.pattern, f, arena).expect("the fixture parses");
             let latin1 = row.subject.iter().all(|&c| c <= 0xff);
             for one_byte in [false, true] {
                 if one_byte && !latin1 {
                     continue;
                 }
                 let options = CompileOptions::for_source(one_byte, row.pattern.len());
-                let program = compile(&pattern, f, options).expect("the fixture compiles");
+                let program = compile(&pattern, f, options, arena).expect("the fixture compiles");
                 for peephole in [false, true] {
                     let options = AssembleOptions {
                         peephole,
@@ -369,9 +372,14 @@ fn every_flag_form_assembles() {
     ] {
         for one_byte in [false, true] {
             let units: Vec<u16> = pattern.encode_utf16().collect();
-            let parsed = parse(&units, flags(f)).expect("parses");
-            let program = compile(&parsed, flags(f), CompileOptions::for_source(one_byte, 10))
-                .expect("compiles");
+            let parsed = parse(&units, flags(f), kept()).expect("parses");
+            let program = compile(
+                &parsed,
+                flags(f),
+                CompileOptions::for_source(one_byte, 10),
+                kept(),
+            )
+            .expect("compiles");
             for peephole in [false, true] {
                 let code = assemble(&program, peephole);
                 assert!(!code.bytes().is_empty());
@@ -428,7 +436,8 @@ fn bytecode_matches_the_walker_on_the_test262_pairs() {
             let Some(f) = Flags::parse(&pair.flags) else {
                 continue;
             };
-            let Ok(pattern) = parse(&pair.pattern, f) else {
+            let arena = &Arena::new();
+            let Ok(pattern) = parse(&pair.pattern, f, arena) else {
                 continue;
             };
             for subject in oracle_subjects(&pair.pattern) {
@@ -438,7 +447,7 @@ fn bytecode_matches_the_walker_on_the_test262_pairs() {
                         continue;
                     }
                     let options = CompileOptions::for_source(one_byte, pair.pattern.len());
-                    let Ok(program) = compile(&pattern, f, options) else {
+                    let Ok(program) = compile(&pattern, f, options, arena) else {
                         skipped += 1;
                         continue;
                     };
@@ -496,7 +505,7 @@ fn bytecode_matches_the_walker_on_the_test262_pairs() {
 
 #[test]
 fn intrusive_label_chain_resolves_multiple_forward_jumps_and_clone() {
-    let mut g = BytecodeGenerator::new(true);
+    let mut g = BytecodeGenerator::new(true, kept());
     let fail = g.new_label();
     let hit = g.new_label();
     g.push_backtrack(fail);
@@ -533,11 +542,12 @@ fn intrusive_label_chain_resolves_multiple_forward_jumps_and_clone() {
 #[test]
 fn long_loop_chain_assembles_and_peephole_optimizes_cleanly() {
     let source = format!("^{}$", "a*b*".repeat(400));
-    let parsed = parse_str(&source, Flags::default()).expect("parse");
+    let parsed = parse_str(&source, Flags::default(), kept()).expect("parse");
     let prog = compile(
         &parsed,
         Flags::default(),
         CompileOptions::for_source(true, source.len()),
+        kept(),
     )
     .expect("compile");
     let code = assemble(&prog, true);
@@ -549,24 +559,31 @@ fn long_loop_chain_assembles_and_peephole_optimizes_cleanly() {
     );
 }
 
+/// What stays of a compile has no spare room, also when most of the graph makes no bytecode.
 #[test]
-fn unreachable_graph_suffix_does_not_retain_oversized_bytecode_capacity() {
-    let source = format!("^[]{}", r"\p{L}".repeat(30));
-    let f = flags("u");
-    let parsed = parse_str(&source, f).expect("parse");
-    let prog =
-        compile(&parsed, f, CompileOptions::for_source(false, source.len())).expect("compile");
-    assert!(
-        prog.nodes().len() > 256,
-        "expected large unreachable suffix graph, got {} nodes",
-        prog.nodes().len()
-    );
-    let code = assemble(&prog, true);
-    crate::interpreter::verify(&code).expect("valid bytecode");
-    assert!(
-        code.bytes.capacity() <= code.bytes.len().saturating_mul(2).max(256),
-        "retained capacity {} is materially oversized for {} emitted bytes",
-        code.bytes.capacity(),
-        code.bytes.len()
-    );
+fn the_lists_that_stay_have_their_exact_size() {
+    let unreachable = format!("^[]{}", r"\p{L}".repeat(30));
+    for (source, f) in [
+        (unreachable.as_str(), "u"),
+        ("abc|[^x-z]*?[0-9a-f]{2,}\\b(foo|bar)+$", "i"),
+        ("(?:[a-z]+@)?[^@]*x|\\w+y", ""),
+        // Not each of the loops gets a skip.
+        ("(?:foo|bar|quux)\\d+(?:\\.\\d+)?", ""),
+    ] {
+        for one_byte in [false, true] {
+            let options = CompileOptions::for_source(one_byte, source.len());
+            let parsed = parse_str(source, flags(f), kept()).expect("parses");
+            let program = compile(&parsed, flags(f), options, kept()).expect("compiles");
+            let code = assemble(&program, true);
+            crate::interpreter::verify(&code).expect("valid bytecode");
+            let ops = crate::interpreter::decode::decode(&code, kept());
+            assert_eq!(ops.steps.len(), code.bytecodes().len());
+            assert_eq!(ops.steps.capacity(), ops.steps.len(), "/{source}/{f}");
+            assert_eq!(ops.tables.capacity(), ops.tables.len(), "/{source}/{f}");
+            assert_eq!(ops.scans.capacity(), ops.scans.len(), "/{source}/{f}");
+            assert_eq!(ops.skips.capacity(), ops.skips.len(), "/{source}/{f}");
+            assert_eq!(ops.masked.capacity(), ops.masked.len(), "/{source}/{f}");
+            assert_eq!(ops.masked3.capacity(), ops.masked3.len(), "/{source}/{f}");
+        }
+    }
 }

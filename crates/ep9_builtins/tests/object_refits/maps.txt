@@ -1,0 +1,18 @@
+3 0 -1377182995
+10 0 -2099001370
+40 0 -818213781
+90 0 916006618
+4
+x,ytrue2
+true
+true a,b,c 44
+true a,b,c 44
+true a,b,c 44
+63 62,true,62,,true,62,true,62,,true,63,true,62,,true,63,true,63,1,true,63,true,63,,false,63,true,63,,false
+64 63,true,63,,true,63,true,63,,true,64,true,63,,true,64,true,64,1,true,64,true,64,,false,64,true,64,,false
+65 64,true,64,,true,64,true,64,,true,65,true,64,,true,65,true,65,1,true,65,true,65,,false,65,true,65,,false
+66 65,true,65,,true,65,true,65,,true,66,true,65,,true,66,true,66,1,true,66,true,66,,false,66,true,66,,false
+129 128,true,128,,true,128,true,128,,true,129,true,128,,true,129,true,129,1,true,129,true,129,,false,129,true,129,,false
+1019 1018,true,1018,,true,1018,true,1018,,true,1019,true,1018,,true,1019,true,1019,1,true,1019,true,1019,,false,1019,true,1019,,false
+1020 1019,true,1019,,true,1019,true,1019,,true,1020,true,1019,,true,1020,true,1020,1,true,1020,true,1020,,false,1020,true,1020,,false
+1021 1020,true,1020,,true,1020,true,1020,,true,1021,true,1020,,true,1021,true,1021,1,true,1021,true,1021,,false,1021,true,1021,,false

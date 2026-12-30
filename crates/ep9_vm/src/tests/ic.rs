@@ -473,12 +473,13 @@ fn lengths_use_the_kind_byte_and_dictionary_receivers_take_the_slow_path() {
         assert!(object::array_set(t.rt(), a, 5, int(1)));
         assert_eq!(t.ok(0, a, UNDEFINED), int(6));
         assert_eq!(t.state(0), State::Polymorphic(2));
-        // A dictionary-mode object (a delete that is not the last, OM-10): SLOW keeps its
-        // place, and the generic path reads the value every time.
+        // A dictionary-mode object: SLOW keeps its place, and the generic path reads the value
+        // every time.
         let p = object_prototype(t.rt());
         let d = object_with(t.rt(), p, &[("pad", int(0)), ("length", int(7))]);
         let pad = key(t.rt(), "pad");
         assert!(property::delete(&mut t.iso.cx, d, pad, true).unwrap());
+        props::to_dictionary(t.rt(), d);
         assert!(shape::is_dictionary(shape::shape_of(d)));
         assert_eq!(t.ok(0, d, UNDEFINED), int(7));
         assert_eq!(t.kind(0, shape::shape_of(d)), Some(smi::SLOW));
@@ -633,17 +634,17 @@ fn add_property_cases_miss_on_a_non_extensible_receiver() {
             }
             assert_eq!(t.kind(i, root), Some(ADD));
         }
-        // A non-extensible `{}` has a dictionary shape (OM-10), never the root shape.
+        // A non-extensible `{}` has the locked root (`shape::refit`), never the root shape.
         let o = object::new_object(t.rt(), op);
         assert!(property::prevent_extensions(t.rt(), o));
         let s = shape::shape_of(o);
-        assert!(shape::is_dictionary(s) && s != root);
+        assert!(!shape::is_dictionary(s) && !shape::is_extensible(s) && s != root);
         t.throws(0, o, int(5), "TypeError");
         t.throws(1, o, int(5), "TypeError");
         t.ok(2, o, int(5));
         assert_eq!(own(t.rt(), o, "x"), None);
-        // The throwing stores recorded nothing. The sloppy one ran (and added nothing): a
-        // dictionary shape gets SLOW. The add cases still serve extensible objects.
+        // The throwing stores recorded nothing. The sloppy one ran (and added nothing): its shape
+        // gets SLOW. The add cases still serve extensible objects.
         assert_eq!(
             (t.state(0), t.state(1)),
             (State::Monomorphic, State::Monomorphic)
@@ -656,6 +657,52 @@ fn add_property_cases_miss_on_a_non_extensible_receiver() {
             let q = object::new_object(t.rt(), op);
             t.ok(i, q, int(6));
             assert_eq!(own(t.rt(), q, "x"), Some(int(6)));
+        }
+    });
+}
+
+/// An object that lost properties cannot pay for its add and goes to dictionary mode
+/// (`props/refit.rs`). That says nothing about the other objects of its shape: the site keeps no
+/// `SLOW` case for them.
+#[test]
+fn an_add_that_one_object_cannot_pay_for_leaves_no_case() {
+    each(|c| {
+        let mut t = T::new(c, &[Site::Set("x", true), Site::Define("x")]);
+        let op = object_prototype(t.rt());
+        for i in 0..2 {
+            let rt = t.rt();
+            let stay = format!("stay{i}");
+            let o = object_with(rt, op, &[("gone", int(0)), (&stay, int(1))]);
+            assert!(props::own_delete(rt, o, key(rt, "gone")).is_some());
+            // Each new shape of an add costs a unit, and a delete of the last property nothing.
+            let mut more = Vec::new();
+            while props::refit::units(o) < props::refit::MAX_UNITS {
+                assert!(
+                    more.len() < props::refit::MAX_UNITS as usize,
+                    "an add is free"
+                );
+                more.push(format!("more{i}{}", more.len()));
+                props::own_define(rt, o, key(rt, more.last().unwrap()), int(2), attr::DEFAULT);
+            }
+            for name in more.iter().rev() {
+                assert!(props::own_delete(rt, o, key(rt, name)).is_some());
+            }
+            // An ordinary object of the same shape, which keeps the shape alive.
+            let make = |rt: &Runtime| object_with(rt, op, &[(&stay, int(1))]);
+            let (from, held) = (shape::shape_of(o), make(rt));
+            assert_eq!(shape::shape_of(held), from);
+            t.ok(i, o, int(5));
+            assert!(shape::is_dictionary(shape::shape_of(o)));
+            assert_eq!(own(t.rt(), o, "x"), Some(int(5)));
+            assert_eq!(t.handler(i, from), None);
+            for v in 6..9 {
+                let q = make(t.rt());
+                t.ok(i, q, int(v));
+                assert!(!shape::is_dictionary(shape::shape_of(q)));
+                assert_eq!(own(t.rt(), q, "x"), Some(int(v)));
+                assert_eq!(t.kind(i, from), Some(ADD));
+            }
+            std::hint::black_box(held);
         }
     });
 }
@@ -1172,13 +1219,19 @@ fn a_global_case_misses_after_a_delete_of_an_older_property() {
         assert_eq!(t.ok(1, UNDEFINED, UNDEFINED), int(2));
         let gs = shape::shape_of(g);
         assert_eq!((t.kind(0, gs), t.kind(1, gs)), (Some(GLOBAL), Some(GLOBAL)));
-        // `icA` is not the last property: the delete moves the global object to dictionary
-        // mode (OM-10). Both cases miss; the generic path then records SLOW.
+        // `icA` is not the last property: the global object gets another shape, where `icB` has
+        // another field. Both cases miss; the load of `icB` then gets a case for the new shape.
         assert!(property::delete(&mut t.iso.cx, g, ka, false).unwrap());
         let ds = shape::shape_of(g);
-        assert!(shape::is_dictionary(ds));
+        assert!(!shape::is_dictionary(ds) && ds != gs);
         assert_eq!(load_hit(&t, 1), None);
         t.throws(0, UNDEFINED, UNDEFINED, "ReferenceError");
+        assert_eq!(t.ok(1, UNDEFINED, UNDEFINED), int(2));
+        assert_eq!(t.kind(1, ds), Some(GLOBAL));
+        // And in dictionary mode it has none.
+        props::to_dictionary(t.rt(), g);
+        let ds = shape::shape_of(g);
+        assert_eq!(load_hit(&t, 1), None);
         assert_eq!(t.ok(1, UNDEFINED, UNDEFINED), int(2));
         assert_eq!(t.kind(1, ds), Some(smi::SLOW));
     });
@@ -1464,16 +1517,15 @@ fn prefixed_loads_and_jumps_run_in_the_wide_fast_body() {
         assert_eq!(n[0], whole(3));
         assert!(n[1] <= 1, "a string runs no cold ToBoolean: {n:?}");
         // Megamorphic: 6 shapes; each load after that probes the stub cache in the cold body.
-        let objs: Vec<u64> = (0..6)
+        // Each one is held from its birth: no stack scan reads a Vec, and making the next one is
+        // a GC point.
+        let (objs, held): (Vec<u64>, Vec<GlobalHandle>) = (0..6)
             .map(|j| {
                 let pad = format!("p{j}");
-                mk(&iso, &[(pad.as_str(), int(j)), ("x", int(j + 1))])
+                let o = mk(&iso, &[(pad.as_str(), int(j)), ("x", int(j + 1))]);
+                (o, iso.rt.heap.new_global(val(o)))
             })
-            .collect();
-        let held: Vec<GlobalHandle> = objs
-            .iter()
-            .map(|&o| iso.rt.heap.new_global(val(o)))
-            .collect();
+            .unzip();
         for _ in 0..2 {
             for (j, &o) in objs.iter().enumerate() {
                 let (v, n) = run(&mut iso, o, 4);
@@ -1685,6 +1737,8 @@ fn an_add_that_misses_for_another_reason_grows_nothing() {
         );
         assert_eq!(rd_slots(q), UNDEFINED, "nothing grew");
         assert_eq!(grow_adds(), before);
+        // `first` lives up to here: a collection clears a case whose target shape no object has.
+        assert_eq!(own(t.rt(), first, "y"), Some(int(2)));
     });
 }
 

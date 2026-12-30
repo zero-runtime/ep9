@@ -3,9 +3,9 @@
 //! link, small, strike, sub, sup. trimLeft and trimRight are table aliases of trimStart and
 //! trimEnd (string.rs PROPS).
 
-use ep9_vm::{Args, Cx, JsResult, Local};
+use ep9_vm::{Args, Cx, JsResult, JsStr, JsString, Local};
 
-use super::{new_str, proto::relative_start, push_units, this_string, to_units, units};
+use super::{new_str, proto::relative_start, push_units, this_string, units};
 
 /// String.prototype.substr ( start, length ) (B.2.2.1).
 pub(super) fn substr<'s>(
@@ -56,12 +56,20 @@ fn create_html<'s>(
     // 1. Let str be ? RequireObjectCoercible(string).
     // 2. Let S be ? ToString(str).
     let s = this_string(cx, string, name)?;
+    let value = match attribute {
+        None => None,
+        Some((attribute, value)) => Some((attribute, cx.to_string(value)?)),
+    };
+    // (short one-byte texts: the same steps in a buffer on the stack)
+    if let Some(short) = short_html(cx, s, tag, value)? {
+        return Ok(short.value());
+    }
     // 3. Let p1 be the string-concatenation of "<" and tag.
     let mut p: Vec<u16> = format!("<{tag}").encode_utf16().collect();
     // 4. If attribute is not the empty String, then
-    if let Some((attribute, value)) = attribute {
-        //  a. Let V be ? ToString(value).
-        let v = to_units(cx, value)?;
+    if let Some((attribute, v)) = value {
+        //  a. Let V be ? ToString(value). (Above: nothing between can be seen.)
+        let v = units(cx, v)?;
         //  b. Let escapedV be the String value that is the same as V except that each
         //     occurrence of the code unit 0x0022 (QUOTATION MARK) in V has been replaced with
         //     the six code unit sequence "&quot;".
@@ -89,6 +97,62 @@ fn create_html<'s>(
     // 8. Return p4.
     new_str(cx, &p)
 }
+
+/// CreateHTML for one-byte texts and a result of at most [`SHORT_HTML`] units; else `None`.
+fn short_html<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, JsString>,
+    tag: &str,
+    attribute: Option<(&str, Local<'s, JsString>)>,
+) -> JsResult<Option<Local<'s, JsString>>> {
+    let s = cx.flatten(s)?;
+    let attribute = match attribute {
+        None => None,
+        Some((name, v)) => Some((name, cx.flatten(v)?)),
+    };
+    let mut out = [0u8; SHORT_HTML];
+    let mut len = 0;
+    let mut push = |text: &[u8]| {
+        let place = out.get_mut(len..len + text.len())?;
+        place.copy_from_slice(text);
+        len += text.len();
+        Some(())
+    };
+    let mut write = || {
+        push(b"<")?;
+        push(tag.as_bytes())?;
+        if let Some((name, v)) = attribute {
+            let JsStr::Latin1(v) = cx.json_units(v) else {
+                return None;
+            };
+            push(b" ")?;
+            push(name.as_bytes())?;
+            push(b"=\"")?;
+            let mut parts = v.split(|&b| b == b'"');
+            push(parts.next()?)?;
+            for part in parts {
+                push(b"&quot;")?;
+                push(part)?;
+            }
+            push(b"\"")?;
+        }
+        push(b">")?;
+        let JsStr::Latin1(s) = cx.json_units(s) else {
+            return None;
+        };
+        push(s)?;
+        push(b"</")?;
+        push(tag.as_bytes())?;
+        push(b">")
+    };
+    if write().is_none() {
+        return Ok(None);
+    }
+    cx.new_string_latin1(&out[..len]).map(Some)
+}
+
+/// The longest result of [`short_html`].
+const SHORT_HTML: usize = 256;
 
 /// An HTML method with no attribute: `Return ? CreateHTML(S, tag, "", "")` with S the this
 /// value.

@@ -1,0 +1,562 @@
+constructor,getColumnNumber,getEnclosingColumnNumber,getEnclosingLineNumber,getEvalOrigin,getFileName,getFunction,getFunctionName,getLineNumber,getMethodName,getPosition,getPromiseIndex,getScriptNameOrSourceURL,getScriptHash,getThis,getTypeName,isAsync,isConstructor,isEval,isNative,isPromiseAll,isToplevel,toString
+true 0 {}
+[object Object] false
+false false false
+TypeError: CallSite method getFileName expects CallSite as receiver
+TypeError: Method getFileName called on incompatible receiver 5
+TypeError: Method getFileName called on incompatible receiver undefined
+sloppy
+  getTypeName: null
+  getFunctionName: sloppy
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 51
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: true
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 50
+  getEnclosingColumnNumber: 1
+  getPosition: 1988
+  toString: sloppy (call_sites.js:51:3)
+  getThis: global, getFunction: function sloppy
+sloppy
+  getTypeName: Object
+  getFunctionName: null
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 53
+  getColumnNumber: 1
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 1
+  getEnclosingColumnNumber: 1
+  getPosition: 2009
+  toString: Object.<anonymous> (call_sites.js:53:1)
+  getThis: object Object, getFunction: function 
+strict
+  getTypeName: null
+  getFunctionName: strict
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 56
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: true
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 54
+  getEnclosingColumnNumber: 1
+  getPosition: 2057
+  toString: strict (call_sites.js:56:3)
+  getThis: undefined, getFunction: undefined
+method
+  getTypeName: K
+  getFunctionName: m
+  getMethodName: m
+  getFileName: call_sites.js
+  getLineNumber: 61
+  getColumnNumber: 5
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 60
+  getEnclosingColumnNumber: 3
+  getPosition: 2107
+  toString: K.m (call_sites.js:61:5)
+  getThis: undefined, getFunction: undefined
+static
+  getTypeName: K
+  getFunctionName: s
+  getMethodName: s
+  getFileName: call_sites.js
+  getLineNumber: 64
+  getColumnNumber: 5
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 63
+  getEnclosingColumnNumber: 10
+  getPosition: 2146
+  toString: K.s (call_sites.js:64:5)
+  getThis: undefined, getFunction: undefined
+getter
+  getTypeName: K
+  getFunctionName: get g
+  getMethodName: g
+  getFileName: call_sites.js
+  getLineNumber: 67
+  getColumnNumber: 5
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 66
+  getEnclosingColumnNumber: 3
+  getPosition: 2182
+  toString: get g (call_sites.js:67:5)
+  getThis: undefined, getFunction: undefined
+method of an object
+  getTypeName: Object
+  getFunctionName: a
+  getMethodName: a
+  getFileName: call_sites.js
+  getLineNumber: 75
+  getColumnNumber: 5
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 74
+  getEnclosingColumnNumber: 3
+  getPosition: 2259
+  toString: Object.a (call_sites.js:75:5)
+  getThis: object Object, getFunction: function a
+method of an object
+  getTypeName: Object
+  getFunctionName: a
+  getMethodName: a
+  getFileName: call_sites.js
+  getLineNumber: 75
+  getColumnNumber: 5
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 74
+  getEnclosingColumnNumber: 3
+  getPosition: 2259
+  toString: Object.a (call_sites.js:75:5)
+  getThis: object Object, getFunction: function a
+arrow
+  getTypeName: Object
+  getFunctionName: arrow
+  getMethodName: arrow
+  getFileName: call_sites.js
+  getLineNumber: 77
+  getColumnNumber: 16
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 77
+  getEnclosingColumnNumber: 10
+  getPosition: 2308
+  toString: Object.arrow (call_sites.js:77:16)
+  getThis: object Object, getFunction: function arrow
+sloppy
+  getTypeName: Object
+  getFunctionName: sloppy
+  getMethodName: sloppy
+  getFileName: call_sites.js
+  getLineNumber: 51
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 50
+  getEnclosingColumnNumber: 1
+  getPosition: 1988
+  toString: Object.sloppy (call_sites.js:51:3)
+  getThis: object Object, getFunction: function sloppy
+sloppy
+  getTypeName: Object
+  getFunctionName: null
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 85
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 1
+  getEnclosingColumnNumber: 1
+  getPosition: 2394
+  toString: Object.<anonymous> (call_sites.js:85:3)
+  getThis: object Object, getFunction: function 
+forEach
+  getTypeName: null
+  getFunctionName: each
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 87
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: true
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 86
+  getEnclosingColumnNumber: 13
+  getPosition: 2435
+  toString: each (call_sites.js:87:3)
+  getThis: global, getFunction: function each
+forEach
+  getTypeName: Array
+  getFunctionName: forEach
+  getMethodName: forEach
+  getFileName: null
+  getLineNumber: null
+  getColumnNumber: null
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: null
+  getScriptHash: 
+  getEnclosingLineNumber: null
+  getEnclosingColumnNumber: null
+  getPosition: 0
+  toString: Array.forEach (<anonymous>)
+  getThis: undefined, getFunction: undefined
+eval
+  getTypeName: null
+  getFunctionName: eval
+  getMethodName: null
+  getFileName: undefined
+  getLineNumber: 1
+  getColumnNumber: 1
+  getEvalOrigin: eval at <anonymous> (call_sites.js:89:1)
+  isToplevel: true
+  isEval: true
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: undefined
+  getScriptHash: 3c5f3521900feafb25ed9e7f87669e027b00dfd004f7f7a5395a5f324d747481
+  getEnclosingLineNumber: 1
+  getEnclosingColumnNumber: 1
+  getPosition: 0
+  toString: eval (eval at <anonymous> (call_sites.js:89:1), <anonymous>:1:1)
+  getThis: global, getFunction: undefined
+eval
+  getTypeName: Object
+  getFunctionName: null
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 89
+  getColumnNumber: 1
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 1
+  getEnclosingColumnNumber: 1
+  getPosition: 2459
+  toString: Object.<anonymous> (call_sites.js:89:1)
+  getThis: object Object, getFunction: function 
+Function
+  getTypeName: null
+  getFunctionName: eval
+  getMethodName: null
+  getFileName: undefined
+  getLineNumber: 3
+  getColumnNumber: 1
+  getEvalOrigin: eval at <anonymous> (call_sites.js:90:1)
+  isToplevel: true
+  isEval: true
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: undefined
+  getScriptHash: 7d975b68cd2d2c97747d837c83ee0694bfad345c70b133efa118391c5266ac4f
+  getEnclosingLineNumber: 1
+  getEnclosingColumnNumber: 2
+  getPosition: 29
+  toString: eval (eval at <anonymous> (call_sites.js:90:1), <anonymous>:3:1)
+  getThis: global, getFunction: function anonymous
+sloppy constructor
+  getTypeName: null
+  getFunctionName: Ctor
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 92
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: true
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 91
+  getEnclosingColumnNumber: 1
+  getPosition: 2552
+  toString: new Ctor (call_sites.js:92:3)
+  getThis: object Ctor, getFunction: function Ctor
+sloppy
+  getTypeName: Number
+  getFunctionName: sloppy
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 51
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 50
+  getEnclosingColumnNumber: 1
+  getPosition: 1988
+  toString: Number.sloppy (call_sites.js:51:3)
+  getThis: object Number, getFunction: function sloppy
+sloppy
+  getTypeName: Object
+  getFunctionName: null
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 95
+  getColumnNumber: 8
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 1
+  getEnclosingColumnNumber: 1
+  getPosition: 2601
+  toString: Object.<anonymous> (call_sites.js:95:8)
+  getThis: object Object, getFunction: function 
+sloppy
+  getTypeName: null
+  getFunctionName: sloppy
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 51
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: true
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 50
+  getEnclosingColumnNumber: 1
+  getPosition: 1988
+  toString: sloppy (call_sites.js:51:3)
+  getThis: global, getFunction: function sloppy
+sloppy
+  getTypeName: Object
+  getFunctionName: null
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 96
+  getColumnNumber: 8
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 1
+  getEnclosingColumnNumber: 1
+  getPosition: 2617
+  toString: Object.<anonymous> (call_sites.js:96:8)
+  getThis: object Object, getFunction: function 
+generator
+  getTypeName: null
+  getFunctionName: gen
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 98
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: true
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 97
+  getEnclosingColumnNumber: 2
+  getPosition: 2650
+  toString: gen (call_sites.js:98:3)
+  getThis: global, getFunction: function gen
+generator
+  getTypeName: gen
+  getFunctionName: next
+  getMethodName: next
+  getFileName: null
+  getLineNumber: null
+  getColumnNumber: null
+  getEvalOrigin: undefined
+  isToplevel: false
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: null
+  getScriptHash: 
+  getEnclosingLineNumber: null
+  getEnclosingColumnNumber: null
+  getPosition: 0
+  toString: gen.next (<anonymous>)
+  getThis: undefined, getFunction: undefined
+async, before the first await
+  getTypeName: null
+  getFunctionName: as
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 101
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: true
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 100
+  getEnclosingColumnNumber: 2
+  getPosition: 2710
+  toString: as (call_sites.js:101:3)
+  getThis: global, getFunction: function as
+async, after it
+  getTypeName: null
+  getFunctionName: as
+  getMethodName: null
+  getFileName: call_sites.js
+  getLineNumber: 103
+  getColumnNumber: 3
+  getEvalOrigin: undefined
+  isToplevel: true
+  isEval: false
+  isNative: false
+  isConstructor: false
+  isAsync: false
+  isPromiseAll: false
+  getPromiseIndex: null
+  getScriptNameOrSourceURL: call_sites.js
+  getScriptHash: 6d4c03756a6f05631b99a77c5733348759ba6113046981c2643235864b957799
+  getEnclosingLineNumber: 100
+  getEnclosingColumnNumber: 2
+  getPosition: 2765
+  toString: as (call_sites.js:103:3)
+  getThis: global, getFunction: function as
+true as
+false false null sites (call_sites.js:15:9)
+false false null call_sites.js:110:23
+true true 1 async Promise.all (index 1)
+true false null async as (call_sites.js:104:3)

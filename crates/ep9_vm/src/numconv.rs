@@ -7,6 +7,9 @@
 //! | [`fmod`] | Number::remainder (§6.1.6.1.6) | `ep9_math::fmod`: exact, bit-level (musl `fmod.c`, MIT). H36: never the platform libm |
 //! | [`exponentiate`] | Number::exponentiate (§6.1.6.1.3) | `ep9_math::pow_js`: every special case and exact result, else the correctly rounded pow (CORE-MATH `cr_pow` port, M4-P1, H36) |
 
+mod prefix;
+pub(crate) use prefix::{float_prefix, int_prefix, parse_float};
+
 /// Number::toString(x) in radix 10, as a new `String`. One allocation of the exact length;
 /// the text comes from [`number_to_ascii`].
 pub fn number_to_string(x: f64) -> String {
@@ -44,11 +47,16 @@ impl<const N: usize> AsciiBuf<'_, N> {
         self.len += n;
     }
 
-    /// The decimal digits of `v`, most significant first.
-    fn push_u64(&mut self, v: u64) {
-        let mut tmp = [0u8; 20];
-        let at = digits_before(v, &mut tmp);
-        self.push_bytes(&tmp[at..]);
+    /// Writes a decimal exponent `e` (`e < 1000` for any finite `f64`).
+    fn push_exp(&mut self, e: u32) {
+        if e >= 100 {
+            self.push(b'0' + (e / 100) as u8);
+            self.push_bytes(&PAIRS[(e % 100) as usize]);
+        } else if e >= 10 {
+            self.push_bytes(&PAIRS[e as usize]);
+        } else {
+            self.push(b'0' + e as u8);
+        }
     }
 }
 
@@ -64,40 +72,70 @@ static PAIRS: [[u8; 2]; 100] = {
 };
 
 /// Writes the decimal digits of `v` at the end of `buf` and gives the index of the first one.
-fn digits_before(mut v: u64, buf: &mut [u8; 20]) -> usize {
+#[inline(always)]
+fn write_u64_back(mut v: u64, buf: &mut [u8]) -> usize {
     let mut at = buf.len();
-    let mut pair = |n: usize| {
-        at -= 2;
-        buf[at..at + 2].copy_from_slice(&PAIRS[n]);
-        at
-    };
     // Eight digits per 64-bit division, then 32-bit ones.
     while v > u64::from(u32::MAX) {
         let mut low = (v % 100_000_000) as u32;
         v /= 100_000_000;
         for _ in 0..4 {
-            pair((low % 100) as usize);
+            at -= 2;
+            buf[at..at + 2].copy_from_slice(&PAIRS[(low % 100) as usize]);
             low /= 100;
         }
     }
     let mut v = v as u32;
     while v >= 100 {
-        pair((v % 100) as usize);
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[(v % 100) as usize]);
         v /= 100;
     }
-    pair(v as usize) + usize::from(v < 10)
+    if v >= 10 {
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[v as usize]);
+    } else {
+        at -= 1;
+        buf[at] = b'0' + v as u8;
+    }
+    at
 }
 
 /// Number::toString(x) in radix 10, written into `buf` with no heap allocation. Returns the
 /// ASCII text (a part of `buf`). The same text as [`number_to_string`].
 pub fn number_to_ascii(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &str {
+    core::str::from_utf8(number_text(x, buf)).expect("Number::toString text is ASCII")
+}
+
+/// [`number_to_ascii`] as bytes, all of them ASCII.
+fn number_text(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &[u8] {
+    // Fast path for finite integers below 2^53 (including ±0.0): format directly backwards into
+    // `buf`, avoiding an extra stack buffer and copy.
+    let abs = x.abs();
+    if abs < 9_007_199_254_740_992.0 {
+        let i = abs as u64;
+        if i as f64 == abs {
+            if i == 0 {
+                buf[0] = b'0';
+                return &buf[..1];
+            }
+            let mut at = write_u64_back(i, buf);
+            if x < 0.0 {
+                at -= 1;
+                buf[at] = b'-';
+            }
+            debug_assert!(buf.len() - at <= 25);
+            return &buf[at..];
+        }
+    }
     let len = {
         let mut out = AsciiBuf { buf, len: 0 };
         write_number(x, &mut out);
         out.len
     };
     debug_assert!(len <= 25, "Number::toString text of {len} bytes");
-    core::str::from_utf8(&buf[..len]).expect("Number::toString text is ASCII")
+    debug_assert!(buf[..len].is_ascii());
+    &buf[..len]
 }
 
 /// A new heap string of Number::toString(d) (one Latin-1 cell). The text goes through a
@@ -105,14 +143,14 @@ pub fn number_to_ascii(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &str {
 /// `conv::number_string` (the ToString cache miss).
 pub(crate) fn number_cell(rt: &crate::runtime::Runtime, d: f64) -> u64 {
     let mut buf = [0u8; NUMBER_TEXT_CAP];
-    crate::string::new_string_latin1(rt, number_to_ascii(d, &mut buf).as_bytes())
+    crate::string::new_string_latin1(rt, number_text(d, &mut buf))
 }
 
 /// The atom of Number::toString(d), interned from a stack buffer ([`number_to_ascii`]), so
 /// no temporary Rust `String`. GC point. For `key::number_key` (a non-index number key).
 pub(crate) fn intern_number(rt: &crate::runtime::Runtime, d: f64) -> u64 {
     let mut buf = [0u8; NUMBER_TEXT_CAP];
-    crate::atoms::intern_latin1(rt, number_to_ascii(d, &mut buf).as_bytes())
+    crate::atoms::intern_latin1(rt, number_text(d, &mut buf))
 }
 
 fn write_number(mut x: f64, out: &mut AsciiBuf<'_, NUMBER_TEXT_CAP>) {
@@ -132,18 +170,10 @@ fn write_number(mut x: f64, out: &mut AsciiBuf<'_, NUMBER_TEXT_CAP>) {
         out.push_bytes(b"Infinity");
         return;
     }
-    // An integer below 2^53 is its own text (k digits, zeros at the end too, and n = k).
-    if x < 9_007_199_254_740_992.0 {
-        let i = x as u64;
-        if i as f64 == x {
-            out.push_u64(i);
-            return;
-        }
-    }
     // Step 5: x = s × 10^(n - k), k digits in s.
     let (s, exp) = ep9_math::shortest_decimal(x);
     let mut dbuf = [0u8; 20];
-    let at = digits_before(s, &mut dbuf);
+    let at = write_u64_back(s, &mut dbuf);
     let digits = &dbuf[at..];
     let k = digits.len() as i32;
     let n = exp + k;
@@ -166,7 +196,7 @@ fn write_number(mut x: f64, out: &mut AsciiBuf<'_, NUMBER_TEXT_CAP>) {
         }
         out.push(b'e');
         out.push(if n > 0 { b'+' } else { b'-' });
-        out.push_u64(u64::from((n - 1).unsigned_abs()));
+        out.push_exp((n - 1).unsigned_abs());
     }
 }
 
@@ -192,8 +222,12 @@ pub fn string_to_number(units: &[u16]) -> f64 {
     {
         s = rest;
     }
-    if s.is_empty() {
+    let Some(&first) = s.first() else {
         return 0.0;
+    };
+    // (most texts that are no number: no look at the rest)
+    if !matches!(first, 0x30..=0x39 | 0x2B | 0x2D | 0x2E | 0x49) {
+        return f64::NAN;
     }
     // Every valid literal is ASCII.
     if s.iter().any(|&u| u > 0x7F) {
@@ -212,6 +246,17 @@ pub(crate) fn string_to_number_text(text: crate::string::JsStr<'_>) -> f64 {
         crate::string::JsStr::Latin1(b) => b,
         crate::string::JsStr::Utf16(u) => return string_to_number(u),
     };
+    // One decimal literal and nothing else. (It ends in a digit or a point.)
+    if matches!(s.last(), Some(b'0'..=b'9' | b'.'))
+        && let Some((x, used)) = float_prefix(s)
+    {
+        match s.get(used) {
+            None => return x,
+            // (white space, or `0x`, `0b` and `0o`: the steps)
+            Some(&b) if is_js_whitespace(b.into()) || matches!(b | 0x20, b'x' | b'b' | b'o') => {}
+            Some(_) => return f64::NAN,
+        }
+    }
     while let [first, rest @ ..] = s
         && is_js_whitespace(u16::from(*first))
     {
@@ -222,8 +267,12 @@ pub(crate) fn string_to_number_text(text: crate::string::JsStr<'_>) -> f64 {
     {
         s = rest;
     }
-    if s.is_empty() {
+    let Some(&first) = s.first() else {
         return 0.0;
+    };
+    // (most texts that are no number: no look at the rest)
+    if !matches!(first, b'0'..=b'9' | b'.' | b'+' | b'-' | b'I') {
+        return f64::NAN;
     }
     // Every valid literal is ASCII (and ASCII bytes are UTF-8).
     if !s.is_ascii() {

@@ -362,6 +362,33 @@ fn after_answer_gives_the_next_pipelined_request() {
     assert!(b.wrote.is_empty());
 }
 
+/// H1: `waits` is true from the first byte of a request to its answer, or to the end of its connection.
+#[test]
+fn a_request_waits_from_its_first_byte_to_its_answer() {
+    let mut b = Bare::new();
+    assert!(!b.http.waits(), "no connection");
+    assert!(b.accept(1, 0) && b.accept(2, 0));
+    assert!(!b.http.waits(), "no byte yet");
+    assert_eq!(b.feed(2, &GET[..9], 0), Fed::More);
+    assert!(b.http.waits(), "a part of the head");
+    assert_eq!(b.feed(2, &GET[9..], 0), Fed::Ready(0));
+    assert!(b.http.waits(), "its task is on the way");
+    assert!(b.http.begin(2, 0));
+    assert!(b.http.waits(), "it runs");
+    b.http.answered(2, false);
+    let t = b.at(0);
+    assert_eq!(
+        b.http.after_answer(2, || t, &mut Vec::new()),
+        Some(Next::Resume)
+    );
+    assert!(!b.http.waits(), "answered");
+    // The peer closes while the request runs.
+    assert_eq!(b.feed(1, GET, 0), Fed::Ready(0));
+    assert!(b.http.begin(1, 0) && b.http.waits());
+    b.http.closed(1);
+    assert!(!b.http.waits(), "closed");
+}
+
 /// H2: a request name is stale after its answer, after the close, and for the next connection
 /// with the same id; the functions give nothing for it.
 #[test]
@@ -442,11 +469,14 @@ fn a_stopping_server_drains() {
         b.http.closed(id);
     }
     assert!(b.http.least_timeout().is_none(), "the server left");
+    assert!(b.http.has_gone());
     assert_eq!(b.http.take_gone(), [b.sid]);
-    assert!(b.http.take_gone().is_empty());
+    assert!(!b.http.has_gone() && b.http.take_gone().is_empty());
     assert_eq!(b.http.add_server(options(Limits::default())), b.sid);
     b.http.stop_server(b.sid, &mut |_| {});
+    assert!(b.http.has_gone());
     assert_eq!(b.http.add_server(options(Limits::default())), b.sid);
+    assert!(!b.http.has_gone(), "a new server has the id");
     assert!(b.http.take_gone().is_empty(), "a new server has the id");
 }
 

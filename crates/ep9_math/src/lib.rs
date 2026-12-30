@@ -11,7 +11,7 @@
 //! | [`sin()`], [`cos()`], [`tan()`], [`asin()`], [`acos()`], [`atan()`], [`atan2()`] | `Math.sin` ... `Math.atan2` | correctly rounded (CORE-MATH ports, M4-P4) |
 //! | [`sinh()`], [`cosh()`], [`tanh()`], [`asinh()`], [`acosh()`], [`atanh()`] | `Math.sinh` ... `Math.atanh` | correctly rounded (CORE-MATH ports, M4-P4) |
 //! | [`log2()`], [`log10()`], [`log1p()`], [`expm1()`], [`cbrt()`] | the `Math` functions of the same names | correctly rounded (CORE-MATH ports, M4-P4) |
-//! | [`hypot_js`] | `Math.hypot` | V8 `MathHypot` port: IEEE operations only, the same bits as node (M4-P4) |
+//! | [`hypot_js`], [`hypot2_js`] | `Math.hypot` | V8 `MathHypot` port: IEEE operations only, the same bits as node (M4-P4) |
 //! | [`round_js`], [`fround`], [`f16round()`]; [`ExactSum`], [`sum_precise`] | `Math.round`, `Math.fround`, `Math.f16round`; `Math.sumPrecise` | exact (sumPrecise: the xsum algorithm, a V8 port, M7-P0) |
 //! | [`shortest_decimal`] | Number::toString (the digits) | exact (Schubfach, integer arithmetic only) |
 //! | [`decimal_to_double`] | the numbers of JSON.parse | correctly rounded (Eisel-Lemire, a simdjson port, integer arithmetic only) |
@@ -80,7 +80,7 @@ pub use exact::{fma_exact, fma_soft, two_prod, two_sum};
 pub use exp::exp;
 pub use expm1::expm1;
 pub use fmod::fmod;
-pub use hypot::hypot_js;
+pub use hypot::{hypot_js, hypot2_js};
 pub use log::log;
 pub use log1p::log1p;
 pub use log2::log2;

@@ -695,6 +695,7 @@ fn a_copy_into_each_kind_of_target() {
         let has = object_with(&iso.rt, p, &[("b", int(9)), ("q", int(0))]);
         let dictionary = object_with(&iso.rt, p, &[("w", int(0)), ("q", int(0))]);
         props::own_delete(&iso.rt, dictionary, key(&iso.rt, "w"));
+        props::to_dictionary(&iso.rt, dictionary);
         assert!(shape::is_dictionary(shape::shape_of(dictionary)));
         let prototype = object_with(&iso.rt, p, &q());
         let below = object::new_object(&iso.rt, prototype);

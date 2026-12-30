@@ -4,16 +4,16 @@ use super::check::{A, A::*};
 use ep9_facts::ElementsKind;
 
 const LIST: A = L(&[1.0, 2.0, 3.0, 4.0]);
-const Q: A = L(&[0.5, 1.5, 2.5, 3.5]);
+const HALVES: A = L(&[0.5, 1.5, 2.5, 3.5]);
 const H: A = K(ElementsKind::HoleyElements, &[N(1.0), Hole, S("h"), N(2.0)]);
 const E: A = O(&[("x", N(5.0)), ("y", N(6.0)), ("z", N(0.5))]);
 
 /// The function in the program, and its arguments: those of the training, and others.
 pub const FUNCTION: u32 = 2;
-pub const TRAIN: &[&[A]] = &[&[N(3.0), N(5.0), LIST, Q, E, H]];
+pub const TRAIN: &[&[A]] = &[&[N(3.0), N(5.0), LIST, HALVES, E, H]];
 pub const MORE: &[&[A]] = &[
-    &[N(0.5), N(-2.0), LIST, Q, E, H],
-    &[N(3.0), N(5.0), Q, LIST, E, LIST],
+    &[N(0.5), N(-2.0), LIST, HALVES, E, H],
+    &[N(3.0), N(5.0), HALVES, LIST, E, LIST],
     &[N(2_147_483_647.0), S("w"), LIST, LIST, U, Null],
 ];
 
@@ -24,9 +24,9 @@ const SMALL: A = P(&[("x", N(6.0))]);
 
 /// The training of a program with objects: `o` and `u` have one shape, two, or three.
 pub fn train_objects(seed: u64) -> &'static [&'static [A]] {
-    const ONE: &[A] = &[N(3.0), N(5.0), LIST, Q, CHILD, H, CHILD];
-    const TWO: &[A] = &[N(4.0), N(1.0), LIST, Q, OTHER, H, CHILD];
-    const THREE: &[A] = &[N(4.0), N(0.5), LIST, Q, TEXTS, H, SMALL];
+    const ONE: &[A] = &[N(3.0), N(5.0), LIST, HALVES, CHILD, H, CHILD];
+    const TWO: &[A] = &[N(4.0), N(1.0), LIST, HALVES, OTHER, H, CHILD];
+    const THREE: &[A] = &[N(4.0), N(0.5), LIST, HALVES, TEXTS, H, SMALL];
     match seed % 8 {
         0..=3 => &[ONE],
         4 | 5 => &[ONE, TWO],
@@ -36,11 +36,11 @@ pub fn train_objects(seed: u64) -> &'static [&'static [A]] {
 
 /// Other arguments for them.
 pub const MORE_OBJECTS: &[&[A]] = &[
-    &[N(0.5), N(-2.0), LIST, Q, CHILD, H, OTHER],
-    &[N(3.0), N(5.0), Q, LIST, TEXTS, LIST, CHILD],
+    &[N(0.5), N(-2.0), LIST, HALVES, CHILD, H, OTHER],
+    &[N(3.0), N(5.0), HALVES, LIST, TEXTS, LIST, CHILD],
     &[N(2_147_483_647.0), S("w"), LIST, LIST, U, Null, S("text")],
-    &[N(1.0), N(1.0), LIST, Q, SMALL, H, LIST],
-    &[N(2.0), N(7.0), LIST, Q, CHILD, H, Same(4)],
+    &[N(1.0), N(1.0), LIST, HALVES, SMALL, H, LIST],
+    &[N(2.0), N(7.0), LIST, HALVES, CHILD, H, Same(4)],
 ];
 
 /// The program of `seed` with named properties and globals.
@@ -78,6 +78,63 @@ pub fn leaves(seed: u64) -> String {
     text
 }
 
+const FAR: A = Q(&[("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]);
+const LINKED: A = P(&[("x", N(7.0)), ("y", N(0.5)), ("next", CHILD)]);
+
+/// The training of a program with methods: the objects have one prototype, or two.
+pub fn train_methods(seed: u64) -> &'static [&'static [A]] {
+    const ONE: &[A] = &[N(3.0), N(5.0), LIST, HALVES, CHILD, H, CHILD];
+    const LINK: &[A] = &[N(4.0), N(1.0), LIST, HALVES, LINKED, H, CHILD];
+    const TWO: &[A] = &[N(4.0), N(1.0), LIST, HALVES, FAR, H, CHILD];
+    const THREE: &[A] = &[N(4.0), N(0.5), LIST, HALVES, CHILD, H, FAR];
+    match seed % 8 {
+        0 | 1 => &[ONE],
+        2 | 3 => &[ONE, LINK],
+        4 | 5 => &[ONE, TWO],
+        _ => &[ONE, THREE, TWO],
+    }
+}
+
+/// Other arguments for them.
+pub const MORE_METHODS: &[&[A]] = &[
+    &[N(0.5), N(-2.0), LIST, HALVES, FAR, H, LINKED],
+    &[N(3.0), N(5.0), HALVES, LIST, TEXTS, LIST, FAR],
+    &[
+        N(2_147_483_647.0),
+        S("w"),
+        LIST,
+        LIST,
+        N(5.0),
+        Null,
+        S("text"),
+    ],
+    &[N(1.0), N(1.0), LIST, HALVES, SMALL, H, LIST],
+    &[N(2.0), N(7.0), LIST, HALVES, CHILD, H, Same(4)],
+    &[N(2.0), B(true), LIST, HALVES, B(false), H, U],
+];
+
+/// The program of `seed` with calls of methods that read `this` and call each other: `a` and `b` of the
+/// first prototype, `a` and `c` of the second one, and `h2`, a function in the context of another one. Its
+/// arguments are those of [`train_methods`].
+pub fn methods(seed: u64) -> String {
+    let mut random = Random::new(seed ^ 0x7415);
+    (random.objects, random.leaves, random.methods) = (true, true, true);
+    let depth = 1 + random.below(3);
+    let body = random.body(depth, 0);
+    let mut text = format!(
+        "function g() {{ var c = 1; let d = 2; function f(a, b, p, q, o, h, u) {{ var x = 0, y = 1, s = false, t = true, i = 0, j = 0, k = 0; {body}return x + y * 3 + o.x - b + (s ? 1 : 0) + (t ? 2 : 0) + o.a(b, a) + u.c(x); }} return f; }}"
+    );
+    for name in ["any_a", "any_b", "far_a", "far_c", "get_v", "set_v"] {
+        let body = random.method(name);
+        let strict = random.pick(&["", "", "'use strict'; "]);
+        text += &format!(" function {name}(q, r) {{ {strict}{body}}}");
+    }
+    let body = random.small("h2");
+    text + &format!(
+        " function m() {{ var c = 1; let d = 2; function in_h(p, q) {{ {body}}} return in_h; }} function h0(p, q, r) {{ return in_h(p, c0(q, r)) }} function c0(q, r) {{ return q < r ? q : r; }}"
+    )
+}
+
 /// The program of `seed`. `c` and `d` are in the contexts of the small T0.
 pub fn source(seed: u64) -> String {
     let mut random = Random::new(seed);
@@ -95,6 +152,8 @@ struct Random {
     objects: bool,
     /// Calls of `Math` and of the functions of the script.
     leaves: bool,
+    /// Calls of methods.
+    methods: bool,
 }
 
 impl Random {
@@ -103,6 +162,7 @@ impl Random {
             state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
             objects: false,
             leaves: false,
+            methods: false,
         };
         random.below(1);
         random
@@ -223,9 +283,20 @@ impl Random {
             "abs", "ceil", "clz32", "floor", "fround", "round", "sign", "sqrt", "trunc",
         ];
         let o = self.pick(&["o", "o", "u", "o", "p"]);
+        if self.methods && self.below(3) > 0 {
+            return match self.below(12) {
+                0..=4 => format!("{o}.a({l}, {r})"),
+                5..=7 => format!("{o}.b({l})"),
+                8 => format!("{o}.c({l}, {r})"),
+                9 => format!("{o}['a']({l}, {r})"),
+                10 => format!("in_h({o}, {l})"),
+                _ => format!("h0({o}, {l}, {r})"),
+            };
+        }
         match self.below(16) {
             0..=4 => format!("Math.{}({l})", self.pick(&ONE)),
             5..=7 => format!("Math.{}({l}, {r})", self.pick(&["min", "max", "imul"])),
+            8 if self.methods => format!("parseInt({l})"),
             8..=10 => format!("h0({o}, {l}, {r})"),
             11 => format!("h1({o}, {l})"),
             12 => format!("h2({o}, {l}, {r})"),
@@ -261,6 +332,60 @@ impl Random {
         out
     }
 
+    /// The body of the method `name`: stores with checks below them, paths that end with an error, paths that
+    /// the training may never see, and calls of the other methods.
+    fn method(&mut self, name: &str) -> String {
+        // Only methods that come later, so that there is no end without a return.
+        let next = match name {
+            "any_a" => &["this.b(#)", "this.next.b(#)", "in_h(this, #)"][..],
+            "any_b" | "far_a" => &["in_h(this, #)", "this.c(#)"][..],
+            _ => &["c0(#, 1)"][..],
+        };
+        let mut out = String::new();
+        for _ in 0..1 + self.below(3) {
+            let (l, r) = (self.field(1), self.field(1));
+            let call = self.pick(next).replace('#', &l);
+            let field = self.pick(&["x", "x", "y", "z"]);
+            out += &match self.below(24) {
+                0 => format!("this.{field} = {l}; "),
+                1..=4 => format!("this.{field} = {l} - {r}; "),
+                5..=7 => format!("this.{field} = {l} | 0; "),
+                8 | 9 => format!("this.{field} = {call} * 2; "),
+                10 | 11 => format!("if ({l} < {r}) return {call}; "),
+                12 | 13 => {
+                    format!("if ({l}) {{ this.{field} = 0 - {r}; }} else {{ this.x = 1; }} ")
+                }
+                14 => format!("if ({l}) return {r}; "),
+                15 => format!("if ({l} > 6) throw {r}; "),
+                16 => format!("if ({l} > 6) return this.next.x; "),
+                17 => format!("if ({l} > 1e9) this.{field} = r.x; "),
+                18 => format!("if ({l} > {r}) {{ this.y = 2; return 3; }} "),
+                19 => format!("{call}; "),
+                20 => format!(
+                    "if (this === {}) this.x = 4; ",
+                    self.pick(&["q", "this", "r"])
+                ),
+                21 => format!("if (({l} < 3) == ({r} < 3)) return {call}; "),
+                22 if self.below(3) == 0 => format!("id({l}); "),
+                _ => format!("this.{field}++; "),
+            };
+        }
+        if name != "set_v" {
+            let last = match self.below(4) {
+                0 => "this".to_string(),
+                1 => self.pick(next).replace('#', "3"),
+                _ => self.field(2),
+            };
+            out += &format!("return {last}; ");
+        }
+        out
+    }
+
+    /// A value in a method.
+    fn field(&mut self, depth: u32) -> String {
+        self.part("me", depth).replace("me.", "this.")
+    }
+
     /// A value in a function with the parameters `q` and `r`, which may be missing.
     fn part(&mut self, object: &str, depth: u32) -> String {
         if depth == 0 || self.below(4) == 0 {
@@ -285,6 +410,7 @@ impl Random {
             8 => format!("Math.{}({l}, {r})", self.pick(&["min", "max"])),
             9 => format!("({l} < {r} ? {l} : {r})"),
             10 => format!("({l} | 0)"),
+            _ if self.methods => format!("parseInt({l}, 10)"),
             _ => l,
         }
     }
@@ -363,7 +489,8 @@ impl Random {
                     // limit ends the loop when the body adds elements.
                     let p = self.pick(&["p", "q", "h"]);
                     let v = self.value(1);
-                    let first = self.pick(&["0", "0", "0", "x & 3", "x", "-1"]);
+                    // A loop from -2147483648 has no end in the time of a test.
+                    let first = self.pick(&["0", "0", "0", "x & 3", "x < -9 ? -9 : x", "-1"]);
                     let use_it = match self.below(4) {
                         0 => format!("{p}[{i}] = {v}; "),
                         1 => format!("x = {v} + {p}[{i}]; "),
@@ -427,6 +554,7 @@ impl Random {
                 0..=3 => format!("{o}.v = {v}; "),
                 4..=6 => format!("h0({o}, {v}, y); "),
                 7 => format!("if ({}) redefine(); ", self.test(1)),
+                8 if self.methods => format!("if ({}) relink(); ", self.test(1)),
                 8 => format!("if ({}) retune(); ", self.test(1)),
                 _ => format!("if ({}) h0 = h1; ", self.test(1)),
             };

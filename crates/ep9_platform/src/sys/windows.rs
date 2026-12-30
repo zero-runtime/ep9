@@ -55,6 +55,11 @@ pub(crate) fn reserve(hint: usize, size: usize) -> io::Result<usize> {
     }
 }
 
+/// [`reserve`] anywhere: Windows counts each commit ([`crate::Reservation::reserve_counted`]).
+pub(crate) fn reserve_counted(size: usize) -> io::Result<usize> {
+    reserve(0, size)
+}
+
 /// Reserves exactly `[addr, addr + size)`. Returns `Ok(false)` if that range is not free or
 /// ends above `max_address`.
 ///
@@ -186,6 +191,18 @@ pub(crate) unsafe fn commit(addr: usize, size: usize) -> io::Result<()> {
 /// None. (The unix form has a contract.)
 pub(crate) unsafe fn advise_huge(_addr: usize, _size: usize) {}
 
+/// Nothing: Windows gives no large page by itself ([`crate::Reservation::advise_small`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn advise_small(_addr: usize, _size: usize) {}
+
+/// Nothing: Windows has no such call ([`crate::Reservation::populate`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn populate(_addr: usize, _size: usize) {}
+
 /// Nothing: there are no huge pages to split ([`crate::Reservation::split_huge`]).
 ///
 /// # Safety
@@ -206,6 +223,37 @@ pub(crate) unsafe fn decommit(addr: usize, size: usize) -> io::Result<()> {
         Err(io::Error::last_os_error())
     }
 }
+
+/// [`decommit`]: Windows counts each commit.
+///
+/// # Safety
+/// As [`decommit`].
+pub(crate) unsafe fn decommit_counted(addr: usize, size: usize) -> io::Result<()> {
+    // SAFETY: the caller's.
+    unsafe { decommit(addr, size) }
+}
+
+/// Not supported: `decommit` has no such limit here ([`crate::Reservation::discard`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn discard(_addr: usize, _size: usize) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Not supported, as [`discard`] ([`crate::Reservation::discard_lazy`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn discard_lazy(_addr: usize, _size: usize) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Nothing: no range is given back that way here ([`crate::Reservation::reuse`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn reuse(_addr: usize, _size: usize) {}
 
 /// `(low, high)` of the calling thread's stack. `high` is the first byte above the stack.
 pub(crate) fn stack_bounds() -> io::Result<(usize, usize)> {

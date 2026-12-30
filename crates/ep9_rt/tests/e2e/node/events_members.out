@@ -1,0 +1,68 @@
+-- EventEmitter
+length --c 1
+name --c EventEmitter
+prototype w-- object
+addAbortListener wec function "addAbortListener" 2 [length,name,prototype]
+once wec no constructor "once" 2 [length,name]
+on wec function "on" 2 [length,name,prototype]
+getEventListeners wec function "getEventListeners" 2 [length,name,prototype]
+getMaxListeners wec function "getMaxListeners" 1 [length,name,prototype]
+listenerCount wec function "listenerCount" 2 [length,name,prototype]
+EventEmitter wec true
+usingDomains wec false
+captureRejectionSymbol wec Symbol(nodejs.rejection)
+captureRejections -e- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+errorMonitor wec Symbol(events.errorMonitor)
+defaultMaxListeners -e- get function "get" 0 [length,name,prototype] set function "set" 1 [length,name,prototype]
+kMaxEventTargetListeners --- Symbol(events.maxEventTargetListeners)
+kMaxEventTargetListenersWarned --- Symbol(events.maxEventTargetListenersWarned)
+setMaxListeners wec function "" 0 [length,name,prototype]
+init wec function "" 1 [length,name,prototype]
+-- EventEmitter.prototype
+constructor w-c function "EventEmitter" 1 [length,name,prototype,addAbortListener,once,on,getEventListeners,getMaxListeners,listenerCount,EventEmitter,usingDomains,captureRejectionSymbol,captureRejections,errorMonitor,defaultMaxListeners,kMaxEventTargetListeners,kMaxEventTargetListenersWarned,setMaxListeners,init]
+_events wec undefined
+_eventsCount wec 0
+_maxListeners wec undefined
+setMaxListeners wec function "setMaxListeners" 1 [length,name,prototype]
+getMaxListeners wec function "getMaxListeners" 0 [length,name,prototype]
+emit wec function "emit" 1 [length,name,prototype]
+addListener wec function "addListener" 2 [length,name,prototype]
+on wec function "addListener" 2 [length,name,prototype]
+prependListener wec function "prependListener" 2 [length,name,prototype]
+once wec function "once" 2 [length,name,prototype]
+prependOnceListener wec function "prependOnceListener" 2 [length,name,prototype]
+removeListener wec function "removeListener" 2 [length,name,prototype]
+off wec function "removeListener" 2 [length,name,prototype]
+removeAllListeners wec function "removeAllListeners" 1 [length,name,prototype]
+listeners wec function "listeners" 1 [length,name,prototype]
+rawListeners wec function "rawListeners" 1 [length,name,prototype]
+listenerCount wec function "listenerCount" 2 [length,name,prototype]
+eventNames wec function "eventNames" 0 [length,name,prototype]
+Symbol(kCapture) w-- false
+-- an emitter
+_events wec object
+_eventsCount wec 0
+_maxListeners wec undefined
+Symbol(shapeMode) wec false
+Symbol(kCapture) wec false
+-- a prototype of a function
+constructor w-c function "addListener" 2 [length,name,prototype]
+true true true true true events.errorMonitor true
+[object Function] [object Object] true
+undefined _events,_eventsCount,_maxListeners,Symbol(shapeMode),Symbol(kCapture)
+true _events,_eventsCount,_maxListeners
+true
+on: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.addListener (node:events)
+addListener: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.addListener (node:events)
+once: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.once (node:events)
+off: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.removeListener (node:events)
+prependListener: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.prependListener (node:events)
+emit: Error ERR_UNHANDLED_ERROR |    at EventEmitter.emit (node:events)
+setMaxListeners: RangeError ERR_OUT_OF_RANGE |    at EventEmitter.setMaxListeners (node:events)
+static on: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.on (node:events)
+static setMaxListeners: RangeError ERR_OUT_OF_RANGE |    at EventEmitter.setMaxListeners (node:events)
+static setMaxListeners of another object: RangeError ERR_OUT_OF_RANGE |    at Object.other (node:events)
+getEventListeners: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.getEventListeners (node:events)
+getMaxListeners: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.getMaxListeners (node:events)
+static listenerCount: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.listenerCount (node:events)
+addAbortListener: TypeError ERR_INVALID_ARG_TYPE |    at EventEmitter.addAbortListener (node:internal/events/abort_listener)

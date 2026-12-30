@@ -64,6 +64,8 @@ fn swapping_two_entries_fails_the_golden() {
     }
 }
 
+/// A release build does not check the VM's table at a start (`BuiltinTable::checked_by_a_test`), so this
+/// test is the check. It runs in the debug and in the release profile.
 #[test]
 fn the_vm_table_passes_the_checks() {
     assert_eq!(check_tables(&[VM_BUILTINS]), Ok(()));

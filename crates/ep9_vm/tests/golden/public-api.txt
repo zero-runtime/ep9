@@ -188,6 +188,7 @@ ep9_vm::BuiltinModule :: struct BuiltinModule {}
 ep9_vm::BuiltinTable :: field modules: &'static [BuiltinModule]
 ep9_vm::BuiltinTable :: field name: &'static str
 ep9_vm::BuiltinTable :: impl BuiltinTable
+ep9_vm::BuiltinTable :: impl BuiltinTable :: #[doc(hidden)] const fn checked_by_a_test(self) -> BuiltinTable
 ep9_vm::BuiltinTable :: impl BuiltinTable :: #[doc(hidden)] const fn with_leaves(self, &'static [(BuiltinId, Leaf)]) -> BuiltinTable
 ep9_vm::BuiltinTable :: impl BuiltinTable :: const fn new(&'static str, &'static [BuiltinModule]) -> BuiltinTable
 ep9_vm::BuiltinTable :: impl core::fmt::Debug for BuiltinTable
@@ -269,6 +270,8 @@ ep9_vm::Cx :: impl<'s> Cx<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: #[doc(hidden)] fn forward_apply(&mut self, Args<'s>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: #[doc(hidden)] fn forward_call(&mut self, Args<'s>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: #[doc(hidden)] fn set_human_fast_paths(&mut self, bool)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn above(&self, &Puts<'s>, usize) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn add_external_bytes(&mut self, usize) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn allocate_array_buffer(&mut self, impl core::convert::Into<Local<'s>>, u64, core::option::Option<u64>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn allocate_shared_array_buffer(&mut self, impl core::convert::Into<Local<'s>>, u64, core::option::Option<u64>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn args_builder(&self) -> ArgsBuilder<'s>
@@ -276,12 +279,15 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_buffer_byte_length(&mut self, impl cor
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_buffer_copy_and_detach(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, u64, bool) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_buffer_max_byte_length(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_buffer_resize(&mut self, impl core::convert::Into<Local<'s>>, u64) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_iterator_of(&mut self, impl core::convert::Into<Local<'s>>) -> core::option::Option<(Local<'s, JsObject>, Local<'s>)>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_length(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<u64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_length_is(&self, impl core::convert::Into<Local<'s>>, u64) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_prototype_to_string(&mut self, Local<'s>, Args<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_species_is_intrinsic(&self, impl core::convert::Into<Local<'s>>, BuiltinId) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn array_steps_are_known(&self) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn as_key(&self, Local<'s>) -> core::option::Option<Local<'s, JsKey>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn assign_own(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn async_iterator_close(&mut self, &IteratorRecord<'s>, HostStep, Local<'s, JsArray>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomic_compare_exchange(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomic_load(&mut self, impl core::convert::Into<Local<'s>>, u64, u8) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomic_read_modify_write(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, u8, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
@@ -289,19 +295,25 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomic_store(&mut self, impl core::convert::
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomics_notify(&mut self, impl core::convert::Into<Local<'s>>, u64, u64) -> ep9_value::JsResult<u64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomics_wait(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, f64) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn atomics_wait_async(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, f64) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn await_host(&mut self, impl core::convert::Into<Local<'s>>, HostStep, Local<'s, JsArray>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_as_int_n(&mut self, u64, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_as_uint_n(&mut self, u64, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_from_i128(&mut self, i128) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_from_words(&mut self, bool, &[u64]) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_to_i128(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<i128>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_to_number(&self, impl core::convert::Into<Local<'s>>) -> f64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_to_string(&mut self, impl core::convert::Into<Local<'s>>, u32) -> ep9_value::JsResult<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bigint_words(&self, impl core::convert::Into<Local<'s>>, &mut [u64]) -> (bool, usize)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bind_plain(&mut self, impl core::convert::Into<Local<'s, JsFunction>>, impl core::convert::Into<Local<'s>>, Rest<'s>) -> core::option::Option<Local<'s, JsFunction>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn bind_plain_this(&mut self, impl core::convert::Into<Local<'s, JsFunction>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsFunction>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn buffer_data(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<(*mut u8, usize)>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn call(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &[Local<'s>]) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn call_args(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, Rest<'s>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn call_back<const N: usize>(&mut self, &Callback<'s>, [Local<'s>; N]) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn call_built(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, ArgsBuilder<'s>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn callback(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Callback<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn can_be_held_weakly(&self, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn capture_stack_trace(&mut self, Local<'s, JsObject>, Local<'s>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn catch_exception(&mut self, ep9_value::Throw) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn check_native_stack(&mut self) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn cleanup_finalization_registries(&mut self) -> ep9_value::JsResult<()>
@@ -309,6 +321,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn clear_dead_stack(&self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn clear_kept_objects(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn close_join(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn closure_data(&self, impl core::convert::Into<Local<'s>>) -> Local<'s>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn closure_model(&mut self, Local<'s, JsFunction>, Local<'s, JsKey>) -> core::option::Option<Local<'s, JsFunction>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn code_unit_at(&self, Local<'s, FlatStr>, usize) -> core::option::Option<u16>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collect_garbage(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collect_garbage_minor(&mut self)
@@ -322,10 +335,13 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_iterator_next(&mut self, impl cor
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_next(&mut self, &mut CollectionCursor<'s>) -> core::option::Option<(Local<'s>, Local<'s>)>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_set(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_size(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass) -> ep9_value::JsResult<usize>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn concat_all(&mut self, &[Local<'s, JsString>]) -> ep9_value::JsResult<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn constant_prototype(&self, Local<'s, JsObject>) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct(&mut self, impl core::convert::Into<Local<'s>>, &[Local<'s>], impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_args(&mut self, impl core::convert::Into<Local<'s>>, Rest<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_built(&mut self, impl core::convert::Into<Local<'s>>, ArgsBuilder<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_promise(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_super(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>], Local<'s>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn copy_buffer_bytes(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_array_from_list(&mut self, &[Local<'s>]) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_array_iterator(&mut self, impl core::convert::Into<Local<'s, JsObject>>, ArrayIterKind) -> Local<'s, JsObject>
@@ -340,43 +356,80 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_buffer(&mut self, impl core::conve
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_byte_length(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_byte_offset(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_get_value(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, bool) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_in_place(&mut self, impl core::convert::Into<Local<'s>>, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_set_value(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, bool) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dead_weak_count(&self) -> usize
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debug_held(&self, u32) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debug_hold(&mut self, impl core::convert::Into<Local<'s>>) -> u32
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debug_poll(&mut self) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debugger(&self) -> core::option::Option<Debugger<'_>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn default_locale(&mut self) -> core::option::Option<alloc::string::String>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_host_members(&mut self, impl core::convert::Into<Local<'s, JsObject>>, HostTableFn, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_own_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, PropertyDescriptor<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_property_or_throw(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, PropertyDescriptor<'s>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn delete(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn delete_index(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, bool) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn delete_property_or_throw(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_concat(&mut self, impl core::convert::Into<Local<'s, JsObject>>, Args<'s>, BuiltinId) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_concat_list(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>], BuiltinId) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_concat_one(&mut self, impl core::convert::Into<Local<'s, JsObject>>, Local<'s>, BuiltinId) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_copy(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, u64) -> ep9_value::JsResult<u64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_count(&self, impl core::convert::Into<Local<'s>>) -> u64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_element(&self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_fill(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<u64>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_flat(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u32, BuiltinId) -> ep9_value::JsResult<core::option::Option<(Local<'s, JsArray>, u64)>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_includes(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, u64, u64) -> ep9_value::JsResult<DenseFind>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_index_of(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, u64, u64) -> ep9_value::JsResult<DenseFind>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_items(&self, impl core::convert::Into<Local<'s>>, u64, &mut [Local<'s>]) -> usize
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_last_index_of(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, u64) -> ep9_value::JsResult<DenseFind>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_length(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<u64>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_list(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_pop(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_put_all(&mut self, impl core::convert::Into<Local<'s, JsObject>>, usize, impl core::ops::function::Fn(usize) -> Local<'s>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_read(&self, &mut DenseRead, impl core::convert::Into<Local<'s, JsObject>>, u64) -> core::option::Option<core::option::Option<Local<'s>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_rebuild(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, impl core::iter::traits::double_ended::DoubleEndedIterator<Item = Local<'s>> + core::clone::Clone, (u64, u64), bool) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_replace(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, Rest<'s>) -> ep9_value::JsResult<core::option::Option<u64>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_replace_list(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, &[Local<'s>]) -> ep9_value::JsResult<core::option::Option<u64>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_replace_one(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, core::option::Option<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_replace_run(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, &[Local<'s>], u64) -> core::option::Option<u64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_reverse(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> ep9_value::JsResult<u64>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_reverse_all(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_run(&mut self, Local<'s, JsObject>, u64, u64, BuiltinId) -> core::option::Option<Local<'s, JsArray>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_run_with(&mut self, Local<'s, JsObject>, u64, &[Local<'s>], (u64, u64), bool) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_shift(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<core::option::Option<DenseShift<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_slice(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, BuiltinId) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_slot(&self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> core::option::Option<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn descriptive_string(&mut self, Local<'s, JsSymbol>) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn detach_array_buffer(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn display(&self, impl core::convert::Into<Local<'s>>) -> alloc::string::String
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn drop_global(&mut self, GlobalId) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn drop_stack_frames(&mut self, Local<'s, JsObject>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn drop_weak(&mut self, WeakId) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn each_running_file(&self, impl core::ops::function::FnMut(&str) -> bool)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn end_late_array(&mut self, LateArray<'s>, u64) -> Local<'s, JsArray>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn enqueue_job(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn error_note(&self, Local<'s>) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn evaluate_script(&mut self, &str, &str) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn evaluate_script_in(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &str, &str) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn field(&self, &Fields<'s>, usize) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn field_at(&self, impl core::convert::Into<Local<'s>>, Local<'s, JsKey>, usize) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn field_key(&self, impl core::convert::Into<Local<'s, JsObject>>, usize) -> core::option::Option<Local<'s, JsKey>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn field_of(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsObject>>, usize) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn fields_like(&self, Local<'s>, Local<'s, JsObject>) -> core::option::Option<Fields<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn fill_buffer_bytes<R>(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, impl core::ops::function::FnOnce(&mut [u8]) -> R) -> ep9_value::JsResult<R>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn finalization_registry_register(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn finalization_registry_unregister(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn find_key(&self, impl core::convert::Into<Local<'s>>, u64, Local<'s, JsKey>) -> core::option::Option<core::option::Option<u64>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn first_rejected_reason(&mut self) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn flat_has_unit(&self, impl core::convert::Into<Local<'s, JsString>>, impl core::ops::function::Fn(u16) -> bool) -> core::option::Option<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn flatten(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<Local<'s, FlatStr>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn free_dead_buffers(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn from_property_descriptor(&mut self, core::option::Option<PropertyDescriptor<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn fulfill_promise(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn function_realm_intrinsic(&self, impl core::convert::Into<Local<'s>>, IntrinsicId) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn function_source_text(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsString>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_async_iterator(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<IteratorRecord<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_index(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_iterator(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<IteratorRecord<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_iterator_from_method(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<IteratorRecord<'s>>
@@ -388,12 +441,26 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_value_from_buffer(&mut self, impl core::
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn get_with_receiver(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn global(&self) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn global_binding(&mut self, &str) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn global_value(&self, GlobalId) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_base(&mut self) -> usize
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_block(&mut self) -> *const ()
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_cut(&mut self, u32)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_get(&self, u32) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_push(&mut self, impl core::convert::Into<Local<'s>>) -> core::option::Option<u32>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_set(&mut self, u32, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn handle_top(&mut self) -> u32
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_builtin_adder(&mut self, impl core::convert::Into<Local<'s, JsObject>>, ObjectClass, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_index(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_intrinsic(&self, IntrinsicId) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_no_names(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_own_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_units(&self, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn have_plain_view_members<const N: usize>(&mut self, [Local<'s>; N]) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn heap_bytes(&mut self) -> (usize, usize)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn initial_name(&mut self, impl core::convert::Into<Local<'s, JsFunction>>) -> core::option::Option<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn instance_of(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn integer_prefix(&self, Local<'s, FlatStr>, u32) -> core::option::Option<f64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn intern(&mut self, Local<'s, JsString>) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn intrinsic(&self, IntrinsicId) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_array(&self, impl core::convert::Into<Local<'s>>) -> bool
@@ -408,13 +475,19 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_detached_buffer(&self, impl core::convert
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_error(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_extensible(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_intrinsic(&self, impl core::convert::Into<Local<'s>>, IntrinsicId) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_loosely_equal(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_plain_spreadable(&self, impl core::convert::Into<Local<'s, JsObject>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_promise(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_proxy(&self, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_quiet_array(&self, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_quiet_object(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_same_shared_block(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_shared_array_buffer(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_strictly_equal(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_undetachable(&self, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterates_as_made(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_close<T>(&mut self, &IteratorRecord<'s>, ep9_value::JsResult<T>) -> ep9_value::JsResult<T>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_result_value(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_step_value(&mut self, &mut IteratorRecord<'s>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_add_key(&mut self, &mut JsonObjects<'s>, JsonNode, JsonNode, Local<'s, JsKey>) -> core::option::Option<JsonNode>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_array(&mut self, &mut JsonObjects<'s>, &mut JsonValues<'s>, usize) -> ep9_value::JsResult<Local<'s, JsArray>>
@@ -439,27 +512,42 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_end(&mut self, JsonText) -> ep9_va
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_finish(&mut self, JsonText) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_units(&self, Local<'s, FlatStr>) -> JsStr<'_>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_elements<T>(&mut self, Local<'s, JsObject>, u64, usize, &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, u64, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_elements_with<T>(&mut self, Local<'s, JsObject>, u64, usize, &[u8], &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, u64, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members<T>(&mut self, Local<'s, JsObject>, usize, &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, Local<'s, JsKey>, core::option::Option<&[u8]>, Local<'s>, bool) -> ep9_value::JsResult<bool>) -> ep9_value::JsResult<core::option::Option<bool>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members_with<T>(&mut self, Local<'s, JsObject>, usize, &[u8], &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, Local<'s, JsKey>, core::option::Option<&[u8]>, Local<'s>, bool) -> ep9_value::JsResult<bool>) -> ep9_value::JsResult<core::option::Option<bool>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn kept_prop(&self, Local<'s>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key(&mut self, &str) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key_for(&self, Local<'s, JsSymbol>) -> core::option::Option<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn known_instance(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn late_array(&self, u64) -> LateArray<'s>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_changed(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_epoch(&mut self) -> u64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_offset_ms(&mut self, f64, bool) -> f64
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn make_undetachable(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn math_random(&mut self) -> f64
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn may_have_private(&self, impl core::convert::Into<Local<'s, JsObject>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn memo_get(&self, Local<'s, JsArray>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn memo_put(&mut self, Local<'s, JsArray>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_aggregate_error(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_array(&mut self) -> Local<'s, JsArray>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_array_buffer_with(&mut self, impl core::convert::Into<Local<'s>>, &[u8]) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_array_of_length(&mut self, u32) -> Local<'s, JsArray>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_bound_function(&mut self, impl core::convert::Into<Local<'s, JsFunction>>, impl core::convert::Into<Local<'s>>, Rest<'s>) -> ep9_value::JsResult<Local<'s, JsFunction>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_builtin_closure(&mut self, HostFn, &str, u32, impl core::convert::Into<Local<'s>>) -> Local<'s, JsFunction>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_builtin_constructor(&mut self, HostFn, &str, u32, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsObject>>) -> Local<'s, JsFunction>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_closure_like(&mut self, Local<'s, JsFunction>, Local<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s, JsFunction>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_collection(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_collection_iterator(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, bool, bool) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_data_view(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, u64, core::option::Option<u64>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_error_object(&mut self, impl core::convert::Into<Local<'s, JsObject>>, core::option::Option<Local<'s, JsString>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_finalization_registry(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_global(&mut self, impl core::convert::Into<Local<'s>>) -> GlobalId
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_host_class(&mut self, HostTableFn, impl core::convert::Into<Local<'s>>, core::option::Option<Local<'s, JsFunction>>) -> ep9_value::JsResult<Local<'s, JsFunction>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_host_function(&mut self, HostFn, impl core::convert::Into<Local<'s>>) -> Local<'s, JsFunction>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_instance(&mut self, Local<'s>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object(&mut self) -> Local<'s, JsObject>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_below(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>]) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_from(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>]) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_like(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_with_proto(&mut self, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_with_slots(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize) -> Local<'s, JsObject>
@@ -476,29 +564,44 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_string_latin1(&mut self, &[u8]) -> ep9_v
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_string_utf16(&mut self, &[u16]) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_substrings(&mut self, impl core::convert::Into<Local<'s, JsString>>, &[(u32, u32)]) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_symbol(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsSymbol>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_template(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &[(Local<'s, JsKey>, Local<'s>)]) -> Local<'s, JsObject>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_thrown_error(&mut self, Local<'s, JsObject>, core::option::Option<Local<'s, JsString>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_typed_array(&mut self, impl core::convert::Into<Local<'s>>, u8, impl core::convert::Into<Local<'s>>, u64, core::option::Option<u64>) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_typed_array_of(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, u8, u64) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_weak(&mut self, impl core::convert::Into<Local<'s>>, u64) -> WeakId
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_weak_ref(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_wrapper(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn next_element(&self, impl core::convert::Into<Local<'s, JsObject>>, u32, u32, u32) -> core::option::Option<u32>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn next_method(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn not_implemented(&mut self, &str) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn now_epoch_ns(&mut self) -> i128
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn number_prefix(&self, Local<'s, FlatStr>) -> core::option::Option<f64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn number_to_bigint(&mut self, f64) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn object_class(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<ObjectClass>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn open_join(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn ordinary_create_from_constructor(&mut self, impl core::convert::Into<Local<'s, JsObject>>, IntrinsicId) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_data_fields(&self, impl core::convert::Into<Local<'s, JsObject>>, &mut [(Local<'s, JsKey>, Local<'s>)]) -> core::option::Option<usize>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_enumerable(&mut self, impl core::convert::Into<Local<'s, JsObject>>, OwnKind) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_enumerable_fields(&self, impl core::convert::Into<Local<'s, JsObject>>, &mut [(Local<'s, JsKey>, Local<'s>)]) -> core::option::Option<usize>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_is(&self, impl core::convert::Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_is_as(&self, impl core::convert::Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>, bool) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_names(&mut self, impl core::convert::Into<Local<'s, JsObject>>, bool) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_prop(&self, Local<'s>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_property_keys(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_microtask_checkpoint(&mut self) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_promise_then(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, core::option::Option<PromiseCapability<'s>>) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_promise_then_derived(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn plan_puts(&mut self, Local<'s>, Local<'s, JsObject>, usize) -> core::option::Option<Puts<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupt(&mut self) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupt_now(&mut self) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupts(&mut self, u32) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prevent_extensions(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn previous_element(&self, impl core::convert::Into<Local<'s, JsObject>>, u32, u32) -> core::option::Option<u32>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn primitive_data(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn private_define(&mut self, impl core::convert::Into<Local<'s>>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn private_get(&self, impl core::convert::Into<Local<'s>>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn private_name(&self, impl core::convert::Into<Local<'s, JsObject>>) -> core::option::Option<Local<'s, JsKey>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn private_set(&mut self, impl core::convert::Into<Local<'s>>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_combinator(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, PromiseCombinator) -> ep9_value::JsResult<PromiseCombination<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_finally_fast(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_get_resolve(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
@@ -514,6 +617,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_state(&mut self, impl core::convert:
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_then_element(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, i32, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_then_steps(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_with_resolvers(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_changes(&self) -> core::option::Option<u32>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_of_new(&mut self, Local<'s, JsObject>, IntrinsicId, IntrinsicId) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_walk_step(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &mut u32) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_create(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
@@ -521,10 +625,18 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_parts(&self, impl core::convert::Into<
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_revoke(&mut self, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn push_code_units(&self, Local<'s, FlatStr>, usize, usize, &mut alloc::vec::Vec<u16>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn push_substrings(&mut self, Local<'s, JsArray>, impl core::convert::Into<Local<'s, JsString>>, &[(u32, u32)]) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put(&mut self, impl core::convert::Into<Local<'s>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_element(&mut self, impl core::convert::Into<Local<'s, JsArray>>, u64, Local<'s>, u64) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_late(&mut self, &mut LateArray<'s>, u64, Local<'s>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_own(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, Local<'s>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_slot(&mut self, &SlotsOf<'s>, usize, impl core::convert::Into<Local<'s>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn quiet_element(&self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn read_buffer_bytes(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, &mut alloc::vec::Vec<u8>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn read_prop(&mut self, Local<'s>, Local<'s, JsKey>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn read_prop_here(&mut self, Local<'s>, Local<'s, JsKey>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn read_site(&mut self, &'static ReadSite, Local<'s>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn reads_undefined(&self, impl core::convert::Into<Local<'s, JsObject>>, Local<'s, JsKey>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn record_item(&self, Local<'s, JsArray>, usize) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_create(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_disable_legacy_features(&mut self, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<MatchRecord>>
@@ -533,6 +645,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_direct(&mut self, impl core::con
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_is_builtin(&mut self, impl core::convert::Into<Local<'s>>, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_last(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<LastMatch>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_fast(&mut self, impl core::convert::Into<Local<'s>>, &RegExpIds, RegExpUse) -> core::option::Option<RegExpFast>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_has_checked_flags(&self, impl core::convert::Into<Local<'s>>, &[BuiltinId; 9]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_has_initial_flags(&mut self, impl core::convert::Into<Local<'s>>, &[BuiltinId; 9]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_initialize(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_keep_matches(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &MatchBatch) -> core::option::Option<Local<'s, JsArray>>
@@ -544,7 +657,9 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_last_span(&self, usize) -> core::opti
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_legacy_features(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_legacy_static(&mut self, u32) -> ep9_value::JsResult<core::option::Option<Local<'s, JsString>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_made_before(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_match_all_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_match_array(&mut self, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord, core::option::Option<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_next_direct(&mut self, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_made(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, Local<'s, JsObject>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_match(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_spliced(&mut self, &mut JsonText, impl core::convert::Into<Local<'s, JsString>>, usize, &[(u32, u32)], &[Local<'s, JsString>]) -> ep9_value::JsResult<()>
@@ -552,28 +667,45 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_units(&mut self, impl core::conv
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_replace_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_last_index(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_legacy_input(&mut self, impl core::convert::Into<Local<'s, JsString>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_source_text(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, u32, &'static RegExpIds) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_keep(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s>>, bool)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_kept(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_symbol_method(&self, impl core::convert::Into<Local<'s>>, WellKnownSymbol) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_test_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn reject_promise(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn remove_external_bytes(&mut self, usize)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn require_module(&mut self, &str, &mut dyn core::ops::function::FnMut(&str) -> bool) -> ep9_value::JsResult<RequiredModule<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn resolve_pending(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module_with_text(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_puts(&mut self, &Puts<'s>, &[Local<'s>]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script(&mut self, ep9_bytecode::unit::VerifiedUnit, &str) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script_from_code_units(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &[u16]) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script_in_wrapper(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, u32) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script_with_unit_code(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &[u8], u64, &[(u32, [u8; 16], &[(u8, u8, u32, u32, u64, &[u32])])]) -> (alloc::vec::Vec<(&'static str, u32)>, ep9_value::JsResult<Local<'s>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn runs_host(&self, impl core::convert::Into<Local<'s>>, HostFn) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn same_value(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn scratch_list(&self) -> ScratchList<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>, bool) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_dense_item(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_elements_integrity(&mut self, impl core::convert::Into<Local<'s, JsObject>>, bool) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_error_note(&mut self, Local<'s, JsObject>, Local<'s>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_field(&mut self, &Fields<'s>, usize, Local<'s>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_field_of(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsObject>>, usize, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_function_length(&mut self, impl core::convert::Into<Local<'s, JsObject>>, f64) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_function_name(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, core::option::Option<&str>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_global_value(&mut self, GlobalId, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_index(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, impl core::convert::Into<Local<'s>>, bool) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_index_numbers(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, &[f64]) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_module_export(&mut self, &str, &str, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_op(&mut self, SetOp, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &SetIds) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_own_integrity(&mut self, impl core::convert::Into<Local<'s, JsObject>>, bool) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_prototype_of(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_result_length(&mut self, impl core::convert::Into<Local<'s, JsArray>>, u64)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_slot(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_stack_accessor(&mut self, Local<'s, JsFunction>, Local<'s, JsFunction>, StackHooks)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_stack_value(&mut self, Local<'s, JsObject>, Local<'s>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_value_in_buffer(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, bool) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_with_receiver(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn settled_result(&mut self, bool, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
@@ -582,21 +714,39 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shared_array_buffer_grow(&mut self, impl cor
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shown(&mut self, impl core::convert::Into<Local<'s>>) -> alloc::string::String
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn single_units(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn slot(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn slots(&self, impl core::convert::Into<Local<'s>>, ObjectClass) -> core::option::Option<SlotsOf<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn split_keep(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn split_kept(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsArray>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn stack_frame(&self, Local<'s, JsObject>, u32) -> core::option::Option<StackFrame<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn stack_frames(&mut self, Local<'s, JsObject>) -> (Local<'s, JsObject>, u32)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn stack_holder(&self, Local<'s>) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn stack_lines(&self, Local<'s, JsObject>) -> alloc::string::String
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn stack_text(&mut self, Local<'s, JsObject>) -> core::option::Option<alloc::string::String>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn stack_value(&self, Local<'s, JsObject>) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn step_only(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn step_value(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn stored_prop(&self, Local<'s>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_ascii_case(&mut self, impl core::convert::Into<Local<'s, JsString>>, bool) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_concat(&mut self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_has_at(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize, impl core::convert::Into<Local<'s, JsString>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_index_of(&mut self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<usize>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_is_well_formed(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_last_index_of(&mut self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<usize>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_len(&self, impl core::convert::Into<Local<'s, JsString>>) -> usize
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_of_unit(&mut self, u16) -> Local<'s, JsString>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_order(&self, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> core::cmp::Ordering
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_order_key(&self, impl core::convert::Into<Local<'s, FlatStr>>) -> u128
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_pad(&mut self, impl core::convert::Into<Local<'s, JsString>>, u64, core::option::Option<Local<'s, JsString>>, bool) -> ep9_value::JsResult<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_repeat(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_splice(&mut self, impl core::convert::Into<Local<'s, JsString>>, &[(u32, u32)], &[Local<'s, JsString>]) -> ep9_value::JsResult<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_trim(&mut self, impl core::convert::Into<Local<'s, JsString>>, bool, bool) -> Local<'s, JsString>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn string_units(&self, Local<'s, FlatStr>) -> JsStr<'_>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn substring(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize, usize) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn symbol_description(&self, Local<'s, JsSymbol>) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn symbol_for(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<Local<'s, JsSymbol>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn system_time_zone_id(&mut self) -> core::option::Option<alloc::string::String>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn tail_call_args(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, Rest<'s>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn take_dead_weaks(&mut self, &mut alloc::vec::Vec<u64>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn take_rejected_promises(&mut self) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn this_bigint_value(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn this_primitive_value(&mut self, impl core::convert::Into<Local<'s>>, PrimitiveType) -> ep9_value::JsResult<Local<'s>>
@@ -628,23 +778,57 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_array_byte_offset(&mut self, impl core
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_array_element(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<u8>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_array_fixed_length(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_array_length(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_atomic(&self, Local<'s>, Local<'s>, u8, Local<'s>, Local<'s>) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_copy(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> u64
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_element(&self, impl core::convert::Into<Local<'s>>, u64) -> Local<'s>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_fill(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, impl core::convert::Into<Local<'s>>) -> u64
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_find(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, u64, u64, bool, bool) -> TypedFind
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_join(&mut self, impl core::convert::Into<Local<'s>>, u64, &[u16]) -> core::option::Option<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_move(&self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_move_short(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_numbers(&self, impl core::convert::Into<Local<'s>>, u64, &mut [f64]) -> usize
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_part(&mut self, impl core::convert::Into<Local<'s>>, u64, u64) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_poll(&mut self, u64) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_put(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_reverse(&mut self, impl core::convert::Into<Local<'s>>, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_slice_plain(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, IntrinsicId, IntrinsicId, BuiltinId) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_sort(&mut self, impl core::convert::Into<Local<'s>>, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_species_is_intrinsic(&self, impl core::convert::Into<Local<'s>>, IntrinsicId, IntrinsicId, BuiltinId) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_store(&mut self, impl core::convert::Into<Local<'s>>, u64, &[f64]) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_store_numbers(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> u64
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_to_array(&mut self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsArray>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_view_in_place(&mut self, impl core::convert::Into<Local<'s>>, u8, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_with_plain(&mut self, impl core::convert::Into<Local<'s>>, i32, Local<'s>, IntrinsicId, u64) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn unit_function_digest(&self, &ep9_bytecode::unit::VerifiedUnit, u32) -> core::option::Option<[u8; 16]>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk(&self, impl core::convert::Into<Local<'s>>, &WalkIds) -> core::option::Option<Walk<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_close<T>(&mut self, Walk<'s>, ep9_value::Throw) -> ep9_value::JsResult<T>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_count(&self, &Walk<'s>) -> u64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_fit(&mut self, impl core::convert::Into<Local<'s, JsObject>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_guess(&self, &Walk<'s>) -> u64
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_into_set(&mut self, &mut Walk<'s>, impl core::convert::Into<Local<'s, JsObject>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_is_map(&self, &Walk<'s>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_next(&mut self, &mut Walk<'s>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_next_entry(&mut self, &mut Walk<'s>) -> ep9_value::JsResult<core::option::Option<(Local<'s>, Local<'s>)>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_reserve(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &Walk<'s>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_to_array(&mut self, Walk<'s>) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn weak_ref_deref(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn weak_value(&self, WeakId) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn with_module_text_host<R>(&mut self, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, impl core::ops::function::FnOnce(&mut Self) -> R) -> R
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn with_realm<R>(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnOnce(&mut Self) -> ep9_value::JsResult<R>) -> ep9_value::JsResult<R>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn write_buffer_bytes(&mut self, impl core::convert::Into<Local<'s>>, u64, &[u8]) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn write_prop(&mut self, Local<'s>, Local<'s, JsKey>, Local<'s>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_cut_at(&mut self, *const (), u32)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_get_at(&self, *const (), usize) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_push_at(&mut self, *const (), impl core::convert::Into<Local<'s>>) -> core::option::Option<usize>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_push_call(&mut self, *const (), Local<'s>, Args<'s>, core::option::Option<Local<'s>>) -> core::option::Option<u32>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_set_at(&mut self, *const (), u32, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn handle_top_at(&self, *const ()) -> u32
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn new_array_buffer_on(&mut self, impl core::convert::Into<Local<'s>>, *mut u8, usize) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn new_shared_array_buffer_on(&mut self, impl core::convert::Into<Local<'s>>, *mut u8, usize, alloc::boxed::Box<dyn core::ops::function::FnOnce() + core::marker::Send>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn run_script_installing_unit_code(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &[u8], &[u8], &[u8], u8, u64, &[(u32, [u8; 16], &[(u8, u8, u32, u32, u64, &[u32])])]) -> (alloc::vec::Vec<(&'static str, u32)>, ep9_value::JsResult<Local<'s>>)
 ep9_vm::Cx :: struct Cx<'s> { .. }
+ep9_vm::DATE_IDS :: const DATE_IDS: [BuiltinId; 2]
 ep9_vm::DenseFind :: enum DenseFind
 ep9_vm::DenseFind :: impl core::clone::Clone for DenseFind
 ep9_vm::DenseFind :: impl core::clone::TrivialClone for DenseFind
@@ -658,6 +842,14 @@ ep9_vm::DenseFind :: impl core::marker::Sync for DenseFind (auto)
 ep9_vm::DenseFind :: variant Absent
 ep9_vm::DenseFind :: variant Found(u64)
 ep9_vm::DenseFind :: variant Stop(u64)
+ep9_vm::DenseRead :: impl core::clone::Clone for DenseRead
+ep9_vm::DenseRead :: impl core::clone::TrivialClone for DenseRead
+ep9_vm::DenseRead :: impl core::default::Default for DenseRead
+ep9_vm::DenseRead :: impl core::fmt::Debug for DenseRead
+ep9_vm::DenseRead :: impl core::marker::Copy for DenseRead
+ep9_vm::DenseRead :: impl core::marker::Send for DenseRead (auto)
+ep9_vm::DenseRead :: impl core::marker::Sync for DenseRead (auto)
+ep9_vm::DenseRead :: struct DenseRead { .. }
 ep9_vm::DenseShift :: enum DenseShift<'s>
 ep9_vm::DenseShift :: impl<'s> !core::marker::Send for DenseShift<'s> (auto)
 ep9_vm::DenseShift :: impl<'s> !core::marker::Sync for DenseShift<'s> (auto)
@@ -757,6 +949,7 @@ ep9_vm::Exception :: impl core::marker::Sync for Exception (auto)
 ep9_vm::Exception :: struct Exception {}
 ep9_vm::ExecOptions :: impl ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn build_default() -> ExecOptions
+ep9_vm::ExecOptions :: impl ExecOptions :: const fn far_jumps(self, core::option::Option<&'static FarJumps>) -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn feedback(self, Feedback) -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn feedback_mode(&self) -> Feedback
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn jit() -> ExecOptions
@@ -777,6 +970,7 @@ ep9_vm::ExecOptions :: struct ExecOptions { .. }
 ep9_vm::Feedback :: impl Feedback
 ep9_vm::Feedback :: impl Feedback :: const FULL: Feedback
 ep9_vm::Feedback :: impl Feedback :: const ICS_ONLY: Feedback
+ep9_vm::Feedback :: impl Feedback :: const WINDOW: Feedback
 ep9_vm::Feedback :: impl Feedback :: const fn name(self) -> &'static str
 ep9_vm::Feedback :: impl Feedback :: fn from_name(&str) -> core::option::Option<Feedback>
 ep9_vm::Feedback :: impl core::clone::Clone for Feedback
@@ -790,12 +984,81 @@ ep9_vm::Feedback :: impl core::marker::Send for Feedback (auto)
 ep9_vm::Feedback :: impl core::marker::StructuralPartialEq for Feedback
 ep9_vm::Feedback :: impl core::marker::Sync for Feedback (auto)
 ep9_vm::Feedback :: struct Feedback(_)
+ep9_vm::Fields :: impl<'s> !core::marker::Send for Fields<'s> (auto)
+ep9_vm::Fields :: impl<'s> !core::marker::Sync for Fields<'s> (auto)
+ep9_vm::Fields :: impl<'s> core::clone::Clone for Fields<'s>
+ep9_vm::Fields :: impl<'s> core::clone::TrivialClone for Fields<'s>
+ep9_vm::Fields :: impl<'s> core::fmt::Debug for Fields<'s>
+ep9_vm::Fields :: impl<'s> core::marker::Copy for Fields<'s>
+ep9_vm::Fields :: struct Fields<'s> { .. }
 ep9_vm::FlatStr :: enum FlatStr
 ep9_vm::FlatStr :: impl Downcast for FlatStr
 ep9_vm::FlatStr :: impl core::marker::Send for FlatStr (auto)
 ep9_vm::FlatStr :: impl core::marker::Sync for FlatStr (auto)
+ep9_vm::GlobalId :: impl core::clone::Clone for GlobalId
+ep9_vm::GlobalId :: impl core::clone::TrivialClone for GlobalId
+ep9_vm::GlobalId :: impl core::cmp::Eq for GlobalId
+ep9_vm::GlobalId :: impl core::cmp::PartialEq for GlobalId
+ep9_vm::GlobalId :: impl core::fmt::Debug for GlobalId
+ep9_vm::GlobalId :: impl core::hash::Hash for GlobalId
+ep9_vm::GlobalId :: impl core::marker::Copy for GlobalId
+ep9_vm::GlobalId :: impl core::marker::Send for GlobalId (auto)
+ep9_vm::GlobalId :: impl core::marker::StructuralPartialEq for GlobalId
+ep9_vm::GlobalId :: impl core::marker::Sync for GlobalId (auto)
+ep9_vm::GlobalId :: struct GlobalId(_)
+ep9_vm::HANDLE_STACK_SLOTS :: const HANDLE_STACK_SLOTS: u32
 ep9_vm::HostCx :: type HostCx<'s> = Cx<'s>
+ep9_vm::HostDataForm :: fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s>>
+ep9_vm::HostDataForm :: trait HostDataForm
 ep9_vm::HostFn :: type HostFn = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::HostForm :: fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s>>
+ep9_vm::HostForm :: trait HostForm
+ep9_vm::HostKey :: enum HostKey
+ep9_vm::HostKey :: impl core::clone::Clone for HostKey
+ep9_vm::HostKey :: impl core::clone::TrivialClone for HostKey
+ep9_vm::HostKey :: impl core::convert::From<&'static str> for HostKey
+ep9_vm::HostKey :: impl core::convert::From<WellKnownSymbol> for HostKey
+ep9_vm::HostKey :: impl core::fmt::Debug for HostKey
+ep9_vm::HostKey :: impl core::marker::Copy for HostKey
+ep9_vm::HostKey :: impl core::marker::Send for HostKey (auto)
+ep9_vm::HostKey :: impl core::marker::Sync for HostKey (auto)
+ep9_vm::HostKey :: variant For(&'static str)
+ep9_vm::HostKey :: variant Item(u32)
+ep9_vm::HostKey :: variant Symbol(WellKnownSymbol)
+ep9_vm::HostKey :: variant Text(&'static str)
+ep9_vm::HostMember :: impl HostMember
+ep9_vm::HostMember :: impl HostMember :: fn attrs(&mut self, PropAttrs) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn constructs(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn enumerable(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn named(&mut self, &'static str) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn short<F: HostForm>(&mut self, u32) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn short_getter<F: HostForm>(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn short_getter_gc<F: HostForm>(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn short_with_data<F: HostDataForm>(&mut self, u32) -> &mut HostMember
+ep9_vm::HostMember :: impl core::marker::Send for HostMember (auto)
+ep9_vm::HostMember :: impl core::marker::Sync for HostMember (auto)
+ep9_vm::HostMember :: struct HostMember { .. }
+ep9_vm::HostStep :: type HostStep = for<'s> fn(&mut Cx<'s>, Local<'s, JsArray>, Local<'s>, bool) -> ep9_value::JsResult<()>
+ep9_vm::HostTable :: impl HostTable
+ep9_vm::HostTable :: impl HostTable :: fn accessor(&mut self, impl core::convert::Into<HostKey>, HostFn, HostFn) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn boolean(&mut self, impl core::convert::Into<HostKey>, bool) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn class(&mut self, &'static str, u32, HostFn)
+ep9_vm::HostTable :: impl HostTable :: fn constructor(&mut self) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn file(&mut self, &'static str)
+ep9_vm::HostTable :: impl HostTable :: fn function_class(&mut self, &'static str, u32, HostFn)
+ep9_vm::HostTable :: impl HostTable :: fn getter(&mut self, impl core::convert::Into<HostKey>, HostFn) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn item(&mut self, impl core::convert::Into<HostKey>, u32) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn method(&mut self, impl core::convert::Into<HostKey>, u32, HostFn) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn number(&mut self, impl core::convert::Into<HostKey>, f64) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn on_class(&mut self)
+ep9_vm::HostTable :: impl HostTable :: fn on_prototype(&mut self)
+ep9_vm::HostTable :: impl HostTable :: fn same(&mut self, impl core::convert::Into<HostKey>, &'static str) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn text(&mut self, impl core::convert::Into<HostKey>, &'static str) -> &mut HostMember
+ep9_vm::HostTable :: impl core::default::Default for HostTable
+ep9_vm::HostTable :: impl core::marker::Send for HostTable (auto)
+ep9_vm::HostTable :: impl core::marker::Sync for HostTable (auto)
+ep9_vm::HostTable :: struct HostTable { .. }
+ep9_vm::HostTableFn :: type HostTableFn = fn(&mut HostTable)
 ep9_vm::InterruptHandle :: impl InterruptHandle
 ep9_vm::InterruptHandle :: impl InterruptHandle :: fn request(&self, alloc::boxed::Box<dyn core::ops::function::FnOnce() + core::marker::Send>)
 ep9_vm::InterruptHandle :: impl core::clone::Clone for InterruptHandle
@@ -1011,28 +1274,40 @@ ep9_vm::IntrinsicValue :: variant Object { proto: core::option::Option<Intrinsic
 ep9_vm::Isolate :: impl !core::marker::Send for Isolate (auto)
 ep9_vm::Isolate :: impl !core::marker::Sync for Isolate (auto)
 ep9_vm::Isolate :: impl Isolate
+ep9_vm::Isolate :: impl Isolate :: #[doc(hidden)] fn debug_stress(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn async_waiter_count(&self) -> usize
+ep9_vm::Isolate :: impl Isolate :: fn attach_debugger(&mut self, alloc::rcs::rc::Rc<dyn DebugHost>) -> DebugHandle
 ep9_vm::Isolate :: impl Isolate :: fn block_for_async_waiters(&self, core::time::Duration) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn builtin_table(&self) -> core::option::Option<&'static BuiltinTable>
 ep9_vm::Isolate :: impl Isolate :: fn collect_garbage(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn compiler(&self) -> core::option::Option<&'static CompilerHooks>
 ep9_vm::Isolate :: impl Isolate :: fn create_realm<R>(&mut self, impl for<'s> core::ops::function::FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> ep9_value::JsResult<R>) -> core::result::Result<R, Exception>
 ep9_vm::Isolate :: impl Isolate :: fn dispatch(&self) -> Dispatch
+ep9_vm::Isolate :: impl Isolate :: fn end_turn(&mut self)
+ep9_vm::Isolate :: impl Isolate :: fn from_snapshot(IsolateConfig, ExecOptions, core::option::Option<Snapshot>) -> core::result::Result<Isolate, IsolateError>
 ep9_vm::Isolate :: impl Isolate :: fn gc_stats(&self) -> ep9_heap::heap::GcStats
 ep9_vm::Isolate :: impl Isolate :: fn has_unhandled_rejections(&self) -> bool
+ep9_vm::Isolate :: impl Isolate :: fn idle_trim_due(&self) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn interrupt_handle(&self) -> InterruptHandle
 ep9_vm::Isolate :: impl Isolate :: fn new(IsolateConfig) -> core::result::Result<Isolate, IsolateError>
 ep9_vm::Isolate :: impl Isolate :: fn new_with(IsolateConfig, ExecOptions) -> core::result::Result<Isolate, IsolateError>
+ep9_vm::Isolate :: impl Isolate :: fn off_heap_bytes(&self) -> usize
 ep9_vm::Isolate :: impl Isolate :: fn perform_microtask_checkpoint(&mut self) -> core::result::Result<(), Exception>
 ep9_vm::Isolate :: impl Isolate :: fn register_host_function(&mut self, &str, u32, HostFn)
+ep9_vm::Isolate :: impl Isolate :: fn request_ended(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn set_can_block(&mut self, bool)
 ep9_vm::Isolate :: impl Isolate :: fn set_compile_strings_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &[alloc::string::String], &str, bool) -> ep9_value::JsResult<()>>)
+ep9_vm::Isolate :: impl Isolate :: fn set_import_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &str, &str, &mut alloc::vec::Vec<(alloc::string::String, alloc::string::String)>) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_import_meta_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_lazy_eval_hooks(&mut self, core::option::Option<&'static LazyEvalHooks>)
+ep9_vm::Isolate :: impl Isolate :: fn set_module_error_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> ep9_value::JsResult<()>>)
+ep9_vm::Isolate :: impl Isolate :: fn set_module_load_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &str) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_site_text_hook(&mut self, core::option::Option<ep9_bytecode::site_text::SiteTextHook>)
+ep9_vm::Isolate :: impl Isolate :: fn started_from_snapshot(&self) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn string_view(&mut self, ep9_value::value::Value) -> core::option::Option<JsStr<'_>>
 ep9_vm::Isolate :: impl Isolate :: fn take_unhandled_rejections(&mut self) -> alloc::vec::Vec<Exception>
 ep9_vm::Isolate :: impl Isolate :: fn terminate_handle(&self) -> TerminateHandle
+ep9_vm::Isolate :: impl Isolate :: fn trim_idle(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn verify_heap(&self) -> core::result::Result<ep9_heap::verify::VerifyReport, ep9_heap::verify::VerifyError>
 ep9_vm::Isolate :: impl Isolate :: fn with_cx<R>(&mut self, impl for<'s> core::ops::function::FnOnce(&mut Cx<'s>) -> ep9_value::JsResult<R>) -> core::result::Result<R, Exception>
 ep9_vm::Isolate :: impl Isolate :: fn with_cx_checkpoint<R>(&mut self, impl for<'s> core::ops::function::FnOnce(&mut Cx<'s>) -> ep9_value::JsResult<R>) -> core::result::Result<R, Exception>
@@ -1069,6 +1344,7 @@ ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s>
 ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s> :: fn is_done(&self) -> bool
 ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s> :: fn iterator(&self) -> Local<'s, JsObject>
 ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s> :: fn next_method(&self) -> Local<'s>
+ep9_vm::IteratorRecord :: impl<'s> IteratorRecord<'s> :: fn of(Local<'s, JsObject>, impl core::convert::Into<Local<'s>>) -> IteratorRecord<'s>
 ep9_vm::IteratorRecord :: impl<'s> core::fmt::Debug for IteratorRecord<'s>
 ep9_vm::IteratorRecord :: struct IteratorRecord<'s> { .. }
 ep9_vm::JsArray :: enum JsArray
@@ -1155,9 +1431,9 @@ ep9_vm::JsonScan :: fn stop16<U: JsonUnit>(&[U; 16]) -> core::option::Option<usi
 ep9_vm::JsonScan :: fn word8<U: JsonUnit>(&[U; 8]) -> u64
 ep9_vm::JsonScan :: trait JsonScan: core::marker::Copy + 'static
 ep9_vm::JsonText :: impl JsonText
-ep9_vm::JsonText :: impl JsonText :: const fn new() -> JsonText
 ep9_vm::JsonText :: impl JsonText :: fn is_empty(&self) -> bool
 ep9_vm::JsonText :: impl JsonText :: fn len(&self) -> usize
+ep9_vm::JsonText :: impl JsonText :: fn new() -> JsonText
 ep9_vm::JsonText :: impl JsonText :: fn push_ascii(&mut self, &[u8])
 ep9_vm::JsonText :: impl JsonText :: fn push_units(&mut self, &[u16])
 ep9_vm::JsonText :: impl core::default::Default for JsonText
@@ -1312,6 +1588,21 @@ ep9_vm::MatchRecord :: impl core::default::Default for MatchRecord
 ep9_vm::MatchRecord :: impl core::fmt::Debug for MatchRecord
 ep9_vm::MatchRecord :: impl core::marker::StructuralPartialEq for MatchRecord
 ep9_vm::MatchRecord :: struct MatchRecord { .. }
+ep9_vm::ModuleFailure :: #[non_exhaustive] enum ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::clone::Clone for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::clone::TrivialClone for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::cmp::Eq for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::cmp::PartialEq for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::fmt::Debug for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::marker::Copy for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::marker::Send for ModuleFailure<'a> (auto)
+ep9_vm::ModuleFailure :: impl<'a> core::marker::StructuralPartialEq for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::marker::Sync for ModuleFailure<'a> (auto)
+ep9_vm::ModuleFailure :: variant Ambiguous { importer: &'a str, specifier: &'a str, name: &'a str }
+ep9_vm::ModuleFailure :: variant Attribute { key: &'a str, value: &'a str, referrer: &'a str, specifier: &'a str }
+ep9_vm::ModuleFailure :: variant Export { module: &'a str, importer: &'a str, specifier: &'a str, name: &'a str }
+ep9_vm::ModuleFailure :: variant Host
+ep9_vm::ModuleFailure :: variant Json { module: &'a str, message: &'a str }
 ep9_vm::NO_CODE :: const NO_CODE: u8
 ep9_vm::NO_SPAN :: const NO_SPAN: u32
 ep9_vm::ObjectClass :: #[repr(u16)] #[non_exhaustive] enum ObjectClass
@@ -1336,6 +1627,7 @@ ep9_vm::ObjectClass :: variant AsyncDisposableStack
 ep9_vm::ObjectClass :: variant DataView
 ep9_vm::ObjectClass :: variant Date
 ep9_vm::ObjectClass :: variant DisposableStack
+ep9_vm::ObjectClass :: variant External
 ep9_vm::ObjectClass :: variant FinalizationRegistry
 ep9_vm::ObjectClass :: variant IntlCollator
 ep9_vm::ObjectClass :: variant IntlDateTimeFormat
@@ -1577,6 +1869,15 @@ ep9_vm::PropertyDescriptor :: impl<'s> core::default::Default for PropertyDescri
 ep9_vm::PropertyDescriptor :: impl<'s> core::fmt::Debug for PropertyDescriptor<'s>
 ep9_vm::PropertyDescriptor :: impl<'s> core::marker::Copy for PropertyDescriptor<'s>
 ep9_vm::PropertyDescriptor :: struct PropertyDescriptor<'s> {}
+ep9_vm::Puts :: impl<'s> !core::marker::Send for Puts<'s> (auto)
+ep9_vm::Puts :: impl<'s> !core::marker::Sync for Puts<'s> (auto)
+ep9_vm::Puts :: impl<'s> Puts<'s>
+ep9_vm::Puts :: impl<'s> Puts<'s> :: fn holder(&self) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Puts :: impl<'s> core::clone::Clone for Puts<'s>
+ep9_vm::Puts :: impl<'s> core::clone::TrivialClone for Puts<'s>
+ep9_vm::Puts :: impl<'s> core::fmt::Debug for Puts<'s>
+ep9_vm::Puts :: impl<'s> core::marker::Copy for Puts<'s>
+ep9_vm::Puts :: struct Puts<'s> { .. }
 ep9_vm::RangeRegistry :: impl !core::marker::Sync for RangeRegistry (auto)
 ep9_vm::RangeRegistry :: impl CodeRegistry for RangeRegistry
 ep9_vm::RangeRegistry :: impl RangeRegistry
@@ -1585,6 +1886,12 @@ ep9_vm::RangeRegistry :: impl core::default::Default for RangeRegistry
 ep9_vm::RangeRegistry :: impl core::fmt::Debug for RangeRegistry
 ep9_vm::RangeRegistry :: impl core::marker::Send for RangeRegistry (auto)
 ep9_vm::RangeRegistry :: struct RangeRegistry { .. }
+ep9_vm::ReadSite :: impl ReadSite
+ep9_vm::ReadSite :: impl ReadSite :: const fn new(u8, &'static str) -> ReadSite
+ep9_vm::ReadSite :: impl core::fmt::Debug for ReadSite
+ep9_vm::ReadSite :: impl core::marker::Send for ReadSite (auto)
+ep9_vm::ReadSite :: impl core::marker::Sync for ReadSite (auto)
+ep9_vm::ReadSite :: struct ReadSite { .. }
 ep9_vm::RegExpFast :: impl RegExpFast
 ep9_vm::RegExpFast :: impl RegExpFast :: fn flags(self) -> u8
 ep9_vm::RegExpFast :: impl RegExpFast :: fn last_index(self) -> usize
@@ -1639,6 +1946,13 @@ ep9_vm::RegistryError :: impl core::marker::StructuralPartialEq for RegistryErro
 ep9_vm::RegistryError :: impl core::marker::Sync for RegistryError (auto)
 ep9_vm::RegistryError :: variant Empty
 ep9_vm::RegistryError :: variant Overlap(usize)
+ep9_vm::RequiredModule :: enum RequiredModule<'s>
+ep9_vm::RequiredModule :: impl<'s> !core::marker::Send for RequiredModule<'s> (auto)
+ep9_vm::RequiredModule :: impl<'s> !core::marker::Sync for RequiredModule<'s> (auto)
+ep9_vm::RequiredModule :: impl<'s> core::fmt::Debug for RequiredModule<'s>
+ep9_vm::RequiredModule :: variant Async
+ep9_vm::RequiredModule :: variant Done(Local<'s, JsObject>)
+ep9_vm::RequiredModule :: variant Running { module: alloc::string::String, importer: core::option::Option<(alloc::string::String, alloc::string::String)> }
 ep9_vm::Rest :: impl<'s> !core::marker::Send for Rest<'s> (auto)
 ep9_vm::Rest :: impl<'s> !core::marker::Sync for Rest<'s> (auto)
 ep9_vm::Rest :: impl<'s> Rest<'s>
@@ -1650,6 +1964,7 @@ ep9_vm::Rest :: impl<'s> core::clone::Clone for Rest<'s>
 ep9_vm::Rest :: impl<'s> core::clone::TrivialClone for Rest<'s>
 ep9_vm::Rest :: impl<'s> core::marker::Copy for Rest<'s>
 ep9_vm::Rest :: struct Rest<'s> { .. }
+ep9_vm::SNAPSHOT_SECTIONS :: const SECTIONS: usize
 ep9_vm::ScratchList :: impl<'s> !core::marker::Send for ScratchList<'s> (auto)
 ep9_vm::ScratchList :: impl<'s> !core::marker::Sync for ScratchList<'s> (auto)
 ep9_vm::ScratchList :: impl<'s> ScratchList<'s>
@@ -1659,11 +1974,57 @@ ep9_vm::ScratchList :: impl<'s> ScratchList<'s> :: fn len(&self) -> usize
 ep9_vm::ScratchList :: impl<'s> ScratchList<'s> :: fn push(&self, impl core::convert::Into<Local<'s>>) -> usize
 ep9_vm::ScratchList :: impl<'s> ScratchList<'s> :: fn set(&self, usize, impl core::convert::Into<Local<'s>>)
 ep9_vm::ScratchList :: struct ScratchList<'s> { .. }
+ep9_vm::SetIds :: field has: BuiltinId
+ep9_vm::SetIds :: field keys: BuiltinId
+ep9_vm::SetIds :: field next: BuiltinId
+ep9_vm::SetIds :: field size: BuiltinId
+ep9_vm::SetIds :: impl core::clone::Clone for SetIds
+ep9_vm::SetIds :: impl core::clone::TrivialClone for SetIds
+ep9_vm::SetIds :: impl core::fmt::Debug for SetIds
+ep9_vm::SetIds :: impl core::marker::Copy for SetIds
+ep9_vm::SetIds :: impl core::marker::Send for SetIds (auto)
+ep9_vm::SetIds :: impl core::marker::Sync for SetIds (auto)
+ep9_vm::SetIds :: struct SetIds {}
+ep9_vm::SetOp :: enum SetOp
+ep9_vm::SetOp :: impl core::clone::Clone for SetOp
+ep9_vm::SetOp :: impl core::clone::TrivialClone for SetOp
+ep9_vm::SetOp :: impl core::cmp::Eq for SetOp
+ep9_vm::SetOp :: impl core::cmp::PartialEq for SetOp
+ep9_vm::SetOp :: impl core::fmt::Debug for SetOp
+ep9_vm::SetOp :: impl core::marker::Copy for SetOp
+ep9_vm::SetOp :: impl core::marker::Send for SetOp (auto)
+ep9_vm::SetOp :: impl core::marker::StructuralPartialEq for SetOp
+ep9_vm::SetOp :: impl core::marker::Sync for SetOp (auto)
+ep9_vm::SetOp :: variant Difference
+ep9_vm::SetOp :: variant Intersection
+ep9_vm::SetOp :: variant IsDisjointFrom
+ep9_vm::SetOp :: variant IsSubsetOf
+ep9_vm::SetOp :: variant IsSupersetOf
+ep9_vm::SetOp :: variant SymmetricDifference
+ep9_vm::SetOp :: variant Union
 ep9_vm::SharedBlockRef :: impl core::clone::Clone for SharedBlockRef
 ep9_vm::SharedBlockRef :: impl core::fmt::Debug for SharedBlockRef
 ep9_vm::SharedBlockRef :: impl core::marker::Send for SharedBlockRef (auto)
 ep9_vm::SharedBlockRef :: impl core::marker::Sync for SharedBlockRef (auto)
 ep9_vm::SharedBlockRef :: struct SharedBlockRef(_)
+ep9_vm::SlotsOf :: impl<'s> !core::marker::Send for SlotsOf<'s> (auto)
+ep9_vm::SlotsOf :: impl<'s> !core::marker::Sync for SlotsOf<'s> (auto)
+ep9_vm::SlotsOf :: impl<'s> SlotsOf<'s>
+ep9_vm::SlotsOf :: impl<'s> SlotsOf<'s> :: fn get(&self, usize) -> Local<'s>
+ep9_vm::SlotsOf :: impl<'s> core::clone::Clone for SlotsOf<'s>
+ep9_vm::SlotsOf :: impl<'s> core::clone::TrivialClone for SlotsOf<'s>
+ep9_vm::SlotsOf :: impl<'s> core::fmt::Debug for SlotsOf<'s>
+ep9_vm::SlotsOf :: impl<'s> core::marker::Copy for SlotsOf<'s>
+ep9_vm::SlotsOf :: struct SlotsOf<'s> { .. }
+ep9_vm::Snapshot :: impl Snapshot
+ep9_vm::Snapshot :: impl Snapshot :: const unsafe fn new([&'static [u8]; 6], core::option::Option<&'static BuiltinTable>) -> Snapshot
+ep9_vm::Snapshot :: impl core::clone::Clone for Snapshot
+ep9_vm::Snapshot :: impl core::clone::TrivialClone for Snapshot
+ep9_vm::Snapshot :: impl core::fmt::Debug for Snapshot
+ep9_vm::Snapshot :: impl core::marker::Copy for Snapshot
+ep9_vm::Snapshot :: impl core::marker::Send for Snapshot (auto)
+ep9_vm::Snapshot :: impl core::marker::Sync for Snapshot (auto)
+ep9_vm::Snapshot :: struct Snapshot { .. }
 ep9_vm::SourceLocation :: field column: u32
 ep9_vm::SourceLocation :: field file: alloc::string::String
 ep9_vm::SourceLocation :: field line: u32
@@ -1676,8 +2037,45 @@ ep9_vm::SourceLocation :: impl core::marker::Send for SourceLocation (auto)
 ep9_vm::SourceLocation :: impl core::marker::StructuralPartialEq for SourceLocation
 ep9_vm::SourceLocation :: impl core::marker::Sync for SourceLocation (auto)
 ep9_vm::SourceLocation :: struct SourceLocation {}
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn eval_origin(&self, &Cx<'s>) -> core::option::Option<alloc::string::String>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn file_name(&self, &Cx<'s>) -> core::option::Option<alloc::string::String>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn function_and_this(&self) -> core::option::Option<(Local<'s>, Local<'s>)>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn function_name(&self) -> core::option::Option<alloc::string::String>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn is_async(&self) -> bool
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn is_constructor(&self) -> bool
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn is_eval(&self) -> bool
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn is_promise_all(&self) -> bool
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn is_toplevel(&self) -> bool
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn line_column(&self, &Cx<'s>) -> core::option::Option<(u32, u32)>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn method_name(&self, &Cx<'s>) -> core::option::Option<alloc::string::String>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn position(&self, &Cx<'s>) -> core::option::Option<u32>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn promise_index(&self) -> core::option::Option<u32>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn script_name_or_url(&self, &Cx<'s>) -> core::option::Option<alloc::string::String>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn source(&self, &Cx<'s>) -> core::option::Option<alloc::string::String>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn start_line_column(&self, &Cx<'s>) -> core::option::Option<(u32, u32)>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn text(&self, &Cx<'s>) -> alloc::string::String
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn type_name(&self) -> core::option::Option<alloc::string::String>
+ep9_vm::StackFrame :: impl<'s> StackFrame<'s> :: fn unit_index(&self, &Cx<'s>) -> core::option::Option<u32>
+ep9_vm::StackFrame :: impl<'s> core::clone::Clone for StackFrame<'s>
+ep9_vm::StackFrame :: impl<'s> core::clone::TrivialClone for StackFrame<'s>
+ep9_vm::StackFrame :: impl<'s> core::marker::Copy for StackFrame<'s>
+ep9_vm::StackFrame :: impl<'s> core::marker::Send for StackFrame<'s> (auto)
+ep9_vm::StackFrame :: impl<'s> core::marker::Sync for StackFrame<'s> (auto)
+ep9_vm::StackFrame :: struct StackFrame<'s> { .. }
+ep9_vm::StackHooks :: field file: fn(&str, bool) -> core::option::Option<alloc::string::String>
+ep9_vm::StackHooks :: field is_hidden: fn(&str, &str) -> bool
+ep9_vm::StackHooks :: field place: fn(&ep9_bytecode::unit::CompiledUnit, ep9_bytecode::operand::FunctionId, u32, bool) -> core::option::Option<core::option::Option<u32>>
+ep9_vm::StackHooks :: field prepare: HostFn
+ep9_vm::StackHooks :: impl core::clone::Clone for StackHooks
+ep9_vm::StackHooks :: impl core::clone::TrivialClone for StackHooks
+ep9_vm::StackHooks :: impl core::marker::Copy for StackHooks
+ep9_vm::StackHooks :: impl core::marker::Send for StackHooks (auto)
+ep9_vm::StackHooks :: impl core::marker::Sync for StackHooks (auto)
+ep9_vm::StackHooks :: struct StackHooks {}
 ep9_vm::TerminateHandle :: impl TerminateHandle
 ep9_vm::TerminateHandle :: impl TerminateHandle :: fn terminate(&self)
+ep9_vm::TerminateHandle :: impl TerminateHandle :: fn terminate_promptly(&self)
 ep9_vm::TerminateHandle :: impl core::clone::Clone for TerminateHandle
 ep9_vm::TerminateHandle :: impl core::fmt::Debug for TerminateHandle
 ep9_vm::TerminateHandle :: impl core::marker::Send for TerminateHandle (auto)
@@ -1697,6 +2095,19 @@ ep9_vm::ToPrimitiveHint :: impl core::marker::Sync for ToPrimitiveHint (auto)
 ep9_vm::ToPrimitiveHint :: variant Default
 ep9_vm::ToPrimitiveHint :: variant Number
 ep9_vm::ToPrimitiveHint :: variant String
+ep9_vm::TypedFind :: enum TypedFind
+ep9_vm::TypedFind :: impl core::clone::Clone for TypedFind
+ep9_vm::TypedFind :: impl core::clone::TrivialClone for TypedFind
+ep9_vm::TypedFind :: impl core::cmp::Eq for TypedFind
+ep9_vm::TypedFind :: impl core::cmp::PartialEq for TypedFind
+ep9_vm::TypedFind :: impl core::fmt::Debug for TypedFind
+ep9_vm::TypedFind :: impl core::marker::Copy for TypedFind
+ep9_vm::TypedFind :: impl core::marker::Send for TypedFind (auto)
+ep9_vm::TypedFind :: impl core::marker::StructuralPartialEq for TypedFind
+ep9_vm::TypedFind :: impl core::marker::Sync for TypedFind (auto)
+ep9_vm::TypedFind :: variant Absent
+ep9_vm::TypedFind :: variant Found(u64)
+ep9_vm::TypedFind :: variant Steps
 ep9_vm::Value :: pub use ep9_value::value::Value
 ep9_vm::Walk :: impl<'s> !core::marker::Send for Walk<'s> (auto)
 ep9_vm::Walk :: impl<'s> !core::marker::Sync for Walk<'s> (auto)
@@ -1713,6 +2124,17 @@ ep9_vm::WalkIds :: impl core::marker::Copy for WalkIds
 ep9_vm::WalkIds :: impl core::marker::Send for WalkIds (auto)
 ep9_vm::WalkIds :: impl core::marker::Sync for WalkIds (auto)
 ep9_vm::WalkIds :: struct WalkIds {}
+ep9_vm::WeakId :: impl core::clone::Clone for WeakId
+ep9_vm::WeakId :: impl core::clone::TrivialClone for WeakId
+ep9_vm::WeakId :: impl core::cmp::Eq for WeakId
+ep9_vm::WeakId :: impl core::cmp::PartialEq for WeakId
+ep9_vm::WeakId :: impl core::fmt::Debug for WeakId
+ep9_vm::WeakId :: impl core::hash::Hash for WeakId
+ep9_vm::WeakId :: impl core::marker::Copy for WeakId
+ep9_vm::WeakId :: impl core::marker::Send for WeakId (auto)
+ep9_vm::WeakId :: impl core::marker::StructuralPartialEq for WeakId
+ep9_vm::WeakId :: impl core::marker::Sync for WeakId (auto)
+ep9_vm::WeakId :: struct WeakId(_)
 ep9_vm::WellKnownSymbol :: impl WellKnownSymbol
 ep9_vm::WellKnownSymbol :: impl WellKnownSymbol :: const ASYNC_DISPOSE: Self
 ep9_vm::WellKnownSymbol :: impl WellKnownSymbol :: const ASYNC_ITERATOR: Self
@@ -1750,11 +2172,23 @@ ep9_vm::abi::COLLECTION_IDS :: const COLLECTION_IDS: WalkIds
 ep9_vm::abi::Callback :: struct Callback<'s> { .. }
 ep9_vm::abi::CollectionCursor :: struct CollectionCursor<'s> { .. }
 ep9_vm::abi::Cx :: struct Cx<'s> { .. }
+ep9_vm::abi::DATE_IDS :: const DATE_IDS: [BuiltinId; 2]
 ep9_vm::abi::DenseFind :: enum DenseFind
+ep9_vm::abi::DenseRead :: struct DenseRead { .. }
 ep9_vm::abi::DenseShift :: enum DenseShift<'s>
 ep9_vm::abi::Downcast :: trait Downcast: Sealed
+ep9_vm::abi::Fields :: struct Fields<'s> { .. }
 ep9_vm::abi::FlatStr :: enum FlatStr
+ep9_vm::abi::GlobalId :: struct GlobalId(_)
+ep9_vm::abi::HANDLE_STACK_SLOTS :: const HANDLE_STACK_SLOTS: u32
+ep9_vm::abi::HostDataForm :: trait HostDataForm
 ep9_vm::abi::HostFn :: type HostFn = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::abi::HostForm :: trait HostForm
+ep9_vm::abi::HostKey :: enum HostKey
+ep9_vm::abi::HostMember :: struct HostMember { .. }
+ep9_vm::abi::HostStep :: type HostStep = for<'s> fn(&mut Cx<'s>, Local<'s, JsArray>, Local<'s>, bool) -> ep9_value::JsResult<()>
+ep9_vm::abi::HostTable :: struct HostTable { .. }
+ep9_vm::abi::HostTableFn :: type HostTableFn = fn(&mut HostTable)
 ep9_vm::abi::IntoKey :: trait IntoKey<'s>
 ep9_vm::abi::IteratorRecord :: struct IteratorRecord<'s> { .. }
 ep9_vm::abi::JsArray :: enum JsArray
@@ -1784,20 +2218,283 @@ ep9_vm::abi::PromiseRejectionOperation :: enum PromiseRejectionOperation
 ep9_vm::abi::PromiseRejectionTracker :: type PromiseRejectionTracker = for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, PromiseRejectionOperation)
 ep9_vm::abi::PromiseState :: enum PromiseState
 ep9_vm::abi::PropertyDescriptor :: struct PropertyDescriptor<'s> {}
+ep9_vm::abi::Puts :: struct Puts<'s> { .. }
+ep9_vm::abi::ReadSite :: struct ReadSite { .. }
 ep9_vm::abi::RegExpFast :: struct RegExpFast { .. }
 ep9_vm::abi::RegExpIds :: struct RegExpIds {}
 ep9_vm::abi::RegExpUse :: enum RegExpUse
 ep9_vm::abi::Rest :: struct Rest<'s> { .. }
 ep9_vm::abi::ScratchList :: struct ScratchList<'s> { .. }
+ep9_vm::abi::SetIds :: struct SetIds {}
+ep9_vm::abi::SetOp :: enum SetOp
 ep9_vm::abi::SharedBlockRef :: struct SharedBlockRef(_)
+ep9_vm::abi::SlotsOf :: struct SlotsOf<'s> { .. }
+ep9_vm::abi::StackFrame :: struct StackFrame<'s> { .. }
+ep9_vm::abi::StackHooks :: struct StackHooks {}
 ep9_vm::abi::ToPrimitiveHint :: enum ToPrimitiveHint
+ep9_vm::abi::TypedFind :: enum TypedFind
 ep9_vm::abi::Walk :: struct Walk<'s>(_)
 ep9_vm::abi::WalkIds :: struct WalkIds {}
+ep9_vm::abi::WeakId :: struct WeakId(_)
 ep9_vm::abi::export_facts :: fn export_facts(&Isolate, &ep9_facts::facts::UnitHash) -> core::result::Result<ep9_facts::snapshot::FactSnapshot, &'static str>
 ep9_vm::build_info :: fn build_info() -> BuildInfo
+ep9_vm::build_snapshot :: fn build_snapshot(core::option::Option<&'static BuiltinTable>) -> core::result::Result<[alloc::vec::Vec<u8>; 6], alloc::string::String>
+ep9_vm::check_snapshot :: fn check_snapshot(Snapshot) -> core::result::Result<(), alloc::string::String>
 ep9_vm::check_tables :: fn check_tables(&[&BuiltinTable]) -> core::result::Result<(), alloc::string::String>
+ep9_vm::debug :: mod debug
+ep9_vm::debug::BindingHome :: enum BindingHome
+ep9_vm::debug::BindingHome :: impl core::clone::Clone for BindingHome
+ep9_vm::debug::BindingHome :: impl core::clone::TrivialClone for BindingHome
+ep9_vm::debug::BindingHome :: impl core::cmp::Eq for BindingHome
+ep9_vm::debug::BindingHome :: impl core::cmp::PartialEq for BindingHome
+ep9_vm::debug::BindingHome :: impl core::fmt::Debug for BindingHome
+ep9_vm::debug::BindingHome :: impl core::hash::Hash for BindingHome
+ep9_vm::debug::BindingHome :: impl core::marker::Copy for BindingHome
+ep9_vm::debug::BindingHome :: impl core::marker::Send for BindingHome (auto)
+ep9_vm::debug::BindingHome :: impl core::marker::StructuralPartialEq for BindingHome
+ep9_vm::debug::BindingHome :: impl core::marker::Sync for BindingHome (auto)
+ep9_vm::debug::BindingHome :: variant Context
+ep9_vm::debug::BindingHome :: variant Frame
+ep9_vm::debug::BindingHome :: variant Module
+ep9_vm::debug::BindingHome :: variant Script
+ep9_vm::debug::DebugCx :: impl<'c, 's> !core::marker::Send for DebugCx<'c, 's> (auto)
+ep9_vm::debug::DebugCx :: impl<'c, 's> !core::marker::Sync for DebugCx<'c, 's> (auto)
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn cx(&mut self) -> &mut Cx<'s>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn debugger(&self) -> Debugger<'_>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn evaluate(&mut self, &str) -> core::result::Result<Local<'s>, Local<'s>>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn evaluate_in_frame(&mut self, usize, &str) -> core::result::Result<Local<'s>, Local<'s>>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn exception(&self) -> core::option::Option<Local<'s>>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn for_each_binding(&mut self, usize, usize, impl core::ops::function::FnMut(&mut Cx<'s>, &str, core::option::Option<Local<'s>>))
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn frames(&self) -> alloc::vec::Vec<Frame>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn is_terminating(&self) -> bool
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn scope_object(&self, usize, usize) -> core::option::Option<Local<'s>>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn scopes(&self, usize) -> alloc::vec::Vec<Scope>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn this(&self, usize) -> Local<'s>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn write(&mut self, usize, usize, &str, impl core::convert::Into<Local<'s>>) -> core::result::Result<(), WriteError>
+ep9_vm::debug::DebugCx :: struct DebugCx<'c, 's> { .. }
+ep9_vm::debug::DebugHandle :: impl DebugHandle
+ep9_vm::debug::DebugHandle :: impl DebugHandle :: fn request(&self)
+ep9_vm::debug::DebugHandle :: impl core::clone::Clone for DebugHandle
+ep9_vm::debug::DebugHandle :: impl core::fmt::Debug for DebugHandle
+ep9_vm::debug::DebugHandle :: impl core::marker::Send for DebugHandle (auto)
+ep9_vm::debug::DebugHandle :: impl core::marker::Sync for DebugHandle (auto)
+ep9_vm::debug::DebugHandle :: struct DebugHandle(_)
+ep9_vm::debug::DebugHost :: fn debug_info(&self, &UnitNote<'_>) -> core::option::Option<ep9_bytecode::debug_info::DebugInfo>
+ep9_vm::debug::DebugHost :: fn paused(&self, &mut DebugCx<'_, '_>, &Why) -> Go
+ep9_vm::debug::DebugHost :: fn poll(&self, &mut DebugCx<'_, '_>)
+ep9_vm::debug::DebugHost :: fn script(&self, &UnitNote<'_>) -> core::option::Option<ScriptNote>
+ep9_vm::debug::DebugHost :: fn script_loaded(&self, &Debugger<'_>, u32)
+ep9_vm::debug::DebugHost :: trait DebugHost
+ep9_vm::debug::Debugger :: impl Debugger<'_>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: #[doc(hidden)] fn copies_on_stack(&self) -> usize
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn break_on_start(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn connect(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn disconnect(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn forget_ended(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn is_connected(&self) -> bool
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn pause_on_throw(&self, PauseOnThrow)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn places(&self, u32, (u32, u32), core::option::Option<(u32, u32)>) -> alloc::vec::Vec<(Place, PlaceKind)>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn release(&self, u32)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn release_all(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn remove_breakpoint(&self, u32) -> bool
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn request_pause(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn script(&self, u32) -> core::option::Option<ScriptInfo>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn script_count(&self) -> u32
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn set_breakpoint(&self, u32, u32, u32, core::option::Option<&str>) -> core::option::Option<(u32, Place)>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn set_breakpoints_active(&self, bool)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn source(&self, u32) -> core::option::Option<&str>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn stack(&self) -> alloc::vec::Vec<Frame>
+ep9_vm::debug::Debugger :: impl<'r> !core::marker::Send for Debugger<'r> (auto)
+ep9_vm::debug::Debugger :: impl<'r> !core::marker::Sync for Debugger<'r> (auto)
+ep9_vm::debug::Debugger :: struct Debugger<'r> { .. }
+ep9_vm::debug::EvalNote :: field context: core::option::Option<&'a ep9_bytecode::eval_context::EvalContext>
+ep9_vm::debug::EvalNote :: field script: core::option::Option<u32>
+ep9_vm::debug::EvalNote :: impl<'a> core::clone::Clone for EvalNote<'a>
+ep9_vm::debug::EvalNote :: impl<'a> core::clone::TrivialClone for EvalNote<'a>
+ep9_vm::debug::EvalNote :: impl<'a> core::fmt::Debug for EvalNote<'a>
+ep9_vm::debug::EvalNote :: impl<'a> core::marker::Copy for EvalNote<'a>
+ep9_vm::debug::EvalNote :: impl<'a> core::marker::Send for EvalNote<'a> (auto)
+ep9_vm::debug::EvalNote :: impl<'a> core::marker::Sync for EvalNote<'a> (auto)
+ep9_vm::debug::EvalNote :: struct EvalNote<'a> {}
+ep9_vm::debug::Frame :: field function: alloc::string::String
+ep9_vm::debug::Frame :: field place: Place
+ep9_vm::debug::Frame :: field start: Place
+ep9_vm::debug::Frame :: field writable: bool
+ep9_vm::debug::Frame :: impl core::clone::Clone for Frame
+ep9_vm::debug::Frame :: impl core::cmp::Eq for Frame
+ep9_vm::debug::Frame :: impl core::cmp::PartialEq for Frame
+ep9_vm::debug::Frame :: impl core::fmt::Debug for Frame
+ep9_vm::debug::Frame :: impl core::marker::Send for Frame (auto)
+ep9_vm::debug::Frame :: impl core::marker::StructuralPartialEq for Frame
+ep9_vm::debug::Frame :: impl core::marker::Sync for Frame (auto)
+ep9_vm::debug::Frame :: struct Frame {}
+ep9_vm::debug::Go :: enum Go
+ep9_vm::debug::Go :: impl core::clone::Clone for Go
+ep9_vm::debug::Go :: impl core::clone::TrivialClone for Go
+ep9_vm::debug::Go :: impl core::cmp::Eq for Go
+ep9_vm::debug::Go :: impl core::cmp::PartialEq for Go
+ep9_vm::debug::Go :: impl core::default::Default for Go
+ep9_vm::debug::Go :: impl core::fmt::Debug for Go
+ep9_vm::debug::Go :: impl core::marker::Copy for Go
+ep9_vm::debug::Go :: impl core::marker::Send for Go (auto)
+ep9_vm::debug::Go :: impl core::marker::StructuralPartialEq for Go
+ep9_vm::debug::Go :: impl core::marker::Sync for Go (auto)
+ep9_vm::debug::Go :: variant Into
+ep9_vm::debug::Go :: variant Out
+ep9_vm::debug::Go :: variant Over
+ep9_vm::debug::Go :: variant Resume
+ep9_vm::debug::PauseOnThrow :: enum PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::clone::Clone for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::clone::TrivialClone for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::cmp::Eq for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::cmp::PartialEq for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::default::Default for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::fmt::Debug for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::marker::Copy for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::marker::Send for PauseOnThrow (auto)
+ep9_vm::debug::PauseOnThrow :: impl core::marker::StructuralPartialEq for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::marker::Sync for PauseOnThrow (auto)
+ep9_vm::debug::PauseOnThrow :: variant All
+ep9_vm::debug::PauseOnThrow :: variant None
+ep9_vm::debug::PauseOnThrow :: variant Uncaught
+ep9_vm::debug::Place :: field column: u32
+ep9_vm::debug::Place :: field line: u32
+ep9_vm::debug::Place :: field script: u32
+ep9_vm::debug::Place :: impl core::clone::Clone for Place
+ep9_vm::debug::Place :: impl core::clone::TrivialClone for Place
+ep9_vm::debug::Place :: impl core::cmp::Eq for Place
+ep9_vm::debug::Place :: impl core::cmp::Ord for Place
+ep9_vm::debug::Place :: impl core::cmp::PartialEq for Place
+ep9_vm::debug::Place :: impl core::cmp::PartialOrd for Place
+ep9_vm::debug::Place :: impl core::fmt::Debug for Place
+ep9_vm::debug::Place :: impl core::hash::Hash for Place
+ep9_vm::debug::Place :: impl core::marker::Copy for Place
+ep9_vm::debug::Place :: impl core::marker::Send for Place (auto)
+ep9_vm::debug::Place :: impl core::marker::StructuralPartialEq for Place
+ep9_vm::debug::Place :: impl core::marker::Sync for Place (auto)
+ep9_vm::debug::Place :: struct Place {}
+ep9_vm::debug::PlaceKind :: enum PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::clone::Clone for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::clone::TrivialClone for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::cmp::Eq for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::cmp::PartialEq for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::fmt::Debug for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::hash::Hash for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::marker::Copy for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::marker::Send for PlaceKind (auto)
+ep9_vm::debug::PlaceKind :: impl core::marker::StructuralPartialEq for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::marker::Sync for PlaceKind (auto)
+ep9_vm::debug::PlaceKind :: variant Call
+ep9_vm::debug::PlaceKind :: variant Debugger
+ep9_vm::debug::PlaceKind :: variant Return
+ep9_vm::debug::PlaceKind :: variant Statement
+ep9_vm::debug::Scope :: field bindings: alloc::vec::Vec<(alloc::string::String, BindingHome)>
+ep9_vm::debug::Scope :: field is_object: bool
+ep9_vm::debug::Scope :: field kind: ScopeKind
+ep9_vm::debug::Scope :: field name: alloc::string::String
+ep9_vm::debug::Scope :: field range: core::option::Option<(Place, Place)>
+ep9_vm::debug::Scope :: impl core::clone::Clone for Scope
+ep9_vm::debug::Scope :: impl core::cmp::Eq for Scope
+ep9_vm::debug::Scope :: impl core::cmp::PartialEq for Scope
+ep9_vm::debug::Scope :: impl core::fmt::Debug for Scope
+ep9_vm::debug::Scope :: impl core::marker::Send for Scope (auto)
+ep9_vm::debug::Scope :: impl core::marker::StructuralPartialEq for Scope
+ep9_vm::debug::Scope :: impl core::marker::Sync for Scope (auto)
+ep9_vm::debug::Scope :: struct Scope {}
+ep9_vm::debug::ScopeKind :: enum ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::clone::Clone for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::clone::TrivialClone for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::cmp::Eq for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::cmp::PartialEq for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::fmt::Debug for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::hash::Hash for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::marker::Copy for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::marker::Send for ScopeKind (auto)
+ep9_vm::debug::ScopeKind :: impl core::marker::StructuralPartialEq for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::marker::Sync for ScopeKind (auto)
+ep9_vm::debug::ScopeKind :: variant Block
+ep9_vm::debug::ScopeKind :: variant Catch
+ep9_vm::debug::ScopeKind :: variant Closure
+ep9_vm::debug::ScopeKind :: variant Global
+ep9_vm::debug::ScopeKind :: variant Local
+ep9_vm::debug::ScopeKind :: variant Module
+ep9_vm::debug::ScopeKind :: variant Script
+ep9_vm::debug::ScopeKind :: variant With
+ep9_vm::debug::ScriptInfo :: field end: Place
+ep9_vm::debug::ScriptInfo :: field id: u32
+ep9_vm::debug::ScriptInfo :: field length: u32
+ep9_vm::debug::ScriptInfo :: field module: bool
+ep9_vm::debug::ScriptInfo :: field url: alloc::string::String
+ep9_vm::debug::ScriptInfo :: impl core::clone::Clone for ScriptInfo
+ep9_vm::debug::ScriptInfo :: impl core::fmt::Debug for ScriptInfo
+ep9_vm::debug::ScriptInfo :: impl core::marker::Send for ScriptInfo (auto)
+ep9_vm::debug::ScriptInfo :: impl core::marker::Sync for ScriptInfo (auto)
+ep9_vm::debug::ScriptInfo :: struct ScriptInfo {}
+ep9_vm::debug::ScriptNote :: field head: u32
+ep9_vm::debug::ScriptNote :: field tail: u32
+ep9_vm::debug::ScriptNote :: field url: alloc::string::String
+ep9_vm::debug::ScriptNote :: impl core::clone::Clone for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::cmp::Eq for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::cmp::PartialEq for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::default::Default for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::fmt::Debug for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::marker::Send for ScriptNote (auto)
+ep9_vm::debug::ScriptNote :: impl core::marker::StructuralPartialEq for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::marker::Sync for ScriptNote (auto)
+ep9_vm::debug::ScriptNote :: struct ScriptNote {}
+ep9_vm::debug::UnitNote :: field eval: core::option::Option<EvalNote<'a>>
+ep9_vm::debug::UnitNote :: field file: &'a str
+ep9_vm::debug::UnitNote :: field module: bool
+ep9_vm::debug::UnitNote :: field source: &'a str
+ep9_vm::debug::UnitNote :: field strict: bool
+ep9_vm::debug::UnitNote :: field unit: u32
+ep9_vm::debug::UnitNote :: impl<'a> core::clone::Clone for UnitNote<'a>
+ep9_vm::debug::UnitNote :: impl<'a> core::clone::TrivialClone for UnitNote<'a>
+ep9_vm::debug::UnitNote :: impl<'a> core::fmt::Debug for UnitNote<'a>
+ep9_vm::debug::UnitNote :: impl<'a> core::marker::Copy for UnitNote<'a>
+ep9_vm::debug::UnitNote :: impl<'a> core::marker::Send for UnitNote<'a> (auto)
+ep9_vm::debug::UnitNote :: impl<'a> core::marker::Sync for UnitNote<'a> (auto)
+ep9_vm::debug::UnitNote :: struct UnitNote<'a> {}
+ep9_vm::debug::Why :: enum Why
+ep9_vm::debug::Why :: impl core::clone::Clone for Why
+ep9_vm::debug::Why :: impl core::cmp::Eq for Why
+ep9_vm::debug::Why :: impl core::cmp::PartialEq for Why
+ep9_vm::debug::Why :: impl core::fmt::Debug for Why
+ep9_vm::debug::Why :: impl core::marker::Send for Why (auto)
+ep9_vm::debug::Why :: impl core::marker::StructuralPartialEq for Why
+ep9_vm::debug::Why :: impl core::marker::Sync for Why (auto)
+ep9_vm::debug::Why :: variant Breakpoints(alloc::vec::Vec<u32>)
+ep9_vm::debug::Why :: variant DebuggerStatement
+ep9_vm::debug::Why :: variant Exception { uncaught: bool, rejects: bool }
+ep9_vm::debug::Why :: variant Request
+ep9_vm::debug::Why :: variant Start
+ep9_vm::debug::Why :: variant Step
+ep9_vm::debug::WriteError :: enum WriteError
+ep9_vm::debug::WriteError :: impl core::clone::Clone for WriteError
+ep9_vm::debug::WriteError :: impl core::clone::TrivialClone for WriteError
+ep9_vm::debug::WriteError :: impl core::cmp::Eq for WriteError
+ep9_vm::debug::WriteError :: impl core::cmp::PartialEq for WriteError
+ep9_vm::debug::WriteError :: impl core::fmt::Debug for WriteError
+ep9_vm::debug::WriteError :: impl core::hash::Hash for WriteError
+ep9_vm::debug::WriteError :: impl core::marker::Copy for WriteError
+ep9_vm::debug::WriteError :: impl core::marker::Send for WriteError (auto)
+ep9_vm::debug::WriteError :: impl core::marker::StructuralPartialEq for WriteError
+ep9_vm::debug::WriteError :: impl core::marker::Sync for WriteError (auto)
+ep9_vm::debug::WriteError :: variant FrameNotInterpreted
+ep9_vm::debug::WriteError :: variant NoBinding
+ep9_vm::debug::WriteError :: variant NotWritable
 ep9_vm::internals :: #[doc(hidden)] mod internals
 ep9_vm::internals::COLD_OPCODES :: const COLD_OPCODES: usize
+ep9_vm::internals::DateField :: const LOCAL: bool
+ep9_vm::internals::DateField :: fn of(f64) -> f64
+ep9_vm::internals::DateField :: trait DateField
+ep9_vm::internals::Leaf :: impl Leaf
+ep9_vm::internals::Leaf :: impl Leaf :: const fn date<F: DateField>(core::marker::PhantomData<F>) -> Leaf
+ep9_vm::internals::Leaf :: impl Leaf :: const fn short<F: Short>(u32, core::marker::PhantomData<F>) -> Leaf
+ep9_vm::internals::Leaf :: impl Leaf :: const fn short_any<F: Short>(core::marker::PhantomData<F>) -> Leaf
+ep9_vm::internals::Leaf :: impl Leaf :: const fn short_getter<F: Short>(core::marker::PhantomData<F>) -> Leaf
+ep9_vm::internals::Leaf :: impl Leaf :: const fn short_list<F: ShortList>(core::marker::PhantomData<F>) -> Leaf
 ep9_vm::internals::Leaf :: impl core::clone::Clone for Leaf
 ep9_vm::internals::Leaf :: impl core::clone::TrivialClone for Leaf
 ep9_vm::internals::Leaf :: impl core::marker::Copy for Leaf
@@ -1805,13 +2502,32 @@ ep9_vm::internals::Leaf :: impl core::marker::Send for Leaf (auto)
 ep9_vm::internals::Leaf :: impl core::marker::Sync for Leaf (auto)
 ep9_vm::internals::Leaf :: struct Leaf { .. }
 ep9_vm::internals::STRING_CHAR_CODE_AT :: #[doc(hidden)] const STRING_CHAR_CODE_AT: HostFn
+ep9_vm::internals::Short :: fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s>>
+ep9_vm::internals::Short :: trait Short
+ep9_vm::internals::ShortList :: fn answer<'s>(&mut Cx<'s>, Local<'s>, &[Local<'s>]) -> core::option::Option<Local<'s>>
+ep9_vm::internals::ShortList :: trait ShortList
 ep9_vm::internals::THREADED_HANDLERS :: const THREADED_HANDLERS: usize
 ep9_vm::internals::VM_BUILTINS :: static VM_BUILTINS: &BuiltinTable
 ep9_vm::internals::count_regexp_hit :: fn count_regexp_hit(bool)
 ep9_vm::internals::leaf :: mod forms
+ep9_vm::internals::leaf::ARRAY_AT :: const ARRAY_AT: Leaf
+ep9_vm::internals::leaf::ARRAY_INCLUDES :: const ARRAY_INCLUDES: Leaf
+ep9_vm::internals::leaf::ARRAY_INDEX_OF :: const ARRAY_INDEX_OF: Leaf
 ep9_vm::internals::leaf::ARRAY_IS_ARRAY :: const ARRAY_IS_ARRAY: Leaf
 ep9_vm::internals::leaf::ARRAY_POP :: const ARRAY_POP: Leaf
+ep9_vm::internals::leaf::BIGINT_AS_INT_N :: const BIGINT_AS_INT_N: Leaf
+ep9_vm::internals::leaf::BIGINT_AS_UINT_N :: const BIGINT_AS_UINT_N: Leaf
+ep9_vm::internals::leaf::BOOLEAN_TO_STRING :: const BOOLEAN_TO_STRING: Leaf
+ep9_vm::internals::leaf::BOOLEAN_VALUE :: const BOOLEAN_VALUE: Leaf
+ep9_vm::internals::leaf::BUFFER_BYTE_LENGTH :: const BUFFER_BYTE_LENGTH: Leaf
+ep9_vm::internals::leaf::BUFFER_DETACHED :: const BUFFER_DETACHED: Leaf
+ep9_vm::internals::leaf::DATE_SET_TIME :: const DATE_SET_TIME: Leaf
+ep9_vm::internals::leaf::DATE_TO_PRIMITIVE :: const DATE_TO_PRIMITIVE: Leaf
+ep9_vm::internals::leaf::DATE_VALUE :: const DATE_VALUE: Leaf
+ep9_vm::internals::leaf::ERROR_IS_ERROR :: const ERROR_IS_ERROR: Leaf
 ep9_vm::internals::leaf::FUNCTION_FORWARD :: const FUNCTION_FORWARD: Leaf
+ep9_vm::internals::leaf::IS_FINITE :: const IS_FINITE: Leaf
+ep9_vm::internals::leaf::IS_NAN :: const IS_NAN: Leaf
 ep9_vm::internals::leaf::MAP_CLEAR :: const MAP_CLEAR: Leaf
 ep9_vm::internals::leaf::MAP_DELETE :: const MAP_DELETE: Leaf
 ep9_vm::internals::leaf::MAP_ENTRIES :: const MAP_ENTRIES: Leaf
@@ -1823,26 +2539,78 @@ ep9_vm::internals::leaf::MAP_SET :: const MAP_SET: Leaf
 ep9_vm::internals::leaf::MAP_SIZE :: const MAP_SIZE: Leaf
 ep9_vm::internals::leaf::MAP_VALUES :: const MAP_VALUES: Leaf
 ep9_vm::internals::leaf::MATH_ABS :: const MATH_ABS: Leaf
+ep9_vm::internals::leaf::MATH_ACOS :: const MATH_ACOS: Leaf
+ep9_vm::internals::leaf::MATH_ACOSH :: const MATH_ACOSH: Leaf
+ep9_vm::internals::leaf::MATH_ASIN :: const MATH_ASIN: Leaf
+ep9_vm::internals::leaf::MATH_ASINH :: const MATH_ASINH: Leaf
+ep9_vm::internals::leaf::MATH_ATAN :: const MATH_ATAN: Leaf
+ep9_vm::internals::leaf::MATH_ATAN2 :: const MATH_ATAN2: Leaf
+ep9_vm::internals::leaf::MATH_ATANH :: const MATH_ATANH: Leaf
+ep9_vm::internals::leaf::MATH_CBRT :: const MATH_CBRT: Leaf
 ep9_vm::internals::leaf::MATH_CEIL :: const MATH_CEIL: Leaf
+ep9_vm::internals::leaf::MATH_CLZ32 :: const MATH_CLZ32: Leaf
+ep9_vm::internals::leaf::MATH_COS :: const MATH_COS: Leaf
+ep9_vm::internals::leaf::MATH_COSH :: const MATH_COSH: Leaf
+ep9_vm::internals::leaf::MATH_EXP :: const MATH_EXP: Leaf
+ep9_vm::internals::leaf::MATH_EXPM1 :: const MATH_EXPM1: Leaf
 ep9_vm::internals::leaf::MATH_FLOOR :: const MATH_FLOOR: Leaf
+ep9_vm::internals::leaf::MATH_FROUND :: const MATH_FROUND: Leaf
+ep9_vm::internals::leaf::MATH_HYPOT :: const MATH_HYPOT: Leaf
 ep9_vm::internals::leaf::MATH_IMUL :: const MATH_IMUL: Leaf
+ep9_vm::internals::leaf::MATH_LOG :: const MATH_LOG: Leaf
+ep9_vm::internals::leaf::MATH_LOG10 :: const MATH_LOG10: Leaf
+ep9_vm::internals::leaf::MATH_LOG1P :: const MATH_LOG1P: Leaf
+ep9_vm::internals::leaf::MATH_LOG2 :: const MATH_LOG2: Leaf
 ep9_vm::internals::leaf::MATH_MAX :: const MATH_MAX: Leaf
 ep9_vm::internals::leaf::MATH_MIN :: const MATH_MIN: Leaf
+ep9_vm::internals::leaf::MATH_POW :: const MATH_POW: Leaf
 ep9_vm::internals::leaf::MATH_RANDOM :: const MATH_RANDOM: Leaf
 ep9_vm::internals::leaf::MATH_ROUND :: const MATH_ROUND: Leaf
 ep9_vm::internals::leaf::MATH_SIGN :: const MATH_SIGN: Leaf
+ep9_vm::internals::leaf::MATH_SIN :: const MATH_SIN: Leaf
+ep9_vm::internals::leaf::MATH_SINH :: const MATH_SINH: Leaf
 ep9_vm::internals::leaf::MATH_SQRT :: const MATH_SQRT: Leaf
+ep9_vm::internals::leaf::MATH_TAN :: const MATH_TAN: Leaf
+ep9_vm::internals::leaf::MATH_TANH :: const MATH_TANH: Leaf
 ep9_vm::internals::leaf::MATH_TRUNC :: const MATH_TRUNC: Leaf
 ep9_vm::internals::leaf::NEW_MAP :: const NEW_MAP: Leaf
 ep9_vm::internals::leaf::NEW_SET :: const NEW_SET: Leaf
 ep9_vm::internals::leaf::NEW_WEAK_MAP :: const NEW_WEAK_MAP: Leaf
 ep9_vm::internals::leaf::NEW_WEAK_SET :: const NEW_WEAK_SET: Leaf
+ep9_vm::internals::leaf::NUMBER :: const NUMBER: Leaf
+ep9_vm::internals::leaf::NUMBER_IS_FINITE :: const NUMBER_IS_FINITE: Leaf
+ep9_vm::internals::leaf::NUMBER_IS_INTEGER :: const NUMBER_IS_INTEGER: Leaf
+ep9_vm::internals::leaf::NUMBER_IS_NAN :: const NUMBER_IS_NAN: Leaf
+ep9_vm::internals::leaf::NUMBER_IS_SAFE_INTEGER :: const NUMBER_IS_SAFE_INTEGER: Leaf
+ep9_vm::internals::leaf::NUMBER_TO_STRING :: const NUMBER_TO_STRING: Leaf
+ep9_vm::internals::leaf::NUMBER_VALUE :: const NUMBER_VALUE: Leaf
+ep9_vm::internals::leaf::OBJECT_ASSIGN :: const OBJECT_ASSIGN: Leaf
+ep9_vm::internals::leaf::OBJECT_ENTRIES :: const OBJECT_ENTRIES: Leaf
+ep9_vm::internals::leaf::OBJECT_GET_PROTOTYPE_OF :: const OBJECT_GET_PROTOTYPE_OF: Leaf
+ep9_vm::internals::leaf::OBJECT_HAS_OWN :: const OBJECT_HAS_OWN: Leaf
 ep9_vm::internals::leaf::OBJECT_HAS_OWN_PROPERTY :: const OBJECT_HAS_OWN_PROPERTY: Leaf
+ep9_vm::internals::leaf::OBJECT_IS :: const OBJECT_IS: Leaf
+ep9_vm::internals::leaf::OBJECT_KEYS :: const OBJECT_KEYS: Leaf
+ep9_vm::internals::leaf::OBJECT_NAMES :: const OBJECT_NAMES: Leaf
+ep9_vm::internals::leaf::OBJECT_SYMBOLS :: const OBJECT_SYMBOLS: Leaf
+ep9_vm::internals::leaf::OBJECT_VALUES :: const OBJECT_VALUES: Leaf
+ep9_vm::internals::leaf::PARSE_FLOAT :: const PARSE_FLOAT: Leaf
+ep9_vm::internals::leaf::PARSE_INT :: const PARSE_INT: Leaf
 ep9_vm::internals::leaf::PROMISE_CATCH :: const PROMISE_CATCH: Leaf
 ep9_vm::internals::leaf::PROMISE_RESOLVE :: const PROMISE_RESOLVE: Leaf
 ep9_vm::internals::leaf::PROMISE_THEN :: const PROMISE_THEN: Leaf
+ep9_vm::internals::leaf::REFLECT_CONSTRUCT :: const REFLECT_CONSTRUCT: Leaf
+ep9_vm::internals::leaf::REGEXP_DOT_ALL :: const REGEXP_DOT_ALL: Leaf
 ep9_vm::internals::leaf::REGEXP_EXEC :: const REGEXP_EXEC: Leaf
+ep9_vm::internals::leaf::REGEXP_GLOBAL :: const REGEXP_GLOBAL: Leaf
+ep9_vm::internals::leaf::REGEXP_HAS_INDICES :: const REGEXP_HAS_INDICES: Leaf
+ep9_vm::internals::leaf::REGEXP_IGNORE_CASE :: const REGEXP_IGNORE_CASE: Leaf
+ep9_vm::internals::leaf::REGEXP_ITERATOR_NEXT :: const REGEXP_ITERATOR_NEXT: Leaf
+ep9_vm::internals::leaf::REGEXP_MULTILINE :: const REGEXP_MULTILINE: Leaf
+ep9_vm::internals::leaf::REGEXP_STICKY :: const REGEXP_STICKY: Leaf
 ep9_vm::internals::leaf::REGEXP_TEST :: const REGEXP_TEST: Leaf
+ep9_vm::internals::leaf::REGEXP_UNICODE :: const REGEXP_UNICODE: Leaf
+ep9_vm::internals::leaf::REGEXP_UNICODE_SETS :: const REGEXP_UNICODE_SETS: Leaf
 ep9_vm::internals::leaf::SET_ADD :: const SET_ADD: Leaf
 ep9_vm::internals::leaf::SET_CLEAR :: const SET_CLEAR: Leaf
 ep9_vm::internals::leaf::SET_DELETE :: const SET_DELETE: Leaf
@@ -1852,15 +2620,67 @@ ep9_vm::internals::leaf::SET_ITERATOR_NEXT :: const SET_ITERATOR_NEXT: Leaf
 ep9_vm::internals::leaf::SET_SIZE :: const SET_SIZE: Leaf
 ep9_vm::internals::leaf::SET_VALUES :: const SET_VALUES: Leaf
 ep9_vm::internals::leaf::STRING :: const STRING: Leaf
+ep9_vm::internals::leaf::STRING_AT :: const STRING_AT: Leaf
 ep9_vm::internals::leaf::STRING_CHAR_AT :: const STRING_CHAR_AT: Leaf
 ep9_vm::internals::leaf::STRING_CODE_POINT_AT :: const STRING_CODE_POINT_AT: Leaf
+ep9_vm::internals::leaf::STRING_CONCAT :: const STRING_CONCAT: Leaf
+ep9_vm::internals::leaf::STRING_ENDS_WITH :: const STRING_ENDS_WITH: Leaf
 ep9_vm::internals::leaf::STRING_FROM_CHAR_CODE :: const STRING_FROM_CHAR_CODE: Leaf
+ep9_vm::internals::leaf::STRING_INCLUDES :: const STRING_INCLUDES: Leaf
+ep9_vm::internals::leaf::STRING_INDEX_OF :: const STRING_INDEX_OF: Leaf
+ep9_vm::internals::leaf::STRING_IS_WELL_FORMED :: const STRING_IS_WELL_FORMED: Leaf
+ep9_vm::internals::leaf::STRING_LAST_INDEX_OF :: const STRING_LAST_INDEX_OF: Leaf
 ep9_vm::internals::leaf::STRING_MATCH :: const STRING_MATCH: Leaf
+ep9_vm::internals::leaf::STRING_MATCH_ALL :: const STRING_MATCH_ALL: Leaf
+ep9_vm::internals::leaf::STRING_PAD_END :: const STRING_PAD_END: Leaf
+ep9_vm::internals::leaf::STRING_PAD_START :: const STRING_PAD_START: Leaf
+ep9_vm::internals::leaf::STRING_REPEAT :: const STRING_REPEAT: Leaf
 ep9_vm::internals::leaf::STRING_REPLACE :: const STRING_REPLACE: Leaf
 ep9_vm::internals::leaf::STRING_SEARCH :: const STRING_SEARCH: Leaf
+ep9_vm::internals::leaf::STRING_SLICE :: const STRING_SLICE: Leaf
 ep9_vm::internals::leaf::STRING_SPLIT :: const STRING_SPLIT: Leaf
+ep9_vm::internals::leaf::STRING_STARTS_WITH :: const STRING_STARTS_WITH: Leaf
+ep9_vm::internals::leaf::STRING_SUBSTR :: const STRING_SUBSTR: Leaf
+ep9_vm::internals::leaf::STRING_SUBSTRING :: const STRING_SUBSTRING: Leaf
 ep9_vm::internals::leaf::STRING_TO_LOWER_CASE :: const STRING_TO_LOWER_CASE: Leaf
 ep9_vm::internals::leaf::STRING_TO_UPPER_CASE :: const STRING_TO_UPPER_CASE: Leaf
+ep9_vm::internals::leaf::STRING_TRIM :: const STRING_TRIM: Leaf
+ep9_vm::internals::leaf::STRING_TRIM_END :: const STRING_TRIM_END: Leaf
+ep9_vm::internals::leaf::STRING_TRIM_START :: const STRING_TRIM_START: Leaf
+ep9_vm::internals::leaf::STRING_VALUE :: const STRING_VALUE: Leaf
+ep9_vm::internals::leaf::SYMBOL_DESCRIPTION :: const SYMBOL_DESCRIPTION: Leaf
+ep9_vm::internals::leaf::SYMBOL_FOR :: const SYMBOL_FOR: Leaf
+ep9_vm::internals::leaf::SYMBOL_KEY_FOR :: const SYMBOL_KEY_FOR: Leaf
+ep9_vm::internals::leaf::SYMBOL_TO_STRING :: const SYMBOL_TO_STRING: Leaf
+ep9_vm::internals::leaf::TYPED_BUFFER :: const TYPED_BUFFER: Leaf
+ep9_vm::internals::leaf::TYPED_BYTE_LENGTH :: const TYPED_BYTE_LENGTH: Leaf
+ep9_vm::internals::leaf::TYPED_BYTE_OFFSET :: const TYPED_BYTE_OFFSET: Leaf
+ep9_vm::internals::leaf::TYPED_LENGTH :: const TYPED_LENGTH: Leaf
+ep9_vm::internals::leaf::VIEW_BUFFER :: const VIEW_BUFFER: Leaf
+ep9_vm::internals::leaf::VIEW_BYTE_LENGTH :: const VIEW_BYTE_LENGTH: Leaf
+ep9_vm::internals::leaf::VIEW_BYTE_OFFSET :: const VIEW_BYTE_OFFSET: Leaf
+ep9_vm::internals::leaf::VIEW_GET_BIGINT64 :: const VIEW_GET_BIGINT64: Leaf
+ep9_vm::internals::leaf::VIEW_GET_BIGUINT64 :: const VIEW_GET_BIGUINT64: Leaf
+ep9_vm::internals::leaf::VIEW_GET_FLOAT16 :: const VIEW_GET_FLOAT16: Leaf
+ep9_vm::internals::leaf::VIEW_GET_FLOAT32 :: const VIEW_GET_FLOAT32: Leaf
+ep9_vm::internals::leaf::VIEW_GET_FLOAT64 :: const VIEW_GET_FLOAT64: Leaf
+ep9_vm::internals::leaf::VIEW_GET_INT16 :: const VIEW_GET_INT16: Leaf
+ep9_vm::internals::leaf::VIEW_GET_INT32 :: const VIEW_GET_INT32: Leaf
+ep9_vm::internals::leaf::VIEW_GET_INT8 :: const VIEW_GET_INT8: Leaf
+ep9_vm::internals::leaf::VIEW_GET_UINT16 :: const VIEW_GET_UINT16: Leaf
+ep9_vm::internals::leaf::VIEW_GET_UINT32 :: const VIEW_GET_UINT32: Leaf
+ep9_vm::internals::leaf::VIEW_GET_UINT8 :: const VIEW_GET_UINT8: Leaf
+ep9_vm::internals::leaf::VIEW_SET_BIGINT64 :: const VIEW_SET_BIGINT64: Leaf
+ep9_vm::internals::leaf::VIEW_SET_BIGUINT64 :: const VIEW_SET_BIGUINT64: Leaf
+ep9_vm::internals::leaf::VIEW_SET_FLOAT16 :: const VIEW_SET_FLOAT16: Leaf
+ep9_vm::internals::leaf::VIEW_SET_FLOAT32 :: const VIEW_SET_FLOAT32: Leaf
+ep9_vm::internals::leaf::VIEW_SET_FLOAT64 :: const VIEW_SET_FLOAT64: Leaf
+ep9_vm::internals::leaf::VIEW_SET_INT16 :: const VIEW_SET_INT16: Leaf
+ep9_vm::internals::leaf::VIEW_SET_INT32 :: const VIEW_SET_INT32: Leaf
+ep9_vm::internals::leaf::VIEW_SET_INT8 :: const VIEW_SET_INT8: Leaf
+ep9_vm::internals::leaf::VIEW_SET_UINT16 :: const VIEW_SET_UINT16: Leaf
+ep9_vm::internals::leaf::VIEW_SET_UINT32 :: const VIEW_SET_UINT32: Leaf
+ep9_vm::internals::leaf::VIEW_SET_UINT8 :: const VIEW_SET_UINT8: Leaf
 ep9_vm::internals::leaf::WEAK_MAP_DELETE :: const WEAK_MAP_DELETE: Leaf
 ep9_vm::internals::leaf::WEAK_MAP_GET :: const WEAK_MAP_GET: Leaf
 ep9_vm::internals::leaf::WEAK_MAP_HAS :: const WEAK_MAP_HAS: Leaf
@@ -1868,12 +2688,25 @@ ep9_vm::internals::leaf::WEAK_MAP_SET :: const WEAK_MAP_SET: Leaf
 ep9_vm::internals::leaf::WEAK_SET_ADD :: const WEAK_SET_ADD: Leaf
 ep9_vm::internals::leaf::WEAK_SET_DELETE :: const WEAK_SET_DELETE: Leaf
 ep9_vm::internals::leaf::WEAK_SET_HAS :: const WEAK_SET_HAS: Leaf
+ep9_vm::internals::regexp_iterator :: mod iterator
+ep9_vm::internals::regexp_iterator::COUNT :: const COUNT: usize
+ep9_vm::internals::regexp_iterator::DONE :: const DONE: i32
+ep9_vm::internals::regexp_iterator::GLOBAL :: const GLOBAL: i32
+ep9_vm::internals::regexp_iterator::REGEXP :: const REGEXP: usize
+ep9_vm::internals::regexp_iterator::RUNNING :: const RUNNING: i32
+ep9_vm::internals::regexp_iterator::STATE :: const STATE: usize
+ep9_vm::internals::regexp_iterator::STRING :: const STRING: usize
+ep9_vm::internals::regexp_iterator::UNICODE :: const UNICODE: i32
+ep9_vm::internals::set_entry_check :: #[doc(hidden)] fn set_entry_check(core::option::Option<fn()>)
+ep9_vm::internals::vm_stack_addresses :: #[doc(hidden)] fn vm_stack_addresses(&Isolate) -> core::ops::range::Range<usize>
 ep9_vm::json_vector :: fn json_vector() -> bool
 ep9_vm::layout :: #[doc(hidden)] mod layout
+ep9_vm::layout::ACCESS_ENTERED :: const ACCESS_ENTERED: u64
 ep9_vm::layout::ACCESS_PUSHED :: const ACCESS_PUSHED: u64
 ep9_vm::layout::ACCESS_SLOTS :: const ACCESS_SLOTS: usize
 ep9_vm::layout::ARRAY_ELEMENTS :: const ARRAY_ELEMENTS: u32
 ep9_vm::layout::ARRAY_LENGTH :: const ARRAY_LENGTH: u32
+ep9_vm::layout::BIGINT_CELL_LENGTH :: const BIGINT_CELL_LENGTH: u32
 ep9_vm::layout::BINARY_HINT_INT32_OVERFLOW :: const BINARY_HINT_INT32_OVERFLOW: u32
 ep9_vm::layout::BINARY_HINT_NUMBER :: const BINARY_HINT_NUMBER: u32
 ep9_vm::layout::BYTES_DATA :: const BYTES_DATA: u32
@@ -1884,6 +2717,8 @@ ep9_vm::layout::CALL_FRAME_RECEIVER :: const CALL_FRAME_RECEIVER: u32
 ep9_vm::layout::CALL_FRAME_RECEIVER_BIAS :: const CALL_FRAME_RECEIVER_BIAS: i16
 ep9_vm::layout::CALL_FRAME_REGISTERS :: const CALL_FRAME_REGISTERS: u32
 ep9_vm::layout::CALL_FRAME_T0 :: const CALL_FRAME_T0: u64
+ep9_vm::layout::CALL_SITE_ARGC_SHIFT :: const CALL_SITE_ARGC_SHIFT: u32
+ep9_vm::layout::CALL_SITE_LOW_BITS :: const CALL_SITE_LOW_BITS: u32
 ep9_vm::layout::COMPARE_HINT_ATOM :: const COMPARE_HINT_ATOM: u32
 ep9_vm::layout::COMPARE_HINT_BOOLEAN :: const COMPARE_HINT_BOOLEAN: u32
 ep9_vm::layout::COMPARE_HINT_NULLISH :: const COMPARE_HINT_NULLISH: u32
@@ -1899,9 +2734,11 @@ ep9_vm::layout::CONTEXT_PREVIOUS :: const CONTEXT_PREVIOUS: u32
 ep9_vm::layout::CONTEXT_SCOPE :: const CONTEXT_SCOPE: u32
 ep9_vm::layout::CONTEXT_SLOTS :: const CONTEXT_SLOTS: u32
 ep9_vm::layout::CX_BUDGET :: const CX_BUDGET: usize
+ep9_vm::layout::CX_FAR_EXIT :: const CX_FAR_EXIT: usize
 ep9_vm::layout::CX_GLOBAL_THIS :: const CX_GLOBAL_THIS: usize
 ep9_vm::layout::CX_HEAP :: const CX_HEAP: usize
 ep9_vm::layout::CX_INTERRUPT :: const CX_INTERRUPT: usize
+ep9_vm::layout::CX_LEAVE_SITE :: const CX_LEAVE_SITE: usize
 ep9_vm::layout::CX_NATIVE_LIMIT :: const CX_NATIVE_LIMIT: usize
 ep9_vm::layout::CX_OUT_ACC :: const CX_OUT_ACC: usize
 ep9_vm::layout::CX_OUT_FP :: const CX_OUT_FP: usize
@@ -1909,6 +2746,7 @@ ep9_vm::layout::CX_OUT_PC :: const CX_OUT_PC: usize
 ep9_vm::layout::CX_REALM :: const CX_REALM: usize
 ep9_vm::layout::CX_RT_INLINE :: const CX_RT_INLINE: usize
 ep9_vm::layout::CX_RUNTIME_TABLE :: const CX_RUNTIME_TABLE: usize
+ep9_vm::layout::CX_SITE_REALMS :: const CX_SITE_REALMS: usize
 ep9_vm::layout::CX_STACK_LIMIT :: const CX_STACK_LIMIT: usize
 ep9_vm::layout::CX_STUB_LOADS :: const CX_STUB_LOADS: usize
 ep9_vm::layout::CX_STUB_STORES :: const CX_STUB_STORES: usize
@@ -1919,6 +2757,7 @@ ep9_vm::layout::DEFINE_PRIVATE_FLAGS :: const DEFINE_PRIVATE_FLAGS: u8
 ep9_vm::layout::DESCRIPTORS_DETAILS :: const DESCRIPTORS_DETAILS: u32
 ep9_vm::layout::DESCRIPTOR_SIZE_LOG2 :: const DESCRIPTOR_SIZE_LOG2: u32
 ep9_vm::layout::DETAILS_REP_SHIFT :: const DETAILS_REP_SHIFT: u32
+ep9_vm::layout::DIRECT_ENTRY :: const DIRECT_ENTRY: u32
 ep9_vm::layout::DUMP_BYTES :: const DUMP_BYTES: u32
 ep9_vm::layout::ELEMENTS_CAPACITY :: const ELEMENTS_CAPACITY: u32
 ep9_vm::layout::ELEMENTS_DATA :: const ELEMENTS_DATA: u32
@@ -1968,6 +2807,13 @@ ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
 ep9_vm::layout::FUSE_SIZE :: const FUSE_SIZE: u32
 ep9_vm::layout::GC_STATE_BYTE :: const GC_STATE_BYTE: u32
+ep9_vm::layout::GEN_ASYNC :: const GEN_ASYNC: u32
+ep9_vm::layout::GEN_CONTEXT :: const GEN_CONTEXT: u32
+ep9_vm::layout::GEN_FUNCTION :: const GEN_FUNCTION: u32
+ep9_vm::layout::GEN_MODE :: const GEN_MODE: u32
+ep9_vm::layout::GEN_MODE_ASYNC_FUNCTION :: const GEN_MODE_ASYNC_FUNCTION: i32
+ep9_vm::layout::GEN_REGS :: const GEN_REGS: u32
+ep9_vm::layout::GEN_RESUME_MODE :: const GEN_RESUME_MODE: u32
 ep9_vm::layout::GEN_STATE :: const GEN_STATE: u32
 ep9_vm::layout::GEN_STATE_EXECUTING :: const GEN_STATE_EXECUTING: i32
 ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
@@ -1980,6 +2826,7 @@ ep9_vm::layout::IC_HANDLER_GLOBAL :: const IC_HANDLER_GLOBAL: i32
 ep9_vm::layout::IC_HANDLER_KIND :: const IC_HANDLER_KIND: u32
 ep9_vm::layout::IC_HANDLER_LOCATION :: const IC_HANDLER_LOCATION: u32
 ep9_vm::layout::IC_HANDLER_MISSING :: const IC_HANDLER_MISSING: i32
+ep9_vm::layout::IC_HANDLER_PROTO_DICT_LOAD :: const IC_HANDLER_PROTO_DICT_LOAD: i32
 ep9_vm::layout::IC_HANDLER_PROTO_LOAD :: const IC_HANDLER_PROTO_LOAD: i32
 ep9_vm::layout::IC_HANDLER_REF :: const IC_HANDLER_REF: u32
 ep9_vm::layout::IC_MEGA :: const IC_MEGA: u64
@@ -2036,12 +2883,15 @@ ep9_vm::layout::REALM_GLOBAL_LEXICAL :: const REALM_GLOBAL_LEXICAL: u32
 ep9_vm::layout::REPS_HEAP :: const REPS_HEAP: u32
 ep9_vm::layout::REPS_INT32 :: const REPS_INT32: u32
 ep9_vm::layout::REPS_NUMBER :: const REPS_NUMBER: u32
+ep9_vm::layout::RESUME_DIRECT :: const RESUME_DIRECT: u32
+ep9_vm::layout::RT_ACCESS_FRAME :: const RT_ACCESS_FRAME: usize
 ep9_vm::layout::RT_ACCESS_PUSH :: const RT_ACCESS_PUSH: usize
 ep9_vm::layout::RT_ADD :: const RT_ADD: usize
 ep9_vm::layout::RT_ALLOC_SITE :: const RT_ALLOC_SITE: usize
 ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
 ep9_vm::layout::RT_CALL_FRAME :: const RT_CALL_FRAME: usize
 ep9_vm::layout::RT_CALL_PUSH :: const RT_CALL_PUSH: usize
+ep9_vm::layout::RT_CALL_SITE :: const RT_CALL_SITE: usize
 ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
 ep9_vm::layout::RT_CONSTRUCT :: const RT_CONSTRUCT: usize
@@ -2056,6 +2906,7 @@ ep9_vm::layout::RT_LOAD_GLOBAL :: const RT_LOAD_GLOBAL: usize
 ep9_vm::layout::RT_POLL :: const RT_POLL: usize
 ep9_vm::layout::RT_POLL_LOOP :: const RT_POLL_LOOP: usize
 ep9_vm::layout::RT_RECORD_CALL :: const RT_RECORD_CALL: usize
+ep9_vm::layout::RT_RESUME_SITE :: const RT_RESUME_SITE: usize
 ep9_vm::layout::RT_RUN_T0 :: const RT_RUN_T0: usize
 ep9_vm::layout::RT_SET_KEYED :: const RT_SET_KEYED: usize
 ep9_vm::layout::RT_STACK_OVERFLOW :: const RT_STACK_OVERFLOW: usize
@@ -2068,6 +2919,7 @@ ep9_vm::layout::RtFn0 :: type RtFn0 = unsafe extern "SysV64" fn(*mut NativeCx, *
 ep9_vm::layout::RtFn1 :: type RtFn1 = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u64) -> u64
 ep9_vm::layout::RtFn2 :: type RtFn2 = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u64, u64) -> u64
 ep9_vm::layout::RtFn3 :: type RtFn3 = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u64, u64, u64) -> u64
+ep9_vm::layout::RtSite :: type RtSite = unsafe extern "SysV64" fn()
 ep9_vm::layout::RuntimeTable :: #[repr(c)] struct RuntimeTable {}
 ep9_vm::layout::RuntimeTable :: field add: RtFn2
 ep9_vm::layout::RuntimeTable :: field alloc_site: RtFn2
@@ -2088,15 +2940,18 @@ ep9_vm::layout::RuntimeTable :: impl core::fmt::Debug for RuntimeTable
 ep9_vm::layout::RuntimeTable :: impl core::marker::Send for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTable :: impl core::marker::Sync for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTableTail :: #[repr(c)] struct RuntimeTableTail {}
+ep9_vm::layout::RuntimeTableTail :: field access_frame: RtFn3
 ep9_vm::layout::RuntimeTableTail :: field access_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_push: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field call_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field record_call: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field resume_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field run_t0: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field step1: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field unwind_frame: RtFn0
@@ -2115,6 +2970,7 @@ ep9_vm::layout::SHAPE_FLAG_FROZEN :: const SHAPE_FLAG_FROZEN: i32
 ep9_vm::layout::SHAPE_FLAG_SEALED :: const SHAPE_FLAG_SEALED: i32
 ep9_vm::layout::SHAPE_ID_BYTE :: const SHAPE_ID_BYTE: u32
 ep9_vm::layout::SHAPE_PROTO :: const SHAPE_PROTO: u32
+ep9_vm::layout::SITE_JUMP :: const SITE_JUMP: u32
 ep9_vm::layout::SLOTS_CAPACITY :: const SLOTS_CAPACITY: u32
 ep9_vm::layout::SLOTS_DATA :: const SLOTS_DATA: u32
 ep9_vm::layout::SLOT_FORM_THREADED :: const SLOT_FORM_THREADED: u8
@@ -2170,6 +3026,16 @@ ep9_vm::tier::CodeForm :: impl core::marker::StructuralPartialEq for CodeForm
 ep9_vm::tier::CodeForm :: impl core::marker::Sync for CodeForm (auto)
 ep9_vm::tier::CodeForm :: variant Nested
 ep9_vm::tier::CodeForm :: variant Threaded
+ep9_vm::tier::CodeUse :: impl CodeUse<'_>
+ep9_vm::tier::CodeUse :: impl CodeUse<'_> :: fn held(&self) -> bool
+ep9_vm::tier::CodeUse :: impl CodeUse<'_> :: fn ran(&self) -> bool
+ep9_vm::tier::CodeUse :: impl CodeUse<'_> :: fn range(&self) -> core::ops::range::Range<usize>
+ep9_vm::tier::CodeUse :: impl<'r> core::fmt::Debug for CodeUse<'r>
+ep9_vm::tier::CodeUse :: impl<'r> core::marker::Send for CodeUse<'r> (auto)
+ep9_vm::tier::CodeUse :: impl<'r> core::marker::Sync for CodeUse<'r> (auto)
+ep9_vm::tier::CodeUse :: struct CodeUse<'r> { .. }
+ep9_vm::tier::ENDED :: const ENDED: u8
+ep9_vm::tier::ENDS_MAX :: const ENDS_MAX: u32
 ep9_vm::tier::Family :: enum Family
 ep9_vm::tier::Family :: impl core::clone::Clone for Family
 ep9_vm::tier::Family :: impl core::clone::TrivialClone for Family
@@ -2183,9 +3049,27 @@ ep9_vm::tier::Family :: impl core::marker::StructuralPartialEq for Family
 ep9_vm::tier::Family :: impl core::marker::Sync for Family (auto)
 ep9_vm::tier::Family :: variant Access
 ep9_vm::tier::Family :: variant Number
+ep9_vm::tier::FarJumps :: impl FarJumps
+ep9_vm::tier::FarJumps :: impl FarJumps :: const ENTRIES: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const LEAVE: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const LEN: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const REALMS: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const RESUME: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const STUB_LEN: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const unsafe fn new(usize) -> FarJumps
+ep9_vm::tier::FarJumps :: impl FarJumps :: fn site_text() -> [&'static [u32]; 2]
+ep9_vm::tier::FarJumps :: impl core::cmp::Eq for FarJumps
+ep9_vm::tier::FarJumps :: impl core::cmp::PartialEq for FarJumps
+ep9_vm::tier::FarJumps :: impl core::fmt::Debug for FarJumps
+ep9_vm::tier::FarJumps :: impl core::marker::Send for FarJumps (auto)
+ep9_vm::tier::FarJumps :: impl core::marker::StructuralPartialEq for FarJumps
+ep9_vm::tier::FarJumps :: impl core::marker::Sync for FarJumps (auto)
+ep9_vm::tier::FarJumps :: struct FarJumps { .. }
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn accessor_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn loop_polls(self, &ep9_bytecode::decode::Instruction<'_>) -> u32
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn private_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn quiet_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Sync for FunctionRef<'t> (auto)
@@ -2269,7 +3153,15 @@ ep9_vm::tier::Registered :: impl core::ops::drop::Drop for Registered<'_>
 ep9_vm::tier::Registered :: impl<'r> !core::marker::Send for Registered<'r> (auto)
 ep9_vm::tier::Registered :: impl<'r> !core::marker::Sync for Registered<'r> (auto)
 ep9_vm::tier::Registered :: struct Registered<'r> { .. }
+ep9_vm::tier::Round :: impl<'r> !core::marker::Send for Round<'r> (auto)
+ep9_vm::tier::Round :: impl<'r> !core::marker::Sync for Round<'r> (auto)
+ep9_vm::tier::Round :: impl<'r> Round<'r>
+ep9_vm::tier::Round :: impl<'r> Round<'r> :: fn end(&mut self, &CodeUse<'r>) -> bool
+ep9_vm::tier::Round :: impl<'r> Round<'r> :: fn unused(&self, &[core::ops::range::Range<usize>]) -> alloc::vec::Vec<bool>
+ep9_vm::tier::Round :: impl<'r> Round<'r> :: fn uses(&self, &[core::ops::range::Range<usize>]) -> alloc::vec::Vec<CodeUse<'r>>
+ep9_vm::tier::Round :: struct Round<'r> { .. }
 ep9_vm::tier::STATS :: const STATS: bool
+ep9_vm::tier::STRESS :: const STRESS: bool
 ep9_vm::tier::STUB_OP_NAME_LOAD :: const STUB_OP_NAME_LOAD: u32
 ep9_vm::tier::SiteUse :: enum SiteUse
 ep9_vm::tier::SiteUse :: impl core::clone::Clone for SiteUse
@@ -2290,10 +3182,17 @@ ep9_vm::tier::SiteUse :: variant Plain
 ep9_vm::tier::SiteUse :: variant Step
 ep9_vm::tier::SiteUse :: variant Unused
 ep9_vm::tier::TierCx :: impl TierCx<'_>
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn far_jumps(&self) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn later(&mut self, FunctionRef<'_>, bool)
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn look(&mut self, &[core::ops::range::Range<usize>])
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn offset(&self) -> u32
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn records_came(&self) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn refuse(&mut self, FunctionRef<'_>, u8)
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn round<R>(&mut self, impl core::ops::function::FnOnce(&mut Round<'_>) -> R) -> R
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn runs_on(&self, FunctionRef<'_>, u32) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn state(&mut self) -> &mut core::option::Option<alloc::boxed::Box<dyn core::any::Any>>
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn waits_for_records(&self, FunctionRef<'_>) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, core::ops::range::Range<usize>) -> core::result::Result<CodeEntry, InstallRefused>
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Send for TierCx<'t> (auto)
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Sync for TierCx<'t> (auto)
@@ -2336,9 +3235,11 @@ ep9_vm::tier::TierState :: impl core::marker::Sync for TierState (auto)
 ep9_vm::tier::TierState :: variant Idle
 ep9_vm::tier::TierState :: variant Installed
 ep9_vm::tier::TierState :: variant Refused
+ep9_vm::tier::TierState :: variant Waiting
 ep9_vm::tier::TierWord :: impl TierWord
 ep9_vm::tier::TierWord :: impl TierWord :: const fn cause(self) -> u8
 ep9_vm::tier::TierWord :: impl TierWord :: const fn direct(self) -> u32
+ep9_vm::tier::TierWord :: impl TierWord :: const fn ends(self) -> u32
 ep9_vm::tier::TierWord :: impl TierWord :: const fn hotness(self) -> u32
 ep9_vm::tier::TierWord :: impl TierWord :: const fn state(self) -> TierState
 ep9_vm::tier::TierWord :: impl core::clone::Clone for TierWord

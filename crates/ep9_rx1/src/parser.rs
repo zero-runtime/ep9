@@ -11,13 +11,12 @@
 //!
 //! | V8 | Here |
 //! |---|---|
-//! | `TextBuilder<kBuildAST>` | [`TextBuilder`] |
-//! | `Builder<kBuildAST>` | [`Builder`] |
+//! | `Builder<kBuildAST>`, `TextBuilder<kBuildAST>` | [`Builder`], one for all open groups |
 //! | `ParserState` (a linked list) | [`ParserState`] (a `Vec` stack in [`Parser::states`]) |
 //! | `ParserImpl<CharT, kBuildAST>` | [`Parser`], generic over the code unit ([`Unit`]: `u8` Latin-1 or `u16`) |
 //! | `ReportError` + `CHECK_FAILED` | [`Parser::report_error`] returns [`Failed`]; `?` |
 //! | `ClassSetResult` (`Failure()` with and without an error) | `PResult<Option<ClassSetResult>>`: `Ok(None)` is "not this form", `Err` an error |
-//! | `Capture*` shared by `BackReference` | indices; [`Parser::patch_named_back_references`] fills them |
+//! | `Capture*` shared by `BackReference` | indices; [`Parser::patch_named_back_references`] fills them in |
 //!
 //! Not ported (each is a named gap, listed in the crate doc): the `kVerifySyntax` mode (one
 //! mode here), the `--js-regexp-buffer-boundaries` escapes `\A \z \Z` and the debug-only
@@ -27,24 +26,29 @@
 //! V8's stack-limit check in `Advance` (here [`MAX_NESTING`] caps groups and nested classes).
 //! `NeedsDesugaringForIgnoreCase` is ported (M7-P5), with the case data of `special_case.rs`.
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::collections::hash_map::RandomState;
+
+use ep9_mem::{AMap, AVec, Arena};
+
 use crate::ast::{
     AssertionType, BackReference, Capture, ClassItem, ClassRanges, ClassSetExpression,
-    ClassSetOperand, ClassSetOperation, ClassString, ClassStrings, Group, INFINITY, Lookaround,
-    LookaroundType, Property, Quantifier, QuantifierType, StandardSet, Tree,
+    ClassSetOperand, ClassSetOperation, ClassString, Group, INFINITY, Lookaround, LookaroundType,
+    Property, Quantifier, QuantifierType, StandardSet, Tree, class_strings,
 };
 use crate::error::{Error, ParseError};
 use crate::flags::Flags;
+use crate::memory;
 use crate::special_case;
 use crate::unicode;
-use std::collections::BTreeMap;
-use std::sync::Arc;
 
 /// V8 `RegExpMacroAssembler::kMaxCaptures`: `((1 << 16) - 1 - 1) / 2`.
 pub const MAX_CAPTURES: u32 = ((1 << 16) - 1 - 1) / 2;
 
 /// The deepest nesting of groups plus `v`-mode classes. Deeper patterns fail with
 /// [`Error::StackOverflow`] (V8 has no fixed cap: its `Advance` checks the stack limit). The
-/// nested-class parse and the tree's drop recurse once per level. At the cap a debug build
+/// nested-class parse recurses once per level. At the cap a debug build
 /// needs less than 1 MiB of stack (M7-P4: 1 MiB passes and 512 KiB fails in debug; 512 KiB
 /// passes in release), so the cap fits a 1 MiB thread (the unit test runs on one).
 pub const MAX_NESTING: usize = 256;
@@ -80,16 +84,16 @@ impl Unit for u16 {
     }
 }
 
-/// The parse of a pattern (V8 `CompileData`, the parser's fields).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pattern {
+/// The parse of a pattern (V8 `CompileData`, the parser's fields), in the arena of the parse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pattern<'a> {
     /// The tree.
-    pub tree: Tree,
+    pub tree: Tree<'a>,
     /// The number of capturing groups.
     pub capture_count: u32,
     /// Each named group as (name, index), sorted by name, then by index (V8
     /// `GetNamedCaptures`).
-    pub named_captures: Vec<(Vec<u16>, u32)>,
+    pub named_captures: &'a [(&'a [u16], u32)],
     /// The pattern is one atom with no capture and no escape (a literal search string).
     pub simple: bool,
     /// The pattern has `^`.
@@ -126,231 +130,231 @@ fn ch(c: u8) -> u32 {
     u32::from(c)
 }
 
-// ---- TextBuilder ---------------------------------------------------------------------------
-
-/// Text of one alternative: literal units become [`Tree::Atom`]s; atoms and classes are joined
-/// into a [`Tree::Text`] (V8 `TextBuilder`). The terms list belongs to the caller.
-#[derive(Debug, Default)]
-struct TextBuilder {
-    flags: Flags,
-    characters: Option<Vec<u16>>,
-    text: Vec<Tree>,
-}
-
-impl TextBuilder {
-    fn new(flags: Flags) -> TextBuilder {
-        TextBuilder {
-            flags,
-            characters: None,
-            text: Vec::new(),
-        }
-    }
-
-    fn flush_characters(&mut self) {
-        if let Some(chars) = self.characters.take() {
-            self.text.push(Tree::Atom(chars));
-        }
-    }
-
-    fn flush_text(&mut self, terms: &mut Vec<Tree>) {
-        self.flush_characters();
-        match self.text.len() {
-            0 => {}
-            1 => terms.push(self.text.pop().unwrap()),
-            _ => {
-                // V8 AppendToText: atoms and classes are the elements; a Text adds its own.
-                let mut elements = Vec::with_capacity(self.text.len());
-                for t in self.text.drain(..) {
-                    match t {
-                        Tree::Text(inner) => elements.extend(inner),
-                        other => elements.push(other),
-                    }
-                }
-                terms.push(Tree::Text(elements));
-            }
-        }
-    }
-
-    fn add_character(&mut self, terms: &mut Vec<Tree>, c: u16) {
-        if special_case::needs_desugaring_for_ignore_case(u32::from(c), self.flags) {
-            self.add_class_ranges_for_desugaring(terms, u32::from(c));
-            return;
-        }
-        self.characters.get_or_insert_with(Vec::new).push(c);
-    }
-
-    fn add_unicode_character(&mut self, terms: &mut Vec<Tree>, c: u32) {
-        if c > 0xffff {
-            debug_assert!(self.flags.either_unicode());
-            if special_case::needs_desugaring_for_ignore_case(c, self.flags) {
-                self.add_class_ranges_for_desugaring(terms, c);
-                return;
-            }
-            let lead = 0xd800 + ((c - 0x10000) >> 10);
-            let trail = 0xdc00 + ((c - 0x10000) & 0x3ff);
-            self.add_atom(Tree::Atom(vec![lead as u16, trail as u16]));
-        } else if self.flags.either_unicode() && (is_lead(c) || is_trail(c)) {
-            self.add_class_ranges_for_desugaring(terms, c);
-        } else {
-            self.add_character(terms, c as u16);
-        }
-    }
-
-    fn add_class_ranges(&mut self, terms: &mut Vec<Tree>, cr: ClassRanges) {
-        if cr.needs_desugaring_for_unicode(self.flags) {
-            // With `u` or `v` such a class is its own term, not part of a Text.
-            self.add_term(terms, Tree::ClassRanges(cr));
-        } else {
-            self.add_atom(Tree::ClassRanges(cr));
-        }
-    }
-
-    fn add_class_ranges_for_desugaring(&mut self, terms: &mut Vec<Tree>, c: u32) {
-        self.add_term(
-            terms,
-            Tree::ClassRanges(ClassRanges {
-                items: vec![ClassItem::Range(c, c)],
-                negated: false,
-            }),
-        );
-    }
-
-    fn add_atom(&mut self, atom: Tree) {
-        debug_assert!(atom.is_text_element());
-        self.flush_characters();
-        self.text.push(atom);
-    }
-
-    fn add_term(&mut self, terms: &mut Vec<Tree>, term: Tree) {
-        debug_assert!(term.is_text_element());
-        self.flush_text(terms);
-        terms.push(term);
-    }
-
-    fn pop_last_atom(&mut self) -> Option<Tree> {
-        if let Some(mut chars) = self.characters.take() {
-            if chars.len() > 1 {
-                let last = chars.pop().unwrap();
-                self.text.push(Tree::Atom(chars));
-                return Some(Tree::Atom(vec![last]));
-            }
-            return Some(Tree::Atom(chars));
-        }
-        self.text.pop()
-    }
-
-    /// V8 `ToRegExp`: the terms as one tree (the terms list is left empty).
-    fn take_regexp(&mut self, terms: &mut Vec<Tree>) -> Tree {
-        self.flush_text(terms);
-        match terms.len() {
-            0 => Tree::Empty,
-            1 => terms.pop().unwrap(),
-            _ => Tree::Alternative(std::mem::take(terms)),
-        }
-    }
-}
-
 // ---- Builder -------------------------------------------------------------------------------
 
-/// The terms and alternatives of one disjunction (V8 `Builder`).
+/// The lists of the open groups (V8 has a `Builder` with a `TextBuilder` per group). The groups share two
+/// stacks here, and a list that is done is copied to a place of its exact size.
+///
+/// ```text
+/// trees  .. outer groups .. | alternatives | terms | text |   of the innermost group
+/// units  .. outer groups .. | characters |                    literal units that are no tree yet
+/// ```
+///
+/// Text: literal units become [`Tree::Atom`]s; atoms and classes are joined into a [`Tree::Text`].
 #[derive(Debug)]
-struct Builder {
-    pending_empty: bool,
-    flags: Flags,
-    terms: Vec<Tree>,
-    alternatives: Vec<Tree>,
-    text: TextBuilder,
+struct Builder<'a> {
+    arena: &'a Arena,
+    trees: AVec<'a, Tree<'a>>,
+    units: AVec<'a, u16>,
+    group: Lists,
 }
 
-impl Builder {
-    fn new(flags: Flags) -> Builder {
+/// The state of one group in the [`Builder`]: where its lists start.
+#[derive(Clone, Copy, Debug, Default)]
+struct Lists {
+    pending_empty: bool,
+    flags: Flags,
+    alternatives: usize,
+    terms: usize,
+    text: usize,
+    characters: usize,
+}
+
+impl<'a> Builder<'a> {
+    fn new(arena: &'a Arena) -> Builder<'a> {
         Builder {
+            arena,
+            // Room for a short pattern.
+            trees: Vec::with_capacity_in(32, arena),
+            units: Vec::with_capacity_in(64, arena),
+            group: Lists::default(),
+        }
+    }
+
+    /// Starts a group with `flags`. The answer goes to [`Builder::close`].
+    fn open(&mut self, flags: Flags) -> Lists {
+        let top = self.trees.len();
+        let group = Lists {
             pending_empty: false,
             flags,
-            terms: Vec::new(),
-            alternatives: Vec::new(),
-            text: TextBuilder::new(flags),
+            alternatives: top,
+            terms: top,
+            text: top,
+            characters: self.units.len(),
+        };
+        std::mem::replace(&mut self.group, group)
+    }
+
+    /// Ends a group whose tree is taken.
+    fn close(&mut self, outer: Lists) {
+        debug_assert_eq!(self.trees.len(), self.group.alternatives);
+        debug_assert_eq!(self.units.len(), self.group.characters);
+        self.group = outer;
+    }
+
+    // ---- text ------------------------------------------------------------------------------
+
+    fn flush_characters(&mut self) {
+        let characters = &self.units[self.group.characters..];
+        if !characters.is_empty() {
+            self.trees
+                .push(Tree::Atom(memory::copy(self.arena, characters)));
+            self.units.truncate(self.group.characters);
         }
     }
 
     fn flush_text(&mut self) {
-        self.text.flush_text(&mut self.terms);
+        self.flush_characters();
+        let text = &self.trees[self.group.text..];
+        if text.len() > 1 {
+            // V8 AppendToText: atoms and classes are the elements; a Text adds its own.
+            let mut elements = Vec::with_capacity_in(text.len(), self.arena);
+            for &t in text {
+                match t {
+                    Tree::Text(inner) => elements.extend_from_slice(inner),
+                    other => elements.push(other),
+                }
+            }
+            self.trees.truncate(self.group.text);
+            self.trees.push(Tree::Text(memory::done(elements)));
+        }
+        self.group.text = self.trees.len();
+    }
+
+    /// A term after the text so far.
+    fn push_term(&mut self, term: Tree<'a>) {
+        self.flush_text();
+        self.trees.push(term);
+        self.group.text = self.trees.len();
     }
 
     fn add_character(&mut self, c: u16) {
-        self.pending_empty = false;
-        self.text.add_character(&mut self.terms, c);
+        self.group.pending_empty = false;
+        if special_case::needs_desugaring_for_ignore_case(u32::from(c), self.group.flags) {
+            self.add_class_ranges_for_desugaring(u32::from(c));
+            return;
+        }
+        self.units.push(c);
     }
 
     fn add_unicode_character(&mut self, c: u32) {
-        self.pending_empty = false;
-        self.text.add_unicode_character(&mut self.terms, c);
+        self.group.pending_empty = false;
+        let flags = self.group.flags;
+        if c > 0xffff {
+            debug_assert!(flags.either_unicode());
+            if special_case::needs_desugaring_for_ignore_case(c, flags) {
+                self.add_class_ranges_for_desugaring(c);
+                return;
+            }
+            let lead = 0xd800 + ((c - 0x10000) >> 10);
+            let trail = 0xdc00 + ((c - 0x10000) & 0x3ff);
+            let pair = memory::copy(self.arena, &[lead as u16, trail as u16]);
+            self.flush_characters();
+            self.trees.push(Tree::Atom(pair));
+        } else if flags.either_unicode() && (is_lead(c) || is_trail(c)) {
+            self.add_class_ranges_for_desugaring(c);
+        } else {
+            self.add_character(c as u16);
+        }
     }
+
+    fn add_class_ranges(&mut self, cr: ClassRanges<'a>) {
+        self.group.pending_empty = false;
+        if cr.needs_desugaring_for_unicode(self.group.flags) {
+            // With `u` or `v` such a class is its own term, not part of a Text.
+            self.push_term(Tree::ClassRanges(cr));
+        } else {
+            self.flush_characters();
+            self.trees.push(Tree::ClassRanges(cr));
+        }
+    }
+
+    fn add_class_ranges_for_desugaring(&mut self, c: u32) {
+        let items = memory::copy(self.arena, &[ClassItem::Range(c, c)]);
+        self.push_term(Tree::ClassRanges(ClassRanges {
+            items,
+            negated: false,
+        }));
+    }
+
+    fn pop_last_atom(&mut self) -> Option<Tree<'a>> {
+        if self.units.len() > self.group.characters {
+            let last = self.units.pop()?;
+            self.flush_characters();
+            return Some(Tree::Atom(memory::copy(self.arena, &[last])));
+        }
+        if self.trees.len() > self.group.text {
+            return self.trees.pop();
+        }
+        None
+    }
+
+    // ---- terms and alternatives ------------------------------------------------------------
 
     /// "Adds" an empty expression: nothing but a following quantifier is eaten.
     fn add_empty(&mut self) {
-        self.pending_empty = true;
+        self.group.pending_empty = true;
     }
 
-    fn add_class_ranges(&mut self, cr: ClassRanges) {
-        self.pending_empty = false;
-        self.text.add_class_ranges(&mut self.terms, cr);
-    }
-
-    fn add_atom(&mut self, term: Tree) {
+    fn add_atom(&mut self, term: Tree<'a>) {
         if matches!(term, Tree::Empty) {
             self.add_empty();
             return;
         }
-        self.pending_empty = false;
+        self.group.pending_empty = false;
         if term.is_text_element() {
-            self.text.add_atom(term);
+            self.flush_characters();
+            self.trees.push(term);
         } else {
-            self.flush_text();
-            self.terms.push(term);
+            self.push_term(term);
         }
     }
 
-    fn add_term(&mut self, term: Tree) {
-        self.pending_empty = false;
+    fn add_term(&mut self, term: Tree<'a>) {
+        self.group.pending_empty = false;
         debug_assert!(!matches!(term, Tree::Empty));
-        if term.is_text_element() {
-            self.text.add_term(&mut self.terms, term);
-        } else {
-            self.flush_text();
-            self.terms.push(term);
-        }
+        self.push_term(term);
     }
 
-    fn add_assertion(&mut self, assertion: Tree) {
-        self.pending_empty = false;
-        self.flush_text();
-        self.terms.push(assertion);
+    fn add_assertion(&mut self, assertion: AssertionType) {
+        self.add_term(Tree::Assertion(assertion));
     }
 
     fn new_alternative(&mut self) {
         self.flush_terms();
     }
 
-    fn flush_terms(&mut self) {
+    /// The terms as one tree (V8 `TextBuilder::ToRegExp`); none are left.
+    fn take_terms(&mut self) -> Tree<'a> {
         self.flush_text();
-        let alternative = match self.terms.len() {
-            0 => Tree::Empty,
-            1 => self.terms.pop().unwrap(),
-            _ => Tree::Alternative(std::mem::take(&mut self.terms)),
-        };
-        self.alternatives.push(alternative);
-        self.terms.clear();
+        self.group.text = self.group.terms;
+        self.take_from(self.group.terms, Tree::Alternative)
     }
 
-    /// V8 `ToRegExp`: the alternatives as one tree (the builder is left empty).
-    fn take_regexp(&mut self) -> Tree {
+    /// The trees from `from` on as one: `many` of two or more.
+    fn take_from(&mut self, from: usize, many: fn(&'a [Tree<'a>]) -> Tree<'a>) -> Tree<'a> {
+        let tree = match &self.trees[from..] {
+            [] => Tree::Empty,
+            [only] => *only,
+            list => many(memory::copy(self.arena, list)),
+        };
+        self.trees.truncate(from);
+        tree
+    }
+
+    fn flush_terms(&mut self) {
+        let alternative = self.take_terms();
+        self.trees.push(alternative);
+        self.group.terms = self.trees.len();
+        self.group.text = self.group.terms;
+    }
+
+    /// V8 `ToRegExp`: the alternatives as one tree; none are left.
+    fn take_regexp(&mut self) -> Tree<'a> {
         self.flush_terms();
-        match self.alternatives.len() {
-            0 => Tree::Empty,
-            1 => self.alternatives.pop().unwrap(),
-            _ => Tree::Disjunction(std::mem::take(&mut self.alternatives)),
-        }
+        self.group.terms = self.group.alternatives;
+        self.group.text = self.group.alternatives;
+        self.take_from(self.group.alternatives, Tree::Disjunction)
     }
 
     /// V8 `AddQuantifierToAtom`: false when the atom may not take a quantifier.
@@ -361,17 +365,19 @@ impl Builder {
         index: u32,
         kind: QuantifierType,
     ) -> bool {
-        if self.pending_empty {
-            self.pending_empty = false;
+        if self.group.pending_empty {
+            self.group.pending_empty = false;
             return true;
         }
-        let atom = if let Some(atom) = self.text.pop_last_atom() {
-            self.flush_text();
+        let atom = if let Some(atom) = self.pop_last_atom() {
             atom
-        } else if let Some(atom) = self.terms.pop() {
+        } else if self.trees.len() > self.group.terms
+            && let Some(atom) = self.trees.pop()
+        {
+            self.group.text = self.trees.len();
             if let Tree::Lookaround(l) = &atom {
                 // With /u or /v, lookarounds are not quantifiable.
-                if self.flags.either_unicode() {
+                if self.group.flags.either_unicode() {
                     return false;
                 }
                 // Lookbehinds are not quantifiable.
@@ -384,7 +390,7 @@ impl Builder {
                 if min == 0 {
                     return true;
                 }
-                self.terms.push(atom);
+                self.push_term(atom);
                 return true;
             }
             atom
@@ -392,12 +398,13 @@ impl Builder {
             // V8: UNREACHABLE (only called right after an atom or a character).
             unreachable!("a quantifier with no atom before it");
         };
-        self.terms.push(Tree::Quantifier(Quantifier {
+        let body = memory::one(self.arena, atom);
+        self.push_term(Tree::Quantifier(Quantifier {
             min,
             max,
             kind,
             index,
-            body: Box::new(atom),
+            body,
         }));
         true
     }
@@ -416,20 +423,21 @@ enum SubexpressionType {
 
 /// One open group (V8 `ParserState`).
 #[derive(Debug)]
-struct ParserState {
-    builder: Builder,
+struct ParserState<'a> {
+    /// The lists of the group around this one.
+    outer: Lists,
     group_type: SubexpressionType,
     lookaround_type: LookaroundType,
     /// The capture index of this group (Capture), else the captures started before it.
     capture_index: u32,
-    capture_name: Option<Vec<u16>>,
-    /// Closed intervals of capture indices that cannot take part here (they are in another
-    /// alternative), increasing.
-    non_participating: Vec<(u32, u32)>,
+    capture_name: Option<&'a [u16]>,
+    /// Where its part of [`Parser::non_participating`] starts.
+    non_participating: usize,
 }
 
-impl ParserState {
-    fn new_alternative(&mut self, captures_started: u32) {
+impl ParserState<'_> {
+    /// `intervals`: its part of [`Parser::non_participating`], which is the last one.
+    fn new_alternative(&self, captures_started: u32, intervals: &mut AVec<'_, (u32, u32)>) {
         // Nothing to do if no capture started before the alternative.
         if self.capture_index == captures_started {
             return;
@@ -444,24 +452,24 @@ impl ParserState {
         // interval that grows by exactly 1, so `(?<a>x)()|(?<a>x)()|...` piles up overlapping
         // intervals there: a cubic duplicate-name scan; M7-P4 fixer r2.)
         debug_assert!(
-            self.non_participating
+            intervals[self.non_participating..]
                 .last()
                 .is_none_or(|last| to >= last.1)
         );
-        if let Some(last) = self.non_participating.last_mut()
+        if let Some(last) = intervals[self.non_participating..].last_mut()
             && from <= last.1 + 1
         {
             *last = (last.0.min(from), last.1.max(to));
         } else {
             // The list stays disjoint and increasing (the duplicate-name scan stops early).
             debug_assert!(
-                self.non_participating
+                intervals[self.non_participating..]
                     .last()
                     .is_none_or(|last| last.1 + 1 < from),
                 "{:?} then ({from}, {to})",
-                self.non_participating
+                &intervals[self.non_participating..]
             );
-            self.non_participating.push((from, to));
+            intervals.push((from, to));
         }
     }
 }
@@ -480,13 +488,13 @@ enum ClassSetOperandType {
 
 /// V8 `ClassSetResult<kBuildAST>` (success only; failure is `Err`).
 #[derive(Debug)]
-struct ClassSetResult {
-    tree: Option<Tree>,
+struct ClassSetResult<'a> {
+    tree: Option<Tree<'a>>,
     may_contain_strings: bool,
 }
 
-impl ClassSetResult {
-    fn new(tree: Option<Tree>, may_contain_strings: bool) -> ClassSetResult {
+impl<'a> ClassSetResult<'a> {
+    fn new(tree: Option<Tree<'a>>, may_contain_strings: bool) -> ClassSetResult<'a> {
         ClassSetResult {
             tree,
             may_contain_strings,
@@ -494,7 +502,7 @@ impl ClassSetResult {
     }
 }
 
-fn may_contain_strings(ty: ClassSetOperandType, operand: &ClassSetResult) -> bool {
+fn may_contain_strings(ty: ClassSetOperandType, operand: &ClassSetResult<'_>) -> bool {
     match ty {
         ClassSetOperandType::ClassSetCharacter | ClassSetOperandType::ClassSetRange => false,
         ClassSetOperandType::CharacterClassEscape
@@ -509,11 +517,17 @@ enum InClassEscapeState {
     NotInClass,
 }
 
+type Items<'a> = AVec<'a, ClassItem>;
+/// The strings of a `v`-mode class, deduplicated as they are parsed (keeping the first tree for
+/// each key, as V8 `emplace` does). Allocates nothing until a string of length != 1 is added.
+type Strings<'a> = Option<AMap<'a, &'a [u32], Tree<'a>, RandomState>>;
+
 // ---- Parser --------------------------------------------------------------------------------
 
 /// The parser (V8 `ParserImpl`).
-pub(crate) struct Parser<'a, T: Unit> {
-    input: &'a [T],
+pub(crate) struct Parser<'i, 'a, T: Unit> {
+    input: &'i [T],
+    arena: &'a Arena,
     current: u32,
     flags: Flags,
     /// Act as if `u` were set (inside a group name).
@@ -532,22 +546,27 @@ pub(crate) struct Parser<'a, T: Unit> {
     failed: bool,
     error: Option<Error>,
     error_pos: usize,
-    /// The names of the captures, by index - 1 (V8 `captures_`, the name part).
-    capture_names: Vec<Option<Vec<u16>>>,
     /// Name -> the indices of the groups with that name (V8 `named_captures_`).
-    named_captures: Option<BTreeMap<Vec<u16>, Vec<u32>>>,
-    /// The names of `\k<name>` references, in order (V8 `named_back_references_`).
-    named_back_references: Vec<Vec<u16>>,
+    named_captures: BTreeMap<&'a [u16], AVec<'a, u32>>,
+    /// The `\k<name>` references, in order (V8 `named_back_references_`): the name, and the place of
+    /// the group indices.
+    named_back_references: AVec<'a, (&'a [u16], &'a Cell<&'a [u32]>)>,
+    /// The lists of the open groups.
+    builder: Builder<'a>,
     /// The open groups; the last one is the current state.
-    states: Vec<ParserState>,
+    states: AVec<'a, ParserState<'a>>,
+    /// A list per open group: closed intervals of capture indices that cannot take part there (they
+    /// are in another alternative), increasing. A group starts with those of the group around it.
+    non_participating: AVec<'a, (u32, u32)>,
     /// The depth of nested `v`-mode classes being parsed.
     class_depth: usize,
 }
 
-impl<'a, T: Unit> Parser<'a, T> {
-    pub(crate) fn new(input: &'a [T], flags: Flags) -> Parser<'a, T> {
+impl<'i, 'a, T: Unit> Parser<'i, 'a, T> {
+    pub(crate) fn new(input: &'i [T], flags: Flags, arena: &'a Arena) -> Parser<'i, 'a, T> {
         let mut p = Parser {
             input,
+            arena,
             current: END,
             flags,
             force_unicode: false,
@@ -563,10 +582,11 @@ impl<'a, T: Unit> Parser<'a, T> {
             failed: false,
             error: None,
             error_pos: 0,
-            capture_names: Vec::new(),
-            named_captures: None,
-            named_back_references: Vec::new(),
-            states: Vec::new(),
+            named_captures: BTreeMap::new(),
+            named_back_references: Vec::new_in(arena),
+            builder: Builder::new(arena),
+            states: Vec::with_capacity_in(8, arena),
+            non_participating: Vec::new_in(arena),
             class_depth: 0,
         };
         p.advance();
@@ -740,24 +760,23 @@ impl<'a, T: Unit> Parser<'a, T> {
         double && self.next() == c
     }
 
-    fn state(&mut self) -> &mut ParserState {
-        self.states
-            .last_mut()
-            .expect("the initial state is always there")
-    }
-
-    fn builder(&mut self) -> &mut Builder {
-        &mut self.state().builder
-    }
-
     // ---- Pattern, Disjunction --------------------------------------------------------------
 
     /// Pattern :: Disjunction.
-    fn parse_pattern(&mut self) -> PResult<Tree> {
-        let mut result = self.parse_disjunction()?;
-        self.patch_named_back_references(&mut result)?;
+    fn parse_pattern(&mut self) -> PResult<Pattern<'a>> {
+        let tree = self.parse_disjunction()?;
+        let named_captures = self.patch_named_back_references()?;
         debug_assert!(!self.has_more());
-        Ok(result)
+        let capture_count = self.captures_started;
+        Ok(Pattern {
+            tree,
+            capture_count,
+            named_captures,
+            // A literal atom as long as the input is the input itself.
+            simple: capture_count == 0
+                && matches!(tree, Tree::Atom(a) if a.len() == self.input.len()),
+            contains_anchor: self.contains_anchor,
+        })
     }
 
     fn push_state(
@@ -765,19 +784,19 @@ impl<'a, T: Unit> Parser<'a, T> {
         group_type: SubexpressionType,
         lookaround_type: LookaroundType,
         capture_index: u32,
-        capture_name: Option<Vec<u16>>,
+        capture_name: Option<&'a [u16]>,
         flags: Flags,
     ) -> PResult<()> {
         if self.states.len() + self.class_depth > MAX_NESTING {
             return Err(self.report_error(Error::StackOverflow));
         }
-        let non_participating = self
-            .states
-            .last()
-            .map(|s| s.non_participating.clone())
-            .unwrap_or_default();
+        let non_participating = self.non_participating.len();
+        if let Some(outer) = self.states.last() {
+            self.non_participating
+                .extend_from_within(outer.non_participating..);
+        }
         self.states.push(ParserState {
-            builder: Builder::new(flags),
+            outer: self.builder.open(flags),
             group_type,
             lookaround_type,
             capture_index,
@@ -788,7 +807,7 @@ impl<'a, T: Unit> Parser<'a, T> {
     }
 
     /// Disjunction, Alternative, Term (V8 `ParseDisjunction`).
-    fn parse_disjunction(&mut self) -> PResult<Tree> {
+    fn parse_disjunction(&mut self) -> PResult<Tree<'a>> {
         self.push_state(
             SubexpressionType::Initial,
             LookaroundType::Lookahead,
@@ -807,7 +826,7 @@ impl<'a, T: Unit> Parser<'a, T> {
                         return Err(self.report_error(Error::UnterminatedGroup));
                     }
                     debug_assert_eq!(self.states[0].group_type, SubexpressionType::Initial);
-                    return Ok(self.builder().take_regexp());
+                    return Ok(self.builder.take_regexp());
                 }
                 c if c == ch(b')') => {
                     if self.states.len() <= 1 {
@@ -815,29 +834,32 @@ impl<'a, T: Unit> Parser<'a, T> {
                     }
                     self.advance();
                     // End this disjunction; its content becomes one atom.
-                    let mut body = self.builder().take_regexp();
+                    let mut body = self.builder.take_regexp();
                     let end_capture_index = self.captures_started;
                     let state = self.states.last().unwrap();
+                    let outer = state.outer;
+                    let non_participating = state.non_participating;
                     let capture_index = state.capture_index;
                     let group_type = state.group_type;
                     let lookaround_type = state.lookaround_type;
-                    let group_flags = state.builder.flags;
+                    let name = state.capture_name;
+                    let group_flags = self.builder.group.flags;
+                    let inner = memory::one(self.arena, body);
                     match group_type {
                         SubexpressionType::Capture => {
-                            let name = state.capture_name.clone();
                             if name.is_some() {
                                 self.create_named_capture_at_index(capture_index)?;
                             }
                             body = Tree::Capture(Capture {
                                 index: capture_index,
                                 name,
-                                body: Box::new(body),
+                                body: inner,
                             });
                         }
                         SubexpressionType::Grouping => {
                             body = Tree::Group(Group {
                                 flags: group_flags,
-                                body: Box::new(body),
+                                body: inner,
                             });
                         }
                         SubexpressionType::PositiveLookaround
@@ -848,7 +870,7 @@ impl<'a, T: Unit> Parser<'a, T> {
                                 capture_count: end_capture_index - capture_index,
                                 capture_from: capture_index,
                                 index: self.lookaround_count,
-                                body: Box::new(body),
+                                body: inner,
                             });
                             self.lookaround_count += 1;
                         }
@@ -858,16 +880,19 @@ impl<'a, T: Unit> Parser<'a, T> {
                     }
                     // Restore the previous state.
                     self.states.pop();
-                    self.flags = self.builder().flags;
-                    self.builder().add_atom(body);
+                    self.builder.close(outer);
+                    self.non_participating.truncate(non_participating);
+                    self.flags = self.builder.group.flags;
+                    self.builder.add_atom(body);
                     // For compatibility with JSC and ES3, quantifiers after lookaheads are
                     // allowed (checked below).
                 }
                 c if c == ch(b'|') => {
                     self.advance();
                     let started = self.captures_started;
-                    self.state().new_alternative(started);
-                    self.builder().new_alternative();
+                    let state = self.states.last().unwrap();
+                    state.new_alternative(started, &mut self.non_participating);
+                    self.builder.new_alternative();
                     continue;
                 }
                 c if c == ch(b'*') || c == ch(b'+') || c == ch(b'?') => {
@@ -875,49 +900,49 @@ impl<'a, T: Unit> Parser<'a, T> {
                 }
                 c if c == ch(b'^') => {
                     self.advance();
-                    let ty = if self.builder().flags.multiline() {
+                    let ty = if self.builder.group.flags.multiline() {
                         AssertionType::StartOfLine
                     } else {
                         AssertionType::StartOfInput
                     };
-                    self.builder().add_assertion(Tree::Assertion(ty));
+                    self.builder.add_assertion(ty);
                     self.contains_anchor = true;
                     continue;
                 }
                 c if c == ch(b'$') => {
                     self.advance();
-                    let ty = if self.builder().flags.multiline() {
+                    let ty = if self.builder.group.flags.multiline() {
                         AssertionType::EndOfLine
                     } else {
                         AssertionType::EndOfInput
                     };
-                    self.builder().add_assertion(Tree::Assertion(ty));
+                    self.builder.add_assertion(ty);
                     continue;
                 }
                 c if c == ch(b'.') => {
                     self.advance();
-                    let set = if self.builder().flags.dot_all() {
+                    let set = if self.builder.group.flags.dot_all() {
                         StandardSet::Everything
                     } else {
                         StandardSet::NotLineTerminator
                     };
-                    self.builder().add_class_ranges(ClassRanges {
-                        items: vec![ClassItem::Standard(set)],
+                    self.builder.add_class_ranges(ClassRanges {
+                        items: memory::copy(self.arena, &[ClassItem::Standard(set)]),
                         negated: false,
                     });
                 }
                 c if c == ch(b'(') => {
                     self.parse_open_parenthesis()?;
-                    self.flags = self.builder().flags;
+                    self.flags = self.builder.group.flags;
                     continue;
                 }
                 c if c == ch(b'[') => {
                     let cc = self.parse_character_class()?;
                     match cc.tree.expect("a class always has a tree") {
-                        Tree::ClassRanges(cr) => self.builder().add_class_ranges(cr),
+                        Tree::ClassRanges(cr) => self.builder.add_class_ranges(cr),
                         t => {
                             debug_assert!(matches!(t, Tree::ClassSetExpression(_)));
-                            self.builder().add_term(t);
+                            self.builder.add_term(t);
                         }
                     }
                 }
@@ -937,7 +962,7 @@ impl<'a, T: Unit> Parser<'a, T> {
                     self.lone_quantifier_bracket()?;
                 }
                 c => {
-                    self.builder().add_unicode_character(c);
+                    self.builder.add_unicode_character(c);
                     self.advance();
                 }
             }
@@ -951,7 +976,7 @@ impl<'a, T: Unit> Parser<'a, T> {
             return Err(self.report_error(Error::LoneQuantifierBrackets));
         }
         let c = self.current();
-        self.builder().add_unicode_character(c);
+        self.builder.add_unicode_character(c);
         self.advance();
         Ok(())
     }
@@ -994,7 +1019,7 @@ impl<'a, T: Unit> Parser<'a, T> {
             self.advance();
         }
         let index = self.quantifier_count;
-        if !self.builder().add_quantifier_to_atom(min, max, index, kind) {
+        if !self.builder.add_quantifier_to_atom(min, max, index, kind) {
             return Err(self.report_error(Error::InvalidQuantifier));
         }
         self.quantifier_count += 1;
@@ -1014,10 +1039,13 @@ impl<'a, T: Unit> Parser<'a, T> {
                     if self.is_inside_capture_group_index(index) {
                         // A back reference inside the group it refers to: nothing can be
                         // captured yet, so it is empty.
-                        self.builder().add_empty();
+                        self.builder.add_empty();
                     } else {
-                        self.builder().add_atom(Tree::BackReference(BackReference {
-                            captures: Arc::from([index]),
+                        self.builder.add_atom(Tree::BackReference(BackReference {
+                            captures: memory::one(
+                                self.arena,
+                                Cell::new(memory::copy(self.arena, &[index])),
+                            ),
                             name: None,
                         }));
                     }
@@ -1029,7 +1057,7 @@ impl<'a, T: Unit> Parser<'a, T> {
                 }
                 let first_digit = self.next();
                 if first_digit == ch(b'8') || first_digit == ch(b'9') {
-                    self.builder().add_character(first_digit as u16);
+                    self.builder.add_character(first_digit as u16);
                     self.advance_by(2);
                     return Ok(false);
                 }
@@ -1043,47 +1071,48 @@ impl<'a, T: Unit> Parser<'a, T> {
                 } else {
                     AssertionType::NonBoundary
                 };
-                self.builder().add_assertion(Tree::Assertion(ty));
+                self.builder.add_assertion(ty);
                 return Ok(true);
             }
             // AtomEscape :: CharacterClassEscape
             c if StandardSet::of_escape(c).is_some() => {
-                let mut items = Vec::with_capacity(1);
+                let mut items = Vec::with_capacity_in(1, self.arena);
                 let parsed = self.try_parse_character_class_escape(
                     c,
                     InClassEscapeState::NotInClass,
                     &mut items,
-                    None,
                 )?;
                 debug_assert!(parsed.is_some());
-                self.builder().add_class_ranges(ClassRanges {
-                    items,
+                self.builder.add_class_ranges(ClassRanges {
+                    items: memory::done(items),
                     negated: false,
                 });
             }
             c if c == ch(b'p') || c == ch(b'P') => {
-                let mut items = Vec::with_capacity(1);
-                let mut strings = ClassStrings::new();
+                let mut items = Vec::with_capacity_in(1, self.arena);
                 let parsed = self.try_parse_character_class_escape(
                     c,
                     InClassEscapeState::NotInClass,
                     &mut items,
-                    Some(&mut strings),
                 )?;
                 if parsed.is_some() {
+                    let items = memory::done(items);
                     let term = if self.unicode_sets() {
-                        Tree::ClassSetOperand(ClassSetOperand { items, strings })
+                        Tree::ClassSetOperand(ClassSetOperand {
+                            items,
+                            strings: &[],
+                        })
                     } else {
                         Tree::ClassRanges(ClassRanges {
                             items,
                             negated: false,
                         })
                     };
-                    self.builder().add_term(term);
+                    self.builder.add_term(term);
                 } else {
                     assert!(!self.is_unicode_mode());
                     self.advance_by(2);
-                    self.builder().add_character(c as u16); // IdentityEscape.
+                    self.builder.add_character(c as u16); // IdentityEscape.
                 }
             }
             // AtomEscape :: k GroupName. An identity escape for non-Unicode patterns without
@@ -1107,7 +1136,7 @@ impl<'a, T: Unit> Parser<'a, T> {
     /// AtomEscape :: CharacterEscape (the `default` case of V8's AtomEscape switch).
     fn parse_character_escape_atom(&mut self) -> PResult<()> {
         let c = self.parse_character_escape(InClassEscapeState::NotInClass)?;
-        self.builder().add_unicode_character(c);
+        self.builder.add_unicode_character(c);
         Ok(())
     }
 
@@ -1120,7 +1149,7 @@ impl<'a, T: Unit> Parser<'a, T> {
             return Err(self.report_error(Error::InvalidDecimalEscape));
         }
         let octal = self.parse_octal_literal();
-        self.builder().add_character(octal as u16);
+        self.builder.add_character(octal as u16);
         Ok(())
     }
 
@@ -1129,7 +1158,7 @@ impl<'a, T: Unit> Parser<'a, T> {
     fn parse_open_parenthesis(&mut self) -> PResult<()> {
         let state = self.states.last().unwrap();
         let mut lookaround_type = state.lookaround_type;
-        let mut flags = state.builder.flags;
+        let mut flags = self.builder.group.flags;
         let mut is_named_capture = false;
         let mut capture_name = None;
         let mut subexpr_type = SubexpressionType::Capture;
@@ -1329,11 +1358,11 @@ impl<'a, T: Unit> Parser<'a, T> {
 
     /// RegExpIdentifierName of a group (V8 `ParseCaptureGroupName`). `current` is the first
     /// character of the name; at the end it is the character after `>`.
-    fn parse_capture_group_name(&mut self) -> PResult<Vec<u16>> {
+    fn parse_capture_group_name(&mut self) -> PResult<&'a [u16]> {
         // Rewind by one so that a name that starts with a surrogate pair reads as one code
         // point also without `u`.
         self.rewind_by_one_codepoint();
-        let mut name = Vec::new();
+        let mut name = Vec::new_in(self.arena);
         // RegExpIdentifierName is [+UnicodeMode]: surrogate pairs and \u{...} in any mode.
         debug_assert!(!self.force_unicode);
         self.force_unicode = true;
@@ -1342,10 +1371,10 @@ impl<'a, T: Unit> Parser<'a, T> {
         r?;
         // Back to pointing at the next character, as the rest of the parser expects.
         self.advance();
-        Ok(name)
+        Ok(memory::done(name))
     }
 
-    fn parse_capture_group_name_unicode(&mut self, name: &mut Vec<u16>) -> PResult<()> {
+    fn parse_capture_group_name_unicode(&mut self, name: &mut AVec<'a, u16>) -> PResult<()> {
         let mut at_start = true;
         loop {
             self.advance();
@@ -1400,27 +1429,8 @@ impl<'a, T: Unit> Parser<'a, T> {
         false
     }
 
-    fn is_inside_capture_group_name(states: &[ParserState], name: &[u16]) -> bool {
-        states
-            .iter()
-            .rev()
-            .any(|s| s.capture_name.as_deref() == Some(name))
-    }
-
-    /// V8 `GetCapture`: makes the capture list long enough and names the capture.
-    fn set_capture_name(&mut self, index: u32, name: Vec<u16>) {
-        let known = if self.is_scanned_for_captures {
-            self.capture_count
-        } else {
-            self.captures_started
-        };
-        assert!(index >= 1 && index <= known, "capture index out of range");
-        if self.capture_names.len() < known as usize {
-            self.capture_names.resize(known as usize, None);
-        }
-        let slot = &mut self.capture_names[index as usize - 1];
-        debug_assert!(slot.is_none());
-        *slot = Some(name);
+    fn is_inside_capture_group_name(states: &[ParserState<'_>], name: &[u16]) -> bool {
+        states.iter().rev().any(|s| s.capture_name == Some(name))
     }
 
     /// Registers the named capture of the current state at `index` (V8
@@ -1428,44 +1438,39 @@ impl<'a, T: Unit> Parser<'a, T> {
     /// match.
     fn create_named_capture_at_index(&mut self, index: u32) -> PResult<()> {
         let state = self.states.last().unwrap();
-        let name = state.capture_name.clone().expect("a named capture");
+        let name = state.capture_name.expect("a named capture");
         debug_assert!(0 < index && index <= self.captures_started);
-        let duplicate = match &self.named_captures {
-            None => false,
-            Some(map) => match map.get(&name) {
-                None => false,
-                Some(indices) => indices.iter().any(|&named_index| {
-                    let mut is_duplicate = true;
-                    for &(from, to) in &state.non_participating {
-                        #[cfg(test)]
-                        INTERVAL_STEPS.with(|n| n.set(n.get() + 1));
-                        // Inside one non-participating interval: not a duplicate.
-                        if (from..=to).contains(&named_index) {
-                            is_duplicate = false;
-                            break;
-                        }
-                        // Intervals increase, so stop past the index.
-                        if named_index <= from {
-                            break;
-                        }
+        let intervals = &self.non_participating[state.non_participating..];
+        let duplicate = self.named_captures.get(name).is_some_and(|indices| {
+            indices.iter().any(|&named_index| {
+                let mut is_duplicate = true;
+                for &(from, to) in intervals {
+                    #[cfg(test)]
+                    INTERVAL_STEPS.with(|n| n.set(n.get() + 1));
+                    // Inside one non-participating interval: not a duplicate.
+                    if (from..=to).contains(&named_index) {
+                        is_duplicate = false;
+                        break;
                     }
-                    is_duplicate
-                }),
-            },
-        };
+                    // Intervals increase, so stop past the index.
+                    if named_index <= from {
+                        break;
+                    }
+                }
+                is_duplicate
+            })
+        });
         if duplicate {
             return Err(self.report_error(Error::DuplicateCaptureGroupName));
         }
         // A nested group of the same name in the same alternative.
         let parents = &self.states[..self.states.len() - 1];
-        if Self::is_inside_capture_group_name(parents, &name) {
+        if Self::is_inside_capture_group_name(parents, name) {
             return Err(self.report_error(Error::DuplicateCaptureGroupName));
         }
-        self.set_capture_name(index, name.clone());
         self.named_captures
-            .get_or_insert_with(BTreeMap::new)
             .entry(name)
-            .or_default()
+            .or_insert_with(|| Vec::with_capacity_in(1, self.arena))
             .push(index);
         Ok(())
     }
@@ -1477,42 +1482,43 @@ impl<'a, T: Unit> Parser<'a, T> {
         }
         self.advance();
         let name = self.parse_capture_group_name()?;
-        if Self::is_inside_capture_group_name(&self.states, &name) {
-            self.builder().add_empty();
+        if Self::is_inside_capture_group_name(&self.states, name) {
+            self.builder.add_empty();
         } else {
-            self.builder().add_atom(Tree::BackReference(BackReference {
-                captures: Arc::from([]),
-                name: Some(name.clone()),
+            let captures: &Cell<&[u32]> = memory::one(self.arena, Cell::new(&[]));
+            self.builder.add_atom(Tree::BackReference(BackReference {
+                captures,
+                name: Some(name),
             }));
-            self.named_back_references.push(name);
+            self.named_back_references.push((name, captures));
         }
         Ok(())
     }
 
     /// Checks that every `\k<name>` names a group and fills in its group indices (V8
-    /// `PatchNamedBackReferences`; V8 patches pointers, here the tree is walked).
-    fn patch_named_back_references(&mut self, tree: &mut Tree) -> PResult<()> {
-        if self.named_back_references.is_empty() {
-            return Ok(());
+    /// `PatchNamedBackReferences`). All references to one name share one list (route
+    /// RX1-DUPNAME-PERF: a copy per reference made K references to N groups of one name cost
+    /// K x N indices). Returns each named group, sorted by name, then by index.
+    fn patch_named_back_references(&mut self) -> PResult<&'a [(&'a [u16], u32)]> {
+        if self.named_captures.is_empty() && self.named_back_references.is_empty() {
+            return Ok(&[]);
         }
-        let Some(map) = self.named_captures.take() else {
-            return Err(self.report_error(Error::InvalidNamedCaptureReference));
-        };
-        if self
-            .named_back_references
-            .iter()
-            .any(|name| !map.contains_key(name))
-        {
-            self.named_captures = Some(map);
-            return Err(self.report_error(Error::InvalidNamedCaptureReference));
+        let mut names = Vec::with_capacity_in(self.named_captures.len(), self.arena);
+        for (name, indices) in std::mem::take(&mut self.named_captures) {
+            names.push((name, &*memory::done(indices)));
         }
-        let shared: BTreeMap<Vec<u16>, Arc<[u32]>> = map
-            .iter()
-            .map(|(name, groups)| (name.clone(), Arc::from(groups.as_slice())))
-            .collect();
-        fill_named_references(tree, &shared);
-        self.named_captures = Some(map);
-        Ok(())
+        for i in 0..self.named_back_references.len() {
+            let (name, captures) = self.named_back_references[i];
+            let Ok(at) = names.binary_search_by_key(&name, |n| n.0) else {
+                return Err(self.report_error(Error::InvalidNamedCaptureReference));
+            };
+            captures.set(names[at].1);
+        }
+        let mut groups = Vec::new_in(self.arena);
+        for (name, indices) in names {
+            groups.extend(indices.iter().map(|&i| (name, i)));
+        }
+        Ok(memory::done(groups))
     }
 
     /// True if the pattern has a named group; may scan ahead (V8 `HasNamedCaptures`).
@@ -1696,37 +1702,39 @@ impl<'a, T: Unit> Parser<'a, T> {
     }
 
     /// `\p{...}` after `\p` (V8 `ParsePropertyClassName`): name_1 and, after `=`, name_2.
-    fn parse_property_class_name(&mut self) -> Option<(String, Option<String>)> {
+    fn parse_property_class_name(&mut self) -> Option<(&'a str, Option<&'a str>)> {
         fn is_value_character(c: u32) -> bool {
             char::from_u32(c).is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
         }
         if self.current() != ch(b'{') {
             return None;
         }
-        let mut name_1 = String::new();
+        // Each character is ASCII ([`is_value_character`]).
+        let text = |name: AVec<'a, u8>| str::from_utf8(memory::done(name)).ok();
+        let mut name_1 = Vec::new_in(self.arena);
         let mut name_2 = None;
         self.advance();
         while self.current() != ch(b'}') && self.current() != ch(b'=') {
             if !is_value_character(self.current()) || !self.has_next() {
                 return None;
             }
-            name_1.push(char::from_u32(self.current()).unwrap());
+            name_1.push(self.current() as u8);
             self.advance();
         }
         if self.current() == ch(b'=') {
-            let mut value = String::new();
+            let mut value = Vec::new_in(self.arena);
             self.advance();
             while self.current() != ch(b'}') {
                 if !is_value_character(self.current()) || !self.has_next() {
                     return None;
                 }
-                value.push(char::from_u32(self.current()).unwrap());
+                value.push(self.current() as u8);
                 self.advance();
             }
-            name_2 = Some(value);
+            name_2 = Some(text(value)?);
         }
         self.advance();
-        Some((name_1, name_2))
+        Some((text(name_1)?, name_2))
     }
 
     /// The property of `\p{..}` / `\P{..}` (V8 `AddPropertyClassRange`), with
@@ -1871,7 +1879,7 @@ impl<'a, T: Unit> Parser<'a, T> {
     // ---- classes without v -----------------------------------------------------------------
 
     /// ClassContents without `v` (V8 `ParseClassRanges`).
-    fn parse_class_ranges(&mut self, items: &mut Vec<ClassItem>) -> PResult<()> {
+    fn parse_class_ranges(&mut self, items: &mut Items<'a>) -> PResult<()> {
         while self.has_more() && self.current() != ch(b']') {
             let (char_1, is_class_1) = self.parse_class_escape(items)?;
             if self.current() == ch(b'-') {
@@ -1914,7 +1922,7 @@ impl<'a, T: Unit> Parser<'a, T> {
 
     /// ClassAtom (V8 `ParseClassEscape`): a class escape is added to `items` and `true` is
     /// returned; else the character.
-    fn parse_class_escape(&mut self, items: &mut Vec<ClassItem>) -> PResult<(u32, bool)> {
+    fn parse_class_escape(&mut self, items: &mut Items<'a>) -> PResult<(u32, bool)> {
         if self.current() != ch(b'\\') {
             // Not a ClassEscape.
             let c = self.current();
@@ -1934,7 +1942,7 @@ impl<'a, T: Unit> Parser<'a, T> {
             return Err(self.report_error(Error::EscapeAtEndOfPattern));
         }
         if self
-            .try_parse_character_class_escape(next, InClassEscapeState::InClass, items, None)?
+            .try_parse_character_class_escape(next, InClassEscapeState::InClass, items)?
             .is_some()
         {
             return Ok((0, true));
@@ -1949,9 +1957,8 @@ impl<'a, T: Unit> Parser<'a, T> {
         &mut self,
         next: u32,
         in_class: InClassEscapeState,
-        items: &mut Vec<ClassItem>,
-        _strings: Option<&mut ClassStrings>,
-    ) -> PResult<Option<ClassSetResult>> {
+        items: &mut Items<'a>,
+    ) -> PResult<Option<ClassSetResult<'a>>> {
         debug_assert_eq!(self.current(), ch(b'\\'));
         if let Some(set) = StandardSet::of_escape(next) {
             items.push(ClassItem::Standard(set));
@@ -1974,9 +1981,7 @@ impl<'a, T: Unit> Parser<'a, T> {
         let Some((name_1, name_2)) = self.parse_property_class_name() else {
             return Err(self.report_error(error));
         };
-        let Some((property, strings)) =
-            self.property_class_range(negate, &name_1, name_2.as_deref())
-        else {
+        let Some((property, strings)) = self.property_class_range(negate, name_1, name_2) else {
             return Err(self.report_error(error));
         };
         items.push(ClassItem::Property {
@@ -1991,26 +1996,42 @@ impl<'a, T: Unit> Parser<'a, T> {
     /// Adds a `\q{}` alternative: one code point to `items`, any other length to `strings`
     /// (V8 `AddClassString`). True if a string was added.
     fn add_class_string(
-        normalized: Vec<u32>,
-        tree: Tree,
-        items: &mut Vec<ClassItem>,
-        strings: &mut ClassStrings,
+        &mut self,
+        normalized: &[u32],
+        items: &mut Items<'a>,
+        strings: &mut Strings<'a>,
     ) -> bool {
         let is_string = normalized.len() != 1;
         if !is_string {
             items.push(ClassItem::Range(normalized[0], normalized[0]));
-        } else {
-            strings.entry(ClassString(normalized)).or_insert(tree);
+            return false;
         }
-        is_string
+        let map =
+            strings.get_or_insert_with(|| AMap::with_hasher_in(RandomState::new(), self.arena));
+        if map.contains_key(normalized) {
+            return true;
+        }
+        let outer = self.builder.open(self.flags);
+        for &c in normalized {
+            self.builder.add_unicode_character(c);
+        }
+        let tree = self.builder.take_terms();
+        self.builder.close(outer);
+        let key = if normalized.is_empty() {
+            &[][..]
+        } else {
+            memory::copy(self.arena, normalized)
+        };
+        map.insert(key, tree);
+        true
     }
 
     /// ClassStringDisjunction `\q{...}` (V8 `ParseClassStringDisjunction`).
     fn parse_class_string_disjunction(
         &mut self,
-        items: &mut Vec<ClassItem>,
-        strings: &mut ClassStrings,
-    ) -> PResult<ClassSetResult> {
+        items: &mut Items<'a>,
+        strings: &mut Strings<'a>,
+    ) -> PResult<ClassSetResult<'a>> {
         debug_assert!(self.unicode_sets());
         self.advance_by(2);
         if self.current() != ch(b'{') {
@@ -2018,36 +2039,32 @@ impl<'a, T: Unit> Parser<'a, T> {
             return Err(self.report_error(Error::InvalidEscape));
         }
         self.advance();
-        let mut string = Vec::new();
-        let mut string_terms = Vec::new();
-        let mut string_builder = TextBuilder::new(self.flags);
+        let mut string = Vec::new_in(self.arena);
         let mut contains_strings = false;
         while self.has_more() && self.current() != ch(b'}') {
             if self.current() == ch(b'|') {
-                let tree = string_builder.take_regexp(&mut string_terms);
-                contains_strings |=
-                    Self::add_class_string(std::mem::take(&mut string), tree, items, strings);
-                string_terms.clear();
+                contains_strings |= self.add_class_string(&string, items, strings);
+                string.clear();
                 self.advance();
             } else {
                 // V8 folds `c` with u_foldCase under `i` (simple folding: one code point to
                 // one, so the length stays). Not ported: the compiler folds (RX1-1).
                 let c = self.parse_class_set_character()?;
                 string.push(c);
-                string_builder.add_unicode_character(&mut string_terms, c);
             }
         }
-        let tree = string_builder.take_regexp(&mut string_terms);
-        contains_strings |= Self::add_class_string(string, tree, items, strings);
+        contains_strings |= self.add_class_string(&string, items, strings);
         // A missing '}' is reported by parse_class_set_character (the class is unterminated).
         self.advance();
         Ok(ClassSetResult::new(None, contains_strings))
     }
 
     /// ClassSetOperand as a tree (V8 `ParseClassSetOperand`, the 2-argument form).
-    fn parse_class_set_operand_tree(&mut self) -> PResult<(ClassSetResult, ClassSetOperandType)> {
-        let mut items = Vec::new();
-        let mut strings = ClassStrings::new();
+    fn parse_class_set_operand_tree(
+        &mut self,
+    ) -> PResult<(ClassSetResult<'a>, ClassSetOperandType)> {
+        let mut items = Vec::new_in(self.arena);
+        let mut strings = None;
         let (mut operand, ty, character) =
             self.parse_class_set_operand(&mut items, &mut strings)?;
         debug_assert_ne!(ty, ClassSetOperandType::ClassSetRange);
@@ -2055,7 +2072,7 @@ impl<'a, T: Unit> Parser<'a, T> {
             if ty == ClassSetOperandType::ClassSetCharacter {
                 items.push(ClassItem::Range(character, character));
             }
-            operand.tree = Some(Tree::ClassSetOperand(ClassSetOperand { items, strings }));
+            operand.tree = Some(set_operand(self.arena, items, strings));
         }
         Ok((operand, ty))
     }
@@ -2065,9 +2082,9 @@ impl<'a, T: Unit> Parser<'a, T> {
     /// `items`/`strings`.
     fn parse_class_set_operand(
         &mut self,
-        items: &mut Vec<ClassItem>,
-        strings: &mut ClassStrings,
-    ) -> PResult<(ClassSetResult, ClassSetOperandType, u32)> {
+        items: &mut Items<'a>,
+        strings: &mut Strings<'a>,
+    ) -> PResult<(ClassSetResult<'a>, ClassSetOperandType, u32)> {
         debug_assert!(self.unicode_sets());
         let c = self.current();
         if c == ch(b'\\') {
@@ -2076,12 +2093,9 @@ impl<'a, T: Unit> Parser<'a, T> {
                 let r = self.parse_class_string_disjunction(items, strings)?;
                 return Ok((r, ClassSetOperandType::ClassStringDisjunction, 0));
             }
-            if let Some(r) = self.try_parse_character_class_escape(
-                next,
-                InClassEscapeState::InClass,
-                items,
-                Some(strings),
-            )? {
+            if let Some(r) =
+                self.try_parse_character_class_escape(next, InClassEscapeState::InClass, items)?
+            {
                 return Ok((r, ClassSetOperandType::CharacterClassEscape, 0));
             }
         }
@@ -2126,13 +2140,14 @@ impl<'a, T: Unit> Parser<'a, T> {
     fn parse_class_union(
         &mut self,
         is_negated: bool,
-        first_operand: ClassSetResult,
+        first_operand: ClassSetResult<'a>,
         first_operand_type: ClassSetOperandType,
-        mut items: Vec<ClassItem>,
-        mut strings: ClassStrings,
+        mut items: Items<'a>,
+        mut strings: Strings<'a>,
         mut character: u32,
-    ) -> PResult<ClassSetResult> {
-        let mut operands = Vec::with_capacity(2);
+    ) -> PResult<ClassSetResult<'a>> {
+        let arena = self.arena;
+        let mut operands = Vec::with_capacity_in(2, arena);
         // Either the lhs was added to items/strings (no tree), or it is a tree (then
         // items/strings are empty).
         let mut may_contain = may_contain_strings(first_operand_type, &first_operand);
@@ -2177,12 +2192,13 @@ impl<'a, T: Unit> Parser<'a, T> {
                 may_contain |= may_contain_strings(last_type, &operand);
                 // Add the operand started so far, then the tree.
                 if let Some(t) = operand.tree {
-                    if !items.is_empty() || !strings.is_empty() {
-                        may_contain |= !strings.is_empty();
-                        operands.push(Tree::ClassSetOperand(ClassSetOperand {
-                            items: std::mem::take(&mut items),
-                            strings: std::mem::take(&mut strings),
-                        }));
+                    if !items.is_empty() || strings.is_some() {
+                        may_contain |= strings.is_some();
+                        operands.push(set_operand(
+                            arena,
+                            std::mem::replace(&mut items, Vec::new_in(arena)),
+                            strings.take(),
+                        ));
                     }
                     operands.push(t);
                 }
@@ -2195,9 +2211,9 @@ impl<'a, T: Unit> Parser<'a, T> {
             items.push(ClassItem::Range(character, character));
         }
         // Add the operand started so far.
-        if !items.is_empty() || !strings.is_empty() {
-            may_contain |= !strings.is_empty();
-            operands.push(Tree::ClassSetOperand(ClassSetOperand { items, strings }));
+        if !items.is_empty() || strings.is_some() {
+            may_contain |= strings.is_some();
+            operands.push(set_operand(arena, items, strings));
         }
         debug_assert_eq!(self.current(), ch(b']'));
         self.advance();
@@ -2206,13 +2222,13 @@ impl<'a, T: Unit> Parser<'a, T> {
         }
         let tree = if operands.is_empty() {
             // No operand (V8: e.g. [\P{Any}] gives an empty range list).
-            ClassSetExpression::empty(is_negated)
+            ClassSetExpression::empty(is_negated, self.arena)
         } else {
             Tree::ClassSetExpression(ClassSetExpression {
                 operation: ClassSetOperation::Union,
                 negated: is_negated,
                 may_contain_strings: may_contain,
-                operands,
+                operands: memory::done(operands),
             })
         };
         Ok(ClassSetResult::new(Some(tree), may_contain))
@@ -2222,12 +2238,13 @@ impl<'a, T: Unit> Parser<'a, T> {
     fn parse_class_intersection(
         &mut self,
         is_negated: bool,
-        first_operand: ClassSetResult,
+        first_operand: ClassSetResult<'a>,
         first_operand_type: ClassSetOperandType,
-    ) -> PResult<ClassSetResult> {
+    ) -> PResult<ClassSetResult<'a>> {
         debug_assert!(self.current() == ch(b'&') && self.next() == ch(b'&'));
         let mut may_contain = may_contain_strings(first_operand_type, &first_operand);
-        let mut operands = vec![first_operand.tree.expect("an operand tree")];
+        let mut operands = Vec::with_capacity_in(2, self.arena);
+        operands.push(first_operand.tree.expect("an operand tree"));
         while self.has_more() && self.current() != ch(b']') {
             if self.current() != ch(b'&') || self.next() != ch(b'&') {
                 return Err(self.report_error(Error::InvalidClassSetOperation));
@@ -2254,7 +2271,7 @@ impl<'a, T: Unit> Parser<'a, T> {
                 operation: ClassSetOperation::Intersection,
                 negated: is_negated,
                 may_contain_strings: may_contain,
-                operands,
+                operands: memory::done(operands),
             })),
             may_contain,
         ))
@@ -2264,15 +2281,16 @@ impl<'a, T: Unit> Parser<'a, T> {
     fn parse_class_subtraction(
         &mut self,
         is_negated: bool,
-        first_operand: ClassSetResult,
+        first_operand: ClassSetResult<'a>,
         first_operand_type: ClassSetOperandType,
-    ) -> PResult<ClassSetResult> {
+    ) -> PResult<ClassSetResult<'a>> {
         debug_assert!(self.current() == ch(b'-') && self.next() == ch(b'-'));
         let may_contain = may_contain_strings(first_operand_type, &first_operand);
         if is_negated && may_contain {
             return Err(self.report_error(Error::NegatedCharacterClassWithStrings));
         }
-        let mut operands = vec![first_operand.tree.expect("an operand tree")];
+        let mut operands = Vec::with_capacity_in(2, self.arena);
+        operands.push(first_operand.tree.expect("an operand tree"));
         while self.has_more() && self.current() != ch(b']') {
             if self.current() != ch(b'-') || self.next() != ch(b'-') {
                 return Err(self.report_error(Error::InvalidClassSetOperation));
@@ -2291,7 +2309,7 @@ impl<'a, T: Unit> Parser<'a, T> {
                 operation: ClassSetOperation::Subtraction,
                 negated: is_negated,
                 may_contain_strings: may_contain,
-                operands,
+                operands: memory::done(operands),
             })),
             may_contain,
         ))
@@ -2299,7 +2317,7 @@ impl<'a, T: Unit> Parser<'a, T> {
 
     /// CharacterClass at `current` = `[` (V8 `ParseCharacterClass`). With `v` it nests, so
     /// the depth counts toward [`MAX_NESTING`].
-    fn parse_character_class(&mut self) -> PResult<ClassSetResult> {
+    fn parse_character_class(&mut self) -> PResult<ClassSetResult<'a>> {
         if self.states.len() + self.class_depth >= MAX_NESTING {
             return Err(self.report_error(Error::StackOverflow));
         }
@@ -2309,7 +2327,7 @@ impl<'a, T: Unit> Parser<'a, T> {
         r
     }
 
-    fn parse_character_class_body(&mut self) -> PResult<ClassSetResult> {
+    fn parse_character_class_body(&mut self) -> PResult<ClassSetResult<'a>> {
         debug_assert_eq!(self.current(), ch(b'['));
         self.advance();
         let mut is_negated = false;
@@ -2317,14 +2335,14 @@ impl<'a, T: Unit> Parser<'a, T> {
             is_negated = true;
             self.advance();
         }
-        let mut items = Vec::with_capacity(2);
+        let mut items = Vec::with_capacity_in(2, self.arena);
         if self.current() == ch(b']') {
             self.advance();
             let tree = if self.unicode_sets() {
-                ClassSetExpression::empty(is_negated)
+                ClassSetExpression::empty(is_negated, self.arena)
             } else {
                 Tree::ClassRanges(ClassRanges {
-                    items,
+                    items: &[],
                     negated: is_negated,
                 })
             };
@@ -2340,13 +2358,13 @@ impl<'a, T: Unit> Parser<'a, T> {
             self.advance();
             return Ok(ClassSetResult::new(
                 Some(Tree::ClassRanges(ClassRanges {
-                    items,
+                    items: memory::done(items),
                     negated: is_negated,
                 })),
                 false,
             ));
         }
-        let mut strings = ClassStrings::new();
+        let mut strings = None;
         let (mut operand, operand_type, character) =
             self.parse_class_set_operand(&mut items, &mut strings)?;
         let c = self.current();
@@ -2356,10 +2374,7 @@ impl<'a, T: Unit> Parser<'a, T> {
                 if operand_type == ClassSetOperandType::ClassSetCharacter {
                     items.push(ClassItem::Range(character, character));
                 }
-                operand.tree = Some(Tree::ClassSetOperand(ClassSetOperand {
-                    items: std::mem::take(&mut items),
-                    strings: std::mem::take(&mut strings),
-                }));
+                operand.tree = Some(set_operand(self.arena, items, strings));
             }
             return if c == ch(b'-') {
                 self.parse_class_subtraction(is_negated, operand, operand_type)
@@ -2374,75 +2389,34 @@ impl<'a, T: Unit> Parser<'a, T> {
     // ---- entry -----------------------------------------------------------------------------
 
     /// V8 `Parse`.
-    pub(crate) fn parse(mut self) -> Result<Pattern, ParseError> {
-        match self.parse_pattern() {
-            Ok(tree) => {
-                debug_assert!(self.error.is_none());
-                let capture_count = self.captures_started;
-                // A literal atom as long as the input is the input itself.
-                let simple = matches!(&tree, Tree::Atom(a) if a.len() == self.input.len())
-                    && capture_count == 0;
-                let named_captures = self
-                    .named_captures
-                    .take()
-                    .map(|m| {
-                        m.into_iter()
-                            .flat_map(|(name, indices)| {
-                                indices.into_iter().map(move |i| (name.clone(), i))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Ok(Pattern {
-                    tree,
-                    capture_count,
-                    named_captures,
-                    simple,
-                    contains_anchor: self.contains_anchor,
-                })
-            }
-            Err(Failed) => Err(ParseError {
-                error: self.error.expect("a failed parse has an error"),
-                pos: self.error_pos,
-            }),
-        }
+    pub(crate) fn parse(mut self) -> Result<Pattern<'a>, ParseError> {
+        self.parse_pattern().map_err(|Failed| ParseError {
+            error: self.error.expect("a failed parse has an error"),
+            pos: self.error_pos,
+        })
     }
 }
 
-fn push_code_unit(v: &mut Vec<u16>, c: u32) {
+fn set_operand<'a>(arena: &'a Arena, items: Items<'a>, strings: Strings<'a>) -> Tree<'a> {
+    let strings = match strings {
+        None => &[][..],
+        Some(map) => {
+            let mut list = Vec::with_capacity_in(map.len(), arena);
+            list.extend(map.into_iter().map(|(k, v)| (ClassString(k), v)));
+            class_strings(list)
+        }
+    };
+    Tree::ClassSetOperand(ClassSetOperand {
+        items: memory::done(items),
+        strings,
+    })
+}
+
+fn push_code_unit(v: &mut AVec<'_, u16>, c: u32) {
     if c <= 0xffff {
         v.push(c as u16);
     } else {
         v.push((0xd800 + ((c - 0x10000) >> 10)) as u16);
         v.push((0xdc00 + ((c - 0x10000) & 0x3ff)) as u16);
-    }
-}
-
-/// Fills the group indices of every named back reference (the walk depth is at most
-/// [`MAX_NESTING`] levels of groups). All references to one name share one list (route
-/// RX1-DUPNAME-PERF: a copy per reference made K references to N groups of one name cost
-/// K x N indices).
-fn fill_named_references(tree: &mut Tree, map: &BTreeMap<Vec<u16>, Arc<[u32]>>) {
-    match tree {
-        Tree::BackReference(r) => {
-            if let Some(name) = &r.name {
-                r.captures = Arc::clone(&map[name]);
-            }
-        }
-        Tree::Disjunction(v) | Tree::Alternative(v) | Tree::Text(v) => {
-            for t in v {
-                fill_named_references(t, map);
-            }
-        }
-        Tree::Quantifier(q) => fill_named_references(&mut q.body, map),
-        Tree::Capture(c) => fill_named_references(&mut c.body, map),
-        Tree::Group(g) => fill_named_references(&mut g.body, map),
-        Tree::Lookaround(l) => fill_named_references(&mut l.body, map),
-        Tree::Assertion(_)
-        | Tree::ClassRanges(_)
-        | Tree::ClassSetOperand(_)
-        | Tree::ClassSetExpression(_)
-        | Tree::Atom(_)
-        | Tree::Empty => {}
     }
 }

@@ -1,0 +1,68 @@
+import nullish nul main
+require nullish nul main
+import nullish/x.js nul x
+require nullish/x.js nul x
+import nullish/x Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/nullish/x' imported from <dir>/exports_values.mjs
+require nullish/x nul x
+import nullish/lib/main Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/nullish/lib/main' imported from <dir>/exports_values.mjs
+require nullish/lib/main nul main
+import nullish/a%20dir/b%20c.js nul b c
+require nullish/a%20dir/b%20c.js Error MODULE_NOT_FOUND Cannot find module 'nullish/a%20dir/b%20c.js'
+import nullish/a dir/b c.js nul b c
+require nullish/a dir/b c.js nul b c
+import nullish/none.js Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/nullish/none.js' imported from <dir>/exports_values.mjs
+require nullish/none.js Error MODULE_NOT_FOUND Cannot find module 'nullish/none.js'
+import nullish/none Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/nullish/none' imported from <dir>/exports_values.mjs
+require nullish/none Error MODULE_NOT_FOUND Cannot find module 'nullish/none'
+import closed closed
+require closed closed
+import closed/x.js closed
+require closed/x.js closed
+import nomap nomap a b
+require nomap nomap a b
+import nomap/sub/a%20b.js nomap a b
+require nomap/sub/a%20b.js Error MODULE_NOT_FOUND Cannot find module 'nomap/sub/a%20b.js'
+import nomap/sub/a b.js nomap a b
+require nomap/sub/a b.js nomap a b
+import nomap/sub/%41.js Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/nomap/sub/A.js' imported from <dir>/exports_values.mjs
+require nomap/sub/%41.js nomap %41
+import nomap/sub/%2541.js nomap %41
+require nomap/sub/%2541.js Error MODULE_NOT_FOUND Cannot find module 'nomap/sub/%2541.js'
+import nomap/sub%2Fa.js TypeError ERR_INVALID_MODULE_SPECIFIER Invalid module "<dir>/node_modules/nomap/sub%2Fa.js" must not include encoded "/" or "/" characters imported from <dir>/exports_values.mjs
+require nomap/sub%2Fa.js Error MODULE_NOT_FOUND Cannot find module 'nomap/sub%2Fa.js'
+import nomap/sub/a%20c.js Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/nomap/sub/a c.js' imported from <dir>/exports_values.mjs
+require nomap/sub/a%20c.js Error MODULE_NOT_FOUND Cannot find module 'nomap/sub/a%20c.js'
+import mapped/a%20b.js mapped a b
+require mapped/a%20b.js mapped a b
+import mapped/a b.js mapped a b
+require mapped/a b.js mapped a b
+import mapped/one mapped a b
+require mapped/one mapped a b
+import mapped/two Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/mapped/files/two' imported from <dir>/exports_values.mjs
+import mapped/two%20 mapped two
+require mapped/two%20 mapped two
+import mapped/a%20c.js Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/mapped/files/a c.js' imported from <dir>/exports_values.mjs
+require mapped/a%20c.js Error MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/mapped/files/a c.js'
+import cond Error ERR_PACKAGE_PATH_NOT_EXPORTED No "exports" main defined in <dir>/node_modules/cond/package.json imported from <dir>/exports_values.mjs
+require cond cond a
+import cond/r cond a
+require cond/r Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './r' is not defined by "exports" in <dir>/node_modules/cond/package.json
+import cond/deep Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './deep' is not defined by "exports" in <dir>/node_modules/cond/package.json imported from <dir>/exports_values.mjs
+require cond/deep cond a
+import cond/next cond a
+require cond/next cond a
+import cond/last cond a
+require cond/last cond a
+import cond/list cond a
+require cond/list cond a
+import cond/nulls Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './nulls' is not defined by "exports" in <dir>/node_modules/cond/package.json imported from <dir>/exports_values.mjs
+require cond/nulls Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './nulls' is not defined by "exports" in <dir>/node_modules/cond/package.json
+import cond/p/a.js cond a
+require cond/p/a.js cond a
+import cond/p/ab.js Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './p/ab.js' is not defined by "exports" in <dir>/node_modules/cond/package.json imported from <dir>/exports_values.mjs
+require cond/p/ab.js cond ab
+import cond/q/a.js Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './q/a.js' is not defined by "exports" in <dir>/node_modules/cond/package.json imported from <dir>/exports_values.mjs
+require cond/q/a.js cond a
+import cond/q/a Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/node_modules/cond/dist/a' imported from <dir>/exports_values.mjs
+import cond/none Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './none' is not defined by "exports" in <dir>/node_modules/cond/package.json imported from <dir>/exports_values.mjs
+require cond/none Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './none' is not defined by "exports" in <dir>/node_modules/cond/package.json

@@ -1,0 +1,171 @@
+true true true true
+transcode transcode/3 new [length,name,prototype] true
+isUtf8 isUtf8/1 new [length,name,prototype] true
+isAscii isAscii/1 new [length,name,prototype] true
+SlowBuffer deprecated/1 new [length,name,prototype] false
+[["Buffer","function",true,true,true,null,null],["SlowBuffer","function",true,true,true,null,null],["transcode","function",true,true,true,null,null],["isUtf8","function",true,true,true,null,null],["isAscii","function",true,true,true,null,null],["kMaxLength","number",true,true,true,null,null],["kStringMaxLength","number",true,true,true,null,null],["btoa","function",true,true,true,null,null],["atob","function",true,true,true,null,null],["constants","object",false,true,false,null,null],["INSPECT_MAX_BYTES","number",null,true,true,"get","set"]]
+constants MAX_LENGTH 9007199254740991 -e-
+constants MAX_STRING_LENGTH 536870888 -e-
+Buffer length 3 --c
+Buffer name Buffer --c
+Buffer prototype object w--
+Buffer poolSize 65536 wec
+Buffer from from/3 new [length,name,prototype] true wec
+Buffer copyBytesFrom copyBytesFrom/3 new [length,name,prototype] true wec
+Buffer of of/0 no new [length,name] true wec
+Buffer alloc alloc/3 new [length,name,prototype] true wec
+Buffer allocUnsafe allocUnsafe/1 new [length,name,prototype] true wec
+Buffer allocUnsafeSlow allocUnsafeSlow/1 new [length,name,prototype] true wec
+Buffer isBuffer isBuffer/1 new [length,name,prototype] true wec
+Buffer compare compare/2 new [length,name,prototype] true wec
+Buffer isEncoding isEncoding/1 new [length,name,prototype] true wec
+Buffer concat concat/2 new [length,name,prototype] true wec
+Buffer byteLength byteLength/2 new [length,name,prototype] true wec
+Buffer Symbol(Symbol.species) get get/0 no new [length,name] true set - --c
+Buffer Symbol(kIsEncodingSymbol) isEncoding/1 new [length,name,prototype] true wec
+Buffer.prototype constructor Buffer/3 new [length,name,prototype,poolSize,from,copyBytesFrom,of,alloc,allocUnsafe,allocUnsafeSlow,isBuffer,compare,isEncoding,concat,byteLength,Symbol(Symbol.species),Symbol(kIsEncodingSymbol)] false w-c
+Buffer.prototype readBigUInt64LE readBigUInt64LE/0 new [length,name,prototype] true wec
+Buffer.prototype readBigUInt64BE readBigUInt64BE/0 new [length,name,prototype] true wec
+Buffer.prototype readBigUint64LE readBigUInt64LE/0 new [length,name,prototype] true wec
+Buffer.prototype readBigUint64BE readBigUInt64BE/0 new [length,name,prototype] true wec
+Buffer.prototype readBigInt64LE readBigInt64LE/0 new [length,name,prototype] true wec
+Buffer.prototype readBigInt64BE readBigInt64BE/0 new [length,name,prototype] true wec
+Buffer.prototype writeBigUInt64LE writeBigUInt64LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeBigUInt64BE writeBigUInt64BE/1 new [length,name,prototype] true wec
+Buffer.prototype writeBigUint64LE writeBigUInt64LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeBigUint64BE writeBigUInt64BE/1 new [length,name,prototype] true wec
+Buffer.prototype writeBigInt64LE writeBigInt64LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeBigInt64BE writeBigInt64BE/1 new [length,name,prototype] true wec
+Buffer.prototype readUIntLE readUIntLE/2 new [length,name,prototype] true wec
+Buffer.prototype readUInt32LE /1 new [length,name,prototype] true wec
+Buffer.prototype readUInt16LE /1 new [length,name,prototype] true wec
+Buffer.prototype readUInt8 /1 new [length,name,prototype] true wec
+Buffer.prototype readUIntBE readUIntBE/2 new [length,name,prototype] true wec
+Buffer.prototype readUInt32BE /1 new [length,name,prototype] true wec
+Buffer.prototype readUInt16BE /1 new [length,name,prototype] true wec
+Buffer.prototype readUintLE readUIntLE/2 new [length,name,prototype] true wec
+Buffer.prototype readUint32LE /1 new [length,name,prototype] true wec
+Buffer.prototype readUint16LE /1 new [length,name,prototype] true wec
+Buffer.prototype readUint8 /1 new [length,name,prototype] true wec
+Buffer.prototype readUintBE readUIntBE/2 new [length,name,prototype] true wec
+Buffer.prototype readUint32BE /1 new [length,name,prototype] true wec
+Buffer.prototype readUint16BE /1 new [length,name,prototype] true wec
+Buffer.prototype readIntLE readIntLE/2 new [length,name,prototype] true wec
+Buffer.prototype readInt32LE /1 new [length,name,prototype] true wec
+Buffer.prototype readInt16LE /1 new [length,name,prototype] true wec
+Buffer.prototype readInt8 /1 new [length,name,prototype] true wec
+Buffer.prototype readIntBE readIntBE/2 new [length,name,prototype] true wec
+Buffer.prototype readInt32BE /1 new [length,name,prototype] true wec
+Buffer.prototype readInt16BE /1 new [length,name,prototype] true wec
+Buffer.prototype writeUIntLE writeUIntLE/3 new [length,name,prototype] true wec
+Buffer.prototype writeUInt32LE writeUInt32LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeUInt16LE writeUInt16LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeUInt8 writeUInt8/1 new [length,name,prototype] true wec
+Buffer.prototype writeUIntBE writeUIntBE/3 new [length,name,prototype] true wec
+Buffer.prototype writeUInt32BE writeUInt32BE/1 new [length,name,prototype] true wec
+Buffer.prototype writeUInt16BE writeUInt16BE/1 new [length,name,prototype] true wec
+Buffer.prototype writeUintLE writeUIntLE/3 new [length,name,prototype] true wec
+Buffer.prototype writeUint32LE writeUInt32LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeUint16LE writeUInt16LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeUint8 writeUInt8/1 new [length,name,prototype] true wec
+Buffer.prototype writeUintBE writeUIntBE/3 new [length,name,prototype] true wec
+Buffer.prototype writeUint32BE writeUInt32BE/1 new [length,name,prototype] true wec
+Buffer.prototype writeUint16BE writeUInt16BE/1 new [length,name,prototype] true wec
+Buffer.prototype writeIntLE writeIntLE/3 new [length,name,prototype] true wec
+Buffer.prototype writeInt32LE writeInt32LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeInt16LE writeInt16LE/1 new [length,name,prototype] true wec
+Buffer.prototype writeInt8 writeInt8/1 new [length,name,prototype] true wec
+Buffer.prototype writeIntBE writeIntBE/3 new [length,name,prototype] true wec
+Buffer.prototype writeInt32BE writeInt32BE/1 new [length,name,prototype] true wec
+Buffer.prototype writeInt16BE writeInt16BE/1 new [length,name,prototype] true wec
+Buffer.prototype readFloatLE readFloatForwards/0 new [length,name,prototype] true wec
+Buffer.prototype readFloatBE readFloatBackwards/0 new [length,name,prototype] true wec
+Buffer.prototype readDoubleLE readDoubleForwards/0 new [length,name,prototype] true wec
+Buffer.prototype readDoubleBE readDoubleBackwards/0 new [length,name,prototype] true wec
+Buffer.prototype writeFloatLE writeFloatForwards/1 new [length,name,prototype] true wec
+Buffer.prototype writeFloatBE writeFloatBackwards/1 new [length,name,prototype] true wec
+Buffer.prototype writeDoubleLE writeDoubleForwards/1 new [length,name,prototype] true wec
+Buffer.prototype writeDoubleBE writeDoubleBackwards/1 new [length,name,prototype] true wec
+Buffer.prototype asciiSlice /2 new [length,name,prototype] true wec
+Buffer.prototype base64Slice /2 new [length,name,prototype] true wec
+Buffer.prototype base64urlSlice /2 new [length,name,prototype] true wec
+Buffer.prototype latin1Slice /2 new [length,name,prototype] true wec
+Buffer.prototype hexSlice /2 new [length,name,prototype] true wec
+Buffer.prototype ucs2Slice /2 new [length,name,prototype] true wec
+Buffer.prototype utf8Slice /2 new [length,name,prototype] true wec
+Buffer.prototype asciiWrite /3 new [length,name,prototype] true wec
+Buffer.prototype base64Write /3 new [length,name,prototype] true wec
+Buffer.prototype base64urlWrite /3 new [length,name,prototype] true wec
+Buffer.prototype latin1Write /3 new [length,name,prototype] true wec
+Buffer.prototype hexWrite /3 new [length,name,prototype] true wec
+Buffer.prototype ucs2Write /3 new [length,name,prototype] true wec
+Buffer.prototype utf8Write /3 new [length,name,prototype] true wec
+Buffer.prototype parent get get/0 no new [length,name] true set - -e-
+Buffer.prototype offset get get/0 no new [length,name] true set - -e-
+Buffer.prototype copy copy/4 new [length,name,prototype] true wec
+Buffer.prototype toString toString/3 new [length,name,prototype] true wec
+Buffer.prototype equals equals/1 new [length,name,prototype] true wec
+Buffer.prototype inspect inspect/2 new [length,name,prototype] true wec
+Buffer.prototype compare compare/5 new [length,name,prototype] true wec
+Buffer.prototype indexOf indexOf/4 new [length,name,prototype] true wec
+Buffer.prototype lastIndexOf lastIndexOf/4 new [length,name,prototype] true wec
+Buffer.prototype includes includes/4 new [length,name,prototype] true wec
+Buffer.prototype fill fill/4 new [length,name,prototype] true wec
+Buffer.prototype write write/4 new [length,name,prototype] true wec
+Buffer.prototype toJSON toJSON/0 new [length,name,prototype] true wec
+Buffer.prototype subarray subarray/2 new [length,name,prototype] true wec
+Buffer.prototype slice slice/2 new [length,name,prototype] true wec
+Buffer.prototype swap16 swap16/0 new [length,name,prototype] true wec
+Buffer.prototype swap32 swap32/0 new [length,name,prototype] true wec
+Buffer.prototype swap64 swap64/0 new [length,name,prototype] true wec
+Buffer.prototype toLocaleString toString/3 new [length,name,prototype] true wec
+Buffer.prototype Symbol(nodejs.util.inspect.custom) inspect/2 new [length,name,prototype] true wec
+FastBuffer length 0 --c
+FastBuffer name FastBuffer --c
+FastBuffer prototype object ---
+true true true true true true true
+true true true true true true
+string_decoder StringDecoder StringDecoder/1 new [length,name,prototype] true wec
+StringDecoder length 1 --c
+StringDecoder name StringDecoder --c
+StringDecoder prototype object w--
+StringDecoder.prototype constructor StringDecoder/1 new [length,name,prototype] true w-c
+StringDecoder.prototype write write/1 new [length,name,prototype] true wec
+StringDecoder.prototype end end/1 new [length,name,prototype] true wec
+StringDecoder.prototype text text/2 new [length,name,prototype] true wec
+StringDecoder.prototype lastChar get get/0 no new [length,name] true set - -ec
+StringDecoder.prototype lastNeed get get/0 no new [length,name] true set - -ec
+StringDecoder.prototype lastTotal get get/0 no new [length,name] true set - -ec
+decoder encoding hex wec
+decoder Symbol(kNativeDecoder) object wec
+from true false false true 0
+alloc true false false true 0
+isBuffer true false false true 0
+slice true false false true 0
+toString true false false true 0
+write true false false true 0
+write true false false true 0
+from object true false
+alloc object true false
+allocUnsafe object true false
+allocUnsafeSlow object true false
+concat object true false
+isBuffer object false true
+byteLength object false true
+isEncoding object false true
+compare object false true
+of TypeError undefined 
+toString TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+ RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= NaN. Received 0
+swap16 TypeError undefined Method get TypedArray.prototype.length called on incompatible receiver #<swap16>
+ TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+copyBytesFrom object true false
+isAscii object false true
+equals TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<equals>
+indexOf TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of indexOf
+fill TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<fill>
+inspect TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+write object false true
+true true
+<Buffer 61 62> <Buffer 61>
+<DataView > <Uint8Array 00 00> <Uint16Array 01 00>

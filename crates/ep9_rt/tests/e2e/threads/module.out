@@ -1,0 +1,34 @@
+isInternalThread,isMainThread,MessagePort,MessageChannel,markAsUncloneable,markAsUntransferable,isMarkedAsUntransferable,moveMessagePortToContext,receiveMessageOnPort,resourceLimits,postMessageToThread,threadId,threadName,SHARE_ENV,Worker,parentPort,workerData,BroadcastChannel,setEnvironmentData,getEnvironmentData,locks
+true false true 0 "" null null
+{} Symbol(nodejs.worker_threads.SHARE_ENV) true
+MessageChannel function true false true true MessageChannel 0
+MessagePort function true false true true MessagePort 0
+BroadcastChannel function true false true true BroadcastChannel 1
+markAsUncloneable function markAsUncloneable
+markAsUntransferable function markAsUntransferable
+isMarkedAsUntransferable function isMarkedAsUntransferable
+receiveMessageOnPort function receiveMessageOnPort
+setEnvironmentData function setEnvironmentData
+getEnvironmentData function getEnvironmentData
+postMessageToThread function postMessageToThread
+moveMessagePortToContext function moveMessagePortToContext
+set -> undefined
+get -> {"a":1}
+delete -> undefined
+get -> undefined
+get nothing -> undefined
+Worker() -> TypeError Class constructor Worker cannot be invoked without 'new'
+no file -> throws TypeError ERR_INVALID_ARG_TYPE The "filename" argument must be of type string or an instance of URL. Received undefined true
+number -> throws TypeError ERR_INVALID_ARG_TYPE The "filename" argument must be of type string or an instance of URL. Received type number (5) true
+path -> throws TypeError ERR_WORKER_PATH The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Received "x.js" true
+file text -> throws TypeError ERR_WORKER_PATH The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Wrap file:// URLs with `new URL`. Received "file:///x.js" true
+data text -> throws TypeError ERR_WORKER_PATH The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Wrap data: URLs with `new URL`. Received "data:text/javascript,1" true
+eval -> throws TypeError ERR_INVALID_ARG_VALUE The property 'options.eval' must be false when 'filename' is not a string. Received true true
+execArgv -> throws TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type string ('a') true
+argv -> throws TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type string ('a') true
+env -> throws TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object or one of undefined, null, or worker_threads.SHARE_ENV. Received type number (5) true
+name -> throws TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (5) true
+Error ERR_WORKER_MESSAGING_SAME_THREAD Cannot sent a message to the same thread
+TypeError ERR_INVALID_ARG_TYPE The "timeout" argument must be of type number. Received type string ('x')
+RangeError ERR_OUT_OF_RANGE The value of "timeout" is out of range. It must be >= 0. Received -1
+Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener

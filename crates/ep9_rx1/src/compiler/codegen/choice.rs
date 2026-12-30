@@ -68,9 +68,9 @@ struct Preload {
     eats_at_least: Option<u32>,
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     /// V8 `LoopChoiceNode::Emit` and `ChoiceNode::Emit`.
-    pub(super) fn emit_choice_node(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    pub(super) fn emit_choice_node(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         let NodeKind::Choice(c) = &self.program.node(id).kind else {
             unreachable!("a choice")
         };
@@ -98,7 +98,7 @@ impl Emitter<'_> {
     }
 
     /// V8 `ChoiceNode::Emit`.
-    fn emit_choice(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+    fn emit_choice(&mut self, id: NodeId, trace: &mut Trace<'_>) -> EmitResult {
         let NodeKind::Choice(c) = &self.program.node(id).kind else {
             unreachable!("a choice")
         };
@@ -115,7 +115,7 @@ impl Emitter<'_> {
         self.deeper(|e| e.emit_choice_body(id, trace))
     }
 
-    fn emit_choice_body(&mut self, id: NodeId, trace: &Trace) -> EmitResult {
+    fn emit_choice_body(&mut self, id: NodeId, trace: &Trace<'_>) -> EmitResult {
         if let Some(exact) = self.exact_count_loop(id) {
             if let Some((increment_node, body_len)) = self.exact_fixed_length_loop_body(id, exact) {
                 return self.emit_exact_fixed_length_loop(
@@ -151,14 +151,13 @@ impl Emitter<'_> {
         };
 
         let text_length = self.fixed_length_loop_length_for_alternative(id, c.alternatives[0].node);
-        let mut alt_gens: Vec<AltGen> = (0..choice_count)
-            .map(|_| AltGen {
-                possible_success: self.masm.new_label(),
-                expects_preload: false,
-                after: self.masm.new_label(),
-                quick_check_details: QuickCheckDetails::new(0),
-            })
-            .collect();
+        let mut alt_gens = Vec::with_capacity_in(choice_count, self.arena);
+        alt_gens.extend((0..choice_count).map(|_| AltGen {
+            possible_success: self.masm.new_label(),
+            expects_preload: false,
+            after: self.masm.new_label(),
+            quick_check_details: QuickCheckDetails::new(0),
+        }));
         let trace = match text_length {
             Some(text_length) if choice_count > 1 => self.emit_fixed_length_loop(
                 id,
@@ -290,7 +289,7 @@ impl Emitter<'_> {
     fn emit_exact_count_loop(
         &mut self,
         id: NodeId,
-        trace: &Trace,
+        trace: &Trace<'_>,
         exact: ExactCountLoop,
     ) -> EmitResult {
         let NodeKind::Choice(c) = &self.program.node(id).kind else {
@@ -321,7 +320,7 @@ impl Emitter<'_> {
     fn emit_exact_fixed_length_loop(
         &mut self,
         id: NodeId,
-        trace: &Trace,
+        trace: &Trace<'_>,
         exact: ExactCountLoop,
         increment_node: NodeId,
         body_len: i32,
@@ -419,17 +418,17 @@ impl Emitter<'_> {
 
     /// V8 `ChoiceNode::EmitFixedLengthLoop` with `DrainMode::kFull`: returns the trace for
     /// the out-of-line code.
-    fn emit_fixed_length_loop(
+    fn emit_fixed_length_loop<'t>(
         &mut self,
         id: NodeId,
-        trace: &Trace,
+        trace: &Trace<'_>,
         alt_gens: &mut [AltGen],
         preload: &mut Preload,
         special_loop: SpecialLoop,
         step_label: Label,
-        backtrack_trace: Trace,
+        backtrack_trace: Trace<'t>,
         text_length: i32,
-    ) -> Result<Trace, TooBig> {
+    ) -> Result<Trace<'t>, TooBig> {
         let program = self.program;
         let NodeKind::Choice(c) = &program.node(id).kind else {
             unreachable!("a choice")
@@ -466,7 +465,7 @@ impl Emitter<'_> {
     /// V8 `ChoiceNode::EmitOptimizedUnanchoredSearch` (the Boyer-Moore part; RX1 has no
     /// `EmitOneOfMasked3Search`). Returns the eats-at-least value for the preload, if it
     /// computed one.
-    fn emit_optimized_unanchored_search(&mut self, id: NodeId, trace: &Trace) -> Option<u32> {
+    fn emit_optimized_unanchored_search(&mut self, id: NodeId, trace: &Trace<'_>) -> Option<u32> {
         let program = self.program;
         if !program.is_implicit_search_loop(id) {
             return None;
@@ -478,7 +477,8 @@ impl Emitter<'_> {
         };
         let eats_at_least = MAX_LOOKAHEAD_FOR_BOYER_MOORE.min(program.eats_at_least(id, false));
         if eats_at_least >= 1 {
-            let mut bm = BoyerMooreLookahead::new(eats_at_least as usize, program.one_byte());
+            let mut bm =
+                BoyerMooreLookahead::new(eats_at_least as usize, program.one_byte(), self.arena);
             program.fill_in_bm_info(c.alternatives[0].node, 0, RECURSION_BUDGET, &mut bm, false);
             self.emit_skip_instructions(&bm);
         }
@@ -486,7 +486,7 @@ impl Emitter<'_> {
     }
 
     /// V8 `BoyerMooreLookahead::EmitSkipInstructions`.
-    fn emit_skip_instructions(&mut self, bm: &BoyerMooreLookahead) {
+    fn emit_skip_instructions(&mut self, bm: &BoyerMooreLookahead<'_>) {
         let last = bm.length() as i32 - 1;
         match bm.skip_plan(self.frequencies) {
             SkipPlan::None => {}
@@ -530,7 +530,7 @@ impl Emitter<'_> {
     }
 
     /// V8 `ChoiceNode::SetUpPreLoad`.
-    fn set_up_preload(&self, id: NodeId, trace: &Trace, preload: &mut Preload) {
+    fn set_up_preload(&self, id: NodeId, trace: &Trace<'_>, preload: &mut Preload) {
         let program = self.program;
         let eats = *preload
             .eats_at_least
@@ -543,7 +543,7 @@ impl Emitter<'_> {
     }
 
     /// V8 `ChoiceNode::GenerateGuard`.
-    fn generate_guard(&mut self, guard: Guard, trace: &Trace) {
+    fn generate_guard(&mut self, guard: Guard, trace: &Trace<'_>) {
         debug_assert!(!trace.mentions_reg(guard.register));
         match guard.relation {
             Relation::Lt => {
@@ -563,7 +563,7 @@ impl Emitter<'_> {
         id: NodeId,
         alt_gens: &mut [AltGen],
         first_choice: usize,
-        trace: &Trace,
+        trace: &Trace<'_>,
         preload: &mut Preload,
     ) -> EmitResult {
         let program = self.program;
@@ -655,7 +655,7 @@ impl Emitter<'_> {
     fn emit_out_of_line_continuation(
         &mut self,
         id: NodeId,
-        trace: &mut Trace,
+        trace: &mut Trace<'_>,
         alternative: GuardedAlternative,
         alt_gen: &AltGen,
         preload_characters: usize,
@@ -704,8 +704,8 @@ impl Emitter<'_> {
     fn emit_quick_check(
         &mut self,
         node: NodeId,
-        bounds_check_trace: &Trace,
-        trace: &Trace,
+        bounds_check_trace: &Trace<'_>,
+        trace: &Trace<'_>,
         preload_has_checked_bounds: bool,
         on_possible_success: Label,
         details: &mut QuickCheckDetails,
@@ -816,7 +816,7 @@ impl Emitter<'_> {
         if program.eats_at_least(node, not_at_start) < 1 {
             return None;
         }
-        let mut lookahead = BoyerMooreLookahead::new(1, program.one_byte());
+        let mut lookahead = BoyerMooreLookahead::new(1, program.one_byte(), self.arena);
         program.fill_in_bm_info(node, 0, RECURSION_BUDGET, &mut lookahead, not_at_start);
         let count = lookahead.at(0).map_count();
         if count == 0 {
