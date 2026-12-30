@@ -911,7 +911,7 @@ fn block_value(block: &TSModuleBlock<'_>) -> bool {
             Statement::ExportFromDeclaration(it) => it.export_kind == ImportOrExportKind::Value,
             Statement::ExportAllDeclaration(it) => it.export_kind == ImportOrExportKind::Value,
             Statement::ImportDeclaration(it) => it.import_kind == ImportOrExportKind::Value,
-            _ => statement.as_declaration().is_none_or(&declaration),
+            _ => statement.as_declaration().is_none_or(declaration),
         })
 }
 

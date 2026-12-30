@@ -2774,7 +2774,7 @@ fn keep_match(rt: &Runtime, re: u64, s: u64) {
     let t = &mut *table.inner.borrow_mut();
     if t.regs.capacity() > KEPT_REGS {
         // A pattern with thousands of registers: do not keep its buffer.
-        t.regs = t.regs.as_slice().to_vec();
+        t.regs = t.regs.to_vec();
     }
     if let Some(ctor) = same_realm_ctor(rt, re)
         && let Some(caps) = table.legacy.borrow_mut().update(ctor, re, s)

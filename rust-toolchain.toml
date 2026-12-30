@@ -1,5 +1,5 @@
 # D8: stable Rust. Upgrade in a PR of its own. (third_party/tsrs builds with its own channel.)
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

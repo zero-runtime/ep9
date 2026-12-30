@@ -113,6 +113,21 @@ run(
     "const b = Buffer.from('a\\u4e00\\u00e9b\\n'); for (const x of b) process.stdout.write(Buffer.of(x)); process.stdout.write(b)",
     show=lambda: f"{row(0) == row(1)} {row(0)[0]}{row(0)[-1]} {chr(0xFFFD) in row(0)}",
 )
+# (std before Rust 1.101 gave an error for the first byte, and for all output after it)
+page = k.GetConsoleOutputCP()
+k.SetConsoleOutputCP(437)
+run(
+    "bytes that are no text",
+    "for (const b of [[0xff], [97, 0xff, 98], [10]]) log(require('fs').writeSync(1, Buffer.from(b))); console.log('c')",
+    show=lambda: f"{log().strip()}, {row(0)} {row(1)}",
+)
+k.SetConsoleOutputCP(page)
+run(
+    "the numbers of a console",
+    # (one that is open only for writes has none, as in node)
+    r"""const fs = require('fs'); const of = (f) => fs.fstatSync(fs.openSync('\\\\.\\CONOUT$', f)).isCharacterDevice();
+       log(of('r+')); try { log(of('w')); } catch (e) { log(e.code); }""",
+)
 run(
     "a paused program",
     # (it still reads for a while after the line: the Return of the line goes up then)

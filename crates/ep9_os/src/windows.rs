@@ -127,7 +127,7 @@ fn handle(fd: i32) -> Result<HANDLE> {
     }
 }
 
-fn console_mode(h: HANDLE) -> Option<u32> {
+pub(crate) fn console_mode(h: HANDLE) -> Option<u32> {
     let mut mode = 0;
     // SAFETY: `mode` lives for the call; a handle that is no console gives an error.
     (unsafe { GetConsoleMode(h, &raw mut mode) } != 0).then_some(mode)

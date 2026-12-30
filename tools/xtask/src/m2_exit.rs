@@ -841,7 +841,7 @@ fn interval_text(r: &Json) -> String {
 fn speed(id: &str, r: &Json) -> Option<f64> {
     let v = num(r, "value")?;
     if id == TS {
-        (v > 0.0).then(|| 1.0 / v)
+        (v > 0.0).then_some(1.0 / v)
     } else {
         Some(v)
     }

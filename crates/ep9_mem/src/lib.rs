@@ -26,7 +26,7 @@
 //!   it to the caller, `Vec::push` ends the process, as with malloc. So a size that JS controls goes through
 //!   `try_reserve`, or it has memory that no limit of a host stops ([`BLOCKS`], [`Arena::no_host_limit`], [`Text`]).
 //! - No library crate sets a global allocator, or an option of malloc.
-//! - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay
+//! - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.101. They stay
 //!   on the global allocator.
 //! - The owner of memory reports it to the GC, never an allocator.
 //!
