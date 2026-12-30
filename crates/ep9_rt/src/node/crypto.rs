@@ -27,6 +27,7 @@
 //!
 //! | File | What |
 //! |---|---|
+//! | `argon2.rs` | `argon2`, `argon2Sync` |
 //! | `hash.rs` | `createHash`, `hash`, `getHashes`, the class `Hash` |
 //! | `stream.rs` | a `Hash` as a stream: node:stream is loaded at the first use as one |
 //! | `digest.rs` | the hash functions themselves, plain Rust |
@@ -46,6 +47,7 @@
     clippy::unreachable
 )]
 
+mod argon2;
 pub(super) mod calls;
 pub(super) mod checks;
 mod constants;
@@ -105,6 +107,8 @@ enum Item {
     Constants,
     /// The function `getRandomValues` of the module, made at its first read.
     RandomValues,
+    /// The completion host function of `crypto.argon2`, made at its first call.
+    Argon2Done,
     /// The private names of the fields of a handle (the last ones here).
     Fields,
 }
@@ -121,7 +125,7 @@ impl From<Item> for u64 {
 
 /// The names of node's module, in its order: those before the random functions, those after them up to
 /// `hash`, and the rest.
-const FIRST: &str = "argon2 argon2Sync checkPrime checkPrimeSync createCipheriv createDecipheriv \
+const FIRST: &str = "checkPrime checkPrimeSync createCipheriv createDecipheriv \
      createDiffieHellman createDiffieHellmanGroup createECDH createHash createHmac createMac \
      createPrivateKey createPublicKey createSecretKey createSign createVerify diffieHellman generatePrime \
      generatePrimeSync getCiphers getCipherInfo getCurves getDiffieHellman getHashes getMacs hkdf hkdfSync \
@@ -191,7 +195,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let data = record(cx, k)?;
     let exports = cx.new_object();
     for table in [
-        first as fn(&mut HostTable),
+        argon2::members as fn(&mut HostTable),
+        first,
         random_values::members,
         second,
         one_shot,
