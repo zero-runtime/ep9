@@ -37,7 +37,8 @@
 //! one copy of the one-byte text (`Cx::json_text_end`).
 
 use ep9_vm::{
-    Args, Cx, JsKey, JsObject, JsResult, JsString, JsonText, Local, ObjectClass, ScratchList,
+    Args, Callback, Cx, FlatStr, JsKey, JsObject, JsResult, JsStr, JsString, JsonText, Local,
+    ObjectClass, ScratchList,
 };
 
 use crate::array::{index_key, length_of_array_like};
@@ -60,6 +61,10 @@ struct State<'s, 'l> {
     /// `None`. (`ScratchList::len` of an outer list also counts the entries of the lists
     /// made after it, so the count is kept here.)
     property_list: Option<(&'l ScratchList<'s>, usize)>,
+    /// Pre-quoted `,` + `"` + plain ASCII key + `"` + `:` bytes for `[[PropertyList]]` entries,
+    /// indexed by `prop_spans` (`(0, 0)` when a key needs escaping or is non-ASCII).
+    prop_text: &'l [u8],
+    prop_spans: &'l [(u32, u32)],
     /// `[[Stack]]`: the objects being serialized, the first NEAR of them (the entries from
     /// `depth` on are stale). The state stays on the native stack, as a `Local` must.
     near: [Local<'s>; NEAR],
@@ -100,6 +105,8 @@ pub(super) fn stringify<'s>(
     let property_list = cx.scratch_list();
     let mut property_count = 0;
     let mut has_property_list = false;
+    let mut prop_text: Vec<u8> = Vec::new();
+    let mut prop_spans: Vec<(u32, u32)> = Vec::new();
     // 5. If replacer is an Object, then
     if let Some(r) = replacer.as_object() {
         if r.is_callable() {
@@ -109,13 +116,19 @@ pub(super) fn stringify<'s>(
             // b. Else, let isArray be ? IsArray(replacer); if isArray is true, then
             //    i. Set PropertyList to a new empty List.
             has_property_list = true;
+            // FASTDIFF gate: `Cx::dense_length` returns `None` when human fast paths are off,
+            // so `Cx::set_human_fast_paths(false)` exercises the standard `quote` path.
+            let prequote_fast = cx.dense_length(r).is_some();
             //    ii. Let len be ? LengthOfArrayLike(replacer).
             let len = length_of_array_like(cx, r)?;
             //    iii. Let k be 0. iv. Repeat, while k < len,
             for k in 0..len {
                 cx.poll_interrupt()?;
                 // 1. Let prop be ! ToString(𝔽(k)). 2. Let v be ? Get(replacer, prop).
-                let v = cx.get_index(r, k)?;
+                let v = match cx.dense_element(r, k) {
+                    Some(v) => v,
+                    None => cx.get_index(r, k)?,
+                };
                 // 3. Let item be undefined.
                 let item = if v.is_string() {
                     // 4. If v is a String, set item to v.
@@ -142,8 +155,28 @@ pub(super) fn stringify<'s>(
                     let present =
                         (0..property_count).any(|i| property_list.get(i).is_same_bits(&item));
                     if !present {
+                        const MAX_PREQUOTED_PROP_TEXT: usize = 64 * 1024;
                         property_list.push(item);
                         property_count += 1;
+                        if prequote_fast {
+                            let span = if let Some(flat) = item.value().downcast::<FlatStr>()
+                                && let JsStr::Latin1(bytes) = cx.json_units(flat)
+                                && prop_text.len().saturating_add(bytes.len() + 4)
+                                    <= MAX_PREQUOTED_PROP_TEXT
+                                && bytes
+                                    .iter()
+                                    .all(|&b| (0x20..=0x7E).contains(&b) && b != b'"' && b != b'\\')
+                            {
+                                let start = prop_text.len() as u32;
+                                prop_text.extend_from_slice(b",\"");
+                                prop_text.extend_from_slice(bytes);
+                                prop_text.extend_from_slice(b"\":");
+                                (start, prop_text.len() as u32)
+                            } else {
+                                (0, 0)
+                            };
+                            prop_spans.push(span);
+                        }
                     }
                 }
             }
@@ -187,13 +220,16 @@ pub(super) fn stringify<'s>(
     // 11. Perform ! CreateDataPropertyOrThrow(wrapper, the empty String, value).
     // Only a ReplacerFunction sees the wrapper (it is the `this` of its first call), so with
     // none no wrapper is made: the Get of step 13 gives value.
-    let wrapper = if replacer_function.is_undefined() {
-        None
+    let (root_cb, root_name) = if replacer_function.is_undefined() {
+        (None, Name::Root)
     } else {
         let wrapper = cx.new_object();
         let empty = cx.key("");
-        cx.create_data_property_or_throw(wrapper, empty, value)?;
-        Some(wrapper)
+        cx.put_own(wrapper, empty, value)?;
+        (
+            Some(cx.callback(replacer_function, wrapper)),
+            Name::Key(empty),
+        )
     };
     // 12. Let state be the JSON Serialization Record { [[ReplacerFunction]]: ReplacerFunction,
     //     [[Stack]]: stack, [[Indent]]: indent, [[Gap]]: gap, [[PropertyList]]: PropertyList }.
@@ -210,6 +246,8 @@ pub(super) fn stringify<'s>(
     let mut state = State {
         replacer_function,
         property_list: has_property_list.then_some((&property_list, property_count)),
+        prop_text: &prop_text,
+        prop_spans: &prop_spans,
         near: [Local::undefined(); NEAR],
         stack: &stack,
         stack_len: 0,
@@ -222,7 +260,7 @@ pub(super) fn stringify<'s>(
         overflow: false,
     };
     // 13. Return ? SerializeJSONProperty(state, the empty String, wrapper).
-    let value = resolve(cx, &mut state, Name::Root, wrapper, value)?;
+    let value = resolve(cx, &mut state, root_name, root_cb.as_ref(), value)?;
     if !write_value(cx, &mut state, value)? {
         return Ok(Local::undefined());
     }
@@ -314,10 +352,14 @@ fn serialize_index<'s>(
     state: &mut State<'s, '_>,
     index: u64,
     holder: Local<'s, JsObject>,
+    replacer: Option<&Callback<'s>>,
 ) -> JsResult<bool> {
     // 1. Let value be ? Get(holder, key).
-    let value = cx.get_index(holder, index)?;
-    let value = resolve(cx, state, Name::Index(index), Some(holder), value)?;
+    let value = match cx.dense_element(holder, index) {
+        Some(v) => v,
+        None => cx.get_index(holder, index)?,
+    };
+    let value = resolve(cx, state, Name::Index(index), replacer, value)?;
     write_value(cx, state, value)
 }
 
@@ -334,31 +376,40 @@ enum Resolved<'s> {
 
 /// SerializeJSONProperty steps 2-4 on `value`, the result of step 1 (Get(holder, key)): the
 /// value after toJSON, the replacer and the unwrap of a Number, String or Boolean object, or
-/// the text of a raw JSON object. `holder` is `None` only with no ReplacerFunction.
+/// the text of a raw JSON object. `replacer` is `Some` iff `state.replacer_function` is defined.
 fn resolve<'s>(
     cx: &mut Cx<'s>,
     state: &mut State<'s, '_>,
     key: Name<'s>,
-    holder: Option<Local<'s, JsObject>>,
+    replacer: Option<&Callback<'s>>,
     mut value: Local<'s>,
 ) -> JsResult<Resolved<'s>> {
     // 2. If value is an Object or value is a BigInt, then (steps a-b do nothing for an object
     //    that has no toJSON, and JSON-KEY-FAST knows most of them by the shape)
+    let mut plain = None;
     if let Some(o) = value.as_object() {
         if !cx.json_lacks_to_json(value) {
             value = apply_to_json(cx, state, key, value)?;
-        } else if state.replacer_function.is_undefined() {
+        } else if replacer.is_none() {
             return Ok(Resolved::Plain(o));
+        } else {
+            plain = Some(o);
         }
     } else if cx.is_bigint(value) {
         value = apply_to_json(cx, state, key, value)?;
     }
     // 3. If state.[[ReplacerFunction]] is not undefined, then set value to
     //    ? Call(state.[[ReplacerFunction]], holder, « key, value »).
-    if !state.replacer_function.is_undefined() {
-        let holder = holder.expect("a ReplacerFunction gets a holder");
+    if let Some(cb) = replacer {
         let k = key.key(cx);
-        value = cx.call(state.replacer_function, holder, &[k.into(), value])?;
+        value = cx.call_back(cb, [k.into(), value])?;
+        // A plain object or Array keeps its cell kind (never becomes a RawJson, wrapper, or
+        // callable), so returning the same object skips step 4's slot/callable checks.
+        if let Some(o) = plain
+            && value.is_same_bits(&o)
+        {
+            return Ok(Resolved::Plain(o));
+        }
     }
     // 4. If value is an Object, then
     //    a. If value has an [[IsRawJSON]] internal slot, return ! Get(value, "rawJSON")
@@ -578,7 +629,8 @@ fn serialize_object<'s>(
     // fields of a plain object, and the quoted key from the shape's text; each member then
     // takes the steps below (`member`). A member with a primitive value goes into the
     // text with no step here (JSON-PLAIN, `Cx::json_write_members`). Not with a PropertyList (its
-    // K is the list) or a ReplacerFunction (the spec steps run for each call).
+    // K is the list); `json_shape_members` also works with a ReplacerFunction (it roots the shape
+    // snapshot of K and re-checks the shape before every Get).
     if state.property_list.is_none()
         && let Some(separator) = state.separator(indent)
         && let Some(any) = cx.json_write_members_with(
@@ -591,7 +643,7 @@ fn serialize_object<'s>(
                 member(
                     cx,
                     state,
-                    value,
+                    None,
                     indent,
                     &mut any,
                     MemberKey { key, text },
@@ -603,11 +655,12 @@ fn serialize_object<'s>(
     {
         return close_object(cx, state, indent, any);
     }
+    let cb = (!state.replacer_function.is_undefined())
+        .then(|| cx.callback(state.replacer_function, value));
     if state.property_list.is_none()
-        && state.replacer_function.is_undefined()
         && cx.json_shape_members(value, |cx, key, text, v| {
             let p = MemberKey { key, text };
-            member(cx, state, value, indent, &mut any, p, v)
+            member(cx, state, cb.as_ref(), indent, &mut any, p, v)
         })?
     {
         return close_object(cx, state, indent, any);
@@ -626,21 +679,29 @@ fn serialize_object<'s>(
     // 8. For each element P of K, do
     for i in 0..count {
         cx.poll_interrupt()?;
-        let p = match (own, state.property_list) {
+        let (p, text) = match (own, state.property_list) {
             (Some((keys, _)), _) => {
                 let p = cx.get_index(keys, i)?;
-                cx.to_property_key(p)?
+                (cx.to_property_key(p)?, None)
             }
             (None, Some((list, _))) => {
-                let p = list.get(i as usize);
-                cx.to_property_key(p)?
+                let idx = i as usize;
+                let p = cx
+                    .as_key(list.get(idx))
+                    .expect("PropertyList entry is an interned key");
+                let text = state
+                    .prop_spans
+                    .get(idx)
+                    .filter(|&&(s, e)| s != e)
+                    .map(|&(s, e)| &state.prop_text[s as usize..e as usize]);
+                (p, text)
             }
             (None, None) => unreachable!("K is one of the two"),
         };
         // a. Let strP be ? SerializeJSONProperty(state, P, value): step 1, Get(value, P).
         let v = cx.get(value, p)?;
-        let p = MemberKey { key: p, text: None };
-        member(cx, state, value, indent, &mut any, p, v)?;
+        let p = MemberKey { key: p, text };
+        member(cx, state, cb.as_ref(), indent, &mut any, p, v)?;
     }
     close_object(cx, state, indent, any)
 }
@@ -659,7 +720,7 @@ struct MemberKey<'s, 't> {
 fn member<'s>(
     cx: &mut Cx<'s>,
     state: &mut State<'s, '_>,
-    value: Local<'s, JsObject>,
+    replacer: Option<&Callback<'s>>,
     indent: usize,
     any: &mut bool,
     p: MemberKey<'s, '_>,
@@ -676,7 +737,7 @@ fn member<'s>(
     // The value is resolved first (steps 1-4 of strP: the user code); then, if strP is
     // not undefined, the separator of steps 10-11, the member's key and strP's text go
     // into the buffer.
-    let v = resolve(cx, state, Name::Key(p.key), Some(value), v)?;
+    let v = resolve(cx, state, Name::Key(p.key), replacer, v)?;
     if !has_text(cx, v) {
         return Ok(());
     }
@@ -764,7 +825,7 @@ fn serialize_array<'s>(
             state,
             |state| &mut state.out,
             |cx, state, index, v| {
-                let v = resolve(cx, state, Name::Index(index), Some(value), v)?;
+                let v = resolve(cx, state, Name::Index(index), None, v)?;
                 if !write_value(cx, state, v)? {
                     push_ascii(cx, state, "null")?;
                 }
@@ -774,20 +835,24 @@ fn serialize_array<'s>(
     } else {
         false
     };
-    for index in if written { 0..0 } else { 0..len } {
-        cx.poll_interrupt()?;
-        if index > 0 {
-            state.out.push_ascii(b",");
+    if !written {
+        let cb = (!state.replacer_function.is_undefined())
+            .then(|| cx.callback(state.replacer_function, value));
+        for index in 0..len {
+            cx.poll_interrupt()?;
+            if index > 0 {
+                state.out.push_ascii(b",");
+            }
+            if !state.gap.is_empty() {
+                newline_indent(cx, state, indent)?;
+            }
+            // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
+            // b. If strP is undefined, append "null" to partial. c. Else, append strP.
+            if !serialize_index(cx, state, index, value, cb.as_ref())? {
+                push_ascii(cx, state, "null")?;
+            }
+            check_length(cx, state)?;
         }
-        if !state.gap.is_empty() {
-            newline_indent(cx, state, indent)?;
-        }
-        // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
-        // b. If strP is undefined, append "null" to partial. c. Else, append strP.
-        if !serialize_index(cx, state, index, value)? {
-            push_ascii(cx, state, "null")?;
-        }
-        check_length(cx, state)?;
     }
     // 9. If partial is empty, let final be "[]".
     // 10. Else if state.[[Gap]] is the empty String: "[" + the elements joined by "," + "]".

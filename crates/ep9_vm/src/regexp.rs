@@ -234,6 +234,9 @@ struct Programs {
     last: Last,
     /// Results kept for the next time ([`results`]).
     results: results::Results,
+    /// Mirror of [`ProgramTable::flag_getters`] so [`has_checked_flags`] compares by reference
+    /// inside its existing `inner` borrow without copying 40 bytes on every `.flags` read.
+    flag_getters: Option<[BuiltinId; 9]>,
 }
 
 impl Programs {
@@ -827,7 +830,7 @@ struct Glue {
     keys: [u64; KEY_TEXTS.len()],
     flag_texts: Box<[u64; 256]>,
     object: (u64, u64),
-    match_shapes: (u64, [u64; 2]),
+    match_shapes: (u64, [u64; 4]),
     exec: Option<(u64, BuiltinId, u64)>,
     plain: Option<Plain>,
     programs: Box<[FastProgram]>,
@@ -845,7 +848,7 @@ impl Glue {
             keys: [0; KEY_TEXTS.len()],
             flag_texts: Box::new([0; 256]),
             object: (0, 0),
-            match_shapes: (0, [0; 2]),
+            match_shapes: (0, [0; 4]),
             exec: None,
             plain: None,
             programs: Box::default(),
@@ -884,7 +887,7 @@ impl Glue {
         self.keys == [0; KEY_TEXTS.len()]
             && self.flag_texts.iter().all(|&t| t == 0)
             && self.object == (0, 0)
-            && self.match_shapes == (0, [0; 2])
+            && self.match_shapes == (0, [0; 4])
             && self.exec.is_none()
             && self.plain.is_none()
             && self
@@ -1195,8 +1198,8 @@ struct Plain {
     flags: bool,
     /// %RegExp% of the realm, for [`ready`] (0: that intrinsic is not an object).
     ctor: u64,
-    /// The shape of a result array in the realm, for [`ready`] ([`result_shape`]; 0 = not made yet).
-    match_shape: u64,
+    /// The shape of a result array in the realm, for [`ready`] (`[plain, /d, indices, pair]`; 0 = not made yet).
+    match_shapes: [u64; 4],
     /// What [`ready::learn`] found out for [`ready`].
     asked: Asked,
 }
@@ -1287,8 +1290,10 @@ impl Plain {
             self.ctor = 0;
             self.asked = Asked::default();
         }
-        if self.match_shape != 0 && !is_live(self.match_shape) {
-            self.match_shape = 0;
+        for s in &mut self.match_shapes {
+            if *s != 0 && !is_live(*s) {
+                *s = 0;
+            }
         }
         true
     }
@@ -1299,7 +1304,8 @@ impl Plain {
         let functions = self.functions.iter().flatten().map(|f| f.1);
         let cells = [self.realm, self.proto, self.proto_shape];
         (cells.into_iter())
-            .chain([self.object, self.ctor, self.match_shape])
+            .chain([self.object, self.ctor])
+            .chain(self.match_shapes)
             .chain(functions)
             .all(|c| c == 0 || is_live(c))
     }
@@ -1375,7 +1381,7 @@ fn remember(rt: &Runtime, s: u64, functions: &[(Method, BuiltinId, u64)]) -> boo
             functions: [None; METHODS],
             flags: false,
             ctor: if kinds::is_object(ctor) { ctor } else { 0 },
-            match_shape: 0,
+            match_shapes: [0; 4],
             asked: Asked::default(),
         });
     }
@@ -1557,12 +1563,12 @@ pub(crate) fn set_last_index(rt: &Runtime, r: u64, v: u64) -> bool {
     stored
 }
 
-/// Notes the shape `s` of the result arrays of the current realm for [`ready`].
-fn note_result(rt: &Runtime, s: u64) {
+/// Notes the shape `s` of the result arrays (`w = 0`: plain, `w = 1`: `/d`) of the current realm for [`ready`].
+fn note_result(rt: &Runtime, w: usize, s: u64) {
     if let Some(p) = &mut rt.regexp_programs.glue_mut().plain
         && p.realm == rt.root(crate::runtime::Root::Realm)
     {
-        p.match_shape = s;
+        p.match_shapes[w] = s;
     }
 }
 
@@ -1576,9 +1582,7 @@ fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<
     let w = usize::from(indices.is_some());
     let (p, shapes) = rt.regexp_programs.glue().match_shapes;
     if p == proto && shapes[w] != 0 {
-        if w == 0 {
-            note_result(rt, shapes[0]);
-        }
+        note_result(rt, w, shapes[w]);
         return Some(shapes[w]);
     }
     let names = [Key::Index, Key::Input, Key::Groups, Key::Indices];
@@ -1620,13 +1624,11 @@ fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<
     }
     let mut g = rt.regexp_programs.glue_mut();
     if g.match_shapes.0 != proto {
-        g.match_shapes = (proto, [0; 2]);
+        g.match_shapes = (proto, [0; 4]);
     }
     g.match_shapes.1[w] = s;
     drop(g);
-    if w == 0 {
-        note_result(rt, s);
-    }
+    note_result(rt, w, s);
     Some(s)
 }
 
@@ -1770,20 +1772,15 @@ pub(crate) fn has_initial_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9])
     if !remember(rt, s, &[]) {
         return false;
     }
-    if let Some(p) = &mut rt.regexp_programs.glue_mut().plain {
-        p.flags = true;
-        p.asked = Asked::default();
-    }
+    note_initial_flags(rt, getters);
     known.set(Some(*getters));
     true
 }
 
 /// [`has_initial_flags`], known from the check of an earlier call; false if there was none. Not a GC point.
-#[inline]
+#[inline(always)]
 pub(crate) fn has_checked_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9]) -> bool {
-    is_regexp(rx)
-        && rt.regexp_programs.flag_getters.get().as_ref() == Some(getters)
-        && with_plain(rt, rx, |p| Some(p.flags)) == Some(true)
+    has_checked_flags_fast(rt, rx, getters)
 }
 
 /// The fuse that keeps the [`has_initial_flags`] check of `%RegExp.prototype%`.
@@ -1890,6 +1887,9 @@ fn syntax_error(cx: &mut Cx, message: &str) -> Throw {
 
 /// The flags of the string `flags` (§22.2.3.3 steps 5-6), else the SyntaxError.
 fn parse_flags(cx: &mut Cx, flags: u64) -> Res<Flags> {
+    if let Some(f) = parse_flags_fast(cx.rt(), flags) {
+        return Ok(f);
+    }
     let flag_units = units_of(flags);
     match Flags::parse(&flag_units) {
         Some(f) => Ok(f),
@@ -2510,14 +2510,14 @@ impl Glue {
         }
         if self.match_shapes.0 != 0 {
             if !is_live(self.match_shapes.0) {
-                self.match_shapes = (0, [0; 2]);
+                self.match_shapes = (0, [0; 4]);
             } else {
                 for s in &mut self.match_shapes.1 {
                     if *s != 0 && !is_live(*s) {
                         *s = 0;
                     }
                 }
-                if self.match_shapes.1 == [0; 2] {
+                if self.match_shapes.1 == [0; 4] {
                     self.match_shapes.0 = 0;
                 }
             }
@@ -2825,6 +2825,9 @@ pub(crate) fn last_span(rt: &Runtime, i: usize) -> Option<Span> {
 /// `s`. `None`, with nothing made, for a pattern with the `d` flag, with the human fast paths
 /// off, or if no fast shape fits. No JS. GC point: `s` lives in this frame.
 pub(crate) fn last_array(rt: &Runtime, s: u64) -> Option<u64> {
+    if !crate::call::human_fast_paths(rt) {
+        return None;
+    }
     let names = {
         let t = rt.regexp_programs.inner.borrow();
         if t.last.indices {
@@ -3085,6 +3088,173 @@ pub(crate) fn fuse_at_once(rt: &Runtime) {
     rt.regexp_programs.scratch.borrow_mut().fuse_at_once();
     #[cfg(any(not(feature = "rx1"), feature = "rx0"))]
     let _ = rt;
+}
+
+// ---- helpers kept below H27 cited lines (`regexp.rs:1993-2000`) -------------------------------
+
+/// Marks `Plain::flags` and mirrors `getters` into `Programs::flag_getters` for
+/// [`has_checked_flags_fast`]. Not a GC point.
+fn note_initial_flags(rt: &Runtime, getters: &[BuiltinId; 9]) {
+    let mut t = rt.regexp_programs.inner.borrow_mut();
+    if let Some(p) = &mut t.glue.plain {
+        p.flags = true;
+        p.asked = Asked::default();
+    }
+    t.flag_getters = Some(*getters);
+}
+
+/// Inner fast path for [`has_checked_flags`]: compares `flag_getters` by reference inside the
+/// existing `inner` borrow without copying 40 bytes on every `.flags` read. Not a GC point.
+#[inline(always)]
+fn has_checked_flags_fast(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9]) -> bool {
+    if !is_regexp(rx) {
+        return false;
+    }
+    let t = rt.regexp_programs.inner.borrow();
+    let Some(p) = &t.glue.plain else {
+        return false;
+    };
+    p.flags
+        && shape::shape_of(rx) == p.object
+        && t.flag_getters.as_ref() == Some(getters)
+        && p.holds(rt)
+}
+
+/// Stack-buffered Latin-1 fast path for [`parse_flags`]: avoids heap `Vec<u16>` allocation on
+/// valid short ASCII flag strings. Not a GC point.
+#[inline(always)]
+fn parse_flags_fast(rt: &Runtime, flags: u64) -> Option<Flags> {
+    let cells::Text::Latin1(_, bytes) = cells::text_of(rt, flags) else {
+        return None;
+    };
+    if bytes.len() > 16 {
+        return None;
+    }
+    let mut buf = [0u16; 16];
+    for (dst, &b) in buf.iter_mut().zip(bytes) {
+        *dst = u16::from(b);
+    }
+    Flags::parse(&buf[..bytes.len()])
+}
+
+/// Notes the shapes `(indices_shape, pair_shape)` of `/d` match indices in the current realm for
+/// [`ready`]. Not a GC point.
+fn note_indices_shapes(rt: &Runtime, indices_shape: u64, pair_shape: u64) {
+    if let Some(p) = &mut rt.regexp_programs.glue_mut().plain
+        && p.realm == rt.root(crate::runtime::Root::Realm)
+    {
+        p.match_shapes[2] = indices_shape;
+        p.match_shapes[3] = pair_shape;
+    }
+}
+
+/// The shapes `(indices_shape, pair_shape)` of a `/d` (`hasIndices`) match in the current realm:
+/// `indices_shape` is a `PACKED_ELEMENTS` Array with 1 in-object field `groups` ({w, e, c});
+/// `pair_shape` is a `PACKED_INT32` Array with 0 fields. Cached in `Glue::match_shapes.1[2..4]`.
+/// GC point on cache miss.
+fn indices_shapes(rt: &Runtime) -> Option<(u64, u64)> {
+    let proto = rt.root(crate::runtime::Root::ArrayPrototype);
+    let (p, shapes) = rt.regexp_programs.glue().match_shapes;
+    if p == proto && shapes[2] != 0 && shapes[3] != 0 {
+        note_indices_shapes(rt, shapes[2], shapes[3]);
+        return Some((shapes[2], shapes[3]));
+    }
+    let groups_key = key(rt, Key::Groups);
+    let idx_root = shape::initial_shape(rt, proto, kinds::ARRAY, 1);
+    let packed = crate::elements::kind::PACKED_ELEMENTS;
+    let idx_packed = shape::with_elements_kind(rt, idx_root, packed)?;
+    let bits = crate::field_rep::initial(UNDEFINED);
+    let shape::Added::Shape(is) = shape::add_with(rt, idx_packed, groups_key, attr::DEFAULT, bits)
+    else {
+        return None;
+    };
+    let is_fit = !shape::is_dictionary(is)
+        && shape::count(is) == 1
+        && shape::capacity(is) == 1
+        && shape::proto(is) == proto
+        && shape::elements_kind(is) == packed
+        && shape::key_at(is, 0) == groups_key
+        && shape::details_at(is, 0).attrs() == attr::DEFAULT
+        && usize::from(shape::details_at(is, 0).field()) == 0;
+    if !is_fit {
+        return None;
+    }
+    crate::field_rep::on_init_store(rt, is, 0, UNDEFINED);
+
+    let pair_root = shape::initial_shape(rt, proto, kinds::ARRAY, 0);
+    let int32_kind = crate::elements::kind::PACKED_INT32;
+    let ps = shape::with_elements_kind(rt, pair_root, int32_kind)?;
+    let ps_fit = !shape::is_dictionary(ps)
+        && shape::count(ps) == 0
+        && shape::capacity(ps) == 0
+        && shape::proto(ps) == proto
+        && shape::elements_kind(ps) == int32_kind;
+    if !ps_fit {
+        return None;
+    }
+
+    let mut g = rt.regexp_programs.glue_mut();
+    if g.match_shapes.0 != proto {
+        g.match_shapes = (proto, [0; 4]);
+    }
+    g.match_shapes.1[2] = is;
+    g.match_shapes.1[3] = ps;
+    drop(g);
+    note_indices_shapes(rt, is, ps);
+    Some((is, ps))
+}
+
+/// Ensures the `/d` (`hasIndices`) shapes (`match_indices_shape`, `indices_shape`, `pair_shape`)
+/// exist in `Glue::match_shapes` and are noted on `Plain` for subsequent [`ready`] calls.
+/// No JS; GC point.
+#[inline(never)]
+pub(super) fn warm_indices_shapes(rt: &Runtime) -> Option<(u64, u64, u64)> {
+    let (is, ps) = indices_shapes(rt)?;
+    // Field reps for `/d` match results: index=INT32, input=HEAP (String), groups=HEAP
+    // (undefined), indices=HEAP (Array). Any non-number Value has `rep_of == rep::HEAP`.
+    let ms = result_shape(rt, [int32_bits(0), UNDEFINED, UNDEFINED], Some(UNDEFINED))?;
+    // Keep `is` and `ps` live on the stack across `result_shape`'s allocations even when the
+    // caller ignores the return value (so weak `Glue`/`Plain` caches are not swept mid-warm).
+    core::hint::black_box((ms, is, ps));
+    Some((ms, is, ps))
+}
+
+/// Builds the `indices` Array (§22.2.7.8 MakeMatchIndicesIndexPairArray, without `groups`) for
+/// `caps` using the cached `indices_shape` and `pair_shape`. GC point: `indices_shape` and
+/// `pair_shape` live in this frame.
+pub(super) fn new_indices_array(
+    rt: &Runtime,
+    caps: &[i32],
+    indices_shape: u64,
+    pair_shape: u64,
+) -> u64 {
+    let n = caps.len() / 2;
+    let e = rt.alloc(kinds::ELEMENTS, object::elems::DATA + 8 * n);
+    object::init(e, object::elems::CAPACITY, int32_bits(n as i32));
+    let e = e.to_value().to_bits();
+    for i in 0..n {
+        if let Some((from, to)) = span_at(caps, i) {
+            // GC point: `e`, `indices_shape`, `pair_shape` live in this frame.
+            let pe = rt.alloc(kinds::ELEMENTS, object::elems::DATA + 16);
+            object::init(pe, object::elems::CAPACITY, int32_bits(2));
+            object::init(pe, object::elems::DATA, int32_bits(from as i32));
+            object::init(pe, object::elems::DATA + 8, int32_bits(to as i32));
+            let pe = pe.to_value().to_bits();
+            let pa = object::alloc_from_shape(rt, kinds::ARRAY, pair_shape);
+            object::init(pa, object::arr::LENGTH, int32_bits(2));
+            object::init(pa, object::obj::ELEMENTS, pe);
+            object::list_set(rt, e, i, pa.to_value().to_bits());
+        }
+    }
+    let a = object::alloc_from_shape(rt, kinds::ARRAY, indices_shape);
+    object::init(a, object::arr::LENGTH, int32_bits(n as i32));
+    object::init(a, object::obj::ELEMENTS, e);
+    debug_assert!(crate::field_rep::fits(
+        shape::details_at(indices_shape, 0).rep(),
+        UNDEFINED
+    ));
+    object::init(a, RESULT_FIELD0, UNDEFINED);
+    a.to_value().to_bits()
 }
 
 #[cfg(test)]

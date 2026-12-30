@@ -280,6 +280,71 @@ print(want.length, want.slice(0, 60)); for (var i = 0; i < 6; i++) print(out.sli
         true,
         false,
     ),
+    (
+        // ReplacerFunction uses the shape-member snapshot (`json_shape_members`): mutations,
+        // deletions, getter redefinitions, non-enumerable redefinitions, symbol keys, arrays with
+        // holes/proxies, and same-object vs replacement-object returns must agree with spec steps.
+        "replacer function with shape snapshot and mutations",
+        r##"
+for (var i = 0; i < 3; i++) {
+  var o = { a: 1, b: 2, c: 3, d: 4 };
+  print(JSON.stringify(o, function (k, v) {
+    if (k === 'a') { delete this.b; this.c = 30; this.e = 5; }
+    if (k === 'd') return undefined;
+    return typeof v === 'number' ? v * 2 : v;
+  }));
+}
+var gHits = 0;
+for (var i = 0; i < 3; i++) {
+  var o2 = { a: 1, b: 2, c: 3 };
+  print(JSON.stringify(o2, function (k, v) {
+    if (k === 'a') {
+      Object.defineProperty(this, 'b', { get: function () { gHits++; return 77; }, enumerable: true, configurable: true });
+      Object.defineProperty(this, 'c', { value: 88, enumerable: false, configurable: true });
+    }
+    return v;
+  }));
+}
+print(gHits);
+var sym = Symbol('hidden');
+var o3 = { a: 1, b: { nested: 2 }, c: { keep: 3 }, [sym]: 9 };
+Object.defineProperty(o3, 'ne', { value: 10, enumerable: false });
+print(JSON.stringify(o3, function (k, v) {
+  if (k === 'b') return new Number(42);
+  return v;
+}));
+print(JSON.stringify([1, , 3], function (k, v) { return k === '1' ? 'hole' : v; }));
+"##,
+        &[
+            "{\"a\":2,\"c\":60}",
+            "{\"a\":2,\"c\":60}",
+            "{\"a\":2,\"c\":60}",
+            "{\"a\":1,\"b\":77,\"c\":88}",
+            "{\"a\":1,\"b\":77,\"c\":88}",
+            "{\"a\":1,\"b\":77,\"c\":88}",
+            "3",
+            "{\"a\":1,\"b\":42,\"c\":{\"keep\":3}}",
+            "[1,\"hole\",3]",
+        ],
+        &["json-members", "json-key-text", "json-no-tojson"],
+        true,
+        false,
+    ),
+    (
+        "replacer array with >64 KiB ASCII key falls back cleanly without full prequote",
+        r##"
+var big = 'k'.repeat(70000);
+print(JSON.stringify({}, [big]));
+var o = { a: 1 };
+o[big] = 2;
+var s = JSON.stringify(o, ['a', big]);
+print(s.length, s.slice(0, 12), s.slice(-6));
+"##,
+        &["{}", "70012 {\"a\":1,\"kkkk kk\":2}"],
+        &[],
+        true,
+        false,
+    ),
 ];
 
 /// The cases: [`SHAPES`] cut at its `// ==== ` lines, each with the text above the first one

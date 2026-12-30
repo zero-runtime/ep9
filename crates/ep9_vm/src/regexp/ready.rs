@@ -341,7 +341,7 @@ fn once<const U: u8>(cx: &mut Cx, rx: u64, s: u64, with: u64) -> u64 {
     loop {
         match text_of(cx.rt(), s) {
             Text::Latin1(flat, text) => {
-                return first(cx, rx, flat, Input::Latin1(text), with, use_of(U));
+                return first::<U>(cx, rx, flat, Input::Latin1(text), with);
             }
             Text::Utf16(flat, text) => return once_wide::<U>(cx, rx, flat, text, with),
             // GC point. What a flat rope points at is no rope, so this ends.
@@ -381,7 +381,7 @@ const SEARCH: u8 = RegExpUse::Search as u8;
 /// [`once`] for the flat UTF-16 string `flat` with the units `text`.
 #[inline(never)]
 fn once_wide<const U: u8>(cx: &mut Cx, rx: u64, flat: u64, text: &[u16], with: u64) -> u64 {
-    first(cx, rx, flat, Input::Utf16(text), with, use_of(U))
+    first::<U>(cx, rx, flat, Input::Utf16(text), with)
 }
 
 /// [`once`] for a Value `s` that is no String: ToString of it is a step of `exec` and `test` only.
@@ -397,7 +397,8 @@ fn once_text(cx: &mut Cx, rx: u64, s: u64, u: RegExpUse) -> u64 {
 
 /// [`once`] with the text `input` of the flat string `s`.
 #[inline(always)]
-fn first(cx: &mut Cx, rx: u64, s: u64, input: Input<'_>, with: u64, u: RegExpUse) -> u64 {
+fn first<const U: u8>(cx: &mut Cx, rx: u64, s: u64, input: Input<'_>, with: u64) -> u64 {
+    let u = use_of(U);
     let rt = cx.rt();
     if !crate::call::human_fast_paths(rt) {
         return DECLINE;
@@ -444,11 +445,12 @@ fn first(cx: &mut Cx, rx: u64, s: u64, input: Input<'_>, with: u64, u: RegExpUse
         if made.rejects(at) {
             break 'end Ended::NoMatch;
         }
-        // What only the steps do with a match, before the matcher runs: with the d flag the array has
-        // one more field, and a `groups` object can have no shape here (its first match, two groups of
-        // one name, too many names).
-        const FORMS: u32 = Facts::NAMES | Flags::HAS_INDICES.bits() as u32;
-        if array && seen.bits & FORMS != 0 && (seen.has(Flags::HAS_INDICES) || entry.groups == 0) {
+        // A `groups` object can have no shape here (its first match, two groups of one name,
+        // too many names); `/d` with named groups also runs the spec steps (`indices.groups`).
+        if array
+            && seen.bits & Facts::NAMES != 0
+            && (entry.groups == 0 || seen.has(Flags::HAS_INDICES))
+        {
             break 'end Ended::Other;
         }
         if all && u == RegExpUse::Match && len_of(input) >= MAX_PIECES {
@@ -525,9 +527,30 @@ fn first(cx: &mut Cx, rx: u64, s: u64, input: Input<'_>, with: u64, u: RegExpUse
         return match_rest(cx, rx, s, seen);
     }
     let named = seen.bits & Facts::NAMES != 0;
-    let (shape, groups) = (plain.match_shape, entry.groups);
-    debug_assert!(!array || !named || groups != 0, "tested before the exec");
-    // The first match makes the shape: in the steps, with one more exec.
+    let has_indices = seen.has(Flags::HAS_INDICES);
+    let (shape, indices_shapes) = if has_indices {
+        (
+            plain.match_shapes[1],
+            Some((plain.match_shapes[2], plain.match_shapes[3])),
+        )
+    } else {
+        (plain.match_shapes[0], None)
+    };
+    let groups = entry.groups;
+    debug_assert!(
+        !array || !named || (groups != 0 && !has_indices),
+        "tested before the exec"
+    );
+    // The first match makes the shape(s): in the steps, with one more exec.
+    if array
+        && has_indices
+        && (shape == 0 || matches!(indices_shapes, Some((is, ps)) if is == 0 || ps == 0))
+    {
+        *declined = true;
+        drop(borrow);
+        let _ = super::warm_indices_shapes(rt);
+        return DECLINE;
+    }
     if array && shape == 0 {
         *declined = true;
         return DECLINE;
@@ -544,6 +567,8 @@ fn first(cx: &mut Cx, rx: u64, s: u64, input: Input<'_>, with: u64, u: RegExpUse
             crate::call::fast_hit!(18);
             let quick = if named {
                 None
+            } else if let Some((is, ps)) = indices_shapes {
+                quick_array_indices(rt, s, input, shape, is, ps, regs)
             } else {
                 quick_array(rt, s, input, shape, regs)
             };
@@ -554,7 +579,7 @@ fn first(cx: &mut Cx, rx: u64, s: u64, input: Input<'_>, with: u64, u: RegExpUse
                     .filter(|_| named)
                     .map(|c| (groups, Rc::clone(&c.names)));
                 drop(borrow);
-                return slow_array(cx, s, shape, ctor, spans, groups);
+                return slow_array(cx, s, shape, ctor, spans, groups, indices_shapes);
             };
             a
         }
@@ -709,6 +734,43 @@ fn quick_array(rt: &Runtime, s: u64, text: Input<'_>, shape: u64, spans: &[i32])
     Some(cells.array(shape, list, n, [int32_bits(spans[0]), s, UNDEFINED]))
 }
 
+/// The `/d` (`hasIndices`) array of [`first`] for the match `spans` in `text` of `s`, built in
+/// one TLAB bump ([`Cells::new_with_indices`]). `None`: nothing is done.
+#[inline(always)]
+fn quick_array_indices(
+    rt: &Runtime,
+    s: u64,
+    text: Input<'_>,
+    shape: u64,
+    indices_shape: u64,
+    pair_shape: u64,
+    spans: &[i32],
+) -> Option<u64> {
+    let n = spans.len() / 2;
+    let mut cells = Cells::new_with_indices(rt, n)?;
+    let list = cells.list(n);
+    for (i, &[from, to]) in spans.as_chunks::<2>().0.iter().enumerate() {
+        if from >= 0 && to >= 0 {
+            let v = cells.piece(s, text, from as usize, to as usize)?;
+            cells.set(list, i, v);
+        }
+    }
+    let idx_list = cells.list(n);
+    for (i, &[from, to]) in spans.as_chunks::<2>().0.iter().enumerate() {
+        if from >= 0 && to >= 0 {
+            let pair = cells.pair(pair_shape, from, to);
+            cells.set(idx_list, i, pair);
+        }
+    }
+    let indices = cells.array_more(indices_shape, idx_list, n, [UNDEFINED]);
+    Some(cells.array(
+        shape,
+        list,
+        n,
+        [int32_bits(spans[0]), s, UNDEFINED, indices],
+    ))
+}
+
 /// The array of [`first`] for any flat `s`, and the legacy step. GC point: `s`, `shape` and `ctor`
 /// live in this frame.
 #[inline(never)]
@@ -719,8 +781,9 @@ fn slow_array(
     ctor: u64,
     mut spans: Vec<i32>,
     groups: Option<(u64, Names)>,
+    indices_shapes: Option<(u64, u64)>,
 ) -> u64 {
-    let a = new_array(cx, s, shape, &spans, groups);
+    let a = new_array(cx, s, shape, &spans, groups, indices_shapes);
     // The legacy step after the array: no JS ran in between.
     let table = &cx.rt().regexp_programs;
     table.legacy.borrow_mut().write(ctor, s, &mut spans);
@@ -785,11 +848,23 @@ const FEW: usize = 16;
 /// in this frame until the elements cell has them. GC point: `s` and `shape` live in the frame of the
 /// caller too.
 #[inline(always)]
-fn new_array(cx: &Cx, s: u64, shape: u64, spans: &[i32], groups: Option<(u64, Names)>) -> u64 {
+fn new_array(
+    cx: &Cx,
+    s: u64,
+    shape: u64,
+    spans: &[i32],
+    groups: Option<(u64, Names)>,
+    indices_shapes: Option<(u64, u64)>,
+) -> u64 {
+    debug_assert!(
+        groups.is_none() || indices_shapes.is_none(),
+        "/d with named groups declines before matching"
+    );
     let (rt, n) = (cx.rt(), spans.len() / 2);
     let index = int32_bits(spans[0]);
     if n > FEW {
-        let a = new_match_array(rt, s, shape, spans, index, None);
+        let indices = indices_shapes.map(|(is, ps)| super::new_indices_array(rt, spans, is, ps));
+        let a = new_match_array(rt, s, shape, spans, index, indices);
         if let Some((gs, names)) = groups {
             // GC point: `a` lives in this frame, and holds the strings.
             let list = object::rd(object::cell(a), object::obj::ELEMENTS);
@@ -812,11 +887,12 @@ fn new_array(cx: &Cx, s: u64, shape: u64, spans: &[i32], groups: Option<(u64, Na
         }
     }
     let mut named = UNDEFINED;
-    if let Some((gs, names)) = groups {
+    if let Some((gs, ref names)) = groups {
         // GC point: the strings live in this frame, and then `named` too.
-        named = groups_object(rt, gs, &names, |i| strings[i]);
+        named = groups_object(rt, gs, names, |i| strings[i]);
         crate::field_rep::before_field_store(rt, shape, 2, named);
     }
+    let indices = indices_shapes.map(|(is, ps)| super::new_indices_array(rt, spans, is, ps));
     // GC point. Then no GC point until the cell is full (E2).
     let e = rt.alloc(kinds::ELEMENTS, object::elems::DATA + 8 * n);
     let put = InitStores::new();
@@ -830,12 +906,19 @@ fn new_array(cx: &Cx, s: u64, shape: u64, spans: &[i32], groups: Option<(u64, Na
     let put = InitStores::new();
     put.init(a, object::arr::LENGTH, int32_bits(n as i32));
     put.init(a, object::obj::ELEMENTS, e);
-    // RX-RESULT-INLINE, as [`new_match_array`]: `index`, `input` and `groups` are in the object, and
-    // `result_shape` widened them.
+    // RX-RESULT-INLINE, as [`new_match_array`]: `index`, `input`, `groups` (and `indices` with
+    // `/d`) are in the object, and `result_shape` widened them.
     debug_assert_eq!(usize::from(shape::capacity(shape)), shape::count(shape));
     for (i, v) in [index, s, named].into_iter().enumerate() {
         debug_assert!(crate::field_rep::fits(shape::details_at(shape, i).rep(), v));
         put.init(a, RESULT_FIELD0 + 8 * i, v);
+    }
+    if let Some(ix) = indices {
+        debug_assert!(crate::field_rep::fits(
+            shape::details_at(shape, 3).rep(),
+            ix
+        ));
+        put.init(a, RESULT_FIELD0 + 24, ix);
     }
     a.to_value().to_bits()
 }

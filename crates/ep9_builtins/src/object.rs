@@ -814,6 +814,11 @@ fn integrity_static<'s>(cx: &mut Cx<'s>, o: Local<'s>, level: Level) -> JsResult
     let Some(obj) = o.as_object() else {
         return Ok(o);
     };
+    // All steps at once for an ordinary object (non-hooked kind, no elements): runs no JS and
+    // returns Ok(false) for TypedArrays and other hooked kinds.
+    if cx.set_own_integrity(obj, level == Level::Frozen)? {
+        return Ok(o);
+    }
     let what = if level == Level::Frozen {
         "freeze"
     } else {
@@ -843,10 +848,6 @@ fn set_integrity_level<'s>(
     o: Local<'s, JsObject>,
     level: Level,
 ) -> JsResult<bool> {
-    // All steps at once for an ordinary object: they run no JS.
-    if cx.set_own_integrity(o, level == Level::Frozen)? {
-        return Ok(true);
-    }
     // 1. Let status be ? O.[[PreventExtensions]]().
     // 2. If status is false, return false.
     if !cx.prevent_extensions(o)? {

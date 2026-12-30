@@ -426,6 +426,7 @@ fn each_form_takes_its_calls() {
         ("var x = /(b)(c)?/;", "x.exec('abc')"),
         ("var x = /b/g;", "x.exec('abc')"),
         ("var x = /b/y;", "x.exec('abc')"),
+        ("var x = /b/d;", "x.exec('abc')"),
         ("var x = /(b)/;", "'abc'.match(x)"),
         ("var x = /b/g;", "'abcb'.match(x)"),
         ("var x = /b/gu;", "'ab\\u0100b'.match(x)"),
@@ -728,7 +729,7 @@ fn each_way_out_takes_no_form() {
             "var x = new (createRealm().RegExp)('b');",
             "RegExp.prototype.test.call(x, 'abc')",
         ),
-        ("var x = /b/d;", "x.exec('abc')"),
+        ("var x = /(?<a>b)/d;", "x.exec('abc')"),
         (
             "var x = /b/g, o = { valueOf() { return 0; } };",
             "(x.lastIndex = o, x.exec('abc'))",
