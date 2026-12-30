@@ -589,6 +589,75 @@ pub(in crate::node) fn fast_stream_init_capture<'s>(
     cx.kept_prop(proto, key)
 }
 
+/// Direct `EventEmitter.prototype.on(ty, listener)` for plain stream instances when `ee_on` is
+/// unmodified [`add_listener`] and `target._events` has no `'newListener'` listener.
+/// Returns `Ok(true)` if inserted without JS dispatch, or `Ok(false)` to fall back to JS.
+#[inline(never)]
+pub(in crate::node) fn direct_add_listener_if_quiet<'s>(
+    cx: &mut Cx<'s>,
+    ee_on: Local<'s>,
+    target: Local<'s>,
+    ty: Local<'s>,
+    listener: Local<'s>,
+) -> JsResult<bool> {
+    if !cx.runs_host(ee_on, add_listener) {
+        return Ok(false);
+    }
+    let Some(d) = Data::try_from(cx.closure_data(ee_on)) else {
+        return Ok(false);
+    };
+    let ev_key = d.key_here(cx, Item::Events)?;
+    let Some(events) = cx.stored_prop(target, ev_key) else {
+        return Ok(false);
+    };
+    if !events.is_undefined() {
+        let Some(ev_obj) = events.as_object() else {
+            return Ok(false);
+        };
+        let nl_key = d.key_here(cx, Item::KeyNewListener)?;
+        if !cx.reads_undefined(ev_obj, nl_key) {
+            return Ok(false);
+        }
+    }
+    add_steps(cx, d, target, ty, listener, false)?;
+    Ok(true)
+}
+
+/// Direct `EventEmitter.prototype.removeListener(ty, listener)` for plain stream instances when
+/// `ee_rm` is unmodified [`remove_listener`] and `target._events` has no `'removeListener'`
+/// listener. Returns `Ok(true)` if removed (or absent) without JS dispatch, or `Ok(false)` to
+/// fall back to JS.
+#[inline(never)]
+pub(in crate::node) fn direct_remove_listener_if_quiet<'s>(
+    cx: &mut Cx<'s>,
+    ee_rm: Local<'s>,
+    target: Local<'s>,
+    ty: Local<'s>,
+    listener: Local<'s>,
+) -> JsResult<bool> {
+    if !cx.runs_host(ee_rm, remove_listener) {
+        return Ok(false);
+    }
+    let Some(d) = Data::try_from(cx.closure_data(ee_rm)) else {
+        return Ok(false);
+    };
+    let ev_key = d.key_here(cx, Item::Events)?;
+    let Some(events) = cx.stored_prop(target, ev_key) else {
+        return Ok(false);
+    };
+    if !events.is_undefined() {
+        let Some(ev_obj) = events.as_object() else {
+            return Ok(false);
+        };
+        let rm_key = d.key_here(cx, Item::KeyRemoveListener)?;
+        if !cx.reads_undefined(ev_obj, rm_key) {
+            return Ok(false);
+        }
+    }
+    remove_steps(cx, d, target, ty, listener)?;
+    Ok(true)
+}
+
 /// The steps of `init` for a new object, if none of them runs JS: the fields go in at once. False: nothing is done.
 fn init_fields<'s>(
     cx: &mut Cx<'s>,

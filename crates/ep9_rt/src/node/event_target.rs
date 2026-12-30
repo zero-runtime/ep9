@@ -495,39 +495,6 @@ pub(crate) fn host_now<'s>(
     ))
 }
 
-/// `n.process()`: the runtime's own process object (made at the first call).
-pub(super) fn host_process<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    get(cx, k, "node:process")
-}
-
-/// `n.eventTarget()`: the record of the event classes.
-pub(super) fn host_event_target<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    get(cx, k, EVENT_TARGET)
-}
-
-/// `n.errors()`: the record of `errors/classes.rs` (also in the `n` of `lib/process.js`).
-pub(super) fn host_errors<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    get(cx, k, ERRORS)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex, PoisonError};

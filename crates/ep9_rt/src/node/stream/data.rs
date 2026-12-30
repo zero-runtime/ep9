@@ -257,6 +257,17 @@ pub(super) enum StreamItem {
     KeyReadableStateCtor,
     KeyWritableStateCtor,
     KeyDecode,
+    KeyThen,
+    KeyValue,
+    KeyDone,
+    KeyNext,
+    KeyReturn,
+    KeyThrow,
+    KeyOff,
+    KeyCatch,
+    KeyReady,
+    KeyAbort,
+    KeyGetWriter,
 
     // External modules, classes & intrinsics
     Keep,
@@ -274,6 +285,9 @@ pub(super) enum StreamItem {
     FnHasInstance,
     KEmptyObject,
     TextDecoderCtor,
+    AbortControllerCtor,
+    AbortElideEpoch,
+    EosFastEpoch,
 
     // Stream classes & functions
     StreamClass,
@@ -288,6 +302,7 @@ pub(super) enum StreamItem {
     ReadableClass,
     ReadableProto,
     CreateAsyncIteratorFn,
+    FromReadableFn,
     DuplexClass,
     DuplexProto,
     TransformClass,
@@ -298,7 +313,6 @@ pub(super) enum StreamItem {
     PassThroughProto,
     PipelineFn,
     PromisesObj,
-    MoreRecord,
     FastWritesObj,
     EosFn,
     UndestroyFn,
@@ -334,6 +348,7 @@ pub(super) enum StreamItem {
     RInstReadLike,
     RInstBareLike,
     RInstFreeEpoch,
+    PlainInstShapes,
     DInstLike,
     TInstLike,
     PTInstLike,
@@ -347,6 +362,10 @@ pub(super) enum StreamItem {
     BufEntryLike,
     FastFileLike,
     StreamOptLike,
+    FromOptLike,
+    EndOptLike,
+    SignalOptLike,
+    ObjModeOptLike,
 
     // Mutable per-realm stream defaults
     DefaultHwmBytes,
@@ -490,6 +509,26 @@ pub(super) fn template_of<'s>(
         .get(..n)
         .ok_or_else(|| cx.throw_type_error("ep9_rt: stream template too wide"))?;
     Ok(cx.new_template(proto, slice))
+}
+
+/// Builds a template object with default instance capacity (`slack::GENEROUS = 8`) by creating
+/// `cx.new_instance(proto)` and adding each `(key, val)` in order. Objects constructed via
+/// `new_object_from` or `new_instance` + `write_key` share the exact same shape cell (and can
+/// add trailing properties like `_read`, `_destroy`, `_eventsCount` while staying in-object).
+#[cold]
+#[inline(never)]
+pub(super) fn inst_template_of<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    proto: Local<'s, JsObject>,
+    spec: &[(StreamItem, Local<'s>)],
+) -> JsResult<Local<'s, JsObject>> {
+    let o = cx.new_instance(proto.into());
+    for &(item, val) in spec {
+        let k = d.key_here(cx, item)?;
+        cx.create_data_property_or_throw(o, k, val)?;
+    }
+    Ok(o)
 }
 
 /// Defines a constructible enumerable method `name` on `HostTable` (outlined for `.text` size).
@@ -765,7 +804,32 @@ pub(super) fn read_key<'s>(
     cx.read_prop(base, key)
 }
 
-#[inline]
+#[inline(never)]
+pub(super) fn opt_read_name<'s>(
+    cx: &mut Cx<'s>,
+    obj: Local<'s>,
+    name: &'static str,
+) -> JsResult<Local<'s>> {
+    if obj.is_undefined_or_null() {
+        return Ok(Local::undefined());
+    }
+    read_name(cx, obj, name)
+}
+
+#[inline(never)]
+pub(super) fn opt_read_key<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    obj: Local<'s>,
+    item: StreamItem,
+) -> JsResult<Local<'s>> {
+    if obj.is_undefined_or_null() {
+        return Ok(Local::undefined());
+    }
+    read_key(cx, d, obj, item)
+}
+
+#[inline(never)]
 pub(super) fn truthy_key<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
@@ -776,7 +840,7 @@ pub(super) fn truthy_key<'s>(
     Ok(cx.to_boolean(v))
 }
 
-#[inline]
+#[inline(never)]
 pub(super) fn truthy_name<'s>(
     cx: &mut Cx<'s>,
     base: Local<'s>,
@@ -839,7 +903,7 @@ pub(super) fn invoke_name<'s>(
     call_method(cx, f, base, what, args)
 }
 
-#[inline(always)]
+#[inline(never)]
 pub(super) fn call_method<'s>(
     cx: &mut Cx<'s>,
     f: Local<'s>,
@@ -1324,22 +1388,6 @@ pub(super) fn make_code_error<'s>(
     Ok(errors::new_error(cx, code, msg)?.into())
 }
 
-/// Constructs (does not throw) a coded stream error with optional JS value `%s` argument.
-#[cold]
-#[inline(never)]
-pub(super) fn make_code_error_val<'s>(
-    cx: &mut Cx<'s>,
-    code: Code,
-    arg: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if arg.is_undefined() {
-        return make_code_error(cx, code, None);
-    }
-    let s = cx.to_string(arg)?;
-    let word = cx.to_rust_string(s)?;
-    make_code_error(cx, code, Some(&word))
-}
-
 #[cold]
 #[inline(never)]
 pub(super) fn throw_code_error(cx: &mut Cx<'_>, code: Code, arg: Option<&str>) -> Throw {
@@ -1588,6 +1636,23 @@ pub(super) fn ensure_literal_template<'s>(
             ],
         )?,
         StreamItem::StreamOptLike => template_of(cx, d, obj_proto, &[(StreamItem::KeyStream, no)])?,
+        StreamItem::FromOptLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[
+                (StreamItem::KeyObjectMode, Local::boolean(true)),
+                (StreamItem::KeyHighWaterMark, Local::int32(1)),
+            ],
+        )?,
+        StreamItem::EndOptLike => template_of(cx, d, obj_proto, &[(StreamItem::KeyEnd, no)])?,
+        StreamItem::SignalOptLike => template_of(cx, d, obj_proto, &[(StreamItem::KeySignal, u)])?,
+        StreamItem::ObjModeOptLike => template_of(
+            cx,
+            d,
+            obj_proto,
+            &[(StreamItem::KeyObjectMode, Local::boolean(true))],
+        )?,
         _ => return Err(cx.throw_type_error("ep9_rt: unknown stream literal template")),
     };
     d.put(cx, template, like.into())?;
@@ -1628,7 +1693,7 @@ fn make_literal_slow<'s>(
     Ok(o)
 }
 
-/// Host function `s.aggregateTwoErrors(inner, outer)` for `lib/stream_more.js`.
+/// Host function `s.aggregateTwoErrors(inner, outer)` for `lib/stream_iter.ts`.
 pub(super) fn host_aggregate_two_errors<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -1638,17 +1703,8 @@ pub(super) fn host_aggregate_two_errors<'s>(
     aggregate_two_errors(cx, args.get(0), args.get(1))
 }
 
-/// Host function `s.once(cb)` for `lib/stream_more.js`.
-pub(super) fn host_once<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(once_wrap(cx, args.get(0)))
-}
-
 /// `args.rest(start)` copied into a JS Array (for JS callbacks taking `...args`).
+#[inline(never)]
 pub(super) fn rest_to_array<'s>(cx: &mut Cx<'s>, rest: Rest<'s>) -> JsResult<Local<'s, JsArray>> {
     let list = cx.new_array();
     for (i, v) in rest.iter().enumerate() {

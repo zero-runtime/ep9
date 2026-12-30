@@ -1556,7 +1556,7 @@ fn is_event<'s>(cx: &mut Cx<'s>, d: Data<'s>, event: Local<'s>) -> JsResult<bool
 }
 
 /// `dispatchEvent(event)` (node:798-812).
-fn dispatch_event<'s>(
+pub(in crate::node) fn dispatch_event<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,
@@ -1603,7 +1603,7 @@ pub(crate) fn dispatch_public<'s>(
 }
 
 /// `[kHybridDispatch](nodeValue, type, event)` (node:814-888).
-fn hybrid_dispatch<'s>(
+pub(in crate::node) fn hybrid_dispatch<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,

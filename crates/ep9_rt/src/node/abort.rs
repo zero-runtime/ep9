@@ -173,7 +173,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
 }
 
 /// `n.unref(timeout)`: the timer does not keep the event loop alive (the option `ref: false` of
-/// `lib/timers_promises.js`).
+/// `lib/timers_interval.ts`).
 pub(super) fn host_unref<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -183,6 +183,258 @@ pub(super) fn host_unref<'s>(
     let k = k_of(cx, &args)?;
     timers::set_ref_from(cx, k, args.get(0), false)?;
     Ok(Local::undefined())
+}
+
+/// Returns `Some(stamp)` when creating an internal `AbortController` that never escapes to user JS
+/// and calling `ac.abort()` at the end of `pipelineImpl` cannot invoke any user hook.
+/// `cached_stamp` caches ONLY structural/prototype/accessor/absent-property checks per
+/// `prototype_changes()` epoch (`now * 2` when `AbortController` is not yet loaded;
+/// `now * 2 + 1` when loaded). Writable data properties (`AbortController.prototype.abort`,
+/// `EventTarget.prototype.dispatchEvent`, `EventTarget.prototype[kHybridDispatch]`,
+/// `AbortSignal.prototype.constructor`, `EventTarget[kIsEventTarget]`,
+/// `Function.prototype[Symbol.hasInstance]`) and lazy `K.mods` presence are ALWAYS checked live
+/// so overwriting an existing data property on a prototype is detected immediately.
+pub(super) fn controller_unmodified<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    cached_stamp: Local<'s>,
+) -> JsResult<Option<f64>> {
+    let Some(now) = cx.prototype_changes() else {
+        return Ok(None);
+    };
+    let Some(ac_rec) = keep::mods_get(cx, k, RECORD)? else {
+        // AbortController is not yet instantiated; also ensure EventTarget and DOMException
+        // have not been loaded and patched.
+        if keep::mods_get(cx, k, super::event_target::EVENT_TARGET)?.is_some()
+            || keep::mods_get(cx, k, clone::DOMEXCEPTION)?.is_some()
+        {
+            return Ok(None);
+        }
+        let stamp = f64::from(now) * 4.0;
+        if Local::number(stamp).is_same_bits(&cached_stamp) {
+            return Ok(Some(stamp));
+        }
+        if !obj_proto_clean_for_abort(cx) {
+            return Ok(None);
+        }
+        return Ok(Some(stamp));
+    };
+    let Some(ac_rec) = ac_rec.as_object() else {
+        return Ok(None);
+    };
+    let k_ac = cx.key("AbortController");
+    let Some(ac_ctor) = cx
+        .stored_prop(ac_rec.into(), k_ac)
+        .and_then(|v| v.as_object())
+    else {
+        return Ok(None);
+    };
+    if !cx.runs_host(ac_ctor, new_controller_class) {
+        return Ok(None);
+    }
+    let k_proto = cx.key("prototype");
+    let Some(ac_proto) = cx
+        .stored_prop(ac_ctor.into(), k_proto)
+        .and_then(|v| v.as_object())
+    else {
+        return Ok(None);
+    };
+    // Live check on writable data property `AbortController.prototype.abort`.
+    let k_abort = cx.key("abort");
+    let Some(abort_fn) = cx.kept_prop(ac_proto.into(), k_abort) else {
+        return Ok(None);
+    };
+    if !cx.runs_host(abort_fn, controller_abort) {
+        return Ok(None);
+    }
+    let Some(d) = Data::from(cx.closure_data(abort_fn)) else {
+        return Ok(None);
+    };
+    if !ac_proto.is_same_bits(&d.item(cx, Ev::ControllerProto)) {
+        return Ok(None);
+    }
+    // Live checks on all other writable data properties reachable from `ac.abort()`.
+    let Some(sig_ctor) = d.item(cx, Ev::Signal).as_object() else {
+        return Ok(None);
+    };
+    let Some(sig_proto) = d.item(cx, Ev::SignalProto).as_object() else {
+        return Ok(None);
+    };
+    let Some(target_proto) = d.item(cx, Ev::TargetProto).as_object() else {
+        return Ok(None);
+    };
+    let hybrid_key = d.key(cx, Ev::HybridDispatch)?;
+    let is_et_key = d.key(cx, Ev::IsEventTarget)?;
+    let k_dispatch = cx.key("dispatchEvent");
+    let k_ctor = cx.key("constructor");
+    if !cx
+        .kept_prop(target_proto.into(), k_dispatch)
+        .is_some_and(|f| cx.runs_host(f, target::dispatch_event))
+        || !cx
+            .kept_prop(target_proto.into(), hybrid_key)
+            .is_some_and(|f| cx.runs_host(f, target::hybrid_dispatch))
+        || !cx
+            .kept_prop(sig_proto.into(), k_ctor)
+            .is_some_and(|v| v.is_same_bits(&sig_ctor))
+    {
+        return Ok(None);
+    }
+    let Some(et_ctor) = d.item(cx, Ev::EventTarget).as_object() else {
+        return Ok(None);
+    };
+    // `sig_ctor` (`AbortSignal`) and `event_ctor` (`Event`) are non-prototype constructor objects
+    // without `FLAG_IS_PROTOTYPE`, so mutations to their own properties or `[[Prototype]]` do not
+    // bump `prototype_changes()` and MUST be checked live before consulting `cached_stamp`.
+    if cx
+        .kept_prop(et_ctor.into(), is_et_key)
+        .and_then(|v| v.as_bool())
+        != Some(true)
+        || cx.has_own_property(sig_ctor, is_et_key)?
+        || cx
+            .kept_prop(sig_ctor.into(), is_et_key)
+            .and_then(|v| v.as_bool())
+            != Some(true)
+        || !cx.get_prototype_of(sig_ctor)?.is_same_bits(&et_ctor)
+    {
+        return Ok(None);
+    }
+    let event_opt = d.item(cx, Ev::Event).as_object();
+    if let Some(event_ctor) = event_opt {
+        let has_inst = cx.well_known_symbol(WellKnownSymbol::HAS_INSTANCE);
+        let fn_proto = cx.intrinsic(IntrinsicId::FunctionPrototype);
+        let expected_hi = d.item(cx, Ev::HasInstance);
+        if !cx
+            .kept_prop(fn_proto.into(), has_inst.into())
+            .is_some_and(|v| v.is_same_bits(&expected_hi))
+            || !cx
+                .kept_prop(event_ctor.into(), has_inst.into())
+                .is_some_and(|v| v.is_same_bits(&expected_hi))
+            || !cx.get_prototype_of(event_ctor)?.is_same_bits(&fn_proto)
+        {
+            return Ok(None);
+        }
+    }
+
+    let stamp = f64::from(now) * 4.0 + if event_opt.is_some() { 3.0 } else { 1.0 };
+    if Local::number(stamp).is_same_bits(&cached_stamp) {
+        return Ok(Some(stamp));
+    }
+    if !controller_structure_unmodified(cx, d, ac_proto, sig_proto, target_proto)? {
+        return Ok(None);
+    }
+    Ok(Some(stamp))
+}
+
+#[cold]
+#[inline(never)]
+fn obj_proto_clean_for_abort<'s>(cx: &mut Cx<'s>) -> bool {
+    const NAMES: &[&str] = &[
+        "abort",
+        "signal",
+        "aborted",
+        "dispatchEvent",
+        "type",
+        "bubbles",
+        "cancelable",
+        "composed",
+    ];
+    let obj_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    for &name in NAMES {
+        let key = cx.key(name);
+        if !cx.reads_undefined(obj_proto, key) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn controller_structure_unmodified<'s>(
+    cx: &mut Cx<'s>,
+    d: Data<'s>,
+    ac_proto: Local<'s, JsObject>,
+    sig_proto: Local<'s, JsObject>,
+    target_proto: Local<'s, JsObject>,
+) -> JsResult<bool> {
+    if !obj_proto_clean_for_abort(cx) {
+        return Ok(false);
+    }
+    let obj_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    if cx
+        .get_prototype_of(ac_proto)?
+        .as_object()
+        .is_none_or(|p| !p.is_same_bits(&obj_proto))
+    {
+        return Ok(false);
+    }
+    let Some(sig_get) = cx.get_own_property(ac_proto, "signal")?.and_then(|d| d.get) else {
+        return Ok(false);
+    };
+    if !cx.runs_host(sig_get, controller_signal) {
+        return Ok(false);
+    }
+    if cx
+        .get_prototype_of(sig_proto)?
+        .as_object()
+        .is_none_or(|p| !p.is_same_bits(&target_proto))
+        || cx
+            .get_prototype_of(target_proto)?
+            .as_object()
+            .is_none_or(|p| !p.is_same_bits(&obj_proto))
+    {
+        return Ok(false);
+    }
+    let Some(aborted_get) = cx
+        .get_own_property(sig_proto, "aborted")?
+        .and_then(|d| d.get)
+    else {
+        return Ok(false);
+    };
+    if !cx.runs_host(aborted_get, aborted) {
+        return Ok(false);
+    }
+    let hybrid_key = d.key(cx, Ev::HybridDispatch)?;
+    let dep_key = d.key(cx, Ev::Dependants)?;
+    if cx.get_own_property(sig_proto, "dispatchEvent")?.is_some()
+        || cx.get_own_property(sig_proto, hybrid_key)?.is_some()
+        || !cx.reads_undefined(sig_proto, dep_key)
+    {
+        return Ok(false);
+    }
+    if let Some(event_proto) = d.item(cx, Ev::EventProto).as_object() {
+        if cx
+            .get_prototype_of(event_proto)?
+            .as_object()
+            .is_none_or(|p| !p.is_same_bits(&obj_proto))
+        {
+            return Ok(false);
+        }
+        let type_key = d.key(cx, Ev::KeyType)?;
+        let Some(type_get) = cx
+            .get_own_property(event_proto, type_key)?
+            .and_then(|d| d.get)
+        else {
+            return Ok(false);
+        };
+        if !type_get.is_same_bits(&d.item(cx, Ev::GetType)) {
+            return Ok(false);
+        }
+        let prev_key = d.key(cx, Ev::KeyPrevented)?;
+        let Some(prev_get) = cx
+            .get_own_property(event_proto, prev_key)?
+            .and_then(|d| d.get)
+        else {
+            return Ok(false);
+        };
+        if !prev_get.is_same_bits(&d.item(cx, Ev::GetPrevented)) {
+            return Ok(false);
+        }
+        if !event::is_quiet(cx, d, event_proto)? {
+            return Ok(false);
+        }
+    }
+    is_quiet(cx, d, sig_proto)
 }
 
 fn global_abort_controller<'s>(
@@ -1256,6 +1508,60 @@ fn controller_signal<'s>(
 
 /// `signal` of a controller of the model that has made its signal.
 struct ShortSignal;
+
+/// Materializes an internal `AbortController` and its `AbortSignal` directly (without invoking
+/// any user-installed `AbortController` constructor override or `AbortController.prototype.signal`
+/// getter) for a `pipeline` that elided controller creation when prototypes were unmodified.
+/// When `already_aborted` is `true`, the signal is initialized already aborted with the standard
+/// `AbortError` reason without replaying `AbortController.prototype.abort`.
+#[cold]
+#[inline(never)]
+pub(super) fn materialize_controller<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    already_aborted: bool,
+) -> JsResult<(Local<'s>, Local<'s>)> {
+    let rec = super::get(cx, k, RECORD)?;
+    let ac_ctor = cx.get_v(rec, "AbortController")?;
+    let d = Data::from(cx.closure_data(ac_ctor))
+        .ok_or_else(|| cx.throw_type_error("ep9_rt: AbortController data missing"))?;
+    let (none, zero, no) = (Local::undefined(), Local::int32(0), Local::boolean(false));
+    let aborted = Local::boolean(already_aborted);
+    let reason = if already_aborted {
+        reason_of(cx, none)?
+    } else {
+        none
+    };
+    let ac: Local<'s> = if let Some(like) = d.like(cx, Ev::LikeController)
+        && let Some(o) = cx.new_object_from(like, &[none])
+    {
+        o.into()
+    } else {
+        let proto = d.object(cx, Ev::ControllerProto)?;
+        let name = d.key(cx, Ev::ControllerSignal)?;
+        cx.new_private_object(proto, name, none).into()
+    };
+    let sig: Local<'s> = if let Some(sig_like) = d.like(cx, Ev::LikeSignal)
+        && let Some(s) =
+            cx.new_object_from(sig_like, &[none, zero, no, none, aborted, reason, no, none])
+    {
+        let name = d.key(cx, Ev::ControllerSignal)?;
+        cx.private_set(ac, name, s);
+        s.into()
+    } else {
+        let init = Init {
+            aborted,
+            reason,
+            composite: no,
+            open: &[],
+        };
+        let s: Local<'s> = new_signal(cx, d, &init)?.into();
+        let name = d.key(cx, Ev::ControllerSignal)?;
+        cx.private_set(ac, name, s);
+        s
+    };
+    Ok((ac, sig))
+}
 
 impl HostForm for ShortSignal {
     #[inline(always)]

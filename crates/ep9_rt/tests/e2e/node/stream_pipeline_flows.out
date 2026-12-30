@@ -1,0 +1,46 @@
+tr-sig: true false
+src-sig: true false
+gen-pipe: aa,bb,cc
+fn-dest-promise: HI
+fn-dest-cb: undefined xy! true
+once-then: 1 once-val
+fn-dest-iter: 10,20,30
+legacy-fromReadable: [L1],[L2]
+ptn-close-on-err: write-fail closedSrc: true
+web-ok: w:a,w:b,close
+web-ts: w:in1,close got: ts1
+web-abort: web-src-boom log: w:ok,abort:web-src-boom
+bad-src TypeError ERR_INVALID_RETURN_VALUE
+bad-tr TypeError ERR_INVALID_RETURN_VALUE
+bad-dst TypeError ERR_INVALID_RETURN_VALUE
+abort-hook-hits: 1
+mutated-stage: mut true
+mid-patch-abort: 1
+from-close-once: 1 2 1
+eos-on-override: finish,error,close
+clear-pipe-reclassify: p1,p2
+trunc-stage-array: t1
+eos-proxy-proto-trap: ok
+eos-late-opts: false ABORT_ERR
+reclassify-web-dst: w1,w2
+pipe-aborted-patch: AbortError true true
+legacy-late-aborted: ERR_STREAM_PREMATURE_CLOSE
+cleanup-after-restore: 0 0
+post-pipe-readable-clean: 0 0
+late-signal-getter: s1,s2 0
+late-readable-eos-clean: 0 0
+warn-on-getter: finish,error,close
+errored-ended-src: src-err false
+short-circuit-outer-aborted: AbortError 1 true
+destroyer-late-readable-clean: 0 2
+reent-mat-sig: reent-src 1
+erremit-null-errored: true
+eos-finish-readable-getter: readable-getter-boom
+eos-prefinish-destroy: ok
+late-mat-no-replay: none 0 sync-pipe-boom
+proto-signal-pipeline: AbortError:ABORT_ERR
+event-hasinstance-after-warm: 1
+abortsignal-ctor-after-warm: 1 TypeError
+rstate-proto-readable-getter: ok 2
+abortsignal-dependants-after-warm: 1
+event-proto-ktarget-after-warm: 2

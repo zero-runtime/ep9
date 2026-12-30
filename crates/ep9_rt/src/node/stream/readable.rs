@@ -24,13 +24,13 @@ use super::data::{
     R_SYNC, SITE_PROTOTYPE, SITE_READ, SITE_READABLE_STATE, SITE_UNDER_READ, StreamData,
     StreamItem, W_FINISHED, W_HAS_WRITABLE, W_WRITABLE, add_vals, anon_method, array_push,
     buffer_ctor, buffer_from, call_method, clear_state_bits, closure_state, copy_data_properties,
-    emit, ensure_literal_template, fast_buffer, invoke_key, invoke_name, is_abv,
+    emit, ensure_literal_template, fast_buffer, inst_template_of, invoke_key, invoke_name, is_abv,
     is_buffer_instance, is_str_eq, is_template_free, is_zero, make_arg_type_error, make_code_error,
     make_literal, new_abort_error, new_this, next_tick, num_key, or_state_bits, read_destroy,
     read_key, read_name, read_pause, read_read, read_resume, read_rstate, read_site_cold,
     read_site_or, read_under_construct, read_wstate, set_slot, set_state_bits, shared_fn, slot,
-    state_bits, stream_old_members, sub_vals, template_of, throw_code_error, truthy_key,
-    u8_to_buffer, write_key,
+    state_bits, stream_old_members, sub_vals, throw_code_error, truthy_key, u8_to_buffer,
+    write_key,
 };
 use super::destroy::{
     call_destroy_noargs, construct_stream, destroyer_steps, error_or_destroy, host_stream_destroy,
@@ -331,7 +331,7 @@ fn ensure_r_inst_likes<'s>(
     let u = Local::undefined();
     let yes = Local::boolean(true);
     let no = Local::boolean(false);
-    let inst_read = template_of(
+    let inst_read = inst_template_of(
         cx,
         d,
         proto_obj,
@@ -344,7 +344,7 @@ fn ensure_r_inst_likes<'s>(
             (StreamItem::KCapture, no),
         ],
     )?;
-    let inst_bare = template_of(
+    let inst_bare = inst_template_of(
         cx,
         d,
         proto_obj,
@@ -3050,7 +3050,11 @@ fn r_on_body<'s>(
     )?;
     let state = read_rstate(cx, d, this)?;
 
-    if ev.is_same_bits(&d.item(cx, StreamItem::KeyEnd)) {
+    if ev.is_same_bits(&d.item(cx, StreamItem::KeyEnd))
+        || ev.is_same_bits(&d.item(cx, StreamItem::KeyClose))
+        || ev.is_same_bits(&d.item(cx, StreamItem::KeyError))
+        || ev.is_same_bits(&d.item(cx, StreamItem::KeyFinish))
+    {
         return Ok(res);
     }
 
@@ -3132,6 +3136,13 @@ fn r_remove_listener_body<'s>(
         None,
     )?;
 
+    if ev.is_same_bits(&d.item(cx, StreamItem::KeyEnd))
+        || ev.is_same_bits(&d.item(cx, StreamItem::KeyClose))
+        || ev.is_same_bits(&d.item(cx, StreamItem::KeyError))
+        || ev.is_same_bits(&d.item(cx, StreamItem::KeyFinish))
+    {
+        return Ok(res);
+    }
     if is_str_eq(cx, ev, "readable")? {
         let f = shared_fn(
             cx,
@@ -3629,14 +3640,14 @@ fn static_wrap_destroy<'s>(
     Ok(Local::undefined())
 }
 
-/// `Readable.from(iterable, opts)` delegating to lazy `lib/stream_more.js` (until `sr-flows`).
+/// `Readable.from(iterable, opts)` (`pipeline.rs`).
 fn r_from_body<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
     _this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    super::call_more_from(cx, d, args.get(0), args.get(1))
+    super::pipeline::from_call(cx, d, args.get(0), args.get(1))
 }
 
 /// `Readable.prototype[Symbol.asyncIterator]()` (readable.js:1104-1106).
@@ -3967,7 +3978,7 @@ stream_old_members! {
     r_pipe = r_pipe_body;
     r_unpipe = r_unpipe_body;
     pub(super) r_on = r_on_body;
-    r_remove_listener = r_remove_listener_body;
+    pub(super) r_remove_listener = r_remove_listener_body;
     r_remove_all_listeners = r_remove_all_listeners_body;
     r_resume = r_resume_body;
     r_pause = r_pause_body;

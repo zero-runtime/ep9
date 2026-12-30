@@ -1,0 +1,19 @@
+str: ["hello"]
+buf: ["buf"]
+str-non-obj: false
+sync: 1,2,3
+mixed: 1,2,3,4,5
+async: a,b
+null-sync TypeError ERR_STREAM_NULL_VALUES
+null-prom TypeError ERR_STREAM_NULL_VALUES
+null-async TypeError ERR_STREAM_NULL_VALUES
+bad-iter: null TypeError ERR_INVALID_ARG_TYPE
+bad-iter: undefined TypeError ERR_INVALID_ARG_TYPE
+bad-iter: 123 TypeError ERR_INVALID_ARG_TYPE
+bad-iter: [object Object] TypeError ERR_INVALID_ARG_TYPE
+close-seq: origDestroy:boom,throw:boom,tv,return,rv,err:boom
+agg: AggregateError close-err close-err+destroy-err
+push-hook: h1,h2, out: h1,h2
+sub-detached: false true true
+vm: v1,v2
+worker: w1,w2
