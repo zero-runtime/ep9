@@ -1,13 +1,12 @@
-//! Wiring of `Dir`, `FileHandle`, `cp`, `watchFile`/`unwatchFile` (all Rust) and the one remaining
-//! JS file (`lib/fs_streams.js`: `ReadStream`/`WriteStream`, pending `sr-tty-files`) onto `node:fs`
-//! and `node:fs/promises`.
+//! Wiring of `Dir`, `FileHandle`, `cp`, `watchFile`/`unwatchFile`, and `ReadStream`/`WriteStream`
+//! (all Rust) onto `node:fs` and `node:fs/promises`.
 //!
 //! ```text
 //!  fs.Dir, opendir, opendirSync     ─► dir.rs (HostTable)
 //!  fs.cp, fs.cpSync, promises.cp    ─► cp.rs  (HostTable + crate::flow F2 for async filter)
 //!  fs.watchFile, fs.unwatchFile     ─► watch.rs (HostTable + StatWatcher)
 //!  fs.promises.open, FileHandle     ─► handle.rs (HostTable + lazy lib/fs_lines.ts)
-//!  fs.ReadStream / WriteStream      ─► pure-Rust lazy Proxy (cx.proxy_create) ─► lib/fs_streams.js
+//!  fs.ReadStream / WriteStream      ─► pure-Rust lazy Proxy (cx.proxy_create) ─► streams.rs
 //!  fs.constants / promises.constants ─► lazy getter ─► constants.rs
 //! ```
 
@@ -15,42 +14,34 @@ use ep9_vm::{
     Args, Cx, HostFn, IntrinsicId, JsArray, JsObject, JsResult, Local, PropertyDescriptor,
 };
 
-use super::super::run_lib;
-use super::ops::functions;
-use super::{constants, cp, dir, front, handle, ops, parts, watch};
+use super::{constants, cp, dir, front, handle, watch};
 use crate::web::slots;
 
 // ---- the record ----------------------------------------------------------------------------------
 
 /// The record of `front.rs`.
 pub(super) const FRONT: u64 = 0;
-/// `m`, the host functions of `lib/fs_streams.js` (undefined: not made).
-const M: u64 = 1;
-/// `more`, the compat object `{ inner }` for `lib/fs_streams.js` (undefined: not made).
-const MORE_COMPAT: u64 = 2;
 /// `fs.constants` (undefined: not made).
-const CONSTANTS: u64 = 3;
-/// Result of `lib/fs_streams.js` (undefined: not loaded yet).
-const STREAMS_MADE: u64 = 4;
-/// Cached `createReadStream` and `createWriteStream` functions from `lib/fs_streams.js`.
-const STREAMS_FNS: u64 = 5;
-/// Pure-Rust lazy Proxy stand-ins for `ReadStream` (0) and `WriteStream` (1).
-const STREAMS_LIGHT: u64 = 7;
+const CONSTANTS: u64 = 1;
+/// Internal `StreamRec` of `streams.rs` (undefined: not initialized yet).
+const STREAMS_REC: u64 = 2;
+/// Pure-Rust lazy Proxy stand-ins (or real classes) for `ReadStream` (0) and `WriteStream` (1).
+const STREAMS_LIGHT: u64 = 3;
 /// User overrides written via `fs.ReadStream = ...` / `WriteStream` / `FileReadStream` / `FileWriteStream`.
-const STREAMS_WRITTEN: u64 = 9;
+const STREAMS_WRITTEN: u64 = 5;
 /// Cached `[traps_proto, state_private_key]` for pure-Rust lazy class proxies.
-const LIGHT_TRAPS: u64 = 13;
+const LIGHT_TRAPS: u64 = 9;
 /// `dir::DirData` record.
-pub(super) const DIR_DATA: u64 = 14;
+pub(super) const DIR_DATA: u64 = 10;
 /// `handle::HandleData` record (lazily initialized on first `promises.open`).
-pub(super) const HANDLE_DATA: u64 = 15;
+pub(super) const HANDLE_DATA: u64 = 11;
 /// `watch::WatchData` record (lazily initialized on first `watchFile`).
-pub(super) const WATCH_DATA: u64 = 16;
+pub(super) const WATCH_DATA: u64 = 12;
 /// `cp` stats-prototype guard record.
-pub(super) const CP_DATA: u64 = 17;
-const SLOTS: usize = 18;
+pub(super) const CP_DATA: u64 = 13;
+const SLOTS: usize = 14;
 
-/// Stream class names still backed by `lib/fs_streams.js` until `sr-tty-files`.
+/// Lazy stream class accessors on `node:fs`.
 const STREAM_CLASSES: [&str; 4] = [
     "ReadStream",
     "WriteStream",
@@ -78,6 +69,65 @@ pub(super) fn more_of<'s>(cx: &mut Cx<'s>, front_record: Local<'s>) -> JsResult<
     Ok(more_rec)
 }
 
+/// The `StreamRec` slot of `streams.rs` (`undefined` until first use).
+pub(super) fn streams_rec_slot<'s>(cx: &Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
+    let rec = record
+        .as_array()
+        .and_then(|a| cx.dense_element(a, STREAMS_REC))
+        .unwrap_or(Local::undefined());
+    Ok(rec)
+}
+
+/// Stores the `StreamRec` of `streams.rs`.
+pub(super) fn set_streams_rec<'s>(cx: &mut Cx<'s>, record: Local<'s>, rec: Local<'s>) {
+    front::put_slot(cx, record, STREAMS_REC, rec);
+}
+
+/// The value a program wrote to `fs.ReadStream` (`is_write == false`) or `fs.WriteStream` (`true`).
+pub(super) fn written_stream_class<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    is_write: bool,
+) -> JsResult<Local<'s>> {
+    let [written] = slots(cx, record, STREAMS_WRITTEN + u64::from(is_write))?;
+    Ok(written)
+}
+
+/// The lazy Proxy (or real class) cached for `ReadStream` (`false`) or `WriteStream` (`true`).
+pub(super) fn light_stream_slot<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    is_write: bool,
+) -> JsResult<Local<'s>> {
+    let [light] = slots(cx, record, STREAMS_LIGHT + u64::from(is_write))?;
+    Ok(light)
+}
+
+/// Links an existing lazy class Proxy (if one was created before `ReadStream`/`WriteStream`
+/// built) so `light.prototype === Class.prototype` and `Class.prototype.constructor === light`.
+pub(super) fn link_stream_light<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    is_write: bool,
+) -> JsResult<()> {
+    let [light] = slots(cx, record, STREAMS_LIGHT + u64::from(is_write))?;
+    if cx.is_proxy(light) {
+        let _ = cx.get_v(light, "prototype")?;
+    }
+    Ok(())
+}
+
+/// Compat object `{ FileHandle, kRef, kUnref }` for `streams.rs` when `FileHandle` is open.
+pub(super) fn handles<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Option<Local<'s>>> {
+    handle::compat_object(cx, record)
+}
+
+/// Compat object `{ classes, ReadStream, WriteStream, FileReadStream, FileWriteStream }`
+/// for `handle.rs` (`FileHandle.prototype.createReadStream`/`createWriteStream`).
+pub(super) fn streams<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
+    super::streams::make_made(cx, record)
+}
+
 fn known<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<(Local<'s>, usize)> {
     let data = cx.closure_data(args.callee());
     let [record, i] = slots(cx, data, 0)?;
@@ -98,8 +148,9 @@ fn knowing<'s>(
 
 // ---- the exports ---------------------------------------------------------------------------------
 
-/// Adds Rust `Dir`, `opendir*`, `cp*`, `watchFile`/`unwatchFile`, lazy stream accessors, and
-/// `constants` to `node:fs`; returns this file's record.
+/// Adds Rust `Dir`, `opendir*`, `cp*`, `watchFile`/`unwatchFile`, `createReadStream`/
+/// `createWriteStream`, lazy stream accessors, and `constants` to `node:fs`; returns this file's
+/// record.
 #[inline(never)]
 pub(super) fn add<'s>(
     cx: &mut Cx<'s>,
@@ -118,12 +169,20 @@ pub(super) fn add<'s>(
     cp::add_fs(cx, exports, record)?;
     watch::add_fs(cx, exports, record)?;
 
-    // Remaining JS-backed `lib/fs_streams.js` functions (constructible, matching Node):
-    for (i, name) in ["createReadStream", "createWriteStream"].iter().enumerate() {
-        let data = cx.new_record(&[record, Local::int32(i as i32)]);
+    // Constructible stream factories (`new fs.createReadStream(path)` works, matching Node):
+    for (name, host) in [
+        (
+            "createReadStream",
+            super::streams::host_create_read_stream as HostFn,
+        ),
+        (
+            "createWriteStream",
+            super::streams::host_create_write_stream as HostFn,
+        ),
+    ] {
         let proto = cx.new_object();
-        let f = cx.new_builtin_constructor(forward_stream, name, 2, data, proto);
-        cx.create_data_property_or_throw(exports, *name, f)?;
+        let f = cx.new_builtin_constructor(host, name, 2, record, proto);
+        cx.create_data_property_or_throw(exports, name, f)?;
     }
     for (i, name) in STREAM_CLASSES.iter().enumerate() {
         let get = knowing(cx, get_stream_class, name, 0, record, i);
@@ -186,85 +245,6 @@ pub(super) fn is_file_handle<'s>(
     handle::is_file_handle(cx, front_record, v)
 }
 
-// ---- `lib/fs_streams.js` lazy loader & pure-Rust lazy Proxy (replaces `lib/fs_light.js`) --------
-
-/// Loads and caches `lib/fs_streams.js` on first use.
-#[inline(never)]
-pub(super) fn streams<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
-    let [there] = slots(cx, record, STREAMS_MADE)?;
-    if !there.is_undefined() {
-        return Ok(there);
-    }
-    let [front, mut m, mut more_compat] = slots(cx, record, FRONT)?;
-    let [n, checks] = front::shared_parts(cx, front)?;
-    if m.is_undefined() {
-        m = host_object(cx, record, front)?.into();
-        front::put_slot(cx, record, M, m);
-    }
-    if more_compat.is_undefined() {
-        more_compat = parts::make_more(cx, front)?.into();
-        front::put_slot(cx, record, MORE_COMPAT, more_compat);
-    }
-    let f = run_lib(
-        cx,
-        "node:internal/fs/streams",
-        include_str!("../lib/fs_streams.js"),
-    )?;
-    let out = cx.call(f, Local::undefined(), &[n, checks, m, more_compat])?;
-    front::put_slot(cx, record, STREAMS_MADE, out);
-    let fs_obj = cx.get_v(out, "fs")?;
-    for (i, name) in ["createReadStream", "createWriteStream"].iter().enumerate() {
-        let fn_v = cx.get_v(fs_obj, *name)?;
-        front::put_slot(cx, record, STREAMS_FNS + i as u64, fn_v);
-    }
-    for i in 0..2u64 {
-        let [light] = slots(cx, record, STREAMS_LIGHT + i)?;
-        if !light.is_undefined() {
-            let _ = cx.get_v(light, "prototype")?;
-        }
-    }
-    Ok(out)
-}
-
-fn host_object<'s>(
-    cx: &mut Cx<'s>,
-    record: Local<'s>,
-    front: Local<'s>,
-) -> JsResult<Local<'s, JsObject>> {
-    let k = front::keep_table(cx, front)?;
-    let m = ops::host_object(cx, k)?;
-    functions! { cx, m, record,
-        "handles" 0 host_handles;
-    }
-    Ok(m)
-}
-
-fn host_handles<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    Ok(handle::compat_object(cx, record)?.unwrap_or(Local::undefined()))
-}
-
-fn forward_stream<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (record, i) = known(cx, &args)?;
-    let at = STREAMS_FNS + i as u64;
-    let [mut f] = slots(cx, record, at)?;
-    if f.is_undefined() {
-        streams(cx, record)?;
-        [f] = slots(cx, record, at)?;
-    }
-    front::call_with(cx, f, &args)
-}
-
 // ---- pure-Rust lazy class Proxy for `ReadStream` / `WriteStream` ---------------------------------
 
 // Lazy proxy state slots: `[record (0), class_idx (1), class_fn, handler, light_proxy, real_class]`
@@ -314,11 +294,9 @@ fn light_use<'s>(cx: &mut Cx<'s>, state: Local<'s>) -> JsResult<Local<'s>> {
     if !real.is_undefined() {
         return Ok(real);
     }
-    let (_, name) = stream_class_of(idx_v.as_int32().unwrap_or(0) as usize);
-    let from = streams(cx, record)?;
-    let classes = cx.get_v(from, "classes")?;
-    let made = cx.get_v(classes, name)?;
-    // Re-check in case loading `streams` linked this proxy recursively.
+    let is_write = idx_v.as_int32().unwrap_or(0) == 1;
+    let made = super::streams::load_class(cx, record, is_write)?;
+    // Re-check in case loading `streams` linked this proxy recursively via `link_stream_light`.
     let [already] = slots(cx, state, LP_REAL)?;
     if !already.is_undefined() {
         return Ok(already);
@@ -423,21 +401,27 @@ fn get_stream_class<'s>(
 ) -> JsResult<Local<'s>> {
     let (record, i) = known(cx, &args)?;
     let [written] = slots(cx, record, STREAMS_WRITTEN + i as u64)?;
-    if !written.is_undefined() {
+    if matches!(i, 0 | 1) {
+        // Node: `fs.ReadStream` / `fs.WriteStream` fall back when set to a falsy value.
+        if cx.to_boolean(written) {
+            return Ok(written);
+        }
+    } else if !written.is_undefined() {
         return Ok(written);
     }
     let (distinct, name) = stream_class_of(i);
+    let is_write = distinct == 1;
     let at = STREAMS_LIGHT + distinct as u64;
     let [there] = slots(cx, record, at)?;
     if !there.is_undefined() {
         return Ok(there);
     }
+    if let Some(real) = super::streams::built_class_if_ready(cx, record, is_write) {
+        front::put_slot(cx, record, at, real);
+        return Ok(real);
+    }
     let made = make_light_proxy(cx, record, distinct, name)?;
     front::put_slot(cx, record, at, made);
-    let [ran] = slots(cx, record, STREAMS_MADE)?;
-    if !ran.is_undefined() {
-        let _ = cx.get_v(made, "prototype")?;
-    }
     Ok(made)
 }
 
@@ -450,10 +434,8 @@ fn set_stream_class<'s>(
     let (record, i) = known(cx, &args)?;
     let value = args.get(0);
     front::put_slot(cx, record, STREAMS_WRITTEN + i as u64, value);
-    if matches!(i, 0 | 1)
-        && let Some(to) = streams(cx, record)?.as_object()
-    {
-        cx.set(to, stream_class_of(i).1, value, true)?;
+    if matches!(i, 0 | 1) {
+        super::streams::sync_written(cx, record, i == 1, value)?;
     }
     Ok(Local::undefined())
 }

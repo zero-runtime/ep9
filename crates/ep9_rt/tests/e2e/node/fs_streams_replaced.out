@@ -1,0 +1,15 @@
+monkey open ok: custom-open,note:before,open replaced-hooks-payload
+monkey open err: EACCES
+write/writev null: function null null function
+custom classes: a b
+falsy restore: true true
+fs hooks: open,read,read,close true
+buf hooks: 65536,22,65536 1 true
+nextTick hook: true
+read getter order: alloc:16,get-read seenFd: 777
+end getter pos: "b" 1
+replaced proto: true true replaced-proto
+proto flags append: KEEP-APPEND a
+double-read flags: KEEP2-OK a 2
+open getter autoClose=false: false
+subws fd->proto.fs: 1 1 1 false

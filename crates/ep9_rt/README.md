@@ -721,7 +721,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
 | `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` | the ports and the Worker (their sections below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs` | all but the transfer to another thread |
-| `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `util/colors.rs` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
+| `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `tty.rs`, `stdio.rs`, `util/colors.rs` (Rust only) | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
 | `node:os` | `os.rs`, `sys.rs` | all |
 | `node:process`, the global `process` | `process.rs`, `process/`, `signals.rs`, `sys.rs`, `errors/system.rs` | all but the parts below |
 
@@ -730,14 +730,13 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   that the view has at that moment, and the engine checks the range again. A view on a detached or
   shrunk buffer has 0 bytes (`tests/e2e/buffer/memory.js`).
 - `node:fs`: the sync, callback, and promise functions and the classes `Stats`, `StatFs`, `Dirent`,
-  `Dir`, `FileHandle`, `StatWatcher`, and `cp`/`cpSync` are Rust (`fs/front.rs`, `fs/promises.rs`,
-  `fs/promises_iter.rs`, `fs/checks.rs`, `fs/stats.rs`, `fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`,
-  `fs/watch.rs`): node's steps, one by one, with each read of an option of the program in node's order.
-  Each operation has one Rust core and three shells (sync, callback, promise) from the same table;
-  `writeFile` over a sync or async iterable and `cp` with an async `filter` run as `flow::Flow`;
-  `FileHandle.prototype.readLines()[Symbol.asyncIterator]` stays lazy strict TypeScript
-  (`lib/fs_lines.ts`, R2). Only `lib/fs_streams.js` (`ReadStream`/`WriteStream`) remains JS in
-  `fs/more.rs`, backed by a Rust lazy Proxy and shared checks from `fs/parts.rs`.
+  `Dir`, `FileHandle`, `StatWatcher`, `ReadStream`, `WriteStream`, `createReadStream`/`createWriteStream`,
+  and `cp`/`cpSync` are Rust (`fs/front.rs`, `fs/promises.rs`, `fs/promises_iter.rs`, `fs/checks.rs`,
+  `fs/stats.rs`, `fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`, `fs/watch.rs`, `fs/streams.rs`): node's steps,
+  one by one, with each read of an option of the program in node's order. Each operation has one Rust core
+  and three shells (sync, callback, promise) from the same table; `writeFile` over a sync or async iterable
+  and `cp` with an async `filter` run as `flow::Flow`; `FileHandle.prototype.readLines()[Symbol.asyncIterator]`
+  stays lazy strict TypeScript (`lib/fs_lines.ts`, R2). No JS files remain in `node:fs`.
 - A step of a sync function that is a function of `fs` in node (`fs.openSync` in `fs.readFileSync`) is one here
   too: the usual call takes it in Rust, and a program that put its own function there sees it called
   (`tests/e2e/fs/sync_replaced.js`).
@@ -794,7 +793,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 ```text
 fs.Dir, opendir*, cp*, watchFile, promises.open ─► Rust HostTable (`fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`, `fs/watch.rs`)
   FileHandle.readLines()[Symbol.asyncIterator]  ─► lazy strict TS (`lib/fs_lines.ts`, R2)
-  lib/fs_streams.js  ReadStream, WriteStream    ─► Rust lazy Proxy (`fs/more.rs`)
+  fs/streams.rs      ReadStream, WriteStream    ─► Rust HostTable + lazy Proxy (`fs/more.rs`)
   fs/copy.rs copyFile      fs/remove.rs the removal of a folder      fs/work.rs work of more than one step
 fs/ops.rs, fs/cp.rs, .. ─► std, and crates/ep9_os (ep9_rt has no unsafe code)
 ```

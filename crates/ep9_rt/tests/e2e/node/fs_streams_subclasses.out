@@ -1,0 +1,8 @@
+SubR: true true subclass-test SubR:13
+SubW: true true SubW:7 written
+R no-new: true subclass-test
+W no-new: true no-new
+OldW: true true es5
+Reflect.construct Other: true false
+proxy: sub get:encoding,get:encoding,get:signal,ownKeys,gopd:encoding,get:encoding,gopd:start,get:start,gopd:end,get:end
+Object.proto hwm: 4
