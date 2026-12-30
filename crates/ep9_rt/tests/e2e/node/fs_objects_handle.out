@@ -1,0 +1,29 @@
+fh.ee true true
+fh.proto.close false
+fh.own.close function true true true close 0
+isFH true false false false
+fd.getter true undefined
+w0 0 0
+wv0 0 0
+writes 6 6 13
+r0 0 0
+r1 12 hello world!
+rv 12 hello world!
+stat 25 bigint true
+utimes true
+trunc 12
+sameClosePromise false
+closed -1 1
+closed.stat EBADF
+closed.read EBADF
+closed.write EBADF
+closed.sync EBADF
+concurrent.close 12 true true -1
+asyncDispose -1
+rwFile abcdef
+readLines.split ["123","45","6","7","8"] -1
+readLines.notrail ["first","second"]
+readLines.empty 0
+readLines.break ["123","45"] -1
+readLines.hook true ["first","second"] true
+streams stream-body -1 -1

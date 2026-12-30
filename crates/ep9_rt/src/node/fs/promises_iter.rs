@@ -1,14 +1,12 @@
-//! F2 async-iterable `writeFile` flow (`crate::flow::Flow`), `readFileHandle` / `writeFileHandle`
-//! (used by both `promises.readFile`/`writeFile` with a `FileHandle` and `lib/fs_handle.js`), and the
-//! `op` / `opPromise` bridge for the remaining JS files (`fs_handle.js`, `fs_dir.js`, `fs_cp.js`,
-//! `fs_watch.js`).
+//! F2 async-iterable `writeFile` flow (`crate::flow::Flow`) and `readFileHandle` /
+//! `writeFileHandle` (shared by `promises.readFile`/`writeFile` and `handle.rs`).
 //!
 //! Copyright Joyent, Inc. and other Node contributors (ported from Node.js v24.22.1
 //! `lib/internal/fs/promises.js`; MIT: `THIRD-PARTY-LICENSE`).
 
 use std::ffi::OsString;
 
-use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local};
+use ep9_vm::{Cx, IntrinsicId, JsObject, JsResult, Local};
 
 use super::super::buffer::{self, Enc};
 use super::super::{process, shared};
@@ -16,10 +14,8 @@ use super::checks::{self, Name, Options};
 use super::promises::{
     self, AsyncPath, Mode, PendingOp, ReadFileOp, ReadFileStage, WriteFileOp, WriteFileStage,
 };
-use super::{files, front, parts};
+use super::{files, front};
 use crate::flow::{self, Flow, FlowState, Got, Next};
-use crate::keep;
-use crate::web::slots;
 
 /// `kWriteFileMaxChunkSize` (512 KiB).
 pub(super) const WRITE_CHUNK: u64 = 512 * 1024;
@@ -498,217 +494,6 @@ pub(super) fn write_file_handle<'s>(
             Ok(promise)
         }
     }
-}
-
-// ---- `n.whole` host functions for `lib/fs_handle.js` ---------------------------------------------
-
-pub(super) fn whole_is_custom_iterable<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    Ok(Local::boolean(checks::is_custom_iterable(
-        cx,
-        record,
-        args.get(0),
-    )?))
-}
-
-pub(super) fn whole_refuse_user_buffer<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    let opt = match args.get(0).as_object() {
-        Some(o) => Options::Given(o),
-        None => Options::Empty,
-    };
-    checks::refuse_user_buffer(cx, record, &opt)?;
-    Ok(Local::undefined())
-}
-
-pub(super) fn whole_read_file_handle<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    let opt = match args.get(1).as_object() {
-        Some(o) => Options::Given(o),
-        None => Options::Empty,
-    };
-    read_file_handle(cx, record, (args.callee().into(), this), args.get(0), &opt).map(Into::into)
-}
-
-pub(super) fn whole_write_file_handle<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    write_file_handle(
-        cx,
-        record,
-        (args.callee().into(), this),
-        args.get(0),
-        args.get(1),
-        args.get(2),
-        args.get(3),
-    )
-    .map(Into::into)
-}
-
-// ---- `op` and `opPromise` bridge for remaining JS files (`fs_handle`, `fs_dir`, `fs_cp`, `fs_watch`)
-
-/// `more.inner.op(work, done)`: runs `work(step, id)` in the next POLL phase, then `done(err)` /
-/// `done(null)` / `done(null, result)`.
-pub(super) fn host_js_op<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    schedule_js_op(cx, record, args.get(0), args.get(1), false)?;
-    Ok(Local::undefined())
-}
-
-/// `more.inner.opPromise(work)`: promise form of `op` with async stack trace on rejection.
-pub(super) fn host_js_op_promise<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    let proto = cx.intrinsic(IntrinsicId::PromisePrototype);
-    let promise = cx.new_promise(proto);
-    let target = cx.new_record(&[promise.into(), Local::undefined(), Local::undefined()]);
-    schedule_js_op(cx, record, args.get(0), target.into(), true)?;
-    Ok(promise.into())
-}
-
-fn schedule_js_op<'s>(
-    cx: &mut Cx<'s>,
-    record: Local<'s>,
-    work: Local<'s>,
-    done_or_promise: Local<'s>,
-    is_promise: bool,
-) -> JsResult<()> {
-    let folder = if cfg!(windows) {
-        let rt = shared(cx)?;
-        Local::number(rt.files.works.folder(rt.proc.cwd.now()) as f64)
-    } else {
-        Local::undefined()
-    };
-    let state = cx.new_record(&[
-        work,
-        done_or_promise,
-        Local::boolean(is_promise),
-        Local::boolean(false), // made
-        Local::boolean(false), // failed
-        Local::undefined(),    // result
-        folder,
-    ]);
-    let step = cx.new_builtin_closure(js_op_step, "", 2, state);
-    let k = checks::keep(cx, record)?;
-    let entry = cx.new_record(&[step.into()]);
-    let rt = shared(cx)?;
-    let id = rt.lp.next_id();
-    keep::store(cx, k, id, entry)?;
-    rt.lp.start_op(id);
-    Ok(())
-}
-
-/// The `step(id, early = false)` closure for the remaining JS files' `op(work, done)`.
-fn js_op_step<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let callee: Local<'s> = args.callee().into();
-    let state = cx.closure_data(args.callee());
-    let Some(state_arr) = state.as_array() else {
-        return Ok(Local::undefined());
-    };
-    let [work, done, is_promise, made, failed, result, folder] = slots(cx, state, 0)?;
-    let early = args.get(1).as_bool() == Some(true);
-    let id = args.get(0);
-    let (mut is_failed, mut res) = (failed.as_bool() == Some(true), result);
-    if made.as_bool() != Some(true) {
-        let call_r = run_in_folder(cx, folder, |cx| {
-            cx.call(work, Local::undefined(), &[callee, id])
-        });
-        match call_r {
-            Ok(v) => {
-                is_failed = false;
-                res = v;
-            }
-            Err(t) => {
-                let e = cx.catch_exception(t)?;
-                if early && parts::is_no_room(cx, e)? {
-                    return Err(cx.throw(e));
-                }
-                is_failed = true;
-                res = e;
-            }
-        }
-        front::put_slot(cx, state_arr.into(), 4, Local::boolean(is_failed));
-        front::put_slot(cx, state_arr.into(), 5, res);
-    }
-    let waiting = !is_failed && res.is_same_bits(&callee);
-    front::put_slot(cx, state_arr.into(), 3, Local::boolean(early && !waiting));
-    if early || waiting {
-        return Ok(Local::undefined());
-    }
-    if is_promise.as_bool() == Some(true) {
-        let [promise_v, orig_fn, orig_this] = slots(cx, done, 0)?;
-        if let Some(promise) = promise_v.as_object() {
-            if is_failed {
-                let err_state = cx.new_record(&[promise.into(), orig_fn, orig_this, res]);
-                cx.await_host(Local::undefined(), promises::reject_with_stack, err_state)?;
-            } else if res.is_object() {
-                cx.resolve_pending(promise, res)?;
-            } else {
-                cx.fulfill_promise(promise, res);
-            }
-        }
-    } else if is_failed {
-        cx.call(done, Local::undefined(), &[res])?;
-    } else if res.is_undefined() {
-        cx.call(done, Local::undefined(), &[Local::null()])?;
-    } else {
-        cx.call(done, Local::undefined(), &[Local::null(), res])?;
-    }
-    Ok(Local::undefined())
-}
-
-fn run_in_folder<'s, R>(
-    cx: &mut Cx<'s>,
-    folder: Local<'s>,
-    f: impl FnOnce(&mut Cx<'s>) -> JsResult<R>,
-) -> JsResult<R> {
-    if !cfg!(windows) {
-        return f(cx);
-    }
-    let Some(at) = folder.as_number().map(|n| n as usize) else {
-        return f(cx);
-    };
-    let saved = shared(cx)?.files.works.folder_at(at);
-    if let Some(dir) = saved {
-        shared(cx)?.proc.cwd.fix(Some(dir));
-        let r = f(cx);
-        shared(cx)?.proc.cwd.fix(None);
-        return r;
-    }
-    f(cx)
 }
 
 /// The default open flags for `writeFile` (`w`) or `appendFile` (`a`).

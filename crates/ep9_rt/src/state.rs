@@ -111,7 +111,7 @@ pub(crate) struct Cwd {
     /// The value that this thread has seen, and its number.
     now: Cell<&'static PathBuf>,
     seen: Cell<u64>,
-    /// [`Cwd::fix`]
+    /// Fixed directory during a Windows `node:fs` async call.
     fixed: Cell<Option<&'static PathBuf>>,
     folder: Arc<Folder>,
 }
@@ -193,6 +193,7 @@ impl Cwd {
 
     /// This runtime sees `dir`, and no change, until `None` comes: a call that keeps the directory that it had
     /// before (`node:fs` on Windows).
+    #[cfg(windows)]
     pub(crate) fn fix(&self, dir: Option<&'static PathBuf>) {
         self.fixed.set(dir);
     }

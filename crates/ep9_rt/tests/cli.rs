@@ -1726,3 +1726,46 @@ fn a_call_before_an_exit_at_the_end_of_the_stack_is_made() {
     assert_eq!((code, out.len()), (Some(3), 300_002));
     assert!(out.ends_with("xAB"));
 }
+
+/// On Windows, async `opendir('')` (promise and callback) captures call-time cwd before a
+/// subsequent `process.chdir()` (isolated child process so `chdir` never races other tests,
+/// and separate from Node's e2e twin where `toNamespacedPath('') === ''` races libuv).
+#[cfg(windows)]
+#[test]
+fn win32_async_opendir_empty_captures_call_time_cwd() {
+    let src = r#"
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+(async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ep9-win-empty-dir-'));
+  const orig = process.cwd();
+  try {
+    const d1 = path.join(root, 'd1');
+    const d2 = path.join(root, 'd2');
+    fs.mkdirSync(d1);
+    fs.mkdirSync(d2);
+    fs.writeFileSync(path.join(d1, 'from_d1.txt'), '1');
+    fs.writeFileSync(path.join(d2, 'from_d2.txt'), '2');
+    process.chdir(d1);
+    const pDir = fs.promises.opendir('');
+    const cbDirP = new Promise((res, rej) => fs.opendir('', (e, d) => (e ? rej(e) : res(d))));
+    process.chdir(d2);
+    const [dir1, dir2] = await Promise.all([pDir, cbDirP]);
+    const e1 = dir1.readSync();
+    const e2 = dir2.readSync();
+    dir1.closeSync();
+    dir2.closeSync();
+    console.log(e1 && e1.name, e2 && e2.name);
+  } finally {
+    process.chdir(orig);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+})();
+"#;
+    let out = ep9rt(&["-e", src], &[]);
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(0), "from_d1.txt from_d1.txt\n", "")
+    );
+}

@@ -59,3 +59,24 @@ type Ep9CreateAsyncIterator = (
   stream: Ep9AsyncIterStream,
   options?: Ep9StreamIterOptions,
 ) => AsyncGenerator<unknown, void, undefined>;
+
+/** UTF-8 string decoder used by `node/lib/fs_lines.ts`. */
+interface Ep9LinesDecoder {
+  write(chunk: Uint8Array | string): string;
+  end(): string;
+}
+
+/** Async-iterable chunk source passed to `readLinesIterator` (`node/lib/fs_lines.ts`). */
+interface Ep9AsyncIterableChunkSource {
+  [Symbol.asyncIterator](): AsyncIterator<Uint8Array | string>;
+}
+
+/** Host helpers supplied by `node/fs/handle.rs` to `node/lib/fs_lines.ts`. */
+interface Ep9FsLinesHost {
+  readonly createDecoder: () => Ep9LinesDecoder;
+  readonly splitLines: (text: string) => string[];
+}
+
+type Ep9CreateLinesIterator = (
+  input: Ep9AsyncIterableChunkSource,
+) => AsyncGenerator<string, void, undefined>;

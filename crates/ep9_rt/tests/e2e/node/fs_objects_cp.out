@@ -1,0 +1,21 @@
+proxy.keys recursive,force
+p1.tree a.txt=A skip/ skip/c.txt=C sub/ sub/b.txt=B
+sync.thenable A
+sync.promise ERR_INVALID_RETURN_VALUE
+async.filter.seen .->.,a.txt->a.txt,skip->skip,sub->sub,sub/b.txt->sub/b.txt
+async.filter.tree a.txt=A sub/
+async.thenable.tree a.txt=A sub/ sub/b.txt=B
+filter.rej filter-reject
+filter.throw filter-throw
+cb.cp 2:null:undefined a.txt=A skip/ sub/ sub/b.txt=B
+cb.err 1:ERR_FS_EISDIR
+noforce.keep OLD
+eexist ERR_FS_CP_EEXIST
+incompat ERR_INCOMPATIBLE_OPTION_PAIR
+subdir ERR_FS_CP_EINVAL
+chdir.sync false true FROM_D2
+chdir.async false true FROM_D2
+big.async true true true
+wide.async 35 f00.txt f68.txt
+wide.abort wide-stop 40
+filter.this true OLD1 OLD2

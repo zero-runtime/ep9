@@ -39,7 +39,10 @@ use super::front::{
 };
 use super::remove::Removal;
 use super::work::{self, Call, Gave, ThreadRun, ThreadTarget};
-use super::{FsPath, files, more, ops, parts, promises_iter, realpath, stats, system_error};
+use super::{
+    FsPath, cp, dir, files, handle, more, ops, parts, promises_iter, realpath, stats, system_error,
+    watch,
+};
 use crate::keep;
 use crate::web::slots;
 
@@ -54,8 +57,8 @@ use crate::web::slots;
 //   9: S_VAL      saved result/error from `early`
 
 const S_ID: u64 = 0;
-const S_TARGET: u64 = 1;
-const S_EXTRA0: u64 = 4;
+pub(super) const S_TARGET: u64 = 1;
+pub(super) const S_EXTRA0: u64 = 4;
 const S_EXTRA1: u64 = 5;
 const S_EXTRA2: u64 = 6;
 const S_EXTRA3: u64 = 7;
@@ -264,6 +267,12 @@ pub(super) enum PendingOp {
         path: AsyncPath,
         native: bool,
     },
+    OpenDir(Box<dir::OpenDirOp>),
+    DirRead(Box<dir::DirReadOp>),
+    DirClose(dir::DirCloseOp),
+    OpenHandle(Box<handle::OpenHandleOp>),
+    WatchStat(Box<watch::WatchStatOp>),
+    Cp(Box<cp::CpPendingOp>),
 }
 
 pub(super) struct CopyFileOp {
@@ -441,10 +450,14 @@ impl PendingOp {
     /// Finishes work that must complete before isolate drop (e.g., `worker.terminate()`).
     pub(super) fn finish_on_drop(self) {
         #[cfg(unix)]
-        if let PendingOp::CopyFile(op) = self
-            && let CopyStage::Steps(mut copy) = op.stage
-        {
-            while let Ok(false) = copy.step() {}
+        match self {
+            PendingOp::CopyFile(op) => {
+                if let CopyStage::Steps(mut copy) = op.stage {
+                    while let Ok(false) = copy.step() {}
+                }
+            }
+            PendingOp::Cp(op) => op.finish_on_drop(),
+            _ => {}
         }
     }
 
@@ -453,6 +466,15 @@ impl PendingOp {
         matches!(
             self,
             PendingOp::Rimraf(op) if matches!(op.stage, RimrafStage::StepRemoval(_))
+        ) || matches!(
+            self,
+            PendingOp::Cp(op) if op.is_new_mutation()
+        ) || matches!(
+            self,
+            PendingOp::WatchStat(_)
+                | PendingOp::OpenDir(_)
+                | PendingOp::DirRead(_)
+                | PendingOp::OpenHandle(_)
         )
     }
 
@@ -481,6 +503,10 @@ impl PendingOp {
             PendingOp::Rimraf(op) => op.mode,
             PendingOp::MkdtempDisposable(op) => op.mode,
             PendingOp::Symlink(op) => op.mode,
+            PendingOp::OpenDir(op) => op.mode,
+            PendingOp::DirRead(_) | PendingOp::WatchStat(_) => Mode::Callback,
+            PendingOp::DirClose(op) => op.mode,
+            PendingOp::OpenHandle(_) | PendingOp::Cp(_) => Mode::Promise,
         }
     }
 }
@@ -488,7 +514,7 @@ impl PendingOp {
 /// Outcome of running one `step_op`: callback/promise delivery happens in `step_fn` OUTSIDE the
 /// `step_op` error catch so an exception thrown by user callback code is never caught and
 /// re-delivered as an operation failure.
-enum StepOutcome<'s> {
+pub(super) enum StepOutcome<'s> {
     /// More POLL phases, a worker thread, a retry timer, or a concurrency slot wait remain.
     Pending,
     /// Operation finished; settle/deliver outside `step_op`.
@@ -516,11 +542,11 @@ impl<'s> StepOutcome<'s> {
 
 /// Shared step context passed to op step handlers (avoids long argument lists).
 #[derive(Clone, Copy)]
-struct StepCtx<'s> {
-    record: Local<'s>,
-    state: Local<'s, JsArray>,
+pub(super) struct StepCtx<'s> {
+    pub(super) record: Local<'s>,
+    pub(super) state: Local<'s, JsArray>,
     id: u32,
-    early: bool,
+    pub(super) early: bool,
 }
 
 impl<'s> StepCtx<'s> {
@@ -534,11 +560,16 @@ impl<'s> StepCtx<'s> {
         })
     }
 
-    fn finish(self, mode: Mode, failed: bool, val: Local<'s>) -> JsResult<StepOutcome<'s>> {
+    pub(super) fn finish(
+        self,
+        mode: Mode,
+        failed: bool,
+        val: Local<'s>,
+    ) -> JsResult<StepOutcome<'s>> {
         Ok(StepOutcome::done(mode, failed, val))
     }
 
-    fn next_poll(self, cx: &mut Cx<'s>, op: PendingOp) -> JsResult<StepOutcome<'s>> {
+    pub(super) fn next_poll(self, cx: &mut Cx<'s>, op: PendingOp) -> JsResult<StepOutcome<'s>> {
         if self.early {
             park_early(cx, self.state, self.id, op)?;
         } else {
@@ -549,7 +580,7 @@ impl<'s> StepCtx<'s> {
 }
 
 /// Runs `f` with Windows `process.cwd` temporarily fixed to `path`'s call-time folder.
-fn with_async_folder<'s, R>(
+pub(super) fn with_async_folder<'s, R>(
     cx: &mut Cx<'s>,
     path: &AsyncPath,
     f: impl FnOnce(&mut Cx<'s>) -> JsResult<R>,
@@ -585,14 +616,14 @@ fn with_folder_idx<'s, R>(
 
 /// Creates a pending Promise with the realm's `Promise.prototype`.
 #[inline(never)]
-fn new_promise<'s>(cx: &mut Cx<'s>) -> Local<'s, JsObject> {
+pub(super) fn new_promise<'s>(cx: &mut Cx<'s>) -> Local<'s, JsObject> {
     let proto = cx.intrinsic(IntrinsicId::PromisePrototype);
     cx.new_promise(proto)
 }
 
 /// Catches a thrown exception, rejects `promise` with it, and returns `promise`.
 #[inline(never)]
-fn reject_thrown<'s>(
+pub(super) fn reject_thrown<'s>(
     cx: &mut Cx<'s>,
     promise: Local<'s, JsObject>,
     t: Throw,
@@ -637,7 +668,7 @@ fn close_and_agg<'s>(
 
 /// Cold path for `files::open_waits`: submits `Call::Open` to the fs thread pool.
 #[inline(never)]
-fn open_via_thread<'s>(
+pub(super) fn open_via_thread<'s>(
     cx: &mut Cx<'s>,
     sc: StepCtx<'s>,
     path: std::path::PathBuf,
@@ -656,6 +687,27 @@ fn open_via_thread<'s>(
         ThreadRun::Ready(boxed, Ok(Gave::File(f))) => Ok(Some((boxed, Ok(f)))),
         ThreadRun::Ready(boxed, Err(e)) => Ok(Some((boxed, Err(e)))),
         ThreadRun::Ready(boxed, _) => Ok(Some((boxed, files::open(&path, flags, mode)))),
+    }
+}
+
+pub(super) fn copy_via_thread<'s>(
+    cx: &mut Cx<'s>,
+    sc: StepCtx<'s>,
+    src: std::path::PathBuf,
+    dest: std::path::PathBuf,
+    mode: i32,
+    op: PendingOp,
+) -> JsResult<Option<(Box<PendingOp>, std::io::Result<()>)>> {
+    let target = sc.thread_target(cx)?;
+    let call = Call::Copy {
+        src: src.clone(),
+        dest: dest.clone(),
+        mode,
+    };
+    match work::submit_thread(cx, target, op, None, call)? {
+        ThreadRun::Spawned | ThreadRun::Deferred => Ok(None),
+        ThreadRun::Ready(boxed, Ok(_)) => Ok(Some((boxed, Ok(())))),
+        ThreadRun::Ready(boxed, Err(e)) => Ok(Some((boxed, Err(e)))),
     }
 }
 
@@ -1180,6 +1232,12 @@ fn step_op<'s>(
         PendingOp::MkdtempDisposable(op) => step_mkdtemp_disposable(cx, sc, *op),
         PendingOp::Symlink(op) => step_symlink(cx, sc, op),
         PendingOp::Realpath { mode, path, native } => step_realpath(cx, sc, mode, path, native),
+        PendingOp::OpenDir(op) => dir::step_open_dir(cx, sc, *op),
+        PendingOp::DirRead(op) => dir::step_dir_read(cx, sc, *op),
+        PendingOp::DirClose(op) => dir::step_dir_close(cx, sc, op),
+        PendingOp::OpenHandle(op) => handle::step_open_handle(cx, sc, op, answer),
+        PendingOp::WatchStat(op) => watch::step_watch_stat(cx, sc, *op),
+        PendingOp::Cp(op) => cp::step_cp_op(cx, sc, *op, answer),
         PendingOp::Access { .. }
         | PendingOp::Stat { .. }
         | PendingOp::Fstat { .. }
@@ -1931,113 +1989,147 @@ fn run_simple_promise<'s>(
     }
 }
 
-/// Compatibility helper for `lib/fs_handle.js`: `more.inner.plans.<f*>(none, fd, ...)` returns a
-/// 0-arg/2-arg work function that runs `fchmod`/`fchown`/`fdatasync`/`fsync`/`ftruncate`/`futimes`.
-pub(super) fn host_plan_fd<'s, const OP: u8>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    run_host_plan_fd(cx, &args, OP)
-}
-
+/// Schedules a `SimpleOp` fd operation (`fchmod`, `fchown`, `fdatasync`, `fsync`, `ftruncate`,
+/// `futimes`) directly as a `PendingOp::Simple` returning a Promise (for `FileHandle`).
 #[inline(never)]
-fn run_host_plan_fd<'s>(cx: &mut Cx<'s>, args: &Args<'s>, op: u8) -> JsResult<Local<'s>> {
-    // args: (mid, fd, arg1, arg2)
-    let record = cx.closure_data(args.callee());
-    let (a, b, c) = (args.get(1), args.get(2), args.get(3));
+pub(super) fn schedule_simple_fd_promise<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    origin: (Local<'s>, Local<'s>),
+    op: u8,
+    args: [Local<'s>; 3],
+) -> JsResult<Local<'s, JsObject>> {
     let mut no_cb = None;
-    let (plan, _) = prepare_simple(cx, record, op, [a, b, c], false, &mut no_cb)?;
-    let (fd, n1, n2, f1, f2, closes) = match plan {
-        Plan::Fchmod { fd, mode } => (fd, mode as i64, 0i64, 0.0f64, 0.0f64, 0u32),
-        Plan::Fchown { fd, uid, gid } => (
-            fd,
-            uid.map_or(-1, i64::from),
-            gid.map_or(-1, i64::from),
-            0.0,
-            0.0,
-            0,
-        ),
-        Plan::Fdatasync { fd } | Plan::Fsync { fd } => (fd, 0, 0, 0.0, 0.0, 0),
-        Plan::Ftruncate { fd, len, closes } => (fd, len as i64, 0, 0.0, 0.0, closes),
-        Plan::Futimes { fd, atime, mtime } => (fd, 0, 0, atime, mtime, 0),
-        _ => (0, 0, 0, 0.0, 0.0, 0),
+    let (plan, _) = prepare_simple(cx, record, op, args, true, &mut no_cb)?;
+    let promise = new_promise(cx);
+    let pending = PendingOp::Simple {
+        mode: Mode::Promise,
+        plan: Box::new(plan),
     };
-    let data = cx.new_record(&[
-        record,
-        Local::int32(i32::from(op)),
-        Local::int32(fd),
-        Local::number(n1 as f64),
-        Local::number(n2 as f64),
-        Local::number(f1),
-        Local::number(f2),
-        Local::number(f64::from(closes)),
-    ]);
-    Ok(cx.new_builtin_closure(run_plan_fd_work, "", 2, data).into())
+    schedule_op_extra(cx, record, promise.into(), origin.0, origin.1, &[], pending)?;
+    Ok(promise)
 }
 
-#[inline(never)]
-fn run_plan_fd_work<'s>(
+pub(super) fn schedule_fstat_promise<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let data = cx.closure_data(args.callee());
-    let [record, op_v, fd_v, n1_v, n2_v, f1_v, f2_v, closes_v] = slots(cx, data, 0)?;
-    let op = op_v.as_int32().unwrap_or(0) as u8;
-    let fd = fd_v.as_int32().unwrap_or(-1);
-    let n1 = n1_v.as_number().unwrap_or(0.0) as i64;
-    let n2 = n2_v.as_number().unwrap_or(0.0) as i64;
-    let f1 = f1_v.as_number().unwrap_or(0.0);
-    let f2 = f2_v.as_number().unwrap_or(0.0);
-    let closes = closes_v.as_number().unwrap_or(0.0) as u32;
-    let plan = match op {
-        OP_FCHMOD => Plan::Fchmod {
-            fd,
-            mode: n1 as u32,
-        },
-        OP_FCHOWN => Plan::Fchown {
-            fd,
-            uid: u32::try_from(n1).ok(),
-            gid: u32::try_from(n2).ok(),
-        },
-        OP_FDATASYNC => Plan::Fdatasync { fd },
-        OP_FSYNC => Plan::Fsync { fd },
-        OP_FTRUNCATE => Plan::Ftruncate {
-            fd,
-            len: n1.max(0) as u64,
-            closes,
-        },
-        OP_FUTIMES => Plan::Futimes {
-            fd,
-            atime: f1,
-            mtime: f2,
-        },
-        _ => return Ok(Local::undefined()),
+    record: Local<'s>,
+    origin: (Local<'s>, Local<'s>),
+    fd: i32,
+    bigint: bool,
+) -> JsResult<Local<'s, JsObject>> {
+    let promise = new_promise(cx);
+    let op = PendingOp::Fstat {
+        mode: Mode::Promise,
+        fd,
+        bigint,
     };
-    let check_closes = args.get(1).is_undefined();
-    #[cfg(windows)]
-    if args.get(0).is_callable() {
-        let syscall = plan_fd_syscall(&plan);
-        let pipe_call = if check_closes {
-            plan_pipe_call(cx, &plan)?
-        } else {
-            None
-        };
-        let mut call_opt = pipe_call.map(|(_, _, c)| c);
-        match work::by(cx, &args, 0, Some((fd, true)), |_| match call_opt.take() {
-            Some(c) => Ok(c),
-            None => Err(work::By::Here),
-        })? {
-            work::By::Thread(step) => return Ok(step),
-            work::By::Made(Ok(_)) => return Ok(Local::undefined()),
-            work::By::Made(Err(e)) => return Err(throw_uv(cx, uv_of(&e), syscall, None)),
-            work::By::Here => {}
-        }
-    }
-    exec_plan_here(cx, record, &plan, Local::undefined(), check_closes)
+    schedule_op_extra(cx, record, promise.into(), origin.0, origin.1, &[], op)?;
+    Ok(promise)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn schedule_read_promise<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    origin: (Local<'s>, Local<'s>),
+    fd: i32,
+    view: Local<'s>,
+    offset: u64,
+    length: u64,
+    at: Option<u64>,
+) -> JsResult<Local<'s, JsObject>> {
+    let promise = new_promise(cx);
+    let op = PendingOp::Read {
+        mode: Mode::Promise,
+        fd,
+        offset,
+        length,
+        at,
+    };
+    schedule_op_extra(
+        cx,
+        record,
+        promise.into(),
+        origin.0,
+        origin.1,
+        &[Local::undefined(), view],
+        op,
+    )?;
+    Ok(promise)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn schedule_write_promise<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    origin: (Local<'s>, Local<'s>),
+    fd: i32,
+    view: Local<'s>,
+    offset: u64,
+    length: u64,
+    at: Option<u64>,
+    closes: u32,
+) -> JsResult<Local<'s, JsObject>> {
+    let promise = new_promise(cx);
+    let op = PendingOp::Write {
+        mode: Mode::Promise,
+        fd,
+        offset,
+        length,
+        at,
+        closes,
+    };
+    schedule_op_extra(
+        cx,
+        record,
+        promise.into(),
+        origin.0,
+        origin.1,
+        &[view, view],
+        op,
+    )?;
+    Ok(promise)
+}
+
+pub(super) fn schedule_readv_promise<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    origin: (Local<'s>, Local<'s>),
+    fd: i32,
+    views: Local<'s>,
+    at: Option<u64>,
+) -> JsResult<Local<'s, JsObject>> {
+    let promise = new_promise(cx);
+    let op = PendingOp::Readv {
+        mode: Mode::Promise,
+        fd,
+        at,
+    };
+    schedule_op_extra(cx, record, promise.into(), origin.0, origin.1, &[views], op)?;
+    Ok(promise)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn schedule_writev_promise<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    origin: (Local<'s>, Local<'s>),
+    fd: i32,
+    views: Local<'s>,
+    at: Option<u64>,
+    closes: u32,
+    min_size: f64,
+) -> JsResult<Local<'s, JsObject>> {
+    let promise = new_promise(cx);
+    let op = PendingOp::Writev {
+        mode: Mode::Promise,
+        fd,
+        at,
+        closes,
+        min_size,
+    };
+    schedule_op_extra(cx, record, promise.into(), origin.0, origin.1, &[views], op)?;
+    Ok(promise)
 }
 
 // ---- `CopyFile` step -----------------------------------------------------------------------------
@@ -3897,7 +3989,7 @@ fn run_mkdtemp_os(cx: &mut Cx<'_>, prefix: &AsyncPath) -> JsResult<OsString> {
 }
 
 #[inline(never)]
-fn push_next_tick<'s>(
+pub(super) fn push_next_tick<'s>(
     cx: &mut Cx<'s>,
     record: Local<'s>,
     cb: Local<'s>,
@@ -3928,7 +4020,7 @@ fn read_option_or<'s>(cx: &mut Cx<'s>, obj: Local<'s>, name: &str) -> JsResult<L
     }
 }
 
-fn place_of(v: Local<'_>) -> Option<u64> {
+pub(super) fn place_of(v: Local<'_>) -> Option<u64> {
     if v.is_number() {
         super::safe_position(v)
     } else {

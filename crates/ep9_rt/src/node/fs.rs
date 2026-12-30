@@ -11,7 +11,8 @@
 //!  fs.realpathSync(path)          ─► one call of the system, or node's walk: realpath.rs
 //!  error of the system            ─► error.rs: node's code, number and text
 //!  numbers of open files          ─► files.rs (`Shared::files`)
-//!  remaining object classes       ─► more.rs (`FileHandle`, `Dir`, `cp`, `streams`, `watchFile`)
+//!  remaining object classes       ─► dir.rs (`Dir`), handle.rs (`FileHandle`), cp.rs (`cp`),
+//!                                    watch.rs (`StatWatcher`), more.rs (`lib/fs_streams.js`)
 //! ```
 //!
 //! A read with no encoding gives a `Buffer`.
@@ -39,6 +40,7 @@ mod dir;
 mod error;
 mod files;
 mod front;
+mod handle;
 mod more;
 mod ops;
 mod parts;
@@ -48,6 +50,7 @@ mod realpath;
 mod remove;
 mod stats;
 mod system_error;
+mod watch;
 mod work;
 
 use std::borrow::Cow;
@@ -64,8 +67,8 @@ pub(crate) use self::error::text_of;
 use self::error::{throw_uv, uv, uv_of};
 use self::files::Whole;
 pub(crate) use self::files::{Files, SharedNumbers};
+use self::work::Gave;
 pub(crate) use self::work::last_calls;
-use self::work::{By, Call, Gave};
 use super::{buffer, shared, throw_code};
 use crate::keep;
 use crate::web::buffer_source;
@@ -116,6 +119,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
 /// A path argument: `at`, the path of the system call (a relative path joined to `process.cwd()`);
 /// `given`, the path as given. On Windows `at` is node's form (`path.toNamespacedPath`): with the
 /// prefix `\\?\` the system takes each name as it is; without it `a.` and `a ` are the file `a`.
+#[derive(Clone)]
 struct FsPath {
     at: PathBuf,
     /// (empty with `same`; [`FsPath::given`] knows)
@@ -173,6 +177,18 @@ impl FsPath {
             self.at.as_os_str()
         } else {
             &self.given
+        }
+    }
+
+    /// Joins child `name` onto an already-resolved `FsPath` without consulting the live cwd.
+    fn join_child(&self, name: &OsStr) -> FsPath {
+        let given = below(self.given(), name);
+        let at = self.at.join(name);
+        let same = at.as_os_str() == given.as_os_str();
+        FsPath {
+            at,
+            given: if same { OsString::new() } else { given },
+            same,
         }
     }
 
@@ -246,7 +262,7 @@ fn below(parent: &OsStr, name: &OsStr) -> OsString {
     out
 }
 
-/// The path argument `v` of a call of a JS file: a string, or on unix the bytes of a view.
+/// The path argument `v`: a string, or on unix the bytes of a view.
 fn path_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<FsPath> {
     #[cfg(unix)]
     if super::process::is_view(cx, v) {
@@ -255,10 +271,6 @@ fn path_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<FsPath> {
     }
     let given = super::string_arg(cx, v, "path")?;
     FsPath::of(cx, given.into())
-}
-
-fn int(v: Local<'_>) -> i32 {
-    v.as_number().unwrap_or(0.0) as i32
 }
 
 /// The file number of the argument `v`. node's binding checks it: its errors have the plain head.
@@ -304,15 +316,6 @@ fn fd_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<i32> {
     Ok(n as i32)
 }
 
-/// A place in a file: `None` for a number below 0 (the place of the file).
-fn position<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<u64>> {
-    if cx.is_bigint(v) {
-        let text = cx.to_rust_string(v)?;
-        return Ok(text.parse::<u64>().ok());
-    }
-    Ok(safe_position(v))
-}
-
 /// The place of a write, as node's binding reads it: a value that is no safe integer (a BigInt too)
 /// is the place of the file.
 fn safe_position(v: Local<'_>) -> Option<u64> {
@@ -323,33 +326,6 @@ fn safe_position(v: Local<'_>) -> Option<u64> {
 }
 
 // ---- files ---------------------------------------------------------------------------------------
-
-/// `n.open(path, flags, mode, step, id)`: the number of the file. `step`, `id`: see `work.rs`.
-fn host_open<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    let mode = args.get(2).as_number().unwrap_or(0.0) as u32;
-    let flags = int(args.get(1));
-    let made = work::by(cx, &args, 3, None, |_| {
-        let open = files::open_waits(&path.at, flags).then(|| Call::Open {
-            path: path.at.clone(),
-            flags,
-            mode,
-        });
-        open.ok_or(By::Here)
-    })?;
-    let file = match made {
-        By::Thread(step) => return Ok(step),
-        By::Made(Ok(Gave::File(file))) => Ok(file),
-        By::Made(Err(e)) => Err(e),
-        _ => files::open(&path.at, flags, mode),
-    };
-    opened(cx, &path, file)
-}
 
 /// The number of the file `path` that was opened.
 fn opened<'s>(
@@ -372,7 +348,7 @@ fn open_at<'s>(cx: &mut Cx<'s>, path: &FsPath, flags: i32, mode: u32) -> JsResul
     opened(cx, path, file)
 }
 
-/// `n.close(fd)`, `fs.closeSync(fd)`.
+/// `fs.closeSync(fd)`.
 fn host_close<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -384,39 +360,6 @@ fn host_close<'s>(
         Ok(()) => Ok(Local::undefined()),
         Err(e) => Err(throw_uv(cx, uv_of(&e), "close", None)),
     }
-}
-
-/// `n.read(fd, view, offset, length, position, step, id)`: reads into the bytes `offset..offset + length`
-/// of the view; the count of bytes. `step`, `id`: see `work.rs`.
-fn host_read<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let fd = fd_of(cx, args.get(0))?;
-    let at = position(cx, args.get(4))?;
-    let offset = args.get(2).as_number().unwrap_or(0.0) as u64;
-    let length = args.get(3).as_number().unwrap_or(0.0) as u64;
-    // (the length of the view now: a check of the script may be old)
-    let (buffer, start, len) = view_bytes(cx, args.get(1))?;
-    let room = len.saturating_sub(offset).min(length).min(IO_MAX);
-    let to = start + offset.min(len);
-    let count = usize::try_from(room).unwrap_or(0);
-    let made = read_by(cx, &args, 5, fd, count, at)?;
-    let read = match made {
-        By::Thread(step) => return Ok(step),
-        By::Made(Ok(gave)) => {
-            // (the view can be shorter now than at the call)
-            let bytes = bytes_read(gave);
-            let got = bytes.get(..count).unwrap_or(&bytes);
-            cx.write_buffer_bytes(buffer, to, got)?;
-            Ok(bytes.len())
-        }
-        By::Made(Err(e)) => Err(e),
-        By::Here => read_into(cx, fd, buffer, to, room, at)?,
-    };
-    read_count(cx, read)
 }
 
 /// The count of the bytes of a read.
@@ -466,43 +409,6 @@ fn read_at<'s>(
     read_count(cx, read)
 }
 
-/// Who makes a read of at most `count` bytes of the file `fd` at the place `at`? `step`: the place of the
-/// argument `step` (`work.rs`).
-fn read_by<'s>(
-    cx: &mut Cx<'s>,
-    args: &Args<'s>,
-    step: usize,
-    fd: i32,
-    count: usize,
-    at: Option<u64>,
-) -> JsResult<By<'s>> {
-    let way = (fd, false);
-    work::by(cx, args, step, Some(way), |rt| {
-        let works = &rt.files.works;
-        // (no such file: the read says it. On Windows a call with no bytes waits too)
-        let file = rt.files.get(fd).ok();
-        let Some(file) = file.filter(|file| works.is_pipe(way, file)) else {
-            return Err(By::Here);
-        };
-        if works.can_try(way, at) {
-            let mut bytes: Vec<u8> = vec![0; count.min(files::PIECE_NO_SIZE)];
-            if let Some(read) = ep9_os::files::read_now(&file, &mut bytes) {
-                let read = files::read_result(read).map(|n| {
-                    bytes.truncate(n);
-                    Gave::Bytes(bytes)
-                });
-                return Err(By::Made(read));
-            }
-        }
-        Ok(Call::Read {
-            file,
-            fd,
-            count,
-            at,
-        })
-    })
-}
-
 /// The most bytes of a write that the JS thread tries itself. (A pipe takes so many as a whole: POSIX.)
 const AT_ONCE: usize = 512;
 
@@ -513,62 +419,6 @@ fn bytes_read(gave: Gave) -> Vec<u8> {
         Gave::Bytes(bytes) => bytes,
         _ => none,
     }
-}
-
-/// Writes `bytes()` to the file of the first argument at the place `at`; the count of bytes, or `step` if a
-/// thread writes. `step`: the place of that argument (`work.rs`).
-fn write_by<'s>(
-    cx: &mut Cx<'s>,
-    args: &Args<'s>,
-    step: usize,
-    at: Option<u64>,
-    bytes: impl FnOnce(&mut Cx<'s>) -> JsResult<Vec<u8>>,
-) -> JsResult<std::io::Result<Local<'s>>> {
-    // (the thread has them already)
-    let written = args.get(step + 1).as_int32().is_some();
-    let mut bytes: Vec<u8> = if written { Vec::new() } else { bytes(cx)? };
-    let fd = fd_of(cx, args.get(0))?;
-    let way = (fd, true);
-    let made = work::by(cx, args, step, Some(way), |rt| {
-        let works = &rt.files.works;
-        let file = rt.files.get(fd).ok();
-        let Some(file) = file.filter(|file| works.is_pipe(way, file)) else {
-            return Err(By::Here);
-        };
-        // (the text of `console.log` that waits comes first; a captured output is no file)
-        if matches!(fd, 1 | 2) && !matches!(rt.out.captured(), Ok(None)) {
-            return Err(By::Here);
-        }
-        let mut from = 0;
-        if works.can_try(way, at)
-            && bytes.len() <= AT_ONCE
-            && let Some(written) = ep9_os::files::write_now(&file, &bytes)
-        {
-            match written {
-                Ok(n) if n < bytes.len() => from = n,
-                r => return Err(By::Made(r.map(Gave::Count))),
-            }
-        }
-        let parts = files::in_parts(&file, fd);
-        Ok(Call::Write {
-            file,
-            fd,
-            bytes: std::mem::take(&mut bytes),
-            from,
-            at,
-            parts,
-        })
-    })?;
-    let count = match made {
-        By::Thread(step) => return Ok(Ok(step)),
-        By::Made(Ok(Gave::Count(n))) => Ok(n),
-        By::Made(Err(e)) => Err(e),
-        _ => {
-            let rt = shared(cx)?;
-            rt.files.write(&rt.out, fd, &bytes, at)
-        }
-    };
-    Ok(count.map(|n| Local::number(n as f64)))
 }
 
 /// The buffer, the offset and the length of a view.
@@ -584,22 +434,6 @@ fn view_bytes<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<(Local<'s, JsObject
 fn bytes_are_gone(cx: &mut Cx<'_>) -> Throw {
     let msg = "The buffer of a write was transferred or cut before its bytes were written";
     throw_code(cx, ErrorKind::TypeError, msg, "ERR_INVALID_STATE")
-}
-
-/// `n.write(fd, view, offset, length, position, step, id)`: writes these bytes of the view (one write of
-/// the system); the count of bytes. `step`, `id`: see `work.rs`.
-fn host_write<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let written = write_by(cx, &args, 5, safe_position(args.get(4)), |cx| {
-        let offset = args.get(2).as_number().unwrap_or(0.0) as u64;
-        let length = args.get(3).as_number().unwrap_or(0.0) as u64;
-        bytes_at(cx, args.get(1), offset, length)
-    })?;
-    written.map_err(|e| error::throw_uv_of_js(cx, uv_of(&e), "write"))
 }
 
 /// The bytes `offset..offset + length` of `view`.
@@ -892,41 +726,7 @@ fn numbers_of_a_pipe(file: &std::fs::File) -> Numbers {
     out
 }
 
-/// The record of the numbers for `n.statsOf`; BigInts (64 bits with a sign, as in node) with `bigint`.
-fn stat_record<'s>(cx: &mut Cx<'s>, numbers: &Numbers, bigint: bool) -> JsResult<Local<'s>> {
-    let mut items = numbers.map(|n| Local::number(n as f64));
-    for i in UNSIGNED {
-        if let (Some(item), Some(n)) = (items.get_mut(i), numbers.get(i)) {
-            *item = Local::number(n.cast_unsigned() as f64);
-        }
-    }
-    if bigint {
-        for (item, n) in items.iter_mut().zip(numbers) {
-            *item = cx.bigint_from_i128((*n).into())?;
-        }
-    }
-    Ok(cx.new_record(&items).into())
-}
-
-/// `n.stat(path, link, noThrow, bigint)`: the numbers of the file (of the link itself with `link`);
-/// undefined with `noThrow` if there is no such file.
-fn host_stat<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    let link = args.get(1).as_bool() == Some(true);
-    let no_throw = args.get(2).as_bool() == Some(true);
-    let bigint = args.get(3).as_bool() == Some(true);
-    match stat_numbers(cx, &path, link, no_throw)? {
-        Some(numbers) => stat_record(cx, &numbers, bigint),
-        None => Ok(Local::undefined()),
-    }
-}
-
-/// The numbers of the file `path`, or `None` (see [`host_stat`]).
+/// The numbers of the file `path`, or `None` if `no_throw` and missing.
 fn stat_numbers(
     cx: &mut Cx<'_>,
     path: &FsPath,
@@ -944,17 +744,6 @@ fn stat_numbers(
             Err(path.fail_uv(cx, uv, if link { "lstat" } else { "stat" }))
         }
     }
-}
-
-/// `n.fstat(fd, bigint)`.
-fn host_fstat<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let numbers = fstat_numbers(cx, args.get(0))?;
-    stat_record(cx, &numbers, args.get(1).as_bool() == Some(true))
 }
 
 /// The numbers of the open file `fd`.
@@ -1000,15 +789,6 @@ const KIND_LINK: i32 = 3;
 /// A row of a folder: its name and its kind ([`kind_of`]; 0 = not asked).
 type Entry = (OsString, i32);
 
-/// The form of a name in the result of [`names_and_kinds`].
-#[derive(Clone, Copy, PartialEq)]
-enum NameForm {
-    /// Its text; a byte that is no UTF-8 is U+FFFD.
-    Text,
-    /// A Buffer of its bytes.
-    Bytes,
-}
-
 /// The rows of the folder `path`.
 fn read_entries(cx: &mut Cx<'_>, path: &FsPath, kinds: bool) -> JsResult<Vec<Entry>> {
     let entries = std::fs::read_dir(&path.at).and_then(|dir| {
@@ -1038,56 +818,7 @@ fn read_entries(cx: &mut Cx<'_>, path: &FsPath, kinds: bool) -> JsResult<Vec<Ent
     Ok(entries)
 }
 
-/// The Array of the names of `entries`; with `kinds`, of the names and the kinds in turn.
-fn names_and_kinds<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s>,
-    entries: &[Entry],
-    kinds: bool,
-    form: NameForm,
-) -> JsResult<Local<'s>> {
-    let mut list = cx.late_array(entries.len() as u64 * if kinds { 2 } else { 1 });
-    let mut i = 0;
-    for (name, kind) in entries {
-        let name = match (form, name.to_str()) {
-            (NameForm::Text, Some(name)) => cx.new_string(name)?.into(),
-            (NameForm::Text, None) => cx.new_string(&name.to_string_lossy())?.into(),
-            _ => bytes_of(cx, k, name)?,
-        };
-        cx.put_late(&mut list, i, name)?;
-        i += 1;
-        if kinds {
-            cx.put_late(&mut list, i, Local::int32(*kind))?;
-            i += 1;
-        }
-    }
-    Ok(cx.end_late_array(list, i).into())
-}
-
-/// A Buffer of the bytes of a name or a path.
-fn bytes_of<'s>(cx: &mut Cx<'s>, k: Local<'s>, name: &OsStr) -> JsResult<Local<'s>> {
-    match k.as_object() {
-        Some(k) => buffer::new_buffer(cx, k, name.as_encoded_bytes()),
-        None => Err(cx.throw_type_error("ep9_rt: node:fs has no keep table")),
-    }
-}
-
-/// `n.mkdir(path, mode, recursive, async)`: with `recursive` the first directory made, or undefined.
-fn host_mkdir<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    let mode = args.get(1).as_number().unwrap_or(511.0) as u32;
-    if args.get(2).as_bool() == Some(true) {
-        return mkdir_all(cx, &path, mode, args.get(3).as_bool() == Some(true));
-    }
-    mkdir_at(cx, &path, mode, false)
-}
-
-/// (see [`host_mkdir`])
+/// Makes the directory `path` (recursively if `recursive`).
 fn mkdir_at<'s>(cx: &mut Cx<'s>, path: &FsPath, mode: u32, recursive: bool) -> JsResult<Local<'s>> {
     if recursive {
         return mkdir_all(cx, path, mode, false);
@@ -1376,18 +1107,7 @@ fn remove_file(at: &Path) -> std::io::Result<()> {
     std::fs::remove_file(at)
 }
 
-/// `n.unlink(path)`.
-fn host_unlink<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    unlink_at(cx, &path)
-}
-
-/// (see [`host_unlink`])
+/// Unlinks `path`.
 fn unlink_at<'s>(cx: &mut Cx<'s>, path: &FsPath) -> JsResult<Local<'s>> {
     match remove_file(&path.at) {
         Ok(()) => Ok(Local::undefined()),
