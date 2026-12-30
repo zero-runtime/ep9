@@ -80,3 +80,62 @@ interface Ep9FsLinesHost {
 type Ep9CreateLinesIterator = (
   input: Ep9AsyncIterableChunkSource,
 ) => AsyncGenerator<string, void, undefined>;
+
+/** Readable.prototype surface used by `node/lib/stream_from.ts`. */
+interface Ep9ReadableProtoAsyncIter {
+  [Symbol.asyncIterator](this: unknown): AsyncIterable<unknown>;
+}
+
+/** Host helpers supplied by `node/stream/pipeline.rs` to `node/lib/stream_from.ts`. */
+interface Ep9StreamFromHost {
+  readonly Readable: {
+    readonly prototype: Ep9ReadableProtoAsyncIter;
+  };
+}
+
+type Ep9FromReadable = (val: unknown) => AsyncGenerator<unknown, void, undefined>;
+
+/** Minimal `%Promise%` constructor surface without `any`, for `node/lib/timers_interval.ts`. */
+interface Ep9PromiseCtor {
+  new <T>(
+    executor: (
+      resolve: (value: T | PromiseLike<T>) => void,
+      reject: (reason?: unknown) => void,
+    ) => void,
+  ): Promise<T>;
+  reject(reason?: unknown): Promise<never>;
+}
+
+/** AbortSignal surface observed by `node/lib/timers_interval.ts`. */
+interface Ep9AbortSignalLike {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  removeEventListener(type: string, listener: (() => void) | undefined): void;
+}
+
+/** Options object passed to `timers/promises.setInterval` (`node/lib/timers_interval.ts`). */
+interface Ep9TimerOptions {
+  readonly signal?: Ep9AbortSignalLike;
+  readonly ref?: boolean;
+}
+
+/** Host helpers supplied by `node/timers_promises.rs` to `node/lib/timers_interval.ts`. */
+interface Ep9TimersIntervalHost {
+  readonly startInterval: (callback: () => void, after?: number) => object;
+  readonly clearInterval: (timer: object | undefined) => void;
+  readonly unref: (timer: object) => void;
+  readonly SafePromise: Ep9PromiseCtor;
+  readonly kEmptyObject: Ep9TimerOptions;
+  readonly validateNumber: (value: unknown, name: string) => void;
+  readonly validateObject: (value: unknown, name: string) => void;
+  readonly validateAbortSignal: (value: unknown, name: string) => void;
+  readonly validateBoolean: (value: unknown, name: string) => void;
+  readonly abortError: (cause: unknown) => Error;
+  readonly addAbort: (signal: Ep9AbortSignalLike, listener: () => void) => void;
+}
+
+type Ep9TimersPromisesSetInterval = (
+  after?: number,
+  value?: unknown,
+  options?: Ep9TimerOptions,
+) => AsyncGenerator<unknown, void, undefined>;

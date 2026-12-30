@@ -39,7 +39,7 @@
 //! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust, including `clone/domexception.rs`, a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
 //! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`; the bootstrap makes the globals `URL` and `URLSearchParams`), and `web/url/node_url.rs`; the older half (`url.parse`, `url.format`, `url.resolve`, `Url`, `fileURLToPathBuffer`): Rust (`url_legacy.rs`, a port of node's, MIT) | first use |
 //! | `node:querystring` | Rust (`querystring.rs`, a port of node's, MIT) | first use |
-//! | `node:timers/promises`, `node:stream/promises` | `more.rs` + `lib/timers_promises.js`, `lib/stream_more.js` (also `stream.pipeline` and `Readable.from`): ports of node's, MIT | first use |
+//! | `node:timers/promises`, `node:stream/promises` | Rust (`timers_promises.rs`, `stream/pipeline.rs`: `HostTable`, F1 answers, F2 `crate::flow`) + lazy strict-TS `lib/timers_interval.ts` (`setInterval`) & `lib/stream_from.ts` (`fromReadable`) (R2): ports of node's, MIT | first use |
 //! | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
@@ -87,6 +87,7 @@ mod stream;
 mod string_decoder;
 mod sys;
 pub(crate) mod timers;
+mod timers_promises;
 mod tty;
 mod url_legacy;
 mod util;
@@ -650,7 +651,8 @@ pub(crate) fn object_of<'s>(
 }
 
 /// Runs an embedded JS file: a strict script whose completion value is a function. The file name
-/// of its frames is `name`.
+/// of its frames is `name`. (Retained for `load/tests.rs` until `sr-end` removes JS unit support.)
+#[cfg(test)]
 pub(crate) fn run_lib<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
     run_lib_with(cx, name, source, load::HostKind::JsScript)
 }
@@ -885,18 +887,6 @@ fn accessor_name<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<String> {
     let n = cx.get(f, "name")?;
     let n = cx.to_rust_string(n)?;
     Ok(n.split(' ').nth(1).unwrap_or_default().to_string())
-}
-
-/// `n.load(id)`: the exports of the built-in module `id`, for an embedded JS file.
-fn host_load<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    let id = string_arg(cx, args.get(0), "id")?;
-    get(cx, k, &id)
 }
 
 /// `K` from the closure data of a host function.

@@ -1,16 +1,17 @@
-//! `node:stream` and `node:stream/consumers`: Rust implementation of legacy `Stream`, `utils`,
-//! `addAbortSignal`, `state`, `WritableState`, `ReadableState`, `destroy`, `finished` (`eos`),
-//! `Writable`, `fastWrites`, `Readable` (with lazy TypeScript `lib/stream_iter.ts` for
-//! `createAsyncIterator`), `Duplex`, `Transform`, `PassThrough`, `consumers.text` (via
-//! `crate::flow`), and the lazy `more()` bridge to `lib/stream_more.js` (`pipeline`,
-//! `Readable.from`, `node:stream/promises`) — ports of Node.js v24.22.1
-//! `lib/internal/streams/*` and `lib/stream/consumers.js` (MIT: `THIRD-PARTY-LICENSE`).
+//! `node:stream`, `node:stream/consumers`, and `node:stream/promises`: Rust implementation of
+//! legacy `Stream`, `utils`, `addAbortSignal`, `state`, `WritableState`, `ReadableState`,
+//! `destroy`, `finished` (`eos`), `Writable`, `fastWrites`, `Readable` (with lazy TypeScript
+//! `lib/stream_iter.ts` for `createAsyncIterator`), `Duplex`, `Transform`, `PassThrough`,
+//! `consumers.text` (via `crate::flow`), and `pipeline`, `Readable.from`, and `stream/promises`
+//! (`pipeline.rs`, with lazy TypeScript `lib/stream_from.ts` for `fromReadable`) — ports of
+//! Node.js v24.22.1 `lib/internal/streams/*`, `lib/stream/consumers.js`, and
+//! `lib/stream/promises.js` (MIT: `THIRD-PARTY-LICENSE`).
 //!
 //! ```text
 //!  make ─► StreamData record (data.rs) = closure data of all host functions
 //!       ─► Stream (legacy) -> WritableState, ReadableState -> Writable, fastWrites, Readable
 //!       ─► Duplex -> Transform -> PassThrough -> consumers.text
-//!       ─► lazy more() bridge -> lib/stream_more.js (pipeline, Readable.from, stream/promises)
+//!       ─► pipeline / Readable.from / stream/promises (pipeline.rs + lazy lib/stream_from.ts)
 //!       ─► Stream statics in exact Node 24.22.1 key order
 //! ```
 //!
@@ -34,6 +35,7 @@ mod data;
 mod destroy;
 mod duplex;
 mod eos;
+mod pipeline;
 mod readable;
 mod state;
 mod utils;
@@ -46,13 +48,11 @@ use ep9_vm::{
 
 use self::data::{
     STREAM_ITEMS, StreamData, StreamItem, anon_method, array_push, call_method, closure_state,
-    emit, invoke_key, invoke_name, is_zero, make_code_error_val, num_key, old_method, read_destroy,
-    read_key, read_name, set_slot, slot, stream_old_members, truthy_key, truthy_name,
-    uint8_array_to_buffer_steps,
+    emit, invoke_key, invoke_name, is_zero, num_key, old_method, read_destroy, read_key, read_name,
+    set_slot, slot, stream_old_members, truthy_key, truthy_name, uint8_array_to_buffer_steps,
 };
-use super::{get, more};
+use super::get;
 use crate::keep;
-use crate::node::errors::Code;
 
 /// The id of the consumers module, built alongside `node:stream`.
 const CONSUMERS: &str = "node:stream/consumers";
@@ -438,119 +438,7 @@ fn uint8_array_to_buffer_body<'s>(
     uint8_array_to_buffer_steps(cx, d, args.get(0))
 }
 
-// ---- Lazy lib/stream_more.js bridge (pipeline, Readable.from, stream/promises) -----------------
-
-fn more_code_err<'s, const CODE: u8>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    more_code_err_body(cx, CODE, args.get(0), nt)
-}
-
-#[cold]
-#[inline(never)]
-fn more_code_err_body<'s>(
-    cx: &mut Cx<'s>,
-    code: u8,
-    arg: Local<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if !nt.is_object() {
-        return Err(
-            cx.throw_type_error("Class constructor NodeError cannot be invoked without 'new'")
-        );
-    }
-    let code = match code {
-        0 => Code::MethodNotImplemented,
-        1 => Code::StreamDestroyed,
-        2 => Code::StreamNullValues,
-        _ => Code::StreamPrematureClose,
-    };
-    make_code_error_val(cx, code, arg)
-}
-
-#[cold]
-fn stream_more_bridge(t: &mut HostTable) {
-    t.file(FILE_STREAM);
-    let all = PropAttrs::ALL;
-    t.method("ERR_METHOD_NOT_IMPLEMENTED", 0, more_code_err::<0>)
-        .named("NodeError")
-        .attrs(all)
-        .constructs();
-    t.method("ERR_STREAM_DESTROYED", 0, more_code_err::<1>)
-        .named("NodeError")
-        .attrs(all)
-        .constructs();
-    t.method("ERR_STREAM_NULL_VALUES", 0, more_code_err::<2>)
-        .named("NodeError")
-        .attrs(all)
-        .constructs();
-    t.method("ERR_STREAM_PREMATURE_CLOSE", 0, more_code_err::<3>)
-        .named("NodeError")
-        .attrs(all)
-        .constructs();
-    t.item("PassThrough", StreamItem::PassThroughClass as u32)
-        .attrs(all);
-    t.item("Readable", StreamItem::ReadableClass as u32)
-        .attrs(all);
-    t.item("addAbortListener", StreamItem::AddAbortListener as u32)
-        .attrs(all);
-    t.method("aggregateTwoErrors", 2, data::host_aggregate_two_errors)
-        .attrs(all);
-    old_method(t, "destroyer", 2, destroy::host_destroyer);
-    t.item("eos", StreamItem::EosFn as u32).attrs(all);
-    old_method(t, "isNodeStream", 1, utils::host_is_node_stream);
-    old_method(t, "isReadable", 1, utils::host_is_readable);
-    old_method(t, "isReadableFinished", 2, utils::host_is_readable_finished);
-    old_method(
-        t,
-        "isReadableNodeStream",
-        2,
-        utils::host_is_readable_node_stream,
-    );
-    old_method(t, "isReadableStream", 1, utils::host_is_readable_stream);
-    old_method(t, "isTransformStream", 1, utils::host_is_transform_stream);
-    old_method(t, "isWebStream", 1, utils::host_is_web_stream);
-    t.method("once", 1, data::host_once).attrs(all);
-}
-
-/// Lazily loads `lib/stream_more.js` via `more::host_stream_more` on the first call to
-/// `pipeline`, `Readable.from`, or `stream/promises` (until `sr-flows`).
-#[inline]
-fn ensure_more_record<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
-    let cached = d.item(cx, StreamItem::MoreRecord);
-    if cached.is_object() {
-        return Ok(cached);
-    }
-    load_more_record(cx, d)
-}
-
-#[cold]
-#[inline(never)]
-fn load_more_record<'s>(cx: &mut Cx<'s>, d: StreamData<'s>) -> JsResult<Local<'s>> {
-    let k = d.object(cx, StreamItem::Keep)?;
-    let s = cx.new_object();
-    cx.define_host_members(s, stream_more_bridge, d.value())?;
-    let more_fn = cx.new_builtin_closure(more::host_stream_more, "more", 1, k);
-    let rec = cx.call(more_fn, Local::undefined(), &[s.into()])?;
-    d.put(cx, StreamItem::MoreRecord, rec)?;
-    Ok(rec)
-}
-
-/// Called by `Readable.from(iterable, opts)`.
-fn call_more_from<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    iterable: Local<'s>,
-    opts: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rec = ensure_more_record(cx, d)?;
-    let f = read_name(cx, rec, "from")?;
-    let readable = d.item(cx, StreamItem::ReadableClass);
-    call_method(cx, f, rec, "more.from", &[readable, iterable, opts])
-}
+// ---- pipeline, Readable.from, stream/promises (pipeline.rs) ------------------------------------
 
 fn pipeline_body<'s>(
     cx: &mut Cx<'s>,
@@ -558,9 +446,7 @@ fn pipeline_body<'s>(
     _this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let rec = ensure_more_record(cx, d)?;
-    let f = read_name(cx, rec, "pipeline")?;
-    cx.call_args(f, rec, args.rest(0))
+    pipeline::pipeline_call(cx, d, args)
 }
 
 fn promises_finished_body<'s>(
@@ -569,9 +455,7 @@ fn promises_finished_body<'s>(
     _this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let rec = ensure_more_record(cx, d)?;
-    let f = read_name(cx, rec, "finished")?;
-    call_method(cx, f, rec, "more.finished", &[args.get(0), args.get(1)])
+    pipeline::promises_finished_call(cx, d, args.get(0), args.get(1))
 }
 
 fn promises_pipeline_body<'s>(
@@ -580,9 +464,7 @@ fn promises_pipeline_body<'s>(
     _this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let rec = ensure_more_record(cx, d)?;
-    let f = read_name(cx, rec, "pipelinePromise")?;
-    cx.call_args(f, rec, args.rest(0))
+    pipeline::promises_pipeline_call(cx, d, args)
 }
 
 #[cold]
@@ -798,7 +680,7 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
     }
 
     // Interned string keys
-    let keys: [(StreamItem, &str); 108] = [
+    let keys: [(StreamItem, &str); 119] = [
         (StreamItem::KeyWritableState, "_writableState"),
         (StreamItem::KeyReadableState, "_readableState"),
         (StreamItem::KeyHighWaterMark, "highWaterMark"),
@@ -907,6 +789,17 @@ fn init_stream_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Str
         (StreamItem::KeyReadableStateCtor, "ReadableState"),
         (StreamItem::KeyWritableStateCtor, "WritableState"),
         (StreamItem::KeyDecode, "decode"),
+        (StreamItem::KeyThen, "then"),
+        (StreamItem::KeyValue, "value"),
+        (StreamItem::KeyDone, "done"),
+        (StreamItem::KeyNext, "next"),
+        (StreamItem::KeyReturn, "return"),
+        (StreamItem::KeyThrow, "throw"),
+        (StreamItem::KeyOff, "off"),
+        (StreamItem::KeyCatch, "catch"),
+        (StreamItem::KeyReady, "ready"),
+        (StreamItem::KeyAbort, "abort"),
+        (StreamItem::KeyGetWriter, "getWriter"),
     ];
     for (item, name) in keys {
         set(item, cx.key(name).into());
@@ -1046,6 +939,7 @@ mod tests {
 
     use ep9_vm::{Args, Cx, JsResult, Local};
 
+    use super::{StreamData, StreamItem, eos, pipeline};
     use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
     use crate::runtime::Runtime;
 
@@ -1061,39 +955,48 @@ mod tests {
     }
 
     fn run_stream_with_fast_paths(code: &str, fast: bool) -> (String, u8) {
-        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let opts = RuntimeOptions {
-            entry: Entry::Eval {
-                code: code.to_owned(),
-                kind: EntryKind::Auto,
-            },
-            stdio: Stdio::Capture(Arc::clone(&buf)),
-            clock: ClockKind::Test,
-            ..RuntimeOptions::default()
-        };
-        let mut rt = Runtime::new(opts).expect("runtime");
-        let defined = rt.isolate().with_cx(|cx| {
-            let g = cx.global();
-            let f = cx.new_builtin_closure(
-                host_set_fast_paths,
-                "__setFastPaths",
-                1,
-                Local::undefined(),
-            );
-            cx.put(g, "__setFastPaths", f)?;
-            cx.put(g, "__fastFlag", Local::boolean(fast))?;
-            Ok(())
-        });
-        assert!(defined.is_ok());
-        let status = rt.run_main();
-        let reset = rt.isolate().with_cx(|cx| {
-            cx.set_human_fast_paths(true);
-            Ok(())
-        });
-        assert!(reset.is_ok());
-        let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
-            .into_owned();
-        (out, status)
+        let owned = code.to_owned();
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+                let opts = RuntimeOptions {
+                    entry: Entry::Eval {
+                        code: owned,
+                        kind: EntryKind::Auto,
+                    },
+                    stdio: Stdio::Capture(Arc::clone(&buf)),
+                    clock: ClockKind::Test,
+                    ..RuntimeOptions::default()
+                };
+                let mut rt = Runtime::new(opts).expect("runtime");
+                let defined = rt.isolate().with_cx(|cx| {
+                    let g = cx.global();
+                    let f = cx.new_builtin_closure(
+                        host_set_fast_paths,
+                        "__setFastPaths",
+                        1,
+                        Local::undefined(),
+                    );
+                    cx.put(g, "__setFastPaths", f)?;
+                    cx.put(g, "__fastFlag", Local::boolean(fast))?;
+                    Ok(())
+                });
+                assert!(defined.is_ok());
+                let status = rt.run_main();
+                let reset = rt.isolate().with_cx(|cx| {
+                    cx.set_human_fast_paths(true);
+                    Ok(())
+                });
+                assert!(reset.is_ok());
+                let out =
+                    String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+                        .into_owned();
+                (out, status)
+            })
+            .expect("spawn stream test thread")
+            .join()
+            .expect("join stream test thread")
     }
 
     #[test]
@@ -1310,12 +1213,43 @@ rIter.push(null);
       );
     });
     out.push('cbpipe:' + cbPipeOut.join(','));
+
+    // Async iterable + legacy stream (fromReadable) + function returning Promise
+    const legacy = new Stream();
+    legacy.readable = true;
+    const legP = promises.pipeline(
+      legacy,
+      async function* (src) { for await (const c of src) yield c + '!'; },
+      async function (src) { let s = ''; for await (const c of src) s += c; return s; },
+    );
+    legacy.emit('data', 'L1');
+    legacy.emit('end');
+    out.push('legpipe:' + (await legP));
+
+    let notImplCode = '';
+    try { await promises.pipeline(123, new PassThrough()); } catch (e) { notImplCode = e.code; }
+    out.push('notimpl:' + notImplCode);
+
+    // timers/promises under human_fast_paths(false)
+    const tp = require('node:timers/promises');
+    const ti = await tp.setImmediate('ti');
+    const tt = await tp.setTimeout(1, 'tt');
+    const sw = await tp.scheduler.wait(1);
+    const sy = await tp.scheduler.yield();
+    const acTp = new AbortController();
+    const tiSig = await tp.setImmediate('tsig', { signal: acTp.signal });
+    const ivs = [];
+    for await (const x of tp.setInterval(1, 'iv')) {
+      ivs.push(x);
+      if (ivs.length === 2) break;
+    }
+    out.push('tp:' + ti + ',' + tt + ',' + sw + ',' + sy + ',' + tiSig + ',' + ivs.join('+'));
   } finally {
     AbortController.prototype.abort = origAbort;
   }
 })();
 
-setTimeout(() => console.log(out.join('|')), 50);
+setTimeout(() => console.log(out.join('|')), 80);
 "#;
         let (out_on, status_on) = run_stream_with_fast_paths(code, true);
         let (out_off, status_off) = run_stream_with_fast_paths(code, false);
@@ -1369,6 +1303,18 @@ setTimeout(() => console.log(out.join('|')), 50);
         assert!(out_off.contains("pfin:ok"), "unexpected output: {out_off}");
         assert!(
             out_off.contains("cbpipe:k1"),
+            "unexpected output: {out_off}"
+        );
+        assert!(
+            out_off.contains("legpipe:L1!"),
+            "unexpected output: {out_off}"
+        );
+        assert!(
+            out_off.contains("notimpl:ERR_METHOD_NOT_IMPLEMENTED"),
+            "unexpected output: {out_off}"
+        );
+        assert!(
+            out_off.contains("tp:ti,tt,undefined,undefined,tsig,iv+iv"),
             "unexpected output: {out_off}"
         );
     }
@@ -1637,6 +1583,812 @@ setTimeout(() => console.log(
                 out.trim(),
                 "prefinish,end-returned,err:boom,close,endcb:boom|finish,close|masked=2|kcb=1:true|tfc=hi,x,ab"
             );
+        }
+    }
+
+    #[test]
+    fn flows_fast_paths_hit_and_invalidate() {
+        let cap: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut rt = Runtime::new(RuntimeOptions {
+            entry: Entry::Eval {
+                code: String::new(),
+                kind: EntryKind::Auto,
+            },
+            stdio: Stdio::Capture(cap),
+            clock: ClockKind::Test,
+            ..RuntimeOptions::default()
+        })
+        .expect("runtime");
+        let res = rt.isolate().with_cx(|cx| {
+            let k = crate::keep::of_global(cx)?;
+            let stream_mod = super::get(cx, k, "node:stream")?;
+            let pipe_fn = cx.get_v(stream_mod, "pipeline")?;
+            let d = StreamData::from_local(cx, cx.closure_data(pipe_fn))?;
+            let r_ctor = cx.get_v(stream_mod, "Readable")?;
+            let w_ctor = cx.get_v(stream_mod, "Writable")?;
+            let from_fn = cx.get_v(r_ctor, "from")?;
+            let s_a = cx.new_string("a")?.into();
+            let arr = cx.create_array_from_list(&[s_a])?;
+            let r_inst = cx.call(from_fn, r_ctor, &[arr.into()])?;
+            let w_opts = cx.new_object();
+            let w_inst: ep9_vm::Local<'_> = cx.construct(w_ctor, &[w_opts.into()], w_ctor)?.into();
+
+            assert!(matches!(
+                eos::try_plain_stream_info(cx, d, r_inst)?,
+                Some(eos::PlainStream::Readable { .. })
+            ));
+            assert!(matches!(
+                eos::try_plain_stream_info(cx, d, w_inst)?,
+                Some(eos::PlainStream::Writable { .. })
+            ));
+            // Adding a listener adds `_eventsCount`; both plain stream shapes must still match.
+            let nop = d.item(cx, StreamItem::NopFn);
+            let k_end = d.item(cx, StreamItem::KeyEnd);
+            let k_fin = d.item(cx, StreamItem::KeyFinish);
+            let on_r = cx.get_v(r_inst, "on")?;
+            cx.call(on_r, r_inst, &[k_end, nop])?;
+            let on_w = cx.get_v(w_inst, "on")?;
+            cx.call(on_w, w_inst, &[k_fin, nop])?;
+            assert!(matches!(
+                eos::try_plain_stream_info(cx, d, r_inst)?,
+                Some(eos::PlainStream::Readable { .. })
+            ));
+            assert!(matches!(
+                eos::try_plain_stream_info(cx, d, w_inst)?,
+                Some(eos::PlainStream::Writable { .. })
+            ));
+            assert!(pipeline::can_elide_abort_controller(cx, d)?);
+
+            // Overwriting AbortController.prototype.abort invalidates elision immediately.
+            let ac_rec = super::get(cx, k, crate::node::abort::RECORD)?;
+            let ac_ctor = cx.get_v(ac_rec, "AbortController")?;
+            let ac_proto = cx.get_v(ac_ctor, "prototype")?;
+            let orig_abort = cx.get_v(ac_proto, "abort")?;
+            assert!(pipeline::can_elide_abort_controller(cx, d)?);
+            cx.put(ac_proto, "abort", nop)?;
+            assert!(!pipeline::can_elide_abort_controller(cx, d)?);
+            cx.put(ac_proto, "abort", orig_abort)?;
+            assert!(pipeline::can_elide_abort_controller(cx, d)?);
+
+            // Overwriting Readable.prototype.on invalidates plain stream detection immediately.
+            let r_proto = d.item(cx, StreamItem::ReadableProto);
+            let orig_on = cx.get_v(r_proto, "on")?;
+            cx.put(r_proto, "on", nop)?;
+            assert!(eos::try_plain_stream_info(cx, d, r_inst)?.is_none());
+            cx.put(r_proto, "on", orig_on)?;
+            assert!(eos::try_plain_stream_info(cx, d, r_inst)?.is_some());
+
+            // Adding an own override (e.g. `r_inst.pipe = undefined`) invalidates immediately.
+            cx.put(r_inst, "pipe", ep9_vm::Local::undefined())?;
+            assert!(eos::try_plain_stream_info(cx, d, r_inst)?.is_none());
+
+            // Disabling human fast paths disables both fast paths; always restore before
+            // propagating errors or asserting so `call::ANY_OFF` cannot leak on failure.
+            cx.set_human_fast_paths(false);
+            let fast_off_eos = eos::try_plain_stream_info(cx, d, w_inst);
+            let fast_off_ac = pipeline::can_elide_abort_controller(cx, d);
+            cx.set_human_fast_paths(true);
+            assert!(fast_off_eos?.is_none());
+            assert!(!fast_off_ac?);
+            Ok(())
+        });
+        assert!(res.is_ok(), "flows_fast_paths_hit_and_invalidate failed");
+        drop(rt);
+
+        // Regression tests for Codex R1 findings:
+        // 1. Mutating a caller-owned stage array in `newListener` passes a live AbortSignal.
+        // 2. Patching `AbortController.prototype.abort` mid-pipeline is still observed.
+        // 3. Retaining the completed Writable destination does not pin the upstream Readable.
+        let codex_r1 = r#"
+const { Readable, Writable, pipeline } = require('node:stream');
+(async () => {
+  // 1. Mutated stage array
+  const src1 = Readable.from(['ok']);
+  let gotSig = false;
+  const arr = [src1, new Writable({ write(_c, _e, cb) { cb(); } })];
+  src1.once('newListener', () => {
+    arr[1] = async function (iter, { signal }) {
+      gotSig = signal instanceof AbortSignal && typeof signal.throwIfAborted === 'function';
+      signal.throwIfAborted();
+      let s = '';
+      for await (const c of iter) s += c;
+      return s;
+    };
+  });
+  const mutVal = await new Promise((res, rej) => {
+    pipeline(arr, (err, val) => (err ? rej(err) : res(val)));
+  });
+
+  // 2. Mid-pipeline AbortController.prototype.abort patch
+  const origAbort = AbortController.prototype.abort;
+  let midHits = 0;
+  try {
+    await new Promise((res, rej) => {
+      pipeline(
+        Readable.from(['x']),
+        new Writable({
+          write(_c, _e, cb) {
+            AbortController.prototype.abort = function (...a) {
+              midHits++;
+              return origAbort.apply(this, a);
+            };
+            cb();
+          },
+        }),
+        (err) => (err ? rej(err) : res()),
+      );
+    });
+  } finally {
+    AbortController.prototype.abort = origAbort;
+  }
+
+  // 3. Retained writable does not pin completed upstream readable
+  const retainedW = new Writable({ objectMode: true, write(_c, _e, cb) { cb(); } });
+  let wr;
+  await (() => new Promise((res, rej) => {
+    const up = Readable.from(['gc-check']);
+    wr = new WeakRef(up);
+    pipeline(up, retainedW, (err) => (err ? rej(err) : res()));
+  }))();
+  await new Promise((r) => setTimeout(() => { gc(); setTimeout(() => { gc(); r(); }, 1); }, 1));
+  console.log(
+    'mut=' + mutVal + ':' + gotSig
+    + '|mid=' + midHits
+    + '|gc=' + (wr.deref() === undefined)
+    + '|w=' + retainedW.writableFinished
+  );
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r1, fast);
+            assert_eq!(st, 0, "codex_r1 fast={fast} failed: {out}");
+            // Conservative stack scanning in unoptimized debug builds can retain WeakRef targets
+            // across `gc()` (matching `node/vm/mod.rs`); strictly require `gc=true` in release.
+            if cfg!(debug_assertions) {
+                assert!(
+                    out.trim().starts_with("mut=ok:true|mid=1|gc=")
+                        && out.trim().ends_with("|w=true"),
+                    "codex_r1 fast={fast} unexpected: {out}"
+                );
+            } else {
+                assert_eq!(out.trim(), "mut=ok:true|mid=1|gc=true|w=true");
+            }
+        }
+
+        // Regression tests for Codex R2 findings:
+        // 1. Readable.from close reads `iterator.throw` once even when `return` exists.
+        // 2. eos `newListener` hook replacing `stream.on` applies to subsequent listeners.
+        // 3. Destination `newListener` clearing `src.pipe` reclassifies `src` as AsyncIterable.
+        // 4. Source `newListener` truncating caller-owned stage array stops the loop cleanly.
+        let codex_r2 = r#"
+const { Readable, Writable, pipeline, finished } = require('node:stream');
+const sp = require('node:stream/promises');
+(async () => {
+  let throwReads = 0, retReads = 0, retCalls = 0;
+  const r1 = Readable.from({
+    [Symbol.iterator]() {
+      return {
+        next() { return { value: undefined, done: true }; },
+        get throw() {
+          throwReads++;
+          if (throwReads > 1) throw new Error('read throw twice');
+          return undefined;
+        },
+        get return() {
+          retReads++;
+          return () => { retCalls++; return { value: undefined, done: true }; };
+        },
+      };
+    },
+  });
+  await sp.pipeline(r1, new Writable({ write(_c, _e, cb) { cb(); } }));
+
+  const r2 = new Readable({ read() {} });
+  const customOnEvents = [];
+  const origOn = Readable.prototype.on;
+  r2.once('newListener', (ev) => {
+    if (ev === 'end') {
+      r2.on = function (name, fn) {
+        customOnEvents.push(name);
+        return origOn.call(this, name, fn);
+      };
+    }
+  });
+  const cleanup = finished(r2, () => {});
+  cleanup();
+
+  const src3 = Readable.from(['p1', 'p2']);
+  const got3 = [];
+  const dst3 = new Writable({ objectMode: true, write(c, _e, cb) { got3.push(c); cb(); } });
+  dst3.once('newListener', () => { src3.pipe = undefined; });
+  await sp.pipeline(src3, dst3);
+
+  const src4 = Readable.from(['t1']);
+  const got4 = [];
+  const dst4 = new Writable({ objectMode: true, write(c, _e, cb) { got4.push(c); cb(); } });
+  const arr4 = [src4, dst4, undefined];
+  src4.once('newListener', () => { arr4.length = 2; });
+  await new Promise((res, rej) => {
+    pipeline(arr4, (err) => (err ? rej(err) : res()));
+  });
+
+  console.log(
+    'close=' + throwReads + ':' + retReads + ':' + retCalls
+    + '|eos=' + customOnEvents.join(',')
+    + '|pipe=' + got3.join(',')
+    + '|trunc=' + got4.join(',')
+  );
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r2, fast);
+            assert_eq!(st, 0, "codex_r2 fast={fast} failed: {out}");
+            assert_eq!(
+                out.trim(),
+                "close=1:2:1|eos=finish,error,close|pipe=p1,p2|trunc=t1"
+            );
+        }
+
+        // Regression tests for Codex R3 findings:
+        // 1. Forwarding Proxy whose `getPrototypeOf` trap throws completes `finished()` cleanly.
+        // 2. `finished()` reads `options.error` after `end`/`finish` and `options.signal` after `close`.
+        // 3. Destination removing its Node stream shim during error-listener setup reclassifies as Web.
+        let codex_r3 = r#"
+const { Readable, finished } = require('node:stream');
+const sp = require('node:stream/promises');
+(async () => {
+  const realR = new Readable({ read() {} });
+  const pR = new Proxy(realR, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+    getPrototypeOf() { throw new Error('proto-trap-boom'); },
+  });
+  await new Promise((res, rej) => {
+    finished(pR, (err) => (err ? rej(err) : res()));
+    realR.push(null);
+    realR.resume();
+  });
+
+  const r3 = new Readable({ read() {} });
+  const ac3 = new AbortController();
+  const opts3 = { error: true };
+  let errAdded = false;
+  r3.on('newListener', (ev) => {
+    if (ev === 'finish') opts3.error = false;
+    if (ev === 'close') opts3.signal = ac3.signal;
+    if (ev === 'error') errAdded = true;
+  });
+  let gotErr;
+  const p3 = new Promise((res) => {
+    finished(r3, opts3, (err) => { gotErr = err; res(); });
+  });
+  ac3.abort();
+  await p3;
+
+  const webChunks = [];
+  const dst4 = {
+    write() {},
+    on(ev) {
+      if (ev === 'error') {
+        delete dst4.write;
+        delete dst4.on;
+      }
+      return dst4;
+    },
+    getWriter() {
+      return {
+        ready: Promise.resolve(),
+        write(c) { webChunks.push(c); return Promise.resolve(); },
+        close() { return Promise.resolve(); },
+        abort() { return Promise.resolve(); },
+      };
+    },
+    abort() {},
+  };
+  await sp.pipeline(Readable.from(['w1', 'w2']), dst4, { end: false });
+
+  console.log('proxy=ok|opts=' + errAdded + ':' + (gotErr && gotErr.code) + '|web=' + webChunks.join(','));
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r3, fast);
+            assert_eq!(st, 0, "codex_r3 fast={fast} failed: {out}");
+            assert_eq!(out.trim(), "proxy=ok|opts=false:ABORT_ERR|web=w1,w2");
+        }
+
+        // Regression tests for Codex R4 findings:
+        // 1. Patching `AbortSignal.prototype.aborted` during `pipe` triggers teardown.
+        // 2. Legacy writable setting `aborted = false` during `close` registration receives `aborted`.
+        // 3. Restoring `Readable.prototype` after request-listener registration still removes all listeners.
+        let codex_r4 = r#"
+const Stream = require('node:stream');
+const { Readable, Writable, pipeline, finished } = Stream;
+(async () => {
+  const origDesc = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted');
+  const src1 = new Readable({ read() {} });
+  const dst1 = new Writable({ write(_c, _e, cb) { cb(); } });
+  dst1.on('pipe', () => {
+    Object.defineProperty(AbortSignal.prototype, 'aborted', {
+      configurable: true,
+      get() { return true; },
+    });
+  });
+  let err1;
+  try {
+    await new Promise((res) => {
+      pipeline(src1, dst1, (err) => { err1 = err; res(); });
+    });
+  } finally {
+    Object.defineProperty(AbortSignal.prototype, 'aborted', origDesc);
+  }
+
+  const leg = new Stream();
+  leg.writable = true;
+  leg.write = () => {};
+  leg.on('newListener', (ev) => {
+    if (ev === 'close') leg.aborted = false;
+  });
+  let err2;
+  const p2 = new Promise((res) => {
+    finished(leg, (err) => { err2 = err && err.code; res(); });
+  });
+  leg.emit('aborted');
+  await p2;
+
+  Readable.prototype.setHeader = () => {};
+  Readable.prototype.abort = () => {};
+  const r3 = Readable.from(['x']);
+  const cleanup3 = finished(r3, () => {});
+  delete Readable.prototype.setHeader;
+  delete Readable.prototype.abort;
+  cleanup3();
+
+  console.log(
+    'aborted=' + (err1 && err1.name) + ':' + src1.destroyed + ':' + dst1.destroyed
+    + '|leg=' + err2
+    + '|req=' + r3.listenerCount('request') + ':' + r3.listenerCount('complete')
+  );
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r4, fast);
+            assert_eq!(st, 0, "codex_r4 fast={fast} failed: {out}");
+            assert_eq!(
+                out.trim(),
+                "aborted=AbortError:true:true|leg=ERR_STREAM_PREMATURE_CLOSE|req=0:0"
+            );
+        }
+
+        // Regression test for post-`pipe` readable transition cleanup with `{ end: false }`,
+        // plus Codex R5 findings (late `.signal` getter, `newListener` marking plain Writable
+        // readable during `eos`, and reentrant `process.emitWarning` installing own `on` getter).
+        let codex_r5 = r#"
+const { Readable, Writable, PassThrough, finished } = require('node:stream');
+const sp = require('node:stream/promises');
+(async () => {
+  const dst = new PassThrough({ write(_c, _e, cb) { cb(); } });
+  dst.readable = false;
+  dst.on('pipe', () => { dst.readable = true; });
+  await sp.pipeline(Readable.from(['a']), dst, { end: false });
+
+  const origSigDesc = Object.getOwnPropertyDescriptor(AbortController.prototype, 'signal');
+  let sigHits = 0;
+  const out1 = [];
+  const dst1 = new Writable({ objectMode: true, write(c, _e, cb) { out1.push(c); cb(); } });
+  dst1.on('pipe', () => {
+    Object.defineProperty(AbortController.prototype, 'signal', {
+      configurable: true,
+      get() { sigHits++; throw new Error('late-signal-boom'); },
+    });
+  });
+  try {
+    await sp.pipeline(Readable.from(['s1', 's2']), dst1);
+  } finally {
+    Object.defineProperty(AbortController.prototype, 'signal', origSigDesc);
+  }
+
+  const dst2 = new Writable({ objectMode: true, write(_c, _e, cb) { cb(); } });
+  let armed = false;
+  dst2.on('pipe', () => { armed = true; });
+  dst2.on('newListener', (ev) => {
+    if (armed && ev === 'end') {
+      dst2._readableState = { readable: true };
+      dst2.readable = true;
+    }
+  });
+  await sp.pipeline(Readable.from(['a']), dst2, { end: false });
+
+  const origEmitWarn = process.emitWarning;
+  const r3 = new Readable({ read() {} });
+  r3.setMaxListeners(1);
+  r3.on('end', () => {});
+  const seen3 = [];
+  const origOn = Readable.prototype.on;
+  process.emitWarning = () => {
+    Object.defineProperty(r3, 'on', {
+      configurable: true,
+      get() {
+        return function (ev, fn) {
+          seen3.push(ev);
+          return origOn.call(this, ev, fn);
+        };
+      },
+    });
+  };
+  let cleanup3;
+  try {
+    cleanup3 = finished(r3, () => {});
+  } finally {
+    process.emitWarning = origEmitWarn;
+  }
+  cleanup3();
+
+  console.log(
+    'postpipe=' + dst.listenerCount('end') + ':' + dst.listenerCount('finish')
+    + '|sig=' + out1.join(',') + ':' + sigHits
+    + '|late=' + dst2.listenerCount('end') + ':' + dst2.listenerCount('finish')
+    + '|warn=' + seen3.join(',')
+  );
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r5, fast);
+            assert_eq!(st, 0, "codex_r5 fast={fast} failed: {out}");
+            assert_eq!(
+                out.trim(),
+                "postpipe=0:0|sig=s1,s2:0|late=0:0|warn=finish,error,close"
+            );
+        }
+
+        // Regression tests for Codex R6 (b) findings:
+        // 1. Ended source destroyed with error (autoDestroy: false) does not finalize dst.
+        // 2. `signal?.aborted || outerSignal?.aborted` short-circuits when internal signal is aborted.
+        // 3. Final PassThrough flipping `readable = true` during `close` registration runs cleanup.
+        let codex_r6 = r#"
+const { Readable, Writable, PassThrough } = require('node:stream');
+const sp = require('node:stream/promises');
+(async () => {
+  const src1 = new Readable({ autoDestroy: false, read() {} });
+  src1.push(null);
+  src1.resume();
+  await new Promise((r) => src1.once('end', r));
+  src1.on('error', () => {});
+  src1.destroy(new Error('src-err'));
+  let finalized = false;
+  const dst1 = new Writable({
+    write(_c, _e, cb) { cb(); },
+    final(cb) { finalized = true; cb(); },
+  });
+  let err1;
+  try { await sp.pipeline(src1, dst1); } catch (e) { err1 = e.message; }
+
+  let outerReads = 0;
+  const fakeOuter = {
+    get aborted() {
+      outerReads++;
+      if (outerReads > 1) throw new Error('outer-aborted-2nd');
+      return false;
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const dst2 = new Writable({ write(_c, _e, cb) { cb(); } });
+  let err2;
+  try {
+    await sp.pipeline(
+      async function* ({ signal }) {
+        Object.defineProperty(signal, 'aborted', { value: true });
+        yield 'x';
+      },
+      dst2,
+      { signal: fakeOuter },
+    );
+  } catch (e) { err2 = e.name; }
+
+  const pt4 = new PassThrough({ write(_c, _e, cb) { cb(); } });
+  pt4.readable = false;
+  pt4.once('newListener', (ev) => { if (ev === 'close') pt4.readable = true; });
+  await sp.pipeline(Readable.from(['a']), pt4);
+
+  console.log(
+    'errsrc=' + err1 + ':' + finalized
+    + '|short=' + err2 + ':' + outerReads + ':' + dst2.destroyed
+    + '|dclean=' + pt4.listenerCount('error') + ':' + pt4.listenerCount('close')
+  );
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r6, fast);
+            assert_eq!(st, 0, "codex_r6 fast={fast} failed: {out}");
+            assert_eq!(
+                out.trim(),
+                "errsrc=src-err:false|short=AbortError:1:true|dclean=0:2"
+            );
+        }
+
+        // Regression tests for Codex R7 (b) findings:
+        // 1. Reentrant teardown in `pipe` preserves materialized signal for final abort check.
+        // 2. Ended source with `errorEmitted` (and `errored === null`) still finalizes dst.
+        // 3. `finished()` reads `stream.readable` on `finish` before checking monitored-side flag.
+        let codex_r7 = r#"
+const { Readable, Writable, PassThrough, finished } = require('node:stream');
+const sp = require('node:stream/promises');
+(async () => {
+  const origAbort = AbortController.prototype.abort;
+  let outerReads = 0;
+  const fakeOuter = {
+    get aborted() {
+      outerReads++;
+      if (outerReads > 1) throw new Error('outer-2nd');
+      return false;
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const src1 = new Readable({ read() {} });
+  const dst1 = new Writable({ write(_c, _e, cb) { cb(); } });
+  dst1.on('pipe', () => {
+    AbortController.prototype.abort = function (...a) { return origAbort.apply(this, a); };
+    src1.emit('error', new Error('reent-src'));
+  });
+  let err1;
+  try {
+    await sp.pipeline(src1, dst1, { signal: fakeOuter });
+  } catch (e) {
+    err1 = e.message;
+  } finally {
+    AbortController.prototype.abort = origAbort;
+  }
+
+  const src2 = new Readable({ autoDestroy: false, read() {} });
+  src2.push(null);
+  src2.resume();
+  await new Promise((r) => src2.once('end', r));
+  const dst2 = new Writable({ write(_c, _e, cb) { cb(); } });
+  dst2.on('pipe', () => { src2._readableState.errorEmitted = true; });
+  await sp.pipeline(src2, dst2);
+
+  const pt3 = new PassThrough();
+  let err3;
+  const p3 = new Promise((res) => {
+    finished(pt3, (e) => { err3 = e && e.message; res(); });
+  });
+  Object.defineProperty(pt3, 'readable', {
+    configurable: true,
+    get() { pt3.destroy(new Error('readable-getter-boom')); return true; },
+  });
+  pt3.end();
+  await p3;
+
+  console.log('reent=' + err1 + ':' + outerReads + '|erremit=' + dst2.writableFinished + '|rget=' + err3);
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r7, fast);
+            assert_eq!(st, 0, "codex_r7 fast={fast} failed: {out}");
+            assert_eq!(
+                out.trim(),
+                "reent=reent-src:1|erremit=true|rget=readable-getter-boom"
+            );
+        }
+
+        // Regression tests for Codex R8 (b) findings:
+        // 1. `finished()` + `destroy()` during `prefinish` with `emitClose: false` completes.
+        // 2. Late controller materialization after a sync pipe error preserves aborted state
+        //    without replaying `ac.abort()` through a newly installed prototype hook.
+        let codex_r8 = r#"
+const { Readable, Writable, finished, pipeline } = require('node:stream');
+(async () => {
+  const w1 = new Writable({ emitClose: false, write(_c, _e, cb) { cb(); } });
+  let got1 = 'pending';
+  w1.on('prefinish', () => {
+    finished(w1, (err) => { got1 = err ? 'err:' + err.code : 'ok'; });
+    w1.destroy();
+  });
+  w1.end();
+  await new Promise((r) => setTimeout(r, 15));
+
+  const origAbort = AbortController.prototype.abort;
+  const r2 = new Readable({ read() {} });
+  const w2 = new Writable({ write(_c, _e, cb) { cb(); } });
+  let syncAbortHits = 0;
+  let syncErr = 'none';
+  let cbErr = 'pending';
+  w2.on('pipe', () => {
+    r2.emit('error', new Error('sync-pipe-boom'));
+    AbortController.prototype.abort = () => {
+      syncAbortHits++;
+      throw new Error('hook-abort');
+    };
+  });
+  const done2 = new Promise((res) => {
+    try {
+      pipeline(r2, w2, (err) => { cbErr = err ? err.message : 'ok'; res(); });
+    } catch (e) {
+      syncErr = e.message;
+      res();
+    } finally {
+      AbortController.prototype.abort = origAbort;
+    }
+  });
+  await done2;
+  console.log('prefin=' + got1 + '|noreplay=' + syncErr + ':' + syncAbortHits + ':' + cbErr);
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r8, fast);
+            assert_eq!(st, 0, "codex_r8 fast={fast} failed: {out}");
+            assert_eq!(out.trim(), "prefin=ok|noreplay=none:0:sync-pipe-boom");
+        }
+
+        // Regression test for Codex R9 (b) finding:
+        // Inherited `Object.prototype.signal` aborts pipeline even on plain destinations.
+        let codex_r9 = r#"
+const { Writable } = require('node:stream');
+const sp = require('node:stream/promises');
+(async () => {
+  const ac = new AbortController();
+  ac.abort(new Error('proto-sig'));
+  Object.defineProperty(Object.prototype, 'signal', {
+    value: ac.signal,
+    configurable: true,
+    writable: true,
+  });
+  let r;
+  try {
+    await sp.pipeline(['a'], new Writable({ write(_c, _e, cb) { cb(); } }));
+    r = 'ok';
+  } catch (e) {
+    r = e.name + ':' + e.code;
+  } finally {
+    delete Object.prototype.signal;
+  }
+  console.log('protosig=' + r);
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(codex_r9, fast);
+            assert_eq!(st, 0, "codex_r9 fast={fast} failed: {out}");
+            assert_eq!(out.trim(), "protosig=AbortError:ABORT_ERR");
+        }
+
+        // Regression tests for second-reader audit (b) findings:
+        // 1. Mutating non-prototype constructors `Event[Symbol.hasInstance]`,
+        //    `AbortSignal[Symbol.for('nodejs.event_target')]`, or
+        //    `Object.setPrototypeOf(AbortSignal, Function.prototype)` after a warmed
+        //    `pipeline()` must invalidate AbortController elision immediately.
+        // 2. Warming `finished(writable)` BEFORE constructing any `Readable`, then
+        //    installing an accessor on `Readable.ReadableState.prototype.readable`, must
+        //    invalidate `EosFastEpoch` and invoke the getter (never hanging `finished(r)`).
+        let audit_ctors = r#"
+const { Readable, Writable } = require('node:stream');
+const sp = require('node:stream/promises');
+(async () => {
+  void Buffer.from('');
+  const s0 = new AbortController().signal;
+  AbortSignal.any([s0]);
+  const kDep = Object.getOwnPropertySymbols(s0).find((x) => String(x).includes('Dependant'));
+  const e0 = new Event('x');
+  const kTarget = Object.getOwnPropertySymbols(e0).find((x) => String(x).includes('kTarget'));
+  new AbortController().abort();
+  globalThis.__setFastPaths(globalThis.__fastFlag);
+  const origAbort = AbortController.prototype.abort;
+  if (!globalThis.__fastFlag) {
+    AbortController.prototype.abort = function (r) {
+      return origAbort.call(this, r === undefined ? new Error('aborted') : r);
+    };
+  }
+  try {
+    await sp.pipeline(Readable.from(['warm']), new Writable({ write(_c, _e, cb) { cb(); } }));
+
+    let hiHits = 0;
+    const origHI = Object.getOwnPropertyDescriptor(Event, Symbol.hasInstance);
+    Object.defineProperty(Event, Symbol.hasInstance, {
+      configurable: true,
+      value() { hiHits++; return true; },
+    });
+    try {
+      await sp.pipeline(Readable.from(['a']), new Writable({ write(_c, _e, cb) { cb(); } }));
+    } finally {
+      if (origHI) Object.defineProperty(Event, Symbol.hasInstance, origHI);
+      else delete Event[Symbol.hasInstance];
+    }
+
+    const kET = Symbol.for('nodejs.event_target');
+    let etHits = 0;
+    Object.defineProperty(AbortSignal, kET, {
+      configurable: true,
+      get() { etHits++; return true; },
+    });
+    try {
+      await sp.pipeline(Readable.from(['b']), new Writable({ write(_c, _e, cb) { cb(); } }));
+    } finally {
+      delete AbortSignal[kET];
+    }
+
+    const origProto = Object.getPrototypeOf(AbortSignal);
+    let protoErr = 'ok';
+    Object.setPrototypeOf(AbortSignal, Function.prototype);
+    try {
+      await sp.pipeline(Readable.from(['c']), new Writable({ write(_c, _e, cb) { cb(); } }));
+    } catch (e) {
+      protoErr = e.name;
+    } finally {
+      Object.setPrototypeOf(AbortSignal, origProto);
+    }
+
+    let depHits = 0;
+    Object.defineProperty(AbortSignal.prototype, kDep, {
+      configurable: true,
+      get() { depHits++; return undefined; },
+    });
+    try {
+      await sp.pipeline(Readable.from(['d']), new Writable({ write(_c, _e, cb) { cb(); } }));
+    } finally {
+      delete AbortSignal.prototype[kDep];
+    }
+
+    let evSetHits = 0;
+    Object.defineProperty(Event.prototype, kTarget, {
+      configurable: true,
+      get() { return undefined; },
+      set() { evSetHits++; },
+    });
+    try {
+      await sp.pipeline(Readable.from(['e']), new Writable({ write(_c, _e, cb) { cb(); } }));
+    } finally {
+      delete Event.prototype[kTarget];
+    }
+
+    console.log(
+      'hi=' + hiHits
+      + '|et=' + etHits
+      + '|proto=' + protoErr
+      + '|dep=' + depHits
+      + '|evset=' + evSetHits
+    );
+  } finally {
+    AbortController.prototype.abort = origAbort;
+  }
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(audit_ctors, fast);
+            assert_eq!(st, 0, "audit_ctors fast={fast} failed: {out}");
+            assert_eq!(out.trim(), "hi=1|et=1|proto=TypeError|dep=1|evset=2");
+        }
+
+        // Fresh isolate: warm `finished(w)` BEFORE any `Readable` is constructed!
+        let audit_rstate_proto = r#"
+const { Readable, Writable, finished } = require('node:stream');
+globalThis.__setFastPaths(globalThis.__fastFlag);
+(async () => {
+  const w = new Writable({ write(_c, _e, cb) { cb(); } });
+  await new Promise((res) => { finished(w, res); w.end(); });
+
+  let hits = 0;
+  Object.defineProperty(Readable.ReadableState.prototype, 'readable', {
+    configurable: true,
+    get() { hits++; return false; },
+  });
+  let got = 'pending';
+  try {
+    const r = new Readable({ emitClose: false, read() {} });
+    await new Promise((res) => {
+      finished(r, (err) => { got = err ? 'err:' + err.code : 'ok'; res(); });
+    });
+  } finally {
+    delete Readable.ReadableState.prototype.readable;
+  }
+  console.log('rstate=' + got + ':' + hits);
+})();
+"#;
+        for fast in [true, false] {
+            let (out, st) = run_stream_with_fast_paths(audit_rstate_proto, fast);
+            assert_eq!(st, 0, "audit_rstate_proto fast={fast} failed: {out}");
+            assert_eq!(out.trim(), "rstate=ok:2");
         }
     }
 }

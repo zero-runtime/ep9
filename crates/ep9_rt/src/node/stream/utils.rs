@@ -7,32 +7,10 @@ use ep9_vm::{Args, Cx, JsResult, Local, WellKnownSymbol};
 
 use super::data::{
     StreamData, StreamItem, call_method, closure_state, empty_object, invoke_key, new_abort_error,
-    read_destroy, read_key, read_name, read_rstate, read_wstate, slot, stream_old_members,
-    throw_arg_type, truthy_key, truthy_name,
+    opt_read_key, opt_read_name, read_destroy, read_key, read_name, read_rstate, read_wstate, slot,
+    stream_old_members, throw_arg_type, truthy_key, truthy_name,
 };
 use super::eos;
-
-/// `obj?.[name]` (returns `undefined` if `obj` is `null` or `undefined`).
-#[inline]
-fn opt_read_name<'s>(cx: &mut Cx<'s>, obj: Local<'s>, name: &'static str) -> JsResult<Local<'s>> {
-    if obj.is_undefined_or_null() {
-        return Ok(Local::undefined());
-    }
-    read_name(cx, obj, name)
-}
-
-#[inline]
-fn opt_read_key<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    obj: Local<'s>,
-    item: StreamItem,
-) -> JsResult<Local<'s>> {
-    if obj.is_undefined_or_null() {
-        return Ok(Local::undefined());
-    }
-    read_key(cx, d, obj, item)
-}
 
 /// `isReadableNodeStream(obj, strict = false)` (utils.js).
 pub(super) fn is_readable_node_stream<'s>(
@@ -690,7 +668,7 @@ fn on_abort_cb<'s>(
     Ok(Local::undefined())
 }
 
-// ---- exported static functions & JS-bridge helpers ---------------------------------------------
+// ---- exported static functions -----------------------------------------------------------------
 
 stream_old_members! {
     pub(super) host_is_destroyed = is_destroyed_body;
@@ -699,12 +677,6 @@ stream_old_members! {
     pub(super) host_is_readable = is_readable_body;
     pub(super) host_is_writable = is_writable_body;
     pub(super) host_add_abort_signal = add_abort_signal_body;
-    pub(super) host_is_node_stream = is_node_stream_body;
-    pub(super) host_is_readable_finished = is_readable_finished_body;
-    pub(super) host_is_readable_node_stream = is_readable_node_stream_body;
-    pub(super) host_is_readable_stream = is_readable_stream_body;
-    pub(super) host_is_transform_stream = is_transform_stream_body;
-    pub(super) host_is_web_stream = is_web_stream_body;
 }
 
 fn is_destroyed_body<'s>(
@@ -762,70 +734,4 @@ fn add_abort_signal_body<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     add_abort_signal(cx, d, args.get(0), args.get(1))
-}
-
-fn is_node_stream_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    is_node_stream_val(cx, d, args.get(0))
-}
-
-fn is_readable_finished_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(
-        match is_readable_finished_opt(cx, d, args.get(0), args.get(1))? {
-            Some(b) => Local::boolean(b),
-            None => Local::null(),
-        },
-    )
-}
-
-fn is_readable_node_stream_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    let strict = args.get(1).as_bool().unwrap_or(false)
-        || (!args.get(1).is_undefined() && cx.to_boolean(args.get(1)));
-    Ok(Local::boolean(is_readable_node_stream(
-        cx,
-        d,
-        args.get(0),
-        strict,
-    )?))
-}
-
-fn is_readable_stream_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(Local::boolean(is_readable_stream(cx, d, args.get(0))?))
-}
-
-fn is_transform_stream_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(Local::boolean(is_transform_stream(cx, d, args.get(0))?))
-}
-
-fn is_web_stream_body<'s>(
-    cx: &mut Cx<'s>,
-    d: StreamData<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(Local::boolean(is_web_stream(cx, d, args.get(0))?))
 }

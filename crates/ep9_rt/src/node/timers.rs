@@ -110,6 +110,9 @@ pub(crate) struct State {
     free: RefCell<Vec<u32>>,
     /// The places given out so far.
     places: Cell<u32>,
+    /// Per-place tag for F1 `node:timers/promises` entries (`0` = normal JS timer/immediate,
+    /// `1` = promise resolving to `undefined`, `2` = `[promise, val(, place)]` entry).
+    promise_kind: RefCell<Vec<u8>>,
     /// The last number of a timer or an immediate.
     number: Cell<u64>,
     /// The timers whose number was read (node's `knownTimersById`): the number that was read, the place
@@ -120,11 +123,17 @@ pub(crate) struct State {
     warned_nan: Cell<bool>,
 }
 
+/// Tag values in [`State::promise_kind`].
+const PROMISE_NONE: u8 = 0;
+const PROMISE_UNDEF: u8 = 1;
+const PROMISE_ENTRY: u8 = 2;
+
 impl Default for State {
     fn default() -> State {
         State {
             free: RefCell::default(),
             places: Cell::new(0),
+            promise_kind: RefCell::default(),
             // (node's first timer has the number 2)
             number: Cell::new(1),
             known: RefCell::default(),
@@ -148,15 +157,38 @@ impl State {
         place < self.places.get()
     }
 
+    fn set_promise_kind(&self, place: u32, kind: u8) {
+        let idx = place as usize;
+        let mut kinds = self.promise_kind.borrow_mut();
+        if idx >= kinds.len() {
+            kinds.resize(idx + 1, PROMISE_NONE);
+        }
+        if let Some(slot) = kinds.get_mut(idx) {
+            *slot = kind;
+        }
+    }
+
+    fn take_promise_kind(&self, place: u32) -> u8 {
+        let mut kinds = self.promise_kind.borrow_mut();
+        match kinds.get_mut(place as usize) {
+            Some(slot) => std::mem::replace(slot, PROMISE_NONE),
+            None => PROMISE_NONE,
+        }
+    }
+
     /// The place is free. True if all are free now and they were many: the lists with a place for each
     /// can go.
     fn free_place(&self, place: u32) -> bool {
+        if let Some(slot) = self.promise_kind.borrow_mut().get_mut(place as usize) {
+            *slot = PROMISE_NONE;
+        }
         let mut free = self.free.borrow_mut();
         free.push(place);
         let all = self.places.get() > KEEP && free.len() as u64 == u64::from(self.places.get());
         if all {
             *free = Vec::new();
             self.places.set(0);
+            self.promise_kind.borrow_mut().clear();
         }
         all
     }
@@ -634,6 +666,12 @@ fn delay<'s>(cx: &mut Cx<'s>, args: &Args<'s>, after: Local<'s>) -> JsResult<f64
 /// number and for NaN, none from 0 to 1.
 #[cold]
 fn warn<'s>(cx: &mut Cx<'s>, args: &Args<'s>, n: f64) -> JsResult<()> {
+    let k = k_of_record(cx, args)?;
+    warn_with_k(cx, k, n)
+}
+
+#[cold]
+fn warn_with_k<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, n: f64) -> JsResult<()> {
     let rt = shared(cx)?;
     let (what, name) = if n > TIMEOUT_MAX {
         (
@@ -647,7 +685,6 @@ fn warn<'s>(cx: &mut Cx<'s>, args: &Args<'s>, n: f64) -> JsResult<()> {
     } else {
         return Ok(());
     };
-    let k = k_of_record(cx, args)?;
     let process = get(cx, k, "node:process")?;
     let emit = cx.get_v(process, "emitWarning")?;
     let shown = cx.to_rust_string(Local::number(n))?;
@@ -655,6 +692,225 @@ fn warn<'s>(cx: &mut Cx<'s>, args: &Args<'s>, n: f64) -> JsResult<()> {
     let name = cx.new_string(name)?;
     cx.call(emit, process, &[text.into(), name.into()])?;
     Ok(())
+}
+
+/// Delay conversion for `node:timers/promises` (after `validateNumber` already checked `after`).
+fn delay_from_k<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, after: Local<'s>) -> JsResult<f64> {
+    if after.is_undefined() {
+        return Ok(1.0);
+    }
+    let n = after.as_number().unwrap_or(f64::NAN);
+    if (1.0..=TIMEOUT_MAX).contains(&n) {
+        return Ok(n);
+    }
+    warn_with_k(cx, k, n)?;
+    Ok(1.0)
+}
+
+/// Reads the timer-slot table `R[3]` directly without triggering `make_classes`.
+#[inline]
+fn table_of_k<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsArray>> {
+    let r = keep::timers(cx, k)?;
+    let Some(a) = r.as_array() else {
+        return broken(cx, "the record of the timers is not an array");
+    };
+    let v = match cx.dense_element(a, 3) {
+        Some(v) => v,
+        None => cx.get_index(a, 3)?,
+    };
+    match v.as_array() {
+        Some(table) => Ok(table),
+        None => broken(cx, "the table of the timers is not an array"),
+    }
+}
+
+#[inline]
+fn table_set_held<'s>(
+    cx: &mut Cx<'s>,
+    table: Local<'s, JsArray>,
+    place: u32,
+    v: Local<'s>,
+) -> JsResult<()> {
+    let place = u64::from(place);
+    if cx.set_dense_item(table, place, v) {
+        return Ok(());
+    }
+    cx.create_data_property_index_or_throw(table, place, v)
+}
+
+#[inline]
+fn table_held<'s>(
+    cx: &mut Cx<'s>,
+    table: Local<'s, JsArray>,
+    place: u32,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    let mut o = [Local::undefined()];
+    if cx.dense_items(table, u64::from(place), &mut o) == 1 {
+        return Ok(o[0].as_object());
+    }
+    Ok(cx.get_index(table, u64::from(place))?.as_object())
+}
+
+#[inline]
+fn free_table_place<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Shared,
+    table: Local<'s, JsArray>,
+    place: u32,
+) -> JsResult<()> {
+    if release(rt, place) {
+        cx.set(table, "length", Local::int32(0), true)?;
+        return Ok(());
+    }
+    table_set_held(cx, table, place, Local::undefined())
+}
+
+#[inline]
+fn entry_get<'s>(cx: &mut Cx<'s>, entry: Local<'s, JsArray>, i: u64) -> JsResult<Local<'s>> {
+    match cx.dense_element(entry, i) {
+        Some(v) => Ok(v),
+        None => cx.get_index(entry, i),
+    }
+}
+
+#[inline]
+fn entry_set<'s>(cx: &mut Cx<'s>, entry: Local<'s, JsArray>, i: u64, v: Local<'s>) -> JsResult<()> {
+    if cx.set_dense_item(entry, i, v) {
+        return Ok(());
+    }
+    cx.create_data_property_index_or_throw(entry, i, v)
+}
+
+/// Schedules an F1 promise-backed immediate for `node:timers/promises` without allocating a JS
+/// `Immediate` object. Returns the cancellation entry `[promise, val, place]` when `track_cancel`
+/// is true.
+pub(super) fn schedule_promise_immediate<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    promise: Local<'s, JsObject>,
+    val: Local<'s>,
+    refed: bool,
+    track_cancel: bool,
+) -> JsResult<Option<Local<'s, JsArray>>> {
+    let table = table_of_k(cx, k)?;
+    let rt = shared(cx)?;
+    let place = rt.timers.take_place();
+    let (kind, held, entry_out): (u8, Local<'s>, Option<Local<'s, JsArray>>) = if track_cancel {
+        let entry = cx.new_record(&[promise.into(), val, Local::int32(place as i32)]);
+        (PROMISE_ENTRY, entry.into(), Some(entry))
+    } else if val.is_undefined() {
+        (PROMISE_UNDEF, promise.into(), None)
+    } else {
+        let entry = cx.new_record(&[promise.into(), val]);
+        (PROMISE_ENTRY, entry.into(), None)
+    };
+    if let Err(t) = table_set_held(cx, table, place, held) {
+        release(&rt, place);
+        return Err(t);
+    }
+    rt.timers.set_promise_kind(place, kind);
+    let id = SLOT | place;
+    rt.lp.add_immediate(id);
+    if !refed {
+        rt.lp.set_immediate_ref(id, false);
+    }
+    Ok(entry_out)
+}
+
+/// Schedules an F1 promise-backed timeout for `node:timers/promises` without allocating a JS
+/// `Timeout` object. Returns the cancellation entry `[promise, val, place]` when `track_cancel`
+/// is true.
+pub(super) fn schedule_promise_timeout<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    promise: Local<'s, JsObject>,
+    val: Local<'s>,
+    after: Local<'s>,
+    refed: bool,
+    track_cancel: bool,
+) -> JsResult<Option<Local<'s, JsArray>>> {
+    let ms = delay_from_k(cx, k, after)?;
+    let table = table_of_k(cx, k)?;
+    let rt = shared(cx)?;
+    let place = rt.timers.take_place();
+    let (kind, held, entry_out): (u8, Local<'s>, Option<Local<'s, JsArray>>) = if track_cancel {
+        let entry = cx.new_record(&[promise.into(), val, Local::int32(place as i32)]);
+        (PROMISE_ENTRY, entry.into(), Some(entry))
+    } else if val.is_undefined() {
+        (PROMISE_UNDEF, promise.into(), None)
+    } else {
+        let entry = cx.new_record(&[promise.into(), val]);
+        (PROMISE_ENTRY, entry.into(), None)
+    };
+    if let Err(t) = table_set_held(cx, table, place, held) {
+        release(&rt, place);
+        return Err(t);
+    }
+    rt.timers.set_promise_kind(place, kind);
+    let id = SLOT | place;
+    rt.lp.add_timer(id, whole_ms(ms), false);
+    if !refed {
+        rt.lp.set_timer_ref(id, false);
+    }
+    Ok(entry_out)
+}
+
+/// Cancels an F1 promise-backed timer/immediate if it has not yet fired or been cancelled.
+pub(super) fn cancel_promise_entry<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    entry: Local<'s, JsArray>,
+) -> JsResult<bool> {
+    let raw = entry_get(cx, entry, 2)?;
+    let Some(place) = raw.as_int32().and_then(|p| u32::try_from(p).ok()) else {
+        return Ok(false);
+    };
+    entry_set(cx, entry, 2, Local::int32(-1))?;
+    let table = table_of_k(cx, k)?;
+    let rt = shared(cx)?;
+    if !rt.timers.given(place) {
+        return Ok(false);
+    }
+    rt.timers.take_promise_kind(place);
+    free_table_place(cx, &rt, table, place)?;
+    Ok(true)
+}
+
+/// Settles an F1 promise-backed timer or immediate when its loop turn runs.
+#[inline]
+fn run_promise_place<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Shared,
+    k: Local<'s, JsObject>,
+    place: u32,
+    kind: u8,
+) -> JsResult<()> {
+    let table = table_of_k(cx, k)?;
+    let held = table_held(cx, table, place)?;
+    free_table_place(cx, rt, table, place)?;
+    let Some(o) = held else {
+        return broken(cx, "no promise for a timer");
+    };
+    if kind == PROMISE_UNDEF {
+        cx.fulfill_promise(o, Local::undefined());
+        return Ok(());
+    }
+    let Some(entry) = o.as_array() else {
+        return broken(cx, "the promise entry of a timer is not an array");
+    };
+    let promise = entry_get(cx, entry, 0)?;
+    let val = entry_get(cx, entry, 1)?;
+    if cx.array_length(entry).unwrap_or(0) >= 3 {
+        entry_set(cx, entry, 2, Local::int32(-1))?;
+    }
+    let Some(promise_obj) = promise.as_object() else {
+        return broken(cx, "the promise entry of a timer has no promise");
+    };
+    if val.is_undefined() {
+        cx.fulfill_promise(promise_obj, Local::undefined());
+        return Ok(());
+    }
+    cx.resolve_pending(promise_obj, val)
 }
 
 /// The arguments from `from` on as an Array, undefined if there are none.
@@ -1199,9 +1455,13 @@ fn finally<'s>(
 /// `listOnTimeout` for one timer.
 pub(crate) fn run_timer<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
     let rt = shared(cx)?;
+    let place = id & !SLOT;
+    let kind = rt.timers.take_promise_kind(place);
+    if kind != PROMISE_NONE {
+        return run_promise_place(cx, &rt, k, place, kind);
+    }
     let r = keep::timers(cx, k)?;
     let rec = Rec::read(cx, r)?;
-    let place = id & !SLOT;
     let Some(o) = rec.held(cx, place)? else {
         release(&rt, place);
         return broken(cx, "no object for a timer");
@@ -1426,9 +1686,13 @@ fn immediate_has_ref<'s>(
 /// The immediate `id` runs (the first part of its turn): node's `processImmediate` for one of them.
 pub(crate) fn run_immediate<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
     let rt = shared(cx)?;
+    let place = id & !SLOT;
+    let kind = rt.timers.take_promise_kind(place);
+    if kind != PROMISE_NONE {
+        return run_promise_place(cx, &rt, k, place, kind);
+    }
     let r = keep::timers(cx, k)?;
     let rec = Rec::read(cx, r)?;
-    let place = id & !SLOT;
     let Some(o) = rec.held(cx, place)? else {
         release(&rt, place);
         return broken(cx, "no object for an immediate");
