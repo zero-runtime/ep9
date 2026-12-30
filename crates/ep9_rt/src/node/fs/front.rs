@@ -7,7 +7,7 @@
 //!      if the exports still have these functions, and one by one if a program put its own there ([`Steps`])
 //!  a callback / promise ─► promises.rs (one core per op + 3 shells from one table row, single step_fn)
 //!                          `fs.promises` is made lazily on first read or `require("node:fs/promises")`
-//!  the 5 object JS files ─► more.rs (`FileHandle`, `Dir`, `cp`, `streams`, `watchFile`)
+//!  the 5 object groups ─► more.rs (`FileHandle`, `Dir`, `cp`, `streams`, `watchFile`)
 //! ```
 //!
 //! The functions take the steps of node's `lib/fs.js` and `lib/internal/fs/promises.js` (v24.22.1).

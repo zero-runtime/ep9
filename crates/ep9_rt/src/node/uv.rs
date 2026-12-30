@@ -44,7 +44,7 @@ pub(super) fn text_of_system(errno: i32) -> String {
     }
 }
 
-/// The int32 of an argument that `lib/*.js` checked; 0 for another value.
+/// The int32 of a validated errno argument; 0 for another value.
 pub(super) fn int(v: Local<'_>) -> i32 {
     v.as_number().map_or(0, |n| n as i32)
 }

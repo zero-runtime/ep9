@@ -4,7 +4,7 @@
 //! ```text
 //!  require("x")       a host closure per module; its data is [module id, module object]
 //!    did the program change a step of the load (Module._load, Module._extensions, a hook, …)?
-//!                     ─► node's own steps in `node/lib/module.js` (`class.rs`), not this way
+//!                     ─► node's own steps in `node/module/` (`class.rs`), not this way
 //!    Loader::require(id, "x") ─► the id of "x" (builtin table, then oxc_resolver)
 //!    K.cjs[name]?  ─► its module.exports                         (the cache; a cycle gives the
 //!                                                                 partial exports)
@@ -443,7 +443,7 @@ fn require_of<'s>(
     Ok(req.into())
 }
 
-/// The unit of the CommonJS text `source` of the file `name` that `node/lib/module.js` gives; `types`: it is
+/// The unit of the CommonJS text `source` of the file `name` that `node/module/` gives; `types`: it is
 /// TypeScript, whatever the name says. With `detect`, it can be an ES module.
 pub(super) fn unit_of(
     rt: &Shared,
@@ -817,7 +817,7 @@ fn exports_of<'s>(
     }
 }
 
-/// The error of a `require` of `name` from JS code (`node/lib/module.js`), if it is an ES module that runs
+/// The error of a `require` of `name` from `node/module/`, if it is an ES module that runs
 /// now. `from`: the file that asked for it first.
 pub(crate) fn check_cycle(
     cx: &mut Cx<'_>,

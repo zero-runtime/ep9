@@ -199,7 +199,7 @@ type Source = Arc<Mutex<Box<dyn UnitSource>>>;
 /// has nothing else to do:
 ///
 /// ```text
-///  main thread      the folder ─► the JS files of the runtime ([`HostUnits`]) ─┐
+///  main thread      the folder ─► the TS files of the runtime ([`HostUnits`]) ─┐
 ///                     ─► the entry's unit ─────────────────────────────────────┼─┐
 ///                     ─► the units of its static imports ──────────────────────┼─┼───────────────┐┐┐
 ///  isolate thread   the isolate ─► its globals run the files of the runtime ───┘ │               │││
@@ -718,8 +718,8 @@ pub enum Compile {
     File,
     /// A string of the program: eval, the Function family, a run-time script, `node:vm`, `-e`.
     Text,
-    /// A text inside the binary: the boot script, the entry wrapper, the facades, the JS files of
-    /// the runtime.
+    /// A text inside the binary: the boot script, the entry wrapper, the facades, and the lazy
+    /// TypeScript async-generator helpers of the runtime.
     Host,
 }
 
@@ -920,15 +920,11 @@ impl Units {
     }
 }
 
-// ---- the JS and TS files of the runtime as units -------------------------------------------------
+// ---- the TS files of the runtime as units --------------------------------------------------------
 
-/// Compilation language and goal of a [`HostUnit`].
+/// Compilation goal of a [`HostUnit`]. All remaining runtime library files are TypeScript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostKind {
-    /// Strict JavaScript script with a completion value (`*.js`).
-    JsScript,
-    /// JavaScript ES module (`*.mjs`).
-    JsModule,
     /// Strict TypeScript script with a completion value (`*.ts`).
     TsScript,
     /// TypeScript ES module (`*.mts`).
@@ -936,31 +932,27 @@ pub enum HostKind {
 }
 
 impl HostKind {
-    pub(crate) const fn is_typescript(self) -> bool {
-        matches!(self, Self::TsScript | Self::TsModule)
-    }
-
     pub(crate) const fn code_kind(self) -> ep9_bytecode::CodeKind {
         match self {
-            Self::JsScript | Self::TsScript => ep9_bytecode::CodeKind::Script,
-            Self::JsModule | Self::TsModule => ep9_bytecode::CodeKind::Module,
+            Self::TsScript => ep9_bytecode::CodeKind::Script,
+            Self::TsModule => ep9_bytecode::CodeKind::Module,
         }
     }
 }
 
-/// One JS or TS file of the runtime that the build of the binary compiled (`node::run_lib`,
-/// `node::run_lib_ts` and `runtime.rs` run it).
+/// One TS file of the runtime that the build of the binary compiled (`node::run_lib_ts` and
+/// `runtime.rs` run it).
 #[derive(Debug)]
 pub struct HostUnit {
     /// The length of its text in bytes.
     pub source_len: usize,
-    /// The language and goal the unit was compiled with (`*.js`, `*.mjs`, `*.ts`, `*.mts`).
+    /// The compilation goal the unit was compiled with (`*.ts` or `*.mts`).
     pub kind: HostKind,
     /// Binding digest ([`host_ts_digest`]) over the raw `.ts`/`.mts` source text and `bytes` when
     /// `bytes` holds the unit's stripped JS source section (because erasing types changed the text,
     /// so the unit's `source_hash` is of the stripped text rather than the raw text). `None` when
-    /// `bytes` has no source section and `source_hash` is of the raw text (`.js`/`.mjs`, or
-    /// `.ts`/`.mts` with no erased types).
+    /// `bytes` has no source section and `source_hash` is of the raw text (a `.ts`/`.mts` file
+    /// with no erased types, such as `entry.mts`).
     pub raw_hash: Option<[u8; 32]>,
     /// The unit as `CompiledUnit::to_bytes` writes it: with no source inside when `raw_hash` is
     /// `None`, and with the stripped source inside when `raw_hash` is `Some`.
@@ -986,7 +978,7 @@ struct OpenedHostUnit {
     raw_source: Option<Box<str>>,
 }
 
-/// The compiled JS and TS files of the runtime. All runtimes of the process share them: a unit
+/// The compiled TS files of the runtime. All runtimes of the process share them: a unit
 /// never changes, so its bytes are decoded, hashed and verified once, at its first use.
 ///
 /// ```text
@@ -998,7 +990,7 @@ struct HostUnits(Vec<(HostUnit, Mutex<Option<OpenedHostUnit>>)>);
 
 static HOST_UNITS: OnceLock<HostUnits> = OnceLock::new();
 
-/// Gives the process the compiled JS and TS files of the runtime, before the first runtime; a
+/// Gives the process the compiled TS files of the runtime, before the first runtime; a
 /// second call changes nothing. A binary that never calls it (`ep9rt`) compiles the texts.
 pub fn set_host_units(units: Vec<HostUnit>) {
     let _ = HOST_UNITS.set(HostUnits::new(units));
@@ -1006,8 +998,8 @@ pub fn set_host_units(units: Vec<HostUnit>) {
 
 /// The unit of the embedded text `source` compiled with `kind`, equal to the one that a compile
 /// gives; `None`: compile it. The unit passed every check of a unit from outside: its content hash
-/// and structure, its language and code kind, the source hash against `source` (or its binding
-/// raw-source digest for a stripped TypeScript file), and the verifier.
+/// and structure, its TypeScript flag and code kind, the source hash against `source` (or its
+/// binding raw-source digest for a stripped TypeScript file), and the verifier.
 pub(crate) fn host_unit(source: &str, kind: HostKind) -> Option<VerifiedUnit> {
     HOST_UNITS.get()?.open(source, kind)
 }
@@ -1034,14 +1026,12 @@ impl HostUnits {
                 }
                 None => {
                     if let Some(want) = u.raw_hash
-                        && (!kind.is_typescript()
-                            || host_ts_digest(source.as_bytes(), u.bytes) != want)
+                        && host_ts_digest(source.as_bytes(), u.bytes) != want
                     {
                         return None;
                     }
                     let mut unit = ep9_bytecode::decode_unit(u.bytes).ok()?;
-                    if unit.header.typescript.is_some() != kind.is_typescript()
-                        || unit.header.code_kind != kind.code_kind()
+                    if unit.header.typescript.is_none() || unit.header.code_kind != kind.code_kind()
                     {
                         return None;
                     }

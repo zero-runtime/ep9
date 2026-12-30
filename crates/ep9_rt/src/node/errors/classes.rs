@@ -1,5 +1,5 @@
-//! The record `ep9:errors`: what `n.errors()` gives to the JS files that still run, in the form of node's
-//! `require('internal/errors')` and `require('internal/validators')`.
+//! The internal record `ep9:errors`: node's `internal/errors` and `internal/validators` helpers
+//! (`codes.ERR_*`, `AbortError`, `makeNodeErrorWithCode`, validators) shared across `ep9_rt`.
 //!
 //! ```text
 //!  new codes.ERR_INVALID_ARG_TYPE('listener', 'function', v)    the 7 codes with a message made in Rust

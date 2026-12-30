@@ -573,7 +573,7 @@ fn is_coded<'s>(cx: &Cx<'s>, e: Local<'s>) -> bool {
     cx.error_note(e).as_bool() == Some(true)
 }
 
-/// `n.mark(e)` for the JS files of node: `e` is one of node's own errors, so its text has its `code`
+/// Host helper `mark(e)` on `ep9:errors`: `e` is one of node's own errors, so its text has its `code`
 /// (node: the property `kIsNodeError`). Gives `e`.
 pub(crate) fn host_mark<'s>(
     cx: &mut Cx<'s>,

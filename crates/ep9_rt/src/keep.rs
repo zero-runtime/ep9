@@ -12,7 +12,7 @@
 //!                                           table holds each one that waits (`node/timers.rs`). No
 //!                                           number key: with one, each read of a name of K (K.ticks in
 //!                                           each turn) looks for exotic keys first, 4% of a tick
-//!    K.console                              `consoleState` of `node/lib/process.js`, which `console` asks
+//!    K.console                              `consoleState` of `node/process/console.rs`, which `console` asks
 //!                                           before a write (set when `process` is made)
 //!    K.cb     id ─► [callback, ...args]     steps of file operations
 //!    K.ticks  [[fn, ...args], ...]          the nextTick list (process.nextTick is stage 3)
@@ -31,7 +31,7 @@
 //!    K.names  a host function               the same, with the values of the names of the file
 //!    K.mods   name ─► module exports        the built-in modules made so far (stage 3; made at
 //!                                           first use: `node/mod.rs`)
-//!    K.hooks  { fatal, exit, beforeExit }   the process event hooks of `node/lib/process.js`
+//!    K.hooks  { fatal, exit, beforeExit }   the process event hooks of `node/process.rs`
 //!                                           (stage 3; set when `process` is made)
 //! ```
 //!
@@ -514,7 +514,7 @@ pub(crate) fn set_main_exports<'s>(
     cx.create_data_property_or_throw(k, "mainExports", exports)
 }
 
-/// `K.mainModule = v`: the main module as `node/lib/module.js` sets it (undefined for an ES module).
+/// `K.mainModule = v`: the main module as `node/module/` sets it (undefined for an ES module).
 pub(crate) fn put_main_module<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -548,7 +548,7 @@ pub(crate) fn timers<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Lo
     cx.get(k, "timers")
 }
 
-/// `K.console = f`: `consoleState` of `node/lib/process.js` (`process` is made). A name and no number, as
+/// `K.console = f`: `consoleState` of `node/process/console.rs` (`process` is made). A name and no number, as
 /// `K.timers`.
 pub(crate) fn set_console_fn<'s>(
     cx: &mut Cx<'s>,

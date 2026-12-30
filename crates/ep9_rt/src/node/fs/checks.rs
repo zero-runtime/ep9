@@ -13,7 +13,7 @@
 //! each step of node that can throw or run code of the program, and a short way of ours takes only values whose steps
 //! run no code: [`copied`], [`is_free`], `Steps::whole` in `front.rs`.
 //!
-//! The classes of the errors are those of `lib/errors.js`. A path of bytes that are no UTF-8 stays bytes: their
+//! The classes of the errors are those of `node/errors/`. A path of bytes that are no UTF-8 stays bytes: their
 //! text is the name of another file.
 //!
 //! Copyright Joyent, Inc. and other Node contributors (the header of node's `lib/fs.js`; MIT:

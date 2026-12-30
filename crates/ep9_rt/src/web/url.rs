@@ -14,7 +14,7 @@
 //!                             then the setter of ep9_url runs
 //!  url_params/             URLSearchParams and its iterators
 //!  url/node_url.rs         the functions of node:url
-//!  require("node:url") ─► make_node_url (the older half: node/more.rs) ─► node's 14 exports, in its order
+//!  require("node:url") ─► make_node_url (the older half: node/url_legacy.rs) ─► node's 14 exports, in its order
 //!
 //!  string in:   flatten (a GC point, before the view) ─► view
 //!     Latin-1 and ASCII ─► ep9_url gets the view (0 copies)
@@ -190,7 +190,7 @@ pub(super) fn broken_record(cx: &mut Cx<'_>) -> ep9_vm::Throw {
 
 /// The body of `node:url` (its first load; `node/mod.rs` keeps it in `K.mods["node:url"]`): a new object
 /// with the [`NODE_URL`] entries as data properties (node's `module.exports` is an object literal): the
-/// older functions of `node/more.rs`, the functions of `url/node_url.rs`, and the classes of the record.
+/// older functions of `node/url_legacy.rs`, the functions of `url/node_url.rs`, and the classes of the record.
 /// So `require("url").URL` is the class of the global `URL` even when user code has written the global.
 pub(crate) fn make_node_url<'s>(
     cx: &mut Cx<'s>,

@@ -1,7 +1,7 @@
 //! The work of an async form that does not end in one POLL phase.
 //!
 //! ```text
-//!  op(work, done) of the JS files ─► step() ─► work(step, id) ─► a host function that gets `step`:
+//!  async ops of `node/fs/` ─► step() ─► work(step, id) ─► a host function that gets `step`:
 //!    the call ends now                   ─► its result
 //!    there is more to do (rm, copyFile)  ─► [`again`]: `step(id)` runs in the next POLL phase
 //!    the call can wait for another       ─► [`by`]: a thread makes it, and posts a completion when it is

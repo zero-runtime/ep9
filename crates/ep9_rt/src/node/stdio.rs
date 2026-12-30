@@ -7,14 +7,14 @@
 //!                        While the list has something, each write, also of the console, and the end of
 //!                        the stream go behind it
 //!  to a file, a terminal a write that waits, on this thread (node does the same)
-//!  stream.write(text)    lib/stream.js calls n.fast at once if the stream is quiet: no other JS runs
+//!  stream.write(text)    `node/stream/writable.rs` takes the fast-file path if the stream is quiet: no other JS runs
 //!  a read of stdin       a thread waits for input (a Gate: readStop ends the wait, so nothing is read
 //!                        that nobody asked for), reads one chunk ─► Read, then waits until JS took it
 //!  Wrote, Read           ─► the list `events` and one Task::Stream each ─► one turn: hooks.stream
 //!  the loop stays alive  while a stream with a reference reads, and while a write waits
 //!
 //!  console.log ─► nobody made process.stdout: a direct write
-//!              ─► else K.console (consoleState in lib/process.js) says if a program can see a difference:
+//!              ─► else K.console (`consoleState` in `node/process/console.rs`) says if a program can see a difference:
 //!                   no ─► a direct write    yes, or the direct write failed ─► hooks.console: the stream
 //! ```
 //!

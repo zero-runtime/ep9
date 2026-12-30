@@ -75,7 +75,7 @@ pub(super) const W_AFTER_WRITE_PENDING: u32 = 1 << 28;
 pub(super) const W_BUFFERED: u32 = 1 << 29;
 pub(super) const W_ENDED: u32 = 1 << 30;
 
-// ep9 fast-file bits for process.stdout / process.stderr (lib/tty.js, lib/process.js).
+// ep9 fast-file bits for process.stdout / process.stderr (`node/tty.rs`, `node/process/console.rs`).
 pub(super) const W_FAST: u32 = 1 << 31;
 pub(super) const W_FAST_READY: u32 = W_FAST | K_CONSTRUCTED | W_DEFAULT_UTF8_ENCODING;
 pub(super) const W_FAST_MASK: u32 = W_FAST_READY

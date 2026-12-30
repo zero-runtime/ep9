@@ -4,7 +4,7 @@
 //! ```text
 //!  require("node:x") / import "node:x" / a first read of globalThis.process or .console
 //!    get(name) ─► K.mods[name] ? ─► the exports
-//!               ─► else make the body now (Rust host functions; 2 embedded JS files) ─► K.mods
+//!               ─► else make the body now (Rust host functions; 4 lazy strict-TS async generators) ─► K.mods
 //!  import "node:x" ─► the facade module (mod.rs `builtin_facade_source`): default = the
 //!                     exports, one named export per name of [`exports`] (copies, not live: HH-3)
 //! ```
@@ -14,10 +14,10 @@
 //! | `node:process` (and the global `process`) | Rust (`process.rs`, `process/`, `signals.rs`, `sys.rs`: a port of parts of node's, MIT) on `node:events` | first use |
 //! | `node:buffer` (and the global `Buffer`) | Rust (`buffer/`, a port of node's, MIT) | first use |
 //! | `node:assert`, `node:assert/strict` | Rust (`assert/`, a port of node's, MIT) on `errors/`, `inspect.rs`, and `crate::flow` | first use |
-//! | `node:stream`, `node:stream/consumers` | `lib/stream.js` (port of parts of node's, MIT; `stream.rs`) | first use |
+//! | `node:stream`, `node:stream/consumers` | Rust (`stream.rs`, `stream/`: ports of node's, MIT) + lazy strict-TS `lib/stream_iter.ts` (R2) | first use |
 //! | `node:readline` | Rust (`readline.rs`: a port of node's cursor/screen helpers, MIT) | first use |
-//! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: hash functions, random values; a port of parts of node's, MIT) | first use |
-//! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop) + `lib/child_process.js` (a port of node's, MIT) | first use |
+//! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: argon2, hash functions, random values; a port of parts of node's, MIT) | first use |
+//! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop; a port of node's, MIT) | first use |
 //! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | Rust host classes (`abort.rs`: a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
@@ -27,10 +27,10 @@
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`, `sys.rs`: a port of node's `lib/os.js`, MIT) | first use |
 //! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | Rust (`tty.rs`, `stdio.rs`, `util/colors.rs`: ports of parts of node's, MIT), cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
-//! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); for the JS files the records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
+//! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); internal records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`, `util/`: `HostTable`; `inspect.rs`: `util.inspect`, cached as `K.mods["ep9:inspect"]`; `assert/compare.rs`: `isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
-//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
-//! | `node:module` | embedded JS (`lib/module*.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`; `source_map.rs`: the class `SourceMap`, a port of V8's) | first use |
+//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: ports of parts of node's, MIT) + lazy strict-TS `lib/fs_lines.ts` (R2) | first use; `lib/fs_lines.ts` at first `readLines` iteration |
+//! | `node:module` | Rust (`module/`, `../module/`: ports of node's, MIT; `source_map.rs`: the class `SourceMap`, a port of V8's) | first use |
 //! | (`error.stack`, `Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`) | Rust (`stack.rs`, on the frames of the VM), one per realm | the bootstrap; the class `CallSite` at its first object |
 //! | (`util.parseEnv`, `process.loadEnvFile`) | Rust (`dotenv.rs`: a port of node's parser, MIT) | with their modules |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
@@ -70,7 +70,6 @@ pub(crate) mod inspect;
 mod lazy_global;
 mod message_event;
 pub(crate) mod module;
-mod more;
 mod net_names;
 mod os;
 pub(crate) mod path;
@@ -211,7 +210,7 @@ const STREAM: &[&str] = &[
     "_uint8ArrayToBuffer",
 ];
 
-/// The named exports of `node:child_process` (own keys that `lib/child_process.js` sets).
+/// The named exports of `node:child_process` (own keys that `child/api.rs` sets).
 const CHILD_PROCESS: &[&str] = &[
     "_forkChild",
     "ChildProcess",
@@ -301,7 +300,7 @@ const CRYPTO: &[&str] = &[
     "getRandomValues",
 ];
 
-/// The named exports of `node:process` (the own keys that `lib/process.js` sets).
+/// The named exports of `node:process` (the own keys that `process.rs` sets).
 const PROCESS: &[&str] = &[
     "title",
     "version",
@@ -650,41 +649,21 @@ pub(crate) fn object_of<'s>(
     Ok(o)
 }
 
-/// Runs an embedded JS file: a strict script whose completion value is a function. The file name
-/// of its frames is `name`. (Retained for `load/tests.rs` until `sr-end` removes JS unit support.)
-#[cfg(test)]
-pub(crate) fn run_lib<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
-    run_lib_with(cx, name, source, load::HostKind::JsScript)
-}
-
 /// Runs an embedded TypeScript file: a strict script whose completion value is a function. The
 /// file name of its frames is `name`. Cache lookup and cache-miss compilation both use TypeScript
 /// so syntax valid in both languages (e.g. `Array<number>(1)`) never diverges between `ep9` and
 /// `ep9rt`.
 pub(crate) fn run_lib_ts<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
-    run_lib_with(cx, name, source, load::HostKind::TsScript)
-}
-
-fn run_lib_with<'s>(
-    cx: &mut Cx<'s>,
-    name: &str,
-    source: &str,
-    kind: load::HostKind,
-) -> JsResult<Local<'s>> {
-    if let Some(unit) = load::host_unit(source, kind) {
+    if let Some(unit) = load::host_unit(source, load::HostKind::TsScript) {
         // The build compiled this text (every file of a build gives a function).
         return cx.run_script(unit, name);
     }
     load::count(Compile::Host);
-    let unit = if kind.is_typescript() {
-        ep9_frontend::compile_typescript_script_with_completion(
-            source,
-            Strictness::Strict,
-            ep9_bytecode::TsFlags::DEFAULT,
-        )
-    } else {
-        ep9_frontend::compile_script_with_completion(source, Strictness::Strict)
-    };
+    let unit = ep9_frontend::compile_typescript_script_with_completion(
+        source,
+        Strictness::Strict,
+        ep9_bytecode::TsFlags::DEFAULT,
+    );
     let unit = match unit {
         Ok(u) => u,
         Err(e) => {
@@ -761,10 +740,13 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:vm" => vm::make(cx, k)?,
         "node:url" => crate::web::make_node_url(cx, k)?.into(),
         "node:querystring" => querystring::make(cx, k)?,
-        "node:timers/promises" => more::timers_promises(cx, k)?,
+        "node:timers/promises" => timers_promises::timers_promises(cx, k)?,
         // Not a module id: the object `timers.promises` before its code is needed.
-        more::TIMERS_PROMISES => more::make_promises(cx, k)?,
-        "node:stream/promises" => more::stream_promises(cx, k)?,
+        timers_promises::TIMERS_PROMISES => timers_promises::make_promises(cx, k)?,
+        "node:stream/promises" => {
+            let stream = get(cx, k, "node:stream")?;
+            cx.get_v(stream, "promises")?
+        }
         "node:worker_threads" => worker_threads::make(cx, k)?,
         // Not a module id: the classes of the message ports.
         worker_threads::RECORD => worker_threads::make_io(cx, k)?,
@@ -822,7 +804,7 @@ pub(crate) fn install<'s>(
     k: Local<'s, JsObject>,
     timers: Local<'s, JsObject>,
 ) -> JsResult<()> {
-    let promises = cx.new_builtin_closure(more::timers_get_promises, "get", 0, k);
+    let promises = cx.new_builtin_closure(timers_promises::timers_get_promises, "get", 0, k);
     cx.define_property_or_throw(
         timers,
         "promises",

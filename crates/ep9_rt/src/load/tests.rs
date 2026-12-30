@@ -497,16 +497,22 @@ fn a_second_realm_gives_no_second_line() {
     assert_eq!(last(&out, "compiles"), 2);
 }
 
-/// The table of the runtime's own files gives a unit only for the text that it was made from: another
-/// text of the same length, damaged bytes and a wrong length give none, so the text is compiled.
+/// The table of the runtime's own files gives a unit only for the text that it was made from:
+/// another text of the same length, damaged bytes, a wrong goal, and a wrong length give none, so
+/// the text is compiled.
 #[test]
 fn a_host_unit_serves_its_own_text_only() {
     let compile = |text: &str| {
-        let strict = ep9_frontend::Strictness::Strict;
-        ep9_frontend::compile_script_with_completion(text, strict).expect("compiles")
+        ep9_frontend::compile_typescript_script_with_completion(
+            text,
+            Strictness::Strict,
+            TsFlags::DEFAULT,
+        )
+        .expect("compiles")
     };
     let bytes_of = |text: &str| -> &'static [u8] {
         let mut unit = compile(text).into_inner();
+        assert_eq!(unit.source.as_deref(), Some(text));
         unit.source = None;
         Box::leak(unit.to_bytes().into_boxed_slice())
     };
@@ -514,7 +520,7 @@ fn a_host_unit_serves_its_own_text_only() {
     let table = |texts: &[&str]| {
         let unit = |text: &&str| HostUnit {
             source_len: text.len(),
-            kind: HostKind::JsScript,
+            kind: HostKind::TsScript,
             raw_hash: None,
             bytes: bytes_of(text),
         };
@@ -531,36 +537,31 @@ fn a_host_unit_serves_its_own_text_only() {
         for text in texts {
             let want = (text != other).then(|| compile(text));
             assert_eq!(
-                units.open(text, HostKind::JsScript),
+                units.open(text, HostKind::TsScript),
                 want,
                 "{text} in {texts:?}"
             );
             assert_eq!(
-                units.open(text, HostKind::TsScript),
-                None,
-                "JS unit must not match TS"
-            );
-            assert_eq!(
-                units.open(text, HostKind::JsModule),
+                units.open(text, HostKind::TsModule),
                 None,
                 "Script unit must not match Module"
             );
         }
-        assert_eq!(units.open("(() => 10)", HostKind::JsScript), None);
+        assert_eq!(units.open("(() => 10)", HostKind::TsScript), None);
     }
-    assert_eq!(table(&[]).open(one, HostKind::JsScript), None);
+    assert_eq!(table(&[]).open(one, HostKind::TsScript), None);
     let good = bytes_of(one);
     for at in 0..good.len() {
         let mut bad = good.to_vec();
         bad[at] ^= 0x40;
         let bad = HostUnits::new(vec![HostUnit {
             source_len: one.len(),
-            kind: HostKind::JsScript,
+            kind: HostKind::TsScript,
             raw_hash: None,
             bytes: Box::leak(bad.into_boxed_slice()),
         }]);
         // The content hash leaves out the build id, a label that the runtime does not read here.
-        if let Some(unit) = bad.open(one, HostKind::JsScript) {
+        if let Some(unit) = bad.open(one, HostKind::TsScript) {
             let mut unit = unit.into_inner();
             unit.header.engine_build_id = [0; 16];
             assert_eq!(unit, compile(one).into_inner(), "byte {at}");
@@ -569,9 +570,9 @@ fn a_host_unit_serves_its_own_text_only() {
 }
 
 /// TypeScript host units with erased types match by their binding digest (`host_ts_digest`), carry
-/// their stripped source inside `bytes`, reject same-length collisions (both TS and JS), swapped
-/// directory associations, wrong language or code-kind tags, missing source sections, and any
-/// flipped byte.
+/// their stripped source inside `bytes`, reject same-length collisions (both stripped and
+/// sourceless TS), swapped directory associations, wrong code-kind tags, missing source sections,
+/// non-TypeScript units masquerading as TS, and any flipped byte.
 #[test]
 fn a_typescript_host_unit_serves_its_own_text_only() {
     let compile_ts = |text: &str| {
@@ -595,7 +596,6 @@ fn a_typescript_host_unit_serves_its_own_text_only() {
         let mut unit = match kind {
             HostKind::TsScript => compile_ts(text),
             HostKind::TsModule => compile_ts_mod(text),
-            _ => unreachable!(),
         }
         .into_inner();
         let keep_stripped = unit.source.as_deref() != Some(text);
@@ -614,54 +614,30 @@ fn a_typescript_host_unit_serves_its_own_text_only() {
     let ts1 = "((x: number): number => x + 1)";
     let ts2 = "((x: number): number => x + 2)";
     let ts3 = "((x: number): number => x + 3)";
-    let js_same_len = "((x        )         => x + 1)";
+    let sourceless_same_len = "((x        )         => x + 1)";
     assert_eq!(ts1.len(), ts2.len());
     assert_eq!(ts1.len(), ts3.len());
-    assert_eq!(ts1.len(), js_same_len.len());
-    let js_unit = {
-        let mut u = ep9_frontend::compile_script_with_completion(js_same_len, Strictness::Strict)
-            .expect("compiles")
-            .into_inner();
-        u.source = None;
-        HostUnit {
-            source_len: js_same_len.len(),
-            kind: HostKind::JsScript,
-            raw_hash: None,
-            bytes: Box::leak(u.to_bytes().into_boxed_slice()),
-        }
-    };
+    assert_eq!(ts1.len(), sourceless_same_len.len());
     let units = HostUnits::new(vec![
         host_unit_of(ts1, HostKind::TsScript),
-        js_unit,
+        host_unit_of(sourceless_same_len, HostKind::TsScript),
         host_unit_of(ts2, HostKind::TsScript),
     ]);
-    for text in [ts1, js_same_len, ts2, ts3, ts1, ts2, js_same_len] {
-        let is_ts = text != js_same_len;
-        let kind = if is_ts {
-            HostKind::TsScript
-        } else {
-            HostKind::JsScript
-        };
-        let other_kind = if is_ts {
-            HostKind::JsScript
-        } else {
-            HostKind::TsScript
-        };
-        let want = if text == ts3 {
-            None
-        } else if !is_ts {
-            Some(
-                ep9_frontend::compile_script_with_completion(text, Strictness::Strict)
-                    .expect("compiles"),
-            )
-        } else {
-            Some(compile_ts(text))
-        };
-        assert_eq!(units.open(text, kind), want, "{text}");
+    for text in [
+        ts1,
+        sourceless_same_len,
+        ts2,
+        ts3,
+        ts1,
+        ts2,
+        sourceless_same_len,
+    ] {
+        let want = (text != ts3).then(|| compile_ts(text));
+        assert_eq!(units.open(text, HostKind::TsScript), want, "{text}");
         assert_eq!(
-            units.open(text, other_kind),
+            units.open(text, HostKind::TsModule),
             None,
-            "wrong language for {text}"
+            "wrong goal for {text}"
         );
     }
     // Identical source text compiled as both `.ts` (script) and `.mts` (module) must always
@@ -719,12 +695,20 @@ fn a_typescript_host_unit_serves_its_own_text_only() {
         bytes: no_src_bytes,
     }]);
     assert_eq!(bad_no_src.open(ts1, HostKind::TsScript), None);
-    // A TS unit masquerading as JS is refused by header.typescript.
-    let mut fake_js = host_unit_of(ts1, HostKind::TsScript);
-    fake_js.kind = HostKind::JsScript;
-    fake_js.raw_hash = None;
+    // A plain JS unit masquerading as a TS host unit is refused by header.typescript.
+    let mut js_u =
+        ep9_frontend::compile_script_with_completion(sourceless_same_len, Strictness::Strict)
+            .expect("compiles")
+            .into_inner();
+    js_u.source = None;
+    let fake_ts = HostUnit {
+        source_len: sourceless_same_len.len(),
+        kind: HostKind::TsScript,
+        raw_hash: None,
+        bytes: Box::leak(js_u.to_bytes().into_boxed_slice()),
+    };
     assert_eq!(
-        HostUnits::new(vec![fake_js]).open(ts1, HostKind::JsScript),
+        HostUnits::new(vec![fake_ts]).open(sourceless_same_len, HostKind::TsScript),
         None
     );
     // Flipping any byte in a TS unit's bytes invalidates its binding digest immediately.
@@ -760,7 +744,6 @@ fn a_host_unit_is_opened_once_for_all_threads() {
                 Strictness::Strict,
                 TsFlags::DEFAULT,
             ),
-            _ => unreachable!(),
         }
         .expect("it compiles")
     };
@@ -826,20 +809,21 @@ fn a_host_unit_is_opened_once_for_all_threads() {
     assert_eq!(units.open("(() => 1)", HostKind::TsScript), None);
 }
 
-/// `node::run_lib_ts` compiles and runs embedded TypeScript scripts in strict mode, and cache hits
-/// and cache misses agree on syntax valid in both JS and TS with different semantics.
+/// `node::run_lib_ts` compiles and runs embedded TypeScript scripts in strict mode, cache hits
+/// and cache misses agree on syntax valid in both JS and TS with different semantics, and a plain
+/// JS unit is rejected by `HostUnits::open`.
 #[test]
 fn run_lib_ts_matches_cache_and_enforces_strict_mode() {
     // Valid in BOTH JS (`(Array < number) > 1` -> `false`) and TS (`Array(1)` -> length-1 Array).
     let both = "(function () { let number = 0; return Array<number>(1); })";
-    let js_unit = {
-        let mut u = ep9_frontend::compile_script_with_completion(both, Strictness::Strict)
-            .expect("valid JS")
-            .into_inner();
+    let js_verified =
+        ep9_frontend::compile_script_with_completion(both, Strictness::Strict).expect("valid JS");
+    let forged_js_unit = {
+        let mut u = js_verified.clone().into_inner();
         u.source = None;
         HostUnit {
             source_len: both.len(),
-            kind: HostKind::JsScript,
+            kind: HostKind::TsScript,
             raw_hash: None,
             bytes: Box::leak(u.to_bytes().into_boxed_slice()),
         }
@@ -860,10 +844,14 @@ fn run_lib_ts_matches_cache_and_enforces_strict_mode() {
             bytes,
         }
     };
-    let table = HostUnits::new(vec![js_unit, ts_unit]);
-    let cached_js = table.open(both, HostKind::JsScript).expect("JS cache hit");
+    // A plain JS unit cannot pass as a TS host unit; only the real TS unit matches.
+    assert_eq!(
+        HostUnits::new(vec![forged_js_unit]).open(both, HostKind::TsScript),
+        None
+    );
+    let table = HostUnits::new(vec![ts_unit]);
     let cached_ts = table.open(both, HostKind::TsScript).expect("TS cache hit");
-    assert_ne!(cached_js, cached_ts);
+    assert_ne!(js_verified, cached_ts);
 
     let mut iso = ep9_vm::Isolate::new(ep9_vm::IsolateConfig {
         builtins: Some(&ep9_builtins::TABLE),
@@ -881,8 +869,8 @@ fn run_lib_ts_matches_cache_and_enforces_strict_mode() {
         )?;
         assert_eq!(res.as_int32(), Some(42));
 
-        // Ambiguous syntax: JS (`run_lib`) vs TS (`run_lib_ts`, cache miss) vs cached TS unit.
-        let f_js = crate::node::run_lib(cx, "test:both-js", both)?;
+        // Ambiguous syntax: plain JS vs TS (`run_lib_ts`, cache miss) vs cached TS unit.
+        let f_js = cx.run_script(js_verified, "test:both-js")?;
         let r_js = cx.call(f_js, ep9_vm::Local::undefined(), &[])?;
         assert_eq!(r_js.as_bool(), Some(false));
 

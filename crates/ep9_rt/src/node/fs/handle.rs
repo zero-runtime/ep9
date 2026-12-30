@@ -223,7 +223,7 @@ fn ensure_handle_data<'s>(cx: &mut Cx<'s>, more_rec: Local<'s>) -> JsResult<Loca
     front::put_slot(cx, hv, H_LINES_KEY, lines_key.value());
     front::put_slot(cx, hv, H_LINES_LIKE, lines_like);
 
-    // Compat record for `lib/fs_streams.js`: `{ FileHandle, kRef, kUnref }`.
+    // Compat record for `fs/streams.rs`: `{ FileHandle, kRef, kUnref }`.
     let compat = cx.new_object();
     let [k_ref, k_unref] = slots(cx, hv, H_SYM_REF)?;
     cx.create_data_property_or_throw(compat, "FileHandle", fh_cls)?;
@@ -273,7 +273,7 @@ fn has_brand<'s>(cx: &mut Cx<'s>, hdata: Local<'s>, v: Local<'s>) -> bool {
         .is_some_and(|key| cx.private_get(v, key).is_some())
 }
 
-/// Compat object `{ FileHandle, kRef, kUnref }` for `lib/fs_streams.js`'s `m.handles()`.
+/// Compat object `{ FileHandle, kRef, kUnref }` for `fs/streams.rs`.
 pub(super) fn compat_object<'s>(
     cx: &mut Cx<'s>,
     more_rec: Local<'s>,

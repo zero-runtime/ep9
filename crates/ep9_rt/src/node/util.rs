@@ -65,7 +65,7 @@ pub(crate) use colors::make_colors;
 pub(crate) use inspect_glue::make_inspect_record;
 pub(crate) use types::types_object;
 
-/// The `K.mods` key of the record of `lib/comparisons.js`. Not a module id.
+/// The `K.mods` key of the record of `node/assert/compare.rs`. Not a module id.
 pub(crate) const COMPARISONS: &str = "ep9:comparisons";
 
 /// Slots of the shared `util_record` (a JS array record, closure data of `node:util` functions).
