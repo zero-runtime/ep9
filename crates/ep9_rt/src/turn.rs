@@ -816,7 +816,7 @@ impl TurnHost for VmHost<'_> {
                     _ => Turn::Continue,
                 }
             }
-            // A step of an operation of `node:fs` (`lib/fs_async.js`).
+            // A step of an operation of `node:fs` (`node/fs/work.rs`).
             Task::Completion { op, .. } => self.turn(|cx, k| keep::call(cx, k, op, true)),
             #[cfg(feature = "napi")]
             Task::Wake(id) if self.shared.addons.has(id) => self.addon_jobs(id),

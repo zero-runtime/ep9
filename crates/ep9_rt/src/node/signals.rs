@@ -2,7 +2,7 @@
 //! `node_process_methods.cc`), on `ep9_platform::signal`.
 //!
 //! ```text
-//!  lib/process.js: the first listener of a signal ─► n.watchSignal(number) ─► a handle of the loop with no
+//!  node/process.rs: the first listener of a signal ─► watchSignal(number) ─► a handle of the loop with no
 //!                  reference, and a watch of ep9_platform
 //!     a signal ─► the handler of the system ─► the queue of ep9_platform ─► its thread, or the loop before
 //!                 POLL ─► a mark of the handle ─► Task::Signal ─► one turn: hooks.signal(id) emits the event

@@ -249,7 +249,7 @@ fn make_classes<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'
 }
 
 /// The members of node's `module.exports`, for the modules that use them (`events/`,
-/// `message_event.rs`, `lib/timers_promises.js`).
+/// `message_event.rs`, `timers_promises.rs`).
 fn record_of<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Local<'s>> {
     let record = cx.new_object_with_proto(Local::null());
     let functions: [(&str, u32, HostFn); 4] = [

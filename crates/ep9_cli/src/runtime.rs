@@ -20,7 +20,7 @@ use crate::args::{self, Tier};
 use crate::code_cache;
 use crate::run::EXIT_USAGE;
 
-/// The JS and TS files of the runtime as bytecode units, made at the build (`build_host_units.rs`,
+/// The TS files of the runtime as bytecode units, made at the build (`build_host_units.rs`,
 /// which has the form).
 static HOST_UNITS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_units.bin"));
 
@@ -40,10 +40,8 @@ fn host_units() -> Vec<HostUnit> {
     let mut kinds = Vec::with_capacity(count);
     for &tag in kind_bytes {
         let kind = match tag {
-            0 => HostKind::JsScript,
-            1 => HostKind::JsModule,
-            2 => HostKind::TsScript,
-            3 => HostKind::TsModule,
+            0 => HostKind::TsScript,
+            1 => HostKind::TsModule,
             _ => return Vec::new(),
         };
         kinds.push(kind);
@@ -61,7 +59,6 @@ fn host_units() -> Vec<HostUnit> {
         let mut hash = [0u8; 32];
         hash.copy_from_slice(&entry[4..]);
         if let Some(slot) = raw_hashes.get_mut(index)
-            && matches!(kinds[index], HostKind::TsScript | HostKind::TsModule)
             && slot.is_none()
         {
             *slot = Some(hash);
@@ -194,8 +191,6 @@ mod tests {
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum LibKind {
-        Js,
-        Mjs,
         Ts,
         Mts,
     }
@@ -211,8 +206,12 @@ mod tests {
                     continue;
                 }
                 let kind = match path.extension().and_then(|e| e.to_str()) {
-                    Some("js") => LibKind::Js,
-                    Some("mjs") => LibKind::Mjs,
+                    Some("js" | "mjs") => {
+                        panic!(
+                            "unexpected JS lib file under ep9_rt/src: {}",
+                            path.display()
+                        )
+                    }
                     Some("ts") => LibKind::Ts,
                     Some("mts") => LibKind::Mts,
                     _ => continue,
@@ -225,12 +224,6 @@ mod tests {
 
     fn compile_host_lib(text: &str, kind: LibKind) -> ep9_bytecode::VerifiedUnit {
         match kind {
-            LibKind::Mjs => {
-                ep9_frontend::compile(text, ep9_frontend::SourceOpts::module(), Default::default())
-            }
-            LibKind::Js => {
-                ep9_frontend::compile_script_with_completion(text, ep9_frontend::Strictness::Strict)
-            }
             LibKind::Mts => ep9_frontend::compile_typescript(
                 text,
                 ep9_frontend::Goal::Module,
@@ -246,23 +239,32 @@ mod tests {
         .expect("compiles")
     }
 
-    /// Each JS and TS file of the runtime has its unit in the binary, and the unit with its text
-    /// is the one that a compile of the text gives, so `ep9 run` runs the same code as `ep9rt`.
+    fn compile_plain_js(text: &str, is_module: bool) -> ep9_bytecode::VerifiedUnit {
+        if is_module {
+            ep9_frontend::compile(text, ep9_frontend::SourceOpts::module(), Default::default())
+        } else {
+            ep9_frontend::compile_script_with_completion(text, ep9_frontend::Strictness::Strict)
+        }
+        .expect("compiles")
+    }
+
+    /// Each TS file of the runtime has its unit in the binary (and zero `.js`/`.mjs` lib files
+    /// remain), and the unit with its text is the one that a compile of the text gives, so
+    /// `ep9 run` runs the same code as `ep9rt`.
     #[test]
     fn the_units_of_the_runtime_equal_a_compile() {
         let mut libs = Vec::new();
         let rt = concat!(env!("CARGO_MANIFEST_DIR"), "/../ep9_rt/src");
         find_host_libs(rt.as_ref(), &mut libs);
         libs.sort_by(|a, b| a.0.cmp(&b.0));
-        assert!(libs.len() >= 7, "{} files", libs.len());
-        assert!(
-            libs.iter()
-                .any(|(_, _, k)| matches!(k, LibKind::Mjs | LibKind::Mts))
+        assert_eq!(
+            libs.len(),
+            7,
+            "expected the 7 TS/MTS runtime files, got {}",
+            libs.len()
         );
-        assert!(
-            libs.iter()
-                .any(|(_, _, k)| matches!(k, LibKind::Ts | LibKind::Mts))
-        );
+        assert!(libs.iter().any(|(_, _, k)| *k == LibKind::Ts));
+        assert!(libs.iter().any(|(_, _, k)| *k == LibKind::Mts));
         let units = host_units();
         assert_eq!(units.len(), libs.len());
         let raw_count = units.iter().filter(|u| u.raw_hash.is_some()).count();
@@ -274,15 +276,12 @@ mod tests {
         );
         for (path, text, kind) in &libs {
             let host_kind = match kind {
-                LibKind::Js => HostKind::JsScript,
-                LibKind::Mjs => HostKind::JsModule,
                 LibKind::Ts => HostKind::TsScript,
                 LibKind::Mts => HostKind::TsModule,
             };
-            let is_ts = matches!(kind, LibKind::Ts | LibKind::Mts);
             let want_code = match kind {
-                LibKind::Js | LibKind::Ts => ep9_bytecode::CodeKind::Script,
-                LibKind::Mjs | LibKind::Mts => ep9_bytecode::CodeKind::Module,
+                LibKind::Ts => ep9_bytecode::CodeKind::Script,
+                LibKind::Mts => ep9_bytecode::CodeKind::Module,
             };
             let want = compile_host_lib(text, *kind);
             let same = units.iter().any(|u| {
@@ -290,12 +289,7 @@ mod tests {
                     return false;
                 }
                 let mut unit = ep9_bytecode::decode_unit(u.bytes).expect("decodes");
-                assert_eq!(
-                    unit.header.typescript.is_some(),
-                    is_ts,
-                    "{}",
-                    path.display()
-                );
+                assert!(unit.header.typescript.is_some(), "{}", path.display());
                 assert_eq!(unit.header.code_kind, want_code, "{}", path.display());
                 match u.raw_hash {
                     Some(raw) => {
@@ -367,13 +361,13 @@ mod tests {
         find_host_libs(rt, &mut libs);
         libs.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let ts_libs: Vec<_> = libs
-            .iter()
-            .filter(|(_, _, k)| matches!(k, LibKind::Ts | LibKind::Mts))
-            .collect();
-        assert!(ts_libs.len() >= 3, "expected at least the 3 start TS files");
+        assert_eq!(
+            libs.len(),
+            7,
+            "expected all 7 TS/MTS runtime lib files (3 start + 4 lazy generators)"
+        );
 
-        for (path, text, kind) in &ts_libs {
+        for (path, text, kind) in &libs {
             let label = path.display().to_string();
             let mut typed = compile_host_lib(text, *kind).into_inner();
             assert_eq!(
@@ -383,12 +377,7 @@ mod tests {
             );
             let blanked = typed.source.as_deref().expect("stripped source").to_owned();
             assert_blanked_types_only(text, &blanked, &label);
-            let js_kind = match kind {
-                LibKind::Ts => LibKind::Js,
-                LibKind::Mts => LibKind::Mjs,
-                _ => unreachable!(),
-            };
-            let plain = compile_host_lib(&blanked, js_kind).into_inner();
+            let plain = compile_plain_js(&blanked, *kind == LibKind::Mts).into_inner();
             assert_eq!(plain.header.typescript, None, "{label}");
             assert_eq!(typed.functions.len(), plain.functions.len(), "{label}");
             for (i, (tf, pf)) in typed.functions.iter().zip(&plain.functions).enumerate() {
@@ -427,33 +416,33 @@ mod tests {
                 off + 36
             }
         };
-        let old_start_lines: [(&str, LibKind, &str, LibKind, OffsetMap); 3] = [
+        let old_start_lines: [(&str, LibKind, &str, bool, OffsetMap); 3] = [
             (
                 "module/lib/boot.ts",
                 LibKind::Ts,
                 "(function (s) { return import(s); })\n",
-                LibKind::Js,
+                false,
                 boot_map,
             ),
             (
                 "module/lib/entry.mts",
                 LibKind::Mts,
                 "import \"[ep9rt entry]\";\n",
-                LibKind::Mjs,
+                true,
                 entry_map,
             ),
             (
                 "module/lib/entry_serve.mts",
                 LibKind::Mts,
                 "import * as ns from \"[ep9rt entry]\"; globalThis[Symbol.for(\"ep9.rt\")].serveMain(ns);\n",
-                LibKind::Mjs,
+                true,
                 serve_map,
             ),
         ];
-        for (rel, ts_kind, old_src, old_kind, map_offset) in old_start_lines {
+        for (rel, ts_kind, old_src, old_is_module, map_offset) in old_start_lines {
             let text = std::fs::read_to_string(rt.join(rel)).expect(rel);
             let typed = compile_host_lib(&text, ts_kind).into_inner();
-            let old = compile_host_lib(old_src, old_kind).into_inner();
+            let old = compile_plain_js(old_src, old_is_module).into_inner();
             assert_eq!(typed.header.code_kind, old.header.code_kind, "{rel}");
             assert_eq!(typed.header.strict, old.header.strict, "{rel}");
             assert_eq!(typed.strings, old.strings, "{rel}");

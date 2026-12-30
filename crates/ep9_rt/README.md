@@ -49,7 +49,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | M4 W7 P4a USP | URLSearchParams (src/web/url_params.rs, src/web/url_params/) | no |
 | R38 U4 URL | URL (src/web/url.rs, src/web/url/class.rs, on the ada-url port crates/ep9_url) | no |
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url/node_url.rs) | no |
-| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, src/web/url_pattern/class.rs, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
+| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, src/web/url_pattern/class.rs, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, in Rust), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
 | M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
 | M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `src/node/worker/class.rs`; its section below) | no |
@@ -547,12 +547,14 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
   `package.json`), a file with no extension, and `-e` code run as CommonJS unless the text does
   not compile as CommonJS and compiles as a module; then they run as an ES module. A text that
   compiles as neither gives the error of the module if its first fault is an `import` or an `export`.
-- Built-in modules are made at their first use and kept in `K.mods`: `node:process` and the `process`
-  object are embedded JS (`src/node/lib/`) on Rust host functions; `node:events` is Rust (`src/node/events/`,
-  its own section below); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os` and
-  `console` are Rust; `node:module` has its own section above; the modules of M4 exit 3 have their own section below. `node:timers` holds the 6 timer globals. Under `import` a built-in module
-  has its default export and one named export per property (copies until HH-3). Any other id of
-  the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
+- Built-in modules are made at their first use and kept in `K.mods`: all built-in modules and web
+  classes are Rust (`HostTable`) — `node:process` and the `process` object (`src/node/process.rs`,
+  `src/node/process/`), `node:events` (`src/node/events/`, its own section below), `node:path`
+  (posix; win32 on Windows, and `path.win32` everywhere), `node:os`, `console`, `node:module` (its
+  own section above), and the modules of M4 exit 3 below — with only 4 lazy strict-TypeScript async
+  generators in `src/node/lib/` (see "Library code is Rust"). `node:timers` holds the 6 timer
+  globals. Under `import` a built-in module has its default export and one named export per property
+  (copies until HH-3). Any other id of the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The globals `process` (an accessor, as node's) and `console` are made at their first read.
 - The stack trace API of V8 (`src/node/stack.rs`; the VM side is
   `crates/ep9_vm/src/stack_frames.rs` and `abi/stack.rs`): each error, also one of the engine, and
@@ -671,22 +673,27 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
 A built-in module or a web class is a table (`fn(&mut HostTable)`) in its own Rust file, made at the first
 use. State that node shows is a property; state that node hides is a private field; Rust keeps ids. A
 member that node calls by its public name is read at each step. Async work is an answer (F1) or a flow of
-steps (F2, `src/flow.rs`, which comes with the first module that needs one). The JS that stays: the 4 async
-generators and the 3 start lines, as TypeScript in `lib/`. A new JS file needs the number of H40 row 6 at
-its head.
+steps (F2, `src/flow.rs`). No `.js` or `.mjs` library files remain; the 7 files that stay are strict
+TypeScript with 0 `any` (`tsconfig.lib.json`, checked by `cargo xtask lib-types`, compiled with 0 bytecode
+overhead): the 4 lazy async generators (`src/node/lib/stream_iter.ts`, `stream_from.ts`,
+`timers_interval.ts`, `fs_lines.ts`, R2) and the 3 start lines (`src/module/lib/boot.ts`, `entry.mts`,
+`entry_serve.mts`). A new JS/TS file needs the measured number of H40 row 6 at its head. Accepted
+host-function differences from node: `Function.prototype.toString` returns `[native code]`, library stack
+frames omit internal helpers and line/column positions, and `async` library members are host functions
+(F1 / `flow::Flow`) rather than `AsyncFunction`.
 
 ## The errors of node
 
-`src/node/errors/` is the one maker of the errors that node makes in its JS part, for the Rust of this crate
-and for the JS files that still run (ports of parts of node's `lib/internal/errors.js`,
-`lib/internal/validators.js` and `lib/internal/error_serdes.js`; MIT: `THIRD-PARTY-LICENSE`).
+`src/node/errors/` is the one maker of the errors that node makes in its JS part, for `ep9_rt` (ports of
+parts of node's `lib/internal/errors.js`, `lib/internal/validators.js` and `lib/internal/error_serdes.js`;
+MIT: `THIRD-PARTY-LICENSE`).
 
 | What | Where |
 |---|---|
 | The codes with their classes and messages (`enum Code`); a test holds that each `ERR_..` of the sources has a row | `codes.rs` |
 | The messages that a function makes, with `determineSpecificType` | `messages.rs` |
 | The checks (`validateString`, ..), with no line in `error.stack` | `validate.rs` |
-| The record `n.errors()` of the JS files: `new codes.ERR_X(..)`, `makeNodeErrorWithCode`, `AbortError` | `classes.rs` |
+| The internal record `ep9:errors`: `new codes.ERR_X(..)`, `makeNodeErrorWithCode`, `AbortError` | `classes.rs` |
 | The errors of system calls (`ErrnoException`, `UVException`, `SystemError`) on the numbers of `uv.rs` | `system.rs` |
 | An uncaught error on its way out of a worker | `serdes.rs` |
 
@@ -703,27 +710,27 @@ and for the JS files that still run (ports of parts of node's `lib/internal/erro
 `tsc` 6.0.3 and prettier 3.10.2, as npm gives them, run in ep9 with the output of node 24.22.1:
 376 files of a build of hono and 100 formatted files, equal byte by byte. `tools/m4-tools/run.mjs`
 checks it (CI: the release legs of the job `rt`, on the 4 targets, T0 and T1). Each module holds what
-the two programs load or call, not all of node's; the head of each file in `src/node/lib/` names
-what is left out. A function that is not here is absent (a call is a TypeError), a module that is
-not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
+the two programs load or call, not all of node's; the header comments of each Rust module under
+`src/node/` name what is left out. A function that is not here is absent (a call is a TypeError), a
+module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 
 | Module | Files | What is here |
 |---|---|---|
-| `node:buffer`, the global `Buffer` | `src/node/buffer/` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`, `read*` and `write*` for numbers, `swap16` to `swap64`, `asciiSlice` to `utf8Write`, `copyBytesFrom`; `transcode`, `isUtf8`, `isAscii`, `SlowBuffer`, `atob`, `btoa`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool. Not here: `Blob`, `File`, `resolveObjectURL` |
-| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`; the section below | all but the functions named below |
-| `node:string_decoder` | `string_decoder.rs` | all |
+| `node:buffer`, the global `Buffer` | `src/node/buffer/` (Rust only) | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`, `read*` and `write*` for numbers, `swap16` to `swap64`, `asciiSlice` to `utf8Write`, `copyBytesFrom`; `transcode`, `isUtf8`, `isAscii`, `SlowBuffer`, `atob`, `btoa`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool. Not here: `Blob`, `File`, `resolveObjectURL` |
+| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/` (Rust), lazy `lib/fs_lines.ts`; the section below | all but the functions named below |
+| `node:string_decoder` | `string_decoder.rs` (Rust only) | all |
 | `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all but `CallTracker` |
-| `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` (`flow::Flow`, not `AsyncFunction`) |
-| `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
+| `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts`, `lib/stream_from.ts` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `pipeline`, `Readable.from`, `addAbortSignal`; `text` (`flow::Flow`, not `AsyncFunction`) |
+| `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `argon2`, `argon2Sync`, `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
 | `node:child_process` | `child.rs`, `child/` (Rust only) | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
-| `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
-| `node:readline` | `readline.rs` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
-| `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
-| `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` | the ports and the Worker (their sections below) |
-| the globals `AbortController`, `AbortSignal` | `abort.rs` | all but the transfer to another thread |
+| `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` (Rust only) | all |
+| `node:readline` | `readline.rs` (Rust only) | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
+| `node:perf_hooks`, `node:v8` | `perf_hooks.rs` (Rust only) | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
+| `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` (Rust only) | the ports and the Worker (their sections below) |
+| the globals `AbortController`, `AbortSignal` | `abort.rs` (Rust only) | all but the transfer to another thread |
 | `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `tty.rs`, `stdio.rs`, `util/colors.rs` (Rust only) | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
-| `node:os` | `os.rs`, `sys.rs` | all |
-| `node:process`, the global `process` | `process.rs`, `process/`, `signals.rs`, `sys.rs`, `errors/system.rs` | all but the parts below |
+| `node:os` | `os.rs`, `sys.rs` (Rust only) | all |
+| `node:process`, the global `process` | `process.rs`, `process/`, `signals.rs`, `sys.rs`, `errors/system.rs` (Rust only) | all but the parts below |
 
 - Each is made at its first use, so the start of a program does not pay for them.
 - Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
@@ -841,8 +848,8 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 |---|---|---|
 | `node:querystring` | `querystring.rs` (Rust only) | all (reads `exports.unescape` and `exports.escape` at each call; `Function.prototype.toString` shows `[native code]` and host frames have no line number) |
 | `node:url` | `url_legacy.rs` (the older functions, `Url` and `fileURLToPathBuffer`, in Rust), `web/url/node_url.rs` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part (`Function.prototype.toString` shows `[native code]` and host frames have no line number) |
-| `node:timers/promises` | `timers_promises.rs`, `more.rs`, lazy strict-TS `lib/timers_interval.ts` | all (`setTimeout`, `setImmediate`, and `scheduler.{wait,yield}` are Rust F1 answer promises on `HostTable`; `setInterval` stays `async function*` in lazy strict-TS, R2). `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
-| `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs`, `more.rs`, lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
+| `node:timers/promises` | `timers_promises.rs` (Rust), lazy strict-TS `lib/timers_interval.ts` | all (`setTimeout`, `setImmediate`, and `scheduler.{wait,yield}` are Rust F1 answer promises on `HostTable`; `setInterval` stays `async function*` in lazy strict-TS, R2). `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
+| `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
@@ -864,11 +871,11 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   `--no-deprecation` or `--throw-deprecation` flags, and ep9's `process.emitWarning` does not
   read `process.throwDeprecation`), `format`,
   `formatWithOptions`, `inherits`, `inspect`, `isArray`, `isDeepStrictEqual`,
-  `markPromiseAsHandled`, `promisify` (with the custom forms of `setTimeout` and
-  `setImmediate`), `stripVTControlCharacters`, `styleText`, `toUSVString`, `types` (43
-  checks).
-- Not yet (later pieces): `TextEncoder`, `TextDecoder`, `MIMEType`, `MIMEParams`,
-  `parseArgs`, `parseEnv`, `getCallSites`, `aborted`, `transferableAbortSignal`,
+  `markPromiseAsHandled`, `parseEnv`, `promisify` (with the custom forms of `setTimeout` and
+  `setImmediate`), `stripVTControlCharacters`, `styleText`, `TextDecoder`, `TextEncoder`,
+  `toUSVString`, `types` (43 checks).
+- Not yet (later pieces): `MIMEType`, `MIMEParams`,
+  `parseArgs`, `getCallSites`, `aborted`, `transferableAbortSignal`,
   `transferableAbortController`, `getSystemErrorName`, `getSystemErrorMap`,
   `getSystemErrorMessage` (no errno table), `_errnoException`, `_exceptionWithHostPort`,
   `convertProcessSignalToExitCode`, `diff`, `debounce`, `throttle`, `setTraceSigInt`.
@@ -1235,8 +1242,8 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - `src/clone/`: a serializer (`write.rs`) and a deserializer (`read.rs`) of the V8 wire format,
   version 15 (node 24's), for the tags in the table of `src/clone/mod.rs`; the steps are V8's
   (`value-serializer.cc`, BSD: `THIRD-PARTY-LICENSE`). `structuredClone` writes the value, then
-  reads it back in the same isolate, as node does. `DOMException` is embedded JS
-  (`src/clone/domexception.rs`, a port of node's in Rust, MIT), made at the first read of the global
+  reads it back in the same isolate, as node does. `DOMException` is Rust
+  (`src/clone/domexception.rs`, a `HostTable` port of node's, MIT), made at the first read of the global
   or the first DataCloneError, kept as `K.mods["ep9:domexception"]`.
 - Both globals are accessors until the first read or write (as `console`); then data properties
   as node's (`structuredClone` enumerable, `DOMException` not).

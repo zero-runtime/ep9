@@ -376,7 +376,7 @@ fn prepare_chunk<'s>(
     Ok(Some(flow::wait(p, STEP_WROTE)))
 }
 
-// ---- `readFileHandle` & `writeFileHandle` (shared by `promises.*` and `lib/fs_handle.js`) -------
+// ---- `readFileHandle` & `writeFileHandle` (shared by `promises.*` and `fs/handle.rs`) -----------
 
 /// Runs `readFileHandle(fd, options)` returning a Promise.
 pub(super) fn read_file_handle<'s>(

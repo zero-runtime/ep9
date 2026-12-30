@@ -57,8 +57,8 @@ use crate::keep;
 /// The id of the consumers module, built alongside `node:stream`.
 const CONSUMERS: &str = "node:stream/consumers";
 
-/// Not a module id: what `node:stream` exposes for the streams of the process (`lib/tty.js`,
-/// `lib/process.js`).
+/// Not a module id: what `node:stream` exposes for the streams of the process (`node/tty.rs`,
+/// `node/process.rs`).
 pub(super) const FAST: &str = "ep9:fast_writes";
 
 const FILE_LEGACY: &str = "node:internal/streams/legacy";

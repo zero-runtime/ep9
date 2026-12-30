@@ -1334,7 +1334,8 @@ fn set_ref<'s>(cx: &mut Cx<'s>, rec: &Rec<'s>, this: Local<'s>, refed: bool) -> 
     Ok(())
 }
 
-/// `timeout.ref()` or `timeout.unref()` for an embedded JS file, whatever a program did to the prototype.
+/// `timeout.ref()` or `timeout.unref()` for runtime helpers (e.g. `lib/timers_interval.ts`),
+/// whatever a program did to the prototype.
 pub(super) fn set_ref_from<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,

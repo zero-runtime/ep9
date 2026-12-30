@@ -651,7 +651,8 @@ pub(super) fn built_class_if_ready<'s>(
     cls.is_object().then_some(cls)
 }
 
-/// Loads `ReadStream` (`is_write == false`) or `WriteStream` (`true`) on demand for `fs_light.js`.
+/// Loads `ReadStream` (`is_write == false`) or `WriteStream` (`true`) on demand for the lazy Proxy
+/// in `more.rs`.
 pub(super) fn load_class<'s>(
     cx: &mut Cx<'s>,
     more_rec: Local<'s>,
@@ -661,7 +662,7 @@ pub(super) fn load_class<'s>(
     ensure_stream_class(cx, rec, is_write)
 }
 
-/// Builds the compatibility object returned by `m.streams()` (used by `lib/fs_handle.js`).
+/// Builds the compatibility object returned by `more::streams()` (used by `fs/handle.rs`).
 #[inline(never)]
 pub(super) fn make_made<'s>(cx: &mut Cx<'s>, more_rec: Local<'s>) -> JsResult<Local<'s>> {
     let rec = ensure_rec(cx, more_rec)?;
@@ -757,7 +758,7 @@ fn host_create_stream<'s>(cx: &mut Cx<'s>, args: Args<'s>, is_write: bool) -> Js
     if cx.to_boolean(written) && !written.is_same_bits(&orig) && !written.is_same_bits(&light) {
         return construct_f(cx, written, &[path, options], written);
     }
-    // Honor a lazy `fs_light.js` Proxy when `fs.ReadStream` / `fs.WriteStream` was accessed before
+    // Honor a lazy class Proxy (`more.rs`) when `fs.ReadStream` / `fs.WriteStream` was accessed before
     // the first factory call (so replacing `fs.ReadStream.prototype = ...` on the proxy is seen).
     let exposed = if light.is_object() { light } else { orig };
     if !is_write {
@@ -4022,7 +4023,7 @@ mod tests {
         assert_eq!(outo_on.trim(), "open-order ERR_INVALID_ARG_TYPE true 77");
     }
 
-    /// Verifies (1) replacing `fs.ReadStream.prototype` on the lazy `fs_light.js` proxy BEFORE the
+    /// Verifies (1) replacing `fs.ReadStream.prototype` on the lazy class proxy BEFORE the
     /// first `createReadStream()` is honored, (2) a `kIsPerformingIO` setter switching `this.fd`
     /// reads from the replacement fd identically with fast paths on and off, and (3) `is_rs_proto_safe`
     /// enters the fast path when prototypes are pristine.
@@ -4038,7 +4039,7 @@ mod tests {
               try {
                 const f = path.join(dir, 'a.txt');
                 fs.writeFileSync(f, 'hi');
-                const RS = fs.ReadStream; // lazy fs_light proxy before any createReadStream()
+                const RS = fs.ReadStream; // lazy class proxy before any createReadStream()
                 const origProto = RS.prototype;
                 const customProto = Object.create(origProto);
                 customProto.tag = 'lazy-custom';

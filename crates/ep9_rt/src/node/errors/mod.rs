@@ -1,13 +1,13 @@
-//! The errors that node makes in its JS part: the one table of codes, messages, checks and classes, for the
-//! Rust of `ep9_rt` and for the JS files that still run. A port of the parts of node's
+//! The errors that node makes in its JS part: the one table of codes, messages, checks and classes for
+//! `ep9_rt`. A port of the parts of node's
 //! `lib/internal/errors.js`, `lib/internal/validators.js` and `lib/internal/error_serdes.js` (v24.22.1) that
 //! the runtime uses. MIT (THIRD-PARTY-LICENSE, "Node.js").
 //!
 //! ```text
 //!  codes.rs      enum Code: name, class and message of each code
 //!  messages.rs   the messages that a function makes: "The "path" argument must be of type string. Received .."
-//!  validate.rs   validateString, validateInteger, .. for Rust and for JS
-//!  classes.rs    the record `ep9:errors` (`n.errors()` of the JS files): `new codes.ERR_X(..)`, AbortError, ..
+//!  validate.rs   validateString, validateInteger, .. for Rust and for `ep9:errors` / `ep9:uv`
+//!  classes.rs    the internal record `ep9:errors`: `new codes.ERR_X(..)`, AbortError, ..
 //!  serdes.rs     an uncaught error on its way out of a worker
 //!  system.rs     the errors of system calls (the record `ep9:uv`) on the numbers and texts of ../uv.rs
 //!
@@ -275,7 +275,7 @@ pub(crate) fn string_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str) -> JsRes
     }
 }
 
-/// The class of `code` for JS files: `new codes.ERR_X(..)`.
+/// The class of `code` on `ep9:errors` / `ep9:uv`: `new codes.ERR_X(..)`.
 #[inline(never)]
 fn code_class(t: &mut HostTable, code: Code, length: u32, f: HostFn) {
     t.method(code.name(), length, f)

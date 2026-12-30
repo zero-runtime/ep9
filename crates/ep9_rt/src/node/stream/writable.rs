@@ -446,7 +446,7 @@ fn w_write<'s>(
     )?;
     let ws = WState::open(cx, d, state);
 
-    // ep9 fast-file path for process.stdout / process.stderr (lib/tty.js).
+    // ep9 fast-file path for process.stdout / process.stderr (`node/tty.rs`).
     if !state.is_undefined_or_null() {
         let bits = ws.bits(cx, d)?;
         if (bits & W_FAST_MASK) == W_FAST_READY

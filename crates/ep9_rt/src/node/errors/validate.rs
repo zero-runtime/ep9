@@ -1,5 +1,5 @@
-//! The argument checks of node's `lib/internal/validators.js` (v24.22.1): a function for the Rust of the
-//! runtime, and the host function on it for the JS files that still run. MIT (THIRD-PARTY-LICENSE, "Node.js").
+//! The argument checks of node's `lib/internal/validators.js` (v24.22.1): functions for the Rust
+//! of the runtime and their host-function wrappers on `ep9:errors` / `ep9:uv`. MIT (THIRD-PARTY-LICENSE, "Node.js").
 //!
 //! A check that holds makes nothing: the name of the argument becomes a text only for an error.
 

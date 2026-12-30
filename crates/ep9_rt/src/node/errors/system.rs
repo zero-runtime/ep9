@@ -1,5 +1,5 @@
-//! The errors of system calls in the form of node's `lib/internal/errors.js` (v24.22.1): the record `ep9:uv` of
-//! the JS files that still run. MIT (THIRD-PARTY-LICENSE, "Node.js").
+//! The errors of system calls in the form of node's `lib/internal/errors.js` (v24.22.1): the
+//! internal record `ep9:uv` and Rust helpers. MIT (THIRD-PARTY-LICENSE, "Node.js").
 //!
 //! ```text
 //!  new ErrnoException(errno, syscall, original)    "kill ESRCH"

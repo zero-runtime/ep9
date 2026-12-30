@@ -1,6 +1,6 @@
 //! Standard stream creation (`process.stdin`, `process.stdout`, `process.stderr`) and the
 //! `consoleState` / `hooks.console` / `hooks.handOver` / `hooks.clear` / `hooks.stream` bridge
-//! with `node/stdio.rs` and `lib/tty.js`.
+//! with `node/stdio.rs` and `node/tty.rs`.
 
 use ep9_vm::{Args, Cx, JsArray, JsResult, Local};
 
@@ -27,7 +27,7 @@ pub(super) fn stdio_of<'s>(cx: &mut Cx<'s>, data: Local<'s, JsArray>) -> JsResul
 }
 
 /// Returns `process.stdin` (0), `process.stdout` (1), or `process.stderr` (2), creating it on
-/// first access via `ep9:stdio` (`lib/tty.js`).
+/// first access via `ep9:stdio` (`node/tty.rs`).
 #[inline(never)]
 pub(super) fn stream_of<'s>(
     cx: &mut Cx<'s>,

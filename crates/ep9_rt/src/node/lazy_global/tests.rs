@@ -37,9 +37,9 @@ const LAZY: [&str; 11] = [
 /// The time guard of [`with_global`]: much more than a run takes.
 const LIMIT: Duration = Duration::from_secs(300);
 
-/// Runs `f` with a cx and the global of a new runtime, on a thread with a large stack (the
-/// getters compile the embedded JS files). A run that does not end in [`LIMIT`] (a loop of
-/// [`settle`]) fails the test; its thread ends with the test process.
+/// Runs `f` with a cx and the global of a new runtime, on a thread with a large stack. A run that
+/// does not end in [`LIMIT`] (a loop of [`settle`]) fails the test; its thread ends with the test
+/// process.
 fn with_global<T: Send + 'static>(
     f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<T> + Send + 'static,
 ) -> T {

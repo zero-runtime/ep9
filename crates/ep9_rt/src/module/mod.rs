@@ -156,7 +156,7 @@ pub(crate) struct Loader {
     /// while `node:module` is closed.
     validated_resolve_parents: HashSet<ModuleId>,
     /// The files that `require` found: (the folder of the module that asks, its specifier). Made at the
-    /// first question of `node/lib/module.js`.
+    /// first question of `node/module/`.
     found: Option<HashMap<(String, String), String>>,
     /// The module that the last [`LoadPlan`] is for.
     planned: Option<ModuleId>,
