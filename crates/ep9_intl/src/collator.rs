@@ -1155,7 +1155,9 @@ const LONG_PREFIX: usize = 1024;
 ///   keys). Without this the result changed with the prefix length (a long common prefix
 ///   took the sort keys), and the order was not consistent: a = b, b = c, a > c (ECMA-262
 ///   `localeCompare` asks for a total order). With no common prefix there is no
-///   identical-prefix step, and `compare_utf16` equals the sort keys.
+///   identical-prefix step, and `compare_utf16` equals the sort keys. icu_collator 2.4.1 has a
+///   repair for this (when the collator is shifted, its step refuses a boundary before a primary
+///   ignorable); the sort keys stay, because taking them out is a step of its own.
 ///
 /// The keys are Rust vectors that live only in this call (no GC slot).
 fn icu_compare_with_shifted(

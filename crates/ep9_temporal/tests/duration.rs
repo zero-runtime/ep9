@@ -137,3 +137,56 @@ fn relative_to_strings_check_the_calendar() {
         ])
     );
 }
+
+/// A relativeTo string (ParseTemporalRelativeToString) has at most 9 fraction digits, and a
+/// duration string past the range (ParseTemporalDurationString, IsValidDuration) is a RangeError.
+/// temporal_rs before 1.0 and node 26 take 10 digits when the string has no time zone, and they
+/// read 2^64 - 1 days as `-P1D`.
+#[test]
+fn long_fractions_and_long_durations_in_strings_are_range_errors() {
+    assert_eq!(
+        run_both(
+            r#"var d = Temporal.Duration.from("P40D"), r = [];
+            function t(f) { try { r.push(String(f())); } catch (e) { r.push(e.constructor.name); } }
+            for (var s of ["2020-01-01T00:00:00.123456789", "2020-01-01T00:00:00.1234567891", "2020-01-01T00:00:00.123456789[UTC]", "2020-01-01T00:00:00.1234567891[UTC]"]) {
+              t(() => d.round({ largestUnit: "months", relativeTo: s }));
+              t(() => d.total({ unit: "days", relativeTo: s }));
+              t(() => Temporal.Duration.compare(d, "P1M", { relativeTo: s }));
+            }
+            print(r.join(" ")); r = [];
+            for (var s of ["P104249991374D", "P104249991375D", "P18446744073709551615D", "PT18446744073709551615H", "PT18446744073709551615M", "PT18446744073709551615S", "-P18446744073709551615D", "P18446744073709551616D"]) {
+              t(() => Temporal.Duration.from(s)); t(() => d.add(s)); t(() => Temporal.Duration.compare(s, d));
+            }
+            print(r.join(" "));"#
+        ),
+        lines(&[
+            "P1M9D 40 1 RangeError RangeError RangeError P1M9D 40 1 RangeError RangeError RangeError",
+            "P104249991374D RangeError 1 RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError RangeError",
+        ])
+    );
+}
+
+/// NudgeToCalendarUnit for weeks adds the years and months in the calendar of relativeTo.
+/// temporal_rs before 1.0 (and node 26) added them to the ISO date, so near the limits a date in
+/// a calendar with short years was past the limit there: a RangeError for the lines with weeks.
+#[test]
+fn rounding_to_weeks_near_the_limits_uses_the_calendar() {
+    assert_eq!(
+        run_both(
+            r#"for (var [d, date] of [["P1Y10D", "+275759-09-10"], ["P100Y10D", "+275663-01-10"], ["-P1Y10D", "-271820-04-22"]]) {
+              var r = [];
+              for (var calendar of ["islamic-civil", "iso8601"]) {
+                for (var smallestUnit of ["days", "weeks"]) {
+                  try { r.push(String(Temporal.Duration.from(d).round({ smallestUnit, relativeTo: date + "[u-ca=" + calendar + "]" }))); } catch (e) { r.push(e.constructor.name); }
+                }
+              }
+              print(r.join(" "));
+            }"#
+        ),
+        lines(&[
+            "P1Y10D P1Y1W RangeError RangeError",
+            "P100Y10D P100Y1W RangeError RangeError",
+            "-P1Y10D -P1Y1W RangeError RangeError",
+        ])
+    );
+}

@@ -93,10 +93,9 @@ fn string_limits_are_checked_after_the_options() {
 }
 
 /// ToTemporalDate, ToTemporalDateTime and ToTemporalYearMonth of a string check the calendar
-/// (CanonicalizeCalendar: `islamic` is not in AvailableCalendars, INTL-I1-D2, though temporal_rs
-/// accepts it) before GetOptionsObject and the
-/// overflow Get, also when the date is out of the ISO limits: a RangeError, and the overflow
-/// getter does not run. An in-limits date gives the same result (spec-temporal Codex r2).
+/// (CanonicalizeCalendar: `islamic` is not in AvailableCalendars, INTL-I1-D2) before
+/// GetOptionsObject and the overflow Get, also when the date is out of the ISO limits: a
+/// RangeError, and the overflow getter does not run. An in-limits date gives the same result (spec-temporal Codex r2).
 #[test]
 fn string_calendar_is_checked_before_the_options() {
     assert_eq!(

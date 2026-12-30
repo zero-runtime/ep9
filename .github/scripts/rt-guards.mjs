@@ -24,8 +24,8 @@
 //               URL-CRATE), ep9_http (DL RT-NET-DEPS), ep9_inspector (the protocol of the
 //               debugger, M4 exit 5; no dependency), ep9_napi (native addons; optional), ep9_os and
 //               ep9_platform (calls of the system), and the
-//               exact registry pins oxc_resolver = "=11.25.0" (plan 07:20; stage 2), tokio = { version =
-//               "=1.54.2", features = ["net", "rt", "time"] } (plan 07:18; DL RT-NET-DEPS: the
+//               exact registry pins oxc_resolver = "=11.25.1" (plan 07:20; stage 2), tokio = { version =
+//               "=1.55.0", features = ["net", "rt", "time"] } (plan 07:18; DL RT-NET-DEPS: the
 //               feature list of that row) and mio = { version = "=1.2.6", default-features = false,
 //               features = ["os-poll"] } (DL RT-TIMED-WAIT), no other feature list, no build-, dev- or
 //               target dependencies; no [features] value names tokio or mio (tokio/x, tokio?/x,
@@ -121,9 +121,9 @@ const OPTIONAL = ['ep9_napi'];
 const REGISTRY_DEPS = {
   // DL RT-TIMED-WAIT: the timed wait of the loop on macOS (kqueue), with what tokio needs of mio.
   mio: { version: '=1.2.6', 'default-features': false, features: ['os-poll'] },
-  oxc_resolver: '=11.25.0',
+  oxc_resolver: '=11.25.1',
   // DL RT-NET-DEPS (MVP item W4-2): the POLL reactor, with the feature list of that row.
-  tokio: { version: '=1.54.2', features: ['net', 'rt', 'time'] },
+  tokio: { version: '=1.55.0', features: ['net', 'rt', 'time'] },
 };
 const PROFILES = ['profile.release', 'profile.dev-opt'];
 const EP9C = 'crates/ep9c';
@@ -1004,8 +1004,8 @@ const MUTANTS = [
   ['MEMBER', 'ownLocks', () => [`${URL_CRATE}/Cargo.lock`], 'an own lock'],
   ['MEMBER', 'ownLocks', () => [`${RT}/lock-extra.txt`], 'lock-extra.txt'],
   ['DEPS', 'rtToml', sub('\n[features]', '\nserde = "1"\n\n[features]'), 'a registry dependency'],
-  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.25.0"', 'oxc_resolver = "11.25.0"'), 'a pin that is not exact'],
-  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.25.0"', 'oxc_resolver = { version = "=11.25.0", features = ["yarn_pnp"] }'), 'a resolver feature list'],
+  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.25.1"', 'oxc_resolver = "11.25.1"'), 'a pin that is not exact'],
+  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.25.1"', 'oxc_resolver = { version = "=11.25.1", features = ["yarn_pnp"] }'), 'a resolver feature list'],
   ['DEPS', 'rtToml', sub('ep9_vm = { path = "../ep9_vm" }', 'ep9_vm = { path = "../ep9_vm", features = ["jit"] }'), 'a feature list'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../ep9_url", features = ["std"] }'), 'an ep9_url feature list'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../../crates/ep9_url" }'), 'an ep9_url path that is not ../ep9_url'],
@@ -1022,10 +1022,10 @@ const MUTANTS = [
   ['DEPS', 'rtToml', sub('ep9_os = { path = "../ep9_os" }', 'ep9_os = { path = "../ep9_os", features = ["std"] }'), 'an ep9_os feature list'],
   ['DEPS', 'rtToml', sub('ep9_napi = { path = "../ep9_napi", optional = true }', 'ep9_napi = { path = "../ep9_napi" }'), 'ep9_napi in every build'],
   // DL RT-NET-DEPS: tokio only at the exact pin with exactly the feature list of the row.
-  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "1.54.2", features = ["net", "rt", "time"] }'), 'a tokio pin that is not exact'],
-  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "time", "macros"] }'), 'an added tokio feature'],
-  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "rt-multi-thread", "time"] }'), 'tokio rt-multi-thread'],
-  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = "=1.54.2"'), 'tokio with no feature list'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.55.0", features = ["net", "rt", "time"] }', 'tokio = { version = "1.55.0", features = ["net", "rt", "time"] }'), 'a tokio pin that is not exact'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.55.0", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.55.0", features = ["net", "rt", "time", "macros"] }'), 'an added tokio feature'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.55.0", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.55.0", features = ["net", "rt", "rt-multi-thread", "time"] }'), 'tokio rt-multi-thread'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.55.0", features = ["net", "rt", "time"] }', 'tokio = "=1.55.0"'), 'tokio with no feature list'],
   // A tokio feature through a feature of ep9_rt: the dependency table and the lock stay the same.
   ['DEPS', 'rtToml', sub('jit = ["ep9_vm/jit"]', 'jit = ["ep9_vm/jit", "tokio/rt-multi-thread"]'), 'tokio rt-multi-thread through [features]'],
   ['DEPS', 'rtToml', sub('url-bench = []', 'url-bench = ["tokio?/macros"]'), 'a weak tokio feature through [features]'],

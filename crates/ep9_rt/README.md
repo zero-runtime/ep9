@@ -38,7 +38,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | Stage | Content | On the switch path list? |
 |---|---|---|
 | 1 RT-SKEL | own workspace; the loop core; timers, immediates, `queueMicrotask`; the turn and the drain; the keep table; the loader (`./`, `../`, `/`, `file:`; format by extension; built-in ids); `ep9rt`; the `rt` CI job | no |
-| 2 RT-PKG | `oxc_resolver` 11.25.0 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
+| 2 RT-PKG | `oxc_resolver` 11.25.1 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
 | 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
 | 4 RT-NODE-B | `node:util`, `node:buffer` (built with M4 exit 3, below), async `fs` (built: the callback and promise forms on the sync calls), the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); 2026-12-25: HH-4 (`Cx::require_module`), HH-5 (`Cx::run_script_in_wrapper`) and HH-9 (`Isolate::set_module_error_hook`) built; `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] [2026-12-30: also built: HH-10 (host fast forms, H20:122), HH-11 (`Isolate::attach_debugger`, PR #267), HH-13 (`Isolate::set_import_hook`) and HH-14 (`Isolate::set_module_load_hook`, PR #274), HH-16/HH-17/HH-21 (Node-API, PR #341/#362), and HH-18/HH-19/HH-20 (async host helpers, PR #328)] | yes |
@@ -1284,7 +1284,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 
 ## The network reactor (MVP item W4-2)
 
-- Lazy start: `loop_/reactor.rs` makes one tokio current-thread runtime (tokio =1.54.2, the
+- Lazy start: `loop_/reactor.rs` makes one tokio current-thread runtime (tokio =1.55.0, the
   features `net`, `rt`, `time`; DL RT-NET-DEPS) at the first listen. Before it, POLL is the
   stage 1 condvar wait. Startup: a run with no listen makes no tokio runtime; `ep9rt -e 0`:
   row RT-NET-START-READ. [2026-12-25, PR #261: on macOS a wait with a time limit is a wait on a kqueue of its own (mio), because the condvar ends late there]
@@ -1292,7 +1292,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   ready list), at most 64 accepts and 4 reads per socket per pass; a post, a wake or IO work
   ends it. A 0 timeout still turns the IO driver once; so does the wait after a pass that
   ended before the driver turned (a socket with work in every pass cannot starve the others).
-  A wait of t ms ends at t ms, as the condvar wait (a plain tokio timeout ends at t + 1 ms). A
+  A wait of t ms ends at t ms, as the condvar wait (macOS: up to 1 ms later). A
   listen that fails keeps no socket and, if it was the first, no tokio runtime.
 - `ByteHandler` (src/net/): Rust only, no JS; it runs inside POLL and reaches its connection
   only through `ConnCx` (no `Loop` call: the loop is borrowed then). `ConnCx::push` asks for a
@@ -1313,7 +1313,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   backpressure, a part request, the task of a closed connection, a task with no IO work, a
   steady write backlog, a watched peer that leaves, reads after `finish`, the room of an empty
   out buffer), `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop
-  budget: a budget stop in a pass that ends Ready loses the wake of that socket.
+  budget: before tokio 1.55 a budget stop in a pass that ends Ready lost the wake of that socket.
 
 ## The HTTP server (MVP item W4-4)
 

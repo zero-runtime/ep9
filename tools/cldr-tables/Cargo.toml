@@ -18,9 +18,9 @@ serde_json = "=1.0.157"
 # `icu_provider_source/unstable`: the dev-dependencies turn on `icu_properties/unstable`, and
 # without the source provider's own `unstable` its posix-property code then does not compile
 # (icu_provider_source 2.4.0 `properties/bin_cp_set.rs`), so the tests could not build.
-icu_collator = { version = "=2.4.0", default-features = false, features = ["compiled_data", "datagen"], optional = true }
+icu_collator = { version = "=2.4.1", default-features = false, features = ["compiled_data", "datagen"], optional = true }
 icu_provider = { version = "=2.4.0", default-features = false, optional = true }
-icu_provider_source = { version = "=2.4.0", default-features = false, optional = true }
+icu_provider_source = { version = "=2.4.1", default-features = false, optional = true }
 
 [features]
 datagen = ["dep:icu_collator", "dep:icu_provider", "dep:icu_provider_source", "icu_provider_source/unstable"]

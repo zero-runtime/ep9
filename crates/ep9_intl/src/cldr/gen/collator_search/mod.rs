@@ -4,7 +4,7 @@
 //   cargo run --locked --manifest-path tools/cldr-tables/Cargo.toml --features datagen -- collator-search
 // and check it with `-- collator-search --check` (README.md there).
 // Source: ICU export data release-79.1rc (icu4x-icuexportdata-79.1rc.zip, sha256 ba95a2b748772a4984bcead9bc556f834448ef46e375c4163f27929d8c2d98c9),
-// collation/implicithan/*_search*_{meta,data}.toml, through icu_provider_source 2.4.0.
+// collation/implicithan/*_search*_{meta,data}.toml, through icu_provider_source 2.4.1.
 // The root collation and the shared tailorings of that data equal the ICU4X compiled data.
 // Data: Copyright (c) Unicode, Inc. SPDX-License-Identifier: Unicode-3.0
 
