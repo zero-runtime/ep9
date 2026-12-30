@@ -326,9 +326,10 @@ fn a_listener_keeps_the_loop_alive_and_timers_run() {
         .listen(ListenOptions::new(lo()), Box::new(handler))
         .expect("listen");
     let t = lp.next_id();
+    // Read before the timer starts: a pause between the two makes the time longer, not shorter.
+    let start = Instant::now();
     lp.add_timer(t, 30, false);
     assert!(lp.set_timer_ref(t, false));
-    let start = Instant::now();
     let ran = Rc::new(Cell::new(None));
     let r = Rc::clone(&ran);
     let mut h = Host::new(&lp, &g);
@@ -342,7 +343,8 @@ fn a_listener_keeps_the_loop_alive_and_timers_run() {
     );
     assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
     let at = ran.get().expect("the timer ran");
-    assert!(at >= Duration::from_millis(30), "{at:?}");
+    // The clock of the loop counts whole milliseconds, so 30 of them are more than 29 ms.
+    assert!(at > Duration::from_millis(29), "{at:?}");
     assert_eq!(lp.net_live(), 0);
 }
 
