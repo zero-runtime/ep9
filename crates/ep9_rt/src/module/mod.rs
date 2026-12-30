@@ -148,6 +148,13 @@ pub(crate) struct Loader {
     parents: HashMap<ModuleId, ModuleId>,
     /// What the hooks of `module.registerHooks` gave, until the VM asks for it.
     custom: custom::Custom,
+    /// Cached `require.resolve` `_pathCache` entries accumulated while `node:module` is closed,
+    /// keyed by exact Node `_pathCache` key (`spec + "\0"` or `spec + "\0" + dirname(parent)`).
+    /// Drained into `Module._pathCache` when `node:module` opens.
+    resolved_path_cache: HashMap<Box<str>, Box<str>>,
+    /// Modules whose parent `package.json` scope has been validated via a successful resolution
+    /// while `node:module` is closed.
+    validated_resolve_parents: HashSet<ModuleId>,
     /// The files that `require` found: (the folder of the module that asks, its specifier). Made at the
     /// first question of `node/lib/module.js`.
     found: Option<HashMap<(String, String), String>>,
@@ -176,6 +183,8 @@ impl Loader {
             ready: None,
             parents: HashMap::new(),
             custom: custom::Custom::default(),
+            resolved_path_cache: HashMap::new(),
+            validated_resolve_parents: HashSet::new(),
             found: None,
             planned: None,
             failed: None,
@@ -470,6 +479,38 @@ impl Loader {
     /// modules ask for a file once: the first call costs nothing.)
     fn remember(&mut self, from: ModuleId, specifier: &str, to: ModuleId) {
         self.graph.remember(from, specifier, to);
+    }
+
+    /// True if any pre-open `require.resolve` entries are queued for migration.
+    pub(crate) fn has_resolved_path_cache(&self) -> bool {
+        !self.resolved_path_cache.is_empty()
+    }
+
+    /// True if `from`'s parent `package.json` scope was already validated pre-open.
+    pub(crate) fn is_resolve_parent_validated(&self, from: ModuleId) -> bool {
+        self.validated_resolve_parents.contains(&from)
+    }
+
+    /// Cached `require.resolve` path for exact `_pathCache` key `cache_key` (while `node:module`
+    /// is closed).
+    pub(crate) fn resolved_path_hit(&self, cache_key: &str) -> Option<&str> {
+        self.resolved_path_cache.get(cache_key).map(Box::as_ref)
+    }
+
+    /// Remembers a `require.resolve` hit under exact `_pathCache` key `cache_key` (while
+    /// `node:module` is closed) and marks `from` as having a validated parent `package.json` scope.
+    pub(crate) fn remember_resolved_path(&mut self, from: ModuleId, cache_key: &str, name: &str) {
+        self.validated_resolve_parents.insert(from);
+        self.resolved_path_cache
+            .insert(cache_key.into(), name.into());
+    }
+
+    /// Drains pre-open `require.resolve` entries so `node/module/mod.rs::make` populates
+    /// `Module._pathCache` and `PathCacheOwned` seamlessly on initialization.
+    pub(crate) fn take_resolved_path_cache(&mut self) -> Vec<(Box<str>, Box<str>)> {
+        self.resolved_path_cache
+            .drain()
+            .collect::<Vec<(Box<str>, Box<str>)>>()
     }
 
     /// The values of `import.meta` of the module `name` (`meta::fill`; node's rules): its file's

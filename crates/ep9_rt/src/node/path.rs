@@ -513,6 +513,42 @@ fn to_namespaced_path<'s, const W: bool>(
     text(cx, &out)
 }
 
+/// True if `f` is the native platform `path.resolve` host function.
+pub(in crate::node) fn is_native_resolve<'s>(cx: &Cx<'s>, f: Local<'s>) -> bool {
+    if cfg!(windows) {
+        cx.runs_host(f, resolve::<true>)
+    } else {
+        cx.runs_host(f, resolve::<false>)
+    }
+}
+
+/// True if `f` is the native platform `path.normalize` host function.
+pub(in crate::node) fn is_native_normalize<'s>(cx: &Cx<'s>, f: Local<'s>) -> bool {
+    if cfg!(windows) {
+        cx.runs_host(f, normalize::<true>)
+    } else {
+        cx.runs_host(f, normalize::<false>)
+    }
+}
+
+/// True if `f` is the native platform `path.dirname` host function.
+pub(in crate::node) fn is_native_dirname<'s>(cx: &Cx<'s>, f: Local<'s>) -> bool {
+    if cfg!(windows) {
+        cx.runs_host(f, dirname::<true>)
+    } else {
+        cx.runs_host(f, dirname::<false>)
+    }
+}
+
+/// True if `f` is the native platform `path.isAbsolute` host function.
+pub(in crate::node) fn is_native_is_absolute<'s>(cx: &Cx<'s>, f: Local<'s>) -> bool {
+    if cfg!(windows) {
+        cx.runs_host(f, is_absolute::<true>)
+    } else {
+        cx.runs_host(f, is_absolute::<false>)
+    }
+}
+
 fn dirname<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,

@@ -49,7 +49,7 @@ use ep9_bytecode::TsFlags;
 use ep9_bytecode::{Instructions, Opcode, VerifiedUnit};
 use ep9_frontend::{CodegenError, FileKind};
 use ep9_vm::{
-    Args, Cx, ErrorKind, JsArray, JsObject, JsResult, JsString, Local, PropertyDescriptor,
+    Args, Cx, ErrorKind, JsArray, JsKey, JsObject, JsResult, JsString, Local, PropertyDescriptor,
     RequiredModule, Throw,
 };
 
@@ -213,7 +213,12 @@ const CACHE: usize = 4;
 const FILENAME: usize = 5;
 const PATHS: usize = 6;
 const FOLDERS: usize = 7;
-const DATA: usize = 8;
+/// Last non-bare `require.resolve(spec)` fast-hit cache: specifier string, interned
+/// `Module._pathCache` key (when `node:module` is open), and resolved string (when closed).
+const RESOLVE_SPEC: usize = 8;
+const RESOLVE_KEY: usize = 9;
+const RESOLVE_VAL: usize = 10;
+const DATA: usize = 11;
 
 /// The data of a `require` function.
 ///
@@ -406,6 +411,7 @@ fn require_of<'s>(
     let table = keep::cjs_cache(cx, k)?;
     let number = Local::number(f64::from(id.raw()));
     let class_list = class.list().into();
+    let none = Local::undefined();
     let data = cx.new_record(&[
         number,
         module,
@@ -415,6 +421,9 @@ fn require_of<'s>(
         filename,
         paths,
         folders,
+        none,
+        none,
+        none,
     ]);
     let req = cx.new_builtin_closure(require, "require", 1, data);
     let res = cx.new_builtin_closure(require_resolve, "resolve", 2, data);
@@ -1043,6 +1052,46 @@ fn require<'s>(
             return Ok(exports);
         }
     }
+    // If `require.resolve` cached this specifier before `node:module` opened (e.g. a symlink that
+    // was later replaced on disk), open `node:module` (migrating the cache into `Module._pathCache`)
+    // and delegate to `enter()` so cold `require` loads the exact same target as `require.resolve`.
+    let has_resolved_cache = !class::is_open(&rt) && rt.loader.borrow().has_resolved_path_cache();
+    if has_resolved_cache
+        && let (Some(req_s), Some(spec)) = (given.as_string(), text.as_deref())
+        && let Some(key_str) =
+            crate::node::module::resolve_cache_key_str(cx, req_s, spec, asks.first[0], false)?
+    {
+        let cached_path = {
+            let loader = rt.loader.borrow();
+            loader.resolved_path_hit(&key_str).map(str::to_owned)
+        };
+        if let Some(cached_path) = cached_path {
+            // Preserve `K.cjs` non-object slot validation without running getters or bypassing
+            // `enter()` (keeps `K.cjs[require.resolve('./c.js')] = 5; require('./c.js')` throwing
+            // `TypeError`, while preserving `module.require` hooks, getters, and package checks).
+            let cjs_key = cx.key("cjs");
+            if let Some(cjs_v) = cx.stored_prop(k.into(), cjs_key) {
+                let Some(cjs_obj) = cjs_v.as_object() else {
+                    return Err(cx.throw_type_error("ep9_rt: K.cjs is not an object"));
+                };
+                let name_key = cx.key(&cached_path);
+                if let Some(v) = cx.stored_prop(cjs_obj.into(), name_key)
+                    && !v.is_undefined()
+                    && v.as_object().is_none()
+                {
+                    return Err(cx.throw_type_error(&format!(
+                        "ep9_rt: require.cache[{cached_path:?}] is not a module object"
+                    )));
+                }
+            }
+            class = class::open(cx, k)?;
+            if let Some(exports) =
+                crate::node::module::enter(cx, &class, asks.module, given, false)?
+            {
+                return Ok(exports);
+            }
+        }
+    }
     // (A `require` of the program got the request above, as in node.)
     check_request(cx, &rt, data.id, given)?;
     let spec = specifier(cx, given, text)?;
@@ -1069,6 +1118,74 @@ fn require<'s>(
     Ok(exports)
 }
 
+/// True if `module.paths` is still the initial packed dense array (no getter on `module.paths`,
+/// no array-like `.length` getter, and no element getter).
+fn paths_are_plain_dense(
+    cx: &Cx<'_>,
+    module: Local<'_, JsObject>,
+    paths_key: Local<'_, JsKey>,
+    expected: Local<'_>,
+) -> bool {
+    if !cx.own_is_as(module, paths_key, expected, false) {
+        return false;
+    }
+    let Some(len) = cx.array_length(expected) else {
+        return false;
+    };
+    if len == 0 {
+        return true;
+    }
+    let Some(want) = usize::try_from(len).ok().filter(|&n| n <= 32) else {
+        return false;
+    };
+    let mut items = [Local::undefined(); 32];
+    cx.dense_items(expected, 0, items.get_mut(..want).unwrap_or_default()) == want
+}
+
+/// True if `module` still has a truthy stored `id`, its initial stored `filename`, and its initial
+/// packed dense `paths` array (matching every parent property `_resolveLookupPaths` reads before
+/// `_findPath` consults `Module._pathCache`).
+fn module_parent_ok<'s>(
+    cx: &mut Cx<'s>,
+    class: &Class<'s>,
+    module: Local<'s, JsObject>,
+    expected_filename: Local<'s>,
+    expected_paths: Local<'s>,
+) -> JsResult<bool> {
+    let id_key = cx.key("id");
+    if !cx
+        .stored_prop(module.into(), id_key)
+        .is_some_and(|v| cx.to_boolean(v))
+    {
+        return Ok(false);
+    }
+    let fn_key = class.atom(cx, Atom::Filename)?;
+    if !cx.own_is_as(module, fn_key, expected_filename, false) {
+        return Ok(false);
+    }
+    let paths_key = class.atom(cx, Atom::Paths)?;
+    Ok(paths_are_plain_dense(cx, module, paths_key, expected_paths))
+}
+
+/// True if a materialized module's `id`, `filename`, or `paths` changed from its initial plain
+/// state (false when a lazy `createRequire` module object has not even been materialized yet).
+fn module_parent_changed<'s>(
+    cx: &mut Cx<'s>,
+    class: &Class<'s>,
+    data: &Data<'s>,
+) -> JsResult<bool> {
+    let Some(module) = data.item(MODULE).as_object() else {
+        return Ok(false);
+    };
+    Ok(!module_parent_ok(
+        cx,
+        class,
+        module,
+        data.item(FILENAME),
+        data.item(PATHS),
+    )?)
+}
+
 /// `require.resolve(specifier, options)`: the file name, or the id of a built-in module as given.
 fn require_resolve<'s>(
     cx: &mut Cx<'s>,
@@ -1080,22 +1197,170 @@ fn require_resolve<'s>(
     let rt = shared(cx)?;
     let k = data.k;
     let mut class = data.class(cx)?;
-    let asks = data.asks(cx, &class)?;
     let (given, options) = (args.get(0), args.get(1));
+
+    // Fast repeat-hit path for unpatched `require.resolve(str)` with no options: checks live
+    // `Module._pathCache` directly when `node:module` is open (respecting deletes/injections and
+    // `node:path` patches), or the pre-open cache when `node:module` is closed. Zero syscalls.
+    if options.is_undefined_or_null()
+        && given.is_string()
+        && cx.prototype_changes().is_some()
+        && given.is_same_bits(&data.item(RESOLVE_SPEC))
+        && !class::extensions_changed(cx, &class)
+        && !module_parent_changed(cx, &class, &data)?
+    {
+        if class::is_open(&rt) {
+            if let Some(cache_key) = cx.as_key(data.item(RESOLVE_KEY)) {
+                match crate::node::module::lookup_path_cache(cx, &class, cache_key)? {
+                    crate::node::module::ResolveHit::Hit(val) => return Ok(val),
+                    crate::node::module::ResolveHit::Miss
+                    | crate::node::module::ResolveHit::Fallback => {}
+                }
+            }
+        } else if let Some(val) = data.item(RESOLVE_VAL).as_string()
+            && crate::node::module::path_hooks_clean_preopen(cx, k)?
+        {
+            return Ok(val.into());
+        }
+    }
+
+    let asks = data.asks(cx, &class)?;
     let text = text_of(cx, given)?;
     // (A `node:` id that is no module is a file that is not there, for this function only.)
     let unknown = text.as_deref().is_some_and(|text| {
         text.starts_with("node:") && matches!(builtin::lookup(text), builtin::Builtin::Unknown)
     });
-    let changed =
-        unknown || !options.is_undefined_or_null() || changed(cx, &class, &asks, text.as_deref())?;
-    if changed || class::is_open(&rt) {
+    let parent_changed = !module_parent_ok(cx, &class, asks.module, asks.first[0], asks.first[1])?;
+    let preopen_path_patched =
+        !class::is_open(&rt) && !crate::node::module::path_hooks_clean_preopen(cx, k)?;
+    let changed = unknown
+        || !options.is_undefined_or_null()
+        || parent_changed
+        || preopen_path_patched
+        || changed(cx, &class, &asks, text.as_deref())?;
+
+    // Check `Module._pathCache` (or the pre-open mirror) for non-bare paths when unpatched,
+    // handling freshly-constructed strings that did not match `RESOLVE_SPEC` by pointer identity.
+    // Verified hits return immediately; misses still flow through `resolve_require` so any
+    // user-seeded `_pathCache` or patched `path.resolve`/`path.normalize` is respected.
+    let mut path_cache_key: Option<Local<'s, JsKey>> = None;
+    let mut preopen_key: Option<String> = None;
+    let mut already_resolved_open = false;
+    let mut force_full_resolve = false;
+    if !changed
+        && options.is_undefined_or_null()
+        && let (Some(req_s), Some(spec)) = (given.as_string(), text.as_deref())
+        && crate::node::module::is_path_cache_request(spec)
+    {
+        if class::is_open(&rt) {
+            // Check that `Module` resolution hooks (e.g. `Module._resolveFilename`) are still
+            // unpatched BEFORE constructing the `_pathCache` key, so a patched resolver can still
+            // handle requests near `MAX_STRING` without hitting `RangeError`, and unpatched
+            // lookups validate the exact `_pathCache` key length (`concat_all`).
+            if let Some(path_cache) = crate::node::module::plain_path_cache(cx, &class)?
+                && let Some(cache_key) =
+                    crate::node::module::resolve_cache_key(cx, req_s, spec, asks.first[0])?
+            {
+                match crate::node::module::read_path_cache(cx, path_cache, cache_key) {
+                    crate::node::module::ResolveHit::Hit(_) => {
+                        // Validate caller's nearest `package.json` (Node calls `trySelf` before
+                        // `_findPath`, and a patched `path.join` could mutate `_pathCache`
+                        // during lookup), then re-read live `Module._pathCache`. If `trySelf`
+                        // can match `spec` (e.g. `name: ""` or `"."` with `exports`), run the
+                        // full resolver.
+                        if !crate::node::module::validate_parent_package(
+                            cx,
+                            &class,
+                            asks.first[0],
+                            spec,
+                        )? {
+                            force_full_resolve = true;
+                        } else if let crate::node::module::ResolveHit::Hit(val) =
+                            crate::node::module::lookup_path_cache(cx, &class, cache_key)?
+                        {
+                            cx.set_dense_item(data.list, RESOLVE_SPEC as u64, req_s);
+                            cx.set_dense_item(data.list, RESOLVE_KEY as u64, cache_key);
+                            return Ok(val);
+                        }
+                    }
+                    crate::node::module::ResolveHit::Miss => {
+                        // Validate caller's nearest `package.json` on cold open misses too so
+                        // `ModuleItem::Nearest` is populated before `RESOLVE_KEY` is cached
+                        // (matching Node's `trySelf` step and `human_fast_paths(false)`).
+                        if !crate::node::module::validate_parent_package(
+                            cx,
+                            &class,
+                            asks.first[0],
+                            spec,
+                        )? {
+                            force_full_resolve = true;
+                        } else if let crate::node::module::ResolveHit::Hit(val) =
+                            crate::node::module::lookup_path_cache(cx, &class, cache_key)?
+                        {
+                            cx.set_dense_item(data.list, RESOLVE_SPEC as u64, req_s);
+                            cx.set_dense_item(data.list, RESOLVE_KEY as u64, cache_key);
+                            return Ok(val);
+                        } else {
+                            path_cache_key = Some(cache_key);
+                        }
+                    }
+                    crate::node::module::ResolveHit::Fallback => {}
+                }
+            }
+        } else if cx.prototype_changes().is_some()
+            && let Some(cache_key_str) =
+                crate::node::module::resolve_cache_key_str(cx, req_s, spec, asks.first[0], true)?
+        {
+            let (validated, hit) = {
+                let loader = rt.loader.borrow();
+                (
+                    loader.is_resolve_parent_validated(asks.id),
+                    loader.resolved_path_hit(&cache_key_str).map(str::to_owned),
+                )
+            };
+            match (validated, hit) {
+                (true, Some(cached)) => {
+                    let val = cx.new_string(&cached)?;
+                    cx.set_dense_item(data.list, RESOLVE_SPEC as u64, req_s);
+                    cx.set_dense_item(data.list, RESOLVE_VAL as u64, val);
+                    return Ok(val.into());
+                }
+                (false, Some(_)) => {
+                    // A second caller hit a path cached pre-open by another module: open
+                    // `node:module` (migrating the shared cache into `Module._pathCache`) so
+                    // package validation and live cache lookup share one authoritative table.
+                    class = class::open(cx, k)?;
+                    if let Some(name) = crate::node::module::resolve_require(
+                        cx,
+                        &class,
+                        asks.module,
+                        given,
+                        options,
+                        false,
+                    )? {
+                        return Ok(name);
+                    }
+                    already_resolved_open = true;
+                }
+                (_, None) => {
+                    preopen_key = Some(cache_key_str);
+                }
+            }
+        }
+    }
+
+    if !already_resolved_open && (changed || force_full_resolve || class::is_open(&rt)) {
         if changed {
             class = class::open(cx, k)?;
         }
-        if let Some(name) =
-            crate::node::module::resolve_require(cx, &class, asks.module, given, options, changed)?
-        {
+        if let Some(name) = crate::node::module::resolve_require(
+            cx,
+            &class,
+            asks.module,
+            given,
+            options,
+            changed || force_full_resolve,
+        )? {
             return Ok(name);
         }
     }
@@ -1107,12 +1372,33 @@ fn require_resolve<'s>(
         return Ok(cx.new_string(&spec)?.into());
     }
     let to = rt.loader.borrow_mut().require(asks.id, &spec);
-    let name = match to.map(|id| rt.loader.borrow().module(id)) {
-        Ok(Some((name, _, _))) => name,
+    let (name, exact_utf8) = match to.map(|id| rt.loader.borrow().module(id)) {
+        Ok(Some((name, path, _))) => {
+            let exact = path
+                .as_ref()
+                .is_none_or(|p| p.to_str() == Some(name.as_str()));
+            (name, exact)
+        }
         Ok(None) => return Err(cx.throw_type_error("ep9_rt: a resolved id has no module")),
         Err(e) => return Err(e.throw(cx)),
     };
-    Ok(cx.new_string(&name)?.into())
+    let resolved_js = cx.new_string(&name)?;
+    if exact_utf8 && let Some(req_s) = given.as_string() {
+        if let Some(cache_key) = path_cache_key {
+            crate::node::module::store_path_cache(cx, &class, cache_key, resolved_js)?;
+            cx.set_dense_item(data.list, RESOLVE_SPEC as u64, req_s);
+            cx.set_dense_item(data.list, RESOLVE_KEY as u64, cache_key);
+        } else if !class::is_open(&rt)
+            && let Some(cache_key_str) = preopen_key
+        {
+            rt.loader
+                .borrow_mut()
+                .remember_resolved_path(asks.id, &cache_key_str, &name);
+            cx.set_dense_item(data.list, RESOLVE_SPEC as u64, req_s);
+            cx.set_dense_item(data.list, RESOLVE_VAL as u64, resolved_js);
+        }
+    }
+    Ok(resolved_js.into())
 }
 
 /// `require.resolve.paths(specifier)`: the folders that the search looks into, or null for a built-in

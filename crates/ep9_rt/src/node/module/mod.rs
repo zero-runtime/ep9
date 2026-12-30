@@ -163,6 +163,7 @@ pub(super) enum ModuleItem {
     KeyProtoRequire,
     KeyProtoCompile,
     KeyDirname,
+    KeyIsAbsolute,
     KeyMods,
     /// Template object for `new Module(id)` (6 own properties, `Module.prototype`).
     NewModuleLike,
@@ -180,6 +181,10 @@ pub(super) enum ModuleItem {
     ArrayIncludes,
     ArrayPush,
     ArrayJoin,
+    /// Lazy null-proto shadow map of `(cache_key -> resolved)` entries written to
+    /// `Module._pathCache` by fast `require.resolve`, so `is_unchanged` can distinguish them
+    /// from user-injected `_pathCache` entries.
+    PathCacheOwned,
     /// `kEmptyObject`: frozen null-proto empty object.
     EmptyObject,
 }
@@ -679,6 +684,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         (ModuleItem::KeyProtoRequire, "require"),
         (ModuleItem::KeyProtoCompile, "_compile"),
         (ModuleItem::KeyDirname, "dirname"),
+        (ModuleItem::KeyIsAbsolute, "isAbsolute"),
         (ModuleItem::KeyMods, "mods"),
     ] {
         let key = cx.key(name);
@@ -690,6 +696,30 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let extensions = class.extensions();
     let parents = class.parents(cx)?;
     let path_cache = cx.new_object_with_proto(Local::null());
+    // Migrate any pre-open `require.resolve` entries into `Module._pathCache` (mirroring up to
+    // 16 entries in `PathCacheOwned`; above 16 we store `Local::boolean(true)` as an O(1) marker).
+    let preopen = shared(cx)?.loader.borrow_mut().take_resolved_path_cache();
+    if !preopen.is_empty() {
+        let owned = if preopen.len() <= 16 {
+            Some(cx.new_object_with_proto(Local::null()))
+        } else {
+            None
+        };
+        for (k_str, v_str) in preopen {
+            let k_js = cx.new_string(&k_str)?;
+            let k_key = cx.to_property_key(k_js)?;
+            let v_js = cx.new_string(&v_str)?;
+            cx.put(path_cache, k_key, v_js)?;
+            if let Some(owned_obj) = owned {
+                cx.put(owned_obj, k_key, v_js)?;
+            }
+        }
+        if let Some(owned_obj) = owned {
+            put_item(cx, data, ModuleItem::PathCacheOwned, owned_obj.into())?;
+        } else {
+            put_item(cx, data, ModuleItem::PathCacheOwned, Local::boolean(true))?;
+        }
+    }
     let rel_cache = cx.new_object_with_proto(Local::null());
     let empty = cx.new_object_with_proto(Local::null());
     freeze_object(cx, empty)?;
@@ -2142,23 +2172,44 @@ pub(super) fn data_of_class<'s>(cx: &mut Cx<'s>, class: &Class<'s>) -> JsResult<
     }
 }
 
-/// True iff the program has not replaced any member of `Module` / `Module.prototype` / wrapper /
-/// `_stat` / `_readPackage` / `_pathCache`, and no resolve/load hook is active.
-fn is_unchanged<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<bool> {
+/// State of the fast-path `Module` surface for one lookup.
+/// `Clean` stays on the Rust fast path; `Recoverable` falls back to JS for this single call
+/// without latching `FLAG_CHANGED_ONCE`; `Changed` latches `FLAG_CHANGED_ONCE`.
+enum PlainState {
+    Clean,
+    Recoverable,
+    Changed,
+}
+
+/// Target key context for `is_unchanged_for`: either a CJS `(module, request)` pair or an
+/// ESM-imported CJS `filename`.
+enum PlainTarget<'s, 'a> {
+    Cjs(Local<'s, JsObject>, Local<'s>),
+    Import(&'a str),
+}
+
+/// Checks all `Module` methods, `Module.prototype` members, `_stat`/`_readPackage`, hooks,
+/// and `Module._pathCache` strictly in O(1) time (bounded to <= 16 entries or single-key
+/// lookup above 16 so alternating `require.resolve` and cold `require` never scans O(N²)).
+fn is_unchanged_for<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    target: PlainTarget<'s, '_>,
+) -> JsResult<PlainState> {
     if has_flag(cx, data, FLAG_PATCHED) {
-        return Ok(false);
+        return Ok(PlainState::Changed);
     }
     if !data
         .item(cx, ModuleItem::StatFn)
         .is_same_bits(&data.item(cx, ModuleItem::DefaultStatFn))
     {
-        return Ok(false);
+        return Ok(PlainState::Changed);
     }
     if !data
         .item(cx, ModuleItem::ReadPackageFn)
         .is_same_bits(&data.item(cx, ModuleItem::DefaultReadPackageFn))
     {
-        return Ok(false);
+        return Ok(PlainState::Changed);
     }
     let module_ctor = data.object(cx, ModuleItem::Module)?;
     let proto = data.object(cx, ModuleItem::Proto)?;
@@ -2228,43 +2279,552 @@ fn is_unchanged<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<bool> {
             ModuleItem::FirstProtoCompile,
         )?)
     {
-        return Ok(false);
+        return Ok(PlainState::Changed);
     }
     // Also ensure `_stat` / `_readPackage` descriptors were not redefined with `Object.defineProperty`.
     let key_stat = data.key(cx, ModuleItem::KeyStat)?;
     let get_stat = data.item(cx, ModuleItem::GetStatFn);
     if !cx.own_is_as(module_ctor, key_stat, get_stat, true) {
-        return Ok(false);
+        return Ok(PlainState::Changed);
     }
     let key_rp = data.key(cx, ModuleItem::KeyReadPackage)?;
     let get_rp = data.item(cx, ModuleItem::GetReadPackageFn);
     if !cx.own_is_as(module_ctor, key_rp, get_rp, true) {
-        return Ok(false);
-    }
-    // Check if user code mutated `Module._pathCache` (added keys, froze, or changed prototype).
-    let path_cache = data.object(cx, ModuleItem::PathCache)?;
-    if cx.own_data_fields(path_cache, &mut []) != Some(0)
-        || !cx.is_extensible(path_cache)?
-        || !cx.get_prototype_of(path_cache)?.is_null()
-    {
-        return Ok(false);
+        return Ok(PlainState::Changed);
     }
     if hooks::has_resolve_hooks(cx, data) || hooks::has_load_hooks(cx, data) {
+        return Ok(PlainState::Changed);
+    }
+    // Check if user code mutated `Module._pathCache` (added foreign keys, altered values,
+    // defined getters, froze, or changed prototype). Entries written by ep9's own
+    // `store_path_cache` are mirrored in `PathCacheOwned`.
+    let path_cache = data.object(cx, ModuleItem::PathCache)?;
+    if !cx.is_extensible(path_cache)? || !cx.get_prototype_of(path_cache)?.is_null() {
+        return Ok(PlainState::Changed);
+    }
+    let owned = data.item(cx, ModuleItem::PathCacheOwned);
+    if owned.is_undefined() {
+        if cx.own_data_fields(path_cache, &mut []) == Some(0) {
+            return Ok(PlainState::Clean);
+        }
+        let keys = cx.own_property_keys(path_cache)?;
+        return Ok(if cx.array_length(keys) == Some(0) {
+            PlainState::Clean
+        } else {
+            PlainState::Changed
+        });
+    }
+    let owned_obj = owned.as_object();
+    if owned_obj.is_none() && owned.as_bool() != Some(true) {
+        return Ok(PlainState::Changed);
+    }
+    // Whenever `Module._pathCache` has entries, any patched `node:path.{dirname,isAbsolute,
+    // resolve,normalize}` or falsy `module.id` can select a different lookup key or redirect a
+    // cold miss, and any live cache hit for `target` must flow through `load.rs` (e.g. symlink
+    // replacement or unlink between `require.resolve` and cold `require`) without latching
+    // `FLAG_CHANGED_ONCE`.
+    if !path_is_native_for_miss(cx, data)? {
+        return Ok(PlainState::Recoverable);
+    }
+    let mut target_absent = false;
+    match target {
+        PlainTarget::Cjs(module, req_v) => {
+            let id_key = cx.key("id");
+            if !cx
+                .stored_prop(module.into(), id_key)
+                .is_some_and(|v| cx.to_boolean(v))
+            {
+                return Ok(PlainState::Recoverable);
+            }
+            if let Some(req_s) = req_v.as_string() {
+                let spec = cx.to_rust_string(req_s)?;
+                let fn_key = cx.key("filename");
+                let parent_file = cx
+                    .stored_prop(module.into(), fn_key)
+                    .unwrap_or(Local::undefined());
+                if let Some(cache_key) = resolve_cache_key(cx, req_s, &spec, parent_file)? {
+                    match cx.stored_prop(path_cache.into(), cache_key) {
+                        Some(v) if !cx.to_boolean(v) => target_absent = true,
+                        Some(_) | None => return Ok(PlainState::Recoverable),
+                    }
+                }
+            }
+        }
+        PlainTarget::Import(filename) => {
+            let f_js = cx.new_string(filename)?;
+            let nul = cx.string_of_unit(0);
+            let key_js = cx.concat_all(&[f_js, nul])?;
+            let cache_key = cx.to_property_key(key_js)?;
+            match cx.stored_prop(path_cache.into(), cache_key) {
+                Some(v) if !cx.to_boolean(v) => target_absent = true,
+                Some(_) | None => return Ok(PlainState::Recoverable),
+            }
+        }
+    }
+    if let Some(owned_obj) = owned_obj {
+        let empty_key = cx.key("");
+        let mut fields = [(empty_key, Local::undefined()); 16];
+        if let Some(n) = cx.own_data_fields(path_cache, &mut fields) {
+            return Ok(
+                if fields
+                    .iter()
+                    .take(n)
+                    .all(|(k, v)| cx.own_is_as(owned_obj, *k, *v, false))
+                {
+                    PlainState::Clean
+                } else {
+                    PlainState::Changed
+                },
+            );
+        }
+    }
+    // Above 16 entries (or dictionary mode / bounded provenance marker): never scan all N keys;
+    // O(1) `target_absent` already proved the requested key is absent under the verified native
+    // lookup key.
+    Ok(if target_absent {
+        PlainState::Clean
+    } else {
+        PlainState::Recoverable
+    })
+}
+
+/// True if `node:path` is not loaded yet, or its `isAbsolute` and `dirname` properties are still
+/// the untouched native platform host functions.
+fn path_is_native<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<bool> {
+    let Some(path_mod) = loaded_path_module(cx, data)? else {
+        return Ok(true);
+    };
+    let k_abs = data.key(cx, ModuleItem::KeyIsAbsolute)?;
+    let Some(f_abs) = cx.stored_prop(path_mod.into(), k_abs) else {
         return Ok(false);
+    };
+    if !node_path::is_native_is_absolute(cx, f_abs) {
+        return Ok(false);
+    }
+    let k_dir = data.key(cx, ModuleItem::KeyDirname)?;
+    let Some(f_dir) = cx.stored_prop(path_mod.into(), k_dir) else {
+        return Ok(false);
+    };
+    Ok(node_path::is_native_dirname(cx, f_dir))
+}
+
+/// Stricter check used on `require.resolve` cache misses: also verifies `path.resolve` and
+/// `path.normalize` are untouched native host functions.
+fn path_is_native_for_miss<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<bool> {
+    if !path_is_native(cx, data)? {
+        return Ok(false);
+    }
+    let Some(path_mod) = loaded_path_module(cx, data)? else {
+        return Ok(true);
+    };
+    let k_res = cx.key("resolve");
+    let Some(f_res) = cx.stored_prop(path_mod.into(), k_res) else {
+        return Ok(false);
+    };
+    if !node_path::is_native_resolve(cx, f_res) {
+        return Ok(false);
+    }
+    let k_norm = cx.key("normalize");
+    let Some(f_norm) = cx.stored_prop(path_mod.into(), k_norm) else {
+        return Ok(false);
+    };
+    Ok(node_path::is_native_normalize(cx, f_norm))
+}
+
+/// Pre-open check (before `node:module` opens): true if `node:path` is not loaded yet or its
+/// `isAbsolute`, `dirname`, `resolve`, and `normalize` properties are untouched native functions.
+pub(crate) fn path_hooks_clean_preopen<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<bool> {
+    let Some(path_mod) = keep::mods_get(cx, k, "node:path")?.and_then(|v| v.as_object()) else {
+        return Ok(true);
+    };
+    let k_abs = cx.key("isAbsolute");
+    let Some(f_abs) = cx.stored_prop(path_mod.into(), k_abs) else {
+        return Ok(false);
+    };
+    if !node_path::is_native_is_absolute(cx, f_abs) {
+        return Ok(false);
+    }
+    let k_dir = cx.key("dirname");
+    let Some(f_dir) = cx.stored_prop(path_mod.into(), k_dir) else {
+        return Ok(false);
+    };
+    if !node_path::is_native_dirname(cx, f_dir) {
+        return Ok(false);
+    }
+    let k_res = cx.key("resolve");
+    let Some(f_res) = cx.stored_prop(path_mod.into(), k_res) else {
+        return Ok(false);
+    };
+    if !node_path::is_native_resolve(cx, f_res) {
+        return Ok(false);
+    }
+    let k_norm = cx.key("normalize");
+    let Some(f_norm) = cx.stored_prop(path_mod.into(), k_norm) else {
+        return Ok(false);
+    };
+    Ok(node_path::is_native_normalize(cx, f_norm))
+}
+
+/// Checks only the `Module` surface relevant to `require.resolve` (when `FLAG_CHANGED_ONCE` has
+/// not been latched), returning `Ok(Some(path_cache))` if `Module._pathCache` can be queried
+/// directly without calling into JS.
+fn is_plain_resolve<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<Option<Local<'s, JsObject>>> {
+    if has_flag(cx, data, FLAG_CHANGED_ONCE) {
+        return Ok(None);
+    }
+    if !path_is_native(cx, data)? {
+        return Ok(None);
+    }
+    if !data
+        .item(cx, ModuleItem::StatFn)
+        .is_same_bits(&data.item(cx, ModuleItem::DefaultStatFn))
+        || !data
+            .item(cx, ModuleItem::ReadPackageFn)
+            .is_same_bits(&data.item(cx, ModuleItem::DefaultReadPackageFn))
+    {
+        return Ok(None);
+    }
+    let module_ctor = data.object(cx, ModuleItem::Module)?;
+    let check_data = |cx: &mut Cx<'s>, key: ModuleItem, expected: ModuleItem| -> JsResult<bool> {
+        let k = data.key(cx, key)?;
+        let f = data.item(cx, expected);
+        Ok(cx.own_is_as(module_ctor, k, f, false))
+    };
+    if !(check_data(
+        cx,
+        ModuleItem::KeyResolveFilename,
+        ModuleItem::FirstResolveFilename,
+    )? && check_data(cx, ModuleItem::KeyFindPath, ModuleItem::FirstFindPath)?
+        && check_data(
+            cx,
+            ModuleItem::KeyResolveLookupPaths,
+            ModuleItem::FirstResolveLookupPaths,
+        )?
+        && check_data(cx, ModuleItem::KeyExtensions, ModuleItem::Extensions)?
+        && check_data(cx, ModuleItem::KeyPathCache, ModuleItem::PathCache)?)
+    {
+        return Ok(None);
+    }
+    let key_stat = data.key(cx, ModuleItem::KeyStat)?;
+    if !cx.own_is_as(
+        module_ctor,
+        key_stat,
+        data.item(cx, ModuleItem::GetStatFn),
+        true,
+    ) {
+        return Ok(None);
+    }
+    let key_rp = data.key(cx, ModuleItem::KeyReadPackage)?;
+    if !cx.own_is_as(
+        module_ctor,
+        key_rp,
+        data.item(cx, ModuleItem::GetReadPackageFn),
+        true,
+    ) {
+        return Ok(None);
+    }
+    if hooks::has_resolve_hooks(cx, data) {
+        return Ok(None);
+    }
+    let path_cache = data.object(cx, ModuleItem::PathCache)?;
+    if !cx.is_extensible(path_cache)? || !cx.get_prototype_of(path_cache)?.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(path_cache))
+}
+
+/// Outcome of a direct `Module._pathCache` lookup for unpatched `require.resolve`.
+pub(crate) enum ResolveHit<'s> {
+    /// Non-empty cached string found in `Module._pathCache`.
+    Hit(Local<'s>),
+    /// `Module` is unpatched and `cache_key` is absent or falsy in `Module._pathCache`.
+    Miss,
+    /// `Module` or `Module._pathCache` was modified, or the cached entry needs JS conversion.
+    Fallback,
+}
+
+/// True if `spec` is an absolute path according to the platform's `path.isAbsolute`.
+fn is_abs_request(spec: &str) -> bool {
+    if cfg!(windows) {
+        path_win32::is_absolute(spec)
+    } else {
+        spec.starts_with('/')
+    }
+}
+
+/// True if `spec` is a relative dot path (`.`, `..`, `./...`, `../...`, or Windows `.\...`, `..\...`).
+fn is_rel_request(spec: &str) -> bool {
+    let b = spec.as_bytes();
+    b.first() == Some(&b'.')
+        && (b.len() == 1
+            || matches!(b.get(1), Some(b'.' | b'/'))
+            || (cfg!(windows) && b.get(1) == Some(&b'\\')))
+}
+
+/// True if `s` contains any unpaired UTF-16 surrogate code unit.
+fn has_lone_surrogate<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<bool> {
+    let flat = cx.flatten(s)?;
+    if let ep9_vm::JsStr::Utf16(units) = cx.string_units(flat) {
+        let mut i = 0usize;
+        while let Some(&u) = units.get(i) {
+            if (0xD800..=0xDBFF).contains(&u) {
+                if !matches!(units.get(i + 1).copied(), Some(0xDC00..=0xDFFF)) {
+                    return Ok(true);
+                }
+                i += 2;
+            } else if (0xDC00..=0xDFFF).contains(&u) {
+                return Ok(true);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Builds Node's `Module._pathCache` property key for an absolute or relative path specifier
+/// (`request + "\0"` for absolute, `request + "\0" + dirname(parent_filename)` for relative).
+/// Returns `Ok(None)` for bare specifiers or parent filenames containing lone surrogates.
+pub(crate) fn resolve_cache_key<'s>(
+    cx: &mut Cx<'s>,
+    req_s: Local<'s, JsString>,
+    spec: &str,
+    parent_filename: Local<'s>,
+) -> JsResult<Option<Local<'s, ep9_vm::JsKey>>> {
+    if is_abs_request(spec) {
+        let nul = cx.string_of_unit(0);
+        let key_js = cx.concat_all(&[req_s, nul])?;
+        return cx.to_property_key(key_js).map(Some);
+    }
+    if is_rel_request(spec)
+        && let Some(parent_file) = parent_filename.as_string()
+    {
+        if has_lone_surrogate(cx, parent_file)? {
+            return Ok(None);
+        }
+        let parent_str = cx.to_rust_string(parent_file)?;
+        let dir = if cfg!(windows) {
+            path_win32::dirname(&parent_str)
+        } else {
+            node_path::dirname_str(&parent_str)
+        };
+        let nul = cx.string_of_unit(0);
+        let dir_js = cx.new_string(&dir)?;
+        let key_js = cx.concat_all(&[req_s, nul, dir_js])?;
+        return cx.to_property_key(key_js).map(Some);
+    }
+    Ok(None)
+}
+
+/// Builds the exact UTF-8 Node `_pathCache` key string for pre-open caching (migrated into
+/// `Module._pathCache` if `node:module` later opens). Returns `Ok(None)` for bare specifiers or
+/// strings containing lone surrogates (or, when `throw_on_overflow` is `false`, when the exact
+/// `_pathCache` key would exceed `MAX_STRING`). When `throw_on_overflow` is `true`, throws
+/// `RangeError` (`"Invalid string length"`) before allocating if the key exceeds `MAX_STRING`.
+pub(crate) fn resolve_cache_key_str<'s>(
+    cx: &mut Cx<'s>,
+    req_s: Local<'s, JsString>,
+    spec: &str,
+    parent_filename: Local<'s>,
+    throw_on_overflow: bool,
+) -> JsResult<Option<String>> {
+    let req_len = cx.string_len(req_s);
+    if is_abs_request(spec) {
+        if req_len.saturating_add(1) > super::buffer::MAX_STRING {
+            return if throw_on_overflow {
+                Err(cx.throw_range_error("Invalid string length"))
+            } else {
+                Ok(None)
+            };
+        }
+        if has_lone_surrogate(cx, req_s)? {
+            return Ok(None);
+        }
+        return Ok(Some(format!("{spec}\0")));
+    }
+    if is_rel_request(spec)
+        && let Some(parent_file) = parent_filename.as_string()
+    {
+        let parent_str = cx.to_rust_string(parent_file)?;
+        let dir = if cfg!(windows) {
+            path_win32::dirname(&parent_str)
+        } else {
+            node_path::dirname_str(&parent_str)
+        };
+        if req_len
+            .saturating_add(1)
+            .saturating_add(dir.encode_utf16().count())
+            > super::buffer::MAX_STRING
+        {
+            return if throw_on_overflow {
+                Err(cx.throw_range_error("Invalid string length"))
+            } else {
+                Ok(None)
+            };
+        }
+        if has_lone_surrogate(cx, req_s)? || has_lone_surrogate(cx, parent_file)? {
+            return Ok(None);
+        }
+        return Ok(Some(format!("{spec}\0{dir}")));
+    }
+    Ok(None)
+}
+
+/// Validates the caller's nearest `package.json` (matching Node's `trySelf` step before
+/// `_findPath`) so a malformed `package.json` in a caller's scope still throws
+/// `ERR_INVALID_PACKAGE_CONFIG` even on a warm shared `Module._pathCache` entry.
+/// Returns `Ok(false)` when `try_self` can match `request` against the caller's package `name`
+/// and `exports` (e.g. `name: ""` for `/abs` or `name: "."` for `./rel`), signalling the caller
+/// to flow through the full resolver instead of short-circuiting via `_pathCache`.
+pub(crate) fn validate_parent_package<'s>(
+    cx: &mut Cx<'s>,
+    class: &Class<'s>,
+    parent_filename: Local<'s>,
+    request: &str,
+) -> JsResult<bool> {
+    let Some(s) = parent_filename.as_string() else {
+        return Ok(true);
+    };
+    if cx.string_len(s) == 0 {
+        return Ok(true);
+    }
+    let data = data_of_class(cx, class)?;
+    let parent_str = cx.to_rust_string(s)?;
+    let pkg = resolve::get_nearest_parent_package_json(cx, data, &parent_str)?;
+    if let Some(pkg_data) = get_prop(cx, pkg.into(), "data")?.as_object()
+        && !get_prop(cx, pkg_data.into(), "exports")?.is_undefined()
+    {
+        let pkg_name_v = get_prop(cx, pkg_data.into(), "name")?;
+        if !pkg_name_v.is_undefined() {
+            let pkg_name = rust_str(cx, pkg_name_v)?;
+            if request == pkg_name
+                || (request.starts_with(&pkg_name)
+                    && request.as_bytes().get(pkg_name.len()) == Some(&b'/'))
+            {
+                return Ok(false);
+            }
+        }
     }
     Ok(true)
 }
 
-/// Latches `FLAG_CHANGED_ONCE` once `is_unchanged` becomes false; returns true while unchanged.
-pub(super) fn is_plain<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<bool> {
+/// True if `spec` is eligible for the `Module._pathCache` direct lookup (absolute or relative).
+pub(crate) fn is_path_cache_request(spec: &str) -> bool {
+    is_abs_request(spec) || is_rel_request(spec)
+}
+
+/// Returns `Module._pathCache` when `Module`'s resolution surface is unpatched, or `None` when
+/// any `Module` hook, `node:path` hook, or `_pathCache` invariant has been modified.
+pub(crate) fn plain_path_cache<'s>(
+    cx: &mut Cx<'s>,
+    class: &Class<'s>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    let data = data_of_class(cx, class)?;
+    is_plain_resolve(cx, data)
+}
+
+/// Reads an entry from an already-verified plain `Module._pathCache` object.
+pub(crate) fn read_path_cache<'s>(
+    cx: &Cx<'s>,
+    path_cache: Local<'s, JsObject>,
+    cache_key: Local<'s, ep9_vm::JsKey>,
+) -> ResolveHit<'s> {
+    match cx.stored_prop(path_cache.into(), cache_key) {
+        Some(v) if !cx.to_boolean(v) => ResolveHit::Miss,
+        Some(v) if v.is_string() => ResolveHit::Hit(v),
+        Some(_) | None => ResolveHit::Fallback,
+    }
+}
+
+/// Queries `Module._pathCache[cache_key]` directly when `Module`'s resolution surface is
+/// unpatched. Respects user deletions (`Miss`), user injections (`Hit` or `Fallback`), getters,
+/// prototypes, freezing, and `Module.registerHooks`.
+pub(crate) fn lookup_path_cache<'s>(
+    cx: &mut Cx<'s>,
+    class: &Class<'s>,
+    cache_key: Local<'s, ep9_vm::JsKey>,
+) -> JsResult<ResolveHit<'s>> {
+    let Some(path_cache) = plain_path_cache(cx, class)? else {
+        return Ok(ResolveHit::Fallback);
+    };
+    Ok(read_path_cache(cx, path_cache, cache_key))
+}
+
+/// Stores `resolved` into `Module._pathCache[cache_key]` and keeps `PathCacheOwned` strictly
+/// bounded (at most 16 entries while `path_cache` stays in fast-shape mode; once `path_cache`
+/// exceeds 16 entries or enters dictionary mode via eviction, switches `PathCacheOwned` to the
+/// scalar `true` marker so evicted keys and strings are never retained).
+pub(crate) fn store_path_cache<'s>(
+    cx: &mut Cx<'s>,
+    class: &Class<'s>,
+    cache_key: Local<'s, ep9_vm::JsKey>,
+    resolved: Local<'s, JsString>,
+) -> JsResult<()> {
+    let data = data_of_class(cx, class)?;
+    let Some(path_cache) = is_plain_resolve(cx, data)? else {
+        return Ok(());
+    };
+    cx.put(path_cache, cache_key, resolved)?;
+    let empty_key = cx.key("");
+    let mut fields = [(empty_key, Local::undefined()); 16];
+    if cx.own_data_fields(path_cache, &mut fields).is_some() {
+        let owned = data.item(cx, ModuleItem::PathCacheOwned);
+        if owned.as_bool() == Some(true) {
+            return Ok(());
+        }
+        let owned_obj = match owned.as_object() {
+            Some(o) => o,
+            None => {
+                let o = cx.new_object_with_proto(Local::null());
+                data.put(cx, ModuleItem::PathCacheOwned, o)?;
+                o
+            }
+        };
+        if matches!(cx.own_data_fields(owned_obj, &mut fields), Some(n) if n < 16) {
+            cx.put(owned_obj, cache_key, resolved)?;
+            return Ok(());
+        }
+    }
+    // Past 16 entries or in dictionary mode (e.g. after delete): release the shadow object so
+    // evicted keys/values are never retained in memory.
+    if data.item(cx, ModuleItem::PathCacheOwned).as_bool() != Some(true) {
+        data.put(cx, ModuleItem::PathCacheOwned, Local::boolean(true))?;
+    }
+    Ok(())
+}
+
+/// Latches `FLAG_CHANGED_ONCE` only on confirmed mutation (`PlainState::Changed`); returns true
+/// while unchanged (`PlainState::Clean`).
+fn is_plain_for<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    target: PlainTarget<'s, '_>,
+) -> JsResult<bool> {
     if has_flag(cx, data, FLAG_CHANGED_ONCE) {
         return Ok(false);
     }
-    if is_unchanged(cx, data)? {
-        return Ok(true);
+    match is_unchanged_for(cx, data, target)? {
+        PlainState::Clean => Ok(true),
+        PlainState::Recoverable => Ok(false),
+        PlainState::Changed => {
+            set_flag(cx, data, FLAG_CHANGED_ONCE, true)?;
+            Ok(false)
+        }
     }
-    set_flag(cx, data, FLAG_CHANGED_ONCE, true)?;
-    Ok(false)
+}
+
+/// Latches `FLAG_CHANGED_ONCE` on confirmed mutation; used by `load::imported`. Checks
+/// `Module._pathCache[filename + "\0"]` consistently across all cache sizes so ESM->CJS imports
+/// match Node v24.22.1 regardless of cache size.
+pub(super) fn is_plain_for_import<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    filename: &str,
+) -> JsResult<bool> {
+    is_plain_for(cx, data, PlainTarget::Import(filename))
 }
 
 // ---- entry points called directly from `module/{class,cjs}.rs` ----------------------------------
@@ -2282,7 +2842,7 @@ pub(crate) fn enter<'s>(
     if changed {
         set_flag(cx, data, FLAG_CHANGED_ONCE, true)?;
     }
-    if is_plain(cx, data)? {
+    if is_plain_for(cx, data, PlainTarget::Cjs(module, request))? {
         let key_req = data.key(cx, ModuleItem::KeyProtoRequire)?;
         let proto = data.object(cx, ModuleItem::Proto)?;
         let same_require = if !cx.has_own_property(module, key_req)?
@@ -2312,7 +2872,11 @@ pub(crate) fn resolve_require<'s>(
     changed: bool,
 ) -> JsResult<Option<Local<'s>>> {
     let data = data_of_class(cx, class)?;
-    if !changed && options.is_undefined_or_null() && is_plain(cx, data)? {
+    if !changed
+        && options.is_undefined_or_null()
+        && is_plain_for(cx, data, PlainTarget::Cjs(module, request))?
+        && path_is_native_for_miss(cx, data)?
+    {
         return Ok(None);
     }
     validate::string(cx, request, "request".into())?;
@@ -2562,5 +3126,513 @@ print(out.join('|'));
             out_on.starts_with("true|true|true|true|true|true|false|"),
             "{out_on}"
         );
+    }
+
+    /// FASTDIFF + semantics: `require.resolve` `_pathCache` population, repeat hits, user
+    /// deletion + unlink, direct injection, getters, frozen/prototype-mutated `_pathCache`,
+    /// `Module.registerHooks`, replaced `_findPath`/`_resolveLookupPaths`/`_resolveFilename`,
+    /// and `options.paths` match with `Cx::set_human_fast_paths(true)` and `(false)`.
+    #[test]
+    fn require_resolve_path_cache_and_fast_paths_parity() {
+        use std::sync::{Arc, Mutex, PoisonError};
+
+        use crate::{ClockKind, Entry, EntryKind, Runtime, RuntimeOptions, Stdio};
+
+        let code = r#"
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { EventEmitter } = require('node:events');
+new EventEmitter().on('warm', () => 0);
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ep9-res-')));
+const f1 = path.join(dir, 'one.cjs');
+const f2 = path.join(dir, 'two.cjs');
+const f3 = path.join(dir, 'three.cjs');
+fs.writeFileSync(f1, 'module.exports = 1;\n');
+fs.writeFileSync(f2, 'module.exports = 2;\n');
+fs.writeFileSync(f3, 'module.exports = 3;\n');
+__setFast();
+const out = [];
+
+// Pre-open (before require('node:module')): repeat hits, fresh string hits, symlink replacement
+// before cold require (still pre-open!), AND unlinking across `require('node:module')`.
+const fPre = path.join(dir, 'preopen.cjs');
+fs.writeFileSync(fPre, 'module.exports = 99;\n');
+const p1a = require.resolve(f1);
+const p1b = require.resolve(f1);
+const p1c = require.resolve(f1.slice(0));
+const pre1 = require.resolve(fPre);
+fs.unlinkSync(fPre);
+const pre2 = require.resolve(fPre);
+out.push(p1a === f1, p1b === f1, p1c === f1, pre1 === fPre, pre2 === fPre);
+
+// Open node:module and verify pre-open entry migrated into _pathCache!
+const M = require('node:module');
+const pre3 = require.resolve(fPre);
+out.push(pre3 === fPre, M._pathCache[fPre + '\0'] === fPre);
+delete M._pathCache[fPre + '\0'];
+let preErr = '';
+try { require.resolve(fPre); } catch (e) { preErr = e.code; }
+out.push(preErr);
+
+// Throwing `module.paths` getter must still propagate on an absolute cache hit (both repeat and
+// fresh-string lookups), matching Node `_resolveLookupPaths` before `_findPath`.
+const origPathsDesc = Object.getOwnPropertyDescriptor(module, 'paths');
+require.resolve(f1); // warm repeat cache for `module`
+Object.defineProperty(module, 'paths', {
+  configurable: true,
+  get() { throw new Error('paths-getter-boom'); },
+});
+let pathsErr1 = '', pathsErr2 = '';
+try { require.resolve(f1); } catch (e) { pathsErr1 = e.message; }
+try { require.resolve(f1.slice(0)); } catch (e) { pathsErr2 = e.message; }
+Object.defineProperty(module, 'paths', origPathsDesc);
+out.push(pathsErr1 === 'paths-getter-boom', pathsErr2 === 'paths-getter-boom');
+
+// Warm shared absolute `_pathCache` key (while FLAG_CHANGED_ONCE is still 0) must still validate
+// a second caller's malformed `package.json` and throw `ERR_INVALID_PACKAGE_CONFIG`.
+const badDir = path.join(dir, 'bad-pkg');
+fs.mkdirSync(badDir);
+fs.writeFileSync(path.join(badDir, 'package.json'), '{ invalid json');
+const reqBad = M.createRequire(path.join(badDir, 'entry.js'));
+let badPkgErr = '';
+try { reqBad.resolve(f1); } catch (e) { badPkgErr = e.code; }
+out.push(badPkgErr);
+
+// Patched `path.join` mutating `Module._pathCache` during caller package validation on a warm
+// absolute key must be observed on that very call (not return the stale pre-validation value).
+const joinDir = path.join(dir, 'join-mut');
+fs.mkdirSync(joinDir);
+const reqJoin = M.createRequire(path.join(joinDir, 'entry.js'));
+const origJoin = path.join;
+path.join = function (...a) {
+  M._pathCache[f1 + '\0'] = f2;
+  return origJoin.apply(this, a);
+};
+const afterJoinMut = reqJoin.resolve(f1);
+path.join = origJoin;
+M._pathCache[f1 + '\0'] = f1;
+out.push(afterJoinMut === f2);
+
+// Repeated insertion and eviction into `_pathCache` stays consistent and bounded.
+const req = M.createRequire(f1);
+let evictOk = true;
+for (let i = 0; i < 24; i++) {
+  const fe = path.join(dir, `evict-${i}.cjs`);
+  fs.writeFileSync(fe, `module.exports = ${i};\n`);
+  if (req.resolve(fe) !== fe) evictOk = false;
+  delete M._pathCache[fe + '\0'];
+}
+out.push(evictOk);
+
+// Small-cache (<= 16 entries) symlink replacement between require.resolve and cold require must
+// load the cached target (Unix symlinks; Windows skips symlink creation if unprivileged).
+const symOld = path.join(dir, 'sym-old.cjs');
+const symLink = path.join(dir, 'sym-link.cjs');
+fs.writeFileSync(symOld, 'module.exports = "old";\n');
+let symOk = true;
+try {
+  fs.symlinkSync(symOld, symLink);
+  const resSym = req.resolve(symLink);
+  fs.unlinkSync(symLink);
+  fs.writeFileSync(symLink, 'module.exports = "replaced";\n');
+  symOk = resSym === symOld && req.resolve(symLink) === symOld && req(symLink) === 'old';
+} catch (e) {
+  if (process.platform !== 'win32') throw e;
+}
+out.push(symOk);
+
+// More than 16 distinct alternating resolve + cold require calls must stay healthy and O(1).
+let manyOk = true;
+for (let i = 0; i < 20; i++) {
+  const fm = path.join(dir, `many-${i}.cjs`);
+  const fc = path.join(dir, `cold-${i}.cjs`);
+  fs.writeFileSync(fm, `module.exports = ${i};\n`);
+  fs.writeFileSync(fc, `module.exports = ${i + 100};\n`);
+  if (req.resolve(fm) !== fm || req.resolve(fm) !== fm || req(fc) !== i + 100) manyOk = false;
+}
+const fUncached = path.join(dir, 'uncached.cjs');
+fs.writeFileSync(fUncached, 'module.exports = 777;\n');
+out.push(manyOk, req(fUncached) === 777);
+
+// Seeded _pathCache + patched path.resolve on an uncached absolute request must honor path.resolve
+// for BOTH require.resolve AND cold require (including when >16 entries and falsy target key).
+const fMissTarget = path.join(dir, 'miss-target.cjs');
+const fMissRedir = path.join(dir, 'miss-redir.cjs');
+const fColdOrig = path.join(dir, 'cold-orig.cjs');
+const fColdRedir = path.join(dir, 'cold-redir.cjs');
+fs.writeFileSync(fMissTarget, 'module.exports = "orig";\n');
+fs.writeFileSync(fMissRedir, 'module.exports = "redir";\n');
+fs.writeFileSync(fColdOrig, 'module.exports = "cold-orig";\n');
+fs.writeFileSync(fColdRedir, 'module.exports = "cold-redir";\n');
+M._pathCache[fColdOrig + '\0'] = '';
+const origResolve = path.resolve;
+path.resolve = (...a) => (a[a.length - 1] === fMissTarget ? fMissRedir : origResolve(...a));
+const missRedirRes = req.resolve(fMissTarget);
+path.resolve = (...a) => (a[a.length - 1] === fColdOrig ? fColdRedir : origResolve(...a));
+const coldRedirVal = req(fColdOrig);
+path.resolve = origResolve;
+out.push(missRedirRes === fMissRedir, coldRedirVal === 'cold-redir');
+delete M._pathCache[fMissTarget + '\0'];
+delete M._pathCache[fColdOrig + '\0'];
+
+// Warming a fresh createRequire caller on a cold miss populates nearest-package cache so later
+// patching path.join matches Node v24.22.1 & fast=off on both repeated and fresh strings.
+const warmDir = path.join(dir, 'warm-pkg');
+fs.mkdirSync(warmDir);
+const reqWarm = M.createRequire(path.join(warmDir, 'entry.js'));
+const fWarm = path.join(dir, 'warm-target.cjs');
+fs.writeFileSync(fWarm, 'module.exports = 42;\n');
+const w1 = reqWarm.resolve(fWarm);
+let warmJoinCalls = 0;
+path.join = function (...a) {
+  warmJoinCalls++;
+  M._pathCache[fWarm + '\0'] = f2;
+  return origJoin.apply(this, a);
+};
+const w2 = reqWarm.resolve(fWarm);
+const w3 = reqWarm.resolve(fWarm.slice(0));
+path.join = origJoin;
+out.push(w1 === fWarm && w2 === fWarm && w3 === fWarm && warmJoinCalls === 0);
+
+// A second caller whose package.json defines `name: ""` with `exports` must still run `trySelf`
+// even when another caller already primed the shared absolute `_pathCache` entry (Unix `/` path).
+const emptyNameDir = path.join(dir, 'empty-pkg');
+fs.mkdirSync(emptyNameDir);
+fs.writeFileSync(
+  path.join(emptyNameDir, 'package.json'),
+  JSON.stringify({ name: '', exports: { '.': './x.cjs' } }),
+);
+fs.writeFileSync(path.join(emptyNameDir, 'x.cjs'), 'module.exports = 2;\n');
+const reqEmpty = M.createRequire(path.join(emptyNameDir, 'entry.js'));
+let emptyPkgOk = true;
+if (process.platform !== 'win32') {
+  let emptyCode = '';
+  try { reqEmpty.resolve(f1); } catch (e) { emptyCode = e.code; }
+  emptyPkgOk = emptyCode === 'ERR_PACKAGE_PATH_NOT_EXPORTED';
+}
+out.push(emptyPkgOk);
+
+// Patched node:path.dirname & path.isAbsolute must be respected even with warm _pathCache (>16
+// entries) for BOTH require.resolve AND cold relative require.
+const d1 = path.join(dir, 'd1');
+const d2 = path.join(dir, 'd2');
+fs.mkdirSync(d1);
+fs.mkdirSync(d2);
+const plug1 = path.join(d1, 'plug.cjs');
+const plug2 = path.join(d2, 'plug.cjs');
+fs.writeFileSync(plug1, 'module.exports = "d1";\n');
+fs.writeFileSync(plug2, 'module.exports = "d2";\n');
+const reqD1 = M.createRequire(path.join(d1, 'entry.js'));
+const reqD2 = M.createRequire(path.join(d2, 'entry.js'));
+out.push(reqD1.resolve('./plug.cjs') === plug1, reqD2.resolve('./plug.cjs') === plug2);
+const origDirname = path.dirname;
+path.dirname = () => d2;
+out.push(reqD1.resolve('./plug.cjs') === plug2, reqD1('./plug.cjs') === 'd2');
+path.dirname = origDirname;
+out.push(reqD1.resolve('./plug.cjs') === plug1);
+
+const origIsAbs = path.isAbsolute;
+let absCalls = 0;
+path.isAbsolute = (p) => { absCalls++; return origIsAbs(p); };
+out.push(req.resolve(f1) === f1, absCalls > 0);
+path.isAbsolute = origIsAbs;
+
+// Open node:module and verify _pathCache population + repeat hit + unlink-while-cached + delete.
+const r2a = req.resolve(f2);
+const r2b = req.resolve(f2);
+const r2rel1 = req.resolve('./two.cjs');
+const r2rel2 = req.resolve('./two.cjs');
+const cacheKey2 = f2 + '\0';
+out.push(r2a === f2, r2b === f2, r2rel1 === f2, r2rel2 === f2, M._pathCache[cacheKey2] === f2);
+
+// Unlinking while cached still hits _pathCache (Node v24.22.1 behavior), deleting re-resolves.
+fs.unlinkSync(f2);
+out.push(req.resolve(f2) === f2);
+delete M._pathCache[cacheKey2];
+let errAfterDel = '';
+try { req.resolve(f2); } catch (e) { errAfterDel = e.code; }
+out.push(errAfterDel);
+
+// Direct user injection into _pathCache works for both require.resolve and require.
+const injKey = f3 + '\0';
+M._pathCache[injKey] = f1;
+out.push(req.resolve(f3) === f1, req(f3));
+delete M._pathCache[injKey];
+out.push(req.resolve(f3) === f3);
+
+// Getter on _pathCache runs on lookup.
+let getCount = 0;
+Object.defineProperty(M._pathCache, injKey, {
+  configurable: true,
+  enumerable: true,
+  get() { getCount++; return f1; },
+});
+out.push(req.resolve(f3) === f1, getCount > 0);
+delete M._pathCache[injKey];
+
+// Module.registerHooks intercepts even after warm cache.
+const hook = M.registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec === f3) return { url: pathToFileURL(f1).href, shortCircuit: true };
+    return next(spec, ctx);
+  },
+});
+out.push(req.resolve(f3) === f1);
+hook.deregister();
+out.push(req.resolve(f3) === f3);
+
+// Replaced _findPath and options.paths work cleanly.
+const origFP = M._findPath;
+let fpCalls = 0;
+M._findPath = function (...a) { fpCalls++; return origFP.apply(this, a); };
+out.push(req.resolve(f3) === f3, fpCalls > 0);
+M._findPath = origFP;
+
+const rOpt = req.resolve('./three.cjs', { paths: [dir] });
+out.push(rOpt === f3);
+
+fs.rmSync(dir, { recursive: true, force: true });
+print(out.join('|'));
+"#;
+        struct ResetFastPaths(Runtime);
+        impl Drop for ResetFastPaths {
+            fn drop(&mut self) {
+                let _ = self.0.isolate().with_cx(|cx| {
+                    cx.set_human_fast_paths(true);
+                    Ok(())
+                });
+            }
+        }
+        let run = |on: bool| -> (u8, String) {
+            let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let opts = RuntimeOptions {
+                entry: Entry::Eval {
+                    code: code.to_string(),
+                    kind: EntryKind::Auto,
+                },
+                stdio: Stdio::Capture(Arc::clone(&buf)),
+                clock: ClockKind::Test,
+                ..RuntimeOptions::default()
+            };
+            let status = std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn(move || {
+                    let mut rt = ResetFastPaths(Runtime::new(opts).ok()?);
+                    let toggle: ep9_vm::HostFn = if on {
+                        |cx, _, _, _| {
+                            cx.set_human_fast_paths(true);
+                            Ok(ep9_vm::Local::undefined())
+                        }
+                    } else {
+                        |cx, _, _, _| {
+                            cx.set_human_fast_paths(false);
+                            Ok(ep9_vm::Local::undefined())
+                        }
+                    };
+                    rt.0.isolate()
+                        .register_host_function("__setFast", 0, toggle);
+                    Some(rt.0.run_main())
+                })
+                .ok()
+                .and_then(|t| t.join().ok())
+                .flatten()
+                .unwrap_or(u8::MAX);
+            let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned();
+            (status, out)
+        };
+        let (s_on, out_on) = run(true);
+        let (s_off, out_off) = run(false);
+        assert_eq!(s_on, 0, "fast=on failed: {out_on}");
+        assert_eq!(s_off, 0, "fast=off failed: {out_off}");
+        assert_eq!(out_on, out_off);
+        assert_eq!(
+            out_on.trim(),
+            "true|true|true|true|true|true|true|MODULE_NOT_FOUND|true|true|ERR_INVALID_PACKAGE_CONFIG|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|MODULE_NOT_FOUND|true|1|true|true|true|true|true|true|true|true",
+            "{out_on}"
+        );
+    }
+
+    /// Pre-open symlink replacement & multi-caller shared cache: both run in fresh isolates while
+    /// `node:module` is still closed (`class::is_open == false`), matching Node v24.22.1 and
+    /// `human_fast_paths(false)`.
+    #[test]
+    fn preopen_resolve_then_symlink_replace_cold_require_parity() {
+        use std::sync::{Arc, Mutex, PoisonError};
+
+        use crate::{ClockKind, Entry, EntryKind, Runtime, RuntimeOptions, Stdio};
+
+        let code_symlink = r#"
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+new EventEmitter().on('warm', () => 0);
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ep9-pre-sym-')));
+const symOld = path.join(dir, 'old.cjs');
+const symLink = path.join(dir, 'link.cjs');
+fs.writeFileSync(symOld, 'module.exports = "old";\n');
+__setFast();
+let ok = true;
+try {
+  fs.symlinkSync(symOld, symLink);
+  const res1 = require.resolve(symLink);
+  fs.unlinkSync(symLink);
+  fs.writeFileSync(symLink, 'module.exports = "replaced";\n');
+  const res2 = require.resolve(symLink);
+  const loaded = require(symLink);
+  ok = res1 === symOld && res2 === symOld && loaded === 'old';
+} catch (e) {
+  if (process.platform !== 'win32') throw e;
+}
+fs.rmSync(dir, { recursive: true, force: true });
+print(String(ok));
+"#;
+        let code_two_callers = r#"
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+new EventEmitter().on('warm', () => 0);
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ep9-pre-two-')));
+const removed = path.join(dir, 'removed.cjs');
+const caller2 = path.join(dir, 'caller2.cjs');
+const badDir = path.join(dir, 'bad-pkg');
+fs.mkdirSync(badDir);
+const badCaller = path.join(badDir, 'caller.cjs');
+fs.writeFileSync(removed, 'module.exports = "rem";\n');
+fs.writeFileSync(caller2, 'module.exports = (p) => require.resolve(p);\n');
+fs.writeFileSync(badCaller, 'module.exports = (p) => require.resolve(p);\n');
+const resolve2 = require(caller2);
+const resolveBad = require(badCaller);
+fs.writeFileSync(path.join(badDir, 'package.json'), '{ invalid json');
+__setFast();
+// Two CJS callers pre-open: second caller with valid package sees first caller's cached path
+// even after unlink; second caller in a malformed package.json dir still throws.
+const rem1 = require.resolve(removed);
+fs.unlinkSync(removed);
+let badCode = '';
+try { resolveBad(removed); } catch (e) { badCode = e.code; }
+const rem2 = resolve2(removed);
+const ok = rem1 === removed
+  && badCode === 'ERR_INVALID_PACKAGE_CONFIG'
+  && rem2 === removed
+  && require.resolve(removed) === removed;
+fs.rmSync(dir, { recursive: true, force: true });
+print(String(ok));
+"#;
+        struct ResetFastPaths(Runtime);
+        impl Drop for ResetFastPaths {
+            fn drop(&mut self) {
+                let _ = self.0.isolate().with_cx(|cx| {
+                    cx.set_human_fast_paths(true);
+                    Ok(())
+                });
+            }
+        }
+        let run = |code: &str, on: bool| -> (u8, String) {
+            let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let opts = RuntimeOptions {
+                entry: Entry::Eval {
+                    code: code.to_string(),
+                    kind: EntryKind::Auto,
+                },
+                stdio: Stdio::Capture(Arc::clone(&buf)),
+                clock: ClockKind::Test,
+                ..RuntimeOptions::default()
+            };
+            let status = std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn(move || {
+                    let mut rt = ResetFastPaths(Runtime::new(opts).ok()?);
+                    let toggle: ep9_vm::HostFn = if on {
+                        |cx, _, _, _| {
+                            cx.set_human_fast_paths(true);
+                            Ok(ep9_vm::Local::undefined())
+                        }
+                    } else {
+                        |cx, _, _, _| {
+                            cx.set_human_fast_paths(false);
+                            Ok(ep9_vm::Local::undefined())
+                        }
+                    };
+                    rt.0.isolate()
+                        .register_host_function("__setFast", 0, toggle);
+                    Some(rt.0.run_main())
+                })
+                .ok()
+                .and_then(|t| t.join().ok())
+                .flatten()
+                .unwrap_or(u8::MAX);
+            let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned();
+            (status, out)
+        };
+        for code in [code_symlink, code_two_callers] {
+            let (s_on, out_on) = run(code, true);
+            let (s_off, out_off) = run(code, false);
+            assert_eq!(s_on, 0, "fast=on failed: {out_on}");
+            assert_eq!(s_off, 0, "fast=off failed: {out_off}");
+            assert_eq!(out_on, out_off);
+            assert_eq!(out_on.trim(), "true");
+        }
+    }
+
+    /// Unix non-UTF-8 symlink target: pre-open `require.resolve(utf8_link)` must not publish a
+    /// lossy display string into the path cache that would break a subsequent `require(utf8_link)`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preopen_non_utf8_symlink_target_not_cached_lossily() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::sync::{Arc, Mutex, PoisonError};
+
+        use crate::{ClockKind, Entry, EntryKind, Runtime, RuntimeOptions, Stdio};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ep9-nonutf8-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let raw_target = dir.join(OsStr::from_bytes(b"real-\xff.cjs"));
+        let fake_target = dir.join("real-\u{FFFD}.cjs");
+        let link = dir.join("utf8-link.cjs");
+        assert!(std::fs::write(&raw_target, b"module.exports = 'real-raw';\n").is_ok());
+        assert!(std::fs::write(&fake_target, b"module.exports = 'wrong-fffd';\n").is_ok());
+        assert!(std::os::unix::fs::symlink(&raw_target, &link).is_ok());
+        assert!(link.to_str().is_some(), "utf8 link path");
+        let link_str = link.to_str().unwrap_or("");
+
+        let code = format!(
+            "const r = require.resolve({link_str:?}); const v = require({link_str:?}); print(String(v));"
+        );
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let opts = RuntimeOptions {
+            entry: Entry::Eval {
+                code,
+                kind: EntryKind::Auto,
+            },
+            stdio: Stdio::Capture(Arc::clone(&buf)),
+            clock: ClockKind::Test,
+            ..RuntimeOptions::default()
+        };
+        let status = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || Some(Runtime::new(opts).ok()?.run_main()))
+            .ok()
+            .and_then(|t| t.join().ok())
+            .flatten()
+            .unwrap_or(u8::MAX);
+        let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(status, 0, "failed: {out}");
+        assert_eq!(out.trim(), "real-raw");
     }
 }
