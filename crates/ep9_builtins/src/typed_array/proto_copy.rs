@@ -35,7 +35,7 @@
 //! `typed_reverse`, `typed_sort`, `typed_store_numbers`: `ep9_vm` abi/typed_bulk.rs).
 
 use ep9_vm::abi::JsObject;
-use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local, ScratchList};
+use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local, Throw};
 
 use super::ctor::{element_size, is_bigint_row};
 use super::from_of::validate_typed_array;
@@ -980,6 +980,20 @@ fn copy_all<'s>(
     Ok(true)
 }
 
+/// An empty `Vec` with room for `len` items, or `None` if there is no memory. `len` is the length of a
+/// TypedArray, so its items can need 34 GB; `Vec::with_capacity` ends the process then (the fuzz crash
+/// af2c06e0).
+fn room<T>(len: u64) -> Option<Vec<T>> {
+    let mut items = Vec::new();
+    items.try_reserve_exact(usize::try_from(len).ok()?).ok()?;
+    Some(items)
+}
+
+/// The RangeError of a buffer that gets no memory. No list of [`room`] lives here: the error needs memory.
+fn no_memory(cx: &mut Cx<'_>) -> Throw {
+    cx.throw_range_error("Array buffer allocation failed")
+}
+
 /// SortIndexedProperties ( obj, len, SortCompare, read-through-holes )
 /// (`sec-sortindexedproperties`) with the SortCompare of CompareTypedArrayElements
 /// (`sec-comparetypedarrayelements`), then the writes: `Set(dest, j, sortedList[j], true)` for
@@ -987,9 +1001,11 @@ fn copy_all<'s>(
 ///
 /// Without a comparator no user code runs: the elements are read once, as plain f64 or i128
 /// values (no GC value in Rust memory), and sorted in the numeric order (-0 before +0, NaN
-/// last). With a comparator the values live in a `ScratchList`, and a stable merge sort of
-/// their indices calls it; its throw (or the throw of ToNumber of its result) ends the sort
-/// before any write. A write after a detach or a shrink is ignored (the element `[[Set]]`).
+/// last), in place. With a comparator the numbers are read the same way (BigInts live in a
+/// `ScratchList`), and a stable merge sort of their indices calls it; its throw (or the throw of
+/// ToNumber of its result) ends the sort before any write. No memory for the items is a
+/// RangeError before the first read ([`room`]).
+/// A write after a detach or a shrink is ignored (the element `[[Set]]`).
 fn sort_into<'s>(
     cx: &mut Cx<'s>,
     obj: Local<'s, JsObject>,
@@ -1009,7 +1025,7 @@ fn sort_into<'s>(
     if comparefn.is_undefined() {
         if bigint {
             // A BigInt64 or BigUint64 element fits an i128. `len` items (PREALLOC K17).
-            let mut items = Vec::with_capacity(len as usize);
+            let mut items = room(len).ok_or_else(|| no_memory(cx))?;
             for k in 0..len {
                 cx.poll_interrupt()?;
                 let v = cx.get_index(obj, k)?;
@@ -1022,15 +1038,16 @@ fn sort_into<'s>(
                 cx.set_index(dest, j as u64, v, true)?;
             }
         } else {
-            let mut items = Vec::with_capacity(len as usize);
+            let mut items = room(len).ok_or_else(|| no_memory(cx))?;
             for k in 0..len {
                 cx.poll_interrupt()?;
                 let v = cx.get_index(obj, k)?;
                 items.push(v.as_number().expect("a Number element"));
             }
             // CompareTypedArrayElements steps 3-10: NaN last, -0 before +0. Every NaN is one
-            // value here (`total_cmp` would put a NaN with the sign bit first).
-            items.sort_by(|x, y| match (x.is_nan(), y.is_nan()) {
+            // value here (`total_cmp` would put a NaN with the sign bit first). Equal items are
+            // the same Number, so the sort that needs no second buffer gives the same order.
+            items.sort_unstable_by(|x: &f64, y: &f64| match (x.is_nan(), y.is_nan()) {
                 (true, true) => core::cmp::Ordering::Equal,
                 (true, false) => core::cmp::Ordering::Greater,
                 (false, true) => core::cmp::Ordering::Less,
@@ -1044,37 +1061,67 @@ fn sort_into<'s>(
         return Ok(());
     }
     // 1-3. items: ! Get(obj, Pk) for each k < len (read-through-holes).
-    let items = cx.scratch_list();
+    if bigint {
+        // (The GC heap holds the BigInts, and its own limit ends a sort of too many.)
+        let lists = room(len).zip(room(len));
+        let (order, buf) = lists.ok_or_else(|| no_memory(cx))?;
+        let items = cx.scratch_list();
+        for k in 0..len {
+            cx.poll_interrupt()?;
+            items.push(cx.typed_element(obj, k));
+        }
+        return sort_items(cx, |i| items.get(i), comparefn, dest, len, order, buf);
+    }
+    let lists = room(len).zip(room(len)).zip(room::<f64>(len));
+    let ((order, buf), mut items) = lists.ok_or_else(|| no_memory(cx))?;
     for k in 0..len {
         cx.poll_interrupt()?;
-        items.push(cx.typed_element(obj, k));
+        let v = cx.typed_element(obj, k);
+        items.push(v.as_number().expect("a Number element"));
     }
+    let item = |i: usize| Local::number(items[i]);
+    sort_items(cx, item, comparefn, dest, len, order, buf)
+}
+
+/// SortIndexedProperties step 4 for the `len` items that `item` gives, with the comparator
+/// `comparefn`, then the writes into `dest`. `order` and `buf` are empty, with room for `len`.
+fn sort_items<'s>(
+    cx: &mut Cx<'s>,
+    item: impl Fn(usize) -> Local<'s>,
+    comparefn: Local<'s>,
+    dest: Local<'s, JsObject>,
+    len: u64,
+    mut order: Vec<usize>,
+    mut buf: Vec<usize>,
+) -> JsResult<()> {
+    order.extend(0..len as usize);
+    buf.resize(len as usize, 0);
     // 4. Sort items using an implementation-defined sequence of calls to SortCompare. If any
     //    such call returns an abrupt completion, stop before performing any further calls to
     //    SortCompare and return that Completion Record.
-    let order = merge_sort(cx, &items, comparefn)?;
+    let order = merge_sort(cx, &item, comparefn, order, buf)?;
     // (sort steps 8-9, toSorted steps 9-10) Perform ! Set(dest, ! ToString(𝔽(j)),
     // sortedList[j], true).
     for (j, &i) in order.iter().enumerate() {
         cx.poll_interrupt()?;
-        cx.typed_put(dest, j as u64, items.get(i))?;
+        cx.typed_put(dest, j as u64, item(i))?;
     }
     Ok(())
 }
 
-/// A stable bottom-up merge sort of the indices of `items` with CompareTypedArrayElements
+/// A stable bottom-up merge sort of the indices `order` of the items with CompareTypedArrayElements
 /// ( x, y, comparefn ) step 2: `v` = ? ToNumber(? Call(comparefn, undefined, « x, y »)), and
-/// `x` comes after `y` only when `v` > 0 (NaN is +0). Only indices move: the values stay in
-/// their `ScratchList`.
+/// `x` comes after `y` only when `v` > 0 (NaN is +0). Only indices move, between `order` and
+/// `buf`, which is as long.
 fn merge_sort<'s>(
     cx: &mut Cx<'s>,
-    items: &ScratchList<'s>,
+    item: &impl Fn(usize) -> Local<'s>,
     comparefn: Local<'s>,
+    mut order: Vec<usize>,
+    mut buf: Vec<usize>,
 ) -> JsResult<Vec<usize>> {
-    let n = items.len();
+    let n = order.len();
     let compare = cx.callback(comparefn, Local::undefined());
-    let mut order: Vec<usize> = (0..n).collect();
-    let mut buf = vec![0usize; n];
     let mut width = 1;
     while width < n {
         let mut lo = 0;
@@ -1084,7 +1131,7 @@ fn merge_sort<'s>(
             let (mut l, mut r, mut out) = (lo, mid, lo);
             while l < mid && r < hi {
                 cx.poll_interrupt()?;
-                let v = cx.call_back(&compare, [items.get(order[l]), items.get(order[r])])?;
+                let v = cx.call_back(&compare, [item(order[l]), item(order[r])])?;
                 if cx.to_number(v)? > 0.0 {
                     buf[out] = order[r];
                     r += 1;
