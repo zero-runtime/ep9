@@ -1,0 +1,8 @@
+vm.sub true true null
+vm.reflect true true
+dir.iter a.txt
+fh.brand true false
+fh.lines line1|line2|line3 -1
+cp.ok true false
+watch.ok StatWatcher
+worker.same true

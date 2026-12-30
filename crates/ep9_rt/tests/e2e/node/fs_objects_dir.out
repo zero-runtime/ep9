@@ -1,0 +1,39 @@
+fs.Dir val(function):w=true,e=true,c=true
+Dir.proto.keys constructor,path,read,processReadResult,readSyncRecursive,readSync,close,closeSync,entries,Symbol(Symbol.dispose),Symbol(Symbol.asyncDispose),Symbol(Symbol.asyncIterator)
+iter===entries true
+Dir.len 3 read.len 1 close.len 1
+inst.keys 0 true true
+sync.entries a.txt:f,sub:d
+closed.readSync ERR_DIR_CLOSED
+closed.closeSync ERR_DIR_CLOSED
+closed.read(undef) ERR_DIR_CLOSED
+closed.read() ERR_DIR_CLOSED
+closed.close() ERR_DIR_CLOSED
+closed.dispose ok
+recursive.sync a.txt:f,sub/b.txt:f,sub/deep/c.txt:f,sub/deep:d,sub:d
+buf.enc true false
+sub.inst true true sub
+sub.got x true y true null
+sub.log h.read:undefined:4|prr:4|recur:y|h.read:undefined:4|sub.closeSync|h.close
+asyncDispose.hook proto.close:function
+concurrent ERR_DIR_CONCURRENT_OPERATION ERR_DIR_CONCURRENT_OPERATION a.txt,sub
+it.proto true
+it.earlyRet early true
+it.stillOpen true
+it.midRet true mid true true ERR_DIR_CLOSED
+it.throw boom ERR_DIR_CLOSED
+it.fifo a.txt,sub false,false,true,true
+it.retP.early p-early true true
+it.retP.mid p-mid true ERR_DIR_CLOSED
+it.retP.rej ret-rej ERR_DIR_CLOSED
+bs.0 ERR_OUT_OF_RANGE
+bs.-1 ERR_OUT_OF_RANGE
+bs.1.5 ERR_OUT_OF_RANGE
+bs.x ERR_INVALID_ARG_TYPE
+promise.badenc ERR_INVALID_ARG_VALUE
+cb.opendir true true
+cb.throw.eof 1 dir-eof-throw
+ctor.throw.cleanup 8
+no.alias TypeError TypeError true
+deep.queue 120 120
+sub.read null 1

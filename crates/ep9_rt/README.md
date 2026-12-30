@@ -729,12 +729,15 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
   that the view has at that moment, and the engine checks the range again. A view on a detached or
   shrunk buffer has 0 bytes (`tests/e2e/buffer/memory.js`).
-- `node:fs`: the sync, callback, and promise functions and the classes `Stats`, `StatFs`, and `Dirent` are
-  Rust (`fs/front.rs`, `fs/promises.rs`, `fs/promises_iter.rs`, `fs/checks.rs`, `fs/stats.rs`): node's steps,
-  one by one, with each read of an option of the program in node's order. Each operation has one Rust core and
-  three shells (sync, callback, promise) from the same table; `writeFile` over a sync or async iterable runs as
-  a `flow::Flow`. The five remaining object/stream/copy/watch JS files in `fs/more.rs` get shared checks from
-  `fs/parts.rs`.
+- `node:fs`: the sync, callback, and promise functions and the classes `Stats`, `StatFs`, `Dirent`,
+  `Dir`, `FileHandle`, `StatWatcher`, and `cp`/`cpSync` are Rust (`fs/front.rs`, `fs/promises.rs`,
+  `fs/promises_iter.rs`, `fs/checks.rs`, `fs/stats.rs`, `fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`,
+  `fs/watch.rs`): node's steps, one by one, with each read of an option of the program in node's order.
+  Each operation has one Rust core and three shells (sync, callback, promise) from the same table;
+  `writeFile` over a sync or async iterable and `cp` with an async `filter` run as `flow::Flow`;
+  `FileHandle.prototype.readLines()[Symbol.asyncIterator]` stays lazy strict TypeScript
+  (`lib/fs_lines.ts`, R2). Only `lib/fs_streams.js` (`ReadStream`/`WriteStream`) remains JS in
+  `fs/more.rs`, backed by a Rust lazy Proxy and shared checks from `fs/parts.rs`.
 - A step of a sync function that is a function of `fs` in node (`fs.openSync` in `fs.readFileSync`) is one here
   too: the usual call takes it in Rust, and a program that put its own function there sees it called
   (`tests/e2e/fs/sync_replaced.js`).
@@ -745,7 +748,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   option called `process.chdir` (`tests/e2e/fs/sync_order.js`).
 - That call comes behind every step of node that can throw or run code of the program: each check, each getter of
   an option, a path or a URL. A short way is only for values that run no code (`tests/e2e/fs/sync_first.js`). Gaps:
-  a program's own `Buffer.isEncoding` is not asked; `lib/fs_cp.js` (copy)
+  a program's own `Buffer.isEncoding` is not asked; `fs/cp.rs` (`cp` / `cpSync`)
   reads the bytes of a Buffer path before the last getter.
 - The async forms check the arguments at the call. Then each step that node gives to a thread (open,
   size, read, close) runs in the calling thread, in the next POLL phase of the loop. There is no thread
@@ -789,10 +792,9 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 ## The rest of node:fs
 
 ```text
-fs.createReadStream, fs.promises.open, .. ─► fs/more.rs: a function object; its JS file runs at the first call
-  lib/fs_handle.js   FileHandle, promises.open      lib/fs_dir.js   fs.Dir, opendir ─► fs/dir.rs
-  lib/fs_cp.js       cp                                                         ─► fs/cp.rs
-  lib/fs_streams.js  ReadStream, WriteStream        lib/fs_watch.js watchFile (a poll)
+fs.Dir, opendir*, cp*, watchFile, promises.open ─► Rust HostTable (`fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`, `fs/watch.rs`)
+  FileHandle.readLines()[Symbol.asyncIterator]  ─► lazy strict TS (`lib/fs_lines.ts`, R2)
+  lib/fs_streams.js  ReadStream, WriteStream    ─► Rust lazy Proxy (`fs/more.rs`)
   fs/copy.rs copyFile      fs/remove.rs the removal of a folder      fs/work.rs work of more than one step
 fs/ops.rs, fs/cp.rs, .. ─► std, and crates/ep9_os (ep9_rt has no unsafe code)
 ```

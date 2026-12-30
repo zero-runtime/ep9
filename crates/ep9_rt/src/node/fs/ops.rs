@@ -1,18 +1,16 @@
-//! The Rust cores of the file operations of `node:fs` and `node:fs/promises` (`promises.rs` puts the
-//! sync, callback and promise shells on them), plus the slim `m` bridge object for the remaining JS files
-//! (`fs_handle.js`, `fs_dir.js`, `fs_cp.js`, `fs_streams.js`, `fs_watch.js`).
+//! The Rust cores of the file operations of `node:fs` and `node:fs/promises` (`promises.rs`,
+//! `cp.rs`, `handle.rs` share them), plus the slim `m` bridge object for `lib/fs_streams.js`.
 
 use std::io::{Error, ErrorKind as IoKind, Result};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ep9_os::files::{self, Times};
-use ep9_vm::{Args, Cx, JsObject, JsResult, Local, Throw};
+use ep9_vm::{Cx, JsObject, JsResult, Local, Throw};
 
-use super::super::{host_load, k_of, shared, timers};
+use super::super::{host_load, shared};
 use super::error::{throw_uv, throw_uv_pair, uv, uv_of};
-use super::work::By;
-use super::{FsPath, IO_MAX, bytes_of, fd_of, front, path_of, safe_position, stats, view_bytes};
+use super::{FsPath, IO_MAX, front, stats, view_bytes};
 
 /// Puts host functions on an object: `"name" length function;`. (A table of them would be pointers, and the
 /// loader of the system writes each pointer at each start of the program.)
@@ -24,29 +22,11 @@ macro_rules! functions {
 }
 pub(super) use functions;
 
-/// `m` of the remaining JS files (`fs_handle.js`, `fs_dir.js`, `fs_cp.js`, `fs_streams.js`, `fs_watch.js`).
+/// `m` of `lib/fs_streams.js`.
 pub(super) fn host_object<'s>(cx: &mut Cx<'s>, k: Local<'s>) -> JsResult<Local<'s, JsObject>> {
     let m = cx.new_object();
-    // (they read the record of the timers, not the keep table)
-    let record = cx.get_v(k, "timers")?;
-    functions! { cx, m, record,
-        "setTimeout" 2 timers::set_timeout;
-        "clearTimeout" 1 timers::clear_timeout;
-    }
     functions! { cx, m, k,
         "load" 1 host_load;
-        "refTimeout" 2 host_ref_timeout;
-        "isDirectory" 1 host_is_directory;
-        "readlink" 2 host_readlink;
-        "readv" 5 host_readv;
-        "writev" 5 host_writev;
-        "openDir" 2 super::dir::host_open_dir;
-        "readDir" 3 super::dir::host_read_dir;
-        "closeDir" 1 super::dir::host_close_dir;
-        "cpCheckPaths" 5 super::cp::host_check_paths;
-        "cpHolds" 2 super::cp::host_holds;
-        "cpOverrideFile" 4 super::cp::host_override_file;
-        "cpCopyDir" 7 super::cp::host_copy_dir;
     }
     Ok(m)
 }
@@ -81,18 +61,6 @@ fn on_pair(
 }
 
 // ---- time & mode helpers -------------------------------------------------------------------------
-
-/// `m.refTimeout(timeout, on)`: does the timer keep the loop alive?
-fn host_ref_timeout<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    timers::set_ref_from(cx, k, args.get(0), args.get(1).as_bool() == Some(true))?;
-    Ok(Local::undefined())
-}
 
 /// A time in seconds since 1970 as libuv reads it: infinity is now, NaN is no change.
 pub(super) fn time_of(seconds: f64) -> Result<Option<SystemTime>> {
@@ -328,43 +296,6 @@ pub(super) fn fchown_file(file: &std::fs::File, uid: Option<u32>, gid: Option<u3
     files::fchown(file, uid, gid)
 }
 
-// ---- bridge host functions for remaining JS files ------------------------------------------------
-
-/// `m.readlink(path, raw)` (`fs_cp.js`).
-fn host_readlink<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    match std::fs::read_link(&path.at) {
-        Ok(p) => {
-            let p = crate::module::plain(p);
-            if args.get(1).as_bool() == Some(true) {
-                let k = k_of(cx, &args)?;
-                return bytes_of(cx, k.into(), p.as_os_str());
-            }
-            Ok(cx.new_string(&p.to_string_lossy())?.into())
-        }
-        Err(e) if cfg!(windows) && e.raw_os_error() == Some(4390) => {
-            Err(path.fail_uv(cx, uv("EINVAL"), "readlink"))
-        }
-        Err(e) => Err(path.fail(cx, &e, "readlink")),
-    }
-}
-
-/// `m.isDirectory(path)` (`fs_cp.js`).
-fn host_is_directory<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    Ok(Local::boolean(path.at.is_dir()))
-}
-
 // ---- many buffers --------------------------------------------------------------------------------
 
 /// The views of an Array: the object with the bytes, the place and the length of each.
@@ -477,62 +408,6 @@ pub(super) fn writev_sync_core<'s>(
         Ok(n) => Ok(Local::number(n as f64)),
         Err(e) => Err(throw_uv(cx, uv_of(&e), "write", None)),
     }
-}
-
-/// `m.readv(fd, views, position, step, id)` (`fs_handle.js`).
-fn host_readv<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let fd = fd_of(cx, args.get(0))?;
-    let list = cx.scratch_list();
-    let places = views_of(cx, args.get(1), &list)?;
-    if places.is_empty() {
-        return Err(throw_uv(cx, uv("EINVAL"), "read", None));
-    }
-    let room = places
-        .iter()
-        .map(|(_, len)| *len)
-        .fold(0u64, u64::saturating_add)
-        .min(IO_MAX);
-    let room = usize::try_from(room).unwrap_or(0);
-    let at = safe_position(args.get(2));
-    let read = match super::read_by(cx, &args, 3, fd, room, at)? {
-        By::Thread(step) => return Ok(step),
-        By::Made(r) => r.map(super::bytes_read),
-        By::Here => {
-            let mut bytes: Vec<u8> = vec![0; room];
-            let r = shared(cx)?.files.read(fd, &mut bytes, at);
-            r.map(|n| {
-                bytes.truncate(n);
-                bytes
-            })
-        }
-    };
-    let bytes = match read {
-        Ok(bytes) => bytes,
-        Err(e) => return Err(throw_uv(cx, uv_of(&e), "read", None)),
-    };
-    scatter_readv(cx, &list, &places, &bytes)
-}
-
-/// `m.writev(fd, views, position, step, id, size)` (`fs_handle.js`).
-fn host_writev<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let written = super::write_by(cx, &args, 3, safe_position(args.get(2)), |cx| {
-        gather_writev(
-            cx,
-            args.get(1),
-            Some(args.get(5).as_number().unwrap_or(0.0)),
-        )
-    })?;
-    written.map_err(|e| throw_uv(cx, uv_of(&e), "write", None))
 }
 
 // ---- mkdtemp helpers -----------------------------------------------------------------------------

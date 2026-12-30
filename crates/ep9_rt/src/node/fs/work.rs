@@ -39,15 +39,14 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ep9_vm::{Args, Cx, JsArray, JsObject, JsResult, Local};
+use ep9_vm::{Cx, JsArray, JsObject, JsResult, Local};
 
+use super::super::shared;
 use super::super::signals::EndWait;
-use super::super::{k_of, shared};
 use super::files;
 use super::promises::PendingOp;
 use crate::keep;
 use crate::loop_::{Task, Waker};
-use crate::state::Shared;
 
 /// What waits for the next step, by the id of the step.
 pub(super) enum Work {
@@ -202,7 +201,8 @@ pub(super) struct Works {
     lines: RefCell<BTreeMap<Way, Line>>,
     /// Is this open file a pipe? (Asked once.)
     pipes: RefCell<BTreeMap<Way, bool>>,
-    /// The current directories that async calls have seen ([`Works::folder`]).
+    /// The current directories that async calls have seen (Windows `Works::folder`).
+    #[cfg(windows)]
     folders: RefCell<BTreeMap<usize, &'static PathBuf>>,
     /// [`last_calls`] runs: a call ends before it comes back, or it is not made.
     ending: Cell<bool>,
@@ -219,6 +219,7 @@ pub(super) type Way = (i32, bool);
 
 impl Works {
     /// The number of the current directory `now`. (There are few: `process.chdir` keeps each one once.)
+    #[cfg(windows)]
     pub(super) fn folder(&self, now: &'static PathBuf) -> usize {
         let mut all = self.folders.borrow_mut();
         let known = all.iter().find(|(_, f)| **f == now).map(|(at, _)| *at);
@@ -230,6 +231,7 @@ impl Works {
     }
 
     /// The directory with the number `at`.
+    #[cfg(windows)]
     pub(super) fn folder_at(&self, at: usize) -> Option<&'static PathBuf> {
         self.folders.borrow().get(&at).copied()
     }
@@ -325,24 +327,6 @@ impl Drop for Works {
             self.wait(&answer, Last::ToTheEnd, &EndWait::default());
         }
     }
-}
-
-/// The kept work of the id in the argument `at`.
-pub(super) fn take<'s>(cx: &mut Cx<'s>, args: &Args<'s>, at: usize) -> JsResult<Option<Work>> {
-    let Some(id) = args.get(at).as_int32() else {
-        return Ok(None);
-    };
-    let id = id.cast_unsigned();
-    Ok(shared(cx)?.files.works.kept.borrow_mut().remove(&id))
-}
-
-/// Stores the call `step(id)` for the loop; the id.
-fn keep_step<'s>(cx: &mut Cx<'s>, args: &Args<'s>, at: usize) -> JsResult<u32> {
-    let k = k_of(cx, args)?;
-    let id = shared(cx)?.lp.next_id();
-    let entry = cx.new_record(&[args.get(at), Local::int32(id.cast_signed())]);
-    keep::store(cx, k, id, entry)?;
-    Ok(id)
 }
 
 // ---- threads -------------------------------------------------------------------------------------
@@ -539,7 +523,7 @@ pub(crate) fn last_calls<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResul
     r
 }
 
-/// A thread that makes calls one after the other. It ends with its line.
+// ---- threads -------------------------------------------------------------------------------------
 struct Line {
     calls: Sender<Job>,
     /// How many calls gave the program no result yet.
@@ -559,82 +543,6 @@ impl Line {
             under_way: Rc::default(),
         }
     }
-}
-
-/// Who makes a call of the system.
-pub(super) enum By<'s> {
-    /// The JS thread, now.
-    Here,
-    /// A thread, which begins now: the result of the host function.
-    Thread(Local<'s>),
-    /// It is made.
-    Made(Result<Gave>),
-}
-
-/// Who makes the call of a host function whose arguments have `step` at the place `at` and the id behind
-/// it. `call`: the call for a thread; else [`By::Here`] (it cannot wait), or [`By::Made`]. `way`: the file that is
-/// open.
-pub(super) fn by<'s>(
-    cx: &mut Cx<'s>,
-    args: &Args<'s>,
-    at: usize,
-    way: Option<Way>,
-    call: impl FnOnce(&Shared) -> std::result::Result<Call, By<'s>>,
-) -> JsResult<By<'s>> {
-    if let Some(work) = take(cx, args, at + 1)? {
-        let Work::Answer {
-            answer, under_way, ..
-        } = work;
-        under_way.set(under_way.get().saturating_sub(1));
-        let r = answer.lock().unwrap_or_else(PoisonError::into_inner).take();
-        // (the thread posts after it wrote the result)
-        let none = || Err(Error::from(ErrorKind::Other));
-        return Ok(By::Made(r.unwrap_or_else(none)));
-    }
-    if !args.get(at).is_callable() {
-        return Ok(By::Here);
-    }
-    let rt = shared(cx)?;
-    let call = match call(&rt) {
-        Ok(call) => call,
-        Err(by) => return Ok(by),
-    };
-    let answer = Answer::default();
-    let last = call.last();
-    let works = &rt.files.works;
-    if works.ending() {
-        if last == Last::Never {
-            return Ok(By::Thread(args.get(at)));
-        }
-        let job = Job {
-            call,
-            answer: Arc::clone(&answer),
-            taken: Arc::clone(&works.taken),
-            end: None,
-        };
-        let under_way = works.give(way, job);
-        works.wait(&answer, last, &rt.signals.end_waits());
-        under_way.set(under_way.get().saturating_sub(1));
-        let r = answer.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let late = || Err(Error::from(ErrorKind::TimedOut));
-        return Ok(By::Made(r.unwrap_or_else(late)));
-    }
-    let id = keep_step(cx, args, at)?;
-    rt.lp.begin_op(id);
-    let job = Job {
-        call,
-        answer: Arc::clone(&answer),
-        taken: Arc::clone(&works.taken),
-        end: Some((rt.lp.waker(), id)),
-    };
-    let under_way = works.give(way, job);
-    let kept = Work::Answer {
-        answer,
-        under_way,
-        last,
-    };
-    works.kept.borrow_mut().insert(id, kept);
-    Ok(By::Thread(args.get(at)))
 }
 
 // ---- pure-Rust thread handoff (`promises.rs`) ----------------------------------------------------
