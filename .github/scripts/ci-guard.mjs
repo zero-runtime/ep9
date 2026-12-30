@@ -296,7 +296,7 @@ export const JOBS = {
       `- if: \${{ matrix.leg == 'debug' }} env: { EP9_RT_BIN: target/debug/ep9rt } run: ${FAST} test --locked -p ep9_cli --test run -- --include-ignored`,
       `- if: \${{ matrix.leg == 'jitless' }} run: ${FAST} test --locked -p ep9_rt --no-default-features`,
       `- if: \${{ matrix.leg == 'jitless' }} env: { EP9_RT_BIN: target/debug/ep9rt } run: ${FAST} test --locked -p ep9_cli --no-default-features --test run -- --include-ignored`,
-      "- if: ${{ matrix.leg == 'release' }} run: cargo test --locked -p ep9_rt --release",
+      "- if: ${{ matrix.leg == 'release' }} run: cargo test --locked -p ep9_rt --release ${{ matrix.target.name == 'linux-arm64' && '-j 2' || '' }}",
       "- if: ${{ matrix.leg == 'release run' || (matrix.leg == 'release' && matrix.target.name != 'windows-x64') }} env: { EP9_RT_BIN: target/release/ep9rt }" +
         " run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release --test run --test debugger --test cdp -- --include-ignored",
     ],
