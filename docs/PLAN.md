@@ -269,7 +269,7 @@ You said: "Don't ask me questions. Deepresearch and descide yourself". So the ag
 | D5 | WebAssembly | wasmtime JS API after v1 | before M4 [2026-12-27: M4 started on 2026-12-24, and the count of this rule has no row in the decisions log: the re-check is overdue] |
 | D6 | Sandbox | None in v1; units are trusted code | M1a (your request only) |
 | D7 | Tail calls | Accept the gap | - |
-| D8 | Toolchain | Stable 1.99.1 [2026-12-27: 1.100.1 since 2026-12-23 (row RUST-1100)] | - |
+| D8 | Toolchain | Stable 1.99.1 [2026-12-27: 1.100.1 since 2026-12-23 (row RUST-1100)] [2026-12-30: 1.101.0 (row RUST-1101)] | - |
 | D9 | C++ | Pure Rust | M5 exit (RX1 debt rule) |
 | D10 | Intl data | Full baked data | - |
 | D11 | JIT-free mode | Yes; gate data picks only its top tier | K-A3, A3 gate, M8 exit |

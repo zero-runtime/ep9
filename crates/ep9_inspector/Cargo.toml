@@ -2,7 +2,7 @@
 name = "ep9_inspector"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 publish = false
 license = "MIT OR Apache-2.0"
 description = "The ep9 inspector (plan 08 crate table): the Chrome DevTools Protocol, its frames and its HTTP endpoint"

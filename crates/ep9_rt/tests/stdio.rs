@@ -1051,8 +1051,8 @@ fn a_console_is_a_terminal() {
     assert_eq!(got, want);
 }
 
-/// Windows: the mode of the console after the end, a character in parts, a line that another program waits for,
-/// ctrl+c, and another size.
+/// Windows: the mode of the console after the end, a character in parts, bytes that are no UTF-8, the
+/// numbers of a console, a line that another program waits for, ctrl+c, and another size.
 #[cfg(windows)]
 #[test]
 fn a_console_belongs_to_all_its_programs() {
@@ -1072,6 +1072,8 @@ fn a_console_belongs_to_all_its_programs() {
         "raw, exit: status 3, mode same, raw
 raw on and off: status 0, mode same, off
 parts of a character: status 0, mode same, True ab False
+bytes that are no text: status 0, mode same, 1 3 1, \u{fffd}a\u{fffd}b c
+the numbers of a console: status 0, mode same, true EISDIR
 a paused program: status 0, mode same, ready one paused, the other: ready two
 ctrl+c, a listener: status 4, mode same, ready SIGINT2
 ctrl+c, a listener that is gone: status 3221225786, mode same, ready

@@ -491,7 +491,7 @@ fn first<const U: u8>(cx: &mut Cx, rx: u64, s: u64, input: Input<'_>, with: u64)
     }
     if regs.capacity() > KEPT_REGS {
         // (A buffer that is too big to keep.)
-        *regs = regs.as_slice().to_vec();
+        *regs = regs.to_vec();
     }
     if u == RegExpUse::Replace {
         if !all {

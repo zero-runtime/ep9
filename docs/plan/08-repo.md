@@ -16,7 +16,7 @@ Evidence tags: [R02] [R03] [R04] [R08] [R09] [R13] [R14] [R16] [R17] [TSRS]. Pat
 ep9/
 ├─ Cargo.toml            # [workspace] resolver = "3"; members = ["crates/*", "tools/*"]
 │                        # exclude = ["third_party", "fuzz", "tools/ep9-typecheck"]   <- required [2026-12-15: + 10 more paths today; the line 3 note] [2026-12-30: + 12 more paths; the line 3 note]
-├─ rust-toolchain.toml   # channel = "1.99.1" (same as tsrs; D8) [2026-12-24: 1.100.1 since 2026-12-23, row RUST-1100; tsrs stays on 1.99.1]
+├─ rust-toolchain.toml   # channel = "1.99.1" (same as tsrs; D8) [2026-12-24: 1.100.1 since 2026-12-23, row RUST-1100; tsrs stays on 1.99.1] [2026-12-30: 1.101.0, row RUST-1101]
 ├─ .gitignore            # /target/  /third_party/*/  !/third_party/patches/
 │                        # /tools/ep9-typecheck/target/  /tools/ep9-typecheck/Cargo.lock      (new)
 ├─ docs/adr/             # one ADR per H row (H1-H37); CODEOWNERS on contract crates [2026-12-30: the files are H01-H42 today]

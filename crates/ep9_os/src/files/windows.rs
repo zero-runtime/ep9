@@ -201,6 +201,11 @@ pub(super) fn kind(file: &File) -> Kind {
     }
 }
 
+/// Is the file a console that can be read? (As in libuv: one that is open only for writes has no mode.)
+pub(super) fn is_terminal(file: &File) -> bool {
+    crate::sys::console_mode(handle(file)).is_some()
+}
+
 pub(super) fn handle(file: &File) -> HANDLE {
     file.as_raw_handle()
 }

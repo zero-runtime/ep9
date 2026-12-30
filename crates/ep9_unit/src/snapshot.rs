@@ -1140,6 +1140,111 @@ pub fn layout_text() -> String {
     s
 }
 
+// ---- a snapshot of this engine, and one inside the program file ----------------------------------
+
+/// The snapshot of this build for isolates with the builtin table `table`: the sections of
+/// [`ep9_vm::build_snapshot`] in a blob for the key of this build.
+///
+/// # Errors
+///
+/// What the writer has no form for, or [`write_blob`]'s refusal, as text.
+pub fn build(table: Option<&'static BuiltinTable>) -> Result<Vec<u8>, String> {
+    let sections = ep9_vm::build_snapshot(table)?;
+    let sections = sections.each_ref().map(Vec::as_slice);
+    write_blob(&BuildKey::current(), sections).map_err(|e| e.to_string())
+}
+
+const _: () = assert!(SECTION_COUNT == ep9_vm::SNAPSHOT_SECTIONS);
+
+/// The form of a blob for the constant data of a program: 8 bytes with a sum of it, then the blob.
+pub fn embed(blob: &[u8]) -> Vec<u8> {
+    let mut b = sum(blob).to_le_bytes().to_vec();
+    b.extend_from_slice(blob);
+    b
+}
+
+/// Whether `embedded` ([`embed`]) is as long as a header and names the build id of this engine. For the
+/// build of a program: [`Embedded::open`] refuses the bytes of another build at each start.
+pub const fn names_this_build(embedded: &[u8]) -> bool {
+    let first = 8 + offsets::ENGINE_BUILD_ID;
+    if embedded.len() < 8 + TABLE_END {
+        return false;
+    }
+    let mut i = 0;
+    while i < crate::ENGINE_BUILD_ID.len() {
+        if embedded[first + i] != crate::ENGINE_BUILD_ID[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A blob of this build inside the program file ([`embed`]). Its layout, its build key and the sum of
+/// its bytes are checked, not its SHA-256 digests: who can change these bytes can change the code
+/// beside them, so the check is against damage, and it costs a start some microseconds. Bytes from
+/// any other place need [`validate`].
+#[derive(Clone, Copy, Debug)]
+pub struct Embedded(Blob<'static>);
+
+impl Embedded {
+    /// The snapshot in `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`BadSnapshot::Sum`], or the first failed check of [`validate_layout`] without its hashes.
+    pub fn open(bytes: &'static [u8]) -> Result<Embedded, BadSnapshot> {
+        let (want, blob) = bytes.split_first_chunk().ok_or(BadSnapshot::Truncated)?;
+        if sum(blob) != u64::from_le_bytes(*want) {
+            return Err(BadSnapshot::Sum);
+        }
+        let blob = read_fields(blob)?;
+        check_binding(blob.header(), &BuildKey::current())?;
+        Ok(Embedded(blob))
+    }
+
+    /// The blob.
+    pub fn blob(&self) -> &Blob<'static> {
+        &self.0
+    }
+
+    /// The sections in the order of [`Kind`], for `ep9_vm::Snapshot::new`.
+    pub fn sections(&self) -> [&'static [u8]; SECTION_COUNT] {
+        Kind::ALL.map(|k| self.0.section(k))
+    }
+}
+
+impl<'a> Verified<'a> {
+    /// The sections in the order of [`Kind`], for `ep9_vm::Snapshot::new`. (The digests show that no byte
+    /// changed since the blob was written, not who wrote it: the caller of that function vouches for it.)
+    pub fn sections(&self) -> [&'a [u8]; SECTION_COUNT] {
+        Kind::ALL.map(|k| self.0.section(k))
+    }
+}
+
+/// A sum of `bytes` that a changed, moved or lost word changes: two running sums (the second one adds
+/// up the first) in 4 lanes of 64 bits, so it runs at the speed of the memory. No protection against a
+/// person.
+fn sum(bytes: &[u8]) -> u64 {
+    let (mut a, mut b) = ([1u64; 4], [0u64; 4]);
+    let mut add = |block: &[u8; 32]| {
+        let words = block.as_chunks::<8>().0;
+        for i in 0..4 {
+            a[i] = a[i].wrapping_add(u64::from_le_bytes(words[i]));
+            b[i] = b[i].wrapping_add(a[i]);
+        }
+    };
+    let (blocks, rest) = bytes.as_chunks::<32>();
+    blocks.iter().for_each(&mut add);
+    let mut last = [0; 32];
+    last[..rest.len()].copy_from_slice(rest);
+    add(&last);
+    let lanes = a.into_iter().chain(b);
+    lanes.fold(bytes.len() as u64, |h, w| {
+        (h.rotate_left(29) ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,109 +1353,4 @@ mod tests {
             Err(BadSnapshot::BuildId)
         );
     }
-}
-
-// ---- a snapshot of this engine, and one inside the program file ----------------------------------
-
-/// The snapshot of this build for isolates with the builtin table `table`: the sections of
-/// [`ep9_vm::build_snapshot`] in a blob for the key of this build.
-///
-/// # Errors
-///
-/// What the writer has no form for, or [`write_blob`]'s refusal, as text.
-pub fn build(table: Option<&'static BuiltinTable>) -> Result<Vec<u8>, String> {
-    let sections = ep9_vm::build_snapshot(table)?;
-    let sections = sections.each_ref().map(Vec::as_slice);
-    write_blob(&BuildKey::current(), sections).map_err(|e| e.to_string())
-}
-
-const _: () = assert!(SECTION_COUNT == ep9_vm::SNAPSHOT_SECTIONS);
-
-/// The form of a blob for the constant data of a program: 8 bytes with a sum of it, then the blob.
-pub fn embed(blob: &[u8]) -> Vec<u8> {
-    let mut b = sum(blob).to_le_bytes().to_vec();
-    b.extend_from_slice(blob);
-    b
-}
-
-/// Whether `embedded` ([`embed`]) is as long as a header and names the build id of this engine. For the
-/// build of a program: [`Embedded::open`] refuses the bytes of another build at each start.
-pub const fn names_this_build(embedded: &[u8]) -> bool {
-    let first = 8 + offsets::ENGINE_BUILD_ID;
-    if embedded.len() < 8 + TABLE_END {
-        return false;
-    }
-    let mut i = 0;
-    while i < crate::ENGINE_BUILD_ID.len() {
-        if embedded[first + i] != crate::ENGINE_BUILD_ID[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-/// A blob of this build inside the program file ([`embed`]). Its layout, its build key and the sum of
-/// its bytes are checked, not its SHA-256 digests: who can change these bytes can change the code
-/// beside them, so the check is against damage, and it costs a start some microseconds. Bytes from
-/// any other place need [`validate`].
-#[derive(Clone, Copy, Debug)]
-pub struct Embedded(Blob<'static>);
-
-impl Embedded {
-    /// The snapshot in `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// [`BadSnapshot::Sum`], or the first failed check of [`validate_layout`] without its hashes.
-    pub fn open(bytes: &'static [u8]) -> Result<Embedded, BadSnapshot> {
-        let (want, blob) = bytes.split_first_chunk().ok_or(BadSnapshot::Truncated)?;
-        if sum(blob) != u64::from_le_bytes(*want) {
-            return Err(BadSnapshot::Sum);
-        }
-        let blob = read_fields(blob)?;
-        check_binding(blob.header(), &BuildKey::current())?;
-        Ok(Embedded(blob))
-    }
-
-    /// The blob.
-    pub fn blob(&self) -> &Blob<'static> {
-        &self.0
-    }
-
-    /// The sections in the order of [`Kind`], for `ep9_vm::Snapshot::new`.
-    pub fn sections(&self) -> [&'static [u8]; SECTION_COUNT] {
-        Kind::ALL.map(|k| self.0.section(k))
-    }
-}
-
-impl<'a> Verified<'a> {
-    /// The sections in the order of [`Kind`], for `ep9_vm::Snapshot::new`. (The digests show that no byte
-    /// changed since the blob was written, not who wrote it: the caller of that function vouches for it.)
-    pub fn sections(&self) -> [&'a [u8]; SECTION_COUNT] {
-        Kind::ALL.map(|k| self.0.section(k))
-    }
-}
-
-/// A sum of `bytes` that a changed, moved or lost word changes: two running sums (the second one adds
-/// up the first) in 4 lanes of 64 bits, so it runs at the speed of the memory. No protection against a
-/// person.
-fn sum(bytes: &[u8]) -> u64 {
-    let (mut a, mut b) = ([1u64; 4], [0u64; 4]);
-    let mut add = |block: &[u8; 32]| {
-        let words = block.as_chunks::<8>().0;
-        for i in 0..4 {
-            a[i] = a[i].wrapping_add(u64::from_le_bytes(words[i]));
-            b[i] = b[i].wrapping_add(a[i]);
-        }
-    };
-    let (blocks, rest) = bytes.as_chunks::<32>();
-    blocks.iter().for_each(&mut add);
-    let mut last = [0; 32];
-    last[..rest.len()].copy_from_slice(rest);
-    add(&last);
-    let lanes = a.into_iter().chain(b);
-    lanes.fold(bytes.len() as u64, |h, w| {
-        (h.rotate_left(29) ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-    })
 }

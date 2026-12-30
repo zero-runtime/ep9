@@ -9,7 +9,7 @@
 //! SpecialCasing rows, so 'ß' upper-cases to "SS"), and `str::to_lowercase` applies the one
 //! language-independent conditional rule, Final_Sigma (Unicode §3.13, Table 3-17), with the
 //! Cased and Case_Ignorable properties. std's tables are at `char::UNICODE_VERSION`, Unicode 18
-//! in rustc 1.100.1. The H26 version is 17 (docs/adr/H26-toolchain-and-unicode.md; node 24 too),
+//! in rustc 1.101.0. The H26 version is 17 (docs/adr/H26-toolchain-and-unicode.md; node 24 too),
 //! so [`new_in_18`] keeps the mapping of 17. No new dependency.
 //!
 //! ```text

@@ -79,11 +79,11 @@ pub fn system_stats(path: &Path) -> io::Result<SystemStats> {
     sys::system_stats(path)
 }
 
-/// Is the file a terminal? (On Windows std asks a pipe for its name: only for a file that is none.)
+/// Is the file a terminal? (On Windows not by std: since Rust 1.101 it says so of a console open only for writes too.)
 fn is_terminal(file: &File) -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     return sys::is_terminal(file);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     std::io::IsTerminal::is_terminal(file)
 }
 
