@@ -1,6 +1,6 @@
 # ep9 plan v2: one engine, JIT and AOT
 
-Date: 2026-10-20. This overview replaces the JIT-only plan v1. Detail: [plan/](plan/). Evidence: [research/](research/README.md). [2026-12-30: M0, M1 and M2 are closed; M3, M4 and M5 are open, and the formal exit of none of the three is claimed. The state of each: section 7 and plan/09 section 9. The speed on this date: section 2, Q3. No new features or optimizations are starting on `m3/m18`; finished work is merged and docs are synced.]
+Date: 2026-10-20. This overview replaces the JIT-only plan v1. Detail: [plan/](plan/). Evidence: [research/](research/README.md). [2026-12-30: M0, M1 and M2 are closed; M3, M4 and M5 are open, and the formal exit of none of the three is claimed. The state of each: section 7 and plan/09 section 9. The speed on this date: section 2, Q3. No new features or optimizations are starting on `m3/m18`; finished work is merged and docs are synced.] [2026-12-31: the line `m3/m18` goes into `main` with oxc 0.165.1, Rust 1.101.0 and newer crates (row LINE-M3M19); the work goes on in `m3/m19`.]
 
 - **One engine, three modes, one optimizer.** JIT mode, AOT-jitless mode and hybrid mode share the bytecode ABI, frames, ICs, deopt metadata, GC and optimizer. The dual-mode contracts cost about 1-2 PM (est.) in M0/M1.
 - **Honest AOT line.** The JIT owns peak on general JS. AOT owns startup, warm-up, jitless speed, predictable latency and no JIT compile CPU. "Faster than V8" means only FV1-FV3, each gated.
@@ -72,7 +72,7 @@ Full answer, ladders, trust levels, unit format and stages: [plan/05-aot.md](pla
 
 **Q2. Spec: full ECMAScript incl. Intl and Temporal?** Yes ([plan/06-object-model-and-spec.md](plan/06-object-model-and-spec.md), [plan/10-quality.md](plan/10-quality.md)).
 - The SPEC lane uses agents with test262 as the oracle. Intl uses ICU4X 2.3; Temporal uses temporal_rs 0.2.6 [R08]. [2026-12-14: the ICU4X pins are `=2.4.0` and icu_experimental is `=0.7.0` since INTL W2-0 (row INTL-V2-D4; root `Cargo.toml`).]
-- test262 per file: ≥ 97.5% at M3, ≥ 98.5% at v1, in every tier and shipped mode. V8 is at 97.69% [R07]. [2026-12-30: ep9 passes 53,131 of 53,616 files = 99.10% on each of the 4 targets, in T0 and in T1; the jitless build has the same result on linux-x64. The 485 known failures are in `expectations/test262.*.jit.txt`, and each file counts by its real result (row M3-G1-READING). This is no exit read of M3 (section 7).]
+- test262 per file: ≥ 97.5% at M3, ≥ 98.5% at v1, in every tier and shipped mode. V8 is at 97.69% [R07]. [2026-12-30: ep9 passes 53,131 of 53,616 files = 99.10% on each of the 4 targets, in T0 and in T1; the jitless build has the same result on linux-x64. The 485 known failures are in `expectations/test262.*.jit.txt`, and each file counts by its real result (row M3-G1-READING). This is no exit read of M3 (section 7).] [2026-12-31: 486 known failures = 99.09%: `intl402/Temporal/ZonedDateTime/links.js` came in with newer time zone data (row DEPS-BUMP-6-CRATES).]
 - eval, `new Function` and `toString` work in every mode, so the compiler and T0 are always linked (H5).
 
 **Q3. Speed: can ep9 reach V8 class?** Close on the TS workload. Not on general JS (Octane-7) in v1 ([plan/04-execution.md](plan/04-execution.md)).
