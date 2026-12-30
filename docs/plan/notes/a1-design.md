@@ -2,7 +2,7 @@
 
 Status: a plan note (a design, not an ADR), copied from the design round of 2026-12-08 (round 3). DL row A1-D. In the copy only the cites of round files changed: the files that are not in the repo keep their scratch short form `S/...`.
 
-Lane L6 (AOT). Plan row: S/m2/m16/fwd/plan.md:194. Written 2026-12-08. Status: a design. Nothing here ran. [2026-12-14: PR-A is built (code cache, unit writer, unit open, invalidation list): PR #70, merge 23e9f594 (row LANE-MERGES-11).] [2026-12-15: PR-B is built (`ep9c` stage 1 in `crates/ep9c`, its own workspace: `build --bytecode` and `inspect`; the H27-Q1 and H27-Q4 fills): PR #73, merge `74d90c8c` (row LANE-MERGES-13).]
+Lane L6 (AOT). Plan row: S/m2/m16/fwd/plan.md:194. Written 2026-12-08. Status: a design. Nothing here ran. [2026-12-14: PR-A is built (code cache, unit writer, unit open, invalidation list): PR #70, merge 23e9f594 (row LANE-MERGES-11).] [2026-12-15: PR-B is built (`ep9c` stage 1 in `crates/ep9c`, its own workspace: `build --bytecode` and `inspect`; the H27-Q1 and H27-Q4 fills): PR #73, merge `74d90c8c` (row LANE-MERGES-13).] [2026-12-30: PR-C: the unit half is built (`--unit`, `--unit-dir`, 2026-12-18, row AOT-RUN); the switch of the code cache is built, off by default (row CODE-CACHE). PR-D: the readers are built (PR #260, row M4-READERS). The startup snapshot is built (`ep9 snapshot build|check`, `cargo xtask snapshot`, #327, row SNAPSHOT). The reads of the gates: [07-runtime](../07-runtime.md) section 3.]
 Round 2 (2026-12-08): the fixes F1-F8 of `S/m2/m16/fwd/w8/a1d/check.md` are in; `S/m2/m16/fwd/w8/a1d/fix-log.md` lists each one.
 Round 3 (2026-12-08): the fixes N1-N6 of `S/m2/m16/fwd/w8/a1d/check2.md` are in; the same fix log, part "round 3".
 Marks: M = read now (file:line), D = derived from M, G = guess. Repo = the line head b4224644.
@@ -32,7 +32,7 @@ RT = S/m2/routes.tsv (line no.). 07 = docs/plan/07-runtime.md. 09 = docs/plan/09
 | Unit container | Version 4. `check` runs S4 steps 1-4. `bytecode` and `source` sections are required. No blob writer in `src` (only the `.o` writer and a test encoder) | M: crates/ep9_unit/src/check.rs:1-20, :212; codes.rs:237-262, :328-330; lib.rs:47-52 |
 | Snapshot blob | Format version 1, validator and header writer (C1-a, PR #47). No heap walk, no loader (C1-b) | M: crates/ep9_unit/src/snapshot.rs:1-16; docs/decisions-log.md row LANE-MERGES-3 |
 | Build id | Commit + target + embedder string + `rustc -vV`. No feature, no profile, no tree state | M: H35:118 (Build id row); crates/ep9_unit/src/host.rs:6-11 |
-| `ep9` CLI | One script per run. No `--unit`, no cache, no `run` word. It compiles before it makes the isolate | M: crates/ep9_cli/src/args.rs:124-170; run.rs:128, :157 |
+| `ep9` CLI | One script per run. No `--unit`, no cache, no `run` word. It compiles before it makes the isolate [2026-12-18: `run`, `--unit`, `--unit-strict`, `--load-stats` and `run --unit-dir` exist; the code cache too (`--code-cache`, row CODE-CACHE)] | M: crates/ep9_cli/src/args.rs:124-170; run.rs:128, :157 |
 | `ep9c` | Does not exist [2026-12-15: it exists since PR-B (PR #73, merge `74d90c8c`): `crates/ep9c`, `aot` only, its own workspace (root `exclude`), stage 1 `build --bytecode` and `inspect`] | M: M4M:27; crates/ep9_cli/Cargo.toml:9-11 |
 | Runtime unit cache | In memory only, key = (kind, file, line, column, text) | M: crates/ep9_rt/src/module/units.rs:1-38, :276-287 |
 | SHA-256 | Scalar until the first isolate; then the hardware body | M: crates/ep9_vm/src/set_arm_init.rs:1-11 |
@@ -309,7 +309,7 @@ Outcome words: MISS = new key, compile, store. DROP = delete the entry, compile,
 | Records | One prereg row before the data, one read row, read once. Report `docs/measurements/<date>-a1-g13.md` + JSON. `xtask m4-exit` part 8a reads the JSON: N, R, the 5 checks, the host id and both load guard values. A JSON whose host has no host file with `gate_host = true` reads OPEN, never PASS | D; M: m4_exit.rs:33 |
 | Tool | `tools/bench/startup/g13.mjs` + `g13.test.mjs` (fake engines, as `cold.test.mjs`) | M: tools/bench/startup/ (file list) |
 
-Exit 2b (warm `tsc` with the code cache >= 1.5x, 09:130) uses the same tool form with the runtime as subject: A = `--no-code-cache`, B = second run with the cache. It needs the runtime to run `tsc` and the provider hook of step S6. Its pin is `tsc/small-project` (TBD).
+Exit 2b (warm `tsc` with the code cache >= 1.5x, 09:130) uses the same tool form with the runtime as subject: A = `--no-code-cache`, B = second run with the cache. It needs the runtime to run `tsc` and the provider hook of step S6. Its pin is `tsc/small-project` (TBD). [2026-12-30: pinned: `src/utils/url.ts` of hono with the DOM library and a full type check; read on 2026-12-30 (provisional, runs 52685577562, 52685582030, 52685586909, 52685592253): full `tsc/small-project` cold/warm is 1.050 / 1.064 / 1.136 / 1.086x plain (1.052 / 1.064 / 1.045 / 1.083x snapshot) — missed vs 1.5x line because type checking dominates; `tsc -v` cold/warm is 5.60 / 5.85 / 5.52 / 6.10x plain (5.80 / 5.85 / 5.10 / 6.15x snapshot, row DOCS-SYNC)]
 
 ### 7.1 Where the time goes, and the levers (all G until step S0)
 

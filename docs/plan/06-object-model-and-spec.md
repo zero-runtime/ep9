@@ -117,7 +117,7 @@ The GC side of word0 (gc_state, kind, forwarding in S3) is owned by [03-gc.md](.
 ## 4. Numbers and BigInt
 
 - int32 fast paths in every tier and code kind. Other numbers are unboxed f64 inside the Value.
-- Number to string: `dragonbox_ecma` (0 mismatches on 400k doubles) [R08].
+- Number to string: `dragonbox_ecma` (0 mismatches on 400k doubles) [R08]. [2026-12-27: as built it is own code, `ep9_math::shortest_decimal` (Schubfach, integer arithmetic only); dragonbox_ecma is not used]
 - toFixed, toPrecision, toExponential and toString(radix) need ep9's own exact digit generation. Rust `{:.N}` rounds ties to even, which is wrong for JS [R08].
 - Float16 needs its own correctly rounded conversion. The `half` software path gave 15,957 mismatches [R08].
 - BigInt: a heap cell with an on-heap digit array. Start with dashu. Port V8 `src/bigint` later, because V8 is 2-4x faster on small numbers [R08].
@@ -131,36 +131,36 @@ The GC side of word0 (gc_state, kind, forwarding in S3) is owned by [03-gc.md](.
 |---|---|---|---|---|---|
 | Parser and early errors | Reuse | oxc_parser, oxc_semantic, oxc_regular_expression `=0.155.0` [2026-12-14: `=0.160.0` since DEPS-BUMP-3] [2026-12-24: `=0.163.0` since DEPS-BUMP-4] [2026-12-27: `=0.164.0` since DEPS-OXC-164] | 1-2 adapter + 0.5-1 upstream | M0 | Medium |
 | Scope pass, `CompiledUnit`, BytecodeGen, depth guard | Build | n/a | 4-8 | M0-M1 | Low (human-owned) |
-| TS execution (changed) | Build in BytecodeGen (H3). oxc_transformer `=0.155.0` only for legacy decorators (D4); those files get no hints [2026-12-14: the oxc pin is `=0.160.0`; oxc_transformer is not a dependency yet] [2026-12-24: the oxc pin is `=0.163.0`] | n/a | 0.5-1.5 (est.) | M4; header fields M0 wk3 | Medium |
-| TS type checking (changed) | Reuse out of process: tsrs CLI for `ep9 check` (unix; Windows after SP-tsrs-win), plus the `ep9-typecheck` oracle | tsrs at `tsrs.commit` | 0.25 (+0.25 SP-tsrs-win); oracle 1-2 in A1h (AOT lane) | M4; A1h by M4 exit | Medium (oracle) |
+| TS execution (changed) | Build in BytecodeGen (H3). oxc_transformer `=0.155.0` only for legacy decorators (D4); those files get no hints [2026-12-14: the oxc pin is `=0.160.0`; oxc_transformer is not a dependency yet] [2026-12-24: the oxc pin is `=0.163.0`] [2026-12-27: `=0.164.0` since DEPS-OXC-164] | n/a | 0.5-1.5 (est.) | M4; header fields M0 wk3 | Medium [2026-12-27: built, without legacy decorators ([01-front-end.md](./01-front-end.md) §9)] |
+| TS type checking (changed) | Reuse out of process: tsrs CLI for `ep9 check` (unix; Windows after SP-tsrs-win), plus the `ep9-typecheck` oracle | tsrs at `tsrs.commit` | 0.25 (+0.25 SP-tsrs-win); oracle 1-2 in A1h (AOT lane) | M4; A1h by M4 exit | Medium (oracle) [2026-12-27: both are built; `ep9 check` works on the 4 systems (row EP9-CHECK), the oracle met its gate ([05-aot.md](./05-aot.md) §12, row A1h)] |
 | RegExp RX0 | Fork | regress 0.12.0 fork: Latin-1 cursor, interrupt hook, backtrack budget | 0.5-1 | M1 | High |
-| RegExp RX1 | Port | irregexp parser, compiler, bytecode interpreter (BSD-3). Top RegExp tier in AOT-jitless mode | 4-8 | M2-M5 | High (test262 + node diff) |
-| RegExp RX2 | Port | irregexp native backend on `ep9_masm`; needs runtime codegen (JIT build only) | 2-4 | M5 | Medium |
+| RegExp RX1 | Port | irregexp parser, compiler, bytecode interpreter (BSD-3). Top RegExp tier in AOT-jitless mode | 4-8 | M2-M5 | High (test262 + node diff) [2026-12-27: built, the backend of every mode ([04-execution.md](./04-execution.md) §3)] |
+| RegExp RX2 | Port | irregexp native backend on `ep9_masm`; needs runtime codegen (JIT build only) | 2-4 | M5 | Medium [2026-12-27: built, runs only when T1 is on ([04-execution.md](./04-execution.md) §3)] |
 | Intl | Reuse | icu 2.3.x baked data + icu_experimental 0.6.0 [2026-12-14: 2.4.0 and icu_experimental 0.7.0 since INTL W2-0, row INTL-V2-D4] | 9-15 (less with agents) | M3 | High |
 | Temporal | Reuse | temporal_rs 0.2.6 + timezone_provider (zoneinfo64, ICU tzdata in `crates/ep9_temporal/data`) | 1-3 glue (Boa glue is 11.7k lines) | M3 | High |
 | Date | Build | Own code + port of V8's legacy date parser. Same tz provider as Temporal | 1-2 | M3 | High |
-| Number to string | Reuse | dragonbox_ecma 0.1.12 (in oxc's graph until oxc 0.157.0, which uses zmij_ecma 1.0.23; 2026-11-09, M7-P4 OXCBUMP). ryu-js 1.0.3 as the alternative | < 0.25 | M1 | High |
+| Number to string | Reuse | dragonbox_ecma 0.1.12 (in oxc's graph until oxc 0.157.0, which uses zmij_ecma 1.0.23; 2026-11-09, M7-P4 OXCBUMP). ryu-js 1.0.3 as the alternative | < 0.25 | M1 | High [2026-12-27: not reused: own code in `ep9_math` (§4)] |
 | toFixed, toPrecision, toExponential, radix | Build | Port of V8 fixed-dtoa, bignum-dtoa, DoubleToRadixCString | part of 1 | M1 | High |
 | String to number | Build grammar | std `str::parse::<f64>` for the float core | part of 1 | M1 | High |
 | Float16 | Build | Own correct rounding (about 40 lines). Not `half` | part of 1 | M3 | High |
 | Math (libm-class) | Port | CORE-MATH algorithms in `ep9_math`, seed pxfm 0.1.30 | 1-1.25 | M0 wk3-M1 | High (oracle tests) |
-| Math.sumPrecise | Reuse | xsum 0.1.6 | small | M3 | High |
-| BigInt | Reuse, then port | dashu 0.6.2, then V8 src/bigint (about 200 KB) on GC digit arrays | 0.5; 1.5-2 | M3; M8 | High |
+| Math.sumPrecise | Reuse | xsum 0.1.6 | small | M3 | High [2026-12-27: built, not reused: `ep9_math::ExactSum`, with no new crate (row M7-PLAN-D49)] |
+| BigInt | Reuse, then port | dashu 0.6.2, then V8 src/bigint (about 200 KB) on GC digit arrays | 0.5; 1.5-2 | M3; M8 | High [2026-12-27: dashu-int is at 0.6.4 (row DEPS-BUMP-5-CRATES), behind the crate `ep9_bigint`; the port of V8 is not built] |
 | Unicode properties, case, normalization | Reuse | icu_properties, icu_casemap, icu_normalizer 2.3 + own Latin-1 tables [2026-12-14: the ICU4X pins are 2.4.0] | 0.5 | M1 | High |
 | Strings | Build | n/a | 2-4 | M1 | Low |
-| SharedArrayBuffer, Atomics, agents | Build | ecmascript_atomics 0.2.3 approach (inline asm). If vendored, keep its MPL-2.0 files separate | 2-3 | M3 | Medium |
+| SharedArrayBuffer, Atomics, agents | Build | ecmascript_atomics 0.2.3 approach (inline asm). If vendored, keep its MPL-2.0 files separate | 2-3 | M3 | Medium [2026-12-27: built with own inline asm (`crates/ep9_platform/src/shared_mem.rs`); nothing is vendored] |
 | WeakRef, FinalizationRegistry, WeakMap | Build in the GC | n/a | in GC effort | M0-M1 | Low |
 | Proxy, Reflect | Build | n/a | 1-1.5 | M1: core, every internal method with and without traps (M2 gate and the JetStream harness need it); rest of the test262 directories M3 | High |
 | Iterator helpers (incl. zip, chunking) | Build | n/a | 1 | M3 | High |
 | Explicit Resource Management | Build | n/a | 1.5 | M3 | High |
 | ArrayBuffer, TypedArray (resizable, transfer) | Build | n/a | 2-3 | M3 | High |
-| Modules (cyclic, TLA, JSON/text, defer, source phase) | Build | n/a | 2-3 | M1-M3 | Medium |
-| ValueSerializer (structuredClone, workers) | Build | n/a | 1-1.5 | M4 | Medium |
-| Stack traces + V8 API (captureStackTrace, prepareStackTrace, stackTraceLimit) | Build | n/a | 1-2 | M1-M4 | Medium |
+| Modules (cyclic, TLA, JSON/text, defer, source phase) | Build | n/a | 2-3 | M1-M3 | Medium [2026-12-27: `import defer` and `import source` are not built: `compile` refuses them with a SyntaxError (row MODULE-GAPS)] |
+| ValueSerializer (structuredClone, workers) | Build | n/a | 1-1.5 | M4 | Medium [2026-12-27: built for `structuredClone`, MessagePort, BroadcastChannel and worker threads (rows NODE-THREADS, NODE-WORKERS)] |
+| Stack traces + V8 API (captureStackTrace, prepareStackTrace, stackTraceLimit) | Build | n/a | 1-2 | M1-M4 | Medium [2026-12-27: built after node 24.22.1 for `ep9 run` (row ERROR-STACK); `ep9 <file>` keeps its own text of `error.stack`] |
 | Machine-code encoder | Reuse, then build | dynasmrt 5.1.0, then own encoders. One instruction stream for JIT and unit code (H34) | in M5 | M5 | Low |
 | AOT unit writer (new) | Reuse | `object` crate, exact `=` pin chosen at A2, behind `aot` [2026-12-14, row M8-P3-D5: A2-OBJ built an own writer, `ep9_unit::obj::write_object` (feature `aot`), with no new dependency; the `object` crate is not used] | part of A2 (4-8) | A2, due M5 start | Low |
-| AOT unit loader (new) | Build | `ep9_unit` loader (map, verify, register, resolve, fallback) | part of A2 (4-8) | A2, due M5 start | Low (unsafe, human-owned) |
-| Hint table schema (new) | Build | `ep9_hints`, zero dependencies (H37) | part of A1h (1-2) | v0 by M4 exit; frozen at A4 start | Medium |
+| AOT unit loader (new) | Build | `ep9_unit` loader (map, verify, register, resolve, fallback) | part of A2 (4-8) | A2, due M5 start | Low (unsafe, human-owned) [2026-12-27: built; no unit with native code runs JS in `ep9`] |
+| Hint table schema (new) | Build | `ep9_hints`, zero dependencies (H37) | part of A1h (1-2) | v0 by M4 exit; frozen at A4 start | Medium [2026-12-27: v0 is built] |
 | FactSnapshot and PGO profile format (new) | Build | `ep9_facts`: FactSnapshot schema (= feedback schema, H16), `.ep9prof`, HINTED entries | part of A0 and A3 | Schema frozen M1 exit; `.ep9prof` in A3 | Medium |
 | test262 harness | Build | n/a (+ `--force-mode`, [10-quality.md](./10-quality.md)) | 0.5-1 | M0 | Medium |
 | TC39 decorators, ShadowRealm, immutable ArrayBuffer | Skip | n/a | 0 | n/a | n/a |

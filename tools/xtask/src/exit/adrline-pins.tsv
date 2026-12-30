@@ -752,3 +752,17 @@ history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:512-521	| 3 Veri
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:361-388	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^    fn find\(&self, op: Op, id: u32, name: u64\) -> Option<u64> \{$
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:394-411	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^    fn insert\(&self, op: Op, id: u32, name: u64, handler: u64\) \{$
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:256	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^//  \(no multiply; the census picks A1 =
+pin	H01-front-end-boundary.md	docs/plan/08-repo.md:197	docs/plan/08-repo.md	^- From crates\.io with exact pi	0
+pin	H05-always-linked-compiler.md	docs/plan/09-milestones.md:123	docs/plan/09-milestones.md	^  6\. All lone-surrogate eval c	0
+pin	H16-ics-and-feedback.md	docs/plan/02-architecture.md:227	docs/plan/02-architecture.md	^\| PGO capture \(`--profile-out`	0
+pin	H24-debug-and-profiling-hooks.md	docs/plan/09-milestones.md:133	docs/plan/09-milestones.md	^  5\. A scripted CDP session \(a	0
+pin	H30-ir-fact-model.md	docs/plan/01-front-end.md:238	docs/plan/01-front-end.md	^\*\*Gate and use\.\*\* A1h gate: th	0
+pin	H34-relocation-kinds.md	docs/plan/04-execution.md:58	docs/plan/04-execution.md	^\| optimized-AOT \| T2 \(later T3	0
+pin	H37-hint-side-table.md	docs/plan/01-front-end.md:238	docs/plan/01-front-end.md	^\*\*Gate and use\.\*\* A1h gate: th	0
+pin	H37-hint-side-table.md	docs/plan/09-milestones.md:211	docs/plan/09-milestones.md	^\| A1h Hint oracle v0 \| after M	0
+pin	H37-hint-side-table.md	docs/plan/09-milestones.md:136	docs/plan/09-milestones.md	^  8\. A1 gates: typescript\.js \+	0
+pin	H37-hint-side-table.md	docs/plan/09-milestones.md:255	docs/plan/09-milestones.md	^\| SP-HintPrecision \| A1h, due M	0
+pin	H37-hint-side-table.md	docs/plan/09-milestones.md:257	docs/plan/09-milestones.md	^\| SP-RegionCoverage \| A1h, due	0
+pin	H37-hint-side-table.md	docs/plan/09-milestones.md:253	docs/plan/09-milestones.md	^\| SP-tsrs-win \| M0 wk1; again a	0
+# DOCS-SYNC (2026-12-30): H23:28 and H23:105 updated isolate.rs:88 -> :87 (vm_stack_slots: 1 << 20).
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/isolate.rs:87	crates/ep9_vm/src/isolate.rs	^            vm_stack_slots: 1 << 20,$	0

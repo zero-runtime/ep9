@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Project, ref | oxc, new issue (not searched yet; search the oxc-project/oxc issues for `let` label / LabelledStatement before posting) |
-| Status | draft |
+| Status | draft [2026-12-27: dropped: oxc takes this text since 0.157.0, and the test passes on the 4 targets since 2026-11-09 (row M7-P4-D11)] |
 | ep9 need | test262 `test/staging/sm/syntax/let-as-label.js` (sloppy `Function("let: 42")` and `eval("let: 42")` must parse). Not on an M0 or M1 gate; the file stays an expected failure in `expectations/test262.<triple>.jit.txt` |
 | Workaround | None. No code change in M0 (P4 integration fixer). Local oxc patches today: 0/3 |
 | Verified by | (none yet; an agent that did not write this draft runs the repro on oxc `=0.155.0` and on oxc main before the status moves to ready) |

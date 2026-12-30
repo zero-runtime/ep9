@@ -1,6 +1,6 @@
 # S2b design: concurrent marking on helper threads
 
-Status: a plan note (a design, not an ADR), copied from the design round of 2026-12-08 (round 4). DL row S2B-DESIGN. In the copy only the cites of round files changed: the files that are not in the repo keep their scratch short form `S/...`.
+Status: a plan note (a design, not an ADR), copied from the design round of 2026-12-08 (round 4). DL row S2B-DESIGN. In the copy only the cites of round files changed: the files that are not in the repo keep their scratch short form `S/...`. [2026-12-27: not built; it stays an M5 item. Two things under it changed since: a GC of the budget runs at the next poll (PR #208), and T1 code can end (PR #284). The notes s2b-adr-fill.md and s2b-v-tests.md have the same state.]
 
 Lane L8, stage S2B-D (plan row `S/m2/m16/fwd/plan.md:193`). Design only: no code, no build.
 Read at head b4224644 of the worktree `S/m2/wt/m16-lm6` ("R"). Paths below are repo-relative.
