@@ -41,7 +41,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | 2 RT-PKG | `oxc_resolver` 11.25.0 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
 | 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
 | 4 RT-NODE-B | `node:util`, `node:buffer` (built with M4 exit 3, below), async `fs` (built: the callback and promise forms on the sync calls), the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
-| 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); 2026-12-25: HH-4 (`Cx::require_module`), HH-5 (`Cx::run_script_in_wrapper`) and HH-9 (`Isolate::set_module_error_hook`) built; `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] | yes |
+| 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); 2026-12-25: HH-4 (`Cx::require_module`), HH-5 (`Cx::run_script_in_wrapper`) and HH-9 (`Isolate::set_module_error_hook`) built; `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] [2026-12-30: also built: HH-10 (host fast forms, H20:122), HH-11 (`Isolate::attach_debugger`, PR #267), HH-13 (`Isolate::set_import_hook`) and HH-14 (`Isolate::set_module_load_hook`, PR #274), HH-16/HH-17/HH-21 (Node-API, PR #341/#362), and HH-18/HH-19/HH-20 (async host helpers, PR #328)] | yes |
 | 6 RT-JOIN | a root member; `ep9 run` (built; DL RT-JOIN) [MVP W3-3 AOT-RUN, not on the list: `src/load.rs`, the host hook for the bytecode units of ES module files (the binary gives the unit loader: `ep9 run --unit-dir`, `crates/ep9_cli/src/units.rs`; `ep9rt` has none), the compile counts, `--load-stats`] | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
 | M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs, src/node/event_target/) | no |
@@ -49,7 +49,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | M4 W7 P4a USP | URLSearchParams (src/web/url_params.rs, src/web/url_params/) | no |
 | R38 U4 URL | URL (src/web/url.rs, src/web/url/class.rs, on the ada-url port crates/ep9_url) | no |
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url/node_url.rs) | no |
-| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, src/web/url_pattern/class.rs, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`)] | no |
+| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, src/web/url_pattern/class.rs, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`)] [2026-12-30: also built, with no row here: TypeScript files (`src/module/typescript.rs`, PR #256), the debugger (`src/inspect/`, PR #267), and Node-API 10 (`ep9_napi`, PR #341/#362)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, in Rust), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
 | M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
 | M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `src/node/worker/class.rs`; its section below) | no |
@@ -367,7 +367,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - A file runs in node's format (rule R4): `.mjs` an ES module, `.cjs` CommonJS, `.js` by the
   `type` of the nearest `package.json` (`"module"`: an ES module, else CommonJS), `.json` a JSON
   module. `--module` and `--script` force a form. `-e` code is a classic script with node's
-  CommonJS names (`require`, `module`, `exports`, `__filename`, `__dirname`).
+  CommonJS names (`require`, `module`, `exports`, `__filename`, `__dirname`). `.mts` is an ES module, `.cts` CommonJS, `.ts` goes by the `package.json`, else by the syntax; `.tsx`, and any of them under `node_modules`, is an error.
 - Resolution is `oxc_resolver` with node's conditions (`node`, `import` or `require`, `module-sync`,
   `default`). `import` takes the exact file; `require` searches `.js`, `.json`, `.node` and
   directories. No `NODE_PATH`. In a `package.json`, `exports` that is null is no `exports`, and a null
@@ -868,8 +868,8 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   DataViews, cycles (`<ref *1>`), errors with `cause` and `errors`, node's 2 ** 27 budget.
 - Built: `_extend`, `callbackify`, `debug`, `debuglog` (`NODE_DEBUG` at the first call),
   `deprecate` (once per code; `process.noDeprecation` as node reads it; ep9rt has no
-  `--no-deprecation` or `--throw-deprecation` flags, and ep9's `process.emitWarning` does not
-  read `process.throwDeprecation`), `format`,
+  `--no-deprecation` or `--throw-deprecation` flags; ep9's `process.emitWarning` reads
+  `process.throwDeprecation`, as node's does), `format`,
   `formatWithOptions`, `inherits`, `inspect`, `isArray`, `isDeepStrictEqual`,
   `markPromiseAsHandled`, `parseEnv`, `promisify` (with the custom forms of `setTimeout` and
   `setImmediate`), `stripVTControlCharacters`, `styleText`, `TextDecoder`, `TextEncoder`,
@@ -877,7 +877,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 - Not yet (later pieces): `MIMEType`, `MIMEParams`,
   `parseArgs`, `getCallSites`, `aborted`, `transferableAbortSignal`,
   `transferableAbortController`, `getSystemErrorName`, `getSystemErrorMap`,
-  `getSystemErrorMessage` (no errno table), `_errnoException`, `_exceptionWithHostPort`,
+  `getSystemErrorMessage` (the table is in `src/node/uv.rs`), `_errnoException`, `_exceptionWithHostPort`,
   `convertProcessSignalToExitCode`, `diff`, `debounce`, `throttle`, `setTraceSigInt`.
 - Gaps (route W6-HOOKS, an ep9_vm hook): `types.isArgumentsObject`, `isGeneratorObject` and
   `isModuleNamespaceObject` are near forms (shape checks); `isAsyncFunction` and
@@ -1287,7 +1287,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - Lazy start: `loop_/reactor.rs` makes one tokio current-thread runtime (tokio =1.54.2, the
   features `net`, `rt`, `time`; DL RT-NET-DEPS) at the first listen. Before it, POLL is the
   stage 1 condvar wait. Startup: a run with no listen makes no tokio runtime; `ep9rt -e 0`:
-  row RT-NET-START-READ.
+  row RT-NET-START-READ. [2026-12-25, PR #261: on macOS a wait with a time limit is a wait on a kqueue of its own (mio), because the condvar ends late there]
 - The POLL pass: one `block_on` per POLL wait. It serves only the sockets that tokio woke (the
   ready list), at most 64 accepts and 4 reads per socket per pass; a post, a wake or IO work
   ends it. A 0 timeout still turns the IO driver once; so does the wait after a pass that

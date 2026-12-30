@@ -51,11 +51,11 @@ The T0, T1b and T2 targets are goals G2, G3 and G4 ([./02-architecture.md](./02-
 |---|---|---|---|---|---|---|
 | T0 Rust interpreter | Register + accumulator bytecode. DSL dispatch. Interpreted CacheIR-like ICs. Records all H16/H29 profiles | VM stack (D21) | ≥ 1.33 | ≤ 2.8 s | Bytecode generation only | M0-M2 |
 | T1a baseline | Sparkplug style: one pass, shared stubs, compiled IC data | Native stack, canonical layout [2026-12-14, H38 D1 (Accepted): a T1 frame is the canonical VM frame on the VM register stack, with no frame kind of its own] | ≥ 2.0 | ≤ 1.8 s | Template (raw emission 4.2 ns per bytecode) | M5 |
-| T1b baseline | + inline ICs and int32 fast paths (JSC style) | Same | ≥ 3.5 | ≤ 1.1 s | Template | M5 |
-| T2 mid tier | CFG SSA IR. FactSnapshot taken on the main thread, compile off-thread. Deopt and OSR | Native stack | ≥ 10 (aim 14) | ≤ 0.6 s | About 10x baseline (the Maglev ratio) | M7 |
+| T1b baseline | + inline ICs and int32 fast paths (JSC style) | Same | ≥ 3.5 | ≤ 1.1 s | Template | M5 [2026-12-30: T1 is built, with inline ICs, int32 paths, generators (#312, row T1-GEN), direct host leaf calls (#366, row T1-HOST-CALL), shared near routines (#374, row T1-ONE-COPY-SPACE), and threaded form on Windows x64 too (#335, row T1-WIN-FLIP); it runs with `--tier=baseline` and is off by default (row T1-DEFAULT). Scores against Sparkplug: [PLAN](../PLAN.md) section 2, Q3. The Octane and TS numbers of the rows T1a and T1b have no read] |
+| T2 mid tier | CFG SSA IR. FactSnapshot taken on the main thread, compile off-thread. Deopt and OSR | Native stack | ≥ 10 (aim 14) | ≤ 0.6 s | About 10x baseline (the Maglev ratio) | M7 [2026-12-27: a library only, `crates/ep9_opt` for aarch64 and x86-64 (row T2-CRATE): no other crate links it, so it runs no program and has no score. Its code is made for the canonical VM frame of T1, with a spill area on the native stack, not for a frame of its own] |
 | T3 top tier | Turboshaft-class passes on our IR, or hot T2 IR lowered to Cranelift | Native stack | ≥ 20 | n/a | High | M9 (optional, N4) |
-| baseline-AOT | T1 emitter with the AOT finalizer (`ep9c build --baseline`). Data ICs write the FactSnapshot schema (H33) | Canonical frame | FV1: JITLESS-SET ≥ 1.6x T0 and ≥ 1.6x node --jitless (est.). Expect 1.6-2.8x T0 [R14] | ≤ 1.8 s (A3 gate, est.) | Build time | A3; gate at M8 exit (M5 exit if D16 = yes); K-A3 pre-check at M5 exit in every case |
-| optimized-AOT | T2 (later T3) pipeline at build time on PROVEN, PROFILED and HINTED facts. Guards per H32 | Canonical frame | K-A4J: ≥ 1.5x baseline-AOT on JITLESS-SET (est.) | n/a | Build time | A4 with M7; gates by M8 exit |
+| baseline-AOT | T1 emitter with the AOT finalizer (`ep9c build --baseline`). Data ICs write the FactSnapshot schema (H33) | Canonical frame | FV1: JITLESS-SET ≥ 1.6x T0 and ≥ 1.6x node --jitless (est.). Expect 1.6-2.8x T0 [R14] | ≤ 1.8 s (A3 gate, est.) | Build time | A3; gate at M8 exit (M5 exit if D16 = yes); K-A3 pre-check at M5 exit in every case [2026-12-27: not in the line; a first form stands on a branch and is held ([05-aot.md](./05-aot.md) §12, row A3). K-A3 has no read of record] |
+| optimized-AOT | T2 (later T3) pipeline at build time on PROVEN, PROFILED and HINTED facts. Guards per H32 | Canonical frame | K-A4J: ≥ 1.5x baseline-AOT on JITLESS-SET (est.) | n/a | Build time | A4 with M7; gates by M8 exit [2026-12-27: not built] |
 
 ```
              emitter crate      JIT mode (runtime, `jit`)      AOT (build time, ep9c, `aot`)
@@ -88,8 +88,8 @@ T2 (/T3)     ep9_opt       ---> T2 / T3 code                   optimized-AOT   (
 | Stage | Engine | Milestone | Gate | Modes |
 |---|---|---|---|---|
 | RX0 | Fork of regress 0.12.0: Latin-1 cursor, interrupt hook, backtrack budget | M1 | built-ins/RegExp ≥ 99% (Boa reaches 99.8% with regress [R07]) | All, until RX1 |
-| RX1 | Rust port of irregexp's parser, compiler and bytecode interpreter (BSD-3) | Starts M2; gate by M5 exit | v8-v7 RegExp kernel ≥ 0.8x node --jitless, in the jitless build. 0 diffs against RX0 on test262 RegExp | All. Top RegExp engine in AOT-jitless mode |
-| RX2 | irregexp native backend on `ep9_masm`, plus a linear-time fallback for ReDoS | M5 | The 6 [R08] patterns run in ≤ 2x V8 JIT time | JIT mode and hybrid only (needs runtime codegen) |
+| RX1 | Rust port of irregexp's parser, compiler and bytecode interpreter (BSD-3) | Starts M2; gate by M5 exit | v8-v7 RegExp kernel ≥ 0.8x node --jitless, in the jitless build. 0 diffs against RX0 on test262 RegExp | All. Top RegExp engine in AOT-jitless mode [2026-12-30: the backend of every mode since 2026-12-18 (row RX-SWITCH-U17). In the default build the kernel is above the line (1.829~10.3% on linux-x64, 1.703~1.7% on linux-arm64, 1.629~9.3% on macos-arm64, 1.876~8.0% on windows-x64; run 52685183995, row DOCS-SYNC, hosted machines, 2026-12-30), but the gate asks for the jitless build, which has no read ([09-milestones](./09-milestones.md) §2.2, M5 exit 4)] |
+| RX2 | irregexp native backend on `ep9_masm`, plus a linear-time fallback for ReDoS | M5 | The 6 [R08] patterns run in ≤ 2x V8 JIT time | JIT mode and hybrid only (needs runtime codegen) [2026-12-27: built for aarch64 and x86-64 (#203, crate `ep9_rx2`, row RX2). It makes code only when T1 is on, so not by default. The gate of this row has no read; the linear-time fallback is not built] |
 | Never | The Rust `regex` crate | n/a | Nova passes 0/19 lookbehind tests with it [R08] | n/a |
 
 - Early errors come from `oxc_regular_expression` in the parse path. It costs ≤ 1% of instructions [R03].
@@ -114,7 +114,7 @@ T2 (/T3)     ep9_opt       ---> T2 / T3 code                   optimized-AOT   (
 
 **Starting thresholds** (perf CI tunes them) [R06]:
 - FeedbackVector after 8 calls.
-- T1 at about 500 warm-up units (JSC).
+- T1 at about 500 warm-up units (JSC). [2026-12-27: as built there is no fixed count: a sample comes after 10,000 units of the interrupt budget, and a function gets T1 code when its computed gain is larger than the price of the code (`crates/ep9_tier/src/choose.rs`, rows T1-CHOICE, T1-FIRST, N2-CODE)]
 - T2 after about 400 calls; OSR after about 100 (Maglev values).
 - Hybrid re-tier: an AOT function enters instrumented T1 after 1,000 calls (est.), tuned in A4. .NET re-JITs R2R code after 30 calls [R14].
 
@@ -145,11 +145,11 @@ call f --> dispatch slot[f] = { kind, entry }        kind: interp | baseline | o
 - **Executable memory** [R06][R09]:
   - macOS: `MAP_JIT`, `pthread_jit_write_protect_np`, `sys_icache_invalidate` (verified; a toggle pair costs about 23 ns). [2026-12-03, T1-INFRA lane (L3), the H28 and H07 rewrite rows of 2026-12-03 (route T1-MACOS-WX-AMEND), in the line so no line moves: `MAP_JIT` only on a host with per-thread `MAP_JIT` W^X (`pthread_jit_write_protect_supported_np()`); on a host without it (D: the GitHub macos-15 arm64 worker of CI run 46679086616, a macOS VM; G: other workers of that image) a plain code range and `mprotect` RW <-> RX, as on Linux]
   - Linux: dual mapping or mprotect.
-  - Windows: VirtualAlloc plus `RtlAddGrowableFunctionTable` for unwind info.
-- **Code range (H7).** One reservation holds JIT code and mmapped units. arm64 direct calls reach 128 MiB, and Apple M1 never predicts targets beyond 4 GiB [R11].
+  - Windows: VirtualAlloc plus `RtlAddGrowableFunctionTable` for unwind info. [2026-12-30: the threaded form of T1 has Win64 unwind info (#263, row T1-WIN) and is now used on Windows x64 (#335, row T1-WIN-FLIP)]
+- **Code range (H7).** One reservation holds JIT code and mmapped units. arm64 direct calls reach 128 MiB, and Apple M1 never predicts targets beyond 4 GiB [R11]. [2026-12-30: on Apple M1, T1 routes out-of-range calls through 1-hop far-jump thunks (#312, row T1-FAR-JUMPS) and shared near routines (#374, row T1-ONE-COPY-SPACE); the H07:92 code-range placement is unchanged.]
 - **ICs (H16).** IC state lives only in RW data. No code patching in JIT or AOT code. An optional embedded stub corpus serves units; weval uses 2,367 precompiled CacheIR stubs [R14].
 - **Store barrier in emitted code (H11).** Barrier elision follows H11 rules E1-E3 only; E2 ends at the first escape or GC point; no barrier clustering in v1. No GC point sits between the barrier check and the store, and a loaded threshold or gc_state is never reused across a GC point ([03 §3](./03-gc.md#3-barrier-one-fast-path-in-every-tier-and-code-kind)).
-- **Stack support.** Frame walker, exception unwinding, perf jitdump, and a perf map for units (H24). The pc->code registry covers JIT code and unit ranges (H14). JIT and AOT frames are scanned conservatively while the heap does not move [R05] ([./03-gc.md](./03-gc.md)).
+- **Stack support.** Frame walker, exception unwinding, perf jitdump, and a perf map for units (H24). The pc->code registry covers JIT code and unit ranges (H14). JIT and AOT frames are scanned conservatively while the heap does not move [R05] ([./03-gc.md](./03-gc.md)). [2026-12-27: the walker and the unwinding are built; perf map and jitdump have writers (`ep9_platform::perf`) that only tests use, no option of `ep9` turns them on]
 - **Features (H27).** `jit` = runtime codegen. `aot` = unit emission. The jitless build has no `jit` but keeps T0, the bytecode compiler, the `ep9_unit` loader and the deoptimizer.
 
 **One instruction stream, two finalizers (H34).**
@@ -192,7 +192,7 @@ ep9_baseline / ep9_opt
 - A failed Spike C or SP-Facts gate reopens H2, H14, H16, H17 and H29-H34 before M1 exit.
 - SP-Unit and SP-Facts have a 2-week time box (est.) beyond their budget. Correctness and structure failures still reopen the ADRs. A speed-only miss after the time box is recorded in the H30 ADR and does not block the exit ([./09-milestones.md](./09-milestones.md) §4).
 
-**No JIT tier code before the M2 gate.**
+**No JIT tier code before the M2 gate.** [2026-12-27: the gate is passed; T1 code may run JS since 2026-12-04 (row T1-UNLOCK)]
 - Spikes B and C, SP-Unit, SP-Facts and SP-JIT-mem are throwaway.
 - After M1 exit, tier-agnostic JIT infra may start behind `jit`, and the unit writer/loader (A2) behind `aot`. Neither may contain a tier that runs JS.
 - LibJS removed its 2023 JIT because its interpreter was 5x slower than JSC's [R07]. The lesson is about shipping a tier on a slow base.

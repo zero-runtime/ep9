@@ -23,8 +23,8 @@
 
 ## Decision
 
-1. **One crate, `ep9_mem`.** It has the only `unsafe` code of this decision. A call site picks one of five kinds by the type of its
-   `Vec` or `Box`; everything else stays on the global allocator of the process.
+1. **One crate, `ep9_mem`.** It has the only `unsafe` code of this decision. A call site picks one of six kinds by the type of its
+   `Vec`, `Box` or `Pages` mapping; everything else stays on the global allocator of the process.
 
    | Type | For | Bytes | `Send` / `Sync` |
    |---|---|---|---|
@@ -34,6 +34,7 @@
    | `Kept` | data that dies with its unit or its isolate, never scratch data | 0 | yes / yes |
    | `Room` | one buffer that grows to an unknown size with no copy | 48 | yes / no |
    | `Text` | a text of unknown length: up to 64 KiB the global allocator, then a `Room` of its own (row 8) | 0 | yes / yes |
+   | `Pages` | fixed-size zeroed VM mappings (`VmStack`, `StubCache`) recycled across isolates | <= 64 | yes / no |
 
 2. **One pool of blocks for the process**, over `ep9_platform::Reservation`, with one lock:
 
@@ -145,6 +146,19 @@
      dropping `many small evals` `mprotect` calls from 442 to 166. `long_room` stays for 64 to 256 KiB eval texts: removing it regressed
      `evals of 100 KB` by 3.0 to 3.9% and `octane-code-load` First to 1.036 on arm64 (above the 1.02 Stop 1 line), because `< 256 KiB`
      compile scratch and VM/text allocations remain on glibc's heap.
+11. **Zeroed VM mappings across sequential isolates (`Pages`, `crates/ep9_mem/src/pages.rs`, lane `isolates-in-turn` #354, M6-ORCH-3617).**
+    Fixed-size zeroed mappings (`VmStack` 8 MiB with a 256 KiB `MADV_NOHUGEPAGE` prefix on Linux; `StubCache` `EntriesRef` and `LeanRef`
+    192 KiB each) recycle through a small process-wide cache (`MAX_CACHED = 8`, inline fixed storage, nonblocking `try_lock` on drop so
+    Windows `ExitProcess` TLS teardown never deadlocks).
+    - **Accounting (H41 / H40 HH-15).** Warm cached `Pages` count toward `Stats::free_warm`, `trim_bytes()`, `Limits::keep_bytes`,
+      `Limits::max_bytes` (budgeting `pool.warm + pages.warm <= keep_bytes.min(max_bytes)`), `trim(keep)`, and `trim_unused()`, and `Pages`
+      virtual reservations count in `Stats::reserved`. **Live** `Pages` mappings (`VmStack` and `StubCache` of active isolates) stay outside
+      `Stats::in_use` and `Limits::max_bytes` (matching prior `Reservation` / `alloc_zeroed`, since `Isolate::new` has no recoverable OOM
+      path for stack/stub-cache memory).
+    - **Safety and isolation.** Each mapping has a single owner at a time, only dirty pages are zeroed before returning to the cache
+      (dropping `Pages` without `recycle_*` frees immediately, fail-closed); ordinary debug builds bypass recycling via `CACHE.checks`
+      (`cfg!(debug_assertions)` in `pages.rs`, while still using OS reservations), Miri and `ep9_mem/check` set `ALONE = true` (`lib.rs`,
+      bypassing recycling and using the global allocator), and `Source::Host` bypasses recycling so freed mappings unmap/deallocate immediately.
 
 ## Rules
 
@@ -350,6 +364,18 @@ Windows = AMD EPYC (2; First/Worst/Average on 1); macOS = Apple M1 (2). 31 runs 
   1.008 (`never`, peak 0.94 = -10 MB); `octane-code-load` Avg 0.995 / 0.997 (`always`), 0.987 / 1.023 (`never`); `mobx-startup` First 0.994 /
   0.992 (`always`), 1.005 / 0.998 (`never`).
 
+### Isolates in turn (`Pages`, lane `isolates-in-turn` #354, paired vs `fe747eeb63`, T0)
+
+- `fill_stack` (4..12 sequential isolates): 0.33–0.40x (`linux-x64`), 0.47x (`linux-arm64`, minor faults -87%), 0.35x (`windows-x64`),
+  0.48x (`macos-arm64`).
+- `empty_snap` (4..12 sequential isolates): 0.72–0.74x (`linux-x64`), 0.73x (`linux-arm64`), 0.54x (`windows-x64`), 1.07x noisy
+  (`macos-arm64`).
+- 60-layout glibc-trim sweep: 0.74–0.79x (`linux-x64`), 0.79x (`linux-arm64`); Linux cgroup `memory.peak` lower than base under both
+  `madvise` and `THP=always`.
+- Cold start (`ep9 -e 0`): 0.99–1.00x (`linux-x64`), 1.00–1.015x (`linux-arm64`, insns 0.999x), 1.003x (`windows-x64`), 1.068x within
+  runner noise (`macos-arm64`).
+- JetStream T0 (`fastscores.sh`, 55 Linux machines): `linux-x64` +0.2% (34/34 >= 1.0, 0 worse `*`), `linux-arm64` +0.1% (34/34 >= 1.0).
+
 ## Validation
 
 - `ep9_mem`: 1 million random steps for each type against a map of the blocks in use, with little memory and with pages of 64 KiB; threads;
@@ -374,6 +400,10 @@ Windows = AMD EPYC (2; First/Worst/Average on 1); macOS = Apple M1 (2). 31 runs 
   bounds (`bytecodegen::regopt::tests::{a_thread_keeps_no_large_buffers, large_buffers_are_freed_before_the_unit_is_finished}`,
   `builder::tests::release_pool_drops_oversized_host_scratch`); nested-in-cold body counting (`recognize::tests`); `long_room.rs` and
   `pool.rs`; 54,522-file `bytecodegen::corpus` bit-for-bit determinism digest (0 diff).
+- `isolates-in-turn` (`Pages`): unit, concurrency, limit, trim, `Source::Host`, and TLS-teardown tests in `crates/ep9_mem/src/pages.rs`
+  (debug and release across all 4 OSes plus `ep9_mem --features check`, standalone Linux x64 Miri default + Tree Borrows with
+  `ALONE = true`, and standalone Linux x64 release TSan with cache enabled, 0 races), `t1_stack_end` `one_slot_less_is_a_fault` and
+  `disasm-check --frames` on all 4 systems, and `dep-guards` 38.
 
 ## Open questions
 
@@ -399,6 +429,7 @@ Windows = AMD EPYC (2; First/Worst/Average on 1); macOS = Apple M1 (2). 31 runs 
 | 2026-12-28 | fill (mem-text; was `draft`, kind proposed again at the Accept on 2026-12-28: README §3.3 lists no `draft` kind; H41 was Draft: G8 0) | Row 8 and the type `Text`: a long JSON text grows at its place. `Room`: 48 bytes (was 32), its first 512 KiB are small pages, huge ones only from there. Two rules, the costs and the table of long texts | the builder and the fix step of the lane mem-text (Claude, Opus) |
 | 2026-12-28 | fill (proposed; the Accept, Draft -> Accepted; H41 was Draft: G8 0) | MEM-UNITS: Decision 9 (`Kept` and its slabs), who is in it, its gains and costs, its evidence; the point of the freeze. The two heap helpers of the front end stay until mem-compile: the first load of much code would be 3 to 10% slower without them | the builder of the lane mem-units (Claude, Opus) |
 | 2026-12-28 | fill (proposed; Accepted path; G8 0) | MEM-COMPILE: Decision 10 (`COMPILE_ARENA`, megabyte compile tables on `HugeParseBlocks` `>= 256 KiB`, atomic `Pool::take_if_unbounded` exemption, `make_room` skipping `>= 256 KiB` with byte-budgeted `STEP`, `long_room` kept for 64–256 KiB texts), Decision 1 table, Rules, Consequences, Evidence and Validation | the builder of the lane mem-compile (Claude, Opus) |
+| 2026-12-30 | rewrite (Accepted pre-freeze, G8 0: Decision 1 and Rules freeze at M4 exit. Why rewrite: Decision 1 previously named "five kinds" by `Vec` or `Box`; adding `ep9_mem::Pages` as the sixth kind for fixed-size zeroed VM mappings (`VmStack`, `StubCache`) changes Decision 1's wording) | ISOLATES-IN-TURN (#354, M6-ORCH-3617): Decision 1 updated to six kinds (`Pages`, `<= 64` B, `Send` / `!Sync`), Decision 11 (`Pages` warm cache and accounting), Evidence (`Isolates in turn`) and Validation | the builder of lane isolates-in-turn (PR #354); records filed in DOCS-SYNC (M6-ORCH-3642) |
 
 ## Review record
 
@@ -434,3 +465,8 @@ Windows = AMD EPYC (2; First/Worst/Average on 1); macOS = Apple M1 (2). 31 runs 
 | 3 Verifier (MEM-COMPILE: the 2026-12-28 fill row, decision 10) | the independent reviewer of the mem-compile lane (Mem-Compile Reviewer; README §3.1 (3); wrote none of the code, tests or fixes) | **All 10 `(b)` findings from Codex rounds 1–6 verified fixed with regression tests; Round 7 #1 & Round 8 #1/#2 verified `(c)`; Round 7 #2 resolved in favor of Round 4/6:** (1) `Parse::free_slow` always probes `POOL.free` + `ParseBlocks::free_host` for idle arena chunk (`blocks::tests::own_range_shrunk_below_max_block_frees_to_pool`); (2) `speculative_stmt_count` filters no-op decls, caps at `(span_len / 128).min(32_768)`, and uses fallible `pvec_reserve` / `try_reserve` (`regopt::tests::a_thread_keeps_no_large_buffers`); (3) `Known::release_large` (`>= 64 KiB`) + `release_host` (`>= 64 KiB`) + `BuilderScratch::capacity` (`builder::tests::release_pool_drops_oversized_host_scratch`, `regopt::tests::a_thread_keeps_no_large_buffers`); (4) `tables.declared` moved to `visit_program` when `body.len() > 64`, capped and fallible; (5) `params`/`nested_vars` capped at `65_536` and fallible; (6) `FunctionBuilder::computed_element` removes `computed` vec and drops `consts`/`seen`/`entries` right after `*_boilerplate`; (7) `Facts::bodies` counts exact top-level skipped bodies via `n.next` jump (`recognize::tests`); (8) `Admit::IfUnbounded` / `Pool::take_if_unbounded` atomically checks `max_bytes == usize::MAX` under pool lock and marks blocks `no_limit = true` (`pool::tests::unbounded_blocks_do_not_count_for_max_bytes`, `no_host_limit.rs`) | `crates/ep9_mem/src/{blocks,pool,arena}.rs`, `crates/ep9_bytecode/src/{builder,intern}.rs`, `crates/ep9_frontend/src/{buffers,recognize,scope,bytecodegen}/` |
 | 4 Data (MEM-COMPILE: the 2026-12-28 fill row, decision 10) | the builder of the lane mem-compile (Claude, Opus); its own runs (README §3.1 (4)) | **Gate output** on the code of this commit (parent `fe747eeb63`): debug (`ci-debug-fast.toml`) and release suites for all touched crates (`ep9_mem` + `--features check`, `ep9_bytecode`, `ep9_frontend`, `ep9_vm`, `ep9_cli`, `ep9_rt`) on all 4 systems; no-opt on linux-x64; `feature-matrix --slow skip` (`default`, `jitless`, `aot`, `ep9c`); Miri (`scripts/miri.sh --only mem` + `-Zmiri-strict-provenance` + `-Zmiri-tree-borrows`), ASan (`--features check`), TSan (`kept`, `no_host_limit`, `stress`, `lib`, 0 races); test262 parse, T0, forced T1, and CI GC-stress major (+ `eval-code`/`Function`) (0 new); `bytecodegen::corpus` 54,522-file bit-for-bit determinism digest (0 diff); `tsc` (376/376), `prettier` (100/100), `rolldown-gate` & `rolldown-native` T0/T1 (0 diff); `fmt`, `clippy` on 3 systems, `rustdoc`, `gc-lint`, `gc-lint crates/ep9_rt/src` (0 findings), `dep-guards`, `adr-lint --base m0-exit`; 4-system benchmark table, growth copies (`96.25 -> 8.63 MB`), THP `always`/`never`, and `fastscores.sh` (108 machines, 34/34 >= 1.0) | "The tables of a compile" under Evidence; the section "Tests" of the pull request text |
 | Approval (MEM-COMPILE: the 2026-12-28 fill row, decision 10) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-28; M6-ORCH-3577). Kind: fill (Accepted path; G8 0). Another agent wrote this row before the merge: it counts from the merge by the orchestrator on | M6-ORCH-3577 |
+| 1 Reviewer (ISOLATES-IN-TURN: the 2026-12-30 rewrite row, Decision 1 `Pages` and Decision 11) | the independent reviewer of lane isolates-in-turn (PR #354; README §3.1 (1); wrote no code, test or ADR text of the lane) | **Kind: pre-freeze rewrite of Accepted H41 (G8 0).** Checked `crates/ep9_mem/src/pages.rs` (`Pages` cache, `MAX_CACHED = 8`, debug bypass via `CACHE.checks` vs Miri/`check` via `ALONE = true`, nonblocking `try_lock` lock order with `POOL`, warm-cache accounting in `Stats::free_warm`/`trim_bytes`/`keep_bytes`/`max_bytes` and `Stats::reserved`, live `Pages` excluded from `Stats::in_use`/`max_bytes`) and all H41 Rules; 0 H14/H16/H23/H40 conflicts | PR #354 (`isolates-in-turn`); `crates/ep9_mem/src/pages.rs` |
+| 2 Codex (ISOLATES-IN-TURN: the 2026-12-30 rewrite row, Decision 1 `Pages` and Decision 11) | Codex gpt-6.2-sol (adversarial-review on PR #354 and DOCS-SYNC Round 5; README §3.1 (2)); row text by DOCS-SYNC records builder (M6-ORCH-3642) | Codex reviewed PR #354 (`isolates-in-turn`, 7 rounds, approve); all verified `(b)` defects in `Pages` recycling, accounting and `call_short::enter` fixed before merge; 0 remaining H41 violations. DOCS-SYNC Round 5 (`5d124a004`) caught overbroad sanitizer attribution (ASan was not run on #354; Miri runs with `ALONE = true` disabling caching); Validation and rows 3–4 aligned with `ISOLATES-IN-TURN` (`decisions-log.md`) | PR #354 (`isolates-in-turn`); DOCS-SYNC Codex R5 (`5d124a004`) |
+| 3 Verifier (ISOLATES-IN-TURN: the 2026-12-30 rewrite row, Decision 1 `Pages` and Decision 11) | the fix-step verifier of lane isolates-in-turn (README §3.1 (3)) | **Verified:** `Pages` unit/stress tests (debug, release across all 4 OSes, `--features check`, standalone Linux x64 Miri default + Tree Borrows with `ALONE = true`, and standalone Linux x64 release TSan with cache enabled, 0 races), `t1_stack_end` `one_slot_less_is_a_fault`, `disasm-check --frames` on all 4 systems, `dep-guards` 38, and `H16:659`/`H16:661` history pins pass | `crates/ep9_mem/src/pages.rs`, `tools/xtask/src/exit/adrline-pins.tsv` |
+| 4 Data (ISOLATES-IN-TURN: the 2026-12-30 rewrite row, Decision 1 `Pages` and Decision 11) | the builder and CI runs of lane isolates-in-turn (PR #354; README §3.1 (4)) | **Gate output:** paired numbers vs `fe747eeb63` (`fill_stack` 0.33–0.48x, `empty_snap` 0.54–0.74x / 1.07x macOS, glibc-trim 0.74–0.79x, cold start 0.99–1.015x, JetStream T0 x64 +0.2% / arm64 +0.1%, 34/34 >= 1.0); debug/release suites across all 4 OSes, `--features check`, standalone Linux x64 Miri (default + Tree Borrows, `ALONE = true`) and release TSan (0 races, cache-enabled; CI runs Miri on Linux x64 and has no TSan job; ASan was not run on #354); `0c1f097f1b` CI run 52673290553 156/156 green | "Isolates in turn" under Evidence; PR #354; CI run 52673290553 |
+| Approval (ISOLATES-IN-TURN: the 2026-12-30 rewrite row, Decision 1 `Pages` and Decision 11) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-30; M6-ORCH-3617, filed in DOCS-SYNC M6-ORCH-3642). Kind: pre-freeze rewrite of Accepted H41, G8 0, with review record and gate output | M6-ORCH-3617; M6-ORCH-3642 |
