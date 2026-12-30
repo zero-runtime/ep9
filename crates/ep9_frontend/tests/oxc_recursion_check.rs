@@ -1,6 +1,6 @@
-//! A copy of the test suite of the oxc_parser patch 0002 of the pin (oxc_parser 0.164.0: the set
+//! A copy of the test suite of the oxc_parser patch 0002 of the pin (oxc_parser 0.165.1: the set
 //! of the pin is the folder named by it,
-//! `third_party/patches/oxc/949033f39bff1314a434fd988df05c039f16fd1a/`, file
+//! `third_party/patches/oxc/244b7e9c5284e92882db919706cb9ab7bbe4c2ba/`, file
 //! `0002-parser-recursion-check.patch`; its new file `crates/oxc_parser/tests/recursion_check.rs`),
 //! from the line after this head down to the test `the_copy_follows_patch_0002`.
 //!
@@ -383,7 +383,7 @@ fn a_config_that_checks_assigns_no_comment() {
 #[test]
 fn the_copy_follows_patch_0002() {
     let patch = include_str!(
-        "../../../third_party/patches/oxc/949033f39bff1314a434fd988df05c039f16fd1a/0002-parser-recursion-check.patch"
+        "../../../third_party/patches/oxc/244b7e9c5284e92882db919706cb9ab7bbe4c2ba/0002-parser-recursion-check.patch"
     );
     let mut lines = patch.lines();
     lines

@@ -313,7 +313,7 @@ fn path_goal(path: &str) -> Option<Goal> {
 /// The TS kinds whose subtree the R13 joiner counted as a type (`is_type_kind` of
 /// `docs/research/artifacts/tsrs-type-oracle/joiner/src/main.rs`), besides every `TS*Type`
 /// kind: no node in such a subtree is a value key. The list is the R13 list as written:
-/// `TSTupleElement` is no `AstType` of oxc 0.164, so that name matches no node.
+/// `TSTupleElement` is no `AstType` of oxc 0.165, so that name matches no node.
 const TYPE_KINDS: [&str; 23] = [
     "TSTypeAnnotation",
     "TSTypeReference",
@@ -1404,7 +1404,7 @@ mod tests {
 
     /// The key forms (the DEPS-BUMP-3 PropertyKey list: "a", 1, 1.5, 1e21, 0x10, 1_000, .5,
     /// 1n, 0x1n) in an object literal, a getter, a class field, a class method and an object
-    /// pattern, at oxc 0.164.0 (the same list as at 0.158.0, where these keys were literal
+    /// pattern, at oxc 0.165.1 (the same list as at 0.158.0, where these keys were literal
     /// expressions; since 0.160.0 they are the static key variants): a string or number key is a
     /// literal node; a BigInt key and a name key give no `NodeKind` key, only an `ANY_NODE` key
     /// (a record there is a kind mismatch, S3); a computed key gives its expression's nodes. An

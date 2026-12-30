@@ -23,9 +23,10 @@
 //!   no error, so `{ function f() {} } let f;` is valid, and so is `{ function f() {} } { var f; }`.
 //! - The function of `if (x) function f() {}`: it stands in a block of its own (B.3.3).
 //!
-//! `oxc_semantic` 0.164.0 has one symbol for the block function and for that `var`. So it reports a
-//! redeclaration for valid programs, and it misses some that are errors (`tests/redeclare.rs` has
-//! both lists). [`declaration_errors`] takes such a report only for a conflict that the walk finds
+//! `oxc_semantic` 0.165.1 has one symbol for the block function and for that `var`. So it reports a
+//! redeclaration for valid programs: `{ function f() {} } let f;`, also with a `const` or a `class`
+//! (`tests/redeclare.rs`; up to 0.164.0 with a `var` too, and it missed some errors).
+//! [`declaration_errors`] takes such a report only for a conflict that the walk finds
 //! too; every compile looks at the conflicts of its own scope pass (`Builder::redeclared`).
 
 use ep9_mem::{AVec, Arena};

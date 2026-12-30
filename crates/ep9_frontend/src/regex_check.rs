@@ -6,7 +6,7 @@
 //!   v
 //! check: for each RegExp token of the final token list
 //!   oxc_regular_expression::LiteralParser (the same pattern text, flags text and span
-//!   offsets as oxc_parser 0.164 parse_literal_regexp) --> an error goes into diagnostics
+//!   offsets as oxc_parser 0.165 parse_literal_regexp) --> an error goes into diagnostics
 //!   v
 //! the callers read the diagnostics as before (lib.rs parse, eval.rs on_worker)
 //! ```
@@ -126,7 +126,7 @@ fn stack_stop(parsed: &ParserReturn<'_>) -> Option<Stopped> {
 /// ```
 ///
 /// Why pass 1 (fuzz.yml run 41579263254, frontend_compile; decision M6-ORCH-23): after a
-/// fatal error, oxc_parser 0.164 keeps the current token but moves the lexer to the end of
+/// fatal error, oxc_parser 0.165 keeps the current token but moves the lexer to the end of
 /// the text. If that token is `/` or `/=` and the parser then parses an expression
 /// (`export default@import/f`), `Lexer::next_regex` takes the end of the text as the token
 /// start. With tokens on, a `debug_assert!` of the oxc lexer (lexer/mod.rs:515) then fails.
@@ -612,21 +612,21 @@ pub(crate) fn pattern_error(
     }
 }
 
-/// The end of oxc_regular_expression 0.164's message for a braced quantifier number above
+/// The end of oxc_regular_expression 0.165's message for a braced quantifier number above
 /// 2^53 - 1.
 const TOO_LARGE_QUANTIFIER: &str = "Number is too large in braced quantifier";
 
-/// oxc_regular_expression 0.164's limit for a braced quantifier number (2^53 - 1).
+/// oxc_regular_expression 0.165's limit for a braced quantifier number (2^53 - 1).
 const MAX_QUANTIFIER: u64 = 9_007_199_254_740_991;
 
-/// The early errors of Unicode mode (`u` or `v`) that oxc_regular_expression 0.164 does not
+/// The early errors of Unicode mode (`u` or `v`) that oxc_regular_expression 0.165 does not
 /// report (route FE-RX-BUFBOUND, and the `[\c]` case of the M7-P4 regexp fuzz target):
 ///
-/// | Text | oxc 0.164 | ECMA-262 (node v26.13.0) |
+/// | Text | oxc 0.165 | ECMA-262 (node v26.13.0) |
 /// |---|---|---|
 /// | `\A`, `\z`, `\Z` | the assertions of the TC39 buffer boundaries proposal | IdentityEscape[+UnicodeMode] is only SyntaxCharacter or `/` (22.2.1): SyntaxError ("Invalid escape") |
 /// | `\c` with no ASCII letter after it, in a class (`[\c]`, `[\c_]`) | the Annex B ClassControlLetter form | ClassControlLetter is `[~UnicodeMode]` only (B.1.2): SyntaxError ("Invalid Unicode escape") |
-/// | `\p{sc=Jurc}` and the other [`UNICODE_18_SCRIPTS`] (oxc 0.164) | the scripts of Unicode 18.0.0 | SyntaxError in node 24 ("Invalid property name"): the RegExp engine has the tables of Unicode 17.0.0 (H26) |
+/// | `\p{sc=Jurc}` and the other [`UNICODE_18_SCRIPTS`] (oxc 0.165) | the scripts of Unicode 18.0.0 | SyntaxError in node 24 ("Invalid property name"): the RegExp engine has the tables of Unicode 17.0.0 (H26) |
 ///
 /// One scan: in Unicode mode every `\` starts an escape of one character, also in classes
 /// and in `\q{}`, so these forms are errors wherever they are.
@@ -1121,7 +1121,7 @@ mod tests {
 
     /// Fuzz crash of fuzz.yml run 41579263254 (frontend_compile; M6-ORCH-23): a fatal error
     /// in a decorator moves the oxc lexer to the end of the text, and `export default` then
-    /// reads the current `/` as a regex literal. With tokens on, oxc_parser 0.164
+    /// reads the current `/` as a regex literal. With tokens on, oxc_parser 0.165
     /// debug-asserts (lexer/mod.rs:515), so [`parse`] runs a tokens-off pass first when
     /// debug assertions are on. The debug and the release test runs (CI runs both) must give
     /// the same SyntaxError, with no panic, at each entry point: the messages below are the

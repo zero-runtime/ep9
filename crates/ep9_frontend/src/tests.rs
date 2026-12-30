@@ -775,7 +775,7 @@ fn shim_script_with_completion_decodes() {
 }
 
 /// FE-RX-BUFBOUND, FE-RX-BIGQUANT: the regex literal verdicts of node v26.13.0
-/// (`x = <literal>;`), with one row where ECMA-262 and node differ. oxc_regular_expression 0.164 takes `\A`, `\z`, `\Z` and `[\c]` in
+/// (`x = <literal>;`), with one row where ECMA-262 and node differ. oxc_regular_expression 0.165 takes `\A`, `\z`, `\Z` and `[\c]` in
 /// Unicode mode, and refuses a braced quantifier number above 2^53 - 1.
 #[test]
 fn regex_literals_follow_node_on_escapes_and_big_quantifiers() {
@@ -828,7 +828,7 @@ fn regex_literals_follow_node_on_escapes_and_big_quantifiers() {
         (r"/\A[]{9007199254740992,}/u", false),
         (r"/\z|a{99999999999999999999}/v", false),
         (r"/[\c]a{99999999999999999999}/u", false),
-        // The scripts of Unicode 18.0.0 (oxc_regular_expression 0.164 takes them).
+        // The scripts of Unicode 18.0.0 (oxc_regular_expression 0.165 takes them).
         (r"/\p{sc=Jurc}/u", false),
         (r"/\P{Script=Jurchen}/u", false),
         (r"/[\p{scx=Pcun}]/v", false),

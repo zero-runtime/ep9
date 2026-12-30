@@ -296,6 +296,9 @@ fn a_decorator_is_an_error_at_each_place() {
             "class A { constructor(@ public a: 1) {} }",
             "class A { constructor(@ a: 1) {} }",
             "class A { m(@ a: 1) {} }",
+            // Of a method with no body: see `a_decorator_in_a_signature_is_an_error_of_the_parser`.
+            "class A { constructor(@ a: 1); constructor(a) {} }",
+            "declare class A { m(@ ...a: 1[]): void }",
             "class A { m() { return class { @ public b = 1 } } }",
         ] {
             let source = place.replace('@', &format!("@{name}"));
@@ -324,6 +327,39 @@ fn a_decorator_is_an_error_at_each_place() {
         at("class C { m(@d ...a: 1[]) {} @d static b = 1 }"),
         format!("1:13: {text}")
     );
+}
+
+/// The parser refuses a decorator on a parameter of a method with no body (since oxc 0.165; tsc:
+/// TS1206). Its errors come before the lowering, so this one also comes before a decorator that
+/// stands earlier in the text.
+#[test]
+fn a_decorator_in_a_signature_is_an_error_of_the_parser() {
+    for (source, column) in [
+        ("class C { m(@d a: 1): void; m(a) {} }", 13),
+        ("class C { constructor(@d a: 1); constructor(a) {} }", 23),
+        ("abstract class C { abstract m(@d a: 1): void }", 31),
+        ("declare class C { m(@d a: 1): void }", 21),
+        ("declare class C { m(@d ...a: 1[]): void }", 21),
+        ("declare class C { constructor(@d a: 1) }", 31),
+        ("declare class C { set a(@d v: 1) }", 25),
+        ("declare namespace N { class C { m(@d a: 1): void } }", 35),
+        ("declare global { class C { m(@d a: 1): void } }", 30),
+        // After another one.
+        ("class C { @a x = 1; m(@d a: 1): void; m(a) {} }", 23),
+        ("@a class C { m(@d a: 1): void; m(a) {} }", 16),
+    ] {
+        for goal in [Goal::Script, Goal::Module] {
+            assert_eq!(
+                error(source, goal),
+                format!("1:{column}: SyntaxError: Decorators are not valid here."),
+                "{source:?}"
+            );
+        }
+    }
+    // On a class or a member that goes away, a decorator goes with it.
+    for source in ["@d declare class A {}", "declare class A { @d a: 1 }"] {
+        check_typescript(source, Goal::Module).expect(source);
+    }
 }
 
 #[test]
@@ -558,6 +594,52 @@ fn a_mistake_in_a_type_is_no_error() {
     ] {
         assert!(
             check_typescript(source, Goal::Script).is_err(),
+            "{source:?}"
+        );
+    }
+}
+
+/// `await` in a module and `yield` in a generator are names where a text has no meaning at run time.
+#[test]
+fn a_reserved_word_is_a_name_in_a_declaration() {
+    for source in [
+        "export declare const await: 1; a()",
+        "export declare function await(): void; a()",
+        "export declare class await {} a()",
+        "export declare namespace await {} a()",
+        "function* g() { interface A { m(yield: 1): void; new (yield: 1): A } } a()",
+    ] {
+        check_typescript(source, Goal::Module).expect(source);
+    }
+    for source in [
+        "export const await = 1",
+        "function* g() { function f(a = yield) {} }",
+        "function* g() { interface A { m(a = yield): void } }",
+    ] {
+        assert!(
+            check_typescript(source, Goal::Module).is_err(),
+            "{source:?}"
+        );
+    }
+    // So it is no operator there, with `export` (since oxc 0.165) as without it.
+    for (source, column) in [
+        ("declare const a = await b;", 19),
+        ("declare let a: 1 = await 1;", 20),
+        ("declare class A { [await a]: 1 }", 20),
+        ("declare class A extends (await b) {}", 26),
+        ("declare namespace A { const a = await 1 }", 33),
+    ] {
+        let text = "SyntaxError: await is only valid in async functions and the top level bodies of modules";
+        assert_eq!(
+            error(source, Goal::Module),
+            format!("1:{column}: {text}"),
+            "{source:?}"
+        );
+        let source = format!("export {source}");
+        let column = column + "export ".len();
+        assert_eq!(
+            error(&source, Goal::Module),
+            format!("1:{column}: {text}"),
             "{source:?}"
         );
     }
