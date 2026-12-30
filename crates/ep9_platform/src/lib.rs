@@ -22,6 +22,7 @@
 //! | [`cpu`] | [`cpu::few_far_branches`]: how the processor predicts a branch into another 4 GiB window | `sysctl` on macOS arm64 | always |
 //! | [`child`] | the start of a child process, its end and its status, for `node:child_process` of `ep9_rt` | `clone`, `execve`, `waitid`; `std::process` on macOS and Windows | always |
 //! | [`digest`] | the block functions of SHA-1 and SHA-512 for `node:crypto`: [`digest::sha1_blocks`], [`digest::sha512_blocks`] | SHA-NI, FEAT_SHA1, FEAT_SHA512; portable Rust | always |
+//! | [`argon2`] | Argon2d / Argon2i / Argon2id (RFC 9106) and BLAKE2b for `node:crypto`: [`argon2::Argon2`], [`argon2::Params`] | AVX-512, AVX2, SSE2/SSSE3, NEON, WASM128; portable Rust | always |
 //! | [`prefetch`] | [`prefetch::prefetch_line`]: a hint to load a cache line soon | PREFETCHT0 / PRFM | always |
 //! | `open_files` | [`raise_open_file_limit`]: the soft limit of open files up to the hard one, as node at its start | `getrlimit`, `setrlimit`; nothing on Windows | always |
 //! | [`signal`] | [`signal::kill`], [`signal::abort`] and the names of the signals, for `process.kill`, `process.abort` and `os.constants` of `ep9_rt`; [`signal::watch()`], for the listeners of `process`: a handler only while somebody watches, or while a terminal in raw mode has to get its mode back before the end | `kill`, `tgkill`, `pthread_kill`, `sigaction`; `TerminateProcess`, `SetConsoleCtrlHandler` | always |
@@ -32,6 +33,7 @@
 //!
 //! Not built yet: SEH.
 
+pub mod argon2;
 pub mod child;
 pub mod copy;
 pub mod cpu;
