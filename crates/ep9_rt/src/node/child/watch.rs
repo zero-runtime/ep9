@@ -6,7 +6,7 @@
 //!  a thread for its rest     ─► Written                           ┐
 //!  a thread per output pipe  read ─► Data(i, bytes) .. Closed(i)  ├─► Inbox ─► the signal of the handle
 //!  a thread for the end      Watch::wait ─► Source::End           ┘
-//!  Task::Wake(handle) ─► each event that is there ─► one call of lib/child_process.js, with its drain
+//!  Task::Wake(handle) ─► each event that is there ─► one turn in child.rs, with its drain
 //!  Task::End(handle)  ─► the end: one more call. The loop knows its place (`loop_/handles.rs`): behind all
 //!                        that waits, or after the CLOSE of the streams if the loop was not busy
 //! ```
@@ -219,6 +219,7 @@ impl Output {
         Ok(output)
     }
 
+    #[inline(never)]
     fn close(&mut self) {
         self.tap.change(|w| w.closed = true);
         // (a pipe that is at its end has no thread)
@@ -277,6 +278,7 @@ impl Input {
     }
 
     /// Writes `bytes`; true: they are out, false: [`Event::Written`] will come.
+    #[inline(never)]
     fn write(&mut self, bytes: Vec<u8>, inbox: &Arc<Inbox>) -> Result<bool> {
         let Stdin::Idle(pipe) = &mut self.pipe else {
             return Err(Error::from(ErrorKind::BrokenPipe));
@@ -339,6 +341,7 @@ impl Input {
     }
 
     /// The end of stdin now: a write that waits does not go on and does not keep the loop alive (uv_close).
+    #[inline(never)]
     fn destroy(&mut self) {
         self.writing = 0;
         if let (Stdin::Busy { .. }, Some(bell)) = (self.closed(), &self.bell) {
@@ -377,6 +380,7 @@ struct Pipes {
 
 impl ChildState {
     /// Makes the handle and the threads of a child.
+    #[inline(never)]
     fn start(lp: &Loop, watch: Option<Watch>, pipes: Pipes) -> Result<(u32, ChildState)> {
         let (id, signal) = lp
             .open_handle()
@@ -498,6 +502,7 @@ pub(crate) struct Children {
 
 impl Children {
     /// Starts a child: the id of its handle, and its process id.
+    #[inline(never)]
     pub(super) fn spawn(&self, lp: &Loop, options: Options) -> Result<(u32, u32)> {
         let bell = Arc::new(Bell::new()?);
         let Started { mut child, pipes } = run::spawn(options)?;
@@ -530,6 +535,7 @@ impl Children {
     }
 
     /// The streams of a child that did not start: `pipes` says which of stdout and stderr is a pipe.
+    #[inline(never)]
     pub(super) fn none(&self, lp: &Loop, pipes: [bool; 2]) -> Result<u32> {
         let (id, mut running) = ChildState::start(lp, None, Pipes::default())?;
         for (i, (o, open)) in (1..).zip(running.outputs.iter_mut().zip(pipes)) {
@@ -550,13 +556,21 @@ impl Children {
         let mut all = self.running.borrow_mut();
         let running = all.get_mut(&id)?;
         let r = f(running);
+        Self::finish_with(lp, id, &mut all);
+        Some(r)
+    }
+
+    #[inline(never)]
+    fn finish_with(lp: &Loop, id: u32, all: &mut HashMap<u32, ChildState>) {
+        let Some(running) = all.get(&id) else {
+            return;
+        };
         if running.finished() && lock(&running.inbox.events).is_empty() {
             all.remove(&id);
             lp.close_handle(id);
         } else {
             lp.set_handle_ref(id, running.keeps_alive());
         }
-        Some(r)
     }
 
     /// How many events of the child `id` this pass of the loop takes. On Linux and macOS the end of a pipe
@@ -599,6 +613,7 @@ impl Children {
     }
 
     /// The next event of the child `id`.
+    #[inline(never)]
     pub(super) fn next(&self, lp: &Loop, id: u32) -> Option<Event> {
         self.with(lp, id, |r| {
             let mut event = lock(&r.inbox.events).pop_front()?;
@@ -628,6 +643,7 @@ impl Children {
     }
 
     /// Takes the status of the child `id`, which has ended. An error: nobody knows how it ended.
+    #[inline(never)]
     pub(super) fn take_end(&self, lp: &Loop, id: u32) -> Result<End> {
         let end = self.with(lp, id, |r| {
             r.ended = true;
@@ -640,6 +656,7 @@ impl Children {
     }
 
     /// Sends a signal; `Ok(false)`: the child has ended.
+    #[inline(never)]
     pub(super) fn kill(&self, lp: &Loop, id: u32, signal: i32) -> Result<bool> {
         let sent = self.with(lp, id, |r| {
             let Some(child) = r.child.as_mut().filter(|_| !r.ended) else {
@@ -660,6 +677,7 @@ impl Children {
     }
 
     /// `unref` and `ref` of the child (`stream` is `None`) or of one of its streams.
+    #[inline(never)]
     pub(super) fn set_ref(&self, lp: &Loop, id: u32, stream: Option<usize>, refed: bool) {
         self.with(lp, id, |r| match stream {
             None => r.refed = refed,
@@ -673,6 +691,7 @@ impl Children {
     }
 
     /// The stream `i` (1 or 2) wants bytes, or wants none now.
+    #[inline(never)]
     pub(super) fn read(&self, lp: &Loop, id: u32, i: usize, on: bool) {
         self.with(lp, id, |r| {
             if let Some(o) = r.outputs.get_mut(i - 1) {
@@ -684,6 +703,7 @@ impl Children {
 
     /// Writes to stdin, as far as the pipe takes the bytes in the call: they are on their way also if the
     /// program ends right after it. True: all are out; false: [`Event::Written`] will say so.
+    #[inline(never)]
     pub(super) fn write(&self, lp: &Loop, id: u32, bytes: Vec<u8>) -> Result<bool> {
         let written = self.with(lp, id, |r| r.input.write(bytes, &r.inbox));
         written.unwrap_or_else(|| Err(Error::from(ErrorKind::BrokenPipe)))
@@ -693,6 +713,7 @@ impl Children {
     /// ([`Children::closed`]), and before that of a write that was on its way: on Linux and macOS in the same
     /// phase, on Windows in the next POLL, which the close waits for (libuv: uv__stream_destroy, and the
     /// completion port).
+    #[inline(never)]
     pub(super) fn close(&self, lp: &Loop, id: u32, i: usize) {
         let open = |what| {
             let (handle, signal) = lp.open_handle()?;
@@ -734,6 +755,7 @@ impl Children {
     /// The end of stdin after its writes. The stream hears of it before the next event of the child, also before
     /// its end ([`Children::shut_first`]): libuv ends a shutdown with nothing left to write before it looks at
     /// its descriptors. With no such event an immediate of the stream comes first.
+    #[inline(never)]
     pub(super) fn shut(&self, lp: &Loop, id: u32) {
         self.with(lp, id, |r| {
             r.input.end();

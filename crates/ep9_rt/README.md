@@ -715,7 +715,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` (`flow::Flow`, not `AsyncFunction`) |
 | `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
-| `node:child_process` | `child.rs`, `child/`, `lib/child_process.js` | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
+| `node:child_process` | `child.rs`, `child/` (Rust only) | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
 | `node:readline` | `readline.rs` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
