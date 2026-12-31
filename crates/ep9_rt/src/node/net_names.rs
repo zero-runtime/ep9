@@ -1,5 +1,4 @@
-//! The names of `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns` and
-//! `node:zlib`, from the sources of node v24.22.1 (MIT). No body is built: a call throws an error with the
+//! The names of `node:http`, `node:https`, `node:http2`, `node:tls` and `node:zlib`, from the sources of node v24.22.1 (MIT). No body is built: a call throws an error with the
 //! name of the function. A program that only imports them starts.
 //!
 //! ```text
@@ -7,8 +6,8 @@
 //!           ─► a table of host functions (`ep9_vm::HostTable`), which takes its names from the list
 //! ```
 //!
-//! Real: the constants, `STATUS_CODES`, `METHODS`, `maxHeaderSize`, `MessageEvent` (the class of the global)
-//! and `net.isIP`, `isIPv4`, `isIPv6`. A name with a capital is a class that throws at `new`. Each list is one
+//! Real: the constants, `STATUS_CODES`, `METHODS`, `maxHeaderSize`, `MessageEvent` (the class of the global).
+//! A name with a capital is a class that throws at `new`. Each list is one
 //! text, read at the first use: a table of pointers costs time at each start of the program.
 #![deny(
     clippy::unwrap_used,
@@ -18,29 +17,27 @@
     clippy::unreachable
 )]
 
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::OnceLock;
 
 use ep9_vm::{
-    Args, Cx, ErrorKind, HostFn, HostTable, HostTableFn, JsObject, JsResult, JsStr, Local,
-    PropAttrs, PropertyDescriptor,
+    Args, Cx, ErrorKind, HostTable, HostTableFn, JsObject, JsResult, Local, PropAttrs,
+    PropertyDescriptor,
 };
 
 use super::crypto::calls::{self, own_name};
-use super::crypto::checks;
 use super::crypto::data::Data;
 use super::crypto::lists::{define_numbers, numbers, parts, words};
 use super::crypto::webcrypto::no_call;
 use super::{coded_error, event_target, get};
 
 /// The modules, in the order of [`LISTS`].
-const MODULES: [&str; 7] = ["http", "https", "http2", "net", "tls", "dns", "zlib"];
+const MODULES: [&str; 5] = ["http", "https", "http2", "tls", "zlib"];
 
 /// The names that a program can import from each module: made at the first use of the module.
-static LISTS: [OnceLock<Box<[&str]>>; 7] = [const { OnceLock::new() }; 7];
+static LISTS: [OnceLock<Box<[&str]>>; 5] = [const { OnceLock::new() }; 5];
 
 /// [`LISTS`] as they are written.
-const NAMES: [&str; 7] = [HTTP, HTTPS, HTTP2, NET, TLS, DNS, ZLIB];
+const NAMES: [&str; 5] = [HTTP, HTTPS, HTTP2, TLS, ZLIB];
 
 const HTTP: &str = "_connectionListener METHODS STATUS_CODES Agent ClientRequest IncomingMessage OutgoingMessage \
      Server ServerResponse createServer validateHeaderName validateHeaderValue get request \
@@ -49,20 +46,10 @@ const HTTPS: &str = "Agent Server createServer get request";
 const HTTP2: &str = "connect createServer createSecureServer getDefaultSettings getPackedSettings \
      getUnpackedSettings performServerHandshake sensitiveHeaders Http2ServerRequest \
      Http2ServerResponse";
-const NET: &str = "_createServerHandle _normalizeArgs _TransferredBoundSocket BlockList SocketAddress \
-     BoundSocket connect createConnection createServer isIP isIPv4 isIPv6 Server Socket Stream \
-     getDefaultAutoSelectFamily setDefaultAutoSelectFamily \
-     getDefaultAutoSelectFamilyAttemptTimeout setDefaultAutoSelectFamilyAttemptTimeout";
 const TLS: &str = "CLIENT_RENEG_LIMIT CLIENT_RENEG_WINDOW DEFAULT_ECDH_CURVE DEFAULT_MIN_VERSION \
      DEFAULT_MAX_VERSION getCiphers getCertificateCompressionAlgorithms getCACertificates \
      setDefaultCACertificates convertALPNProtocols checkServerIdentity createSecureContext \
      SecureContext TLSSocket Server createServer connect";
-const DNS: &str = "lookup lookupService Resolver getDefaultResultOrder setDefaultResultOrder setServers \
-     ADDRCONFIG ALL V4MAPPED NODATA FORMERR SERVFAIL NOTFOUND NOTIMP REFUSED BADQUERY BADNAME \
-     BADFAMILY BADRESP CONNREFUSED TIMEOUT EOF FILE NOMEM DESTRUCTION BADSTR BADFLAGS NONAME \
-     BADHINTS NOTINITIALIZED LOADIPHLPAPI ADDRGETNETWORKPARAMS CANCELLED getServers resolve \
-     resolve4 resolve6 resolveAny resolveCaa resolveCname resolveMx resolveNaptr resolveNs \
-     resolvePtr resolveSoa resolveSrv resolveTlsa resolveTxt reverse promises";
 const ZLIB: &str = "crc32 Deflate Inflate Gzip Gunzip DeflateRaw InflateRaw Unzip BrotliCompress BrotliDecompress \
      ZstdCompress ZstdDecompress deflate deflateSync gzip gzipSync deflateRaw deflateRawSync unzip \
      unzipSync inflate inflateSync gunzip gunzipSync inflateRaw inflateRawSync brotliCompress \
@@ -168,12 +155,6 @@ const KEEP: u64 = 0;
 const MODULE: u64 = 1;
 const VALUES: u64 = 2;
 
-/// The names of `dns.promises`.
-fn promise_names() -> impl Iterator<Item = &'static str> {
-    let is_other = |name: &str| matches!(name, "ADDRCONFIG" | "ALL" | "V4MAPPED" | "promises");
-    words(DNS).filter(move |name| !is_other(name))
-}
-
 /// Makes the exports of the module `id` with the names `names`.
 pub(super) fn make<'s>(
     cx: &mut Cx<'s>,
@@ -181,7 +162,7 @@ pub(super) fn make<'s>(
     id: &str,
     names: &[&'static str],
 ) -> JsResult<Local<'s>> {
-    let tables: [HostTableFn; 7] = [http, https, http2, net, tls, dns, zlib];
+    let tables: [HostTableFn; 5] = [http, https, http2, tls, zlib];
     let place = place_of(id);
     let (Some(module), Some(table)) = (
         place.and_then(|i| MODULES.get(i)),
@@ -216,10 +197,10 @@ fn build<'s>(
     let label = calls::text(cx, label)?;
     data.put(cx, MODULE, label)?;
     for (i, name) in (VALUES..).zip(names) {
-        if kind_of(module, name) == Kind::Item {
+        if kind_of(name) == Kind::Item {
             let v = match class_of(module, name) {
                 Some(class) => cx.new_host_class(class, data.value(), None)?.into(),
-                None => value_of(cx, k, module, name)?,
+                None => value_of(cx, module, name)?,
             };
             data.put(cx, i, v)?;
         }
@@ -236,27 +217,18 @@ fn build<'s>(
 enum Kind {
     /// A function that throws.
     Function,
-    /// `isIP`, `isIPv4`, `isIPv6`.
-    Address,
     /// `MessageEvent`: a getter, as in node, so its class is not made before a program reads it.
     Late,
     /// A class that throws or a value: an item of the record.
     Item,
 }
 
-fn kind_of(module: &str, name: &str) -> Kind {
+fn kind_of(name: &str) -> Kind {
     match name {
-        "isIP" | "isIPv4" | "isIPv6" => Kind::Address,
         "MessageEvent" => Kind::Late,
-        "maxHeaderSize" | "sensitiveHeaders" | "promises" | "constants" | "codes" => Kind::Item,
-        _ if module == "dns" && name == "Resolver" => Kind::Item,
-        // (`Agent`, `_TransferredBoundSocket`, `NODATA`)
-        _ if name
-            .trim_start_matches('_')
-            .starts_with(|c: char| c.is_ascii_uppercase()) =>
-        {
-            Kind::Item
-        }
+        "maxHeaderSize" | "sensitiveHeaders" | "constants" | "codes" => Kind::Item,
+        // (`Agent`)
+        _ if name.starts_with(|c: char| c.is_ascii_uppercase()) => Kind::Item,
         _ => Kind::Function,
     }
 }
@@ -270,16 +242,8 @@ fn members(
 ) {
     t.file(file);
     for (i, name) in (VALUES as u32..).zip(names) {
-        let member = match kind_of(module, name) {
+        let member = match kind_of(name) {
             Kind::Function => t.method(name, 0, no_function).constructs(),
-            Kind::Address => {
-                let f: HostFn = match name {
-                    "isIPv4" => is_ipv4,
-                    "isIPv6" => is_ipv6,
-                    _ => is_ip,
-                };
-                t.method(name, 1, f).constructs()
-            }
             Kind::Late => t.getter(name, message_event).named("get"),
             Kind::Item => t.item(name, i),
         }
@@ -311,22 +275,10 @@ fn http2(t: &mut HostTable) {
     t.getter("constants", no_constants).named("get");
 }
 
-fn net(t: &mut HostTable) {
-    members(t, "node:net", "net", &mut words(NET));
-}
-
 fn tls(t: &mut HostTable) {
     members(t, "node:tls", "tls", &mut words(TLS));
     t.getter("rootCertificates", no_certificates).named("get");
     t.getter("DEFAULT_CIPHERS", no_ciphers).named("get");
-}
-
-fn dns(t: &mut HostTable) {
-    members(t, "node:dns", "dns", &mut words(DNS));
-}
-
-fn dns_promises(t: &mut HostTable) {
-    members(t, "node:dns", "dns", &mut promise_names());
 }
 
 fn zlib(t: &mut HostTable) {
@@ -357,10 +309,7 @@ classes! {
         "ServerResponse" "WebSocket" "CloseEvent";
     "https" "node:https": "Agent" "Server";
     "http2" "node:http2": "Http2ServerRequest" "Http2ServerResponse";
-    "net" "node:net": "_TransferredBoundSocket" "BlockList" "SocketAddress" "BoundSocket" "Server" "Socket"
-        "Stream";
     "tls" "node:tls": "SecureContext" "TLSSocket" "Server";
-    "dns" "node:dns": "Resolver";
     "zlib" "node:zlib": "Deflate" "Inflate" "Gzip" "Gunzip" "DeflateRaw" "InflateRaw" "Unzip"
         "BrotliCompress" "BrotliDecompress" "ZstdCompress" "ZstdDecompress";
 }
@@ -368,25 +317,8 @@ classes! {
 // ---- the values -------------------------------------------------------------------------------------
 
 /// The value of the name `name` of `module`, which is no function and no class.
-fn value_of<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-    module: &str,
-    name: &str,
-) -> JsResult<Local<'s>> {
+fn value_of<'s>(cx: &mut Cx<'s>, module: &str, name: &str) -> JsResult<Local<'s>> {
     let text = match (module, name) {
-        ("dns", "promises") => {
-            return Ok(build(
-                cx,
-                k,
-                "dns.promises",
-                "dns",
-                &mut promise_names(),
-                dns_promises,
-            )?
-            .into());
-        }
-        ("dns", _) => return dns_code(cx, name),
         ("http", "maxHeaderSize") => return Ok(Local::int32(16384)),
         ("http", "METHODS") => {
             return Ok(calls::texts(cx, &mut words(METHODS))?.into());
@@ -441,21 +373,6 @@ fn zlib_codes<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     }
     cx.prevent_extensions(o)?;
     Ok(o)
-}
-
-/// The code `name` of `node:dns`.
-fn dns_code<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<Local<'s>> {
-    // (the flags of `getaddrinfo` of the system)
-    let is_linux = cfg!(target_os = "linux");
-    let n = match name {
-        "ADDRCONFIG" => [1024, 32],
-        "ALL" => [256, 16],
-        "V4MAPPED" => [2048, 8],
-        "EOF" => return calls::text(cx, name),
-        _ => return calls::text(cx, &format!("E{name}")),
-    };
-    let [other, linux] = n;
-    Ok(Local::int32(if is_linux { linux } else { other }))
 }
 
 /// `http.MessageEvent`: the class of the global, also when a program wrote the global.
@@ -533,74 +450,6 @@ no_value! {
     no_ciphers "DEFAULT_CIPHERS";
 }
 
-// ---- net.isIP ---------------------------------------------------------------------------------------
-
-/// Whether `text` is an IPv4 address, as node's expression says: 4 numbers with no zero before them.
-fn is_v4_text(text: &str) -> bool {
-    text.parse::<Ipv4Addr>().is_ok()
-}
-
-/// Whether `text` is an IPv6 address, as node's expression says: also with a zone (`fe80::1%eth0`).
-fn is_v6_text(text: &str) -> bool {
-    let (address, zone) = match text.split_once('%') {
-        Some((address, zone)) => (address, Some(zone)),
-        None => (text, None),
-    };
-    let is_fit = |zone: &str| {
-        let fits = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b':');
-        !zone.is_empty() && zone.bytes().all(fits)
-    };
-    zone.is_none_or(is_fit) && address.parse::<Ipv6Addr>().is_ok()
-}
-
-/// `test(ToString(v))`.
-fn test<'s>(cx: &mut Cx<'s>, v: Local<'s>, test: fn(&str) -> bool) -> JsResult<bool> {
-    let text = cx.to_string(v)?;
-    let flat = cx.flatten(text)?;
-    Ok(match cx.json_units(flat) {
-        // (no address has a character that is not ASCII)
-        JsStr::Latin1(units) => std::str::from_utf8(units).is_ok_and(test),
-        JsStr::Utf16(units) => String::from_utf16(units).is_ok_and(|text| test(&text)),
-    })
-}
-
-fn is_ipv4<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let is = test(cx, args.get(0), is_v4_text)?;
-    checks::old_kind(cx, nt, Local::boolean(is))
-}
-
-fn is_ipv6<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let is = test(cx, args.get(0), is_v6_text)?;
-    checks::old_kind(cx, nt, Local::boolean(is))
-}
-
-/// `isIP(s)`: 4, 6 or 0. (node: 2 tests, and each one converts its argument.)
-fn is_ip<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let n = if test(cx, args.get(0), is_v4_text)? {
-        4
-    } else if test(cx, args.get(0), is_v6_text)? {
-        6
-    } else {
-        0
-    };
-    checks::old_kind(cx, nt, Local::int32(n))
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -612,14 +461,13 @@ mod tests {
     fn each_name_has_a_kind() {
         for (module, class) in CLASSES {
             let names = names(&format!("node:{module}")).unwrap();
-            assert!(names.contains(class) && kind_of(module, class) == Kind::Item);
+            assert!(names.contains(class) && kind_of(class) == Kind::Item);
         }
         let mut values: Vec<String> = Vec::new();
         for module in MODULES {
             for name in names(&format!("node:{module}")).unwrap() {
-                let is_code = module == "dns" && *name != "promises";
-                let is_item = kind_of(module, name) == Kind::Item;
-                if is_item && class_of(module, name).is_none() && !is_code {
+                let is_item = kind_of(name) == Kind::Item;
+                if is_item && class_of(module, name).is_none() {
                     values.push(format!("{module}.{name}"));
                 }
             }
@@ -628,7 +476,7 @@ mod tests {
             values.join(" "),
             "http.METHODS http.STATUS_CODES http.maxHeaderSize http2.sensitiveHeaders \
              tls.CLIENT_RENEG_LIMIT tls.CLIENT_RENEG_WINDOW tls.DEFAULT_ECDH_CURVE \
-             tls.DEFAULT_MIN_VERSION tls.DEFAULT_MAX_VERSION dns.promises zlib.constants zlib.codes"
+             tls.DEFAULT_MIN_VERSION tls.DEFAULT_MAX_VERSION zlib.constants zlib.codes"
         );
         assert!(names("node:dgram").is_none() && names("http").is_none());
     }
@@ -649,51 +497,5 @@ mod tests {
         }
         let most = numbers(ZLIB_CONSTANTS).find(|c| c.0 == "Z_MAX_CHUNK");
         assert_eq!(most, Some(("Z_MAX_CHUNK", f64::INFINITY)));
-    }
-
-    #[test]
-    fn addresses() {
-        for text in ["0.0.0.0", "255.255.255.255", "127.0.0.1"] {
-            assert!(is_v4_text(text) && !is_v6_text(text), "{text}");
-        }
-        for text in [
-            "",
-            "1.2.3",
-            "01.2.3.4",
-            "1.2.3.256",
-            "1.2.3.4 ",
-            "1.2.3.4.5",
-            "1.2.3.+4",
-            "::1",
-        ] {
-            assert!(!is_v4_text(text), "{text}");
-        }
-        for text in [
-            "::",
-            "1::",
-            "::1",
-            "1:2:3:4:5:6:7:8",
-            "1:2:3:4:5:6:7::",
-            "::2:3:4:5:6:7:8",
-            "::1.2.3.4",
-        ] {
-            assert!(
-                is_v6_text(text) && is_v6_text(&format!("{text}%a-b.c:0")),
-                "{text}"
-            );
-            assert!(!is_v6_text(&format!("{text}%")) && !is_v6_text(&format!("{text}%a%b")));
-        }
-        for text in [
-            "",
-            ":",
-            ":::",
-            "1:2:3:4:5:6:7",
-            "1:2:3:4:5:6:7:8:9",
-            "::12345",
-            "1.2.3.4::",
-            "[::1]",
-        ] {
-            assert!(!is_v6_text(text), "{text}");
-        }
     }
 }

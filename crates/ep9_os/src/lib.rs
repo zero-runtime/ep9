@@ -10,13 +10,15 @@
 //!         pipe       the ends of the pipes of a child: reads and writes that another thread can end
 //!                    (pipe::Bell), a write that never waits      poll, eventfd; overlapped, CancelIoEx
 //!         random     random::fill                      getrandom, getentropy, BCryptGenRandom
+//!         socket     sockets before their connect, options, a write that asks no reactor; the name service
+//!                                                      libc; WinSock
 //!         files      access, statfs, a clone, rename, chmod ..       libc::syscall on Linux, libc,
 //!         folder     an open folder: names, files and removals   windows-sys
 //!                    in it, never by a path
 //! ```
 //!
 //! The rules of this crate: unsafe blocks only in `unix.rs`, `windows.rs`, `random.rs` and the files of
-//! `pipe`, `files` and `folder` (rt-guards.mjs OSCRATE), each with the reason why it is sound; an error is the `std::io::Error` of the system (the caller gives it node's name); no
+//! `pipe`, `socket`, `files` and `folder` (rt-guards.mjs OSCRATE), each with the reason why it is sound; an error is the `std::io::Error` of the system (the caller gives it node's name); no
 //! function knows about JS; what changes is in a value that the caller keeps ([`TtyModes`], [`Input`],
 //! [`Output`]), and a static is only a fact of the process that is written once. The behaviour is that of
 //! libuv 1.52.1, which node 24.22.1 has.
@@ -30,6 +32,7 @@ mod linux;
 pub mod pipe;
 #[allow(unsafe_code)]
 pub mod random;
+pub mod socket;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 #[path = "unix.rs"]

@@ -10,6 +10,7 @@
 //!  classes.rs    the internal record `ep9:errors`: `new codes.ERR_X(..)`, AbortError, ..
 //!  serdes.rs     an uncaught error on its way out of a worker
 //!  system.rs     the errors of system calls (the record `ep9:uv`) on the numbers and texts of ../uv.rs
+//!  host.rs       those with an address and a port, for node:net and node:dns
 //!
 //!  coded error e ──► P(code) { get constructor, toString, get [kIsNodeError] } ──► TypeError.prototype
 //!    own keys: stack, message, code   the message is a text of the table
@@ -31,6 +32,7 @@
 
 mod classes;
 mod codes;
+pub(crate) mod host;
 mod messages;
 mod serdes;
 mod system;
@@ -176,6 +178,14 @@ pub(crate) fn out_of_range<'s>(
 pub(crate) fn missing_args(cx: &mut Cx<'_>, names: &[&str]) -> Throw {
     let groups: Vec<Vec<Word<'_>>> = names.iter().map(|&n| vec![n.into()]).collect();
     let e = messages::missing_args(cx, &groups)
+        .and_then(|message| new_error(cx, Code::MissingArgs, message));
+    thrown(cx, e)
+}
+
+/// Throws `ERR_MISSING_ARGS`: one of the arguments `names` must be specified.
+pub(crate) fn missing_any(cx: &mut Cx<'_>, names: &[&str]) -> Throw {
+    let group: Vec<Word<'_>> = names.iter().map(|&n| n.into()).collect();
+    let e = messages::missing_args(cx, &[group])
         .and_then(|message| new_error(cx, Code::MissingArgs, message));
     thrown(cx, e)
 }
@@ -362,9 +372,11 @@ enum Item {
     TtyInitFailed,
     /// The prototype of an `ErrnoException`.
     Errno,
+    /// The prototype of a `NodeAggregateError` (`host.rs`).
+    Aggregate,
 }
 
-const ITEMS: usize = Code::COUNT + Item::Errno as usize + 1;
+const ITEMS: usize = Code::COUNT + Item::Aggregate as usize + 1;
 
 impl Item {
     fn index(self) -> u64 {

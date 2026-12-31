@@ -175,6 +175,31 @@ static HEX_TABLE: [u8; 256] = {
 };
 
 // Keiser-Lemire UTF-8 lookup error bits (shared by AVX2, SSSE3, and NEON).
+/// For 4 Latin-1 chars in their 2-byte form, by the mask of those above 0x7F: the places of the bytes that stay.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+static LATIN1_KEEP: [u64; 16] = {
+    let mut table = [0x8080_8080_8080_8080u64; 16];
+    let mut mask = 0;
+    while mask < 16 {
+        let (mut out, mut at, mut i) = (0x8080_8080_8080_8080u64, 0, 0);
+        while i < 4 {
+            out = out & !(0xFF << (at * 8)) | (2 * i) << (at * 8);
+            at += 1;
+            if mask >> i & 1 != 0 {
+                out = out & !(0xFF << (at * 8)) | (2 * i + 1) << (at * 8);
+                at += 1;
+            }
+            i += 1;
+        }
+        table[mask] = out;
+        mask += 1;
+    }
+    table
+};
+
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
@@ -515,6 +540,48 @@ pub fn utf16_to_utf8_lossy(units: &[u16], room: usize, out: &mut Vec<u8>) -> usi
         }
     }
     scalar::utf16_to_utf8(units, room, out)
+}
+
+/// Appends the UTF-8 form of the Latin-1 bytes `src` to `out`.
+#[inline]
+pub fn latin1_to_utf8_vec(src: &[u8], out: &mut Vec<u8>) {
+    let old = out.len();
+    out.reserve(src.len().checked_mul(2).expect("UTF-8 length overflow"));
+    // SAFETY: `out` has room for 2 bytes for each char, the most that `latin1_to_utf8_raw` writes. It gives
+    // the number of the bytes that it wrote from the start of that room on.
+    unsafe {
+        let made = latin1_to_utf8_raw(src.as_ptr(), src.len(), out.as_mut_ptr().add(old));
+        out.set_len(old + made);
+    }
+}
+
+/// # Safety
+/// `src` is valid for `len` reads; `dst` is valid for `len * 2` writes and does not overlap `src`.
+#[inline]
+unsafe fn latin1_to_utf8_raw(src: *const u8, len: usize, dst: *mut u8) -> usize {
+    if len >= 16 {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let f = features();
+            if f & HAS_AVX2 != 0 {
+                // SAFETY: caller guarantees valid buffers; AVX2 is detected.
+                return unsafe { x86::latin1_to_utf8_avx2(src, len, dst) };
+            }
+            if f & HAS_SSSE3 != 0 {
+                // SAFETY: caller guarantees valid buffers; SSSE3 is detected.
+                return unsafe { x86::latin1_to_utf8_ssse3(src, len, dst) };
+            }
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        {
+            if features() & HAS_NEON != 0 {
+                // SAFETY: caller guarantees valid buffers; NEON is detected.
+                return unsafe { arm::latin1_to_utf8_neon(src, len, dst) };
+            }
+        }
+    }
+    // SAFETY: caller guarantees valid buffers.
+    unsafe { scalar::latin1_to_utf8_raw(src, len, dst) }
 }
 
 /// Narrows `units` (each `<= 0xFF`) into Latin-1 bytes in `dst[..units.len()]`. Returns `false`
@@ -1302,6 +1369,23 @@ mod scalar {
         true
     }
 
+    /// # Safety
+    /// `src` is valid for `len` reads; `dst` is valid for `len * 2` writes and does not overlap `src`.
+    pub(super) unsafe fn latin1_to_utf8_raw(src: *const u8, len: usize, dst: *mut u8) -> usize {
+        let mut at = 0;
+        for i in 0..len {
+            // SAFETY: `i < len`, and `at <= 2 * i` before the two writes.
+            unsafe {
+                let c = *src.add(i);
+                let is_two = c >> 7;
+                *dst.add(at) = if is_two == 0 { c } else { 0xC0 | c >> 6 };
+                *dst.add(at + 1) = 0x80 | c & 0x3F;
+                at += 1 + usize::from(is_two);
+            }
+        }
+        at
+    }
+
     pub(super) fn utf16_to_utf8(units: &[u16], room: usize, out: &mut Vec<u8>) -> usize {
         let mut i = 0;
         let mut written = 0;
@@ -1675,11 +1759,11 @@ mod x86 {
         __m128i, __m256i, __m512i, _mm_add_epi8, _mm_alignr_epi8, _mm_and_si128, _mm_cmpeq_epi8,
         _mm_cmpeq_epi16, _mm_cmpgt_epi8, _mm_cvtsi128_si32, _mm_extract_epi32, _mm_loadu_si128,
         _mm_madd_epi16, _mm_maddubs_epi16, _mm_min_epu8, _mm_movemask_epi8, _mm_mulhi_epu16,
-        _mm_mullo_epi16, _mm_or_si128, _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16,
-        _mm_set1_epi32, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi16,
-        _mm_srli_epi16, _mm_srli_epi32, _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128,
-        _mm_sub_epi8, _mm_subs_epu8, _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm_xor_si128,
-        _mm256_add_epi8, _mm256_alignr_epi8, _mm256_and_si256, _mm256_blendv_epi8,
+        _mm_mullo_epi16, _mm_or_si128, _mm_packus_epi16, _mm_set_epi64x, _mm_set1_epi8,
+        _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8,
+        _mm_slli_epi16, _mm_srli_epi16, _mm_srli_epi32, _mm_srli_si128, _mm_storel_epi64,
+        _mm_storeu_si128, _mm_sub_epi8, _mm_subs_epu8, _mm_unpackhi_epi8, _mm_unpacklo_epi8,
+        _mm_xor_si128, _mm256_add_epi8, _mm256_alignr_epi8, _mm256_and_si256, _mm256_blendv_epi8,
         _mm256_broadcastsi128_si256, _mm256_castsi128_si256, _mm256_castsi256_si128,
         _mm256_cmpeq_epi8, _mm256_cmpeq_epi16, _mm256_cmpgt_epi8, _mm256_cvtepu8_epi16,
         _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
@@ -1697,6 +1781,115 @@ mod x86 {
         _mm512_setzero_si512, _mm512_shuffle_epi8, _mm512_srli_epi16, _mm512_storeu_si512,
         _mm512_subs_epu8, _mm512_test_epi8_mask, _mm512_xor_si512,
     };
+
+    /// 16 Latin-1 chars at `src` to UTF-8 at `dst`: the number of the bytes.
+    ///
+    /// # Safety
+    /// SSSE3 is there; `src` is valid for 16 reads, `dst` for 32 writes.
+    #[inline]
+    #[target_feature(enable = "ssse3")]
+    unsafe fn latin1_step(src: *const u8, dst: *mut u8) -> usize {
+        // SAFETY: each load is inside of the 16 bytes. Of the stores the i-th (8 bytes, 4 chars) starts at `8 * i`
+        // or before, because 4 chars have 8 bytes at most.
+        unsafe {
+            let v = _mm_loadu_si128(src.cast());
+            let mask = _mm_movemask_epi8(v) as usize;
+            if mask == 0 {
+                _mm_storeu_si128(dst.cast(), v);
+                return 16;
+            }
+            let high = _mm_cmpgt_epi8(_mm_setzero_si128(), v);
+            let c0 = _mm_set1_epi8(0xC0_u8.cast_signed());
+            // (C2 for 80..BF, C3 for C0..FF)
+            let lead = _mm_sub_epi8(
+                _mm_set1_epi8(0xC2_u8.cast_signed()),
+                _mm_cmpeq_epi8(_mm_and_si128(v, c0), c0),
+            );
+            let ascii = _mm_and_si128(_mm_cmpgt_epi8(v, _mm_set1_epi8(-1)), v);
+            let first = _mm_or_si128(ascii, _mm_and_si128(high, lead));
+            let second = _mm_and_si128(v, _mm_set1_epi8(0xBF_u8.cast_signed()));
+            let halves = [
+                _mm_unpacklo_epi8(first, second),
+                _mm_unpackhi_epi8(first, second),
+            ];
+            if mask == 0xFFFF {
+                _mm_storeu_si128(dst.cast(), halves[0]);
+                _mm_storeu_si128(dst.add(16).cast(), halves[1]);
+                return 32;
+            }
+            let mut at = 0;
+            for (i, half) in halves.into_iter().enumerate() {
+                let (a, b) = (mask >> (8 * i) & 15, mask >> (8 * i + 4) & 15);
+                let keep = _mm_set_epi64x(
+                    (super::LATIN1_KEEP[b] | 0x0808_0808_0808_0808).cast_signed(),
+                    super::LATIN1_KEEP[a].cast_signed(),
+                );
+                let kept = _mm_shuffle_epi8(half, keep);
+                _mm_storel_epi64(dst.add(at).cast(), kept);
+                at += 4 + a.count_ones() as usize;
+                _mm_storel_epi64(dst.add(at).cast(), _mm_srli_si128::<8>(kept));
+                at += 4 + b.count_ones() as usize;
+            }
+            at
+        }
+    }
+
+    /// # Safety
+    /// SSSE3 is there; `src` is valid for `len` reads, `dst` for `len * 2` writes.
+    #[target_feature(enable = "ssse3")]
+    pub(super) unsafe fn latin1_to_utf8_ssse3(src: *const u8, len: usize, dst: *mut u8) -> usize {
+        let (mut i, mut at) = (0, 0);
+        // SAFETY: `at <= 2 * i`, so 16 chars more fit.
+        unsafe {
+            while len - i >= 16 {
+                at += latin1_step(src.add(i), dst.add(at));
+                i += 16;
+            }
+            at + scalar::latin1_to_utf8_raw(src.add(i), len - i, dst.add(at))
+        }
+    }
+
+    /// # Safety
+    /// AVX2 is there; `src` is valid for `len` reads, `dst` for `len * 2` writes.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn latin1_to_utf8_avx2(src: *const u8, len: usize, dst: *mut u8) -> usize {
+        let (mut i, mut at) = (0, 0);
+        // SAFETY: `at <= 2 * i`, so 32 chars more fit; SSSE3 is a part of AVX2.
+        unsafe {
+            while len - i >= 32 {
+                let v = _mm256_loadu_si256(src.add(i).cast());
+                match _mm256_movemask_epi8(v) {
+                    0 => {
+                        _mm256_storeu_si256(dst.add(at).cast(), v);
+                        at += 32;
+                    }
+                    -1 => {
+                        let c0 = _mm256_set1_epi8(0xC0_u8.cast_signed());
+                        let lead = _mm256_sub_epi8(
+                            _mm256_set1_epi8(0xC2_u8.cast_signed()),
+                            _mm256_cmpeq_epi8(_mm256_and_si256(v, c0), c0),
+                        );
+                        let second = _mm256_and_si256(v, _mm256_set1_epi8(0xBF_u8.cast_signed()));
+                        let a = _mm256_unpacklo_epi8(lead, second);
+                        let b = _mm256_unpackhi_epi8(lead, second);
+                        let to = dst.add(at);
+                        _mm256_storeu_si256(to.cast(), _mm256_permute2x128_si256::<0x20>(a, b));
+                        _mm256_storeu_si256(
+                            to.add(32).cast(),
+                            _mm256_permute2x128_si256::<0x31>(a, b),
+                        );
+                        at += 64;
+                    }
+                    _ => {
+                        at += latin1_step(src.add(i), dst.add(at));
+                        at += latin1_step(src.add(i + 16), dst.add(at));
+                    }
+                }
+                i += 32;
+            }
+            at + latin1_to_utf8_ssse3(src.add(i), len - i, dst.add(at))
+        }
+    }
 
     use super::scalar;
     use super::utf8_lut::{BYTE_1_HIGH, BYTE_1_LOW, BYTE_2_HIGH, CONT_BIT};
@@ -3813,12 +4006,64 @@ mod x86 {
 mod arm {
     use core::arch::aarch64::{
         uint8x16_t, uint8x16x2_t, uint8x16x3_t, uint8x16x4_t, vaddq_u8, vandq_u8, vbicq_u8,
-        vbslq_u8, vceqq_u8, vcgeq_u8, vcgtq_u8, vcleq_u8, vcltq_u8, vcombine_u8, vdupq_n_u8,
-        veorq_u8, vextq_u8, vget_high_u8, vget_low_u8, vld1q_u8, vld1q_u16, vld2q_u8, vld3q_u8,
-        vld4q_u8, vmaxvq_u8, vmaxvq_u16, vminvq_u8, vmovl_u8, vmovn_u16, vmvnq_u8, vorrq_u8,
-        vorrq_u16, vqsubq_u8, vqtbl1q_u8, vqtbl4q_u8, vqtbx4q_u8, vshlq_n_u8, vshrq_n_u8,
-        vsliq_n_u8, vst1q_u8, vst1q_u16, vst2q_u8, vst3q_u8, vst4q_u8, vsubq_u8,
+        vbslq_u8, vceqq_u8, vcgeq_u8, vcgtq_u8, vcleq_u8, vcltq_u8, vcombine_u8, vcreate_u8,
+        vdupq_n_u8, vdupq_n_u32, veorq_u8, vextq_u8, vget_high_u8, vget_low_u8, vgetq_lane_u32,
+        vld1q_u8, vld1q_u16, vld2q_u8, vld3q_u8, vld4q_u8, vmaxvq_u8, vmaxvq_u16, vminvq_u8,
+        vmovl_u8, vmovn_u16, vmvnq_u8, vorrq_u8, vorrq_u16, vpaddq_u8, vqsubq_u8, vqtbl1q_u8,
+        vqtbl4q_u8, vqtbx4q_u8, vreinterpretq_u8_u32, vreinterpretq_u32_u8, vshlq_n_u8, vshrq_n_u8,
+        vsliq_n_u8, vst1_u8, vst1q_u8, vst1q_u16, vst2q_u8, vst3q_u8, vst4q_u8, vsubq_u8,
+        vzip1q_u8, vzip2q_u8,
     };
+
+    /// # Safety
+    /// NEON is there; `src` is valid for `len` reads, `dst` for `len * 2` writes.
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn latin1_to_utf8_neon(src: *const u8, len: usize, dst: *mut u8) -> usize {
+        let (mut i, mut at) = (0, 0);
+        // SAFETY: each load is inside of `len`. `at <= 2 * i`, so 16 chars more (32 bytes) fit; in a mixed block
+        // each store of 8 bytes takes 4 chars.
+        unsafe {
+            // (the bit of each char in its group of 4)
+            let bits = vreinterpretq_u8_u32(vdupq_n_u32(0x0804_0201));
+            while len - i >= 16 {
+                let v = vld1q_u8(src.add(i));
+                i += 16;
+                let to = dst.add(at);
+                if vmaxvq_u8(v) < 0x80 {
+                    vst1q_u8(to, v);
+                    at += 16;
+                    continue;
+                }
+                let high = vcgeq_u8(v, vdupq_n_u8(0x80));
+                // (C2 for 80..BF, C3 for C0..FF)
+                let lead = vsubq_u8(vdupq_n_u8(0xC2), vcgeq_u8(v, vdupq_n_u8(0xC0)));
+                let first = vbslq_u8(high, lead, v);
+                let second = vandq_u8(v, vdupq_n_u8(0xBF));
+                if vminvq_u8(v) >= 0x80 {
+                    vst2q_u8(to, uint8x16x2_t(first, second));
+                    at += 32;
+                    continue;
+                }
+                let masks = vandq_u8(high, bits);
+                let masks = vpaddq_u8(masks, masks);
+                let masks = vgetq_lane_u32::<0>(vreinterpretq_u32_u8(vpaddq_u8(masks, masks)));
+                let [a, b, c, d] = masks.to_le_bytes().map(usize::from);
+                for (half, a, b) in [
+                    (vzip1q_u8(first, second), a, b),
+                    (vzip2q_u8(first, second), c, d),
+                ] {
+                    let high = super::LATIN1_KEEP[b] | 0x0808_0808_0808_0808;
+                    let keep = vcombine_u8(vcreate_u8(super::LATIN1_KEEP[a]), vcreate_u8(high));
+                    let kept = vqtbl1q_u8(half, keep);
+                    vst1_u8(dst.add(at), vget_low_u8(kept));
+                    at += 4 + a.count_ones() as usize;
+                    vst1_u8(dst.add(at), vget_high_u8(kept));
+                    at += 4 + b.count_ones() as usize;
+                }
+            }
+            at + scalar::latin1_to_utf8_raw(src.add(i), len - i, dst.add(at))
+        }
+    }
 
     use super::scalar;
     use super::utf8_lut::{BYTE_1_HIGH, BYTE_1_LOW, BYTE_2_HIGH, CONT_BIT};
@@ -4765,6 +5010,56 @@ mod tests {
             assert!(!is_ascii(&big[off..]));
             let mut dst = vec![0u8; big.len() - off];
             assert_eq!(copy_if_ascii(&big[off..], &mut dst), 200 - off);
+        }
+    }
+
+    #[test]
+    fn latin1_to_utf8_matches_the_text_of_std() {
+        let check = |src: &[u8]| {
+            let want: String = src.iter().map(|&c| char::from(c)).collect();
+            let mut out = b"before".to_vec();
+            latin1_to_utf8_vec(src, &mut out);
+            assert_eq!(&out[..6], b"before");
+            assert_eq!(&out[6..], want.as_bytes(), "{src:?}");
+            let mut plain = vec![0; src.len() * 2];
+            // SAFETY: `plain` has 2 bytes for each char.
+            let n =
+                unsafe { scalar::latin1_to_utf8_raw(src.as_ptr(), src.len(), plain.as_mut_ptr()) };
+            assert_eq!(&plain[..n], want.as_bytes());
+        };
+        // Every char, and every mask of a block of 16.
+        let all: Vec<u8> = (0..=255).collect();
+        check(&all);
+        for mask in 0..=0xFFFF_u32 {
+            if cfg!(miri) && mask % 997 != 0 {
+                continue;
+            }
+            let block: [u8; 16] = core::array::from_fn(|i| {
+                let c = (mask as usize * 7 + i * 13) as u8;
+                if mask >> i & 1 != 0 {
+                    c | 0x80
+                } else {
+                    c & 0x7F
+                }
+            });
+            check(&block);
+        }
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for len in 0..=200 {
+            for share in [0, 1, 8, 15, 16] {
+                let text: Vec<u8> = (0..len)
+                    .map(|_| {
+                        let c = rng.next() as u8;
+                        if rng.below(16) < share {
+                            c | 0x80
+                        } else {
+                            c & 0x7F
+                        }
+                    })
+                    .collect();
+                check(&text);
+                check(&text[len.min(3)..]);
+            }
         }
     }
 

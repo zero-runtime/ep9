@@ -258,6 +258,11 @@ impl Files {
         self.closes.borrow().get(&fd).copied().unwrap_or(0)
     }
 
+    /// Whether the program has a file with this number open. (Windows: the system does not know our numbers.)
+    pub(crate) fn has(&self, fd: i32) -> bool {
+        self.get(fd).is_ok()
+    }
+
     /// The file `fd`.
     pub(super) fn get(&self, fd: i32) -> Result<Arc<File>> {
         let known = self.open.borrow().get(&fd).cloned();

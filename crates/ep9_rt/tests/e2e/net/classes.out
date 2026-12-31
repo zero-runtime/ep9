@@ -1,0 +1,84 @@
+1.2.3.4 undefined true
+1.2.3.5 undefined false
+::ffff:1.2.3.4 ipv6 true
+9.9.9.9 undefined true
+10.0.0.0 undefined false
+10.0.0.5 undefined true
+10.0.0.10 undefined true
+10.0.0.11 undefined false
+192.168.255.255 undefined true
+192.169.0.0 undefined false
+8592:757c:efae:4e45:f::1 ipv6 true
+8592:757c:efae:4e46:: IPv6 false
+::5 ipv6 true
+::a ipv6 false
+nonsense undefined false
+::1 undefined false
+[
+  'Address: IPv4 1.2.3.4',
+  'Address: IPv4 5.5.5.5',
+  'Address: IPv6 ::ffff:9.9.9.9',
+  'Range: IPv4 10.0.0.1-10.0.0.10',
+  'Range: IPv6 ::1-::9',
+  'Subnet: IPv4 192.168.0.0/16',
+  'Subnet: IPv6 8592:757c:efae:4e45::/64'
+] true
+BlockList { rules: [ 'Address: IPv4 1.1.1.1' ] } { x: { y: { one: [BlockList] } } } { x: { y: { one: [36m[BlockList][39m } } } ["Address: IPv4 1.1.1.1"]
+true true
+[
+  'Address: IPv6 ::1',
+  'Subnet: IPv4 1.1.1.0/24',
+  'Range: IPv4 2.2.2.2-2.2.2.9'
+] true false
+TypeError undefined Class constructor BlockList cannot be invoked without 'new'
+TypeError ERR_INVALID_ARG_TYPE The "address" argument must be of type string. Received undefined
+Error ERR_INVALID_ADDRESS Invalid socket address
+TypeError ERR_INVALID_ARG_VALUE The property 'options.family' is invalid. Received 'x'
+Error ERR_INVALID_ADDRESS Invalid socket address
+TypeError ERR_INVALID_ARG_VALUE The argument 'start' must come before end. Received SocketAddress { address: '1.1.1.2', port: 0, family: 'ipv4', flowlabel: 0 }
+TypeError ERR_INVALID_ARG_TYPE The "end" argument must be of type string. Received undefined
+RangeError ERR_OUT_OF_RANGE The value of "prefix" is out of range. It must be >= 0 && <= 32. Received 33
+RangeError ERR_OUT_OF_RANGE The value of "prefix" is out of range. It must be >= 0 && <= 128. Received 129
+TypeError ERR_INVALID_ARG_TYPE The "prefix" argument must be of type number. Received type string ('3')
+Error ERR_INVALID_ADDRESS Invalid socket address
+TypeError ERR_INVALID_ARG_TYPE The "address" argument must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "family" argument must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or string[]. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or string[]. Received an instance of Array
+TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or string[]. Received an instance of Object
+SocketAddress { address: '127.0.0.1', port: 0, family: 'ipv4', flowlabel: 0 } {"address":"127.0.0.1","port":0,"family":"ipv4","flowlabel":0} 127.0.0.1 0 ipv4 0
+SocketAddress { address: '127.0.0.1', port: 0, family: 'ipv4', flowlabel: 0 } {"address":"127.0.0.1","port":0,"family":"ipv4","flowlabel":0} 127.0.0.1 0 ipv4 0
+SocketAddress { address: '1.2.3.4', port: 80, family: 'ipv4', flowlabel: 0 } {"address":"1.2.3.4","port":80,"family":"ipv4","flowlabel":0} 1.2.3.4 80 ipv4 0
+SocketAddress { address: '::1', port: 1, family: 'ipv6', flowlabel: 7 } {"address":"::1","port":1,"family":"ipv6","flowlabel":7} ::1 1 ipv6 7
+SocketAddress { address: '::', port: 0, family: 'ipv6', flowlabel: 0 } {"address":"::","port":0,"family":"ipv6","flowlabel":0} :: 0 ipv6 0
+SocketAddress { address: '::1', port: 0, family: 'ipv6', flowlabel: 0 } {"address":"::1","port":0,"family":"ipv6","flowlabel":0} ::1 0 ipv6 0
+SocketAddress { address: '::ffff:1.2.3.4', port: 0, family: 'ipv6', flowlabel: 0 } {"address":"::ffff:1.2.3.4","port":0,"family":"ipv6","flowlabel":0} ::ffff:1.2.3.4 0 ipv6 0
+TypeError undefined Class constructor SocketAddress cannot be invoked without 'new'
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+Error ERR_INVALID_ADDRESS Invalid socket address
+RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type number (-1).
+TypeError ERR_INVALID_ARG_VALUE The property 'options.family' is invalid. Received 'x'
+Error ERR_INVALID_ADDRESS Invalid socket address
+RangeError ERR_OUT_OF_RANGE The value of "options.flowlabel" is out of range. It must be >= 0 && <= 4294967295. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "options.address" property must be of type string. Received type number (5)
+[
+  '127.0.0.1 0 ipv4',
+  '::1 90 ipv6',
+  '127.0.0.1 0 ipv4',
+  '::1 0 ipv6',
+  undefined,
+  undefined,
+  undefined
+] true false
+127.0.0.1 IPv4 true false number
+Error ERR_SOCKET_HANDLE_ADOPTED The bound socket has already been adopted by a server or socket
+TypeError ERR_INVALID_ARG_VALUE The property 'options.host' must be a numeric IP address; net.BoundSocket does not perform DNS resolution. Received 'localhost'
+RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type number (-1).
+TypeError ERR_INVALID_ARG_VALUE The argument 'options' path is mutually exclusive with host, port, ipv6Only, and reusePort. Received { path: 'x', port: 1 }
+TypeError ERR_INVALID_ARG_TYPE The "options.ipv6Only" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+TypeError undefined Class constructor BoundSocket cannot be invoked without 'new'
+[ '4,6,0,0,6,0,0,0,0,0', '1,0,0,0,0,0,0,0,0,0', '0,1,0,0,1,0,0,0,0,0' ]
+_createServerHandle,_normalizeArgs,_TransferredBoundSocket,BlockList,SocketAddress,BoundSocket,connect,createConnection,createServer,isIP,isIPv4,isIPv6,Server,Socket,Stream,getDefaultAutoSelectFamily,setDefaultAutoSelectFamily,getDefaultAutoSelectFamilyAttemptTimeout,setDefaultAutoSelectFamilyAttemptTimeout true true 35 _listen2,listen,listening,address,getConnections,close,_emitCloseIfDrained,_setupWorker,ref,unref 0 Socket
+hi true [object Object] true connecting,_hadError,_parent,_host,_closeAfterHandlingError,_events,_readableState,_writableState,allowHalfOpen,_maxListeners,_eventsCount,_sockname,_pendingData,_pendingEncoding,server,_server
+true Error ERR_SOCKET_HANDLE_ADOPTED The bound socket has already been adopted by a server or socket Error ERR_SOCKET_HANDLE_ADOPTED The bound socket has already been adopted by a server or socket

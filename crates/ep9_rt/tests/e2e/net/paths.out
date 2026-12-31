@@ -1,0 +1,29 @@
+true true true
+ABC 3 3 undefined undefined {}
+ABC 3 3 undefined undefined {}
+ABC 3 3 undefined undefined {}
+ABC 3 3 undefined undefined {}
+ABC 3 3 undefined undefined {}
+{
+  code: 'EADDRINUSE',
+  errno: 'number',
+  syscall: 'listen',
+  address: 'one',
+  port: -1,
+  message: 'listen EADDRINUSE: address already in use PATH'
+} false
+true false
+{
+  code: 'ENOENT',
+  errno: 'number',
+  syscall: 'connect',
+  address: 'none',
+  port: undefined,
+  message: 'connect ENOENT PATH'
+}
+{ code: 'EACCES', syscall: 'listen' }
+[ 'EINVAL', 'connect' ]
+true connect
+666
+1600000
+1600000

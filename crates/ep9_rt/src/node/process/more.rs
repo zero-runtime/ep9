@@ -301,7 +301,15 @@ pub(super) fn get_active_resources_info<'s>(
     let names = cx.new_array();
     let mut idx: u64 = 0;
 
-    let has_streams = shared(cx)?.stdio.has_streams_open();
+    let rt = shared(cx)?;
+    let [requests, sockets] = rt.lp.socks(|net| net.sock_names());
+    for name in requests.into_iter().chain(rt.dns.names()) {
+        let name = cx.new_string(name)?;
+        cx.create_data_property_index_or_throw(names, idx, name)?;
+        idx += 1;
+    }
+
+    let has_streams = rt.stdio.has_streams_open();
     if has_streams {
         let stdio_rec = console::stdio_of(cx, data)?;
         let active_fn = cx.get_v(stdio_rec, "active")?;
@@ -325,6 +333,12 @@ pub(super) fn get_active_resources_info<'s>(
                 idx += 1;
             }
         }
+    }
+
+    for name in sockets {
+        let name = cx.new_string(name)?;
+        cx.create_data_property_index_or_throw(names, idx, name)?;
+        idx += 1;
     }
 
     let (timers, immediates) = shared(cx)?.lp.refed();
@@ -353,7 +367,9 @@ pub(super) fn get_active_handles<'s>(
 ) -> JsResult<Local<'s>> {
     let data = data_of(cx, &args)?;
     let out = cx.new_array();
+    let k = keep_of(cx, data)?;
     if !shared(cx)?.stdio.has_streams_open() {
+        super::super::net::active(cx, k, out)?;
         return Ok(out.into());
     }
     let stdio_rec = console::stdio_of(cx, data)?;
@@ -370,6 +386,7 @@ pub(super) fn get_active_handles<'s>(
             cx.create_data_property_index_or_throw(out, i, o)?;
         }
     }
+    super::super::net::active(cx, k, out)?;
     Ok(out.into())
 }
 

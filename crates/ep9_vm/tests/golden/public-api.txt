@@ -687,6 +687,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script_with_unit_code(&mut self, ep9_byt
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn runs_host(&self, impl core::convert::Into<Local<'s>>, HostFn) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn same_value(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn scratch_list(&self) -> ScratchList<'s>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn second_array_buffer(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>, bool) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_dense_item(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_elements_integrity(&mut self, impl core::convert::Into<Local<'s, JsObject>>, bool) -> bool

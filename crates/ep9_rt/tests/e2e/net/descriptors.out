@@ -1,0 +1,13 @@
+TypeError ERR_INVALID_FD_TYPE Unsupported fd type: FILE
+TypeError ERR_INVALID_FD_TYPE Unsupported fd type: UNKNOWN
+object TCP number true true
+true 127.0.0.1
+true
+by number true
+through a child
+null
+TCP true 0 LibuvStreamWrap
+TCP true number reading,onconnection
+null true 0
+own handle null text
+own handle closed

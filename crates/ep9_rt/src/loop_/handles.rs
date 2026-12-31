@@ -167,6 +167,14 @@ impl Order {
     };
 }
 
+/// What [`Handles::next_close`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Closed {
+    Handle(u32),
+    /// A socket of `node:net`: it has its own table, and only its place in this phase is here.
+    Sock(u32),
+}
+
 struct Handle {
     refed: bool,
     closing: bool,
@@ -241,7 +249,7 @@ pub(super) struct Handles {
     /// How many handles have a reference and do not close.
     refed: usize,
     /// The handles that CLOSE takes, from the end.
-    closing: Vec<u32>,
+    closing: Vec<Closed>,
     /// The handles that close once POLL has taken their mark ([`Order::Sent`]) or their signals.
     late: usize,
     list: List,
@@ -430,7 +438,7 @@ impl Handles {
         if h.waits || marked && self.order == Order::Sent {
             self.late += 1;
         } else {
-            self.closing.push(id);
+            self.closing.push(Closed::Handle(id));
         }
     }
 
@@ -455,7 +463,7 @@ impl Handles {
     }
 
     /// Starts a CLOSE phase: the handles for [`Handles::next_close`].
-    pub(super) fn start_closes(&mut self) -> Vec<u32> {
+    pub(super) fn start_closes(&mut self) -> Vec<Closed> {
         match self.order {
             Order::Listed => std::mem::take(&mut self.closing),
             Order::Sent => Vec::new(),
@@ -463,16 +471,23 @@ impl Handles {
     }
 
     /// The next handle of the CLOSE phase `pass`: it is closed now.
-    pub(super) fn next_close(&mut self, pass: &mut Vec<u32>) -> Option<u32> {
-        let id = match self.order {
+    pub(super) fn next_close(&mut self, pass: &mut Vec<Closed>) -> Option<Closed> {
+        let closed = match self.order {
             Order::Listed => pass.pop()?,
             Order::Sent => self.closing.pop()?,
         };
-        if let Some(h) = self.open.remove(&id) {
+        if let Closed::Handle(id) = closed
+            && let Some(h) = self.open.remove(&id)
+        {
             self.list.ids.remove(&h.place);
             self.list.marked.remove(&h.place);
         }
-        Some(id)
+        Some(closed)
+    }
+
+    /// The socket `id` of `node:net` closes: it has its place among the handles that close.
+    pub(super) fn close_sock(&mut self, id: u32) {
+        self.closing.push(Closed::Sock(id));
     }
 
     fn take_inbox(&self) -> Vec<Mark> {
@@ -697,7 +712,7 @@ impl Handles {
                     if h.closing {
                         if last && std::mem::take(&mut h.waits) {
                             self.late -= 1;
-                            self.closing.push(id);
+                            self.closing.push(Closed::Handle(id));
                         }
                         continue;
                     }
@@ -721,7 +736,7 @@ impl Handles {
                 Source::Async | Source::Pipe if h.closing => {
                     if self.order == Order::Sent {
                         self.late -= 1;
-                        self.closing.push(id);
+                        self.closing.push(Closed::Handle(id));
                     }
                     continue;
                 }

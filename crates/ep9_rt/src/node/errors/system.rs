@@ -172,16 +172,21 @@ fn make_errno_exception<'s>(
         text.push(" ");
         text.push_value(cx, original)?;
     }
-    let proto = kept_item(cx, Item::Errno, |cx| {
+    let proto = errno_prototype(cx)?;
+    let message = text.finish(cx)?;
+    errno_error(cx, proto, message, errno, &code, syscall)
+}
+
+/// `P { get constructor } ─► Error.prototype`: the prototype of the errors with an errno.
+pub(super) fn errno_prototype<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+    kept_item(cx, Item::Errno, |cx| {
         let above = cx.intrinsic(IntrinsicId::ErrorPrototype);
         let proto = cx.new_object_with_proto(above);
         let class = cx.intrinsic(IntrinsicId::Error);
         let data = cx.new_record(&[Local::undefined(), class.into()]);
         cx.define_host_members(proto, errno_members, data)?;
         Ok(proto)
-    })?;
-    let message = text.finish(cx)?;
-    errno_error(cx, proto, message, errno, &code, syscall)
+    })
 }
 
 fn make_uv_exception_rust<'s>(

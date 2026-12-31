@@ -18,6 +18,7 @@
 //! | Buffer | Store | Data address | Freed by |
 //! |---|---|---|---|
 //! | fixed-length ArrayBuffer | a BYTES cell in slot 0 (on the heap; counts against `max_heap_bytes`) | the cell + 16 | the GC (a dead cell) |
+//! | a second ArrayBuffer of the host on those bytes ([`second_buffer`]) | the same BYTES cell | the same | the GC, once neither buffer holds it |
 //! | zero-length or detached ArrayBuffer | none (slot 0 undefined) | null | - |
 //! | resizable ArrayBuffer | a [`Reservation`] of the maximum; the committed pages are the heap's external bytes | the reservation base (never moves) | the table's weak source |
 //! | SharedArrayBuffer | an `Arc<`[`SharedBlock`]`>` (a reservation, the byte length as an atomic) | the block base | the last `Arc` |
@@ -1896,6 +1897,24 @@ pub(crate) fn copy_and_detach(
     }
     detach_unchecked(rt, b);
     Ok(nb)
+}
+
+/// A second ArrayBuffer with prototype `proto` on the bytes of the ArrayBuffer `b`: both hold one BYTES cell, so the
+/// bytes live on when `b` is detached or its store moves to a third buffer ([`copy_and_detach`]). `None` if `b` has
+/// no such cell: it is no ArrayBuffer, is detached or empty, is resizable, or is on bytes of the host. GC point.
+pub(crate) fn second_buffer(rt: &Runtime, b: u64, proto: u64) -> Option<u64> {
+    if buffer_class(rt, b) != Some(ObjectClass::ArrayBuffer) || is_detached(b) {
+        return None;
+    }
+    let store = object::slot_get(b, slot::STORE);
+    if store == UNDEFINED || kinds::cell_kind(store) != kinds::BYTES.get() {
+        return None;
+    }
+    let len = byte_length(rt, b) as u64;
+    // (GC point: `b`, which holds the cell, and `store` are in Rust locals)
+    let second = new_buffer_object(rt, proto, ObjectClass::ArrayBuffer, len, None);
+    object::engine_slot_set(rt, second, slot::STORE, store);
+    Some(second)
 }
 
 /// Takes the store and the external byte count out of table entry `i` (they move to another

@@ -249,6 +249,7 @@ impl Runtime {
             stdio,
             children: crate::node::Children::default(),
             signals: Default::default(),
+            dns: Default::default(),
             units: load::Units::new(opts.load_stats),
             addons: crate::node::addon::State::new(opts.addons, opts.addon_errors),
             inspect: Default::default(),
@@ -333,6 +334,7 @@ impl Runtime {
         if !all {
             // A worker hangs in a call of the system: a common exit could wait for it, or run handlers
             // beside it.
+            self.remove_socket_files();
             ep9_os::exit_now(i32::from(status));
         }
         status
@@ -346,11 +348,17 @@ impl Runtime {
             return;
         }
         self.addons_ended = true;
-        if self.shared.workers.is_worker() || self.at_end || self.status.is_none() {
+        if self.closes_handles() {
             crate::node::addon::end(&mut self.isolate, &self.shared.addons);
         } else {
             crate::node::addon::finish_works();
         }
+    }
+
+    /// node closes its handles at the end of a worker and at the own end of the main program, not after
+    /// `process.exit()` or an uncaught error there.
+    fn closes_handles(&self) -> bool {
+        self.shared.workers.is_worker() || self.at_end || self.status.is_none()
     }
 
     /// After turn 0: the loop and the `beforeExit` event until nothing keeps the loop alive,
@@ -814,7 +822,15 @@ impl Runtime {
 impl Runtime {
     /// Closes every listener and connection, as the drop does: for an end of the run with no drop.
     pub(crate) fn close_sockets(&self) {
+        self.remove_socket_files();
         self.shared.lp.close_sockets();
+    }
+
+    /// The close of a local server removes its file.
+    fn remove_socket_files(&self) {
+        if self.closes_handles() {
+            self.shared.lp.socks(|net| net.remove_files());
+        }
     }
 }
 
@@ -826,6 +842,7 @@ impl Drop for Runtime {
         if !std::thread::panicking() {
             self.end_addons();
         }
+        self.remove_socket_files();
         crate::node::addon::gone();
         state::uninstall();
     }

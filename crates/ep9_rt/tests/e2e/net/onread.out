@@ -1,0 +1,22 @@
+one buffer end
+one buffer close 43
+the quick brown fox jumps over the lazy dog 10
+new buffers end
+new buffers close 12
+0123456789ab 4
+pause end
+pause close 9
+abcdefghi 3,3,resume,3
+pause and resume end
+pause and resume close 2
+x|y
+shared memory end
+shared memory close 13
+shared bytes!
+caught of the program
+a throw end
+a throw close 1
+null true
+null true
+null true
+null true

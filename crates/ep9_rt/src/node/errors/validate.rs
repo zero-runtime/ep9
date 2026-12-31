@@ -199,7 +199,7 @@ pub(crate) fn one_of<'s>(
 }
 
 /// `validateAbortSignal`: undefined, or an object with `aborted`.
-fn abort_signal<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
+pub(crate) fn abort_signal<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: Name<'_, 's>) -> JsResult<()> {
     let is_in = v.is_undefined()
         || match v.as_object() {
             Some(signal) if !v.is_callable() => cx.has_property(signal, "aborted")?,

@@ -21,10 +21,15 @@
 //!                  id on the ready list
 //! ```
 //!
+//! The sockets of `node:net` have places in the same table ([`sock`]): POLL only asks if they are ready, and
+//! a turn does the rest.
+//!
 //! A byte handler runs inside POLL on the JS thread. It reaches its connection only through its
 //! [`ConnCx`]: it must not call a `Loop` method (the loop is borrowed during POLL).
 
 pub(crate) mod http;
+pub(crate) mod room;
+pub(crate) mod sock;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +45,7 @@ use std::task::{Context, Poll, Wake};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
+use self::room::Room;
 use crate::loop_::{IoSources, Task};
 
 /// The most accepts of one listener in one pass.
@@ -441,6 +447,8 @@ enum Slot {
     Free,
     Listener(Listener),
     Conn(Conn),
+    /// A socket or a listener of `node:net`.
+    Sock(Box<sock::Sock>),
 }
 
 impl Slot {
@@ -449,6 +457,7 @@ impl Slot {
             Slot::Free => None,
             Slot::Listener(l) => Some(&l.src),
             Slot::Conn(c) => Some(&c.src),
+            Slot::Sock(s) => Some(&s.src),
         }
     }
 }
@@ -463,11 +472,19 @@ pub(crate) struct Net {
     free: Vec<u32>,
     /// Open listeners and connections.
     live: usize,
+    /// How many sockets of `node:net` keep the loop alive.
+    holding: usize,
+    /// The buffer of the last bytes that a socket sent or kept, for the next ones.
+    room: Vec<u8>,
+    /// A descriptor to give back when the process has no other one left (`sock.rs`).
+    spare: Option<std::fs::File>,
     ready: Option<Arc<ReadyList>>,
+    /// Sockets of `node:net` with something to tell that no event brings (`sock.rs`).
+    fed: Vec<u32>,
     /// The ids of one pass (kept to reuse its memory).
     batch: Vec<u32>,
     /// The read buffer.
-    scratch: Vec<u8>,
+    scratch: Room,
 }
 
 fn index(id: u32) -> usize {
@@ -501,7 +518,7 @@ impl Net {
         };
         let list = Arc::clone(self.ready.get_or_insert_with(Arc::default));
         if self.scratch.is_empty() {
-            self.scratch = vec![0; SCRATCH];
+            self.scratch = Room::zeroed(SCRATCH);
         }
         let id = self.alloc();
         let src = Source::new(id, &list);
@@ -522,7 +539,7 @@ impl Net {
         match self.slots.get(index(id))? {
             Slot::Listener(l) => l.sock.local_addr().ok(),
             Slot::Conn(c) => c.stream.local_addr().ok(),
-            Slot::Free => None,
+            Slot::Sock(_) | Slot::Free => None,
         }
     }
 
@@ -615,6 +632,11 @@ impl Net {
         }
     }
 
+    /// The sockets that keep the loop alive.
+    pub(crate) fn holding(&self) -> usize {
+        self.live + self.holding
+    }
+
     fn alloc(&mut self) -> u32 {
         if let Some(id) = self.free.pop() {
             return id;
@@ -678,6 +700,7 @@ impl Net {
         match self.slots.get(index(id)) {
             Some(Slot::Listener(_)) => self.accept(id, list, out),
             Some(Slot::Conn(_)) => self.serve_conn(id, out),
+            Some(Slot::Sock(_)) => self.serve_sock(id, out),
             _ => false,
         }
     }
@@ -816,7 +839,7 @@ impl Net {
                 break;
             }
             let mut cx = Context::from_waker(&c.src.waker);
-            let mut buf = ReadBuf::new(&mut self.scratch);
+            let mut buf = ReadBuf::new(self.scratch.get_mut());
             match Pin::new(&mut c.stream).poll_read(&mut cx, &mut buf) {
                 // The waker is registered: no new bytes, so no on_data.
                 Poll::Pending => break,
@@ -917,6 +940,7 @@ impl IoSources for Net {
     }
 
     fn live(&self) -> usize {
-        self.live
+        // (a socket of `node:net` that waits for nothing has no source)
+        self.holding()
     }
 }
