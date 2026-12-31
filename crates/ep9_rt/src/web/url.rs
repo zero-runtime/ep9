@@ -599,6 +599,11 @@ fn path_to_file_url(input: &[u8], windows: bool, hostname: Option<&[u8]>) -> Fil
     FileUrl::Url(url)
 }
 
+/// The name `domain` as a name server knows it: `""` for one that is no name.
+pub(crate) fn domain_to_ascii(domain: &str) -> String {
+    domain_to(domain.as_bytes(), false)
+}
+
 /// node's `DomainToASCII` and `DomainToUnicode`: `""` for an empty domain; else the hostname
 /// setter on the URL `ws://x` (a special scheme: node's comment says the setter needs one),
 /// `""` when it refuses the domain, else the hostname (with `unicode`, through

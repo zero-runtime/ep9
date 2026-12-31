@@ -14,6 +14,7 @@
 //! | `the_external_bytes_go_up_and_down` | resizable and shared stores: the count after alloc, grow, shrink, detach and the death of the buffer (minor and major GC); the dead store is dropped after the GC |
 //! | `detach_zeroes_every_live_view` | 2 views, one dead before the GC: the list holds the live one; detach zeroes TypedArrays and DataViews (no byteLength on a fixed-length buffer is a fixed DataView of the rest); a TYPED_VARIABLE view and an auto DataView get a null data word and keep their auto length |
 //! | `transfer_moves_or_copies_the_store` | the BYTES cell moves with no copy; a resizable store moves; other lengths copy; the errors |
+//! | `a_second_buffer_keeps_the_bytes` | one BYTES cell for both: the bytes stay when the first buffer is detached, moves its store or dies; a write through one is seen through the other; no second buffer for a detached, an empty, a resizable or a shared one |
 //! | `shared_buffers_grow_and_never_detach` | grow, the RangeErrors and TypeErrors, views on a SAB |
 //! | `get_and_set_value_in_both_byte_orders` | each type, little and big endian, unaligned and shared; the range checks |
 //! | `copy_bytes_with_overlap` | CopyDataBlockBytes forward, backward, across buffers and shared |
@@ -430,6 +431,55 @@ fn a_host_fills_a_range_in_place() {
         assert!(matches!(no(NULL, 0, 1), Err(Fail::Type(_))));
         ab::detach(rt, b, UNDEFINED).unwrap();
         assert!(matches!(no(b, 0, 1), Err(Fail::Type(_))));
+    });
+}
+
+/// [`ab::second_buffer`]: the bytes that a host still needs do not go with the buffer of the program.
+#[test]
+fn a_second_buffer_keeps_the_bytes() {
+    each(|cx| {
+        let rt = cx.rt();
+        let made = |n: u8| {
+            let b = buffer(cx.rt(), 6, None);
+            write_bytes(cx.rt(), b, &[n, 2, 3, 4, 5, 6]);
+            let second = ab::second_buffer(cx.rt(), b, NULL).expect("a second buffer");
+            assert_ne!(second, b);
+            assert_eq!(ab::data_base(cx.rt(), second), ab::data_base(cx.rt(), b));
+            (b, second)
+        };
+        // A detach: the first has no bytes, the second has them all.
+        let (b, second) = made(1);
+        ab::detach(rt, b, UNDEFINED).unwrap();
+        assert!(ab::is_detached(b) && !ab::is_detached(second));
+        rt.heap.collect();
+        assert_eq!(bytes_of(rt, second), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(ab::second_buffer(rt, b, NULL), None, "a detached buffer");
+        // A transfer: the third buffer has the same cell, and a write through it is seen.
+        let (b, second) = made(7);
+        let third = ab::copy_and_detach(rt, b, NULL, 6, false).unwrap();
+        assert_eq!(ab::data_base(rt, third), ab::data_base(rt, second));
+        write_bytes(rt, third, &[8]);
+        assert_eq!(bytes_of(rt, second), [8, 2, 3, 4, 5, 6]);
+        // The views of the first are not those of the second.
+        let (b, second) = made(9);
+        let (v, w) = (view(rt, 1, b, 0, Some(6)), view(rt, 1, second, 0, Some(6)));
+        ab::detach(rt, b, UNDEFINED).unwrap();
+        assert_eq!((ta::length(rt, v), ta::length(rt, w)), (None, Some(6)));
+        // The first dies: its entry goes, the bytes stay.
+        let second = {
+            let (b, second) = made(5);
+            black_box(b);
+            second
+        };
+        rt.heap.collect();
+        ab::allocate(rt, NULL, 64, None).unwrap();
+        assert_eq!(bytes_of(rt, second), [5, 2, 3, 4, 5, 6]);
+        // Those with no BYTES cell of their own.
+        for (len, max) in [(0, None), (4, Some(64))] {
+            let b = buffer(rt, len, max);
+            assert_eq!(ab::second_buffer(rt, b, NULL), None, "{len} {max:?}");
+        }
+        assert_eq!(ab::second_buffer(rt, int32_bits(1), NULL), None);
     });
 }
 

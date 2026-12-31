@@ -223,6 +223,12 @@ fn to_utf8(text: JsStr<'_>, room: usize) -> Vec<u8> {
 }
 
 fn latin1_to_utf8(b: &[u8], room: usize) -> Vec<u8> {
+    // (each char has 2 bytes at most)
+    if room >= b.len() * 2 || room >= utf8_len(JsStr::Latin1(b)) {
+        let mut out = Vec::new();
+        simd_codec::latin1_to_utf8_vec(b, &mut out);
+        return out;
+    }
     let mut out: Vec<u8> = Vec::with_capacity(room.min(b.len() * 2));
     for &c in b {
         if c < 0x80 {

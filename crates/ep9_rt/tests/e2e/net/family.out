@@ -1,0 +1,11 @@
+lookup null 127.0.0.1 4 one.test | connectionAttempt 127.0.0.1 PORT 4 | connect | ready | close false undefined
+lookup null 127.0.0.1 4 two.test | lookup null 127.0.0.1 4 two.test | connectionAttempt 127.0.0.1 PORT 4 | connectionAttemptFailed 127.0.0.1 PORT 4 ECONNREFUSED | error ECONNREFUSED | close true ECONNREFUSED Error
+lookup null 127.0.0.1 4 order.test | lookup null ::1 6 order.test | lookup null 127.0.0.1 4 order.test | connectionAttempt 127.0.0.1 PORT 4 | connect | ready | close false [ '127.0.0.1:PORT' ] function
+lookup null ::1 6 blocked.test | lookup null 127.0.0.1 4 blocked.test | connectionAttemptFailed ::1 PORT 6 ERR_IP_BLOCKED | connectionAttempt 127.0.0.1 PORT 4 | connect | ready | close false
+AggregateError AggregateError ERR_IP_BLOCKED "" ERR_IP_BLOCKED IP(::1) is blocked by net.BlockList | ERR_IP_BLOCKED IP(127.0.0.1) is blocked by net.BlockList
+lookup ENOTFOUND undefined undefined late.test | error ENOTFOUND | close true
+bad.test {"family":4,"hints":0}
+ERR_INVALID_IP_ADDRESS Invalid IP address: nonsense
+ERR_INVALID_ADDRESS_FAMILY Invalid address family: 5 bad family.test:PORT bad family.test true
+true empty.test
+true true

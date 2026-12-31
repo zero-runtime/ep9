@@ -724,6 +724,8 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `argon2`, `argon2Sync`, `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
 | `node:child_process` | `child.rs`, `child/` (Rust only) | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` (Rust only) | all |
+| `node:net` | `net/` (Rust only), `src/net/sock.rs`; its section below | all but the transfer of a socket to a worker, sockets of `cluster`, and what is named below |
+| `node:dns`, `node:dns/promises` | `dns.rs`, `dns/pool.rs` (Rust only) | `lookup`, `lookupService`, the default order, the constants. `Resolver`, `resolve*`, `reverse`, `getServers` and `setServers` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` |
 | `node:readline` | `readline.rs` (Rust only) | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` (Rust only) | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
 | `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` (Rust only) | the ports and the Worker (their sections below) |
@@ -850,7 +852,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | `node:url` | `url_legacy.rs` (the older functions, `Url` and `fileURLToPathBuffer`, in Rust), `web/url/node_url.rs` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part (`Function.prototype.toString` shows `[native code]` and host frames have no line number) |
 | `node:timers/promises` | `timers_promises.rs` (Rust), lazy strict-TS `lib/timers_interval.ts` | all (`setTimeout`, `setImmediate`, and `scheduler.{wait,yield}` are Rust F1 answer promises on `HostTable`; `setInterval` stays `async function*` in lazy strict-TS, R2). `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
-| `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
+| `node:http`, `node:https`, `node:http2`, `node:tls`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 
@@ -1285,8 +1287,8 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 ## The network reactor (MVP item W4-2)
 
 - Lazy start: `loop_/reactor.rs` makes one tokio current-thread runtime (tokio =1.55.0, the
-  features `net`, `rt`, `time`; DL RT-NET-DEPS) at the first listen. Before it, POLL is the
-  stage 1 condvar wait. Startup: a run with no listen makes no tokio runtime; `ep9rt -e 0`:
+  features `net`, `rt`, `time`; DL RT-NET-DEPS) at the first listen or connect. Before it, POLL is the
+  stage 1 condvar wait. Startup: a run with neither makes no tokio runtime; `ep9rt -e 0`:
   row RT-NET-START-READ. [2026-12-25, PR #261: on macOS a wait with a time limit is a wait on a kqueue of its own (mio), because the condvar ends late there]
 - The POLL pass: one `block_on` per POLL wait. It serves only the sockets that tokio woke (the
   ready list), at most 64 accepts and 4 reads per socket per pass; a post, a wake or IO work
@@ -1314,6 +1316,41 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   steady write backlog, a watched peer that leaves, reads after `finish`, the room of an empty
   out buffer), `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop
   budget: before tokio 1.55 a budget stop in a pass that ends Ready lost the wake of that socket.
+
+## node:net and node:dns
+
+```text
+ Socket, Server (node/net/)  ─►  TCP, Pipe: socket._handle (handle.rs)  ─►  net/sock.rs: descriptors and bytes
+                                          ▲  one turn for each event: Task::Net(id), Task::NetClosed(id)
+ dns.lookup (node/dns.rs)    ─►  a thread of dns/pool.rs: getaddrinfo   ─►  Task::Completion
+```
+
+- The sockets are at the same reactor as those of `Ep9.serve` (above): the first `listen` or `connect` makes the
+  tokio runtime. A program that loads no `node:net` runs none of this code.
+- The order of the events of a socket is that of libuv: connect, read, write, end of the write side, and the close in
+  the CLOSE phase. What no event of the system brings (the end of a write side with nothing left to send, a connect that
+  failed in the call) has its turn behind the events of the POLL and before the immediates (`Net::take_fed`, libuv's
+  pending queue). A listener gives one connection for each POLL (Windows: 32). A socket that does not read hears
+  nothing of its peer.
+- A write goes to the system in the call. Of what the system does not take, less than 64 KiB is copied and waits;
+  more stays in its place, and the runtime keeps a second ArrayBuffer on the same bytes
+  (`Cx::second_array_buffer`), because a program may give its buffer away (`transfer()`) before the write is over.
+  Parts of a `writev` below 16 KiB go in one call, 1,024 of them for a turn, as in libuv.
+- The buffers of the runtime for reads and for the text of a write start in the middle of a page (`net/room.rs`):
+  AMD Zen 3 and Zen 4 copy at half the speed from the first 31 bytes of a page, where `malloc` puts large blocks.
+- What keeps the process alive: a listener and a socket that reads, if they have a reference, and each request
+  (connect, write, end) with or without one. `process.getActiveResourcesInfo()` names them.
+- `process.exit()` in the middle of a write: the bytes that wait are lost, as in node. A worker that ends closes
+  its sockets; a socket cannot go to another thread. The file of a local listener goes at its close, at the end of a
+  worker and at the own end of the program; after `process.exit()` or an uncaught error of the program it stays (node).
+- `getaddrinfo` runs in at most 4 threads, which end after 1 second with no work.
+- Differences from node: a buffer that the program changes while less than 64 KiB of its write wait (node sends
+  the new bytes, here the old ones go out); the rules of a `BlockList` are shown in the order of their insertion; no channels of
+  `node:diagnostics_channel` and no entries of `node:perf_hooks` for `net` and `dns`; a `BlockList` and a
+  `SocketAddress` cannot be cloned to a worker; an empty path of a `BoundSocket` is an error (node on Linux: a name
+  that the system picks). Two sockets of one program that have events in the same POLL can come in another order.
+- Tests: `tests/e2e/net/` (each program gives the bytes of node), the unit tests of `net/sock.rs`, `node/net/` and
+  `node/dns.rs`.
 
 ## The HTTP server (MVP item W4-4)
 

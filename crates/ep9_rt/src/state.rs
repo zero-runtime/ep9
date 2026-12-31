@@ -80,6 +80,8 @@ pub(crate) struct Shared {
     pub(crate) dirs: crate::node::Dirs,
     /// The signals that `process` listens to (`node/signals.rs`).
     pub(crate) signals: crate::node::signals::State,
+    /// The questions of `node:dns` whose answers did not come yet (`node/dns.rs`).
+    pub(crate) dns: crate::node::dns::State,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The native addons (`node/addon.rs`).

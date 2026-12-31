@@ -30,7 +30,7 @@
 mod binding;
 pub(crate) mod check;
 mod class;
-mod codec;
+pub(in crate::node) mod codec;
 mod exports;
 mod methods;
 mod numbers;

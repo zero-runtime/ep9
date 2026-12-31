@@ -1,0 +1,57 @@
+[ '127.0.0.1' ] [ false, null, '127.0.0.1', 4 ]
+[ '::1' ] [ false, null, '::1', 6 ]
+[ '127.0.0.1', 6 ] [ false, null, '127.0.0.1', 4 ]
+[ '127.0.0.1', { all: true } ] [ false, null, [ { address: '127.0.0.1', family: 4 } ] ]
+[ '1.2.3.4', { family: 'IPv4' } ] [ false, null, '1.2.3.4', 4 ]
+[ '::1', { all: true, family: 6, hints: 'the two' } ] [ false, null, [ { address: '::1', family: 6 } ] ]
+[ '' ] [ false, null, null, 4 ]
+[ '', { all: true } ] [ false, null, [] ]
+[ null, 6 ] [ false, null, null, 6 ]
+[ undefined, { family: 6 } ] [ false, null, null, 6 ]
+[ false, null ] [ false, null, null, 4 ]
+GetAddrInfoReqWrap callback,family,hostname,oncomplete onlookup
+false null 127.0.0.1 4
+GetAddrInfoReqWrap callback,family,hostname,oncomplete onlookupall
+false null {"address":"127.0.0.1","family":4} true
+GetAddrInfoReqWrap callback,family,hostname,oncomplete onlookupall
+null true true
+EINVAL getaddrinfo 300 number errno,code,syscall,hostname true
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'family' must be one of: 0, 4, 6. Received 5
+TypeError ERR_INVALID_ARG_TYPE The "hostname" argument must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "hostname" argument must be of type string. Received an instance of Object
+TypeError ERR_INVALID_ARG_VALUE The argument 'hostname' must be a string without null bytes. Received 'a\x00b'
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object or integer. Received type string ('y')
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object or integer. Received type boolean (true)
+TypeError ERR_INVALID_ARG_TYPE The "options.hints" property must be of type number. Received type string ('x')
+TypeError ERR_INVALID_ARG_VALUE The argument 'hints' is invalid. Received 1
+TypeError ERR_INVALID_ARG_VALUE The property 'options.family' must be one of: 0, 4, 6. Received 5
+TypeError ERR_INVALID_ARG_VALUE The property 'options.family' must be one of: 0, 4, 6. Received 'IPv5'
+TypeError ERR_INVALID_ARG_TYPE The "options.all" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.verbatim" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The property 'options.order' must be one of: 'verbatim', 'ipv4first', 'ipv6first'. Received 'x'
+TypeError ERR_INVALID_ARG_TYPE The "hostname" argument must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_VALUE The argument 'family' must be one of: 0, 4, 6. Received 5
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object or integer. Received type string ('y')
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object or integer. Received function 
+TypeError ERR_INVALID_ARG_VALUE The property 'options.family' must be one of: 0, 4, 6. Received 'IPv4'
+TypeError ERR_INVALID_ARG_TYPE The "options.all" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The argument 'hints' is invalid. Received 1
+{ address: '127.0.0.1', family: 4 } [ { address: '::1', family: 6 } ] { address: null, family: 6 } { address: '127.0.0.1', family: 4 } []
+EINVAL getaddrinfo
+{ address: '127.0.0.1', family: 4 } [ { address: '127.0.0.1', family: 4 } ]
+3 null string string
+hostname,service true true
+TypeError ERR_MISSING_ARGS The "address", "port", and "callback" arguments must be specified
+TypeError ERR_MISSING_ARGS The "address", "port", and "callback" arguments must be specified
+TypeError ERR_INVALID_ARG_VALUE The argument 'address' is invalid. Received 'x'
+TypeError ERR_INVALID_ARG_TYPE The "address" argument must be of type string. Received type number (5)
+RangeError ERR_SOCKET_BAD_PORT Port should be >= 0 and < 65536. Received type number (-1).
+RangeError ERR_SOCKET_BAD_PORT Port should be >= 0 and < 65536. Received type string ('x').
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5)
+TypeError ERR_MISSING_ARGS The "address" and "port" arguments must be specified TypeError ERR_INVALID_ARG_VALUE The argument 'address' is invalid. Received 'x' RangeError ERR_SOCKET_BAD_PORT Port should be >= 0 and < 65536. Received type number (70000).
+verbatim undefined ipv4first ipv4first TypeError ERR_INVALID_ARG_VALUE The argument 'dnsOrder' must be one of: 'verbatim', 'ipv4first', 'ipv6first'. Received 'x' TypeError ERR_INVALID_ARG_VALUE The argument 'dnsOrder' must be one of: 'verbatim', 'ipv4first', 'ipv6first'. Received undefined
+true true ENODATA ECANCELLED EOF lookup,lookupService,Resolver,getDefaultResultOrder,setDefaultResultOrder,setServers,ADDRCONFIG,ALL,V4MAPPED,NODATA,FORMERR,SERVFAIL,NOTFOUND,NOTIMP,REFUSED,BADQUERY,BADNAME,BADFAMILY,BADRESP,CONNREFUSED,TIMEOUT,EOF,FILE,NOMEM,DESTRUCTION,BADSTR,BADFLAGS,NONAME,BADHINTS,NOTINITIALIZED,LOADIPHLPAPI,ADDRGETNETWORKPARAMS,CANCELLED,getServers,resolve,resolve4,resolve6,resolveAny,resolveCaa,resolveCname,resolveMx,resolveNaptr,resolveNs,resolvePtr,resolveSoa,resolveSrv,resolveTlsa,resolveTxt,reverse,promises 46 3 2 bound queryA
+sync,job,lookup,tick,immediate

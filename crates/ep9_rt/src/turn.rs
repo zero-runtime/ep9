@@ -57,7 +57,8 @@ use crate::keep;
 use crate::loop_::{SLOT, Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
-use crate::node::{addon, last_calls, process, timers, worker, worker_threads};
+use crate::net::sock::Pass;
+use crate::node::{addon, last_calls, net, process, timers, worker, worker_threads};
 use crate::serve;
 use crate::state::ExitState;
 use crate::state::{self, Shared};
@@ -519,6 +520,33 @@ impl<'a> VmHost<'a> {
         None
     }
 
+    /// The events of a socket of `node:net` in one POLL pass: a turn for each, as libuv calls back for each.
+    fn socket(&mut self, id: u32) -> Turn {
+        let shared = Rc::clone(&self.shared);
+        let mut pass = Pass::default();
+        while let Some(event) = shared.lp.sock_next(id, &mut pass) {
+            match self.turn(|cx, k| net::deliver(cx, k, id, event)) {
+                Turn::Continue if !self.terminated() => {}
+                end => return end,
+            }
+        }
+        Turn::Continue
+    }
+
+    /// The close callback of a socket of `node:net`, behind those of the requests that did not end.
+    fn socket_closed(&mut self, id: u32) -> Turn {
+        let shared = Rc::clone(&self.shared);
+        let more = Cell::new(true);
+        while more.get() {
+            match self.turn(|cx, k| net::closed(cx, k, id, &more)) {
+                Turn::Continue if !self.terminated() => {}
+                end => return end,
+            }
+        }
+        shared.lp.socks(|n| n.sock_forget(id));
+        Turn::Continue
+    }
+
     /// The messages of the port `id` in one POLL (node's `MessagePort::OnMessage`): a turn for each.
     /// The rest waits for the next POLL after the limit, after a message that cannot be read, and after
     /// a tick that threw (a listener that throws does it in a tick) if the program goes on.
@@ -869,6 +897,8 @@ impl TurnHost for VmHost<'_> {
                     self.turn(|cx, k| crate::node::child::close_turn(cx, k, &shared, id))
                 }
             }
+            Task::Net(id) => self.socket(id),
+            Task::NetClosed(id) => self.socket_closed(id),
             Task::Signal(id) => {
                 self.shared.signals.taken(id);
                 self.immediate_turn(|cx, k| crate::node::signals::deliver(cx, k, id))

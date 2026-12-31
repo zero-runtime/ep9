@@ -1,0 +1,25 @@
+[] true,event,callback true true true true address,family,port
+[0] true,event,callback true true true true address,family,port
+["0"] true,event,callback true true true true address,family,port
+[0,"127.0.0.1"] false,event,callback true true true true address,family,port
+[0,"127.0.0.1",5] false,event,callback true true true true address,family,port
+[0,5] true,event,callback true true true true address,family,port
+[{"port":0}] true,event,callback true true true true address,family,port
+[{"port":0,"host":"127.0.0.1","exclusive":true,"backlog":3}] false,event,callback true true true true address,family,port
+[{"port":0,"host":"localhost"}] false,event,callback true true true true address,family,port
+[{"port":0,"host":"::","ipv6Only":true}] false,event,callback true true true true address,family,port
+true true true true 1 0 false null
+connection true true true false
+drop localAddress,localPort,localFamily,remoteAddress,remotePort,remoteFamily 127.0.0.1 true
+true
+null 1
+data waits
+not closed yet false false
+closed true
+blocked 0
+aborted false
+aborted before false
+disposed false
+function true 2 2
+many 40
+the same port again true

@@ -75,7 +75,7 @@ pub(crate) use fetch::{
     lib as fetch_lib, make as make_fetch, serve_request, slots, take_response,
 };
 pub(crate) use performance::object as performance_object;
-pub(crate) use url::{Brands, NODE_URL, is_uncloneable, make_node_url, utf8_of};
+pub(crate) use url::{Brands, NODE_URL, domain_to_ascii, is_uncloneable, make_node_url, utf8_of};
 pub(crate) use url_pattern::Patterns;
 
 use ep9_vm::{Cx, JsObject, JsResult, Local, PropertyDescriptor};

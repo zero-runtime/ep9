@@ -1,0 +1,9 @@
+true true
+ECONNRESET true false
+ECONNRESET read read ECONNRESET
+close false
+peer ECONNRESET
+true true
+waits true
+true 0
+exit 0 true

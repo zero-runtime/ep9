@@ -806,8 +806,17 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           src/node_dotenv.cc in Rust (crates/ep9_rt/src/node/dotenv.rs).
           crates/ep9_rt/src/node/child/windows.rs follows the rules of
           libuv's src/win/process.c (libuv, below).
+          For the network, read in the source tree of v24.22.1 (tag v24.22.1,
+          ce7aaf1c): crates/ep9_rt/src/node/net/ (node:net in Rust), from
+          lib/net.js, lib/internal/net.js, lib/internal/blocklist.js,
+          lib/internal/socketaddress.js, lib/internal/stream_base_commons.js,
+          src/tcp_wrap.cc, src/pipe_wrap.cc, src/stream_base.cc,
+          src/handle_wrap.cc and src/node_sockaddr.cc; and
+          crates/ep9_rt/src/node/dns.rs (node:dns in Rust), from lib/dns.js
+          and lib/internal/dns/{utils,promises}.js. The programs of
+          crates/ep9_rt/tests/e2e/net are ep9's own.
 Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
-          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, lib/url.js,
+          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, net/*.rs, dns.rs, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each

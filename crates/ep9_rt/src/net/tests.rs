@@ -25,6 +25,13 @@ pub(super) struct Guard {
     fired: Arc<AtomicBool>,
 }
 
+impl Guard {
+    /// The time is over: the test has to end.
+    pub(super) fn fired(&self) -> bool {
+        self.fired.load(Ordering::SeqCst)
+    }
+}
+
 pub(super) fn guard(lp: &Loop, what: &'static str) -> Guard {
     guard_waker(lp.waker(), what)
 }

@@ -100,14 +100,18 @@ codes! {
     ImportAttributeUnsupported TypeError "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED" "";
     IncompatibleOptionPair TypeError "ERR_INCOMPATIBLE_OPTION_PAIR" "Option \"%s\" cannot be used in combination with option \"%s\"";
     InternalAssertion Error "ERR_INTERNAL_ASSERTION" "";
+    InvalidAddressFamily RangeError "ERR_INVALID_ADDRESS_FAMILY" "";
     InvalidArgType TypeError "ERR_INVALID_ARG_TYPE" "";
     InvalidArgValue TypeError "ERR_INVALID_ARG_VALUE" "";
     InvalidArgValueRange RangeError "ERR_INVALID_ARG_VALUE" "";
     InvalidBufferSize RangeError "ERR_INVALID_BUFFER_SIZE" "Buffer size must be a multiple of %s";
     InvalidCursorPos TypeError "ERR_INVALID_CURSOR_POS" "Cannot set cursor row without setting its column";
     InvalidFd RangeError "ERR_INVALID_FD" "\"fd\" must be a positive integer: %s";
+    InvalidFdType TypeError "ERR_INVALID_FD_TYPE" "Unsupported fd type: %s";
     InvalidFileUrlHost TypeError "ERR_INVALID_FILE_URL_HOST" "File URL host must be \"localhost\" or empty on %s";
     InvalidFileUrlPath TypeError "ERR_INVALID_FILE_URL_PATH" "";
+    InvalidHandleType TypeError "ERR_INVALID_HANDLE_TYPE" "This handle type cannot be sent";
+    InvalidIpAddress TypeError "ERR_INVALID_IP_ADDRESS" "Invalid IP address: %s";
     InvalidModuleSpecifier TypeError "ERR_INVALID_MODULE_SPECIFIER" "";
     InvalidPackageConfig Error "ERR_INVALID_PACKAGE_CONFIG" "";
     InvalidPackageTarget Error "ERR_INVALID_PACKAGE_TARGET" "";
@@ -125,6 +129,7 @@ codes! {
     InvalidUrlScheme TypeError "ERR_INVALID_URL_SCHEME" "";
     IpcOnePipe Error "ERR_IPC_ONE_PIPE" "Child process can have only one IPC pipe";
     IpcSyncFork Error "ERR_IPC_SYNC_FORK" "IPC cannot be used with synchronous forks";
+    IpBlocked Error "ERR_IP_BLOCKED" "";
     MethodNotImplemented Error "ERR_METHOD_NOT_IMPLEMENTED" "The %s method is not implemented";
     MissingArgs TypeError "ERR_MISSING_ARGS" "";
     ModuleNotFound Error "ERR_MODULE_NOT_FOUND" "";
@@ -136,7 +141,13 @@ codes! {
     PackagePathNotExported Error "ERR_PACKAGE_PATH_NOT_EXPORTED" "";
     RequireAsyncModule Error "ERR_REQUIRE_ASYNC_MODULE" "";
     RequireCycleModule Error "ERR_REQUIRE_CYCLE_MODULE" "%s";
+    ServerAlreadyListen Error "ERR_SERVER_ALREADY_LISTEN" "Listen method has been called more than once without closing.";
+    ServerNotRunning Error "ERR_SERVER_NOT_RUNNING" "Server is not running.";
+    SocketBadPort RangeError "ERR_SOCKET_BAD_PORT" "";
     SocketClosed Error "ERR_SOCKET_CLOSED" "Socket is closed";
+    SocketClosedBeforeConnection Error "ERR_SOCKET_CLOSED_BEFORE_CONNECTION" "Socket closed before the connection was established";
+    SocketConnectionTimeout Error "ERR_SOCKET_CONNECTION_TIMEOUT" "Socket connection timeout";
+    SocketHandleAdopted Error "ERR_SOCKET_HANDLE_ADOPTED" "The bound socket has already been adopted by a server or socket";
     StreamAlreadyFinished Error "ERR_STREAM_ALREADY_FINISHED" "Cannot call %s after a stream was finished";
     StreamCannotPipe Error "ERR_STREAM_CANNOT_PIPE" "Cannot pipe, not readable";
     StreamDestroyed Error "ERR_STREAM_DESTROYED" "Cannot call %s after a stream was destroyed";
@@ -242,6 +253,7 @@ mod tests {
         "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH",
         "ERR_DLOPEN_DISABLED",
         "ERR_DLOPEN_FAILED",
+        "ERR_INVALID_ADDRESS",
         "ERR_INVALID_OBJECT_DEFINE_PROPERTY",
         "ERR_INVALID_URL_PATTERN",
         "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH",

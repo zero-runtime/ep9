@@ -1,0 +1,32 @@
+end callback,immediate
+ENOENT,immediate
+connection,immediate,connection,immediate,connection,immediate
+ERR_INVALID_IP_ADDRESS Invalid IP address: undefined 0
+ERR_INVALID_IP_ADDRESS Invalid IP address: undefined 9
+TypeError Cannot destructure property 'address' of 'addresses[0]' as it is undefined.
+TypeError Cannot destructure property 'address' of 'address' as it is null.
+TypeError Cannot read properties of null (reading 'length')
+ECONNREFUSED connect ECONNREFUSED 127.0.0.1:P - Local (0.0.0.0:L) 0.0.0.0 true
+[ true ]
+connected again
+ConnectWrap,TCPServerWrap,TCPSocketWrap
+ConnectWrap,TCPServerWrap,TCPSocketWrap
+
+[ true, true, false ] [ true, true, true, false ]
+5,true,4,true,3,true,3,true
+false 2
+wait false
+process.exit(3) false
+throw new Error("own") false
+s.unref() false
+s.unref() false
+process.exit(0) true
+444
+222
+666
+EEXIST open
+still open
+served
+served
+false
+failed,close true 0

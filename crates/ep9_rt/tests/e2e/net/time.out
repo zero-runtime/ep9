@@ -1,0 +1,12 @@
+TCPServerWrap
+TCPServerWrap,TCPSocketWrap
+TCPServerWrap,TCPSocketWrap,TCPSocketWrap 1 true
+TCPSocketWrap
+true 30
+timeout 0 1 false
+kept alive by writes false
+TimeoutOverflowWarning 4294967296 does not fit into a 32-bit signed integer.
+Timer duration was truncated to 2147483647.
+closed
+connected again true false 0
+the program ends with an open socket true true

@@ -1,0 +1,33 @@
+-- echo
+server: resume | finish | end | got abc | 3 read, 8 written | close false
+client: opening | true | true | 3 written | resume | connect | readOnly | false | false | 127.0.0.1 | IPv4 | number | 127.0.0.1 | IPv4 | address,family,port | ready | b is out | ended | finish | end | got hi there | closed | close false | 8 read, 3 written, closed, 127.0.0.1, true
+-- encodings
+server: resume | finish | end | got c3a9e4b8ade92de9002d4e00fffffefdfeff61e962756602034241 | close false
+client: connect | ready | finish | end | close false
+-- cork
+server: resume | end | 193 bytes | finish | close false
+client: resume | connect | 193 | 193 | 0 | 193 | ready | 0 | 193 | finish | end | close false
+-- half open
+server: resume | end | got question | writeOnly | finish | close false
+client: resume | connect | ready | finish | readOnly | end | got late answer | close false
+-- no half open
+server: resume | finish | end | close false
+client: resume | connect | ready | end | write: undefined | finish | close false
+-- pause
+server: finish | end | close false
+client: pause | connect | ready | goes on | true | resume | data one | end | finish | close false
+-- read by hand
+server: finish | end | close false
+client: connect | ready | 0123 | 4567 | 89 | end | finish | close false
+-- destroy
+server: resume | end | finish | close false
+client: connect | true | true |  | ready | write: ERR_STREAM_DESTROYED | close false
+-- destroy with an error
+server: resume | end | finish | close false
+client: connect | ready | error Error: mine | close true
+-- destroySoon
+server: resume | end | got all of it | finish | close false
+client: connect | ready | finish | close false
+-- iterate
+server: finish | end | close false
+client: connect | ready | end | all ab | close false

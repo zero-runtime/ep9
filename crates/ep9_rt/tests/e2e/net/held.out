@@ -1,0 +1,12 @@
+six 12582912 1 0 1 2 3 4 5 end
+writev is over 10485875
+mixed 10485875 true
+view 6291456 0
+changed 16777216 true true
+structuredClone 0 8388608
+structuredClone 8388608 0 finish undefined
+transfer 0 8388608
+transfer 8388608 0 finish undefined
+destroyed true
+close false
+calls 1

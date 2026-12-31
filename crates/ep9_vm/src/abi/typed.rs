@@ -307,6 +307,39 @@ impl<'s> Cx<'s> {
         self.buffer_result(r).map(Self::local)
     }
 
+    /// A second ArrayBuffer with prototype `proto` on the same bytes as the ArrayBuffer `buffer`. For a host that
+    /// needs the bytes after its call is over (a write of the system that is not at its end): the program can give
+    /// `buffer` away then ([`Cx::detach_array_buffer`], [`Cx::array_buffer_copy_and_detach`]), and the bytes are
+    /// still here. A write through one buffer is seen through the other, so the host gives it to no program.
+    /// `None`, and the host needs a copy, if `buffer` is no ArrayBuffer, is detached, has no bytes, is resizable, or
+    /// is on bytes of the host. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let proto = cx.new_object();
+    ///     let b = cx.allocate_array_buffer(proto, 4, None)?;
+    ///     cx.write_buffer_bytes(b, 0, &[1, 2, 3, 4])?;
+    ///     let kept = cx.second_array_buffer(b, proto).unwrap();
+    ///     cx.detach_array_buffer(b, Local::undefined())?;
+    ///     let mut out = Vec::new();
+    ///     cx.read_buffer_bytes(kept, 0, 4, &mut out)?;
+    ///     assert_eq!(out, [1, 2, 3, 4]);
+    ///     assert!(cx.second_array_buffer(b, proto).is_none());
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn second_array_buffer(
+        &mut self,
+        buffer: impl Into<Local<'s>>,
+        proto: impl Into<Local<'s>>,
+    ) -> Option<Local<'s, JsObject>> {
+        let p = proto_bits(proto.into());
+        ab::second_buffer(self.rt(), buffer.into().bits(), p).map(Self::local)
+    }
+
     /// The resize of `ArrayBuffer.prototype.resize` (sec-arraybuffer.prototype.resize) after
     /// its ToIndex step: the byte length of the resizable ArrayBuffer `buffer` becomes
     /// `new_byte_length`; new bytes are 0. The store keeps its base address, so the views keep

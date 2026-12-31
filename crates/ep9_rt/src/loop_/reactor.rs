@@ -65,13 +65,16 @@ pub(crate) trait Reactor {
     fn waker(&self) -> Waker;
     /// The handle of the IO runtime. The first call makes the runtime (the first listen); an
     /// error keeps nothing.
-    fn io_handle(&mut self) -> std::io::Result<tokio::runtime::Handle>;
+    fn io_handle(&mut self) -> std::io::Result<Rt>;
     /// True once the IO runtime is made.
     fn io_started(&self) -> bool;
     /// Drops the IO runtime: the first listen made it and then failed, and an error keeps
     /// nothing. No source is registered with it. The waits are the condvar wait again.
     fn drop_io(&mut self);
 }
+
+/// The handle of the IO runtime ([`Reactor::io_handle`]).
+pub(crate) type Rt = tokio::runtime::Handle;
 
 /// The OS event sources of the POLL phase (the sockets of `net/`). `()` has none: the stage 1
 /// form.
@@ -478,7 +481,7 @@ impl Reactor for ParkReactor {
         }
     }
 
-    fn io_handle(&mut self) -> std::io::Result<tokio::runtime::Handle> {
+    fn io_handle(&mut self) -> std::io::Result<Rt> {
         if let Some(rt) = &self.io {
             return Ok(rt.handle().clone());
         }

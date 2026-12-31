@@ -11,7 +11,9 @@
 //!               (an interval reads the clock again just before its callback)
 //!               not alive() ─► the end, but not in the first iteration (libuv's uv_run: the
 //!               timers are the end of an iteration, and run once before the first one)
-//!    2 PENDING  completions left from the last poll                    (stage 4; none yet)
+//!    2 PENDING  the sockets of node:net with something to tell that no event of the system
+//!               brings (Net::take_fed) ─► one turn each; and again behind the turns of POLL,
+//!               at most FED_ROUNDS times
 //!    3 POLL     timeout 0 if immediates wait; else the next due time; else no limit
 //!               (at most WAITER_SLICE while an Atomics.waitAsync waiter is pending)
 //!               reactor.wait ─► IO events (net/; a byte handler may push Task::Io), then
@@ -52,16 +54,17 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use handles::{Handles, Order, Sweep};
+use handles::{Closed, Handles, Order, Sweep};
 pub(crate) use handles::{Signal, Source};
 
 pub(crate) use clock::{Clock, MonotonicClock, TestClock};
 use immediates::Immediates;
 pub use reactor::Waker;
-pub(crate) use reactor::{IoSources, ParkReactor, Reactor};
+pub(crate) use reactor::{IoSources, ParkReactor, Reactor, Rt};
 pub(crate) use slots::SLOT;
 use timers::Timers;
 
+use crate::net::sock::{Pass, SockEvent, SockKind, Wrote};
 use crate::net::{ByteHandler, ListenOptions, Net};
 
 /// How long [`Runtime::run_loop`](crate::Runtime::run_loop) runs (the libuv run modes).
@@ -86,6 +89,10 @@ pub enum LoopState {
 
 /// The result of an async op (stage 4).
 pub(crate) type OpResult = Result<i64, String>;
+
+/// How often the end of a POLL looks at the list of [`Loop::run_fed`]: what a turn puts there runs before the
+/// immediates (libuv: 8).
+const FED_ROUNDS: u32 = 8;
 
 /// One unit of work of the loop: the host runs one callback for it, then the drain. For an
 /// [`Task::Io`] of the HTTP server it runs up to 16 callbacks (the pipelined requests), each with its
@@ -119,6 +126,11 @@ pub(crate) enum Task {
         handle: u32,
         token: u32,
     },
+    /// The socket of `node:net` with this id is ready for something: its events, each with its drain
+    /// (`net/sock.rs`).
+    Net(u32),
+    /// That socket closed: its close callback.
+    NetClosed(u32),
     /// A signal of the system came for the listener with this handle ([`Source::Signal`]).
     Signal(u32),
     /// A standard stream has an event: the next one of its list (`node/stdio.rs`).
@@ -560,7 +572,7 @@ impl Loop {
             || !c.live_ops.is_empty()
             || c.handles.alive()
             || c.holds > 0
-            || self.net.borrow().live() > 0
+            || self.net.borrow().holding() > 0
     }
 
     /// Reads the clock into the cached time (it never goes back) and gives it. Node's `GetNow`
@@ -604,6 +616,9 @@ impl Loop {
             first = false;
             if host.terminated() {
                 return Stop::Terminated;
+            }
+            if let Some(s) = self.run_fed(host, FED_ROUNDS) {
+                return s;
             }
             if let Some(s) = self.run_immediates(host) {
                 return s;
@@ -684,6 +699,9 @@ impl Loop {
     /// the completions, then the handles with a signal, then a drain turn if waiters
     /// are pending.
     fn poll(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<Stop> {
+        if let Some(s) = self.run_fed(host, 1) {
+            return Some(s);
+        }
         let waiters = host.waiters();
         // One that the program sent to itself is at its handle now, before the immediates of this iteration.
         ep9_platform::signal::dispatch();
@@ -697,6 +715,7 @@ impl Loop {
                 || !alive
                 || !c.live_immediates.is_empty()
                 || c.handles.ready()
+                || self.net.borrow().has_fed()
             {
                 Some(Duration::ZERO)
             } else if let Some(due) = c.timers.next_due() {
@@ -704,7 +723,7 @@ impl Loop {
             } else if !c.live_ops.is_empty()
                 || c.handles.alive()
                 || c.holds > 0
-                || self.net.borrow().live() > 0
+                || self.net.borrow().holding() > 0
             {
                 None
             } else {
@@ -777,10 +796,28 @@ impl Loop {
         }
         let stop = self.run_polled(host, out, parked);
         self.core.borrow_mut().handles.end_sweep();
+        let stop = stop.or_else(|| self.run_fed(host, FED_ROUNDS));
         if stop.is_none() && waiters > 0 {
             return self.task(host, Task::Drain);
         }
         stop
+    }
+
+    /// The sockets of `node:net` that no event of the system wakes (`Net::take_fed`), at most `rounds` times.
+    fn run_fed(&self, host: &mut dyn TurnHost, rounds: u32) -> Option<Stop> {
+        for _ in 0..rounds {
+            if !self.net.borrow().has_fed() {
+                return None;
+            }
+            let ids = self.net.borrow_mut().take_fed();
+            self.core.borrow_mut().idle_from = None;
+            for id in ids {
+                if let Some(s) = self.task(host, Task::Net(id)) {
+                    return Some(s);
+                }
+            }
+        }
+        None
     }
 
     /// The tasks `out` of a POLL, then the handles with a signal (`handles.rs`).
@@ -856,13 +893,17 @@ impl Loop {
             c.handles.start_closes()
         };
         loop {
-            let id = {
+            let closed = {
                 let mut c = self.core.borrow_mut();
-                let id = c.handles.next_close(&mut pass)?;
+                let closed = c.handles.next_close(&mut pass)?;
                 c.idle_from = None;
-                id
+                closed
             };
-            if let Some(s) = self.task(host, Task::Close(id)) {
+            let task = match closed {
+                Closed::Handle(id) => Task::Close(id),
+                Closed::Sock(id) => Task::NetClosed(id),
+            };
+            if let Some(s) = self.task(host, task) {
                 return Some(s);
             }
         }
@@ -982,5 +1023,73 @@ impl Loop {
     /// Ends the write side of the connection `id` after its out buffer; reads go on.
     pub(crate) fn net_finish(&self, id: u32) {
         self.net.borrow_mut().finish(id);
+    }
+    // ---- the sockets of node:net (`net/sock.rs`) ----
+
+    /// A new socket of `node:net`: its id.
+    pub(crate) fn sock_new(&self, kind: SockKind) -> u32 {
+        self.net.borrow_mut().sock_new(kind)
+    }
+
+    /// Something of the table of the sockets that needs no runtime of the reactor.
+    pub(crate) fn socks<R>(&self, f: impl FnOnce(&mut Net) -> R) -> R {
+        f(&mut self.net.borrow_mut())
+    }
+
+    /// As [`Loop::socks`], with the runtime of the reactor. The first call makes it.
+    pub(crate) fn socks_at<R>(
+        &self,
+        f: impl FnOnce(&mut Net, &Rt) -> std::io::Result<R>,
+    ) -> std::io::Result<R> {
+        let rt = self.reactor.borrow_mut().io_handle()?;
+        f(&mut self.net.borrow_mut(), &rt)
+    }
+
+    /// Writes `parts` to the socket `id`.
+    pub(crate) fn sock_write(&self, id: u32, parts: &[std::io::IoSlice<'_>]) -> Wrote {
+        self.sock_write_with(id, |net, rt| net.sock_write(id, parts, rt))
+    }
+
+    /// A write to the socket `id`: `f` gets the runtime of the reactor if the socket is not at the reactor yet.
+    pub(crate) fn sock_write_with(
+        &self,
+        id: u32,
+        f: impl FnOnce(&mut Net, Option<&Rt>) -> Wrote,
+    ) -> Wrote {
+        let mut net = self.net.borrow_mut();
+        if !net.sock_made(id) {
+            return f(&mut net, None);
+        }
+        match self.reactor.borrow_mut().io_handle() {
+            Ok(rt) => f(&mut net, Some(&rt)),
+            Err(e) => Wrote::Failed(e),
+        }
+    }
+
+    /// The socket `id` reads from now on.
+    pub(crate) fn sock_read_start(&self, id: u32, direct: bool) -> std::io::Result<()> {
+        let mut net = self.net.borrow_mut();
+        if !net.sock_made(id) {
+            return net.sock_read_start(id, direct, None);
+        }
+        let rt = self.reactor.borrow_mut().io_handle()?;
+        net.sock_read_start(id, direct, Some(&rt))
+    }
+
+    /// The next event of the socket `id` in the turn of POLL with the share `pass`.
+    pub(crate) fn sock_next(&self, id: u32, pass: &mut Pass) -> Option<SockEvent> {
+        let mut net = self.net.borrow_mut();
+        if !net.sock_needs_runtime(id) {
+            return net.sock_next(id, pass);
+        }
+        let rt = self.reactor.borrow_mut().io_handle().ok()?;
+        let _in = rt.enter();
+        net.sock_next(id, pass)
+    }
+
+    /// Closes the socket `id`: its descriptor now, its [`Task::NetClosed`] in the next CLOSE phase.
+    pub(crate) fn sock_close(&self, id: u32) {
+        self.net.borrow_mut().sock_close(id);
+        self.core.borrow_mut().handles.close_sock(id);
     }
 }

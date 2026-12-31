@@ -1401,7 +1401,7 @@ pub(crate) fn exit_now(status: i32) -> ! {
 /// ```
 ///
 /// Not for a signal handler, if it can be the first call: that one takes a lock of the loader.
-mod clib {
+pub(crate) mod clib {
     /// On glibc the names are looked up late. On macOS and with a static C library they are the functions of the
     /// `libc` crate.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -1465,8 +1465,12 @@ mod clib {
 
     functions! { libc:
         fn cfmakeraw(t: *mut termios);
+        fn bind(fd: c_int, to: *const sockaddr, size: socklen_t) -> c_int;
         fn chdir(dir: *const c_char) -> c_int;
+        fn connect(fd: c_int, to: *const sockaddr, size: socklen_t) -> c_int;
+        fn freeaddrinfo(list: *mut addrinfo);
         fn freeifaddrs(list: *mut ifaddrs);
+        fn getaddrinfo(host: *const c_char, service: *const c_char, hints: *const addrinfo, out: *mut *mut addrinfo) -> c_int;
         fn getegid() -> gid_t;
         fn geteuid() -> uid_t;
         fn getgid() -> gid_t;
@@ -1475,6 +1479,7 @@ mod clib {
         fn gethostname(name: *mut c_char, size: size_t) -> c_int;
         fn getifaddrs(list: *mut *mut ifaddrs) -> c_int;
         fn getloadavg(list: *mut c_double, n: c_int) -> c_int;
+        fn getnameinfo(from: *const sockaddr, size: socklen_t, host: *mut c_char, host_size: socklen_t, service: *mut c_char, service_size: socklen_t, flags: c_int) -> c_int;
         fn getppid() -> pid_t;
         fn getpriority(which: __priority_which_t, who: id_t) -> c_int;
         fn getpwnam_r(name: *const c_char, e: *mut passwd, buf: *mut c_char, size: size_t, out: *mut *mut passwd) -> c_int;
@@ -1483,14 +1488,19 @@ mod clib {
         fn getrusage(who: c_int, usage: *mut rusage) -> c_int;
         fn getsockopt(fd: c_int, level: c_int, name: c_int, to: *mut c_void, size: *mut socklen_t) -> c_int;
         fn getuid() -> uid_t;
+        fn if_indextoname(index: c_uint, name: *mut c_char) -> *mut c_char;
+        fn if_nametoindex(name: *const c_char) -> c_uint;
         fn initgroups(name: *const c_char, group: gid_t) -> c_int;
         fn isatty(fd: c_int) -> c_int;
+        fn listen(fd: c_int, backlog: c_int) -> c_int;
         fn setegid(id: gid_t) -> c_int;
         fn seteuid(id: uid_t) -> c_int;
         fn setgid(id: gid_t) -> c_int;
         fn setgroups(n: size_t, list: *const gid_t) -> c_int;
         fn setpriority(which: __priority_which_t, who: id_t, priority: c_int) -> c_int;
+        fn setsockopt(fd: c_int, level: c_int, name: c_int, from: *const c_void, size: socklen_t) -> c_int;
         fn setuid(id: uid_t) -> c_int;
+        fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
         fn tcgetattr(fd: c_int, t: *mut termios) -> c_int;
         fn tcsetattr(fd: c_int, when: c_int, t: *const termios) -> c_int;
         fn umask(mask: mode_t) -> mode_t;

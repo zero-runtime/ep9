@@ -1751,3 +1751,4 @@ abi: impl HostMember :: pub fn short_with_data<F: HostDataForm>(&mut self, u32) 
 abi: pub trait HostDataForm { fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>, Local<'s>) -> Option<Local<'s>> }
 path: ep9_vm::HostDataForm = abi::HostDataForm
 path: ep9_vm::abi::HostDataForm
+abi: impl<'s> Cx<'s> :: pub fn second_array_buffer(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>

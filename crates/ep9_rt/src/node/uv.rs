@@ -90,6 +90,7 @@ fn code_of_windows(e: &Error) -> &'static str {
         (Some(1), _) | (None, ErrorKind::Unsupported) => "ENOSYS",
         // ERROR_OPERATION_ABORTED
         (Some(995), _) => "ECANCELED",
+        _ if let Some(code) = code_of_socket(e) => code,
         // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_INVALID_NAME
         (Some(2 | 3 | 123), _) => "ENOENT",
         (Some(267), _) => "ENOTDIR",
@@ -97,14 +98,63 @@ fn code_of_windows(e: &Error) -> &'static str {
     }
 }
 
+/// The code of an error of Windows Sockets (WSAE..), or of a socket error that the runtime made itself, with no
+/// number of the system.
+fn code_of_socket(e: &Error) -> Option<&'static str> {
+    Some(match (e.raw_os_error(), e.kind()) {
+        (Some(10009), _) => "EBADF",
+        // (a device as the path of a pipe: `ep9_os::socket::check_pipe`)
+        (None, ErrorKind::IsADirectory) => "EISDIR",
+        (Some(10013), _) => "EACCES",
+        (Some(10014), _) => "EFAULT",
+        (Some(10022), _) | (None, ErrorKind::InvalidInput) => "EINVAL",
+        (Some(10024), _) => "EMFILE",
+        (Some(10035), _) | (None, ErrorKind::WouldBlock) => "EAGAIN",
+        (Some(10037), _) => "EALREADY",
+        (Some(10038), _) => "ENOTSOCK",
+        (Some(10040), _) => "EMSGSIZE",
+        (Some(10042), _) => "ENOPROTOOPT",
+        (Some(10045), _) | (None, ErrorKind::Unsupported) => "ENOTSUP",
+        (Some(10047), _) => "EAFNOSUPPORT",
+        (Some(10048), _) | (None, ErrorKind::AddrInUse) => "EADDRINUSE",
+        (Some(10049), _) | (None, ErrorKind::AddrNotAvailable) => "EADDRNOTAVAIL",
+        (Some(10050), _) => "ENETDOWN",
+        // ERROR_NETWORK_UNREACHABLE, WSAENETUNREACH
+        (Some(1231 | 10051), _) => "ENETUNREACH",
+        // ERROR_CONNECTION_ABORTED, WSAECONNABORTED
+        (Some(1236 | 10053), _) | (None, ErrorKind::ConnectionAborted) => "ECONNABORTED",
+        // ERROR_NETNAME_DELETED, WSAECONNRESET
+        (Some(64 | 10054), _) | (None, ErrorKind::ConnectionReset) => "ECONNRESET",
+        (Some(10055), _) => "ENOBUFS",
+        (Some(10056), _) => "EISCONN",
+        (Some(10057), _) | (None, ErrorKind::NotConnected) => "ENOTCONN",
+        (Some(10058), _) | (None, ErrorKind::BrokenPipe) => "EPIPE",
+        // ERROR_SEM_TIMEOUT, WSAETIMEDOUT
+        (Some(121 | 10060), _) | (None, ErrorKind::TimedOut) => "ETIMEDOUT",
+        // ERROR_CONNECTION_REFUSED, WSAECONNREFUSED
+        (Some(1225 | 10061), _) | (None, ErrorKind::ConnectionRefused) => "ECONNREFUSED",
+        // ERROR_HOST_UNREACHABLE, WSAEHOSTUNREACH
+        (Some(1232 | 10065), _) => "EHOSTUNREACH",
+        // ERROR_PIPE_BUSY
+        (Some(231), _) => "EBUSY",
+        _ => return None,
+    })
+}
+
 /// The code, node's `errno` and the text of an error of the system.
 pub(super) fn of(e: &Error) -> Row {
     if cfg!(windows) {
         row(code_of_windows(e))
+    } else if let Some(n) = e.raw_os_error() {
+        rows().find(|r| r.1 == -n).unwrap_or_else(|| row("UNKNOWN"))
     } else {
-        let n = -e.raw_os_error().unwrap_or(4094);
-        rows().find(|r| r.1 == n).unwrap_or_else(|| row("UNKNOWN"))
+        row(code_of_socket(e).unwrap_or("UNKNOWN"))
     }
+}
+
+/// node's `errno` of the code `name`.
+pub(super) fn number_of(name: &str) -> i32 {
+    row(name).1
 }
 
 /// One error: the code, node's `errno` on this system, the text.
@@ -291,6 +341,7 @@ mod tests {
         seen.sort_unstable();
         seen.dedup();
         assert_eq!((seen.len(), ROWS.lines().count()), (85, 85));
+        assert_eq!(number_of("EOF"), super::super::net::EOF);
         for table in [ERRNO, DLOPEN] {
             let words: Vec<&str> = table.split_ascii_whitespace().collect::<Vec<&str>>();
             assert!(

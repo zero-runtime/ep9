@@ -1,0 +1,61 @@
+Error ECONNREFUSED number connect 127.0.0.1 true true errno,code,syscall,address,port true
+true
+ECONNREFUSED connect errno,code,syscall,address,port,localAddress,localPort true
+EADDRINUSE listen 127.0.0.1 true listen EADDRINUSE: address already in use 127.0.0.1:N code,errno,syscall,address,port false null
+Error ERR_SERVER_ALREADY_LISTEN Listen method has been called more than once without closing.
+closed undefined
+ERR_SERVER_NOT_RUNNING Server is not running.
+TypeError ERR_MISSING_ARGS The "options" or "port" or "path" argument must be specified
+TypeError ERR_MISSING_ARGS The "options" or "port" or "path" argument must be specified
+RangeError ERR_SOCKET_BAD_PORT Port should be >= 0 and < 65536. Received type number (-1).
+RangeError ERR_SOCKET_BAD_PORT Port should be >= 0 and < 65536. Received type number (65536).
+RangeError ERR_SOCKET_BAD_PORT Port should be >= 0 and < 65536. Received type string ('99999').
+TypeError ERR_INVALID_ARG_TYPE The "options.port" property must be one of type number or string. Received type boolean (true)
+TypeError ERR_INVALID_ARG_TYPE The "options.host" property must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_VALUE The property 'options.host' must be a string without null bytes. Received 'a\x00b'
+TypeError ERR_INVALID_IP_ADDRESS Invalid IP address: x
+TypeError ERR_INVALID_ARG_TYPE The "options.localPort" property must be of type number. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options.path" property must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options.lookup" property must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The property 'options.family' must be one of: 0, 4, 6. Received 5
+TypeError ERR_INVALID_ARG_TYPE The "options.autoSelectFamily" property must be of type boolean. Received type number (1)
+RangeError ERR_OUT_OF_RANGE The value of "options.autoSelectFamilyAttemptTimeout" is out of range. It must be >= 1 && <= 2147483647. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "options.blockList" property must be an net.BlockList. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The property 'options.objectMode' is not supported. Received true
+TypeError ERR_INVALID_ARG_VALUE The property 'options.readableObjectMode' is not supported. Received true
+TypeError ERR_INVALID_ARG_TYPE The "options.keepAliveInitialDelay" property must be of type number. Received type string ('x')
+RangeError ERR_OUT_OF_RANGE The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+RangeError ERR_OUT_OF_RANGE The value of "options.typeOfService" is out of range. It must be >= 0 && <= 255. Received 300
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options.highWaterMark" property must be of type number. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options.blockList" property must be an net.BlockList. Received type number (1)
+RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type number (-1).
+RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type string ('x').
+TypeError ERR_INVALID_ARG_VALUE The argument 'options' must have the property "port" or "path". Received {}
+TypeError ERR_INVALID_ARG_VALUE The argument 'options' is invalid. Received { port: false }
+no error object
+TypeError ERR_INVALID_ARG_VALUE The argument 'options' must have the property "port" or "path". Received { host: 'x' }
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+no error object
+TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type boolean. Received type number (1)
+RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 1 && <= 2147483647. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received type string ('1')
+open true false undefined undefined {} 0 0 null
+TypeError ERR_INVALID_ARG_TYPE The "msecs" argument must be of type number. Received type string ('x')
+RangeError ERR_OUT_OF_RANGE The value of "msecs" is out of range. It must be a non-negative finite number. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5)
+RangeError ERR_OUT_OF_RANGE The value of "tos" is out of range. It must be >= 0 && <= 255. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "tos" argument must be of type number. Received type string ('1')
+0 true 8 true true true true
+true
+write ERR_SOCKET_CLOSED
+reset ERR_SOCKET_CLOSED
+error ERR_SOCKET_CLOSED Socket is closed
+close undefined
+never listened
+ERR_SERVER_NOT_RUNNING
+true true
+10
+false
