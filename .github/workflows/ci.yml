@@ -231,8 +231,8 @@ jobs:
       - run: node --test tools/bench/cross/buildid.test.mjs
       # The exit-inputs mode helpers (runner host file, windows Path B compare) with fake engines; and ci-guard.mjs: the rules of the fast CI jobs (CI-TIME), each against a broken ci.yml.
       - run: node --test .github/scripts/exit-inputs.test.mjs .github/scripts/ci-guard.test.mjs
-      # The load source of the load guard (typeperf on Windows) and the Windows busy list, fakes only.
-      - run: node --test tools/bench/lib/host.test.mjs
+      # The load source of the load guard (typeperf on Windows) and the Windows busy list, fakes only; and tools/node-bench (node's own benchmark programs) on planted programs: a slow row, a failure, an empty list.
+      - run: node --test tools/bench/lib/host.test.mjs tools/node-bench/node-bench.test.mjs
       # M1 exit item 6 (plan v9 rule 26, section 5.6), last so a finding hides no check above:
       # `cargo xtask adr-lint` (tools/xtask/src/adr_lint.rs) over m0-exit..HEAD: ADR trailers,
       # review records, README Counts, path:line drift and the doc 13 short cites. HEAD is the checked-out tree, so on
