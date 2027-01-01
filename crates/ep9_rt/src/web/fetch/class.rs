@@ -404,11 +404,11 @@ fn other_field<'s>(
     let inner = lib.item(cx, Item::Inner);
     // The inner object is the first field of an object of a subclass.
     let own = v.as_object()?;
-    if cx
-        .field_key(own, 0)
-        .is_some_and(|name| name.is_same_bits(&inner))
+    if let Some(o) = cx.field_of(own, own, 0)
+        && cx
+            .field_key(own, 0)
+            .is_some_and(|name| name.is_same_bits(&inner))
     {
-        let o = cx.field_of(own, own, 0)?;
         return Some((o, cx.field_of(o, like, i)?));
     }
     if let Some(field) = cx.private_get(v, cx.field_key(like, i)?) {

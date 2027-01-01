@@ -1,0 +1,22 @@
+read
+  close: connect
+  connect callback: connect
+  connect: connect
+  connection: listen
+  data: connect
+  end callback: write
+  end: connect
+  finish: write
+  write 2 callback null: write
+  write callback null: write
+destroy
+  close: connect
+  connect callback: connect
+  connect: connect
+  connection: listen
+  write 2 callback ECANCELED: write
+  write callback ECANCELED: write
+ECONNREFUSED: refused
+SHUTDOWNWRAP,TCPCONNECTWRAP,TCPSERVERWRAP,TCPWRAP,WRITEWRAP
+SHUTDOWNWRAP,TCPCONNECTWRAP,TCPSERVERWRAP,TCPWRAP,WRITEWRAP
+SHUTDOWNWRAP,TCPCONNECTWRAP,TCPSERVERWRAP,TCPWRAP,WRITEWRAP

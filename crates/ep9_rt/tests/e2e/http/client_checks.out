@@ -1,0 +1,30 @@
+TypeError ERR_INVALID_ARG_VALUE The property 'options.headers' must not contain duplicate Host headers. Received '(redacted)'
+TypeError ERR_INVALID_ARG_VALUE The property 'options.headers' must not contain duplicate Host headers. Received '(redacted)'
+TypeError ERR_INVALID_ARG_VALUE The property 'options.headers' must not contain duplicate Host headers. Received '(redacted)'
+TypeError ERR_INVALID_ARG_VALUE The property 'Host in options.headers' must match the request authority (some.test:8080). Received 'evil.test'
+TypeError ERR_INVALID_ARG_VALUE The property 'options.headers[1]' must be an array when headers is passed as an array of pairs. Received 'string'
+TypeError ERR_INVALID_ARG_VALUE The property 'options.headers[1]' must be an array when headers is passed as an array of pairs. Received 'object'
+TypeError ERR_INVALID_ARG_VALUE The property 'options.headers[1]' must be an array when headers is passed as an array of pairs. Received 'object'
+["GET http://some.test:8080/ HTTP/1.1\r\nHost: some.test:8080\r\nConnection: close\r\n\r\n"]
+["GET http://some.test:8080/ HTTP/1.1\r\nHost: some.test:8080\r\nConnection: close\r\n\r\n"]
+["GET http://some.test:8080/ HTTP/1.1\r\nX-A: 1\r\nConnection: close\r\n\r\n"]
+["GET http://some.test:8080/ HTTP/1.1\r\nX-A: 1\r\nHost: some.test:8080\r\nConnection: close\r\n\r\n"]
+RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type boolean (true).
+RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type string (' ').
+RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type string ('0x1ffff').
+RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type number (1.5).
+["GET http://some.test:0/ HTTP/1.1\r\nHost: some.test:0\r\nproxy-connection: close\r\nConnection: close\r\n\r\n"]
+1000 0 0
+999 1 1
+0 1 1
+undefined 0 0
+NaN 0 0
+x 0 0
+null 1 1
+free false 127.0.0.1
+closed true 127.0.0.1 0
+removed false 127.0.0.1,false 127.0.0.1 0
+one socket one; one connect one; one response one; one end one; two socket two; two connect one; two response two; two end two
+object
+object
+mine

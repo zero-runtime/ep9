@@ -176,13 +176,31 @@ pub(super) fn method_names<'s>(cx: &mut Cx<'s>, is_sorted: bool) -> JsResult<Loc
 // ---- the text of names and values ---------------------------------------------------------------------------
 
 /// The text of `s`: `f` reads it with no GC point between.
+///
+/// A text with no character above U+00FF comes as `Latin1`, also if the string has two bytes for each character: a part
+/// of a longer text keeps the form of that text (`'\u20ac Content-Length'.slice(2)`). So `f` can compare with bytes.
 pub(super) fn with_text<'s, R>(
     cx: &mut Cx<'s>,
     s: Local<'s, JsString>,
     f: impl FnOnce(JsStr<'_>) -> R,
 ) -> JsResult<R> {
     let flat = cx.flatten(s)?;
-    Ok(f(cx.string_units(flat)))
+    let text = cx.string_units(flat);
+    if let JsStr::Utf16(units) = text
+        && let Some(bytes) = narrow(units)
+    {
+        return Ok(f(JsStr::Latin1(&bytes)));
+    }
+    Ok(f(text))
+}
+
+/// The bytes of `units`, if none is above 0xff.
+fn narrow(units: &[u16]) -> Option<Vec<u8>> {
+    // (looks first: most texts of this form have a unit above 0xff, and a body can be long)
+    units
+        .iter()
+        .all(|&u| u <= 0xff)
+        .then(|| units.iter().map(|&u| u as u8).collect())
 }
 
 /// `checkIsHttpToken(v)` for a string.
@@ -422,16 +440,15 @@ pub(super) fn lower_key<'s>(
     h: H<'s>,
     name: Local<'s, JsString>,
 ) -> JsResult<(Local<'s, JsKey>, Field)> {
-    let flat = cx.flatten(name)?;
     let mut copy = [0u8; LONGEST];
     // (a copy on the stack: the table is changed below)
-    let known = match cx.string_units(flat) {
+    let known = with_text(cx, name, |t| match t {
         JsStr::Latin1(t) if t.is_ascii() => copy.get_mut(..t.len()).map(|to| {
             to.copy_from_slice(t);
             t.len()
         }),
         _ => None,
-    };
+    })?;
     if let Some(name) = known.and_then(|n| copy.get(..n))
         && let Some(i) = place_of(name)
     {
@@ -1056,6 +1073,14 @@ fn parser_on_message_complete_steps<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_with_no_wide_unit_has_bytes() {
+        let units = |t: &str| t.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(narrow(&units("Date")).as_deref(), Some(&b"Date"[..]));
+        assert_eq!(narrow(&[0xff, 0]).as_deref(), Some(&[0xff, 0][..]));
+        assert_eq!(narrow(&units("Date\u{100}")), None);
+    }
 
     #[test]
     fn a_word_stands_between_two_edges() {

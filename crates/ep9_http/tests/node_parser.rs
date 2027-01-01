@@ -251,6 +251,41 @@ fn a_fault_stays_until_the_next_reset() {
     assert_eq!(seen, [Event::Begin, Event::Head, Event::End]);
 }
 
+/// `pause` below an event refuses the next piece, not the rest of this one.
+#[test]
+fn a_pause_starts_with_the_next_piece() {
+    let mut p = Parser::new(Kind::Request, 16384, 0);
+    let input =
+        b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n1\r\nb\r\n0\r\n\r\n";
+    let run = |p: &mut Parser, pauses: bool| {
+        let mut seen = String::new();
+        p.start_input();
+        loop {
+            match p.next(input) {
+                Event::More => return seen + ".",
+                Event::Fault => return seen + p.fault().map_or("", |f| f.code),
+                Event::Limit => p.set_limit(2000.0),
+                Event::Head => p.answer(0),
+                Event::Body(from, to) => {
+                    seen.push_str(std::str::from_utf8(&input[from..to]).expect("ASCII"));
+                    if pauses {
+                        p.pause();
+                    }
+                }
+                Event::End => seen.push('!'),
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(run(&mut p, true), "ab!.");
+    assert_eq!(p.finish(), Ok(false));
+    for _ in 0..2 {
+        assert_eq!(run(&mut p, false), "HPE_PAUSED");
+    }
+    p.resume();
+    assert_eq!(run(&mut p, false), "ab!.");
+}
+
 /// The words of node's `methods` and the two checks that `node:http` has for the program.
 #[test]
 fn the_words() {

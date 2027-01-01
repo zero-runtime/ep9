@@ -53,6 +53,7 @@ use ep9_os::socket::{BindFlags, KeepAlive};
 use ep9_platform::simd_codec;
 use ep9_vm::{Args, Cx, HostFn, HostTable, JsArray, JsObject, JsResult, JsStr, Local};
 
+use super::super::async_hooks::scope::{self, Held};
 use super::super::buffer::{self, Enc, codec};
 use super::super::uv;
 use super::{It, N, call, child_class, define, errno, read, read_at, rt, socket, text, write};
@@ -69,8 +70,9 @@ const CLOSED: i32 = -1;
 fn wrap_table(t: &mut HostTable) {
     t.file("node:net");
     t.function_class("LibuvStreamWrap", 0, no_constructor);
-    let rows: [(&'static str, HostFn); 17] = [
+    let rows: [(&'static str, HostFn); 19] = [
         ("getAsyncId", get_async_id),
+        ("asyncReset", async_reset),
         ("close", close),
         ("hasRef", has_ref),
         ("ref", ref_),
@@ -86,6 +88,7 @@ fn wrap_table(t: &mut HostTable) {
         ("writeUcs2String", write_text::<2>),
         ("writeLatin1String", write_text::<3>),
         ("setBlocking", set_blocking),
+        ("hasPendingRead", has_pending_read),
         ("open", open),
     ];
     for (name, f) in rows {
@@ -168,11 +171,11 @@ pub(super) fn make_classes<'s>(cx: &mut Cx<'s>, n: N<'s>) -> JsResult<()> {
     Ok(())
 }
 
-/// The handle of the socket `id`.
-pub(super) fn new_handle<'s>(
+/// The handle of the socket `id`; `name`: node's name of the async resource.
+fn new_handle<'s>(
     cx: &mut Cx<'s>,
     n: N<'s>,
-    kind: SockKind,
+    (kind, name): (SockKind, &str),
     id: u32,
 ) -> JsResult<Local<'s>> {
     let model = match kind {
@@ -202,13 +205,32 @@ pub(super) fn new_handle<'s>(
     if let Some(handles) = n.item(cx, It::Handles).as_object() {
         cx.set_index(handles, u64::from(id), handle, true)?;
     }
+    scope::hold(cx, Held::Socket(id), name, handle)?;
     Ok(handle.into())
 }
 
 /// `new TCP(..)` or `new Pipe(..)`: a socket with no descriptor.
 pub(super) fn fresh<'s>(cx: &mut Cx<'s>, n: N<'s>, kind: SockKind) -> JsResult<Local<'s>> {
     let id = rt(cx)?.lp.sock_new(kind);
-    new_handle(cx, n, kind, id)
+    new_handle(cx, n, (kind, wrap_name(kind)), id)
+}
+
+/// The same for a server: only the name of its async resource is another one.
+pub(super) fn fresh_server<'s>(cx: &mut Cx<'s>, n: N<'s>, kind: SockKind) -> JsResult<Local<'s>> {
+    let id = rt(cx)?.lp.sock_new(kind);
+    let name = match kind {
+        SockKind::Tcp => "TCPSERVERWRAP",
+        SockKind::Pipe => "PIPESERVERWRAP",
+    };
+    new_handle(cx, n, (kind, name), id)
+}
+
+/// Node's name of the async resource of a socket.
+fn wrap_name(kind: SockKind) -> &'static str {
+    match kind {
+        SockKind::Tcp => "TCPWRAP",
+        SockKind::Pipe => "PIPEWRAP",
+    }
 }
 
 fn no_constructor<'s>(
@@ -296,6 +318,30 @@ fn get_async_id<'s>(
 ) -> JsResult<Local<'s>> {
     let n = N::of(cx, &args)?;
     Ok(Local::int32(async_id(cx, n, this)?))
+}
+
+/// `handle.asyncReset(resource)`: a new user of an open socket (the next request of an agent of `node:http`). Its
+/// events belong to the context of now. A connect or a write that waits keeps its own, as in node.
+fn async_reset<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (n, id) = this_of(cx, this, &args)?;
+    if let Some(id) = id {
+        let kind = kind_of(cx, n, this)?;
+        scope::let_go(cx, Held::Socket(id));
+        scope::hold(cx, Held::Socket(id), wrap_name(kind), args.get(0))?;
+    }
+    Ok(Local::undefined())
+}
+
+fn kind_of<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> JsResult<SockKind> {
+    Ok(match super::is_a(cx, n, handle, It::Pipe)? {
+        true => SockKind::Pipe,
+        false => SockKind::Tcp,
+    })
 }
 
 /// A number for the handle. It is not that of `node:async_hooks`.
@@ -407,6 +453,22 @@ fn number_of<'s>(
         Some(id) => Local::number(rt(cx)?.lp.socks(|net| f(net, id))),
         None => Local::int32(closed),
     })
+}
+
+/// `handle.hasPendingRead()`: would a read give something now (bytes, the end, an error) that no event told yet?
+/// The agent of `node:http` asks before it gives a socket that waited to the next request.
+fn has_pending_read<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let n = N::of(cx, &args)?;
+    let has = match id_of(cx, n, this)? {
+        Some(id) => rt(cx)?.lp.socks(|net| net.sock_has_pending(id)),
+        None => false,
+    };
+    Ok(Local::boolean(has))
 }
 
 fn get_fd<'s>(
@@ -648,10 +710,22 @@ pub(super) fn end_writes<'s>(
     };
     let r = rt(cx)?.lp.socks(|net| net.sock_shutdown(id));
     if r.is_ok() {
+        let req = bound(cx, "SHUTDOWNWRAP", req)?;
         let key = n.key(cx, It::PShut)?;
         cx.private_set(handle, key, req);
     }
     Ok(status(r))
+}
+
+/// `req` with the async context of now, if it is the callback of a write or of an end that must wait: it is not that
+/// of the socket, which can have had another user since. The request object of a program stays as it is, and its
+/// callback runs in the context of the socket.
+fn bound<'s>(cx: &mut Cx<'s>, kind: &str, req: Local<'s>) -> JsResult<Local<'s>> {
+    // (`write_done` looks for `noop`)
+    match req.is_callable() && !cx.runs_host(req, socket::noop) {
+        true => scope::bind_once(cx, kind, req),
+        false => Ok(req),
+    }
 }
 
 /// What a write of the JS side did.
@@ -674,6 +748,7 @@ fn after<'s>(
         Wrote::All => Written::Now(0),
         Wrote::Failed(e) => Written::Now(uv::of(&e).1),
         Wrote::Waits => {
+            let req = bound(cx, "WRITEWRAP", req)?;
             wait_write(cx, n, handle, req)?;
             Written::Later
         }
@@ -1032,6 +1107,7 @@ impl<'s> Parts<'s> {
         if !waits {
             return Ok((total, Written::Now(0)));
         }
+        let req = bound(cx, "WRITEWRAP", req)?;
         let entry = match self.views {
             Some(views) => {
                 cx.set_dense_item(views, 0, req);
@@ -1232,15 +1308,20 @@ fn listen<'s>(
     )
 }
 
-/// Keeps `req` until the connect of `handle` is over.
+/// Keeps `req` until the connect of `handle` is over, and the async context of now for it.
 fn wait_connect<'s>(
     cx: &mut Cx<'s>,
     n: N<'s>,
-    handle: Local<'s>,
+    (handle, id): (Local<'s>, u32),
     req: Local<'s>,
     r: io::Result<()>,
 ) -> JsResult<Local<'s>> {
     if r.is_ok() {
+        let name = match kind_of(cx, n, handle)? {
+            SockKind::Tcp => "TCPCONNECTWRAP",
+            SockKind::Pipe => "PIPECONNECTWRAP",
+        };
+        scope::hold(cx, Held::Connect(id), name, req)?;
         let key = n.key(cx, It::PConnect)?;
         cx.private_set(handle, key, req);
     }
@@ -1265,7 +1346,7 @@ fn connect<'s>(
             .socks_at(|net, rt| net.sock_connect(id, &addr, rt)),
         Err(e) => Err(e),
     };
-    wait_connect(cx, n, this, args.get(0), r)
+    wait_connect(cx, n, (this, id), args.get(0), r)
 }
 
 /// `(req, path)`.
@@ -1283,7 +1364,7 @@ fn connect_path<'s>(
     let r = rt(cx)?
         .lp
         .socks_at(|net, rt| net.sock_connect_path(id, &name, rt));
-    wait_connect(cx, n, this, args.get(0), r)
+    wait_connect(cx, n, (this, id), args.get(0), r)
 }
 
 /// Writes `address`, `family` and `port` to `out`: `AddressToJS` of node.
@@ -1528,17 +1609,38 @@ fn finish_end<'s>(cx: &mut Cx<'s>, handle: Local<'s>, req: Local<'s>, status: i3
     finish(cx, handle, req, status)
 }
 
-/// Tells the request of the connect of `handle` its status.
-fn connected<'s>(cx: &mut Cx<'s>, handle: Local<'s>, req: Local<'s>, status: i32) -> JsResult<()> {
-    if !req.is_object() {
-        return Ok(());
+/// Tells the request of the connect of `handle` its status, in the async context of the connect.
+fn connected<'s>(
+    cx: &mut Cx<'s>,
+    (handle, id): (Local<'s>, u32),
+    req: Local<'s>,
+    status: i32,
+) -> JsResult<()> {
+    scope::run_held(cx, Held::Connect(id), |cx| {
+        scope::let_go(cx, Held::Connect(id));
+        if !req.is_object() {
+            return Ok(());
+        }
+        let done = read(cx, req, "oncomplete")?;
+        if done.is_callable() {
+            let good = Local::boolean(status == 0);
+            cx.call(done, req, &[Local::int32(status), handle, req, good, good])?;
+        }
+        Ok(())
+    })
+}
+
+/// Runs `f`, which ends the write or the end `req` of the socket `id`: a callback has its context with it ([`bound`]).
+fn in_scope_of<'s>(
+    cx: &mut Cx<'s>,
+    id: u32,
+    req: Local<'s>,
+    f: impl FnOnce(&mut Cx<'s>) -> JsResult<()>,
+) -> JsResult<()> {
+    match req.is_callable() {
+        true => f(cx),
+        false => scope::run_held(cx, Held::Socket(id), f),
     }
-    let done = read(cx, req, "oncomplete")?;
-    if done.is_callable() {
-        let good = Local::boolean(status == 0);
-        cx.call(done, req, &[Local::int32(status), handle, req, good, good])?;
-    }
-    Ok(())
 }
 
 /// An event of the socket `id`, in a turn of its own (`turn.rs`).
@@ -1555,49 +1657,61 @@ pub(crate) fn deliver<'s>(
     if !handle.is_object() {
         return Ok(());
     }
+    let in_socket = |cx: &mut Cx<'s>, f: &mut dyn FnMut(&mut Cx<'s>) -> JsResult<()>| {
+        scope::run_held(cx, Held::Socket(id), f)
+    };
     match event {
         SockEvent::Read(count) => {
             let key = n.key(cx, It::PParser)?;
             match cx.private_get(handle, key).filter(|v| v.is_object()) {
+                // (the callbacks of a parser run in its own context, and the socket has none here, as in node)
                 Some(parser) => super::super::http::on_bytes(cx, k, parser, count),
-                None => socket::on_bytes(cx, n, k, (handle, id), count),
+                None => in_socket(cx, &mut |cx| {
+                    socket::on_bytes(cx, n, k, (handle, id), count)
+                }),
             }
         }
-        SockEvent::Readable => socket::on_readable(cx, n, k, (handle, id)),
-        SockEvent::Eof => socket::on_end(cx, n, handle, super::EOF),
-        SockEvent::ReadFailed(e) => socket::on_end(cx, n, handle, uv::of(&e).1),
+        SockEvent::Readable => in_socket(cx, &mut |cx| socket::on_readable(cx, n, k, (handle, id))),
+        SockEvent::Eof => in_socket(cx, &mut |cx| socket::on_end(cx, n, handle, super::EOF)),
+        SockEvent::ReadFailed(e) => {
+            let status = uv::of(&e).1;
+            in_socket(cx, &mut |cx| socket::on_end(cx, n, handle, status))
+        }
         SockEvent::Writable(view) => send_held(cx, n, (handle, id), view),
         SockEvent::Written(r) => {
             let status = status(r);
             match next_write(cx, n, handle)? {
-                Some(req) => finish_write(cx, n, handle, req, status),
+                Some(req) => {
+                    in_scope_of(cx, id, req, |cx| finish_write(cx, n, handle, req, status))
+                }
                 None => Ok(()),
             }
         }
         SockEvent::Shut(r) => {
             let req = take(cx, n, handle, It::PShut)?;
-            finish_end(cx, handle, req, status(r))
+            let status = status(r);
+            in_scope_of(cx, id, req, |cx| finish_end(cx, handle, req, status))
         }
         SockEvent::Connected(r) => {
             let req = take(cx, n, handle, It::PConnect)?;
-            connected(cx, handle, req, status(r))
+            connected(cx, (handle, id), req, status(r))
         }
         SockEvent::Accepted(r) => {
+            // (a new connection is not of the context of its server, as in node)
             let (status, client) = match r {
                 Ok(new) => {
-                    let kind = match super::is_a(cx, n, handle, It::Pipe)? {
-                        true => SockKind::Pipe,
-                        false => SockKind::Tcp,
-                    };
-                    (0, new_handle(cx, n, kind, new)?)
+                    let kind = kind_of(cx, n, handle)?;
+                    (0, new_handle(cx, n, (kind, wrap_name(kind)), new)?)
                 }
                 Err(e) => (uv::of(&e).1, Local::undefined()),
             };
-            let f = read(cx, handle, "onconnection")?;
-            if f.is_callable() {
-                cx.call(f, handle, &[Local::int32(status), client])?;
-            }
-            Ok(())
+            in_socket(cx, &mut |cx| {
+                let f = read(cx, handle, "onconnection")?;
+                if f.is_callable() {
+                    cx.call(f, handle, &[Local::int32(status), client])?;
+                }
+                Ok(())
+            })
         }
     }
 }
@@ -1622,23 +1736,33 @@ pub(crate) fn closed<'s>(
     let canceled = || errno("ECANCELED");
     let req = take(cx, n, handle, It::PConnect)?;
     if !req.is_undefined() {
-        return connected(cx, handle, req, canceled());
+        return connected(cx, (handle, id), req, canceled());
     }
     if let Some(req) = next_write(cx, n, handle)? {
-        return finish_write(cx, n, handle, req, canceled());
+        return in_scope_of(cx, id, req, |cx| {
+            finish_write(cx, n, handle, req, canceled())
+        });
     }
     let req = take(cx, n, handle, It::PShut)?;
     if !req.is_undefined() {
-        return finish_end(cx, handle, req, canceled());
+        return in_scope_of(cx, id, req, |cx| finish_end(cx, handle, req, canceled()));
     }
     more.set(false);
-    rt(cx)?.lp.socks(|net| net.sock_gone(id));
-    if let Some(handles) = n.item(cx, It::Handles).as_object() {
-        cx.set_index(handles, u64::from(id), Local::null(), true)?;
-    }
     let done = take(cx, n, handle, It::PClose)?;
-    if done.is_callable() {
-        cx.call(done, handle, &[])?;
+    let end = |cx: &mut Cx<'s>| {
+        scope::let_go(cx, Held::Socket(id));
+        rt(cx)?.lp.socks(|net| net.sock_gone(id));
+        if let Some(handles) = n.item(cx, It::Handles).as_object() {
+            cx.set_index(handles, u64::from(id), Local::null(), true)?;
+        }
+        if done.is_callable() {
+            cx.call(done, handle, &[])?;
+        }
+        Ok(())
+    };
+    // (`HandleWrap::OnClose`: with no callback there is no event for a hook)
+    match done.is_callable() {
+        true => scope::run_held(cx, Held::Socket(id), end),
+        false => end(cx),
     }
-    Ok(())
 }

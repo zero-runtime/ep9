@@ -35,11 +35,11 @@
 //! - The parser of `ep9_http` lives in [`State`] by the id that the JS object has under a private name. `close()`
 //!   drops it. A borrow ends before JS runs.
 //! - While a callback runs, the program can free this parser and give it to another connection. `initialize` and
-//!   `close` count up ([`Entry::turn`]), and the call below them stops: it hands out nothing more. (node goes on and
-//!   gives the rest to the new owner.)
+//!   `execute` give it a new number ([`Entry::turn`]), and the call below them stops: it hands out nothing more. (node
+//!   goes on and gives the rest to the new owner.)
 //! - A function of `common.rs` in a slot is called as Rust, with no arguments of JS between.
 //! - `consume(handle)`: the bytes of a socket of `node:net` go from the reactor to [`on_bytes`], with no Buffer and no
-//!   event. node runs the ticks and the jobs behind each part of a body and each early header list then, so the turn
+//!   event. node runs the ticks and the jobs behind each part of a body and each call of `kOnHeaders` then, so the turn
 //!   ends there and [`go_on`] parses the rest in the next one. Last, the slot `kOnExecute` gets the count or the Error.
 #![deny(
     clippy::unwrap_used,
@@ -84,7 +84,8 @@ const JS_THREW: (&str, &str) = ("HPE_JS_EXCEPTION", "JS Exception");
 /// One parser. Rust data only.
 struct Entry {
     parser: Parser,
-    /// Counts `initialize` and `execute`: a call that is still open below a callback sees that it is over.
+    /// The number of the last `initialize` or `execute` ([`State::next_turn`]): a call that is still open below a
+    /// callback sees that it is over.
     turn: u32,
     /// `remove()` ran: no callback until `initialize`.
     is_removed: bool,
@@ -93,6 +94,12 @@ struct Entry {
     in_list: bool,
     is_active: bool,
     has_head: bool,
+    /// The headers of a head are handed out, and the ticks run behind them: the head itself comes next.
+    owes_head: bool,
+    /// The ticks run behind a part of a body, and not behind a list of headers.
+    is_in_body: bool,
+    /// A tick behind a list of headers threw: `kOnExecute` does not hear of this input.
+    is_silent: bool,
     /// When the message started; `None`: the connection is idle.
     started: Option<Instant>,
     /// The bytes of the call that runs (`getCurrentBuffer`).
@@ -115,6 +122,8 @@ pub(crate) struct State {
     all: RefCell<Vec<Option<Box<Entry>>>>,
     free: RefCell<Vec<u32>>,
     lists: Cell<u32>,
+    /// The last number of [`State::next_turn`].
+    turns: Cell<u32>,
     /// The buffer for the copy of the input.
     spare: RefCell<Option<Rc<Vec<u8>>>>,
     /// The parser (its id and its turn) that has bytes left for the next turn: the item `Rest` of the record is it.
@@ -140,15 +149,26 @@ impl State {
             || self.spare.try_borrow_mut().is_err()
     }
 
+    /// A number that no other call has. One counter for all parsers: the id of a closed parser goes to the next new
+    /// one, and a counter of its own would come to the number of a call that is still open for the closed one.
+    fn next_turn(&self) -> u32 {
+        let turn = self.turns.get().wrapping_add(1);
+        self.turns.set(turn);
+        turn
+    }
+
     fn add(&self) -> u32 {
         let entry = Some(Box::new(Entry {
             parser: Parser::new(Kind::Request, MAX_HEAD, 0),
-            turn: 0,
+            turn: self.next_turn(),
             is_removed: false,
             list: 0,
             in_list: false,
             is_active: false,
             has_head: false,
+            owes_head: false,
+            is_in_body: false,
+            is_silent: false,
             started: None,
             current: None,
         }));
@@ -173,6 +193,17 @@ impl State {
         if gone.is_some() {
             self.free.borrow_mut().push(id);
         }
+    }
+
+    /// A new input for the parser `id`: the turn of the call that parses it. `None`: the parser is closed.
+    fn start(&self, id: u32) -> Option<u32> {
+        let turn = self.next_turn();
+        self.with(id, |e| {
+            e.parser.start_input();
+            (e.owes_head, e.is_silent) = (false, false);
+            e.turn = turn;
+            turn
+        })
     }
 
     /// `f` with the entry `id`, if it is there.
@@ -502,10 +533,11 @@ pub(super) fn start<'s>(
     } else {
         max
     };
+    let turn = http.next_turn();
     http.with(id, |e| {
         e.parser.reset(kind, max, flags);
-        e.turn = e.turn.wrapping_add(1);
-        (e.is_removed, e.has_head) = (false, false);
+        e.turn = turn;
+        (e.is_removed, e.has_head, e.owes_head) = (false, false, false);
         e.list = list;
         e.enlist((list != 0).then(Instant::now));
     });
@@ -667,8 +699,9 @@ pub(crate) fn on_bytes<'s>(
     }
 }
 
-/// The next turn of a read whose bytes are not all parsed ([`State::has_rest`]). `threw`: a tick behind the last part
-/// threw, and the program goes on. In node the ticks belong to the callback of that part, so its parser ends there.
+/// The next turn of a read whose bytes are not all parsed ([`State::has_rest`]). `threw`: a tick behind the last
+/// callback threw, and the program goes on. In node the ticks belong to that callback: behind a part of a body the
+/// parser ends there, and behind a list of headers it goes on to the end of the input, and `kOnExecute` is not called.
 pub(crate) fn go_on<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, threw: bool) -> JsResult<()> {
     let rt = shared(cx)?;
     let (Some((id, turn)), Some(h)) = (rt.http.rest.take(), super::loaded(cx, k)?) else {
@@ -676,15 +709,24 @@ pub(crate) fn go_on<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, threw: bool) ->
     };
     let parser = h.item(cx, It::Rest);
     h.put(cx, It::Rest, Local::undefined())?;
-    // (a tick can have given the parser to another connection)
     let Some(Some(bytes)) = rt.http.within(id, turn, |e| e.current.clone()) else {
+        // (a tick gave the parser to another connection: no call of it is open now, so its input is of no use)
+        rt.http.with(id, |e| e.current = None);
         return Ok(());
     };
     if threw {
-        let (code, reason) = JS_THREW;
-        rt.http.within(id, turn, |e| e.parser.stop(code, reason));
-        rt.http.give_back(id, bytes);
-        return Ok(());
+        let is_over = rt.http.within(id, turn, |e| {
+            if e.is_in_body {
+                let (code, reason) = JS_THREW;
+                e.parser.stop(code, reason);
+            }
+            e.is_silent = !e.is_in_body;
+            e.is_in_body
+        });
+        if is_over == Some(true) {
+            rt.http.give_back(id, bytes);
+            return Ok(());
+        }
     }
     let run = Feeding {
         h,
@@ -797,11 +839,7 @@ pub(super) fn feed<'s>(
 impl<'s> Feeding<'s> {
     /// A new input for the parser `id`. `None`: it is closed.
     fn start(rt: &Shared, h: H<'s>, parser: Local<'s>, id: u32) -> Option<Feeding<'s>> {
-        let turn = rt.http.with(id, |e| {
-            e.parser.start_input();
-            e.turn = e.turn.wrapping_add(1);
-            e.turn
-        })?;
+        let turn = rt.http.start(id)?;
         Some(Feeding {
             h,
             parser,
@@ -825,9 +863,9 @@ impl<'s> Feeding<'s> {
         done
     }
 
-    /// `parser[kOnExecute](ret)`, if the parser has its owner still.
+    /// `parser[kOnExecute](ret)`, if the parser has its owner still and no tick behind a list of headers threw.
     fn tell_executed(&self, cx: &mut Cx<'s>, rt: &Shared, ret: Local<'s>) -> JsResult<()> {
-        if rt.http.within(self.id, self.turn, |_| ()).is_none() {
+        if rt.http.within(self.id, self.turn, |e| e.is_silent) != Some(false) {
             return Ok(());
         }
         let Some(f) = self.slot(cx, ON_EXECUTE)? else {
@@ -844,8 +882,13 @@ impl<'s> Feeding<'s> {
         let (id, turn) = (self.id, self.turn);
         let count = |n: usize| Ok(Some(Local::number(n as f64)));
         loop {
+            let mut is_told = false;
             let next = rt.http.within(id, turn, |e| {
-                let event = e.parser.next(input);
+                is_told = std::mem::take(&mut e.owes_head);
+                let event = match is_told {
+                    true => Event::Head,
+                    false => e.parser.next(input),
+                };
                 (event, e.is_removed, e.parser.at())
             });
             // (freed, or with another owner: a callback did it)
@@ -876,13 +919,27 @@ impl<'s> Feeding<'s> {
                 Event::Fields => {
                     self.on_fields(cx, input)?;
                     if rests {
+                        rt.http.within(id, turn, |e| e.is_in_body = false);
                         return Ok(None);
                     }
                 }
-                Event::Head => self.on_head(cx, input)?,
+                Event::Head => {
+                    if !is_told && self.is_told_early(cx, &rt)? {
+                        self.on_fields(cx, input)?;
+                        is_told = true;
+                        if rests {
+                            rt.http.within(id, turn, |e| {
+                                (e.owes_head, e.is_in_body) = (true, false);
+                            });
+                            return Ok(None);
+                        }
+                    }
+                    self.on_head(cx, input, is_told)?;
+                }
                 Event::Body(from, to) => {
                     self.on_body(cx, input.get(from..to).unwrap_or_default())?;
                     if rests && to > from {
+                        rt.http.within(id, turn, |e| e.is_in_body = true);
                         return Ok(None);
                     }
                 }
@@ -1006,7 +1063,17 @@ impl<'s> Feeding<'s> {
         })
     }
 
-    fn on_head(&self, cx: &mut Cx<'s>, input: &[u8]) -> JsResult<()> {
+    /// Do the headers of this head go to `kOnHeaders`? After the first list that went there, all of this parser do, up
+    /// to the next `initialize`.
+    fn is_told_early(&self, cx: &mut Cx<'s>, rt: &Shared) -> JsResult<bool> {
+        let is_flushed = rt
+            .http
+            .within(self.id, self.turn, |e| e.parser.is_flushed());
+        Ok(is_flushed == Some(true) && self.slot(cx, ON_HEADERS_COMPLETE)?.is_some())
+    }
+
+    /// `is_told`: `kOnHeaders` had the headers and the target.
+    fn on_head(&self, cx: &mut Cx<'s>, input: &[u8], is_told: bool) -> JsResult<()> {
         let rt = shared(cx)?;
         let answer = |answer: i32| {
             rt.http
@@ -1034,12 +1101,7 @@ impl<'s> Feeding<'s> {
             answer(0);
             return Ok(());
         };
-        let is_flushed = rt
-            .http
-            .within(self.id, self.turn, |e| e.parser.is_flushed());
-        if is_flushed == Some(true) {
-            self.on_fields(cx, input)?;
-        } else {
+        if !is_told {
             head.headers = self.headers(cx, input)?;
             if head.method.is_some() {
                 head.url = self.url(cx, input)?;
@@ -1239,4 +1301,28 @@ fn expired<'s>(
         }
         is_expired
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A callback closes its parser, and the next new parser gets the same id: the call that is still open below the
+    /// callback must not go on with that one.
+    #[test]
+    fn a_call_ends_with_its_parser() {
+        let state = State::default();
+        let id = state.add();
+        let open = state.start(id).unwrap();
+        assert_eq!(state.within(id, open, |_| ()), Some(()));
+        state.drop_entry(id);
+        assert_eq!(state.within(id, open, |_| ()), None);
+        assert_eq!(state.add(), id);
+        for _ in 0..4 {
+            assert_eq!(state.within(id, open, |_| ()), None);
+            let turn = state.start(id).unwrap();
+            assert_eq!(state.within(id, turn, |_| ()), Some(()));
+        }
+    }
 }

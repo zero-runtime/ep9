@@ -1439,6 +1439,17 @@ impl Net {
             .is_some_and(|s| s.refed && !matches!(s.state, State::Closed))
     }
 
+    /// Would a read of the connection `id` give something now? The system knows of bytes that no event of the loop told
+    /// yet. Nothing is read.
+    pub(crate) fn sock_has_pending(&self, id: u32) -> bool {
+        self.sock_ref(id).is_some_and(|s| match &s.state {
+            State::Stream(stream) if s.connect.is_none() => {
+                stream.os().is_some_and(ep9_os::socket::has_pending)
+            }
+            _ => false,
+        })
+    }
+
     /// The address of the TCP socket `id` on this machine.
     pub(crate) fn sock_local(&self, id: u32) -> io::Result<SocketAddr> {
         let s = self.sock_ref(id).ok_or_else(no_socket)?;

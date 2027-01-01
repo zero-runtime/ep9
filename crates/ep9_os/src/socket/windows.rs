@@ -13,14 +13,15 @@ use std::sync::Once;
 use windows_sys::Win32::Networking::WinSock::{
     ADDRINFOW, AF_INET, AF_INET6, AF_UNSPEC, FIONBIO, FreeAddrInfoW, GetAddrInfoW, GetNameInfoW,
     INVALID_SOCKET, IP_TOS, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPV6_TCLASS, IPV6_V6ONLY,
-    LINGER, NI_NAMEREQD, SD_SEND, SIO_TCP_INITIAL_RTO, SO_ERROR, SO_KEEPALIVE, SO_LINGER,
+    LINGER, MSG_PEEK, NI_NAMEREQD, SD_SEND, SIO_TCP_INITIAL_RTO, SO_ERROR, SO_KEEPALIVE, SO_LINGER,
     SOCK_STREAM, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE, SOCKET, SOL_SOCKET,
     TCP_INITIAL_RTO_PARAMETERS, TCP_KEEPCNT, TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_NODELAY,
     WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSA_NOT_ENOUGH_MEMORY, WSABUF, WSADATA,
-    WSAEAFNOSUPPORT, WSAEINVAL, WSAENOTSOCK, WSAEOPNOTSUPP, WSAESOCKTNOSUPPORT, WSAEWOULDBLOCK,
-    WSAGetLastError, WSAHOST_NOT_FOUND, WSAIoctl, WSANO_DATA, WSANO_RECOVERY, WSASend, WSASocketW,
-    WSAStartup, WSATRY_AGAIN, WSATYPE_NOT_FOUND, bind as sys_bind, connect as sys_connect,
-    getsockopt, ioctlsocket, listen as sys_listen, setsockopt, shutdown,
+    WSAEAFNOSUPPORT, WSAEINVAL, WSAENOTCONN, WSAENOTSOCK, WSAEOPNOTSUPP, WSAESOCKTNOSUPPORT,
+    WSAEWOULDBLOCK, WSAGetLastError, WSAHOST_NOT_FOUND, WSAIoctl, WSANO_DATA, WSANO_RECOVERY,
+    WSASend, WSASocketW, WSAStartup, WSATRY_AGAIN, WSATYPE_NOT_FOUND, bind as sys_bind,
+    connect as sys_connect, getsockopt, ioctlsocket, listen as sys_listen, recv, setsockopt,
+    shutdown,
 };
 use windows_sys::Win32::System::Pipes::{PIPE_READMODE_BYTE, PIPE_WAIT, SetNamedPipeHandleState};
 
@@ -213,6 +214,18 @@ pub(super) fn connect(s: Borrowed<'_>, addr: &SocketAddr) -> Result<bool> {
 pub(super) fn take_error(s: Borrowed<'_>) -> Result<Option<Error>> {
     let e = get(s, SOL_SOCKET, SO_ERROR)?;
     Ok((e != 0).then(|| Error::from_raw_os_error(e)))
+}
+
+pub(super) fn has_pending(s: Borrowed<'_>) -> bool {
+    let mut byte = 0_u8;
+    // SAFETY: `byte` lives for the call and has room for the one byte. The socket never blocks.
+    if unsafe { recv(raw(s), &raw mut byte, 1, MSG_PEEK) } >= 0 {
+        return true;
+    }
+    !matches!(
+        last().raw_os_error(),
+        Some(WSAEWOULDBLOCK | WSAENOTCONN | WSAENOTSOCK) | None
+    )
 }
 
 pub(super) fn write_now(s: Borrowed<'_>, parts: &[IoSlice<'_>]) -> Result<usize> {

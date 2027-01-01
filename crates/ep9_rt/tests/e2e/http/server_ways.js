@@ -27,7 +27,9 @@ const last = 'Connection: close\r\n';
     });
     await serve(server, async (port) => {
       const ends = (t) => t.endsWith('/2');
-      show(event, await talk(port, [get('/1'), get('/2')], ends));
+      show(event, await talk(port, [get('/1') + get('/2')], ends));
+      // (With `readable` nobody reads what comes later: no answer, in node too.)
+      if (event !== 'readable') show(`${event}, one by one`, await talk(port, [get('/1'), { after: '/1' }, get('/2')], ends));
     });
   }
   // 'connection' of the program: before the listener of http and after it.
@@ -125,14 +127,23 @@ const last = 'Connection: close\r\n';
   // A parser with a `free` of the program, and its slots while it works and after it.
   const { HTTPParser } = require('node:_http_common');
   let parser;
+  let isFree;
+  const freed = new Promise((done) => (isFree = done));
   const free = http.createServer((req, res) => {
     ({ parser } = req.socket);
     const slots = ['kOnExecute', 'kOnTimeout'].map((k) => typeof parser[HTTPParser[k]]);
     console.log(slots.join(), parser.socket === req.socket, parser.incoming === req);
-    parser.free = () => console.log('free', parser._consumed, parser[HTTPParser.kOnExecute], parser[HTTPParser.kOnTimeout]);
+    parser.free = () => {
+      console.log('free', parser._consumed, parser[HTTPParser.kOnExecute], parser[HTTPParser.kOnTimeout]);
+      isFree();
+    };
     res.end();
   });
-  await serve(free, async (port) => show('own free', await talk(port, [get('/', last)])));
+  await serve(free, async (port) => {
+    const text = await talk(port, [get('/', last)]);
+    await freed;
+    show('own free', text);
+  });
   delete parser.free;
 
   // The async context of each request, also with two on one connection.

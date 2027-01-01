@@ -387,6 +387,17 @@ Parse Error HPE_JS_EXCEPTION "JS Exception"
 38 begin; head [1,1,["Content-Length","0"],null,null,200,"OK",false,true]; end
 Parse Error HPE_PAUSED "Paused"
 18
+64 undefined Parse Error HPE_PAUSED "Paused" Parse Error HPE_PAUSED "Paused"
+64 [
+  'begin',
+  'body Buffer a',
+  'body Buffer b',
+  'end',
+  'begin',
+  'body Buffer a',
+  'body Buffer b',
+  'end'
+]
 parsers 1000 0 FreeList parsersCb
 null null null null 1 true 0 true 1
 35 DELETE,GET,HEAD,POST,PUT,CONNECT,OPTIONS,TRACE,COPY,LOCK,MKCOL,MOVE,PROPFIND,PROPPATCH,SEARCH,UNLOCK,BIND,REBIND,UNBIND,ACL,REPORT,MKACTIVITY,CHECKOUT,MERGE,M-SEARCH,NOTIFY,SUBSCRIBE,UNSUBSCRIBE,PATCH,PURGE,MKCALENDAR,LINK,UNLINK,SOURCE,QUERY

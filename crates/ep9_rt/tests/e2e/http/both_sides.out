@@ -1,0 +1,69 @@
+straight: a new socket
+  connection: listen
+  one body:  listen
+  one end: one 4
+  one finish: one
+  one request: listen true
+  one response: one
+  one socket: one false
+straight: a used socket and a body
+  two body: listen listen
+  two end: two 4
+  two finish: two
+  two request: listen true
+  two response: two
+  two socket: two true
+straight: a request waits in the queue
+  big body:  listen
+  big end: big 300001
+  big finish: big
+  big request: listen true
+  big response: big
+  big socket: big true
+  queued body:  listen
+  queued end: queued 4
+  queued finish: queued
+  queued request: listen true
+  queued response: queued
+  queued socket: queued false
+after HTTPCLIENTREQUEST
+after HTTPINCOMINGMESSAGE
+after TCPCONNECTWRAP
+after TCPWRAP
+before HTTPCLIENTREQUEST
+before HTTPINCOMINGMESSAGE
+before TCPCONNECTWRAP
+before TCPWRAP
+init HTTPCLIENTREQUEST
+init HTTPINCOMINGMESSAGE
+init TCPCONNECTWRAP
+init TCPWRAP
+looks: a new socket
+  connection: listen
+  one body:  listen
+  one end: one 4
+  one finish: one
+  one request: listen true
+  one response: one
+  one socket: one false
+looks: a used socket and a body
+  two body: listen listen
+  two end: two 4
+  two finish: two
+  two request: listen true
+  two response: two
+  two socket: two true
+looks: a request waits in the queue
+  big body:  listen
+  big end: big 300001
+  big finish: big
+  big request: listen true
+  big response: big
+  big socket: big true
+  queued body:  listen
+  queued end: queued 4
+  queued finish: queued
+  queued request: listen true
+  queued response: queued
+  queued socket: queued false
+closed with no callback: 0

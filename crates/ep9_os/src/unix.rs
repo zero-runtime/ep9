@@ -1493,6 +1493,7 @@ pub(crate) mod clib {
         fn initgroups(name: *const c_char, group: gid_t) -> c_int;
         fn isatty(fd: c_int) -> c_int;
         fn listen(fd: c_int, backlog: c_int) -> c_int;
+        fn recv(fd: c_int, to: *mut c_void, size: size_t, flags: c_int) -> ssize_t;
         fn setegid(id: gid_t) -> c_int;
         fn seteuid(id: uid_t) -> c_int;
         fn setgid(id: gid_t) -> c_int;

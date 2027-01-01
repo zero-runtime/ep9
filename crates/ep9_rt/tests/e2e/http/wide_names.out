@@ -1,0 +1,119 @@
+--- /set-length
+"HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- /set-coding
+"HTTP/1.1 200 OK\r\n
+Transfer-Encoding: chunked\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+5\r\n
+hello\r\n
+0\r\n
+\r\n
+"
+--- /set-both
+"HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Transfer-Encoding: chunked\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+5\r\n
+hello\r\n
+0\r\n
+\r\n
+"
+--- /head-object
+"HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- /head-list
+"HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- /head-coding
+"HTTP/1.1 200 OK\r\n
+Transfer-Encoding: chunked\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+5\r\n
+hello\r\n
+0\r\n
+\r\n
+"
+--- /disposition
+"HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Content-Disposition: a; b=\"ï¿½\"\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- /remove
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- GET length
+"GET / HTTP/1.1\r\n
+Content-Length: 5\r\n
+Host: HOST\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- GET coding
+"GET / HTTP/1.1\r\n
+Transfer-Encoding: chunked\r\n
+Host: a\r\n
+Connection: close\r\n
+\r\n
+2\r\n
+he\r\n
+3\r\n
+llo\r\n
+0\r\n
+\r\n
+"
+--- POST length
+"POST / HTTP/1.1\r\n
+Content-Length: 5\r\n
+Host: HOST\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- POST coding
+"POST / HTTP/1.1\r\n
+Transfer-Encoding: chunked\r\n
+Host: a\r\n
+Connection: close\r\n
+\r\n
+2\r\n
+he\r\n
+3\r\n
+llo\r\n
+0\r\n
+\r\n
+"
+Content-Length { 'content-length': 'v0' }
+Authorization { authorization: 'v0' }
+If-Modified-Since { 'if-modified-since': 'v0' }
+Proxy-Authorization { 'proxy-authorization': 'v0' }
+Something-Else { 'something-else': 'v0, v1, v2' }
+--- code
+"HTTP/1.1 431 Request Header Fields Too Large\r\n
+Connection: close\r\n
+\r\n
+"
