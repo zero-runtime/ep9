@@ -1162,7 +1162,12 @@ fn t1_call_t0_forwards_form_t_code() {
             FORWARDED_CALLS.with(|h| h.set(0));
             T0_FORWARDED_CALLS.with(|h| h.set(0));
             take_runs();
-            let t = call_global(&mut iso, "many", &[Value::int32(5)]);
+            let mut go = || call_global(&mut iso, "many", &[Value::int32(5)]);
+            // (the T0 call goes its cold way while another test has the switch off for its isolate)
+            let t = match on {
+                true => crate::call::with_all_fast_paths_on(go),
+                false => go(),
+            };
             let counts = (
                 take_runs(),
                 FORWARDED_CALLS.with(|h| h.get()),

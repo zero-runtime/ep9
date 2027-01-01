@@ -338,7 +338,8 @@ mod tests {
             static LEFT: Cell<u32> = const { Cell::new(0) };
         }
         let _seats = SEATS.lock().unwrap_or_else(PoisonError::into_inner);
-        let seats = [sit(), sit(), sit(), sit(), sit()];
+        // (A thread can be at work here for another test, and that counts as 2 sitters: so 3 for each thread.)
+        let seats = [(); 3 * MOST].map(|()| sit());
         assert!((0..MOST).all(|i| seats.contains(&i)));
         let (tx, rx) = channel();
         let add = |seat, n| {

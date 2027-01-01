@@ -2124,17 +2124,36 @@ static ANY_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// The `Runtime::id` of every isolate whose human fast paths are off.
 static OFF: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 
-/// The result of `f`, and whether the fast paths of every isolate were on while it ran: then no isolate can
-/// turn them off before `f` ends. (Another test may have them off for its isolate.) `f` changes no switch.
+/// The result of `f`, which runs once, when the fast paths of every isolate are on: no isolate can turn them off
+/// before `f` ends. (Another test may have them off for its isolate: this waits.) `f` changes no switch, and the
+/// isolate of the caller has them on. A call in `f` is fine.
 #[cfg(test)]
-pub(crate) fn with_all_fast_paths_on<R>(f: impl FnOnce() -> R) -> (R, bool) {
-    let off = OFF
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let on = off.is_empty();
-    // `is_off` takes the lock while some isolate has them off.
-    let _held = on.then_some(off);
-    (f(), on)
+pub(crate) fn with_all_fast_paths_on<R>(f: impl FnOnce() -> R) -> R {
+    thread_local! {
+        static HELD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// Also after a panic of `f`: a later test can run on this thread.
+    struct Held;
+    impl Drop for Held {
+        fn drop(&mut self) {
+            HELD.with(|h| h.set(false));
+        }
+    }
+    if HELD.with(|h| h.get()) {
+        return f();
+    }
+    loop {
+        let off = OFF
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if off.is_empty() {
+            HELD.with(|h| h.set(true));
+            let _held = Held;
+            return f();
+        }
+        drop(off);
+        std::thread::yield_now();
+    }
 }
 
 /// Whether the human fast paths of `rt`'s isolate are on (the default). Not a GC point.

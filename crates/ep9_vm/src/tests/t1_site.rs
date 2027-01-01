@@ -840,14 +840,9 @@ fn both(
         }
         (c, crate::t1_call::OTHER_CALLS.with(|n| n.get()))
     };
-    // Again while another test has the fast paths of its isolate off: then entry 22 makes each of these calls.
-    let ((want, _), (got, other)) = loop {
-        let (calls, on) = crate::call::with_all_fast_paths_on(|| (one(false), one(true)));
-        if on {
-            break calls;
-        }
-        std::thread::yield_now();
-    };
+    // (Once: the first call can change what the next one does. While another test has the fast paths of its
+    // isolate off, entry 22 makes each of these calls.)
+    let ((want, _), (got, other)) = crate::call::with_all_fast_paths_on(|| (one(false), one(true)));
     assert!(other <= 1, "{s:?}: entry 22 made it {other} times");
     (want, got, other == 0)
 }

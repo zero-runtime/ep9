@@ -161,7 +161,9 @@ fn folders_tell_of_their_files() {
     };
     let (flat, deep) = (add(1, false), add(2, true));
     let in_inner = std::path::Path::new("inner").join("f").into_os_string();
-    // (the watch of macOS begins a moment after the call: the write comes again)
+    // (the watch of macOS begins a moment after the call, also between the two writes: both come again until each
+    // event is there)
+    let want: [(u8, OsString); 3] = [(1, "a".into()), (2, "a".into()), (2, in_inner.clone())];
     let mut seen = Vec::new();
     for _ in 0..100 {
         std::fs::write(dir.join("a"), "1").unwrap();
@@ -169,18 +171,12 @@ fn folders_tell_of_their_files() {
         while let Ok(event) = rx.recv_timeout(Duration::from_millis(100)) {
             seen.push(event);
         }
-        if seen.iter().any(|(_, name)| *name == in_inner) {
+        if want.iter().all(|event| seen.contains(event)) {
             break;
         }
     }
-    assert!(
-        seen.contains(&(1, "a".into())) && seen.contains(&(2, "a".into())),
-        "{seen:?}"
-    );
-    assert!(
-        seen.contains(&(2, in_inner.clone())) && !seen.contains(&(1, in_inner)),
-        "{seen:?}"
-    );
+    assert!(want.iter().all(|event| seen.contains(event)), "{seen:?}");
+    assert!(!seen.contains(&(1, in_inner)), "{seen:?}");
     folders.remove(flat);
     folders.remove(deep);
     while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}

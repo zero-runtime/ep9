@@ -7,18 +7,23 @@ const turn = () => new Promise((done) => setTimeout(done, 1));
 const registries = [];
 /**
  * Counts with a registry and makes 20 objects in a turn: a WeakRef puts its target into a list that lives to the end of
- * the turn, and one old word on the stack that a collector finds would keep the whole list.
+ * the turn, and one old word on the stack that a collector finds would keep the whole list. One run on Windows gave
+ * `mixed` for a kind that gives `collected`, so that answer counts again with new objects. A leak gives it each time.
  */
 const count = async (label, make, turns = 100) => {
-  let gone = 0;
-  const registry = new FinalizationRegistry(() => { gone++; });
-  registries.push(registry);
-  for (let i = 0; i < N; i++) {
-    (function one() { registry.register(make(i), i); })();
-    if (i % 20 === 19) await turn();
+  let answer;
+  for (let round = 0; round < 3 && (round === 0 || answer === 'mixed'); round++) {
+    let gone = 0;
+    const registry = new FinalizationRegistry(() => { gone++; });
+    registries.push(registry);
+    for (let i = 0; i < N; i++) {
+      (function one() { registry.register(make(i), i); })();
+      if (i % 20 === 19) await turn();
+    }
+    for (let i = 0; i < turns && gone <= N / 2; i++) { await turn(); gc(); }
+    answer = gone > N / 2 ? 'collected' : gone === 0 ? 'kept' : 'mixed';
   }
-  for (let i = 0; i < turns && gone <= N / 2; i++) { await turn(); gc(); }
-  print(label, gone > N / 2 ? 'collected' : gone === 0 ? 'kept' : 'mixed');
+  print(label, answer);
 };
 (async () => {
   const f = () => {};
