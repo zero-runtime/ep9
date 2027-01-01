@@ -4,7 +4,8 @@
 //! ```text
 //!  read_text(file)                  not readable, not UTF-8 (row I5) ------------> Io (exit 2)
 //!  unit_bytes(name, text, mode, host)
-//!    compile_unit: ep9_frontend::compile(text, goal + strict, { build id: host's, embed_source: false })
+//!    compile_unit: ep9_frontend::compile(text, goal + strict, { build id: host's, embed_source: false }), or
+//!                  ep9_frontend::compile_typescript(text, goal, TS flags, ..) for .ts, .mts and .cts
 //!                                   a compile error: the text `ep9` prints ------> Compile (exit 1)
 //!    with native code: crate::native::native_part(unit, request)
 //!    ep9_unit::blob::write_unit(unit, text, host), with the native part
@@ -19,7 +20,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ep9_bytecode::VerifiedUnit;
+use ep9_bytecode::{TsFlags, VerifiedUnit};
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
 use ep9_unit::HostInfo;
 use ep9_unit::blob::write_unit_with;
@@ -37,15 +38,22 @@ pub enum Goal {
 }
 
 impl Goal {
-    /// The goal by the file name: `.mjs` is a module, any other name a script (a1-design.md
+    /// The goal by the file name: `.mjs` and `.mts` are modules, any other name a script (a1-design.md
     /// 4.1; the runtime's own detection is in `ep9_rt`, which stage 1 does not link).
     pub fn of(path: &Path) -> Goal {
-        if path.extension().is_some_and(|e| e == "mjs") {
+        if path.extension().is_some_and(|e| e == "mjs" || e == "mts") {
             Goal::Module
         } else {
             Goal::Script
         }
     }
+}
+
+/// Is `path` a TypeScript file (`.ts`, `.mts`, `.cts`)? The rule of the runtime
+/// (`ep9_rt::load::is_typescript`).
+pub fn is_typescript(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e == "ts" || e == "mts" || e == "cts")
 }
 
 /// Why a file gave no unit.
@@ -95,18 +103,22 @@ pub struct FileMode {
     pub goal: Goal,
     /// A strict script.
     pub strict: bool,
+    /// The text is TypeScript, with these options of its project.
+    pub types: Option<TsFlags>,
 }
 
 impl FileMode {
-    /// A sloppy script.
+    /// A sloppy script of JavaScript.
     pub const SCRIPT: FileMode = FileMode {
         goal: Goal::Script,
         strict: false,
+        types: None,
     };
-    /// A module.
+    /// A module of JavaScript.
     pub const MODULE: FileMode = FileMode {
         goal: Goal::Module,
         strict: false,
+        types: None,
     };
 }
 
@@ -117,6 +129,8 @@ pub struct FileModes {
     pub goal: Option<Goal>,
     /// `--strict`.
     pub strict: bool,
+    /// The options of a TypeScript file.
+    pub types: TsFlags,
 }
 
 impl FileModes {
@@ -125,12 +139,14 @@ impl FileModes {
         FileMode {
             goal: self.goal.unwrap_or_else(|| Goal::of(path)),
             strict: self.strict,
+            types: is_typescript(path).then_some(self.types),
         }
     }
 }
 
 /// The verified unit of `text`, compiled as `ep9` compiles the file. `embed`: with the source inside, so its
-/// content hash is the one that the facts of a run name.
+/// content hash is the one that the facts of a run name. A TypeScript unit always has its text inside: the one
+/// without the types.
 pub fn compile_unit(
     name: &str,
     text: &str,
@@ -140,20 +156,36 @@ pub fn compile_unit(
 ) -> Result<VerifiedUnit, Failure> {
     let options = CompileOptions {
         engine_build_id: host.engine_build_id,
-        embed_source: embed,
+        embed_source: embed || mode.types.is_some(),
     };
-    let opts = match mode.goal {
-        Goal::Script if mode.strict => SourceOpts::script(Strictness::Strict),
-        Goal::Script => SourceOpts::script(Strictness::Sloppy),
-        Goal::Module => SourceOpts::module(),
+    let unit = match (mode.types, mode.goal) {
+        (Some(_), Goal::Script) if mode.strict => {
+            let text = format!("ep9c: {name}: --strict is not for a TypeScript script");
+            return Err(Failure::Compile(text));
+        }
+        (Some(flags), goal) => {
+            let goal = match goal {
+                Goal::Script => ep9_frontend::Goal::Script,
+                Goal::Module => ep9_frontend::Goal::Module,
+            };
+            ep9_frontend::compile_typescript(text, goal, flags, options)
+        }
+        (None, goal) => {
+            let opts = match goal {
+                Goal::Script if mode.strict => SourceOpts::script(Strictness::Strict),
+                Goal::Script => SourceOpts::script(Strictness::Sloppy),
+                Goal::Module => SourceOpts::module(),
+            };
+            ep9_frontend::compile(text, opts, options)
+        }
     };
-    ep9_frontend::compile(text, opts, options)
-        .map_err(|e| Failure::Compile(compile_error_text(name, &e)))
+    unit.map_err(|e| Failure::Compile(compile_error_text(name, &e)))
 }
 
 /// The bytecode unit of `text` (the file `name`) for `host`: the front-end compile of the text
 /// with no source inside, then the A1 writer (a `bytecode` and a `source` section). [`compile_unit`] has the one
-/// compile call of `ep9c`; no eval or `Function()` string is ever compiled (KR-2).
+/// compile call of `ep9c` for JavaScript; no eval or `Function()` string is ever compiled (KR-2). The unit of a
+/// TypeScript file has the text without the types too (`write_unit`).
 pub fn unit_bytes(
     name: &str,
     text: &str,

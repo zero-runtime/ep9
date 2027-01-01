@@ -252,6 +252,7 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
     ["snapshot", "          EP9_SNAPSHOT: check\n", "          EP9_SNAPSHOT: off\n"],
     ["snapshot", "run: cargo xtask snapshot --profile dev-opt --locked\n", "run: cargo build -p ep9_cli --profile dev-opt --locked\n"],
     ["lib-types", "run: cargo xtask lib-types\n", "run: cargo xtask lib-types || true\n"],
+    ["aot-gate", "- name: The release ep9\n        run: cargo build --release --locked", "- name: The release ep9\n        run: cargo build --locked"],
   ]) {
     const faults = check(broken("ci", from, to)).filter((f) => f.startsWith("jobs: "));
     assert.equal(faults.length, 1, faults.join("\n"));
@@ -263,6 +264,7 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
   const gate = at("SP-GC gate", "matrix.job == 'spike gates'");
   const http = at("ep9_http (fmt, clippy, rustdoc, tests in debug and release)", "matrix.leg == 'debug'");
   const rx = at("RX0 against RX1 on the test262 and mjsunit regexps (release)", "matrix.part == 'release'");
+  const aot = at("Ahead-of-time code in ep9 against node", "((matrix.leg == 'release' && matrix.target.name == 'macos-arm64') || matrix.leg == 'release run')");
   const kernels = at("kernels", "contains(matrix.parts, 'kernels')");
   for (const [job, name, from, to] of [
     ["test262", "test262 exec", `${exec}        run: '"$RUNNER_TEMP/ep9-test262" exec --json test262-exec.json'\n`, ""],
@@ -270,6 +272,7 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
     ["spikes", "SP-GC gate", gate, gate.replace("spike gates", "Zen 3 report")],
     ["rt", "ep9_http (fmt, clippy, rustdoc, tests in debug and release)", http, http.replace(" }}", " && matrix.target.name == 'linux-x64' }}")],
     ["rx1", "RX0 against RX1 on the test262 and mjsunit regexps (release)", rx, rx.replace("== 'release'", "== 'debug'")],
+    ["rt", "Ahead-of-time code in ep9 against node", aot, aot.replace(" || matrix.leg == 'release run'", "")],
     ["small-gates", "kernels", kernels, kernels.replace(" }}", " && matrix.name == 'linux-x64' }}")],
   ]) {
     red(broken("ci", from, to), `jobs: the job ${job} must have the step "${name}" once`);
@@ -285,6 +288,7 @@ test("jobs: a guarded step or job head does not change without JOBS", () => {
     ["release-tests", "    if: ${{ !cancelled()", "    if: ${{ false && !cancelled()"],
     ["no-jit-units", "    steps:\n", '    env: { RUSTFLAGS: "-O" }\n    steps:\n'],
     ["rt", "leg: [debug, jitless, release]", "leg: [debug, release]"],
+    ["aot-gate", ', {"name":"linux-arm64","os":"ubuntu-24.04-arm"}', ""],
   ]) {
     const head = jobHead(job);
     assert.equal(head.split(from).length, 2, `${job}: ${from}`);

@@ -1360,3 +1360,142 @@ fn files_with_no_package_type_and_other_texts() {
     assert_eq!(out.program_stderr(), plain.stderr.trim_end(), "{out:?}");
     assert_eq!(out.units(), ["load throws.js"], "{out:?}");
 }
+
+// ---- TypeScript ----------------------------------------------------------------------------------
+
+/// The unit of the TypeScript module `text`: its source section has the text of the file, and the unit
+/// has the text without the types (`ep9c build --bytecode a.ts --module`).
+fn typescript_unit(text: &str, set_class_fields: bool) -> TestUnit {
+    let flags = ep9_bytecode::TsFlags {
+        use_define_for_class_fields: !set_class_fields,
+        ..ep9_bytecode::TsFlags::DEFAULT
+    };
+    let options = ep9_frontend::CompileOptions::default();
+    let unit =
+        ep9_frontend::compile_typescript(text, ep9_frontend::Goal::Module, flags, options).unwrap();
+    let mut made = a1::bytecode_unit(&unit, text, &HostInfo::current());
+    let build = HostInfo::current().engine_build_id;
+    made.sections[0].1 = ep9_unit::cache::entry_unit_bytes(&unit, &build);
+    made
+}
+
+const TYPED: [(&str, &str); 2] = [
+    (
+        "app.ts",
+        "import type { T } from './shape.ts';\nimport { Box, twice } from './shape.ts';\n\
+         const b: Box<number> = new Box<number>(20);\nlet t: T = twice(b.v as number);\n\
+         print(t, twice.toString().includes('number'), twice.length);\n\
+         try { b.fail(); } catch (e: unknown) { print((e as Error).stack!.split('\\n')[1]!.replace(/^.*\\//, '')); }\n",
+    ),
+    (
+        "shape.ts",
+        "export type T = number;\nclass Old { set v(x: unknown) { print('set'); } }\n\
+         export class Box<V> extends Old {\n  v: V = 1 as V;\n  constructor(v: V) { super(); \
+         this.v = v; }\n  fail(): never { throw new Error('no'); }\n}\n\
+         export function twice(x: number): number { return x * 2; }\n",
+    ),
+];
+const TYPED_OUT: &str = "40 false 1\nshape.ts:6:25)\n";
+
+fn typed_app(name: &str, set_class_fields: bool) -> Dir {
+    let d = Dir::new(name);
+    d.write("dist/package.json", "{ \"type\": \"module\" }\n");
+    for (file, text) in TYPED {
+        d.write(&format!("dist/{file}"), text);
+        let unit = typescript_unit(text, set_class_fields).encode();
+        d.write(&format!("dist/u/{file}.ep9u"), unit);
+    }
+    let entries = [
+        ("app.ts", Some("app.ts.ep9u")),
+        ("shape.ts", Some("shape.ts.ep9u")),
+    ];
+    d.write("dist/u/units.json", units_json(&entries));
+    d
+}
+
+/// TypeScript modules run from their units with no compile; also when only the imports say that the
+/// files are modules.
+#[test]
+fn typescript_modules_run_from_their_units() {
+    let d = typed_app("typed", false);
+    let loaded = ["load app.ts", "load shape.ts"];
+    ep9_in(&d.0, &["run", "dist/app.ts"], &[]).ok(TYPED_OUT);
+    run_app(&d, &[], "app.ts").ok(TYPED_OUT).all_loaded(&loaded);
+    d.write("dist/package.json", "{}\n");
+    run_app(&d, &[], "app.ts").ok(TYPED_OUT).all_loaded(&loaded);
+}
+
+/// What makes a TypeScript unit stale: another text, also if only a type changed; a tsconfig.json that
+/// gives class fields the other meaning; a unit of the JavaScript text, and the other way round.
+#[test]
+fn a_stale_typescript_unit_is_compiled_with_one_warning() {
+    let d = typed_app("typed-stale", false);
+    let other = TYPED[1].1.replacen("T = number", "T = string", 1);
+    d.write("dist/shape.ts", other);
+    let out = run_app(&d, &[], "app.ts").ok(TYPED_OUT);
+    out.one_warning(1, &["warning: shape.ts: ", "(stale: the text of the file "]);
+
+    let d = typed_app("typed-options", false);
+    let set = "{ \"compilerOptions\": { \"useDefineForClassFields\": false } }";
+    d.write("dist/tsconfig.json", set);
+    let set_out = format!("set\nset\n{}", TYPED_OUT.replacen("40", "NaN", 1));
+    ep9_in(&d.0, &["run", "dist/app.ts"], &[]).ok(&set_out);
+    let out = run_app(&d, &[], "app.ts").ok(&set_out);
+    assert_eq!(out.stat("compiles"), 2, "{out:?}");
+    assert_eq!(out.warnings().len(), 2, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("(stale: the unit was made with other TypeScript options)")
+    );
+    let d = typed_app("typed-set", true);
+    d.write("dist/tsconfig.json", set);
+    let loaded = ["load app.ts", "load shape.ts"];
+    run_app(&d, &[], "app.ts").ok(&set_out).all_loaded(&loaded);
+
+    let text = "export const n = 1;\nprint(n);\n";
+    for (file, unit) in [
+        ("a.ts", unit_of(true, text)),
+        ("a.js", typescript_unit(text, false)),
+    ] {
+        let d = Dir::new("typed-kind");
+        d.write("dist/package.json", "{ \"type\": \"module\" }\n");
+        d.write(&format!("dist/{file}"), text);
+        d.write("dist/u/a.ep9u", unit.encode());
+        d.write("dist/u/units.json", units_json(&[(file, Some("a.ep9u"))]));
+        run_app(&d, &[], file)
+            .ok("1\n")
+            .one_warning(1, &["(stale: the unit "]);
+    }
+}
+
+/// A TypeScript file that is CommonJS takes no unit, and a module that only its `await` shows takes its own.
+#[test]
+fn a_typescript_file_with_no_import_and_no_export() {
+    for (text, want, units, compiles) in [
+        (
+            "var n: number = 1;\nprint(typeof module, n);\n",
+            "object 1\n",
+            "not-a-module a.ts",
+            None,
+        ),
+        (
+            "const n: number = await 2;\nprint(n);\n",
+            "2\n",
+            "load a.ts",
+            Some(0),
+        ),
+    ] {
+        let d = Dir::new("typed-detect");
+        d.write("dist/package.json", "{}\n");
+        d.write("dist/a.ts", text);
+        d.write("dist/u/a.ep9u", typescript_unit(text, false).encode());
+        d.write("dist/u/units.json", units_json(&[("a.ts", Some("a.ep9u"))]));
+        let out = run_app(&d, &[], "a.ts").ok(want);
+        assert_eq!(out.units(), [units], "{out:?}");
+        assert_eq!(
+            out.warnings().len(),
+            usize::from(compiles.is_none()),
+            "{out:?}"
+        );
+    }
+}

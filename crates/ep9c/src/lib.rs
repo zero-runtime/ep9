@@ -15,7 +15,7 @@
 //!           load; 2 usage or I/O
 //! ```
 //!
-//! - Goal: `--module`, `--script`, else a `.mjs` file is a module and any other file a script
+//! - Goal: `--module`, `--script`, else a `.mjs` or `.mts` file is a module and any other file a script
 //!   ([`build::Goal::of`]). Stage 1 links no runtime, so no `package.json` rule.
 //! - No string compile (07:141, KR-2): the one compile call is the file entry in
 //!   [`build::unit_bytes`]; `tests/cli.rs` (`inv_i9_strings_stay_out`) checks it.

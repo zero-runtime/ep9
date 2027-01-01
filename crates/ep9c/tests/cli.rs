@@ -154,6 +154,45 @@ fn the_goal_comes_from_the_flags_then_the_extension() {
     assert_eq!(code(&o), EXIT_COMPILE, "{}", stderr(&o));
 }
 
+/// TypeScript files: the unit is the one that `ep9 run` compiles from the file, with the text of the file
+/// beside it. The types are taken out, not checked. `--set-class-fields` is the other option of a project.
+#[test]
+fn a_typescript_file_gives_the_unit_of_ep9_run() {
+    use ep9_bytecode::TsFlags;
+    let dir = fresh_dir("typescript");
+    let text = "type N = number;\nexport class A<T> { v: T; constructor(v: T) { this.v = v; } }\n\
+                export const a: A<N> = new A<N>('not a number');\nawait a;\n";
+    let want = |define| {
+        let flags = TsFlags {
+            use_define_for_class_fields: define,
+            ..TsFlags::DEFAULT
+        };
+        let options = CompileOptions::default();
+        ep9_frontend::compile_typescript(text, ep9_frontend::Goal::Module, flags, options)
+            .expect("compiles")
+            .into_inner()
+    };
+    for (name, flags, define) in [
+        ("a.ts", &["--module"][..], true),
+        ("a.mts", &[], true),
+        ("b.mts", &["--set-class-fields"], false),
+    ] {
+        let bytes = build(&dir, name, text.as_bytes(), flags);
+        let (opened, from) = bunit::open_with_text(&bytes, &HostInfo::current());
+        assert_eq!((opened.outcome_name(), from), ("load", text), "{name}");
+        assert_same_unit(&open_load(&bytes), &want(define));
+    }
+    // The error has the place in the file.
+    fs::write(dir.join("e.mts"), "let a: number = 1;\nlet b: = 2;\n").unwrap();
+    let o = ep9c(&["build", "--bytecode", "e.mts", "-o", "e.ep9u"], &dir);
+    assert_eq!(code(&o), EXIT_COMPILE, "{}", stderr(&o));
+    let lines = other_stderr_lines(&o);
+    assert!(
+        lines[0].starts_with("e.mts:2:8: SyntaxError: "),
+        "{lines:?}"
+    );
+}
+
 /// Two builds of one input give equal bytes, with `-o` and with `--out-dir` (H2 determinism;
 /// the G13 build and CI build the same unit).
 #[test]

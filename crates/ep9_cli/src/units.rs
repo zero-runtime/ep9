@@ -99,7 +99,12 @@ pub fn entry(
         } else {
             CodeKind::Script as u32
         };
-        let asked = open_unit(path.display().to_string(), read(path), source, flags);
+        let asked = open_unit(
+            path.display().to_string(),
+            read(path),
+            source,
+            Want::Js(flags),
+        );
         load::note(&asked.file, asked.outcome);
         if let Some(warning) = asked.warning(file) {
             if opts.unit.strict {
@@ -270,9 +275,17 @@ fn read_regular(path: &Path, meta: &std::fs::Metadata, max: u64) -> std::io::Res
     Ok(bytes)
 }
 
-/// Opens the unit `bytes` for the text `text` with the flags `flags`. `file`: the name in the
-/// answer.
-fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, flags: u32) -> Asked {
+/// What the text of a file is for a unit.
+#[derive(Clone, Copy)]
+enum Want {
+    /// JavaScript with these unit flags.
+    Js(u32),
+    /// A TypeScript module. The loader compares the options of its project (`Asked::take_for`).
+    TypeScript,
+}
+
+/// Opens the unit `bytes` for the text `text`, which is `want`. `file`: the name in the answer.
+fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, want: Want) -> Asked {
     let refused = |outcome, reason| Asked {
         file: file.clone(),
         outcome,
@@ -285,7 +298,8 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, flags: u
         Err((outcome, reason)) => return refused(outcome, reason),
     };
     let mut native = None;
-    let (outcome, verdict, unit) = match bunit::open(&bytes, host()) {
+    let (opened, made_from) = bunit::open_with_text(&bytes, host());
+    let (outcome, verdict, unit) = match opened {
         Opened::Load(unit) => (Outcome::Load, Verdict::Load, unit),
         Opened::Native { unit, native: part }
             if run::exec_options().preset() == Preset::JITLESS =>
@@ -301,7 +315,11 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, flags: u
         }
         Opened::LoadError(e) => return refused(Outcome::LoadError, e.to_string()),
     };
-    if let Some(reason) = bunit::stale_reason(&unit, text, flags) {
+    let stale = match want {
+        Want::Js(flags) => bunit::stale_reason(&unit, text, flags),
+        Want::TypeScript => bunit::stale_typescript(&unit, made_from, text),
+    };
+    if let Some(reason) = stale {
         return refused(Outcome::Stale, reason.into());
     }
     let (native, outcome) = match native.map(|part| part.code(&unit)) {
@@ -495,7 +513,11 @@ impl UnitSource for Folder {
             None => Err((Outcome::Missing, "the build made no unit for it".into())),
             Some(unit) => self.read_unit(unit),
         };
-        Some(open_unit(entry.file.clone(), bytes, text, MODULE_FLAGS))
+        let want = match load::is_typescript(path) {
+            true => Want::TypeScript,
+            false => Want::Js(MODULE_FLAGS),
+        };
+        Some(open_unit(entry.file.clone(), bytes, text, want))
     }
 }
 

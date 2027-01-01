@@ -179,6 +179,63 @@ fn write_unit_refuses_a_source_that_is_not_the_units() {
     );
 }
 
+/// A TypeScript unit has two texts: the source section holds the file, the unit the text without the types.
+#[test]
+fn a_typescript_unit_keeps_the_text_of_the_file() {
+    use ep9_bytecode::TsFlags;
+    use ep9_frontend::{CompileOptions, Goal, compile_typescript};
+    let host = test_host();
+    let options = CompileOptions::default();
+    let made =
+        |text: &str| compile_typescript(text, Goal::Module, TsFlags::DEFAULT, options).unwrap();
+    let text = "enum E { A = 1 }\nexport function f<T>(a: T): T { return a; }\nf(E.A);\n";
+    let unit = made(text);
+    let own = unit.source.clone().unwrap();
+    assert!(own.len() == text.len() && *own != *text);
+    let bytes = write_unit(&unit, text, &host).unwrap();
+    let (opened, from) = bunit::open_with_text(&bytes, &host);
+    assert_eq!(from, text);
+    let Opened::Load(u) = opened else {
+        panic!("load: {opened:?}");
+    };
+    assert_same_unit(&u, &unit);
+    assert_eq!(u.source.as_deref(), Some(&*own));
+    assert_eq!(bunit::stale_typescript(&u, from, text), None);
+    // Only a type changed: the unit is of another text.
+    let other = text.replacen("a: T", "a: E", 1);
+    let why = Some("the text of the file is not the text of the unit");
+    assert_eq!(bunit::stale_typescript(&u, from, &other), why);
+    // Another build gets the text of the file, with its types.
+    let mut newer = host;
+    newer.engine_build_id = *b"another-build-id";
+    match bunit::open(&bytes, &newer) {
+        Opened::Source { source, flags, .. } => {
+            assert_eq!((source, flags), (text, unit_source_flags(&unit.header)));
+        }
+        other => panic!("source: {other:?}"),
+    }
+    // A text with no types is there once; a text of another length and a JavaScript unit are refused.
+    let plain = "export const n = 1;\n";
+    let once = write_unit(&made(plain), plain, &host).unwrap();
+    let Opened::Load(u) = bunit::open(&once, &host) else {
+        panic!("load");
+    };
+    assert_eq!(bunit::stale_typescript(&u, plain, plain), None);
+    assert_eq!(
+        once.windows(plain.len())
+            .filter(|w| *w == plain.as_bytes())
+            .count(),
+        1
+    );
+    assert_eq!(
+        write_unit(&unit, &format!("{text} "), &host),
+        Err(WriteError::Disagree("source length"))
+    );
+    let js = compile(&script(TEXT)).unwrap();
+    let why = Some("the unit is of a JavaScript text");
+    assert_eq!(bunit::stale_typescript(&js, TEXT, TEXT), why);
+}
+
 /// Eval code is never in a bytecode unit (row I9).
 #[test]
 fn write_unit_refuses_an_eval_unit() {

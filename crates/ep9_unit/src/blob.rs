@@ -10,6 +10,7 @@
 //!    signature section as zero)
 //!  write_unit(unit, source, host)  (A1: ep9c build --bytecode)
 //!    bytecode section = the CompiledUnit with no source and the host's build id
+//!                       (TypeScript: with its own text in it, if that is not the source text)
 //!    source section   = the source text
 //!    header           = a1_header(host, the unit's goal, strict and TS flags)
 //!  write_unit_with(unit, source, host, native part)  (A3: ep9c::native)
@@ -25,7 +26,9 @@ use core::fmt;
 use ep9_bytecode::sha256::sha256;
 use ep9_bytecode::{CodeKind, CompiledUnit};
 
-use crate::cache::{MAX_UNIT_LEN, stored_unit_bytes, unit_size_bound, unit_source_flags};
+use crate::cache::{
+    MAX_UNIT_LEN, entry_unit_bytes, stored_unit_bytes, unit_size_bound, unit_source_flags,
+};
 use crate::check::content_hash;
 use crate::codes::SectionKind;
 use crate::functions::Entry;
@@ -224,6 +227,11 @@ pub fn write_container(
 /// section (the unit with no source inside and `host`'s build id) and a `source` section,
 /// under [`a1_header`]. Refuses an eval unit, a unit whose source length, source hash or
 /// embedded source is not `source`, and a unit over the size limit.
+///
+/// A TypeScript unit has two texts of one length: `source`, the file, which the source section holds
+/// (a loader compares it with the file; another engine build compiles it), and the text without the
+/// types (`compile_typescript`), whose hash the unit has. The second one is in the unit when the two
+/// differ, as in an entry of the code cache.
 pub fn write_unit(
     unit: &CompiledUnit,
     source: &str,
@@ -258,18 +266,23 @@ pub fn write_unit_with(
     if unit.header.source_len as usize != source.len() {
         return Err(WriteError::Disagree("source length"));
     }
-    if unit.source.as_deref().is_some_and(|s| s != source) {
+    let own = unit.source.as_deref().filter(|s| *s != source);
+    if own.is_some() && unit.header.typescript.is_none() {
         return Err(WriteError::Disagree("a second source copy"));
     }
-    if unit.header.source_hash != sha256(source.as_bytes()) {
+    let text = own.unwrap_or(source);
+    if unit.header.source_hash != sha256(text.as_bytes()) {
         return Err(WriteError::Disagree("source hash"));
     }
     let native = native.filter(|n| !n.text.is_empty());
-    let code_bytes = native.map_or(0, |n| n.text.len() + n.unwind.len());
-    if unit_size_bound(unit) + code_bytes as u64 > MAX_UNIT_LEN {
+    let more = native.map_or(0, |n| n.text.len() + n.unwind.len()) + own.map_or(0, str::len);
+    if unit_size_bound(unit).saturating_add(more as u64) > MAX_UNIT_LEN {
         return Err(WriteError::TooLarge);
     }
-    let code = stored_unit_bytes(unit, &host.engine_build_id);
+    let code = match own {
+        Some(_) => entry_unit_bytes(unit, &host.engine_build_id),
+        None => stored_unit_bytes(unit, &host.engine_build_id),
+    };
     let mut header = a1_header(host, unit_source_flags(&unit.header));
     let mut sections = vec![
         (SectionKind::Bytecode, &code[..]),

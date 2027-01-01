@@ -1,0 +1,58 @@
+# The known failures of the gate: <mode> <program> <verdict, - for a space> <why>. `*` as the mode: each mode.
+# Another verdict of the program is a failure: a line NO-NATIVE hides no wrong output. When a program passes, take its
+# line out (`--strict` makes that an error).
+
+# No optimized code yet. Every output of these programs is right: they run their baseline code. The optimizer refuses
+# each of their hot functions, nearly always because its gain is not worth it (cause 6 of ep9_opt).
+t2 u8 NO-NATIVE no function gets optimized code
+t2 objects NO-NATIVE no function gets optimized code
+t2 lie-cost-2 NO-NATIVE no function gets optimized code
+t2 lie-cost-3 NO-NATIVE no function gets optimized code
+t2 generators NO-NATIVE no function gets optimized code
+t2 classes NO-NATIVE no function gets optimized code
+t2 evals NO-NATIVE no function gets optimized code
+t2 proxy NO-NATIVE no function gets optimized code
+t2 changes NO-NATIVE no function gets optimized code
+t2 shapes-ts NO-NATIVE no function gets optimized code
+t2 hono NO-NATIVE no function gets optimized code
+opt-facts deadwork NO-NATIVE no function gets optimized code
+opt-facts u8 NO-NATIVE no function gets optimized code
+opt-facts nbody NO-NATIVE no function gets optimized code
+opt-facts fib NO-NATIVE no function gets optimized code
+opt-facts strings NO-NATIVE no function gets optimized code
+opt-facts mapset NO-NATIVE no function gets optimized code
+opt-facts objects NO-NATIVE no function gets optimized code
+opt-facts alloc NO-NATIVE no function gets optimized code
+opt-facts bigint64 NO-NATIVE no function gets optimized code
+opt-facts lie-cost-0 NO-NATIVE no function gets optimized code
+opt-facts lie-cost-1 NO-NATIVE no function gets optimized code
+opt-facts lie-cost-2 NO-NATIVE no function gets optimized code
+opt-facts lie-cost-3 NO-NATIVE no function gets optimized code
+opt-facts generators NO-NATIVE no function gets optimized code
+opt-facts classes NO-NATIVE no function gets optimized code
+opt-facts evals NO-NATIVE no function gets optimized code
+opt-facts proxy NO-NATIVE no function gets optimized code
+opt-facts shapes-ts NO-NATIVE no function gets optimized code
+opt-link deadwork NO-NATIVE no function gets optimized code
+opt-link u8 NO-NATIVE no function gets optimized code
+opt-link nbody NO-NATIVE no function gets optimized code
+opt-link fib NO-NATIVE no function gets optimized code
+opt-link strings NO-NATIVE no function gets optimized code
+opt-link mapset NO-NATIVE no function gets optimized code
+opt-link objects NO-NATIVE no function gets optimized code
+opt-link alloc NO-NATIVE no function gets optimized code
+opt-link bigint64 NO-NATIVE no function gets optimized code
+opt-link lie-cost-0 NO-NATIVE no function gets optimized code
+opt-link lie-cost-1 NO-NATIVE no function gets optimized code
+opt-link lie-cost-2 NO-NATIVE no function gets optimized code
+opt-link lie-cost-3 NO-NATIVE no function gets optimized code
+opt-link generators NO-NATIVE no function gets optimized code
+opt-link classes NO-NATIVE no function gets optimized code
+opt-link evals NO-NATIVE no function gets optimized code
+opt-link proxy NO-NATIVE no function gets optimized code
+opt-link changes NO-NATIVE no function gets optimized code
+opt-link shapes-ts NO-NATIVE no function gets optimized code
+opt-link hono NO-NATIVE no function gets optimized code
+
+# A unit with more than 256 KB of bytecode that gains gets no native code without the facts of a run.
+baseline tsc NO-NATIVE no native code in a unit of this size without --facts
