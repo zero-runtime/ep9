@@ -45,7 +45,7 @@ fn all(rows: &[Row]) {
 
 /// Rule T9 of `build/leaf.rs`: each exit of a body counts at the slot of its call.
 fn the_slots(g: &Graph, src: &str) {
-    for &(bc, _) in &g.bodies {
+    for &(bc, _, _) in &g.bodies {
         let all = g.order().map(|n| g.node(n)).filter(|n| n.bc == bc);
         let slots: BTreeSet<Option<u32>> = all.filter_map(|n| n.guard).map(|g| g.slot).collect();
         // A setter below a getter of the same object needs no check of its own.

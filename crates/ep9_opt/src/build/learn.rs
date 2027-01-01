@@ -27,6 +27,8 @@ use crate::pass::repr::{form_of, forms_of_phis};
 pub struct Hint {
     /// The offset of the header.
     pub header: u32,
+    /// Which copy of the header it is (rule L4 of `cfg.rs`).
+    pub copy: u32,
     /// The register.
     pub register: Register,
     /// The form of the phi.
@@ -150,6 +152,7 @@ pub fn learn(g: &Graph) -> Vec<Hint> {
             if let (true, Some(form)) = (phi && known(p), forms[p.index()]) {
                 hints.push(Hint {
                     header: g.block(l.header).bc,
+                    copy: g.block(l.header).copy,
                     register,
                     form,
                     guard: first[p.index()].map(|(_, guard)| guard),

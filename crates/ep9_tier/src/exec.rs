@@ -15,6 +15,9 @@
 //!                                      (a host that wants the profile of the run sets FULL)
 //!   --force-tier=baseline (force)   -> .tier_hooks(FORCED or FORCED_T, TierStart::FirstEntry)
 //!                                      (the _T tables: form T code, for a threaded dispatch)
+//!   --tier=opt        (t1, opt)     -> the tables of crate::t2, as --tier=baseline, and a function with
+//!                                      T1 code is sampled too (ExecOptions::sample_code)
+//!   --force-tier=opt  (force, opt)  -> the tables of crate::t2, TierStart::EachUnit: T0 -> T2
 //! ```
 //!
 //! | Rule | Where |
@@ -40,6 +43,9 @@ pub struct TierFlags {
     /// `--force-tier=baseline`: the hooks with `TierStart::FirstEntry`; each function gets its
     /// vector at its first call and compiles then (the T1 S4 design, section 10).
     pub force: bool,
+    /// `--tier=opt` (with `t1`) and `--force-tier=opt` (with `force`): T2 too (`crate::t2`). With `force`
+    /// each function goes from T0 to T2, with no T1 between them. Alone it does nothing.
+    pub opt: bool,
 }
 
 impl TierFlags {
@@ -47,6 +53,7 @@ impl TierFlags {
     pub const OFF: TierFlags = TierFlags {
         t1: false,
         force: false,
+        opt: false,
     };
 
     /// True if a T1 flag is on.
@@ -96,7 +103,7 @@ pub fn exec_options_for(
     if !flags.on() {
         return Ok(base);
     }
-    with_hooks(base, flags.force, dispatch, permit)
+    with_hooks(base, flags, dispatch, permit)
 }
 
 /// `base` with the T1 hook table of `crate::t1` for the dispatch `dispatch`; with T1 in the
@@ -110,7 +117,7 @@ pub fn exec_options_for(
 ))]
 fn with_hooks(
     base: ExecOptions,
-    force: bool,
+    flags: TierFlags,
     dispatch: Dispatch,
     permit: crate::permit::Permit,
 ) -> Result<ExecOptions, &'static str> {
@@ -123,8 +130,23 @@ fn with_hooks(
     if base.preset() != Preset::JIT {
         return Err("T1 needs the jit preset");
     }
-    let hooks = crate::t1::hooks(force, crate::t1::control_for(dispatch));
+    let force = flags.force;
+    let control = crate::t1::control_for(dispatch);
     let base = base.far_jumps(crate::far::jumps());
+    if flags.opt {
+        if !permit.allows_t2() {
+            return Err("T2 is not in the process permit (ep9_tier::set_permit)");
+        }
+        let hooks = crate::t2::hooks(force, control);
+        return Ok(if force {
+            base.tier_hooks(hooks, TierStart::EachUnit)
+        } else {
+            (base.tier_hooks(hooks, TierStart::Sampled))
+                .feedback(Feedback::WINDOW)
+                .sample_code()
+        });
+    }
+    let hooks = crate::t1::hooks(force, control);
     Ok(if force {
         base.tier_hooks(hooks, TierStart::FirstEntry)
     } else {
@@ -143,7 +165,7 @@ fn with_hooks(
 )))]
 fn with_hooks(
     _: ExecOptions,
-    _: bool,
+    _: TierFlags,
     _: Dispatch,
     _: crate::permit::Permit,
 ) -> Result<ExecOptions, &'static str> {
@@ -243,6 +265,69 @@ pub(crate) static LOOPS: AtomicU64 = AtomicU64::new(0);
 /// The frames of T0 that went on in T1 text at a loop header, in this process.
 pub(crate) static ENTERED: AtomicU64 = AtomicU64::new(0);
 
+/// The counts of T2 in this process (`crate::t2`).
+#[derive(Debug)]
+pub(crate) struct Opt {
+    /// The codes that were published, their text bytes, their bytes of bytecode, and the time of all compiles
+    /// in nanoseconds.
+    pub made: [AtomicU64; 4],
+    /// The compiles with no code, by cause (`crate::t2`).
+    pub refused: [AtomicU64; 32],
+    /// The exits of the code, the codes that lost the slot for them, the functions that get no new one.
+    pub exits: [AtomicU64; 3],
+    /// The codes for a frame that is in a loop, and the frames that went into them.
+    pub loops: [AtomicU64; 2],
+    /// Guards, generic steps, calls and places of a leave in the published code.
+    pub has: [AtomicU64; 4],
+}
+
+pub(crate) static OPT: Opt = Opt {
+    made: [const { AtomicU64::new(0) }; 4],
+    refused: [const { AtomicU64::new(0) }; 32],
+    exits: [const { AtomicU64::new(0) }; 3],
+    loops: [const { AtomicU64::new(0) }; 2],
+    has: [const { AtomicU64::new(0) }; 4],
+};
+
+impl Opt {
+    /// The lines `t2 ..` of [`detail_lines`]; none if T2 made and refused nothing.
+    fn lines(&self) -> Vec<String> {
+        let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        let [made, text, bytecode, ns] = self.made.each_ref().map(get);
+        let [exits, replaced, retired] = self.exits.each_ref().map(get);
+        let [loops, frames] = self.loops.each_ref().map(get);
+        let [guards, steps, calls, leaves] = self.has.each_ref().map(get);
+        let causes: Vec<String> = (self.refused.iter().map(get).enumerate())
+            .filter(|c| c.1 > 0)
+            .map(|(cause, n)| format!("{cause}:{n}"))
+            .collect();
+        if made == 0 && causes.is_empty() {
+            return Vec::new();
+        }
+        let refused: u64 = self.refused.iter().map(get).sum();
+        let causes = if causes.is_empty() {
+            "-".into()
+        } else {
+            causes.join(",")
+        };
+        vec![
+            format!(
+                "t2 compiled={made} refused={refused} causes={causes} text={text} bytecode={bytecode} us={}",
+                ns / 1000
+            ),
+            format!("t2 exits={exits} replaced={replaced} retired={retired}"),
+            format!("t2 loops={loops} frames={frames}"),
+            format!("t2 guards={guards} steps={steps} calls={calls} leaves={leaves}"),
+        ]
+    }
+}
+
+/// The codes that T2 published in this process, and the exits of all T2 code.
+pub fn opt_counts() -> (u64, u64) {
+    let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+    (get(&OPT.made[0]), get(&OPT.exits[0]))
+}
+
 /// What the rounds of `crate::end` did in this process.
 #[derive(Debug)]
 pub(crate) struct Rounds {
@@ -303,9 +388,13 @@ impl Rounds {
 /// t1 ended=N chunks=N rounds=N us=N longest_us=N again=N later=N     the rounds of crate::end
 /// t1 loops=N entered=N     the loop entries in the text, and the frames of T0 that took one
 /// t1 named load=N,.. store=N,.. define=N,..     the 14 states of ep9_vm::tier::named_step_counts
+/// t2 compiled=N refused=N causes=c:n,.. text=BYTES bytecode=BYTES us=N     T2 (`crate::t2`)
+/// t2 exits=N replaced=N retired=N
+/// t2 guards=N steps=N calls=N leaves=N
 /// ```
 ///
-/// The last one only with a count: a build with the `ep9_vm` feature `tier-stats`.
+/// The `named` line only with a count: a build with the `ep9_vm` feature `tier-stats`. The `t2` lines only
+/// with `--tier=opt` or `--force-tier=opt`.
 pub fn detail_lines() -> Vec<String> {
     let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
     let rows: Vec<String> = TEXT_CLASSES
@@ -327,6 +416,7 @@ pub fn detail_lines() -> Vec<String> {
         format!("t1 loops={} entered={}", get(&LOOPS), get(&ENTERED)),
     ];
     lines.extend(named_text(&ep9_vm::tier::named_step_counts()));
+    lines.extend(OPT.lines());
     lines
 }
 
@@ -412,10 +502,12 @@ mod tests {
         let t1 = TierFlags {
             t1: true,
             force: false,
+            ..TierFlags::OFF
         };
         let force = TierFlags {
             t1: false,
             force: true,
+            ..TierFlags::OFF
         };
         for flags in [t1, force] {
             assert!(flags.on());
@@ -483,6 +575,7 @@ mod tests {
             let both = TierFlags {
                 t1: true,
                 force: true,
+                ..TierFlags::OFF
             };
             assert_eq!(
                 exec_options(Preset::JIT, both),

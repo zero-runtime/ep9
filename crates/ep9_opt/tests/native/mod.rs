@@ -334,7 +334,9 @@ native! {
         world(cx, fp).native_unwind(Control::Nested)
     }
     fn rt_poll(cx: u64, fp: u64, off: u64, slot: u64) -> u64 {
-        world(cx, fp).native_poll(off as u32, slot)
+        let bit = LAYOUT.runtime.poll_bit;
+        assert_eq!(slot & bit, bit, "the poll of optimized text");
+        world(cx, fp).native_poll(off as u32, slot & !bit)
     }
     fn rt_run_t0(cx: u64, fp: u64, _off: u64, acc: u64) -> u64 {
         world(cx, fp).native_run(acc)

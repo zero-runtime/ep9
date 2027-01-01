@@ -3134,6 +3134,7 @@ pub(crate) fn pieces() -> Vec<(&'static str, usize)> {
 /// The isolate of `cx` gets a second realm: from now on entry 26 and the texts test the realm of a callee
 /// ([`LIMIT_WORD`]). [`placed_site`] always does. Before the first function of the new realm.
 pub(crate) fn more_realms(cx: &mut Cx) {
+    cx.rt().look.more_realms();
     let to = match cx.rt().exec.get().jumps() {
         Some(jumps) => jumps.realms(),
         None => cx.tier.rt_inline[crate::tier::REALMS_WORD],

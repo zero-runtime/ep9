@@ -11,7 +11,7 @@
 //!
 //! | Rule | Text |
 //! |---|---|
-//! | L1 | The operands of a call are in the state, so the sync puts them into their slots. `CallAny` has no input |
+//! | L1 | The operands of a call are in the state, so the sync puts them into their slots. The one input of `CallAny` is the new.target of a construct |
 //! | L2 | Rule V5: a value that lives on after a call must be in the state. `FrameWord` and `UnitConst` values are loaded again after it: [`Memo::call`](super::memo::Memo::call) |
 //! | L3 | A call is typed if the fact has one callee and the row of the slot names one of the same sort: a builtin for a function of `Math`, or the same JS function. The row then says which cell the callee must be. Another cell leaves to the call, also another closure of the same function |
 //! | L4 | A function of `Math` reads no object and calls nothing, so with numbers as arguments the call is the operation. An argument that is no number leaves: T0 runs `ToNumber`. An argument that is no number for certain makes the call generic (rule B8) |
@@ -19,6 +19,7 @@
 //! | L6 | A body that reads `this` gets the receiver of the call (rule T5 of `leaf.rs`). The receiver of most calls has a check of its shape, from the load of the method. Where nothing says that it is an object and the function is sloppy, a [`Op::CheckObject`] comes first |
 //! | L7 | **A method of objects with more than one prototype.** The fact of such a call names no callee, but the callee is a [`Op::LoadCases`] whose cases are fields of holders, and the rows [`LiveIds::methods`](crate::request::LiveIds::methods) name what each field had. If all of them are leaves, the call is a branch on the callee with one body for each function, and any other callee leaves. The rows are a guess: the code compares the function itself |
 //! | L8 | `parseInt` of an int32, with no radix, with 10 or with `undefined`, is that int32: its text in base 10 is read back as the same number. The argument of most calls is a string, and no fact of the site says what it was. So the call is a node only for an int32 for certain, and for a load of a field that had int32 values only (rule L9 of `prop.rs`), which gets a check. Any other argument is left to the call |
+//! | L9 | **The call of form T.** A frame of form T code can leave the native stack: the callee is a jump away, and comes back to a marker in this text, as to a site of T1 ([`Graph::sites`](crate::ir::Graph::sites)). So the call costs what it costs in T1. Nothing but the frame lives over it: no register, and no native slot (rule K11 of `regalloc`). Rule L2 says that each value is there. A construct is the same with 2 frames, and T1 has the text for it. A call with a spread argument or with more than 255 arguments, and each call of form N, is a table call |
 
 use ep9_bytecode::{Instruction, Opcode, Register};
 use ep9_facts::{FunctionRef, IcState, SlotFacts};
@@ -28,8 +29,8 @@ use super::num::never;
 use super::prop::{Fits, field_of};
 use super::{Builder, Done};
 use crate::effects::Fallback;
-use crate::ir::{FloatFn, FloatOp, Get, Guard, Int32Op, JsValue, NodeId, Op};
-use crate::request::{Callee, MathFn, Refusal};
+use crate::ir::{FloatFn, FloatOp, Get, Guard, Int32Op, JsValue, NodeId, Op, Site};
+use crate::request::{Callee, Control, MathFn, Refusal};
 
 /// Builds the instruction of `b`.
 pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
@@ -42,8 +43,8 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         b.ended = true;
         return Ok(Done::Typed);
     }
-    if b.cfg.acc_is_live(b.at) {
-        // No call opcode reads the accumulator.
+    // Only a construct reads the accumulator: it is new.target.
+    if b.cfg.acc_is_live(b.at) != (b.cfg.insns[b.at].opcode == Opcode::Construct) {
         return Err(bad);
     }
     if let Some(v) = typed(b)? {
@@ -53,16 +54,48 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
     if b.body.is_some() {
         return Err(bad);
     }
+    let site = site(b)?;
     let n = b.safepoint(Op::CallAny)?;
+    b.g.sites.extend(site.map(|s| (n, s)));
     let state = b.state()?;
-    let homes: Vec<JsValue> = b.g.frame(state).values().map(|v| b.g.js(v)).collect();
     let g = &b.g;
-    b.memo.call(|v| match g.js(v) {
-        JsValue::Const(_) => true,
-        js => homes.contains(&js),
-    });
+    // Only the registers: the accumulator of a construct is `new.target`, and it is gone after the call.
+    let regs = g.frame(state).regs.iter();
+    let homes: Vec<JsValue> = regs.map(|&(_, v)| g.js(v)).collect();
+    b.memo.call(|v| g.const_node(v) || homes.contains(&g.js(v)));
     b.env.acc = Some(n);
     Ok(Done::Typed)
+}
+
+/// The operands of the call at `b`, if it goes to its callee with no Rust between (rule L9).
+fn site(b: &Builder<'_>) -> Result<Option<Site>, Refusal> {
+    let threaded = b.req.control == Control::Threaded && b.req.layout.rt.call_site != 0;
+    // The offset is in 3 bytes of a register, on x86-64 (`Mach::site_call`).
+    if !threaded || b.bc() >= 1 << 24 {
+        return Ok(None);
+    }
+    let insn = b.insn()?;
+    let most = u32::from(u8::MAX);
+    if insn.opcode == Opcode::Construct {
+        let (list, count) = (insn.register(1).to_operand(), insn.unsigned(2));
+        return Ok(
+            (count + b.req.layout.runtime.construct_stub <= most).then(|| Site {
+                callee: insn.register(0),
+                this: None,
+                args: (0..count as i32)
+                    .map(|i| Register::from_operand(list + i))
+                    .collect(),
+                new: Some(insn.unsigned(3)),
+            }),
+        );
+    }
+    let call = Call::of(&insn).filter(|c| c.args.len() as u32 <= most);
+    Ok(call.map(|c| Site {
+        callee: c.callee,
+        this: c.this,
+        args: c.args,
+        new: None,
+    }))
 }
 
 /// The operands of a call.

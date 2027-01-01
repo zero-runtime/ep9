@@ -22,7 +22,8 @@
 //! by the jump to the state. Form N: the text ends with the result of the interpreter
 //! (`native::rt_run_t0`).
 //!
-//! Not here: a frame of optimized or AOT code. Such code can keep a register outside of the frame.
+//! A frame of T2 code is one of this kind too: at each call and at each poll each register that the bytecode still
+//! reads is in the frame (`ep9_opt`, `pass/sync.rs`). Not here: a frame of AOT code, which can keep one outside of it.
 
 use ep9_bytecode::{Opcode, RuntimeId, decode_at};
 

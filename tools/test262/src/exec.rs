@@ -1105,7 +1105,8 @@ pub(crate) fn panic_without_unwind(text: String) -> ! {
 }
 
 /// `exec-worker`: reads test paths from stdin, writes one result line per test to stdout.
-pub fn worker(opts: WorkerOptions) -> ExitCode {
+/// `tier` says which code its results count.
+pub fn worker(opts: WorkerOptions, tier: ep9_tier::TierFlags) -> ExitCode {
     install_panic_hook();
     let runner = std::thread::Builder::new()
         .name("ep9-test262-run".into())
@@ -1122,9 +1123,9 @@ pub fn worker(opts: WorkerOptions) -> ExitCode {
                 if rel.is_empty() {
                     continue;
                 }
-                let before = ep9_tier::report().compiled;
+                let before = compiled(tier);
                 let mut r = run_test(&opts, &mut harness, &watchdog, rel);
-                r.t1 = ep9_tier::report().compiled - before;
+                r.t1 = compiled(tier) - before;
                 if writeln!(out, "{}", encode(rel, &r))
                     .and_then(|()| out.flush())
                     .is_err()
@@ -1578,6 +1579,20 @@ fn seam_during_run() -> Result<(), String> {
     }
 }
 
+/// The functions that got code in this process: T2 code with a T2 flag, else T1 code.
+pub fn compiled(tier: ep9_tier::TierFlags) -> u64 {
+    if tier.opt {
+        ep9_tier::opt_counts().0
+    } else {
+        ep9_tier::report().compiled
+    }
+}
+
+/// The value of the tier flags of a run.
+fn tier_name(tier: ep9_tier::TierFlags) -> &'static str {
+    if tier.opt { "opt" } else { "baseline" }
+}
+
 /// Run the `exec` command. Exit code: 0 = matches the expectations, 1 = differs, 2 = error.
 /// `tier`: the workers run every isolate under the forced or the sampled tier (`--force-tier
 /// baseline`, `--tier baseline`).
@@ -1677,10 +1692,10 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
         opts.lazy_files.name().into(),
     ];
     if tier.force {
-        worker_args.extend(["--force-tier".into(), "baseline".into()]);
+        worker_args.extend(["--force-tier".into(), tier_name(tier).into()]);
     }
     if tier.t1 {
-        worker_args.extend(["--tier".into(), "baseline".into()]);
+        worker_args.extend(["--tier".into(), tier_name(tier).into()]);
     }
     // A test has at most 2 runs; each gets the soft timeout and the agent stop grace, then
     // a margin. A worker with no result by then is stuck where no interrupt reaches: kill it.
@@ -1769,12 +1784,10 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
         } else {
             format!(", feedback threshold {}", opts.feedback_threshold)
         },
-        if tier.force {
-            ", forced tier baseline"
-        } else if tier.t1 {
-            ", sampled tier baseline"
-        } else {
-            ""
+        match (tier.force, tier.t1) {
+            (true, _) => format!(", forced tier {}", tier_name(tier)),
+            (_, true) => format!(", sampled tier {}", tier_name(tier)),
+            _ => String::new(),
         },
         if opts.lazy_eval == LazyEval::DEFAULT {
             String::new()
@@ -1987,10 +2000,10 @@ fn summary_json(
     json::string(&mut out, exec.feedback_mode().name());
     // With a T1 flag only: a run with no flag keeps its bytes.
     if tier.force {
-        out.push_str(",\"force_tier\":\"baseline\"");
+        let _ = write!(out, ",\"force_tier\":\"{}\"", tier_name(tier));
     }
     if tier.t1 {
-        out.push_str(",\"tier\":\"baseline\"");
+        let _ = write!(out, ",\"tier\":\"{}\"", tier_name(tier));
     }
     if tier.on() {
         let t1 = T1Counts::of(results);

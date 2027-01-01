@@ -24,7 +24,7 @@ Plan v1 rules stay:
 - Subprocess shards, so a crash loses one shard. A failed shard re-runs test by test.
 - Target: full run ≤ 10 min at M0, under 60 s later (est.). QuickJS takes 145 s with one process per test [R07].
 
-New: `--force-mode`. `--force-tier=baseline|opt` (v1) stays for the JIT tiers. [2026-12-25: built: `--force-tier=baseline`, and `--tier=baseline` for the sampled tier (PR #251); not built: `--force-mode` and `--force-tier=opt`.]
+New: `--force-mode`. `--force-tier=baseline|opt` (v1) stays for the JIT tiers. [2026-12-25: built: `--force-tier=baseline`, and `--tier=baseline` for the sampled tier (PR #251); not built: `--force-mode` and `--force-tier=opt`.] [2027-01-01, lane t2-seam:] `--force-tier=opt` and `--tier=opt` are built too (row T2-SEAM).
 
 ```
 tools/test262 --force-mode=<mode>          (each test file, in-process)

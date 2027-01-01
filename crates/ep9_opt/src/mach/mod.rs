@@ -87,7 +87,11 @@ pub struct Machine {
     /// The two registers that T1 has for the bytecode address and the frame of a leave (its `T0` and
     /// `T1`). Allocatable, and free at each seam.
     pub seam: [Gp; 2],
-    /// The VM frame pointer. Never allocated and never written; a compare may read it.
+    /// The register that has the FunctionInfo of the frame at the direct entry (`T2` of T1).
+    pub info: Gp,
+    /// The register that has it at a site, where a call comes back.
+    pub back: Gp,
+    /// The VM frame pointer. Never allocated; only the return to a site writes it; a compare may read it.
     pub vm_fp: Gp,
     /// The byte offset of spill slot 0 from the double dump of an exit.
     pub spill_bias: u32,
@@ -108,6 +112,38 @@ pub fn machine(arch: Arch) -> &'static Machine {
         Arch::A64 => &a64::MACHINE,
         Arch::X64 => &x64::MACHINE,
     }
+}
+
+/// The accumulator at a site.
+#[derive(Clone, Copy, Debug)]
+pub enum This {
+    /// The receiver of a call.
+    At(i32),
+    /// These bits: `undefined`.
+    Bits(u64),
+    /// The new.target of a construct, and the word index of its slot in the vector.
+    New(Gp, u32),
+}
+
+/// The operands of [`Mach::site_call`], as byte offsets from the VM frame pointer.
+#[derive(Clone, Copy, Debug)]
+pub struct Site<'a> {
+    /// The place of the frame of a callee with no missing argument.
+    pub place: i32,
+    /// The distance from that frame to its argument 0. The next ones are below it.
+    pub first: i32,
+    /// The function.
+    pub callee: i32,
+    /// What the accumulator gets.
+    pub this: This,
+    /// The arguments.
+    pub args: &'a [i32],
+    /// The limit operand: the argument count and the bits below it; of a construct the argument count.
+    pub limit: u32,
+    /// The bytecode offset of the call.
+    pub off: u32,
+    /// The code reads the data register, which gets the word at this offset of the FunctionInfo.
+    pub vector: Option<u32>,
 }
 
 /// Why a method gave no code.
@@ -212,7 +248,7 @@ pub enum Bits {
 pub use crate::request::ValueBits;
 
 /// The byte of the T0 handler that goes back into form T code: the first byte of [`Mach::marker`].
-const RESUME: u8 = 0xFB;
+pub const RESUME: u8 = 0xFB;
 
 /// The 16-bit parts of `v`, the lowest first.
 fn halves(v: u64) -> [u16; 4] {
@@ -246,7 +282,7 @@ fn bool_base(v: &ValueBits) -> MachResult<u32> {
 /// | box | `box_int32` `box_f64` `box_bool` `store_boxed` `load_unboxed` |
 /// | address | `add_imm` `shape` `field32` |
 /// | table | `call_rt` `budget_dec` `barrier` |
-/// | seams | `enter_record` `leave_record` `enter_record_t` `leave_t` `native_stack_check` `pad` `pad_jc` `marker` `direct_entry_off` `spill_alloc` `spill_free` |
+/// | seams | `enter_record` `leave_record` `enter_record_t` `leave_t` `native_stack_check` `pad` `pad_jc` `marker` `direct_entry_off` `fill` `to_site` `spill_alloc` `spill_free` |
 /// | exits | `exit_stub` `dump` `deopt_call` |
 pub trait Mach {
     // ---- the stream ----
@@ -466,11 +502,25 @@ pub trait Mach {
     fn pad(&mut self) -> MachResult;
     /// The pad of an indirect call or jump.
     fn pad_jc(&mut self) -> MachResult;
-    /// The marker word that says "form T code" at a resume place.
-    fn marker(&mut self) -> MachResult;
+    /// The marker that says "form T code" at a place where T0 goes on in this code (T1 `Ops::resume_point`).
+    /// The record is there, and the FunctionInfo of the frame is in the register of a way back. `vector`: the
+    /// data register gets the word at this offset of it.
+    fn marker(&mut self, vector: Option<u32>) -> MachResult;
+    /// Form T: the call of a site ([`Site`]): the arguments where the frame of the callee has them, the registers
+    /// that the entry `call_site` or `construct_site` takes, the call of `way`, which goes there
+    /// ([`Mach::site_way`]), and the way back, as in a site of T1. No spill area is there.
+    fn site_call(&mut self, s: &Site<'_>, way: Label) -> MachResult;
+    /// The jump to an entry of the runtime table, with every register as it is.
+    fn site_way(&mut self, entry: u32) -> MachResult;
     /// Form T: the distance from the entry to the pad of the direct entry, which the text of another
     /// function jumps to. `limit` is the offset of the native stack limit in the isolate.
     fn direct_entry_off(&self, limit: u32) -> u32;
+    /// `r0` to `r<n - 1>` = the accumulator; up to 3 more slots get it too.
+    fn fill(&mut self, n: u32) -> MachResult;
+    /// Form T: the return to the site of form T code whose marker is at `pc`, with the native record as it
+    /// is. The FunctionInfo of the caller is in [`Machine::back`], and its FEEDBACK cell is at `vector`
+    /// there.
+    fn to_site(&mut self, pc: Gp, vector: u32) -> MachResult;
     /// The spill area: `slots` words below the record, a multiple of 16 bytes. No code for 0. It
     /// comes after the record and after the direct entry pad. The CFA is not on the stack pointer there,
     /// so the one row is the Win64 one ([`UnwindRow::Alloc`]).

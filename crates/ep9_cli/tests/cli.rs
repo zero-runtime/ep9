@@ -947,7 +947,7 @@ fn tier_a_forwarded_builtin_shows_its_frame_to_the_gc() {
 #[test]
 fn tier_flag_usage_errors() {
     for args in [
-        &["--force-tier=opt", "-e", "1"][..],
+        &["--force-tier=x", "-e", "1"][..],
         &["--tier=x", "-e", "1"][..],
         &["--tier-report", "-e", "1"][..],
         &["--tier=interpreter", "--tier-report", "-e", "1"][..],

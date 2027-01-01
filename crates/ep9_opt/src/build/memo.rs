@@ -19,7 +19,7 @@
 //! | R1 | An entry is a node that every path to this point has run, so the node dominates the point |
 //! | R2 | The key names the raw inputs: a check is under the value that it checked. So [`Builder::form`](super::Builder::form) finds the int32 of a register that any instruction above has checked |
 //! | R3 | A loop may write any memory that a body not built yet writes, so `build` starts a loop with no memory entry. `pass::hoist` moves what the loop does not change |
-//! | R4 | A value that lives across a JS call needs a home (rule V5). So a call, and a loop with a call in it, keeps only entries whose JS value is in a register of the state: the checks and the changes of form. A callee, a `new.target` and a constant of the unit are an entry in `pass::gvn` only |
+//! | R4 | A value that lives across a JS call needs a home (rule V5). So a call, and a loop with a call in it, keeps only entries whose JS value is in a register of the state: the checks and the changes of form. A constant needs no home, but a check of a constant has none: it is no immediate. A callee, a `new.target` and a constant of the unit are an entry in `pass::gvn` only |
 //! | R5 | A store keeps what [`Graph::keeps`] says. The value that a store writes into a field is the value of the next load of that field (rule R6) |
 //! | R6 | A field load is under the object, not under the check of it ([`Graph::key`]): two checks of one object give one entry |
 //! | R7 | A store and an added field end a load of a field only if it is of the same place ([`Graph::keeps`]). So a function that writes many fields does not look at all loads for each |
@@ -174,7 +174,8 @@ impl Memo {
 
     /// Rule R4: a value whose input is alive at a use has a home if the input has one.
     fn keep_checks(&mut self, g: &Graph) {
-        let keep = |op: Op, n: NodeId| op.same_js_value() || g.const_value(n).is_some();
+        let constant = |n| g.const_value(n).is_some();
+        let keep = |op: Op, n| g.const_node(n) || op.same_js_value() && !constant(n);
         self.pure.retain(|&(op, _), n| keep(op, *n));
     }
 

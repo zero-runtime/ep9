@@ -205,8 +205,9 @@ impl<'r> Round<'r> {
     }
 
     /// Puts the function of `code` back on T0: its calls run the bytecode from now on. True if it did.
-    /// It does nothing for code that is held or that ended already. The memory of the code is not
-    /// touched.
+    /// It does nothing for code that is held or that ended already. Code that lost the slot of its function
+    /// (`opt.rs`, rule O1) leaves the registry, and that is no end of the function: false. The memory of the
+    /// code is not touched.
     pub fn end(&mut self, code: &CodeUse<'r>) -> bool {
         if code.held {
             return false;
@@ -214,8 +215,14 @@ impl<'r> Round<'r> {
         let fi = function(self.rt, &code.entry);
         if fi.slot.kind_byte() != DispatchKind::Baseline as u8
             || fi.slot.entry() != code.entry.start
-            || crate::native::uninstall_code(self.rt, fi).is_err()
         {
+            let start = code.entry.start;
+            if self.rt.registry.borrow_mut().unregister(start).is_some() {
+                self.rt.deopt.remove(start);
+            }
+            return false;
+        }
+        if crate::native::uninstall_code(self.rt, fi).is_err() {
             return false;
         }
         super::set_word(self.rt, fi, TierWord(fi.tier.get()).ended(true).0);

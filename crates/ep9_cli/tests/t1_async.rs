@@ -62,11 +62,13 @@ fn take_print_log() -> String {
 const FORCE: TierFlags = TierFlags {
     t1: false,
     force: true,
+    ..TierFlags::OFF
 };
 
 const SAMPLED: TierFlags = TierFlags {
     t1: true,
     force: false,
+    ..TierFlags::OFF
 };
 
 /// Takes the budget past the initial 64-unit call record window so entry 26 (`call_site`) takes

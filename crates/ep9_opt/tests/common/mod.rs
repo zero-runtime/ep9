@@ -58,6 +58,7 @@ pub const LAYOUT: OptLayout = OptLayout {
         bytecode_offset: -8,
         receiver: -72,
         header_words: 8,
+        native_word_offset: NATIVE_WORD,
     },
     function: FunctionFacts {
         vector: 72,
@@ -80,6 +81,8 @@ pub const LAYOUT: OptLayout = OptLayout {
         run_t0: 15,
         poll_loop: 17,
         deopt_code: 24,
+        call_site: 0,
+        construct_site: 0,
     },
     values: ValueBits {
         undefined: 0x0a,
@@ -147,9 +150,14 @@ pub const LAYOUT: OptLayout = OptLayout {
         store_heap: 13,
     },
     runtime: RuntimeFacts {
+        poll_bit: 1 << 32,
         barrier_threshold: 0,
         dump_bytes: 256,
+        site_argc_shift: 2,
+        site_low_bits: 3,
+        construct_stub: 9,
     },
+    construct_text: &[],
 };
 
 /// The Value encoding.
@@ -182,6 +190,7 @@ pub fn request<'a>(function: u32, f: &'a Function, facts: &'a FactSnapshot) -> C
         parameter_count: f.parameter_count,
         flags: 0,
         debug: false,
+        osr: None,
         has_vector: true,
         force: false,
         facts,
@@ -232,6 +241,7 @@ pub fn by_hand<'a>(
         parameter_count: g.parameter_count,
         flags: 0,
         debug: false,
+        osr: None,
         has_vector: true,
         force: true,
         facts,

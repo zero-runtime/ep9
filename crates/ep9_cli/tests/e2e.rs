@@ -456,7 +456,7 @@ fn ci_node_pin_parsing() {
     );
 }
 
-/// `ep9 <args> <file>` under a 60 s time guard (G-P): `try_wait` every 20 ms; at the deadline
+/// `ep9 <args> <file>` under a time guard of `seconds` (G-P): `try_wait` every 20 ms; at the deadline
 /// the test kills the child it started, and the run is a failure. Two threads read stdout and
 /// stderr, so a full pipe cannot stop the child.
 #[cfg(all(
@@ -466,7 +466,7 @@ fn ci_node_pin_parsing() {
         all(windows, target_arch = "x86_64")
     )
 ))]
-fn run_ep9_guarded(args: &[&str], file: &Path) -> Result<Output, String> {
+fn run_ep9_guarded(args: &[&str], file: &Path, seconds: u64) -> Result<Output, String> {
     use std::io::Read;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
@@ -489,7 +489,7 @@ fn run_ep9_guarded(args: &[&str], file: &Path) -> Result<Output, String> {
         let _ = se.read_to_end(&mut b);
         b
     });
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     let status = loop {
         if let Some(s) = child.try_wait().expect("wait for ep9") {
             break s;
@@ -498,7 +498,7 @@ fn run_ep9_guarded(args: &[&str], file: &Path) -> Result<Output, String> {
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!(
-                "{}: time guard: ep9 {args:?} ran past 60 s",
+                "{}: time guard: ep9 {args:?} ran past {seconds} s",
                 rel(file)
             ));
         }
@@ -558,7 +558,7 @@ fn type_error_texts_of_the_forced_tier_in_each_dispatch() {
     let failures = par_check(&files, |f| {
         let mut errs = Vec::new();
         for &dispatch in dispatches {
-            match run_ep9_guarded(&["--force-tier=baseline", dispatch], f) {
+            match run_ep9_guarded(&["--force-tier=baseline", dispatch], f, 60) {
                 Ok(out) => errs.extend(check_output(f, dispatch, out).0),
                 Err(e) => errs.push(e),
             }
@@ -585,7 +585,7 @@ fn programs_pass_under_the_forced_tier() {
     let compiled = AtomicUsize::new(0);
     let refused = AtomicUsize::new(0);
     let failures = par_check(&files, |f| {
-        let out = match run_ep9_guarded(&["--force-tier=baseline", "--tier-report"], f) {
+        let out = match run_ep9_guarded(&["--force-tier=baseline", "--tier-report"], f, 60) {
             Ok(out) => out,
             Err(e) => return vec![e],
         };
@@ -614,6 +614,48 @@ fn programs_pass_under_the_forced_tier() {
     assert!(compiled > 0, "no function got T1 code");
     println!(
         "{} programs passed under --force-tier=baseline: {compiled} functions got T1 code, {refused} were refused",
+        files.len()
+    );
+}
+
+/// The same with `--force-tier=opt`: a function has T2 code from its second sample on, in the usual dispatch of the
+/// build. The guard is longer: a debug build needs about 20 ms for one compile, and arrays/holes-and-spreads.js has
+/// 1,441 of them (36 s on a fast machine).
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn programs_pass_under_the_forced_optimizer() {
+    let files = programs();
+    let compiled = AtomicUsize::new(0);
+    let failures = par_check(&files, |f| {
+        let out = match run_ep9_guarded(&["--force-tier=opt", "--tier-report"], f, 300) {
+            Ok(out) => out,
+            Err(e) => return vec![e],
+        };
+        let (errs, out) = check_output(f, "forced optimizer", out);
+        let n = out.stderr.lines().find_map(|l| {
+            let count = l.strip_prefix("ep9: t2 compiled=")?;
+            count.split(' ').next()?.parse::<usize>().ok()
+        });
+        compiled.fetch_add(n.unwrap_or(0), Ordering::Relaxed);
+        errs
+    });
+    assert!(
+        failures.is_empty(),
+        "{} of {} programs failed under --force-tier=opt:\n{}",
+        failures.len(),
+        files.len(),
+        failures.join("\n")
+    );
+    let compiled = compiled.into_inner();
+    assert!(compiled > 0, "no function got T2 code");
+    println!(
+        "{} programs passed under --force-tier=opt: {compiled} T2 codes",
         files.len()
     );
 }

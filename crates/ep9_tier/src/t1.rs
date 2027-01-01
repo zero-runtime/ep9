@@ -62,14 +62,14 @@ use crate::exec::{
     TEXT_BY_CLASS,
 };
 use crate::space::{Closed, CodeSpace, UnwindSpec};
-use crate::vm::{Held, LoopPlace, publish_form};
+use crate::vm::{Held, LoopPlace, PendingReserve, publish_form};
 
 /// The target of the code.
 #[cfg(target_arch = "aarch64")]
-const HOST: Arch = Arch::A64;
+pub(crate) const HOST: Arch = Arch::A64;
 /// The target of the code.
 #[cfg(target_arch = "x86_64")]
-const HOST: Arch = Arch::X64;
+pub(crate) const HOST: Arch = Arch::X64;
 
 /// Refusal: the slot holds the state of another tier manager.
 pub(crate) const CAUSE_STATE: u8 = ep9_baseline::Refusal::LAST_CAUSE + 1;
@@ -150,7 +150,12 @@ pub(crate) fn hooks(force: bool, control: Control) -> &'static TierHooks {
 /// H38 D8: a function with a vector that runs at a budget poll is hot. It gets T1 code if
 /// `crate::choose` finds that the code pays; if not, it stays Idle for the later samples. In a server
 /// it also has to run [`RUNS`] times in 1 request: until then it waits, and each look asks again.
-fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: Control) {
+pub(crate) fn on_hot_sampled(
+    cx: &mut TierCx<'_>,
+    f: FunctionRef<'_>,
+    reason: HotReason,
+    control: Control,
+) {
     let hot = matches!(
         reason,
         HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
@@ -180,9 +185,12 @@ fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, co
 /// code of `f`, whose T0 frame polls there; 0 with no entry, or for a frame that does not show what the text
 /// takes for true. Code of form N has no entry (`ep9_baseline`, `templates/loop_entry.rs`).
 fn enter_loop(cx: &mut TierCx<'_>, f: FunctionRef<'_>, header: u32) -> usize {
-    let Some(start) = f.code_start() else {
-        return 0;
-    };
+    f.code_start()
+        .map_or(0, |start| enter_loop_of(cx, start, header))
+}
+
+/// [`enter_loop`] for the code that starts at `start`, which is the T1 code of the function of the frame.
+pub(crate) fn enter_loop_of(cx: &mut TierCx<'_>, start: usize, header: u32) -> usize {
     let tier = cx.state().as_deref();
     let tier = tier.and_then(|s| s.downcast_ref::<crate::vm::IsolateTier>());
     let Some(LoopPlace { at, needs, .. }) = tier.and_then(|t| t.loop_at(start, header)).cloned()
@@ -257,7 +265,7 @@ fn hot_again(f: FunctionRef<'_>) -> bool {
 
 /// The cause when [`Held::take`] fails: another tier manager holds the slot, or the process code range
 /// has no room for the first chunk.
-fn no_state(e: std::io::Error) -> u8 {
+pub(crate) fn no_state(e: std::io::Error) -> u8 {
     match e.kind() {
         std::io::ErrorKind::InvalidData => CAUSE_STATE,
         _ => CAUSE_SPACE,
@@ -328,6 +336,7 @@ fn build_shared_stubs(control: Control) -> Option<SharedStubs> {
         at: base as u64,
         split: (u32::MAX, 0),
         stubs: None,
+        cells: &[],
     };
     let code = finalize_jit(&routines.desc, &env).ok()?;
     let mut w = mem.open_write(0, code.text.len()).ok()?;
@@ -503,19 +512,7 @@ fn place_code(
     } else {
         // SAFETY: the rows and the text are of 1 translation, and the reserved object gets this text.
         let spec = unsafe { unwind_spec(&t.unwind) }.ok_or(CAUSE_WRITE)?;
-        if cfg!(unix) && CodeSpace::min_hot_chunk_len(all, &spec).is_some() {
-            held.make_room_hot(cx, all, &spec, f.tier().ends());
-            held.reserve_pending_hot(all, spec).map_err(|_| {
-                REFUSED_TEXT.fetch_add(all as u64, Ordering::Relaxed);
-                CAUSE_SPACE
-            })?
-        } else {
-            held.make_room(cx, all, &spec, f.tier().ends());
-            held.reserve_pending(all, spec).map_err(|_| {
-                REFUSED_TEXT.fetch_add(all as u64, Ordering::Relaxed);
-                CAUSE_SPACE
-            })?
-        }
+        reserve(held, cx, all, spec, f.tier().ends())?
     };
     #[cfg(target_os = "linux")]
     let cold_range = reserved.cold_range();
@@ -523,6 +520,7 @@ fn place_code(
         at: reserved.addr() as u64,
         split: reserved.split_gap(),
         stubs: stubs.map(|s| &s.entries),
+        cells: &[],
     };
     let code = finalize_jit(&t.desc, &env).map_err(|_| CAUSE_FINALIZE)?;
     // The text of each byte stays at its offset, behind the gap of a split object.
@@ -569,6 +567,27 @@ fn place_code(
     #[cfg(not(target_os = "linux"))]
     let _ = published;
     Ok(())
+}
+
+/// Room for one text of `len` bytes that is not split, of a function whose code ended `ends` times.
+pub(crate) fn reserve<'h>(
+    held: &'h mut Held,
+    cx: &mut TierCx<'_>,
+    len: usize,
+    spec: UnwindSpec,
+    ends: u32,
+) -> Result<PendingReserve<'h>, u8> {
+    let room = if cfg!(unix) && CodeSpace::min_hot_chunk_len(len, &spec).is_some() {
+        held.make_room_hot(cx, len, &spec, ends);
+        held.reserve_pending_hot(len, spec)
+    } else {
+        held.make_room(cx, len, &spec, ends);
+        held.reserve_pending(len, spec)
+    };
+    room.map_err(|_| {
+        REFUSED_TEXT.fetch_add(len as u64, Ordering::Relaxed);
+        CAUSE_SPACE
+    })
 }
 
 // `exec::TEXT_BY_CLASS` has 1 row per text class.
@@ -852,12 +871,14 @@ const _: () = assert!(
         && layout::ELEMENTS_DATA == layout::ELEMENTS_DOUBLE_DATA
 );
 
-/// The JIT env of T1 code: the table slot of entry i is `CX_RT_INLINE + 8i` (K4), and IC word c
+/// The JIT env of T1 and T2 code: the table slot of entry i is `CX_RT_INLINE + 8i` (K4), and IC word c
 /// is at `FEEDBACK_SLOTS + 8c` of the FEEDBACK cell in the data register.
-struct Env<'a> {
-    at: u64,
-    split: (u32, i64),
-    stubs: Option<&'a [u64; SHARED_ROUTINE_COUNT]>,
+pub(crate) struct Env<'a> {
+    pub at: u64,
+    pub split: (u32, i64),
+    pub stubs: Option<&'a [u64; SHARED_ROUTINE_COUNT]>,
+    /// The cells that T2 code names (`RelocKind::HeapConst`); none in T1 code.
+    pub cells: &'a [u64],
 }
 
 impl JitEnv for Env<'_> {
@@ -892,8 +913,8 @@ impl JitEnv for Env<'_> {
     fn deopt_entry(&self) -> u64 {
         0
     }
-    fn heap_const(&self, _: u32) -> Option<u64> {
-        None
+    fn heap_const(&self, i: u32) -> Option<u64> {
+        self.cells.get(i as usize).copied()
     }
 }
 
@@ -1165,10 +1186,12 @@ mod tests {
     const FORCE: TierFlags = TierFlags {
         t1: false,
         force: true,
+        ..TierFlags::OFF
     };
     const PLAIN: TierFlags = TierFlags {
         t1: true,
         force: false,
+        ..TierFlags::OFF
     };
 
     /// Runs `f` on a thread with a stack of `mib` MiB; fails the test if it has no result after
@@ -1959,6 +1982,7 @@ mod tests {
                     at: reserved.addr() as u64,
                     split: (u32::MAX, 0),
                     stubs: None,
+                    cells: &[],
                 },
             )
             .expect("finalize");
@@ -3004,6 +3028,7 @@ mod tests {
                         at: addr as u64,
                         split: (u32::MAX, 0),
                         stubs: Some(&stubs.entries),
+                        cells: &[],
                     },
                 )
                 .expect("finalize");

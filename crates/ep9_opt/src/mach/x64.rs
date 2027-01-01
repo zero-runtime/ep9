@@ -28,7 +28,7 @@ use ep9_masm::{Arch, Assembler, CodeDesc, Form, Label, Target};
 
 use super::enc_x64 as n;
 use super::{
-    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, RtArg, Src, Src64,
+    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, RtArg, Src, Src64, This,
     ValueBits, bool_base,
 };
 use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
@@ -72,6 +72,8 @@ pub static MACHINE: Machine = Machine {
     ],
     acc: RAX,
     seam: [Gp(10), Gp(8)],
+    info: Gp(9),
+    back: Gp(9),
     vm_fp: VM_FP,
     spill_bias: 400,
     needs,
@@ -1529,7 +1531,14 @@ impl Mach for X64 {
         self.put(e::add(R11, RDI));
         self.put(e::mov_load(R11, Mem::new(R11, disp(table)?)));
         let rows = self.pop_record();
-        Ok(self.last(e::jmp_r(R11), rows))
+        // On Windows a jump with REX.W is the end of an epilogue: the walk then knows that the record is
+        // gone.
+        let jump = if cfg!(windows) {
+            e::jmp_r_w(R11)
+        } else {
+            e::jmp_r(R11)
+        };
+        Ok(self.last(jump, rows))
     }
 
     fn native_stack_check(&mut self, limit: u32, overflow: Label) -> MachResult {
@@ -1548,22 +1557,101 @@ impl Mach for X64 {
         Ok(())
     }
 
-    fn marker(&mut self) -> MachResult {
+    fn marker(&mut self, vector: Option<u32>) -> MachResult {
         let i = e::sti();
         debug_assert_eq!(i.as_bytes(), [super::RESUME]);
         self.put(i);
+        // T0 goes on behind the marker and the call of a site: a `nop` of 5 bytes.
+        self.asm.put(&[0x0f, 0x1f, 0x44, 0x00, 0x00]);
+        match vector {
+            Some(at) => self.load_data(Place::At(MACHINE.info, disp(at)?)),
+            None => Ok(()),
+        }
+    }
+
+    fn site_call(&mut self, s: &super::Site<'_>, way: Label) -> MachResult {
+        // T1 has the place in r8, the callee in rsi, the offset in edx and the limit in ecx.
+        const PLACE: Gp = Gp(8);
+        if let This::New(target, _) = s.this {
+            self.mov(RAX, target)?;
+        }
+        self.put(e::lea(x(PLACE)?, Mem::new(R13, s.place)));
+        for (i, &a) in s.args.iter().enumerate() {
+            self.load64(Gp(10), Place::Frame(a))?;
+            self.store64(Gp(10), Place::At(PLACE, s.first - 8 * i as i32))?;
+        }
+        self.load64(Gp(6), Place::Frame(s.callee))?;
+        match s.this {
+            This::At(at) => self.load64(RAX, Place::Frame(at))?,
+            This::Bits(v) => self.imm64(RAX, v)?,
+            This::New(_, slot) => self.imm64(Gp(10), slot.into())?,
+        }
+        self.put(e::mov_r32_imm(e::RCX, s.limit));
+        // The last byte of this instruction is the marker, right before the call.
+        self.put(e::mov_r32_imm(
+            e::RDX,
+            u32::from(super::RESUME) << 24 | s.off,
+        ));
+        let i = e::call_rel32(0)?;
+        // The return to a site loads the data register.
+        self.linked(i, Form::X64Rel32, Target::Local(way))
+    }
+
+    fn site_way(&mut self, entry: u32) -> MachResult {
+        let i = e::load_disp32(R11, Mem::new(R15, 0));
+        self.linked(i, Form::X64Disp32, Target::Runtime(entry))?;
+        self.put(e::jmp_r(R11));
         Ok(())
     }
 
     fn direct_entry_off(&self, limit: u32) -> u32 {
         // The pad 4, the record 14, the arguments 9, the stack check 12 bytes and the displacement of the
-        // limit.
+        // limit, the FunctionInfo 9, the accumulator 7.
         let disp = match limit {
             0 => 0,
             1..=127 => 1,
             _ => 4,
         };
-        4 + 14 + 9 + 12 + disp
+        4 + 14 + 9 + 12 + disp + 9 + 7
+    }
+
+    fn fill(&mut self, n: u32) -> MachResult {
+        const X2: Fp = Fp(2);
+        if n < 4 {
+            for i in 0..n {
+                self.store64(RAX, Place::Frame(disp(8 * i)?))?;
+            }
+            return Ok(());
+        }
+        // 2 for each store, up to 1 past the end.
+        self.put(e::movq_xr(d(X2)?, e::RAX));
+        self.op(n::punpcklqdq(X2, X2))?;
+        let pairs = n.div_ceil(2);
+        if pairs > 32 {
+            // 4 for each pass, up to 3 past the end.
+            let next = self.new_label();
+            self.put(e::mov_rr(R11, R13));
+            self.put(e::lea(ARG3, Mem::new(R13, disp(8 * n)?)));
+            self.bind(next)?;
+            self.op(n::movups_store(n::Place::Base(G11, 0), X2))?;
+            self.op(n::movups_store(n::Place::Base(G11, 16), X2))?;
+            self.put(e::add_ri(R11, 32));
+            self.put(e::cmp(R11, ARG3));
+            return self.j(Flag::B, next);
+        }
+        for i in 0..pairs {
+            self.op(n::movups_store(n::Place::Base(VM_FP, disp(16 * i)?), X2))?;
+        }
+        Ok(())
+    }
+
+    fn to_site(&mut self, pc: Gp, vector: u32) -> MachResult {
+        // The site needs no load of its own. The marker is the byte before the call (5 bytes).
+        self.load_data(Place::At(MACHINE.back, disp(vector)?))?;
+        self.put(e::lea(R11, Mem::new(x(pc)?, 1 + 5)));
+        self.put(e::push(R11));
+        self.put(e::ret());
+        Ok(())
     }
 
     fn spill_alloc(&mut self, slots: u32) -> MachResult<Vec<UnwindRow>> {

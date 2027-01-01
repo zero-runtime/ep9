@@ -23,7 +23,7 @@
 #                      exec with eager feedback; GC-stress S1 with major   2 jobs each)
 #                      GCs only, on a few prefixes; "front end digests":
 #                      bytecodegen corpus digest (G1), debug too (not
-#                      windows-x64); the nesting-cap tests; the M4 exit log. test262-t1: exec in T1 code (4 targets)
+#                      windows-x64); the nesting-cap tests; the M4 exit log. test262-t1: exec in T1 and T2 code (4 targets)
 #   exit-input-files . the m0-exit inputs of test262, 1 artifact per target  (Linux x64)
 #   test262-gc ....... exec with GC-stress (S1) + eager feedback,     (4 targets)
 #                      7 to 20 shards (S0 with the dispatch input gc_mode)
@@ -1550,7 +1550,7 @@ jobs:
         if: ${{ !cancelled() && contains(matrix.parts, 'ep9_tier') }}
         run: cargo test --release --locked -p ep9_tier -p ep9_rx2 # ep9_rx2: the machine code for RegExp without the checks of a debug build; ep9_tier turns it on in ep9_vm
       # T2: with `CI` set, a release run compiles 20,000 random functions for both CPUs (with its build 3 to 5 min); the debug run of
-      # build + test takes 1,000. No other crate links ep9_opt yet.
+      # build + test takes 1,000. Its runs in whole isolates are tests of ep9_tier.
       - name: release tests (ep9_opt)
         if: ${{ !cancelled() && contains(matrix.parts, 'ep9_opt') }}
         run: cargo test --release --locked -p ep9_opt
@@ -2552,11 +2552,11 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
-            {"name":"macos-arm64","os":"macos-15","parts":["forced","sampled"]},
-            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["forced","sampled"]},' || '', '
-            {"name":"linux-x64","os":"ubuntu-24.04","parts":["forced","sampled"]},
+            {"name":"macos-arm64","os":"macos-15","parts":["forced","sampled","opt"]},
+            {"name":"linux-arm64","os":"ubuntu-24.04-arm","parts":["forced","sampled","opt"]},' || '', '
+            {"name":"linux-x64","os":"ubuntu-24.04","parts":["forced","sampled","opt"]},
             {"name":"windows-x64","os":"windows-2025","parts":["forced"]},
-            {"name":"windows-x64","os":"windows-2025","parts":["sampled"]}')) }}
+            {"name":"windows-x64","os":"windows-2025","parts":["sampled","opt"]}')) }}
     runs-on: ${{ matrix.os }}
     # Rule 25: 2x the longest measured time, and some room.
     timeout-minutes: 30
@@ -2575,7 +2575,7 @@ jobs:
       - run: bash scripts/sync-test262.sh
       # One build for both parts: a report in the work tree makes the next build link again (2 to 3 minutes).
       - name: Build the test262 runner (tier-stress)
-        if: ${{ !cancelled() && (contains(matrix.parts, 'forced') || contains(matrix.parts, 'sampled')) }}
+        if: ${{ !cancelled() && (contains(matrix.parts, 'forced') || contains(matrix.parts, 'sampled') || contains(matrix.parts, 'opt')) }}
         run: cargo build --release --locked -p ep9_test262 --features ep9_vm/tier-stress
       - name: test262 exec, forced T1
         if: ${{ !cancelled() && contains(matrix.parts, 'forced') }}
@@ -2585,11 +2585,15 @@ jobs:
         if: ${{ !cancelled() && contains(matrix.parts, 'sampled') }}
         run: >-
           "target/release/ep9-test262${{ runner.os == 'Windows' && '.exe' || '' }}" exec --tier baseline --timeout 60 --json test262-exec-t1s.json
+      - name: test262 exec, forced T2
+        if: ${{ !cancelled() && contains(matrix.parts, 'opt') }}
+        run: >-
+          "target/release/ep9-test262${{ runner.os == 'Windows' && '.exe' || '' }}" exec --force-tier opt --timeout 60 --json test262-exec-t2.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
           name: test262-t1-${{ matrix.name }}-${{ join(matrix.parts, '-') }}
-          path: test262-exec-t1*.json
+          path: test262-exec-t*.json
           if-no-files-found: ignore
 
   # The startup snapshot (crates/ep9_cli/src/snapshot.rs). A plain `cargo build` puts none into ep9, so this

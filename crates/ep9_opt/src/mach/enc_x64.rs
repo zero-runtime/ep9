@@ -156,6 +156,16 @@ pub fn cmp_m8_imm(m: Place, imm: u8) -> Insn {
     Ok(mem_form(None, false, &[0x80], 7, m)?.put(&[imm]))
 }
 
+/// `movups xmmword ptr [m], src`.
+pub fn movups_store(m: Place, src: Fp) -> Insn {
+    mem_form(None, false, &[0x0f, 0x11], src.0, m)
+}
+
+/// `punpcklqdq dst, src`: the low half of `src` goes to the high half of `dst`.
+pub fn punpcklqdq(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x6c], dst.0, src.0, false)
+}
+
 /// `xorpd dst, src`: the bits.
 pub fn xorpd(dst: Fp, src: Fp) -> Insn {
     reg_form(Some(0x66), false, &[0x0f, 0x57], dst.0, src.0, false)

@@ -35,10 +35,12 @@ use ep9_vm::{
 const FORCE: TierFlags = TierFlags {
     t1: false,
     force: true,
+    ..TierFlags::OFF
 };
 const SAMPLED: TierFlags = TierFlags {
     t1: true,
     force: false,
+    ..TierFlags::OFF
 };
 
 /// 1 of `STEP` calls of `forms.js` runs, and the [`digest`] of its log in node 24.

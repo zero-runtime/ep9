@@ -118,6 +118,9 @@ pub struct TestControls {
     /// Before a safepoint, write a poison Value to each frame slot that the code holds dead; after
     /// it, to each register that the code holds dead.
     pub poison: bool,
+    /// The poison; `None`: `ir::eval::POISON`, which looks like the address of a cell. In a real heap a
+    /// collection reads each slot of a frame, so there it must be a Value.
+    pub poison_value: Option<u64>,
     /// `LeaveT0` before the instruction at this offset, in place of the instruction.
     pub leave_at: Option<u32>,
     /// Check the allocation in a release build too. A debug build always does.
@@ -131,6 +134,7 @@ impl TestControls {
     pub const OFF: TestControls = TestControls {
         fail_guard: None,
         poison: false,
+        poison_value: None,
         leave_at: None,
         check_alloc: false,
         lose_add: false,
@@ -409,6 +413,9 @@ pub struct CompileRequest<'a> {
     pub flags: u32,
     /// True if a breakpoint or a debug session needs T0.
     pub debug: bool,
+    /// The code starts at the loop header at this bytecode offset, for a frame that is there already
+    /// (`cfg.rs`, rules L1 to L4); `None`: at the start of the function, as each call. Form T only.
+    pub osr: Option<u32>,
     /// True if the function has its FEEDBACK cell. The entry loads the data register from it.
     pub has_vector: bool,
     /// True for a forced tier: [`crate::pass::worth`] is not asked.
@@ -541,9 +548,8 @@ pub fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
 }
 
 /// A group of layout facts: a plain struct, plus the name of the VM source of each field. A name
-/// is `layout::X` (a constant of `ep9_vm::layout`), `Value::X` (a constant or a constructor of
-/// `ep9_value::Value`), `fi_flags::X` (a flag bit of the FunctionInfo) or `seam::X` (a constant
-/// that the VM gets with the T2 seam).
+/// is `layout::X` (a constant of `ep9_vm::layout`) or `Value::X` (a constant or a constructor of
+/// `ep9_value::Value`).
 macro_rules! facts {
     (
         $(#[$doc:meta])*
@@ -613,6 +619,10 @@ facts! {
         receiver: i32 = "layout::FP_RECEIVER",
         /// The header words between the receiver and `r0`.
         header_words: u32 = "layout::FRAME_HEADER_WORDS",
+        /// What the bits of a native word of the frame are moved by: the caller's frame pointer, the
+        /// return address and the FunctionInfo. Only [`Mach::untag_native`](crate::mach::Mach::untag_native)
+        /// takes it (H25).
+        native_word_offset: u64 = "layout::NATIVE_WORD_OFFSET",
     }
 }
 
@@ -626,15 +636,15 @@ facts! {
         /// The constant pool words.
         consts: u32 = "layout::FI_CONSTS",
         /// The flag bit of a sync generator.
-        flag_generator: u32 = "fi_flags::GENERATOR",
+        flag_generator: u32 = "layout::FI_FLAG_GENERATOR",
         /// The flag bit of an async function.
-        flag_async: u32 = "fi_flags::ASYNC",
+        flag_async: u32 = "layout::FI_FLAG_ASYNC",
         /// The flag bit of an async generator.
-        flag_async_generator: u32 = "fi_flags::ASYNC_GENERATOR",
+        flag_async_generator: u32 = "layout::FI_FLAG_ASYNC_GENERATOR",
         /// The flag bit of a class constructor: a call of it throws.
-        flag_class_constructor: u32 = "fi_flags::CLASS_CONSTRUCTOR",
+        flag_class_constructor: u32 = "layout::FI_FLAG_CLASS_CONSTRUCTOR",
         /// The flag bit of a strict function: it gets its receiver as it is.
-        flag_strict: u32 = "fi_flags::STRICT",
+        flag_strict: u32 = "layout::FI_FLAG_STRICT",
     }
 }
 
@@ -662,8 +672,12 @@ facts! {
         /// `(cx, fp, off, slot) -> 0 or not`: the poll of a loop.
         poll_loop: u32 = "layout::RT_POLL_LOOP",
         /// `(cx, fp, pc offset, dump, native fp) -> acc`: rebuild the frame. The code object is
-        /// the one whose start is `dump[31]`. The T2 seam adds this entry.
-        deopt_code: u32 = "seam::RT_DEOPT_CODE",
+        /// the one whose start is `dump[31]`.
+        deopt_code: u32 = "layout::RT_DEOPT_CODE",
+        /// Form T: the call of a site of T1 text. 0: no such entry, so each call goes to `call_any`.
+        call_site: u32 = "layout::RT_CALL_SITE",
+        /// Form T: the construct of a site of T1 text. 0 with `call_site`.
+        construct_site: u32 = "layout::RT_CONSTRUCT_SITE",
     }
 }
 
@@ -731,7 +745,7 @@ facts! {
         bigint: u8 = "layout::KIND_BIGINT",
         /// The offset of the word of a BigInt cell with its digit count and its sign (32 bits). It is 0 for `0n`
         /// and for no other BigInt.
-        bigint_length: u32 = "seam::BIGINT_LENGTH",
+        bigint_length: u32 = "layout::BIGINT_CELL_LENGTH",
         /// The offset of the state word of a validity cell.
         validity_state: u32 = "layout::VALIDITY_STATE",
         /// The state word of a valid cell. The low half says it: no other state has it.
@@ -813,11 +827,19 @@ facts! {
 facts! {
     /// The store barrier and the register dump of an exit.
     pub struct RuntimeFacts {
+        /// The bit of the slot argument of `poll_loop` that says: this is optimized text.
+        poll_bit: u64 = "layout::POLL_OPTIMIZED",
         /// The offset of the threshold byte in the heap. A store barrier runs when the state byte
         /// of the host is not above it.
         barrier_threshold: u32 = "layout::HEAP_BARRIER_THRESHOLD",
         /// The bytes of the general register dump.
         dump_bytes: u32 = "layout::DUMP_BYTES",
+        /// The limit operand of `call_site`: the first bit of the argument count.
+        site_argc_shift: u32 = "layout::CALL_SITE_ARGC_SHIFT",
+        /// The limit operand of `call_site`: the bits below the argument count.
+        site_low_bits: u32 = "layout::CALL_SITE_LOW_BITS",
+        /// The words of the frame of the construct stub, which is below that of the constructor.
+        construct_stub: u32 = "layout::CONSTRUCT_FRAME_STUB",
     }
 }
 
@@ -845,6 +867,9 @@ pub struct OptLayout {
     pub feedback: FeedbackFacts,
     /// The barrier and the dump.
     pub runtime: RuntimeFacts,
+    /// The text of a construct (`layout::construct_text`): it runs at any address and makes the object and the 2
+    /// frames with no Rust. Empty: each one goes to the entry `construct_site`.
+    pub construct_text: &'static [u8],
 }
 
 /// One group of [`OptLayout::sources`]: its name, and each field with its VM source.

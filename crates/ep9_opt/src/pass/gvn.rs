@@ -101,15 +101,12 @@ fn visit(g: &Graph, memo: &mut Memo, n: NodeId) -> Option<NodeId> {
         Op::Phi | Op::Param(_) | Op::SlotLoad(_) => return None,
         Op::CallAny => {
             let state = g.frame_of(n);
+            // The accumulator is no home: `new.target` of a construct is gone after it.
             let homes: Vec<JsValue> = state
                 .into_iter()
-                .flat_map(|s| s.values())
-                .map(|v| g.js(v))
+                .flat_map(|s| s.regs.iter().map(|&(_, v)| g.js(v)))
                 .collect();
-            memo.call(|v| match g.js(v) {
-                JsValue::Const(_) => true,
-                js => homes.contains(&js),
-            });
+            memo.call(|v| g.const_node(v) || homes.contains(&g.js(v)));
             return None;
         }
         Op::Step { .. } | Op::StepBranch { .. } | Op::LeaveT0 => {

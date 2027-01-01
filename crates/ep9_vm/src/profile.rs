@@ -792,6 +792,24 @@ pub(crate) fn record_call_pushed(st: &St<'_>, s: FSlot) {
     }
 }
 
+/// [`record_call`] for the call of `callee` by the instruction at `pc` of `fi`, with no test of the window
+/// (`tier::TierStart::EachUnit`). The last operand of each `Call*` opcode is its slot.
+pub(crate) fn record_call_now(
+    rt: &Runtime,
+    fi: &crate::unit::FunctionInfo,
+    pc: *const u8,
+    callee: u64,
+) {
+    if let Some(v) = feedback::vector(fi) {
+        let off = fi.offset_of(pc).expect("pc in the function's code");
+        // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode.
+        let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+        let insn = ep9_bytecode::decode_at(code, off).expect("verified bytecode decodes");
+        let slot = insn.unsigned(insn.operand_count() - 1);
+        record_call_in(rt, v, FSlot(slot), callee);
+    }
+}
+
 /// The record of a sampled call: count it, and keep the target or the hole.
 #[inline(always)]
 fn record_call_in(rt: &Runtime, v: u64, s: FSlot, callee: u64) {

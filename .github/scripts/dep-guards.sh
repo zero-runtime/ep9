@@ -583,19 +583,19 @@ bash tools/ep9-typecheck/lock-guard.sh || fail=1
 #     edge (the translator places no code).
 deps_within 28 ep9_baseline ep9_masm ep9_bytecode ep9_unit
 
-# 29) ep9_tier is the one workspace member that depends on ep9_baseline (any edge kind), and
+# 29) ep9_tier is the one workspace member that depends on ep9_baseline or on ep9_opt (any edge kind), and
 #     only ep9_cli and ep9_test262 depend on ep9_tier, each with `default-features = false` (check
 #     9 refuses the default `jit`) and `jit` forwarded (the ep9_tier lines below). The jitless ep9
 #     and runner link ep9_tier with no `jit` and no T1 crate (check 5 and the lines below).
 #     Control: check 14's query on its sample graph (above).
-for c in ep9_baseline ep9_tier; do
+for c in ep9_baseline ep9_opt ep9_tier; do
   if ! member_exists "$c"; then
     ok "(29) $c does not exist yet"
     continue
   fi
   users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
   allowed="ep9_cli ep9_test262"
-  [ "$c" = ep9_baseline ] && allowed=ep9_tier
+  [ "$c" = ep9_tier ] || allowed=ep9_tier
   if [ -z "$users" ] || [ "$users" = "$allowed" ]; then
     ok "(29) the dependents of $c are within {${allowed}}"
   else
@@ -612,7 +612,7 @@ if member_exists ep9_tier; then
   feature_check 29 ep9_tier jit on "the default runner (-p ep9_test262)" -p ep9_test262
   feature_check 29 ep9_platform jit on "control: the default runner (-p ep9_test262)" -p ep9_test262
   feature_check 29 ep9_platform jit off "the jitless runner (-p ep9_test262 --no-default-features)" -p ep9_test262 --no-default-features
-  for c in ep9_masm ep9_baseline; do
+  for c in ep9_masm ep9_baseline ep9_opt; do
     if absent_from -p ep9_test262 --no-default-features -e normal,build -i "$c"; then ok "(29) the jitless runner has no $c"; else bad "(29) the jitless runner links $c"; fi
   done
 fi

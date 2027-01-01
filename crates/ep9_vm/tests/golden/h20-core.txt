@@ -976,9 +976,9 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_set_last_index(&mut self, impl Into<Local<
 abi: impl<'s> Cx<'s> :: pub fn regexp_symbol_method(&self, impl Into<Local<'s>>, WellKnownSymbol) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>
 embed (not core): #[derive(Clone, Copy)] pub struct FunctionRef<'t> { .. }
-embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)] pub enum TierStart { Sampled, FirstEntry }
+embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)] pub enum TierStart { Sampled, FirstEntry, EachUnit }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError), Form(tier::CodeForm) }
-embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, NoVector, Install(InstallError) }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, Deopt, NoVector, Install(InstallError) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced, DispatchCall }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum PlaceKind { Statement, Debugger, Return, Call }
@@ -1801,3 +1801,59 @@ abi: impl<'s> Cx<'s> :: pub fn running_frames(&mut self, Local<'s>, usize) -> (L
 path: ep9_vm::abi::PromiseEvent
 path: ep9_vm::abi::PromiseHook
 abi: impl<'s> Cx<'s> :: pub fn dense_shift_run(&mut self, impl Into<Local<'s>>) -> Option<Local<'s>>
+embed (not core): #[derive(Clone, Copy, Debug)] pub enum LiveAccess<'t> { Own, Proto { holder: u32, valid: u32 }, Missing { valid: u32 }, Add { to: u32, valid: Option<u32> }, Accessor { holder: u32, valid: u32, pair: u32, function: u32, body: FunctionRef<'t> }, StringLength, Lexical, Global { lexical: u32 } }
+embed (not core): #[derive(Clone, Copy, Debug)] pub enum TargetIs<'t> { Builtin(&'static str, &'static str), Function(FunctionRef<'t>) }
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct LiveRow<'t> { one line per pub field }
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct LiveTarget<'t> { one line per pub field }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct SlotCode { .. }
+embed (not core): #[derive(Debug, Default)] pub struct CellRoots(_)
+embed (not core): #[derive(Debug, Default)] pub struct LiveCells { .. }
+embed (not core): #[derive(Debug, Default)] pub struct LiveRows<'t> { one line per pub field }
+embed (not core): LiveRow field 00: pub slot: u32
+embed (not core): LiveRow field 01: pub case: u32
+embed (not core): LiveRow field 02: pub shape_id: u32
+embed (not core): LiveRow field 03: pub handler: u64
+embed (not core): LiveRow field 04: pub access: LiveAccess<'t>
+embed (not core): LiveRows field 00: pub cases: Vec<LiveRow<'t>>
+embed (not core): LiveRows field 01: pub calls: Vec<LiveTarget<'t>>
+embed (not core): LiveRows field 02: pub methods: Vec<(u64, LiveTarget<'t>)>
+embed (not core): LiveTarget field 00: pub slot: u32
+embed (not core): LiveTarget field 01: pub callee: u32
+embed (not core): LiveTarget field 02: pub is: TargetIs<'t>
+embed (not core): RuntimeTableTail field 19: pub deopt_code: RtFn2
+embed (not core): impl ExecOptions :: pub const fn sample_code(self) -> ExecOptions
+embed (not core): impl LiveCells :: pub fn cells(&self) -> &[u64]
+embed (not core): impl Registered<'_> :: pub fn keep(mut self) -> CodeEntry
+embed (not core): impl SlotCode :: pub fn start(&self) -> usize
+embed (not core): impl TierCx<'_> :: pub fn drop_cells(&mut self, CellRoots)
+embed (not core): impl TierCx<'_> :: pub fn keep_cells(&mut self, &LiveCells) -> CellRoots
+embed (not core): impl TierCx<'_> :: pub fn live_rows<'t>(&self, FunctionRef<'t>, Option<u32>, &FactSnapshot, &mut LiveCells) -> LiveRows<'t>
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn slot_kinds(self) -> &'t [ep9_bytecode::FeedbackSlotKind]
+embed (not core): impl<'t> TierCx<'t> :: pub fn exited_slots(&self, FunctionRef<'_>) -> Vec<(u32, u64)>
+embed (not core): impl<'t> TierCx<'t> :: pub fn exits(&self, usize) -> u64
+embed (not core): impl<'t> TierCx<'t> :: pub fn facts(&self, FunctionRef<'_>) -> Option<FactSnapshot>
+embed (not core): impl<'t> TierCx<'t> :: pub fn function_of(&self, &CodeEntry) -> Option<FunctionRef<'t>>
+embed (not core): impl<'t> TierCx<'t> :: pub fn has_code(&self, FunctionRef<'_>, usize) -> bool
+embed (not core): impl<'t> TierCx<'t> :: pub fn in_optimized(&self) -> bool
+embed (not core): impl<'t> TierCx<'t> :: pub fn in_text(&self) -> bool
+embed (not core): impl<'t> TierCx<'t> :: pub fn loop_header(&self, FunctionRef<'_>) -> Option<u32>
+embed (not core): impl<'t> TierCx<'t> :: pub fn restore(&mut self, FunctionRef<'_>, SlotCode) -> bool
+embed (not core): impl<'t> TierCx<'t> :: pub fn slot(&self, FunctionRef<'_>) -> Option<SlotCode>
+embed (not core): impl<'t> TierCx<'t> :: pub fn to_t0(&mut self, FunctionRef<'_>)
+embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn go_on_at(&mut self, usize)
+embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register_opt<'r>(&mut self, FunctionRef<'r>, CodeForm, Range<usize>, &[u8]) -> Result<Registered<'r>, InstallRefused> where 't: 'r
+embed (not core): pub const FI_FLAG_ASYNC: u32
+embed (not core): pub const FI_FLAG_ASYNC_GENERATOR: u32
+embed (not core): pub const FI_FLAG_CLASS_CONSTRUCTOR: u32
+embed (not core): pub const FI_FLAG_GENERATOR: u32
+embed (not core): pub const FI_FLAG_STRICT: u32
+embed (not core): pub const POLL_OPTIMIZED: u64
+embed (not core): pub const RT_DEOPT_CODE: usize
+path: ep9_vm::tier::CellRoots = opt::CellRoots
+path: ep9_vm::tier::LiveAccess = opt::LiveAccess
+path: ep9_vm::tier::LiveCells = opt::LiveCells
+path: ep9_vm::tier::LiveRow = opt::LiveRow
+path: ep9_vm::tier::LiveRows = opt::LiveRows
+path: ep9_vm::tier::LiveTarget = opt::LiveTarget
+path: ep9_vm::tier::SlotCode = opt::SlotCode
+path: ep9_vm::tier::TargetIs = opt::TargetIs

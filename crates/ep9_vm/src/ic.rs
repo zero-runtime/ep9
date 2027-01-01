@@ -430,7 +430,7 @@ fn field_ref(o: u64, loc: i32) -> Option<(CellPtr, usize)> {
 
 /// Reads the field that the smi field handler `loc` names in the object `o`.
 #[inline(always)]
-fn read_field(o: u64, loc: i32) -> Option<u64> {
+pub(crate) fn read_field(o: u64, loc: i32) -> Option<u64> {
     field_ref(o, loc).map(|(c, off)| rd(c, off))
 }
 

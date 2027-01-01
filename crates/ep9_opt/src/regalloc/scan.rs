@@ -897,6 +897,33 @@ impl<'a> Scan<'a> {
 
     // ---- slots ----
 
+    /// Rule K11: the slots of the values that live over the call `n` get them again from their homes, before the
+    /// first node of `next` that has code.
+    fn slots_again(&mut self, n: NodeId, next: &[NodeId], homes: &Homes) -> Result<(), Refusal> {
+        let g = self.g;
+        let at = self.live.at[n.index()];
+        let next = next.iter().find(|&&m| !g.const_node(m)).ok_or(BROKEN)?;
+        for x in &self.live.list {
+            let v = x.value;
+            let own = self.out.nodes[v.index()].out == Some(Loc::Spill(v.0));
+            let over = |r: &Range| r.from <= at && at + 1 < r.to;
+            if v == n || !(self.read[v.index()] || own) || !x.ranges.iter().any(over) {
+                continue;
+            }
+            let from = Loc::Home(self.home(v, homes).ok_or(BROKEN)?);
+            let before = &mut self.out.nodes[next.index()].before;
+            for m in before.iter_mut().filter(|m| m.from == Loc::Spill(v.0)) {
+                m.from = from;
+            }
+            before.push(Move {
+                value: v,
+                from,
+                to: Loc::Spill(v.0),
+            });
+        }
+        Ok(())
+    }
+
     /// The stores of rule A2, and the numbers of the slots (rule A5). Until here the slot of a value
     /// has the number of its node.
     fn finish(mut self) -> Result<Allocation, Refusal> {
@@ -906,6 +933,9 @@ impl<'a> Scan<'a> {
             let nodes = &g.block(b).nodes;
             for (k, &v) in nodes.iter().enumerate() {
                 homes.after(g, v);
+                if g.site(v).is_some() {
+                    self.slots_again(v, &nodes[k + 1..], &homes)?;
+                }
                 let out = self.out.nodes[v.index()].out;
                 if !self.read[v.index()] || out == Some(Loc::Spill(v.0)) {
                     continue;

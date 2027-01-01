@@ -144,13 +144,16 @@ pub(crate) fn bad_opcode(cx: &mut Cx, _fp: *mut u64, pc: *const u8) -> u64 {
 /// calls, JIT code through `RuntimeTable::poll`, builtins through `Cx::poll_interrupt`.
 #[cold]
 #[inline(never)]
-pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
+pub(crate) fn interrupt(cx: &mut Cx, fp: *mut u64) -> u64 {
     // A jittered reset, so the sampled-call window does not come at a fixed period
     // (`profile::budget_after_poll`, M5-P1 PROFILE5). Less when a GC is near: it runs at a poll
     // (`interp::stack_clear`). 1 unit in a look of the sampled tier (`tier::Look`).
     let rt = cx.rt();
+    // 1 unit too for a forced tier that needs records (`TierStart::EachUnit`), but a long walk of Rust code
+    // (it has no frame) takes longer steps.
     cx.budget = match rt.look.poll() {
         Some(units) => units,
+        None if rt.exec.get().polls_each_unit() => rt.look.each_unit(fp.is_null()),
         None => {
             let full = crate::profile::budget_after_poll(rt);
             rt.look.period(rt.heap.poll_units(full))

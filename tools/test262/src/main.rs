@@ -75,6 +75,8 @@ commands:
                             not with --update-expectations)
           --tier baseline   the sampled T1 tier in every isolate, as `ep9 --tier=baseline`: hot
                             functions get T1 code (needs what --force-tier needs)
+          --force-tier opt, --tier opt  the same with T2, as `ep9 --force-tier=opt` (each function
+                            gets T2 code after its first run) and `ep9 --tier=opt`
           --causes <n>      failure causes in the report (default 20)
           --progress        print progress to stderr
           --verbose         print every failure
@@ -125,15 +127,15 @@ fn main() -> ExitCode {
         // a worker crash, an infrastructure error, never a pass.
         "exec-worker" => match parse_worker_args(&rest) {
             Ok((opts, tier)) if tier.on() => {
-                match t1_self_check(opts.exec, tier.force, opts.feedback_threshold) {
-                    Ok(_) => exec::worker(opts),
+                match t1_self_check(opts.exec, tier, opts.feedback_threshold) {
+                    Ok(_) => exec::worker(opts, tier),
                     Err(e) => {
                         eprintln!("ep9-test262 exec-worker: {e}");
                         ExitCode::from(2)
                     }
                 }
             }
-            Ok((opts, _)) => exec::worker(opts),
+            Ok((opts, tier)) => exec::worker(opts, tier),
             Err(e) => usage_error(&e),
         },
         "parse-worker" => match parse_parse_worker_args(&rest) {
@@ -287,15 +289,13 @@ fn feedback(v: &str) -> Result<ep9_vm::Feedback, String> {
         .ok_or_else(|| format!("bad --feedback value {v:?} (full, ics_only or window)"))
 }
 
-/// A `--force-tier` or `--tier` value: `baseline` (T1), the one tier of this runner.
-fn baseline(flag: &str, v: &str) -> Result<bool, String> {
-    if v == "baseline" {
-        Ok(true)
-    } else {
-        Err(format!(
-            "bad {flag} value {v:?} (baseline; this runner has no other tier)"
-        ))
+/// A `--force-tier` or `--tier` value: `baseline` (T1) or `opt` (T2). It gives `tier.opt`; the flag is on.
+fn tier_value(flag: &str, v: &str, tier: &mut ep9_tier::TierFlags) -> Result<bool, String> {
+    if !matches!(v, "baseline" | "opt") {
+        return Err(format!("bad {flag} value {v:?} (baseline or opt)"));
     }
+    tier.opt |= v == "opt";
+    Ok(true)
 }
 
 /// The T1 permit of this process (doc 13 L-P): the first run with a T1 flag sets it
@@ -324,6 +324,8 @@ fn tier_exec(
 /// The self-check program of the forced tier. 2 calls end long before the first budget poll, so the
 /// sampled tier gives it no code: a forced tier that became the sampled one fails the check.
 const FORCED_CHECK: &str = "function f(x) { return x + 1; } f(1); f(2);";
+/// The one of the forced T2: its functions need the records of a run first.
+const FORCED_OPT_CHECK: &str = "function f(x) { return x + 1; } f(1); f(2); f(3); f(4);";
 /// The self-check program of the sampled tier: more than 1,000,000 budget units, 100 polls. The 3 loops
 /// make its code pay in both forms (`ep9_tier/src/choose.rs`), also on the match loop of a debug build.
 const SAMPLED_CHECK: &str = "function f(n) { let s = 0;
@@ -337,18 +339,26 @@ const SAMPLED_CHECK: &str = "function f(n) { let s = 0;
 /// nothing would compare T0 results and pass for the wrong reason, so 0 is an error (`exec::run`
 /// also counts the code of a whole run). It runs on its own thread with a 64 MiB stack (the main
 /// thread of a Windows process has 1 MiB) and a time guard of [`SELF_CHECK_GUARD`].
-fn t1_self_check(exec: ep9_vm::ExecOptions, force: bool, threshold: u32) -> Result<u64, String> {
+fn t1_self_check(
+    exec: ep9_vm::ExecOptions,
+    tier: ep9_tier::TierFlags,
+    threshold: u32,
+) -> Result<u64, String> {
     let check = move || -> Result<u64, String> {
-        let before = ep9_tier::report().compiled;
+        let before = exec::compiled(tier);
         let mut iso = ep9_vm::Isolate::new_with(exec::isolate_config(0, threshold), exec)
             .map_err(|e| format!("the T1 self-check cannot create an isolate: {e}"))?;
-        let src = if force { FORCED_CHECK } else { SAMPLED_CHECK };
+        let src = match (tier.force, tier.opt) {
+            (true, true) => FORCED_OPT_CHECK,
+            (true, false) => FORCED_CHECK,
+            (false, _) => SAMPLED_CHECK,
+        };
         let unit =
             ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
                 .map_err(|e| format!("the T1 self-check does not compile: {e}"))?;
         iso.with_cx(|cx| cx.run_script(unit, "t1-self-check.js").map(|_| ()))
             .map_err(|e| format!("the T1 self-check threw: {}", e.message))?;
-        match ep9_tier::report().compiled - before {
+        match exec::compiled(tier) - before {
             0 => Err("the tier compiled nothing (the T1 self-check)".into()),
             n => Ok(n),
         }
@@ -390,7 +400,7 @@ fn guarded<T: Send + 'static>(
 fn tier_self_check(opts: &exec::Options, tier: ep9_tier::TierFlags) -> Result<(), String> {
     if tier.on() {
         let exec = tier_exec(opts.preset, opts.feedback, tier)?;
-        t1_self_check(exec, tier.force, opts.feedback_threshold)?;
+        t1_self_check(exec, tier, opts.feedback_threshold)?;
     }
     Ok(())
 }
@@ -433,8 +443,8 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
             "--preset" => opts.preset = preset(value(arg, &mut it)?)?,
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
             "--causes" => opts.causes = count(arg, value(arg, &mut it)?)? as usize,
-            "--force-tier" => tier.force = baseline(arg, value(arg, &mut it)?)?,
-            "--tier" => tier.t1 = baseline(arg, value(arg, &mut it)?)?,
+            "--force-tier" => tier.force = tier_value(arg, value(arg, &mut it)?, &mut tier)?,
+            "--tier" => tier.t1 = tier_value(arg, value(arg, &mut it)?, &mut tier)?,
             "--lazy-eval" => opts.lazy_eval = lazy_mode(arg, value(arg, &mut it)?)?,
             "--lazy-files" => opts.lazy_files = lazy_mode(arg, value(arg, &mut it)?)?,
             "--verbose" => opts.verbose = true,
@@ -520,8 +530,8 @@ fn parse_worker_args(
             "--feedback-threshold" => opts.feedback_threshold = count(arg, value(arg, &mut it)?)?,
             "--preset" => preset_given = preset(value(arg, &mut it)?)?,
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
-            "--force-tier" => tier.force = baseline(arg, value(arg, &mut it)?)?,
-            "--tier" => tier.t1 = baseline(arg, value(arg, &mut it)?)?,
+            "--force-tier" => tier.force = tier_value(arg, value(arg, &mut it)?, &mut tier)?,
+            "--tier" => tier.t1 = tier_value(arg, value(arg, &mut it)?, &mut tier)?,
             "--lazy-eval" => opts.lazy_eval = lazy_mode(arg, value(arg, &mut it)?)?,
             "--lazy-files" => opts.lazy_files = lazy_mode(arg, value(arg, &mut it)?)?,
             other => return Err(format!("unknown argument {other:?}")),
@@ -566,11 +576,15 @@ mod tests {
     fn tier_args() {
         use ep9_tier::TierFlags;
         use ep9_vm::{ExecOptions, Feedback, Preset};
-        let flags = |t1: bool| TierFlags { t1, force: !t1 };
+        let flags = |t1: bool| TierFlags {
+            t1,
+            force: !t1,
+            ..TierFlags::OFF
+        };
         let cases = [("--force-tier", flags(false)), ("--tier", flags(true))];
         for (flag, _) in cases {
             for args in [
-                &[flag, "opt"][..],
+                &[flag, "maglev"][..],
                 &[flag][..],
                 &["--preset", "jitless", flag, "baseline"][..],
                 &[flag, "baseline", "--preset", "jitless"][..],
@@ -641,22 +655,26 @@ mod tests {
         use ep9_vm::{ExecOptions, Feedback, Preset};
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let flags = |force: bool| ep9_tier::TierFlags {
+                t1: !force,
+                force,
+                ..ep9_tier::TierFlags::OFF
+            };
             let exec = |force: bool| {
-                let tier = ep9_tier::TierFlags { t1: !force, force };
-                tier_exec(Preset::JIT, Feedback::FULL, tier).expect("a build with T1")
+                tier_exec(Preset::JIT, Feedback::FULL, flags(force)).expect("a build with T1")
             };
             let default = ep9_vm::IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
             let good = [
-                t1_self_check(exec(true), true, default),
-                t1_self_check(exec(true), true, u32::MAX),
-                t1_self_check(exec(false), false, default),
-                t1_self_check(exec(false), false, 0),
+                t1_self_check(exec(true), flags(true), default),
+                t1_self_check(exec(true), flags(true), u32::MAX),
+                t1_self_check(exec(false), flags(false), default),
+                t1_self_check(exec(false), flags(false), 0),
             ];
             let bad = [
-                t1_self_check(ExecOptions::jit(), true, 0),
-                t1_self_check(ExecOptions::jit(), false, 0),
-                t1_self_check(exec(false), true, 0),
-                t1_self_check(exec(false), false, u32::MAX),
+                t1_self_check(ExecOptions::jit(), flags(true), 0),
+                t1_self_check(ExecOptions::jit(), flags(false), 0),
+                t1_self_check(exec(false), flags(true), 0),
+                t1_self_check(exec(false), flags(false), u32::MAX),
             ];
             let _ = tx.send((good, bad));
         });
@@ -800,6 +818,7 @@ mod tests {
         let sampled = TierFlags {
             t1: true,
             force: false,
+            ..TierFlags::OFF
         };
         match ep9_tier::exec_options(Preset::JIT, sampled) {
             Ok(want) => {

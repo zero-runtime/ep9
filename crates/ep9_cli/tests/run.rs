@@ -791,8 +791,8 @@ fn tier_flag_usage_help_and_default_off() {
     for args in [
         &["run", "--tier-report", "-e", "1"][..],
         &["run", "--tier=interpreter", "--tier-report", "-e", "1"][..],
-        &["run", "--tier=opt", "-e", "1"][..],
-        &["run", "--force-tier=opt", "-e", "1"][..],
+        &["run", "--tier=x", "-e", "1"][..],
+        &["run", "--force-tier=x", "-e", "1"][..],
         &["run", "--tier"][..],
         &["run", "--force-tier"][..],
     ] {
@@ -891,4 +891,44 @@ fn a_client_gets_the_answer_of_a_run_that_ends() {
             }
         }
     }
+}
+
+/// `--force-tier=opt`: a program of `ep9 run` has T2 code, and the programs of the runtime give the same results.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn programs_give_the_same_results_in_t2() {
+    let src = "function f(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s; } let r; for (let k = 0; k < 9; k++) r = f(50); console.log(r)";
+    let o = ep9(&["run", "--force-tier=opt", "--tier-report", "-e", src]);
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (Some(0), "3675\n"),
+        "{}",
+        o.stderr
+    );
+    let made = o
+        .stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("ep9: t2 compiled="));
+    assert!(made.is_some_and(|m| !m.starts_with("0 ")), "{}", o.stderr);
+
+    let e2e = rt_tests().join("e2e");
+    let mut files = Vec::new();
+    for group in ["cjs", "node", "stack", "timers", "turn"] {
+        files.extend(programs(&e2e.join(group)));
+    }
+    assert!(files.len() >= 20, "{} programs", files.len());
+    let failures = par_check(&files, |f| {
+        check(f, &run(ep9_bin(), &["run", "--force-tier=opt"], f))
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!(
+        "{} programs passed in ep9 run --force-tier=opt",
+        files.len()
+    );
 }

@@ -33,6 +33,12 @@ str d17, [x16, w3, uxtw #3]
 stp d0, d1, [sp]
 stp d22, d23, [sp, #112]
 stp d2, d3, [x9, #-512]
+dup v2.2d, x0
+stp q2, q2, [x26]
+stp q2, q2, [x26, #1008]
+stp q2, q2, [x12], #32
+str q2, [x26, #1024]
+ret x9
 fneg d0, d1
 fmov d30, d7
 fcmp d5, #0.0

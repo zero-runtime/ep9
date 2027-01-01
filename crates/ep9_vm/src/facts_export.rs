@@ -219,30 +219,35 @@ pub fn export_facts(
         unit_hash: *unit_hash,
         source: FactSource::Runtime,
     });
-    for (f, info) in unit.infos.iter().enumerate() {
-        let Some(v) = feedback::vector(info) else {
-            continue;
-        };
-        let code = &unit.unit.functions[f].bytecode;
-        let kinds = &unit.unit.functions[f].feedback_slots;
-        let uses = slot_uses(info, code, kinds.len());
-        debug_assert_eq!(feedback::slot_count(v) as usize, kinds.len());
-        for (i, (&k, u)) in kinds.iter().zip(&uses).enumerate() {
-            let i = i as u32;
-            let Some((facts, flags)) = ex.slot(&units, v, i, k, u).filter(|_| keep(rt, k, u))
-            else {
-                continue;
-            };
-            let meta = RecordMeta {
-                flags,
-                confidence: 0,
-            };
-            let r = snapshot.insert_with(f as u32, i, facts, meta);
-            // The cases are distinct and checked above: a refusal is an exporter bug.
-            debug_assert!(r.is_ok(), "facts export: record ({f}, {i}) refused: {r:?}");
-        }
+    for info in &unit.infos[..] {
+        ex.function(&units, unit, info, &mut snapshot);
     }
     Ok(snapshot)
+}
+
+/// The facts of the one function `fi` of a loaded unit, for a compile in this isolate (T2); none if it has no
+/// vector. A unit in it (the header, the target of a call) is named by [`local_hash`], not by its content: the
+/// hash of a large unit takes longer than the compile, and nobody writes this snapshot out. An isolate with the
+/// feedback mode `window` gives them too: a function with code has all its cases in the records
+/// (`tier.rs`, "the records of T0 under the feedback mode `window`").
+pub(crate) fn function_snapshot(rt: &Runtime, fi: &FunctionInfo) -> Option<FactSnapshot> {
+    let unit = fi.loaded_unit()?;
+    let mut ex = Exporter::new(rt);
+    ex.local = true;
+    let mut snapshot = FactSnapshot::new(FactHeader {
+        bytecode_abi: ABI_VERSION,
+        unit_hash: ex.unit_hash(unit),
+        source: FactSource::Runtime,
+    });
+    ex.function(&rt.units.borrow(), unit, fi, &mut snapshot);
+    Some(snapshot)
+}
+
+/// A name of the unit `u` that is good in this isolate only.
+fn local_hash(u: &LoadedUnit) -> UnitHash {
+    let mut h = [0xff; 32];
+    h[..4].copy_from_slice(&u.index.to_le_bytes());
+    h
 }
 
 /// What the instructions of one function do with one of its feedback slots ([`slot_uses`]).
@@ -402,6 +407,8 @@ struct Exporter<'a> {
     hashes: HashMap<u32, UnitHash>,
     descs: HashSet<Arc<ShapeDesc>>,
     targets: Option<HashMap<usize, FunctionRef>>,
+    /// Units have a name that is good in this isolate only ([`local_hash`]).
+    local: bool,
 }
 
 impl<'a> Exporter<'a> {
@@ -411,6 +418,40 @@ impl<'a> Exporter<'a> {
             hashes: HashMap::new(),
             descs: HashSet::new(),
             targets: None,
+            local: false,
+        }
+    }
+
+    /// The records of the function `info` of `unit`, if it has a vector, into `snapshot`.
+    fn function(
+        &mut self,
+        units: &[KBox<LoadedUnit>],
+        unit: &LoadedUnit,
+        info: &FunctionInfo,
+        snapshot: &mut FactSnapshot,
+    ) {
+        let Some(v) = feedback::vector(info) else {
+            return;
+        };
+        let f = info.function_id;
+        let code = &unit.unit.functions[f as usize].bytecode;
+        let kinds = &unit.unit.functions[f as usize].feedback_slots;
+        let uses = slot_uses(info, code, kinds.len());
+        debug_assert_eq!(feedback::slot_count(v) as usize, kinds.len());
+        for (i, (&k, u)) in kinds.iter().zip(&uses).enumerate() {
+            let i = i as u32;
+            let Some((facts, flags)) =
+                (self.slot(units, v, i, k, u)).filter(|_| keep(self.rt, k, u))
+            else {
+                continue;
+            };
+            let meta = RecordMeta {
+                flags,
+                confidence: 0,
+            };
+            let r = snapshot.insert_with(f, i, facts, meta);
+            // The cases are distinct and checked above: a refusal is an exporter bug.
+            debug_assert!(r.is_ok(), "facts export: record ({f}, {i}) refused: {r:?}");
         }
     }
 
@@ -706,6 +747,9 @@ impl<'a> Exporter<'a> {
 
     /// The content hash of a loaded unit (one serialization per unit and export).
     fn unit_hash(&mut self, u: &LoadedUnit) -> UnitHash {
+        if self.local {
+            return local_hash(u);
+        }
         *self
             .hashes
             .entry(u.index)
@@ -800,7 +844,7 @@ impl<'a> Exporter<'a> {
                 },
                 // M6-P1 ACCIC: accessor and dictionary-holder cases read as the SLOW case they
                 // replaced (the generic path) until the Getter and Setter facts get a writer.
-                hk::GETTER | hk::SETTER | hk::PROTO_DICT_LOAD => Access::Generic,
+                hk::GETTER | hk::SETTER | hk::PROTO_DICT_LOAD => self.accessor(k, c),
                 _ => return None,
             }
         };
@@ -1105,3 +1149,5 @@ fn keep(rt: &Runtime, k: FeedbackSlotKind, u: &SlotUse) -> bool {
     };
     !record_only || crate::exec::records(rt)
 }
+
+pub(crate) mod live;

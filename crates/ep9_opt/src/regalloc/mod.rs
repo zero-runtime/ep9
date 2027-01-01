@@ -34,6 +34,7 @@
 //! | K8 | Only registers of [`Machine`]: all are caller-saved, so no seam saves one |
 //! | K9 | Same graph, same allocation: no hash order |
 //! | K10 | [`Loc::Const`] is a place of an input only where the code can take a number in the instruction: [`takes_const`] |
+//! | K11 | Over a call of [`Graph::sites`] no native slot lives. A value that has a slot and lives on gets it again from its home, just below the call: each value that lives on is in the state of the call, so it has a home there |
 
 pub mod intervals;
 mod scan;

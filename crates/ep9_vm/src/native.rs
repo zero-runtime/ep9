@@ -520,7 +520,7 @@ native_fns! {
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         if cx.rt().pending() == 0 {
             // No throw: the frame goes on in T0 for a debugger (`debug/leave.rs`).
-            if let Some(acc) = crate::debug::left(cx, fp) {
+            if let Some(acc) = crate::debug::left(cx, fp).or_else(|| crate::tier::moved(cx, fp)) {
                 return acc;
             }
             // A (b) code bug: unwind with nothing pending. Make it a catchable error.
@@ -1285,6 +1285,23 @@ const _: () = {
 /// # Safety
 /// As [`rt_deopt`].
 unsafe fn deopt_at(cx: &mut Cx, fp: *mut u64, pc: u32, dump: u64, native_fp: u64) -> u64 {
+    let start = FrameRef(fp).info().slot.entry();
+    // SAFETY: the caller's contract.
+    unsafe { deopt_from(cx, start, fp, pc, dump, native_fp) }
+}
+
+/// [`deopt_at`] for the code whose first byte is at `start`.
+///
+/// # Safety
+/// As [`rt_deopt`], and the exit is one of the code at `start`.
+unsafe fn deopt_from(
+    cx: &mut Cx,
+    start: usize,
+    fp: *mut u64,
+    pc: u32,
+    dump: u64,
+    native_fp: u64,
+) -> u64 {
     let f = FrameRef(fp);
     let fi = f.info();
     let shape = crate::deopt::FrameShape {
@@ -1303,10 +1320,7 @@ unsafe fn deopt_at(cx: &mut Cx, fp: *mut u64, pc: u32, dump: u64, native_fp: u64
     let rt = cx.rt();
     // SAFETY: `fp` is the live frame of `fi` with the slots of `shape`; the metadata of the
     // install names only stack words of the exit's native frame (caller contract).
-    let r = unsafe {
-        rt.deopt
-            .deopt(fi.slot.entry(), function, pc, &exit, fp, shape)
-    };
+    let r = unsafe { rt.deopt.deopt(start, function, pc, &exit, fp, shape) };
     match r {
         Ok(resume) => {
             // `CodeMeta::read` checked that the offset is an instruction start.
@@ -1317,6 +1331,27 @@ unsafe fn deopt_at(cx: &mut Cx, fp: *mut u64, pc: u32, dump: u64, native_fp: u64
             resume.acc
         }
         Err(e) => fatal_deopt(pc, &e),
+    }
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::deopt_code`](crate::layout::RuntimeTableTail::deopt_code): the exit of T2 code. No
+    /// GC point, and no JS runs.
+    ///
+    /// # Safety
+    /// As [`rt_deopt`]; `dump` has 32 words, and word 31 is the address of the first byte of the code that
+    /// leaves. That code was registered with its deopt bytes (`tier::TierCx::register_opt`), and `pc` is the
+    /// offset of the stub in it.
+    unsafe fn rt_deopt_code(cx: *mut NativeCx, fp: *mut u64, pc: u32, dump: u64, native_fp: u64) -> u64 {
+        // SAFETY: caller contract: `cx` is the Cx native code got (see `enter`).
+        let cx = unsafe { &mut *cx.cast::<Cx>() };
+        let words = core::ptr::with_exposed_provenance::<usize>(dump as usize);
+        // SAFETY: caller contract: 32 words.
+        let start = unsafe { words.add(crate::deopt::DUMP_REGS).read() };
+        // SAFETY: caller contract.
+        let acc = unsafe { deopt_from(cx, start, fp, pc, dump, native_fp) };
+        crate::tier::exited(cx.rt(), FrameRef(fp).info(), start);
+        acc
     }
 }
 
@@ -2061,11 +2096,12 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     construct_site: crate::t1_call::construct_site,
     placed_site: crate::t1_call::placed_site,
     access_site: crate::t1_call::access_site,
+    deopt_code: rt_deopt_code,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 19] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 20] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2085,6 +2121,7 @@ const TAIL_ENTRIES: [(&str, usize, &str); 19] = [
     ("construct_site", layout::RT_CONSTRUCT_SITE, "RtSite"),
     ("placed_site", layout::RT_PLACED_SITE, "RtSite"),
     ("access_site", layout::RT_ACCESS_SITE, "RtSite"),
+    ("deopt_code", layout::RT_DEOPT_CODE, "RtFn2"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -2381,6 +2418,7 @@ native_fns! {
         }
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
+        let slot = crate::tier::text_polls(cx.rt(), slot);
         let Some(pc) = pc else {
             return bad_offset(cx, off);
         };
@@ -2401,7 +2439,8 @@ native_fns! {
         crate::profile::record_jump_loop(&mut st, crate::interp::dsl::FSlot(s as u32));
         let r = slow::interrupt_at(st.cx, fp, pc);
         let back = off - insn.jump_target().unwrap_or(off);
-        crate::debug::after_poll(st.cx, fp, pc.wrapping_sub(back as usize), r)
+        let r = crate::debug::after_poll(st.cx, fp, pc.wrapping_sub(back as usize), r);
+        crate::tier::after_text_poll(st.cx, fp, r)
     }
 
     /// [`RuntimeTableTail::family_number`](crate::layout::RuntimeTableTail::family_number).

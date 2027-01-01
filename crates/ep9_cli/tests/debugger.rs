@@ -68,6 +68,8 @@ struct Mode {
     forced_t1: bool,
     /// `--tier=baseline`: code for hot functions only.
     hot_t1: bool,
+    /// `--force-tier=opt`, with `forced_t1`.
+    opt: bool,
 }
 
 const PLAIN: Mode = Mode {
@@ -75,6 +77,7 @@ const PLAIN: Mode = Mode {
     dispatch: Dispatch::DEFAULT,
     forced_t1: false,
     hot_t1: false,
+    opt: false,
 };
 
 /// Every mode in which a session must be the same.
@@ -141,6 +144,7 @@ fn t1_options(mode: Mode) -> ExecOptions {
     let flags = ep9_tier::TierFlags {
         force: mode.forced_t1,
         t1: mode.hot_t1,
+        opt: mode.opt,
     };
     ep9_tier::exec_options_for(ExecOptions::default().preset(), flags, mode.dispatch)
         .expect("the build has T1")
@@ -2181,7 +2185,7 @@ const calls = [
   function dropped(n) { let local = 'l'; let r = n; spend(); [n].forEach(o.next); r += 1; return local + r; },
   function uncurried(n) { let local = 'l'; let r = n; spend(); each([n], o.next); r += 1; return local + r; },
 ];
-for (const f of calls) f(3);
+for (let i = 0; i < 6; i++) for (const f of calls) f(3);
 for (const f of calls) { wait = true; print(f.name, f(3)); }
 print(calls.map((f) => f(3)).join());
 ";
@@ -2203,8 +2207,12 @@ print(calls.map((f) => f(3)).join());
         "uncurried w4",
         "l4,l6,l3,l4,l4,l4,l5,l4,l4,l4,l4,l4,l4,l4,l4",
     ];
-    let t1 = connect_modes().into_iter().filter(|m| m.forced_t1);
-    for (i, mode) in t1.enumerate() {
+    let mut t1 = connect_modes();
+    t1.retain(|m| m.forced_t1);
+    let plain = t1.iter().filter(|m| m.gc_stress == 0);
+    let opt: Vec<Mode> = plain.map(|&m| Mode { opt: true, ..m }).collect();
+    t1.extend(opt);
+    for (i, mode) in t1.into_iter().enumerate() {
         // The loop in `top` runs at the first call after `wait`: the client comes in it, sets a
         // breakpoint behind the call of the frame at the bottom, lets the loop end, and goes.
         let count = Rc::new(Cell::new(0));
@@ -2255,7 +2263,10 @@ print(calls.map((f) => f(3)).join());
             },
         );
         ask_later(50, start);
-        assert_eq!(run_script(&mut s.iso, TEXT), want, "mode {i}");
+        // T2 code leaves before a call with a spread: that frame is one of the interpreter.
+        let text = TEXT.replace("...[n]", "n").replace("...[n, 2]", "n, 2");
+        let text = if mode.opt { &text } else { TEXT };
+        assert_eq!(run_script(&mut s.iso, text), want, "mode {i}");
         assert_eq!(count.get(), CALLS, "mode {i}");
     }
 }
@@ -3159,4 +3170,77 @@ fn a_million_traps_on_one_native_frame() {
             PLAIN,
         )
     );
+}
+
+/// The client comes while a frame of T2 code waits for a call, once with the code still in the slot, and once
+/// after other calls made the function lose it. The frame goes on in the interpreter after the call: with the new
+/// value of its local, and with the breakpoint.
+#[test]
+fn a_session_that_starts_above_a_frame_of_t2_code() {
+    const TEXT: &str = "\
+var wait = false, go = false;
+function top() { while (wait) go = true; }
+function change(d) { if (d === 0) return; const v = ['a', 1.5, 2n, {}, null, true]; for (let i = 0; i < 90; i++) f(1, 0, v[i % 6], v[i % 6]); wait = true; }
+function f(n, d, a, b) {
+  let local = n * 2 + 1; let p = a + b;
+  change(d);
+  top();
+  local = local + n;
+  return local + ':' + p;
+}
+for (let i = 0; i < 9; i++) f(i, 0, i, 1);
+wait = true; print(f(5, 0, 3, 4));
+wait = false; print(f(5, 1, 3, 4));
+";
+    for mode in t1_modes() {
+        let mode = Mode { opt: true, ..mode };
+        let count = Rc::new(Cell::new(0));
+        let pauses = Rc::clone(&count);
+        let start = |cx: &mut DebugCx<'_, '_>| {
+            cx.debugger().connect();
+            cx.debugger().request_pause();
+        };
+        let mut s = Session::attached(
+            mode,
+            |_, _| {},
+            move |cx, why| {
+                let frames = cx.frames();
+                match why {
+                    // The client was faster than the program: a call of `top` in the first calls of `f`, which
+                    // does not wait, is no place either.
+                    Why::Request
+                        if frames[0].function != "top"
+                            || cx.evaluate("wait").expect("runs").as_bool() != Some(true) =>
+                    {
+                        cx.debugger().disconnect();
+                        ask_later(5, start);
+                    }
+                    Why::Request => {
+                        assert_eq!(frames[1].function, "f");
+                        assert!(frames[1].writable);
+                        assert_eq!(swap_local(cx, 1, "local", "wait = false; 1000"), "11");
+                        let d = cx.debugger();
+                        d.set_breakpoint(1, 7, 2, None).expect("a location");
+                    }
+                    Why::Breakpoints(_) => {
+                        assert_eq!(
+                            (frames[0].function.as_str(), frames[0].place.line),
+                            ("f", 7)
+                        );
+                        pauses.set(pauses.get() + 1);
+                        cx.debugger().disconnect();
+                        if pauses.get() < 2 {
+                            ask_later(5, start);
+                        }
+                    }
+                    _ => panic!("{why:?}"),
+                }
+                Go::Resume
+            },
+        );
+        ask_later(5, start);
+        let out = run_script(&mut s.iso, TEXT);
+        assert_eq!(out, ["1005:7", "1005:7"], "{:?}", mode.dispatch);
+        assert_eq!(count.get(), 2, "{:?}", mode.dispatch);
+    }
 }

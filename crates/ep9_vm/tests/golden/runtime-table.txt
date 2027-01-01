@@ -36,3 +36,4 @@
      30     240  construct_site  RtSite
      31     248  placed_site  RtSite
      32     256  access_site  RtSite
+     33     264  deopt_code  RtFn2

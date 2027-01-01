@@ -407,6 +407,7 @@ fn construct_returning_internal_cell_matches_t0() {
             TierFlags {
                 t1: false,
                 force: true,
+                ..TierFlags::OFF
             },
             Dispatch::Sibling,
         )

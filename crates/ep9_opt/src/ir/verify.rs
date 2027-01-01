@@ -12,14 +12,14 @@
 //! | V7 | A type is narrow only for a reason: `ty` holds each type that the op and its inputs give, `trust` is not stronger, and each guard has the policy `Deopt` |
 //! | V8 | A guard at the end of a pre-header with the state of the loop header has the values of the loop entry ([`Graph::entry_from`]): for each register, the input that the phi of the header takes from the pre-header |
 //! | V9 | A field is read or written only below a check that its object has it, with no node between that ends the check ([`Graph::keeps`]): [`Op::CheckShape`], [`Op::CheckShapes`], [`Op::CheckValid`] for a holder, or the [`Op::AddField`] that gave the object its shape. The object of the op is the node of that check. An [`Op::AddField`] needs the check of exactly its shape, and that shape is in [`Graph::loose`] |
-//! | V10 | A node of a body ([`Graph::bodies`]) is no safepoint and reads no word of the frame, of the FunctionInfo or of the feedback: an exit is the only way out of it, and the frame there is that of the caller before the call |
+//! | V10 | A node of a body ([`Graph::bodies`], in the same copy of its block) is no safepoint and reads no word of the frame, of the FunctionInfo or of the feedback: an exit is the only way out of it, and the frame there is that of the caller before the call |
 //! | V11 | The claim of a loop phi ([`Graph::claims`]) holds: each input is inside it, with all claims taken as true (rule R2 of `ir/range.rs`) |
 //! | V12 | An int32 operation without a check ([`super::Int32Op::AddIn`] and the others) can not fail that check, by the ranges of its inputs. A product with no test for -0 can not be -0, or no use of it can tell -0 from 0 ([`super::range::sees_zero`]) |
 //! | V13 | An element op that is `inside` has an index that is not negative and that a compare above it puts below the length of the same array. No node on a way between that length and the op can change the length of an array |
 //! | shape | Rules G2 to G5 of the graph, edges that agree at both ends, one terminator at the end |
 //! | form | The number and the forms of the inputs, and the form of the result, are those of the op |
 //! | state | A guard and a safepoint have a state; no other node has. A loop header may have one too ([`super::Block::entry`]): its values are the phis of the header, or are made above it. The state follows rules F1 to F3. The accumulator that a safepoint takes is the one of its state |
-//! | slot | A `SlotLoad(r)` is below the step that wrote `r`, in its block, with no safepoint between |
+//! | slot | A `SlotLoad(r)` is below the step that wrote `r`, in its block, with no safepoint between; or it is in the entry block of code for a frame that is in a loop, above each safepoint |
 //! | alloc | The result of `regalloc` (checked by `regalloc::verify`, not here) |
 
 use core::fmt;
@@ -341,7 +341,8 @@ impl Verifier<'_> {
                         self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
                     }
                 }
-                if g.bodies.iter().any(|b| b.0 == node.bc)
+                let at = (node.bc, g.block(b).copy);
+                if g.bodies.iter().any(|&(bc, copy, _)| (bc, copy) == at)
                     && !crate::build::leaf::may_be_in_body(node.op, false)
                 {
                     self.bad(Rule::Body, b, Some(n), "not in a body");
@@ -520,9 +521,13 @@ impl Verifier<'_> {
         let g = self.g;
         for b in g.block_ids() {
             let mut step = None;
+            // The entry of a graph for a frame that is in a loop reads the slots as they are.
+            let mut entry = g.osr && b.index() == 0;
             for &n in &g.block(b).nodes {
+                entry &= g.node(n).op.safepoint() == Safepoint::None;
                 match g.node(n).op {
                     Op::Step { writes, .. } => step = Some(writes),
+                    Op::SlotLoad(_) if entry => {}
                     Op::SlotLoad(r) => {
                         if !step.is_some_and(|w| w.contains(r)) {
                             let text = format!("no step above it wrote {r}");
@@ -544,14 +549,27 @@ impl Verifier<'_> {
         for b in g.block_ids() {
             let mut floor = 0;
             for &p in &g.block(b).preds {
-                if !a.is_back_edge(p, b) {
+                // The next round of a loop, whose header can be a copy (rule L2 of `cfg.rs`).
+                let again = a.is_back_edge(p, b) || g.osr && g.block(b).bc < g.block(p).bc;
+                if !again {
                     floor = floor.max(out[p.index()]);
                 }
             }
-            for &n in &g.block(b).nodes {
+            // A check above a loop has the state of its header. In the code for a frame that is in a loop the
+            // block can be the end of a round, and the header starts the next one: no effect comes after the
+            // check, and those before it are done in T0 too.
+            let last = g
+                .block(b)
+                .nodes
+                .iter()
+                .rposition(|&n| g.node(n).op.is_effect());
+            let next = a.preheader_of(b).map(|l| g.block(l.header).bc);
+            let next = next.filter(|&bc| g.osr && bc < g.block(b).bc);
+            for (i, &n) in g.block(b).nodes.iter().enumerate() {
                 let node = g.node(n);
                 if let Some(state) = g.frame_of(n) {
-                    if state.bc < floor {
+                    let round = next == Some(state.bc) && last.is_none_or(|e| e < i);
+                    if state.bc < floor && !round {
                         let text = format!(
                             "T0 would go on at {}, but an effect of {} is done",
                             state.bc,

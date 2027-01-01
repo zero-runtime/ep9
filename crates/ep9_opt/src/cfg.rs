@@ -19,6 +19,21 @@
 //! | C3 | A block that only a handler or the code after a leave reaches is not compiled ([`BcBlock::compiled`]). A handler always runs in T0 |
 //! | C4 | A leave ends its block, and has no successor. `TestControls::leave_at` makes a leave of any instruction |
 //! | C5 | Only `JumpLoop` goes back, and its target dominates it; any other flow is `Refusal::Bytecode` |
+//!
+//! Code for a frame that is in a loop already ([`CompileRequest::osr`]): the header of loop 2 below, in loop 1.
+//!
+//! ```text
+//!  bytecode     | before | header 1 .. | loop 2 | .. JumpLoop 1 | after |
+//!  the blocks   | entry | loop 2 | .. JumpLoop 1 | header 1 .. loop 2 .. JumpLoop 1 | after |
+//!                         the rest of the round     the whole loop 1
+//! ```
+//!
+//! | Rule | Text |
+//! |---|---|
+//! | L1 | Block 0 is the entry: it has no instruction, and goes to the loop of the frame. The blocks before that loop are not there |
+//! | L2 | Each loop around it is there twice: the rest of the round that the frame is in, then the whole loop. So each loop still has one way in, and each forward edge goes to a later block |
+//! | L3 | An edge out of a part goes to the next part that has its target |
+//! | L4 | The instructions are there once: a copy of a block has the same range of [`Cfg::insns`], and [`BcBlock::copy`] says which one it is |
 
 use core::ops::Range;
 use std::collections::BTreeSet;
@@ -60,6 +75,8 @@ pub struct BcBlock {
     pub compiled: bool,
     /// True for the target of a compiled `JumpLoop`.
     pub loop_header: bool,
+    /// The copies of this block before this one (rule L4).
+    pub copy: u32,
 }
 
 /// The blocks and the liveness of one function.
@@ -244,6 +261,7 @@ pub fn build(req: &CompileRequest<'_>) -> Result<Cfg, Refusal> {
                 preds: Vec::new(),
                 compiled: false,
                 loop_header: false,
+                copy: 0,
             });
         }
         if let Some(b) = blocks.last_mut() {
@@ -333,6 +351,11 @@ pub fn build(req: &CompileRequest<'_>) -> Result<Cfg, Refusal> {
         }
     }
 
+    if let Some(header) = req.osr {
+        let t = block_of(header).ok_or(Refusal::Bytecode(header))?;
+        (blocks, succs) = from_loop(&blocks, &succs, t).ok_or(Refusal::Bytecode(header))?;
+    }
+
     // The compiled blocks.
     let mut work = vec![0];
     while let Some(b) = work.pop() {
@@ -367,4 +390,70 @@ pub fn build(req: &CompileRequest<'_>) -> Result<Cfg, Refusal> {
         register_count: regs,
         live,
     })
+}
+
+/// The blocks and the edges for a frame at the header of the loop that starts with block `t` (rules L1 to L4);
+/// `None` if two loops overlap.
+#[allow(clippy::type_complexity)]
+fn from_loop(
+    blocks: &[BcBlock],
+    succs: &[Vec<usize>],
+    t: usize,
+) -> Option<(Vec<BcBlock>, Vec<Vec<usize>>)> {
+    // The last block that goes back to each block.
+    let mut last: Vec<Option<usize>> = vec![None; blocks.len()];
+    for (b, out) in succs.iter().enumerate() {
+        for &s in out.iter().filter(|&&s| s <= b) {
+            last[s] = Some(b);
+        }
+    }
+    // The parts, as ranges of old blocks. The loop has no back edge if its `JumpLoop` is a leave (a test).
+    let mut end = last[t].map_or(t, |e| e + 1);
+    let mut parts = Vec::new();
+    if end > t {
+        parts.push(t..end);
+    }
+    for h in (0..t).rev() {
+        let Some(e) = last[h].filter(|&e| e >= t) else {
+            continue;
+        };
+        if e + 1 < end {
+            return None;
+        }
+        parts.push(end..e + 1);
+        parts.push(h..e + 1);
+        end = e + 1;
+    }
+    parts.push(end..blocks.len());
+
+    let first = &blocks[t];
+    let mut out = vec![BcBlock {
+        insns: first.insns.start..first.insns.start,
+        ..first.clone()
+    }];
+    let mut edges = vec![vec![1]];
+    // The index of the first block of each part.
+    let mut starts = Vec::with_capacity(parts.len());
+    let mut copies = vec![0; blocks.len()];
+    for part in &parts {
+        starts.push(out.len());
+        for b in part.clone() {
+            let copy = copies[b];
+            copies[b] += 1;
+            out.push(BcBlock {
+                copy,
+                ..blocks[b].clone()
+            });
+            edges.push(Vec::new());
+        }
+    }
+    for (i, part) in parts.iter().enumerate() {
+        for b in part.clone() {
+            for &s in &succs[b] {
+                let j = (i..parts.len()).find(|&j| parts[j].contains(&s))?;
+                edges[starts[i] + b - part.start].push(starts[j] + s - parts[j].start);
+            }
+        }
+    }
+    Some((out, edges))
 }

@@ -115,7 +115,7 @@ fn capped_tier(dispatch: Dispatch, start: TierStart) -> ExecOptions {
     ];
     let tables = match start {
         TierStart::Sampled => &SAMPLED,
-        TierStart::FirstEntry => &FORCED,
+        _ => &FORCED,
     };
     let form = match control_for(dispatch) {
         Control::Nested => 0,
@@ -125,7 +125,7 @@ fn capped_tier(dispatch: Dispatch, start: TierStart) -> ExecOptions {
     match start {
         // As the library: a function whose code ends leaves its mark for the records too.
         TierStart::Sampled => exec.feedback(ep9_vm::Feedback::WINDOW),
-        TierStart::FirstEntry => exec,
+        _ => exec,
     }
 }
 

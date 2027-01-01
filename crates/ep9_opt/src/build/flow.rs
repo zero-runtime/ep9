@@ -118,6 +118,8 @@ impl Flow {
             let insn = crate::cfg::decode(req, x.offset)?;
             flow.writes.push(effects::writes(&insn));
         }
+        // A body is in the copy that its call is in.
+        let copy = inside.map(|(first, _)| g.block(first).copy);
         for (t, block) in cfg.blocks.iter().enumerate() {
             let mut place = Place::default();
             let bc = inside.map_or(block.start, |i| i.1);
@@ -148,10 +150,12 @@ impl Flow {
             if block.loop_header && !matches!(above[..], [(_, _, false)]) {
                 place.door = Some(g.add_block(bc));
             }
-            place.block = Some(match inside {
+            let own = match inside {
                 Some((first, _)) if t == 0 => first,
                 _ => g.add_block(bc),
-            });
+            };
+            g.blocks[own.index()].copy = copy.unwrap_or(block.copy);
+            place.block = Some(own);
             let back = block.preds.iter().filter(|&&p| p >= t);
             place.last = back.map(|&p| cfg.blocks[p].insns.end).max().unwrap_or(0);
             flow.places.push(place);
@@ -173,6 +177,7 @@ impl<'a> Builder<'a> {
             req.register_count,
             req.layout.values,
         );
+        g.osr = req.osr.is_some();
         let flow = Flow::new(req, cfg, &mut g, None)?;
         Ok(Builder {
             req,
@@ -228,8 +233,17 @@ impl<'a> Builder<'a> {
         Ok(true)
     }
 
+    /// A new block beside the one that is built, in the same copy of it.
+    pub(super) fn add_block(&mut self, bc: u32) -> BlockId {
+        let copy = self.g.block(self.block).copy;
+        let to = self.g.add_block(bc);
+        self.g.blocks[to.index()].copy = copy;
+        to
+    }
+
     /// The frame that the VM made: the arguments, and `undefined` in each local. For a body the arguments
-    /// are values of the caller (rules T5 and T6 of `leaf.rs`).
+    /// are values of the caller (rules T5 and T6 of `leaf.rs`). For a frame that is in a loop: the live
+    /// registers, which have any value.
     fn enter_function(&mut self) {
         let undefined = self.g.values.undefined;
         if let Some(body) = &self.body {
@@ -253,6 +267,12 @@ impl<'a> Builder<'a> {
             let Some(r) = self.cfg.register(x) else {
                 continue;
             };
+            if self.g.osr {
+                let live = self.cfg.is_live(self.at, r);
+                let v = live.then(|| self.op(Op::SlotLoad(r), &[]));
+                self.env.put(x, v);
+                continue;
+            }
             let op = match r.local_index() {
                 Some(_) => Op::Const(undefined),
                 None => Op::Param(r),
@@ -348,6 +368,7 @@ impl<'a> Builder<'a> {
             .iter()
             .any(|x| x.fallback == Fallback::Call);
         let before = self.current_state()?;
+        let at = (bc, self.g.block(self.block).copy);
         let mut phis = Vec::new();
         for x in self.live() {
             // A back edge leaves no accumulator, so no loop starts with one.
@@ -359,7 +380,7 @@ impl<'a> Builder<'a> {
             let hints = self.hints;
             let hint = hints
                 .iter()
-                .find(|h| h.header == bc && Some(h.register) == cfg.register(x));
+                .find(|h| (h.header, h.copy) == at && Some(h.register) == cfg.register(x));
             if let Some(h) = hint {
                 v = self.first_value(v, h, &before);
             }

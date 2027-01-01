@@ -17,10 +17,12 @@ use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig, Local, Preset};
 const FORCED: TierFlags = TierFlags {
     t1: false,
     force: true,
+    ..TierFlags::OFF
 };
 const SAMPLED: TierFlags = TierFlags {
     t1: true,
     force: false,
+    ..TierFlags::OFF
 };
 
 /// The counts are of the process.

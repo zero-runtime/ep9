@@ -276,7 +276,9 @@ impl Walk<'_> {
                 if !a.saves.is_empty() {
                     return Err(Wrong::Shape(n));
                 }
-                held.retain(|l, _| matches!(l, Loc::Spill(_)));
+                // Rule K11.
+                let stay = self.g.site(n).is_none();
+                held.retain(|l, _| stay && matches!(l, Loc::Spill(_)));
             }
             Safepoint::Cold => {
                 let mut slots = held.clone();
