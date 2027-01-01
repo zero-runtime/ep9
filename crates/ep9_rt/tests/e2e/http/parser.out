@@ -1,0 +1,392 @@
+-- get
+   begin
+   head [1,1,["Host","x","X-Y","spaces"],1,"/a?b=1",null,null,false,true]
+   end
+   = 49; undefined
+   in bytes: same all
+-- pipelined
+   begin
+   head [1,1,[],1,"/1",null,null,false,true]
+   end
+   begin
+   head [1,1,["Content-Length","5"],3,"/2",null,null,false,true]
+   body Buffer hello
+   end
+   begin
+   head [1,0,[],1,"/3",null,null,false,false]
+   end
+   = 82; undefined
+   in bytes: same all
+-- chunks
+   begin
+   head [1,1,["Transfer-Encoding","chunked"],3,"/",null,null,false,true]
+   body Buffer hello
+   body Buffer  world
+   headers 4 Vary|*|Content-Type|text/plain url=/
+   end
+   = 123; undefined
+   in bytes: same all
+-- response
+   begin
+   head [1,1,["Content-Length","4"],null,null,200,"OK",false,true]
+   body Buffer body
+   end
+   begin
+   head [1,1,["Content-Length","0"],null,null,404,"Not Found é",false,true]
+   end
+   = 89; undefined
+   in bytes: same all
+-- 1xx
+   begin
+   head [1,1,[],null,null,100,"Continue",false,true]
+   end
+   begin
+   head [1,1,["Link","</a>"],null,null,103,"Early Hints",false,true]
+   end
+   begin
+   head [1,1,[],null,null,204,"No Content",false,true]
+   end
+   begin
+   head [1,1,["Content-Length","7"],null,null,304,"Not Modified",false,true]
+   end
+   = 140; undefined
+   in bytes: same all
+-- to the end
+   begin
+   head [1,0,[],null,null,200,"OK",false,false]
+   body Buffer all of this<CR><LF><CR><LF>
+   end
+   = 34; undefined
+   in bytes: [
+  'begin',
+  'head [1,0,[],null,null,200,"OK",false,false]',
+  'body Buffer a',
+  'body Buffer l',
+  'body Buffer l',
+  'body Buffer  ',
+  'body Buffer o',
+  'body Buffer f',
+  'body Buffer  ',
+  'body Buffer t',
+  'body Buffer h',
+  'body Buffer i',
+  'body Buffer s',
+  'body Buffer <CR>',
+  'body Buffer <LF>',
+  'body Buffer <CR>',
+  'body Buffer <LF>'
+] all
+-- no body
+   begin
+   head [1,1,["Content-Length","10"],null,null,200,"OK",false,true]
+   end
+   begin
+   head [1,1,["Content-Length","3"],null,null,200,"OK",false,true]
+   end
+   = 77; undefined
+   in bytes: same all
+-- upgrade
+   begin
+   head [1,1,["Connection","Upgrade","Upgrade","websocket"],1,"/ws",null,null,true,true]
+   end
+   = 61; undefined
+   in bytes: [
+  'begin',
+  'head [1,1,["Connection","Upgrade","Upgrade","websocket"],1,"/ws",null,null,true,true]',
+  'end',
+  'begin'
+] 61 0
+-- connect
+   begin
+   head [1,1,["Host","a.example"],5,"a.example:443",null,null,true,true]
+   end
+   = 51; undefined
+   in bytes: [
+  'begin',
+  'head [1,1,["Host","a.example"],5,"a.example:443",null,null,true,true]',
+  'end',
+  'begin'
+] 51 0
+-- 101
+   begin
+   head [1,1,["Connection","upgrade","Upgrade","x"],null,null,101,"Switching Protocols",true,true]
+   end
+   = 69; undefined
+   in bytes: [
+  'begin',
+  'head [1,1,["Connection","upgrade","Upgrade","x"],null,null,101,"Switching Protocols",true,true]',
+  'end',
+  'begin'
+] 69 0
+-- keep-alive 1.0
+   begin
+   head [1,0,["Connection","keep-alive"],1,"/",null,null,false,true]
+   end
+   = 42; undefined
+   in bytes: same all
+-- close
+   begin
+   head [1,1,["Connection","close"],1,"/",null,null,false,false]
+   end
+   = Parse Error HPE_CLOSED_CONNECTION "Data after `Connection: close`" 38 bytesParsed,code,reason; no finish
+   in bytes: same 37 Parse Error HPE_CLOSED_CONNECTION "Data after `Connection: close`" 1 bytesParsed,code,reason
+-- fold
+   begin
+   head [1,1,["A","b c"],1,"/",null,null,false,true]
+   end
+   = 28; undefined
+   in bytes: same all
+-- method
+   begin
+   = Parse Error HPE_INVALID_METHOD "Invalid method encountered" 1 bytesParsed,code,reason; no finish
+   in bytes: same 1 Parse Error HPE_INVALID_METHOD "Invalid method encountered" 0 bytesParsed,code,reason
+-- method, lenient
+   begin
+   = Parse Error HPE_INVALID_METHOD "Invalid method encountered" 1 bytesParsed,code,reason; no finish
+   in bytes: same 1 Parse Error HPE_INVALID_METHOD "Invalid method encountered" 0 bytesParsed,code,reason
+-- lower case
+   begin
+   = Parse Error HPE_INVALID_METHOD "Invalid method encountered" 0 bytesParsed,code,reason; no finish
+   in bytes: same 0 Parse Error HPE_INVALID_METHOD "Invalid method encountered" 0 bytesParsed,code,reason
+-- lower case, lenient
+   begin
+   = Parse Error HPE_INVALID_METHOD "Invalid method encountered" 0 bytesParsed,code,reason; no finish
+   in bytes: same 0 Parse Error HPE_INVALID_METHOD "Invalid method encountered" 0 bytesParsed,code,reason
+-- no version
+   begin
+   = Parse Error HPE_INVALID_CONSTANT "Expected HTTP/, RTSP/ or ICE/" 9 bytesParsed,code,reason; no finish
+   in bytes: same 9 Parse Error HPE_INVALID_CONSTANT "Expected HTTP/, RTSP/ or ICE/" 0 bytesParsed,code,reason
+-- no version, lenient
+   begin
+   = Parse Error HPE_INVALID_CONSTANT "Expected HTTP/, RTSP/ or ICE/" 9 bytesParsed,code,reason; no finish
+   in bytes: same 9 Parse Error HPE_INVALID_CONSTANT "Expected HTTP/, RTSP/ or ICE/" 0 bytesParsed,code,reason
+-- version 3
+   begin
+   = Parse Error HPE_INVALID_VERSION "Invalid HTTP version" 14 bytesParsed,code,reason; no finish
+   in bytes: same 13 Parse Error HPE_INVALID_VERSION "Invalid HTTP version" 1 bytesParsed,code,reason
+-- version 3, lenient
+   begin
+   head [3,0,[],1,"/",null,null,false,false]
+   end
+   = 18; undefined
+   in bytes: same all
+-- target
+   begin
+   = Parse Error HPE_INVALID_URL "Unexpected start char in url" 4 bytesParsed,code,reason; no finish
+   in bytes: same 4 Parse Error HPE_INVALID_URL "Unexpected start char in url" 0 bytesParsed,code,reason
+-- target, lenient
+   begin
+   = Parse Error HPE_INVALID_URL "Unexpected start char in url" 4 bytesParsed,code,reason; no finish
+   in bytes: same 4 Parse Error HPE_INVALID_URL "Unexpected start char in url" 0 bytesParsed,code,reason
+-- tab behind the target
+   begin
+   = Parse Error HPE_INVALID_URL "Invalid characters in url" 7 bytesParsed,code,reason; no finish
+   in bytes: same 6 Parse Error HPE_INVALID_URL "Invalid characters in url" 1 bytesParsed,code,reason
+-- tab behind the target, lenient
+   begin
+   = Parse Error HPE_INVALID_URL "Invalid characters in url" 7 bytesParsed,code,reason; no finish
+   in bytes: same 6 Parse Error HPE_INVALID_URL "Invalid characters in url" 1 bytesParsed,code,reason
+-- space in a name
+   begin
+   = Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 17 bytesParsed,code,reason; no finish
+   in bytes: same 17 Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 0 bytesParsed,code,reason
+-- space in a name, lenient
+   begin
+   = Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 17 bytesParsed,code,reason; no finish
+   in bytes: same 17 Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 0 bytesParsed,code,reason
+-- space before the colon
+   begin
+   = Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 17 bytesParsed,code,reason; no finish
+   in bytes: same 17 Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 0 bytesParsed,code,reason
+-- space before the colon, lenient
+   begin
+   = Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 17 bytesParsed,code,reason; no finish
+   in bytes: same 17 Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 0 bytesParsed,code,reason
+-- no colon
+   begin
+   = Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 19 bytesParsed,code,reason; no finish
+   in bytes: same 19 Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 0 bytesParsed,code,reason
+-- no colon, lenient
+   begin
+   = Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 19 bytesParsed,code,reason; no finish
+   in bytes: same 19 Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header token" 0 bytesParsed,code,reason
+-- NUL in a value
+   begin
+   = Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header value char" 20 bytesParsed,code,reason; no finish
+   in bytes: same 20 Parse Error HPE_INVALID_HEADER_TOKEN "Invalid header value char" 0 bytesParsed,code,reason
+-- NUL in a value, lenient
+   begin
+   head [1,1,["A","b\u0000c"],1,"/",null,null,false,true]
+   end
+   = 26; undefined
+   in bytes: same all
+-- LF alone
+   begin
+   = Parse Error HPE_INVALID_VERSION "Expected CRLF after version" 15 bytesParsed,code,reason; no finish
+   in bytes: same 14 Parse Error HPE_INVALID_VERSION "Expected CRLF after version" 1 bytesParsed,code,reason
+-- LF alone, lenient
+   begin
+   head [1,1,["A","b"],1,"/",null,null,false,true]
+   end
+   = 21; undefined
+   in bytes: same all
+-- CR alone
+   begin
+   = Parse Error HPE_LF_EXPECTED "Missing expected LF after header value" 21 bytesParsed,code,reason; no finish
+   in bytes: same 21 Parse Error HPE_LF_EXPECTED "Missing expected LF after header value" 0 bytesParsed,code,reason
+-- CR alone, lenient
+   begin
+   = Parse Error HPE_LF_EXPECTED "Missing expected LF after header value" 21 bytesParsed,code,reason; no finish
+   in bytes: same 21 Parse Error HPE_LF_EXPECTED "Missing expected LF after header value" 0 bytesParsed,code,reason
+-- two lengths
+   begin
+   = Parse Error HPE_UNEXPECTED_CONTENT_LENGTH "Duplicate Content-Length" 52 bytesParsed,code,reason; no finish
+   in bytes: same 52 Parse Error HPE_UNEXPECTED_CONTENT_LENGTH "Duplicate Content-Length" 0 bytesParsed,code,reason
+-- two lengths, lenient
+   begin
+   = Parse Error HPE_UNEXPECTED_CONTENT_LENGTH "Duplicate Content-Length" 52 bytesParsed,code,reason; no finish
+   in bytes: same 52 Parse Error HPE_UNEXPECTED_CONTENT_LENGTH "Duplicate Content-Length" 0 bytesParsed,code,reason
+-- length
+   begin
+   = Parse Error HPE_INVALID_CONTENT_LENGTH "Invalid character in Content-Length" 34 bytesParsed,code,reason; no finish
+   in bytes: same 34 Parse Error HPE_INVALID_CONTENT_LENGTH "Invalid character in Content-Length" 0 bytesParsed,code,reason
+-- length, lenient
+   begin
+   = Parse Error HPE_INVALID_CONTENT_LENGTH "Invalid character in Content-Length" 34 bytesParsed,code,reason; no finish
+   in bytes: same 34 Parse Error HPE_INVALID_CONTENT_LENGTH "Invalid character in Content-Length" 0 bytesParsed,code,reason
+-- large length
+   begin
+   = Parse Error HPE_INVALID_CONTENT_LENGTH "Content-Length overflow" 53 bytesParsed,code,reason; no finish
+   in bytes: same 52 Parse Error HPE_INVALID_CONTENT_LENGTH "Content-Length overflow" 1 bytesParsed,code,reason
+-- large length, lenient
+   begin
+   = Parse Error HPE_INVALID_CONTENT_LENGTH "Content-Length overflow" 53 bytesParsed,code,reason; no finish
+   in bytes: same 52 Parse Error HPE_INVALID_CONTENT_LENGTH "Content-Length overflow" 1 bytesParsed,code,reason
+-- both
+   begin
+   = Parse Error HPE_INVALID_TRANSFER_ENCODING "Transfer-Encoding can't be present with Content-Length" 54 bytesParsed,code,reason; no finish
+   in bytes: same 53 Parse Error HPE_INVALID_TRANSFER_ENCODING "Transfer-Encoding can't be present with Content-Length" 1 bytesParsed,code,reason
+-- both, lenient
+   begin
+   head [1,1,["Content-Length","1","Transfer-Encoding","chunked"],3,"/",null,null,false,true]
+   = 66; Parse Error HPE_INVALID_EOF_STATE "Invalid EOF state" 0 bytesParsed,code,reason
+   in bytes: same all
+-- encoding
+   begin
+   = Parse Error HPE_INVALID_TRANSFER_ENCODING "Invalid `Transfer-Encoding` header value" 44 bytesParsed,code,reason; no finish
+   in bytes: same 43 Parse Error HPE_INVALID_TRANSFER_ENCODING "Invalid `Transfer-Encoding` header value" 1 bytesParsed,code,reason
+-- encoding, lenient
+   begin
+   head [1,1,["Transfer-Encoding","chunked, gzip"],3,"/",null,null,false,true]
+   end
+   = 53; undefined
+   in bytes: [
+  'begin',
+  'head [1,1,["Transfer-Encoding","chunked, gzip"],3,"/",null,null,false,true]'
+] all
+-- chunk size
+   begin
+   head [1,1,["Transfer-Encoding","chunked"],3,"/",null,null,false,true]
+   = Parse Error HPE_INVALID_CHUNK_SIZE "Invalid character in chunk size" 47 bytesParsed,code,reason; no finish
+   in bytes: same 47 Parse Error HPE_INVALID_CHUNK_SIZE "Invalid character in chunk size" 0 bytesParsed,code,reason
+-- chunk size, lenient
+   begin
+   head [1,1,["Transfer-Encoding","chunked"],3,"/",null,null,false,true]
+   = Parse Error HPE_INVALID_CHUNK_SIZE "Invalid character in chunk size" 47 bytesParsed,code,reason; no finish
+   in bytes: same 47 Parse Error HPE_INVALID_CHUNK_SIZE "Invalid character in chunk size" 0 bytesParsed,code,reason
+-- chunk end
+   begin
+   head [1,1,["Transfer-Encoding","chunked"],3,"/",null,null,false,true]
+   body Buffer ab
+   = Parse Error HPE_STRICT "Expected LF after chunk data" 52 bytesParsed,code,reason; no finish
+   in bytes: same 52 Parse Error HPE_STRICT "Expected LF after chunk data" 0 bytesParsed,code,reason
+-- chunk end, lenient
+   begin
+   head [1,1,["Transfer-Encoding","chunked"],3,"/",null,null,false,true]
+   body Buffer ab
+   = 55; Parse Error HPE_INVALID_EOF_STATE "Invalid EOF state" 0 bytesParsed,code,reason
+   in bytes: same all
+-- http2
+   begin
+   = Parse Error HPE_PAUSED_H2_UPGRADE "Pause on PRI/Upgrade" 24 bytesParsed,code,reason; no finish
+   in bytes: same 23 Parse Error HPE_PAUSED_H2_UPGRADE "Pause on PRI/Upgrade" 1 bytesParsed,code,reason
+-- http2, lenient
+   begin
+   = Parse Error HPE_PAUSED_H2_UPGRADE "Pause on PRI/Upgrade" 24 bytesParsed,code,reason; no finish
+   in bytes: same 23 Parse Error HPE_PAUSED_H2_UPGRADE "Pause on PRI/Upgrade" 1 bytesParsed,code,reason
+-- a request to a response parser
+   begin
+   = Parse Error HPE_INVALID_CONSTANT "Expected HTTP/, RTSP/ or ICE/" 0 bytesParsed,code,reason; no finish
+   in bytes: same 0 Parse Error HPE_INVALID_CONSTANT "Expected HTTP/, RTSP/ or ICE/" 0 bytesParsed,code,reason
+-- status
+   begin
+   = Parse Error HPE_INVALID_STATUS "Invalid status code" 11 bytesParsed,code,reason; no finish
+   in bytes: same 11 Parse Error HPE_INVALID_STATUS "Invalid status code" 0 bytesParsed,code,reason
+-- cut
+   begin
+   head [1,1,["Content-Length","5"],3,"/",null,null,false,true]
+   body Buffer ab
+   = 40; Parse Error HPE_INVALID_EOF_STATE "Invalid EOF state" 0 bytesParsed,code,reason
+   in bytes: same all
+-- cut head
+   begin
+   = 20; Parse Error HPE_INVALID_EOF_STATE "Invalid EOF state" 0 bytesParsed,code,reason
+   in bytes: same all
+-- 31 headers
+   begin
+   head [1,1,["H0","0","H1","1","H2","2","H3","3","H4","4","H5","5","H6","6","H7","7","H8","8","H9","9","H10","10","H11","11","H12","12","H13","13","H14","14","H15","15","H16","16","H17","17","H18","18","H19","19","H20","20","H21","21","H22","22","H23","23","H24","24","H25","25","H26","26","H27","27","H28","28","H29","29","H30","30"],1,"/p",null,null,false,true]
+   end
+   = 278; undefined
+   in bytes: same all
+-- 70 headers
+   begin
+   headers 62 H0|0|H1|1 url=/p
+   headers 62 H31|31|H32|32 url=
+   headers 16 H62|62|H63|63 url=
+   head [1,1,null,1,null,null,null,false,true]
+   end
+   = 629; undefined
+-- limit of the count
+   begin
+   = Parse Error HPE_HEADER_OVERFLOW "Header overflow" 48 bytesParsed,code,reason; no finish
+   in bytes: same 45 Parse Error HPE_HEADER_OVERFLOW "Header overflow" 1 bytesParsed,code,reason
+-- no limit for a response
+   begin
+   head [1,1,["H0","0","H1","1","H2","2","H3","3","H4","4"],null,null,200,"OK",false,false]
+   end
+   = 54; undefined
+   in bytes: [
+  'begin',
+  'head [1,1,["H0","0","H1","1","H2","2","H3","3","H4","4"],null,null,200,"OK",false,false]'
+] all
+-- head too long
+   begin
+   = Parse Error HPE_HEADER_OVERFLOW "Header overflow" 221 bytesParsed,code,reason; no finish
+   in bytes: same 116 Parse Error HPE_HEADER_OVERFLOW "Header overflow" 1 bytesParsed,code,reason
+-- head too long for the default
+   begin
+   = Parse Error HPE_HEADER_OVERFLOW "Header overflow" 17021 bytesParsed,code,reason; no finish
+-- extensions
+   begin
+   head [1,1,["Transfer-Encoding","chunked"],3,"/",null,null,false,true]
+   = Parse Error HPE_CHUNK_EXTENSIONS_OVERFLOW "Chunk extensions overflow" 17050 bytesParsed,code,reason; no finish
+-- no functions
+   
+   = 41; undefined
+   in bytes: same all
+-- only the end
+   end
+   = 41; undefined
+   in bytes: same all
+TypeError from the program
+Parse Error HPE_CB_HEADERS_COMPLETE "User callback error"
+RangeError body
+Parse Error HPE_JS_EXCEPTION "JS Exception"
+21 begin,GET /,end
+18 0
+38 begin; head [1,1,["Content-Length","0"],null,null,200,"OK",false,true]; end
+Parse Error HPE_PAUSED "Paused"
+18
+parsers 1000 0 FreeList parsersCb
+null null null null 1 true 0 true 1
+35 DELETE,GET,HEAD,POST,PUT,CONNECT,OPTIONS,TRACE,COPY,LOCK,MKCOL,MOVE,PROPFIND,PROPPATCH,SEARCH,UNLOCK,BIND,REBIND,UNBIND,ACL,REPORT,MKACTIVITY,CHECKOUT,MERGE,M-SEARCH,NOTIFY,SUBSCRIBE,UNSUBSCRIBE,PATCH,PURGE,MKCALENDAR,LINK,UNLINK,SOURCE,QUERY

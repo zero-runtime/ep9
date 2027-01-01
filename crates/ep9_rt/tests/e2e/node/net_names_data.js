@@ -1,4 +1,4 @@
-// The data of the network modules and of zlib (http, http2 and tls have only their names here). And net.isIP.
+// The data of http, http2, net, tls, dns and zlib. And net.isIP.
 // node: 24.22.1
 // stress-every: 100
 'use strict';

@@ -633,6 +633,13 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           tests of test/parallel at v24.22.1 (the same pin), with the requires
           changed to the helpers of tests/e2e/web/usp/; a file comment says no
           row is out.
+          crates/ep9_rt/src/node/http/ (node:http, node:_http_common,
+          node:_http_incoming and node:_http_outgoing of ep9_rt, in Rust), from
+          lib/http.js, lib/_http_common.js, lib/_http_incoming.js,
+          lib/_http_outgoing.js, lib/internal/http.js,
+          lib/internal/freelist.js, the STATUS_CODES of lib/_http_server.js and
+          src/node_http_parser.cc at tag v24.22.1; each file keeps the
+          "Copyright Joyent, Inc. and other Node contributors." header.
           crates/ep9_rt/src/node/events/ (node:events of ep9_rt, in Rust), from
           lib/events.js and lib/internal/events/abort_listener.js. Checked
           against tag v24.22.1 (the e2e reference node); the port has no
@@ -1302,7 +1309,15 @@ Ported:   crates/ep9_http/tests/data/llhttp-*.vec (R40 W4-3): the request
           (82755cf32a23b88c87ac8ef9b8bec649fb06ddf5), as data: input bytes and
           the events that ep9_http must give. crates/ep9_http/data/port-llhttp.py
           makes them from an llhttp clone; each file names its source file and
-          each case its lines. No llhttp code is copied.
+          each case its lines. No llhttp code is copied there.
+          crates/ep9_http/src/node/ (the parser of node:http): written in Rust
+          after the grammar of llhttp at v9.4.3, the version in node v24.22.1
+          (src/llhttp/http.ts, url.ts, constants.ts and
+          src/native/http.c): its states, words, codes, reasons, flags and the
+          places of its errors.
+          crates/ep9_http/tests/data/node-llhttp.log: the inputs of
+          test/request/*.md and test/response/*.md at v9.4.3, and what the C
+          code gives for them.
 Copyright: llhttp's LICENSE at v9.4.4: "Copyright © 2018 Fedor Indutny".
 
 llhttp's LICENSE:

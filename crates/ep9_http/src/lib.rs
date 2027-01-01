@@ -20,6 +20,9 @@
 //!  write_head(&mut Vec<u8>, &Response) / write_continue / reject_bytes / imf_fixdate   (the write side)
 //! ```
 //!
+//! [`node`] is a second parser, for `node:http`: requests and responses, input in any pieces, and the answers, codes and
+//! places of the parser of node. `Conn` does not use it: it stays as strict and as fast as it is.
+//!
 //! The states of one `Conn`:
 //!
 //! ```text
@@ -92,6 +95,7 @@ mod date;
 mod framing;
 mod head;
 mod limits;
+pub mod node;
 mod status;
 mod write;
 

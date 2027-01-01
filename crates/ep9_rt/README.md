@@ -920,7 +920,22 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | `node:timers/promises` | `timers_promises.rs` (Rust), lazy strict-TS `lib/timers_interval.ts` | all (`setTimeout`, `setImmediate`, and `scheduler.{wait,yield}` are Rust F1 answer promises on `HostTable`; `setInterval` stays `async function*` in lazy strict-TS, R2). `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:zlib` | `zlib/` (Rust only) on the crate `ep9_zlib`, and the threads of `pool.rs` | everything of node 24: the 11 classes and their `create` functions, the 22 functions that take all data at once, `crc32`, `codes`, `constants`. The section "node:zlib" below has the differences |
-| `node:http`, `node:https`, `node:http2`, `node:tls` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
+| `node:http`, `node:_http_common`, `node:_http_incoming`, `node:_http_outgoing` | `http/` (Rust only; the parser is `ep9_http::node`) | the messages: `IncomingMessage`, `OutgoingMessage`, `HTTPParser`, the pool of parsers, `METHODS`, `STATUS_CODES`, `validateHeaderName`, `validateHeaderValue`, `maxHeaderSize`, `setMaxIdleHTTPParsers`. `Server`, `ServerResponse`, `ClientRequest`, `Agent`, `createServer`, `request`, `get`, `globalAgent`, `WebSocket` and `CloseEvent` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` (also in `node:_http_server`, `node:_http_client`, `node:_http_agent`). `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
+| `node:https`, `node:http2`, `node:tls` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real |
+
+`node:http`, from the bytes to the program and back:
+
+```text
+ bytes of a socket ─► parser.rs  feed(&[u8]) ─► ep9_http::node::Parser (llhttp's rules: requests, responses, any pieces)
+                         │ the 7 functions of a parser object; ours run with no call of JS
+                         ▼
+                      common.rs  the pool, a table of header names ─► incoming.rs  IncomingMessage ─► the program
+ the program ─► outgoing.rs  OutgoingMessage: the head as text, chunks, the queue ─► socket.write
+```
+
+- Not as in node: there is no `--max-http-header-size` and no `--insecure-http-parser`; `parser.consume()` does nothing; a
+  parser has no `getAsyncId`; a header value with a NUL byte and `httpValidation: 'relaxed'` is a parse error (the parser of
+  node 24.22.1 never comes back from it).
 
 ## node:async_hooks, node:diagnostics_channel, node:constants, node:punycode
 

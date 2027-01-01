@@ -327,8 +327,13 @@ impl<'s> ViewBytes<'s> {
     /// A copy of the bytes.
     pub(in crate::node) fn read(self, cx: &mut Cx<'s>) -> JsResult<Vec<u8>> {
         let mut out: Vec<u8> = Vec::with_capacity(usize::try_from(self.len).unwrap_or(0));
-        cx.read_buffer_bytes(self.buffer, self.offset, self.len, &mut out)?;
+        self.read_into(cx, &mut out)?;
         Ok(out)
+    }
+
+    /// Adds a copy of the bytes to `out`.
+    pub(in crate::node) fn read_into(self, cx: &mut Cx<'s>, out: &mut Vec<u8>) -> JsResult<()> {
+        cx.read_buffer_bytes(self.buffer, self.offset, self.len, out)
     }
 
     /// Copies the first bytes to `out`, which is not longer than the span.

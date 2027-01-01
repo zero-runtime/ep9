@@ -1,0 +1,176 @@
+_events,_eventsCount,_maxListeners,outputData,outputSize,writable,destroyed,_last,chunkedEncoding,shouldKeepAlive,maxRequestsOnConnectionReached,_defaultKeepAlive,useChunkedEncodingByDefault,sendDate,_removedConnection,_removedContLen,_removedTE,strictContentLength,_contentLength,_hasBody,_trailer,finished,_headerSent,_closed,_header,_keepAliveTimeout,_onPendingData Symbol(shapeMode),Symbol(kCapture),Symbol(kBytesWritten),Symbol(kNeedDrain),Symbol(corked),Symbol(kChunkedBuffer),Symbol(kChunkedLength),Symbol(kSocket),Symbol(kOutHeaders),Symbol(errored),Symbol(kWritableFinished),Symbol(kEndCallbacks),Symbol(kFlushError),Symbol(kHighWaterMark),Symbol(kRejectNonStandardBodyWrites)
+0 65536 0 false false false false false false null null null true 7
+true 1 true [ 'x-tra' ] [ 'X-Tra' ] [Object: null prototype] { 'x-tra': 1 } { 'X-Tra': 1 }
+[ 'a', 'b', 'c', 'd', 'e' ] [ 'n', 'm' ] undefined
+[ 'New' ] false
+[Object: null prototype] {
+  new: [ 'n', 'm' ],
+  q: 'r',
+  'set-cookie': [ 'c', 'd' ],
+  z: '1'
+}
+string TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token [""] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token [""] | code
+string TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token [" "] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token [" "] | code
+string TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"] | code
+string TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a:b"] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a:b"] | code
+string TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["é"] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["é"] | code
+string undefined true
+undefined TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["undefined"] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["undefined"] | code
+object TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["null"] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["null"] | code
+number TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["5"] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["5"] | code
+object TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["{}"] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["{}"] | code
+symbol TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["Symbol(s)"] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["Symbol(s)"] | code
+string TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["xxxxxxxxxxxx("] | code TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["xxxxxxxxxxxx("] | code
+TypeError ERR_INVALID_HTTP_TOKEN Own label must be a valid HTTP token ["a b"] | code
+undefined undefined true
+undefined undefined true
+undefined undefined true
+undefined undefined true
+TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code
+TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code
+TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code undefined TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code
+TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code
+TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code
+TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "N" | code TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "N" | code TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "N" | code
+undefined undefined true
+undefined undefined true
+TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code
+TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code undefined TypeError ERR_INVALID_CHAR Invalid character in header content ["N"] | code
+TypeError ERR_INVALID_ARG_TYPE The "headers" argument must be an instance of Headers or Map. Received null | code
+TypeError ERR_INVALID_ARG_TYPE The "headers" argument must be an instance of Headers or Map. Received an instance of Array | code
+TypeError ERR_INVALID_ARG_TYPE The "headers" argument must be an instance of Headers or Map. Received an instance of Object | code
+TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"] | code
+TypeError ERR_INVALID_ARG_TYPE The "name" argument must be of type string. Received type number (5) | code
+TypeError ERR_INVALID_ARG_TYPE The "name" argument must be of type string. Received undefined | code
+TypeError ERR_INVALID_ARG_TYPE The "name" argument must be of type string. Received an instance of Object | code
+TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "a" | code
+TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token [""] | code
+TypeError undefined Cannot convert undefined or null to object | 
+TypeError ERR_INVALID_HTTP_TOKEN Trailer name must be a valid HTTP token ["a b"] | code
+TypeError ERR_INVALID_CHAR Invalid character in trailer content ["a"] | code
+TypeError ERR_INVALID_CHAR Invalid character in trailer content ["a"] | code
+Error ERR_METHOD_NOT_IMPLEMENTED The _implicitHeader() method is not implemented | code
+Error ERR_INTERNAL_ASSERTION This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+ | code
+true Error ERR_HTTP_HEADERS_SENT Cannot set headers after they are sent to the client | code Error ERR_HTTP_HEADERS_SENT Cannot set headers after they are sent to the client | code Error ERR_HTTP_HEADERS_SENT Cannot append headers after they are sent to the client | code Error ERR_HTTP_HEADERS_SENT Cannot remove headers after they are sent to the client | code Error ERR_HTTP_HEADERS_SENT Cannot render headers after they are sent to the client | code
+["HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\na: 1\r\nB: 1\r\nB: 2\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\na: 1\r\nb: 2\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\na: 1\r\na: 2\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n",true,true,true,null]
+["HTTP/1.1 200 OK\r\nconnection: Keep-Alive, x\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nconnection: x-closed\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: keep-alive\r\n\r\n",false,true,false,12]
+["HTTP/1.1 200 OK\r\ntransfer-encoding: Chunked\r\nConnection: keep-alive\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\nConnection: keep-alive\r\n\r\n",false,true,false,null]
+["HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 1970 00:00:00 GMT\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nkeep-alive: timeout=1\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5, max=7\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n",true,false,true,null]
+["HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",true,true,false,null]
+["HTTP/1.1 200 OK\r\ncontent-length: 0\r\nConnection: keep-alive\r\n\r\n",false,true,false,0]
+["HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\n",true,true,false,null]
+["HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\n",false,true,false,null]
+["HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 9\r\n\r\n",false,true,false,9]
+["HTTP/1.1 200 OK\r\ntrailer: x\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,9]
+["HTTP/1.1 200 OK\r\n\r\n",true,true,false,null]
+["HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nConnection: close\r\n\r\n",true,false,false,null]
+["HTTP/1.1 200 OK\r\ncookie: a; b\r\nCookie: c\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+["HTTP/1.1 200 OK\r\nx-u: a; b\r\nx-v: a\r\nx-v: b\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+TypeError ERR_INVALID_CHAR Invalid character in header content ["Content-Disposition"] | code
+["HTTP/1.1 200 OK\r\nContent-Disposition: a b\r\nConnection: keep-alive\r\nContent-Length: 1\r\n\r\n",false,true,false,1]
+["HTTP/1.1 200 OK\r\nv: object\r\nw: null\r\nx: true\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",false,true,true,null]
+TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"] | code
+TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "a" | code
+TypeError ERR_INVALID_CHAR Invalid character in header content ["a"] | code
+TypeError ERR_INVALID_ARG_VALUE The argument 'headers' is invalid. Received [ 'a' ] | code
+Error ERR_HTTP_TRAILER_INVALID Trailers are invalid with this transfer encoding | code
+true
+true [
+  {
+    data: 'GET / HTTP/1.1\r\n' +
+      'Expect: 100-continue\r\n' +
+      'Connection: keep-alive\r\n' +
+      'Transfer-Encoding: chunked\r\n' +
+      '\r\n',
+    encoding: undefined,
+    callback: undefined
+  }
+] 92
+one end (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+1 67 67
+one end (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+end, no text (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+1 62 62
+end, no text (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+a write, then end (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+9 88 88
+a write, then end (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n1\r\nb\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+buffers (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+13 95 95
+buffers (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n1\r\nd\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+with a length (socket) "HTTP/1.1 200 OK\r\ncontent-length: 4\r\nConnection: keep-alive\r\n\r\nabcd" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+2 66 66
+with a length (queue) "HTTP/1.1 200 OK\r\ncontent-length: 4\r\nConnection: keep-alive\r\n\r\nabcd" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+encodings (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n7\r\nhex:6869éébase64:aGk=\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+17 106 106
+encodings (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhex:6869\r\n1\r\né\r\n2\r\né\r\n2\r\nbase64:aGk=\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+trailers (socket) "HTTP/1.1 200 OK\r\ntrailer: X\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nt\r\n0\r\nZ: 5\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+5 100 100
+trailers (queue) "HTTP/1.1 200 OK\r\ntrailer: X\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nt\r\n0\r\nZ: 5\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+true
+empty writes (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+true
+7 82 82
+empty writes (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+flushHeaders (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nlater\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+6 86 86
+flushHeaders (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nlater\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+1 79
+corked (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n122\r\n3\r\n333\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+1 79
+10 92 92
+corked (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n122\r\n3\r\n333\r\n0\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+true
+no body (socket) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+true
+1 43 43
+no body (queue) "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\n" prefinish,finish,cb ERR_STREAM_WRITE_AFTER_END,error write after end true true true 0
+false true 10
+w1 true
+w1,end,finish 104
+again ERR_STREAM_ALREADY_FINISHED
+false false true true
+TypeError ERR_STREAM_NULL_VALUES May not write null values to stream | code
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer or Uint8Array. Received type number (5) | code
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer or Uint8Array. Received undefined | code
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer or Uint8Array. Received an instance of Object | code
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer or Uint8Array. Received type number (5) | code
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: no-such | code
+true
+Error ERR_HTTP_CONTENT_LENGTH_MISMATCH Response body's content-length of 1 byte(s) does not match the content-length of 2 byte(s) set in header | code
+Error ERR_HTTP_CONTENT_LENGTH_MISMATCH Response body's content-length of 1 byte(s) does not match the content-length of 2 byte(s) set in header | code
+Error ERR_HTTP_BODY_NOT_ALLOWED Adding content for this request method or response status is not allowed. | code
+false
+false
+cb ERR_STREAM_WRITE_AFTER_END,error ERR_STREAM_WRITE_AFTER_END,cb2 ERR_STREAM_WRITE_AFTER_END
+true true gone false
+close true
+close
+w sock true 0
+ERR_STREAM_CANNOT_PIPE
+timeout 9
+timeout 9,timeout 10
+ERR_STREAM_CANNOT_PIPE,t
+2 true
+0 null
+false
+true
+false
+true
+false [] true
+own _send 4 string
+1

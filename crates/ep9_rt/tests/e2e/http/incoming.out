@@ -1,0 +1,47 @@
+_events,_readableState,_maxListeners,socket,httpVersionMajor,httpVersionMinor,httpVersion,complete,rawHeaders,rawTrailers,joinDuplicateHeaders,aborted,upgrade,url,method,statusCode,statusMessage,client,_consuming,_dumped Symbol(shapeMode),Symbol(kCapture),Symbol(kHeaders),Symbol(kHeadersCount),Symbol(kTrailers),Symbol(kTrailersCount),Symbol(kAbortController),Symbol(kAbortSignalSocket),Symbol(kAbortSignalListener),Symbol(kAbortSignalDetached) true {} {} [Object: null prototype] {} [Object: null prototype] {} undefined true false
+1234 true true true
+null true
+true {"host":"a","set-cookie":["1","2"],"cookie":"x=1; y=2","accept":"p, q","x-own":"1, 2","content-length":"3","constructor":"c","date":"d1, d2","user-agent":"u1","x-long-long-long-long-long-long-long-long-long-long-long-long-name":"l, m"} true true
+{"host":["a","b"],"set-cookie":["1","2"],"cookie":["x=1","y=2"],"accept":["p","q"],"x-own":["1","2"],"content-length":["3","4"],"__proto__":["z"],"constructor":["c"],"date":["d1","d2"],"user-agent":["u1","u2"],"x-long-long-long-long-long-long-long-long-long-long-long-long-name":["l","m"]} null
+1 ["Late","1"]
+["T","1","t","2"] {"t":"1, 2"} {"t":["1","2"]}
+{ a: 1 } { b: 2 } 3 4
+true {"host":"a, b","set-cookie":["1","2"],"cookie":"x=1; y=2","accept":"p, q","x-own":"1, 2","content-length":"3, 4","constructor":"c","date":"d1, d2","user-agent":"u1, u2","x-long-long-long-long-long-long-long-long-long-long-long-long-name":"l, m"} true true
+{"host":["a","b"],"set-cookie":["1","2"],"cookie":["x=1","y=2"],"accept":["p","q"],"x-own":["1","2"],"content-length":["3","4"],"__proto__":["z"],"constructor":["c"],"date":["d1","d2"],"user-agent":["u1","u2"],"x-long-long-long-long-long-long-long-long-long-long-long-long-name":["l","m"]} null
+1 ["Late","1"]
+["T","1","t","2"] {"t":"1, 2"} {"t":["1","2"]}
+{ a: 1 } { b: 2 } 3 4
+{"etag":1,"vary":"a, 5","ét":"x, y","":"empty","set-cookie":[7]}
+[1]
+TypeError
+TypeError
+{"own-a":"1"} true Own
+null [] true
+false POST /u?x=1 1.1 1 1 false true true ["Host","h","Transfer-Encoding","chunked"] {"tr":"1"} abcde.! false true resume true
+null null null
+false POST /u?x=1 1.1 1 1 false true true ["Host","h","Transfer-Encoding","chunked"] {"tr":"1"} abcde.! false true resume true
+null null null
+false POST /u?x=1 1.1 1 1 false true true ["Host","h","Transfer-Encoding","chunked"] {"tr":"1"} abcde.! false true resume true
+null null null
+200 Fine null  false true
+/many 100 50 0 true
+pause 8000
+pause true
+2
+destroy aborted,signal,socket,error The "stream" argument must be an instance of ReadableStream, WritableStream, or Stream. Received an instance of Sock ERR_INVALID_ARG_TYPE,close true true true destroy null true
+destroy with an error aborted,signal,socket,error The "stream" argument must be an instance of ReadableStream, WritableStream, or Stream. Received an instance of Sock ERR_INVALID_ARG_TYPE,close true true true destroy why true
+destroyed socket aborted,signal,close true true true  true
+whole end,close false true false resume true
+true The "stream" argument must be an instance of ReadableStream, WritableStream, or Stream. Received an instance of Sock ERR_INVALID_ARG_TYPE
+true
+error real stream
+closed true
+true timeout 5
+timeout
+true 0
+true true true true
+resume,pause
+TypeError undefined 
+RangeError ERR_OUT_OF_RANGE The value of "max" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "max" argument must be of type number. Received type string ('1')
+3

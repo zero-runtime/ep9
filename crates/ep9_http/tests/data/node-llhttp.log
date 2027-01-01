@@ -1,0 +1,856 @@
+# What the parser of node v24.22.1 (llhttp 9.4.3 behind the rules of src/node_http_parser.cc) hands out, made with the C code.
+# The inputs: the test files of llhttp (MIT) and texts of our own. Read by tests/node_parser.rs, which also describes the logs.
+# Three lines for each input: kind (1 = request), lenient flags, answer of the head, input | the log of one piece | a sum
+# (FNV-1a, 64 bits) over the logs of the same input in all cuts, with other flags, answers and limits, and as the other kind.
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20keep-alive%0d%0a%0d%0a
+|M|H /url Connection=keep-alive|h 4 1.1 -1  no keep|E|z
+7f9b48e48a7dfc08
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20keep-alive%0d%0a%0d%0aPUT%20/url%20HTTP/1.1%0d%0aConnection:%20keep-alive%0d%0a%0d%0a
+|M|H /url Connection=keep-alive|h 4 1.1 -1  no keep|E|M|H /url Connection=keep-alive|h 4 1.1 -1  no keep|E|z
+466adf7c045a4124
+1 0 0 PUT%20/url%20HTTP/1.0%0d%0a%0d%0aPUT%20/url%20HTTP/1.1%0d%0a%0d%0a
+|M|H /url|h 4 1.0 -1  no close|E|X HPE_CLOSED_CONNECTION Data after `Connection: close` 22
+96a788d912264800
+1 4 0 PUT%20/url%20HTTP/1.0%0d%0aContent-Length:%200%0d%0a%0d%0aPUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a
+|M|H /url Content-Length=0|h 4 1.0 -1  no close|E|M|H /url Transfer-Encoding=chunked|h 4 1.1 -1  no keep|Z HPE_INVALID_EOF_STATE
+4fdb6880a163ebb6
+1 0 0 POST%20/%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0aContent-Type:%20application/x-www-form-urlencoded%0d%0aContent-Length:%204%0d%0a%0d%0aq%3d42%0d%0a%0d%0aGET%20/%20HTTP/1.1
+|M|H / Host=www.example.com Content-Type=application/x-www-form-urlencoded Content-Length=4|h 3 1.1 -1  no keep|B q%3d42|E|M|Z HPE_INVALID_EOF_STATE
+b614bc91992657a4
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20keep%0dalive%0d%0a%0d%0a
+|M|X HPE_LF_EXPECTED Missing expected LF after header value 36
+db1384b82f333c0b
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20close%0d%0a%0d%0a
+|M|H /url Connection=close|h 4 1.1 -1  no close|E|z
+d642a1e2f89e35e3
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20close%09%0d%0a%0d%0a
+|M|H /url Connection=close|h 4 1.1 -1  no close|E|z
+f9edaa3665a74d2d
+1 0 0 POST%20/%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0aContent-Type:%20application/x-www-form-urlencoded%0d%0aContent-Length:%204%0d%0aConnection:%20close%0d%0a%0d%0aq%3d42%0d%0a%0d%0aGET%20/%20HTTP/1.1
+|M|H / Host=www.example.com Content-Type=application/x-www-form-urlencoded Content-Length=4 Connection=close|h 3 1.1 -1  no close|B q%3d42|E|X HPE_CLOSED_CONNECTION Data after `Connection: close` 138
+cec15a9db9b97a32
+1 0 0 POST%20/%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0aContent-Type:%20application/x-www-form-urlencoded%0d%0aContent-Length:%204%0d%0aConnection:%20close%09%0d%0a%0d%0aq%3d42%0d%0a%0d%0aGET%20/%20HTTP/1.1
+|M|H / Host=www.example.com Content-Type=application/x-www-form-urlencoded Content-Length=4 Connection=close|h 3 1.1 -1  no close|B q%3d42|E|X HPE_CLOSED_CONNECTION Data after `Connection: close` 139
+58b0ee3a0e14371e
+1 4 0 POST%20/%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0aContent-Type:%20application/x-www-form-urlencoded%0d%0aContent-Length:%204%0d%0aConnection:%20close%0d%0a%0d%0aq%3d42%0d%0a%0d%0aGET%20/%20HTTP/1.1
+|M|H / Host=www.example.com Content-Type=application/x-www-form-urlencoded Content-Length=4 Connection=close|h 3 1.1 -1  no close|B q%3d42|E|M|Z HPE_INVALID_EOF_STATE
+baf0ccd418b42244
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20close,%20token,%20upgrade,%20token,%20keep-alive%0d%0a%0d%0a
+|M|H /url Connection=close,%20token,%20upgrade,%20token,%20keep-alive|h 4 1.1 -1  no close|E|z
+9a2439c632b75ddf
+1 1 0 GET%20/demo%20HTTP/1.1%0d%0aHost:%20example.com%0d%0aConnection:%20Something,%0d%0a%20Upgrade,%20,Keep-Alive%0d%0aSec-WebSocket-Key2:%2012998%205%20Y3%201%20%20.P00%0d%0aSec-WebSocket-Protocol:%20sample%0d%0aUpgrade:%20WebSocket%0d%0aSec-WebSocket-Key1:%204%20@1%20%2046546xW%250l%201%205%0d%0aOrigin:%20http://example.com%0d%0a%0d%0aHot%20diggity%20dogg
+|M|H /demo Host=example.com Connection=Something,%20Upgrade,%20,Keep-Alive Sec-WebSocket-Key2=12998%205%20Y3%201%20%20.P00 Sec-WebSocket-Protocol=sample Upgrade=WebSocket Sec-WebSocket-Key1=4%20@1%20%2046546xW%250l%201%205 Origin=http://example.com|h 1 1.1 -1  up keep|E|U 250
+1ae935e189f87ac5
+1 0 0 GET%20/demo%20HTTP/1.1%0d%0aConnection:%20keep-alive,%20upgrade%0d%0aUpgrade:%20WebSocket%0d%0a%0d%0aHot%20diggity%20dogg
+|M|H /demo Connection=keep-alive,%20upgrade Upgrade=WebSocket|h 1 1.1 -1  up keep|E|U 75
+9d2ee39fea48802f
+1 1 0 GET%20/demo%20HTTP/1.1%0d%0aConnection:%20keep-alive,%20%0d%0a%20upgrade%0d%0aUpgrade:%20WebSocket%0d%0a%0d%0aHot%20diggity%20dogg
+|M|H /demo Connection=keep-alive,%20%20upgrade Upgrade=WebSocket|h 1 1.1 -1  up keep|E|U 78
+4fe8896a88d25569
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection%20:%20upgrade%0d%0aContent-Length:%204%0d%0aUpgrade:%20ws%0d%0a%0d%0aabcdefgh
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header field char 30
+acb681442623c501
+1 1 0 PUT%20/url%20HTTP/1.1%0d%0aConnection%20:%20upgrade%0d%0aContent-Length:%204%0d%0aUpgrade:%20ws%0d%0a%0d%0aabcdefgh
+|M|H /url Connection%20=upgrade Content-Length=4 Upgrade=ws|h 4 1.1 -1  up keep|B abcd|E|U 79
+2bf2e2893e9dcf2f
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20upgrade%0d%0aUpgrade:%20ws%0d%0a%0d%0a
+|M|H /url Connection=upgrade Upgrade=ws|h 4 1.1 -1  up keep|E|U 55
+2eaef711feabc4da
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20upgrade%0d%0aContent-Length:%204%0d%0aUpgrade:%20ws%0d%0a%0d%0aabcdefgh
+|M|H /url Connection=upgrade Content-Length=4 Upgrade=ws|h 4 1.1 -1  up keep|B abcd|E|U 78
+dd3f4f03158edc96
+1 0 0 GET%20/demo%20HTTP/1.1%0d%0aHost:%20example.com%0d%0aConnection:%20Upgrade%0d%0aSec-WebSocket-Key2:%2012998%205%20Y3%201%20%20.P00%0d%0aSec-WebSocket-Protocol:%20sample%0d%0aUpgrade:%20WebSocket%0d%0aSec-WebSocket-Key1:%204%20@1%20%2046546xW%250l%201%205%0d%0aOrigin:%20http://example.com%0d%0a%0d%0aHot%20diggity%20dogg
+|M|H /demo Host=example.com Connection=Upgrade Sec-WebSocket-Key2=12998%205%20Y3%201%20%20.P00 Sec-WebSocket-Protocol=sample Upgrade=WebSocket Sec-WebSocket-Key1=4%20@1%20%2046546xW%250l%201%205 Origin=http://example.com|h 1 1.1 -1  up keep|E|U 224
+98e626b00f854c4e
+1 0 0 POST%20/demo%20HTTP/1.1%0d%0aHost:%20example.com%0d%0aConnection:%20Upgrade%0d%0aUpgrade:%20HTTP/2.0%0d%0aContent-Length:%2015%0d%0a%0d%0asweet%20post%20bodyHot%20diggity%20dogg
+|M|H /demo Host=example.com Connection=Upgrade Upgrade=HTTP/2.0 Content-Length=15|h 3 1.1 -1  up keep|B sweet%20post%20body|E|U 117
+8a5693c5079bc344
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%20003%0d%0a%0d%0aabc
+|M|H /url Content-Length=003|h 4 1.1 -1  no keep|B abc|E|z
+abc42c2991ad37e8
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%20003%0d%0aOhai:%20world%0d%0a%0d%0aabc
+|M|H /url Content-Length=003 Ohai=world|h 4 1.1 -1  no keep|B abc|E|z
+fbad1cba30905104
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%201000000000000000000000%0d%0a
+|M|X HPE_INVALID_CONTENT_LENGTH Content-Length overflow 56
+0fb9afa811aca0f7
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%201%0d%0aContent-Length:%202%0d%0a
+|M|X HPE_UNEXPECTED_CONTENT_LENGTH Duplicate Content-Length 54
+44016ae1991bc7c0
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%201%0d%0aTransfer-Encoding:%20identity%0d%0a%0d%0a
+|M|X HPE_INVALID_TRANSFER_ENCODING Transfer-Encoding can't be present with Content-Length 56
+838bbbace7816611
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20upgrade%0d%0aContent-Length%20:%204%0d%0aUpgrade:%20ws%0d%0a%0d%0aabcdefgh
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header field char 55
+69b3b7a5ce298121
+1 1 0 PUT%20/url%20HTTP/1.1%0d%0aConnection:%20upgrade%0d%0aContent-Length%20:%204%0d%0aUpgrade:%20ws%0d%0a%0d%0aabcdefgh
+|M|H /url Connection=upgrade Content-Length%20=4 Upgrade=ws|h 4 1.1 -1  up keep|B abcd|E|U 79
+4c0675be15669306
+1 2 0 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%201%0d%0aTransfer-Encoding:%20identity%0d%0a%0d%0a
+|M|H /url Content-Length=1 Transfer-Encoding=identity|h 4 1.1 -1  no keep|E|z
+d6746c123216cd5d
+1 0 0 GET%20/get_funky_content_length_body_hello%20HTTP/1.0%0d%0aconTENT-Length:%205%0d%0a%0d%0aHELLO
+|M|H /get_funky_content_length_body_hello conTENT-Length=5|h 1 1.0 -1  no close|B HELLO|E|z
+5508e172c8e4ad8c
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%20%2042%20%0d%0a%0d%0a
+|M|H / Content-Length=42|h 3 1.1 -1  no keep|Z HPE_INVALID_EOF_STATE
+25f07e17b1f8faf8
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%0942%09%20%20%0d%0a%0d%0a
+|M|H / Content-Length=42|h 3 1.1 -1  no keep|Z HPE_INVALID_EOF_STATE
+53e46cb7b57d8c64
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%204%202%0d%0a%0d%0a
+|M|X HPE_INVALID_CONTENT_LENGTH Invalid character in Content-Length 35
+78c6ff5e80de7532
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%2013%2037%0d%0a%0d%0a
+|M|X HPE_INVALID_CONTENT_LENGTH Invalid character in Content-Length 36
+dca3707f782587a9
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%0d%0a%0d%0a
+|M|X HPE_INVALID_CONTENT_LENGTH Empty Content-Length 34
+dbf1597c28176343
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aContent%0dLength:%20003%0d%0a%0d%0aabc
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header token 26
+51b0d3c49dfff2c7
+1 0 1 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%20123%0d%0a%0d%0aPOST%20/url%20HTTP/1.1%0d%0aContent-Length:%20456%0d%0a%0d%0a
+|M|H /url Content-Length=123|h 4 1.1 -1  no keep|E|M|H /url Content-Length=456|h 3 1.1 -1  no keep|E|z
+5335c04ab110c93c
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0dabc
+|M|X HPE_STRICT Expected LF after headers 39
+e26767b8d1141407
+1 64 0 PUT%20/url%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0dabc
+|M|H /url Content-Length=3|h 4 1.1 -1  no keep|B abc|E|z
+ad63f3689cc12a08
+1 0 0 GET%20/%20HTTP/1.1%0d%0a%0d%0a
+|M|H /|h 1 1.1 -1  no keep|E|z
+fc25a95a2b63144c
+1 0 0 PUT%20/%20HTTP/1.1%0d%0aContent-Length:%20100%0d%0a
+|M|Z HPE_INVALID_EOF_STATE
+b7951a5a64f7f217
+1 0 0 PUT%20/%20HTTP/1.1%0d%0aContent-Leng
+|M|Z HPE_INVALID_EOF_STATE
+daec6d4803c80bd3
+1 0 0 GET%20/music/sweet/music%20ICE/1.0%0d%0aHost:%20example.com%0d%0a%0d%0a
+|M|X HPE_INVALID_CONSTANT Expected SOURCE method for ICE/x.x request 26
+5ec743b671fc8bc9
+1 0 0 GET%20/music/sweet/music%20IHTTP/1.0%0d%0aHost:%20example.com%0d%0a%0d%0a
+|M|X HPE_INVALID_CONSTANT Expected HTTP/, RTSP/ or ICE/ 24
+2a3b0d6dc9f5b95f
+1 0 0 PUT%20/music/sweet/music%20RTSP/1.0%0d%0aHost:%20example.com%0d%0a%0d%0a
+|M|X HPE_INVALID_CONSTANT Invalid method for RTSP/x.x request 27
+5cc02d9d97938be8
+1 0 0 ANNOUNCE%20/music/sweet/music%20HTTP/1.0%0d%0aHost:%20example.com%0d%0a%0d%0a
+|M|X HPE_INVALID_CONSTANT Invalid method for HTTP/x.x request 32
+af38963122cd6fa7
+1 0 0 GET%20/%20HTTP/1.1%0d%0aFoo:%201%0dBar:%202%0d%0a%0d%0a
+|M|X HPE_LF_EXPECTED Missing expected LF after header value 23
+f9b7cb0e33dab54d
+1 0 0 POST%20/%20HTTP/1.1%0d%0aHost:%20localhost:5000%0d%0ax:x%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a1%0d%0aA%0d%0a0%0d%0a
+|M|X HPE_CR_EXPECTED Missing expected CR after header value 42
+72356387e5463553
+1 0 0 GET%20/%20HTTP/1.1%0d%0aConnection:%20close%0d%0aHost:%20a%0d%0a%0dZGET%20/evil:%20HTTP/1.1%0d%0aHost:%20a%0d%0a
+|M|X HPE_STRICT Expected LF after headers 45
+3ff73b2436842dec
+1 64 0 GET%20/%20HTTP/1.1%0d%0aConnection:%20close%0d%0aHost:%20a%0d%0a%0dZGET%20/evil:%20HTTP/1.1%0d%0aHost:%20a%0d%0a
+|M|H / Connection=close Host=a|h 1 1.1 -1  no close|E|X HPE_CLOSED_CONNECTION Data after `Connection: close` 46
+ea22263ccc8f35fc
+1 0 0 POST%20/%20HTTP/1.1%0d%0aConnection:%20Close%0d%0aHost:%20localhost:5000%0d%0ax:%0dTransfer-Encoding:%20chunked%0d%0a%0d%0a1%0d%0aA%0d%0a0%0d%0a
+|M|X HPE_STRICT Expected LF after CR 61
+4f8f0f3f251df27e
+1 0 0 POST%20/%20HTTP/1.1%0d%0aHost:%20localhost:5000%0d%0ax:%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a1%0d%0aA%0d%0a0%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header value char 42
+78cb8d57b2fb09b2
+1 0 0 GET%20/%20HTTP/1.1%0d%0aFo@:%20Failure%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header token 18
+5ab89959057f118a
+1 0 0 GET%20/%20HTTP/1.1%0d%0aFoo%01%09est:%20Bar%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header token 19
+534d007ad5709917
+1 0 0 GET%20/%20HTTP/1.1%0d%0a:%20Bar%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header token 16
+e233788f17100332
+1 0 0 MKCOLA%20/%20HTTP/1.1%0d%0a%0d%0a
+|M|X HPE_INVALID_METHOD Expected space after method 5
+bf080e99813dc39e
+1 0 0 GET%20/%20HTTP/1.1%0d%0aname%0d%0a%20:%20value%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header token 20
+5ea0b21899c4e3c9
+1 0 0 GET%20/%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0aConnection%0d%1b5%c3%95eep-Alive%0d%0aAccept-Encoding:%20gzip%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header token 49
+9d55e17e1528862b
+1 0 0 GET%20/%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0aX-Some-Header%0d%1b5%c3%95eep-Alive%0d%0aAccept-Encoding:%20gzip%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header token 52
+b42fe2eab34102ed
+1 0 0 GET%20/%20HTTP/1.1%0d%0aHost:%20localhost%0d%0aDummy:%20x%0aContent-Length:%2023%0d%0a%0d%0aGET%20/%20HTTP/1.1%0d%0aDummy:%20GET%20/admin%20HTTP/1.1%0d%0aHost:%20localhost%0d%0a%0d%0a
+|M|X HPE_CR_EXPECTED Missing expected CR after header value 41
+6d77c627b0765fc4
+1 0 0 GET%20/%20HTTP/5.6
+|M|X HPE_INVALID_VERSION Invalid HTTP version 14
+338ddc795a2e7b57
+1 0 0 GET%20/%20HTTP/1.1%0d%0a%20Host:%20foo
+|M|X HPE_UNEXPECTED_SPACE Unexpected space after start line 17
+46bc9c4a6cb171ed
+1 0 0 POST%20/%20HTTP/1.1%0aTransfer-Encoding:%20chunked%0aTrailer:%20Baz%0d%0aFoo:%20abc%0aBar:%20def%0a%0a1%0aA%0a1;abc%0aB%0a1;def%3dghi%0aC%0a1;jkl%3d"mno"%0aD%0a0%0a%0aBaz:%20ghi%0a%0a\
+|M|X HPE_INVALID_VERSION Expected CRLF after version 16
+013abdeca18e44ee
+1 1023 0 POST%20/%20HTTP/1.1%0aTransfer-Encoding:%20chunked%0aTrailer:%20Baz%0d%0aFoo:%20abc%0aBar:%20def%0a%0a1%0aA%0a1;abc%0aB%0a1;def%3dghi%0aC%0a1;jkl%3d"mno"%0aD%0a0%0a%0aBaz:%20ghi%0a%0a
+|M|H / Transfer-Encoding=chunked Trailer=Baz Foo=abc Bar=def|h 3 1.1 -1  no keep|B A|B B|B C|B D|F / Baz=ghi|E|z
+06f6733c3554c9c3
+1 0 0 POST%20/hello%20HTTP/1.1%0d%0aHost:%20localhost%0d%0aFoo:%20bar%0d%0a%20Content-Length:%2038%0d%0a%0d%0aGET%20/bye%20HTTP/1.1%0d%0aHost:%20localhost%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Unexpected whitespace after header value 49
+2c736a8313056725
+1 1 0 POST%20/hello%20HTTP/1.1%0d%0aHost:%20localhost%0d%0aFoo:%20bar%0d%0a%20Content-Length:%2038%0d%0a%0d%0aGET%20/bye%20HTTP/1.1%0d%0aHost:%20localhost%0d%0a%0d%0a
+|M|H /hello Host=localhost Foo=bar%20Content-Length:%2038|h 3 1.1 -1  no keep|E|M|H /bye Host=localhost|h 1 1.1 -1  no keep|E|z
+32b85c079a874039
+1 1024 0 GET%20/url%20HTTP/1.1%0d%0aHeader1:%20hello%0cworld%0d%0a%0d%0a
+|M|H /url Header1=hello%0cworld|h 1 1.1 -1  no keep|E|z
+dd0df82dffe9bfdd
+1 0 0 GET%20/url%20HTTP/1.1%0d%0aHeader1:%20hello%0cworld%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header value char 33
+31d77e2240f139e2
+1 1024 0 POST%20/%20HTTP/1.1%0d%0aHost:%20localhost:5000%0d%0ax:%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a1%0d%0aA%0d%0a0%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header value char 42
+7ba492fbd26e7171
+1 1024 0 POST%20/%20HTTP/1.1%0d%0aHost:%20localhost:5000%0d%0ax:%0dTransfer-Encoding:%20chunked%0d%0a%0d%0a1%0d%0aA%0d%0a0%0d%0a
+|M|X HPE_STRICT Expected LF after CR 42
+fc5cd434b60abe62
+1 1024 0 GET%20/url%20HTTP/1.1%0d%0a%20Header1:%20value%0d%0a
+|M|X HPE_UNEXPECTED_SPACE Unexpected space after start line 20
+d2ff65bd1e21ce18
+1 1 0 GET%20/url%20HTTP/1.1%0d%0aHeader1:%20%0c%0d%0a%0d%0a
+|M|H /url Header1=%0c|h 1 1.1 -1  no keep|E|z
+bae3bc3f714d4933
+1 1 0 GET%20/url%20HTTP/1.1%0d%0aHeader1:%20Okay%0d%0a%0d%0a%0d%0aGET%20/url%20HTTP/1.1%0d%0aHeader1:%20%0c%0d%0a%0d%0a
+|M|H /url Header1=Okay|h 1 1.1 -1  no keep|E|M|H /url Header1=%0c|h 1 1.1 -1  no keep|E|z
+3e49b8c2df1c6c50
+1 0 0 GET%20/url%20HTTP/1.1%0d%0aHeader1:%20%0c%0d%0a%0d%0a%0d%0a
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header value char 28
+3268c7b8476457af
+1 1 0 POST%20/%20HTTP/1.1%0d%0aConnection:%20Close%0d%0aHost:%20localhost:5000%0d%0ax:%0dTransfer-Encoding:%20chunked%0d%0a%0d%0a1%0d%0aA%0d%0a0%0d%0a
+|M|H / Connection=Close Host=localhost:5000 x= Transfer-Encoding=chunked|h 3 1.1 -1  no close|B A|Z HPE_INVALID_EOF_STATE
+62fc8502096528bf
+1 16 0 GET%20/%20HTTP/5.6%0d%0a%0d%0a
+|M|H /|h 1 5.6 -1  no keep|E|z
+89001f4dd05fffc9
+1 0 0 REPORT%20/test%20HTTP/1.1%0d%0a%0d%0a
+|M|H /test|h 20 1.1 -1  no keep|E|z
+cf7d4064a6ec65aa
+1 0 0 CONNECT%200-home0.netscape.com:443%20HTTP/1.0%0d%0aUser-agent:%20Mozilla/1.1N%0d%0aProxy-authorization:%20basic%20aGVsbG86d29ybGQ%3d%0d%0a%0d%0asome%20data%0d%0aand%20yet%20even%20more%20data
+|M|H 0-home0.netscape.com:443 User-agent=Mozilla/1.1N Proxy-authorization=basic%20aGVsbG86d29ybGQ%3d|h 5 1.0 -1  up close|E|U 116
+02739c7d928682d4
+1 0 0 CONNECT%20HOME0.NETSCAPE.COM:443%20HTTP/1.0%0d%0aUser-agent:%20Mozilla/1.1N%0d%0aProxy-authorization:%20basic%20aGVsbG86d29ybGQ%3d%0d%0a%0d%0a
+|M|H HOME0.NETSCAPE.COM:443 User-agent=Mozilla/1.1N Proxy-authorization=basic%20aGVsbG86d29ybGQ%3d|h 5 1.0 -1  up close|E|U 114
+f48498f851cceaaf
+1 0 0 CONNECT%20foo.bar.com:443%20HTTP/1.0%0d%0aUser-agent:%20Mozilla/1.1N%0d%0aProxy-authorization:%20basic%20aGVsbG86d29ybGQ%3d%0d%0aContent-Length:%2010%0d%0a%0d%0ablarfcicle"
+|M|H foo.bar.com:443 User-agent=Mozilla/1.1N Proxy-authorization=basic%20aGVsbG86d29ybGQ%3d Content-Length=10|h 5 1.0 -1  up close|E|U 127
+97458a7a7ec1fc8e
+1 0 0 M-SEARCH%20*%20HTTP/1.1%0d%0aHOST:%20239.255.255.250:1900%0d%0aMAN:%20"ssdp:discover"%0d%0aST:%20"ssdp:all"%0d%0a%0d%0a
+|M|H * HOST=239.255.255.250:1900 MAN="ssdp:discover" ST="ssdp:all"|h 24 1.1 -1  no keep|E|z
+0e5329a24fc97d4e
+1 0 0 PATCH%20/file.txt%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0aContent-Type:%20application/example%0d%0aIf-Match:%20"e0023aa4e"%0d%0aContent-Length:%2010%0d%0a%0d%0acccccccccc
+|M|H /file.txt Host=www.example.com Content-Type=application/example If-Match="e0023aa4e" Content-Length=10|h 28 1.1 -1  no keep|B cccccccccc|E|z
+0a7f0532bd03b7e8
+1 0 0 PURGE%20/file.txt%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0a%0d%0a
+|M|H /file.txt Host=www.example.com|h 29 1.1 -1  no keep|E|z
+9441d0ac1215824e
+1 0 0 SEARCH%20/%20HTTP/1.1%0d%0aHost:%20www.example.com%0d%0a%0d%0a
+|M|H / Host=www.example.com|h 14 1.1 -1  no keep|E|z
+39cb475958a0173f
+1 0 0 LINK%20/images/my_dog.jpg%20HTTP/1.1%0d%0aHost:%20example.com%0d%0aLink:%20<http://example.com/profiles/joe>;%20rel%3d"tag"%0d%0aLink:%20<http://example.com/profiles/sally>;%20rel%3d"tag"%0d%0a%0d%0a
+|M|H /images/my_dog.jpg Host=example.com Link=<http://example.com/profiles/joe>;%20rel%3d"tag" Link=<http://example.com/profiles/sally>;%20rel%3d"tag"|h 31 1.1 -1  no keep|E|z
+b787653c0eb1b7e7
+1 0 0 UNLINK%20/images/my_dog.jpg%20HTTP/1.1%0d%0aHost:%20example.com%0d%0aLink:%20<http://example.com/profiles/sally>;%20rel%3d"tag"%0d%0a%0d%0a
+|M|H /images/my_dog.jpg Host=example.com Link=<http://example.com/profiles/sally>;%20rel%3d"tag"|h 32 1.1 -1  no keep|E|z
+490798464b615c3b
+1 0 0 SOURCE%20/music/sweet/music%20HTTP/1.1%0d%0aHost:%20example.com%0d%0a%0d%0a
+|M|H /music/sweet/music Host=example.com|h 33 1.1 -1  no keep|E|z
+cf9f526824d8f675
+1 0 0 SOURCE%20/music/sweet/music%20ICE/1.0%0d%0aHost:%20example.com%0d%0a%0d%0a
+|M|H /music/sweet/music Host=example.com|h 33 1.0 -1  no close|E|z
+ea1726889d6e8216
+1 0 0 OPTIONS%20/music/sweet/music%20RTSP/1.0%0d%0aHost:%20example.com%0d%0a%0d%0a
+|M|H /music/sweet/music Host=example.com|h 6 1.0 -1  no close|E|z
+32db2cafec0b342a
+1 0 0 ANNOUNCE%20/music/sweet/music%20RTSP/1.0%0d%0aHost:%20example.com%0d%0a%0d%0a
+|M|H /music/sweet/music Host=example.com|h 36 1.0 -1  no close|E|z
+dba22c3e18fc7881
+1 0 0 PRI%20*%20HTTP/1.1%0d%0a%0d%0aSM%0d%0a%0d%0a
+|M|X HPE_PAUSED_H2_UPGRADE Pause on PRI/Upgrade 24
+110a1539657f6714
+1 0 0 QUERY%20/contacts%20HTTP/1.1%0d%0aHost:%20example.org%0d%0aContent-Type:%20example/query%0d%0aAccept:%20text/csv%0d%0aContent-Length:%2041%0d%0a%0d%0aselect%20surname,%20givenname,%20email%20limit%2010
+|M|H /contacts Host=example.org Content-Type=example/query Accept=text/csv Content-Length=41|h 46 1.1 -1  no keep|B select%20surname,%20givenname,%20email%20limit%2010|E|z
+a016a99fe87258d6
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 POST%20/%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H / Content-Length=3|h 3 1.1 -1  no keep|B abc|E|z
+f484d9ab37408991
+1 0 0 PUT%20/%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H / Transfer-Encoding=chunked|h 4 1.1 -1  no keep|B 0123456789|E|z
+2e1bc5d49a3befe9
+1 0 0 PUT%20/%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa;foo%3dbar%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H / Transfer-Encoding=chunked|h 4 1.1 -1  no keep|B 0123456789|E|z
+c953e6ce8e569769
+1 0 0 PUT%20/%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa;foo%3dbar%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H / Transfer-Encoding=chunked|h 4 1.1 -1  no keep|B 0123456789|E|z
+c953e6ce8e569769
+1 0 0 PUT%20/%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H / Transfer-Encoding=chunked|h 4 1.1 -1  no keep|B 0123456789|E|z
+2e1bc5d49a3befe9
+1 0 0 POST%20/aaa%20HTTP/1.1%0d%0aContent-Length:%203%0d%0a%0d%0aAAA%0d%0aPUT%20/bbb%20HTTP/1.1%0d%0aContent-Length:%204%0d%0a%0d%0aBBBB%0d%0aPATCH%20/ccc%20HTTP/1.1%0d%0aContent-Length:%205%0d%0a%0d%0aCCCC
+|M|H /aaa Content-Length=3|h 3 1.1 -1  no keep|B AAA|E|M|H /bbb Content-Length=4|h 4 1.1 -1  no keep|B BBBB|E|M|H /ccc Content-Length=5|h 28 1.1 -1  no keep|B CCCC|Z HPE_INVALID_EOF_STATE
+638d2d0a0bf3755b
+1 0 0 OPTIONS%20/url%20HTTP/1.1%0d%0aHeader1:%20Value1%0d%0aHeader2:%09%20Value2%0d%0a%0d%0a
+|M|H /url Header1=Value1 Header2=Value2|h 6 1.1 -1  no keep|E|z
+e1b55ddeb557414c
+1 0 0 HEAD%20/url%20HTTP/1.1%0d%0a%0d%0a
+|M|H /url|h 2 1.1 -1  no keep|E|z
+99a483eadd65ed62
+1 0 0 GET%20/test%20HTTP/1.1%0d%0aUser-Agent:%20curl/7.18.0%20(i486-pc-linux-gnu)%20libcurl/7.18.0%20OpenSSL/0.9.8g%20zlib/1.2.3.3%20libidn/1.1%0d%0aHost:%200.0.0.0%3d5000%0d%0aAccept:%20*/*%0d%0a%0d%0a
+|M|H /test User-Agent=curl/7.18.0%20(i486-pc-linux-gnu)%20libcurl/7.18.0%20OpenSSL/0.9.8g%20zlib/1.2.3.3%20libidn/1.1 Host=0.0.0.0%3d5000 Accept=*/*|h 1 1.1 -1  no keep|E|z
+f470e1cddb4cbe7c
+1 0 0 GET%20/favicon.ico%20HTTP/1.1%0d%0aHost:%200.0.0.0%3d5000%0d%0aUser-Agent:%20Mozilla/5.0%20(X11;%20U;%20Linux%20i686;%20en-US;%20rv:1.9)%20Gecko/2008061015%20Firefox/3.0%0d%0aAccept:%20text/html,application/xhtml+xml,application/xml;q%3d0.9,*/*;q%3d0.8%0d%0aAccept-Language:%20en-us,en;q%3d0.5%0d%0aAccept-Encoding:%20gzip,deflate%0d%0aAccept-Charset:%20ISO-8859-1,utf-8;q%3d0.7,*;q%3d0.7%0d%0aKeep-Alive:%20300%0d%0aConnection:%20keep-alive%0d%0a%0d%0a
+|M|H /favicon.ico Host=0.0.0.0%3d5000 User-Agent=Mozilla/5.0%20(X11;%20U;%20Linux%20i686;%20en-US;%20rv:1.9)%20Gecko/2008061015%20Firefox/3.0 Accept=text/html,application/xhtml+xml,application/xml;q%3d0.9,*/*;q%3d0.8 Accept-Language=en-us,en;q%3d0.5 Accept-Encoding=gzip,deflate Accept-Charset=ISO-8859-1,utf-8;q%3d0.7,*;q%3d0.7 Keep-Alive=300 Connection=keep-alive|h 1 1.1 -1  no keep|E|z
+b1f869a123083340
+1 0 0 GET%20/dumbpack%20HTTP/1.1%0d%0aaaaaaaaaaaaaa:++++++++++%0d%0a%0d%0a
+|M|H /dumbpack aaaaaaaaaaaaa=++++++++++|h 1 1.1 -1  no keep|E|z
+500799ffa4f562cf
+1 0 0 GET%20/get_no_headers_no_body/world%20HTTP/1.1%0d%0a%0d%0a
+|M|H /get_no_headers_no_body/world|h 1 1.1 -1  no keep|E|z
+0a222eed7650551c
+1 0 0 GET%20/get_one_header_no_body%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0a%0d%0a
+|M|H /get_one_header_no_body Accept=*/*|h 1 1.1 -1  no keep|E|z
+76aaff4016c5f1cf
+1 0 0 GET%20/test%20HTTP/1.0%0d%0aHost:%200.0.0.0:5000%0d%0aUser-Agent:%20ApacheBench/2.3%0d%0aAccept:%20*/*%0d%0a%0d%0a
+|M|H /test Host=0.0.0.0:5000 User-Agent=ApacheBench/2.3 Accept=*/*|h 1 1.0 -1  no close|E|z
+a77788987498d9d0
+1 0 0 %0d%0aGET%20/test%20HTTP/1.1%0d%0a%0d%0a
+|M|H /test|h 1 1.1 -1  no keep|E|z
+3f7371add3c3c4fb
+1 0 0 GET%20/%0d%0a%0d%0a
+|M|H /|h 1 0.9 -1  no close|E|z
+9f4fe6a7475cba0a
+1 1 0 GET%20/%20HTTP/1.1%0d%0aLine1:%20%20%20abc%0d%0a%09def%0d%0a%20ghi%0d%0a%09%09jkl%0d%0a%20%20mno%20%0d%0a%09%20%09qrs%0d%0aLine2:%20%09%20line2%09%0d%0aLine3:%0d%0a%20line3%0d%0aLine4:%20%0d%0a%20%0d%0aConnection:%0d%0a%20close%0d%0a%0d%0a
+|M|H / Line1=abc%09def%20ghi%09%09jkl%20%20mno%20%09%20%09qrs Line2=line2 Line3=line3 Line4= Connection=close|h 1 1.1 -1  no close|E|z
+80a1214893dfa133
+1 0 0 GET%20/%20HTTP/1.1%0d%0aLine1:%20%20%20abc%0a%09def%0a%20ghi%0a%09%09jkl%0a%20%20mno%20%0a%09%20%09qrs%0aLine2:%20%09%20line2%09%0aLine3:%0a%20line3%0aLine4:%20%0a%20%0aConnection:%0a%20close%0a%0a
+|M|X HPE_CR_EXPECTED Missing expected CR after header value 28
+41ddcfdd0d197759
+1 0 0 GET%20/%20HTTP/1.1%0dLine:%201%0d%0a
+|M|X HPE_STRICT Expected CRLF after version 15
+c8a344e56c7051c7
+1 64 0 GET%20/%20HTTP/1.1%0dLine:%201%0d%0a
+|M|Z HPE_INVALID_EOF_STATE
+507b31730af700bb
+1 0 0 %0d%0aGET%20/url%20HTTP/1.1%0d%0aHeader1:%20Value1%0d%0a%0d%0a
+|M|H /url Header1=Value1|h 1 1.1 -1  no keep|E|z
+9b33e39d689ee325
+1 0 0 GET%20/%20HTTP/1.1%0d%0aTest:%20D%c3%bcsseldorf%0d%0a%0d%0a
+|M|H / Test=D%c3%bcsseldorf|h 1 1.1 -1  no keep|E|z
+986e2189a01a92f7
+1 0 0 OPTIONS%20/url%20HTTP/1.1%0d%0aHeader1:%20Value1%0d%0aHeader2:%20%c3%bfValue2%0d%0a%0d%0a
+|M|H /url Header1=Value1 Header2=%c3%bfValue2|h 6 1.1 -1  no keep|E|z
+fa8f6a0682b8b4a2
+1 1 0 GET%20/%20HTTP/1.1%0d%0aX-SSL-Nonsense:%20%20%20-----BEGIN%20CERTIFICATE-----%0d%0a%09MIIFbTCCBFWgAwIBAgICH4cwDQYJKoZIhvcNAQEFBQAwcDELMAkGA1UEBhMCVUsx%0d%0a%09ETAPBgNVBAoTCGVTY2llbmNlMRIwEAYDVQQLEwlBdXRob3JpdHkxCzAJBgNVBAMT%0d%0a%09AkNBMS0wKwYJKoZIhvcNAQkBFh5jYS1vcGVyYXRvckBncmlkLXN1cHBvcnQuYWMu%0d%0a%09dWswHhcNMDYwNzI3MTQxMzI4WhcNMDcwNzI3MTQxMzI4WjBbMQswCQYDVQQGEwJV%0d%0a%09SzERMA8GA1UEChMIZVNjaWVuY2UxEzARBgNVBAsTCk1hbmNoZXN0ZXIxCzAJBgNV%0d%0a%09BAcTmrsogriqMWLAk1DMRcwFQYDVQQDEw5taWNoYWVsIHBhcmQYJKoZIhvcNAQEB%0d%0a%09BQADggEPADCCAQoCggEBANPEQBgl1IaKdSS1TbhF3hEXSl72G9J+WC/1R64fAcEF%0d%0a%09W51rEyFYiIeZGx/BVzwXbeBoNUK41OK65sxGuflMo5gLflbwJtHBRIEKAfVVp3YR%0d%0a%09gW7cMA/s/XKgL1GEC7rQw8lIZT8RApukCGqOVHSi/F1SiFlPDxuDfmdiNzL31+sL%0d%0a%090iwHDdNkGjy5pyBSB8Y79dsSJtCW/iaLB0/n8Sj7HgvvZJ7x0fr+RQjYOUUfrePP%0d%0a%09u2MSpFyf+9BbC/aXgaZuiCvSR+8Snv3xApQY+fULK/xY8h8Ua51iXoQ5jrgu2SqR%0d%0a%09wgA7BUi3G8LFzMBl8FRCDYGUDy7M6QaHXx1ZWIPWNKsCAwEAAaOCAiQwggIgMAwG%0d%0a%09A1UdEwEB/wQCMAAwEQYJYIZIAYb4QgHTTPAQDAgWgMA4GA1UdDwEB/wQEAwID6DAs%0d%0a%09BglghkgBhvhCAQ0EHxYdVUsgZS1TY2llbmNlIFVzZXIgQ2VydGlmaWNhdGUwHQYD%0d%0a%09VR0OBBYEFDTt/sf9PeMaZDHkUIldrDYMNTBZMIGaBgNVHSMEgZIwgY+AFAI4qxGj%0d%0a%09loCLDdMVKwiljjDastqooXSkcjBwMQswCQYDVQQGEwJVSzERMA8GA1UEChMIZVNj%0d%0a%09aWVuY2UxEjAQBgNVBAsTCUF1dGhvcml0eTELMAkGA1UEAxMCQ0ExLTArBgkqhkiG%0d%0a%099w0BCQEWHmNhLW9wZXJhdG9yQGdyaWQtc3VwcG9ydC5hYy51a4IBADApBgNVHRIE%0d%0a%09IjAggR5jYS1vcGVyYXRvckBncmlkLXN1cHBvcnQuYWMudWswGQYDVR0gBBIwEDAO%0d%0a%09BgwrBgEEAdkvAQEBAQYwPQYJYIZIAYb4QgEEBDAWLmh0dHA6Ly9jYS5ncmlkLXN1%0d%0a%09cHBvcnQuYWMudmT4sopwqlBWsvcHViL2NybC9jYWNybC5jcmwwPQYJYIZIAYb4QgEDBDAWLmh0%0d%0a%09dHA6Ly9jYS5ncmlkLXN1cHBvcnQuYWMudWsvcHViL2NybC9jYWNybC5jcmwwPwYD%0d%0a%09VR0fBDgwNjA0oDKgMIYuaHR0cDovL2NhLmdyaWQt5hYy51ay9wdWIv%0d%0a%09Y3JsL2NhY3JsLmNybDANBgkqhkiG9w0BAQUFAAOCAQEAS/U4iiooBENGW/Hwmmd3%0d%0a%09XCy6Zrt08YjKCzGNjorT98g8uGsqYjSxv/hmi0qlnlHs+k/3Iobc3LjS5AMYr5L8%0d%0a%09UO7OSkgFFlLHQyC9JzPfmLCAugvzEbyv4Olnsr8hbxF1MbKZoQxUZtMVu29wjfXk%0d%0a%09hTeApBv7eaKCWpSp7MCbvgzm74izKhu3vlDk9w6qVrxePfGgpKPqfHiOoGhFnbTK%0d%0a%09wTC6o2xq5y0qZ03JonF7OJspEd3I5zKY3E+ov7/ZhW6DqT8UFvsAdjvQbXyhV8Eu%0d%0a%09Yhixw1aKEPzNjNowuIseVogKOLXxWI5vAi5HgXdS0/ES5gDGsABo4fqovUKlgop3%0d%0a%09RA%3d%3d%0d%0a%09-----END%20CERTIFICATE-----%0d%0a%0d%0a
+|M|H / X-SSL-Nonsense=-----BEGIN%20CERTIFICATE-----%09MIIFbTCCBFWgAwIBAgICH4cwDQYJKoZIhvcNAQEFBQAwcDELMAkGA1UEBhMCVUsx%09ETAPBgNVBAoTCGVTY2llbmNlMRIwEAYDVQQLEwlBdXRob3JpdHkxCzAJBgNVBAMT%09AkNBMS0wKwYJKoZIhvcNAQkBFh5jYS1vcGVyYXRvckBncmlkLXN1cHBvcnQuYWMu%09dWswHhcNMDYwNzI3MTQxMzI4WhcNMDcwNzI3MTQxMzI4WjBbMQswCQYDVQQGEwJV%09SzERMA8GA1UEChMIZVNjaWVuY2UxEzARBgNVBAsTCk1hbmNoZXN0ZXIxCzAJBgNV%09BAcTmrsogriqMWLAk1DMRcwFQYDVQQDEw5taWNoYWVsIHBhcmQYJKoZIhvcNAQEB%09BQADggEPADCCAQoCggEBANPEQBgl1IaKdSS1TbhF3hEXSl72G9J+WC/1R64fAcEF%09W51rEyFYiIeZGx/BVzwXbeBoNUK41OK65sxGuflMo5gLflbwJtHBRIEKAfVVp3YR%09gW7cMA/s/XKgL1GEC7rQw8lIZT8RApukCGqOVHSi/F1SiFlPDxuDfmdiNzL31+sL%090iwHDdNkGjy5pyBSB8Y79dsSJtCW/iaLB0/n8Sj7HgvvZJ7x0fr+RQjYOUUfrePP%09u2MSpFyf+9BbC/aXgaZuiCvSR+8Snv3xApQY+fULK/xY8h8Ua51iXoQ5jrgu2SqR%09wgA7BUi3G8LFzMBl8FRCDYGUDy7M6QaHXx1ZWIPWNKsCAwEAAaOCAiQwggIgMAwG%09A1UdEwEB/wQCMAAwEQYJYIZIAYb4QgHTTPAQDAgWgMA4GA1UdDwEB/wQEAwID6DAs%09BglghkgBhvhCAQ0EHxYdVUsgZS1TY2llbmNlIFVzZXIgQ2VydGlmaWNhdGUwHQYD%09VR0OBBYEFDTt/sf9PeMaZDHkUIldrDYMNTBZMIGaBgNVHSMEgZIwgY+AFAI4qxGj%09loCLDdMVKwiljjDastqooXSkcjBwMQswCQYDVQQGEwJVSzERMA8GA1UEChMIZVNj%09aWVuY2UxEjAQBgNVBAsTCUF1dGhvcml0eTELMAkGA1UEAxMCQ0ExLTArBgkqhkiG%099w0BCQEWHmNhLW9wZXJhdG9yQGdyaWQtc3VwcG9ydC5hYy51a4IBADApBgNVHRIE%09IjAggR5jYS1vcGVyYXRvckBncmlkLXN1cHBvcnQuYWMudWswGQYDVR0gBBIwEDAO%09BgwrBgEEAdkvAQEBAQYwPQYJYIZIAYb4QgEEBDAWLmh0dHA6Ly9jYS5ncmlkLXN1%09cHBvcnQuYWMudmT4sopwqlBWsvcHViL2NybC9jYWNybC5jcmwwPQYJYIZIAYb4QgEDBDAWLmh0%09dHA6Ly9jYS5ncmlkLXN1cHBvcnQuYWMudWsvcHViL2NybC9jYWNybC5jcmwwPwYD%09VR0fBDgwNjA0oDKgMIYuaHR0cDovL2NhLmdyaWQt5hYy51ay9wdWIv%09Y3JsL2NhY3JsLmNybDANBgkqhkiG9w0BAQUFAAOCAQEAS/U4iiooBENGW/Hwmmd3%09XCy6Zrt08YjKCzGNjorT98g8uGsqYjSxv/hmi0qlnlHs+k/3Iobc3LjS5AMYr5L8%09UO7OSkgFFlLHQyC9JzPfmLCAugvzEbyv4Olnsr8hbxF1MbKZoQxUZtMVu29wjfXk%09hTeApBv7eaKCWpSp7MCbvgzm74izKhu3vlDk9w6qVrxePfGgpKPqfHiOoGhFnbTK%09wTC6o2xq5y0qZ03JonF7OJspEd3I5zKY3E+ov7/ZhW6DqT8UFvsAdjvQbXyhV8Eu%09Yhixw1aKEPzNjNowuIseVogKOLXxWI5vAi5HgXdS0/ES5gDGsABo4fqovUKlgop3%09RA%3d%3d%09-----END%20CERTIFICATE-----|h 1 1.1 -1  no keep|E|z
+cbf29ce484222325
+1 0 0 POST%20/first%20HTTP/1.1%0d%0aTransfer-Encoding:%0d%0aContent-Length:%205%0d%0a%0d%0ahello
+|M|X HPE_INVALID_TRANSFER_ENCODING Empty Transfer-Encoding 42
+06c7a620078744da
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=chunked|h 4 1.1 -1  no keep|Z HPE_INVALID_EOF_STATE
+a99c3734913699b4
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=chunked|h 4 1.1 -1  no keep|B 0123456789|E|z
+676acafd7ec6a608
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aA%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=chunked|h 4 1.1 -1  no keep|B 0123456789|E|z
+7cf0b95748a6fbfc
+1 0 0 POST%20/post_chunked_all_your_base%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a1e%0d%0aall%20your%20base%20are%20belong%20to%20us%0d%0a0%0d%0a%0d%0a
+|M|H /post_chunked_all_your_base Transfer-Encoding=chunked|h 3 1.1 -1  no keep|B all%20your%20base%20are%20belong%20to%20us|E|z
+5ff73a2ad55e84d1
+1 0 0 POST%20/two_chunks_mult_zero_end%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5%0d%0ahello%0d%0a6%0d%0a%20world%0d%0a000%0d%0a%0d%0a
+|M|H /two_chunks_mult_zero_end Transfer-Encoding=chunked|h 3 1.1 -1  no keep|B hello|B %20world|E|z
+4b34380d552ec70b
+1 0 0 POST%20/chunked_w_trailing_headers%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5%0d%0ahello%0d%0a6%0d%0a%20world%0d%0a0%0d%0aVary:%20*%0d%0aContent-Type:%20text/plain%0d%0a%0d%0a
+|M|H /chunked_w_trailing_headers Transfer-Encoding=chunked|h 3 1.1 -1  no keep|B hello|B %20world|F /chunked_w_trailing_headers Vary=* Content-Type=text/plain|E|z
+0bb125875c469d73
+1 0 0 POST%20/chunked_w_unicorns_after_length%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5;ilovew3;somuchlove%3daretheseparametersfor;another%3dwithvalue%0d%0ahello%0d%0a6;blahblah;blah%0d%0a%20world%0d%0a0%0d%0a
+|M|H /chunked_w_unicorns_after_length Transfer-Encoding=chunked|h 3 1.1 -1  no keep|B hello|B %20world|Z HPE_INVALID_EOF_STATE
+831bd7ca21ef79b4
+1 0 0 POST%20/chunked_w_unicorns_after_length%20HTTP/1.1%0d%0aHost:%20localhost%0d%0aTransfer-encoding:%20chunked%0d%0a%0d%0a2%20erfrferferf%0d%0aaa%0d%0a0%20rrrr%0d%0a%0d%0a
+|M|H /chunked_w_unicorns_after_length Host=localhost Transfer-encoding=chunked|h 3 1.1 -1  no keep|X HPE_INVALID_CHUNK_SIZE Invalid character in chunk size 97
+0604d1298023e6b9
+1 0 0 POST%20/chunked_w_unicorns_after_length%20HTTP/1.1%0d%0aHost:%20localhost%0d%0aTransfer-encoding:%20chunked%0d%0a%0d%0a2;%0d%0aaa%0d%0a0%0d%0a%0d%0a
+|M|H /chunked_w_unicorns_after_length Host=localhost Transfer-encoding=chunked|h 3 1.1 -1  no keep|X HPE_STRICT Invalid character in chunk extensions 98
+ba1e6a5576aae847
+1 0 0 POST%20/chunked_w_unicorns_after_length%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5;ilovew3%3d"I%20\"love\";%20\\extensions\\";somuchlove%3d"aretheseparametersfor";blah;foo%3dbar%0d%0ahello%0d%0a6;blahblah;blah%0d%0a%20world%0d%0a0%0d%0a
+|M|H /chunked_w_unicorns_after_length Transfer-Encoding=chunked|h 3 1.1 -1  no keep|B hello|B %20world|Z HPE_INVALID_EOF_STATE
+4d9665443bd7986c
+1 0 0 POST%20/chunked_w_unicorns_after_length%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5;ilovew3%3d"abc";somuchlove%3d"def;%20ghi%0d%0ahello%0d%0a6;blahblah;blah%0d%0a%20world%0d%0a0%0d%0a
+|M|H /chunked_w_unicorns_after_length Transfer-Encoding=chunked|h 3 1.1 -1  no keep|X HPE_STRICT Invalid character in chunk extensions quoted value 115
+784f99fec4158a4e
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20pigeons%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=pigeons|h 4 1.1 -1  no keep|X HPE_INVALID_TRANSFER_ENCODING Request has invalid `Transfer-Encoding` 49
+0ccdcd1eae2ec0b2
+1 0 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20identity%0d%0aContent-Length:%205%0d%0a%0d%0aWorld
+|M|X HPE_INVALID_CONTENT_LENGTH Content-Length can't be present with Transfer-Encoding 111
+759bd52f4d5d659b
+1 2 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20identity%0d%0aContent-Length:%201%0d%0a%0d%0aWorld
+|M|H /post_identity_body_world?q%3dsearch#hey Accept=*/* Transfer-Encoding=identity Content-Length=1|h 3 1.1 -1  no keep|B World|E|z
+a964f8fd63829db8
+1 0 0 POST%20/%20HTTP/1.1%0d%0aHost:%20foo%0d%0aContent-Length:%2010%0d%0aTransfer-Encoding:%0d%0aTransfer-Encoding:%0d%0aTransfer-Encoding:%0d%0a%0d%0a2%0d%0aAA%0d%0a0
+|M|X HPE_INVALID_TRANSFER_ENCODING Transfer-Encoding can't be present with Content-Length 66
+7ef84837e4a7d9c5
+1 0 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20chunked,%20deflate%0d%0a%0d%0aWorld
+|M|X HPE_INVALID_TRANSFER_ENCODING Invalid `Transfer-Encoding` header value 94
+b7bae23f2aec1829
+1 0 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20chunked%0d%0aTransfer-Encoding:%20deflate%0d%0a%0d%0aWorld
+|M|X HPE_INVALID_TRANSFER_ENCODING Invalid `Transfer-Encoding` header value 115
+fb613c613fce7e64
+1 8 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20chunked,%20deflate%0d%0a%0d%0aWorld
+|M|H /post_identity_body_world?q%3dsearch#hey Accept=*/* Transfer-Encoding=chunked,%20deflate|h 3 1.1 -1  no keep|B World|E|z
+1d409f7f7af1a74f
+1 8 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20chunked%0d%0aTransfer-Encoding:%20deflate%0d%0a%0d%0aWorld
+|M|H /post_identity_body_world?q%3dsearch#hey Accept=*/* Transfer-Encoding=chunked Transfer-Encoding=deflate|h 3 1.1 -1  no keep|B World|E|z
+8d7bd67c916c904d
+1 0 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20deflate,%20chunked%0d%0a%0d%0a5%0d%0aWorld%0d%0a0%0d%0a%0d%0a
+|M|H /post_identity_body_world?q%3dsearch#hey Accept=*/* Transfer-Encoding=deflate,%20chunked|h 3 1.1 -1  no keep|B World|E|z
+0676377053911333
+1 0 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20deflate%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5%0d%0aWorld%0d%0a0%0d%0a%0d%0a
+|M|H /post_identity_body_world?q%3dsearch#hey Accept=*/* Transfer-Encoding=deflate Transfer-Encoding=chunked|h 3 1.1 -1  no keep|B World|E|z
+502a1f942d0f1ace
+1 0 0 POST%20/post_identity_body_world?q%3dsearch#hey%20HTTP/1.1%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20chunkedchunked%0d%0a%0d%0a5%0d%0aWorld%0d%0a0%0d%0a%0d%0a
+|M|H /post_identity_body_world?q%3dsearch#hey Accept=*/* Transfer-Encoding=chunkedchunked|h 3 1.1 -1  no keep|X HPE_INVALID_TRANSFER_ENCODING Request has invalid `Transfer-Encoding` 104
+c070077dc97970ce
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a3%0d%0afoo%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=chunked|h 4 1.1 -1  no keep|B foo|X HPE_INVALID_CHUNK_SIZE Invalid character in chunk size 57
+750f6f4610fc9488
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a3%20%0a%20%20%0d%0afoo%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=chunked|h 4 1.1 -1  no keep|X HPE_INVALID_CHUNK_SIZE Invalid character in chunk size 51
+98c1af81ffd69822
+1 1 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%20%20abc%0d%0a%0d%0a5%0d%0aWorld%0d%0a0%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=chunked%20%20abc|h 4 1.1 -1  no keep|X HPE_INVALID_TRANSFER_ENCODING Request has invalid `Transfer-Encoding` 56
+c130d487c81a9143
+1 0 0 GET%20/%20HTTP/1.1%0d%0aHost:%20a%0d%0aConnection:%20close%20%0d%0aTransfer-Encoding:%20chunked%20%0d%0a%0d%0a5%0d%0d;ABCD%0d%0a34%0d%0aE%0d%0a0%0d%0a%0d%0aGET%20/%20HTTP/1.1%20%0d%0aHost:%20a%0d%0aContent-Length:%205%0d%0a%0d%0a0%0d%0a
+|M|H / Host=a Connection=close Transfer-Encoding=chunked|h 1 1.1 -1  no close|X HPE_STRICT Expected LF after chunk size 78
+08536140e7ce607f
+1 64 0 GET%20/%20HTTP/1.1%0d%0aHost:%20a%0d%0aConnection:%20close%20%0d%0aTransfer-Encoding:%20chunked%20%0d%0a%0d%0a6%0d%0d;ABCD%0d%0a33%0d%0aE%0d%0a0%0d%0a%0d%0aGET%20/%20HTTP/1.1%20%0d%0aHost:%20a%0d%0aContent-Length:%205%0d%0a0%0d%0a%0d%0a
+|M|H / Host=a Connection=close Transfer-Encoding=chunked|h 1 1.1 -1  no close|B %0d;ABCD|B E%0d%0a0%0d%0a%0d%0aGET%20/%20HTTP/1.1%20%0d%0aHost:%20a%0d%0aContent-Length:%205|E|z
+c869615293e25693
+1 0 0 GET%20/%20HTTP/1.1%0d%0aHost:%20a%0d%0aConnection:%20close%20%0d%0aTransfer-Encoding:%20chunked%20%0d%0a%0d%0a5%0d%0aABCDE0%0d%0a
+|M|H / Host=a Connection=close Transfer-Encoding=chunked|h 1 1.1 -1  no close|B ABCDE|X HPE_STRICT Expected LF after chunk data 84
+d0949c75ebe19c62
+1 128 0 GET%20/%20HTTP/1.1%0d%0aHost:%20a%0d%0aConnection:%20close%20%0d%0aTransfer-Encoding:%20chunked%20%0d%0a%0d%0a5%0d%0aABCDE0%0d%0a
+|M|H / Host=a Connection=close Transfer-Encoding=chunked|h 1 1.1 -1  no close|B ABCDE|Z HPE_INVALID_EOF_STATE
+ce8a4a768d3ac79e
+1 0 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa%20%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=chunked|h 4 1.1 -1  no keep|X HPE_INVALID_CHUNK_SIZE Invalid character in chunk size 51
+891c43caf08b73b0
+1 512 0 PUT%20/url%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa%20%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H /url Transfer-Encoding=chunked|h 4 1.1 -1  no keep|B 0123456789|E|z
+c17fc8053287539c
+1 0 0 GET%20/with_"lovely"_quotes?foo%3d\"bar\"%20HTTP/1.1%0d%0a%0d%0a
+|M|H /with_"lovely"_quotes?foo%3d\"bar\"|h 1 1.1 -1  no keep|E|z
+e1a1ff73a2b2b040
+1 0 0 GET%20/test.cgi?foo%3dbar?baz%20HTTP/1.1%0d%0a%0d%0a
+|M|H /test.cgi?foo%3dbar?baz|h 1 1.1 -1  no keep|E|z
+bd47f4b5b7ea5ecd
+1 0 0 GET%20http://hypnotoad.org?hail%3dall%20HTTP/1.1%0d%0a%0d%0a%0d%0a
+|M|H http://hypnotoad.org?hail%3dall|h 1 1.1 -1  no keep|E|z
+68ac2c05aac9bde4
+1 0 0 GET%20http://hypnotoad.org:1234?hail%3dall%20HTTP/1.1%0d%0a%0d%0a
+|M|H http://hypnotoad.org:1234?hail%3dall|h 1 1.1 -1  no keep|E|z
+3c717404bfc4954d
+1 0 0 GET%20/test.cgi?query%3d%7c%20HTTP/1.1%0d%0a%0d%0a
+|M|H /test.cgi?query%3d%7c|h 1 1.1 -1  no keep|E|z
+a606a57643cd7fb9
+1 0 0 GET%20http://hypnotoad.org:1234%20HTTP/1.1%0d%0a%0d%0a
+|M|H http://hypnotoad.org:1234|h 1 1.1 -1  no keep|E|z
+c7ef4af2b57e9aa1
+1 0 0 GET%20/%ce%b4%c2%b6/%ce%b4t/pope?q%3d1#narf%20HTTP/1.1%0d%0aHost:%20github.com%0d%0a%0d%0a
+|M|X HPE_INVALID_URL Invalid char in url path 5
+fb4e0a683a7d7e17
+1 0 0 GET%20/forums/1/topics/2375?page%3d1#posts-17408%20HTTP/1.1%0d%0a%0d%0a
+|M|H /forums/1/topics/2375?page%3d1#posts-17408|h 1 1.1 -1  no keep|E|z
+934be378dbecbb46
+1 0 0 CONNECT%20home_0.netscape.com:443%20HTTP/1.0%0d%0aUser-agent:%20Mozilla/1.1N%0d%0aProxy-authorization:%20basic%20aGVsbG86d29ybGQ%3d%0d%0a%0d%0a
+|M|H home_0.netscape.com:443 User-agent=Mozilla/1.1N Proxy-authorization=basic%20aGVsbG86d29ybGQ%3d|h 5 1.0 -1  up close|E|U 115
+25325a118dda9e15
+1 0 0 GET%20http://a%2512:b!&*$@hypnotoad.org:1234/toto%20HTTP/1.1%0d%0a%0d%0a
+|M|H http://a%2512:b!&*$@hypnotoad.org:1234/toto|h 1 1.1 -1  no keep|E|z
+31d79910cc12dd0f
+1 0 0 GET%20/foo%20bar/%20HTTP/1.1%0d%0a%0d%0a
+|M|X HPE_INVALID_CONSTANT Expected HTTP/, RTSP/ or ICE/ 9
+5e5d9a91f8aa7968
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Type:%20text/html;%20charset%3dUTF-8%0d%0aContent-Length:%2011%0d%0aProxy-Connection:%20close%0d%0aDate:%20Thu,%2031%20Dec%202009%2020:55:48%20+0000%0d%0a%0d%0ahello%20world
+|M|H  Content-Type=text/html;%20charset%3dUTF-8 Content-Length=11 Proxy-Connection=close Date=Thu,%2031%20Dec%202009%2020:55:48%20+0000|h -1 1.1 200 OK no close|B hello%20world|E|z
+fcb92aa12ea0877e
+2 0 0 HTTP/1.0%20200%20OK%0d%0aConnection:%20keep-alive%0d%0a%0d%0aHTTP/1.0%20200%20OK
+|M|H  Connection=keep-alive|h -1 1.0 200 OK no close|B HTTP/1.0%20200%20OK|E|z
+ad8d7ea1a2e4262e
+2 0 0 HTTP/1.0%20204%20No%20content%0d%0aConnection:%20keep-alive%0d%0a%0d%0aHTTP/1.0%20200%20OK
+|M|H  Connection=keep-alive|h -1 1.0 204 No%20content no keep|E|M|Z HPE_INVALID_EOF_STATE
+034b3327fcfbddfd
+2 0 0 HTTP/1.1%20200%20OK%0d%0a%0d%0aHTTP/1.1%20200%20OK
+|M|H |h -1 1.1 200 OK no close|B HTTP/1.1%20200%20OK|E|z
+c7c995ed7a28a6b8
+2 0 0 HTTP/1.1%20204%20No%20content%0d%0a%0d%0aHTTP/1.1%20200%20OK
+|M|H |h -1 1.1 204 No%20content no keep|E|M|Z HPE_INVALID_EOF_STATE
+2ec9a8beccf801e9
+2 0 0 HTTP/1.1%20204%20No%20content%0d%0aConnection:%20close%0d%0a%0d%0aHTTP/1.1%20200%20OK
+|M|H  Connection=close|h -1 1.1 204 No%20content no close|E|X HPE_CLOSED_CONNECTION Data after `Connection: close` 47
+a5e88cce59ea45fb
+2 32 0 HTTP/1.1%20200%20No%20content%0d%0aContent-Length:%205%0d%0aConnection:%20close%0d%0a%0d%0a2ad731e3-4dcd-4f70-b871-0ad284b29ffc
+|M|H  Content-Length=5 Connection=close|h -1 1.1 200 No%20content no close|B 2ad73|E|z
+2c3e53616bc5d584
+2 0 0 HTTP/1.1%20200%20No%20content%0d%0aContent-Length:%205%0d%0aConnection:%20close%0d%0a%0d%0a2ad731e3-4dcd-4f70-b871-0ad284b29ffc
+|M|H  Content-Length=5 Connection=close|h -1 1.1 200 No%20content no close|B 2ad73|E|X HPE_CLOSED_CONNECTION Data after `Connection: close` 71
+15cf4d0a8a8f4ab0
+2 4 0 HTTP/1.1%20204%20No%20content%0d%0aConnection:%20close%0d%0a%0d%0aHTTP/1.1%20200%20OK
+|M|H  Connection=close|h -1 1.1 204 No%20content no close|E|M|Z HPE_INVALID_EOF_STATE
+fb750fb02d5b6fe7
+2 0 0 HTTP/1.1%20101%20Switching%20Protocols%0d%0aConnection:%20upgrade%0d%0aUpgrade:%20h2c%0d%0aContent-Length:%204%0d%0a%0d%0abodyproto
+|M|H  Connection=upgrade Upgrade=h2c Content-Length=4|h -1 1.1 101 Switching%20Protocols up keep|E|U 90
+a62f507699f184e9
+2 0 0 HTTP/1.1%20101%20Switching%20Protocols%0d%0aConnection:%20upgrade%0d%0aUpgrade:%20h2c%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a2%0d%0abo%0d%0a2%0d%0ady%0d%0a0%0d%0a%0d%0aproto
+|M|H  Connection=upgrade Upgrade=h2c Transfer-Encoding=chunked|h -1 1.1 101 Switching%20Protocols up keep|E|U 99
+35ae229491050042
+2 0 0 HTTP/1.1%20200%20OK%0d%0aConnection:%20upgrade%0d%0aUpgrade:%20h2c%0d%0a%0d%0abody
+|M|H  Connection=upgrade Upgrade=h2c|h -1 1.1 200 OK no close|B body|E|z
+6cbbc2113fc59afe
+2 0 0 HTTP/1.1%20200%20OK%0d%0aConnection:%20upgrade%0d%0aUpgrade:%20h2c%0d%0aContent-Length:%204%0d%0a%0d%0abody
+|M|H  Connection=upgrade Upgrade=h2c Content-Length=4|h -1 1.1 200 OK no keep|B body|E|z
+f0ac546dfa415dba
+2 0 0 HTTP/1.1%20200%20OK%0d%0aConnection:%20upgrade%0d%0aUpgrade:%20h2c%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a2%0d%0abo%0d%0a2%0d%0ady%0d%0a0%0d%0a%0d%0a
+|M|H  Connection=upgrade Upgrade=h2c Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|B bo|B dy|E|z
+d6d90fa0fb4b40da
+2 0 0 HTTP/1.1%20304%20Not%20Modified%0d%0aContent-Length:%2010%0d%0a%0d%0a%0d%0aHTTP/1.1%20200%20OK%0d%0aContent-Length:%205%0d%0a%0d%0ahello
+|M|H  Content-Length=10|h -1 1.1 304 Not%20Modified no keep|E|M|H  Content-Length=5|h -1 1.1 200 OK no keep|B hello|E|z
+7bca430736a230d2
+2 0 0 HTTP/1.1%20304%20Not%20Modified%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aHTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5%0d%0ahello%0d%0a0%0d%0a
+|M|H  Transfer-Encoding=chunked|h -1 1.1 304 Not%20Modified no keep|E|M|H  Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|B hello|Z HPE_INVALID_EOF_STATE
+f74563102f7e6e9f
+2 0 0 HTTP/1.1%20100%20Continue%0d%0a%0d%0a%0d%0aHTTP/1.1%20404%20Not%20Found%0d%0aContent-Type:%20text/plain;%20charset%3dutf-8%0d%0aContent-Length:%2014%0d%0aDate:%20Fri,%2015%20Sep%202023%2019:47:23%20GMT%0d%0aServer:%20Python/3.10%20aiohttp/4.0.0a2.dev0%0d%0a%0d%0a404:%20Not%20Found
+|M|H |h -1 1.1 100 Continue no keep|E|M|H  Content-Type=text/plain;%20charset%3dutf-8 Content-Length=14 Date=Fri,%2015%20Sep%202023%2019:47:23%20GMT Server=Python/3.10%20aiohttp/4.0.0a2.dev0|h -1 1.1 404 Not%20Found no keep|B 404:%20Not%20Found|E|z
+f01ba197dfe70eff
+2 0 0 HTTP/1.1%20103%20Early%20Hints%0d%0aLink:%20</styles.css>;%20rel%3dpreload;%20as%3dstyle%0d%0a%0d%0aHTTP/1.1%20200%20OK%0d%0aDate:%20Wed,%2013%20Sep%202023%2011:09:41%20GMT%0d%0aConnection:%20keep-alive%0d%0aKeep-Alive:%20timeout%3d5%0d%0aContent-Length:%2017%0d%0a%0d%0aresponse%20content
+|M|H  Link=</styles.css>;%20rel%3dpreload;%20as%3dstyle|h -1 1.1 103 Early%20Hints no keep|E|M|H  Date=Wed,%2013%20Sep%202023%2011:09:41%20GMT Connection=keep-alive Keep-Alive=timeout%3d5 Content-Length=17|h -1 1.1 200 OK no keep|B response%20content|Z HPE_INVALID_EOF_STATE
+8e66ae6584b066e3
+2 0 0 HTTP/1.1%20200%20OK%0d%0aDate:%20Tue,%2004%20Aug%202009%2007:59:32%20GMT%0d%0aServer:%20Apache%0d%0aX-Powered-By:%20Servlet/2.5%20JSP/2.1%0d%0aContent-Type:%20text/xml;%20charset%3dutf-8%0d%0aConnection:%20close%0d%0a%0d%0a<?xml%20version%3d\"1.0\"%20encoding%3d\"UTF-8\"?>%0a<SOAP-ENV:Envelope%20xmlns:SOAP-ENV%3d\"http://schemas.xmlsoap.org/soap/envelope/\">%0a%20%20<SOAP-ENV:Body>%0a%20%20%20%20<SOAP-ENV:Fault>%0a%20%20%20%20%20%20%20<faultcode>SOAP-ENV:Client</faultcode>%0a%20%20%20%20%20%20%20<faultstring>Client%20Error</faultstring>%0a%20%20%20%20</SOAP-ENV:Fault>%0a%20%20</SOAP-ENV:Body>%0a</SOAP-ENV:Envelope>
+|M|H  Date=Tue,%2004%20Aug%202009%2007:59:32%20GMT Server=Apache X-Powered-By=Servlet/2.5%20JSP/2.1 Content-Type=text/xml;%20charset%3dutf-8 Connection=close|h -1 1.1 200 OK no close|B <?xml%20version%3d\"1.0\"%20encoding%3d\"UTF-8\"?>%0a<SOAP-ENV:Envelope%20xmlns:SOAP-ENV%3d\"http://schemas.xmlsoap.org/soap/envelope/\">%0a%20%20<SOAP-ENV:Body>%0a%20%20%20%20<SOAP-ENV:Fault>%0a%20%20%20%20%20%20%20<faultcode>SOAP-ENV:Client</faultcode>%0a%20%20%20%20%20%20%20<faultstring>Client%20Error</faultstring>%0a%20%20%20%20</SOAP-ENV:Fault>%0a%20%20</SOAP-ENV:Body>%0a</SOAP-ENV:Envelope>|E|z
+693529908ed890da
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length-X:%200%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a2%0d%0aOK%0d%0a0%0d%0a%0d%0a
+|M|H  Content-Length-X=0 Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|B OK|E|z
+33d4bbefd6cec093
+2 0 1 HTTP/1.1%20200%20OK%0d%0aContent-Length:%20123%0d%0a%0d%0aHTTP/1.1%20200%20OK%0d%0aContent-Length:%20456%0d%0a%0d%0a
+|M|H  Content-Length=123|h -1 1.1 200 OK no keep|E|M|H  Content-Length=456|h -1 1.1 200 OK no keep|E|z
+efa2dc085bd7c621
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%0942%09%0d%0a%0d%0a
+|M|H  Content-Length=42|h -1 1.1 200 OK no keep|Z HPE_INVALID_EOF_STATE
+bcd936444ad64829
+2 0 0 HTTP/1.1%20200%20OK%0d%0a%0d%0a
+|M|H |h -1 1.1 200 OK no close|E|z
+d1f4f104a058216c
+2 0 0 HTP/1.1%20200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_CONSTANT Expected HTTP/, RTSP/ or ICE/ 2
+59d177dbc4f4b1e5
+2 0 0 HTTP/01.1%20200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_VERSION Expected dot 6
+cecfd70b64a9d7e8
+2 0 0 HTTP/11.1%20200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_VERSION Expected dot 6
+cecfd70b64a9d7e8
+2 0 0 HTTP/1.01%20200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_VERSION Expected space after version 8
+d0d0d896e5b92aeb
+2 0 0 HTTP/1.1%09200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_VERSION Expected space after version 8
+5ef272ee2386426d
+2 0 0 %0dHTTP/1.1%09200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_VERSION Expected space after version 9
+861f5ad31c97c147
+2 0 0 HTTP/1.1%20200%20OK%0d%0aFoo:%201%0dBar:%202%0d%0a%0d%0a
+|M|X HPE_LF_EXPECTED Missing expected LF after header value 24
+c75d68d1719b3df8
+2 0 0 HTTP/1.1%20200%20OK%0dContent-Length:%200%0d%0a%0d%0a
+|M|X HPE_STRICT Expected LF after CR 16
+018f231956506216
+2 64 0 HTTP/1.1%20200%20OK%0dContent-Length:%200%0d%0a%0d%0a
+|M|H  Content-Length=0|h -1 1.1 200 OK no keep|E|z
+7f9ad2f1c1acc53d
+2 0 0 HTTP/1.1%20200%20OK%0d%0dContent-Length:%204%0d%0a%0d%0aEvil
+|M|X HPE_STRICT Expected LF after CR 16
+b1e422bfb8c12860
+2 0 0 HTTP/5.6%20200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_VERSION Invalid HTTP version 8
+ea563d0a8f93137f
+2 0 0 HTTP/1.1%20200%20OK%0d%0a%20Host:%20foo
+|M|X HPE_UNEXPECTED_SPACE Unexpected space after start line 18
+8072aa29f39d9c65
+2 0 0 HTTP/1.1%20%20200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_STATUS Invalid status code 9
+cfdb1f320b6f17fa
+2 0 0 HTTP/1.1%20200%20%20OK%0d%0a%0d%0a
+|M|H |h -1 1.1 200 %20OK no close|E|z
+579dcf197ecf679d
+2 0 0 HTTP/1.1%202%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_STATUS Invalid status code 10
+7bfe9ab73f4ed488
+2 0 0 HTTP/1.1%20200%20OK%0aContent-Length:%200%0a%0a
+|M|X HPE_CR_EXPECTED Missing expected CR after response line 16
+1fc596d900130f14
+2 1023 0 HTTP/1.1%20200%20OK%0aContent-Length:%200%0a%0a
+|M|H  Content-Length=0|h -1 1.1 200 OK no keep|E|z
+5ee69444ca654fac
+2 0 0 HTTP/1.1%20200%20OK%0aFoo:%20abc%0aBar:%20def%0a%0aBODY%0a\
+|M|X HPE_CR_EXPECTED Missing expected CR after response line 16
+9e2d5b1b93dd2ca1
+2 1023 0 HTTP/1.1%20200%20OK%0aFoo:%20abc%0aBar:%20def%0a%0aBODY%0a\
+|M|H  Foo=abc Bar=def|h -1 1.1 200 OK no close|B BODY%0a\|E|z
+ba68709fa52be0d2
+2 16 0 HTTP/5.6%20200%20OK%0d%0a%0d%0a
+|M|H |h -1 5.6 200 OK no close|E|z
+ddeb1218ae5cb476
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H  Content-Length=3|h -1 1.1 200 OK no keep|B abc|E|z
+9b996935b8794d6a
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H  Content-Length=3|h -1 1.1 200 OK no keep|B abc|E|z
+9b996935b8794d6a
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H  Content-Length=3|h -1 1.1 200 OK no keep|B abc|E|z
+9b996935b8794d6a
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H  Content-Length=3|h -1 1.1 200 OK no keep|B abc|E|z
+9b996935b8794d6a
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H  Content-Length=3|h -1 1.1 200 OK no keep|B abc|E|z
+9b996935b8794d6a
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H  Content-Length=3|h -1 1.1 200 OK no keep|B abc|E|z
+9b996935b8794d6a
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%203%0d%0a%0d%0aabc
+|M|H  Content-Length=3|h -1 1.1 200 OK no keep|B abc|E|z
+9b996935b8794d6a
+2 0 0 HTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H  Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|B 0123456789|E|z
+475cdb933bdc6188
+2 0 0 HTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa;foo%3dbar%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H  Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|B 0123456789|E|z
+bd147049217a8d48
+2 0 0 HTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa;foo%3dbar%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H  Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|B 0123456789|E|z
+bd147049217a8d48
+2 0 0 HTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0aa%0d%0a0123456789%0d%0a0%0d%0a%0d%0a
+|M|H  Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|B 0123456789|E|z
+475cdb933bdc6188
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Length:%203%0d%0a%0d%0aAAA%0d%0aHTTP/1.1%20201%20Created%0d%0aContent-Length:%204%0d%0a%0d%0aBBBB%0d%0aHTTP/1.1%20202%20Accepted%0d%0aContent-Length:%205%0d%0a%0d%0aCCCC
+|M|H  Content-Length=3|h -1 1.1 200 OK no keep|B AAA|E|M|H  Content-Length=4|h -1 1.1 201 Created no keep|B BBBB|E|M|H  Content-Length=5|h -1 1.1 202 Accepted no keep|B CCCC|Z HPE_INVALID_EOF_STATE
+b7fcf72ad22128dd
+2 0 0 HTTP/1.1%20200%20OK%0d%0aHeader1:%20Value1%0d%0aHeader2:%09%20Value2%0d%0aContent-Length:%200%0d%0a%0d%0a
+|M|H  Header1=Value1 Header2=Value2 Content-Length=0|h -1 1.1 200 OK no keep|E|z
+092452a87767b1ac
+2 0 0 RTSP/1.1%20200%20OK%0d%0a%0d%0a
+|M|H |h -1 1.1 200 OK no close|E|z
+d1f4f104a058216c
+2 0 0 ICE/1.1%20200%20OK%0d%0a%0d%0a
+|M|H |h -1 1.1 200 OK no close|E|z
+0c56960445247608
+2 0 0 HTTPER/1.1%20200%20OK%0d%0a%0d%0a
+|M|X HPE_INVALID_CONSTANT Expected HTTP/, RTSP/ or ICE/ 4
+7294bcc5a44b7a97
+2 0 0 HTTP/1.1%20200%20OK%0d%0a%0d%0a
+|M|H |h -1 1.1 200 OK no close|E|z
+d1f4f104a058216c
+2 0 0 HTTP/1.1%20301%20Moved%20Permanently%0d%0aLocation:%20http://www.google.com/%0d%0aContent-Type:%20text/html;%20charset%3dUTF-8%0d%0aDate:%20Sun,%2026%20Apr%202009%2011:11:49%20GMT%0d%0aExpires:%20Tue,%2026%20May%202009%2011:11:49%20GMT%0d%0aX-$PrototypeBI-Version:%201.6.0.3%0d%0aCache-Control:%20public,%20max-age%3d2592000%0d%0aServer:%20gws%0d%0aContent-Length:%20%20219%20%20%0d%0a%0d%0a<HTML><HEAD><meta%20http-equiv%3dcontent-type%20content%3dtext/html;charset%3dutf-8>%0a<TITLE>301%20Moved</TITLE></HEAD><BODY>%0a<H1>301%20Moved</H1>%0aThe%20document%20has%20moved%0a<A%20HREF%3d"http://www.google.com/">here</A>.%0d%0a</BODY></HTML>
+|M|H  Location=http://www.google.com/ Content-Type=text/html;%20charset%3dUTF-8 Date=Sun,%2026%20Apr%202009%2011:11:49%20GMT Expires=Tue,%2026%20May%202009%2011:11:49%20GMT X-$PrototypeBI-Version=1.6.0.3 Cache-Control=public,%20max-age%3d2592000 Server=gws Content-Length=219|h -1 1.1 301 Moved%20Permanently no keep|B <HTML><HEAD><meta%20http-equiv%3dcontent-type%20content%3dtext/html;charset%3dutf-8>%0a<TITLE>301%20Moved</TITLE></HEAD><BODY>%0a<H1>301%20Moved</H1>%0aThe%20document%20has%20moved%0a<A%20HREF%3d"http://www.google.com/">here</A>.%0d%0a</BODY></HTML>|Z HPE_INVALID_EOF_STATE
+f882bfcb9d9bb462
+2 0 0 HTTP/1.1%20301%20MovedPermanently%0d%0aDate:%20Wed,%2015%20May%202013%2017:06:33%20GMT%0d%0aServer:%20Server%0d%0ax-amz-id-1:%200GPHKXSJQ826RK7GZEB2%0d%0ap3p:%20policyref%3d"http://www.amazon.com/w3c/p3p.xml",CP%3d"CAO%20DSP%20LAW%20CUR%20ADM%20IVAo%20IVDo%20CONo%20OTPo%20OUR%20DELi%20PUBi%20OTRi%20BUS%20PHY%20ONL%20UNI%20PUR%20FIN%20COM%20NAV%20INT%20DEM%20CNT%20STA%20HEA%20PRE%20LOC%20GOV%20OTC%20"%0d%0ax-amz-id-2:%20STN69VZxIFSz9YJLbz1GDbxpbjG6Qjmmq5E3DxRhOUw+Et0p4hr7c/Q8qNcx4oAD%0d%0aLocation:%20http://www.amazon.com/Dan-Brown/e/B000AP9DSU/ref%3ds9_pop_gw_al1?_encoding%3dUTF8&refinementId%3d618073011&pf_rd_m%3dATVPDKIKX0DER&pf_rd_s%3dcenter-2&pf_rd_r%3d0SHYY5BZXN3KR20BNFAY&pf_rd_t%3d101&pf_rd_p%3d1263340922&pf_rd_i%3d507846%0d%0aVary:%20Accept-Encoding,User-Agent%0d%0aContent-Type:%20text/html;%20charset%3dISO-8859-1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a1%0d%0a%0a%0d%0a0%0d%0a%0d%0a
+|M|H  Date=Wed,%2015%20May%202013%2017:06:33%20GMT Server=Server x-amz-id-1=0GPHKXSJQ826RK7GZEB2 p3p=policyref%3d"http://www.amazon.com/w3c/p3p.xml",CP%3d"CAO%20DSP%20LAW%20CUR%20ADM%20IVAo%20IVDo%20CONo%20OTPo%20OUR%20DELi%20PUBi%20OTRi%20BUS%20PHY%20ONL%20UNI%20PUR%20FIN%20COM%20NAV%20INT%20DEM%20CNT%20STA%20HEA%20PRE%20LOC%20GOV%20OTC%20" x-amz-id-2=STN69VZxIFSz9YJLbz1GDbxpbjG6Qjmmq5E3DxRhOUw+Et0p4hr7c/Q8qNcx4oAD Location=http://www.amazon.com/Dan-Brown/e/B000AP9DSU/ref%3ds9_pop_gw_al1?_encoding%3dUTF8&refinementId%3d618073011&pf_rd_m%3dATVPDKIKX0DER&pf_rd_s%3dcenter-2&pf_rd_r%3d0SHYY5BZXN3KR20BNFAY&pf_rd_t%3d101&pf_rd_p%3d1263340922&pf_rd_i%3d507846 Vary=Accept-Encoding,User-Agent Content-Type=text/html;%20charset%3dISO-8859-1 Transfer-Encoding=chunked|h -1 1.1 301 MovedPermanently no keep|B %0a|E|z
+867cc87c0186c1e5
+2 0 0 HTTP/1.1%20404%20Not%20Found%0d%0a%0d%0a
+|M|H |h -1 1.1 404 Not%20Found no close|E|z
+70d8b201093ba6c4
+2 0 0 HTTP/1.1%20301%0d%0a%0d%0a
+|M|H |h -1 1.1 301  no close|E|z
+9c572d4fbea9c9a7
+2 0 0 HTTP/1.1%20200%20%0d%0a%0d%0a
+|M|H |h -1 1.1 200  no close|E|z
+6a19b1010ae3a784
+2 0 0 HTTP/1.1%20200%20OK%0aContent-Type:%20text/html;%20charset%3dutf-8%0aConnection:%20close%0a%0athese%20headers%20are%20from%20http://news.ycombinator.com/
+|M|X HPE_CR_EXPECTED Missing expected CR after response line 16
+d65af17214d9973f
+2 256 0 HTTP/1.1%20200%20OK%0aContent-Type:%20text/html;%20charset%3dutf-8%0aConnection:%20close%0a%0athese%20headers%20are%20from%20http://news.ycombinator.com/
+|M|H  Content-Type=text/html;%20charset%3dutf-8 Connection=close|h -1 1.1 200 OK no close|B these%20headers%20are%20from%20http://news.ycombinator.com/|E|z
+c2f2ee5aaa46d7d7
+2 0 0 HTTP/1.1%20200%20OK%0d%0aServer:%20DCLK-AdSvr%0d%0aContent-Type:%20text/xml%0d%0aContent-Length:%200%0d%0aDCLK_imp:%20v7;x;114750856;0-0;0;17820020;0/0;21603567/21621457/1;;~okv%3d;dcmt%3dtext/xml;;~cs%3do%0d%0a%0d%0a
+|M|H  Server=DCLK-AdSvr Content-Type=text/xml Content-Length=0 DCLK_imp=v7;x;114750856;0-0;0;17820020;0/0;21603567/21621457/1;;~okv%3d;dcmt%3dtext/xml;;~cs%3do|h -1 1.1 200 OK no keep|E|z
+4d2321ec2018dcbb
+2 0 0 HTTP/1.0%20301%20Moved%20Permanently%0d%0aDate:%20Thu,%2003%20Jun%202010%2009:56:32%20GMT%0d%0aServer:%20Apache/2.2.3%20(Red%20Hat)%0d%0aCache-Control:%20public%0d%0aPragma:%20%0d%0aLocation:%20http://www.bonjourmadame.fr/%0d%0aVary:%20Accept-Encoding%0d%0aContent-Length:%200%0d%0aContent-Type:%20text/html;%20charset%3dUTF-8%0d%0aConnection:%20keep-alive%0d%0a%0d%0a
+|M|H  Date=Thu,%2003%20Jun%202010%2009:56:32%20GMT Server=Apache/2.2.3%20(Red%20Hat) Cache-Control=public Pragma= Location=http://www.bonjourmadame.fr/ Vary=Accept-Encoding Content-Length=0 Content-Type=text/html;%20charset%3dUTF-8 Connection=keep-alive|h -1 1.0 301 Moved%20Permanently no keep|E|z
+716d56447ea6ff21
+2 0 0 HTTP/1.1%20200%20OK%0d%0aDate:%20Tue,%2028%20Sep%202010%2001:14:13%20GMT%0d%0aServer:%20Apache%0d%0aCache-Control:%20no-cache,%20must-revalidate%0d%0aExpires:%20Mon,%2026%20Jul%201997%2005:00:00%20GMT%0d%0a.et-Cookie:%20PlaxoCS%3d1274804622353690521;%20path%3d/;%20domain%3d.plaxo.com%0d%0aVary:%20Accept-Encoding%0d%0a_eep-Alive:%20timeout%3d45%0d%0a_onnection:%20Keep-Alive%0d%0aTransfer-Encoding:%20chunked%0d%0aContent-Type:%20text/html%0d%0aConnection:%20close%0d%0a%0d%0a0%0d%0a%0d%0a
+|M|H  Date=Tue,%2028%20Sep%202010%2001:14:13%20GMT Server=Apache Cache-Control=no-cache,%20must-revalidate Expires=Mon,%2026%20Jul%201997%2005:00:00%20GMT .et-Cookie=PlaxoCS%3d1274804622353690521;%20path%3d/;%20domain%3d.plaxo.com Vary=Accept-Encoding _eep-Alive=timeout%3d45 _onnection=Keep-Alive Transfer-Encoding=chunked Content-Type=text/html Connection=close|h -1 1.1 200 OK no close|E|z
+ab82ec2de21e9f33
+2 0 0 HTTP/1.1%20200%20OK%0d%0aServer:%20Microsoft-IIS/6.0%0d%0aX-Powered-By:%20ASP.NET%0d%0aen-US%20Content-Type:%20text/xml%0d%0aContent-Type:%20text/xml%0d%0aContent-Length:%2016%0d%0aDate:%20Fri,%2023%20Jul%202010%2018:45:38%20GMT%0d%0aConnection:%20keep-alive%0d%0a%0d%0a<xml>hello</xml>
+|M|X HPE_INVALID_HEADER_TOKEN Invalid header token 72
+9a1e8560e6953b5d
+2 0 0 HTTP/1.1%20500%20Ori%c3%abntatieprobleem%0d%0aDate:%20Fri,%205%20Nov%202010%2023:07:12%20GMT+2%0d%0aContent-Length:%200%0d%0aConnection:%20close%0d%0a%0d%0a
+|M|H  Date=Fri,%205%20Nov%202010%2023:07:12%20GMT+2 Content-Length=0 Connection=close|h -1 1.1 500 Ori%c3%abntatieprobleem no close|E|z
+18cf4756dc80c5b8
+2 0 0 HTTP/0.9%20200%20OK%0d%0a%0d%0a
+|M|H |h -1 0.9 200 OK no close|E|z
+1f4504b8cf56cca1
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Type:%20text/plain%0d%0a%0d%0ahello%20world
+|M|H  Content-Type=text/plain|h -1 1.1 200 OK no close|B hello%20world|E|z
+09abc6eb6043648c
+2 0 0 %0d%0aHTTP/1.1%20200%20OK%0d%0aHeader1:%20Value1%0d%0aHeader2:%09%20Value2%0d%0aContent-Length:%200%0d%0a%0d%0a
+|M|H  Header1=Value1 Header2=Value2 Content-Length=0|h -1 1.1 200 OK no keep|E|z
+11c8f7bf66470550
+2 0 0 HTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%0d%0aContent-Length:%205%0d%0a%0d%0ahello
+|M|X HPE_INVALID_TRANSFER_ENCODING Empty Transfer-Encoding 37
+e8b3581ae8d976ca
+2 0 0 HTTP/1.1%20200%20OK%0d%0aContent-Type:%20text/plain%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a25%20%20%0d%0aThis%20is%20the%20data%20in%20the%20first%20chunk%0d%0a%0d%0a1C%0d%0aand%20this%20is%20the%20second%20one%0d%0a%0d%0a0%20%20%0d%0a%0d%0a
+|M|H  Content-Type=text/plain Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|X HPE_INVALID_CHUNK_SIZE Invalid character in chunk size 76
+230872a9f1b173a0
+2 0 0 HTTP/1.1%20200%20OK%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20chunked,%20deflate%0d%0a%0d%0aWorld
+|M|H  Accept=*/* Transfer-Encoding=chunked,%20deflate|h -1 1.1 200 OK no close|B World|E|z
+d7186efac7f4cc38
+2 0 0 HTTP/1.1%20200%20OK%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20chunked%0d%0aTransfer-Encoding:%20identity%0d%0a%0d%0aWorld
+|M|H  Accept=*/* Transfer-Encoding=chunked Transfer-Encoding=identity|h -1 1.1 200 OK no close|B World|E|z
+85f5356e6a98785d
+2 0 0 HTTP/1.1%20200%20OK%0d%0aAccept:%20*/*%0d%0aTransfer-Encoding:%20chunkedchunked%0d%0a%0d%0a2%0d%0aOK%0d%0a0%0d%0a%0d%0a
+|M|H  Accept=*/* Transfer-Encoding=chunkedchunked|h -1 1.1 200 OK no close|B 2%0d%0aOK%0d%0a0%0d%0a%0d%0a|E|z
+88e56b90e8a2d14c
+2 0 0 HTTP/1.1%20200%20OK%0d%0aHost:%20localhost%0d%0aTransfer-encoding:%20chunked%0d%0a%0d%0a5;ilovew3;somuchlove%3daretheseparametersfor%0d%0ahello%0d%0a6;blahblah;blah%0d%0a%20world%0d%0a0%0d%0a%0d%0a
+|M|H  Host=localhost Transfer-encoding=chunked|h -1 1.1 200 OK no keep|B hello|B %20world|E|z
+c9014806928961f1
+2 0 0 HTTP/1.1%20200%20OK%0d%0aHost:%20localhost%0d%0aTransfer-encoding:%20chunked%0d%0a%0d%0a2%20erfrferferf%0d%0aaa%0d%0a0%20rrrr%0d%0a%0d%0a
+|M|H  Host=localhost Transfer-encoding=chunked|h -1 1.1 200 OK no keep|X HPE_INVALID_CHUNK_SIZE Invalid character in chunk size 66
+66b14255abb4cda7
+2 0 0 HTTP/1.1%20200%20OK%0d%0aHost:%20localhost%0d%0aTransfer-encoding:%20chunked%0d%0a%0d%0a2;%0d%0aaa%0d%0a0%0d%0a%0d%0a
+|M|H  Host=localhost Transfer-encoding=chunked|h -1 1.1 200 OK no keep|X HPE_STRICT Invalid character in chunk extensions 67
+59c2fda164fd4793
+2 0 0 HTTP/1.1%20200%20OK%0d%0aHost:%20localhost%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5;ilovew3%3d"I%20love;%20extensions";somuchlove%3d"aretheseparametersfor";blah;foo%3dbar%0d%0ahello%0d%0a6;blahblah;blah%0d%0a%20world%0d%0a0%0d%0a
+|M|H  Host=localhost Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|B hello|B %20world|Z HPE_INVALID_EOF_STATE
+a592ed6f511fa13b
+2 0 0 HTTP/1.1%20200%20OK%0d%0aHost:%20localhost%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5;ilovew3%3d"abc";somuchlove%3d"def;%20ghi%0d%0ahello%0d%0a6;blahblah;blah%0d%0a%20world%0d%0a0%0d%0a
+|M|H  Host=localhost Transfer-Encoding=chunked|h -1 1.1 200 OK no keep|X HPE_STRICT Invalid character in chunk extensions quoted value 101
+ed59c291c1f6158f
+2 1 0 HTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%20chunked%0d%0a%20%20abc%0d%0a%0d%0a5%0d%0aWorld%0d%0a0%0d%0a%0d%0a
+|M|H  Transfer-Encoding=chunked%20%20abc|h -1 1.1 200 OK no close|B 5%0d%0aWorld%0d%0a0%0d%0a%0d%0a|E|z
+6d676357a3f6d0ee
+1 1 0 GET%20/%20HTTP/1.1%0d%0aConnection%20:%20close%0d%0aUpgrade%20%20x:%20y%0d%0aTransfer-Encoding%20:%20chunked%0d%0a%0d%0a0%0d%0a%0d%0a
+|M|H / Connection%20=close Upgrade%20%20x=y Transfer-Encoding%20=chunked|h 1 1.1 -1  no close|E|z
+892f3ddd58827e25
+1 1 0 GET%20/%20HTTP/1.1%0d%0aA:%20b%0d%0a%20%20c%0d%0a%09d%0d%0aConnection:%20close,%0d%0a%20keep-alive%0d%0aTransfer-Encoding:%20gzip,%0d%0a%20chunked%0d%0a%0d%0a4;a%3db;c%3d"d\"e";f%0d%0aWiki%0d%0a0%0d%0aT:%201%20%0d%0aU:%0d%0a%0d%0a
+|M|H / A=b%20%20c%09d Connection=close,%20keep-alive Transfer-Encoding=gzip,%20chunked|h 1 1.1 -1  no close|X HPE_INVALID_TRANSFER_ENCODING Request has invalid `Transfer-Encoding` 102
+a14ef9c2b0d4238c
+1 0 0 POST%20/a%20HTTP/1.1%0d%0aHost:%20x%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a5;x%3d"a%20b"%0d%0ahello%0d%0a0%0d%0aX-T:%201%09%20%0d%0aY:2%0d%0a%0d%0aGET%20/b%20HTTP/1.0%0d%0a%0d%0a
+|M|H /a Host=x Transfer-Encoding=chunked|h 3 1.1 -1  no keep|B hello|F /a X-T=1 Y=2|E|M|F /b|H -|h 1 1.0 -1  no close|E|z
+bf2672300d08ec93
+1 0 0 GET%20/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?q%3d1#f%20HTTP/1.1%0d%0aH0:%20v0%0d%0aH1:%20v1%0d%0aH2:%20v2%0d%0aH3:%20v3%0d%0aH4:%20v4%0d%0aH5:%20v5%0d%0aH6:%20v6%0d%0aH7:%20v7%0d%0aH8:%20v8%0d%0aH9:%20v9%0d%0aH10:%20v10%0d%0aH11:%20v11%0d%0aH12:%20v12%0d%0aH13:%20v13%0d%0aH14:%20v14%0d%0aH15:%20v15%0d%0aH16:%20v16%0d%0aH17:%20v17%0d%0aH18:%20v18%0d%0aH19:%20v19%0d%0aH20:%20v20%0d%0aH21:%20v21%0d%0aH22:%20v22%0d%0aH23:%20v23%0d%0aH24:%20v24%0d%0aH25:%20v25%0d%0aH26:%20v26%0d%0aH27:%20v27%0d%0aH28:%20v28%0d%0aH29:%20v29%0d%0aH30:%20v30%0d%0aH31:%20v31%0d%0aH32:%20v32%0d%0aH33:%20v33%0d%0aH34:%20v34%0d%0aH35:%20v35%0d%0aH36:%20v36%0d%0aH37:%20v37%0d%0aH38:%20v38%0d%0aH39:%20v39%0d%0aH40:%20v40%0d%0aH41:%20v41%0d%0aH42:%20v42%0d%0aH43:%20v43%0d%0aH44:%20v44%0d%0aH45:%20v45%0d%0aH46:%20v46%0d%0aH47:%20v47%0d%0aH48:%20v48%0d%0aH49:%20v49%0d%0aH50:%20v50%0d%0aH51:%20v51%0d%0aH52:%20v52%0d%0aH53:%20v53%0d%0aH54:%20v54%0d%0aH55:%20v55%0d%0aH56:%20v56%0d%0aH57:%20v57%0d%0aH58:%20v58%0d%0aH59:%20v59%0d%0aH60:%20v60%0d%0aH61:%20v61%0d%0aH62:%20v62%0d%0aH63:%20v63%0d%0aH64:%20v64%0d%0aH65:%20v65%0d%0aH66:%20v66%0d%0aH67:%20v67%0d%0aH68:%20v68%0d%0aH69:%20v69%0d%0a%0d%0aGET%20/n%20HTTP/1.1%0d%0aZ:%201%0d%0a%0d%0a
+|M|F /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?q%3d1#f H0=v0 H1=v1 H2=v2 H3=v3 H4=v4 H5=v5 H6=v6 H7=v7 H8=v8 H9=v9 H10=v10 H11=v11 H12=v12 H13=v13 H14=v14 H15=v15 H16=v16 H17=v17 H18=v18 H19=v19 H20=v20 H21=v21 H22=v22 H23=v23 H24=v24 H25=v25 H26=v26 H27=v27 H28=v28 H29=v29 H30=v30|F  H31=v31 H32=v32 H33=v33 H34=v34 H35=v35 H36=v36 H37=v37 H38=v38 H39=v39 H40=v40 H41=v41 H42=v42 H43=v43 H44=v44 H45=v45 H46=v46 H47=v47 H48=v48 H49=v49 H50=v50 H51=v51 H52=v52 H53=v53 H54=v54 H55=v55 H56=v56 H57=v57 H58=v58 H59=v59 H60=v60 H61=v61|F  H62=v62 H63=v63 H64=v64 H65=v65 H66=v66 H67=v67 H68=v68 H69=v69|H -|h 1 1.1 -1  no keep|E|M|F /n Z=1|H -|h 1 1.1 -1  no keep|E|z
+50b7df3d99397f1a
+1 0 0 POST%20/t%20HTTP/1.1%0d%0aTransfer-Encoding:%20chunked%0d%0a%0d%0a0%0d%0aT0:%20v%0d%0aT1:%20v%0d%0aT2:%20v%0d%0aT3:%20v%0d%0aT4:%20v%0d%0aT5:%20v%0d%0aT6:%20v%0d%0aT7:%20v%0d%0aT8:%20v%0d%0aT9:%20v%0d%0aT10:%20v%0d%0aT11:%20v%0d%0aT12:%20v%0d%0aT13:%20v%0d%0aT14:%20v%0d%0aT15:%20v%0d%0aT16:%20v%0d%0aT17:%20v%0d%0aT18:%20v%0d%0aT19:%20v%0d%0aT20:%20v%0d%0aT21:%20v%0d%0aT22:%20v%0d%0aT23:%20v%0d%0aT24:%20v%0d%0aT25:%20v%0d%0aT26:%20v%0d%0aT27:%20v%0d%0aT28:%20v%0d%0aT29:%20v%0d%0aT30:%20v%0d%0aT31:%20v%0d%0aT32:%20v%0d%0a%0d%0a
+|M|H /t Transfer-Encoding=chunked|h 3 1.1 -1  no keep|F /t T0=v T1=v T2=v T3=v T4=v T5=v T6=v T7=v T8=v T9=v T10=v T11=v T12=v T13=v T14=v T15=v T16=v T17=v T18=v T19=v T20=v T21=v T22=v T23=v T24=v T25=v T26=v T27=v T28=v T29=v T30=v|F  T31=v T32=v|E|z
+d021ef5f304d7510
+1 0 0 CONNECT%20a.b:443%20HTTP/1.1%0d%0aHost:%20a%0d%0a%0d%0arest
+|M|H a.b:443 Host=a|h 5 1.1 -1  up keep|E|U 37
+cef162407bdea8e6
+1 0 0 CONNECT%20/x%20HTTP/1.1%0d%0a%0d%0a
+|M|H /x|h 5 1.1 -1  up keep|E|U 23
+00d39bbc768d8682
+1 0 0 CONNECT%20a@@b%20HTTP/1.1%0d%0a%0d%0a
+|M|X HPE_INVALID_URL Double @ in url 11
+4bd2c23eae445815
+1 0 0 GET%20http://u@h?x#y%20HTTP/1.1%0d%0a%0d%0a
+|M|H http://u@h?x#y|h 1 1.1 -1  no keep|E|z
+10d964eade731940
+1 0 0 GET%20http://u@h@@%20HTTP/1.1%0d%0a%0d%0a
+|M|X HPE_INVALID_URL Double @ in url 16
+293e8dfe0b3aa31e
+1 0 0 GET%20/%0d%0aA:%20b%0d%0a%0d%0a
+|M|H / A=b|h 1 0.9 -1  no close|E|z
+2520afcd3306192f
+1 0 0 GET%20/%0a%0d%0a
+|M|H /|h 1 0.9 -1  no close|E|z
+173b6842853028df
+1 0 0 GET%20/x%0dZ
+|M|X HPE_INVALID_URL Expected CRLF 7
+57dbf226bba6566c
+1 0 0 GET_PARAMETER%20/x%20RTSP/1.0%0d%0a%0d%0a
+|M|H /x|h 41 1.0 -1  no close|E|z
+b68b96c8e806080a
+1 0 0 SOURCE%20/x%20ICE/1.0%0d%0a%0d%0a
+|M|H /x|h 33 1.0 -1  no close|E|z
+fe590829feab6d67
+1 0 0 GET%20/x%20ICE/1.0%0d%0a%0d%0a
+|M|X HPE_INVALID_CONSTANT Expected SOURCE method for ICE/x.x request 10
+697ef9b8e6ca916e
+1 0 0 PRI%20*%20HTTP/2.0%0d%0a%0d%0aSM%0d%0a%0d%0aabc
+|M|X HPE_PAUSED_H2_UPGRADE Pause on PRI/Upgrade 24
+07d210dd8bf1c48c
+1 0 0 PRI%20*%20HTTP/1.1%0d%0a%0d%0aSX
+|M|X HPE_INVALID_VERSION Expected HTTP/2 Connection Preface 19
+b61efc6465c4deb4
+1 0 0 GET%20/%20HTTP/1.1%0d%0aUpgrade:%20websocket%0d%0aConnection:%20x,%20Upgrade%0d%0a%0d%0aabc
+|M|H / Upgrade=websocket Connection=x,%20Upgrade|h 1 1.1 -1  up keep|E|U 62
+0866faff711f9c31
+1 0 0 POST%20/%20HTTP/1.1%0d%0aUpgrade:%20h%0d%0aConnection:%20upgrade%0d%0aContent-Length:%203%0d%0a%0d%0aabcdef
+|M|H / Upgrade=h Connection=upgrade Content-Length=3|h 3 1.1 -1  up keep|B abc|E|U 74
+af6c23f588de4b3a
+1 0 2 GET%20/%20HTTP/1.1%0d%0aUpgrade:%20websocket%0d%0aConnection:%20upgrade%0d%0a%0d%0aabc
+|M|H / Upgrade=websocket Connection=upgrade|h 1 1.1 -1  up keep|E|U 59
+d2154232b23fa1b7
+1 0 0 GET%20/%20HTTP/1.1%0d%0aContent-Length:%2018446744073709551616%0d%0a%0d%0a
+|M|X HPE_INVALID_CONTENT_LENGTH Content-Length overflow 52
+398b19bf449b6ab5
+2 0 0 HTTP/1.1%20101%20S%0d%0aUpgrade:%20a%0d%0aConnection:%20upgrade%0d%0a%0d%0axyz
+|M|H  Upgrade=a Connection=upgrade|h -1 1.1 101 S up keep|E|U 51
+0a0b0ca58331edb8
+2 0 0 HTTP/1.1%20100%20Continue%0d%0a%0d%0aHTTP/1.1%20103%20E%0d%0aLink:%20a%0d%0a%0d%0aHTTP/1.1%20200%20OK%0d%0aContent-Length:%202%0d%0a%0d%0aokHTTP/1.1%20304%20N%0d%0aContent-Length:%209%0d%0a%0d%0aHTTP/1.1%20204%20%0d%0a%0d%0aHTTP/1.1%20200%0d%0a%0d%0ato%20the%20end%0d%0a%0d%0a
+|M|H |h -1 1.1 100 Continue no keep|E|M|H  Link=a|h -1 1.1 103 E no keep|E|M|H  Content-Length=2|h -1 1.1 200 OK no keep|B ok|E|M|H  Content-Length=9|h -1 1.1 304 N no keep|E|M|H |h -1 1.1 204  no keep|E|M|H |h -1 1.1 200  no close|B to%20the%20end%0d%0a%0d%0a|E|z
+f8a0481c4b01ae83
+2 0 1 HTTP/1.1%20200%20OK%0d%0aContent-Length:%2010%0d%0a%0d%0aHTTP/1.1%20200%20OK%0d%0aContent-Length:%2010%0d%0a%0d%0a
+|M|H  Content-Length=10|h -1 1.1 200 OK no keep|E|M|H  Content-Length=10|h -1 1.1 200 OK no keep|E|z
+be3e9bdca63f3353
+2 0 0 HTTP/1.0%20200%20OK%0d%0aContent-Length:%202%0d%0a%0d%0aokX
+|M|H  Content-Length=2|h -1 1.0 200 OK no close|B ok|E|X HPE_CLOSED_CONNECTION Data after `Connection: close` 41
+36616a6559d95576
+2 4 1 HTTP/1.0%20200%20OK%0d%0aContent-Length:%2012%0d%0a%0d%0aHTTP/1.0%20200%20OK%0d%0aContent-Length:%2012%0d%0a%0d%0a
+|M|H  Content-Length=12|h -1 1.0 200 OK no close|E|M|H  Content-Length=12|h -1 1.0 200 OK no close|E|z
+754e20f37514f013
+2 0 0 RTSP/1.0%20200%20OK%0d%0a%0d%0a
+|M|H |h -1 1.0 200 OK no close|E|z
+f755388e64186e6d
+2 0 0 ICE/1.0%20200%20OK%0d%0a%0d%0a
+|M|H |h -1 1.0 200 OK no close|E|z
+11fee78c075b7bdb
+2 0 0 HTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%20gzip%0d%0a%0d%0aabc
+|M|H  Transfer-Encoding=gzip|h -1 1.1 200 OK no close|B abc|E|z
+a8d731417d3bb82f
+2 0 0 HTTP/1.1%20200%20OK%0d%0aTransfer-Encoding:%20chunked,%20gzip%0d%0a%0d%0aabc
+|M|H  Transfer-Encoding=chunked,%20gzip|h -1 1.1 200 OK no close|B abc|E|z
+b1153a9cab265cff
