@@ -1,0 +1,6 @@
+data	node26	node24	bun-jit	bun-aot	tsn	ep9-T1	ep9-T0
+declared types are true, numbers from a loop	18.54	18.36	19.26	13.06	35.85	91.05	225.46
+JSON, 0 wrong values	18.19	18.14	19.44	11.50	53.42	88.05	225.38
+JSON, 1 of 200000 wrong	46.92	52.45	35.18	14.08	TypeError	88.09	236.83
+JSON, 1 of 100 wrong	47.65	53.08	37.21	21.39	TypeError	93.40	257.83
+JSON, 1 of 2 wrong	75.52	70.55	123.50	145.11	TypeError	253.99	403.03

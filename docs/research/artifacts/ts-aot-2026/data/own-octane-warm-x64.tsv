@@ -1,0 +1,8 @@
+program	node26	node24	bun-jit	bun-aot	tsn	ep9-T1	ep9-T0
+deltablue-fn	78.3	83.0	122.5	1142.2	1745.4	2600.3	3213.1
+deltablue	74.4	81.4	124.2	fails	1687.8	2690.1	3383.6
+earley (of earley-boyer)	67.2	69.8	97.3	109.3	fails	702.1	786.0
+boyer (of earley-boyer)	109.3	114.7	140.5	112.7	fails	619.2	1030.8
+raytrace	341.6	377.7	251.7	168.8	3194.3	5347.9	5584.4
+richards	201.3	211.1	177.6	136.3	1810.0	1975.5	3405.3
+splay	189.9	201.2	160.7	129.1	1274.3	631.6	719.5

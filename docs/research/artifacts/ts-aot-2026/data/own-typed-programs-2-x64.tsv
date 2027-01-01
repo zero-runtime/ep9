@@ -1,0 +1,122 @@
+round	program	node ms	node-declare	jitless	c	c-native	c-double	c-arena	ferrits	ferrits-nat	ferrits-f64	tslang-raw	tslang	tslang-nat	vein	porf	sh-t	sh-u
+best	loopsum	126	1x	0.0713x	work gone	work gone	0.953x	none	work gone	work gone	0.968x	5.45x	1.02x	1x	0.97x	1.7x	0.925x	0.216x
+best	nested	175	1.01x	0.106x	1.26x	1.29x	0.564x	none	0.586x	0.586x	0.592x	0.632x (other result)	0.639x	0.628x	0.391x	1.13x	0.446x	0.215x
+best	deadwork	302	0.994x	0.0538x	9.02x	9.03x	none	none	3.83x	4.19x	3x	3.5x	3.32x	3.31x	exit 1	1.43x	0.303x	0.103x
+best	deadwork/array	192	1x	0.168x	12.8x	12.8x	none	none	2.44x	2.67x	2.54x	2.5x	2.65x	2.64x	exit 1	2.4x	0.531x	0.145x
+best	deadwork/objects	109	0.983x	0.0245x	5.92x	5.92x	none	none	work gone	work gone	4.63x	11.8x	6.01x	6.02x	exit 1	0.844x	0.172x	0.0681x
+best	saxpy	146	0.992x	0.0155x	2.5x	6.26x	none	none	0.756x	0.953x	0.345x	2.49x (other result)	2.5x	6.26x	0.278x	1.57x	0.0556x	0.0446x
+best	saxpy/f64	94.3	1.01x	0.0201x	3.23x	8.09x	none	none	1.68x	1.6x	0.444x	3.23x (other result)	3.28x	8.2x	0.382x	3.17x	0.0549x	0.0562x
+best	saxpy/array	51.6	0.977x	0.0111x	1.77x	4.43x	none	none	0.377x	0.549x	0.245x	1.75x (other result)	1.77x	4.37x	0.186x	0.814x	0.0573x	0.0324x
+best	matmul	109	0.963x	0.0259x	2.16x	2.38x	none	none	1.18x	1.16x	0.482x	0.266x (other result)	1.15x	1.37x	0.155x	1.38x	0.102x	0.0757x
+best	matmul/array	40.9	1x	0.0336x	1.97x	1.95x	none	none	0.858x	0.859x	0.704x	0.206x (other result)	0.883x	0.852x	0.0846x	1x	0.191x	0.101x
+best	matmul/f64	27.3	0.981x	0.0196x	1.32x	1.31x	none	none	1.12x	1.01x	0.356x	0.137x (other result)	0.698x	1.01x	0.246x	1.14x	0.0783x	0.062x
+best	matmul/f64row	37.2	1.45x	0.0231x	4.16x	9.54x	none	none	1.84x	2x	0.405x	2.91x (other result)	4.2x	7.97x	0.34x	2.66x	0.0744x	0.0631x
+best	u8	202	1x	0.0281x	4.29x	7.35x	none	none	1.41x	1.84x	0.252x	4.98x (other result)	4.38x	7.94x	0.197x	1.68x	0.0459x	0.0444x
+best	u8/sum	45.8	1.01x	0.0221x	3.03x	18x	none	none	3.04x	17.8x	0.373x	9.37x (other result)	4.2x	20.7x	0.263x	1.02x	0.0392x	0.0378x
+best	u8/xor	35.2	1.02x	0.0168x	4.67x	37.9x	none	none	4.68x	27.6x	0.0747x	7.2x (other result)	7.32x	29.8x	0.0732x	1.17x	0.0292x	0.0289x
+best	u8/histogram	121	1.02x	0.0399x	4.96x	5.04x	none	none	0.999x	1.14x	0.582x	3.93x (other result)	4x	5.49x	0.327x	2.65x	0.0597x	0.0571x
+best	nbody	387	8.08x	0.201x	9.86x	9.76x	none	none	8.98x	8.94x	6.67x	9.06x (other result)	9.08x	9.24x	1.85x	9.08x	2.91x	0.607x
+best	mandelbrot	130	0.98x	0.0668x	0.992x	0.959x	none	none	0.993x	0.975x	0.985x	0.108x (other result)	0.993x	1.04x	0.213x	1x	0.992x	0.232x
+best	spectralnorm	153	1.01x	0.0258x	1.01x	1.02x	none	none	0.953x	2.03x	0.602x	0.686x (other result)	0.982x	0.996x	0.133x	1.01x	0.188x	0.075x
+best	fib	143	1x	0.108x	2.96x	3.1x	1.75x	none	work gone	work gone	work gone	1.75x	1.75x	1.76x	1.6x	1.64x	0.499x	0.314x
+best	raytrace	93.4	1.44x	0.0408x	1.05x	1.93x	none	none	3.14x	3.08x	3.1x	2x (other result)	2.14x	2.13x	0.0311x	1.65x	0.735x	0.119x
+best	strings	257	0.994x	0.334x	2.65x	2.64x	none	none	1.27x	1.28x	1.18x	2.97x	3.44x	3.46x	exit 1	1.82x	0.0156x	0.339x
+best	strings/build	47.4	0.994x	0.196x	4.8x	4.91x	none	none	1.17x	1.17x	1.05x	2.84x	3.56x	3.61x	exit 1	2.43x	0.357x	0.224x
+best	strings/splitjoin	89.8	1.01x	0.377x	7.61x	7.66x	none	none	1.95x	1.96x	1.84x	3.53x	4.17x	4.15x	exit 1	2.77x	0.00559x	0.516x
+best	strings/indexof	73.3	0.995x	0.751x	1.19x	1.19x	none	none	1.02x	1.04x	0.961x	2.82x	2.95x	2.93x	exit 1	1.13x	0.396x	0.374x
+best	strings/replace	43.4	0.995x	0.246x	3.22x	3.22x	none	none	1.1x	1.1x	1.11x	2.43x	3.14x	3.12x	exit 1	2.21x	0.336x	0.252x
+best	mapset	97.6	0.961x	0.366x	2.39x	2.41x	none	none	1.19x	1.21x	0.967x	1.73x	1.9x	1.89x	exit 1	1.11x	exit 1	0.448x
+best	mapset/mapstring	32.3	0.907x	0.502x	2.93x	2.96x	none	none	1.64x	1.64x	1.54x	1.45x	1.69x	1.68x	exit 1	1.24x	exit 1	0.622x
+best	mapset/mapnumber	25.8	0.989x	0.291x	3.31x	3.31x	none	none	0.946x	0.948x	0.748x	1.87x	2.02x	2.04x	exit 1	0.858x	exit 1	0.358x
+best	mapset/set	38.6	0.975x	0.344x	1.76x	1.77x	none	none	1.1x	1.14x	0.848x	2.05x	2.15x	2.2x	exit 1	1.25x	exit 1	0.419x
+best	objects	104	1.02x	0.622x	3.12x	3.08x	none	none	3.11x	3.14x	3.09x	0.893x (other result)	0.948x	0.959x	0.0272x	1.02x	signal 11	0.699x
+best	objects/literal	5.97	1.01x	0.175x	0.849x	0.842x	none	none	1.97x	1.96x	1.66x	1.07x (other result)	1.19x	1.23x	0.00574x	0.625x	signal 11	0.239x
+best	objects/spread	16.6	1.01x	0.429x	5.1x	4.42x	none	none	4.97x	4.75x	5.25x	4.47x (other result)	5.67x	6.04x	0.00782x	1.38x	signal 11	0.503x
+best	objects/json	81.6	1.03x	0.877x	3.55x	3.55x	none	none	3.02x	3.07x	3.03x	0.762x (other result)	0.805x	0.814x	0.124x	1.03x	signal 11	0.906x
+best	closures	144	1x	0.465x	4.5x	4.51x	none	none	4.97x	4.67x	4.9x	3.6x (other result)	3.49x	3.59x	exit 1	2.52x	exit 1	0.5x
+best	closures/chain	64.2	1x	0.644x	34.5x	40.9x	none	none	20x	14.1x	20.9x	8.39x (other result)	8.46x	10.1x	exit 1	2.82x	exit 1	0.472x
+best	closures/calls	44.8	0.995x	0.298x	3.48x	3.48x	none	none	8.13x	8.04x	8.14x	11.9x (other result)	8.42x	8.42x	exit 1	2.58x	exit 1	0.533x
+best	closures/sort	34.7	1x	0.593x	2.05x	2.05x	none	none	1.72x	1.68x	1.69x	1.21x (other result)	1.23x	1.22x	exit 1	2.06x	exit 1	0.534x
+best	polymorph	198	1.04x	0.307x	3.54x	3.54x	none	none	6.18x	6.18x	6.18x	4.32x (other result)	3.54x	3.54x	0.0515x	18.7x	1.24x	0.647x
+best	alloc	103	0.972x	0.0752x	0.668x	0.671x	none	3.51x	0.912x	0.931x	0.848x	0.665x	0.688x	0.666x	0.109x	1.58x	0.207x	0.182x
+best	bigint64	169	0.999x	0.282x	47.9x	88.2x	none	none	47.9x	87.9x	15.2x	none	none	none	none	0.264x	0.203x	0.205x
+best	bigint64/fnv1a	25.5	1x	0.158x	14.4x	14.4x	none	none	14.4x	14.4x	4.18x	none	none	none	none	0.244x	0.127x	0.128x
+best	bigint64/splitmix	143	0.996x	0.327x	81.6x	964x	none	none	81.6x	963x	28.7x	none	none	none	none	0.267x	0.228x	0.229x
+best	loopsum2	136	1x	0.0655x	0.702x	0.647x	0.304x	none	0.647x	0.646x	0.304x	6.14x	0.301x	0.377x	0.304x	0.301x	0.304x	0.242x
+best	deadwork2	319	0.996x	0.0501x	1.65x	1.66x	none	none	2.14x	3.17x	1.5x	0.974x (other result)	1.63x	1.63x	exit 1	1.44x	0.494x	0.158x
+best	deadwork2/array	213	0.999x	0.13x	2.5x	2.5x	none	none	2.23x	2.42x	2.03x	0.965x (other result)	2.43x	2.43x	exit 1	2.26x	0.395x	0.15x
+best	deadwork2/objects	106	0.987x	0.0225x	0.986x	0.991x	none	none	1.99x	8.28x	0.987x	0.992x (other result)	0.978x	0.981x	exit 1	0.835x	0.989x	0.179x
+best	popcount	21.8	1x	0.0234x	0.962x	1.64x	none	none	1.52x	1.62x	0.0948x	0.868x	0.76x	0.818x	0.0372x	0.866x	0.0346x	0.0348x
+best	popcount/bits	8.39	1x	0.0286x	1.13x	296x	none	none	24.8x	296x	0.0784x	0.847x	0.619x	0.621x	0.0868x	0.846x	0.0284x	0.0286x
+best	popcount/places	13.4	1x	0.0212x	0.888x	1.01x	none	none	0.956x	0.995x	0.109x	0.89x	0.896x	1.02x	0.0273x	0.885x	0.0402x	0.0404x
+best	fib2	138	1x	0.102x	3.1x	3.1x	none	none	3.1x	3.1x	1.74x	1.66x	1.76x	1.77x	1.44x	1.64x	0.483x	0.303x
+best	closures2	199	1x	0.461x	4.21x	4.2x	none	none	10.7x	9.78x	10.3x	6.88x (other result)	7.6x	7.89x	0.0722x	2.78x	1.37x	0.531x
+best	closures2/chain	63	0.987x	0.59x	4.68x	4.69x	none	none	20.3x	14.6x	20.5x	6.72x (other result)	7.47x	8.23x	0.0516x	2.78x	1.58x	0.464x
+best	closures2/calls	43.2	0.983x	0.253x	3.32x	3.14x	none	none	7.82x	7.78x	7.75x	5x (other result)	5.42x	5.42x	0.132x	2.49x	0.982x	0.514x
+best	closures2/picked	86.2	1.01x	0.573x	4.36x	4.29x	none	none	8.71x	8.26x	8.15x	7.91x (other result)	8.95x	9.25x	0.0713x	2.73x	1.46x	0.56x
+best	bigint2	252	1x	0.36x	28.4x	29.5x	none	none	10.1x	10.1x	7.81x	none	none	none	none	0.304x	0.268x	0.268x
+best	bigint2/chained	160	0.999x	0.33x	25.8x	25.8x	none	none	25.8x	25.8x	13.8x	none	none	none	none	0.274x	0.239x	0.24x
+best	bigint2/wide	92.1	1.01x	0.428x	34.7x	39.4x	none	none	4.94x	4.92x	4.46x	none	none	none	none	0.376x	0.337x	0.339x
+best	polymorph4	19.9	1.43x	0.0358x	0.356x	0.356x	none	none	0.623x	0.622x	0.622x	0.438x (other result)	0.356x	0.356x	0.00569x	1.81x	0.118x	0.072x
+best	polymorph30k	233	1.05x	0.372x	2.43x	2.5x	none	none	2.11x	2.11x	2.1x	2.5x (other result)	2.74x	2.75x	0.0601x	2.42x	0.954x	0.657x
+first	loopsum	128	0.993x	0.0724x	work gone	work gone	0.958x	none	work gone	work gone	0.904x	5.51x	1.03x	1.01x	0.952x	1.72x	0.916x	0.218x
+first	nested	179	1x	0.107x	1.28x	1.28x	0.573x	none	0.589x	0.59x	0.593x	0.644x (other result)	0.645x	0.635x	0.399x	1.15x	0.451x	0.218x
+first	deadwork	382	1x	0.0671x	11.4x	11.4x	none	none	4.37x	4.49x	3.43x	4.2x	3.95x	3.88x	exit 1	1.48x	0.38x	0.129x
+first	deadwork/array	269	1.01x	0.219x	17.8x	17.8x	none	none	3.07x	3.16x	3.09x	3.29x	3.43x	3.36x	exit 1	2.14x	0.73x	0.2x
+first	deadwork/objects	113	0.991x	0.0253x	6.11x	6.12x	none	none	work gone	work gone	4.6x	12.2x	6.13x	6.13x	exit 1	0.861x	0.177x	0.0701x
+first	saxpy	156	1.01x	0.0164x	2.65x	4.66x	none	none	0.795x	0.99x	0.368x	2.64x (other result)	2.65x	6.62x	0.293x	1.67x	0.0578x	0.0474x
+first	saxpy/f64	101	1.02x	0.0209x	3.43x	6.02x	none	none	1.79x	1.69x	0.473x	3.43x (other result)	3.44x	8.71x	0.402x	3.37x	0.0585x	0.0596x
+first	saxpy/array	54.9	0.992x	0.0116x	1.87x	3.28x	none	none	0.394x	0.563x	0.26x	1.85x (other result)	1.85x	4.59x	0.195x	0.863x	0.0563x	0.0344x
+first	matmul	140	1.01x	0.0319x	2.74x	2.99x	none	none	1.49x	1.45x	0.6x	0.338x (other result)	1.39x	1.65x	0.196x	1.69x	0.126x	0.0966x
+first	matmul/array	46.7	0.985x	0.037x	2.22x	2.2x	none	none	0.955x	0.959x	0.774x	0.234x (other result)	0.967x	0.906x	0.0958x	1.09x	0.186x	0.114x
+first	matmul/f64	49.6	1.04x	0.0337x	2.37x	2.36x	none	none	2.02x	1.77x	0.633x	0.248x (other result)	1.17x	1.79x	0.443x	2.01x	0.141x	0.112x
+first	matmul/f64row	42	0.974x	0.0255x	4.63x	9.69x	none	none	2.08x	2.15x	0.447x	3.12x (other result)	4.37x	7.74x	0.378x	2.85x	0.0833x	0.0709x
+first	u8	214	0.997x	0.0296x	4.52x	7.58x	none	none	1.49x	1.89x	0.265x	5.24x (other result)	4.53x	8.25x	0.207x	1.68x	0.0478x	0.0454x
+first	u8/sum	50.5	0.998x	0.0244x	3.32x	19.3x	none	none	3.34x	19.2x	0.411x	10.3x (other result)	4.54x	22.6x	0.287x	1.07x	0.0425x	0.0396x
+first	u8/xor	40.7	0.997x	0.0194x	5.39x	42.3x	none	none	5.41x	31.2x	0.086x	8.3x (other result)	8.33x	34.1x	0.084x	1.33x	0.0332x	0.0323x
+first	u8/histogram	123	0.997x	0.0403x	5x	5x	none	none	1.01x	1.12x	0.585x	3.96x (other result)	3.94x	5.47x	0.331x	2.49x	0.0597x	0.0565x
+first	nbody	442	8.38x	0.209x	11x	11.1x	none	none	10.1x	10.2x	7.32x	10.3x (other result)	10.3x	10.4x	2.09x	10.3x	3.28x	0.679x
+first	mandelbrot	134	0.999x	0.0652x	1.02x	0.986x	none	none	1.02x	0.99x	1.02x	0.111x (other result)	1.02x	1.05x	0.219x	1.02x	1.02x	0.24x
+first	spectralnorm	159	0.995x	0.0269x	1.05x	1.05x	none	none	0.992x	2.11x	0.621x	0.715x (other result)	1.02x	1.02x	0.137x	1.04x	0.194x	0.0773x
+first	fib	144	1x	0.108x	2.97x	3.11x	1.76x	none	3.11x	3.01x	1.76x	1.76x	1.76x	1.77x	1.57x	1.65x	0.488x	0.314x
+first	raytrace	121	1.34x	0.0523x	1.36x	2.42x	none	none	3.93x	3.98x	4x	2.47x (other result)	2.62x	2.62x	0.0399x	2.1x	0.936x	0.152x
+first	strings	316	1x	0.406x	3.12x	3.13x	none	none	1.56x	1.57x	1.42x	3.2x	3.69x	3.62x	exit 1	1.96x	0.0162x	0.395x
+first	strings/build	75	0.996x	0.296x	6.36x	6.55x	none	none	1.7x	1.71x	1.47x	3.57x	4.39x	4.4x	exit 1	3.31x	0.514x	0.335x
+first	strings/splitjoin	113	0.994x	0.451x	8.48x	8.47x	none	none	2.45x	2.43x	2.15x	3.36x	3.88x	3.76x	exit 1	2.39x	0.00595x	0.617x
+first	strings/indexof	74.1	1.01x	0.759x	1.19x	1.19x	none	none	1.03x	1.04x	0.939x	2.85x	2.96x	2.9x	exit 1	1.1x	0.372x	0.362x
+first	strings/replace	53	0.999x	0.301x	3.88x	3.91x	none	none	1.31x	1.31x	1.3x	2.97x	3.75x	3.65x	exit 1	2.25x	0.382x	0.282x
+first	mapset	107	0.994x	0.403x	2.44x	2.47x	none	none	1.22x	1.22x	0.978x	1.63x	1.76x	1.77x	exit 1	1.14x	exit 1	0.459x
+first	mapset/mapstring	35.4	0.984x	0.547x	2.95x	2.95x	none	none	1.73x	1.7x	1.57x	1.32x	1.43x	1.45x	exit 1	1.18x	exit 1	0.62x
+first	mapset/mapnumber	29	0.995x	0.325x	3.27x	3.32x	none	none	1.02x	1.02x	0.795x	1.87x	2.03x	1.97x	exit 1	0.922x	exit 1	0.37x
+first	mapset/set	43.6	1.01x	0.387x	1.89x	1.92x	none	none	1.12x	1.13x	0.856x	1.86x	1.98x	1.96x	exit 1	1.34x	exit 1	0.443x
+first	objects	145	1.02x	0.678x	3.33x	3.32x	none	none	4.04x	4.08x	3.91x	1.06x (other result)	1.1x	1.09x	0.0368x	1.26x	signal 11	0.918x
+first	objects/literal	25.5	1.03x	0.459x	1.8x	1.83x	none	none	6.87x	7.2x	6.14x	2.9x (other result)	3.1x	3.17x	0.0237x	1.51x	signal 11	0.835x
+first	objects/spread	25.6	1.01x	0.505x	6.51x	5.69x	none	none	7.25x	6.94x	7.43x	4.74x (other result)	5.03x	5.15x	0.0117x	2.12x	signal 11	0.775x
+first	objects/json	94.3	1.02x	0.874x	3.71x	3.72x	none	none	3.3x	3.33x	3.2x	0.767x (other result)	0.794x	0.783x	0.138x	1.1x	signal 11	0.998x
+first	closures	151	0.993x	0.479x	3.21x	3.23x	none	none	5.12x	4.84x	5.11x	3.41x (other result)	3.32x	3.45x	exit 1	2.46x	exit 1	0.507x
+first	closures/chain	68	0.999x	0.674x	4.85x	4.87x	none	none	21.1x	14.8x	22x	6.19x (other result)	6.22x	7.07x	exit 1	2.54x	exit 1	0.479x
+first	closures/calls	48	0.987x	0.31x	3.49x	3.49x	none	none	8.53x	8.5x	8.31x	12.5x (other result)	8.98x	8.97x	exit 1	2.71x	exit 1	0.552x
+first	closures/sort	34.8	1x	0.59x	1.81x	1.83x	none	none	1.7x	1.66x	1.69x	1.18x (other result)	1.2x	1.21x	exit 1	2.06x	exit 1	0.508x
+first	polymorph	205	1x	0.313x	3.66x	3.66x	none	none	6.39x	6.4x	6.25x	4.39x (other result)	3.65x	3.65x	0.0529x	19x	1.26x	0.645x
+first	alloc	127	0.984x	0.0926x	0.794x	0.801x	none	4.01x	1.08x	1.09x	1.01x	0.601x	0.601x	0.596x	0.133x	1.57x	0.255x	0.218x
+first	bigint64	173	1x	0.271x	48.6x	89.7x	none	none	47.2x	84.7x	15.4x	none	none	none	none	0.266x	0.208x	0.209x
+first	bigint64/fnv1a	27.2	0.994x	0.159x	15.1x	15.3x	none	none	14.4x	14.4x	4.37x	none	none	none	none	0.251x	0.135x	0.136x
+first	bigint64/splitmix	146	1x	0.313x	83x	978x	none	none	82.6x	974x	29.1x	none	none	none	none	0.27x	0.231x	0.233x
+first	loopsum2	142	1x	0.0684x	0.731x	0.674x	0.317x	none	0.674x	0.674x	0.317x	6.39x	0.313x	0.393x	0.311x	0.314x	0.316x	0.253x
+first	deadwork2	403	1x	0.0629x	1.97x	1.97x	none	none	2.58x	3.57x	1.82x	1.12x (other result)	1.96x	1.97x	exit 1	1.51x	0.612x	0.196x
+first	deadwork2/array	292	1.01x	0.173x	3.02x	3x	none	none	2.86x	2.93x	2.57x	1.15x (other result)	3.02x	3.05x	exit 1	2.12x	0.537x	0.201x
+first	deadwork2/objects	110	0.991x	0.0234x	1.02x	1.03x	none	none	2.06x	8.59x	1.03x	1.03x (other result)	1.02x	1.02x	exit 1	0.858x	0.975x	0.182x
+first	popcount	137	1x	0.147x	6x	10.3x	none	none	9.5x	9.66x	0.585x	5.45x	4.71x	5.09x	0.231x	5.36x	0.215x	0.218x
+first	popcount/bits	11.9	1.02x	0.0404x	1.56x	417x	none	none	35x	417x	0.11x	1.2x	0.853x	0.87x	0.118x	1.16x	0.0397x	0.0403x
+first	popcount/places	125	1x	0.196x	8.22x	9.4x	none	none	8.89x	8.84x	0.993x	8.23x	8.29x	9.45x	0.254x	8.02x	0.37x	0.376x
+first	fib2	139	1x	0.103x	3.1x	3.12x	none	none	3.12x	3.11x	1.71x	1.67x	1.76x	1.77x	1.41x	1.65x	0.477x	0.302x
+first	closures2	204	1x	0.466x	4.24x	4.22x	none	none	6.83x	6.67x	6.7x	5.85x (other result)	6.59x	7.07x	0.0699x	2.67x	1.31x	0.52x
+first	closures2/chain	68.1	1x	0.626x	4.78x	4.94x	none	none	21x	15.6x	20.8x	5.03x (other result)	5.47x	6x	0.0529x	2.55x	1.4x	0.478x
+first	closures2/calls	48.4	1.01x	0.276x	3.46x	3.49x	none	none	8.34x	8.59x	8.11x	5.08x (other result)	6.03x	5.93x	0.142x	2.66x	1.08x	0.556x
+first	closures2/picked	87	0.996x	0.571x	4.36x	4.23x	none	none	4.2x	4.24x	4.11x	7.44x (other result)	8.41x	9.26x	0.0677x	2.74x	1.4x	0.537x
+first	bigint2	267	1.03x	0.379x	29.4x	30.7x	none	none	10.2x	10.7x	7.82x	none	none	none	none	0.31x	0.274x	0.284x
+first	bigint2/chained	171	1.05x	0.348x	26.8x	27.1x	none	none	27.3x	27.4x	13.9x	none	none	none	none	0.278x	0.248x	0.256x
+first	bigint2/wide	96.4	1x	0.448x	35.4x	40x	none	none	4.9x	5.13x	4.41x	none	none	none	none	0.386x	0.336x	0.351x
+first	polymorph4	34	1.59x	0.0603x	0.577x	0.579x	none	none	1.04x	1.06x	1.06x	0.741x (other result)	0.605x	0.607x	0.0097x	2.94x	0.199x	0.121x
+first	polymorph30k	245	1.07x	0.388x	2.5x	2.63x	none	none	2.21x	2.22x	2.15x	2.6x (other result)	2.85x	2.87x	0.0629x	2.54x	1x	0.687x
+whole process, ms	hello	17.6	17.8	19.6	0.53	0.535	none	none	0.944	0.925	0.821	2.12	1.84	1.66	0.635	0.544	2.82	2.43

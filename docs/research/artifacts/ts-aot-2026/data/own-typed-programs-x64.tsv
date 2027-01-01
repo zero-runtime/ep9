@@ -1,0 +1,54 @@
+program	node ms	node-declare	jitless	c	c-native	c-novec	c-double	c-arena	scriptc	scriptc-best	perry	perry-nightly	perry-best	perry-fast	ep9-t0	ep9-t1
+loopsum	121	1.02x	0.0712x	work gone	work gone	work gone	0.965x	none	1.01x	1.04x	1.24x	1.02x	1.02x	21.1x	0.135x	0.2x
+nested	170	1.01x	0.108x	1.27x	1.27x	1.27x	0.568x	none	0.638x	0.639x	0.391x	0.551x	0.541x	0.541x	0.213x	0.441x
+deadwork	294	0.989x	0.0545x	9.11x	9.13x	9.37x	none	none	3.83x	3.73x	0.569x	0.644x	0.64x	0.638x	0.0848x	0.108x
+deadwork/array	188	0.991x	0.169x	13x	13x	13.8x	none	none	2.45x	2.39x	0.862x	1.05x	1.06x	1.06x	0.212x	0.218x
+deadwork/objects	106	0.989x	0.0249x	5.95x	5.96x	5.95x	none	none	work gone	work gone	0.355x	0.387x	0.377x	0.375x	0.0425x	0.0596x
+saxpy	144	1.02x	0.0159x	2.55x	6.4x	1.6x	none	none	2.56x	5.28x	0.614x	0.335x	0.35x	0.357x (other result)	0.0232x	0.0274x
+saxpy/f64	92	1.02x	0.0205x	3.27x	8.2x	2.05x	none	none	3.28x	6.91x	9.9x	7.11x	13x	13.1x (other result)	0.0252x	0.025x
+saxpy/array	51.1	1x	0.0114x	1.82x	4.56x	1.14x	none	none	1.82x	3.68x	0.228x	0.123x	0.127x	0.129x (other result)	0.0202x	0.0327x
+matmul	117	1.19x	0.0283x	2.37x	2.66x	2.12x	none	none	0.675x	0.699x	0.299x	0.585x	0.591x	0.606x (other result)	0.0384x	0.0385x
+matmul/array	39.7	1.01x	0.0331x	1.95x	1.97x	1.95x	none	none	0.274x	0.278x	0.169x	0.225x	0.227x	0.226x (other result)	0.0499x	0.0757x
+matmul/f64	26.1	0.996x	0.0192x	1.29x	1.3x	1.28x	none	none	1.3x	1.29x	0.173x	1.31x	1.31x	1.87x (other result)	0.0246x	0.0232x
+matmul/f64row	37	1.47x	0.0236x	4.22x	9.99x	2.59x	none	none	4.4x	7.3x	5.92x	8.74x	11.2x	11.2x (other result)	0.0308x	0.0273x
+u8	195	1x	0.028x	4.28x	7.21x	3.69x	none	none	0.66x	0.691x	0.0165x	0.541x	0.518x	0.517x	0.0341x	0.0339x
+u8/sum	44	0.998x	0.0221x	3.02x	17.7x	3.02x	none	none	0.556x	0.553x	0.126x	0.48x	0.481x	0.482x	0.028x	0.0277x
+u8/xor	33.9	1x	0.0168x	4.67x	37x	2.33x	none	none	4.67x	15.7x	0.49x	0.65x	0.581x	0.581x	0.0215x	0.0215x
+u8/histogram	117	1x	0.04x	4.94x	4.94x	4.95x	none	none	0.56x	0.584x	0.0102x	0.541x	0.516x	0.516x	0.0457x	0.0454x
+nbody	375	8.11x	0.197x	9.68x	9.75x	9.16x	none	none	9.54x	9.69x	2.1x	8.92x	8.9x	9.19x (other result)	0.306x	0.443x
+mandelbrot	131	1.03x	0.0708x	1x	0.967x	1.01x	none	none	1x	0.965x	0.494x	1.01x	1.08x	1.13x (other result)	0.0866x	0.158x
+spectralnorm	147	0.994x	0.0258x	1.01x	1.01x	1.01x	none	none	0.986x	1x	0.993x	0.996x	0.987x	3.06x (other result)	0.0366x	0.0528x
+fib	138	0.999x	0.105x	2.97x	3.1x	3.1x	1.75x	none	2.98x	2.99x	3.28x	3.31x	3.31x	3.31x	0.246x	0.367x
+raytrace	91	1.44x	0.0412x	1.06x	1.9x	2.27x	none	none	2.38x	2.29x	0.17x	1.76x	1.77x	1.69x (other result)	0.0665x	0.079x
+strings	267	1x	0.36x	2.75x	2.71x	2.7x	none	none	2.17x	2.22x	timeout	0.645x	0.649x	0.645x	0.559x	0.589x
+strings/build	47.4	0.971x	0.203x	4.85x	4.88x	4.58x	none	none	3.4x	3.39x	timeout	2x	1.95x	1.95x	0.313x	0.321x
+strings/splitjoin	88.7	0.996x	0.385x	7.5x	7.52x	7.52x	none	none	3.81x	4.02x	timeout	1.85x	1.86x	1.86x	0.614x	0.662x
+strings/indexof	74.2	1x	0.753x	1.2x	1.18x	1.2x	none	none	1.01x	1.03x	timeout	0.398x	0.399x	0.398x	1.11x	1.16x
+strings/replace	43.4	0.996x	0.252x	3.17x	3.14x	3.21x	none	none	3.58x	3.6x	timeout	0.298x	0.299x	0.3x	0.406x	0.441x
+mapset	99.3	0.976x	0.394x	2.41x	2.41x	2.4x	none	none	3.1x	3.17x	0.459x	1.24x	1.25x	1.25x	0.46x	0.468x
+mapset/mapstring	32.6	0.979x	0.537x	2.9x	2.92x	2.92x	none	none	1.77x	1.79x	0.997x	1.55x	1.55x	1.54x	0.646x	0.692x
+mapset/mapnumber	26	0.998x	0.309x	3.28x	3.29x	3.28x	none	none	9.71x	10x	0.203x	2x	2.01x	1.98x	0.329x	0.344x
+mapset/set	39.6	0.997x	0.375x	1.8x	1.78x	1.77x	none	none	3.62x	3.75x	0.745x	0.89x	0.897x	0.895x	0.457x	0.467x
+objects	106	1.04x	0.673x	3.17x	3.13x	3.17x	none	none	1.51x	1.57x	0.971x	1.38x	1.38x	1.38x	0.994x	1.07x
+objects/literal	6.15	1.02x	0.192x	0.868x	0.874x	0.858x	none	none	1.45x	1.47x	0.444x	0.433x	0.437x	0.434x	0.233x	0.267x
+objects/spread	17	1.01x	0.459x	5.17x	4.37x	5.15x	none	none	0.579x	0.573x	0.436x	1.61x	1.62x	1.61x	0.496x	0.543x
+objects/json	82.1	1.03x	0.935x	3.56x	3.57x	3.56x	none	none	2.31x	2.51x	1.63x	1.82x	1.81x	1.82x	1.86x	1.96x
+closures	144	0.994x	0.459x	4.39x	4.38x	4.4x	none	none	4.48x	4.6x	0.928x	1.72x	1.71x	1.71x	0.634x	0.621x
+closures/chain	64.7	0.999x	0.636x	34.3x	39.5x	31.1x	none	none	14.4x	11.2x	0.807x	1.22x	1.22x	1.22x	0.788x	0.817x
+closures/calls	44.6	0.989x	0.294x	3.23x	3.23x	3.47x	none	none	3.34x	3.85x	1.49x	3.67x	3.64x	3.59x	0.525x	0.457x
+closures/sort	34.7	1x	0.598x	2.03x	2x	2.05x	none	none	2.44x	2.48x	0.865x	2.63x	2.65x	2.67x	0.619x	0.632x
+polymorph	199	1.03x	0.323x	3.56x	3.56x	3.56x	none	none	16.8x	14.1x	2.11x	15x	15x	14.8x	0.373x	0.368x
+alloc	104	0.96x	0.0752x	0.669x	0.68x	0.666x	none	3.51x	2.48x	2.51x	1.11x	1.53x	1.56x	1.56x	0.153x	0.214x
+bigint64	171	1.01x	0.279x	46.3x	85x	59.4x	none	none	1.97x	3.32x	0.0286x	0.0797x	0.0789x	0.079x	0.404x	0.399x
+bigint64/fnv1a	25.6	1x	0.151x	13.8x	13.8x	14.2x	none	none	2.39x	4.41x	0.0216x	0.0685x	0.0684x	0.0686x	0.224x	0.219x
+bigint64/splitmix	145	1.01x	0.327x	79.2x	938x	135x	none	none	1.91x	3.18x	0.0305x	0.0821x	0.0811x	0.0811x	0.47x	0.467x
+loopsum-dep	133	1x	0.079x	1.33x	1.33x	1.33x	none	none	0.158x	0.157x	0.096x	0.0968x	0.0967x	0.0968x	0.128x	0.465x
+loopsum-half	121	0.997x	0.0561x	1.01x	0.981x	1.02x	none	none	1.03x	1.01x	1.23x	1.01x	1.02x	17.5x	0.0862x	0.182x
+deadwork-read	322	1.01x	0.0498x	1.68x	1.68x	1.67x	none	none	1.57x	1.59x	0.569x	0.623x	0.631x	0.643x	0.0815x	0.101x
+deadwork-read/array	206	1.01x	0.126x	2.42x	2.43x	2.41x	none	none	2.11x	2.13x	0.865x	0.886x	0.9x	0.911x	0.179x	0.2x
+deadwork-read/objects	116	1x	0.024x	1.09x	1.09x	1.09x	none	none	1.08x	1.1x	0.36x	0.41x	0.413x	0.422x	0.0414x	0.0556x
+polymorph-state	208	0.984x	0.189x	2.29x	2.21x	2.3x	none	none	6.87x	6.65x	1.42x	5.78x	6.87x	6.83x	0.342x	0.343x
+closures-pick	84.8	1.02x	0.787x	2.47x	2.45x	2.5x	none	none	none	none	1.05x	1.35x	1.36x	1.36x	1.09x	1.04x
+mapset-frac	52.7	0.985x	0.427x	none	none	none	none	none	4.98x	5.08x	1.06x	1.61x	1.58x	1.56x	0.537x	0.571x
+hello (whole process, ms)	18.3	17.5	20.4	0.519	0.548	0.534	none	none	0.493	0.475	0.587	0.468	0.443	0.446	4.03	3.5
+hello-time (whole process, ms)	17.3	17.5	21.7	0.534	0.531	0.526	none	none	0.477	0.503	2.42	1.16	1.16	1.15	4	3.59
