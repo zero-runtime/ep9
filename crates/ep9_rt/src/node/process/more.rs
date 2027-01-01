@@ -341,6 +341,15 @@ pub(super) fn get_active_resources_info<'s>(
         idx += 1;
     }
 
+    let watched = rt.watches.paths();
+    if watched > 0 {
+        let name = cx.new_string("FSEventWrap")?;
+        for _ in 0..watched {
+            cx.create_data_property_index_or_throw(names, idx, name)?;
+            idx += 1;
+        }
+    }
+
     let (timers, immediates) = shared(cx)?.lp.refed();
     if timers > 0 {
         let t = cx.new_string("Timeout")?;
@@ -370,6 +379,7 @@ pub(super) fn get_active_handles<'s>(
     let k = keep_of(cx, data)?;
     if !shared(cx)?.stdio.has_streams_open() {
         super::super::net::active(cx, k, out)?;
+        watchers(cx, out)?;
         return Ok(out.into());
     }
     let stdio_rec = console::stdio_of(cx, data)?;
@@ -387,7 +397,22 @@ pub(super) fn get_active_handles<'s>(
         }
     }
     super::super::net::active(cx, k, out)?;
+    watchers(cx, out)?;
     Ok(out.into())
+}
+
+/// The watchers of `fs.watch` that keep the program alive.
+fn watchers<'s>(cx: &mut Cx<'s>, out: Local<'s, JsArray>) -> JsResult<()> {
+    let mut at = cx.get(out, "length")?.as_number().unwrap_or(0.0) as u64;
+    for root in shared(cx)?.watches.active() {
+        if let Some(root) = cx.global_value(root)
+            && let Some(watcher) = crate::node::watcher_of(cx, root)?
+        {
+            cx.create_data_property_index_or_throw(out, at, watcher)?;
+            at += 1;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn get_active_requests<'s>(

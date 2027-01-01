@@ -672,10 +672,10 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
 A built-in module or a web class is a table (`fn(&mut HostTable)`) in its own Rust file, made at the first
 use. State that node shows is a property; state that node hides is a private field; Rust keeps ids. A
 member that node calls by its public name is read at each step. Async work is an answer (F1) or a flow of
-steps (F2, `src/flow.rs`). No `.js` or `.mjs` library files remain; the 7 files that stay are strict
+steps (F2, `src/flow.rs`). No `.js` or `.mjs` library files remain; the 8 files that stay are strict
 TypeScript with 0 `any` (`tsconfig.lib.json`, checked by `cargo xtask lib-types`, compiled with 0 bytecode
-overhead): the 4 lazy async generators (`src/node/lib/stream_iter.ts`, `stream_from.ts`,
-`timers_interval.ts`, `fs_lines.ts`, R2) and the 3 start lines (`src/module/lib/boot.ts`, `entry.mts`,
+overhead): the 5 lazy async generators (`src/node/lib/stream_iter.ts`, `stream_from.ts`,
+`timers_interval.ts`, `fs_lines.ts`, `fs_watch.ts`, R2) and the 3 start lines (`src/module/lib/boot.ts`, `entry.mts`,
 `entry_serve.mts`). A new JS/TS file needs the measured number of H40 row 6 at its head. Accepted
 host-function differences from node: `Function.prototype.toString` returns `[native code]`, library stack
 frames omit internal helpers and line/column positions, and `async` library members are host functions
@@ -716,7 +716,7 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | Module | Files | What is here |
 |---|---|---|
 | `node:buffer`, the global `Buffer` | `src/node/buffer/` (Rust only) | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`, `read*` and `write*` for numbers, `swap16` to `swap64`, `asciiSlice` to `utf8Write`, `copyBytesFrom`; `transcode`, `isUtf8`, `isAscii`, `SlowBuffer`, `atob`, `btoa`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool. Not here: `Blob`, `File`, `resolveObjectURL` |
-| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/` (Rust), lazy `lib/fs_lines.ts`; the section below | all but the functions named below |
+| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/` (Rust), lazy `lib/fs_lines.ts` and `lib/fs_watch.ts`; the section below | all but the functions named below |
 | `node:string_decoder` | `string_decoder.rs` (Rust only) | all |
 | `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts`, `lib/stream_from.ts` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `pipeline`, `Readable.from`, `addAbortSignal`; `text` (`flow::Flow`, not `AsyncFunction`) |
@@ -738,13 +738,14 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   that the view has at that moment, and the engine checks the range again. A view on a detached or
   shrunk buffer has 0 bytes (`tests/e2e/buffer/memory.js`).
 - `node:fs`: the sync, callback, and promise functions and the classes `Stats`, `StatFs`, `Dirent`,
-  `Dir`, `FileHandle`, `StatWatcher`, `ReadStream`, `WriteStream`, `createReadStream`/`createWriteStream`,
+  `Dir`, `FileHandle`, `StatWatcher`, `FSWatcher`, `ReadStream`, `WriteStream`, `createReadStream`/`createWriteStream`,
   and `cp`/`cpSync` are Rust (`fs/front.rs`, `fs/promises.rs`, `fs/promises_iter.rs`, `fs/checks.rs`,
-  `fs/stats.rs`, `fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`, `fs/watch.rs`, `fs/streams.rs`): node's steps,
+  `fs/stats.rs`, `fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`, `fs/watch.rs`, `fs/watcher.rs`, `fs/streams.rs`): node's steps,
   one by one, with each read of an option of the program in node's order. Each operation has one Rust core
   and three shells (sync, callback, promise) from the same table; `writeFile` over a sync or async iterable
   and `cp` with an async `filter` run as `flow::Flow`; `FileHandle.prototype.readLines()[Symbol.asyncIterator]`
-  stays lazy strict TypeScript (`lib/fs_lines.ts`, R2). No JS files remain in `node:fs`.
+  and the loop of `fs.promises.watch` stay lazy strict TypeScript (`lib/fs_lines.ts`, `lib/fs_watch.ts`,
+  R2). No JS files remain in `node:fs`.
 - A step of a sync function that is a function of `fs` in node (`fs.openSync` in `fs.readFileSync`) is one here
   too: the usual call takes it in Rust, and a program that put its own function there sees it called
   (`tests/e2e/fs/sync_replaced.js`).
@@ -801,6 +802,10 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 ```text
 fs.Dir, opendir*, cp*, watchFile, promises.open ─► Rust HostTable (`fs/dir.rs`, `fs/handle.rs`, `fs/cp.rs`, `fs/watch.rs`)
   FileHandle.readLines()[Symbol.asyncIterator]  ─► lazy strict TS (`lib/fs_lines.ts`, R2)
+fs.watch, promises.watch  fs/watcher.rs ─► src/watch.rs (one watcher: one handle of the loop)
+  Linux    one inotify queue at the reactor (`net/eye.rs`); `recursive`: a tree of names (`fs/watcher/tree.rs`)
+  macOS    a file: one kqueue at the reactor; a folder: one stream of FSEvents for all
+  Windows  ReadDirectoryChangesW, one thread for all     ignore ─► `fs/glob.rs` (minimatch), RegExp, function
   fs/streams.rs      ReadStream, WriteStream    ─► Rust HostTable + lazy Proxy (`fs/more.rs`)
   fs/copy.rs copyFile      fs/remove.rs the removal of a folder      fs/work.rs work of more than one step
 fs/ops.rs, fs/cp.rs, .. ─► std, and crates/ep9_os (ep9_rt has no unsafe code)
@@ -812,8 +817,15 @@ fs/ops.rs, fs/cp.rs, .. ─► std, and crates/ep9_os (ep9_rt has no unsafe code
   every name at every start of ep9 (20 names: 13,000 instructions, 0.46% of `ep9 -e 0`).
 - Each function has its three forms (sync, callback, promise) from one body, with the names, checks,
   errors and order of events of node 24.22.1 (`tests/e2e/fs/`).
-- Not built; each throws an error with its name: `watch`, `promises.watch`, `glob` (3 forms),
-  `openAsBlob`, `Utf8Stream`, `FileHandle.readableWebStream`, the stream option `windowsHandle`.
+- `fs.watch` has the events, names and errors of node and libuv on each system (`tests/e2e/fs/watch*.js`).
+  What differs: with `recursive` on Linux a program that puts its own `fs.watch`, `fs.readdirSync` or
+  `fs.statSync` there does not see it called, the watchers of the folders below are one handle of the loop
+  (after `unref()` a new folder does not keep the program alive), and `ignore` does not know the drives and the
+  `\\server` names of Windows; a tree on Linux also tells of names that are no UTF-8 (node leaves them out), and a
+  folder that a file replaces at once is no uncaught `ENOTDIR`; a POLL gives at most 4,096 events, then the timers
+  have a turn; macOS and Windows: if 65,536 events of one watcher wait, the next ones are one `change` with no name.
+- Not built; each throws an error with its name: `glob` (3 forms), `openAsBlob`, `Utf8Stream`,
+  `FileHandle.readableWebStream`, the stream option `windowsHandle`.
 - There is no thread pool: one call of the system blocks the loop while it runs. The long operations go
   in steps, one for each POLL phase: `cp` of a folder one call of the system, `rm` 2 ms, `copyFile` at most
   16 MB (Linux: the kernel copies) or 1 MB. A large `copyFile` goes to a helper thread as one call on Windows,

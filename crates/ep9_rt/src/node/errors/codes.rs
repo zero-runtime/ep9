@@ -96,6 +96,7 @@ codes! {
     FsCpUnknown Error "ERR_FS_CP_UNKNOWN" "Cannot copy an unknown file type";
     FsEisdir Error "ERR_FS_EISDIR" "Path is a directory";
     FsFileTooLarge RangeError "ERR_FS_FILE_TOO_LARGE" "File size (%s) is greater than 2 GiB";
+    FsWatchQueueOverflow Error "ERR_FS_WATCH_QUEUE_OVERFLOW" "fs.watch() queued more than %s events";
     IllegalConstructor TypeError "ERR_ILLEGAL_CONSTRUCTOR" "Illegal constructor";
     ImportAttributeMissing TypeError "ERR_IMPORT_ATTRIBUTE_MISSING" "Module \"%s\" needs an import attribute of \"%s: %s\"";
     ImportAttributeTypeIncompatible TypeError "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE" "Module \"%s\" is not of type \"%s\"";

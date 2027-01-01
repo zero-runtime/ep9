@@ -39,7 +39,9 @@ pub(super) const HANDLE_DATA: u64 = 11;
 pub(super) const WATCH_DATA: u64 = 12;
 /// `cp` stats-prototype guard record.
 pub(super) const CP_DATA: u64 = 13;
-const SLOTS: usize = 14;
+/// The record of `watcher.rs` (made by the first `fs.watch`).
+pub(super) const FS_WATCH_DATA: u64 = 14;
+const SLOTS: usize = 15;
 
 /// Lazy stream class accessors on `node:fs`.
 const STREAM_CLASSES: [&str; 4] = [

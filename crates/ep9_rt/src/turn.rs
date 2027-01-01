@@ -538,6 +538,39 @@ impl<'a> VmHost<'a> {
         Turn::Continue
     }
 
+    /// The events of the watched files: those of the watcher `id` from its thread, or those of the descriptor
+    /// that all watchers have. A turn for each (node's `FSEventWrap::OnEvent`).
+    fn watched(&mut self, id: Option<u32>) -> Turn {
+        let shared = Rc::clone(&self.shared);
+        let next = || match id {
+            Some(id) => shared.watches.next_of(id),
+            #[cfg(unix)]
+            None => shared.watches.next(&shared.lp),
+            #[cfg(not(unix))]
+            None => None,
+        };
+        for _ in 0..crate::watch::PASS {
+            let Some(event) = next() else {
+                return Turn::Continue;
+            };
+            let source = Held::Handle(event.id);
+            let turn = self
+                .turn(|cx, k| scope::run_held(cx, source, |cx| crate::node::watched(cx, k, event)));
+            match turn {
+                Turn::Continue if !self.terminated() => {}
+                end => return end,
+            }
+        }
+        match id {
+            Some(id) => shared.watches.again_of(id),
+            #[cfg(unix)]
+            None => shared.watches.again(&shared.lp),
+            #[cfg(not(unix))]
+            None => {}
+        }
+        Turn::Continue
+    }
+
     /// The close callback of a socket of `node:net`, behind those of the requests that did not end.
     fn socket_closed(&mut self, id: u32) -> Turn {
         let shared = Rc::clone(&self.shared);
@@ -881,6 +914,9 @@ impl TurnHost for VmHost<'_> {
                 worker::closed(&self.shared, id);
                 Turn::Continue
             }
+            Task::Wake(id) if self.shared.watches.has(id) => self.watched(Some(id)),
+            #[cfg(unix)]
+            Task::Files => self.watched(None),
             // The events of a child process, each in a turn of its own; else the messages of a port.
             Task::Wake(id) => {
                 let shared = Rc::clone(&self.shared);
@@ -910,6 +946,8 @@ impl TurnHost for VmHost<'_> {
                     })
                 })
             }
+            // (node calls nothing at the end of the handle of a watcher)
+            Task::Close(id) if self.shared.watches.closed(id) => Turn::Continue,
             // (node calls nothing at the end of the handle of a signal)
             Task::Close(id) if self.shared.signals.closed(id) => Turn::Continue,
             // (only a port may get to `closed`)

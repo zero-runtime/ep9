@@ -1,0 +1,37 @@
+change a.txt
+exact change a.txt rename b rename b rename c rename c rename d rename d
+file 2 Buffer a.txt
+after its close 0 null
+hex 612e747874
+true FSWatcher 0 [_events, _eventsCount, _maxListeners, _handle, _ignoreMatcher] [close, constructor, ref, start, unref] undefined undefined FSEvent true
+ref true true false true true
+Symbol(kFSWatchStart) undefined undefined undefined true undefined
+sync
+close, later
+by hand change by hand
+Error ENOENT watch foo [errno, syscall, code, path, filename] ENOENT:, watch 'foo' null
+another handle threw Error | ERR_INTERNAL_ASSERTION | - | - | - | handle must be a FSEvent
+none threw Error | ENOENT | watch | <dir>/none | - | ENOENT: no such file or directory, watch '<dir>/none'
+[errno, syscall, code, path, filename] true true
+quiet FSWatcher false undefined false
+path threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+path threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received null
+path threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+path threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+path threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+path threw Error | ENOENT | watch | - | - | ENOENT: no such file or directory, watch
+options threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be one of type string or object. Received type number (5)
+options threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'no'
+options threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'no'
+options threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+options threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.ignore" property must be one of type string or function or an instance of RegExp. Received type number (5)
+options threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The property 'options.ignore' must be a non-empty string. Received ''
+options threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.ignore[1]" property must be one of type string or function or an instance of RegExp. Received an instance of Object
+null
+closed by the signal
+closed at once
+true
+true
+true
+true
+the end

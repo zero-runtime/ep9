@@ -1,0 +1,26 @@
+true 1 [object AsyncGenerator]
+null [eventType, filename] a
+aborted rejected TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'buffer'
+AbortError ABORT_ERR AbortError
+below sub/deep/f
+overflow rejected Error | ERR_FS_WATCH_QUEUE_OVERFLOW | - | - | - | fs.watch() queued more than 0 events
+Object {value,done}
+fs.watch maxQueue exceeded
+false TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received undefined undefined
+false TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5) undefined
+false TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null undefined
+false TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) undefined
+false TypeError ERR_INVALID_ARG_TYPE The "options.persistent" property must be of type boolean. Received type number (1) undefined
+false TypeError ERR_INVALID_ARG_TYPE The "options.recursive" property must be of type boolean. Received type number (1) undefined
+false RangeError ERR_OUT_OF_RANGE The value of "options.maxQueue" is out of range. It must be an integer. Received 1.5 undefined
+false TypeError ERR_INVALID_ARG_VALUE The property 'options.overflow' must be one of: 'ignore', 'error'. Received 'x' undefined
+false TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object undefined
+false TypeError ERR_INVALID_ARG_VALUE The property 'options.ignore' must be a non-empty string. Received '' undefined
+false TypeError ERR_INVALID_ARG_VALUE The argument 'encoding' is invalid encoding. Received 'x' undefined
+false Error ENOENT gone undefined
+false Error ENOENT gone undefined
+false AbortError ABORT_ERR The operation was aborted r
+the first check true
+ERR_INVALID_ARG_TYPE true
+Object {value,done} Object {value,done}
+the end

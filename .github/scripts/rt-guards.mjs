@@ -69,7 +69,7 @@
 //               rule (only ep9_rt depends on this crate)
 //   OSCRATE     crates/ep9_os (the calls of the system that ep9_rt, which has no unsafe code, needs) has
 //               #![deny(unsafe_code)] in src/lib.rs, and `unsafe` only in src/unix.rs, src/windows.rs,
-//               src/random.rs and files of src/pipe, src/files and src/folder (OS_UNSAFE). dep-guards.sh
+//               src/random.rs and files of src/pipe, src/files, src/folder and src/watch (OS_UNSAFE). dep-guards.sh
 //               checks 36 and 37 read its graph
 //
 // crates/ep9c (lane L6 A1, PR-B; a1-design.md 4.2) is still its own workspace, so these rules
@@ -104,7 +104,7 @@ const HTTP_CRATE = 'crates/ep9_http';
 const HTTP_DEPS = { httparse: '=1.10.1' };
 // The calls of the system: the only crate of the runtime with unsafe code, in these files.
 const OS_CRATE = 'crates/ep9_os';
-const OS_UNSAFE = ['unix', 'windows', 'random', 'pipe/unix', 'pipe/windows', 'socket/unix', 'socket/windows', 'files/linux', 'files/macos', 'files/windows', 'folder/windows'].map((f) => `${OS_CRATE}/src/${f}.rs`);
+const OS_UNSAFE = ['unix', 'windows', 'random', 'pipe/unix', 'pipe/windows', 'socket/unix', 'socket/windows', 'files/linux', 'files/macos', 'files/windows', 'folder/windows', 'watch/linux', 'watch/macos', 'watch/windows'].map((f) => `${OS_CRATE}/src/${f}.rs`);
 // The crates of the join (MEMBER), and the lock files that they had before it: none may come back.
 const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE];
 const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-extra.txt`];

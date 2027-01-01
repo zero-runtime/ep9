@@ -242,7 +242,7 @@ fn capture_untouched<'s>(
 
 /// Creates a startup-frozen primordial builtin closure from `ep9_builtins::TABLE` (falls back to
 /// reading the prototype if not found in the table).
-pub(super) fn primordial_method<'s>(
+pub(in crate::node) fn primordial_method<'s>(
     cx: &mut Cx<'s>,
     target: IntrinsicId,
     name: &str,

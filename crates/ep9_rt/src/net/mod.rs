@@ -27,6 +27,8 @@
 //! A byte handler runs inside POLL on the JS thread. It reaches its connection only through its
 //! [`ConnCx`]: it must not call a `Loop` method (the loop is borrowed during POLL).
 
+#[cfg(unix)]
+mod eye;
 pub(crate) mod http;
 pub(crate) mod room;
 pub(crate) mod sock;
@@ -449,6 +451,9 @@ enum Slot {
     Conn(Conn),
     /// A socket or a listener of `node:net`.
     Sock(Box<sock::Sock>),
+    /// The descriptor of the watched files (`crate::watch`).
+    #[cfg(unix)]
+    Eye(Box<eye::Eye>),
 }
 
 impl Slot {
@@ -458,6 +463,8 @@ impl Slot {
             Slot::Listener(l) => Some(&l.src),
             Slot::Conn(c) => Some(&c.src),
             Slot::Sock(s) => Some(&s.src),
+            #[cfg(unix)]
+            Slot::Eye(e) => Some(&e.src),
         }
     }
 }
@@ -539,7 +546,7 @@ impl Net {
         match self.slots.get(index(id))? {
             Slot::Listener(l) => l.sock.local_addr().ok(),
             Slot::Conn(c) => c.stream.local_addr().ok(),
-            Slot::Sock(_) | Slot::Free => None,
+            _ => None,
         }
     }
 
@@ -701,6 +708,8 @@ impl Net {
             Some(Slot::Listener(_)) => self.accept(id, list, out),
             Some(Slot::Conn(_)) => self.serve_conn(id, out),
             Some(Slot::Sock(_)) => self.serve_sock(id, out),
+            #[cfg(unix)]
+            Some(Slot::Eye(_)) => self.serve_eye(id, out),
             _ => false,
         }
     }

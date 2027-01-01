@@ -736,10 +736,13 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           lib/internal/fs/promises.js, lib/internal/fs/read/context.js,
           lib/internal/fs/rimraf.js, lib/internal/fs/dir.js,
           lib/internal/fs/streams.js, lib/internal/fs/watchers.js,
+          lib/internal/fs/recursive_watch.js,
           lib/internal/fs/cp, lib/internal/validators.js,
-          lib/internal/errors.js, and src/node_file.cc; the texts of its errors
-          and poll watcher: libuv, below; cp: modified versions of fs-extra's
-          copy, its entry is below);
+          lib/internal/errors.js, src/node_file.cc and src/fs_event_wrap.cc;
+          the texts of its errors and poll watcher: libuv, below; cp: modified
+          versions of fs-extra's copy, its entry is below; glob.rs: minimatch,
+          its entry is below), and crates/ep9_rt/src/node/lib/fs_watch.ts (the
+          loop of fs.promises.watch);
           crates/ep9_rt/src/node/assert/ (node:assert in Rust; mod.rs and
           checks.rs keep the narwhal.js header of node's lib/assert.js);
           crates/ep9_rt/src/node/stream.rs, stream/ (data.rs, state.rs,
@@ -900,7 +903,11 @@ Ported:   crates/ep9_rt/src/node/fs/error.rs (the errors of node:fs of ep9_rt):
           the names, the Windows numbers and the messages of the table
           UV_ERRNO_MAP of include/uv.h and include/uv/errno.h, and the Windows
           codes of uv_translate_sys_error (src/win/error.c), as
-          util.getSystemErrorMap() of the node v24.22.1 binary gives them.
+          util.getSystemErrorMap() of the node v24.22.1 binary gives them; and
+          crates/ep9_os/src/watch/ (the calls of the system for fs.watch), from
+          uv_fs_event_t of src/unix/linux.c, src/unix/kqueue.c,
+          src/unix/fsevents.c and src/win/fs-event.c, read in deps/uv of node
+          v24.22.1.
 
 Copyright (c) 2015-present libuv project contributors.
 
@@ -991,6 +998,102 @@ THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
 OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
  ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+----------------------------------------------------------------------
+
+minimatch (Blue Oak Model License 1.0.0), brace-expansion and balanced-match (MIT)
+----------------------------------------------------------------------------------
+
+Project:  minimatch 10.2.6, the isaacs/minimatch repository on GitHub, with the
+          packages brace-expansion and balanced-match inside its bundle (node's
+          deps/minimatch/index.js, v24.22.1)
+Ported:   crates/ep9_rt/src/node/fs/glob.rs (in Rust): the patterns of the option
+          ignore of fs.watch, with the options that node gives. No recorded
+          source commit: ep9 read node's file.
+Copyright: minimatch: "Each contributor licenses you to do everything with this
+          software that would otherwise infringe that contributor's copyright in
+          it." brace-expansion and balanced-match: "Copyright Julian Gruber",
+          "TypeScript port Copyright Isaac Z. Schlueter"
+
+----------------------------------------------------------------------
+# Blue Oak Model License
+
+Version 1.0.0
+
+## Purpose
+
+This license gives everyone as much permission to work with
+this software as possible, while protecting contributors
+from liability.
+
+## Acceptance
+
+In order to receive this license, you must agree to its
+rules. The rules of this license are both obligations
+under that agreement and conditions to your license.
+You must not do anything with this software that triggers
+a rule that you cannot or will not follow.
+
+## Copyright
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe that contributor's
+copyright in it.
+
+## Notices
+
+You must ensure that everyone who gets a copy of
+any part of this software from you, with or without
+changes, also gets the text of this license or a link to
+<https://blueoakcouncil.org/license/1.0.0>.
+
+## Excuse
+
+If anyone notifies you in writing that you have not
+complied with [Notices](#notices), you can keep your
+license by taking all practical steps to comply within 30
+days after the notice. If you do not do so, your license
+ends immediately.
+
+## Patent
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe any patent claims
+they can license or become able to license.
+
+## Reliability
+
+No contributor can revoke this license.
+
+## No Liability
+
+**_As far as the law allows, this software comes as is,
+without any warranty or condition, and no contributor
+will be liable to anyone for any damages related to this
+software or this license, under any kind of legal claim._**
+----------------------------------------------------------------------
+brace-expansion and balanced-match: MIT License
+
+Copyright Julian Gruber
+
+TypeScript port Copyright Isaac Z. Schlueter
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ----------------------------------------------------------------------
 
 Punycode.js (MIT)

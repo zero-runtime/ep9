@@ -44,6 +44,7 @@ mod runtime;
 mod serve;
 mod state;
 mod turn;
+mod watch;
 mod web;
 
 pub use error::RtError;

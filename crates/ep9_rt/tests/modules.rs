@@ -474,14 +474,13 @@ fn fs_a_function_that_is_not_built_names_itself() {
     let d = Dir::new("fs-not-built");
     let main = d.file(
         "main.mjs",
-        br#"import fs, { watch, glob, Utf8Stream } from 'node:fs';
+        br#"import fs, { glob, Utf8Stream } from 'node:fs';
 const t = (f) => { try { f(); print('no error'); } catch (e) { print(e.message); } };
-t(() => watch('.'));
 t(() => glob('*', () => {}));
 t(() => fs.globSync('*'));
 t(() => fs.openAsBlob('x'));
 t(() => new Utf8Stream());
-for (const k of ['glob', 'watch']) t(() => fs.promises[k]('.'));
+t(() => fs.promises.glob('.'));
 const h = await fs.promises.open(import.meta.filename);
 t(() => h.readableWebStream());
 await h.close();
@@ -492,13 +491,11 @@ t(() => fs.createReadStream('x', { windowsHandle: true, fd: 1 }));
     let names: Vec<&str> = out.lines().collect();
     assert_eq!(status, 0, "{out}");
     let want = [
-        "watch",
         "glob",
         "globSync",
         "openAsBlob",
         "Utf8Stream",
         "promises.glob",
-        "promises.watch",
         "FileHandle.readableWebStream",
     ];
     for (line, name) in names.iter().zip(want) {

@@ -1,0 +1,12 @@
+again 0 rename a 1 change a 2 rename b 3 change b
+again 0 rename c 1 change c 2 change d 3 change d
+again, a file 0 change a 1 change a
+one more x rename e y rename e x change e new change e y change e
+close x rename f y rename f y change f
+close the next x rename g x change g
+close in a scan rename s rename s/1
+throw x h1 y h1 x h2 y h2
+abort rename k null
+folder, then file change m change m change m
+a second start => undefined
+the end
