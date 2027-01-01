@@ -1,0 +1,197 @@
+readline
+  Interface: Interface/4/p wec
+  clearLine: clearLine/3/p wec
+  clearScreenDown: clearScreenDown/2/p wec
+  createInterface: createInterface/4/p wec
+  cursorTo: cursorTo/4/p wec
+  emitKeypressEvents: emitKeypressEvents/1/p wec
+  moveCursor: moveCursor/4/p wec
+  promises: object wec
+promises
+  Interface: Interface/0/p wec
+  Readline: Readline/1/p wec
+  createInterface: createInterface/4/p wec
+true
+Interface
+  length: number --c
+  name: string --c
+  prototype: object w--
+Interface.prototype
+  constructor: Interface/4/p w-c
+  question: question/3/p wec
+  _decoder: get get/0 set set/1 ---
+  _line_buffer: get get/0 set set/1 ---
+  _oldPrompt: get get/0 set set/1 ---
+  _previousKey: get get/0 set set/1 ---
+  _prompt: get get/0 set set/1 ---
+  _questionCallback: get get/0 set set/1 ---
+  _sawKeyPress: get get/0 set set/1 ---
+  _sawReturnAt: get get/0 set set/1 ---
+  _setRawMode: [_setRawMode]/1 wec
+  _onLine: [_onLine]/1 wec
+  _writeToOutput: [_writeToOutput]/1 wec
+  _addHistory: [_addHistory]/0 wec
+  _refreshLine: [_refreshLine]/0 wec
+  _normalWrite: [_normalWrite]/1 wec
+  _insertString: [_insertString]/1 wec
+  _tabComplete: /1/p wec
+  _wordLeft: [_wordLeft]/0 wec
+  _wordRight: [_wordRight]/0 wec
+  _deleteLeft: [_deleteLeft]/0 wec
+  _deleteRight: [_deleteRight]/0 wec
+  _deleteWordLeft: [_deleteWordLeft]/0 wec
+  _deleteWordRight: [_deleteWordRight]/0 wec
+  _deleteLineLeft: [_deleteLineLeft]/0 wec
+  _deleteLineRight: [_deleteLineRight]/0 wec
+  _line: [_line]/0 wec
+  _historyNext: [_historyNext]/0 wec
+  _historyPrev: [_historyPrev]/0 wec
+  _getDisplayPos: [_getDisplayPos]/1 wec
+  _getCursorPos: getCursorPos/0 wec
+  _moveCursor: [_moveCursor]/1 wec
+  _ttyWrite: [_ttyWrite]/2 wec
+  Symbol(_setRawMode): get get/0 set undefined ---
+  Symbol(_onLine): get get/0 set undefined ---
+  Symbol(_writeToOutput): get get/0 set undefined ---
+  Symbol(_addHistory): get get/0 set undefined ---
+  Symbol(_refreshLine): get get/0 set undefined ---
+  Symbol(_normalWrite): get get/0 set undefined ---
+  Symbol(_insertString): get get/0 set undefined ---
+  Symbol(_tabComplete): get get/0 set undefined ---
+  Symbol(_wordLeft): get get/0 set undefined ---
+  Symbol(_wordRight): get get/0 set undefined ---
+  Symbol(_deleteLeft): get get/0 set undefined ---
+  Symbol(_deleteRight): get get/0 set undefined ---
+  Symbol(_deleteWordLeft): get get/0 set undefined ---
+  Symbol(_deleteWordRight): get get/0 set undefined ---
+  Symbol(_deleteLineLeft): get get/0 set undefined ---
+  Symbol(_deleteLineRight): get get/0 set undefined ---
+  Symbol(_line): get get/0 set undefined ---
+  Symbol(_historyNext): get get/0 set undefined ---
+  Symbol(_historyPrev): get get/0 set undefined ---
+  Symbol(_getDisplayPos): get get/0 set undefined ---
+  Symbol(_moveCursor): get get/0 set undefined ---
+  Symbol(_ttyWrite): get get/0 set undefined ---
+Interface 0 constructor,columns,setPrompt,getPrompt,setupHistoryManager,prompt,close,pause,resume,write,clearLine,getCursorPos Symbol(Symbol.asyncIterator),Symbol(Symbol.dispose),Symbol(_addHistory),Symbol(_beforeEdit),Symbol(_deleteLeft),Symbol(_deleteLineLeft),Symbol(_deleteLineRight),Symbol(_deleteRight),Symbol(_deleteWordLeft),Symbol(_deleteWordRight),Symbol(_getDisplayPos),Symbol(_historyNext),Symbol(_historyPrev),Symbol(_insertString),Symbol(_line),Symbol(_moveCursor),Symbol(_moveDownOrHistoryNext),Symbol(_moveUpOrHistoryPrev),Symbol(_normalWrite),Symbol(_onLine),Symbol(_pushToKillRing),Symbol(_pushToUndoStack),Symbol(_redo),Symbol(_refreshLine),Symbol(_restorePreviousState),Symbol(_savePreviousState),Symbol(_setLine),Symbol(_setRawMode),Symbol(_tabComplete),Symbol(_tabCompleter),Symbol(_ttyWrite),Symbol(_undo),Symbol(_wordLeft),Symbol(_wordRight),Symbol(_writeToOutput),Symbol(_yank),Symbol(_yankPop),Symbol(kQuestion),Symbol(kQuestionCancel)
+InterfaceConstructor 4
+promises.Interface.prototype
+  constructor: Interface/0/p w-c
+  question: question/1 w-c
+Readline.prototype
+  constructor: Readline/1/p w-c
+  cursorTo: cursorTo/1 w-c
+  moveCursor: moveCursor/2 w-c
+  clearLine: clearLine/1 w-c
+  clearScreenDown: clearScreenDown/0 w-c
+  commit: commit/0 w-c
+  rollback: rollback/0 w-c
+question/2/p
+an Interface
+  isCompletionEnabled: boolean wec
+  escapeCodeTimeout: number wec
+  tabSize: number wec
+  _events: object wec
+  _eventsCount: number wec
+  _maxListeners: undefined wec
+  historyManager: object wec
+  history: get get/0 set set/1 -ec
+  historyIndex: get get/0 set set/1 -ec
+  historySize: get get/0 set undefined -ec
+  isFlushing: get get/0 set undefined -ec
+  line: string wec
+  output: object wec
+  input: object wec
+  crlfDelay: number wec
+  completer: undefined wec
+  terminal: boolean wec
+  cursor: number wec
+  Symbol(_sawReturnAt): number wec
+  Symbol(_sawKeyPress): boolean wec
+  Symbol(_previousKey): object wec
+  Symbol(shapeMode): boolean wec
+  Symbol(kCapture): boolean wec
+  Symbol(_isMultiline): boolean wec
+  Symbol(kSubstringSearch): object wec
+  Symbol(_undoStack): object wec
+  Symbol(_redoStack): object wec
+  Symbol(_previousCursorCols): number wec
+  Symbol(_killRing): object wec
+  Symbol(_killRingCursor): number wec
+  Symbol(_prompt): string wec
+  Symbol(line object stream): undefined wec
+its history
+  Symbol(_kHistoryPath): undefined wec
+  Symbol(_kContext): object wec
+  Symbol(_kTimer): object wec
+  Symbol(_kWriting): boolean wec
+  Symbol(_kPending): boolean wec
+  Symbol(_kRemoveHistoryDuplicates): boolean wec
+  Symbol(_kHistoryHandle): object wec
+  Symbol(_kIsFlushing): boolean wec
+  Symbol(_kSize): number wec
+  Symbol(_kHistory): object wec
+  Symbol(_kIndex): number wec
+ReplHistory 2 constructor,addHistory,canNavigateToNext,navigateToNext,canNavigateToPrevious,navigateToPrevious,size,isFlushing,history,index
+onData/1 onkeypress/2 ontermend/0 onerror/1 onresize/0 onSelfCloseWithTerminal/0
+Interface {
+  isCompletionEnabled: true,
+  escapeCodeTimeout: 500,
+  tabSize: 8,
+  _events: [Object: null prototype],
+  _eventsCount: 1,
+  _maxListeners: undefined,
+  historyManager: [ReplHistory],
+  history: [Getter/Setter],
+  historyIndex: [Getter/Setter],
+  historySize: [Getter],
+  isFlushing: [Getter],
+  line: '',
+  output: [PassThrough],
+  input: [PassThrough],
+  crlfDelay: 100,
+  completer: undefined,
+  terminal: true,
+  cursor: 0,
+  Symbol(_sawReturnAt): 0,
+  Symbol(_sawKeyPress): false,
+  Symbol(_previousKey): null,
+  Symbol(shapeMode): false,
+  Symbol(kCapture): false,
+  Symbol(_isMultiline): false,
+  Symbol(kSubstringSearch): null,
+  Symbol(_undoStack): [],
+  Symbol(_redoStack): [],
+  Symbol(_previousCursorCols): -1,
+  Symbol(_killRing): [],
+  Symbol(_killRingCursor): 0,
+  Symbol(_prompt): '> ',
+  Symbol(line object stream): undefined
+}
+0 0
+TypeError undefined Cannot read properties of undefined (reading 'history')
+TypeError undefined Cannot read properties of null (reading 'history')
+TypeError ERR_INVALID_ARG_VALUE The argument 'completer' is invalid. Received 'x'
+TypeError ERR_INVALID_ARG_VALUE The argument 'completer' is invalid. Received 5
+TypeError ERR_INVALID_ARG_TYPE The "history" argument must be an instance of Array. Received type string ('x')
+RangeError ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received type string ('x')
+RangeError ERR_OUT_OF_RANGE The value of "tabSize" is out of range. It must be >= 1 && <= 4294967295. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "tabSize" is out of range. It must be an integer. Received 1.5
+TypeError ERR_INVALID_ARG_TYPE The "tabSize" argument must be of type number. Received type string ('4')
+TypeError ERR_INVALID_ARG_VALUE The property 'input.escapeCodeTimeout' is invalid. Received 500
+TypeError ERR_INVALID_ARG_VALUE The property 'input.escapeCodeTimeout' is invalid. Received 500
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object
+TypeError undefined Class constructor Interface cannot be invoked without 'new'
+TypeError undefined Class constructor Interface cannot be invoked without 'new'
+TypeError ERR_INVALID_ARG_TYPE The "stream" argument must be an instance of Writable. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "options.autoCommit" property must be of type boolean. Received type number (1)
+TypeError undefined Cannot write private member #todo to an object whose class did not declare it
+TypeError undefined Cannot read private member #autoCommit from an object whose class did not declare it
+TypeError ERR_INVALID_ARG_TYPE The "x" argument must be of type number. Received type string ('1')
+RangeError ERR_OUT_OF_RANGE The value of "y" is out of range. It must be an integer. Received 1.5
+TypeError ERR_INVALID_ARG_TYPE The "dy" argument must be of type number. Received undefined
+RangeError ERR_OUT_OF_RANGE The value of "dir" is out of range. It must be >= -1 && <= 1. Received 2
+Readline {} true true
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "stringToWrite" argument must be of type string. Received type number (5)
+undefined Infinity undefined y true undefined true undefined

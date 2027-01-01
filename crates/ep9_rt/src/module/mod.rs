@@ -67,7 +67,9 @@ pub(crate) use facade::stands_for_another;
 use facade::{Cached, Kept, Template};
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
-pub(crate) use resolve::{NodeResolver, Resolve, by_text, file_url, file_url_path, plain};
+pub(crate) use resolve::{
+    NodeResolver, Resolve, by_text, file_url, file_url_path, plain, url_path,
+};
 
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";
@@ -1277,7 +1279,10 @@ impl Hooks {
                     }
                 }
                 return match found {
-                    Detected::Module(unit) => unit.map_err(|e| self.bad_text(name, &source, e)),
+                    Detected::Module(unit) => {
+                        self.has_map(name, &source);
+                        unit.map_err(|e| self.bad_text(name, &source, e))
+                    }
                     Detected::CommonJs(unit) => {
                         self.compiled_commonjs(id, name, &source, unit, cached)
                     }
@@ -1290,14 +1295,26 @@ impl Hooks {
             }
             LoadPlan::Read(path) => path,
             LoadPlan::Text(text) => {
+                self.has_map(name, &text);
                 // (No file: not in the code cache.)
                 return compile_module(&text, Compile::File)
                     .map_err(|e| self.bad_text(name, &text, e));
             }
         };
         let source = read_text(&path).map_err(failed)?;
+        self.has_map(name, &source);
         module_unit(&self.loader, name, &source, || load::ask(&path, &source))
             .map_err(|e| self.bad_text(name, &source, e))
+    }
+
+    /// Keeps the source map that the ES module `name` with the text `source` names, if they are on.
+    fn has_map(&self, name: &str, source: &str) {
+        if let Some(shared) = crate::state::current()
+            && shared.source_maps.is_on()
+        {
+            let url = self.loader.borrow().url_of(name);
+            shared.source_maps.loaded(&url, source);
+        }
     }
 
     /// [`Hooks::commonjs`] of the file `id` with its compiled wrapper.

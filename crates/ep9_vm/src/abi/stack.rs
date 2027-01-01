@@ -121,6 +121,15 @@ impl<'s> Cx<'s> {
         (Self::local(stack_frames::record(rt, c)), n as u32)
     }
 
+    /// The frames of the running code below the function `until`, `limit` at most: an object as from
+    /// [`Cx::stack_frames`], and their count. `Error.stackTraceLimit` does not count.
+    pub fn running_frames(&mut self, until: Local<'s>, limit: usize) -> (Local<'s, JsObject>, u32) {
+        let skip = Skip::Until(until.bits());
+        let c = stack_frames::frames_up_to(self.cx, skip, Some(limit), false);
+        let n = stack_frames::count(c);
+        (Self::local(stack_frames::record(self.rt(), c)), n as u32)
+    }
+
     /// Frame `i` of [`Cx::stack_frames`].
     pub fn stack_frame(&self, frames: Local<'s, JsObject>, i: u32) -> Option<StackFrame<'s>> {
         Some(StackFrame {

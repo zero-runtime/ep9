@@ -37,6 +37,7 @@ use ep9_vm::{
     Args, Cx, HostTable, IntrinsicId, JsFunction, JsObject, JsResult, JsString, Local, PropAttrs,
 };
 
+use super::super::source_map::cache;
 use super::arrow::SourcePlace;
 use super::compile::{self, Compiled, Import};
 use super::context::{self, VmContext};
@@ -238,12 +239,12 @@ fn run_options<'s>(
 
 // ---- making a Script ------------------------------------------------------------------------------
 
-/// Compiles the code of a Script for its realm. A SyntaxError gets the arrow.
+/// Compiles the code of a Script for its realm, and gives its text too. A SyntaxError gets the arrow.
 fn compile_parts<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
     parts: &ScriptParts<'s>,
-) -> JsResult<Rc<Compiled>> {
+) -> JsResult<(Rc<Compiled>, String)> {
     let filename = cx.to_rust_string(parts.filename)?;
     let place = place_of(filename, parts.line, parts.column);
     let mut source = cx.to_rust_string(parts.code)?;
@@ -260,22 +261,68 @@ fn compile_parts<'s>(
         None => None,
     };
     let unit = compile::script(cx, data, &source, parts.code, &place, realm)?;
-    Ok(Rc::new(Compiled {
+    let compiled = Rc::new(Compiled {
         unit,
         place,
         import: parts.import,
-    }))
+    });
+    Ok((compiled, source))
 }
 
-/// The object of a compiled script, with the prototype `proto`.
+/// The names of the two URLs of a script.
+const URLS: [&str; 2] = ["sourceURL", "sourceMapURL"];
+
+/// The values of [`URLS`] for a script with the text `source`.
+fn urls_of<'s>(cx: &mut Cx<'s>, source: &str) -> JsResult<[Local<'s>; 2]> {
+    let mut values = [Local::undefined(); 2];
+    for (value, url) in values.iter_mut().zip(cache::urls(source)) {
+        if let Some(url) = url {
+            *value = cx.new_string(url)?.into();
+        }
+    }
+    Ok(values)
+}
+
+/// An object with the prototype `proto`, the field `kept` of a script and its URLs.
+fn object_with_urls<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    proto: Local<'s, JsObject>,
+    kept: Local<'s>,
+    [url, map_url]: [Local<'s>; 2],
+) -> JsResult<Local<'s, JsObject>> {
+    let name = data.key(cx, VmItem::ScriptName)?;
+    let like = super::kept(cx, data, VmItem::ScriptLike, |cx| {
+        let none = Local::undefined();
+        let [url, map_url] = URLS.map(|name| (cx.key(name), none));
+        Ok(cx.new_template(proto, &[(name, none), url, map_url]).into())
+    })?;
+    if let Some(like) = like.as_object() {
+        let values = [kept, url, map_url];
+        let made = match cx.get_prototype_of(like)?.is_same_bits(&proto) {
+            true => cx.new_object_from(like, &values),
+            false => cx.new_object_below(proto, like, &values),
+        };
+        if let Some(script) = made {
+            return Ok(script);
+        }
+    }
+    let script = cx.new_private_object(proto, name, kept);
+    for (name, url) in URLS.into_iter().zip([url, map_url]) {
+        cx.put(script, name, url)?;
+    }
+    Ok(script)
+}
+
+/// The object of a compiled script, with the prototype `proto`; with `urls` it has their properties.
 fn script_object<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
     proto: Local<'s, JsObject>,
     compiled: Rc<Compiled>,
     code: Local<'s, JsString>,
+    urls: Option<[Local<'s>; 2]>,
 ) -> JsResult<Local<'s, JsObject>> {
-    let name = data.key(cx, VmItem::ScriptName)?;
     let registry = super::kept(cx, data, VmItem::Registry, |cx| {
         let proto = cx.intrinsic(IntrinsicId::FinalizationRegistryPrototype);
         let release = cx.new_builtin_closure(release, "", 1, Local::undefined());
@@ -291,13 +338,20 @@ fn script_object<'s>(
     };
     let id_val = Local::number(f64::from(id));
     let kept = cx.new_record(&[id_val, code.into()]);
-    let script = cx.new_private_object(proto, name, kept);
-    if let Err(t) = cx.finalization_registry_register(registry, script, id_val, Local::undefined())
-    {
+    let made = match urls {
+        Some(urls) => object_with_urls(cx, data, proto, kept.into(), urls),
+        None => data
+            .key(cx, VmItem::ScriptName)
+            .map(|name| cx.new_private_object(proto, name, kept)),
+    };
+    let made = made.and_then(|script| {
+        cx.finalization_registry_register(registry, script, id_val, Local::undefined())?;
+        Ok(script)
+    });
+    if made.is_err() {
         shared(cx)?.vm.borrow_mut().remove(id);
-        return Err(t);
     }
-    Ok(script)
+    made
 }
 
 /// The callback of the registry: drops the unit of a Script that the collector freed.
@@ -321,13 +375,23 @@ fn contextify<'s>(
     new_target: Local<'s, JsObject>,
 ) -> JsResult<Local<'s>> {
     let proto = cx.get_prototype_from_constructor(new_target, IntrinsicId::ObjectPrototype)?;
-    let compiled = compile_parts(cx, data, parts)?;
-    let script: Local<'s> = script_object(cx, data, proto, compiled, parts.code)?.into();
-    if !parts.cached.is_undefined() {
+    let (compiled, source) = compile_parts(cx, data, parts)?;
+    let urls = urls_of(cx, &source)?;
+    let is_rejected = !parts.cached.is_undefined();
+    let is_produced = parts.produce.as_bool() == Some(true);
+    // (the URLs are the last properties)
+    let first = (!is_rejected && !is_produced).then_some(urls);
+    let script: Local<'s> = script_object(cx, data, proto, compiled, parts.code, first)?.into();
+    if is_rejected {
         cx.put(script, "cachedDataRejected", Local::boolean(true))?;
     }
-    if parts.produce.as_bool() == Some(true) {
+    if is_produced {
         cx.put(script, "cachedDataProduced", Local::boolean(false))?;
+    }
+    if first.is_none() {
+        for (name, url) in URLS.into_iter().zip(urls) {
+            cx.put(script, name, url)?;
+        }
     }
     Ok(script)
 }
@@ -504,7 +568,9 @@ impl<'s> Runner<'s> {
             Runner::This(this) => Ok(this),
             Runner::Ready(unit, code) => {
                 let proto = prototype_of(cx, data, VmItem::Script)?;
-                Ok(script_object(cx, data, proto, unit, code)?.into())
+                let source = cx.to_rust_string(code)?;
+                let urls = urls_of(cx, &source)?;
+                Ok(script_object(cx, data, proto, unit, code, Some(urls))?.into())
             }
         }
     }
@@ -685,7 +751,7 @@ fn created<'s>(
         && parts.cached.is_undefined()
         && parts.produce.as_bool() != Some(true);
     let script = if is_plain {
-        let runner = Runner::Ready(compile_parts(cx, data, &parts)?, parts.code);
+        let runner = Runner::Ready(compile_parts(cx, data, &parts)?.0, parts.code);
         if is_ours(cx, data, name, item)? {
             return Ok(Ok(runner));
         }

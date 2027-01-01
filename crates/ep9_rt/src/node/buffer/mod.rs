@@ -44,6 +44,7 @@ use ep9_vm::{
 pub(in crate::node) use self::class::alloc_as_ours;
 pub(crate) use self::codec::Enc;
 use self::codec::Text;
+pub(in crate::node) use self::search::{find_byte_fwd, find_bytes_rev};
 use super::{get, throw_code};
 use crate::keep;
 use crate::web::{buffer_source, slots};

@@ -498,8 +498,7 @@ fn draw(columns: &[Column]) -> String {
     lines.join("\n")
 }
 
-/// The columns that `text` takes in a terminal (node's `getStringWidth`: 2 for a wide character,
-/// 0 for a combining one).
+/// The columns that `text` takes in a terminal (node's `getStringWidth`).
 fn width(text: &str) -> usize {
     // (a color, `ESC [ 33 m`, has no width)
     let mut color = false;
@@ -508,20 +507,7 @@ fn width(text: &str) -> usize {
         color = hidden && *c != 'm';
         !hidden
     });
-    seen.map(|c| char_width(u32::from(c))).sum()
-}
-
-fn char_width(c: u32) -> usize {
-    match c {
-        0..=0x1f | 0x7f..=0x9f | 0x300..=0x36f | 0x200b..=0x200f | 0x20d0..=0x20ff => 0,
-        0xfe00..=0xfe0f | 0xfe20..=0xfe2f | 0xe0100..=0xe01ef => 0,
-        0x1100..=0x115f | 0x2329 | 0x232a | 0x2e80..=0x3247 if c != 0x303f => 2,
-        0x3250..=0x4dbf | 0x4e00..=0xa4c6 | 0xa960..=0xa97c | 0xac00..=0xd7a3 => 2,
-        0xf900..=0xfaff | 0xfe10..=0xfe19 | 0xfe30..=0xfe6b | 0xff01..=0xff60 => 2,
-        0xffe0..=0xffe6 | 0x1b000..=0x1b001 | 0x1f200..=0x1f251 => 2,
-        0x1f300..=0x1f64f | 0x1f900..=0x1f9ff | 0x20000..=0x3fffd => 2,
-        _ => 1,
-    }
+    seen.map(|c| super::util::width::of_char(c.into())).sum()
 }
 
 #[cfg(test)]

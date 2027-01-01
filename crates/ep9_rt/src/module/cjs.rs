@@ -62,6 +62,7 @@ use crate::keep;
 use crate::load::{self, Compile, FileCode, Form, NotCommonJs};
 use crate::node::buffer::MAX_STRING;
 use crate::node::diagnostics_channel;
+use crate::node::source_map::cache as source_map;
 use crate::state::{self, Shared};
 
 /// The text before the source of a CommonJS module (one line).
@@ -537,6 +538,23 @@ enum Code {
     Text(String),
 }
 
+/// Keeps the source map that the file `name` names, if they are on (`node/source_map/cache.rs`).
+#[inline]
+fn has_map<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    module: Local<'s, JsObject>,
+    name: &str,
+    unit: &VerifiedUnit,
+) -> JsResult<()> {
+    let rt = shared(cx)?;
+    if !rt.source_maps.is_on() {
+        return Ok(());
+    }
+    let source = unit.source.as_deref().map_or("", unwrapped);
+    source_map::loaded_module(cx, k, &rt, module, [name, source])
+}
+
 /// Runs the CommonJS module body of `name` with its `module` object.
 fn run_body<'s>(
     cx: &mut Cx<'s>,
@@ -556,13 +574,14 @@ fn run_body<'s>(
             }
         }
     };
+    let module = made.module;
+    has_map(cx, k, module, name, &unit)?;
     let f = cx.run_script_in_wrapper(unit, name, HEAD)?;
     if !f.is_callable() {
         return Err(
             cx.throw_type_error(&format!("ep9_rt: the wrapper of {name} is not a function"))
         );
     }
-    let module = made.module;
     let key = class.atom(cx, Atom::Exports)?;
     let exports = cx.get(module, key)?;
     let req = make_require(cx, k, class, id, module, made.folders.into())?;
@@ -1680,8 +1699,9 @@ pub(crate) fn run_main<'s>(
     let Some((name, Some(path), format)) = node else {
         return Err(cx.throw_type_error("ep9_rt: the entry has no module"));
     };
-    // (The client of `--inspect` reads `module` and `require` in a frame of any entry.)
-    let is_seen = rt.inspect.get().is_some();
+    // (The client of `--inspect` reads `module` and `require` in a frame of any entry; a source map belongs to a module
+    // object.)
+    let is_seen = rt.inspect.get().is_some() || rt.source_maps.is_on();
     let unit = match unit {
         Some(unit) if !is_seen && !names_module(&unit) && keep::loader(cx, k)?.is_none() => {
             return run_alone(cx, k, (id, name, format), unit);

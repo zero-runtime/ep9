@@ -600,6 +600,8 @@ fn inv_f2_flag_ledger() {
         "--inspect-port",
         "--code-cache",
         "--no-code-cache",
+        // It keeps the maps of the texts, for the lines of a stack.
+        "--enable-source-maps",
         // It does nothing.
         "--expose-gc",
     ];

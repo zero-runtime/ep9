@@ -50,7 +50,7 @@ pub(super) fn int(v: Local<'_>) -> i32 {
 }
 
 /// The rows of [`ROWS`] for this system.
-fn rows() -> impl Iterator<Item = Row> {
+pub(super) fn rows() -> impl Iterator<Item = Row> {
     let column = match std::env::consts::OS {
         "windows" => 3,
         "macos" => 2,
@@ -158,7 +158,7 @@ pub(super) fn number_of(name: &str) -> i32 {
 }
 
 /// One error: the code, node's `errno` on this system, the text.
-type Row = (&'static str, i32, &'static str);
+pub(super) type Row = (&'static str, i32, &'static str);
 
 /// One line per error: the code, node's `errno` on Linux, on macOS and on Windows, the text. A code that a
 /// system does not have gets a number of libuv there (below -3000). (One text and no table: the loader of

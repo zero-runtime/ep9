@@ -909,7 +909,8 @@ fn jumps_on(rt: &Runtime, fi: &FunctionInfo, f: FrameRef) -> bool {
     }
 }
 
-/// A new cell with the frames of the VM stack now, from the top. GC point; runs no JS.
+/// A new cell with the frames of the VM stack now, from the top: as many as `Error.stackTraceLimit` says. GC
+/// point; runs no JS.
 pub(crate) fn frames(cx: &mut Cx, skip: Skip) -> u64 {
     let rt = cx.rt();
     let error = error_constructor(rt);
@@ -918,12 +919,19 @@ pub(crate) fn frames(cx: &mut Cx, skip: Skip) -> u64 {
     } else {
         Some(rt.stack_trace_limit)
     };
+    let hold = limit.is_some_and(|n| n > 0) && has_own_prepare(rt, error);
+    frames_up_to(cx, skip, limit, hold)
+}
+
+/// [`frames`] with a `limit` of the caller. `hold`: the frames of sloppy code keep their function and receiver.
+pub(crate) fn frames_up_to(cx: &mut Cx, skip: Skip, limit: Option<usize>, hold: bool) -> u64 {
+    let rt = cx.rt();
     let mut w = Walk {
         words: Words::new(),
         count: 0,
         limit: limit.unwrap_or(0),
         site: None,
-        hold: limit.is_some_and(|n| n > 0) && has_own_prepare(rt, error),
+        hold,
         open: false,
         called: false,
         last: (HOLE, UNDEFINED),

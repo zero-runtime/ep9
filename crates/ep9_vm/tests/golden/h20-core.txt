@@ -1762,5 +1762,6 @@ abi: impl<'s> Cx<'s> :: pub fn take_rejected_with_contexts(&mut self) -> JsResul
 abi: pub type PromiseHook = for<'s> fn(&mut Cx<'s>, PromiseEvent, Local<'s, JsObject>, Local<'s>)
 path: ep9_vm::PromiseEvent = abi::PromiseEvent
 path: ep9_vm::PromiseHook = abi::PromiseHook
+abi: impl<'s> Cx<'s> :: pub fn running_frames(&mut self, Local<'s>, usize) -> (Local<'s, JsObject>, u32)
 path: ep9_vm::abi::PromiseEvent
 path: ep9_vm::abi::PromiseHook

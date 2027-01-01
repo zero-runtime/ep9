@@ -48,8 +48,10 @@
 
 mod colors;
 pub(super) mod inspect_glue;
+mod system;
 mod text;
 mod types;
+pub(super) mod width;
 mod wrap;
 
 use ep9_vm::{
@@ -60,6 +62,7 @@ use ep9_vm::{
 use super::buffer::check::old_kind;
 use super::inspect::{self, Options};
 use super::{console, dotenv, errors, get, shared};
+pub(super) use text::strip_utf16 as strip_vt;
 
 pub(crate) use colors::make_colors;
 pub(crate) use inspect_glue::make_inspect_record;
@@ -148,6 +151,15 @@ fn util_exports(t: &mut HostTable) {
     old(t, "format", 0, util_format_fn);
     old(t, "styleText", 3, text::style_text_fn);
     old(t, "formatWithOptions", 1, util_format_with_options_fn);
+    old(t, "getCallSites", 0, system::get_call_sites);
+    old(t, "getSystemErrorMap", 0, system::get_system_error_map);
+    old(t, "getSystemErrorName", 1, system::get_system_error_name);
+    old(
+        t,
+        "getSystemErrorMessage",
+        1,
+        system::get_system_error_message,
+    );
     old(t, "inherits", 2, inherits_fn);
     t.item("inspect", slot::INSPECT as u32)
         .attrs(PropAttrs::ALL);

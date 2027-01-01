@@ -109,6 +109,7 @@ options:
   --lazy-files <mode>  the same for the files of the program (no TypeScript): off, on (a file of
                        {file_kib} KiB or more) or force (all); off with --lazy-eval off;
                        default: {files_default}
+  --enable-source-maps the lines of a stack show the source that a sourceMappingURL comment names
 {addons}  --expose-gc          nothing: the function gc() is always there
   -h, --help           print this text
 
@@ -126,7 +127,7 @@ globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImme
 clearImmediate, queueMicrotask, process, console, Ep9.serve({{ fetch, port, hostname }}),
 print(...args), gc(); require in CommonJS modules. Built-in modules: node:assert, node:buffer, node:console,
 node:crypto (createHash), node:events, node:fs, node:fs/promises, node:module, node:os, node:path,
-node:perf_hooks, node:process, node:readline (the cursor functions), node:stream, node:timers,
+node:perf_hooks, node:process, node:readline, node:readline/promises, node:stream, node:timers,
 node:tty, node:url, node:util, node:v8 (startupSnapshot), node:vm.
 {extra}"
     )
@@ -176,6 +177,16 @@ fn is_node_flag(arg: &str, canonical: &str) -> bool {
             .bytes()
             .zip(c_name.bytes())
             .all(|(a, c)| a == c || (a == b'_' && c == b'-'))
+}
+
+/// What `--enable-source-maps` and its opposite say, on the command line and in the `execArgv` of a worker.
+pub(crate) fn source_maps_flag(arg: &str) -> Option<bool> {
+    [
+        ("--enable-source-maps", true),
+        ("--no-enable-source-maps", false),
+    ]
+    .into_iter()
+    .find_map(|(flag, on)| is_node_flag(arg, flag).then_some(on))
 }
 
 /// The command line as runtime options; `None` for `--help`. `extra_flag` receives any
@@ -251,6 +262,9 @@ pub fn parse_with(
                 opts.addon_errors = false;
             }
             "--expose-gc" | "--expose_gc" => {}
+            a if source_maps_flag(a).is_some() => {
+                opts.source_maps = source_maps_flag(a) == Some(true);
+            }
             "--unit-dir" if front.units.is_some() => {
                 let v = it.next().ok_or("--unit-dir needs a value")?;
                 opts.units = unit_folder(front, v)?;
@@ -459,6 +473,24 @@ mod tests {
         let port = "port <N> (0: a free port; default 3000; the\n                       \
                     env var PORT sets the default)\n  --gc-stress";
         assert!(text.contains(port), "{text}");
+    }
+
+    #[test]
+    fn the_flag_of_the_source_maps_has_the_forms_of_node() {
+        let on = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let opts = parse(&front("ep9rt", None), &argv).expect("no usage error");
+            opts.expect("no --help").source_maps
+        };
+        assert!(!on(&["a.js"]));
+        assert!(on(&["--enable-source-maps", "a.js"]));
+        assert!(on(&["--enable_source_maps", "a.js"]));
+        assert!(!on(&[
+            "--enable-source-maps",
+            "--no-enable-source-maps",
+            "a.js"
+        ]));
+        assert!(!on(&["a.js", "--enable-source-maps"]));
     }
 
     /// `--lazy-eval` of both binaries (A1 EVAL-LAZY): no flag = the default of the engine, and a

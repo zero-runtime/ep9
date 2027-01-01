@@ -829,6 +829,13 @@ fn many_fetch_objects_keep_their_state() {
     plain_program_matches("fetch_many.js");
 }
 
+/// `tests/plain/readline_paste.js`: 100,000 keys in one line of `node:readline`. With `--gc-stress` a collection for
+/// each of them takes minutes; `tests/e2e/readline/terminal.js` has a short paste in both modes.
+#[test]
+fn a_paste_of_100_kb_shares_the_text_of_the_line() {
+    plain_program_matches("readline_paste.js");
+}
+
 /// `tests/plain/fetch_many.js` under `--gc-stress` in release builds only (about 17 s there):
 /// its 900 objects alive at once, a Request made from a Headers object and a Response made
 /// from a Request's headers are in no other GC-stress run. Debug builds skip it (680 s).

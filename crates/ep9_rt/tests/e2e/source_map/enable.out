@@ -1,0 +1,81 @@
+false {"enabled":false,"nodeModules":false,"generatedCode":false} true
+Error: early: closed for x
+    at t.open (maps/early.js:1:87)
+    at Object.e [as visit] (maps/early.js:2:17)
+true {"enabled":true,"nodeModules":true,"generatedCode":true} true null
+loaded before: undefined Error: early: closed for x
+    at t.open (maps/early.js:1:87)
+Error: A: closed for x
+    at t.open (maps/shop.ts:6:12)
+    at Object.e (maps/shop.ts:14:8)
+    at enable.js:23:34
+TypeError: no name
+    at new t (maps/shop.ts:3:22)
+    at enable.js:25:26
+    at thrown (enable.js:12:31)
+TypeError: no name
+    at new t (maps/shop.ts:3:22)
+    at enable.js:26:34
+    at thrown (enable.js:12:31)
+true true true true
+{"version":3,"sources":["URL/maps/shop.ts"],"names":["Shop","open","wait","visit","shop"],"mappings":"AAAO,MAAMA,EACX,eACE,MAAW,MAAM,qCAEnBC,IAAAA,IACG,MAAM,2CAETC,UAAAA,IACE,WACA,KAAKD;AAGT,SAAgBE,CAAAA,IACdC,EAAKH,UADP","file":"shop.js","sourceRoot":""} [168,58,32,0]
+{"generatedLine":1,"generatedColumn":16,"originalSource":"URL/maps/shop.ts","originalLine":13,"originalColumn":7,"name":"open"} {"name":"open","fileName":"URL/maps/shop.ts","lineNumber":14,"columnNumber":8}
+Error: B: closed for x
+    at t.open (maps/shop.ts:6:12)
+    at Object.e (maps/inline/shop.ts:14:8)
+    at enable.js:31:54
+URL/maps/inline/shop.ts
+no_file.js undefined Error: bad: closed for x
+    at t.open (maps/no_file.js:1:87)
+bad_json.js undefined Error: bad: closed for x
+    at t.open (maps/bad_json.js:1:87)
+bad_kind.js undefined Error: bad: closed for x
+    at t.open (maps/bad_kind.js:1:87)
+Error: //# sourceMappingURL=shop.js.map
+    at module.exports (maps/text.js:1:32) undefined
+undefined
+undefined
+undefined
+undefined
+undefined
+undefined
+undefined
+undefined
+Error: generated
+    at eval (CWD/inline/shop.ts:1:14)
+false true
+Error: generated
+    at eval (/gen/inline/shop.ts:1:14) file:///gen/inline/shop.ts
+Error: generated true
+undefined
+maps/shop.js | 1 | 87 | t.open (maps/shop.js:1:87) | Error: C: closed for x
+    at t.open (maps/shop.ts:6:12)
+    at Object.e (maps/shop.ts:14:8)
+Error: D: closed for x
+    at t.open (maps/shop.ts:6:12)
+    at Object.e (maps/shop.ts:14:8)
+TypeError [ERR_INVALID_ARG_TYPE]: The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (5)
+Error
+    at Object.<anonymous> (enable.js:67:7)
+false true
+{"enabled":true,"nodeModules":false,"generatedCode":false}
+undefined Error: E: closed for x
+    at t.open (maps/node_modules/pack/index.js:1:87)
+false {"enabled":false,"nodeModules":true,"generatedCode":false}
+Error: F: closed for x
+    at t.open (maps/shop.js:1:87) | Error: A: closed for x
+    at t.open (maps/shop.ts:6:12)
+TypeError ERR_INVALID_ARG_TYPE The "enabled" argument must be of type boolean. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "enabled" argument must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "enabled" argument must be of type boolean. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options.nodeModules" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.generatedCode" property must be of type boolean. Received null
+Error: G: closed for me
+    at t.open (maps/shop.ts:6:12)
+    at t.wait (maps/shop.ts:10:10)
+s.js true undefined undefined
+[["sourceURL","sourceMapURL"],{"writable":true,"enumerable":true,"configurable":true},null,1] [["sourceURL","sourceMapURL"],{"writable":true,"enumerable":true,"configurable":true},"u",2] [["sourceURL","sourceMapURL"],{"value":"m","writable":true,"enumerable":true,"configurable":true},null,3]
+true cachedDataRejected,sourceURL,sourceMapURL
+sourceURL,sourceMapURL t.js
+2

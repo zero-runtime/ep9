@@ -1,0 +1,29 @@
+["a","b","","c","close"]
+["a","b","","c","d","e","f","close"]
+["a","b","c","","d","close"]
+["grüße 😀","close"]
+["xyz","end","close"]
+["","close"]
+["no end","close"]
+["a","b","close"] ["a","b","close"]
+["a","b","pause","c"] true true 0 0
+Error ERR_USE_AFTER_CLOSE readline was closed
+Error ERR_USE_AFTER_CLOSE readline was closed
+Error ERR_USE_AFTER_CLOSE readline was closed
+Error ERR_USE_AFTER_CLOSE readline was closed
+undefined
+line <1>
+line <2>
+own 3
+own 4
+5 true undefined
+true false >  {"cols":2,"rows":0}
+true true
+one,two,three
+only 1
+undefined true
+closed by the signal
+undefined
+error of the input
+true
+closed in the next tick

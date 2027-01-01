@@ -39,6 +39,7 @@
 )]
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use ep9_bytecode::sha256::{self, Sha256};
 use ep9_vm::{
@@ -47,6 +48,9 @@ use ep9_vm::{
 };
 
 use super::errors;
+use super::source_map::cache;
+use crate::keep;
+use crate::state::Shared;
 
 /// V8's first value of `Error.stackTraceLimit`.
 const LIMIT: i32 = 10;
@@ -270,6 +274,9 @@ fn format<'s>(
         f = cx.get_v(error, "prepareStackTrace")?;
     }
     if f.is_same_bits(&default) || !f.is_callable() {
+        if let Some(shared) = with_maps() {
+            return mapped_text(cx, &shared, holder);
+        }
         // (first: a getter of `name` or `message` can read or write this `stack`, and then its frames go)
         let lines = cx.stack_lines(holder);
         let head = if is_coded(cx, holder.into()) {
@@ -281,6 +288,73 @@ fn format<'s>(
     }
     let trace = sites(cx, r, holder)?;
     cx.call(f, error, &[holder.into(), trace.into()])
+}
+
+/// The runtime, if its source maps are on.
+fn with_maps() -> Option<Rc<Shared>> {
+    crate::state::current().filter(|shared| shared.source_maps.is_on())
+}
+
+/// The text of `stack` with the places in the sources (`source_map/cache.rs`).
+#[cold]
+fn mapped_text<'s>(
+    cx: &mut Cx<'s>,
+    shared: &Shared,
+    holder: Local<'s, JsObject>,
+) -> JsResult<Local<'s>> {
+    // (the record stays if a getter of `name` or `message` writes this `stack`)
+    let frames = cx.stack_frames(holder);
+    let head = if is_coded(cx, holder.into()) {
+        coded_head(cx, holder)?
+    } else {
+        error_string(cx, holder)?
+    };
+    let k = keep::of_global(cx)?;
+    let lines = cache::stack_lines(cx, k, shared, frames)?;
+    with_lines(cx, &lines, head)
+}
+
+/// `ArrayPrototypeMap(trace, ..)` of node's `prepareStackTraceWithSourceMaps`: the lines of `trace`, whose CallSite
+/// objects get the places in the sources.
+#[cold]
+fn mapped_trace<'s>(
+    cx: &mut Cx<'s>,
+    shared: &Shared,
+    record: Local<'s, JsObject>,
+    trace: Local<'s>,
+    count: u64,
+) -> JsResult<Local<'s, JsString>> {
+    let k = keep::of_global(cx)?;
+    let trace = cx.to_object(trace)?;
+    let like = site_model(cx, record)?;
+    let names = [0, 1].map(|i| {
+        cx.field_key(like, i)
+            .map_or(Local::undefined(), |k| k.value())
+    });
+    let data = cx.new_record(&[like.into(), names[0], names[1]]).into();
+    let frame = |cx: &mut Cx<'s>, site: Local<'s>| {
+        let [frames, i] = site_fields(cx, site, data)?;
+        cx.stack_frame(frames.as_object()?, i.as_number()? as u32)
+    };
+    let mut last = cache::LastMap::new();
+    let mut lines = cx.new_string("")?;
+    for i in 0..count {
+        cx.poll_interrupt()?;
+        let site = cx.get_index(trace, i)?;
+        let line = match frame(cx, site) {
+            Some(f) => {
+                let next = cx.get_index(trace, i + 1)?;
+                let caller = frame(cx, next);
+                let text = cache::frame_text(cx, k, shared, (&f, caller.as_ref()), &mut last)?;
+                cx.new_string(&text)?
+            }
+            None => cx.to_string(site)?,
+        };
+        let between = cx.new_string("\n    at ")?;
+        lines = cx.string_concat(lines, between)?;
+        lines = cx.string_concat(lines, line)?;
+    }
+    Ok(lines)
 }
 
 /// The text `head` with the `lines` of the frames: one flat string (less memory than a pair), if the units
@@ -700,6 +774,11 @@ fn prepare_stack_trace<'s>(
     let length = cx.get_v(trace, "length")?;
     if length.as_number() == Some(0.0) {
         return Ok(head.into());
+    }
+    if let Some(shared) = with_maps() {
+        let count = cx.to_number(length)?.max(0.0) as u64;
+        let lines = mapped_trace(cx, &shared, r, trace, count)?;
+        return Ok(cx.string_concat(head, lines)?.into());
     }
     let join = cx.get(r, JOIN)?;
     let between = cx.new_string("\n    at ")?;

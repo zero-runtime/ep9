@@ -751,7 +751,12 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           crates/ep9_rt/src/node/lib/stream_iter.ts, stream_from.ts (lazy async
           generators for createAsyncIterator and fromReadable; node:stream,
           node:stream/consumers, node:stream/promises; its parts end-of-stream
-          and pipeline are by Mathias Buus); readline.rs (node:readline, in Rust);
+          and pipeline are by Mathias Buus); readline.rs and readline/
+          (node:readline and node:readline/promises, from lib/readline.js,
+          lib/readline/promises.js, lib/internal/readline/ and
+          lib/internal/repl/history.js, in Rust); util/width.rs
+          (getStringWidth) and util/system.rs (getCallSites, the names of the
+          system errors);
           abort.rs (AbortController and AbortSignal, in Rust);
           worker_threads.rs and worker_threads/io.rs (in Rust: node:worker_threads,
           from node's lib/internal/worker/io.js, lib/worker_threads.js and
@@ -795,6 +800,9 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           file comment names its source files and the parts that differ):
           crates/ep9_rt/src/node/module/ (mod.rs, load.rs, resolve.rs,
           hooks.rs, in Rust),
+          crates/ep9_rt/src/node/source_map/cache.rs (from
+          lib/internal/source_map/source_map_cache.js and
+          prepare_stack_trace.js, in Rust; it keeps node's header),
           and crates/ep9_rt/src/node/source_map.rs (V8's
           SourceMap.js with node's changes, in Rust; it keeps V8's header). The programs
           of crates/ep9_rt/tests/e2e/module are ep9's own.
