@@ -44,7 +44,10 @@ pub use request::{
     StubFacts, TestControls, ValueBits, VmLayout,
 };
 pub use templates::shared::{SHARED_ROUTINE_COUNT, SharedRoutines, shared_routines};
-pub use translate::{CallSite, OFF_IN_REGISTER, Share, TextClass, Translation, translate};
+pub use translate::{
+    CallSite, ContextNeed, LoopEntry, LoopNeeds, OFF_IN_REGISTER, Share, TextClass, Translation,
+    translate,
+};
 
 /// Translates one JIT function with calls to the shared `Near` routines slab via
 /// `RelocKind::Stub` (`bl` on aarch64, `call rel32` on x86-64), omitting per-function copies of
@@ -64,6 +67,7 @@ pub fn translate_shared(req: &CompileRequest<'_>) -> Result<Translation, Refusal
     let tail_jumps = std::mem::take(&mut em.tail_jumps);
     let unwind = std::mem::take(&mut em.unwind);
     let share = em.share;
+    let loops = std::mem::take(&mut em.loops);
     let desc = em.ops.into_asm().finish().map_err(|_| Refusal::Emit)?;
     Ok(Translation {
         desc,
@@ -72,5 +76,6 @@ pub fn translate_shared(req: &CompileRequest<'_>) -> Result<Translation, Refusal
         tail_jumps,
         unwind,
         share,
+        loops,
     })
 }

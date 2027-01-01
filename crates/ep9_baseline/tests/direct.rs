@@ -88,8 +88,8 @@ fn count(t: &Translation, entry: u32) -> usize {
 }
 
 /// Every resume marker R of every function has the pad P after it and the direct pad DP at
-/// `resume_direct_off`, and a function has 1 marker for each call site of form T, and 1 for its
-/// accessors ([`push_tail`]).
+/// `resume_direct_off`, and a function has 1 marker for each call site of form T, 1 for its
+/// accessors ([`push_tail`]), and 1 for the entry of each loop.
 #[test]
 fn the_direct_pad_is_at_one_distance() {
     for arch in [Arch::A64, Arch::X64] {
@@ -106,13 +106,49 @@ fn the_direct_pad_is_at_one_distance() {
                 .filter(|&i| text[i..].starts_with(&r))
                 .collect();
             let calls = count(t, rt.call_site) + count(t, rt.call_push);
-            assert_eq!(at.len(), calls + push_tail(t), "{what}: the markers");
+            let want = calls + push_tail(t) + t.loops.len();
+            assert_eq!(at.len(), want, "{what}: the markers");
             for i in at {
                 assert_eq!(text[i + c..i + c + 4], pad(arch), "{what}: DP of R at {i}");
             }
             sites += calls;
         });
         assert!(sites > 40, "{arch:?}: {sites} call sites");
+    }
+}
+
+/// JIT text of form T has an entry for the target of each `JumpLoop`, in bytecode order, and each one is a
+/// marker R whose way ends in a jump to the text of the header. Unit text and form N have none.
+#[test]
+fn each_loop_header_has_an_entry() {
+    use std::collections::BTreeSet;
+    for arch in [Arch::A64, Arch::X64] {
+        let mut n = 0;
+        let mut check = |what: &str, code: &[u8], t: &Translation, text: &[u8], jit: bool| {
+            let insns = Instructions::new(code).map(|i| i.expect("an instruction"));
+            let heads = insns.filter(|i| i.opcode == Opcode::JumpLoop);
+            let heads: BTreeSet<u32> = heads.map(|i| i.jump_target().expect("a target")).collect();
+            let want: Vec<u32> = heads.into_iter().filter(|_| jit).collect();
+            let got: Vec<u32> = t.loops.iter().map(|l| l.off).collect();
+            assert_eq!(got, want, "{what}");
+            for l in &t.loops {
+                let r = l.at as usize;
+                assert_eq!(text[r], 0xfb, "{what}: R of the loop at {}", l.off);
+                let dp = r + ep9_baseline::ops::new(arch).resume_direct_off() as usize;
+                assert_eq!(text[dp..dp + 4], pad(arch), "{what}: DP");
+                n += 1;
+            }
+        };
+        each_text(arch, |what, code, t, text| {
+            check(what, code, t, text, !what.contains("UnitRw"));
+        });
+        for src in CORPUS {
+            for f in &unit(src).functions {
+                let t = translate(&request(f, arch, DataReg::Vector)).expect("a translation");
+                assert_eq!(t.loops, [], "form N");
+            }
+        }
+        assert!(n > 20, "{arch:?}: {n} loops");
     }
 }
 

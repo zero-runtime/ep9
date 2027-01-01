@@ -708,7 +708,7 @@ pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:29-31	crates/ep9_vm/
 # X64-DEP: H15:217 names `rustc_cmd` by a line number that it had at an older commit too, for another line.
 pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:203	tools/xtask/src/disasm.rs	^fn rustc_cmd\(toolchain	0
 # DEBUGGER (2026-12-25): the last line of the cold arm of JumpLoop changed in place; doc 13:842 still means that arm (pin).
-pin	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:2002-2010	crates/ep9_vm/src/interp/ops.rs	^op\!\(JumpLoop\(st\, target\: Back	0	^    Done\:\:Jump\(crate\:\:debug\:\:pc_after_poll\(st\.cx\, st\.fp\, st\.back\(target\)\)\)$	0
+pin	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:2002-2010	crates/ep9_vm/src/interp/ops.rs	^op\!\(JumpLoop\(st\, target\: Back	0	^    Done\:\:Jump\(slow\:\:after_loop_poll\(st\.cx\, st\.fp\, st\.back\(target\)\)\)$	0
 # DEBUGGER: H29:287 names the attribute over `impl NativeCx` by a line number that it had at an older commit too, for another line.
 pin	H29-deopt-contract.md	crates/ep9_vm/src/native.rs:1416	crates/ep9_vm/src/native.rs	^/// The deopt part of the spike API \(M5\-P1 SPIKEC\-5\)	-1
 # first-mobx (2026-12-27): the diff map gives this cite the line of `entry_fi`, 12 lines on.

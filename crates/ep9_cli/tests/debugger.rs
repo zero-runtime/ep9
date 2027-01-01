@@ -2458,6 +2458,106 @@ for (stays of [false, true]) for (const f of calls) { times = 1; print(f.name, f
     }
 }
 
+/// The client comes while a loop runs that went over into T1 code at its header (`ep9_vm` `tier::loop_entry`): the
+/// frame goes on in the interpreter, and the session is that of T0. After the client has gone, the next loop goes
+/// over again. (The sampled tier with form T: a build with no optimization cannot run the loop under the sibling
+/// dispatch.)
+///
+/// It runs in a process of its own: the count of the frames that went over is of the process, and the other tests
+/// here have such loops too.
+#[cfg(all(feature = "jit", not(debug_assertions)))]
+#[test]
+fn a_session_in_a_loop_that_went_over() {
+    const ALONE: &str = "EP9_TEST_LOOP_SESSION_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args([
+                "a_session_in_a_loop_that_went_over",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(ALONE, "1")
+            .output()
+            .expect("a child process");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{:?} {text} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    const TEXT: &str = "\
+var stop = false;
+function spin(limit) {
+  let local = 'l', n = 0;
+  while (!stop) {
+    n = (n + 1) | 0;
+  }
+  return local + (n > limit);
+}
+function other(limit) { let n = 0; while (!stop) { n = (n + 1) | 0; } return n > limit; }
+print(spin(1));
+stop = false;
+print(other(2));
+";
+    fn entered() -> u64 {
+        let lines = ep9_tier::detail_lines();
+        let line = lines.iter().find(|l| l.starts_with("t1 loops=")).unwrap();
+        line.rsplit('=').next().unwrap().parse().unwrap()
+    }
+    let session = |hot_t1: bool| {
+        let mode = Mode {
+            dispatch: Dispatch::Sibling,
+            hot_t1,
+            ..PLAIN
+        };
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (pauses, before) = (Rc::clone(&log), entered());
+        let mut s = Session::attached(
+            mode,
+            |_, _| {},
+            move |cx, why| {
+                let mut log = pauses.borrow_mut();
+                let to = if log.len() < 3 {
+                    "'m'"
+                } else {
+                    "stop = true; 'w'"
+                };
+                let old = swap_local(cx, 0, "local", to);
+                log.push(format!("{} {old}", text(cx, why)));
+                if log.len() < 4 {
+                    return Over;
+                }
+                cx.debugger().disconnect();
+                let before = entered();
+                ask_later(300, move |cx| {
+                    assert_eq!(entered() > before, hot_t1, "the second loop");
+                    cx.evaluate("stop = true").expect("runs");
+                });
+                Resume
+            },
+        );
+        ask_later(100, move |cx| {
+            assert_eq!(entered() > before, hot_t1, "the first loop");
+            let d = cx.debugger();
+            d.connect();
+            d.set_breakpoint(1, 4, 0, None).expect("a location");
+        });
+        let out = run_script(&mut s.iso, TEXT);
+        assert_eq!(out, ["wtrue", "true"], "T1 {hot_t1}");
+        log.take()
+    };
+    let want = session(false);
+    assert!(
+        want[0].starts_with("bp[1] spin 5:4 l") && want.len() == 4,
+        "{want:?}"
+    );
+    assert_eq!(session(true), want);
+}
+
 /// The same in a hot function whose class is cold, so only the frame of the call runs T1 code. In form N
 /// that code calls Rust for the whole construct and goes on after it (`native::rt_construct`), but the frame
 /// has its copy by then.

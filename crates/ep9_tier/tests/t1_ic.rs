@@ -804,8 +804,8 @@ fn under_gc_stress(runs: Runs) {
     }
 }
 
-/// No T0 frame comes back into T1. So no access of a number sends the frame of strict code to T0
-/// (`ep9_baseline` `templates/block.rs`): a loop after it would run there.
+/// A T0 frame comes back into T1 at a poll of a loop only. So no access of a number sends the frame of strict code
+/// to T0 (`ep9_baseline` `templates/block.rs`).
 #[test]
 fn strict_code_with_a_number_as_its_receiver_runs_in_t1() {
     guarded(|| {

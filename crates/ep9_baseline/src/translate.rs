@@ -73,6 +73,39 @@ impl Share {
     }
 }
 
+/// Where a frame of T0 that runs a loop comes into the text (`templates/loop_entry.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoopEntry {
+    /// The bytecode offset of the loop header.
+    pub off: u32,
+    /// The text offset of the resume marker R of the entry: T0 goes on there as it returns to a call of
+    /// form T.
+    pub at: u32,
+    /// What the text behind the header takes for true. The one who enters tests it on the frame first.
+    pub needs: LoopNeeds,
+}
+
+/// What must hold for a frame that comes in by a [`LoopEntry`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoopNeeds {
+    /// The receiver is a cell.
+    pub receiver: bool,
+    /// These contexts are there.
+    pub contexts: Vec<ContextNeed>,
+}
+
+/// A context `depth` hops out from the register operand `from` (`None`: the current context of the frame),
+/// with at least `slots` slots. Each hop before it is a context too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextNeed {
+    /// The register operand of the first context.
+    pub from: Option<i32>,
+    /// The hops out from there.
+    pub depth: u32,
+    /// The slots that it has at least.
+    pub slots: u32,
+}
+
 /// The output of [`translate`].
 #[derive(Clone, Debug)]
 pub struct Translation {
@@ -91,6 +124,8 @@ pub struct Translation {
     pub unwind: Vec<UnwindRow>,
     /// The static class counts.
     pub share: Share,
+    /// The entry of each loop, by bytecode offset: only in JIT text of form T.
+    pub loops: Vec<LoopEntry>,
 }
 
 /// Translates one function, or refuses it for a function cause (never for an opcode).
@@ -103,6 +138,7 @@ pub fn translate(req: &CompileRequest<'_>) -> Result<Translation, Refusal> {
     let tail_jumps = std::mem::take(&mut em.tail_jumps);
     let unwind = std::mem::take(&mut em.unwind);
     let share = em.share;
+    let loops = std::mem::take(&mut em.loops);
     let desc = em.ops.into_asm().finish().map_err(|_| Refusal::Emit)?;
     Ok(Translation {
         desc,
@@ -111,6 +147,7 @@ pub fn translate(req: &CompileRequest<'_>) -> Result<Translation, Refusal> {
         tail_jumps,
         unwind,
         share,
+        loops,
     })
 }
 

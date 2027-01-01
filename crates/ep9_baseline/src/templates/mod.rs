@@ -8,6 +8,7 @@
 //!                       generator steps (`templates/generator.rs`)
 //!          cold blocks  per site: an inline miss, a step result 0, a poll, a throw, the overflow
 //!          tail         per function: the end of each step result 0
+//!          loop entries per loop: where a frame of T0 comes in (`templates/loop_entry.rs`)
 //! ```
 //!
 //! The routines are between the 2 long parts, because both call them: so a call crosses 1 of the
@@ -53,6 +54,7 @@ mod elements;
 mod generator;
 mod ic;
 mod inline;
+mod loop_entry;
 mod number;
 mod seam;
 pub(crate) mod shared;
@@ -72,7 +74,7 @@ use crate::ops::{
     Arg, Base, Cc, OpError, OpResult, Ops, R, STUB_CONSTRUCT, STUB_ENTER, STUB_RESUME, UnwindRow,
 };
 use crate::request::{Arch, CompileRequest, Control, DataReg, Refusal};
-use crate::translate::{CallSite, Share, TextClass};
+use crate::translate::{CallSite, LoopEntry, Share, TextClass};
 use block::{Block, Facts};
 use generator::Generators;
 use number::{NumberOp, Wide};
@@ -326,6 +328,8 @@ pub(crate) struct Emitter<'r, 'a> {
     /// The offset of a compare whose right operand is this constant, and not in the accumulator
     /// (`Emitter::constant_operand`).
     constant: Option<(u32, i32)>,
+    /// The loop entries ([`crate::Translation::loops`]).
+    pub(crate) loops: Vec<LoopEntry>,
 }
 
 /// The emit error of an op, as a refusal.
@@ -381,6 +385,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             same_sites: 0,
             moved: None,
             constant: None,
+            loops: Vec::new(),
         }
     }
 
@@ -747,6 +752,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         self.accessor_tail()?;
         self.leave_tail()?;
         self.tail()?;
+        self.loop_entries()?;
         self.text_since(from, TextClass::Other, 2);
         Ok(())
     }

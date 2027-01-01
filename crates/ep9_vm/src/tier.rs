@@ -16,6 +16,7 @@
 //!   call::call_bytecode  the poll or the last unit   HotReason::DispatchCall
 //!   feedback::make       the vector is linked        HotReason::VectorMade
 //!   slow::count_entry    TierStart::FirstEntry only  HotReason::Forced
+//!   slow::after_loop_poll   the loop goes on in the code: on_osr ([`loop_entry`])
 //!        │ no table: 1 null test, nothing else
 //!        v
 //!   on_hot(&mut TierCx, FunctionRef, reason) ── TierCx::register ──> native::register_code
@@ -67,8 +68,12 @@ pub use crate::native::InstallError;
 pub struct TierHooks {
     /// A function is hot, or got its vector, or is entered under [`TierStart::FirstEntry`].
     pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason),
-    /// The loop at bytecode offset `u32` of a T0 frame is hot: the pc of the T1 loop entry, or
-    /// 0 to stay in T0. No caller yet: the `JumpLoop` hook is stage S5a.
+    /// A T0 frame of a function with form T code polls at the end of a pass: where it goes on in the code,
+    /// for the loop whose header is at bytecode offset `u32`, or 0 to stay in T0 (`loop_entry`).
+    ///
+    /// The address is the resume marker R of an entry of the code in the slot of the function, and
+    /// [`TierCx::receiver_is_cell`] and [`TierCx::has_context`] said yes to all that the code behind it takes
+    /// for true. The contract of [`TierCx::register_form`] has this too.
     pub on_osr: fn(&mut TierCx<'_>, FunctionRef<'_>, u32) -> usize,
     /// The code `CodeEntry` is no longer valid (a deopt or a fuse). No caller yet.
     pub on_invalidate: fn(&mut TierCx<'_>, CodeEntry),
@@ -861,7 +866,9 @@ impl<'t> TierCx<'t> {
     /// is the entry of a function with the T0 handler ABI (`(cx, pc, fp, acc) -> u64`, jumped to
     /// from byte 0xFD with `pc` = ENTER stub, `fp` = frame of `f`) that runs `f`'s bytecode,
     /// leaves only per S4 §5 (a jump through `Cx.table` or direct form T jump), has a valid DE
-    /// pad at `code.start + direct_entry_off`, and valid P/DP pads after each 0xFB resume marker.
+    /// pad at `code.start + direct_entry_off`, and valid P/DP pads after each 0xFB resume marker. Each
+    /// address that [`TierHooks::on_osr`] gives for `f` later is such a marker, whose code goes on at the
+    /// loop header that was asked for, with the registers of the frame as they are.
     pub unsafe fn register_form<'r>(
         &mut self,
         f: FunctionRef<'r>,
@@ -1922,4 +1929,139 @@ impl FunctionRef<'_> {
 /// True if the isolate samples for a tier.
 pub(crate) const fn samples(exec: &crate::exec::ExecOptions) -> bool {
     exec.tier_table().is_some() && matches!(exec.tier_start(), TierStart::Sampled)
+}
+
+// ---- the loop entry of T1 code (H38 D5; plan 13, T12) -------------------------------------------
+//
+// A function that is entered once and loops gets its code while it runs. The T0 frame is the frame of T1
+// code too, so it goes on there at the header of its loop, and nothing moves:
+//
+// ```text
+// JumpLoop, units out --> slow::interrupt_at      the GC, the interrupts, the debugger, the vector, the
+//                                                 sample (it can make the code)
+//                     --> slow::after_loop_poll   the copy of a debugger, else loop_entry:
+//                           no tier table                            the header in T0 (1 test)
+//                           no form T code, a debugger, the match loop    the same
+//                           on_osr: no entry for the header, or the frame does not show what it needs
+//                                                                    the same; the next poll asks again
+//                           else                                     R in the text of the code
+//                     --> cx.table[*R] = the handler of stub 0xFB --> the pad behind R
+// ```
+//
+// - The state is that of a `JumpLoop` in T1 text: each register is in the frame and the accumulator holds
+//   nothing that an instruction reads. No GC point comes between the poll and the text.
+// - A frame that left the text (a caught throw, a guard) comes back the same way, one poll later.
+// - The frame names its function, so a round (`tier/end.rs`) keeps the code while the frame lives.
+// - The match loop has no way into a text (`native::resume_pc` reads a call there), and form N has no entry.
+
+/// Where the loop of the T0 frame `fp` goes on after its poll: at `pc`, its header, or at an entry of the T1
+/// code of the function (a resume marker).
+#[inline(always)]
+pub(crate) fn loop_entry(cx: &crate::interp::Cx, fp: *mut u64, pc: *const u8) -> *const u8 {
+    match cx.rt().exec.get().tier_table() {
+        None => pc,
+        Some(table) => into_text(cx, table, fp, pc),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn into_text(
+    cx: &crate::interp::Cx,
+    table: &'static TierHooks,
+    fp: *mut u64,
+    pc: *const u8,
+) -> *const u8 {
+    let rt = cx.rt();
+    let fi = crate::error::FrameRef(fp).info();
+    if !installed(fi)
+        || !crate::native::is_threaded(fi)
+        || cx.dispatch == crate::Dispatch::Match
+        || crate::debug::connected(rt)
+    {
+        return pc;
+    }
+    // A frame that runs the debug copy has no code. Its `pc` is no address of `fi`.
+    let Some(header) = fi.offset_of(pc) else {
+        return pc;
+    };
+    let mut state = rt.tier_state.take();
+    let pending = Cell::new(0);
+    let mut tier = TierCx {
+        rt,
+        frame: fp.addr(),
+        offset: crate::error::FrameRef(fp).saved_offset(),
+        state: &mut state,
+        pending: &pending,
+        yes: false,
+        mark: fi.records.get(),
+    };
+    let to = (table.on_osr)(&mut tier, FunctionRef::of(fi), header);
+    rt.tier_state.set(state);
+    if to == 0 {
+        return pc;
+    }
+    core::ptr::with_exposed_provenance(to)
+}
+
+impl FunctionRef<'_> {
+    /// The address of the first byte of the code in its dispatch slot, if that is T1 code.
+    pub fn code_start(self) -> Option<usize> {
+        installed(self.fi).then(|| self.fi.slot.entry())
+    }
+}
+
+impl TierCx<'_> {
+    /// True if the frame of the sample runs `f`: `f` polls, at a loop or at a call that it makes. False for
+    /// a function that the frame calls (but one that calls itself).
+    pub fn runs(&self, f: FunctionRef<'_>) -> bool {
+        let fp = self.rt.stack().fp();
+        !fp.is_null() && core::ptr::eq(crate::error::FrameRef(fp).info(), f.fi)
+    }
+
+    /// True if the receiver of the running frame is a cell.
+    pub fn receiver_is_cell(&self) -> bool {
+        self.operand(-1).is_some_and(crate::kinds::is_cell_bits)
+    }
+
+    /// True if the context `depth` hops out from the register operand `from` of the running frame (`None`: from
+    /// its current context) is there, with each one on the way, and has `slots` slots at least.
+    pub fn has_context(&self, from: Option<i32>, depth: u32, slots: u32) -> bool {
+        let first = match from {
+            Some(r) => self.operand(r),
+            None => self.word(slot::CONTEXT),
+        };
+        let mut at = first.filter(|&c| crate::object::is_context(c));
+        for _ in 0..depth {
+            at = at.map(crate::object::context_previous);
+            at = at.filter(|&c| crate::object::is_context(c));
+        }
+        let last = slots.checked_sub(1);
+        at.is_some_and(|c| last.is_none_or(|i| crate::object::context_get(c, i).is_some()))
+    }
+
+    /// The register operand `r` of the running frame, if its function has it.
+    fn operand(&self, r: i32) -> Option<u64> {
+        let fi = crate::error::FrameRef(self.top()?).info();
+        // The receiver is -1 and parameter `i` is -2 - i.
+        let known = match u32::try_from(r) {
+            Ok(r) => r < fi.register_count,
+            Err(_) => r.unsigned_abs() <= 1 + fi.parameter_count,
+        };
+        known.then(|| self.word(crate::interp::dsl::R::from_operand(r).0))?
+    }
+
+    /// Word `i` of the running frame: a header slot, or a register that the caller tested.
+    fn word(&self, i: isize) -> Option<u64> {
+        let fp = self.top()?;
+        // SAFETY: the top frame of the isolate is live for the whole hook, which runs no JS. Its header,
+        // its receiver, the parameters of its function and its registers are written words of the VM stack.
+        Some(unsafe { *fp.offset(i) })
+    }
+
+    /// The top frame, if it runs bytecode.
+    fn top(&self) -> Option<*mut u64> {
+        let fp = self.rt.stack().fp();
+        (!fp.is_null() && crate::error::FrameRef(fp).info().is_bytecode()).then_some(fp)
+    }
 }

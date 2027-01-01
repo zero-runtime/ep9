@@ -217,6 +217,14 @@ pub(crate) fn interrupt_at_now(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 
     crate::tier::poll(cx.rt(), info(fp), r, crate::tier::HotReason::LoopPoll)
 }
 
+/// Where a loop goes on after its poll ([`interrupt_at`] gave no 0); `pc` is its header: there, in the copy
+/// of a debugger, or in the T1 code of the function (`tier::loop_entry`).
+#[inline(always)]
+pub(crate) fn after_loop_poll(cx: &Cx, fp: *mut u64, pc: *const u8) -> *const u8 {
+    let pc = crate::debug::pc_after_poll(cx, fp, pc);
+    crate::tier::loop_entry(cx, fp, pc)
+}
+
 /// An entry from Rust (`interp::run`) at the first instruction of a function that has no
 /// feedback vector. A unit's entry code (function 0: a script, a module body, eval code)
 /// runs once, so a call count never reaches the threshold: it gets its vector here

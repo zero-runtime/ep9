@@ -39,7 +39,7 @@
 //! pays = no function of more than SIZE_MAX bytes
 //!        gain >= 0          T1 code makes the call or the construct directly (form T), and made the
 //!                           last ones too (DIRECT)
-//!                           a loop poll before the 8th call: 1 call runs thousands of passes
+//!                           a loop poll before the 8th call, with no loop at the place of the frame
 //!        gain >= DISPATCH   each other sample (form N: DISPATCH_N); at a loop poll DISPATCH_LOOP
 //!        gain >= GENERATOR  the same for a generator function (form N: it stays in T0)
 //!        gain >= EARLY      a call from T0 before the hotness FIRST_CALLS
@@ -73,6 +73,27 @@
 //! A construct counts as a step although form T pushes its frames as for a call. A `new` is often in a
 //! path that seldom runs (the object for a miss of a cache). As a call it gave code to more small
 //! functions, and one program then took 4% to 7% more time on x86-64 machines of AMD.
+//!
+//! # A loop that runs
+//!
+//! In form T a T0 frame goes on in the code at the header of its loop (`crate::t1`, `enter_loop`). So before the
+//! 8th call of a function the choice at a loop poll is about the outermost loop around the frame ([`Pass`]), not
+//! about the function: what is before and behind the loop runs once. The entry code of a script or a module gets
+//! code for its loops this way, and for nothing else.
+//!
+//! ```text
+//! gain of 1 pass  = the sum over the blocks of the loop that ran, with the weights `Weights::PASS`
+//! passes so far   = the period of the budget x hotness / back edges of 1 pass
+//! code            = gain > 0, and gain x passes so far >= COMPILE x bytes of bytecode of the function
+//! ```
+//!
+//! Nobody knows how long a loop still runs. The rule waits until the passes so far would have paid for the
+//! compile, so a loop that ends right after it costs at most twice what it could have won. A function that is
+//! called often and whose own bound says no gets code by the same rule, if the passes of a call also pay for the
+//! entry from T0 ([`Pass::pays_the_entries`]).
+//!
+//! The weights of a whole function are too heavy here. They count the entry, the ways out and a text that is not
+//! in the instruction cache; a loop that runs thousands of passes has its text there.
 //!
 //! # In a server
 //!
@@ -195,6 +216,10 @@ const FLOW_MAX: u32 = 1024;
 /// Neoverse V3 and 5 models of x86-64: with 8 the N2 lost 4% to 8% in 4 of them, and with 32 a handler
 /// with a loop of 30 passes lost 22% on the V3 and 12% on x86-64.
 pub(crate) const RUNS: u32 = 16;
+/// The back edges and calls of 1 period of the budget.
+const PERIOD: i64 = 10_000;
+/// The compile of 1 byte of bytecode.
+const COMPILE: i64 = 1000;
 /// The most bytecode of a function with code.
 const SIZE_MAX: usize = 16 << 10;
 /// The flags operand of a `DefineKeyedOwnProperty` that adds a private name.
@@ -218,8 +243,7 @@ pub(crate) fn pays(
     reason: HotReason,
     control: Control,
 ) -> bool {
-    // The entry code of a unit runs once, and T1 code starts at the next call.
-    if f.function_id() == 0 || f.bytecode().len() > SIZE_MAX {
+    if f.bytecode().len() > SIZE_MAX {
         return false;
     }
     let Some(ask) = asks(
@@ -231,6 +255,18 @@ pub(crate) fn pays(
         return false;
     };
     let few_calls = f.calls() < IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
+    // The frame that polls goes on in the code if it is in a loop (form T: `crate::t1`, `enter_loop`).
+    let here = control == Control::Threaded && cx.runs(f);
+    if here
+        && few_calls
+        && let Some(pass) = Pass::at(f, cx.offset())
+    {
+        return ep9_vm::tier::STRESS || pass.pays(f);
+    }
+    // The entry code of a unit runs once.
+    if f.function_id() == 0 {
+        return false;
+    }
     let generator = f.flags() & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0;
     let bound = match control {
         // No gain is enough.
@@ -245,8 +281,101 @@ pub(crate) fn pays(
     };
     let pays =
         ep9_vm::tier::STRESS || gain_from(f, control, bound).is_some_and(|gain| gain >= bound);
+    // A long loop in each call pays for the entries with less. (The bound of a generator is small already.)
+    let pays = pays
+        || here
+            && !generator
+            && reason == HotReason::LoopPoll
+            && Pass::at(f, cx.offset()).is_some_and(|p| p.pays(f) && p.pays_the_entries(f));
     // The other questions come right after a period with records.
     pays && !(ask == Ask::Direct && cx.waits_for_records(f))
+}
+
+/// What 1 pass of a loop gains, from its header to its back edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pass {
+    /// The gain of the blocks that ran, with [`LOOP`] passes for each loop in it.
+    gain: i64,
+    /// The back edges: its own, and the ones of the loops in it.
+    edges: i64,
+    /// The samples at these back edges.
+    polls: u32,
+}
+
+impl Pass {
+    /// The outermost loop of `f` around the instruction at bytecode offset `at`, in form T; `None`: no loop
+    /// is there. What is not in that loop counts nothing: a frame that comes in at a header runs it once.
+    fn at(f: FunctionRef<'_>, at: u32) -> Option<Pass> {
+        let code = Code::of(f);
+        let mut blocks = blocks(f, Control::Threaded, &code, &Weights::PASS);
+        let end = |i: usize| blocks.get(i + 1).map_or(u32::MAX, |b| b.at);
+        let loops = blocks.iter().enumerate().flat_map(|(i, b)| {
+            let heads = b.to.iter().filter(|&to| to <= b.at);
+            heads.map(move |head| (head, i))
+        });
+        // The loops around 1 place are one in another, so the first header has the last back edge.
+        let (head, last) = loops
+            .filter(|&(head, i)| head <= at && at < end(i))
+            .min_by_key(|&(head, i)| (head, core::cmp::Reverse(i)))?;
+        let mut ways = Ways::of(&blocks);
+        let returned = f.calls() >= IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
+        never_run(
+            &mut blocks,
+            &mut ways,
+            returned,
+            f.tier().hotness() < FLOW_MAX,
+        );
+        leave_loops(&mut blocks, &ways);
+        let mut pass = Pass {
+            gain: 0,
+            edges: 0,
+            polls: 0,
+        };
+        for b in blocks.iter().take(last + 1).filter(|b| b.at >= head) {
+            // A block with no loop left is on a way out.
+            let Some(inner) = b.loops.checked_sub(1).filter(|_| !b.never) else {
+                continue;
+            };
+            let runs = passes(inner);
+            pass.polls = pass.polls.saturating_add(b.polls);
+            pass.gain = pass.gain.saturating_add(b.sum.saturating_mul(runs));
+            let edges = b.to.iter().filter(|&to| to <= b.at).count() as i64;
+            pass.edges = pass.edges.saturating_add(edges.saturating_mul(runs));
+        }
+        Some(pass)
+    }
+
+    /// True if the passes so far had paid for the compile of `f`. (A loop that ran for some time mostly runs
+    /// for as long again, so in the worst case the compile takes as much time as the passes lost before it.)
+    fn pays(self, f: FunctionRef<'_>) -> bool {
+        let periods = i64::from(f.tier().hotness());
+        let won = self.gain.saturating_mul(PERIOD).saturating_mul(periods);
+        let cost = COMPILE.saturating_mul(f.bytecode().len() as i64);
+        self.gain > 0 && won >= cost.saturating_mul(self.edges.max(1))
+    }
+
+    /// True if the passes of a call gain more than its entry from T0 costs. The other samples of `f` are its
+    /// calls and the calls that it makes, so a call has `polls / others` back edges, or more:
+    ///
+    /// ```text
+    /// gain of a back edge x back edges of a call >= DISPATCH
+    /// ```
+    ///
+    /// The bound of the whole function (`DISPATCH_LOOP`) knows no number of passes: a loop with a small gain
+    /// stayed in T0 for ever, also with 1,000 passes in each call.
+    fn pays_the_entries(self, f: FunctionRef<'_>) -> bool {
+        let hotness = f.tier().hotness();
+        // As in `loops_run`: from here on nothing is known.
+        if hotness > HOTNESS_MAX / 2 {
+            return false;
+        }
+        let Some(others) = hotness.checked_sub(self.polls) else {
+            return false;
+        };
+        let gains = self.gain.saturating_mul(self.polls.into());
+        let entries = DISPATCH.saturating_mul(i64::from(others) + 1);
+        gains >= entries.saturating_mul(self.edges.max(1))
+    }
 }
 
 /// What a sample asks ([`asks`]).
@@ -301,7 +430,7 @@ fn gain_from(f: FunctionRef<'_>, control: Control, bound: i64) -> Option<i64> {
     if code.most() < bound {
         return None;
     }
-    let mut blocks = blocks(f, control, &code);
+    let mut blocks = blocks(f, control, &code, &Weights::CALL);
     let gains = blocks.iter().map(|b| b.gain().max(0));
     if gains.fold(0, i64::saturating_add) < bound {
         return None;
@@ -463,12 +592,102 @@ const fn no_miss(op: Opcode) -> i64 {
     }
 }
 
-/// The basic blocks of `f` in bytecode order.
-fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>) -> Vec<Block> {
+/// The weights of form T.
+struct Weights {
+    /// [`MOVE`], [`INLINE`].
+    mov: i64,
+    inline: i64,
+    /// [`LEAN`], [`LEAN_COLD`], [`STEP`].
+    steps: [i64; 3],
+    /// `**`, a [`STEP`].
+    exp: i64,
+    /// [`MEGA`], [`CHAR`].
+    mega: i64,
+    char: i64,
+    host: i64,
+    /// Another call.
+    call: i64,
+    construct: i64,
+    /// Before the hotness [`ACCESSOR_HOT`].
+    accessor: i64,
+}
+
+impl Weights {
+    /// In the gain of a whole function. Programs with many functions gave these numbers: they count that a call
+    /// often runs a part of the text only, and that the text is often not in the instruction cache.
+    const CALL: Weights = Weights {
+        mov: MOVE,
+        inline: INLINE,
+        steps: [LEAN, LEAN_COLD, STEP],
+        exp: STEP,
+        mega: MEGA,
+        char: CHAR,
+        host: HOST,
+        call: CALL,
+        construct: CONSTRUCT,
+        accessor: STEP,
+    };
+    /// In a loop that runs ([`Pass`]): what 1 more of them in a loop wins or costs, measured with loops of 2 and 6
+    /// of them on 2 models of AMD, 1 of Intel and a Neoverse N2, in 0.1 ns (an instruction is about as much).
+    ///
+    /// ```text
+    ///   an operator, a load that hits; a move        9; 2
+    ///   an array or an object literal, a closure     + 2 to - 39
+    ///   a RegExp literal, `in`                       - 17 to - 43
+    ///   `**` (see `exp`), a typed array, a BigInt    - 11 to - 49
+    ///   a call of a host function                    + 110 to - 28, most + 30
+    ///   a call of a function with code               + 33 to + 6
+    ///   a construct, a getter                        + 33 to - 7, + 64 to + 133
+    ///   a load with 8 shapes, a character `s[i]`     0 (without its index), - 35 to - 47
+    /// ```
+    const PASS: Weights = Weights {
+        mov: 2,
+        inline: 9,
+        steps: [20, 40, 50],
+        // With 50 on a Neoverse N2 a loop of 1 `(i & 7) ** 2` took 1.17 times its time in T0.
+        exp: if X64 { 50 } else { 110 },
+        mega: 5,
+        char: 45,
+        host: 0,
+        call: -10,
+        construct: 10,
+        accessor: ACCESSOR,
+    };
+
+    fn step(&self, op: Opcode) -> i64 {
+        match step(op) {
+            LEAN => self.steps[0],
+            LEAN_COLD => self.steps[1],
+            _ if matches!(op, Opcode::Exp | Opcode::ExpSmi) => self.exp,
+            _ => self.steps[2],
+        }
+    }
+
+    fn no_miss(&self, op: Opcode) -> i64 {
+        match no_miss(op) {
+            MOVE => self.mov,
+            _ => self.inline,
+        }
+    }
+}
+
+/// The basic blocks of `f` in bytecode order. `weights`: of form T.
+fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>, weights: &Weights) -> Vec<Block> {
     let hot = f.tier().hotness() >= ACCESSOR_HOT;
-    let accessor = if hot { ACCESSOR } else { STEP };
+    let weights = match control {
+        Control::Threaded => weights,
+        Control::Nested => &Weights::CALL,
+    };
+    let accessor = if hot { ACCESSOR } else { weights.accessor };
+    let ([lean, _, miss], inline) = (weights.steps, weights.inline);
     let (construct, host, call, accessor, fields) = match control {
-        Control::Threaded => (CONSTRUCT, HOST, CALL, -accessor, FIELDS),
+        Control::Threaded => (
+            weights.construct,
+            weights.host,
+            weights.call,
+            -accessor,
+            FIELDS,
+        ),
         Control::Nested => (CALL_N, CALL_N, CALL_N, -STEP, -STEP),
     };
     let mut starts = code.starts.iter().peekable();
@@ -487,23 +706,23 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>) -> Vec<Block> {
             // The text has the add of a private name only (the flags are part of the opcode's class).
             (Class::Inline(_), _) if insn.opcode == Opcode::DefineKeyedOwnProperty => {
                 if insn.operand(2) == PRIVATE_FLAGS && f.private_site(&insn) {
-                    INLINE
+                    inline
                 } else {
-                    -LEAN
+                    -lean
                 }
             }
-            (Class::Inline(_), SiteUse::Megamorphic) => -MEGA,
+            (Class::Inline(_), SiteUse::Megamorphic) => -weights.mega,
             // As a step it kept a program that fills a cache made from an object, and one with defaults
             // for options, at 1.2 to 1.35 times their time. Loops over a large dictionary lose 6% to 10%.
             (Class::Inline(_), SiteUse::Name) => 0,
-            (Class::Inline(_), SiteUse::Char) => -CHAR,
+            (Class::Inline(_), SiteUse::Char) => -weights.char,
             (Class::Inline(_), SiteUse::Step) if f.accessor_site(&insn) => accessor,
-            (Class::Inline(_), SiteUse::Step) if f.private_site(&insn) => INLINE,
-            (Class::Inline(_), SiteUse::Step | SiteUse::Unused) => -STEP,
-            (Class::Inline(Miss::None), _) => no_miss(insn.opcode),
-            (Class::Inline(_), _) => INLINE,
+            (Class::Inline(_), SiteUse::Step) if f.private_site(&insn) => inline,
+            (Class::Inline(_), SiteUse::Step | SiteUse::Unused) => -miss,
+            (Class::Inline(Miss::None), _) => weights.no_miss(insn.opcode),
+            (Class::Inline(_), _) => inline,
             (Class::Step, _) if runs_initializer(&insn) => fields,
-            (Class::Family(_) | Class::Step, _) => -step(insn.opcode),
+            (Class::Family(_) | Class::Step, _) => -weights.step(insn.opcode),
             (Class::Seam(Seam::Construct), _) => -construct,
             (Class::Seam(Seam::Call { .. }), SiteUse::Step) => -host,
             (Class::Seam(Seam::Call { .. }), _) => -call,
@@ -925,7 +1144,7 @@ mod tests {
 
     use super::{
         Ask, Block, CHAR, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, GENERATOR, HOST, INLINE,
-        LEAN, LEAN_COLD, MOVE, RUNS, STEP, Targets, Ways, asks, gain, gain_from, leave_loops,
+        LEAN, LEAN_COLD, MOVE, RUNS, STEP, Targets, Ways, X64, asks, gain, gain_from, leave_loops,
         loops_run, never_run,
     };
 
@@ -1283,8 +1502,8 @@ mod tests {
         }
     }
 
-    /// The same small leaf: T1 text that calls it gives it code, and a caller that stays in T0 (the
-    /// entry code of the unit) does not. A small getter that polls at a call of its own gets none
+    /// The same small leaf: T1 text that calls it gives it code, and a caller that stays in T0 (a small
+    /// callback of Rust) does not. A small getter that polls at a call of its own gets none
     /// either: its frame names Rust as its caller.
     #[test]
     fn a_small_leaf_gets_code_only_below_t1_code() {
@@ -1298,8 +1517,8 @@ mod tests {
                  function loop(n) {{ let s = 1; for (let i = 0; i < n; i++) s = below(s, i); return s; }}
                  let r = 0;
                  for (let k = 0; k < 20; k++) r = (r + loop(5000)) | 0;
-                 for (let k = 0; k < 60000; k++) r = (r + alone(k, r)) | 0;
-                 for (let k = 0; k < 60000; k++) r = (r + o.back) | 0;
+                 r = (r + each(60000, (s, k) => (s + alone(k, s)) | 0)) | 0;
+                 r = (r + each(60000, (s) => (s + o.back) | 0)) | 0;
                  r;"
             ),
         ) else {
@@ -2109,7 +2328,7 @@ mod tests {
                      function scan(s, n) {{ let c = 0; for (let i = 0; i < n; i++) c = (c + same(s, i & 15)) | 0; return c; }}
                      const A = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], T = 'abracadabra alakazam';
                      let r = 0;
-                     for (let k = 0; k < 90000; k++) r = (r + same(A, k & 15)) | 0;
+                     r = each(55000, (s, k) => (s + same(A, k & 15)) | 0);
                      for (let k = 0; k < 60; k++) r = (r + scan({then}, 2500)) | 0;
                      r;"
                 ),
@@ -2155,7 +2374,7 @@ mod tests {
                      }}
                      const A = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], T = 'abracadabra alakazam';
                      let r = 0;
-                     for (let k = 0; k < 90000; k++) r = (r + same(0, A, k & 15)) | 0;
+                     r = each(55000, (s, k) => (s + same(0, A, k & 15)) | 0);
                      for (let k = 0; k < 3000; k++) r = (r + same(30, {then}, k & 15)) | 0;
                      r;"
                 ),
@@ -2585,19 +2804,112 @@ mod tests {
         }
     }
 
-    /// The entry code of a unit runs once: its loop polls, and it gets no code.
+    /// The entry code of a unit runs once. In form T its loop goes on in the code, so it gets some at the 2nd
+    /// poll. In form N it stays in T0.
     #[test]
-    fn the_entry_code_gets_no_code() {
-        for control in FORMS {
-            let src = "var r = 0; for (var i = 0; i < 50000; i++) r = (r + i) | 0; r;";
-            let Some(s) = samples(control, src) else {
-                continue;
-            };
-            assert!(
-                s.len() >= 4 && s.iter().all(|s| s.3 == TierState::Idle),
-                "{control:?}: {s:?}"
+    fn the_entry_code_gets_code_for_its_loop() {
+        let src = "var r = 0; for (var i = 0; i < 50000; i++) r = (r + i) | 0; r;";
+        let states = |control| -> Vec<TierState> {
+            let s = samples(control, src).expect("each host has both forms");
+            s.iter().map(|s| s.3).collect()
+        };
+        assert_eq!(
+            states(Control::Threaded)[..2],
+            [TierState::Idle, TierState::Installed]
+        );
+        let nested = states(Control::Nested);
+        assert!(nested.len() >= 4 && nested.iter().all(|&s| s == TierState::Idle));
+    }
+
+    /// The first calls of a function are judged by the loop that runs, not by the text around it: a loop of
+    /// steps stays in T0, whatever comes before and after it. (`gain` is the gain of the whole function.)
+    #[test]
+    fn a_loop_that_runs_is_judged_alone() {
+        let work = "x = (x ^ (x >> 3) ^ (x << 2)) & 65535; ".repeat(40);
+        let src = format!(
+            "function steps(n) {{
+                 let x = n & 255; {work}
+                 for (let i = 0; i < n; i++) x = (((x ** 1) ** 1) ** 1) ** 1;
+                 {work}
+                 return x;
+             }}
+             function ints(n) {{
+                 let x = host(host(host(host(n)))) === undefined ? 1 : 2;
+                 for (let i = 0; i < n; i++) x = (x ^ i) & 1023;
+                 return x;
+             }}
+             steps(60000) + ints(60000);"
+        );
+        let s = samples(Control::Threaded, &src).expect("form T");
+        assert!(!has_code(&s, "steps") && has_code(&s, "ints"), "{s:?}");
+        let last = of(&s, "steps").last().expect("a sample").2;
+        assert!(last > 0, "the whole function gains: {last}");
+    }
+
+    /// On aarch64 the table call of a `**` costs more than a small loop around it gains, and a larger loop pays for
+    /// it. On x86-64 both loops gain.
+    #[test]
+    fn a_loop_with_a_power_goes_over_where_it_pays() {
+        let src = "function one(n) {
+                       let s = 0;
+                       for (let i = 0; i < n; i++) s = (s + (i & 7) ** 2) | 0;
+                       return s;
+                   }
+                   function more(n) {
+                       let s = 0, t = 1;
+                       for (let i = 0; i < n; i++) {
+                           s = (s + (i & 7) ** 2) | 0;
+                           t = (t ^ (s >> 3) ^ (i << 2)) & 65535;
+                           s = (s ^ (t << 1) ^ (i >> 4)) & 65535;
+                       }
+                       return s + t;
+                   }
+                   one(60000) + more(60000);";
+        let s = samples(Control::Threaded, src).expect("form T");
+        assert_eq!((has_code(&s, "one"), has_code(&s, "more")), (X64, true));
+    }
+
+    /// A function that is called often, with a loop of small gain: code if each call runs many passes, none if it
+    /// runs few.
+    #[test]
+    fn a_long_loop_in_each_call_pays_for_the_entries() {
+        let states = |passes: u32| {
+            let src = format!(
+                "function small(n) {{ let i = 0; while (i < n) i++; return i; }}
+                 const o = {{ get small() {{ return small({passes}); }} }};
+                 each({}, (s) => (s + o['small']) | 0);",
+                1_500_000 / passes
             );
-        }
+            let s = samples(Control::Threaded, &src).expect("form T");
+            let small = of(&s, "small");
+            assert!(small[0].2 < DISPATCH, "{small:?}");
+            has_code(&s, "small")
+        };
+        assert!(states(3000));
+        assert!(!states(4));
+    }
+
+    /// A small loop in a large function: its passes pay for the compile later, at a power of 2.
+    #[test]
+    fn a_loop_waits_until_its_passes_pay_for_the_compile() {
+        let at = |lines: usize| {
+            let other = "if (n === 0) y = (y * 3 + o.a) | 0; ".repeat(lines);
+            let src = format!(
+                "function f(n, o) {{
+                     let x = 0, y = 1; {other}
+                     for (let i = 0; i < n; i++) x = (x + i) | 0;
+                     return x + y;
+                 }}
+                 f(400000, {{ a: 1 }});"
+            );
+            let s = samples(Control::Threaded, &src).expect("form T");
+            let f = of(&s, "f");
+            let code = f.iter().find(|s| s.3 == TierState::Installed);
+            code.expect("the loop pays at last").4.hotness()
+        };
+        let (small, large) = (at(1), at(300));
+        assert_eq!(small, 2);
+        assert!(large > small && large.is_power_of_two(), "{large}");
     }
 
     /// The flow shows more paths that never ran than their sites do: a handler, a path that ends in a

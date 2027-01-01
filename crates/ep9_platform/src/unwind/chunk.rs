@@ -207,14 +207,15 @@ mod unix {
         const SHARE: usize = 12;
 
         /// The most bytes that a piece with `program` takes: its rules and 2 moves of the location. 0 for a
-        /// program that [`ChunkUnwind::add`] refuses.
-        fn most(program: &CfiProgram, cie: &Cie) -> usize {
-            flat(program, cie, u32::MAX).map_or(0, |p| p.bytes().len() + 5)
+        /// program that [`ChunkUnwind::add`] refuses. (It writes the rules out: ask once for a piece, not once
+        /// for each chunk.)
+        pub fn most(program: &CfiProgram) -> usize {
+            flat(program, &Cie::host(), u32::MAX).map_or(0, |p| p.bytes().len() + 5)
         }
 
-        /// A chunk of this length has room for a piece with `program`.
-        pub fn chunk_len_for(program: &CfiProgram) -> usize {
-            Self::most(program, &Cie::host()) * Self::SHARE
+        /// A chunk of this length has room for a piece that takes `most` bytes ([`ChunkUnwind::most`]).
+        pub fn chunk_len_for(most: usize) -> usize {
+            most * Self::SHARE
         }
 
         /// Registers the chunk `range` with no piece yet.
@@ -248,9 +249,9 @@ mod unix {
             })
         }
 
-        /// True if a piece with `program` still has room.
-        pub fn fits(&self, program: &CfiProgram) -> bool {
-            Self::most(program, &self.cie) <= self.free.len()
+        /// True if a piece that takes `most` bytes ([`ChunkUnwind::most`]) still has room.
+        pub fn fits(&self, most: usize) -> bool {
+            most <= self.free.len()
         }
 
         /// Adds the piece of `len` bytes at `at`, after the last one. `InvalidInput` for a piece at a wrong
