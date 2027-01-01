@@ -1,0 +1,756 @@
+== plain, text: prefinish 0; after 0 1 0 true true; finish true 0
+--- plain/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== plain, utf8: prefinish 0; after 0 1 0 true true; finish true 0
+--- plain/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== plain, latin1: prefinish 0; after 0 1 0 true true; finish true 0
+--- plain/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== plain, hex: prefinish 0; after 0 1 0 true true; finish true 0
+--- plain/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== plain, buffer: prefinish 0; after 0 1 0 true true; finish true 0
+--- plain/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== plain, chunked: prefinish 0; after 0 1 0 true true; finish true 0
+--- plain/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== plain, length: prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- plain/length
+"\r\n
+\r\n
+cafÃ©"
+== socket.write, text: socket.write(string) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.write/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== socket.write, utf8: socket.write(string) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.write/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== socket.write, latin1: socket.write(string) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.write/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== socket.write, hex: socket.write(string) 2; socket.write(string) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.write/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== socket.write, buffer: socket.write(string) 2; socket.write(object) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.write/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== socket.write, chunked: socket.write(string) 1; socket.write(object) 1; socket.write(string) 1; socket.write(object) 1; socket.write(string) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.write/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== socket.write, length: socket.write(string) 1; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- socket.write/length
+"\r\n
+\r\n
+cafÃ©"
+== socket.cork, text: socket.cork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.cork/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== socket.cork, utf8: socket.cork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.cork/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== socket.cork, latin1: socket.cork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.cork/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== socket.cork, hex: socket.cork(undefined) 0; socket.cork(undefined) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.cork/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== socket.cork, buffer: socket.cork(undefined) 0; socket.cork(undefined) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.cork/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== socket.cork, chunked: socket.cork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.cork/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== socket.cork, length: socket.cork(undefined) 0; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- socket.cork/length
+"\r\n
+\r\n
+cafÃ©"
+== socket.uncork, text: socket.uncork(undefined) 1; socket.uncork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.uncork/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== socket.uncork, utf8: socket.uncork(undefined) 1; socket.uncork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.uncork/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== socket.uncork, latin1: socket.uncork(undefined) 1; socket.uncork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.uncork/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== socket.uncork, hex: socket.uncork(undefined) 2; socket.uncork(undefined) 1; socket.uncork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.uncork/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== socket.uncork, buffer: socket.uncork(undefined) 2; socket.uncork(undefined) 1; socket.uncork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.uncork/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== socket.uncork, chunked: socket.uncork(undefined) 1; socket.uncork(undefined) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket.uncork/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== socket.uncork, length: socket.uncork(undefined) 1; socket.uncork(undefined) 0; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- socket.uncork/length
+"\r\n
+\r\n
+cafÃ©"
+== socket._write, text: socket._write(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket._write/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== socket._write, utf8: socket._write(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket._write/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== socket._write, latin1: socket._write(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket._write/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== socket._write, hex: socket._writev(object) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket._write/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== socket._write, buffer: socket._writev(object) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket._write/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== socket._write, chunked: socket._writev(object) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- socket._write/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== socket._write, length: socket._write(string) 0; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- socket._write/length
+"\r\n
+\r\n
+cafÃ©"
+== res.uncork, text: res.uncork(undefined) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.uncork/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res.uncork, utf8: res.uncork(undefined) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.uncork/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res.uncork, latin1: res.uncork(undefined) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.uncork/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== res.uncork, hex: res.uncork(undefined) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.uncork/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== res.uncork, buffer: res.uncork(undefined) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.uncork/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== res.uncork, chunked: res.uncork(undefined) 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.uncork/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== res.uncork, length: res.uncork(undefined) 1; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- res.uncork/length
+"\r\n
+\r\n
+cafÃ©"
+== res._send, text: res._send(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._send/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res._send, utf8: res._send(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._send/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res._send, latin1: res._send(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._send/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== res._send, hex: res._send(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._send/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== res._send, buffer: res._send(object) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._send/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== res._send, chunked: res._send(string) 0; res._send(object) 0; res._send(string) 0; res._send(object) 0; res._send(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._send/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== res._send, length: res._send(string) 0; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- res._send/length
+"\r\n
+\r\n
+cafÃ©"
+== res._writeRaw, text: res._writeRaw(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._writeRaw/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res._writeRaw, utf8: res._writeRaw(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._writeRaw/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res._writeRaw, latin1: res._writeRaw(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._writeRaw/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== res._writeRaw, hex: res._writeRaw(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._writeRaw/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== res._writeRaw, buffer: res._writeRaw(object) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._writeRaw/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== res._writeRaw, chunked: res._writeRaw(string) 0; res._writeRaw(object) 0; res._writeRaw(string) 0; res._writeRaw(object) 0; res._writeRaw(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res._writeRaw/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== res._writeRaw, length: res._writeRaw(string) 0; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- res._writeRaw/length
+"\r\n
+\r\n
+cafÃ©"
+== res.writeHead, text: res._implicitHeader(undefined) 0; res.writeHead(number) 0; res._storeHeader(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.writeHead/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res.writeHead, utf8: res._implicitHeader(undefined) 0; res.writeHead(number) 0; res._storeHeader(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.writeHead/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res.writeHead, latin1: res._implicitHeader(undefined) 0; res.writeHead(number) 0; res._storeHeader(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.writeHead/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== res.writeHead, hex: res._implicitHeader(undefined) 0; res.writeHead(number) 0; res._storeHeader(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.writeHead/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== res.writeHead, buffer: res._implicitHeader(undefined) 0; res.writeHead(number) 0; res._storeHeader(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.writeHead/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== res.writeHead, chunked: res._implicitHeader(undefined) 0; res.writeHead(number) 0; res._storeHeader(string) 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- res.writeHead/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== res.writeHead, length: res.writeHead(number) 0; res._storeHeader(string) 0; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- res.writeHead/length
+"\r\n
+\r\n
+cafÃ©"
+== own writeHead, text: writeHead 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20writeHead/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== own writeHead, utf8: writeHead 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20writeHead/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== own writeHead, latin1: writeHead 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20writeHead/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== own writeHead, hex: writeHead 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20writeHead/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== own writeHead, buffer: writeHead 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20writeHead/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== own writeHead, chunked: writeHead 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20writeHead/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== own writeHead, length: writeHead 0; prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- own%20writeHead/length
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== own _implicitHeader, text: _implicitHeader 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20_implicitHeader/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== own _implicitHeader, utf8: _implicitHeader 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20_implicitHeader/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== own _implicitHeader, latin1: _implicitHeader 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20_implicitHeader/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== own _implicitHeader, hex: _implicitHeader 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20_implicitHeader/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== own _implicitHeader, buffer: _implicitHeader 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20_implicitHeader/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== own _implicitHeader, chunked: _implicitHeader 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- own%20_implicitHeader/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== own _implicitHeader, length: prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- own%20_implicitHeader/length
+"\r\n
+\r\n
+cafÃ©"
+== bad head, text: ERR_INVALID_CHAR; held back 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- bad%20head/text
+"\r\n
+Content-Length: 0\r\n
+\r\n
+"
+== bad head, utf8: ERR_INVALID_CHAR; held back 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- bad%20head/utf8
+"\r\n
+Content-Length: 0\r\n
+\r\n
+"
+== bad head, latin1: ERR_INVALID_CHAR; held back 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- bad%20head/latin1
+"\r\n
+Content-Length: 0\r\n
+\r\n
+"
+== bad head, hex: ERR_INVALID_CHAR; held back 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- bad%20head/hex
+"\r\n
+Content-Length: 0\r\n
+\r\n
+"
+== bad head, buffer: ERR_INVALID_CHAR; held back 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- bad%20head/buffer
+"\r\n
+Content-Length: 0\r\n
+\r\n
+"
+== bad head, chunked: ERR_INVALID_CHAR; held back 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- bad%20head/chunked
+"\r\n
+\r\n
+0\r\n
+\r\n
+"
+== bad head, length: ERR_INVALID_CHAR; held back 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- bad%20head/length
+"\r\n
+Content-Length: 0\r\n
+\r\n
+"
+== held, text: prefinish 0; after 0 1 0 true true; finish true 0; held 0 false
+--- held/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== held, utf8: prefinish 0; after 0 1 0 true true; finish true 0; held 0 false
+--- held/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== held, latin1: prefinish 0; after 0 1 0 true true; finish true 0; held 0 false
+--- held/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== held, hex: prefinish 0; after 0 1 0 true true; finish true 0; held 0 false
+--- held/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== held, buffer: prefinish 0; after 0 1 0 true true; finish true 0; held 0 false
+--- held/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== held, chunked: prefinish 0; after 0 1 0 true true; finish true 0; held 0 false
+--- held/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== held, length: prefinish 0; after 0 1 0 true true; ended; finish true 0; held 0 false
+--- held/length
+"\r\n
+\r\n
+cafÃ©"
+== res held, text: prefinish 0; after 0 1 0 true true; finish true 0
+--- res%20held/text
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res held, utf8: prefinish 0; after 0 1 0 true true; finish true 0
+--- res%20held/utf8
+"\r\n
+Content-Length: 5\r\n
+\r\n
+cafÃ©"
+== res held, latin1: prefinish 0; after 0 1 0 true true; finish true 0
+--- res%20held/latin1
+"\r\n
+Content-Length: 4\r\n
+\r\n
+café"
+== res held, hex: prefinish 0; after 0 1 0 true true; finish true 0
+--- res%20held/hex
+"\r\n
+Content-Length: 2\r\n
+\r\n
+hi"
+== res held, buffer: prefinish 0; after 0 1 0 true true; finish true 0
+--- res%20held/buffer
+"\r\n
+Content-Length: 5\r\n
+\r\n
+bytes"
+== res held, chunked: prefinish 0; after 0 1 0 true true; finish true 0
+--- res%20held/chunked
+"\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== res held, length: prefinish 0; after 0 1 0 true true; ended; finish true 0
+--- res%20held/length
+"\r\n
+\r\n
+cafÃ©"
+== early, text: prefinish 0; after 0 1 0 true true; finish true 0
+--- early/text
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== early, utf8: prefinish 0; after 0 1 0 true true; finish true 0
+--- early/utf8
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+5\r\n
+cafÃ©\r\n
+0\r\n
+\r\n
+"
+== early, latin1: prefinish 0; after 0 1 0 true true; finish true 0
+--- early/latin1
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+4\r\n
+café\r\n
+0\r\n
+\r\n
+"
+== early, hex: prefinish 0; after 0 1 0 true true; finish true 0
+--- early/hex
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+2\r\n
+hi\r\n
+0\r\n
+\r\n
+"
+== early, buffer: prefinish 0; after 0 1 0 true true; finish true 0
+--- early/buffer
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+5\r\n
+bytes\r\n
+0\r\n
+\r\n
+"
+== early, chunked: ERR_HTTP_HEADERS_SENT; held back 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- early/chunked
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+0\r\n
+\r\n
+"
+== early, length: ERR_HTTP_HEADERS_SENT; held back 0; prefinish 0; after 0 1 0 true true; finish true 0
+--- early/length
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+0\r\n
+\r\n
+"
+== a part before, text: prefinish 0; after 0 1 0 true true; finish true 0
+--- a%20part%20before/text
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+a\r\n
+part cafÃ©\r\n
+0\r\n
+\r\n
+"
+== a part before, utf8: prefinish 0; after 0 1 0 true true; finish true 0
+--- a%20part%20before/utf8
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+a\r\n
+part cafÃ©\r\n
+0\r\n
+\r\n
+"
+== a part before, latin1: prefinish 0; after 0 1 0 true true; finish true 0
+--- a%20part%20before/latin1
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+9\r\n
+part café\r\n
+0\r\n
+\r\n
+"
+== a part before, hex: prefinish 0; after 0 1 0 true true; finish true 0
+--- a%20part%20before/hex
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+7\r\n
+part hi\r\n
+0\r\n
+\r\n
+"
+== a part before, buffer: prefinish 0; after 0 1 0 true true; finish true 0
+--- a%20part%20before/buffer
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+a\r\n
+part bytes\r\n
+0\r\n
+\r\n
+"
+== a part before, chunked: ERR_HTTP_HEADERS_SENT; held back 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- a%20part%20before/chunked
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+5\r\n
+part \r\n
+0\r\n
+\r\n
+"
+== a part before, length: ERR_HTTP_HEADERS_SENT; held back 1; prefinish 0; after 0 1 0 true true; finish true 0
+--- a%20part%20before/length
+"\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+5\r\n
+part \r\n
+0\r\n
+\r\n
+"

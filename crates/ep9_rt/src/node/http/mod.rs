@@ -30,7 +30,7 @@
 //!                           ▼
 //!                       IncomingMessage (incoming.rs: a Readable)
 //!  OutgoingMessage (outgoing.rs: a Stream) ─► socket.write
-//!        ├─ ServerResponse (server.rs)        ├─ ClientRequest (client.rs, agent.rs)
+//!        ├─ ServerResponse (server/)          ├─ ClientRequest (client.rs, agent.rs)
 //! ```
 //!
 //! | File | What |
@@ -39,7 +39,7 @@
 //! | `common.rs` | the checks of names and values, the pool of parsers, what a parser does with its events |
 //! | `parser.rs` | the classes `HTTPParser` and `ConnectionsList` |
 //! | `incoming.rs`, `outgoing.rs` | the two messages |
-//! | `server.rs` | `Server`, `ServerResponse`, `createServer`, `_connectionListener`: names that throw, not built yet |
+//! | `server/` | `Server`, `ServerResponse`, `createServer`, `_connectionListener` |
 //! | `client.rs`, `agent.rs` | `ClientRequest`, `request`, `get`, `WebSocket`, `CloseEvent`; `Agent`, `globalAgent`: names that throw, not built yet |
 //!
 //! All JS values live in one record ([`H`], items [`It`]), the closure data of each function here (H40 rule 4),
@@ -66,7 +66,7 @@ use ep9_vm::{
     PropAttrs, Throw,
 };
 
-pub(crate) use parser::State;
+pub(crate) use parser::{State, go_on, on_bytes};
 
 use super::crypto::data::Data;
 use super::{errors, event_target, get, net};
@@ -118,7 +118,7 @@ items! {
     KHeaders KHeadersDistinct KHeadersCount KTrailers KTrailersDistinct KTrailersCount KAbortController
     KAbortSocket KAbortListener KAbortDetached KAttachAbort KDetachAbort KSkipPending KIncomingMessage
     // private names of a parser and of a list of connections
-    PId PList PKept
+    PId PList PKept PHandle
     // classes and prototypes
     Stream Readable Parser ParserProto ConnectionsList Incoming IncomingProto Outgoing OutgoingProto
     // id of a parser ─► the parser, if it is in a list of connections
@@ -140,13 +140,36 @@ items! {
     // the module
     MaxHeaderSize Methods StatusCodes WarnedLenient
     // --- of server.rs only ---
-    ServerResponse Server
+    ServerResponse Server Net NetServer None
+    // symbols
+    KServerResponse KOptimizeEmpty KConnections KChecking
+    // functions
+    ConnectionListener SetupTracking ShouldUpgrade EmitCloseNt OnResponseClose OnSocketTimeout OnSocketError
+    OnSocketResume OnSocketPause SocketOn SocketAddListener SocketPrependListener SocketSetEncoding ClearIncoming OnParserTimeout
+    Quiet
+    AsyncResourceProto
+    // the parser that has bytes left for the next turn: parser.rs
+    Rest
     // --- of client.rs and agent.rs only ---
     ClientRequest Agent WebSocket CloseEvent
 }
 
 names! {
     // --- of server.rs only ---
+    Timeout "timeout" MaxHeaderSize "maxHeaderSize" RequestTimeout "requestTimeout" HeadersTimeout "headersTimeout"
+    KeepAliveTimeout "keepAliveTimeout" KeepAliveTimeoutBuffer "keepAliveTimeoutBuffer"
+    ConnectionsCheckingInterval "connectionsCheckingInterval" RequireHostHeader "requireHostHeader"
+    RejectNonStandardBodyWrites "rejectNonStandardBodyWrites" ShouldUpgradeCallback "shouldUpgradeCallback"
+    HttpAllowHalfOpen "httpAllowHalfOpen" MaxHeadersCount "maxHeadersCount"
+    MaxRequestsPerSocket "maxRequestsPerSocket" Sent100_ "_sent100" ExpectContinue_ "_expect_continue"
+    Handle_ "_handle" Reading "reading" UnrefTimer_ "_unrefTimer" AddListener "addListener"
+    PrependListener "prependListener" SetEncoding "setEncoding" NeedDrain "needDrain" Headers "headers" Te "te"
+    Host "host" Expect "expect" WriteHead "writeHead" WriteInformation "writeInformation" End "end"
+    AssignSocket "assignSocket" DetachSocket "detachSocket" DestroySoon "destroySoon" Dump_ "_dump"
+    ResumeScheduled "resumeScheduled" Flush_ "_flush" StoreHeader_ "_storeHeader" RemoveHeader "removeHeader"
+    AppendHeader "appendHeader"
+
+    Empty ""
 
     // of a parser
     Headers_ "_headers" Url_ "_url" Socket "socket" Incoming "incoming" Outgoing "outgoing"
@@ -283,11 +306,12 @@ fn emit<'s>(
 /// The most fields that go into an object with one step ([`fill`]).
 const FIELDS: usize = 8;
 
-/// Keeps the keys of the fields of a new message at `i`: a list of objects with 8 of them each.
+/// Keeps the keys of the fields of a new message at `i`: a list of objects with 8 of them each. Each has a prototype of
+/// its own: below `Object.prototype` a large program has so many shapes that a new one is a dictionary, with no fields.
 fn keep_fields<'s>(cx: &mut Cx<'s>, h: H<'s>, i: It, keys: &[u64]) -> JsResult<()> {
     let list = cx.new_array();
-    let above = cx.intrinsic(ep9_vm::IntrinsicId::ObjectPrototype);
     for (n, part) in (0u64..).zip(keys.chunks(FIELDS)) {
+        let above = cx.new_object_with_proto(Local::null());
         let mut fields = [(cx.key("a"), Local::undefined()); FIELDS];
         for (to, key) in fields.iter_mut().zip(part) {
             to.0 = h.key(cx, *key)?;
@@ -338,7 +362,7 @@ macro_rules! methods {
             args: ep9_vm::Args<'s>,
             nt: ep9_vm::Local<'s>,
         ) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
-            super::run_steps(cx, this, args, nt, $steps)
+            $crate::node::http::run_steps(cx, this, args, nt, $steps)
         }
     )*};
 }
@@ -500,6 +524,13 @@ const STATUS: &str = "100 Continue;101 Switching Protocols;102 Processing;103 Ea
      506 Variant Also Negotiates;507 Insufficient Storage;508 Loop Detected;\
      509 Bandwidth Limit Exceeded;510 Not Extended;511 Network Authentication Required";
 
+/// The text of a status of node's list; the empty one for another number.
+fn status_name(code: u16) -> &'static str {
+    let rows = STATUS.split(';').filter_map(|s| s.split_once(' '));
+    let mut found = rows.filter(|(n, _)| n.parse() == Ok(code));
+    found.next().map_or("", |(_, text)| text)
+}
+
 /// `http.STATUS_CODES`.
 fn status_codes<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
     let o = cx.new_object();
@@ -538,10 +569,8 @@ pub(super) const NAMES: &[&str] = &[
 fn exports(t: &mut HostTable) {
     t.file("node:http");
     let all = PropAttrs::ALL;
-    t.method("_connectionListener", 1, server::connection_listener)
-        .named("connectionListener")
-        .attrs(all)
-        .constructs();
+    t.item("_connectionListener", It::ConnectionListener as u32)
+        .attrs(all);
     t.item("METHODS", It::Methods as u32).attrs(all);
     t.item("STATUS_CODES", It::StatusCodes as u32).attrs(all);
     t.item("Agent", It::Agent as u32).attrs(all);
@@ -636,9 +665,14 @@ fn make_module_values<'s>(cx: &mut Cx<'s>, h: H<'s>) -> JsResult<()> {
     h.put(cx, It::StatusCodes, codes)
 }
 
+/// The record, if the module is made.
+fn loaded<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Option<H<'s>>> {
+    Ok(keep::mods_get(cx, k, RECORD)?.and_then(Data::from))
+}
+
 /// The record with the symbols, the private names and the classes, made at the first use of an id.
 fn record<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<H<'s>> {
-    if let Some(h) = keep::mods_get(cx, k, RECORD)?.and_then(Data::from) {
+    if let Some(h) = loaded(cx, k)? {
         return Ok(h);
     }
     let h = Data::new::<{ ITEMS + TEXTS.len() }>(cx);
@@ -683,7 +717,12 @@ fn record<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<H<'s>> {
         let symbol = cx.new_symbol(name)?;
         h.put(cx, at, symbol)?;
     }
-    for (at, name) in [(It::PId, "#id"), (It::PList, "#list"), (It::PKept, "#kept")] {
+    for (at, name) in [
+        (It::PId, "#id"),
+        (It::PList, "#list"),
+        (It::PKept, "#kept"),
+        (It::PHandle, "#handle"),
+    ] {
         let name = cx.new_private_name(name);
         h.put(cx, at, name.value())?;
     }
@@ -759,6 +798,13 @@ fn utc_date<'s>(cx: &mut Cx<'s>, h: H<'s>) -> JsResult<Local<'s>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_has_its_name() {
+        assert_eq!(status_name(200), "OK");
+        assert_eq!(status_name(431), "Request Header Fields Too Large");
+        assert_eq!(status_name(299), "");
+    }
 
     #[test]
     fn each_status_has_a_number_and_a_text() {

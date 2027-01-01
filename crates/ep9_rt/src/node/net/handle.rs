@@ -27,10 +27,11 @@
 //!
 //! ```text
 //!  handle { reading, onconnection, [owner_symbol] }   what a program sees
-//!         { #id, #onread, #writes, #connect, #shutdown, #close }
+//!         { #id, #onread, #writes, #connect, #shutdown, #close, #parser }
 //!
 //!  Connected ─► #connect.oncomplete(status, handle, req, readable, writable)
 //!  Read, Eof ─► #onread            Accepted ─► handle.onconnection(status, client)
+//!       └─► #parser of node:http, if it took the handle over (`consume`): the bytes are no Buffer then
 //!  Written   ─► the first of #writes   Shut ─► #shutdown
 //!  the close ─► each request that did not end, with ECANCELED; then #close
 //! ```
@@ -96,6 +97,7 @@ fn wrap_table(t: &mut HostTable) {
     t.getter("bytesWritten", get_bytes_written);
     t.getter("writeQueueSize", get_queue_size);
     t.accessor("onread", get_onread, set_onread);
+    t.accessor("_consumed", get_consumed, set_consumed);
 }
 
 fn tcp_table(t: &mut HostTable) {
@@ -158,6 +160,7 @@ pub(super) fn make_classes<'s>(cx: &mut Cx<'s>, n: N<'s>) -> JsResult<()> {
             (n.key(cx, It::PConnect)?, none),
             (n.key(cx, It::PShut)?, none),
             (n.key(cx, It::PClose)?, none),
+            (n.key(cx, It::PParser)?, none),
         ];
         let like = cx.new_template(proto, &fields);
         n.put(cx, model, like)?;
@@ -182,6 +185,7 @@ pub(super) fn new_handle<'s>(
         Local::null(),
         none,
         Local::int32(id as i32),
+        none,
         none,
         none,
         none,
@@ -464,6 +468,80 @@ fn set_onread<'s>(
     let key = n.key(cx, It::POnread)?;
     cx.private_set(this, key, args.get(0));
     Ok(Local::undefined())
+}
+
+/// `handle._consumed`: did a parser of `node:http` ever have it? (In node this is a field that http writes.)
+fn get_consumed<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let n = N::of(cx, &args)?;
+    let key = n.key(cx, It::PParser)?;
+    let had = cx.private_get(this, key).unwrap_or(Local::undefined());
+    Ok(match had.is_undefined() {
+        true => had,
+        false => Local::boolean(true),
+    })
+}
+
+fn set_consumed<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let n = N::of(cx, &args)?;
+    let key = n.key(cx, It::PParser)?;
+    let had = cx.private_get(this, key).unwrap_or(Local::undefined());
+    let on = cx.to_boolean(args.get(0));
+    if on == had.is_undefined() {
+        let v = if on {
+            Local::null()
+        } else {
+            Local::undefined()
+        };
+        cx.private_set(this, key, v);
+    }
+    Ok(Local::undefined())
+}
+
+/// The bytes of `handle` go to `parser`, a parser of `node:http`. False: it is no open handle of this module, or
+/// a parser had it before.
+pub(in crate::node) fn consume<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    handle: Local<'s>,
+    parser: Local<'s>,
+) -> JsResult<bool> {
+    let Some(n) = N::loaded(cx, k)? else {
+        return Ok(false);
+    };
+    if id_of(cx, n, handle)?.is_none() {
+        return Ok(false);
+    }
+    let key = n.key(cx, It::PParser)?;
+    let is_free = cx
+        .private_get(handle, key)
+        .is_some_and(|v| v.is_undefined());
+    if is_free {
+        cx.private_set(handle, key, parser);
+    }
+    Ok(is_free)
+}
+
+/// The bytes of `handle` go to its socket again.
+pub(in crate::node) fn release<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    handle: Local<'s>,
+) -> JsResult<()> {
+    if let Some(n) = N::loaded(cx, k)? {
+        let key = n.key(cx, It::PParser)?;
+        cx.private_set(handle, key, Local::null());
+    }
+    Ok(())
 }
 
 fn get_owner<'s>(
@@ -801,6 +879,11 @@ fn encode_to(units: JsStr<'_>, enc: Enc, out: &mut Vec<u8>) {
 
 /// A part of a write from this size on goes to the system from its place.
 const LARGE: u64 = 1 << 14;
+/// A part behind another one goes to the system from its place from this size on: the copy of a smaller one takes less
+/// time than one more call.
+const LARGE_BEHIND: u64 = 1 << 16;
+/// A run takes no such part from this size on.
+const LONG_RUN: usize = 1 << 18;
 /// So many small parts are one call of the system, and the next ones wait for the next turn, as in libuv
 /// ([`More::NextTurn`]).
 const PARTS: u32 = 1024;
@@ -847,7 +930,9 @@ impl<'s> Parts<'s> {
         (buffer, from, len): (Local<'s, JsObject>, u64, u64),
     ) -> JsResult<()> {
         let mut own = None;
-        if len >= LARGE {
+        let is_first = self.runs.is_empty() && self.bytes.is_empty();
+        let joins = !is_first && len < LARGE_BEHIND && self.bytes.len() < LONG_RUN;
+        if len >= LARGE && !joins {
             let proto = cx.intrinsic(ep9_vm::IntrinsicId::ArrayBufferPrototype);
             own = cx.second_array_buffer(buffer, proto);
         }
@@ -1471,7 +1556,13 @@ pub(crate) fn deliver<'s>(
         return Ok(());
     }
     match event {
-        SockEvent::Read(count) => socket::on_bytes(cx, n, k, (handle, id), count),
+        SockEvent::Read(count) => {
+            let key = n.key(cx, It::PParser)?;
+            match cx.private_get(handle, key).filter(|v| v.is_object()) {
+                Some(parser) => super::super::http::on_bytes(cx, k, parser, count),
+                None => socket::on_bytes(cx, n, k, (handle, id), count),
+            }
+        }
         SockEvent::Readable => socket::on_readable(cx, n, k, (handle, id)),
         SockEvent::Eof => socket::on_end(cx, n, handle, super::EOF),
         SockEvent::ReadFailed(e) => socket::on_end(cx, n, handle, uv::of(&e).1),

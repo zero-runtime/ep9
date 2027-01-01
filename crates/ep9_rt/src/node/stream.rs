@@ -43,6 +43,7 @@ mod writable;
 
 /// The way for the classes of `node:zlib`, which are below `Transform`.
 pub(in crate::node) use duplex::{BELOW_FIELDS, Below, below_fields, is_free_below, new_below};
+pub(in crate::node) use writable::are_write_methods;
 
 use ep9_vm::{
     Args, Cx, HostKey, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, PropAttrs,

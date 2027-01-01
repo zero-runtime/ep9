@@ -1,0 +1,48 @@
+assign twice Error ERR_HTTP_SOCKET_ASSIGNED ServerResponse has an already assigned socket
+status 99 RangeError ERR_HTTP_INVALID_STATUS_CODE Invalid status code: 99
+status 1000 RangeError ERR_HTTP_INVALID_STATUS_CODE Invalid status code: 1000
+status x RangeError ERR_HTTP_INVALID_STATUS_CODE Invalid status code: x
+status object RangeError ERR_HTTP_INVALID_STATUS_CODE Invalid status code: { a: 1 }
+odd list TypeError ERR_INVALID_ARG_VALUE The argument 'headers' is invalid. Received [ 'a' ]
+bad name TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"]
+bad value TypeError ERR_INVALID_CHAR Invalid character in header content ["a"]
+bad text TypeError ERR_INVALID_CHAR Invalid character in statusMessage
+101 RangeError ERR_HTTP_INVALID_STATUS_CODE Invalid status code: 101
+200 RangeError ERR_OUT_OF_RANGE The value of "statusCode" is out of range. It must be >= 100 && <= 199. Received 200
+info x TypeError ERR_INVALID_ARG_TYPE The "statusCode" argument must be of type number. Received type string ('x')
+info list TypeError ERR_INVALID_ARG_VALUE The argument 'headers' is invalid. Received [ 'a' ]
+info header TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "a"
+hints TypeError ERR_INVALID_ARG_TYPE The "hints" argument must be of type object. Received type string ('x')
+link TypeError ERR_INVALID_ARG_VALUE The argument 'hints' must be an array or string of format "</styles.css>; rel=preload; as=style". Received 'x'
+link number TypeError ERR_INVALID_ARG_VALUE The argument 'hints' must be an array or string of format "</styles.css>; rel=preload; as=style". Received 1
+link list TypeError ERR_INVALID_ARG_VALUE The argument 'hints' must be an array or string of format "</styles.css>; rel=preload; as=style". Received 'y'
+true true undefined
+true 201 Created true
+again Error ERR_HTTP_HEADERS_SENT Cannot write headers after they are sent to the client
+late info Error ERR_HTTP_HEADERS_SENT Cannot write headers after they are sent to the client
+"HTTP/1.1 150 unknown\r\na: 1\r\n\r\nHTTP/1.1 150 unknown\r\nb: 2\r\n\r\nHTTP/1.1 201 Created\r\nDate: D\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n"
+null null
+detach twice Error ERR_INTERNAL_ASSERTION This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+false true false false HEAD
+"HTTP/1.1 200 OK\r\nDate: D\r\nConnection: keep-alive\r\n\r\n"
+false false
+true 200
+socket true
+writeHead 200
+_storeHeader "HTTP/1.1 200 OK\r\n" [Object: null prototype] { a: [ 'A', 'b' ] }
+true true true
+true 1
+0 1 60000 300000 null 0 1000 30000 false true true
+true 5 undefined undefined
+100 0
+Server 2
+ServerResponse 2
+createServer 2
+connectionListener 1
+constructor,close,closeAllConnections,closeIdleConnections,setTimeout 
+ constructor,_finish,statusCode,statusMessage,assignSocket,detachSocket,writeInformation,writeContinue,writeProcessing,writeEarlyHints,_implicitHeader,writeHead,writeHeader
+maxHeaderSize,insecureHTTPParser,httpValidation,requestTimeout,headersTimeout,keepAliveTimeout,keepAliveTimeoutBuffer,connectionsCheckingInterval,requireHostHeader,joinDuplicateHeaders,rejectNonStandardBodyWrites,shouldUpgradeCallback,_events,_eventsCount,_maxListeners,_connections,_handle,_usingWorkers,_workers,_unref,_listeningId,allowHalfOpen,pauseOnConnect,noDelay,keepAlive,keepAliveInitialDelay,highWaterMark,httpAllowHalfOpen,timeout,maxHeadersCount,maxRequestsPerSocket
+closed ERR_SERVER_NOT_RUNNING
+dispose ERR_SERVER_NOT_RUNNING

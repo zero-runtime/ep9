@@ -541,9 +541,20 @@ impl<'a> VmHost<'a> {
         let shared = Rc::clone(&self.shared);
         let mut pass = Pass::default();
         while let Some(event) = shared.lp.sock_next(id, &mut pass) {
-            match self.turn(|cx, k| net::deliver(cx, k, id, event)) {
-                Turn::Continue if !self.terminated() => {}
-                end => return end,
+            shared.tick_threw.set(false);
+            let mut turn = self.turn(|cx, k| net::deliver(cx, k, id, event));
+            loop {
+                match turn {
+                    Turn::Continue if !self.terminated() => {}
+                    end => return end,
+                }
+                // (a parser of node:http stops behind each part of a body: the ticks run there, and for the
+                // parser a tick that throws is a throw of the listener)
+                if !shared.http.has_rest() {
+                    break;
+                }
+                let threw = shared.tick_threw.replace(false);
+                turn = self.turn(|cx, k| crate::node::http::go_on(cx, k, threw));
             }
         }
         Turn::Continue

@@ -73,6 +73,7 @@ use ep9_vm::{Args, Cx, HostFn, HostTable, JsArray, JsFunction, JsKey, JsObject, 
 
 pub(super) use address::{text_of_ip, version_of};
 pub(crate) use handle::{active, closed, deliver};
+pub(super) use handle::{consume, release};
 
 use super::{errors, get, shared};
 use crate::keep;
@@ -114,7 +115,7 @@ items! {
     AsyncId KHandle KLastQueue KTimeout KBuffer KBufferCb KBufferGen KNoDelay KKeepAlive KKaDelay
     KKaInterval KKaCount KTos KBytesRead KBytesWritten KBoundSource KBoundPath Normalized Owner
     // private names of a handle, and of the classes
-    PId POnread PWrites PConnect PShut PClose PBound PBlockList PAddress
+    PId POnread PWrites PConnect PShut PClose PBound PBlockList PAddress PParser
     // classes and prototypes
     StreamWrap Tcp Pipe ConnectWrap Duplex DuplexProto Emitter Socket SocketProto Server BoundSocket BlockList
     SocketAddress TcpModel PipeModel
@@ -530,6 +531,12 @@ pub(super) const NAMES: &[&str] = &[
     "setDefaultAutoSelectFamilyAttemptTimeout",
 ];
 
+/// `net.Socket.prototype`: `undefined` if the module is not made.
+pub(super) fn socket_proto<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let n = N::loaded(cx, k)?;
+    Ok(n.map_or(Local::undefined(), |n| n.item(cx, It::SocketProto)))
+}
+
 /// Makes the exports of `node:net`.
 pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let n = make_record(cx, k)?;
@@ -578,6 +585,7 @@ fn make_record<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<N<'s>> {
         (It::PConnect, "#connect"),
         (It::PShut, "#shutdown"),
         (It::PClose, "#close"),
+        (It::PParser, "#parser"),
         (It::PBound, "#handle"),
         (It::PBlockList, "#blockList"),
         (It::PAddress, "#address"),

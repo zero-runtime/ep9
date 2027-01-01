@@ -634,10 +634,10 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           changed to the helpers of tests/e2e/web/usp/; a file comment says no
           row is out.
           crates/ep9_rt/src/node/http/ (node:http, node:_http_common,
-          node:_http_incoming and node:_http_outgoing of ep9_rt, in Rust), from
-          lib/http.js, lib/_http_common.js, lib/_http_incoming.js,
-          lib/_http_outgoing.js, lib/internal/http.js,
-          lib/internal/freelist.js, the STATUS_CODES of lib/_http_server.js and
+          node:_http_incoming, node:_http_outgoing and node:_http_server of
+          ep9_rt, in Rust), from lib/http.js, lib/_http_common.js,
+          lib/_http_incoming.js, lib/_http_outgoing.js, lib/_http_server.js,
+          lib/internal/http.js, lib/internal/freelist.js and
           src/node_http_parser.cc at tag v24.22.1; each file keeps the
           "Copyright Joyent, Inc. and other Node contributors." header.
           crates/ep9_rt/src/node/events/ (node:events of ep9_rt, in Rust), from

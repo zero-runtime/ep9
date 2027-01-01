@@ -199,7 +199,7 @@ fn construct<'s>(
     let (null, no) = (Local::null(), Local::boolean(false));
     let zero = Local::int32(0);
     let (headers, trailers) = (cx.new_array(), cx.new_array());
-    let empty = cx.key("").value();
+    let empty = h.key(cx, Nm::Empty)?.value();
     let values = [
         socket,
         null,
