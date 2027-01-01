@@ -1685,10 +1685,13 @@ fn make_literal_slow<'s>(
     values: &[Local<'s>],
 ) -> JsResult<Local<'s, JsObject>> {
     let o = cx.new_object();
-    for (i, &v) in values.iter().enumerate() {
-        if let Some(k) = cx.field_key(like, i) {
-            cx.create_data_property_or_throw(o, k, v)?;
-        }
+    // (in a large program `Object.prototype` has so many shapes below it that the template is a dictionary: it has its
+    // keys then, and no fields)
+    let keys = cx.own_property_keys(like)?;
+    for (i, &v) in (0u64..).zip(values) {
+        let k = cx.get_index(keys, i)?;
+        let k = cx.to_property_key(k)?;
+        cx.create_data_property_or_throw(o, k, v)?;
     }
     Ok(o)
 }

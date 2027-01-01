@@ -12,6 +12,7 @@ const upper = (o) => Object.keys(o).filter((k) => /^[A-Z0-9_]+$/.test(k) && !FLA
 console.log(FLAGS.map((k) => dns[k]).join() === (process.platform === 'linux' ? '32,16,8' : '1024,256,2048'), upper(dns)); console.log(upper(dns.promises)); console.log(Object.keys(dns.promises).join(), dns.promises.lookup === dns.lookup);
 console.log(zlib.codes, Object.isFrozen(zlib.codes), Object.keys(zlib.codes).join());
 console.log(Object.getPrototypeOf(zlib.constants), Object.keys(zlib.constants).length, hash('sha1', JSON.stringify(Object.entries(zlib.constants))), zlib.constants.Z_MAX_CHUNK);
+console.log(Object.getPrototypeOf(http2.constants) === Object.prototype, Object.keys(http2.constants).length, hash('sha1', JSON.stringify(Object.entries(http2.constants))), attrs(http2, 'constants'), attrs(http2.constants, 'HTTP2_HEADER_PATH'));
 const { constants } = require('crypto');
 const all = (o) => { const n = {}; for (const k of Reflect.ownKeys(o)) { const a = attrs(o, k); n[a] = (n[a] ?? 0) + 1; } return n; };
 console.log(Object.getPrototypeOf(constants), all(constants), all(zlib.constants), all(zlib.codes), all(http.STATUS_CODES), Object.isExtensible(zlib.constants));

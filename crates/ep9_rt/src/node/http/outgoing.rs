@@ -56,9 +56,10 @@ use super::super::buffer::check::unknown_encoding;
 use super::super::buffer::codec::byte_len;
 use super::super::buffer::{self, Enc, ViewBytes};
 use super::super::errors::{self, Code, Text, host, validate};
-use super::super::inspect;
+use super::super::{inspect, stream};
 use super::common::{self, has_word, is_bad_value, is_token_text, lower_key};
 use super::incoming::nth;
+use super::server;
 use super::{
     H, It, Nm, at, at_if, bound, call, closure, emit, fill, function, is_on, keep_fields, keep_of,
     make_class, methods, number_at, put, read, send, send_to, this_of, tick, utc_date,
@@ -352,7 +353,7 @@ pub(super) fn init<'s>(
     }
     let zero = Local::int32(0);
     let (output, chunks) = (cx.new_array(), cx.new_array());
-    let empty = cx.key("").value();
+    let empty = h.key(cx, Nm::Empty)?.value();
     let nop = h.item(cx, It::Nop);
     let values = [
         output.into(),
@@ -399,7 +400,7 @@ pub(super) fn init<'s>(
 // ---- the checks ---------------------------------------------------------------------------------------------
 
 /// `%s` of `util.format` for a value in an error text.
-fn shown<'s>(cx: &mut Cx<'s>, out: &mut Text, v: Local<'s>) -> JsResult<()> {
+pub(super) fn shown<'s>(cx: &mut Cx<'s>, out: &mut Text, v: Local<'s>) -> JsResult<()> {
     if v.is_object() {
         let text = inspect::inspect(cx, v, 0)?;
         out.push(&text);
@@ -454,7 +455,7 @@ pub(super) fn check_value<'s>(
 }
 
 /// `new ERR_INVALID_CHAR(what, field)`, thrown.
-fn bad_char<'s>(cx: &mut Cx<'s>, what: &str, field: Local<'s>) -> ep9_vm::Throw {
+pub(super) fn bad_char<'s>(cx: &mut Cx<'s>, what: &str, field: Local<'s>) -> ep9_vm::Throw {
     let mut out = Text::new();
     out.push_all(["Invalid character in ", what]);
     if !field.is_undefined() {
@@ -577,7 +578,7 @@ fn is_lenient_steps<'s>(
 }
 
 /// `this._isLenientHeaderValidation()`.
-fn is_loose<'s>(cx: &mut Cx<'s>, h: H<'s>, this: Local<'s>) -> JsResult<bool> {
+pub(super) fn is_loose<'s>(cx: &mut Cx<'s>, h: H<'s>, this: Local<'s>) -> JsResult<bool> {
     let v = send(cx, h, this, Nm::IsLenient_, &[])?;
     Ok(cx.to_boolean(v))
 }
@@ -722,7 +723,10 @@ fn check_not_sent<'s>(cx: &mut Cx<'s>, h: H<'s>, this: Local<'s>, what: &str) ->
 }
 
 /// The keys of `o` that `Object.keys` gives.
-fn keys_of<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Local<'s, ep9_vm::JsArray>> {
+pub(super) fn keys_of<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+) -> JsResult<Local<'s, ep9_vm::JsArray>> {
     let all = cx.own_property_keys(o)?;
     let out = cx.new_array();
     let mut n = 0;
@@ -1036,13 +1040,17 @@ fn remove_header_steps<'s>(
 // ---- the text of the head -----------------------------------------------------------------------------------
 
 /// A text that grows: bytes of Latin-1, or units from the first character above U+00FF on.
-enum HeadText {
+pub(super) enum HeadText {
     Bytes(Vec<u8>),
     Units(Vec<u16>),
 }
 
 impl HeadText {
-    fn push(&mut self, more: &str) {
+    pub(super) fn new() -> HeadText {
+        HeadText::Bytes(Vec::with_capacity(256))
+    }
+
+    pub(super) fn push(&mut self, more: &str) {
         self.push_text(JsStr::Latin1(more.as_bytes()));
     }
 
@@ -1061,11 +1069,11 @@ impl HeadText {
         }
     }
 
-    fn push_js<'s>(&mut self, cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<()> {
+    pub(super) fn push_js<'s>(&mut self, cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<()> {
         common::with_text(cx, s, |t| self.push_text(t))
     }
 
-    fn finish<'s>(self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+    pub(super) fn finish<'s>(self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         Ok(match self {
             HeadText::Bytes(b) => cx.new_string_latin1(&b)?.into(),
             HeadText::Units(u) => cx.new_string_utf16(&u)?.into(),
@@ -1162,8 +1170,50 @@ pub(super) fn store_head<'s>(
     first_line: Local<'s>,
     headers: Local<'s>,
 ) -> JsResult<()> {
+    let is_loose = is_loose(cx, h, this)?;
+    let mut text = HeadText::new();
+    let first_line = as_text(cx, first_line)?;
+    text.push_js(cx, first_line)?;
+    store_rest(cx, h, this, (text, is_loose), headers)
+}
+
+/// `this._storeHeader('HTTP/1.1 code message\r\n', headers)`: the first line is no string for the method of here.
+pub(super) fn store_status_head<'s>(
+    cx: &mut Cx<'s>,
+    h: H<'s>,
+    this: Local<'s>,
+    (code, message): (i32, Local<'s>),
+    headers: Local<'s>,
+) -> JsResult<()> {
+    let mut text = HeadText::new();
+    text.push("HTTP/1.1 ");
+    // (a status has 3 digits)
+    let digits = [code / 100, code / 10 % 10, code % 10].map(|d| b'0' + d as u8);
+    text.push_text(JsStr::Latin1(&digits));
+    text.push(" ");
+    let message = as_text(cx, message)?;
+    text.push_js(cx, message)?;
+    text.push("\r\n");
+    let f = at(cx, h, this, Nm::StoreHeader_)?;
+    if cx.runs_host(f, store_header) {
+        let is_loose = is_loose(cx, h, this)?;
+        return store_rest(cx, h, this, (text, is_loose), headers);
+    }
+    let line = text.finish(cx)?;
+    send_to(cx, f, this, Nm::StoreHeader_, &[line, headers])?;
+    Ok(())
+}
+
+/// `_storeHeader` behind the first line.
+fn store_rest<'s>(
+    cx: &mut Cx<'s>,
+    h: H<'s>,
+    this: Local<'s>,
+    (text, is_loose): (HeadText, bool),
+    headers: Local<'s>,
+) -> JsResult<()> {
     let mut head = Head {
-        text: HeadText::Bytes(Vec::with_capacity(256)),
+        text,
         has_connection: false,
         has_length: false,
         has_encoding: false,
@@ -1171,10 +1221,8 @@ pub(super) fn store_head<'s>(
         has_expect: false,
         has_trailer: false,
         is_checked: true,
-        is_loose: is_loose(cx, h, this)?,
+        is_loose,
     };
-    let first_line = as_text(cx, first_line)?;
-    head.text.push_js(cx, first_line)?;
     if cx.to_boolean(headers) {
         store_all(cx, h, this, &mut head, headers)?;
     }
@@ -1211,7 +1259,7 @@ pub(super) fn store_head<'s>(
     put(cx, h, this, Nm::Header_, text)?;
     put(cx, h, this, Nm::HeaderSent_, Local::boolean(false))?;
     if head.has_expect {
-        let empty = cx.key("").value();
+        let empty = h.key(cx, Nm::Empty)?.value();
         send_data(cx, h, this, [empty, Local::undefined(), Local::undefined()])?;
     }
     Ok(())
@@ -1703,7 +1751,7 @@ fn flush_headers_steps<'s>(
     if !is_on(cx, h, this, Nm::Header_)? {
         send(cx, h, this, Nm::ImplicitHeader_, &[])?;
     }
-    let empty = cx.key("").value();
+    let empty = h.key(cx, Nm::Empty)?.value();
     send_data(cx, h, this, [empty, Local::undefined(), Local::undefined()])?;
     Ok(Local::undefined())
 }
@@ -1865,7 +1913,7 @@ fn write_error<'s>(
 
 /// `assert(false)` of `internal/assert`.
 #[cold]
-fn assertion(cx: &mut Cx<'_>) -> ep9_vm::Throw {
+pub(super) fn assertion(cx: &mut Cx<'_>) -> ep9_vm::Throw {
     let mut text = Text::new();
     text.push(
         "This is caused by either a bug in Node.js or incorrect usage of Node.js internals.\n\
@@ -2212,7 +2260,7 @@ fn add_trailers_steps<'s>(
     this: Local<'s>,
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    let empty = cx.key("").value();
+    let empty = h.key(cx, Nm::Empty)?.value();
     put(cx, h, this, Nm::Trailer_, empty)?;
     let given = args.get(0);
     if given.is_undefined_or_null() {
@@ -2404,6 +2452,7 @@ fn end_steps<'s>(
     let done = |cx: &mut Cx<'s>| closure(cx, h, on_finish, ("bound onFinish", 1), &[this]);
     let mut on_done = null;
     let has_chunk = cx.to_boolean(chunk);
+    let mut goes_alone = false;
     if has_chunk {
         if is_on(cx, h, this, Nm::Finished)? {
             let e = host::error_of(cx, Code::StreamWriteAfterEnd, &[])?;
@@ -2413,8 +2462,24 @@ fn end_steps<'s>(
             on_error(cx, h, this, e, callback)?;
             return Ok(this);
         }
-        cork_socket(cx, h, this)?;
-        if is_final(cx, h, this, chunk, encoding)? {
+        goes_alone = is_lone_text(cx, h, this, chunk, encoding)?;
+        if !goes_alone {
+            cork_socket(cx, h, this)?;
+        }
+        let is_final = match is_final(cx, h, this, chunk, encoding) {
+            Err(t) if goes_alone => {
+                // (The socket stays held back after a head that failed.)
+                let e = cx.catch_exception(t)?;
+                cork_socket(cx, h, this)?;
+                return Err(cx.throw(e));
+            }
+            done => done?,
+        };
+        if goes_alone && !is_final {
+            goes_alone = false;
+            cork_socket(cx, h, this)?;
+        }
+        if is_final {
             // One write and nothing behind it: 'finish' comes with that write.
             if callback.is_callable() {
                 add_end_callback(cx, h, this, callback)?;
@@ -2456,14 +2521,16 @@ fn end_steps<'s>(
         on_done = done(cx);
         end_without_chunk(cx, h, this, has_chunk, on_done)?;
     }
-    let socket = at(cx, h, this, It::KSocket)?;
-    if cx.to_boolean(socket) {
-        let state = at(cx, h, socket, Nm::WritableState_)?;
-        put(cx, h, state, Nm::Corked, Local::int32(1))?;
-        send(cx, h, socket, Nm::Uncork, &[])?;
+    if !goes_alone {
+        let socket = at(cx, h, this, It::KSocket)?;
+        if cx.to_boolean(socket) {
+            let state = at(cx, h, socket, Nm::WritableState_)?;
+            put(cx, h, state, Nm::Corked, Local::int32(1))?;
+            send(cx, h, socket, Nm::Uncork, &[])?;
+        }
+        put(cx, h, this, It::KCorked, Local::int32(1))?;
+        send(cx, h, this, Nm::Uncork, &[])?;
     }
-    put(cx, h, this, It::KCorked, Local::int32(1))?;
-    send(cx, h, this, Nm::Uncork, &[])?;
     put(cx, h, this, Nm::Finished, Local::boolean(true))?;
 
     let queue = at(cx, h, this, Nm::OutputData)?;
@@ -2474,6 +2541,42 @@ fn end_steps<'s>(
         }
     }
     Ok(this)
+}
+
+/// True if `chunk`, the first and last one, can go to the socket with the head as one text: then `end()` has nothing to
+/// hold back, and no `cork()` and `uncork()` around that write. Each function of the way is ours, so a program has no
+/// place to look from. (With a chunked body it is more than one write, and the head can fail: the caller holds the socket
+/// back then.)
+fn is_lone_text<'s>(
+    cx: &mut Cx<'s>,
+    h: H<'s>,
+    this: Local<'s>,
+    chunk: Local<'s>,
+    encoding: Local<'s>,
+) -> JsResult<bool> {
+    let is_plain = match encoding.as_string() {
+        Some(e) => common::with_text(cx, e, |t| matches!(t, JsStr::Latin1(b"utf8" | b"latin1")))?,
+        None => !cx.to_boolean(encoding),
+    };
+    let socket = at(cx, h, this, It::KSocket)?;
+    if !chunk.is_string() || !is_plain || !socket.is_object() {
+        return Ok(false);
+    }
+    let [a, b, c] = [Nm::Send_, Nm::WriteRaw_, Nm::Uncork].map(|name| at(cx, h, this, name));
+    let is_ours =
+        cx.runs_host(a?, send_) && cx.runs_host(b?, write_raw) && cx.runs_host(c?, uncork);
+    let [a, b, c] = [Nm::Write, Nm::Cork, Nm::Uncork].map(|name| at(cx, h, socket, name));
+    if !is_ours
+        || !stream::are_write_methods(cx, [a?, b?, c?])
+        || !is_on(cx, h, this, Nm::Header_)? && !server::makes_plain_head(cx, h, this)?
+    {
+        return Ok(false);
+    }
+    let state = at(cx, h, socket, Nm::WritableState_)?;
+    let queue = at(cx, h, this, Nm::OutputData)?;
+    Ok(at_if(cx, h, state, Nm::Corked)?.as_int32() == Some(0)
+        && at(cx, h, this, It::KCorked)?.as_int32() == Some(0)
+        && length_of(cx, queue)? == 0.0)
 }
 
 /// The last part of `end()` if the last chunk did not carry `on_done`.
@@ -2498,7 +2601,7 @@ fn end_without_chunk<'s>(
         || number_at(cx, h, this, Nm::WritableLength)? != 0.0
         || has_chunk
     {
-        let empty = cx.key("").value();
+        let empty = h.key(cx, Nm::Empty)?.value();
         send_data(cx, h, this, [empty, latin1, on_done])?;
     } else {
         tick(cx, h, &[on_done])?;

@@ -38,6 +38,9 @@
 //!   `close` count up ([`Entry::turn`]), and the call below them stops: it hands out nothing more. (node goes on and
 //!   gives the rest to the new owner.)
 //! - A function of `common.rs` in a slot is called as Rust, with no arguments of JS between.
+//! - `consume(handle)`: the bytes of a socket of `node:net` go from the reactor to [`on_bytes`], with no Buffer and no
+//!   event. node runs the ticks and the jobs behind each part of a body and each early header list then, so the turn
+//!   ends there and [`go_on`] parses the rest in the next one. Last, the slot `kOnExecute` gets the count or the Error.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -51,11 +54,12 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use ep9_http::node::{Event, Fault, Kind, Parser, lenient};
-use ep9_vm::{Args, Cx, HostFn, HostTable, JsResult, Local, PropAttrs};
+use ep9_vm::{Args, Cx, HostFn, HostTable, JsObject, JsResult, Local, PropAttrs};
 
 use super::super::async_hooks::scope;
-use super::super::{buffer, shared};
+use super::super::{buffer, net, shared};
 use super::{H, It, common, define, keep_of, make_class};
+use crate::state::Shared;
 
 /// The numbers of the callback slots of a parser.
 pub(super) const ON_MESSAGE_BEGIN: u64 = 0;
@@ -72,6 +76,8 @@ const MOST_FIELDS: usize = 32;
 const MAX_HEAD: u64 = 16 * 1024;
 /// A copy buffer above this size is not kept for the next call.
 const KEPT_BYTES: usize = 256 * 1024;
+/// What a parser says after a throw in a part of a body or in a list of headers.
+const JS_THREW: (&str, &str) = ("HPE_JS_EXCEPTION", "JS Exception");
 
 // ---- the parsers of a runtime -------------------------------------------------------------------------------
 
@@ -111,12 +117,19 @@ pub(crate) struct State {
     lists: Cell<u32>,
     /// The buffer for the copy of the input.
     spare: RefCell<Option<Rc<Vec<u8>>>>,
+    /// The parser (its id and its turn) that has bytes left for the next turn: the item `Rest` of the record is it.
+    rest: Cell<Option<(u32, u32)>>,
 }
 
 impl State {
     /// The value of `--max-http-header-size`.
     pub(super) fn max_header_size(&self) -> u64 {
         MAX_HEAD
+    }
+
+    /// Has a parser bytes left ([`go_on`])?
+    pub(crate) fn has_rest(&self) -> bool {
+        self.rest.get().is_some()
     }
 
     /// True while a cell is borrowed (H40 rule 12: not when JS runs).
@@ -171,6 +184,18 @@ impl State {
     /// The same for the call `turn`: `None` if it is over.
     fn within<T>(&self, id: u32, turn: u32, f: impl FnOnce(&mut Entry) -> T) -> Option<T> {
         self.with(id, |e| (e.turn == turn).then(|| f(e)))?
+    }
+
+    /// The input `bytes` of the parser `id` is of no use any more.
+    fn give_back(&self, id: u32, bytes: Rc<Vec<u8>>) {
+        self.with(id, |e| {
+            if e.current.as_ref().is_some_and(|c| Rc::ptr_eq(c, &bytes)) {
+                e.current = None;
+            }
+        });
+        if bytes.capacity() <= KEPT_BYTES {
+            self.spare.replace(Some(bytes));
+        }
     }
 
     /// The parsers of the list `list` that `keep` takes: the idle ones, then by the start of their message.
@@ -302,8 +327,10 @@ fn give_parser<'s>(cx: &mut Cx<'s>, h: H<'s>, o: Local<'s>) -> JsResult<()> {
     let id = shared(cx)?.http.add();
     let key = h.key(cx, It::PId)?;
     cx.private_define(o, key, Local::int32(id as i32));
-    let key = h.key(cx, It::PKept)?;
-    cx.private_define(o, key, Local::undefined());
+    for name in [It::PKept, It::PHandle] {
+        let key = h.key(cx, name)?;
+        cx.private_define(o, key, Local::undefined());
+    }
     Ok(())
 }
 
@@ -355,7 +382,7 @@ fn close<'s>(
     Ok(Local::undefined())
 }
 
-fn free<'s>(
+pub(super) fn free<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,
@@ -514,29 +541,54 @@ fn resume<'s>(
     Ok(Local::undefined())
 }
 
-/// `parser.consume(handle)`: node takes the bytes off the handle with no JS between. Here the 'data' listener of
-/// the server does the same work, and a fast way calls [`feed`]: nothing to do.
+/// `parser.consume(handle)`.
 fn consume<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    this_id(cx, this, &args)?;
+    let (h, _) = this_id(cx, this, &args)?;
+    take_over(cx, h, this, args.get(0))?;
     Ok(Local::undefined())
 }
 
+/// The bytes of `handle` go to `parser` from now on. False: it is no open handle of `node:net`, or a parser had it
+/// before (a handle whose bytes a program wants again stays with its stream).
+pub(super) fn take_over<'s>(
+    cx: &mut Cx<'s>,
+    h: H<'s>,
+    parser: Local<'s>,
+    handle: Local<'s>,
+) -> JsResult<bool> {
+    let k = keep_of(cx, h)?;
+    if !net::consume(cx, k, handle, parser)? {
+        return Ok(false);
+    }
+    let key = h.key(cx, It::PHandle)?;
+    cx.private_set(parser, key, handle);
+    Ok(true)
+}
+
+/// `parser.unconsume()`: the bytes of its handle go to the stream again.
 fn unconsume<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    this_id(cx, this, &args)?;
+    let (h, _) = this_id(cx, this, &args)?;
+    let key = h.key(cx, It::PHandle)?;
+    let handle = cx.private_get(this, key).unwrap_or(Local::undefined());
+    if handle.is_object() {
+        cx.private_set(this, key, Local::undefined());
+        let k = keep_of(cx, h)?;
+        net::release(cx, k, handle)?;
+    }
     Ok(Local::undefined())
 }
 
-/// A copy of the bytes that `execute` parses now; an empty Buffer outside of it.
+/// A copy of the bytes that are parsed now, also inside of `kOnExecute`; an empty Buffer outside of it.
 fn get_current_buffer<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
@@ -574,15 +626,73 @@ fn execute<'s>(
     }
     rt.http.with(id, |e| e.current = Some(bytes.clone()));
     let out = feed(cx, h, (this, id), &bytes);
-    rt.http.with(id, |e| {
-        if e.current.as_ref().is_some_and(|c| Rc::ptr_eq(c, &bytes)) {
-            e.current = None;
-        }
-    });
-    if bytes.capacity() <= KEPT_BYTES {
-        rt.http.spare.replace(Some(bytes));
-    }
+    rt.http.give_back(id, bytes);
     out
+}
+
+// ---- the bytes of a handle ----------------------------------------------------------------------------------
+
+/// `count` bytes came for a handle that `parser` has ([`take_over`]).
+pub(crate) fn on_bytes<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    parser: Local<'s>,
+    count: usize,
+) -> JsResult<()> {
+    let Some(h) = super::loaded(cx, k)? else {
+        return Ok(());
+    };
+    let Some(id) = id_of(cx, h, parser)? else {
+        return Ok(());
+    };
+    let rt = shared(cx)?;
+    let mut bytes = rt.http.spare.take().unwrap_or_default();
+    let copy = |room: &mut Vec<u8>| {
+        room.clear();
+        rt.lp
+            .socks(|net| room.extend_from_slice(net.sock_bytes(count)));
+    };
+    match Rc::get_mut(&mut bytes) {
+        Some(room) => copy(room),
+        None => {
+            let mut room = Vec::new();
+            copy(&mut room);
+            bytes = Rc::new(room);
+        }
+    }
+    rt.http.with(id, |e| e.current = Some(bytes.clone()));
+    match Feeding::start(&rt, h, parser, id) {
+        Some(run) => run.of_handle(cx, &rt, bytes),
+        None => Ok(()),
+    }
+}
+
+/// The next turn of a read whose bytes are not all parsed ([`State::has_rest`]). `threw`: a tick behind the last part
+/// threw, and the program goes on. In node the ticks belong to the callback of that part, so its parser ends there.
+pub(crate) fn go_on<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, threw: bool) -> JsResult<()> {
+    let rt = shared(cx)?;
+    let (Some((id, turn)), Some(h)) = (rt.http.rest.take(), super::loaded(cx, k)?) else {
+        return Ok(());
+    };
+    let parser = h.item(cx, It::Rest);
+    h.put(cx, It::Rest, Local::undefined())?;
+    // (a tick can have given the parser to another connection)
+    let Some(Some(bytes)) = rt.http.within(id, turn, |e| e.current.clone()) else {
+        return Ok(());
+    };
+    if threw {
+        let (code, reason) = JS_THREW;
+        rt.http.within(id, turn, |e| e.parser.stop(code, reason));
+        rt.http.give_back(id, bytes);
+        return Ok(());
+    }
+    let run = Feeding {
+        h,
+        parser,
+        id,
+        turn,
+    };
+    run.of_handle(cx, &rt, bytes)
 }
 
 /// `parser.finish()`: the connection ended. undefined, or an Error.
@@ -677,59 +787,117 @@ pub(super) fn feed<'s>(
     input: &[u8],
 ) -> JsResult<Local<'s>> {
     let rt = shared(cx)?;
-    let started = rt.http.with(id, |e| {
-        e.parser.start_input();
-        e.turn = e.turn.wrapping_add(1);
-        e.turn
-    });
-    let Some(turn) = started else {
+    let Some(run) = Feeding::start(&rt, h, parser, id) else {
         return Ok(Local::undefined());
     };
-    let run = Feeding {
-        h,
-        parser,
-        id,
-        turn,
-    };
-    loop {
-        let next = rt.http.within(id, turn, |e| {
-            let event = e.parser.next(input);
-            (event, e.is_removed, e.parser.at())
-        });
-        // (freed, or with another owner: a callback did it)
-        let Some((event, is_removed, at)) = next else {
-            return Ok(Local::number(input.len() as f64));
-        };
-        match event {
-            Event::More | Event::Upgrade => return Ok(Local::number(at as f64)),
-            Event::Fault => {
-                let fault = rt.http.within(id, turn, |e| {
-                    let is_upgrade = e.parser.is_upgrade();
-                    e.parser.fault().filter(|_| !is_upgrade)
-                });
-                return match fault.flatten() {
-                    Some(fault) => parse_error(cx, fault),
-                    None => Ok(Local::number(at as f64)),
-                };
-            }
-            _ if is_removed => {
-                rt.http.within(id, turn, |e| match event {
-                    Event::Limit => e.parser.set_limit(0.0),
-                    Event::Head => e.parser.answer(0),
-                    _ => {}
-                });
-            }
-            Event::Begin => run.on_begin(cx)?,
-            Event::Limit => run.on_limit(cx)?,
-            Event::Fields => run.on_fields(cx, input)?,
-            Event::Head => run.on_head(cx, input)?,
-            Event::Body(from, to) => run.on_body(cx, input.get(from..to).unwrap_or_default())?,
-            Event::End => run.on_end(cx, input)?,
-        }
-    }
+    let out = run.go(cx, input, false)?;
+    Ok(out.unwrap_or(Local::undefined()))
 }
 
 impl<'s> Feeding<'s> {
+    /// A new input for the parser `id`. `None`: it is closed.
+    fn start(rt: &Shared, h: H<'s>, parser: Local<'s>, id: u32) -> Option<Feeding<'s>> {
+        let turn = rt.http.with(id, |e| {
+            e.parser.start_input();
+            e.turn = e.turn.wrapping_add(1);
+            e.turn
+        })?;
+        Some(Feeding {
+            h,
+            parser,
+            id,
+            turn,
+        })
+    }
+
+    /// Parses `bytes`, those of a handle, up to a place where the ticks run, or to the end.
+    fn of_handle(&self, cx: &mut Cx<'s>, rt: &Shared, bytes: Rc<Vec<u8>>) -> JsResult<()> {
+        let done = match self.go(cx, &bytes, true) {
+            Ok(None) => {
+                self.h.put(cx, It::Rest, self.parser)?;
+                rt.http.rest.set(Some((self.id, self.turn)));
+                return Ok(());
+            }
+            Ok(Some(ret)) => self.tell_executed(cx, rt, ret),
+            Err(t) => Err(t),
+        };
+        rt.http.give_back(self.id, bytes);
+        done
+    }
+
+    /// `parser[kOnExecute](ret)`, if the parser has its owner still.
+    fn tell_executed(&self, cx: &mut Cx<'s>, rt: &Shared, ret: Local<'s>) -> JsResult<()> {
+        if rt.http.within(self.id, self.turn, |_| ()).is_none() {
+            return Ok(());
+        }
+        let Some(f) = self.slot(cx, ON_EXECUTE)? else {
+            return Ok(());
+        };
+        let kept = self.scope(cx)?;
+        scope::run(cx, kept, |cx| cx.call(f, self.parser, &[ret]).map(|_| ()))
+    }
+
+    /// Parses from the place of the parser in `input`: what `execute` gives. `None`: with `rests`, it stopped behind
+    /// a callback that has ticks behind it.
+    fn go(&self, cx: &mut Cx<'s>, input: &[u8], rests: bool) -> JsResult<Option<Local<'s>>> {
+        let rt = shared(cx)?;
+        let (id, turn) = (self.id, self.turn);
+        let count = |n: usize| Ok(Some(Local::number(n as f64)));
+        loop {
+            let next = rt.http.within(id, turn, |e| {
+                let event = e.parser.next(input);
+                (event, e.is_removed, e.parser.at())
+            });
+            // (freed, or with another owner: a callback did it)
+            let Some((event, is_removed, at)) = next else {
+                return count(input.len());
+            };
+            match event {
+                Event::More | Event::Upgrade => return count(at),
+                Event::Fault => {
+                    let fault = rt.http.within(id, turn, |e| {
+                        let is_upgrade = e.parser.is_upgrade();
+                        e.parser.fault().filter(|_| !is_upgrade)
+                    });
+                    return match fault.flatten() {
+                        Some(fault) => parse_error(cx, fault).map(Some),
+                        None => count(at),
+                    };
+                }
+                _ if is_removed => {
+                    rt.http.within(id, turn, |e| match event {
+                        Event::Limit => e.parser.set_limit(0.0),
+                        Event::Head => e.parser.answer(0),
+                        _ => {}
+                    });
+                }
+                Event::Begin => self.on_begin(cx)?,
+                Event::Limit => self.on_limit(cx)?,
+                Event::Fields => {
+                    self.on_fields(cx, input)?;
+                    if rests {
+                        return Ok(None);
+                    }
+                }
+                Event::Head => self.on_head(cx, input)?,
+                Event::Body(from, to) => {
+                    self.on_body(cx, input.get(from..to).unwrap_or_default())?;
+                    if rests && to > from {
+                        return Ok(None);
+                    }
+                }
+                Event::End => self.on_end(cx, input)?,
+            }
+        }
+    }
+
+    /// The async context that `initialize` kept.
+    fn scope(&self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let key = self.h.key(cx, It::PKept)?;
+        let kept = cx.private_get(self.parser, key);
+        Ok(kept.unwrap_or(Local::undefined()))
+    }
+
     /// The function in the slot `i`, if there is one.
     fn slot(&self, cx: &mut Cx<'s>, i: u64) -> JsResult<Option<Local<'s>>> {
         let Some(parser) = self.parser.as_object() else {
@@ -746,10 +914,7 @@ impl<'s> Feeding<'s> {
         (code, reason): (&'static str, &'static str),
         f: impl FnOnce(&mut Cx<'s>) -> JsResult<T>,
     ) -> JsResult<T> {
-        let key = self.h.key(cx, It::PKept)?;
-        let kept = cx
-            .private_get(self.parser, key)
-            .unwrap_or(Local::undefined());
+        let kept = self.scope(cx)?;
         let out = scope::run(cx, kept, f);
         if out.is_err() {
             // (no `?`: the exception of the program is pending)
@@ -832,8 +997,7 @@ impl<'s> Feeding<'s> {
         shared(cx)?
             .http
             .within(self.id, self.turn, |e| e.parser.set_flushed());
-        let why = ("HPE_JS_EXCEPTION", "JS Exception");
-        self.call(cx, why, |cx| {
+        self.call(cx, JS_THREW, |cx| {
             if cx.runs_host(f, common::parser_on_headers) {
                 common::on_headers(cx, self.h, self.parser, headers, url)
             } else {
@@ -932,8 +1096,7 @@ impl<'s> Feeding<'s> {
         };
         let k = keep_of(cx, self.h)?;
         let part = buffer::new_buffer(cx, k, bytes)?;
-        let why = ("HPE_JS_EXCEPTION", "JS Exception");
-        self.call(cx, why, |cx| {
+        self.call(cx, JS_THREW, |cx| {
             if cx.runs_host(f, common::parser_on_body) {
                 common::on_body(cx, self.h, self.parser, part)
             } else {

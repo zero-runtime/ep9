@@ -920,7 +920,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | `node:timers/promises` | `timers_promises.rs` (Rust), lazy strict-TS `lib/timers_interval.ts` | all (`setTimeout`, `setImmediate`, and `scheduler.{wait,yield}` are Rust F1 answer promises on `HostTable`; `setInterval` stays `async function*` in lazy strict-TS, R2). `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:zlib` | `zlib/` (Rust only) on the crate `ep9_zlib`, and the threads of `pool.rs` | everything of node 24: the 11 classes and their `create` functions, the 22 functions that take all data at once, `crc32`, `codes`, `constants`. The section "node:zlib" below has the differences |
-| `node:http`, `node:_http_common`, `node:_http_incoming`, `node:_http_outgoing` | `http/` (Rust only; the parser is `ep9_http::node`) | the messages: `IncomingMessage`, `OutgoingMessage`, `HTTPParser`, the pool of parsers, `METHODS`, `STATUS_CODES`, `validateHeaderName`, `validateHeaderValue`, `maxHeaderSize`, `setMaxIdleHTTPParsers`. `Server`, `ServerResponse`, `ClientRequest`, `Agent`, `createServer`, `request`, `get`, `globalAgent`, `WebSocket` and `CloseEvent` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` (also in `node:_http_server`, `node:_http_client`, `node:_http_agent`). `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
+| `node:http`, `node:_http_common`, `node:_http_incoming`, `node:_http_outgoing`, `node:_http_server` | `http/` (Rust only; the parser is `ep9_http::node`) | the server (`http/server/`): `createServer`, `Server`, `ServerResponse`, `_connectionListener`, `setupConnectionsTracking`, `storeHTTPOptions`; the messages: `IncomingMessage`, `OutgoingMessage`, `HTTPParser`, the pool of parsers, `METHODS`, `STATUS_CODES`, `validateHeaderName`, `validateHeaderValue`, `maxHeaderSize`, `setMaxIdleHTTPParsers`. `ClientRequest`, `Agent`, `request`, `get`, `globalAgent`, `WebSocket` and `CloseEvent` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` (also in `node:_http_client`, `node:_http_agent`). `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
 | `node:https`, `node:http2`, `node:tls` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real |
 
 `node:http`, from the bytes to the program and back:
@@ -931,11 +931,25 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
                          ▼
                       common.rs  the pool, a table of header names ─► incoming.rs  IncomingMessage ─► the program
  the program ─► outgoing.rs  OutgoingMessage: the head as text, chunks, the queue ─► socket.write
+                      ▲
+                      server/response.rs  ServerResponse: the status line, 1xx answers
 ```
 
-- Not as in node: there is no `--max-http-header-size` and no `--insecure-http-parser`; `parser.consume()` does nothing; a
-  parser has no `getAsyncId`; a header value with a NUL byte and `httpValidation: 'relaxed'` is a parse error (the parser of
-  node 24.22.1 never comes back from it).
+A connection of a server (`http/server/connection.rs`) has one record: the server, the socket, the parser, the queue of
+requests and the queue of answers.
+
+```text
+ the reactor ─► net/handle.rs ─┬─► #parser is set:  parser.rs on_bytes ─► the parser         (no Buffer, no event)
+                               └─► else:            socket.push ─► 'data' ─► parser.execute  (the way of a program)
+   #parser is unset by: a listener for 'data' or 'readable', pipe, an upgrade, the end of the parser
+```
+
+- The bytes of a plain connection go to the parser straight. As in node, `parser._consumed` and `handle._consumed` tell it,
+  and the ticks and the jobs run behind each part of a body: the turn ends there and `parser.rs go_on` has the rest.
+
+- Not as in node: there is no `--max-http-header-size` and no `--insecure-http-parser`; a parser has no `getAsyncId`, and
+  its `execute()` from inside its own callback for a head is a parse error; a header value with a NUL byte and
+  `httpValidation: 'relaxed'` is a parse error (the parser of node 24.22.1 never comes back from it).
 
 ## node:async_hooks, node:diagnostics_channel, node:constants, node:punycode
 
@@ -958,7 +972,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 - A context is a Map from each `AsyncLocalStorage` to its store, copied at each change: `AsyncContextFrame` of node.
 - The modules tell `child_process`, `tracing:child_process.spawn:*`, `worker_threads`, `console.log`, `info`, `debug`,
   `warn`, `error` and `tracing:module.require:*`. Not told: `tracing:module.import:*`, `process.execve`, the channels of
-  web locks, and those of the modules that are not there (`http.*`, `net.*`, `udp.*`, `http2.*`).
+  web locks, and those of the modules that are not there (`http.client.*`, `net.*`, `udp.*`, `http2.*`).
 - Not as in node:
   - The ids at the start are one lower. A worker makes fewer `MESSAGEPORT` resources.
   - `executionAsyncResource()` in a tick or in a callback of `node:fs` is an empty object while no `init` hook is on.

@@ -1,0 +1,24 @@
+_events,_readableState,_maxListeners,socket,httpVersionMajor,httpVersionMinor,httpVersion,complete,rawHeaders,rawTrailers,joinDuplicateHeaders,aborted,upgrade,url,method,statusCode,statusMessage,client,_consuming,_dumped
+_events,_eventsCount,_maxListeners,outputData,outputSize,writable,destroyed,_last,chunkedEncoding,shouldKeepAlive,maxRequestsOnConnectionReached,_defaultKeepAlive,useChunkedEncodingByDefault,sendDate,_removedConnection,_removedContLen,_removedTE,strictContentLength,_contentLength,_hasBody,_trailer,finished,_headerSent,_closed,_header,_keepAliveTimeout,_onPendingData,req,_sent100,_expect_continue,_maxRequestsPerSocket
+--- late
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+a\r\n
+GET 1.1 /1\r\n
+0\r\n
+\r\n
+HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+a\r\n
+GET 1.1 /2\r\n
+0\r\n
+\r\n
+"
+6400

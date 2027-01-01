@@ -1,0 +1,428 @@
+--- /end
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 5\r\n
+\r\n
+hello"
+--- /empty
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 0\r\n
+\r\n
+"
+--- /buffer
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 3\r\n
+\r\n
+hiÿ"
+--- /utf8
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 10\r\n
+\r\n
+hÃ©llo â¬"
+--- /latin1
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 2\r\n
+\r\n
+hé"
+--- /chunks
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+b\r\n
+onetwothree\r\n
+0\r\n
+\r\n
+"
+--- /chunks-late
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+3\r\n
+one\r\n
+3\r\n
+two\r\n
+0\r\n
+\r\n
+"
+--- /length
+"HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- /trailer
+"HTTP/1.1 200 OK\r\n
+Trailer: X-T\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+a\r\n
+0\r\n
+X-T: v\r\n
+\r\n
+"
+--- /head-object
+"HTTP/1.1 201 Created\r\n
+X-A: 1\r\n
+x-list: a\r\n
+x-list: b\r\n
+Set-Cookie: c=1\r\n
+Set-Cookie: d=2\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+x\r\n
+0\r\n
+\r\n
+"
+--- /head-reason
+"HTTP/1.1 299 My Reason\r\n
+X-A: b\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+x\r\n
+0\r\n
+\r\n
+"
+--- /head-flat
+"HTTP/1.1 200 OK\r\n
+A: 1\r\n
+A: 2\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+x\r\n
+0\r\n
+\r\n
+"
+--- /head-pairs
+"HTTP/1.1 200 OK\r\n
+A: 1\r\n
+B: 2\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+x\r\n
+0\r\n
+\r\n
+"
+--- /head-merge
+"HTTP/1.1 200 OK\r\n
+a: new\r\n
+B: kept\r\n
+C: more\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+x\r\n
+0\r\n
+\r\n
+"
+--- /head-merge-flat
+"HTTP/1.1 200 OK\r\n
+a: 1\r\n
+a: 2\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+x\r\n
+0\r\n
+\r\n
+"
+--- /head-unknown
+"HTTP/1.1 499 unknown\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+x\r\n
+0\r\n
+\r\n
+"
+--- /head-own-text
+"HTTP/1.1 498 Mine\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+1\r\n
+x\r\n
+0\r\n
+\r\n
+"
+--- /status-message
+"HTTP/1.1 404 Gone Fishing\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 0\r\n
+\r\n
+"
+--- /204
+"HTTP/1.1 204 No Content\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+"
+--- /304
+"HTTP/1.1 304 Not Modified\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+"
+--- /no-date
+"HTTP/1.1 200 OK\r\n
+Connection: close\r\n
+Content-Length: 1\r\n
+\r\n
+x"
+--- /own-date
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 1\r\n
+\r\n
+x"
+--- /close
+"HTTP/1.1 200 OK\r\n
+Connection: close\r\n
+Date: D\r\n
+Content-Length: 1\r\n
+\r\n
+x"
+--- /keep
+"HTTP/1.1 200 OK\r\n
+Keep-Alive: timeout=9\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 1\r\n
+\r\n
+x"
+--- /remove
+"HTTP/1.1 200 OK\r\n
+\r\n
+xy"
+--- /flush
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+4\r\n
+late\r\n
+0\r\n
+\r\n
+"
+--- /processing
+"HTTP/1.1 102 Processing\r\n
+\r\n
+HTTP/1.1 103 Early Hints\r\n
+Link: </a.css>; rel=preload; as=style\r\n
+x-trace: id\r\n
+\r\n
+HTTP/1.1 103 Early Hints\r\n
+Link: </a.css>; rel=preload, </b.js>; rel=preload\r\n
+\r\n
+HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 1\r\n
+\r\n
+x"
+--- /end 1.0
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- /end HEAD
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+"
+--- /empty 1.0
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+"
+--- /empty HEAD
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+"
+--- /chunks 1.0
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+onetwothree"
+--- /chunks HEAD
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+"
+--- /length 1.0
+"HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- /length HEAD
+"HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+"
+--- /remove 1.0
+"HTTP/1.1 200 OK\r\n
+\r\n
+xy"
+--- /remove HEAD
+"HTTP/1.1 200 OK\r\n
+\r\n
+"
+--- 1.0 with te
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+b\r\n
+onetwothree\r\n
+0\r\n
+\r\n
+"
+--- 1.0 keep-alive
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+\r\n
+hello"
+--- keep-alive
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 5\r\n
+\r\n
+helloHTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+b\r\n
+onetwothree\r\n
+0\r\n
+\r\n
+HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 5\r\n
+\r\n
+hello"
+--- pipelined
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+3\r\n
+one\r\n
+3\r\n
+two\r\n
+0\r\n
+\r\n
+HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 5\r\n
+\r\n
+helloHTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+4\r\n
+late\r\n
+0\r\n
+\r\n
+HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 0\r\n
+\r\n
+"
+--- in small pieces
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 5\r\n
+\r\n
+hello"
+--- a body
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 13\r\n
+\r\n
+POST hello {}"
+--- a body in parts
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 15\r\n
+\r\n
+POST he|l|lo {}"
+--- chunks
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 23\r\n
+\r\n
+POST abc|de {\"x-t\":\"1\"}"
+--- nobody reads the body
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 5\r\n
+\r\n
+hello"

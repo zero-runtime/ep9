@@ -1,0 +1,65 @@
+--- request
+"HTTP/1.1 400 Bad Request\r\n
+Connection: close\r\n
+\r\n
+"
+request request; uncaught request; closed; error request ECONNRESET; close request false
+--- data
+"HTTP/1.1 400 Bad Request\r\n
+Connection: close\r\n
+\r\n
+"
+request data; uncaught data; closed; error data ECONNRESET; close data false
+--- data later
+"HTTP/1.1 400 Bad Request\r\n
+Connection: close\r\n
+\r\n
+"
+request data later; uncaught data later; closed; error data later ECONNRESET; close data later false
+--- tick
+"HTTP/1.1 400 Bad Request\r\n
+Connection: close\r\n
+\r\n
+"
+request tick; uncaught tick; closed; error tick ECONNRESET; close tick false
+--- two ticks
+"HTTP/1.1 400 Bad Request\r\n
+Connection: close\r\n
+\r\n
+"
+request two ticks; uncaught tick 1; tick 2; closed; error two ticks ECONNRESET; close two ticks false
+--- job
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 8\r\n
+\r\n
+job abcdHTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 7\r\n
+\r\n
+next ef"
+request job; uncaught job; close job true; request next; close next true; closed
+--- rejection
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 14\r\n
+\r\n
+rejection abcdHTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 7\r\n
+\r\n
+next ef"
+request rejection; uncaught rejection; close rejection true; request next; close next true; closed
+--- another connection
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 7\r\n
+\r\n
+next ef"

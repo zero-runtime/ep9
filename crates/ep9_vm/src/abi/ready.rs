@@ -332,7 +332,7 @@ const OWN: u64 = 1;
 const REFUSED: u64 = 2;
 
 /// The places of [`Ready::atom_of_text`] (a power of 2), and the most bytes of a text there.
-const TEXTS: usize = 32;
+const TEXTS: usize = 256;
 const TEXT_LEN: usize = 32;
 
 /// The places of [`Ready::root_shape`] (a power of 2).
@@ -390,8 +390,9 @@ const PUTS: usize = 128;
 const PUT_WAYS: usize = 4;
 /// The places of [`Ready::child`] (a power of 2).
 const CHILDREN: usize = 64;
-/// The places of [`Ready::read`] (a power of 2).
-const READS: usize = 64;
+/// The places of [`Ready::read`] (a power of 2): 20 KB. (A request of `node:http` reads some hundred names from the
+/// prototypes of its objects. With 64 places they put each other out, and the walks took 12% of its time.)
+const READS: usize = 512;
 
 /// The most properties of the source of a kept assign.
 pub(crate) const MOST_ASSIGNED: usize = 24;
@@ -652,7 +653,7 @@ impl Default for Ready {
             roots_made: Cell::new(0),
             load_misses: Cell::new(0),
             primitives_made: Cell::new(0),
-            texts: Default::default(),
+            texts: [const { Cell::new(0) }; TEXTS],
             ascii_chars: Cell::new(false),
         }
     }

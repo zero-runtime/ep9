@@ -2073,6 +2073,14 @@ stream_old_members! {
     w_rejection = w_rejection_body;
 }
 
+/// True if these are `write`, `cork` and `uncork` of `Writable.prototype`.
+pub(in crate::node) fn are_write_methods<'s>(
+    cx: &mut Cx<'s>,
+    [write, cork, uncork]: [Local<'s>; 3],
+) -> bool {
+    cx.runs_host(write, w_write) && cx.runs_host(cork, w_cork) && cx.runs_host(uncork, w_uncork)
+}
+
 fn w_pipe_body<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,

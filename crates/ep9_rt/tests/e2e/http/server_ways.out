@@ -1,0 +1,182 @@
+data true true 1
+data false true 0
+--- data
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/1HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/2"
+readable true true 1
+readable false true 0
+readable heard undefined
+--- readable
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/1HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/2"
+end true true 1
+end true true 1
+end heard undefined
+--- end
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/1HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/2"
+--- before
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 1\r\n
+\r\n
+x"
+ERR_HTTP_SOCKET_ENCODING
+after 46 false
+--- after
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 1\r\n
+\r\n
+x"
+server.emit listening
+server.emit connection
+server.emit request
+res.end own [Function (anonymous)]
+socket.write true null
+prefinish true false
+end callback
+finish true true
+close true null
+req close true
+--- own methods
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 3\r\n
+\r\n
+own"
+server.emit close
+--- classes
+"HTTP/1.1 200 OK\r\n
+content-type: application/json\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 6\r\n
+\r\n
+\"/a/a\""
+--- a stream
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 13\r\n
+\r\n
+from a stream"
+request,request tick false,data abc,data abc tick false,request job false,data abc job false,end,end tick true,end job true
+--- order
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 96\r\n
+\r\n
+request,request tick false,data abc,data abc tick false,request job false,data abc job false,end"
+request,request tick false,data a,data a tick false,request job false,data a job false,data b,data b tick false,data b job false,end,end tick true,end job true
+--- order of chunks
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 132\r\n
+\r\n
+request,request tick false,data a,data a tick false,request job false,data a job false,data b,data b tick false,data b job false,end"
+request,request tick true,end,end tick true,request job true,end job true
+--- order with no body
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 29\r\n
+\r\n
+request,request tick true,end"
+function,function true true
+free false null null
+--- own free
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 0\r\n
+\r\n
+"
+store before undefined
+store before undefined
+finish /1 1
+finish /2 2
+--- context
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 4\r\n
+\r\n
+/1 1HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 4\r\n
+\r\n
+/2 2"
+http.server.response.created request,response /c 200
+http.server.request.start request,response,socket,server /c 200
+http.server.response.finish request,response,socket,server /c 202
+--- channels
+"HTTP/1.1 202 Accepted\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+0\r\n
+\r\n
+"
+aborted
+signal
+res close false
+req error ECONNRESET aborted
+--- rejected
+"HTTP/1.1 500 Internal Server Error\r\n
+Date: D\r\n
+Connection: close\r\n
+Content-Length: 21\r\n
+\r\n
+Internal Server Error"
+--- rejected late
+"HTTP/1.1 200 OK\r\n
+X-Secret: 1\r\n
+Date: D\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+\r\n
+4\r\n
+some\r\n
+"

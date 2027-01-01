@@ -680,7 +680,7 @@ fn clean_parser<'s>(cx: &mut Cx<'s>, h: H<'s>, p: Local<'s>) -> JsResult<()> {
     let null = Local::null();
     let list = cx.new_array();
     put(cx, h, p, Nm::Headers_, list)?;
-    let empty = cx.key("").value();
+    let empty = h.key(cx, Nm::Empty)?.value();
     put(cx, h, p, Nm::Url_, empty)?;
     for name in [Nm::Socket, Nm::Incoming, Nm::Outgoing] {
         put(cx, h, p, name, null)?;
@@ -725,7 +725,13 @@ pub(super) fn free_parser<'s>(
         clean_parser(cx, h, p)?;
         let pool = h.item(cx, It::Parsers);
         if pool_put(cx, h, pool, p)? {
-            parser::end_scope(cx, h, p)?;
+            // (a program can have its own `free`: it hears then that the parser waits in the pool)
+            let f = cx.get_v(p, "free")?;
+            if cx.runs_host(f, parser::free) {
+                parser::end_scope(cx, h, p)?;
+            } else {
+                cx.call(f, p, &[])?;
+            }
         } else {
             // The call that runs this can stand on the parser: it closes in the next turn.
             let k = keep_of(cx, h)?;
@@ -899,7 +905,7 @@ fn start_message<'s>(
     let mut url = head.url;
     if url.is_undefined() {
         url = at(cx, h, p, Nm::Url_)?;
-        let empty = cx.key("").value();
+        let empty = h.key(cx, Nm::Empty)?.value();
         put(cx, h, p, Nm::Url_, empty)?;
     }
     let server = at_if(cx, h, socket, Nm::Server)?;
@@ -1028,7 +1034,7 @@ pub(super) fn on_message_complete<'s>(cx: &mut Cx<'s>, h: H<'s>, p: Local<'s>) -
             send(cx, h, stream, Nm::AddHeaderLines_, &[headers, n])?;
             let list = cx.new_array();
             put(cx, h, p, Nm::Headers_, list)?;
-            let empty = cx.key("").value();
+            let empty = h.key(cx, Nm::Empty)?.value();
             put(cx, h, p, Nm::Url_, empty)?;
         }
         send(cx, h, stream, Nm::Push, &[Local::null()])?;

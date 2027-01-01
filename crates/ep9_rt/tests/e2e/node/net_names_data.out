@@ -89,6 +89,7 @@ lookup,lookupService,Resolver,getDefaultResultOrder,setDefaultResultOrder,setSer
   '-6': 'Z_VERSION_ERROR'
 } true 0,1,2,Z_OK,Z_STREAM_END,Z_NEED_DICT,Z_ERRNO,Z_STREAM_ERROR,Z_DATA_ERROR,Z_MEM_ERROR,Z_BUF_ERROR,Z_VERSION_ERROR,-1,-2,-3,-4,-5,-6
 null 171 fc83f3ca0150890431c60aff32668506bd0ffed9 Infinity
+true 240 c32a59c57879b7a4d29b2bd126c95e60c39b6567 writable,enumerable,configurable enumerable
 null { enumerable: 56, 'enumerable,configurable accessor': 1 } { enumerable: 171 } { enumerable: 18 } { 'writable,enumerable,configurable': 63 } true
 get 0 set 1 true writable,enumerable,configurable writable,enumerable,configurable 5
 79a68da6a180ce1985648de01aef37e18cb26a55 writable,enumerable,configurable

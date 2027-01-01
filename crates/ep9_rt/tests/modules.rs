@@ -804,8 +804,8 @@ fn t3_the_network_modules_have_names_and_no_bodies() {
           const t = (f) => { try { print(f()); } catch (e) { print(e.code, e.message); } };\n\
           print(typeof createServer, STATUS_CODES[404], http.METHODS.length, NODATA, zlib.constants.Z_BEST_SPEED, zlib.codes[-3]);\n\
           print(net.isIP('::1'), net.isIP('1.2.3.4'), net.isIP('1.2.3.256'), promises === dns.promises);\n\
-          t(() => createServer()); t(() => new http.Agent()); t(() => new (class A extends http.ServerResponse {})());\n\
-          t(() => https.globalAgent); t(() => http2.constants); t(() => tls.rootCertificates);\n\
+          t(() => typeof createServer().listen); t(() => new http.Agent()); t(() => typeof http.ServerResponse.prototype.writeHead);\n\
+          t(() => https.globalAgent); t(() => http2.constants.NGHTTP2_CANCEL); t(() => tls.rootCertificates);\n\
           t(() => dns.resolve4('x')); t(() => promises.getServers()); t(() => new dns.Resolver());\n\
           print(...[http, https, http2, net, tls, dns, zlib].map((m) => typeof { ...(m.default ?? m) }));\n",
     );
@@ -815,11 +815,11 @@ fn t3_the_network_modules_have_names_and_no_bodies() {
         (
             0,
             "function Not Found 35 ENODATA 1 Z_DATA_ERROR\n6 4 0 true\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9 has no http.createServer() yet\n\
+             function\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no class http.Agent yet\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9 has no class http.ServerResponse yet\n\
+             function\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no https.globalAgent yet\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9 has no http2.constants yet\n\
+             8\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no tls.rootCertificates yet\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9_rt does not have dns.resolve4 yet\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9_rt does not have dns.getServers yet\n\
