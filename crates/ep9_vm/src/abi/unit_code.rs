@@ -38,6 +38,7 @@ use ep9_value::JsResult;
 use super::{Cx, Local};
 use crate::frame::{HOLE, UNDEFINED};
 use crate::unit::{FunctionInfo, LoadedUnit};
+use crate::unit_hot::Offer;
 use crate::unit_loader::{self, FunctionCode, VariantCode};
 use crate::{call, object};
 
@@ -187,5 +188,124 @@ impl<'s> Cx<'s> {
         let r = call::call_function(cx, f, this, &[])
             .map(|b| Self::local(if b == HOLE { UNDEFINED } else { b }));
         (report.rows(), r)
+    }
+}
+
+// ---- unit code that a function gets with its feedback vector (`unit_hot.rs`) ------------------
+
+/// The native part of one unit file, checked ([`Cx::unit_code`]). It can go to another thread. A caller
+/// that does not run the unit drops it.
+pub struct UnitCode(Offer);
+
+impl UnitCode {
+    /// Gives the native part to the next load of a unit with its source on this thread, by any path (a
+    /// script, a module file, a chunk of a bundle): the isolate that loads it takes it if its preset
+    /// runs unit code (jitless), and each function gets its code when it gets its feedback vector. A
+    /// function runs its bytecode until then, and for good when its code does not fit
+    /// ([`Cx::unit_code_counts`] says why).
+    pub fn offer(self) {
+        self.0.wait();
+    }
+}
+
+impl core::fmt::Debug for UnitCode {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (functions, text) = self.0.size();
+        let mut s = f.debug_struct("UnitCode");
+        s.field("functions", &functions)
+            .field("text", &text)
+            .finish()
+    }
+}
+
+impl Cx<'_> {
+    /// The native part of `unit`, for [`UnitCode::offer`]. `text` and `unwind` are copied.
+    ///
+    /// A row of `functions` is `(function, digest, kind, lowering, tag, entry, len, cpu_required, loops)`: a
+    /// variant with no fuse id of the function table, in function order. Bit 0 of the tag: the code
+    /// has the T0 handler ABI (form T of H38), else the `NativeEntry` ABI. Bit 1: the function has a
+    /// loop. `loops`: the words of the loops of the variant (`ep9_unit::functions::loop_words`). `pads`: the header flag `has_pads`. `None` if the rows do not lie in the text in pieces of
+    /// 64 KiB.
+    ///
+    /// # Safety
+    /// `ep9_unit::check(bytes, &HostInfo::current())` gave `Load` for the unit file (the H35 S4
+    /// steps 1-4), its header has the content hash `content_hash`, and `unit`, `text`, `unwind` and
+    /// `functions` are its sections, unchanged; so this engine build wrote the code (H35:18: a unit
+    /// is trusted code). `host_cpu` has no bit that this CPU lacks. The code of each row reads its
+    /// function's FEEDBACK cell through the data register (`DataReg::Vector` of `ep9_baseline`).
+    #[allow(clippy::type_complexity)]
+    pub unsafe fn unit_code(
+        unit: &VerifiedUnit,
+        content_hash: [u8; 32],
+        text: &[u8],
+        unwind: &[u8],
+        pads: bool,
+        host_cpu: u64,
+        functions: &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>)],
+    ) -> Option<UnitCode> {
+        let rows = functions
+            .iter()
+            .map(
+                |&(function, digest, kind, lowering, tag, entry, len, cpu, ref loops)| {
+                    crate::unit_hot::Row {
+                        function,
+                        digest,
+                        kind,
+                        lowering,
+                        tag,
+                        entry,
+                        len,
+                        cpu,
+                        loops: loops.clone().into_boxed_slice(),
+                    }
+                },
+            )
+            .collect();
+        let source = (unit.header.source_len, *unit.header.source_hash.get());
+        // SAFETY: the caller's contract.
+        let part = unsafe { Offer::new(source, content_hash, text, unwind, pads, host_cpu, rows) };
+        part.map(UnitCode)
+    }
+
+    /// The counts of the unit code of this isolate, `(name, count)`: the units that have a native
+    /// part, the bytes of text that are mapped, the functions whose native code T0 or Rust went into (0: none ran),
+    /// then the functions that got a feedback vector, by reason (the names of [`Cx::run_script_with_unit_code`]).
+    pub fn unit_code_counts(&self) -> Vec<(&'static str, u64)> {
+        let rt = self.rt();
+        let (mut units, mut mapped, mut entered) = (0, 0, 0);
+        let mut counts: Vec<(&'static str, u64)> = Vec::new();
+        for (u, hot) in (rt.units.borrow().iter()).filter_map(|u| Some((u, u.native.get()?))) {
+            units += 1;
+            mapped += hot.mapped() as u64;
+            entered += hot.entered(u);
+            for (i, (name, n)) in hot.report().rows().into_iter().enumerate() {
+                match counts.get_mut(i) {
+                    Some(c) => c.1 += u64::from(n),
+                    None => counts.push((name, u64::from(n))),
+                }
+            }
+        }
+        [
+            ("units", units),
+            ("mapped-bytes", mapped),
+            ("entered", entered),
+        ]
+        .into_iter()
+        .chain(counts)
+        .collect()
+    }
+
+    /// [`Cx::unit_function_digest`] of every function of `unit`, for a unit writer, which has no
+    /// isolate.
+    pub fn unit_function_digests(unit: &VerifiedUnit) -> Vec<[u8; 16]> {
+        let strings = unit_loader::strings_digest(unit);
+        let digest = |f| unit_loader::function_digest(f, &strings);
+        unit.functions.iter().map(digest).collect()
+    }
+
+    /// The flags of the FunctionInfo that a load makes for `function`, which the baseline translator
+    /// reads (`ep9_baseline::flags`): for a unit writer.
+    pub fn unit_function_flags(function: &ep9_bytecode::Function) -> u32 {
+        crate::function_info::bytecode_flags(function)
     }
 }

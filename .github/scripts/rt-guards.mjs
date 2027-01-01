@@ -87,10 +87,11 @@
 //   EP9C_PATCH     [patch.crates-io] has the root key of each patched package in the ep9c lock
 //                  and no other key, each a path "../../" + the root path (an unused patch line
 //                  makes cargo warn and write [[patch.unused]], so icu_calendar is not there)
-//   EP9C_DEPS      dependencies: only path entries to ep9_bytecode, ep9_frontend, ep9_unit, no
-//                  feature list, no registry, build-, dev- or target dependencies
-//   EP9C_FEATURES  [features] is default = ["aot"], aot = ["ep9_unit/aot"] (H27-Q1: aot only,
-//                  no jit)
+//   EP9C_DEPS      dependencies: only path entries to the EP9C_DEPS crates, no feature list, and
+//                  ep9_masm with its default features off (they are both finalizers: `jit` too); no
+//                  registry, build-, dev- or target dependencies
+//   EP9C_FEATURES  [features] is default = ["aot"], aot = ["ep9_masm/aot", "ep9_unit/aot"]
+//                  (H27-Q1: aot only, no jit)
 //   EP9C_EXCLUDE   the root [workspace] exclude has "crates/ep9c"
 //
 // Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
@@ -138,8 +139,10 @@ const REGISTRY_DEPS = {
 };
 const PROFILES = ['profile.release', 'profile.dev-opt'];
 const EP9C = 'crates/ep9c';
-const EP9C_DEPS = ['ep9_bytecode', 'ep9_frontend', 'ep9_unit'];
-const EP9C_FEATURES = { default: ['aot'], aot: ['ep9_unit/aot'] };
+// Stage A3 (native code in a unit, `ep9c::native`): the translator, the unwind writers and the layout constants.
+const EP9C_DEPS = ['ep9_baseline', 'ep9_bytecode', 'ep9_facts', 'ep9_frontend', 'ep9_platform', 'ep9_unit', 'ep9_vm'];
+const EP9C_EXACT = { ep9_masm: { path: '../ep9_masm', 'default-features': false } };
+const EP9C_FEATURES = { default: ['aot'], aot: ['ep9_masm/aot', 'ep9_unit/aot'] };
 
 // ---- Rust and TOML text ------------------------------------------------------------------
 
@@ -957,7 +960,7 @@ export const CHECKS = {
 
   EP9C_DEPS(input) {
     if (input.ep9cToml === null) return { errs: [`${EP9C}/Cargo.toml is missing`] };
-    return depsCheck(input.ep9cToml, EP9C_DEPS, {});
+    return depsCheck(input.ep9cToml, EP9C_DEPS, EP9C_EXACT);
   },
 
   EP9C_FEATURES(input) {
@@ -1140,9 +1143,10 @@ const MUTANTS = [
   ['EP9C_PATCH', 'ep9cToml', add('icu_calendar = { path = "../../third_party/icu4x/components/calendar" }'), 'an unused patch line'],
   ['EP9C_DEPS', 'ep9cToml', sub('\n[features]', '\nserde = "1"\n\n[features]'), 'a registry dependency'],
   ['EP9C_DEPS', 'ep9cToml', sub('ep9_unit = { path = "../ep9_unit" }', 'ep9_unit = { path = "../ep9_unit", features = ["aot"] }'), 'a feature list'],
-  ['EP9C_DEPS', 'ep9cToml', sub('\n[features]', '\nep9_vm = { path = "../ep9_vm" }\n\n[features]'), 'a direct ep9_vm edge'],
+  ['EP9C_DEPS', 'ep9cToml', sub('\n[features]', '\nep9_tier = { path = "../ep9_tier" }\n\n[features]'), 'a direct ep9_tier edge (the JIT)'],
+  ['EP9C_DEPS', 'ep9cToml', sub(', default-features = false }', ' }'), 'ep9_masm with its default features (jit)'],
   ['EP9C_DEPS', 'ep9cToml', add('[dev-dependencies]\nep9_cli = { path = "../ep9_cli" }'), 'a dev-dependency'],
-  ['EP9C_FEATURES', 'ep9cToml', sub('aot = ["ep9_unit/aot"]', 'aot = ["ep9_unit/aot"]\njit = ["ep9_unit/jit"]'), 'a jit feature'],
+  ['EP9C_FEATURES', 'ep9cToml', sub('aot = ["ep9_masm/aot", "ep9_unit/aot"]', 'aot = ["ep9_masm/aot", "ep9_unit/aot"]\njit = ["ep9_unit/jit"]'), 'a jit feature'],
   ['EP9C_FEATURES', 'ep9cToml', sub('default = ["aot"]', 'default = []'), 'aot off by default'],
   ['EP9C_EXCLUDE', 'rootToml', sub(/,\s*"crates\/ep9c"/, ''), 'no exclude entry'],
 ];

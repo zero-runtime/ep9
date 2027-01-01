@@ -175,6 +175,7 @@ fn run_program(opts: &Options, file: &str, source: &str) -> u8 {
             run_script(isolate, unit, file)
         }
     });
+    crate::units::note_native(&mut isolate); // `--load-stats`
     let _ = std::io::stdout().flush();
     let status = match result {
         Ok(_) => EXIT_OK,
@@ -540,7 +541,7 @@ pub fn set_exec(exec: ep9_vm::ExecOptions) {
 }
 
 /// The options of [`set_exec`], else `ExecOptions::default()` (what `Isolate::new` uses).
-fn exec_options() -> ep9_vm::ExecOptions {
+pub fn exec_options() -> ep9_vm::ExecOptions {
     EXEC.get().copied().unwrap_or_default()
 }
 

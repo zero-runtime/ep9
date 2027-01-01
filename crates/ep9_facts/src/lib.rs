@@ -27,6 +27,7 @@
 mod bits;
 mod codec;
 mod facts;
+mod set;
 mod snapshot;
 mod text;
 
@@ -41,6 +42,7 @@ pub use facts::{
     KeyedFacts, LiteralFacts, LoopFacts, MAX_CASES, Payload, PropertyCase, PropertyFacts, ProtoRef,
     ShapeDesc, SlotFacts, TargetFacts, UnitHash,
 };
+pub use set::{decode_set, encode_set};
 pub use snapshot::{
     DropReason, Dropped, FactError, FactHeader, FactSnapshot, RAN_KINDS, RecordMeta, SlotKey, Stale,
 };

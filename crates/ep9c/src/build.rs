@@ -6,7 +6,8 @@
 //!  unit_bytes(name, text, goal, strict, host)
 //!    ep9_frontend::compile(text, goal + strict, { build id: host's, embed_source: false })
 //!                                   a compile error: the text `ep9` prints ------> Compile (exit 1)
-//!    ep9_unit::blob::write_unit(unit, text, host)
+//!    with native code: crate::native::native_part(unit, request)
+//!    ep9_unit::blob::write_unit(unit, text, host), with the native part
 //!                                   over the size limits (row X9), ... ----------> Compile (exit 1)
 //!  write_file(out, bytes)           a new temp file beside `out`, then a rename -> Io (exit 2)
 //! ```
@@ -20,8 +21,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
 use ep9_unit::HostInfo;
-use ep9_unit::blob::write_unit;
+use ep9_unit::blob::write_unit_with;
 
+use crate::native::{Counts, Native, Request, native_part};
 use crate::{EXIT_COMPILE, EXIT_USAGE};
 
 /// The goal of a file.
@@ -95,6 +97,19 @@ pub fn unit_bytes(
     strict: bool,
     host: &HostInfo,
 ) -> Result<Vec<u8>, Failure> {
+    unit_bytes_with(name, text, goal, strict, host, None).map(|(bytes, _)| bytes)
+}
+
+/// [`unit_bytes`]; with `native`, the unit also has native code ([`native_part`]), and the counts say
+/// what went in.
+pub fn unit_bytes_with(
+    name: &str,
+    text: &str,
+    goal: Goal,
+    strict: bool,
+    host: &HostInfo,
+    native: Option<&Request<'_>>,
+) -> Result<(Vec<u8>, Counts), Failure> {
     let opts = match goal {
         Goal::Script if strict => SourceOpts::script(Strictness::Strict),
         Goal::Script => SourceOpts::script(Strictness::Sloppy),
@@ -102,11 +117,15 @@ pub fn unit_bytes(
     };
     let options = CompileOptions {
         engine_build_id: host.engine_build_id,
-        embed_source: false,
+        // The facts of a run name the unit by its hash with the source in it, as `ep9` compiles it. The file
+        // has one copy of the source in each case (`write_unit_with`).
+        embed_source: native.is_some_and(|r| !r.facts.is_empty()),
     };
     let unit = ep9_frontend::compile(text, opts, options)
         .map_err(|e| Failure::Compile(compile_error_text(name, &e)))?;
-    write_unit(&unit, text, host)
+    let native = native.map_or_else(Native::default, |r| native_part(&unit, r));
+    write_unit_with(&unit, text, host, Some(native.sections()))
+        .map(|bytes| (bytes, native.counts))
         .map_err(|e| Failure::Compile(format!("ep9c: {name}: cannot write the unit: {e}")))
 }
 

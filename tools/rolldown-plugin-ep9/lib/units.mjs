@@ -40,7 +40,7 @@ export const UNITS_JSON = "units.json";
 export const OWNER_MARK = ".ep9-units";
 const OWNER_MARK_TEXT = `${JSON.stringify({ format: "ep9-units", version: 1 })}\n`;
 /** The option names; any other name is an error. */
-export const OPTION_NAMES = Object.freeze(["ep9c", "unitDir", "jobs", "strict", "timeoutMs"]);
+export const OPTION_NAMES = Object.freeze(["ep9c", "unitDir", "jobs", "strict", "timeoutMs", "baseline", "facts"]);
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -107,7 +107,19 @@ export function checkOptions(options, env = process.env, cwd = process.cwd()) {
   }
   const timeoutMs = given("timeoutMs") ? o.timeoutMs : 120000;
   integerIn("timeoutMs", timeoutMs, 1000, 3600000);
-  return Object.freeze({ ep9c, unitDir, jobs, strict, timeoutMs });
+  const baseline = given("baseline") ? o.baseline : false;
+  if (typeof baseline !== "boolean") {
+    throw new TypeError(`${PLUGIN_NAME}: option baseline must be true or false`);
+  }
+  let facts = given("facts") ? o.facts : null;
+  if (facts !== null) {
+    if (typeof facts !== "string" || facts === "") {
+      throw new TypeError(`${PLUGIN_NAME}: option facts must be a file name`);
+    }
+    if (!baseline) throw new TypeError(`${PLUGIN_NAME}: option facts is for native code: it needs baseline: true`);
+    facts = path.resolve(cwd, facts);
+  }
+  return Object.freeze({ ep9c, unitDir, jobs, strict, timeoutMs, baseline, facts });
 }
 
 /** Rolldown's output dir when the output has no dir and no file (its OutputOptions.dir default). */
@@ -308,7 +320,9 @@ async function oneChunk(p, outDir, opts, run) {
     return bad(`cannot make the folder of the unit: ${e.message}`);
   }
   // Paths start with "./": a chunk name can start with "-", which ep9c reads as an option.
-  const args = ["build", "--bytecode", `./${p.file}`, "--module", "-o", `./${opts.unitDir}/${p.unit}`];
+  const kind = opts.baseline ? "--baseline" : "--bytecode";
+  const args = ["build", kind, `./${p.file}`, "--module", "-o", `./${opts.unitDir}/${p.unit}`];
+  if (opts.facts !== null) args.push("--facts", opts.facts);
   let res;
   try {
     res = await run(opts.ep9c, args, { cwd: outDir, timeoutMs: opts.timeoutMs });

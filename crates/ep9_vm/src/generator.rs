@@ -235,17 +235,18 @@ fn run_direct(cx: &mut Cx, g: u64, want: i32, first: i32, mode: i32, v: u64) -> 
 }
 
 /// [`run_direct`] of a generator whose function has another dispatch slot than T0. T1 code runs from its
-/// start, and its `SwitchOnGeneratorState` goes to the suspend point. `None` for unit code and every
-/// other kind. Out of line: a resume in T0 pays 1 test for it.
+/// start, and its `SwitchOnGeneratorState` goes to the suspend point; so does the code of a unit, which is T1
+/// text. `None` for every other kind. Out of line: a resume in T0 pays 1 test for it.
 #[inline(never)]
 fn run_direct_native(cx: &mut Cx, g: u64, mode: i32, v: u64) -> Option<u64> {
     let f = object::gen_get(g, genf::FUNCTION);
     let regs = object::gen_get(g, genf::REGS);
     let fi = object::function_info(f);
-    if fi.slot.kind_byte() != DispatchKind::Baseline as u8 {
+    let k = fi.slot.kind_byte();
+    if k != DispatchKind::Baseline as u8 && k != DispatchKind::AotBaseline as u8 {
         return None;
     }
-    // SAFETY: `run_direct` made the tests of `g`, and the slot of the function of `f` is T1.
+    // SAFETY: `run_direct` made the tests of `g`, and the slot of the function of `f` has T1 text.
     unsafe { run_saved::<true>(cx, g, (f, fi), regs, mode, v) }
 }
 

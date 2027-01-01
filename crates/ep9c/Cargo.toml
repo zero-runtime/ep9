@@ -8,8 +8,9 @@ license = "MIT OR Apache-2.0"
 description = "The ep9 AOT build tool (plan 08 crate table; H27-Q1): `ep9c build --bytecode` and `ep9c inspect` (A1 stage 1)"
 
 # Own workspace (A1 design section 4.2): the root Cargo.toml lists "crates/ep9c"
-# in `exclude`, so the root Cargo.lock and the ep9 graph do not change. It joins the root
-# workspace later (A3, when it needs ep9_baseline). Cargo.lock here is the root
+# in `exclude`, so the root Cargo.lock and the ep9 graph do not change. It stays out of the root
+# workspace: ep9_tier is the one member that has an edge to ep9_baseline (dep-guards check 29).
+# Cargo.lock here is the root
 # lock less the packages this graph does not use: no package of its own but ep9c.
 # .github/scripts/rt-guards.mjs (the EP9C_* checks) keeps the lock versions, the 2 profile tables
 # and the patch table equal to the root ones (A1 row E9: the engine build id names no lock, so an
@@ -19,20 +20,28 @@ description = "The ep9 AOT build tool (plan 08 crate table; H27-Q1): `ep9c build
 # keys above are written out and src/lib.rs sets the lints.
 [workspace]
 
-# Stage 1 makes no isolate: the front end, the bytecode format and the unit container (path
-# crates only; ep9_unit brings ep9_vm and ep9_heap with no `jit`). No feature list on a line: the
-# writer comes on through the `aot` feature below. No build- or dev-dependencies (rt-guards.mjs
+# It makes no isolate: the front end, the bytecode format and the unit container (path crates
+# only; ep9_unit brings ep9_vm and ep9_heap with no `jit`). Stage A3 (native code): the translator
+# of the baseline tier, its assembler with the unit finalizer only (its default is both), the unwind
+# writers of ep9_platform, and the layout constants of ep9_vm. No feature list on a line: the
+# writers come on through the `aot` feature below. No build- or dev-dependencies (rt-guards.mjs
 # EP9C_DEPS); build.rs uses std only.
 [dependencies]
+ep9_baseline = { path = "../ep9_baseline" }
 ep9_bytecode = { path = "../ep9_bytecode" }
+ep9_facts = { path = "../ep9_facts" }
 ep9_frontend = { path = "../ep9_frontend" }
+ep9_masm = { path = "../ep9_masm", default-features = false }
+ep9_platform = { path = "../ep9_platform" }
 ep9_unit = { path = "../ep9_unit" }
+ep9_vm = { path = "../ep9_vm" }
 
 [features]
-# H27-Q1: `ep9c` = `aot` only, no `jit`. `aot` turns on the unit writer (ep9_unit/aot), which is
-# never in the ep9 graph (dep-guards check 10). src/lib.rs refuses a build without it.
+# H27-Q1: `ep9c` = `aot` only, no `jit`. `aot` turns on the unit writer (ep9_unit/aot) and the unit
+# finalizer (ep9_masm/aot), which are never in the ep9 graph (dep-guards checks 10 and 29).
+# src/lib.rs refuses a build without it.
 default = ["aot"]
-aot = ["ep9_unit/aot"]
+aot = ["ep9_masm/aot", "ep9_unit/aot"]
 
 # A copy of the root [profile.release] and [profile.dev-opt] (root Cargo.toml): a [profile] table
 # applies only at the root of the workspace that cargo builds.

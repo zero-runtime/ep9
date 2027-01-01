@@ -12,11 +12,13 @@
 //!    bytecode section = the CompiledUnit with no source and the host's build id
 //!    source section   = the source text
 //!    header           = a1_header(host, the unit's goal, strict and TS flags)
+//!  write_unit_with(unit, source, host, native part)  (A3: ep9c::native)
+//!    the same, and text | rodata (the function table) | unwind
 //! ```
 //!
 //! `tests/common/mod.rs` keeps its own encoder: it is the tests' oracle, and `tests/blob.rs`
-//! (`writer_equals_the_test_encoder`) compares the two. A3-thin adds `text`, `rodata`, `rw`
-//! and `unwind` through [`crate::blob::write_container`].
+//! (`writer_equals_the_test_encoder`) compares the two. Baseline unit code has
+//! no RW template: its data register holds the FEEDBACK cell of the function (`ep9_vm`, `unit_hot.rs`).
 
 use core::fmt;
 
@@ -26,6 +28,7 @@ use ep9_bytecode::{CodeKind, CompiledUnit};
 use crate::cache::{MAX_UNIT_LEN, stored_unit_bytes, unit_size_bound, unit_source_flags};
 use crate::check::content_hash;
 use crate::codes::SectionKind;
+use crate::functions::Entry;
 use crate::header::{
     EXTENSION_ALIGN_LOG2, EXTENSION_KIND_MIN, ExtensionEntry, MAX_SECTIONS, MIN_SECTIONS,
     SECTION_ENTRY_SIZE, SECTION_TABLE_OFFSET, SectionEntry, TableEntry, UnitHeader, header_flags,
@@ -87,10 +90,10 @@ impl fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
-/// The header of an A1 unit (a1-design.md 4.3): this build's id and versions, this target,
-/// `source_flags`; no native part, so `cpu_required`, `runtime_table_len`, `root_shapes`,
-/// `codegen_flags` and `unit_data_slot` are 0 (a unit with no RW template claims no slot).
-/// The size fields and the hash are the writer's.
+/// The header of an A1 unit (a1-design.md 4.3): this build's id, versions and code keys
+/// (`root_shapes`, `codegen_flags`), this target, `source_flags`; no native part, so
+/// `cpu_required`, `runtime_table_len` and `unit_data_slot` are 0 (a unit with no RW template
+/// claims no slot). The size fields and the hash are the writer's.
 pub fn a1_header(host: &HostInfo, source_flags: u32) -> UnitHeader {
     UnitHeader {
         total_size: 0,
@@ -108,8 +111,8 @@ pub fn a1_header(host: &HostInfo, source_flags: u32) -> UnitHeader {
         incompat_flags: 0,
         runtime_table_len: 0,
         unit_data_slot: 0,
-        root_shapes: [0; 8],
-        codegen_flags: [0; 8],
+        root_shapes: host.root_shapes,
+        codegen_flags: host.codegen_flags,
     }
 }
 
@@ -226,6 +229,29 @@ pub fn write_unit(
     source: &str,
     host: &HostInfo,
 ) -> Result<Vec<u8>, WriteError> {
+    write_unit_with(unit, source, host, None)
+}
+
+/// The native part of a unit: what `ep9c::native::native_part` makes (A3).
+#[derive(Clone, Copy, Debug)]
+pub struct NativeSections<'a> {
+    /// The text of every function ([`crate::functions::TEXT_PIECE`]).
+    pub text: &'a [u8],
+    /// The function table, by function index. A function with no native code has no entry.
+    pub functions: &'a [Entry],
+    /// The unwind data in the form of the target (`ep9_vm`, `unit_loader.rs`), by place in the text.
+    pub unwind: &'a [u8],
+}
+
+/// [`write_unit`], with the native part `native`: `text`, `rodata` (the function table) and `unwind`
+/// sections, and the RuntimeTable length and the CPU bits that the code needs in the header. An empty
+/// text gives a bytecode unit.
+pub fn write_unit_with(
+    unit: &CompiledUnit,
+    source: &str,
+    host: &HostInfo,
+    native: Option<NativeSections<'_>>,
+) -> Result<Vec<u8>, WriteError> {
     if unit.header.code_kind == CodeKind::Eval {
         return Err(WriteError::EvalCode);
     }
@@ -238,17 +264,26 @@ pub fn write_unit(
     if unit.header.source_hash != sha256(source.as_bytes()) {
         return Err(WriteError::Disagree("source hash"));
     }
-    if unit_size_bound(unit) > MAX_UNIT_LEN {
+    let native = native.filter(|n| !n.text.is_empty());
+    let code_bytes = native.map_or(0, |n| n.text.len() + n.unwind.len());
+    if unit_size_bound(unit) + code_bytes as u64 > MAX_UNIT_LEN {
         return Err(WriteError::TooLarge);
     }
     let code = stored_unit_bytes(unit, &host.engine_build_id);
-    let header = a1_header(host, unit_source_flags(&unit.header));
-    write_container(
-        &header,
-        &[
-            (SectionKind::Bytecode, &code),
-            (SectionKind::Source, source.as_bytes()),
-        ],
-        &[],
-    )
+    let mut header = a1_header(host, unit_source_flags(&unit.header));
+    let mut sections = vec![
+        (SectionKind::Bytecode, &code[..]),
+        (SectionKind::Source, source.as_bytes()),
+    ];
+    let table;
+    if let Some(n) = native {
+        header.runtime_table_len = host.runtime_table_len;
+        let variants = n.functions.iter().flat_map(|e| &e.variants);
+        header.cpu_required = variants.fold(0, |bits, v| bits | v.cpu_required);
+        table = crate::functions::encode(n.functions);
+        sections.push((SectionKind::Text, n.text));
+        sections.push((SectionKind::Rodata, &table));
+        sections.push((SectionKind::Unwind, n.unwind));
+    }
+    write_container(&header, &sections, &[])
 }

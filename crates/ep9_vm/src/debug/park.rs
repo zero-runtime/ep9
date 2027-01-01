@@ -63,6 +63,12 @@ pub(super) fn had_code(info: &FunctionInfo) -> bool {
     crate::tier::installed(info) || has_unit_code(info)
 }
 
+/// T1 text of the JIT or of a unit: each register of its frame is in its slot at each place where another one
+/// can look.
+fn is_t1_text(kind: DispatchKind) -> bool {
+    matches!(kind, DispatchKind::Baseline | DispatchKind::AotBaseline)
+}
+
 fn has_unit_code(info: &FunctionInfo) -> bool {
     info.code_set
         .get()
@@ -76,7 +82,7 @@ pub(super) fn optimized(d: &DebugState, info: &FunctionInfo) -> bool {
     has_unit_code(info)
         || parked
             .get(&core::ptr::from_ref(info).addr())
-            .is_some_and(|p| p.kind != DispatchKind::Baseline)
+            .is_some_and(|p| !is_t1_text(p.kind))
 }
 
 /// Whether a caller can have called machine code of `info` as a function of its own: code that is not
@@ -84,7 +90,7 @@ pub(super) fn optimized(d: &DebugState, info: &FunctionInfo) -> bool {
 pub(super) fn is_nested(d: Option<&DebugState>, info: &FunctionInfo) -> bool {
     let key = core::ptr::from_ref(info).addr();
     match d.and_then(|d| d.parked.borrow().get(&key).map(|p| (p.kind, p.form))) {
-        Some(parked) => parked != (DispatchKind::Baseline, crate::dispatch::FORM_THREADED),
+        Some((kind, form)) => !is_t1_text(kind) || form != crate::dispatch::FORM_THREADED,
         None => had_code(info) || info.slot.kind().is_some_and(|k| k != DispatchKind::Interp),
     }
 }

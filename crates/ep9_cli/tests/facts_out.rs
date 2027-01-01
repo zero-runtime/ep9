@@ -476,6 +476,62 @@ fn eval_code_and_the_entry_module_have_facts() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `ep9 run --facts-out`: a snapshot for each file of the program, end to end, in the order of their hashes. Each
+/// is the one that the bare engine writes for the file as its main module. `process.exit` is an end too.
+#[test]
+fn a_run_of_the_runtime_writes_the_facts_of_each_file() {
+    let d = temp_dir("run");
+    let out = d.join("f.facts");
+    let dep = "export function d(o) { return o.z; } for (let i = 0; i < 20; i++) d({z: i});";
+    let main = "import { d } from './dep.mjs';\nlet t = 0;\nfor (let i = 0; i < 20; i++) t += d({z: i});\n\
+                console.log(t);\nprocess.exit(3);\nnever();\n";
+    std::fs::write(d.join("dep.mjs"), dep).unwrap();
+    std::fs::write(d.join("main.mjs"), main).unwrap();
+    let run = |flags: &[&str]| {
+        let mut args = vec!["run"];
+        args.extend(flags);
+        let file = d.join("main.mjs");
+        args.extend(["--facts-out", s(&out), s(&file)]);
+        let o = ep9(&args);
+        assert_eq!(o.code, Some(3), "{}", o.stderr);
+        assert_eq!((o.stdout.as_str(), o.stderr.as_str()), ("190\n", ""));
+        std::fs::read(&out).unwrap()
+    };
+    let bytes = run(&[]);
+    let (mut set, mut rest) = (BTreeMap::new(), &bytes[..]);
+    while !rest.is_empty() {
+        let (one, next) = rest.split_at(u32_at(rest, 60) as usize);
+        let hash: [u8; 32] = one[16..48].try_into().unwrap();
+        assert!(set.last_key_value().is_none_or(|(&last, _)| last < hash));
+        set.insert(hash, one.to_vec());
+        rest = next;
+    }
+    let of = |text| &set[&unit_hash(text, SourceOpts::module())];
+    let loaded = |b: &[u8]| kinds(b)[K::LoadNamed.name()];
+    assert_eq!(loaded(of(dep)), 1);
+    let adds = (!ics_only()).then_some(&2);
+    assert_eq!(kinds(of(main)).get(K::BinaryOp.name()), adds);
+    // `--jitless` records as much: a run for its facts needs each record.
+    if !ics_only() {
+        assert_eq!(kinds(of(main)), {
+            let bytes = run(&["--jitless"]);
+            let at = bytes
+                .windows(32)
+                .position(|w| *w == unit_hash(main, SourceOpts::module()));
+            kinds(&bytes[at.unwrap() - 16..][..u32_at(&bytes, at.unwrap() + 44) as usize])
+        });
+    }
+    // A file that cannot be written: the status of the program comes first.
+    let bad = d.join("no-such-dir/f");
+    std::fs::write(d.join("ok.mjs"), "1").unwrap();
+    for (file, status) in [("main.mjs", 3), ("ok.mjs", 2)] {
+        let o = ep9(&["run", "--facts-out", s(&bad), s(&d.join(file))]);
+        assert_eq!(o.code, Some(status), "{}", o.stderr);
+        assert!(o.stderr.contains("cannot write"), "{}", o.stderr);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn errors_and_exit_status() {
     let d = temp_dir("errors");

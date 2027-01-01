@@ -31,7 +31,7 @@
 //! (`slow::call`); since M8-P1 A2-CONSTRUCT also `[[Construct]]` of an ordinary function on both
 //! paths (M8-PLAN-D25). `call_any` takes no spread call (BytecodeGen's spread array needs the
 //! iterator path of `slow::call`). Async functions and sync and async generator functions get T1
-//! code (a resume enters it, `call::run_resumed`), and no unit code ([`InstallError::Generator`]).
+//! code and unit code (a resume enters it, `call::run_resumed`), and no code of the spike ([`InstallError::Generator`]).
 //!
 //! Realms (H22-Q3): native code runs in its function's realm, as T0 code does. The T0 entries
 //! (`native_entry`, `call_native`, `enter_b_cold`, `call_fast`) take a callee of the caller's
@@ -2038,9 +2038,6 @@ pub(crate) unsafe fn register_code(
     if fi.is_class_constructor() && !installs_class_code(kind) {
         return Err(InstallError::ClassConstructor);
     }
-    if kind != DispatchKind::Baseline && (fi.is_generator() || fi.is_async_generator()) {
-        return Err(InstallError::Generator);
-    }
     if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
         return Err(InstallError::AlreadyNative);
     }
@@ -2632,8 +2629,9 @@ unsafe fn construct_run(cx: &mut Cx, fp: *mut u64, pc: *const u8, end: *const u8
 
 /// `Ok` if code of kind `kind` may have the form `form`; else `InstallError::Form(form)`.
 /// Form N: every kind that [`register_code`] takes. Form T: only [`DispatchKind::Baseline`]
-/// (unit code is form N until open item O-2), on every OS: on Windows x64 a text has 1 function-table
-/// entry and up to 2 more for each resume pad, with rbp as its frame register.
+/// (the code of a unit file is form T too, but `unit_hot.rs` puts it into the slot itself), on every OS:
+/// on Windows x64 a text has 1 function-table entry and up to 2 more for each resume pad, with rbp as
+/// its frame register.
 pub(crate) fn form_ok(kind: DispatchKind, form: crate::tier::CodeForm) -> Result<(), InstallError> {
     use crate::tier::CodeForm;
     match form {
@@ -2670,7 +2668,8 @@ pub(crate) unsafe fn install_code_form(
 // `interp::dsl::expand_native_stubs` (threaded) and the arms of `expand_match` (match loop).
 
 /// True if the slot of `fi` holds form T code: kind Baseline or AotBaseline and the form byte
-/// T (plan D-2). `form_ok` lets form T only with Baseline; the kind test keeps the rule whole.
+/// T (plan D-2). `form_ok` lets a tier manager give form T with Baseline only, and `unit_hot.rs` gives it
+/// with AotBaseline. The kind test keeps the rule whole.
 #[inline(always)]
 pub(crate) fn is_threaded(fi: &FunctionInfo) -> bool {
     let k = fi.slot.kind_byte();
@@ -2694,6 +2693,7 @@ pub(crate) unsafe fn enter_target(
 ) -> (crate::interp::Handler, *const u8) {
     let fi = FrameRef(fp).info();
     if is_threaded(fi) {
+        fi.slot.note_ran();
         // SAFETY: the entry of a form T slot is the address of code with the handler ABI
         // (`register_form` contract); fn pointers and data pointers have the same size.
         let h = unsafe {
@@ -2826,6 +2826,7 @@ macro_rules! run_entry {
                 "debug::frames::walk does not know this call of machine code"
             );
             crate::interp::entry_check::run();
+            $fi.slot.note_ran();
             // SAFETY: the macro contract.
             unsafe { $entry(core::ptr::from_mut($cx).cast::<NativeCx>(), $nfp) }
         }

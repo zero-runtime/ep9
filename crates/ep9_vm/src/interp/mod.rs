@@ -223,7 +223,9 @@ pub(crate) unsafe fn run(cx: &mut Cx, pc: *const u8, fp: *mut u64) -> u64 {
     // SAFETY: header slot 4 of the live frame `fp` holds its FunctionInfo native word.
     let fi = unsafe { &*native_ptr::<FunctionInfo>(*fp.offset(slot::FUNCTION_INFO)) };
     if fi.feedback.get().is_null() && pc == fi.code {
-        slow::count_entry(cx, fp, pc);
+        // Its own way out: a `pc` from two places costs the way below 4 saved registers on arm64.
+        // SAFETY: caller contract.
+        return unsafe { first_run(cx, fi, fp) };
     }
     // SAFETY: caller contract; each expansion takes this state.
     unsafe {
@@ -807,5 +809,28 @@ pub(crate) mod entry_check {
         if let Some(check) = CHECK.get() {
             check();
         }
+    }
+}
+
+// ---- the first runs of a function from Rust (at the file end, so no cited line moves) --------
+
+/// [`run`] at the first instruction of `fi`, which has no vector: counts the entry
+/// (`slow::count_entry`), then runs the bytecode, or the unit code that came with the vector
+/// (`unit_hot.rs`). So the one run of an entry code, or of a long loop that Rust calls once, is in
+/// native code.
+///
+/// # Safety
+/// As [`run`]; `fi` is the function of the frame `fp`, which returns to the `Exit` stub.
+#[cold]
+#[inline(never)]
+unsafe fn first_run(cx: &mut Cx, fi: &FunctionInfo, fp: *mut u64) -> u64 {
+    slow::count_entry(cx, fp, fi.code);
+    if crate::unit_hot::came_with_the_vector(fi) {
+        // SAFETY: the caller contract; `fp` is published (`count_entry`), and the slot of `fi` holds
+        // unit code that `unit_hot.rs` installed.
+        unsafe { crate::native::run_resumed_native(cx, fi, fp) }
+    } else {
+        // SAFETY: the caller contract.
+        unsafe { run_from(cx, fi.code, fp, UNDEFINED) }
     }
 }

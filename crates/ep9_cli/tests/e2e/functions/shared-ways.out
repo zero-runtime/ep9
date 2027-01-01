@@ -1,0 +1,127 @@
+super,0
+f,0
+0.5,0.5,0:0,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+less,not less,less,bad TypeError,not less
+0,4,NaN,15,0
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,0.5
+10,3,s03,undefined,a,0
+0,1,3,TypeError
+ownc0f1f2f
+true
+super,2
+f,1
+2.5,2.5,1:1,2
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+less,less,not less,bad TypeError,not less
+0,9,NaN,16,1
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,1.5
+3.25,4,s13,undefined,b,1
+1,1,3,TypeError
+own0fc1f2f
+super,4
+f,2
+4.5,4.5,2:2,4
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+less,less,not less,bad TypeError,not less
+2,14,NaN,17,2
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,2.5
+3.5,3,s23,undefined,c,2
+1,2,3,TypeError
+own0f1fc2f
+f,3
+same 33,caller 33,put 3:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 3,bad TypeError,not less
+6,19,NaN,18,3
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 4
+3.75,6,s34,undefined,undefined,3
+1,3,3,TypeError
+own0f1f2f
+f,4
+same 44,caller 44,put 4:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 4,bad TypeError,not less
+12,24,NaN,19,4
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 5
+4,3,s44,undefined,undefined,4
+1,3,4,TypeError
+own0f1f2f
+f,5
+same 55,caller 55,put 5:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 5,bad TypeError,not less
+20,29,NaN,20,5
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 6
+4.25,8,s54,undefined,undefined,5
+1,3,5,TypeError
+own0f1f2f
+f,6
+same 66,caller 66,put 6:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 6,bad TypeError,not less
+30,34,NaN,21,6
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 7
+4.5,3,s64,undefined,undefined,6
+1,3,6,TypeError
+own0f1f2f
+true
+f,7
+same 77,caller 77,put 7:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 7,bad TypeError,not less
+42,39,NaN,22,7
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 8
+4.75,10,s74,undefined,undefined,7
+1,3,7,TypeError
+own0f1f2f
+f,8
+same 88,caller 88,put 8:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 8,bad TypeError,not less
+56,44,NaN,23,8
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 9
+5,3,s84,undefined,undefined,8
+1,3,8,TypeError
+own0f1f2f
+f,9
+same 99,caller 99,put 9:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 9,bad TypeError,not less
+72,49,NaN,24,9
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 10
+5.25,12,s94,undefined,undefined,9
+1,3,9,TypeError
+own0f1f2f
+f,10
+same 1010,caller 1010,put 10:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 10,bad TypeError,not less
+90,54,NaN,25,10
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 11
+5.5,3,s104,undefined,undefined,10
+1,3,10,TypeError
+own0f1f2f
+f,11
+same 1111,caller 1111,put 11:undefined,0
+3,TypeError,2,outer TypeError
+fw,t,fw,fw,t,fw,fw,t,fw,t
+not less,less,bad 11,bad TypeError,not less
+110,59,NaN,26,11
+5,made 9,made TypeError,wrong TypeError,1,wrong TypeError,twice 12
+5.75,14,s114,undefined,undefined,11
+1,3,11,TypeError
+own0f1f2f
+turns,488
+126

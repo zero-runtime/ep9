@@ -284,12 +284,19 @@ impl Runtime {
         })
     }
 
+    /// `--facts-out`: what the units of this thread did, after [`Runtime::run_main`].
+    pub(crate) fn write_facts(&self, path: &Path) -> Result<(), String> {
+        let facts = ep9_vm::abi::export_all_facts(&self.isolate)?;
+        std::fs::write(path, facts).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
     /// Runs the entry, the loop, and the end checks; flushes stdout; gives the exit status
     /// (H40 rule A-4: 0, 1 for an uncaught error or an unhandled rejection, 2 for I/O, 70 for an
     /// ep9 bug).
     pub fn run_main(&mut self) -> u8 {
         let entry = self.run_entry();
         // `--load-stats`: a server ends by a signal, so the block is here too, not only at the end.
+        self.note_native();
         self.shared.units.print_stats(&self.shared.out);
         let status = match entry {
             Ok(()) => self.run_rest(),
@@ -312,6 +319,7 @@ impl Runtime {
                 e.exit_status()
             }
         };
+        self.note_native();
         self.shared.units.print_stats(&self.shared.out);
         let exited = self.shared.exit.stop.get().is_some() && !self.shared.workers.is_worker();
         if exited || self.shared.workers.ends_itself() {
@@ -367,6 +375,12 @@ impl Runtime {
     /// `process.exit()` or an uncaught error there.
     fn closes_handles(&self) -> bool {
         self.shared.workers.is_worker() || self.at_end || self.status.is_none()
+    }
+
+    /// Takes the counts of the native unit code of the isolate for `--load-stats`.
+    fn note_native(&mut self) {
+        let counts = self.isolate.with_cx(|cx| Ok(cx.unit_code_counts()));
+        load::note_native(&counts.unwrap_or_default());
     }
 
     /// After turn 0: the loop and the `beforeExit` event until nothing keeps the loop alive,

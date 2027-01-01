@@ -585,6 +585,7 @@ fn inv_f2_flag_ledger() {
         "--tier",
         "--force-tier",
         "--tier-report",
+        "--jitless",
         // The front end of eval and Function texts, which are never stored.
         "--lazy-eval",
         "--eval-recognizer",
@@ -614,7 +615,7 @@ fn inv_f2_flag_ledger() {
     /// They run no file.
     const NO_FILE: &[&str] = &["--eval", "--reprl", "--help", "--version"];
     /// Flags of other programs.
-    const OTHER: &[&str] = &["--bytecode"];
+    const OTHER: &[&str] = &["--bytecode", "--facts"];
     let mut seen = Vec::new();
     for args in [&["--help"][..], &["run", "--help"]] {
         let help = run(command(Path::new("."), args, &[])).stdout;

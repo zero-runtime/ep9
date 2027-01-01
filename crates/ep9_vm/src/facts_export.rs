@@ -198,12 +198,7 @@ pub fn export_facts(
     unit_hash: &ep9_facts::UnitHash,
 ) -> Result<ep9_facts::FactSnapshot, &'static str> {
     let rt: &Runtime = &isolate.rt;
-    if crate::exec::feedback_mode(rt) == crate::exec::Feedback::WINDOW {
-        return Err(
-            "this run kept only the type records of a sampled tier (the feedback mode window), \
-             so it has no profile: run with the feedback mode full",
-        );
-    }
+    has_a_profile(rt)?;
     let mut ex = Exporter::new(rt);
     let units = rt.units.borrow();
     let mut target = None;
@@ -214,15 +209,58 @@ pub fn export_facts(
         }
     }
     let unit = target.ok_or("no loaded unit has this content hash")?;
+    Ok(snapshot_of(&mut ex, &units, unit))
+}
+
+/// The bytes of the facts of each loaded unit that has some (`ep9_facts::encode_set`: a snapshot for each, in
+/// the order of their hashes). Of two units with one hash (a text that was loaded two times) it takes the one
+/// with more records. Not a GC point.
+///
+/// # Errors
+///
+/// As [`export_facts`] for an isolate with the feedback mode `window`.
+pub fn export_all_facts(isolate: &Isolate) -> Result<Vec<u8>, &'static str> {
+    let rt: &Runtime = &isolate.rt;
+    has_a_profile(rt)?;
+    let mut ex = Exporter::new(rt);
+    let units = rt.units.borrow();
+    let mut set = std::collections::BTreeMap::<UnitHash, FactSnapshot>::new();
+    for u in units.iter().filter(|u| !u.is_fragment()) {
+        let s = snapshot_of(&mut ex, &units, u);
+        let old = set.get(&s.header().unit_hash).map_or(0, FactSnapshot::len);
+        if s.len() > old {
+            set.insert(s.header().unit_hash, s);
+        }
+    }
+    let set: Vec<FactSnapshot> = set.into_values().collect();
+    ep9_facts::encode_set(&set).map_err(|_| "two snapshots of one unit")
+}
+
+fn has_a_profile(rt: &Runtime) -> Result<(), &'static str> {
+    if crate::exec::feedback_mode(rt) == crate::exec::Feedback::WINDOW {
+        return Err(
+            "this run kept only the type records of a sampled tier (the feedback mode window), \
+             so it has no profile: run with the feedback mode full",
+        );
+    }
+    Ok(())
+}
+
+/// The facts of `unit`, one of `units`.
+fn snapshot_of(
+    ex: &mut Exporter<'_>,
+    units: &[KBox<LoadedUnit>],
+    unit: &LoadedUnit,
+) -> FactSnapshot {
     let mut snapshot = FactSnapshot::new(FactHeader {
         bytecode_abi: ABI_VERSION,
-        unit_hash: *unit_hash,
+        unit_hash: ex.unit_hash(unit),
         source: FactSource::Runtime,
     });
     for info in &unit.infos[..] {
-        ex.function(&units, unit, info, &mut snapshot);
+        ex.function(units, unit, info, &mut snapshot);
     }
-    Ok(snapshot)
+    snapshot
 }
 
 /// The facts of the one function `fi` of a loaded unit, for a compile in this isolate (T2); none if it has no

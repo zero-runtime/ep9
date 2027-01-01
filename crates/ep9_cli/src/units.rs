@@ -4,7 +4,8 @@
 //!
 //! ```text
 //!  read the unit file ─► ep9_unit::bunit::open ─► the unit's own source == the text?
-//!     load, native-n/a ......... the unit runs: 0 compiles
+//!     load, native-n/a ......... the unit runs: 0 compiles. The native code of a unit runs too, in
+//!                                a run with no JIT (the jitless preset); with a JIT: as `bytecode`
 //!     bytecode ................. the unit runs, its native part does not: a warning
 //!     source, load-error, stale, missing
 //!                                a warning, then the text is compiled as with no unit
@@ -31,7 +32,7 @@ use ep9_frontend::{CodegenError, CompileOptions, FileKind, SourceOpts};
 use ep9_rt::load::{self, Asked, Compile, FileCode, Form, Outcome, UnitSource};
 use ep9_unit::bunit::{self, Opened};
 use ep9_unit::{HostInfo, UnitHeader, Verdict};
-use ep9_vm::{CompileResult, CompilerHooks};
+use ep9_vm::{CompileResult, CompilerHooks, Isolate, Preset};
 use serde_json::Value;
 
 use crate::args::{Options, Source};
@@ -113,6 +114,9 @@ pub fn entry(
             eprintln!("{warning}");
         }
         if let Some(unit) = asked.unit {
+            if let Some(code) = asked.native {
+                code.offer();
+            }
             return Ok(unit);
         }
     }
@@ -177,6 +181,12 @@ pub fn with_stats(flags: &Flags, run: impl FnOnce() -> u8) -> u8 {
         eprintln!("{}", load::stats_text(false));
     }
     status
+}
+
+/// Notes the counts of the native unit code of `isolate` for `--load-stats`.
+pub fn note_native(isolate: &mut Isolate) {
+    let counts = isolate.with_cx(|cx| Ok(cx.unit_code_counts()));
+    load::note_native(&counts.unwrap_or_default());
 }
 
 /// `run::COMPILER` with each compile counted: the string compiles of the bare engine.
@@ -268,13 +278,22 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, flags: u
         outcome,
         reason,
         unit: None,
+        native: None,
     };
     let bytes = match bytes {
         Ok(b) => b,
         Err((outcome, reason)) => return refused(outcome, reason),
     };
+    let mut native = None;
     let (outcome, verdict, unit) = match bunit::open(&bytes, host()) {
         Opened::Load(unit) => (Outcome::Load, Verdict::Load, unit),
+        Opened::Native { unit, native: part }
+            if run::exec_options().preset() == Preset::JITLESS =>
+        {
+            native = Some(part);
+            (Outcome::Load, Verdict::Load, unit)
+        }
+        Opened::Native { unit, .. } => (Outcome::Bytecode, Verdict::Load, unit),
         Opened::NativeNa { unit, verdict } => (Outcome::NativeNa, verdict, unit),
         Opened::Bytecode { unit, verdict } => (Outcome::Bytecode, verdict, unit),
         Opened::Source { verdict, .. } => {
@@ -285,9 +304,16 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, flags: u
     if let Some(reason) = bunit::stale_reason(&unit, text, flags) {
         return refused(Outcome::Stale, reason.into());
     }
+    let (native, outcome) = match native.map(|part| part.code(&unit)) {
+        Some(None) => (None, Outcome::Bytecode),
+        native => (native.flatten(), outcome),
+    };
     let reason = match (outcome, &verdict) {
         (Outcome::Load, _) => String::new(),
-        (_, Verdict::Load) => "this ep9 runs no native code of a unit".into(),
+        (_, Verdict::Load) if run::exec_options().preset() == Preset::JITLESS => {
+            "its function table does not fit its text".into()
+        }
+        (_, Verdict::Load) => "the native code of a unit runs with --jitless only".into(),
         (_, v) => {
             let v = v.to_string();
             v.strip_prefix("bytecode: ").unwrap_or(&v).to_string()
@@ -298,6 +324,7 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, flags: u
         outcome,
         reason,
         unit: Some(unit),
+        native,
     }
 }
 

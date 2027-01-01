@@ -160,22 +160,22 @@ pub fn main(argv: &[String]) -> ExitCode {
         eprintln!("{}: {msg}", front.program);
         return ExitCode::from(EXIT_USAGE);
     }
-    opts.exec = match ep9_tier::exec_options_for(
-        ExecOptions::default().preset(),
-        tier.flags,
-        opts.dispatch,
-    ) {
-        // The runtime has no flag that writes facts.
-        Ok(exec) => crate::needed_feedback(exec, tier.flags.on(), false),
+    opts.exec = match ep9_tier::exec_options_for(tier.preset(), tier.flags, opts.dispatch) {
+        Ok(exec) => crate::needed_feedback(exec, tier, opts.facts_out.is_some()),
         Err(msg) => {
             eprintln!("{}: {msg}", front.program);
             return ExitCode::from(EXIT_USAGE);
         }
     };
+    crate::run::set_exec(opts.exec); // the unit opener asks for the preset
     if tier.report {
         front.after_run = Some(print_tier_report);
     }
     ep9_rt::load::set_host_units(host_units());
+    if opts.facts_out.is_some() {
+        // A unit of the cache can be of a run with other flags: the facts are of the unit of the text.
+        code_cache = code_cache::Flag::Off;
+    }
     code_cache::set_up(code_cache, true);
     cli::run_opts(&front, opts)
 }

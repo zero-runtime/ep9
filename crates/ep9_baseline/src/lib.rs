@@ -16,6 +16,7 @@
 //! | [`ops`] | the portable op set, one trait, aarch64 and x86-64 forms (section 8) |
 //! | `templates` | the class I, F, S templates and the seams of form N (sections 4, 5) |
 //! | [`translate`](mod@translate) | the translator |
+//! | [`piece`](mod@piece) | the text of many functions and the routines that they call, for a unit |
 //!
 //! | H38 item | Home |
 //! |---|---|
@@ -32,6 +33,7 @@
 
 pub mod classes;
 pub mod ops;
+pub mod piece;
 pub mod request;
 mod templates;
 pub mod translate;

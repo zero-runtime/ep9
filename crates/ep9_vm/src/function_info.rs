@@ -138,7 +138,7 @@ pub(crate) struct FunctionInfo {
 }
 
 /// The FunctionInfo flags of a unit function.
-fn bytecode_flags(f: &ep9_bytecode::Function) -> u32 {
+pub(crate) fn bytecode_flags(f: &ep9_bytecode::Function) -> u32 {
     let strict = f.flags.contains(FunctionFlags::STRICT);
     let constructor = matches!(
         f.kind,
@@ -610,7 +610,7 @@ mod tests {
 ///
 /// | Bits | Meaning |
 /// |---|---|
-/// | `T0` | the function runs in T0 and has a vector (a call has nothing to count); clear: it has form T code |
+/// | `T0` | the function runs in T0 and has a vector (a call has nothing to count); clear: it has form T code, of the JIT or of a unit |
 /// | `SLOPPY` | not strict: a receiver that is no object is bound |
 /// | the upper half all set ([`push_word::NO_CALL`]) | a class constructor: no call covers it, but a construct pushes its frame (`t1_call::construct_text`) |
 /// | all 64 set ([`push_word::NEVER`]) | another path makes the call and the construct: a host function, a VM stub, form N or other native code, a function with no vector, a lazy stub. (The registers have no room in any stack.) |
@@ -695,6 +695,16 @@ pub(crate) mod kept {
             self.0.entry()
         }
 
+        /// [`DispatchSlot::note_ran`]: the one write here. The push word and the call word say nothing of it.
+        #[inline(always)]
+        pub(crate) fn note_ran(&self) {
+            self.0.note_ran();
+        }
+
+        pub(crate) fn ran(&self) -> bool {
+            self.0.ran()
+        }
+
         #[inline(always)]
         pub(crate) fn call_word(&self) -> u32 {
             self.0.call_word()
@@ -774,7 +784,11 @@ pub(crate) mod kept {
         pub(crate) fn push_now(&self) -> u64 {
             let t0 = match self.slot.kind() {
                 Some(DispatchKind::Interp) if !self.feedback.get().is_null() => push_word::T0,
-                Some(DispatchKind::Baseline) if self.slot.form() == FORM_THREADED => 0,
+                Some(DispatchKind::Baseline | DispatchKind::AotBaseline)
+                    if self.slot.form() == FORM_THREADED =>
+                {
+                    0
+                }
                 _ => return push_word::NEVER,
             };
             if !self.is_bytecode()

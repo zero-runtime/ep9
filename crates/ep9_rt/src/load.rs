@@ -128,6 +128,9 @@ pub struct Asked {
     pub reason: String,
     /// The unit, for the outcomes that run it.
     pub unit: Option<VerifiedUnit>,
+    /// The native code of the unit, in a run that takes it. It waits here until the unit runs
+    /// (`Asked::take`).
+    pub native: Option<ep9_vm::UnitCode>,
 }
 
 impl Asked {
@@ -159,10 +162,14 @@ impl Asked {
         self.unit.is_some()
     }
 
-    /// Reports the answer (a stats line, a warning); gives the unit if it can be used.
+    /// Reports the answer (a stats line, a warning); gives the unit if it can be used. The thread that
+    /// loads the unit calls it: the native code waits there for that load.
     pub(crate) fn take(self) -> Option<VerifiedUnit> {
         if let Some(rt) = state::current() {
             rt.units.report(&self, &rt.out);
+        }
+        if let Some(code) = self.native {
+            code.offer();
         }
         self.unit
     }
@@ -189,6 +196,7 @@ fn not_a_module(file: String) -> Asked {
         outcome: Outcome::NotAModule,
         reason: "the file does not run as an ES module".to_string(),
         unit: None,
+        native: None,
     }
 }
 
@@ -735,11 +743,17 @@ struct Log {
     counts: Counts,
     /// Each unit asked for: the name and the outcome, each pair once (a second realm asks again).
     units: Vec<(String, Outcome)>,
+    /// [`note_native`].
+    native: Native,
 }
+
+/// The native code of the units of a run: the functions that got it, the bytes of text that are
+/// mapped, and the functions whose code T0 or Rust went into (0: none ran). All 0 in an ep9 that runs no unit code.
+type Native = (u64, u64, u64);
 
 thread_local! {
     static LOG: RefCell<Log> = const {
-        RefCell::new(Log { counts: Counts { files: 0, strings: 0, host: 0 }, units: Vec::new() })
+        RefCell::new(Log { counts: Counts { files: 0, strings: 0, host: 0 }, units: Vec::new(), native: (0, 0, 0) })
     };
 }
 
@@ -749,6 +763,7 @@ pub fn reset() {
         let mut l = l.borrow_mut();
         l.counts = Counts::default();
         l.units.clear();
+        l.native = (0, 0, 0);
     });
 }
 
@@ -787,6 +802,12 @@ pub fn note(name: &str, outcome: Outcome) -> bool {
     })
 }
 
+/// Notes the counts of `ep9_vm::Cx::unit_code_counts` for the stats text.
+pub fn note_native(counts: &[(&'static str, u64)]) {
+    let of = |name| counts.iter().find(|(n, _)| *n == name).map_or(0, |c| c.1);
+    LOG.with(|l| l.borrow_mut().native = (of("installed"), of("mapped-bytes"), of("entered")));
+}
+
 fn compiles_line(n: u64) -> String {
     format!("load-stats: compiles {n}")
 }
@@ -801,7 +822,8 @@ fn unit_line(name: &str, outcome: Outcome) -> String {
 
 /// The `--load-stats` block of this thread, with no newline at its end. The text is stable: one
 /// `load-stats: <key> <value>` per line, no times; a reader takes the last value of a key. `host`:
-/// with the count of the texts inside the binary (the runtime only: the bare engine has none).
+/// with the count of the texts inside the binary (the runtime only: the bare engine has none). The
+/// lines of the native code only in a run that has some.
 pub fn stats_text(host: bool) -> String {
     LOG.with(|l| {
         let l = l.borrow();
@@ -816,6 +838,11 @@ pub fn stats_text(host: bool) -> String {
         lines.extend(l.units.iter().map(|(n, o)| unit_line(n, *o)));
         if let Some(cache) = code_cache() {
             lines.extend(cache.stats());
+        }
+        if l.native != (0, 0, 0) {
+            lines.push(format!("load-stats: native-functions {}", l.native.0));
+            lines.push(format!("load-stats: native-bytes {}", l.native.1));
+            lines.push(format!("load-stats: native-entered {}", l.native.2));
         }
         lines.join("\n")
     })
@@ -834,7 +861,7 @@ pub(crate) struct Units {
     /// `RuntimeOptions::load_stats`.
     stats: bool,
     /// The counts that the last block showed; `None` before the first one.
-    shown: Cell<Option<(Counts, usize)>>,
+    shown: Cell<Option<(Counts, usize, Native)>>,
     /// The lines of the code cache in that block.
     shown_cache: RefCell<Vec<String>>,
 }
@@ -909,7 +936,7 @@ impl Units {
         }
         let now = LOG.with(|l| {
             let l = l.borrow();
-            (l.counts, l.units.len())
+            (l.counts, l.units.len(), l.native)
         });
         let cache = code_cache().map(CodeCache::stats).unwrap_or_default();
         let cache_changed = *self.shown_cache.borrow() != cache;

@@ -258,6 +258,7 @@ impl State {
                 port: None,
                 units: None,
                 load_stats: false,
+                facts_out: None,
                 stdio: opts.stdio.clone(),
                 heap: opts.heap.clone(),
                 // (a worker opens no debugger of its own)

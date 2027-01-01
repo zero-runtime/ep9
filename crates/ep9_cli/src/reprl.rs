@@ -820,7 +820,14 @@ mod unix {
         ep9_tier::set_permit(ep9_tier::Permit::of(flags))?;
         let preset = settings.exec.preset();
         let exec = ep9_tier::exec_options_for(preset, flags, settings.more.dispatch)?;
-        settings.exec = crate::needed_feedback(exec, flags.on(), false);
+        settings.exec = crate::needed_feedback(
+            exec,
+            crate::args::Tier {
+                flags,
+                ..Default::default()
+            },
+            false,
+        );
         Ok(settings)
     }
 

@@ -6,19 +6,28 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ep9_unit::HostInfo;
+use ep9_facts::FactSnapshot;
+use ep9_unit::{CodegenOptions, HostInfo};
 use ep9c::build::{self, Goal};
+use ep9c::choice::Choice;
+use ep9c::native::Request;
 use ep9c::{EXIT_COMPILE, EXIT_OK, EXIT_USAGE};
 
 const USAGE: &str = "\
 usage: ep9c build --bytecode <file> [--module | --script] [--strict] -o <out.ep9u>
        ep9c build --bytecode <file>... [--module | --script] [--strict] --out-dir <dir>
+       ep9c build --baseline ... [--facts <file>]... [--report]
        ep9c inspect <unit.ep9u>
        ep9c --help
 
 build    one bytecode unit per file: the bytecode and the source text, for this engine build.
          --out-dir names each unit <file stem>.ep9u. Goal: --module or --script; else a .mjs
          file is a module and any other file a script. --strict makes a script strict.
+         --baseline: the unit also has the native code of the baseline tier for this target. An ep9
+         that runs with no JIT (ep9 --jitless) runs it; any other ep9 runs the bytecode. --report
+         prints the sizes of each unit to stderr.
+         --facts <file>: what a run did (ep9 run --facts-out <file> <program>: all files of the
+         program). Only functions of that run get native code. An input takes the facts of its text.
 inspect  the outcome of the unit on this host (load, native-n/a, bytecode, source or
          load-error), then its header, versions, sections and function count.
 
@@ -37,6 +46,11 @@ struct Build {
     files: Vec<PathBuf>,
     goal: Option<Goal>,
     strict: bool,
+    /// `--baseline`: units with native code.
+    native: bool,
+    report: bool,
+    /// `--facts`: files of `ep9 --facts-out`.
+    facts: Vec<PathBuf>,
     out: Out,
 }
 
@@ -61,8 +75,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 fn parse_build(args: &[String]) -> Result<Build, String> {
-    let mut bytecode = false;
-    let mut files = Vec::new();
+    let (mut bytecode, mut native, mut report) = (false, false, false);
+    let (mut files, mut facts) = (Vec::new(), Vec::new());
     let mut goal = None;
     let mut strict = false;
     let mut out: Option<Out> = None;
@@ -76,6 +90,9 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
         };
         match a.as_str() {
             "--bytecode" => bytecode = true,
+            "--baseline" => native = true,
+            "--report" => report = true,
+            "--facts" => facts.push(value("a file")?),
             "--module" | "--script" => {
                 let g = if a == "--module" {
                     Goal::Module
@@ -102,8 +119,14 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
             s => files.push(PathBuf::from(s)),
         }
     }
-    if !bytecode {
-        return Err("build: stage 1 builds bytecode units only; pass --bytecode".into());
+    if bytecode == native {
+        return Err("build: give --bytecode or --baseline".into());
+    }
+    if report && !native {
+        return Err("build: --report needs --baseline".into());
+    }
+    if !facts.is_empty() && !native {
+        return Err("build: --facts needs --baseline".into());
     }
     if files.is_empty() {
         return Err("build: no input file".into());
@@ -116,6 +139,9 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
         files,
         goal,
         strict,
+        native,
+        report,
+        facts,
         out,
     })
 }
@@ -182,10 +208,17 @@ fn run_build(b: &Build) -> u8 {
     if let Some(line) = ep9c::warning(&ep9c::tree(), ep9_unit::snapshot::build_id_is_pinned()) {
         eprintln!("{line}");
     }
+    let facts = match read_facts(&b.facts) {
+        Ok(f) => f,
+        Err(msg) => {
+            eprintln!("ep9c: {msg}");
+            return EXIT_USAGE;
+        }
+    };
     let host = HostInfo::current();
     let mut status = EXIT_OK;
     for (file, out) in b.files.iter().zip(&outs) {
-        if let Err(f) = build_one(file, out, b, &host) {
+        if let Err(f) = build_one(file, out, b, &facts, &host) {
             eprintln!("{f}");
             status = status.max(f.exit_code());
         }
@@ -193,10 +226,54 @@ fn run_build(b: &Build) -> u8 {
     status
 }
 
-fn build_one(file: &Path, out: &Path, b: &Build, host: &HostInfo) -> Result<(), build::Failure> {
+/// The facts of runs in `files`.
+fn read_facts(files: &[PathBuf]) -> Result<Vec<FactSnapshot>, String> {
+    let mut facts = Vec::new();
+    for f in files {
+        let bytes = std::fs::read(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
+        let set = ep9_facts::decode_set(&bytes);
+        facts.extend(set.map_err(|e| format!("{}: no facts of a run: {e}", f.display()))?);
+    }
+    Ok(facts)
+}
+
+fn build_one(
+    file: &Path,
+    out: &Path,
+    b: &Build,
+    facts: &[FactSnapshot],
+    host: &HostInfo,
+) -> Result<(), build::Failure> {
     let text = build::read_text(file)?;
     let goal = b.goal.unwrap_or_else(|| Goal::of(file));
-    let bytes = build::unit_bytes(&file.display().to_string(), &text, goal, b.strict, host)?;
+    let options = CodegenOptions::current();
+    let request = Request {
+        options,
+        choice: Choice::Gain,
+        facts,
+    };
+    let native = b.native.then_some(&request);
+    let name = file.display().to_string();
+    let (bytes, n) = build::unit_bytes_with(&name, &text, goal, b.strict, host, native)?;
+    if !facts.is_empty() && !n.run {
+        eprintln!(
+            "ep9c: warning: {name}: --facts not used: no file is of this text and goal, or its run had few \
+             records (an ep9 built without a JIT)"
+        );
+    }
+    if b.report {
+        eprintln!(
+            "ep9c: {name}: {} functions, {} native, {} refused; bytecode {} B, code {} B, \
+             shared code {} B; unit {} B",
+            n.functions,
+            n.native,
+            n.refused,
+            n.bytecode,
+            n.code,
+            n.shared,
+            bytes.len()
+        );
+    }
     build::write_file(out, &bytes)
 }
 

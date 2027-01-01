@@ -96,7 +96,10 @@ options:
   --gc-stress[=<n>]    collect garbage before every n-th allocation (default 1) and run the
                        heap verifier after every collection
   --stack-size <MiB>   native stack of the isolate thread (default 64; RegExp needs 2 or more)
-{unit_dir}  --load-stats         print the counts of the compiles and the units to stderr, after the first
+{unit_dir}  --facts-out <file>   when the program ends, write to <file> what it did, for `ep9c build --facts`:
+                       each file of the main thread that was compiled from its text. A program that
+                       a signal ends writes nothing
+  --load-stats         print the counts of the compiles and the units to stderr, after the first
                        turn and at the end
   --inspect[=<port>]   listen for a debugger (Chrome DevTools Protocol) on this port of 127.0.0.1
                        (default 9229; 0: a free one). A client can read files and run code as
@@ -131,6 +134,13 @@ node:perf_hooks, node:process, node:readline, node:readline/promises, node:strea
 node:tty, node:url, node:util, node:v8 (startupSnapshot), node:vm.
 {extra}"
     )
+}
+
+fn facts_out(v: &str) -> Result<PathBuf, String> {
+    if v.is_empty() {
+        return Err("--facts-out needs a file name".into());
+    }
+    Ok(v.into())
 }
 
 fn lazy_eval(v: &str) -> Result<LazyEval, String> {
@@ -248,6 +258,12 @@ pub fn parse_with(
                 opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
             "--load-stats" => opts.load_stats = true,
+            "--facts-out" => {
+                opts.facts_out = Some(facts_out(it.next().ok_or("--facts-out needs a value")?)?);
+            }
+            a if a.starts_with("--facts-out=") => {
+                opts.facts_out = Some(facts_out(&a["--facts-out=".len()..])?);
+            }
             "--debug-stress" => opts.debug_stress = true,
             a if front.addons && is_node_flag(a, "--no-addons") => opts.addons = false,
             a if front.addons
@@ -307,6 +323,9 @@ pub fn parse_with(
         (Entry::File(p), _, true) => Entry::Script(p),
         (e, _, _) => e,
     };
+    if opts.facts_out.is_some() && opts.units.is_some() {
+        return Err("--facts-out does not go with --unit-dir".into());
+    }
     opts.inspect = inspect.options();
     // The runtime uses the port for a file entry only.
     opts.port = opts.port.or(front.default_port);
@@ -356,6 +375,11 @@ pub fn run_opts(front: &Front, opts: RuntimeOptions) -> ExitCode {
 fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> ExitCode {
     let program = front.program;
     let after_run = front.after_run;
+    // (`process.chdir` does not move it.)
+    let facts_out = opts
+        .facts_out
+        .as_ref()
+        .map(|p| std::path::absolute(p).unwrap_or(p.clone()));
     trace.mark("args");
     std::panic::set_hook(Box::new(move |info| internal_error(program, info)));
     // There is no host here whose handlers of signals must come back.
@@ -368,7 +392,12 @@ fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> Exi
         }
         let status = match start.runtime() {
             Ok(mut rt) => {
-                let status = rt.run_main();
+                let mut status = rt.run_main();
+                if let Some(Err(e)) = facts_out.map(|path| rt.write_facts(&path)) {
+                    eprintln!("{program}: {e}");
+                    // (The error of the program comes first.)
+                    status = if status == 0 { EXIT_USAGE } else { status };
+                }
                 // The process ends now, so its memory goes back as a whole: no walk over the heap, the
                 // units and the tables. A debug build drops them: the checks of the drop run. The
                 // sockets close in both: Windows resets a connection that the end of a process
@@ -545,6 +574,33 @@ mod tests {
         assert!(usage_text(&with).contains("  --unit-dir <dir> "));
         assert!(!usage_text(&front("ep9rt", None)).contains("--unit-dir"));
         assert!(usage_text(&front("ep9rt", None)).contains("\n  --load-stats  "));
+    }
+
+    /// `--facts-out`: the files are whole, and a unit has no text to take the facts of.
+    #[test]
+    fn the_file_for_the_facts() {
+        let with = Front {
+            units: Some(|_| Err("a test".into())),
+            ..front("ep9 run", Some(3000))
+        };
+        let parse = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            parse(&with, &argv).map(|o| o.expect("no --help"))
+        };
+        for args in [
+            &["--facts-out", "f", "a.mjs"][..],
+            &["--facts-out=f", "a.mjs"],
+        ] {
+            let o = parse(args).expect("no usage error");
+            assert_eq!(o.facts_out.as_deref(), Some("f".as_ref()));
+            assert_eq!(o.files_mode(), LazyEval::Off);
+        }
+        assert!(parse(&["a.mjs", "--facts-out=f"]).is_ok_and(|o| o.facts_out.is_none()));
+        for bad in [&["--facts-out"][..], &["--facts-out=", "a.mjs"]] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        let both = parse(&["--unit-dir", "u", "--facts-out", "f", "a.mjs"]);
+        assert_eq!(both.unwrap_err(), "--facts-out does not go with --unit-dir");
     }
 
     #[test]
