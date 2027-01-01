@@ -507,7 +507,8 @@ fn a3_the_handlers_give_the_row_answer() {
 
 /// A5: the truth table adds no handler side (seam rule R-B; the SET-15 side table of the TO-BOOL
 /// bit is gone): the table of a new isolate is the base table of its dispatch and feedback mode
-/// (`Dispatch::table`), entry for entry. Every dispatch and preset.
+/// (`Dispatch::table`), entry for entry, but for the way back into T1 text (`t1_call::way_in`), which is no
+/// opcode. Every dispatch and preset.
 #[test]
 fn a5_an_isolate_runs_the_base_handler_table() {
     let words = |t: &[crate::interp::Handler; 256]| -> Vec<usize> {
@@ -518,7 +519,10 @@ fn a5_an_isolate_runs_the_base_handler_table() {
             let (cx, base) = on_big_stack(move || {
                 let iso = Isolate::new_with(config(d, false), exec).unwrap();
                 let f = crate::exec::feedback_mode(&iso.rt);
-                (words(&iso.cx.table), words(d.table(f)))
+                let mut base = words(d.table(f));
+                base[usize::from(crate::interp::OP_RESUME_NATIVE)] =
+                    crate::t1_call::resume_address();
+                (words(&iso.cx.table), base)
             });
             assert_eq!(cx, base, "{} {exec:?}", d.name());
         }

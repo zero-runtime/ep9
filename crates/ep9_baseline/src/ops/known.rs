@@ -18,8 +18,8 @@ use std::rc::Rc;
 use ep9_masm::{Arch, Assembler, Label};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpResult, Ops, PolyFacts, R, Raw, ShiftOp,
-    SmiField, StubCase, UnwindRow,
+    Arg, Base, Bit, Cc, F, FOp, LastField, Native, NumberBits, OpResult, Ops, PolyFacts, R, Raw,
+    ShiftOp, SmiField, StubCase, UnwindRow,
 };
 
 /// What the registers hold at this place of the text.
@@ -129,8 +129,8 @@ impl Ops for KnownOps {
         self.ops.direct_entry_off(limit)
     }
 
-    fn resume_direct_off(&self) -> u32 {
-        self.ops.resume_direct_off()
+    fn site_mark(&self) -> u32 {
+        self.ops.site_mark()
     }
 
     fn ld_slot(&mut self, dst: R, slot: i64) -> OpResult {
@@ -185,7 +185,7 @@ impl Ops for KnownOps {
         mov(dst: R, src: R);
         mov_fp(dst: R);
         mov_imm(dst: R, imm: u64);
-        untag_native(r: R, offset: u64);
+        untag_native(word: Native, offset: u64);
         add_imm(r: R, imm: u32);
         add32_ovf(dst: R, a: R, b: R, tag: u64, miss: Label);
         add32_imm_ovf(dst: R, a: R, imm: i32, tag: u64, miss: Label);
@@ -207,7 +207,7 @@ impl Ops for KnownOps {
         native_stack_check(limit: u32, overflow: Label);
         enter_record() -> OpResult<Vec<UnwindRow>>;
         leave_record() -> OpResult<Vec<UnwindRow>>;
-        marker();
+        resume_point(pad: Label, vector: Option<u32>);
         addr(dst: R, l: Label);
         pad_jc();
         enter_record_t() -> OpResult<Vec<UnwindRow>>;
@@ -231,8 +231,6 @@ impl Ops for KnownOps {
         ld_off(dst: R, base: R, off: R, f: SmiField, at: u32);
         set_off(off: u32);
         call_rt_off(entry: u32, arg: Arg) -> OpResult<u32>;
-        call_rt_case(entry: u32) -> OpResult<u32>;
-        set_off_slot(slot: i64);
         is_no_number(r: R, offset: u64, l: Label);
         kind_in(h: R, set: R, miss: Label);
         barrier(host: R, heap: u32, gc_state: u32, miss: Label);
@@ -260,9 +258,10 @@ impl Ops for KnownOps {
         lea_slot(dst: R, slots: i64);
         ld_pair(lo: R, hi: R, base: Base, disp: i64);
         st_pair(lo: R, hi: R, base: Base, disp: i64);
-        call_site(word: u32, limit: u32) -> OpResult<u32>;
-        jmp_site();
-        pad_resume(word: u32) -> OpResult<Vec<UnwindRow>>;
+        call_site(to: Label, off: u32, limit: Option<u32>, vector: Option<u32>) -> OpResult<u32>;
+        tail_site(word: u32, limit: Option<u32>);
+        to_site(r: R, vector: u32);
+        fill(n: u32);
         step_stub(word: u32, byte: u8);
         ld_kind(dst: R, r: R, off: u32, first: u8);
         view_ld(t: Raw, dst: R, base: R, key: R, at: u32, tag: u64);

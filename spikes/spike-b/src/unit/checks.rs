@@ -879,7 +879,7 @@ fn scrub_stack() {
 
 // ---- (d) threads -----------------------------------------------------------------------------
 
-/// Calls of each runtime-table entry through the counting table. The entries 26 and 27 have a convention of
+/// Calls of each runtime-table entry through the counting table. The entries 26, 27 and 30 to 32 have a convention of
 /// their own, so they are not counted.
 static COUNTS: [AtomicU64; 29] = [const { AtomicU64::new(0) }; 29];
 
@@ -930,7 +930,7 @@ counting! {
     c_access_frame = 28, tail.access_frame, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64, h: u64, o: u64);
 }
 
-/// In place of the entries 26 and 27: only T1 text of form T comes to them, with a convention of its own, so
+/// In place of the entries 26, 27 and 30 to 32: only T1 text of form T comes to them, with a convention of its own, so
 /// no Rust function can count them. The text of a unit never does.
 #[cfg(target_arch = "x86_64")]
 unsafe extern "sysv64" fn c_no_site() {
@@ -974,6 +974,9 @@ static COUNTING: RuntimeTable = RuntimeTable {
         resume_site: c_no_site,
         access_frame: c_access_frame,
         steps: &[c_step1; 256],
+        construct_site: c_no_site,
+        placed_site: c_no_site,
+        access_site: c_no_site,
     },
 };
 

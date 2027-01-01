@@ -38,12 +38,12 @@ pub mod translate;
 
 pub use classes::{Class, Family, GENERATOR_LIST_MAX, Miss, Seam, class_of};
 pub use request::{
-    AccessFacts, Arch, CallFrameFacts, CallSiteFacts, CompileRequest, ConstructFacts, Control,
-    DataReg, GeneratorFacts, HeapFacts, IcFacts, InstanceFacts, LengthFacts, ModuleFacts,
-    NumberFacts, ProtoFacts, Refusal, RepSets, RtEntries, SharedFacts, StepFacts, StoreFacts,
-    StringFacts, StubFacts, TestControls, ValueBits, VmLayout,
+    AccessFacts, Arch, CallSiteFacts, CompileRequest, ConstructFacts, Control, DataReg,
+    GeneratorFacts, HeapFacts, IcFacts, InstanceFacts, LengthFacts, ModuleFacts, NumberFacts,
+    ProtoFacts, Refusal, RepSets, RtEntries, SharedFacts, StepFacts, StoreFacts, StringFacts,
+    StubFacts, TestControls, ValueBits, VmLayout,
 };
-pub use templates::shared::{SHARED_ROUTINE_COUNT, SharedRoutines, shared_routines};
+pub use templates::shared::{SHARED_ROUTINE_COUNT, SharedRoutines, SiteTexts, shared_routines};
 pub use translate::{
     CallSite, ContextNeed, LoopEntry, LoopNeeds, OFF_IN_REGISTER, Share, TextClass, Translation,
     translate,

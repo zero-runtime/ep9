@@ -36,7 +36,7 @@ use crate::kinds::{self as kind, is_callable};
 use crate::object::{self, attr, cell, init, rd, trace_from_8};
 use crate::runtime::Runtime;
 
-mod pairf {
+pub(crate) mod pairf {
     pub const GET: usize = 8;
     pub const SET: usize = 16;
     pub const SIZE: usize = 24;
@@ -266,9 +266,22 @@ pub(crate) fn direct_read_of(
     v
 }
 
+/// The first 2 bytes of the body `return this.name`, and its last one, at 4 (`t1_call::access_text`): the slot
+/// is at 3.
+pub(crate) const FIELD_READ: (u32, u8) = (
+    Opcode::GetNamedProperty as u32 | (THIS as u32) << 8,
+    Opcode::Return as u8,
+);
+
+/// The first byte of the body `return this.#name`, and the 2 at 2: its last one is at 5.
+pub(crate) const PRIVATE_READ: (u32, u32) = (
+    Opcode::LdaCurrentContextSlot as u32,
+    Opcode::GetKeyedProperty as u32 | (THIS as u32) << 8,
+);
+
 /// False if [`direct_read`] has no answer for a getter `fi`: its code is neither of the 2 bodies. Two or
 /// three bytes are read, so a caller that pushes the frame of the getter itself asks this first
-/// (`interp::access_short`, and entry 28, `native::rt_access_frame`).
+/// (`interp::access_short`, `native::rt_access_frame`; the text of a site asks for the same bytes).
 ///
 /// # Safety
 /// `fi` has bytecode.

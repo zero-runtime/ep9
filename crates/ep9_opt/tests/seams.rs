@@ -80,10 +80,9 @@ type Case = (
 /// The methods that are twins of an op of T1, with the operands of the golden case. Two cases are not here,
 /// because T1 takes a second scratch register for them that may hold a value of T2 (x12, rcx): `barrier`,
 /// which is no seam, and `budget_dec_far`, for an offset above 32760. The budget of the isolate is near.
-const TWINS: [Case; 27] = [
+const TWINS: [Case; 26] = [
     ("pad", |m, _, _| m.pad()),
     ("pad_jc", |m, _, _| m.pad_jc()),
-    ("marker", |m, _, _| m.marker()),
     ("enter_record", |m, _, _| m.enter_record().map(drop)),
     ("leave_record", |m, _, _| m.leave_record().map(drop)),
     ("enter_record_t", |m, _, _| {

@@ -1690,6 +1690,9 @@ fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
             layout::RT_STEPS,
             core::ptr::from_ref(t.tail.steps).addr(),
         ),
+        e!(construct_site, RT_CONSTRUCT_SITE),
+        e!(placed_site, RT_PLACED_SITE),
+        e!(access_site, RT_ACCESS_SITE),
     ]);
     all
 }

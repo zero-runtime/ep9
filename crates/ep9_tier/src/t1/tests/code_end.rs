@@ -392,12 +392,11 @@ fn code_that_a_loop_came_into_stays() {
 /// longest text for a named load: 114 bytes. `extra` more parameters tell groups of such functions apart.
 fn large(dispatch: Dispatch, name: &str, extra: &str) -> String {
     let form_t = control_for(dispatch) == Control::Threaded;
-    let loads = if form_t && cfg!(target_arch = "x86_64") {
-        460
-    } else if !form_t && cfg!(target_arch = "aarch64") {
-        1064
-    } else {
-        700
+    let loads = match (form_t, cfg!(target_arch = "x86_64")) {
+        (true, true) => 600,
+        (true, false) => 1060,
+        (false, true) => 700,
+        (false, false) => 1064,
     };
     let rare: String = (0..loads).map(|i| format!("o.p{i};")).collect();
     format!(

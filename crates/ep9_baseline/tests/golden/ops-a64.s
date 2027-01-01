@@ -173,8 +173,8 @@ mov x1, x26
 movz x2, #0
 ldr x16, [x28, #2360]
 blr x16
-// op marker
-udf #0xfb
+// op resume_point
+ldr x27, [x15, #24]
 // op addr
 adr x9, .Laddr
 .Laddr:
@@ -478,16 +478,6 @@ mov x0, x28
 mov x1, x26
 ldr x16, [x28, #2248]
 blr x16
-// op call_rt_case
-mov x4, x10
-mov x5, x11
-mov x3, x0
-mov x0, x28
-mov x1, x26
-ldr x16, [x28, #2248]
-blr x16
-// op set_off_slot
-ldur x2, [x26, #-64]
 // op is_no_number
 tst x0, #0xfffe000000000000
 b.ne .Lis_no_number
@@ -780,15 +770,20 @@ movz x17, #512
 sub x17, x10, x17
 str x9, [x17]
 // op call_site
+movz x2, #40
+movz x3, #11
+adr x16, .Lcall_site
+blr x16
+ldr x27, [x15, #24]
+.Lcall_site:
+// op tail_site
 movz x3, #11
 ldr x16, [x28, #2400]
-blr x16
-// op jmp_site
 br x16
-// op pad_resume
-bti jc
-ldr x16, [x0, #2408]
-br x16
+// op to_site
+ldur x15, [x26, #-32]
+eor x15, x15, #0x2000000000000
+ret x9
 // op leave_t_far
 mov x3, x0
 mov x1, x9
@@ -834,3 +829,47 @@ mov x1, x26
 ldr x16, [x28, #2424]
 ldr x16, [x16, #136]
 br x16
+
+// The other forms of a site, and the registers of a new frame.
+// op resume_point_data
+mov x27, x15
+// op call_site_known
+movz x2, #40
+adr x16, .Lcall_site_known
+blr x16
+mov x27, x15
+.Lcall_site_known:
+// op tail_site_known
+ldr x16, [x28, #2400]
+br x16
+// op untag_native_fp
+eor x26, x10, #0x2000000000000
+// op fill_0
+// op fill_1
+str x0, [x26]
+// op fill_2
+stp x0, x0, [x26]
+// op fill_3
+stp x0, x0, [x26]
+str x0, [x26, #16]
+// op fill_4
+stp x0, x0, [x26]
+stp x0, x0, [x26, #16]
+// op fill_6
+dup v2.2d, x0
+stp q2, q2, [x26]
+str q2, [x26, #32]
+// op fill_11
+dup v2.2d, x0
+stp q2, q2, [x26]
+stp q2, q2, [x26, #32]
+stp q2, q2, [x26, #64]
+// op fill_97
+mov x12, x26
+movz x17, #776
+add x17, x26, x17
+dup v2.2d, x0
+.Lfill_97:
+stp q2, q2, [x12], #32
+cmp x12, x17
+b.lo .Lfill_97

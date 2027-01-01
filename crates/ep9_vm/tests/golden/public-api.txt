@@ -2923,13 +2923,13 @@ ep9_vm::layout::REALM_GLOBAL_LEXICAL :: const REALM_GLOBAL_LEXICAL: u32
 ep9_vm::layout::REPS_HEAP :: const REPS_HEAP: u32
 ep9_vm::layout::REPS_INT32 :: const REPS_INT32: u32
 ep9_vm::layout::REPS_NUMBER :: const REPS_NUMBER: u32
-ep9_vm::layout::RESUME_DIRECT :: const RESUME_DIRECT: u32
 ep9_vm::layout::ROOTS_CHARS :: const ROOTS_CHARS: u32
 ep9_vm::layout::ROOTS_ARRAY_PROTOTYPE :: const ROOTS_ARRAY_PROTOTYPE: u32
 ep9_vm::layout::ROOTS_FUSES :: const ROOTS_FUSES: u32
 ep9_vm::layout::ROOTS_TYPEOF :: const ROOTS_TYPEOF: [u32; 12]
 ep9_vm::layout::RT_ACCESS_FRAME :: const RT_ACCESS_FRAME: usize
 ep9_vm::layout::RT_ACCESS_PUSH :: const RT_ACCESS_PUSH: usize
+ep9_vm::layout::RT_ACCESS_SITE :: const RT_ACCESS_SITE: usize
 ep9_vm::layout::RT_ADD :: const RT_ADD: usize
 ep9_vm::layout::RT_ALLOC_SITE :: const RT_ALLOC_SITE: usize
 ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
@@ -2940,6 +2940,7 @@ ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
 ep9_vm::layout::RT_CONSTRUCT :: const RT_CONSTRUCT: usize
 ep9_vm::layout::RT_CONSTRUCT_FRAME :: const RT_CONSTRUCT_FRAME: usize
+ep9_vm::layout::RT_CONSTRUCT_SITE :: const RT_CONSTRUCT_SITE: usize
 ep9_vm::layout::RT_DEOPT :: const RT_DEOPT: usize
 ep9_vm::layout::RT_FAMILY_ACCESS :: const RT_FAMILY_ACCESS: usize
 ep9_vm::layout::RT_FAMILY_NUMBER :: const RT_FAMILY_NUMBER: usize
@@ -2947,6 +2948,7 @@ ep9_vm::layout::RT_GET_KEYED :: const RT_GET_KEYED: usize
 ep9_vm::layout::RT_INC :: const RT_INC: usize
 ep9_vm::layout::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
 ep9_vm::layout::RT_LOAD_GLOBAL :: const RT_LOAD_GLOBAL: usize
+ep9_vm::layout::RT_PLACED_SITE :: const RT_PLACED_SITE: usize
 ep9_vm::layout::RT_POLL :: const RT_POLL: usize
 ep9_vm::layout::RT_POLL_LOOP :: const RT_POLL_LOOP: usize
 ep9_vm::layout::RT_RECORD_CALL :: const RT_RECORD_CALL: usize
@@ -2987,16 +2989,19 @@ ep9_vm::layout::RuntimeTable :: impl core::marker::Sync for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTableTail :: #[repr(c)] struct RuntimeTableTail {}
 ep9_vm::layout::RuntimeTableTail :: field access_frame: RtFn3
 ep9_vm::layout::RuntimeTableTail :: field access_push: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field access_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field call_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct_frame: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field construct_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field record_call: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field resume_site: RtSite
+ep9_vm::layout::RuntimeTableTail :: field placed_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field run_t0: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field step1: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field steps: &'static [RtFn1; 256]
@@ -3017,7 +3022,8 @@ ep9_vm::layout::SHAPE_FLAG_FROZEN :: const SHAPE_FLAG_FROZEN: i32
 ep9_vm::layout::SHAPE_FLAG_SEALED :: const SHAPE_FLAG_SEALED: i32
 ep9_vm::layout::SHAPE_ID_BYTE :: const SHAPE_ID_BYTE: u32
 ep9_vm::layout::SHAPE_PROTO :: const SHAPE_PROTO: u32
-ep9_vm::layout::SITE_JUMP :: const SITE_JUMP: u32
+ep9_vm::layout::SITE_MARK :: const SITE_MARK: u32
+ep9_vm::layout::SITE_TEXTS :: const SITE_TEXTS: usize
 ep9_vm::layout::SLOTS_CAPACITY :: const SLOTS_CAPACITY: u32
 ep9_vm::layout::SLOTS_DATA :: const SLOTS_DATA: u32
 ep9_vm::layout::SLOT_FORM_THREADED :: const SLOT_FORM_THREADED: u8
@@ -3056,8 +3062,11 @@ ep9_vm::layout::VIEW_ELEMENT_SIZES :: const VIEW_ELEMENT_SIZES: [u8; 12]
 ep9_vm::layout::VIEW_FIELDS :: const VIEW_FIELDS: u32
 ep9_vm::layout::VIEW_LENGTH :: const VIEW_LENGTH: u32
 ep9_vm::layout::VIEW_LENGTH_AUTO :: const VIEW_LENGTH_AUTO: i32
+ep9_vm::layout::access_text :: fn access_text(bool) -> &'static [u8]
+ep9_vm::layout::construct_text :: fn construct_text() -> &'static [u8]
 ep9_vm::layout::fp_param :: const fn fp_param(u32) -> isize
 ep9_vm::layout::fp_register :: const fn fp_register(u32) -> isize
+ep9_vm::layout::site_text :: fn site_text(core::option::Option<usize>, bool) -> &'static [u8]
 ep9_vm::prepare_process :: fn prepare_process()
 ep9_vm::tier :: #[doc(hidden)] mod tier
 ep9_vm::tier::CAUSE_MAX :: const CAUSE_MAX: u8
@@ -3102,10 +3111,9 @@ ep9_vm::tier::FarJumps :: impl FarJumps :: const ENTRIES: usize
 ep9_vm::tier::FarJumps :: impl FarJumps :: const LEAVE: usize
 ep9_vm::tier::FarJumps :: impl FarJumps :: const LEN: usize
 ep9_vm::tier::FarJumps :: impl FarJumps :: const REALMS: usize
-ep9_vm::tier::FarJumps :: impl FarJumps :: const RESUME: usize
 ep9_vm::tier::FarJumps :: impl FarJumps :: const STUB_LEN: usize
 ep9_vm::tier::FarJumps :: impl FarJumps :: const unsafe fn new(usize) -> FarJumps
-ep9_vm::tier::FarJumps :: impl FarJumps :: fn site_text() -> [&'static [u32]; 2]
+ep9_vm::tier::FarJumps :: impl FarJumps :: fn site_text() -> &'static [u32]
 ep9_vm::tier::FarJumps :: impl core::cmp::Eq for FarJumps
 ep9_vm::tier::FarJumps :: impl core::cmp::PartialEq for FarJumps
 ep9_vm::tier::FarJumps :: impl core::fmt::Debug for FarJumps

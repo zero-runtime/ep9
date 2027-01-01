@@ -16,7 +16,7 @@
 //!         --> the form: a result, or DECLINE with no state changed
 //!     DECLINE, or no form --> the host call with its frame, as before
 //! a read of a property that ends in a getter (call.rs call_accessor; a named load whose site has a case
-//!   for the getter: interp/slow/property.rs get_cached; the same in T1: entry 28, native.rs
+//!   for the getter: interp/slow/property.rs get_cached; the same in T1: entry 32, native.rs
 //!   rt_access_getter): a Leaf::getter form
 //! Construct with no argument (interp/slow/call.rs host_construct): a Leaf::new form
 //! ```

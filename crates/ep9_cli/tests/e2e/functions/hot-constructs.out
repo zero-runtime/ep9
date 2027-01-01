@@ -1,0 +1,74 @@
+class: {"a":39,"b":2,"c":3}
+class missing: 39,,,3
+class missing 1: {"a":39,"b":1}
+class more: {"a":1,"b":2,"c":3}
+empty: true
+new.target: true
+nested: {"a":{"a":39,"b":{},"c":1},"b":{},"c":2}
+function: {"a":39}
+returns object: {"g":1}
+returns number: true
+returns function: true
+strict: {"u":"object"}
+call or new: 2
+arguments: {"n":3,"s":"39,2,3"}
+no arguments: {"n":0,"s":""}
+prototype changes: 2,true
+prototype is no object: true
+prototype again: 1
+dictionary function: 5
+derived: {"a":39,"b":2}
+derived 2: {"a":39,"b":2,"c":3}
+default derived: {"a":39}
+default derived 2: 40
+derived fields: {"a":39,"y":4}
+derived proto: true
+returns other: {"r":1}
+returns undefined: {"a":1}
+no super: ReferenceError
+derived returns 1: TypeError: Derived constructors may only return object or undefined mk@20 reps@10 @20
+super 2 times: ReferenceError: Super constructor may only be called once X@18 mk@20 reps@10
+this first: ReferenceError
+extends null: TypeError: Super constructor null of Nu is not a constructor Nu@18 mk@20 reps@10
+extends null 2: true
+Reflect: 39,true
+other parent: {"a":39,"b":9}
+constant fields: {"x":1,"y":null,"z":"q"}
+fields and body: {"x":1,"o":39}
+14 fields: {"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":10,"k":11,"l":12,"m":13,"n":14}
+fields that differ: true
+private: 1
+computed: {"c1":2}
+own values: [1,7,1]
+300 classes: 22800
+4 classes: {"v":0}{"k1":1}{"v":4}{"k3":3}
+class throws: Error: in class T@25 mk@26 reps@10
+function throws: TypeError: in function Fn@25 mk@26 reps@10
+derived throws: Error: in class T@25 De@25 mk@26
+arrow: TypeError: arrow is not a constructor @26 reps@10 @26
+generator: TypeError: gen is not a constructor @26 reps@10 @26
+async: TypeError: asy is not a constructor @26 reps@10 @26
+method: TypeError: o.m is not a constructor @26 reps@10 @26
+undefined: TypeError: o.nothing is not a constructor @26 reps@10 @26
+number: TypeError: 1 is not a constructor @26 reps@10 @26
+object: TypeError: o is not a constructor @26 reps@10 @26
+class call: TypeError: Class constructor M cannot be invoked without 'new' @26 reps@10 @26
+caught: ok in class
+host: 15
+extends Array: 3,true
+extends Error: m1
+extends Map: 2
+extends Promise: true
+bound: 42
+proxy: 39
+proxy trap: 1
+spread: {"a":[1,39,3]}
+order: [1,2,"body12"]
+deep: RangeErrortrue
+deep: RangeErrortrue
+deep: RangeErrortrue
+trees: 5110
+8 parameters: {"s":67,"z":3}
+8 parameters, 3 given: NaN3
+40 fields: 40
+new classes: 465

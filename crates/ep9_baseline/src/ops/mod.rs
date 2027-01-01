@@ -14,12 +14,15 @@
 //!  table    call_rt(i)                       load [x28 + CX_RT_INLINE + 8i] (reloc Runtime(i)), then call
 //!  budget   budget_dec  add_counter  native_stack_check
 //!  record   enter_record  leave_record       the native frame record pair
-//!  form T   marker  addr  pad_jc             resume marker R (first byte 0xFB), address of a label, jump pad
+//!  form T   resume_point  addr  pad_jc       resume marker R (first byte 0xFB), address of a label, jump pad
 //!           enter_record_t  leave_t          the record with the handler arguments; leave by a jump
 //!                                            to cx.table[*pc] (byte load, table load, record, `br`/`jmp`)
 //!           set_fp  jmp_at                   a jump to other T1 text with the record as it is, to
 //!           direct_entry_off                 the pad DE after the enter seam's record, or
-//!           resume_direct_off                the pad DP after a resume pad P
+//!           to_site  site_mark               the place behind a marker
+//!           call_site                        the call that goes on in the frame of a callee
+//!           tail_site                        its routine, where that is an entry
+//!           fill                             the registers of a new frame
 //!  shared   near_call  near_pad  near_ret    a leaf routine of this text; its result is a flag
 //!           st32  shape_of  rep_in  has_room the parts of an add of a field and of a chain walk
 //!           bits32  shift32  f_to_int32      a bit field; a shift by a register; ToInt32
@@ -98,6 +101,24 @@ pub enum Base {
     Data,
     /// A template register.
     R(R),
+}
+
+/// The native word that [`Ops::untag_native`] decodes, and where its address goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Native {
+    /// The word and then the address are in the register.
+    At(R),
+    /// The word in the register, which stays; the address goes to the VM frame pointer.
+    ToFp(R),
+    /// The word so many bytes from the VM frame pointer, its FunctionInfo; the address goes to the register of a
+    /// way back ([`Ops::to_site`]).
+    Info(i32),
+}
+
+impl From<R> for Native {
+    fn from(r: R) -> Native {
+        Native::At(r)
+    }
 }
 
 /// The value operand of a table call (`(cx, fp, off, v)`).
@@ -320,7 +341,7 @@ pub enum UnwindRow {
     /// Win64 only: a pad P. The text from `at` to `end` runs with the state of the entry and changes
     /// nothing that the codes above name. Its last instruction starts before the place of the first
     /// code, so they hold for it from `at` on. Behind `end` the whole record holds. Form T only
-    /// ([`Ops::pad_resume`]).
+    /// (No op makes one now.)
     Pad {
         /// The offset of P.
         at: u32,
@@ -381,9 +402,9 @@ pub trait Ops {
     fn mov_fp(&mut self, dst: R) -> OpResult;
     /// `dst = imm`.
     fn mov_imm(&mut self, dst: R, imm: u64) -> OpResult;
-    /// `r = r ^ offset`: the address of a native word (`address + offset` with
-    /// `address < offset`).
-    fn untag_native(&mut self, r: R, offset: u64) -> OpResult;
+    /// The word `^ offset`: the address of a native word (`address + offset` with
+    /// `address < offset`). No other op decodes one (H25).
+    fn untag_native(&mut self, word: Native, offset: u64) -> OpResult;
     /// `r = r + imm`.
     fn add_imm(&mut self, r: R, imm: u32) -> OpResult;
 
@@ -450,10 +471,11 @@ pub trait Ops {
     /// rows (an epilogue between a remember and a restore).
     fn leave_record(&mut self) -> OpResult<Vec<UnwindRow>>;
 
-    /// Form T: the resume marker R (`udf #0xfb` / `sti`): its first byte is 0xFB, the stub
-    /// byte of the resume handler. It never runs: a callee returns to its address, and the
-    /// handler of 0xFB jumps to the pad right after it.
-    fn marker(&mut self) -> OpResult;
+    /// Form T, at a place that no call reaches: the resume marker R (its first byte is 0xFB, the stub byte of
+    /// the resume handler), then the place where a return to it goes on ([`Ops::site_mark`] bytes behind R).
+    /// `pad` is 1 marker length behind R: entry `call_push` takes its address. A `vector` is the offset in the
+    /// FunctionInfo of the word for the data register, which has it then.
+    fn resume_point(&mut self, pad: Label, vector: Option<u32>) -> OpResult;
     /// Form T: `dst = the address of l` (`adr` / `lea [rip + rel32]`; a Local relocation).
     fn addr(&mut self, dst: R, l: Label) -> OpResult;
     /// Form T: the landing pad of a target of an indirect jump through any register
@@ -534,11 +556,6 @@ pub trait Ops {
     fn set_off(&mut self, off: u32) -> OpResult;
     /// [`Ops::call_rt`] with the offset that [`Ops::set_off`] left in its argument register.
     fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32>;
-    /// [`Ops::call_rt_off`] with the accumulator as its value and 2 more operands, `T1` and `T2` (an
-    /// `RtFn3` entry).
-    fn call_rt_case(&mut self, entry: u32) -> OpResult<u32>;
-    /// [`Ops::set_off`] with the int32 Value in the frame slot `slot`.
-    fn set_off_slot(&mut self, slot: i64) -> OpResult;
     /// `r` is no number, else `l`. A number (an int32 or a double) is at or above `offset`, the
     /// offset of a double (a power of 2).
     fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult;
@@ -576,9 +593,10 @@ pub trait Ops {
     /// FunctionInfo of the frame and the accumulator of a new one.
     /// It has no operand of the function: 1 value for each target and layout.
     fn direct_entry_off(&self, limit: u32) -> u32;
-    /// Form T: the distance from a resume marker R to its direct pad DP, the second pad, which
-    /// comes after the marker and [`Ops::pad_resume`]: 1 value for each target.
-    fn resume_direct_off(&self) -> u32;
+    /// Form T: the distance from a resume marker R to the place where a return to it goes on: 0 on aarch64,
+    /// where the load of the data register is the marker, and 1 marker and 1 call on x86-64, where the last
+    /// byte before the call is it.
+    fn site_mark(&self) -> u32;
 
     // The shared routines (`templates/shared.rs`).
 
@@ -635,7 +653,7 @@ pub trait Ops {
     /// `r += off`, the offset that [`Ops::set_off`] left in its argument register.
     fn add_off(&mut self, r: R) -> OpResult;
 
-    // The call of a site (`templates/seam.rs`; the entries `call_site` and `resume_site`).
+    // The call of a site (`templates/seam.rs`; the entry `call_site`).
 
     /// `dst = fp + 8 * slots`.
     fn lea_slot(&mut self, dst: R, slots: i64) -> OpResult;
@@ -643,18 +661,27 @@ pub trait Ops {
     fn ld_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult;
     /// `[base + disp] = lo` and `[base + disp + 8] = hi`.
     fn st_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult;
-    /// Form T: the table call of `call_site` (its address is in the `Cx` word `word`), with `limit` in the
-    /// operand register of [`Ops::call_rt`] and the offset that [`Ops::set_off`] left in its register. The
-    /// other operands are in the template registers. Gives the offset of the return address.
-    fn call_site(&mut self, word: u32, limit: u32) -> OpResult<u32>;
-    /// Form T, right after [`Ops::call_site`]: the jump to the address that it gave. `call_site` knows its
-    /// length: the marker comes after it.
-    fn jmp_site(&mut self) -> OpResult;
-    /// Form T: the resume pad P, right after a marker: the pad and the jump to `resume_site` (its address
-    /// is in the `Cx` word `word`), which pushes the native record. The handler arguments are in their
-    /// registers, so the isolate is the first one. Gives the unwind rows: this text runs with no
-    /// record, the text after it with one.
-    fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>>;
+    /// Form T, the call of a site: `off` in the offset register and `limit` in the operand register of
+    /// [`Ops::call_rt`], then the call of the routine at `to`. The other operands are in the template registers.
+    /// The marker R lies [`Ops::site_mark`] bytes before the return address, whose offset this gives, and
+    /// `vector` is as in [`Ops::resume_point`]. Refuses an offset from 2^24 on.
+    fn call_site(
+        &mut self,
+        to: Label,
+        off: u32,
+        limit: Option<u32>,
+        vector: Option<u32>,
+    ) -> OpResult<u32>;
+    /// The whole routine of a site that goes to the entry whose address is in the `Cx` word `word`, with `limit`
+    /// in its operand register.
+    fn tail_site(&mut self, word: u32, limit: Option<u32>) -> OpResult;
+    /// Form T, after [`Native::Info`]: goes on at the site of the frame `fp`, whose marker is at `r`. On x86-64
+    /// the data register has the word `vector` of the FunctionInfo then; on aarch64 the site loads it. It is a
+    /// return: a call of the site came before the callee, so the CPU knows the target. (With no such call the
+    /// result is the same.)
+    fn to_site(&mut self, r: R, vector: u32) -> OpResult;
+    /// The first `n` registers of the frame = the accumulator, in straight code; up to 3 slots past them too.
+    fn fill(&mut self, n: u32) -> OpResult;
     /// The stub of the step of an instruction with the first byte `byte`: the operands of a table call
     /// ([`Ops::call_rt`]) but for the offset, which the site has set ([`Ops::set_off`]), then the jump to
     /// that step (the address of the steps is in the `Cx` word `word`). A site calls it with
@@ -692,7 +719,7 @@ impl Raw {
     }
 }
 
-/// The stub byte at the start of a resume marker ([`Ops::marker`]): a return pc with this byte
+/// The stub byte at the start of a resume marker ([`Ops::resume_point`], [`Ops::call_site`]): a return pc with this byte
 /// is in the text of form T code.
 pub const STUB_RESUME: u8 = 0xfb;
 

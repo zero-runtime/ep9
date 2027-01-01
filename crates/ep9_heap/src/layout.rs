@@ -47,7 +47,7 @@ pub const MAX_LINE_CELL: usize = LINE_SIZE;
 pub(crate) const HEADER_BYTES: usize = 64;
 pub(crate) const BITMAP_WORDS: usize = PAGE_SIZE / GRANULE / 64;
 pub(crate) const MARK_BITS_OFFSET: usize = HEADER_BYTES;
-pub(crate) const VO_BITS_OFFSET: usize = MARK_BITS_OFFSET + BITMAP_WORDS * 8;
+pub const VO_BITS_OFFSET: usize = MARK_BITS_OFFSET + BITMAP_WORDS * 8;
 pub(crate) const LINE_MARKS_OFFSET: usize = VO_BITS_OFFSET + BITMAP_WORDS * 8;
 /// Offset of the first cell in a small page.
 pub const FIRST_CELL_OFFSET: usize =

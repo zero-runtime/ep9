@@ -1,10 +1,11 @@
-//! Entry 28 `access_frame` (`native.rs`), the getter or the setter of a case that form T text found,
-//! against entry 24 `access_push`, which reads the site itself.
+//! Entry 32 `access_site` (`t1_call.rs`, `native.rs`), the getter or the setter of a case that form T text
+//! found, against entry 24 `access_push`, which reads the site itself. Each test runs with the Rust part of the
+//! entry (entry 28 `access_frame`, which no text calls), with the call of a site, and with the text of such a call (`layout::access_text`).
 //!
 //! | Test | It shows |
 //! |---|---|
 //! | `t1_access_frame_is_the_frame_of_entry_24` | getters and setters with 0 to 2 parameters, sloppy and strict, with form T code and in T0, own ones and those of a prototype: each word but the pc of the callee is the word of entry 24; the result, the budget, the offset slot and `Cx::out_fp` too; 1 slot too few |
-//! | `t1_access_frame_leaves_the_rest_to_entry_24` | each way out: no case, a case that does not hold any more, a case of another kind, a host function, no accessor, another realm, a class constructor, a full stack, a poll, the last budget unit: the result is that of entry 24, and the word of the text is in its slot |
+//! | `t1_access_frame_leaves_the_rest_to_entry_24` | each way out: no case, a case that does not hold any more, a case of another kind, a host function, no accessor, another realm, a class constructor, a full stack, a poll, the last budget unit: the result is that of entry 24 |
 //! | `t1_access_frame_samples_the_last_unit` | the call with the last budget unit offers the accessor to the tier manager, once |
 //! | `t1_access_frame_wraps_a_primitive_receiver` | a string as the receiver, whose accessor is one of `String.prototype`: a sloppy accessor gets an object, a strict one the string |
 //! | `t1_access_frame_gives_no_getter_of_a_string_to_a_symbol` | the case of a string for a symbol and a BigInt, which have the same ShapeId: it is not taken |
@@ -19,6 +20,7 @@ use ep9_bytecode::{
 
 use super::t1_frame::{MARK, QUIET, WORDS, global, state, top, word_at};
 use super::t1_lean::guarded_for;
+use super::t1_site::{set_limit, with_texts};
 use super::{Asm, config, meta, unit};
 use crate::dispatch::DispatchKind;
 use crate::error::FrameRef;
@@ -31,11 +33,6 @@ use crate::tier::{CodeForm, TierHooks, TierStart};
 use crate::{
     Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, JsObject, Local, PropertyDescriptor,
 };
-
-/// Fake code starts: no test here calls the code.
-static TEXT: [u8; 16] = [0; 16];
-/// The word that the text puts below the frame: a place in it.
-static PLACE: [u8; 4] = [0; 4];
 
 /// The accessors: the name, strict, the formals, the registers.
 const ACCESSORS: [(&str, bool, u32, u32); 6] = [
@@ -122,6 +119,7 @@ fn setup_with(exec: ExecOptions) -> (Isolate, *mut u64, Vec<Site>) {
     iso.register_host_function("host", 1, super::print);
     iso.with_cx_checkpoint(|cx| cx.run_script(program(), "t1a.js").map(|_| ()))
         .unwrap();
+    super::t1_site::more_realms(&mut iso);
     let names = ACCESSORS.map(|a| a.0);
     for name in names.into_iter().chain(["field", "C", "caller"]) {
         crate::feedback::ensure(&iso.rt, 0, function_info(global(&iso, name)));
@@ -175,7 +173,7 @@ fn setup_with(exec: ExecOptions) -> (Isolate, *mut u64, Vec<Site>) {
 
 /// Gives the bytecode function `f` form T code: a fake range.
 fn give_code(iso: &Isolate, f: u64, at: usize) {
-    let at = core::ptr::from_ref(&TEXT[at]).addr();
+    let at = super::t1_site::code(at);
     // SAFETY: the tests do not call `f` while it has the fake range.
     unsafe {
         install_code_form(
@@ -249,7 +247,6 @@ fn prepare(cx: &mut Cx, fp: *mut u64, s: &Site, o: u64, acc: u64, budget: i64) {
         for i in 0..WORDS {
             *top(fp).wrapping_add(i) = MARK;
         }
-        *top(fp) = native_of(PLACE.as_ptr());
         *top(fp).wrapping_add(layout::ACCESS_SLOTS - 1) = acc;
         *fp.offset(s.object) = o;
         *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(0);
@@ -271,14 +268,58 @@ fn access_push(cx: &mut Cx, fp: *mut u64, s: &Site, acc: u64) -> u64 {
     }
 }
 
-/// Entry 28 with the case `h`.
+thread_local! {
+    /// True: [`access_frame`] is the call of a site (`t1_site.rs`), and false: entry 28, its Rust part.
+    static SITE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// The last access of a site pushed its frame with no Rust.
+    static FAST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Runs `f` with entry 28 (the Rust part of entry 32), with entry 32, and with the text of a site.
+fn each_way(f: impl Fn()) {
+    SITE.with(|s| s.set(false));
+    f();
+    SITE.with(|s| s.set(true));
+    super::t1_site::each_way(f);
+    SITE.with(|s| s.set(false));
+}
+
+fn of_site() -> bool {
+    SITE.with(|s| s.get())
+}
+
+/// The access of entry 32 with the case `h`: what its Rust part `native::rt_access_frame` leaves, also when
+/// a site makes the access.
 fn access_frame(cx: &mut Cx, fp: *mut u64, s: &Site, acc: u64, h: u64, o: u64) -> u64 {
-    let cx = core::ptr::from_mut(cx).cast::<NativeCx>();
-    // SAFETY: as in `access_push`, with an `RtFn3`; the slots above the registers have the words of the text.
-    unsafe {
-        let at = layout::CX_RT_INLINE + layout::RT_ACCESS_FRAME;
-        cx.cast::<u8>().add(at).cast::<RtFn3>().read()(cx, fp, s.off, acc, h, o)
+    if !of_site() {
+        let cx = core::ptr::from_mut(cx).cast::<NativeCx>();
+        // SAFETY: as in `access_push`, with an `RtFn3`; `h` is the case of the slot for `o`, or undefined.
+        return unsafe {
+            let at = layout::CX_RT_INLINE + layout::RT_ACCESS_FRAME;
+            cx.cast::<u8>().add(at).cast::<RtFn3>().read()(cx, fp, s.off, acc, h, o)
+        };
     }
+    let (r, fast) = super::t1_site::access(cx, fp, s.off, is_store(s), acc, [h, o]);
+    FAST.with(|f| f.set(fast));
+    if r != 0 {
+        return r;
+    }
+    if cx.rt().pending() != 0 {
+        // The site has found the handler of the throw.
+        (cx.out_fp, cx.out_pc) = (core::ptr::null_mut(), core::ptr::null());
+        cx.tier.out_acc = 0;
+        return 0;
+    }
+    assert!(cx.out_fp > fp, "a frame, or a result");
+    // SAFETY: a header slot of the new frame.
+    unsafe { *cx.out_fp.offset(slot::RETURN_PC) = native_of(core::ptr::null::<u8>()) };
+    let fi = FrameRef(cx.out_fp).info();
+    if fi.slot.form() == crate::dispatch::FORM_THREADED {
+        cx.out_pc = core::ptr::with_exposed_provenance(fi.slot.entry());
+        return layout::ACCESS_ENTERED;
+    }
+    cx.tier.out_acc = layout::ACCESS_PUSHED;
+    0
 }
 
 /// The words of the slot of `s` after an access of `o`, which entry 24 makes from Rust.
@@ -297,8 +338,10 @@ fn is_store(s: &Site) -> bool {
 #[test]
 fn t1_access_frame_is_the_frame_of_entry_24() {
     guarded_for(60, || {
-        frames_equal(false);
-        frames_equal(true);
+        each_way(|| {
+            frames_equal(false);
+            frames_equal(true);
+        });
     });
 }
 
@@ -320,7 +363,6 @@ fn frames_equal(code: bool) {
         }
     }
     assert_eq!(cases.len(), 6 * 2 * 3);
-    let place = native_of(PLACE.as_ptr());
     for (name, own, o, s, words) in cases {
         let h = case_in(words, o);
         let what = format!("{name} own {own} code {code} {:?}", s.op);
@@ -332,14 +374,23 @@ fn frames_equal(code: bool) {
         assert_eq!(access_push(cx, fp, &s, acc), 0, "{what}");
         assert_eq!(cx.tier.out_acc, layout::ACCESS_PUSHED, "{what}");
         let mut want = state(cx, fp);
-        let kept = if is_store(&s) { acc } else { UNDEFINED };
-        assert_eq!(want.words[..2], [place, kept], "{what}");
+        if is_store(&s) {
+            assert_eq!(want.words[0], acc, "{what}: the kept value");
+        }
         prepare(cx, fp, &s, o, acc, QUIET);
         let entered = if code { layout::ACCESS_ENTERED } else { 0 };
         cx.tier.out_acc = 0;
         assert_eq!(access_frame(cx, fp, &s, acc, h, o), entered, "{what}");
         assert!(code || cx.tier.out_acc == layout::ACCESS_PUSHED, "{what}");
+        if of_site() {
+            // The text makes each frame with no missing argument.
+            let direct = with_texts() && fi.parameter_count <= u32::from(is_store(&s));
+            assert_eq!(FAST.with(|f| f.get()), direct, "{what}");
+        }
         let got = state(cx, fp);
+        // A GC reads each slot up to the end of the new frame, so the access writes each one.
+        let written = &got.words[..word_at(cx, fp, 0)];
+        assert!(!written.contains(&MARK), "{what}: a slot that nobody wrote");
         assert_eq!(got.budget, QUIET - 1, "{what}");
         assert_eq!(got.offset, int32_bits(s.off as i32), "{what}");
         let pc = if code {
@@ -358,7 +409,7 @@ fn frames_equal(code: bool) {
         assert_eq!(got, want, "{what}");
         // A stack that ends 4 slots past the frame has room for the fill.
         let (limit, last) = (cx.stack_limit, top(fp).wrapping_add(end));
-        cx.stack_limit = last.wrapping_add(4);
+        set_limit(cx, last.wrapping_add(4));
         prepare(cx, fp, &s, o, acc, QUIET);
         assert_eq!(
             access_frame(cx, fp, &s, acc, h, o),
@@ -366,20 +417,20 @@ fn frames_equal(code: bool) {
             "{what}: it fits"
         );
         // One that ends with the frame has room for the frame of entry 24 alone, which T0 would push too.
-        cx.stack_limit = last;
+        set_limit(cx, last);
         prepare(cx, fp, &s, o, acc, QUIET);
         let r = access_frame(cx, fp, &s, acc, h, o);
         let full = fi.parameter_count == u32::from(is_store(&s));
         assert_eq!(
             r,
-            if full { 0 } else { entered },
+            if full && !of_site() { 0 } else { entered },
             "{what}: no room for the fill"
         );
-        if full {
+        if full && !of_site() {
             assert_eq!(cx.tier.out_acc, layout::ACCESS_PUSHED, "{what}");
         }
         assert_eq!(state(cx, fp).words[..end], want.words[..end], "{what}");
-        cx.stack_limit = limit;
+        set_limit(cx, limit);
     }
 }
 
@@ -398,107 +449,131 @@ fn outcome(cx: &Cx, fp: *mut u64, r: u64) -> (u64, u64, i64, usize, usize) {
 #[test]
 fn t1_access_frame_leaves_the_rest_to_entry_24() {
     guarded_for(60, || {
-        let (mut iso, fp, sites) = setup();
-        let other = iso
-            .with_cx(|cx| {
-                let b = cx.create_realm()?;
-                cx.with_realm(b, |cx| cx.run_script(program(), "t1a-other.js").map(|_| ()))?;
-                let here = cx.global();
-                let f = cx.get(b, "t1")?;
-                cx.create_data_property(here, "other", f)?;
-                cx.get(here, "other").map(|v| v.bits())
-            })
-            .unwrap();
-        crate::feedback::ensure(&iso.rt, 0, function_info(other));
-        let field = |iso: &mut Isolate, name: &str| {
-            iso.with_cx(|cx| {
-                let (g, o) = (cx.global(), cx.new_object());
-                cx.create_data_property(o, "z", Local::number(1.0))?;
-                cx.create_data_property(o, "x", Local::number(2.0))?;
-                cx.create_data_property(g, name, o)?;
-                Ok(o.bits())
-            })
-            .unwrap()
-        };
-        // (what, the receiver, the budget, with its case)
-        let plain = object(&mut iso, "o1", "t0", "t1", false);
-        let cases = [
-            ("no case", plain, QUIET, false),
-            ("the case", plain, QUIET, true),
-            ("the last unit but 1", plain, 2, true),
-            ("the last unit", plain, 1, true),
-            ("a poll", plain, 0, true),
-            ("a negative budget", plain, -3, true),
-            ("a field", field(&mut iso, "o2"), QUIET, true),
-            (
-                "a host function",
-                object(&mut iso, "o3", "host", "host", false),
-                QUIET,
-                true,
-            ),
-            (
-                "no accessor",
-                object(&mut iso, "o4", "", "", true),
-                QUIET,
-                true,
-            ),
-            (
-                "another realm",
-                object(&mut iso, "o5", "other", "other", true),
-                QUIET,
-                true,
-            ),
-            (
-                "a class",
-                object(&mut iso, "o6", "C", "C", true),
-                QUIET,
-                true,
-            ),
-        ];
-        let place = native_of(PLACE.as_ptr());
-        for (what, o, budget, with_case) in cases {
-            for s in &sites {
-                let what = format!("{what} {:?}", s.op);
-                let acc = int32_bits(if is_store(s) { 41 } else { 5 });
-                let words = record(&mut iso, fp, s, o);
-                let h = if with_case {
-                    case_in(words, o)
-                } else {
-                    UNDEFINED
-                };
-                let run = |iso: &mut Isolate, new: bool| {
-                    put(iso, fp, s, words);
-                    let cx = &mut iso.cx;
-                    prepare(cx, fp, s, o, acc, budget);
-                    let r = if new {
-                        access_frame(cx, fp, s, acc, h, o)
-                    } else {
-                        access_push(cx, fp, s, acc)
-                    };
-                    let words = state(cx, fp).words;
-                    cx.rt().stack().set_fp(fp);
-                    (r, words)
-                };
-                let (want, _) = run(&mut iso, false);
-                let out = outcome(&iso.cx, fp, want);
-                let (got, words) = run(&mut iso, true);
-                if want == 0 && iso.cx.tier.out_acc == layout::ACCESS_PUSHED {
-                    assert_eq!(words[0], place, "{what}");
-                }
-                if want != 0 {
-                    // The site goes on at the place, and a store takes its value from the slot after it.
-                    assert_eq!(words[0], place, "{what}");
-                    assert!(!is_store(s) || words[1] == got, "{what}");
-                }
-                let (mut now, mut out) = (outcome(&iso.cx, fp, got), out);
-                if budget <= 0 {
-                    // Each poll gives another budget (`profile::budget_after_poll`).
-                    (now.2, out.2) = (0, 0);
-                }
-                assert_eq!(now, out, "{what}");
-            }
-        }
+        each_way(|| {
+            the_rest(false);
+            the_rest(true);
+        });
     });
+}
+
+fn the_rest(realms: bool) {
+    let (mut iso, fp, sites) = setup();
+    let other = iso
+        .with_cx(|cx| {
+            if !realms {
+                let here = cx.global();
+                return cx.get(here, "t1").map(|v| v.bits());
+            }
+            let b = cx.create_realm()?;
+            cx.with_realm(b, |cx| cx.run_script(program(), "t1a-other.js").map(|_| ()))?;
+            let here = cx.global();
+            let f = cx.get(b, "t1")?;
+            cx.create_data_property(here, "other", f)?;
+            cx.get(here, "other").map(|v| v.bits())
+        })
+        .unwrap();
+    crate::feedback::ensure(&iso.rt, 0, function_info(other));
+    let field = |iso: &mut Isolate, name: &str| {
+        iso.with_cx(|cx| {
+            let (g, o) = (cx.global(), cx.new_object());
+            cx.create_data_property(o, "z", Local::number(1.0))?;
+            cx.create_data_property(o, "x", Local::number(2.0))?;
+            cx.create_data_property(g, name, o)?;
+            Ok(o.bits())
+        })
+        .unwrap()
+    };
+    // (what, the receiver, the budget, with its case)
+    let plain = object(&mut iso, "o1", "t0", "t1", false);
+    let cases = [
+        ("no case", plain, QUIET, false),
+        ("the case", plain, QUIET, true),
+        ("the last unit but 1", plain, 2, true),
+        ("the last unit", plain, 1, true),
+        ("a poll", plain, 0, true),
+        ("a negative budget", plain, -3, true),
+        ("a field", field(&mut iso, "o2"), QUIET, true),
+        (
+            "a host function",
+            object(&mut iso, "o3", "host", "host", false),
+            QUIET,
+            true,
+        ),
+        (
+            "no accessor",
+            object(&mut iso, "o4", "", "", true),
+            QUIET,
+            true,
+        ),
+        (
+            "another realm",
+            object(
+                &mut iso,
+                "o5",
+                if realms { "other" } else { "t1" },
+                "t0",
+                true,
+            ),
+            QUIET,
+            true,
+        ),
+        (
+            "a class",
+            object(&mut iso, "o6", "C", "C", true),
+            QUIET,
+            true,
+        ),
+    ];
+    for (what, o, budget, with_case) in cases {
+        for s in &sites {
+            let what = format!("{what} {:?}", s.op);
+            let acc = int32_bits(if is_store(s) { 41 } else { 5 });
+            let words = record(&mut iso, fp, s, o);
+            let h = if with_case {
+                case_in(words, o)
+            } else {
+                UNDEFINED
+            };
+            let run = |iso: &mut Isolate, new: bool| {
+                put(iso, fp, s, words);
+                let cx = &mut iso.cx;
+                prepare(cx, fp, s, o, acc, budget);
+                let r = if new {
+                    access_frame(cx, fp, s, acc, h, o)
+                } else {
+                    access_push(cx, fp, s, acc)
+                };
+                let pending = cx.rt().take_pending();
+                cx.rt().stack().set_fp(fp);
+                if new && ![0, layout::ACCESS_ENTERED].contains(&r) && !of_site() {
+                    // Entry 28 keeps the word of the text, here the value of a store, and puts the result after it.
+                    assert_eq!(state(cx, fp).words[..2], [acc, r], "{what}");
+                }
+                (r, pending != 0)
+            };
+            let (want, threw) = run(&mut iso, false);
+            let out = outcome(&iso.cx, fp, want);
+            let (got, throws) = run(&mut iso, true);
+            assert_eq!(throws, threw, "{what}");
+            if threw {
+                assert_eq!((got, want), (0, 0), "{what}");
+                continue;
+            }
+            let (mut now, mut out) = (outcome(&iso.cx, fp, got), out);
+            if budget <= 0 {
+                // Each poll gives another budget (`profile::budget_after_poll`).
+                (now.2, out.2) = (0, 0);
+            }
+            assert_eq!(
+                now,
+                out,
+                "{what} site {} texts {} fast {}",
+                of_site(),
+                with_texts(),
+                FAST.with(|f| f.get())
+            );
+        }
+    }
 }
 
 /// A frame that `access_frame` makes says nothing to the tier manager, so the call with the last budget unit
@@ -513,40 +588,42 @@ fn t1_access_frame_samples_the_last_unit() {
         on_invalidate: |_, _| {},
     };
     guarded_for(60, || {
-        if !crate::Preset::JIT.available() {
-            return;
-        }
-        let exec = ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled);
-        let (mut iso, fp, sites) = setup_with(exec);
-        let o = object(&mut iso, "o", "t0", "t1", false);
-        let words = sites.iter().map(|s| record(&mut iso, fp, s, o));
-        let words = words.collect::<Vec<_>>();
-        for (at, name) in ["t0", "t1"].into_iter().enumerate() {
-            give_code(&iso, global(&iso, name), at);
-        }
-        for (s, words) in sites.iter().zip(words) {
-            let acc = int32_bits(9);
-            put(&iso, fp, s, words);
-            let name = if is_store(s) { "t1" } else { "t0" };
-            let accessor = function_info(global(&iso, name)).function_id;
-            for budget in [3, 2, 1] {
-                for new in [false, true] {
-                    let cx = &mut iso.cx;
-                    prepare(cx, fp, s, o, acc, budget);
-                    SEEN.take();
-                    if new {
-                        access_frame(cx, fp, s, acc, case_in(words, o), o);
-                    } else {
-                        access_push(cx, fp, s, acc);
+        each_way(|| {
+            if !crate::Preset::JIT.available() {
+                return;
+            }
+            let exec = ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled);
+            let (mut iso, fp, sites) = setup_with(exec);
+            let o = object(&mut iso, "o", "t0", "t1", false);
+            let words = sites.iter().map(|s| record(&mut iso, fp, s, o));
+            let words = words.collect::<Vec<_>>();
+            for (at, name) in ["t0", "t1"].into_iter().enumerate() {
+                give_code(&iso, global(&iso, name), at);
+            }
+            for (s, words) in sites.iter().zip(words) {
+                let acc = int32_bits(9);
+                put(&iso, fp, s, words);
+                let name = if is_store(s) { "t1" } else { "t0" };
+                let accessor = function_info(global(&iso, name)).function_id;
+                for budget in [3, 2, 1] {
+                    for new in [false, true] {
+                        let cx = &mut iso.cx;
+                        prepare(cx, fp, s, o, acc, budget);
+                        SEEN.take();
+                        if new {
+                            access_frame(cx, fp, s, acc, case_in(words, o), o);
+                        } else {
+                            access_push(cx, fp, s, acc);
+                        }
+                        let what = format!("{:?} budget {budget} new {new}", s.op);
+                        assert_eq!(cx.budget, budget - 1, "{what}");
+                        let want: &[u32] = if budget == 1 { &[accessor] } else { &[] };
+                        assert_eq!(SEEN.take(), want, "{what}");
+                        cx.rt().stack().set_fp(fp);
                     }
-                    let what = format!("{:?} budget {budget} new {new}", s.op);
-                    assert_eq!(cx.budget, budget - 1, "{what}");
-                    let want: &[u32] = if budget == 1 { &[accessor] } else { &[] };
-                    assert_eq!(SEEN.take(), want, "{what}");
-                    cx.rt().stack().set_fp(fp);
                 }
             }
-        }
+        });
     });
 }
 
@@ -556,51 +633,51 @@ fn t1_access_frame_samples_the_last_unit() {
 #[test]
 fn t1_access_frame_wraps_a_primitive_receiver() {
     guarded_for(60, || {
-        let (mut iso, fp, sites) = setup();
-        // The accessors return their receiver.
-        for (get, set, strict) in [("s0", "s1", false), ("t0", "t1", true)] {
-            let text = iso
-                .with_cx(|cx| {
-                    let g = cx.global();
-                    let desc = PropertyDescriptor {
-                        get: Some(cx.get(g, get)?),
-                        set: Some(cx.get(g, set)?),
-                        enumerable: Some(false),
-                        configurable: Some(true),
-                        ..PropertyDescriptor::default()
-                    };
-                    let text = cx.new_string("a text")?;
-                    let proto = cx.intrinsic(crate::IntrinsicId::StringPrototype);
-                    assert!(cx.define_own_property(proto, "x", desc)?);
-                    cx.create_data_property(g, "text", text)?;
-                    Ok(text.bits())
-                })
-                .unwrap();
-            for s in &sites {
-                let what = format!("strict {strict} {:?}", s.op);
-                let words = record(&mut iso, fp, s, text);
-                let known = words[0] == crate::ic::KEY_STRING;
-                assert_ne!(known, is_store(s), "{what}: {words:x?}");
-                let h = if known { words[1] } else { UNDEFINED };
-                let acc = int32_bits(41);
-                put(&iso, fp, s, words);
-                let cx = &mut iso.cx;
-                prepare(cx, fp, s, text, acc, QUIET);
-                let r = access_frame(cx, fp, s, acc, h, text);
-                // The words of the text are there: the place, and the value of a store.
-                assert_eq!(state(cx, fp).words[0], native_of(PLACE.as_ptr()), "{what}");
-                if is_store(s) {
-                    assert_eq!((r, state(cx, fp).words[1]), (acc, acc), "{what}");
-                } else if strict {
-                    assert_eq!(r, text, "{what}");
-                } else {
-                    let kind = crate::kinds::PRIMITIVE_WRAPPER.get();
-                    assert!(crate::kinds::is_object(r), "{what}: {r:#x}");
-                    assert_eq!(crate::kinds::cell_kind(r), kind, "{what}");
+        each_way(|| {
+            let (mut iso, fp, sites) = setup();
+            // The accessors return their receiver.
+            for (get, set, strict) in [("s0", "s1", false), ("t0", "t1", true)] {
+                let text = iso
+                    .with_cx(|cx| {
+                        let g = cx.global();
+                        let desc = PropertyDescriptor {
+                            get: Some(cx.get(g, get)?),
+                            set: Some(cx.get(g, set)?),
+                            enumerable: Some(false),
+                            configurable: Some(true),
+                            ..PropertyDescriptor::default()
+                        };
+                        let text = cx.new_string("a text")?;
+                        let proto = cx.intrinsic(crate::IntrinsicId::StringPrototype);
+                        assert!(cx.define_own_property(proto, "x", desc)?);
+                        cx.create_data_property(g, "text", text)?;
+                        Ok(text.bits())
+                    })
+                    .unwrap();
+                for s in &sites {
+                    let what = format!("strict {strict} {:?}", s.op);
+                    let words = record(&mut iso, fp, s, text);
+                    let known = words[0] == crate::ic::KEY_STRING;
+                    assert_ne!(known, is_store(s), "{what}: {words:x?}");
+                    let h = if known { words[1] } else { UNDEFINED };
+                    let acc = int32_bits(41);
+                    put(&iso, fp, s, words);
+                    let cx = &mut iso.cx;
+                    prepare(cx, fp, s, text, acc, QUIET);
+                    let r = access_frame(cx, fp, s, acc, h, text);
+                    if is_store(s) {
+                        assert_eq!(r, acc, "{what}");
+                    } else if strict {
+                        assert_eq!(r, text, "{what}");
+                    } else {
+                        let kind = crate::kinds::PRIMITIVE_WRAPPER.get();
+                        assert!(crate::kinds::is_object(r), "{what}: {r:#x}");
+                        assert_eq!(crate::kinds::cell_kind(r), kind, "{what}");
+                    }
+                    cx.rt().stack().set_fp(fp);
                 }
-                cx.rt().stack().set_fp(fp);
             }
-        }
+        });
     });
 }
 
@@ -609,50 +686,53 @@ fn t1_access_frame_wraps_a_primitive_receiver() {
 #[test]
 fn t1_access_frame_gives_no_getter_of_a_string_to_a_symbol() {
     guarded_for(60, || {
-        let (mut iso, fp, sites) = setup();
-        let [text, symbol, big] = iso
-            .with_cx(|cx| {
-                let g = cx.global();
-                let desc = PropertyDescriptor {
-                    get: Some(cx.get(g, "t0")?),
-                    configurable: Some(true),
-                    ..PropertyDescriptor::default()
-                };
-                let proto = cx.intrinsic(crate::IntrinsicId::StringPrototype);
-                assert!(cx.define_own_property(proto, "x", desc)?);
-                let values = [
-                    cx.new_string("a text")?.into(),
-                    cx.new_symbol(Local::undefined())?.into(),
-                    cx.bigint_from_i128(7)?,
-                ];
-                for (name, v) in ["text", "symbol", "big"].into_iter().zip(values) {
-                    cx.create_data_property(g, name, v)?;
-                }
-                Ok(values.map(|v: Local| v.bits()))
-            })
-            .unwrap();
-        for s in sites.iter().filter(|s| !is_store(s)) {
-            let words = record(&mut iso, fp, s, text);
-            assert_eq!(words[0], crate::ic::KEY_STRING, "{s:?}");
-            for o in [text, symbol, big] {
-                let run = |iso: &mut Isolate, new: bool| {
-                    put(iso, fp, s, words);
-                    let cx = &mut iso.cx;
-                    prepare(cx, fp, s, o, UNDEFINED, QUIET);
-                    let r = if new {
-                        access_frame(cx, fp, s, UNDEFINED, words[1], o)
-                    } else {
-                        access_push(cx, fp, s, UNDEFINED)
+        each_way(|| {
+            let (mut iso, fp, sites) = setup();
+            let [text, symbol, big] = iso
+                .with_cx(|cx| {
+                    let g = cx.global();
+                    let desc = PropertyDescriptor {
+                        get: Some(cx.get(g, "t0")?),
+                        configurable: Some(true),
+                        ..PropertyDescriptor::default()
                     };
-                    cx.rt().stack().set_fp(fp);
-                    outcome(cx, fp, r)
-                };
-                let (want, got) = (run(&mut iso, false), run(&mut iso, true));
-                assert_eq!(got.0, want.0, "{s:?} {o:#x}");
-                assert_eq!(got.0 == text, o == text, "{s:?} {o:#x}");
-                assert!(got.0 != 0 || got == want, "{s:?} {o:#x}");
+                    let proto = cx.intrinsic(crate::IntrinsicId::StringPrototype);
+                    assert!(cx.define_own_property(proto, "x", desc)?);
+                    let values = [
+                        cx.new_string("a text")?.into(),
+                        cx.new_symbol(Local::undefined())?.into(),
+                        cx.bigint_from_i128(7)?,
+                    ];
+                    for (name, v) in ["text", "symbol", "big"].into_iter().zip(values) {
+                        cx.create_data_property(g, name, v)?;
+                    }
+                    Ok(values.map(|v: Local| v.bits()))
+                })
+                .unwrap();
+            for s in sites.iter().filter(|s| !is_store(s)) {
+                let words = record(&mut iso, fp, s, text);
+                assert_eq!(words[0], crate::ic::KEY_STRING, "{s:?}");
+                for o in [text, symbol, big] {
+                    let run = |iso: &mut Isolate, new: bool| {
+                        put(iso, fp, s, words);
+                        let cx = &mut iso.cx;
+                        prepare(cx, fp, s, o, UNDEFINED, QUIET);
+                        let r = if new {
+                            access_frame(cx, fp, s, UNDEFINED, words[1], o)
+                        } else {
+                            access_push(cx, fp, s, UNDEFINED)
+                        };
+                        let threw = cx.rt().take_pending() != 0;
+                        cx.rt().stack().set_fp(fp);
+                        (outcome(cx, fp, r), threw)
+                    };
+                    let (want, got) = (run(&mut iso, false), run(&mut iso, true));
+                    assert_eq!((got.0.0, got.1), (want.0.0, want.1), "{s:?} {o:#x}");
+                    assert_eq!(got.0.0 == text, o == text, "{s:?} {o:#x}");
+                    assert!(got.0.0 != 0 || got.1 || got == want, "{s:?} {o:#x}");
+                }
             }
-        }
+        });
     });
 }
 
@@ -660,107 +740,154 @@ fn t1_access_frame_gives_no_getter_of_a_string_to_a_symbol() {
 #[test]
 fn t1_access_frame_takes_no_case_that_is_over() {
     guarded_for(60, || {
-        let (mut iso, fp, sites) = setup();
-        for s in &sites {
-            let o = object(&mut iso, "o", "t0", "t1", false);
-            let h = case_in(record(&mut iso, fp, s, o), o);
-            let acc = int32_bits(4);
-            prepare(&mut iso.cx, fp, s, o, acc, QUIET);
-            assert_eq!(access_frame(&mut iso.cx, fp, s, acc, h, o), 0);
-            assert_eq!(iso.cx.tier.out_acc, layout::ACCESS_PUSHED);
-            // The prototype loses the accessor.
-            iso.with_cx(|cx| {
-                let (g, key) = (cx.global(), "o");
-                let o = cx.get(g, key)?;
-                let proto = cx.get_prototype_of(o.downcast::<JsObject>().expect("an object"))?;
-                assert!(cx.delete(proto.downcast::<JsObject>().expect("an object"), "x")?);
-                Ok(())
-            })
-            .unwrap();
-            let r = {
+        each_way(|| {
+            let (mut iso, fp, sites) = setup();
+            for s in &sites {
+                let o = object(&mut iso, "o", "t0", "t1", false);
+                let h = case_in(record(&mut iso, fp, s, o), o);
+                let acc = int32_bits(4);
                 prepare(&mut iso.cx, fp, s, o, acc, QUIET);
-                access_frame(&mut iso.cx, fp, s, acc, h, o)
-            };
-            assert_eq!(r, if is_store(s) { acc } else { UNDEFINED }, "{s:?}");
-        }
+                assert_eq!(access_frame(&mut iso.cx, fp, s, acc, h, o), 0);
+                assert_eq!(iso.cx.tier.out_acc, layout::ACCESS_PUSHED);
+                // The prototype loses the accessor.
+                iso.with_cx(|cx| {
+                    let (g, key) = (cx.global(), "o");
+                    let o = cx.get(g, key)?;
+                    let proto =
+                        cx.get_prototype_of(o.downcast::<JsObject>().expect("an object"))?;
+                    assert!(cx.delete(proto.downcast::<JsObject>().expect("an object"), "x")?);
+                    Ok(())
+                })
+                .unwrap();
+                let r = {
+                    prepare(&mut iso.cx, fp, s, o, acc, QUIET);
+                    access_frame(&mut iso.cx, fp, s, acc, h, o)
+                };
+                assert_eq!(r, if is_store(s) { acc } else { UNDEFINED }, "{s:?}");
+            }
+        });
     });
 }
 
-/// Two ways to the getter of a prototype: entry 28 has the case of the site, and entry 24 asks
+/// Two ways to the getter of a prototype: entry 32 has the case of the site, and entry 24 asks
 /// `slow::property::load_front`, which at a megamorphic site knows it from the cache of the names above. Both
 /// push the frame of the same function, also when the prototype has another getter than at the time of the case.
 #[test]
 fn t1_access_frame_and_a_megamorphic_site_find_one_getter() {
     guarded_for(60, || {
-        let (mut iso, fp, sites) = setup();
-        let mega = [HOLE, crate::ic::MEGA];
-        for s in sites.iter().filter(|s| !is_store(s)) {
-            let o = object(&mut iso, "o", "t0", "t1", false);
-            let words = record(&mut iso, fp, s, o);
-            let h = case_in(words, o);
-            assert_ne!(h, UNDEFINED, "{s:?}");
-            // The callee of the frame that an entry pushed; `None`: the miss path ran the getter.
-            let run = |iso: &mut Isolate, words: [u64; 2], new: bool| {
-                put(iso, fp, s, words);
-                let cx = &mut iso.cx;
-                prepare(cx, fp, s, o, UNDEFINED, QUIET);
-                let r = if new {
-                    access_frame(cx, fp, s, UNDEFINED, h, o)
-                } else {
-                    access_push(cx, fp, s, UNDEFINED)
+        each_way(|| {
+            let (mut iso, fp, sites) = setup();
+            let mega = [HOLE, crate::ic::MEGA];
+            for s in sites.iter().filter(|s| !is_store(s)) {
+                let o = object(&mut iso, "o", "t0", "t1", false);
+                let words = record(&mut iso, fp, s, o);
+                let h = case_in(words, o);
+                assert_ne!(h, UNDEFINED, "{s:?}");
+                // The callee of the frame that an entry pushed; `None`: the miss path ran the getter.
+                let run = |iso: &mut Isolate, words: [u64; 2], new: bool| {
+                    put(iso, fp, s, words);
+                    let cx = &mut iso.cx;
+                    prepare(cx, fp, s, o, UNDEFINED, QUIET);
+                    let r = if new {
+                        access_frame(cx, fp, s, UNDEFINED, h, o)
+                    } else {
+                        access_push(cx, fp, s, UNDEFINED)
+                    };
+                    assert!(r == o || (r == 0 && cx.tier.out_acc == layout::ACCESS_PUSHED));
+                    // SAFETY: after 0 with that mark `Cx::out_fp` is the frame that the entry made.
+                    let f = (r == 0).then(|| unsafe { *cx.out_fp.offset(slot::CALLEE) });
+                    cx.rt().stack().set_fp(fp);
+                    f
                 };
-                assert!(r == o || (r == 0 && cx.tier.out_acc == layout::ACCESS_PUSHED));
-                // SAFETY: after 0 with that mark `Cx::out_fp` is the frame that the entry made.
-                let f = (r == 0).then(|| unsafe { *cx.out_fp.offset(slot::CALLEE) });
-                cx.rt().stack().set_fp(fp);
-                f
-            };
-            for name in ["t0", "s0"] {
-                let want = Some(global(&iso, name));
-                if name == "s0" {
-                    iso.with_cx(|cx| {
-                        let g = cx.global();
-                        let o = cx.get(g, "o")?.downcast::<JsObject>().expect("an object");
-                        let proto = cx.get_prototype_of(o)?;
-                        let desc = PropertyDescriptor {
-                            get: Some(cx.get(g, name)?),
-                            ..PropertyDescriptor::default()
-                        };
-                        let proto = proto.downcast::<JsObject>().expect("an object");
-                        assert!(cx.define_own_property(proto, "x", desc)?);
-                        Ok(())
-                    })
-                    .unwrap();
+                for name in ["t0", "s0"] {
+                    let want = Some(global(&iso, name));
+                    if name == "s0" {
+                        iso.with_cx(|cx| {
+                            let g = cx.global();
+                            let o = cx.get(g, "o")?.downcast::<JsObject>().expect("an object");
+                            let proto = cx.get_prototype_of(o)?;
+                            let desc = PropertyDescriptor {
+                                get: Some(cx.get(g, name)?),
+                                ..PropertyDescriptor::default()
+                            };
+                            let proto = proto.downcast::<JsObject>().expect("an object");
+                            assert!(cx.define_own_property(proto, "x", desc)?);
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                    // The misses make the entry, at the second one at the latest.
+                    let seen = [0; 4].map(|_| run(&mut iso, mega, false));
+                    assert!(
+                        seen.iter().all(|&f| f.is_none() || f == want),
+                        "{name} {s:?}"
+                    );
+                    assert_eq!(seen[2..], [want, want], "{name} {s:?}");
+                    assert_eq!(run(&mut iso, mega, true), want, "{name} {s:?}: the case");
                 }
-                // The misses make the entry, at the second one at the latest.
-                let seen = [0; 4].map(|_| run(&mut iso, mega, false));
-                assert!(
-                    seen.iter().all(|&f| f.is_none() || f == want),
-                    "{name} {s:?}"
-                );
-                assert_eq!(seen[2..], [want, want], "{name} {s:?}");
-                assert_eq!(run(&mut iso, mega, true), want, "{name} {s:?}: the case");
             }
-        }
+        });
     });
 }
 
 #[test]
 fn t1_access_frame_reads_a_field_with_no_call() {
     guarded_for(60, || {
-        let (mut iso, fp, sites) = setup();
-        let o = object(&mut iso, "o", "field", "t1", false);
-        for s in sites.iter().filter(|s| !is_store(s)) {
+        each_way(|| {
+            let (mut iso, fp, sites) = setup();
+            let o = object(&mut iso, "o", "field", "t1", false);
+            for s in sites.iter().filter(|s| !is_store(s)) {
+                let h = case_in(record(&mut iso, fp, s, o), o);
+                assert_ne!(h, UNDEFINED);
+                for budget in [QUIET, 1, 0] {
+                    prepare(&mut iso.cx, fp, s, o, UNDEFINED, budget);
+                    let reads = || crate::accessor::DIRECT_READS.with(|n| n.get());
+                    let before = reads();
+                    let r = access_frame(&mut iso.cx, fp, s, UNDEFINED, h, o);
+                    assert_eq!(r, int32_bits(7), "{s:?} budget {budget}");
+                    // The text reads the field itself.
+                    let text = of_site() && with_texts();
+                    assert_eq!(reads() == before, text, "{s:?} budget {budget}");
+                    assert_eq!(iso.cx.budget, budget, "{s:?}");
+                }
+            }
+        });
+    });
+}
+
+/// The text looks for `return this.#name`, whose first instruction is also that of `return v` for a `v` of the
+/// context: 3 bytes, which can be the last ones of their memory.
+#[test]
+fn t1_access_frame_reads_no_byte_after_the_code() {
+    guarded_for(60, || {
+        each_way(|| {
+            let (mut iso, fp, sites) = setup();
+            let o = object(&mut iso, "o", "s0", "t1", false);
+            // 3 bytes at the end of a page. No access is possible to the next one.
+            let page = ep9_platform::va::page_size();
+            let size = ep9_platform::va::allocation_granularity().max(2 * page);
+            let pages = ep9_platform::va::Reservation::reserve(size).unwrap();
+            pages.commit(0, page).unwrap();
+            let body = [Opcode::LdaCurrentContextSlot as u8, 0, Opcode::Return as u8];
+            let code: *mut u8 =
+                core::ptr::with_exposed_provenance_mut(pages.base() + page - body.len());
+            let s = sites.iter().find(|s| !is_store(s)).unwrap();
             let h = case_in(record(&mut iso, fp, s, o), o);
             assert_ne!(h, UNDEFINED);
-            for budget in [QUIET, 1, 0] {
-                prepare(&mut iso.cx, fp, s, o, UNDEFINED, budget);
-                let r = access_frame(&mut iso.cx, fp, s, UNDEFINED, h, o);
-                assert_eq!(r, int32_bits(7), "{s:?} budget {budget}");
-                assert_eq!(iso.cx.budget, budget, "{s:?}");
-                assert_eq!(state(&iso.cx, fp).words[0], native_of(PLACE.as_ptr()));
-            }
-        }
+            let fi = function_info(global(&iso, "s0"));
+            // SAFETY: the page is committed, and no other thread and no reference to the field is there. The
+            // test does not run the function. It gets its code back.
+            let saved = unsafe {
+                code.copy_from_nonoverlapping(body.as_ptr(), body.len());
+                let at = core::ptr::addr_of!(fi.code).cast_mut();
+                at.replace(code)
+            };
+            prepare(&mut iso.cx, fp, s, o, UNDEFINED, QUIET);
+            let r = access_frame(&mut iso.cx, fp, s, UNDEFINED, h, o);
+            // SAFETY: as above.
+            unsafe { core::ptr::addr_of!(fi.code).cast_mut().write(saved) };
+            assert_eq!(r, 0, "the frame of the getter");
+        });
     });
 }
 
@@ -778,7 +905,7 @@ fn t1_access_frame_has_room_above_the_last_frame() {
     }
 }
 
-/// Entry 28 (`access_frame` -> `rt_access_getter`) for host `short_getter` (`leaf::GETTER`) and
+/// Entry 32 (`access_frame` -> `rt_access_getter`) for host `short_getter` (`leaf::GETTER`) and
 /// `short_getter_gc` (`leaf::GETTER_GC`): own and prototype accessors, allocating form, decline and
 /// throwing fallback, cross-realm getter, setter-only pair, stack-limit edge, and `accessor_code`.
 #[test]
@@ -849,142 +976,144 @@ fn t1_access_frame_runs_host_short_getters_and_gc_getters() {
     }
 
     guarded_for(60, || {
-        let (mut iso, fp, sites) = setup();
-        let make_holder = |iso: &mut Isolate, label: &str| {
+        each_way(|| {
+            let (mut iso, fp, sites) = setup();
+            let make_holder = |iso: &mut Isolate, label: &str| {
+                iso.with_cx(|cx| {
+                    let tag = cx.new_string(label)?;
+                    let yk = cx.key("y").value();
+                    let pre = cx.new_string(&format!("{label}7"))?;
+                    let d = cx.new_record(&[tag.into(), yk, pre.into()]);
+                    let h = cx.new_object();
+                    cx.define_host_members(h, host_getters, d)?;
+                    let pure_g = cx.get_own_property(h, "pureG")?.unwrap().get.unwrap();
+                    let gc_g = cx.get_own_property(h, "gcG")?.unwrap().get.unwrap();
+                    let g = cx.global();
+                    let k_pure = format!("{label}_pure");
+                    let k_gc = format!("{label}_gc");
+                    cx.create_data_property(g, k_pure.as_str(), pure_g)?;
+                    cx.create_data_property(g, k_gc.as_str(), gc_g)?;
+                    Ok(())
+                })
+                .unwrap();
+            };
+            make_holder(&mut iso, "local");
+
+            // Cross-realm `gcG` getter.
             iso.with_cx(|cx| {
-                let tag = cx.new_string(label)?;
-                let yk = cx.key("y").value();
-                let pre = cx.new_string(&format!("{label}7"))?;
-                let d = cx.new_record(&[tag.into(), yk, pre.into()]);
-                let h = cx.new_object();
-                cx.define_host_members(h, host_getters, d)?;
-                let pure_g = cx.get_own_property(h, "pureG")?.unwrap().get.unwrap();
-                let gc_g = cx.get_own_property(h, "gcG")?.unwrap().get.unwrap();
+                let other = cx.create_realm()?;
+                let xgc = cx.with_realm(other, |cx| {
+                    let tag = cx.new_string("other")?;
+                    let yk = cx.key("y").value();
+                    let pre = cx.new_string("other7")?;
+                    let d = cx.new_record(&[tag.into(), yk, pre.into()]);
+                    let h = cx.new_object();
+                    cx.define_host_members(h, host_getters, d)?;
+                    Ok(cx.get_own_property(h, "gcG")?.unwrap().get.unwrap())
+                })?;
                 let g = cx.global();
-                let k_pure = format!("{label}_pure");
-                let k_gc = format!("{label}_gc");
-                cx.create_data_property(g, k_pure.as_str(), pure_g)?;
-                cx.create_data_property(g, k_gc.as_str(), gc_g)?;
+                cx.create_data_property(g, "other_gc", xgc)?;
                 Ok(())
             })
             .unwrap();
-        };
-        make_holder(&mut iso, "local");
 
-        // Cross-realm `gcG` getter.
-        iso.with_cx(|cx| {
-            let other = cx.create_realm()?;
-            let xgc = cx.with_realm(other, |cx| {
-                let tag = cx.new_string("other")?;
-                let yk = cx.key("y").value();
-                let pre = cx.new_string("other7")?;
-                let d = cx.new_record(&[tag.into(), yk, pre.into()]);
-                let h = cx.new_object();
-                cx.define_host_members(h, host_getters, d)?;
-                Ok(cx.get_own_property(h, "gcG")?.unwrap().get.unwrap())
-            })?;
-            let g = cx.global();
-            cx.create_data_property(g, "other_gc", xgc)?;
-            Ok(())
-        })
-        .unwrap();
+            let o_pure = object(&mut iso, "hp", "local_pure", "", false);
+            let o_gc = object(&mut iso, "hgc", "local_gc", "", false);
+            let o_gc_own = object(&mut iso, "hgc_own", "local_gc", "", true);
+            let o_other = object(&mut iso, "hother", "other_gc", "", false);
+            let o_decline = object(&mut iso, "hdec", "local_gc", "", false);
+            let o_throw = object(&mut iso, "hthr", "local_gc", "", false);
+            iso.with_cx(|cx| {
+                let g = cx.global();
+                let d = cx.get(g, "hdec")?.as_object().unwrap();
+                cx.put(d, "y", Local::int32(8))?;
+                Ok(())
+            })
+            .unwrap();
 
-        let o_pure = object(&mut iso, "hp", "local_pure", "", false);
-        let o_gc = object(&mut iso, "hgc", "local_gc", "", false);
-        let o_gc_own = object(&mut iso, "hgc_own", "local_gc", "", true);
-        let o_other = object(&mut iso, "hother", "other_gc", "", false);
-        let o_decline = object(&mut iso, "hdec", "local_gc", "", false);
-        let o_throw = object(&mut iso, "hthr", "local_gc", "", false);
-        iso.with_cx(|cx| {
-            let g = cx.global();
-            let d = cx.get(g, "hdec")?.as_object().unwrap();
-            cx.put(d, "y", Local::int32(8))?;
-            Ok(())
-        })
-        .unwrap();
-
-        let load_sites: Vec<Site> = sites.into_iter().filter(|s| !is_store(s)).collect();
-        for (label, o, expect_str, expect_throw, expect_pure, expect_alloc) in [
-            ("pure hit", o_pure, Some("local7"), false, true, false),
-            ("gc proto hit", o_gc, Some("local7"), false, false, true),
-            ("gc own hit", o_gc_own, Some("local7"), false, false, true),
-            (
-                "gc cross-realm",
-                o_other,
-                Some("other7"),
-                false,
-                false,
-                false,
-            ),
-            ("gc decline", o_decline, Some("local8"), false, false, true),
-            ("gc throw", o_throw, None, true, false, true),
-        ] {
-            for s in &load_sites {
-                if expect_throw {
-                    iso.with_cx(|cx| {
-                        let t = cx.get(cx.global(), "hthr")?.as_object().unwrap();
-                        cx.put(t, "y", Local::int32(7))
-                    })
-                    .unwrap();
-                }
-                let words = record(&mut iso, fp, s, o);
-                if expect_throw {
-                    iso.with_cx(|cx| {
-                        let t = cx.get(cx.global(), "hthr")?.as_object().unwrap();
-                        cx.put(t, "y", Local::int32(99))
-                    })
-                    .unwrap();
-                }
-                let h = case_in(words, o);
-                assert_ne!(h, UNDEFINED, "{label} {s:?}");
-                for budget in [QUIET, 1, 0] {
-                    let run = |iso: &mut Isolate, new: bool| {
-                        put(iso, fp, s, words);
-                        PURE_HITS.with(|c| c.set(0));
-                        ALLOC_HITS.with(|c| c.set(0));
-                        let cx = &mut iso.cx;
-                        prepare(cx, fp, s, o, UNDEFINED, budget);
-                        let r = if new {
-                            access_frame(cx, fp, s, UNDEFINED, h, o)
-                        } else {
-                            access_push(cx, fp, s, UNDEFINED)
+            let load_sites: Vec<Site> = sites.into_iter().filter(|s| !is_store(s)).collect();
+            for (label, o, expect_str, expect_throw, expect_pure, expect_alloc) in [
+                ("pure hit", o_pure, Some("local7"), false, true, false),
+                ("gc proto hit", o_gc, Some("local7"), false, false, true),
+                ("gc own hit", o_gc_own, Some("local7"), false, false, true),
+                (
+                    "gc cross-realm",
+                    o_other,
+                    Some("other7"),
+                    false,
+                    false,
+                    false,
+                ),
+                ("gc decline", o_decline, Some("local8"), false, false, true),
+                ("gc throw", o_throw, None, true, false, true),
+            ] {
+                for s in &load_sites {
+                    if expect_throw {
+                        iso.with_cx(|cx| {
+                            let t = cx.get(cx.global(), "hthr")?.as_object().unwrap();
+                            cx.put(t, "y", Local::int32(7))
+                        })
+                        .unwrap();
+                    }
+                    let words = record(&mut iso, fp, s, o);
+                    if expect_throw {
+                        iso.with_cx(|cx| {
+                            let t = cx.get(cx.global(), "hthr")?.as_object().unwrap();
+                            cx.put(t, "y", Local::int32(99))
+                        })
+                        .unwrap();
+                    }
+                    let h = case_in(words, o);
+                    assert_ne!(h, UNDEFINED, "{label} {s:?}");
+                    for budget in [QUIET, 1, 0] {
+                        let run = |iso: &mut Isolate, new: bool| {
+                            put(iso, fp, s, words);
+                            PURE_HITS.with(|c| c.set(0));
+                            ALLOC_HITS.with(|c| c.set(0));
+                            let cx = &mut iso.cx;
+                            prepare(cx, fp, s, o, UNDEFINED, budget);
+                            let r = if new {
+                                access_frame(cx, fp, s, UNDEFINED, h, o)
+                            } else {
+                                access_push(cx, fp, s, UNDEFINED)
+                            };
+                            let pending = cx.rt().take_pending();
+                            cx.rt().stack().set_fp(fp);
+                            let ph = PURE_HITS.with(|c| c.get());
+                            let ah = ALLOC_HITS.with(|c| c.get());
+                            (r, pending != 0, ph, ah)
                         };
-                        let pending = cx.rt().take_pending();
-                        cx.rt().stack().set_fp(fp);
-                        let ph = PURE_HITS.with(|c| c.get());
-                        let ah = ALLOC_HITS.with(|c| c.get());
-                        (r, pending != 0, ph, ah)
-                    };
-                    let (want_r, want_t, want_ph, want_ah) = run(&mut iso, false);
-                    let (got_r, got_t, got_ph, got_ah) = run(&mut iso, true);
-                    assert_eq!(
-                        (got_r == 0, got_t),
-                        (expect_throw, expect_throw),
-                        "{label} {budget}"
-                    );
-                    assert_eq!(want_t, expect_throw, "{label} {budget} push");
-                    assert_eq!(got_ph > 0, expect_pure, "{label} {budget} pure_hits");
-                    assert_eq!(want_ph > 0, expect_pure, "{label} {budget} push pure_hits");
-                    assert_eq!(got_ah > 0, expect_alloc, "{label} {budget} alloc_hits");
-                    assert_eq!(
-                        want_ah > 0,
-                        expect_alloc,
-                        "{label} {budget} push alloc_hits"
-                    );
-                    if let Some(expected) = expect_str {
-                        let show = |iso: &mut Isolate, v: u64| {
-                            iso.with_cx(|cx| {
-                                let v: Local<'_> = Local::from_bits(v);
-                                Ok(cx.display(v))
-                            })
-                            .unwrap()
-                        };
-                        assert_eq!(show(&mut iso, got_r), expected, "{label} {budget}");
-                        assert_eq!(show(&mut iso, want_r), expected, "{label} {budget} push");
+                        let (want_r, want_t, want_ph, want_ah) = run(&mut iso, false);
+                        let (got_r, got_t, got_ph, got_ah) = run(&mut iso, true);
+                        assert_eq!(
+                            (got_r == 0, got_t),
+                            (expect_throw, expect_throw),
+                            "{label} {budget}"
+                        );
+                        assert_eq!(want_t, expect_throw, "{label} {budget} push");
+                        assert_eq!(got_ph > 0, expect_pure, "{label} {budget} pure_hits");
+                        assert_eq!(want_ph > 0, expect_pure, "{label} {budget} push pure_hits");
+                        assert_eq!(got_ah > 0, expect_alloc, "{label} {budget} alloc_hits");
+                        assert_eq!(
+                            want_ah > 0,
+                            expect_alloc,
+                            "{label} {budget} push alloc_hits"
+                        );
+                        if let Some(expected) = expect_str {
+                            let show = |iso: &mut Isolate, v: u64| {
+                                iso.with_cx(|cx| {
+                                    let v: Local<'_> = Local::from_bits(v);
+                                    Ok(cx.display(v))
+                                })
+                                .unwrap()
+                            };
+                            assert_eq!(show(&mut iso, got_r), expected, "{label} {budget}");
+                            assert_eq!(show(&mut iso, want_r), expected, "{label} {budget} push");
+                        }
                     }
                 }
             }
-        }
+        });
     });
 }
 

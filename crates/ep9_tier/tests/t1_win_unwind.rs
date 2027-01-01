@@ -15,8 +15,8 @@
 //! | Test | Places |
 //! |---|---|
 //! | `the_unwind_info_is_the_record_with_rbp_as_its_base` | the bytes behind each text |
-//! | `each_place_of_the_entry_and_of_a_pad_unwinds` | the 8 places between the instructions of the record of the entry seam, and the 2 of each resume pad P |
-//! | `each_call_of_the_text_unwinds` | each table call: its return address and the call itself, in the main text, in the cold blocks and behind a resume pad P |
+//! | `each_place_of_the_entry_and_of_a_pad_unwinds` | the 8 places between the instructions of the record of the entry seam, and the 2 of each resume pad P (no text has one now) |
+//! | `each_call_of_the_text_unwinds` | each table call: its return address and the call itself, in the main text and in the cold blocks |
 //! | `each_place_of_a_leave_unwinds` | the 6 places of the epilogue of each leave |
 //! | `a_shared_routine_unwinds` | every byte of access and generator shared routines unwinds in 2 steps (leaf pop into body or cold block, then enclosing frame) restoring all nonvolatile registers (`rbp`, `r13` to `r15`, `rsp`, `rip`) in both form T and form N; stripping `UnwindRow::Leaf` breaks `r13` to `r15` |
 #![cfg(all(feature = "jit", windows, target_arch = "x86_64"))]
@@ -248,10 +248,9 @@ fn the_unwind_info_is_the_record_with_rbp_as_its_base() {
         ];
         assert_eq!(info, want, "{}", x.what);
     }
-    assert!(
-        with_a_pad > 5 && with_a_leaf > 3,
-        "{with_a_pad} pads, {with_a_leaf} leaves"
-    );
+    // T0 comes back into a text with the native record made, so no text has a pad.
+    assert_eq!(with_a_pad, 0);
+    assert!(with_a_leaf > 3, "{with_a_leaf} leaves");
 }
 
 #[test]
@@ -293,17 +292,16 @@ fn each_place_of_the_entry_and_of_a_pad_unwinds() {
         }
         seen += 1;
     }
-    assert!(seen > texts.len() + 20, "{seen} entries and pads");
+    assert_eq!(seen, texts.len(), "entries and pads");
 }
 
 #[test]
 fn each_call_of_the_text_unwinds() {
     let mut space = space();
     let stack = Stack::new();
-    let (mut main, mut cold, mut behind_a_pad) = (0, 0, 0);
+    let (mut main, mut cold) = (0, 0);
     for x in &texts(&mut space, false) {
         let [routines, cold_from] = x.t.share.routines;
-        let pad = x.pads().first().copied();
         for c in &x.t.calls {
             for off in [c.ret, c.ret - 3] {
                 let at = stack.body(x.at + off as usize);
@@ -311,13 +309,9 @@ fn each_call_of_the_text_unwinds() {
             }
             main += usize::from(c.ret <= routines);
             cold += usize::from(c.ret > cold_from);
-            behind_a_pad += usize::from(pad.is_some_and(|p| c.ret as usize > p));
         }
     }
-    assert!(
-        main > 50 && cold > 50 && behind_a_pad > 50,
-        "{main} {cold} {behind_a_pad}"
-    );
+    assert!(main > 50 && cold > 50, "{main} {cold}");
 }
 
 #[test]
@@ -380,7 +374,9 @@ fn a_shared_routine_unwinds() {
             if start == end {
                 continue;
             }
-            assert_eq!(x.bytes[end - 1], 0xc3, "{}", x.what);
+            // `ret`, or the jump of `Near::Call` to entry 26: `jmp qword ptr [r15 + disp32]`.
+            let jump = x.bytes[end - 7..end - 4] == [0x41, 0xff, 0xa7];
+            assert!(x.bytes[end - 1] == 0xc3 || jump, "{}", x.what);
             let leaf = x.leaf().expect("leaf row for shared routines");
             assert!(
                 leaf.start <= start && end <= leaf.end,

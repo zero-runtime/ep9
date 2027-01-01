@@ -18,7 +18,7 @@
 //! | the native stack: a return address, a slot entry or a return pc in a local of Rust | the scan of the stack with the callee-saved registers: conservative, a word that only looks like an address holds the code too |
 //! | a local of Rust that holds the function: it asked the slot, and it enters the code later (`construct_native_cold` runs the getter of `new.target.prototype` between the two) | the same scan: a word that points into a FunctionInfo holds its code |
 //! | a waiting generator or async function, a feedback vector, an inline cache | nothing: they hold no code address, and a resume reads the slot |
-//! | the place where a named access goes on after a getter or a setter, which form T code keeps above the registers of its frame (`ep9_baseline`, `templates/tail.rs`) | no look there: the code reads it when the accessor is done, and until then the return pc of the accessor's frame, or a return address on the native stack, lies in the same piece of code |
+//! | the place where a named access or a construct goes on after its callee (`t1_call.rs`) | the 2 rows above: it is the return pc of the frame of the callee, or a return address on the native stack |
 //! | the slots that a debugger keeps aside while a client is connected (`debug/park.rs`) | no round runs then (no sample calls a hook), and the disconnect puts them back |
 //!
 //! The scan starts at the caller of [`TierCx::round`], so the round does not see its own addresses.

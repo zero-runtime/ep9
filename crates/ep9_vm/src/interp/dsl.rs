@@ -1042,8 +1042,8 @@ macro_rules! expand_threaded {
         //                                                callee (spike-native: also a (b)
         //                                                callee; this was `enter_b`)
         //   0xFC  OP_ENTER_A_HOT       enter_a_hot       spike-native only (below)
-        //   0xFB  OP_RESUME_NATIVE     resume_native     a return to a form T caller: jump
-        //                                                to its pad after the marker
+        //   0xFB  OP_RESUME_NATIVE     resume_native     a return to a form T caller: each `Cx`
+        //                                                has `t1_call::resume_site` here instead
         //
         // A return pc whose byte is 0xFB or more is a stub, not an instruction: a walker reads
         // the caller's offset from its own offset slot (`interp::is_stub_byte`). The match
@@ -2215,10 +2215,10 @@ macro_rules! expand_native_stubs {
         }
 
         $crate::interp::dsl::handler! {
-            /// The stub byte 0xFB (`interp::OP_RESUME_NATIVE`, the T1 CALL car). `pc` is a
-            /// resume marker R in the text of form T code, the return pc of a frame that just
-            /// returned; `fp` is the frame of that form T code. This tail-jumps to its pad
-            /// P = R + `MARKER_LEN` with the 4 handler arguments.
+            /// The place of the stub byte 0xFB (`interp::OP_RESUME_NATIVE`) in this table. No isolate
+            /// runs this body: `t1_call::way_in` puts `t1_call::resume_site` into the table of each `Cx`.
+            /// It tail-jumps to a pad P = R + `MARKER_LEN` behind a resume marker R, and form T code
+            /// has no such pad: a site goes on behind its call.
             ///
             /// # Safety
             /// Only the dispatch table calls this, with `pc` a resume marker of form T code and

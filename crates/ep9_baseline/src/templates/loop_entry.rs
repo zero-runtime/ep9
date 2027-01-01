@@ -7,15 +7,14 @@
 //!
 //! ```text
 //!  T0     JumpLoop, a poll --> the tier manager: R of the header, and the frame shows what the text needs
-//!         table[0xFB] --> P
+//!         table[0xFB] --> `resume_site`: the native record, the FunctionInfo, a return to the place behind R
 //!  R      marker 0xFB                                      aarch64  4 bytes   x86-64  1
-//!  P      pad, the jump to `resume_site`: the record                12               10
-//!  DP     pad, the data register                                     8               11
+//!                                                          (it loads the data register)   5: a `nop`
 //!         the jump to the label of the header                        4                5
 //! ```
 //!
-//! R, P and DP are the way back of a call ([`Emitter::resume_point`]). So T0 needs no new stub byte and no new
-//! handler, and the unwinder has the same rows. No frame ever returns to this R.
+//! R is the way back of a call that T0 returns to ([`Emitter::resume_point`]). So T0 needs no new stub byte and no
+//! new handler, and the unwinder has the same rows. No frame ever has this R as its return pc.
 //!
 //! **Which loops.** Each target of a `JumpLoop`, in JIT text of form T. Text of form N is entered by a call
 //! from Rust only, and unit text is entered through the dispatch slot only (H29, OSR into AOT code is

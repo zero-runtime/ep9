@@ -80,7 +80,9 @@ fn a_routine_is_a_leaf() {
                     assert!(read || !is_access(w, &[26, 27, 31]), "{at}: {w:#x}");
                 }
                 if !near.is_empty() {
-                    assert_eq!(word(near.end - 4), 0xd65f_03c0, "the last word is `ret`");
+                    // `ret`, or the jump of `Near::Call` to entry 26: `br x16`.
+                    let last = word(near.end - 4);
+                    assert!([0xd65f_03c0, 0xd61f_0200].contains(&last), "{last:#x}");
                 }
             }
         }
@@ -169,8 +171,8 @@ fn the_sizes_of_the_site_forms() {
     // Form T: the block of a named access has a table call for a miss, and 2 jumps to the shared ways of the
     // accessors.
     let rows: [(&str, [u32; 3], [u32; 3]); 2] = [
-        ("o.a;", [208, 152, 88], [292, 210, 114]),
-        ("o.a = v;", [244, 188, 96], [332, 243, 122]),
+        ("o.a;", [176, 120, 48], [238, 156, 48]),
+        ("o.a = v;", [212, 156, 56], [278, 189, 56]),
     ];
     let got = rows.map(|(site, ..)| {
         let forms = |arch| {
@@ -306,7 +308,8 @@ fn shared_routines_slab_and_translate_shared_work_while_aot_keeps_local() {
         for control in [Control::Nested, Control::Threaded] {
             let mut req = request(&u.functions[1], arch, DataReg::Vector);
             req.control = control;
-            let slab = shared_routines(arch, control, req.layout).expect("shared routines");
+            let slab = shared_routines(arch, control, req.layout, &Default::default())
+                .expect("shared routines");
             assert!(
                 slab.desc
                     .relocs

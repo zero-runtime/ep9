@@ -42,7 +42,7 @@
 //!   miss block of the site calls the T0 body, which does the whole instruction (rule I-2). The
 //!   temps have no meaning after a routine, but at a named access of form T: there T1 is the handler cell
 //!   of a kind that no routine knows (a getter, a setter, a holder in dictionary mode) and T2 the
-//!   receiver, or T1 is 0. The site hands both to `access_frame` (`templates/tail.rs`).
+//!   receiver, or T1 is 0. The site hands both to [`Near::Access`] (`templates/tail.rs`).
 //! - **No feedback write** (H38 R11). A routine takes a path only when T0 records nothing on it:
 //!   the hint bits of the pair are set already, or the T0 hit records nothing.
 //! - **No table call, no poll, no frame.** A routine is a leaf: the return address is in the link
@@ -187,6 +187,31 @@ pub(super) enum Near {
     LiteralElement,
     /// The cache type and the number of the keys of a `for-in` (`templates/for_in.rs`).
     ForInPrepare,
+    /// Form T: the call of a site with `count` arguments (`None`: any count, with the limit in the operand
+    /// register), with a receiver in the accumulator or with none. It is no leaf: it goes on in the callee.
+    Call { count: Option<u8>, receiver: bool },
+    /// Form T: the named access of a site that is no field: the call of the getter (or with `set` of the
+    /// setter) of the case T1 of the receiver T2, or for T1 = 0 whatever entry `access_site` does. T0 is the
+    /// place of the frame. It is no leaf either.
+    Access { set: bool },
+    /// Form T: the `Construct` of a site (`templates/construct.rs`): what entry `construct_site` does. It is no
+    /// leaf either.
+    Construct,
+}
+
+/// The argument counts below this one have a routine of their own ([`Near::Call`]).
+pub(super) const CALL_COUNTS: u32 = 4;
+
+/// The texts of `Near::Call`, `Near::Access` and `Near::Construct` in the shared slab. They have no address and
+/// no relocation (`ep9_vm` `layout::{site_text, access_text, construct_text}`). An empty one: the routine goes to the entry of its kind.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SiteTexts {
+    /// By the argument count and the receiver (0: none); the last ones are for any count.
+    pub calls: [[&'static [u8]; 2]; CALL_COUNTS as usize + 1],
+    /// A getter, a setter.
+    pub accesses: [&'static [u8]; 2],
+    /// A construct.
+    pub construct: &'static [u8],
 }
 
 /// The routines that the body of a routine goes on to, by the routine; in an order in which each one
@@ -205,7 +230,7 @@ const TAILS: &[(Near, &[Near])] = &[
 pub const SHARED_ROUTINE_COUNT: usize = NEAR_ROUTINES + 256;
 
 /// Number of shared `Near` routine entry points.
-const NEAR_ROUTINES: usize = 36;
+const NEAR_ROUTINES: usize = 49;
 
 /// The entry of the slab with the stub of the step ([`crate::StepFacts::table`]) of an instruction with
 /// the first byte `byte`: a T1 site calls it with the accumulator and the offset of the instruction.
@@ -269,9 +294,34 @@ const ALL_SHARED_NEAR: [Near; NEAR_ROUTINES] = [
     Near::TypeOf,
     Near::LiteralElement,
     Near::ForInPrepare,
+    Near::call(0),
+    Near::call(1),
+    Near::call(2),
+    Near::call(3),
+    Near::call(4),
+    Near::call(5),
+    Near::call(6),
+    Near::call(7),
+    Near::call(8),
+    Near::call(9),
+    Near::Access { set: false },
+    Near::Access { set: true },
+    Near::Construct,
 ];
 
 impl Near {
+    /// The calls in the order of [`SiteTexts::calls`].
+    const fn call(i: u32) -> Near {
+        Near::Call {
+            count: if i / 2 < CALL_COUNTS {
+                Some((i / 2) as u8)
+            } else {
+                None
+            },
+            receiver: i % 2 == 1,
+        }
+    }
+
     /// Stub id for this routine in [`SharedRoutines`], or `None` if not in the shared slab.
     pub(super) const fn stub_id(self) -> Option<u32> {
         Some(match self {
@@ -329,6 +379,15 @@ impl Near {
             Near::TypeOf => 33,
             Near::LiteralElement => 34,
             Near::ForInPrepare => 35,
+            Near::Call { count, receiver } => {
+                let count = match count {
+                    Some(n) => n as u32,
+                    None => CALL_COUNTS,
+                };
+                36 + 2 * count + receiver as u32
+            }
+            Near::Access { set } => 46 + set as u32,
+            Near::Construct => 48,
             Near::Compare { .. } => return None,
         })
     }
@@ -358,12 +417,14 @@ pub struct SharedRoutines {
 /// Emits one shared copy of all `Near` routines for `(arch, control, layout)`.
 ///
 /// The emitted routines are pure leaves (no table call, no feedback write, no frame allocation,
-/// only `RelocKind::Local` relocations) and depend on no per-function property. After them come the stubs of
-/// the steps, 1 for each opcode: a jump that leaves the return address of the site, so a stub is a leaf too.
+/// only `RelocKind::Local` relocations) and depend on no per-function property. The calls of a site
+/// (`texts`) go on in the callee; up to that jump they are leaves too. After them come the stubs of the
+/// steps, 1 for each opcode: a jump that leaves the return address of the site, so a stub is a leaf too.
 pub fn shared_routines(
     arch: Arch,
     control: Control,
     layout: VmLayout,
+    texts: &SiteTexts,
 ) -> Result<SharedRoutines, Refusal> {
     let req = CompileRequest {
         bytecode: &[],
@@ -382,6 +443,7 @@ pub fn shared_routines(
         tests: TestControls::default(),
     };
     let mut em = Emitter::new(&req);
+    em.site_texts = *texts;
     let labels = ALL_SHARED_NEAR.map(|n| em.near(n));
     em.routines(&[])?;
     let mut entries = [0u32; SHARED_ROUTINE_COUNT];
@@ -547,6 +609,10 @@ impl Emitter<'_, '_> {
                 Cold::Near { to, .. } => std::slice::from_ref(to),
                 Cold::NearCases { to, .. } => to,
                 Cold::Truth { .. } => &[Near::Truth],
+                Cold::Access { after, .. } => match after {
+                    After::Load(_) => &[Near::Access { set: false }],
+                    After::Store(_) => &[Near::Access { set: true }],
+                },
                 _ => &[],
             };
             for &n in to {
@@ -618,10 +684,54 @@ impl Emitter<'_, '_> {
                 Near::TypeOf => self.routine(l, Self::type_of_body)?,
                 Near::LiteralElement => self.routine(l, Self::literal_element_body)?,
                 Near::ForInPrepare => self.routine(l, Self::for_in_prepare_body)?,
+                Near::Call { count, receiver } => self.call_routine(l, count, receiver)?,
+                Near::Access { set } => {
+                    let text = self.site_texts.accesses[usize::from(set)];
+                    if self.site_routine(l, text)? {
+                        let layout = self.req.layout;
+                        let entry = layout.rt_word(layout.rt.access_site);
+                        self.ops.tail_site(entry, None)?;
+                    }
+                }
+                Near::Construct => {
+                    if self.site_routine(l, self.site_texts.construct)? {
+                        let layout = self.req.layout;
+                        let entry = layout.rt_word(layout.rt.construct_site);
+                        self.ops.tail_site(entry, None)?;
+                    }
+                }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// The start of the routine at `l` with the text `text`. True if that is empty: the way to an entry
+    /// comes next.
+    fn site_routine(&mut self, l: Label, text: &[u8]) -> Result<bool, Refusal> {
+        self.ops.bind(l)?;
+        if text.is_empty() {
+            self.ops.near_pad()?;
+        } else {
+            self.ops.asm().put(text);
+        }
+        Ok(text.is_empty())
+    }
+
+    /// The routine at `l` of [`Near::Call`]: its text, or the way to entry `call_site`.
+    fn call_routine(&mut self, l: Label, count: Option<u8>, receiver: bool) -> Result<(), Refusal> {
+        let i = count.map_or(CALL_COUNTS as usize, usize::from);
+        if !self.site_routine(l, self.site_texts.calls[i][usize::from(receiver)])? {
+            return Ok(());
+        }
+        let layout = self.req.layout;
+        if !receiver {
+            self.ops.mov_imm(R::Acc, layout.values.undefined)?;
+        }
+        let limit = count.map(|n| self.limit(n.into()));
+        Ok(self
+            .ops
+            .tail_site(layout.rt_word(layout.rt.call_site), limit)?)
     }
 
     /// The routine at `l`: its pad, `body` with the labels of a hit and a miss, the 2 returns.
@@ -757,7 +867,7 @@ impl Emitter<'_, '_> {
         self.ops.jcc(Cc::Ne, miss)?;
         self.ops
             .ld(R::T1, Base::Fp, i64::from(l.fp_function_info))?;
-        self.ops.untag_native(R::T1, l.native_word_offset)?;
+        self.ops.untag_native(R::T1.into(), l.native_word_offset)?;
         self.ops
             .ld(R::T1, Base::R(R::T1), i64::from(l.heap.fi_consts))?;
         Ok(self.ops.ld_elem(R::T1, R::T1, R::T3, 0)?)
@@ -911,7 +1021,7 @@ impl Emitter<'_, '_> {
             self.ops.cmp32_imm(R::T3, l.shared.missing)?;
             if self.threaded() {
                 self.ops.jcc(Cc::Le, known)?;
-                // A field of a prototype in dictionary mode is a plain miss: `access_frame` would only
+                // A field of a prototype in dictionary mode is a plain miss: `Near::Access` would only
                 // pass it on.
                 self.ops.cmp32_imm(R::T3, l.shared.dictionary_holder)?;
                 self.ops.jcc(Cc::Eq, miss)?;
@@ -1348,7 +1458,7 @@ impl Emitter<'_, '_> {
             Opcode::SetNamedProperty => Some(After::Store(done)),
             _ => None,
         };
-        let miss = match after.filter(|_| self.threaded()) {
+        let miss = match after.filter(|_| self.accessor_calls(insn.offset)) {
             Some(after) => {
                 let call = self.new_label();
                 self.cold.push(Cold::Access {
