@@ -14,7 +14,8 @@
 //!        then the sections must agree, else LoadError ("sections do not agree"):
 //!          inner unit build id == header build id; inner flags == header source_flags;
 //!          inner source_len == source section length; inner source absent, or byte-equal to
-//!          the source section; decode; attach the source section; verify (its source hash);
+//!          the source section (TypeScript: the text without the types, of the same length);
+//!          decode; attach the source section; verify (its source hash);
 //!          the module cells of the module records (`bad_records`)
 //!        no text section, Load --------------------------> Load(unit)
 //!        no text section, a step-4 difference -----------> NativeNa(unit): nothing to drop;
@@ -165,10 +166,19 @@ impl Opened<'_> {
 /// A big unit is hashed on a second thread while this one reads its sections
 /// (`check::with_parts`); the answer is the same.
 pub fn open<'a>(bytes: &'a [u8], host: &HostInfo) -> Opened<'a> {
+    open_with_text(bytes, host).0
+}
+
+/// [`open`], and the source section: the text of the file that the unit was made from. For a TypeScript
+/// unit that is not the source of the unit ([`stale_typescript`]). Empty for a load error of the check.
+pub fn open_with_text<'a>(bytes: &'a [u8], host: &HostInfo) -> (Opened<'a>, &'a str) {
     let opened = with_parts(bytes, host, |verdict, header, sections| {
-        open_parts(bytes, host, verdict, header, sections)
+        let source = sections.get(SectionKind::Source).map(|r| &bytes[r]);
+        let text = source.and_then(|s| core::str::from_utf8(s).ok());
+        let opened = open_parts(bytes, host, verdict, header, sections);
+        (opened, text.unwrap_or_default())
     });
-    opened.unwrap_or_else(|e| Opened::LoadError(OpenError::Check(e)))
+    opened.unwrap_or_else(|e| (Opened::LoadError(OpenError::Check(e)), ""))
 }
 
 /// [`open`] behind S4 steps 1 and 2: the outcome of `verdict`.
@@ -243,7 +253,8 @@ fn inner_unit(code: &[u8], source: &str, header: &UnitHeader) -> Result<Verified
         return Err(OpenError::Disagree("source length"));
     }
     match &unit.source {
-        Some(inside) if **inside != *source => {
+        // The text without the types: `ep9_unit::blob::write_unit`.
+        Some(inside) if **inside != *source && unit.header.typescript.is_none() => {
             return Err(OpenError::Disagree("a second source copy"));
         }
         // decode_unit checked an inner copy against the inner hash.
@@ -312,6 +323,20 @@ pub fn stale_reason(unit: &VerifiedUnit, text: &str, flags: u32) -> Option<&'sta
         && made & !flags & unit_flags::STRICT != 0
         && !strict_by_text(text);
     strict_by_flag.then_some("the unit is strict by a flag, and the run is not")
+}
+
+/// [`stale_reason`] of a unit for the TypeScript file text `text`, as an ES module. `made_from`: the
+/// text that the unit was made from ([`open_with_text`]). The unit's own source is the text without the
+/// types, and to make that of `text` is a parse: so the two file texts are compared. The TypeScript flags
+/// come from the project of the file, which the caller knows (`unit.header.typescript`).
+pub fn stale_typescript(unit: &VerifiedUnit, made_from: &str, text: &str) -> Option<&'static str> {
+    if unit.header.typescript.is_none() {
+        Some("the unit is of a JavaScript text")
+    } else if unit.header.code_kind != CodeKind::Module {
+        Some("the unit has another goal (script, module) or is not strict")
+    } else {
+        (made_from != text).then_some("the text of the file is not the text of the unit")
+    }
 }
 
 /// Whether `unit` was made from the file text `text` with the requested flags `flags`

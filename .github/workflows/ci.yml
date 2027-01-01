@@ -54,6 +54,8 @@
 #   fuzz-smoke ....... cargo-fuzz, 60 s per target; crash count and hashes only (V9-A17) (Linux x64)
 #   lib-types ........ cargo xtask lib-types: ep9_rt TS lib files via ep9-typecheck (Linux x64)
 #   rt ............... ep9_rt, ep9_inspector, ep9_url, ep9_http, ep9_os, ep9_napi, ep9_zlib, tsc and prettier (4 targets, 3 or 4 jobs each)
+#   aot-gate ......... tools/aot-gate: units of ep9c against node      (Linux x64, Linux arm64;
+#                                                                       macOS, Windows: a step of rt)
 #   rx1 .............. RX1 against RX0                               (Linux x64, 2 jobs)
 #   bench-set ........ the bench mode (inputs bench_base, bench_head): (Linux x64,
 #                      cachegrind Ir of ep9 at base and head, BENCH-SET  Linux arm64)
@@ -62,7 +64,7 @@
 #                      JetStream M2 list per platform; the windows Path B M2 set  Linux arm64,
 #                      on 4 runners; else one "off" leg                           Windows x64)
 #
-# A push or a pull request has 156 jobs (28 on macOS): ci-guard.mjs (the lint job) counts them, and
+# A push or a pull request has 158 jobs (28 on macOS): ci-guard.mjs (the lint job) counts them, and
 # it fails when this line is wrong or when there are more than 220 jobs or 28 on macOS (GitHub runs
 # 500 jobs at the same time for us, 50 of them on macOS, for all branches together).
 # CI-SPLIT (2026-12-23): a pull request must be done in 25 min, so a job longer than that is split
@@ -2154,8 +2156,9 @@ jobs:
             timeout: 120
           # windows-x64 only (CI-SPLIT): there the release leg took 25 to 30 min, so the `ep9 run` of the
           # release has a job of its own. It builds ep9rt again; on the other targets the leg has it.
+          # 75, was 45: the gate of ahead-of-time code builds ep9c and runs its programs in this leg too.
           - leg: release run
-            timeout: 45
+            timeout: 75
             target: { name: windows-x64, os: windows-2025 }
     runs-on: ${{ matrix.target.os }}
     # The value of the leg (rule 25; the matrix above).
@@ -2285,6 +2288,23 @@ jobs:
         run: |
           bash scripts/sync-node-napi-test.sh || { sleep 20; bash scripts/sync-node-napi-test.sh; }
           node tools/napi-gate/run.mjs --ep9 "target/release/ep9$EXE" --mode T0,T1,GC $STRICT --verbose
+      # The gate of ahead-of-time code on macOS and Windows: the job `aot-gate` below says what it does and has the two
+      # Linux systems. Here it is a step, because all lanes share the macOS machines, and the release ep9 is built.
+      - name: Ahead-of-time code in ep9 against node
+        if: ${{ !cancelled() && ((matrix.leg == 'release' && matrix.target.name == 'macos-arm64') || matrix.leg == 'release run') }}
+        timeout-minutes: 30
+        env:
+          PROGRAMS: ${{ github.event_name == 'pull_request' && 'short' || 'all' }}
+          COUNT: ${{ github.event_name == 'pull_request' && '40' || '400' }}
+          STRICT: ${{ github.event_name == 'push' && '--strict' || '' }}
+        run: bash tools/aot-gate/ci.sh
+      - name: The report of ahead-of-time code
+        if: ${{ !cancelled() && startsWith(matrix.leg, 'release') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aot-gate-${{ matrix.target.name }}-${{ matrix.leg }}
+          path: out/aot-gate.*
+          if-no-files-found: ignore
       # crates/ep9_inspector (lane L4 item C2-a): its own workspace, so the root
       # Cargo.lock does not change. The session model tests, and the self-test of the scripted
       # CDP harness tools/cdp: it drives node 24.22.1 --inspect-brk (set up above) through the
@@ -2407,6 +2427,52 @@ jobs:
             CARGO_TARGET_WASM32_WASIP1_RUNNER="node $GITHUB_WORKSPACE/crates/ep9_url/data/wasi-run.mjs" \
               cargo test --locked -p ep9_url --target wasm32-wasip1 --target-dir "$RUNNER_TEMP/url-wasi$tf" --release --lib -- simd::
           done
+
+  # The gate of ahead-of-time code (tools/aot-gate): programs of each kind (typed ones, types that lie, small apps,
+  # hono, tsc) as units of ep9c, in each mode that this commit has. The output is the one of node 24.22.1, no file is
+  # compiled in the run, and native code runs where a mode promises it. A mode that is not built is said, and one that
+  # tools/aot-gate/ci.sh must have fails. tools/aot-gate/known.txt has the known failures. Then random programs, with
+  # facts that are wrong and units that do not fit. A pull request runs the short list, a push all programs.
+  # The job `rt` runs the same script on macOS and Windows, behind its release build.
+  aot-gate:
+    name: AOT gate (${{ matrix.name }})
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
+          && '[{"name":"linux-x64","os":"ubuntu-24.04"}]'
+          || '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"linux-arm64","os":"ubuntu-24.04-arm"}]') }}
+    runs-on: ${{ matrix.os }}
+    # No run on GitHub yet (rule 25: set it from the first one). It has 3 release builds, 1 of them with fat LTO.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      # Read only, as in rt: the release cache is saved by test262.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: release-${{ matrix.name }}
+          save-if: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+      - name: The release ep9
+        run: cargo build --release --locked -p ep9_cli
+      - name: Ahead-of-time code in ep9 against node
+        env:
+          PROGRAMS: ${{ github.event_name == 'pull_request' && 'short' || 'all' }}
+          COUNT: ${{ github.event_name == 'pull_request' && '40' || '400' }}
+          STRICT: ${{ github.event_name == 'push' && '--strict' || '' }}
+        run: bash tools/aot-gate/ci.sh
+      - name: The report of ahead-of-time code
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aot-gate-${{ matrix.name }}
+          path: out/aot-gate.*
+          if-no-files-found: ignore
 
   # RX1 step 5 PR 2 (H27; the ep9_vm feature `rx1`): RX1 (crates/ep9_rx1, the irregexp port) as
   # the RegExp backend, a default feature of ep9_vm since the RX switch (H27; dep-guards check

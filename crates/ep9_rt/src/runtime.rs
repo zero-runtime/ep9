@@ -625,25 +625,34 @@ impl Runtime {
         };
         // The unit of a module that the code cache knew before the format was clear.
         let mut known: Option<Box<ep9_bytecode::VerifiedUnit>> = None;
-        // TypeScript (`module/typescript.rs`): a CommonJS entry ends here, a module goes on.
-        let goal = if matches!(goal, Goal::Detect | Goal::Cjs(_)) && typescript::is(&name) {
-            if let Some(a) = asked.take() {
-                a.refuse();
-            }
-            let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
-            match typescript::commonjs_entry(&cache_name, &source, flags, goal == Goal::Detect) {
-                Ok(Found::CommonJs(unit)) => {
-                    return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(*unit)));
+        // TypeScript (`module/typescript.rs`): a CommonJS entry ends here, a module goes on. A unit with an
+        // import or export entry says that the file is a module.
+        let proved = goal == Goal::Detect && asked.as_ref().is_some_and(Asked::proves_module);
+        let goal =
+            if matches!(goal, Goal::Detect | Goal::Cjs(_)) && typescript::is(&name) && !proved {
+                let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
+                match typescript::commonjs_entry(&cache_name, &source, flags, goal == Goal::Detect)
+                {
+                    Ok(Found::CommonJs(unit)) => {
+                        if let Some(a) = asked {
+                            a.refuse();
+                        }
+                        return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(*unit)));
+                    }
+                    Ok(Found::Module(unit)) => {
+                        known = unit;
+                        Goal::Module
+                    }
+                    Err(e) => {
+                        if let Some(a) = asked {
+                            a.take();
+                        }
+                        return Err(self.entry_compile_error(&name, &e, true));
+                    }
                 }
-                Ok(Found::Module(unit)) => {
-                    known = unit;
-                    Goal::Module
-                }
-                Err(e) => return Err(self.entry_compile_error(&name, &e, true)),
-            }
-        } else {
-            goal
-        };
+            } else {
+                goal
+            };
         // node's syntax detection: a `.js` entry with no type, or `-e` code, that does not
         // compile as CommonJS (a script) and compiles as a module is an ES module. A unit that fits
         // and has an import or export entry needs no check.
@@ -737,15 +746,15 @@ impl Runtime {
                 if path.is_some() && self.shared.source_maps.is_on() {
                     self.shared.source_maps.loaded(&name, &source);
                 }
-                let unit = match asked.and_then(Asked::take) {
+                let types = || {
+                    typescript::is(&name)
+                        .then(|| self.shared.loader.borrow_mut().typescript.for_entry(&name))
+                };
+                let unit = match asked.and_then(|a| a.take_for(types)) {
                     Some(unit) => unit,
                     None if let Some(unit) = known => *unit,
-                    None if path.is_some() => {
-                        let types = typescript::is(&name)
-                            .then(|| self.shared.loader.borrow_mut().typescript.for_entry(&name));
-                        compile_file(&cache_name, &source, types)
-                            .map_err(|e| self.entry_compile_error(&file, &e, false))?
-                    }
+                    None if path.is_some() => compile_file(&cache_name, &source, types())
+                        .map_err(|e| self.entry_compile_error(&file, &e, false))?,
                     None => {
                         load::count(what);
                         ep9_frontend::compile_file(&source, FileKind::Module)

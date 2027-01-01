@@ -89,7 +89,7 @@ pub enum Outcome {
     Source,
     /// A damaged unit: no part of it is used.
     LoadError,
-    /// The text of the file, or the flags, are not those of the unit.
+    /// The text of the file, or the flags (also those of its tsconfig.json), are not those of the unit.
     Stale,
     /// The index names the file, but there is no unit.
     Missing,
@@ -172,6 +172,22 @@ impl Asked {
             code.offer();
         }
         self.unit
+    }
+
+    /// [`Asked::take`] for a TypeScript file whose project has the options `types()` (`None`: a file with
+    /// no types). They change the code of class fields: a unit of other options is stale.
+    pub(crate) fn take_for(
+        mut self,
+        types: impl FnOnce() -> Option<TsFlags>,
+    ) -> Option<VerifiedUnit> {
+        if let Some(unit) = &self.unit
+            && unit.unit().header.typescript != types()
+        {
+            self.outcome = Outcome::Stale;
+            self.reason = "the unit was made with other TypeScript options".to_string();
+            self.unit = None;
+        }
+        self.take()
     }
 
     /// The same file, but it runs as CommonJS or as a classic script: reported, no unit.
@@ -486,6 +502,12 @@ fn imports(path: &Path, asked: Option<&Asked>) -> Vec<PathBuf> {
             UnitString::Utf16(_) => None,
         })
         .collect()
+}
+
+/// Is `path` a TypeScript file? A unit source needs it: the source of a TypeScript unit is not the text
+/// of its file.
+pub fn is_typescript(path: &Path) -> bool {
+    path.to_str().is_some_and(crate::module::is_typescript)
 }
 
 /// The canonical path of `path` in the form of the module names: no link in it and, on Windows, no

@@ -289,6 +289,17 @@ export const JOBS = {
       ],
     },
   },
+  // The steps of rt with this name have macOS and Windows.
+  "aot-gate": {
+    head:
+      `name: AOT gate (\${{ matrix.name }}) ${CODE_RUN} strategy: fail-fast: false matrix: include:` +
+      ` \${{ fromJSON(inputs.only == 'windows-x64,linux-x64' && '${cells(["linux-x64"])}' || '${cells(["linux-x64", "linux-arm64"])}') }} runs-on: \${{ matrix.os }}`,
+    steps: [
+      "- name: The release ep9 run: cargo build --release --locked -p ep9_cli",
+      "- name: Ahead-of-time code in ep9 against node env: PROGRAMS: ${{ github.event_name == 'pull_request' && 'short' || 'all' }}" +
+        " COUNT: ${{ github.event_name == 'pull_request' && '40' || '400' }} STRICT: ${{ github.event_name == 'push' && '--strict' || '' }} run: bash tools/aot-gate/ci.sh",
+    ],
+  },
   rt: {
     head:
       `name: rt (\${{ matrix.target.name }}, \${{ matrix.leg }}) ${CODE_RUN} strategy: fail-fast: false matrix: target: ${TARGETS} leg: [debug, jitless, release]` +
@@ -316,6 +327,7 @@ export const JOBS = {
       "matrix.leg == 'debug' && matrix.target.name == 'linux-x64'": ["ep9_url wasm32 builds and twin tests (simd128 off and on)"],
       "matrix.target.name == 'linux-x64' && matrix.leg == 'debug'": ["rt-guards.mjs and hono-vendor.mjs (self-test, then the checks)", "gc-lint of crates/ep9_rt/src"],
       "matrix.leg == 'release'": ["ep9_rt URLPattern data (the 369 cases, release)"],
+      "((matrix.leg == 'release' && matrix.target.name == 'macos-arm64') || matrix.leg == 'release run')": ["Ahead-of-time code in ep9 against node"],
     },
   },
 };

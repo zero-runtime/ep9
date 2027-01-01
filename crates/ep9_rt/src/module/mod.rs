@@ -70,6 +70,7 @@ pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
 pub(crate) use resolve::{
     NodeResolver, Resolve, by_text, file_url, file_url_path, plain, url_path,
 };
+pub(crate) use typescript::is as is_typescript;
 
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";
@@ -1070,11 +1071,11 @@ fn module_unit(
 ) -> Result<VerifiedUnit, CodegenError> {
     let key = units::UnitKey::file(units::UnitKind::Module, name, source);
     let file = custom::file_of(name);
-    units::compile_cached(loader, &key, || match ask().and_then(Asked::take) {
-        Some(unit) => Ok(unit),
-        None => {
-            let types = typescript::is(&file).then(|| loader.borrow_mut().typescript.flags(&file));
-            compile_file(name, source, types)
+    let types = || typescript::is(&file).then(|| loader.borrow_mut().typescript.flags(&file));
+    units::compile_cached(loader, &key, || {
+        match ask().and_then(|asked| asked.take_for(types)) {
+            Some(unit) => Ok(unit),
+            None => compile_file(name, source, types()),
         }
     })
 }
@@ -1109,7 +1110,8 @@ fn detect_unit(
             return Detected::CommonJs(unit);
         }
         Err(NotCommonJs::Module(unit)) => {
-            let unit = asked.and_then(Asked::take).unwrap_or(*unit);
+            let types = || typescript::is(name).then(|| loader.borrow_mut().typescript.flags(name));
+            let unit = asked.and_then(|a| a.take_for(types)).unwrap_or(*unit);
             return Detected::Module(Ok(unit));
         }
         Err(NotCommonJs::Error(e)) if is_syntax(&e) => e,

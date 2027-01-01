@@ -170,7 +170,7 @@ Measurement rules:
 | Output differential | ep9 vs node and QuickJS on generated programs | M1 | Triaged mismatches = 0 |
 | **FP differential** | Generated FP programs; every tier and code kind vs node | M1 | 0 mismatches |
 | Tier differential + deopt | Fuzzilli + `--force-tier`, concurrent-marking verifier on [2026-12-27: built in part: `fuzz.yml` has modes for sampled and forced T1 (`infra/fuzz/shard.sh`); they look for crashes and do not compare the tiers. S2b is not built. The T1 lanes compare T0 and T1 on random programs of their own (126,377 in the row T1-CODEMEM, no T1 result differs).] | M5 (Spike C uses it in M1) | 0 mismatches |
-| **Mode x tier differential** | Fuzzilli + `--force-mode` across T0, T1, T2, baseline-AOT, optimized-AOT, hybrid | A3 | 0 mismatches |
+| **Mode x tier differential** | Fuzzilli + `--force-mode` across T0, T1, T2, baseline-AOT, optimized-AOT, hybrid | A3 | 0 mismatches [2027-01-01, lane aot-bench:] The CI runs 40 random programs on a pull request and 400 on a push, in T0, T1, T2, baseline units and optimized units, also with wrong facts and with units that do not fit (`tools/aot-gate/random.mjs`, row AOT-GATE). Not built: Fuzzilli with units. |
 | **Hint chaos** | Random wrong hints and stale profiles injected into FactSnapshots | A4 (join part from A1h) | Output never changes |
 | **Unit loader** (.ep9u blobs, .o sections) | cargo-fuzz with header and section mutations | A2 | No panics; each input ends in its H35 S3 outcome (bytecode, source section or clean load error) |
 | **.ep9h and .ep9prof parsers** | cargo-fuzz | A1h (.ep9h), A3 (.ep9prof) | No panics; bad input drops the hints or the profile [2026-12-27: no target exists for either parser; the one for `.ep9h` is open (route A1H-EP9H-FUZZ), and until then no `.ep9h` file from outside is read (row A1H-D2-EP9H-INPUT)] |
@@ -184,7 +184,7 @@ Crash-free budgets grow from 24 CPU-h (front end, M1) to 100 (M1), 500 (M2), 2,0
 
 | Check | What | When |
 |---|---|---|
-| Build + clippy `-D warnings` | 4 targets. Feature matrix: default (`jit`), jitless (no `jit`), `aot` | Every PR on its tier's targets; all 4 targets nightly, on `ci:full` and on dispatch ([12-governance §3](./12-governance.md#3-ci-triggers-and-cost)) [2026-12-30: each pull request with code starts all 156 jobs (28 on macOS, including `snapshot` and `lib-types`), the builds and test suites on the 4 systems; in a chain of pull requests the run of the top one counts; there is no nightly run (ci.yml, head)] |
+| Build + clippy `-D warnings` | 4 targets. Feature matrix: default (`jit`), jitless (no `jit`), `aot` | Every PR on its tier's targets; all 4 targets nightly, on `ci:full` and on dispatch ([12-governance §3](./12-governance.md#3-ci-triggers-and-cost)) [2026-12-30: each pull request with code starts all 156 jobs (28 on macOS, including `snapshot` and `lib-types`), the builds and test suites on the 4 systems; in a chain of pull requests the run of the top one counts; there is no nightly run (ci.yml, head)] [2027-01-01, lane aot-bench:] 158 jobs: also `AOT gate` on linux-x64 and linux-arm64 (row AOT-GATE). |
 | Tail-call disassembly | Every release handler ends in an indirect branch and takes ≤ 4 arguments; deep-loop stack test; Win64 included | PRs touching `ep9_vm` dispatch |
 | Golden | Bytecode disassembly snapshots. Unit golden files (H35 header struct, container layout) | Every PR |
 | Determinism | Two builds give identical bytecode hashes (H2) | Every PR |

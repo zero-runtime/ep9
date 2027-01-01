@@ -17,10 +17,11 @@ use ep9c::native::Request;
 use ep9c::{EXIT_COMPILE, EXIT_OK, EXIT_USAGE};
 
 const USAGE: &str = "\
-usage: ep9c build --bytecode <file> [--module | --script] [--strict] -o <out.ep9u>
-       ep9c build --bytecode <file>... [--module | --script] [--strict] --out-dir <dir>
+usage: ep9c build --bytecode <file> [--module | --script] [--strict] [--set-class-fields] -o <out.ep9u>
+       ep9c build --bytecode <file>... [--module | --script] [--strict] [--set-class-fields]
+                                       --out-dir <dir>
        ep9c build --baseline ... [--facts <file>]... [--report]
-       ep9c link <entry> [--module | --script] [--strict] [--facts <file>]...
+       ep9c link <entry> [--module | --script] [--strict] [--set-class-fields] [--facts <file>]...
                          [--budget-ms <n>] -o <out.facts>
        ep9c facts <file.facts>
        ep9c inspect <unit.ep9u>
@@ -28,7 +29,10 @@ usage: ep9c build --bytecode <file> [--module | --script] [--strict] -o <out.ep9
 
 build    one bytecode unit per file: the bytecode and the source text, for this engine build.
          --out-dir names each unit <file stem>.ep9u. Goal: --module or --script; else a .mjs
-         file is a module and any other file a script. --strict makes a script strict.
+         or .mts file is a module and any other file a script. --strict makes a script strict.
+         A .ts, .mts or .cts file is TypeScript: its types are taken out, not checked. If its
+         tsconfig.json has useDefineForClassFields false (or a target before es2022), give
+         --set-class-fields: ep9 does not use a unit that was made with the other rule.
          --baseline: the unit also has the native code of the baseline tier for this target. An ep9
          that runs with no JIT (ep9 --jitless) runs it; any other ep9 runs the bytecode. --report
          prints the sizes of each unit to stderr.
@@ -105,6 +109,7 @@ fn parse_link(args: &[String]) -> Result<Command, String> {
             "--module" => modes.goal = Some(Goal::Module),
             "--script" => modes.goal = Some(Goal::Script),
             "--strict" => modes.strict = true,
+            "--set-class-fields" => modes.types.use_define_for_class_fields = false,
             "--facts" => profile.push(PathBuf::from(value("a facts file")?)),
             "--budget-ms" => {
                 let ms = value("a number")?.parse();
@@ -157,6 +162,7 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
                 modes.goal = Some(g);
             }
             "--strict" => modes.strict = true,
+            "--set-class-fields" => modes.types.use_define_for_class_fields = false,
             "-o" | "--out-dir" => {
                 if out.is_some() {
                     return Err("give one -o or one --out-dir".into());
