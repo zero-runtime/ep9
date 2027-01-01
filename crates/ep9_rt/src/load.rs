@@ -769,13 +769,15 @@ struct Log {
     native: Native,
 }
 
-/// The native code of the units of a run: the functions that got it, the bytes of text that are
-/// mapped, and the functions whose code T0 or Rust went into (0: none ran). All 0 in an ep9 that runs no unit code.
-type Native = (u64, u64, u64);
+/// The native code of the units of a run: the functions that got it, the bytes of text that are mapped, the
+/// functions whose code T0 or Rust went into (0: none ran); the functions that got optimized code, the loops that
+/// went on in it, the failed checks that left it, the functions that lost it for good. All 0 in an ep9 that runs no
+/// unit code.
+type Native = (u64, u64, u64, [u64; 4]);
 
 thread_local! {
     static LOG: RefCell<Log> = const {
-        RefCell::new(Log { counts: Counts { files: 0, strings: 0, host: 0 }, units: Vec::new(), native: (0, 0, 0) })
+        RefCell::new(Log { counts: Counts { files: 0, strings: 0, host: 0 }, units: Vec::new(), native: (0, 0, 0, [0; 4]) })
     };
 }
 
@@ -785,7 +787,7 @@ pub fn reset() {
         let mut l = l.borrow_mut();
         l.counts = Counts::default();
         l.units.clear();
-        l.native = (0, 0, 0);
+        l.native = (0, 0, 0, [0; 4]);
     });
 }
 
@@ -827,7 +829,8 @@ pub fn note(name: &str, outcome: Outcome) -> bool {
 /// Notes the counts of `ep9_vm::Cx::unit_code_counts` for the stats text.
 pub fn note_native(counts: &[(&'static str, u64)]) {
     let of = |name| counts.iter().find(|(n, _)| *n == name).map_or(0, |c| c.1);
-    LOG.with(|l| l.borrow_mut().native = (of("installed"), of("mapped-bytes"), of("entered")));
+    let opt = [of("opt"), of("opt-loops"), of("exits"), of("pinned")];
+    LOG.with(|l| l.borrow_mut().native = (of("installed"), of("mapped-bytes"), of("entered"), opt));
 }
 
 fn compiles_line(n: u64) -> String {
@@ -861,10 +864,15 @@ pub fn stats_text(host: bool) -> String {
         if let Some(cache) = code_cache() {
             lines.extend(cache.stats());
         }
-        if l.native != (0, 0, 0) {
-            lines.push(format!("load-stats: native-functions {}", l.native.0));
-            lines.push(format!("load-stats: native-bytes {}", l.native.1));
-            lines.push(format!("load-stats: native-entered {}", l.native.2));
+        let (functions, bytes, entered, [opt, loops, exits, pinned]) = l.native;
+        if l.native != (0, 0, 0, [0; 4]) {
+            lines.push(format!("load-stats: native-functions {functions}"));
+            lines.push(format!("load-stats: native-bytes {bytes}"));
+            lines.push(format!("load-stats: native-entered {entered}"));
+            lines.push(format!("load-stats: native-opt {opt}"));
+            lines.push(format!("load-stats: native-loops {loops}"));
+            lines.push(format!("load-stats: native-exits {exits}"));
+            lines.push(format!("load-stats: native-pinned {pinned}"));
         }
         lines.join("\n")
     })

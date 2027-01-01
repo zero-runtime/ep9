@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! connect:    slot { Baseline | AotBaseline | AotOpt | Opt, code } --> { Interp, bytecode }   kept aside
-//!             tier.rs makes no new code (`debug::connected`)
+//!             tier.rs makes no new code, unit_hot.rs installs none (`debug::connected`)
 //!             a frame that runs T1 code goes on in the interpreter (`leave.rs`)
 //! disconnect: the kept slot comes back; Opt does not, and its function can get hot again
 //! ```
@@ -56,6 +56,7 @@ pub(super) fn unpark(rt: &Runtime, d: &DebugState) {
             info.install(p.kind, p.entry, p.form);
         }
     }
+    crate::unit_hot::session_ended(rt);
 }
 
 /// Whether a frame of `info` can run machine code: it has some, or had some.
@@ -63,8 +64,10 @@ pub(super) fn had_code(info: &FunctionInfo) -> bool {
     crate::tier::installed(info) || has_unit_code(info)
 }
 
-/// T1 text of the JIT or of a unit: each register of its frame is in its slot at each place where another one
-/// can look.
+/// Code that a frame can leave at the end of each call: T1 text of the JIT, where each register of the frame is in
+/// its slot, or the code of a unit. T2 code and optimized code of a unit have this kind too: at each call out of it each
+/// register that the bytecode still reads is in its slot. One that it reads no more can have an old value, and a
+/// client that came while the frame waited sees that one.
 fn is_t1_text(kind: DispatchKind) -> bool {
     matches!(kind, DispatchKind::Baseline | DispatchKind::AotBaseline)
 }

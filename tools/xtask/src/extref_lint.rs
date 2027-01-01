@@ -216,7 +216,7 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
 /// `ep9_opt::request::FrameFacts`.
 pub(crate) const NATIVE_FEED: &[(&str, &str)] = &[
     ("crates/ep9_tier/src/facts.rs", "layout"),
-    ("crates/ep9_tier/src/t2.rs", "layout"),
+    ("crates/ep9_tier/src/t2_facts.rs", "layout"),
 ];
 
 /// The 2 places in the optimizer that may name [`FEED_FIELD`], by file and item: its definition in the layout
@@ -2088,7 +2088,7 @@ mod other {
             super::NATIVE_FEED,
             [
                 ("crates/ep9_tier/src/facts.rs", "layout"),
-                ("crates/ep9_tier/src/t2.rs", "layout")
+                ("crates/ep9_tier/src/t2_facts.rs", "layout")
             ]
         );
         assert_eq!(super::OPT_FIELD.len(), 2);

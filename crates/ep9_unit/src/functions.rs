@@ -1,6 +1,7 @@
 //! The function table (H35 S2: the start of the `rodata` section; doc 13 C-17): one entry per
 //! function that the unit lists, each with its native variants. An entry may have no variant:
-//! the function then runs its bytecode. `select()` (doc 13 3.2) picks among the variants that
+//! the function then runs its bytecode. Optimized code has more than one: the whole function, and one for each of
+//! its loops ([`tag::IN_LOOP`]). `select()` (doc 13 3.2) picks among the variants that
 //! the isolate accepts; the loader skips one whose lowering is not accepted, whose CPU bits the
 //! host lacks or whose fuse already popped, and counts the skip by reason (doc 13 5.1).
 //!
@@ -87,13 +88,15 @@ pub mod lowering {
     pub const JITLESS: u8 = 2;
 }
 
-/// The bits of [`Variant::tag`] of an aot-baseline variant (A3). The loader
-/// (`ep9_vm`, `unit_hot.rs`) reads them; an unknown bit changes nothing.
+/// The bits of [`Variant::tag`]. The loader (`ep9_vm`, `unit_hot.rs`) reads them; an unknown bit changes nothing.
 pub mod tag {
     /// The code is form T of H38 (the T0 handler ABI); else form N (the `NativeEntry` ABI).
     pub const THREADED: u8 = 1;
     /// The function has a loop: its first call already gets the native code.
     pub const LOOP: u8 = 2;
+    /// The code is for a frame that is in a loop already: it starts at the loop of its one
+    /// [`LoopEntry`](super::LoopEntry), and no call enters it.
+    pub const IN_LOOP: u8 = 4;
 }
 
 /// The size of a piece of the text of a unit: the loader maps a piece at the first use of a function

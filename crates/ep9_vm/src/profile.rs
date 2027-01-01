@@ -234,6 +234,10 @@ pub(crate) const JITTER_SEED: u64 = 0x6a09_e667_f3bc_c908;
 #[inline(never)]
 pub(crate) fn budget_after_poll(rt: &Runtime) -> i64 {
     const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
+    // A frame left the optimized code of a unit: its loop looks for code at once (`unit_hot.rs`).
+    if crate::unit_hot::polls_soon(rt) {
+        return 1;
+    }
     let mut state = rt.call_window_jitter.get();
     if state == JITTER_OFF {
         return BUDGET;

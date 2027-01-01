@@ -570,3 +570,38 @@ fn errors_and_exit_status() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A run for facts keeps what its caches name, and it polls after the same work each time: when the garbage
+/// collector runs changes no fact. In `make` all objects of a round are dead at its end.
+#[test]
+fn the_collector_changes_no_fact() {
+    let dir = temp_dir("stable");
+    let file = dir.join("x.js");
+    let text = "\
+class A { constructor(x) { this.x = x; } get() { return this.x; } }
+class B { constructor(x) { this.y = 1; this.x = x; } get() { return this.x + this.y; } }
+function make(n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) { const o = i & 1 ? new A(i) : new B(i); s += o.get() + [i, i + 0.5].length; }
+  return s;
+}
+let s = 0;
+for (let k = 0; k < 30; k++) s += make(1000) + `${k}`.length;
+print(s);
+";
+    std::fs::write(&file, text).expect("write the script");
+    let facts = |name: &str, flags: &[&str]| {
+        let out = dir.join(name);
+        let args = [flags, &["--facts-out", s(&out), s(&file)]].concat();
+        let o = ep9(&args);
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        (o.stdout, std::fs::read(&out).expect("the facts"))
+    };
+    let first = facts("a", &[]);
+    assert!(first == facts("b", &[]), "two runs");
+    assert!(
+        first == facts("c", &["--gc-stress=997"]),
+        "with more collections"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -221,10 +221,11 @@ impl core::fmt::Debug for UnitCode {
 impl Cx<'_> {
     /// The native part of `unit`, for [`UnitCode::offer`]. `text` and `unwind` are copied.
     ///
-    /// A row of `functions` is `(function, digest, kind, lowering, tag, entry, len, cpu_required, loops)`: a
+    /// A row of `functions` is `(function, digest, kind, lowering, tag, entry, len, cpu_required, loops, deopt)`: a
     /// variant with no fuse id of the function table, in function order. Bit 0 of the tag: the code
     /// has the T0 handler ABI (form T of H38), else the `NativeEntry` ABI. Bit 1: the function has a
-    /// loop. `loops`: the words of the loops of the variant (`ep9_unit::functions::loop_words`). `pads`: the header flag `has_pads`. `None` if the rows do not lie in the text in pieces of
+    /// loop. `loops`: the words of the loops of the variant (`ep9_unit::functions::loop_words`). `deopt`: its H29 bytes, empty for code with no exit
+    /// (kind 3). `pads`: the header flag `has_pads`. `None` if the rows do not lie in the text in pieces of
     /// 64 KiB.
     ///
     /// # Safety
@@ -241,12 +242,23 @@ impl Cx<'_> {
         unwind: &[u8],
         pads: bool,
         host_cpu: u64,
-        functions: &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>)],
+        functions: &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>, Vec<u8>)],
     ) -> Option<UnitCode> {
         let rows = functions
             .iter()
             .map(
-                |&(function, digest, kind, lowering, tag, entry, len, cpu, ref loops)| {
+                |&(
+                    function,
+                    digest,
+                    kind,
+                    lowering,
+                    tag,
+                    entry,
+                    len,
+                    cpu,
+                    ref loops,
+                    ref deopt,
+                )| {
                     crate::unit_hot::Row {
                         function,
                         digest,
@@ -257,6 +269,7 @@ impl Cx<'_> {
                         len,
                         cpu,
                         loops: loops.clone().into_boxed_slice(),
+                        deopt: deopt.clone().into_boxed_slice(),
                     }
                 },
             )
@@ -269,15 +282,19 @@ impl Cx<'_> {
 
     /// The counts of the unit code of this isolate, `(name, count)`: the units that have a native
     /// part, the bytes of text that are mapped, the functions whose native code T0 or Rust went into (0: none ran),
-    /// then the functions that got a feedback vector, by reason (the names of [`Cx::run_script_with_unit_code`]).
+    /// the functions that got optimized code, the exits of it, the
+    /// functions that lost it for good, then the functions that got a feedback vector, by
+    /// reason (the names of [`Cx::run_script_with_unit_code`]).
     pub fn unit_code_counts(&self) -> Vec<(&'static str, u64)> {
         let rt = self.rt();
         let (mut units, mut mapped, mut entered) = (0, 0, 0);
+        let mut opt = crate::unit_hot::OptCounts::default();
         let mut counts: Vec<(&'static str, u64)> = Vec::new();
         for (u, hot) in (rt.units.borrow().iter()).filter_map(|u| Some((u, u.native.get()?))) {
             units += 1;
             mapped += hot.mapped() as u64;
             entered += hot.entered(u);
+            opt.add(&hot.opt_counts());
             for (i, (name, n)) in hot.report().rows().into_iter().enumerate() {
                 match counts.get_mut(i) {
                     Some(c) => c.1 += u64::from(n),
@@ -289,6 +306,11 @@ impl Cx<'_> {
             ("units", units),
             ("mapped-bytes", mapped),
             ("entered", entered),
+            ("opt", opt.functions),
+            ("opt-loops", opt.loops),
+            ("exits", opt.failed + opt.unfilled),
+            ("exits-unfilled", opt.unfilled),
+            ("pinned", opt.pinned),
         ]
         .into_iter()
         .chain(counts)

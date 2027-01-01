@@ -415,7 +415,7 @@ pub fn run(code: &Code, w: &mut World<'_>) -> Ran {
     w.arena.set_cx(l.cx.heap, base + HEAP as u64);
     let threshold = l.runtime.barrier_threshold as usize;
     w.arena.set_byte(HEAP + threshold, world::THRESHOLD);
-    w.arena.set_cx(l.cx.budget, world::BUDGET as u64);
+    w.arena.set_cx(l.cx.budget, w.start as u64);
     w.arena.set_cx(l.cx.native_limit, w.stack_limit);
     w.arena.set_cx(l.cx.out_pc, 1);
     if let Some(walks) = &mut w.walks {
@@ -525,7 +525,7 @@ impl World<'_> {
             None => assert_eq!(slot, 7),
         }
         self.polls.push((bc, self.slots()));
-        self.arena.set_cx(LAYOUT.cx.budget, world::BUDGET as u64);
+        self.arena.set_cx(LAYOUT.cx.budget, self.start as u64);
         if self.poll_event(bc) {
             V.true_
         } else {

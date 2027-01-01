@@ -49,6 +49,8 @@ pub struct World<'r> {
     pub params: u32,
     pub locals: u32,
     pub events: Vec<Event>,
+    /// The budget at the start and after each poll.
+    pub start: i64,
     budget: i64,
     /// The safepoint of each instruction that has one.
     nodes: BTreeMap<u32, NodeId>,
@@ -101,6 +103,7 @@ impl<'r> World<'r> {
             params: g.parameter_count,
             locals: g.register_count,
             events: Vec::new(),
+            start: BUDGET,
             budget: 0,
             nodes,
             graph: g.clone(),
@@ -129,7 +132,7 @@ impl<'r> World<'r> {
         self.polls.clear();
         (self.thrown, self.exit, self.left) = (None, None, None);
         self.returned = None;
-        self.budget = BUDGET;
+        self.budget = self.start;
     }
 
     /// The start of a run with the world of `seed`: new cells, a new frame, and the arguments.

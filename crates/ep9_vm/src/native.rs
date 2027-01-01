@@ -1350,7 +1350,13 @@ native_fns! {
         let start = unsafe { words.add(crate::deopt::DUMP_REGS).read() };
         // SAFETY: caller contract.
         let acc = unsafe { deopt_from(cx, start, fp, pc, dump, native_fp) };
-        crate::tier::exited(cx.rt(), FrameRef(fp).info(), start);
+        let (rt, fi) = (cx.rt(), FrameRef(fp).info());
+        if rt.exec.get().tier_table().is_some() {
+            crate::tier::exited(rt, fi, start);
+        } else {
+            let slot = rt.deopt.slot_at(start, pc);
+            crate::unit_hot::exited(cx, fi, slot);
+        }
         acc
     }
 }

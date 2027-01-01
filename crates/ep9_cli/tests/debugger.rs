@@ -3244,3 +3244,47 @@ wait = false; print(f(5, 1, 3, 4));
         assert_eq!(count.get(), 2, "{:?}", mode.dispatch);
     }
 }
+
+/// Code of T2 keeps the element store of an Array of doubles over the polls of a loop. `shift` moves the start of a
+/// store, and the heap can give the places before it to other cells. So a frame leaves its code after each poll that
+/// served a client, also if the client is gone when the poll ends: the loop here sees the elements after the shifts.
+/// The tier is the sampled one: the forced one compiles before the site has a record of the kind, and keeps no store.
+///
+/// T0 runs the first passes, so a dispatch with no tail calls (a build whose handlers are not optimized, as the one
+/// of the feature matrix) has no native stack for them and is left out. The other debug builds and the release build
+/// have them.
+#[test]
+fn a_client_that_shifts_the_array_of_a_loop_in_t2_code() {
+    const TEXT: &str = "\
+function wait(a, n) { let s = 0; for (let i = 0; i < n; i++) { const v = a[i & 7]; if (v > 100) return true; s = s + v; } return s < 0; }
+const a = [0.5, 1.5]; for (let i = 2; i < 1000; i++) a.push(i + 0.5);
+for (let i = 0; i < 20; i++) wait(a, 30000);
+";
+    for mode in t1_modes() {
+        let mode = Mode {
+            forced_t1: false,
+            hot_t1: true,
+            opt: true,
+            ..mode
+        };
+        let t0 = Mode {
+            dispatch: mode.dispatch,
+            ..PLAIN
+        };
+        if cfg!(debug_assertions) && !plain(TEXT, t0).is_empty() {
+            continue;
+        }
+        let mut s = Session::attached(mode, |_, _| {}, |_, _| Go::Resume);
+        let out = run_script(&mut s.iso, TEXT);
+        assert!(out.is_empty(), "{:?} {out:?}", mode.dispatch);
+        ask_later(20, |cx: &mut DebugCx<'_, '_>| {
+            cx.debugger().connect();
+            cx.evaluate("for (let i = 0; i < 500; i++) a.shift();")
+                .expect("runs");
+            cx.debugger().disconnect();
+        });
+        // The elements 0 to 7 are 0.5 to 7.5 before, and 500.5 to 507.5 after.
+        let out = run_script(&mut s.iso, "print(wait(a, 1000000000));");
+        assert_eq!(out, ["true"], "{:?}", mode.dispatch);
+    }
+}

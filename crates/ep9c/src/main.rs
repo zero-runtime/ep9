@@ -13,7 +13,8 @@ use ep9_unit::{CodegenOptions, HostInfo};
 use ep9c::build::{self, FileModes, Goal};
 use ep9c::choice::Choice;
 use ep9c::link;
-use ep9c::native::Request;
+use ep9c::native::{Optimize, Request};
+use ep9c::opt::Take;
 use ep9c::{EXIT_COMPILE, EXIT_OK, EXIT_USAGE};
 
 const USAGE: &str = "\
@@ -21,6 +22,7 @@ usage: ep9c build --bytecode <file> [--module | --script] [--strict] [--set-clas
        ep9c build --bytecode <file>... [--module | --script] [--strict] [--set-class-fields]
                                        --out-dir <dir>
        ep9c build --baseline ... [--facts <file>]... [--report]
+       ep9c build --opt [--facts <file>]... [--no-link] ... [--report]
        ep9c link <entry> [--module | --script] [--strict] [--set-class-fields] [--facts <file>]...
                          [--budget-ms <n>] -o <out.facts>
        ep9c facts <file.facts>
@@ -38,10 +40,17 @@ build    one bytecode unit per file: the bytecode and the source text, for this 
          prints the sizes of each unit to stderr.
          --facts <file>: what a run did (ep9 run --facts-out <file> <program>: all files of the
          program). Only functions of that run get native code. An input takes the facts of its text.
-link     the facts of the program that starts at the file, from its bytecode: kinds, places of
-         fields and call targets. A module that is no file beside the others is outside of the
-         program. --facts: joined with a training run, which is right where it saw something. The
-         step stops after --budget-ms (5000) with what it has.
+         --opt: as --baseline, and optimized code for the functions that gain by it. The program
+         starts in the optimized code of a function; where a guess is wrong it goes on in the
+         interpreter, and after 16 wrong guesses the function has its other code. The guesses
+         come from the bytecode of the whole program, as for link; the first file is the entry.
+         With --facts also from that run, which is right where it saw something. --no-link: from
+         the run only. --force-opt: optimized code for each function, also where it is slower
+         (for tests). A wrong or old facts file costs time and never changes a result.
+link     what --opt assumes about the program that starts at the file: kinds, places of fields
+         and call targets. A module that is no file beside the others is outside of the program.
+         --facts: joined with a training run, which is right where it saw something. The step
+         stops after --budget-ms (5000) with what it has.
 facts    the text of a facts file.
 inspect  the outcome of the unit on this host (load, native-n/a, bytecode, source or
          load-error), then its header, versions, sections and function count.
@@ -62,6 +71,10 @@ struct Build {
     modes: FileModes,
     /// `--baseline`: units with native code.
     native: bool,
+    /// `--opt`, `--force-opt`: units with optimized code too.
+    opt: Option<Take>,
+    /// Not `--no-link`: the guesses of `--opt` come from the bytecode of the whole program too.
+    link: bool,
     report: bool,
     /// `--facts`: files of `ep9 --facts-out`.
     facts: Vec<PathBuf>,
@@ -134,6 +147,7 @@ fn parse_link(args: &[String]) -> Result<Command, String> {
 
 fn parse_build(args: &[String]) -> Result<Build, String> {
     let (mut bytecode, mut native, mut report) = (false, false, false);
+    let (mut opt, mut link) = (None, true);
     let (mut files, mut facts) = (Vec::new(), Vec::new());
     let mut modes = FileModes::default();
     let mut out: Option<Out> = None;
@@ -148,6 +162,9 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
         match a.as_str() {
             "--bytecode" => bytecode = true,
             "--baseline" => native = true,
+            "--opt" => opt = opt.or(Some(Take::Worth)),
+            "--force-opt" => opt = Some(Take::All),
+            "--no-link" => link = false,
             "--report" => report = true,
             "--facts" => facts.push(value("a file")?),
             "--module" | "--script" => {
@@ -177,14 +194,18 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
             s => files.push(PathBuf::from(s)),
         }
     }
+    if !link && (opt.is_none() || facts.is_empty()) {
+        return Err("build: --no-link needs --opt and --facts <file>".into());
+    }
+    native |= opt.is_some();
     if bytecode == native {
-        return Err("build: give --bytecode or --baseline".into());
+        return Err("build: give --bytecode, --baseline or --opt".into());
     }
     if report && !native {
-        return Err("build: --report needs --baseline".into());
+        return Err("build: --report needs --baseline or --opt".into());
     }
     if !facts.is_empty() && !native {
-        return Err("build: --facts needs --baseline".into());
+        return Err("build: --facts needs --baseline or --opt".into());
     }
     if files.is_empty() {
         return Err("build: no input file".into());
@@ -197,6 +218,8 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
         files,
         modes,
         native,
+        opt,
+        link,
         report,
         facts,
         out,
@@ -270,9 +293,17 @@ fn run_build(b: &Build) -> u8 {
         Err(f) => return failed(f),
     };
     let host = HostInfo::current();
+    let guesses = match (b.opt, b.link) {
+        (None, _) => Vec::new(),
+        (Some(_), false) => facts.clone(),
+        (Some(_), true) => match whole_program(b, &facts, &host) {
+            Ok(g) => g,
+            Err(f) => return failed(f),
+        },
+    };
     let mut status = EXIT_OK;
     for (file, out) in b.files.iter().zip(&outs) {
-        if let Err(f) = build_one(file, out, b, &facts, &host) {
+        if let Err(f) = build_one(file, out, b, (&facts, &guesses), &host) {
             eprintln!("{f}");
             status = status.max(f.exit_code());
         }
@@ -289,11 +320,40 @@ fn read_facts(files: &[PathBuf]) -> Result<Vec<FactSnapshot>, build::Failure> {
     Ok(facts)
 }
 
+/// What `--opt` assumes: the facts of the programs that the files are, joined with those of runs. The first file is
+/// the entry of a program; a later one that no program before it has is the entry of another.
+fn whole_program(
+    b: &Build,
+    runs: &[FactSnapshot],
+    host: &HostInfo,
+) -> Result<Vec<FactSnapshot>, build::Failure> {
+    let mut facts = Vec::new();
+    let mut known = Vec::new();
+    for file in &b.files {
+        if known.contains(&link::real(file)) {
+            continue;
+        }
+        let request = link::Request {
+            entry: file.clone(),
+            modes: b.modes,
+            profile: runs.to_vec(),
+            options: LinkOptions::default(),
+        };
+        let out = link::program(&request, host)?;
+        if b.report {
+            eprintln!("{}", out.line);
+        }
+        known.extend(out.files);
+        facts.extend(out.facts);
+    }
+    Ok(facts)
+}
+
 fn build_one(
     file: &Path,
     out: &Path,
     b: &Build,
-    runs: &[FactSnapshot],
+    (runs, guesses): (&[FactSnapshot], &[FactSnapshot]),
     host: &HostInfo,
 ) -> Result<(), build::Failure> {
     let text = build::read_text(file)?;
@@ -302,15 +362,22 @@ fn build_one(
         options,
         choice: Choice::Gain,
         facts: runs,
+        opt: b.opt.map(|take| Optimize {
+            facts: guesses,
+            take,
+            explain: b.report,
+        }),
     };
     let native = b.native.then_some(&request);
     let name = file.display().to_string();
     let (bytes, n) = build::unit_bytes_with(&name, &text, b.modes.of(file), host, native)?;
     if !runs.is_empty() && !n.run {
-        eprintln!(
-            "ep9c: warning: {name}: --facts not used: no file is of this text and goal, or its run had few \
-             records (an ep9 built without a JIT)"
-        );
+        let why = if n.known {
+            "its run wrote down properties only, and nothing of numbers, loops and calls (an ep9 built without a JIT)"
+        } else {
+            "no file is of this text and goal"
+        };
+        eprintln!("ep9c: warning: {name}: --facts not used: {why}");
     }
     if b.report {
         eprintln!(
@@ -324,6 +391,30 @@ fn build_one(
             n.shared,
             bytes.len()
         );
+        if b.opt.is_some() {
+            let o = &n.opt;
+            let known = if o.facts {
+                ""
+            } else {
+                " (no facts of this file)"
+            };
+            eprintln!(
+                "ep9c: {name}: optimized: {} functions, bytecode {} B, code {} B, deopt {} B, {} checks, \
+                 {} generic steps; {} loops, code {} B; refused by cause {:?}{known}",
+                o.functions,
+                o.bytecode,
+                o.code,
+                o.deopt,
+                o.guards,
+                o.generic,
+                o.loops,
+                o.loop_code,
+                o.refused
+            );
+            for line in &o.lines {
+                eprintln!("ep9c:   {line}");
+            }
+        }
     }
     build::write_file(out, &bytes)
 }

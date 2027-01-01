@@ -1759,6 +1759,12 @@ impl Heap {
         self.inner.borrow().stats.allocated_bytes
     }
 
+    /// The major collections so far ([`GcStats`]): 2 loads. Only these end a weak reference.
+    pub fn major_collections(&self) -> u64 {
+        let s = &self.inner.borrow().stats;
+        s.collections - s.minor_collections
+    }
+
     /// Cells that the last conservative scan marked first (only with
     /// [`HeapConfig::record_conservative_roots`]).
     pub fn last_conservative_roots(&self) -> Vec<CellPtr> {

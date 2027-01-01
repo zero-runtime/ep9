@@ -160,7 +160,7 @@ fn the_state_outside_of_the_cells_is_that_of_the_bootstrap() {
     let fields: Vec<Field> = fields!(
         heap shared units infos construct_stub registry terminating templates shapes atoms symbols builtins jobs
         host_classes host_tables host_functions stub_cache shape_cache for_in_cache lookup_cache kept_objects regexp_programs
-        exec deopt fuses call_window_jitter buffers tier_state first_shapes site_texts look stack_api host_roots handles debug
+        exec deopt fuses call_window_jitter look_soon buffers tier_state first_shapes site_texts look stack_api host_roots handles debug
     )
     .into();
     // `words_of` leaves out the heap: it has its own tests (ep9_heap `tests/image.rs`), and `alloc_state`

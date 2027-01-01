@@ -345,6 +345,9 @@ pub(crate) struct Runtime {
     /// PROFILE5): each poll advances it. 0 = not seeded yet (the next poll starts the fixed
     /// sequence); `profile::JITTER_OFF` = no jitter (the fixed reset to `BUDGET`).
     pub call_window_jitter: Cell<u64>,
+    /// How many of the next polls of T0 give 1 unit: a frame left the optimized code of a unit
+    /// (`unit_hot::polls_soon`).
+    pub look_soon: Cell<u32>,
     /// The buffer table (`array_buffer.rs`, TypedArray TA-1 TA-VM; design §5.1): the
     /// off-heap stores of resizable ArrayBuffers and SharedArrayBuffers and the view list of
     /// each buffer that has a view, indexed by the int32 a buffer holds. Rust memory with one
@@ -401,8 +404,9 @@ impl Runtime {
         native_limit: usize,
         stack_trace_limit: usize,
         compiler: Option<&'static CompilerHooks>,
+        stable_facts: bool,
     ) -> Box<Runtime> {
-        crate::object::register_kinds(&heap);
+        crate::object::register_kinds(&heap, stable_facts);
         // STR-FILL: every maker of a flat string writes all its units before the next GC point
         // (`string::alloc_string` and its callers), so the heap need not fill the text first.
         const { assert!(crate::string::strf::DATA == Heap::RAW_TEXT_OFFSET) };
@@ -433,6 +437,7 @@ impl Runtime {
             deopt: crate::deopt::SideTable::new(),
             fuses: crate::fuse::Registry::new(&heap),
             call_window_jitter: Cell::new(0),
+            look_soon: Cell::new(0),
             buffers: crate::array_buffer::BufferTable::new(&heap),
             tier_state: Cell::new(None),
             first_shapes: crate::construct_ic::FirstShapes::new(&heap),

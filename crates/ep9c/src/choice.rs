@@ -56,6 +56,8 @@
 //! candidates = the functions of the run with a gain; the others get no code and cost no bound
 //! the best ones = by gain per byte x how often each one ran, up to RUN_MAX bytes of bytecode
 //! a call site that called only functions of Rust there       HOST, not the number of a call
+//! an element of an object that is no array (a typed array)   ELEMENT, not 0 or the number of an access
+//! an operator with BigInts                                   STEP, not the number of an operator
 //! no CANDIDATES_MAX: it stands for "nobody knows which of them run"
 //! ```
 //!
@@ -63,11 +65,15 @@
 //! right, and its functions with no code run their bytecode.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use ep9_aot::merge::{MAYBE, PROFILED};
 use ep9_baseline::{Class, Family, Miss, Seam, class_of};
 use ep9_bytecode::{Function, Instruction, Instructions, Opcode, OperandKind};
-use ep9_facts::{FactSnapshot, FunctionRef, SlotFacts};
+use ep9_facts::{
+    BinaryHint, CompareHint, FactSnapshot, FactSource, FunctionRef, KeyedFacts, KeyedHint,
+    SlotFacts,
+};
 use ep9_unit::CodegenOptions;
 
 /// A move, a constant: the interpreter needs a dispatch, native code often nothing.
@@ -86,6 +92,9 @@ const SHORT_STEP: i64 = -40;
 const LEAN: i64 = -15;
 /// A call of a function of Rust, where the facts of a run say that it is one.
 const HOST: i64 = -50;
+/// An element that the text has no path for, where the facts of a run say so (the number of the JIT,
+/// `ep9_tier::choose`, for a loop that runs).
+const ELEMENT: i64 = -90;
 /// What the forms differ in: a call, a construct, a call with a spread, the entry of the function.
 struct Calls {
     method: i64,
@@ -187,21 +196,30 @@ pub struct Run {
     /// The functions that got a feedback vector (8 calls, or a loop that ran long), and about how often each
     /// one ran: its calls from JS, and the passes of its loops.
     functions: BTreeMap<u32, u64>,
-    /// The call sites, by function and slot, whose callees were all functions of Rust.
-    hosts: BTreeSet<(u32, u32)>,
+    /// The sites, by function and slot, of which the run says what they cost: a call whose callees were all
+    /// functions of Rust, and the ones of [`known_weight`].
+    weights: BTreeMap<(u32, u32), i64>,
 }
 
 impl Run {
     /// The parts of `facts` that the choice reads. `facts` are of the unit that it chooses for
     /// (`FactSnapshot::validate`). `None` for the facts of an isolate that records properties only (feedback
-    /// `ics_only`, an `ep9` that is built without a JIT): a hot function of numbers and arrays is not in them.
+    /// `ics_only`, an `ep9` that is built without a JIT): a hot function of numbers and arrays is not in them. `None`
+    /// too for facts that no run made; of the ones that the link step joined with a run (`ep9_aot::merge`) it takes
+    /// the records of the run.
     pub fn new(facts: &FactSnapshot) -> Option<Run> {
+        if facts.header().source == FactSource::Hinted {
+            return None;
+        }
         let mut run = Run::default();
         let mut full = false;
         // The callees with their part of the calls. A callee with no record of its own has no vector.
         let mut calls = Vec::new();
         let unit = facts.header().unit_hash;
-        for (key, slot) in facts.records() {
+        for (key, slot, meta) in facts.records_with_meta() {
+            if !matches!(meta.confidence, 0 | MAYBE | PROFILED) {
+                continue;
+            }
             let runs = run.functions.entry(key.function).or_default();
             if let SlotFacts::JumpLoop(l) = slot {
                 *runs += u64::from(l.back_edges) * POLL;
@@ -216,12 +234,15 @@ impl Run {
                     | SlotFacts::LoadKeyed(_)
                     | SlotFacts::StoreKeyed(_)
             );
+            if let Some(weight) = known_weight(slot) {
+                run.weights.insert((key.function, key.slot), weight);
+            }
             let SlotFacts::Call(call) = slot else {
                 continue;
             };
             let targets = &call.callees.targets;
             if !targets.is_empty() && targets.iter().all(|f| matches!(f, FunctionRef::Builtin(_))) {
-                run.hosts.insert((key.function, key.slot));
+                run.weights.insert((key.function, key.slot), HOST);
             }
             // Of a site with 2 callees nobody knows which one ran more often.
             for f in targets {
@@ -244,6 +265,18 @@ impl Run {
     /// True if the function has a feedback vector in this run.
     pub fn ran(&self, function: u32) -> bool {
         self.functions.contains_key(&function)
+    }
+}
+
+/// The weight of a site whose facts name a case that the text has no path for.
+fn known_weight(facts: &SlotFacts) -> Option<i64> {
+    // (A load has the bit of an array also if it saw none.)
+    let element = |f: &KeyedFacts| f.hint.contains(KeyedHint::OBJECT).then_some(ELEMENT);
+    match facts {
+        SlotFacts::LoadKeyed(f) | SlotFacts::StoreKeyed(f) => element(f),
+        SlotFacts::BinaryOp(h) if h.contains(BinaryHint::BIGINT) => Some(STEP),
+        SlotFacts::CompareOp(h) if h.contains(CompareHint::BIGINT) => Some(STEP),
+        _ => None,
     }
 }
 
@@ -276,8 +309,8 @@ impl Choice {
             if self == Choice::Gain && run.is_some_and(|r| !r.ran(id)) {
                 return None;
             }
-            let host = |slot| run.is_some_and(|r| r.hosts.contains(&(id, slot)));
-            let facts = facts_with(f, options, host);
+            let known = |slot| run.and_then(|r| r.weights.get(&(id, slot)).copied());
+            let facts = facts_with(f, options, known);
             self.takes(facts, i == 0).then_some(facts)
         };
         let mut out: Vec<Option<Facts>> = functions.iter().enumerate().map(takes).collect();
@@ -325,11 +358,11 @@ impl Choice {
 
 /// The facts of `f` for the code that `options` asks for.
 pub fn facts(f: &Function, options: &CodegenOptions) -> Facts {
-    facts_with(f, options, |_| false)
+    facts_with(f, options, |_| None)
 }
 
-/// [`facts`]; `host` says if the call site with a feedback slot called only functions of Rust.
-fn facts_with(f: &Function, options: &CodegenOptions, host: impl Fn(u32) -> bool) -> Facts {
+/// [`facts`]; `known`: the weight of the instruction with a feedback slot, if a run says it.
+fn facts_with(f: &Function, options: &CodegenOptions, known: impl Fn(u32) -> Option<i64>) -> Facts {
     let calls = if options.threaded { &THREADED } else { &NESTED };
     let list = || Instructions::new(&f.bytecode).filter_map(Result::ok);
     // The headers of the loops, in order: the bytecode of a loop is one range from its header, the
@@ -345,12 +378,11 @@ fn facts_with(f: &Function, options: &CodegenOptions, host: impl Fn(u32) -> bool
         while headers.next_if(|&h| h <= i.offset).is_some() {
             depth += 1;
         }
-        let call = matches!(class_of(i.opcode), Class::Seam(Seam::Call { .. }));
-        let weight = if call && call_slot(&i).is_some_and(&host) {
-            HOST
-        } else {
-            saved(&i, calls)
-        };
+        // (A construct has a slot of the kind of a call, and a number of its own.)
+        let construct = matches!(class_of(i.opcode), Class::Seam(Seam::Construct));
+        let weight = (slot_of(&i).filter(|_| !construct))
+            .and_then(&known)
+            .unwrap_or_else(|| saved(&i, calls));
         gain = gain.saturating_add(weight * LOOP.pow(depth.min(DEPTH_MAX)));
         depth -= u32::from(i.jump_target().is_some_and(|to| to <= i.offset));
     }
@@ -358,7 +390,7 @@ fn facts_with(f: &Function, options: &CodegenOptions, host: impl Fn(u32) -> bool
 }
 
 /// The feedback slot that `insn` names.
-fn call_slot(insn: &Instruction<'_>) -> Option<u32> {
+fn slot_of(insn: &Instruction<'_>) -> Option<u32> {
     let slot = (0..insn.operand_count()).find(|&j| insn.operand_kind(j) == OperandKind::Slot)?;
     u32::try_from(insn.operand(slot)).ok()
 }

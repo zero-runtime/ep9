@@ -23,7 +23,7 @@ abi: #[repr(transparent)] pub struct Local<'s, T = JsValue> { .. }
 abi: impl Cx<'_> :: pub fn unit_code_counts(&self) -> Vec<(&'static str, u64)>
 abi: impl Cx<'_> :: pub fn unit_function_digests(&VerifiedUnit) -> Vec<[u8; 16]>
 abi: impl Cx<'_> :: pub fn unit_function_flags(&ep9_bytecode::Function) -> u32
-abi: impl Cx<'_> :: pub unsafe fn unit_code(&VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>)]) -> Option<UnitCode>
+abi: impl Cx<'_> :: pub unsafe fn unit_code(&VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>, Vec<u8>)]) -> Option<UnitCode>
 abi: impl UnitCode :: pub fn offer(self)
 abi: impl core::fmt::Debug for UnitCode
 abi: impl Downcast for FlatStr
@@ -1869,3 +1869,4 @@ path: ep9_vm::tier::LiveRows = opt::LiveRows
 path: ep9_vm::tier::LiveTarget = opt::LiveTarget
 path: ep9_vm::tier::SlotCode = opt::SlotCode
 path: ep9_vm::tier::TargetIs = opt::TargetIs
+embed (not core): impl ExecOptions :: pub const fn stable_facts(self) -> ExecOptions

@@ -107,6 +107,7 @@ fn check_state(iso: &Isolate) -> Result<(), String> {
         rng: _,
         exec: _,
         call_window_jitter: _,
+        look_soon: _,
         // Their cells are roots, which `write` compares with the words it saved.
         kept_objects: _,
         regexp_programs: _,

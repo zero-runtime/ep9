@@ -66,6 +66,9 @@ const HELP = { ep9: help(opt.ep9, 'run', '--help'), ep9c: help(opt.ep9c, '--help
 const has = (mode) => (MODES[mode].needs ?? []).every(([tool, flag]) => flag.test(HELP[tool]));
 const nojit = /--jitless/.test(HELP.ep9) ? [opt.ep9, 'run', '--jitless'] : opt.jitless && [opt.jitless, 'run'];
 const facts = /--facts-out/.test(HELP.ep9) && /--facts\b/.test(HELP.ep9c);
+// All functions of the facts, also those that gain nothing: with `--opt` alone these small programs have few.
+const force = /--force-opt\b/.test(HELP.ep9c);
+const whole = has('opt-link');
 const parts = { t1: has('t1'), t2: has('t2'), units: true, native: has('baseline') && !!nojit, optimized: has('opt-facts') && facts && !!nojit };
 for (const m of opt.must.split(',').filter(Boolean)) if (!parts[m]) stop(`${m} is not built, and --must names it`);
 
@@ -172,7 +175,7 @@ async function program(file, before) {
     await check(name, 'training run', [...t0, '--facts-out', right, path], want);
     const none = join(work, 'facts', 'none.facts');
     if (!existsSync(none)) writeFileSync(none, '');
-    const files = [['facts of a run', right], ['no facts', none]];
+    const files = [['facts of a run', right], ['facts of a run, the functions that gain', right], ['no facts', none]];
     if (before) files.push(['facts of another program', join(work, 'facts', `${before.replace(/\.mjs$/, '')}.facts`)]);
     for (let i = 0; i < Number(opt.wrong); i++) {
       const bad = join(work, 'facts', `${name}-wrong-${i}.facts`);
@@ -185,9 +188,11 @@ async function program(file, before) {
       seen.changed += [...r.out.matchAll(/ (\d+)(?=,|$)/gm)].reduce((s, [, n]) => s + Number(n), 0);
       files.push([`wrong facts ${i + 1}`, bad]);
     }
+    if (whole) files.push(['facts of the whole program', '']);
     for (const [what, facts] of files) {
-      if (!existsSync(facts)) continue;
-      const f = await build(`opt-${what.replaceAll(' ', '-')}`, ['--opt', '--facts', facts]);
+      if (facts && !existsSync(facts)) continue;
+      const take = force && !what.endsWith('that gain') ? '--force-opt' : '--opt';
+      const f = await build(`opt-${what.replaceAll(/,? /g, '-')}`, [take, ...(facts ? ['--no-link', '--facts', facts] : [])]);
       if (!f) continue;
       if (what === 'facts of a run') units.push(['optimized', f]);
       await check(name, `optimized unit, ${what.replace(/ \d+$/, '')}`, [...native, '--unit-dir', f.dir, path], want);

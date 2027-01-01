@@ -206,7 +206,7 @@ pub fn unit_bytes_with(
 ) -> Result<(Vec<u8>, Counts), Failure> {
     // The facts of a run and of the link step name the unit by its hash with the source in it. The file has one
     // copy of the source in each case (`write_unit_with`).
-    let embed = native.is_some_and(|r| !r.facts.is_empty());
+    let embed = native.is_some_and(Request::asks);
     let unit = compile_unit(name, text, mode, host, embed)?;
     let native = native.map_or_else(Native::default, |r| native_part(&unit, r));
     write_unit_with(&unit, text, host, Some(native.sections()))

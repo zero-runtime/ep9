@@ -790,6 +790,16 @@ impl SideTable {
         self.code.borrow_mut().remove(&start).is_some()
     }
 
+    /// The feedback slot in the record of the exit stub at the offset `pc` of the code at `start`.
+    pub(crate) fn slot_at(&self, start: usize, pc: u32) -> Option<u32> {
+        self.code
+            .borrow()
+            .get(&start)?
+            .table
+            .record_at(pc)?
+            .feedback
+    }
+
     /// The exit counters of the code at `start`, in record order.
     pub(crate) fn counters(&self, start: usize) -> Option<Vec<u64>> {
         self.code.borrow().get(&start).map(|c| c.counters.clone())

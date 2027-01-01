@@ -10,8 +10,10 @@
 //! | `the_choice_agrees_with_the_measured_loops` | the function choice of `src/choice.rs` takes the loops that native code ran faster on every processor, and none that it ran slower on every one. A call of a method is neither: a loop of calls of a host method is taken and is slower (`src/choice.rs`) |
 //! | `the_choice_takes_the_functions_that_gain` | the default choice, in both code forms |
 //! | `the_choice_has_a_limit_for_a_big_unit` | the default choice leaves small functions out where the text does not fit the caches, stops at `BYTECODE_MAX`, and takes none in a very large unit |
+//! | `a_run_says_which_sites_have_no_path` | with `--facts` no code for a loop whose elements or BigInts the text gives to the runtime |
 //! | `the_facts_of_a_run_name_the_functions` | with `--facts` only the functions of the run get code, a large library beside them changes nothing, and facts of another text are not used |
 //! | `a_rebuild_gives_the_same_bytes`, `the_text_lies_in_pieces` | the writer |
+//! | `optimized_code_lies_in_pieces` | the same for optimized code: each function of a large unit runs its own |
 //! | `native_code_gives_the_results_of_the_bytecode` | the same output, with a vector at the first call and at the eighth, and with a collection before each allocation |
 //! | `a_unit_that_does_not_fit_runs_its_bytecode` | another key, another CPU, another architecture, a wrong digest, a bad table: the bytecode with the same output; a damaged text: no unit |
 //! | `every_way_out_of_a_shared_table_call` | the same for a program of throws, accessors, field initializers, calls, loop polls and jumps that go on in another frame or in the interpreter, in both code forms |
@@ -21,10 +23,17 @@
 //! | `the_first_run_of_a_loop_is_native` | an entry code, and a function with a loop that JS or Rust calls once, run in native code, in both code forms |
 //! | `an_array_of_a_function_with_a_loop_can_have_another_kind` | such a function records from its first call on, so an array literal in it can have another elements kind than without the unit (doc 13 M-R9); the output is the same |
 //! | `a_loop_comes_back_to_its_native_code` | a frame that left the code by a caught throw goes on in it one poll later: at each loop header, with a receiver and with contexts that the code reads; a frame that does not show them stays in the interpreter |
+//! | `a_wrong_fact_costs_time_and_no_result` | optimized code of a training run: with other values it leaves at its checks, has its baseline code after the bound, also with frames of the optimized code on the stack, and the output is the one of the bytecode |
+//! | `a_cache_with_another_way_to_the_value_is_a_failed_check` | a shape with the value in another field, or on its prototype: no wrong value, and the exits stop at the bound |
+//! | `a_collection_that_empties_a_cache_takes_no_code_away` | an exit at a cache that a collection emptied is no wrong guess, however many there are |
+//! | `a_debugger_session_starts_no_code_of_a_unit` | a function that gets hot in a session gets its code at the end of it, in both kinds of units |
+//! | `a_frame_leaves_when_a_debugger_comes` | a client that comes while native or optimized code runs: the frame goes on in the interpreter with its registers |
+//! | `a_loop_sees_the_write_of_a_client_that_is_gone` | a debugger client that comes, writes a field and goes within one poll of a loop: the loop reads the new value |
+//! | `a_terminate_request_ends_an_optimized_loop` | the poll of optimized code; it prints how long the loop ran on |
 //! | `isolates_share_a_unit` | two threads at one time, then again after both are gone |
 //! | `an_offer_is_for_its_own_source` | a waiting native part never goes to another program |
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
 use ep9_bytecode::{Instructions, Opcode, OperandKind, VerifiedUnit};
@@ -34,10 +43,12 @@ use ep9_unit::bunit::{self, Opened};
 use ep9_unit::functions::TEXT_PIECE;
 use ep9_unit::{CodegenOptions, HostInfo};
 use ep9_vm::abi::export_facts;
+use ep9_vm::debug::{DebugCx, DebugHandle, DebugHost, Debugger, Go, ScriptNote, UnitNote, Why};
 use ep9_vm::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig};
 use ep9c::build::{FileMode, unit_bytes, unit_bytes_with};
 use ep9c::choice::{BYTECODE_MAX, CANDIDATES_MAX, Choice, facts as facts_of};
-use ep9c::native::{Native, Request, native_part};
+use ep9c::native::{Native, Optimize, Request, native_part};
+use ep9c::opt::Take;
 
 /// The language with no builtin: numbers, strings, properties of 1 to 6 shapes, elements, classes
 /// with accessors and private names, closures, exceptions through native frames, loops, switch.
@@ -135,6 +146,12 @@ boom(7);
 
 thread_local! {
     static PRINTED: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The debugger client of `come()`.
+    static CLIENT: RefCell<Option<(std::rc::Rc<Client>, DebugHandle)>> = const { RefCell::new(None) };
+    /// The function of `hold()`.
+    static HELD: Cell<u32> = const { Cell::new(0) };
+    /// What `mode()` gives.
+    static MODE: Cell<i32> = const { Cell::new(0) };
     /// The encoded facts of the last run of this thread.
     static FACTS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The same facts as text, by function and slot.
@@ -198,6 +215,32 @@ fn native_frames<'s>(
     Ok(ep9_vm::Local::int32(n as i32))
 }
 
+/// `mode()`: the number of the values that the program takes.
+fn mode_number<'s>(
+    _cx: &mut ep9_vm::Cx<'s>,
+    _this: ep9_vm::Local<'s>,
+    _args: ep9_vm::Args<'s>,
+    _nt: ep9_vm::Local<'s>,
+) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
+    Ok(ep9_vm::Local::int32(MODE.get()))
+}
+
+/// `come()`: the debugger client of this thread, if there is one, connects at the next poll.
+fn come<'s>(
+    _cx: &mut ep9_vm::Cx<'s>,
+    _this: ep9_vm::Local<'s>,
+    _args: ep9_vm::Args<'s>,
+    _nt: ep9_vm::Local<'s>,
+) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
+    CLIENT.with_borrow(|c| {
+        if let Some((client, handle)) = c {
+            client.0.set(true);
+            handle.request();
+        }
+    });
+    Ok(ep9_vm::Local::undefined())
+}
+
 /// `call(f)`: calls `f` from Rust.
 fn call<'s>(
     cx: &mut ep9_vm::Cx<'s>,
@@ -235,12 +278,20 @@ fn run_here(unit: VerifiedUnit, mode: Mode) -> (String, Vec<(&'static str, u64)>
     config.heap.gc_stress = mode.gc_stress;
     config.heap.verify_after_gc = mode.gc_stress != 0;
     let exec = ExecOptions::jitless().feedback(mode.feedback);
+    // As `ep9 --facts-out`: the garbage collection below takes no shape out of the facts.
+    let exec = if mode.feedback == Feedback::FULL {
+        exec.stable_facts()
+    } else {
+        exec
+    };
     let mut iso = Isolate::new_with(config, exec).expect("the preset");
     PRINTED.with(|p| p.borrow_mut().clear());
     iso.register_host_function("print", 1, print);
     iso.register_host_function("walk", 0, walk);
     iso.register_host_function("native_frames", 0, native_frames);
     iso.register_host_function("call", 1, call);
+    iso.register_host_function("mode", 0, mode_number);
+    iso.register_host_function("come", 0, come);
     let compiled = unit.unit().clone();
     let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "unit.js").map(|_| ()));
     if let Err(e) = r {
@@ -283,6 +334,7 @@ fn request(choice: Choice) -> Request<'static> {
         options: CodegenOptions::current(),
         choice,
         facts: &[],
+        opt: None,
     }
 }
 
@@ -340,6 +392,7 @@ fn the_key_has_every_number_of_the_text() {
     let key = names(include_str!("../../ep9_unit/src/codegen.rs"));
     let mut used = names(include_str!("../../ep9_tier/src/facts.rs"));
     used.extend(names(include_str!("../../ep9_tier/src/steps.rs")));
+    used.extend(names(include_str!("../../ep9_tier/src/t2_facts.rs")));
     assert!(used.len() > 100, "the names of facts.rs are not found");
     // A fact of the value encoding: its version is in the header (`ep9_unit::codegen`).
     let known = |n: &String| key.contains(n) || n == "NATIVE_WORD_OFFSET";
@@ -536,12 +589,55 @@ fn the_facts_of_a_run_name_the_functions() {
     assert_eq!((got, count(&counts, "installed")), (want, 1), "{counts:?}");
 }
 
+/// The loops have the same instructions, or ones of the same weight. Only the run says what their operands are.
+#[test]
+fn a_run_says_which_sites_have_no_path() {
+    let text = "function sum(a, s) { for (let i = 0; i < 20; i++) { s = s + a[i & 1]; } return s; }\n\
+                function sum1(a, s) { for (let i = 0; i < 20; i++) { s = s + a[i & 1]; } return s; }\n\
+                function mul(a, b) { let s = a; for (let i = 0; i < 20; i++) { s = a * b; } return s; }\n\
+                function mul1(a, b) { let s = a; for (let i = 0; i < 20; i++) { s = a * b; } return s; }\n\
+                for (let k = 0; k < 9; k++) {\n\
+                  sum([1, 2], 0); sum1({ 0: 1, 1: 2 }, 0);\n\
+                  mul(3, k); mul1(3n, 2n);\n\
+                }\n";
+    let unit = compiled(text);
+    let mode = Mode {
+        dispatch: Dispatch::Match,
+        threshold: 8,
+        feedback: Feedback::FULL,
+        ..FIRST
+    };
+    let facts = std::thread::scope(|s| {
+        on_a_thread(s, || {
+            run_here(compiled(text), mode);
+            FACTS.take()
+        })
+    });
+    let facts = [FactSnapshot::decode(&facts).unwrap()];
+    let picks = |facts: &[FactSnapshot]| -> Vec<u32> {
+        let asked = Request {
+            facts,
+            ..request(Choice::Gain)
+        };
+        let n = native_part(&unit, &asked);
+        (n.functions.iter().map(|e| e.function))
+            .filter(|&f| f != 0)
+            .collect()
+    };
+    assert_eq!(picks(&[]), [1, 2, 3, 4]);
+    assert_eq!(picks(&facts), [1, 3]);
+}
+
 #[test]
 fn a_rebuild_gives_the_same_bytes() {
     let a = baseline(PROGRAM);
     assert!(a == baseline(PROGRAM));
     let plain = unit_bytes("unit.js", PROGRAM, FileMode::SCRIPT, &HostInfo::current()).unwrap();
     assert!(a.len() > plain.len());
+    // With a training run each time.
+    let two = || [0; 2].map(|_| optimized(LEAVES, CodegenOptions::current().threaded, 3));
+    let [a, b] = std::thread::scope(|s| on_a_thread(s, two));
+    assert!(a == b);
 }
 
 /// No function crosses the end of a piece, but one that is larger, which has its piece and the ones after
@@ -808,6 +904,569 @@ fn native_code_writes_the_facts_of_the_bytecode() {
                 }
             }
             assert!(!threaded || got == want, "the encoded facts");
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+/// The unit of `text` as `ep9` compiles a file: the facts of a run name the unit with its source in it.
+fn with_source(text: &str) -> VerifiedUnit {
+    let options = ep9_frontend::CompileOptions {
+        engine_build_id: HostInfo::current().engine_build_id,
+        embed_source: true,
+    };
+    let source = ep9_frontend::SourceOpts::script(ep9_frontend::Strictness::Sloppy);
+    ep9_frontend::compile(text, source, options).expect("it compiles")
+}
+
+/// `text` with optimized code, for at least `least` functions, by the facts of a run with `mode()` 0. On the
+/// thread of the caller.
+fn optimized(text: &str, threaded: bool, least: usize) -> Vec<u8> {
+    optimized_as(text, threaded, least, Take::Worth)
+}
+
+/// [`optimized`] for the functions that `take` says.
+fn optimized_as(text: &str, threaded: bool, least: usize, take: Take) -> Vec<u8> {
+    MODE.set(0);
+    // With inline caches only, no arithmetic site has a fact.
+    let feedback = Feedback::FULL;
+    run_here(with_source(text), Mode { feedback, ..FIRST });
+    let facts = ep9_facts::decode_set(&FACTS.take()).expect("the facts of the run");
+    let all = Request {
+        options: CodegenOptions {
+            threaded,
+            ..CodegenOptions::current()
+        },
+        facts: &facts,
+        opt: Some(Optimize {
+            facts: &facts,
+            take,
+            explain: false,
+        }),
+        ..request(Choice::All)
+    };
+    let host = HostInfo::current();
+    let (bytes, counts) =
+        unit_bytes_with("unit.js", text, FileMode::SCRIPT, &host, Some(&all)).unwrap();
+    assert!(counts.opt.functions >= least, "{counts:?}");
+    bytes
+}
+
+/// Optimized code polls at each pass of a loop: a terminate request ends one with no call and no exit in it.
+#[test]
+fn a_terminate_request_ends_an_optimized_loop() {
+    let text = "const end = mode() ? -1 : 500;\n\
+                function f(n) { let s = 0; for (let i = 0; i !== n; i = (i + 1) & 1023) s = (s + i) & 255; return s; }\n\
+                f(end); f(end);\n";
+    for &threaded in forms() {
+        let (done, ended) = std::sync::mpsc::channel();
+        let run = move || {
+            let bytes = optimized(text, threaded, 1);
+            MODE.set(1);
+            let Opened::Native { unit, native } = bunit::open(&bytes, &HostInfo::current()) else {
+                panic!("a unit with native code");
+            };
+            native.code(&unit).expect("the rows lie in pieces").offer();
+            let config = IsolateConfig {
+                dispatch: FIRST.dispatch,
+                feedback_threshold: FIRST.threshold,
+                ..IsolateConfig::default()
+            };
+            let mut iso = Isolate::new_with(config, ExecOptions::jitless()).expect("the preset");
+            iso.register_host_function("mode", 0, mode_number);
+            let handle = iso.terminate_handle();
+            let stopper = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let asked = std::time::Instant::now();
+                handle.terminate();
+                asked
+            });
+            let r = iso.with_cx(|cx| cx.run_script(unit, "unit.js").map(|_| ()));
+            let late = stopper.join().expect("the stopper").elapsed();
+            assert!(r.expect_err("terminated").terminated, "form T: {threaded}");
+            let counts = iso.with_cx(|cx| Ok(cx.unit_code_counts())).unwrap();
+            assert_eq!((count(&counts, "opt"), count(&counts, "exits")), (1, 0));
+            eprintln!("form T: {threaded}: the loop ended {late:?} after the request");
+            let _ = done.send(());
+        };
+        let thread = std::thread::Builder::new().stack_size(512 << 20);
+        let thread = thread.spawn(run).expect("a thread");
+        let late = ended.recv_timeout(std::time::Duration::from_secs(120));
+        if late == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            panic!("form T: {threaded}: the loop still runs after 120 s");
+        }
+        thread
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+    }
+}
+
+/// `loops` calls back into itself in the middle of its loops, so its checks fail while more frames of its
+/// optimized code are on the stack.
+const LEAVES: &str = r#"
+const m = mode();
+class P { constructor(x) { this.x = x; } }
+const values = [(k) => k, (k) => k % 2 ? 2147483647 - k : k + 0.5, (k) => k % 2 ? -0 : { valueOf() { return k; } }];
+const objects = [(k) => new P(k), (k) => k % 2 ? { y: 1, x: k } : new P(k + 0.5), (k) => k % 3 ? new P("s") : { get x() { return k; } }];
+const value = values[m], object = objects[m];
+function sum(a, n) { let s = 0; for (let i = 0; i < n; i++) { s = s + a; } return s; }
+function field(p, n) { let s = 0; for (let i = 0; i < n; i++) { s = s + p.x; } return s; }
+function loops(a, d, cb) {
+  let s = 0;
+  for (let i = 0; i < 6; i++) {
+    for (let j = 0; j < 10; j++) { s = s + ((a * j) & 7); s = s + (j ^ i); }
+    if (i === 3) s = s + cb(d);
+    for (let j = 0; j < 10; j++) { s = s + a; }
+  }
+  return s;
+}
+function sum1(d) { return d + 1; }
+let odd = 0;
+function end() { if (m === 2 && odd++ % 2) throw { code: 5 }; return 1; }
+function back(d) { return d > 0 ? loops(value(d), d - 1, back) : end(); }
+let out = "";
+for (let k = 0; k < 24; k++) out += sum(value(k), 10) + "," + field(object(k), 10) + "," + loops(k, 0, sum1) + " ";
+for (let k = 0; k < 3; k++) { try { out += loops(1, m ? 18 : 3, back) + " "; } catch (e) { out += "caught " + e.code + " "; } }
+try { field(null, 3); } catch (e) { out += "null"; }
+print(out);
+"#;
+
+#[test]
+fn a_wrong_fact_costs_time_and_no_result() {
+    let host = HostInfo::current();
+    for &threaded in forms() {
+        let on_one_thread = || {
+            let bytecode = || with_source(LEAVES);
+            let bytes = optimized(LEAVES, threaded, 3);
+            for m in 0..3 {
+                MODE.set(m);
+                let (want, _) = run_here(bytecode(), FIRST);
+                assert!(want.contains("null"), "{want}");
+                for gc_stress in [0, 97] {
+                    let at = format!("values {m}, form T: {threaded}, stress {gc_stress}");
+                    let Opened::Native { unit, native } = bunit::open(&bytes, &host) else {
+                        panic!("a unit with native code");
+                    };
+                    native.code(&unit).expect("the rows lie in pieces").offer();
+                    let (got, counts) = run_here(unit, Mode { gc_stress, ..FIRST });
+                    assert_eq!(got, want, "{at}");
+                    assert!(count(&counts, "opt") >= 3, "{at}: {counts:?}");
+                    let (exits, pinned) = (count(&counts, "exits"), count(&counts, "pinned"));
+                    if m == 0 {
+                        assert!(pinned == 0 && exits < 16, "{at}: {counts:?}");
+                    } else {
+                        assert!(pinned >= 2 && exits > 16, "{at}: {counts:?}");
+                    }
+                }
+            }
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+/// No code crosses the end of a piece, and that is so for optimized code and for the code of its loops too.
+#[test]
+fn optimized_code_lies_in_pieces() {
+    let mut text = String::from("const o = { x: 1 }; let t = 0;\n");
+    for i in 0..150 {
+        text += &format!(
+            "function f{i}(o, n) {{ let s = {i}; for (let i = 0; i < n; i++) s = s + o.x; return s; }} t = t + f{i}(o, 4);\n"
+        );
+    }
+    text += "print(t);\n";
+    let on_one_thread = || {
+        let threaded = CodegenOptions::current().threaded;
+        let bytes = optimized_as(&text, threaded, 150, Take::All);
+        let Opened::Native { unit, native } = bunit::open(&bytes, &HostInfo::current()) else {
+            panic!("a unit with native code");
+        };
+        native.code(&unit).expect("the rows lie in pieces").offer();
+        let (got, counts) = run_here(unit, FIRST);
+        assert_eq!(got, format!("{}\n", 150 * 149 / 2 + 150 * 4));
+        assert!(count(&counts, "opt") >= 150, "{counts:?}");
+        assert!(
+            count(&counts, "mapped-bytes") > 2 * TEXT_PIECE as u64,
+            "{counts:?}"
+        );
+    };
+    std::thread::scope(|s| on_a_thread(s, on_one_thread));
+}
+
+/// The inline cache of a site says where the property is, and the code takes only the place that the facts name: for
+/// another field of the object, and for a property of its prototype, each check fails, from the first call on. And a
+/// loop whose check fails in each round leaves its code for good at the bound.
+#[test]
+fn a_cache_with_another_way_to_the_value_is_a_failed_check() {
+    let text = "const m = mode();\n\
+                class A { constructor() { this.y = 5; } }\n\
+                A.prototype.x = 7;\n\
+                function make(i) { return m === 0 ? { x: 1 } : m === 1 ? { y: 5, x: 7 } : m === 2 ? new A()\n\
+                  : i & 1 ? { z: 5, x: 7 } : { y: 5, x: 7 }; }\n\
+                function f(a, b, n) { let s = 0; for (let i = 0; i < n; i++) { const o = a; a = b; b = o; s = s + o.x; } return s; }\n\
+                print(f(make(0), make(1), 200));\n\
+                for (let i = 0; i < 3; i++) print(f(make(0), make(1), 10));\n";
+    for &threaded in forms() {
+        let on_one_thread = || {
+            let bytes = optimized_as(text, threaded, 1, Take::All);
+            for m in 0..4 {
+                MODE.set(m);
+                let x = if m == 0 { 1 } else { 7 };
+                let want = format!("{1}\n{0}\n{0}\n{0}\n", 10 * x, 200 * x);
+                let Opened::Native { unit, native } = bunit::open(&bytes, &HostInfo::current())
+                else {
+                    panic!("a unit with native code");
+                };
+                native.code(&unit).expect("the rows lie in pieces").offer();
+                let (got, counts) = run_here(unit, FIRST);
+                let at = format!("values {m}, form T: {threaded}: {counts:?}");
+                assert_eq!(got, want, "{at}");
+                let (exits, pinned) = (count(&counts, "exits"), count(&counts, "pinned"));
+                // (16 is the bound of one function, `FAILED_MAX` in `unit_hot.rs`; `make` leaves some times too. Only
+                // form T goes back into a loop, so in form N a call leaves 1 time.)
+                let bound = threaded && m != 0;
+                assert!((pinned >= 1) == bound && exits < 40, "{at}");
+            }
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+/// An exception that nobody catches names its line: thrown by a callee of optimized code, by an instruction of it
+/// that has a check, and by a function that is in optimized code 3 times.
+#[test]
+fn an_exception_in_optimized_code_has_its_place() {
+    let text = "const m = mode();\n\
+                class P { constructor(x) { this.x = x; } }\n\
+                function g(p) {\n\
+                  if (m === 1) throw 5;\n\
+                  return m === 2 ? p.q.r : p.x;\n\
+                }\n\
+                function f(p, n, k) {\n\
+                  let s = 0;\n\
+                  for (let i = 0; i < n; i++) {\n\
+                    for (let j = 0; j < 9; j++) s = s + p.x;\n\
+                    if (i === k)\n\
+                      s = s + g(p);\n\
+                  }\n\
+                  return s;\n\
+                }\n\
+                function down(p, d) {\n\
+                  let s = 0;\n\
+                  for (let i = 0; i < 4; i++) for (let j = 0; j < 9; j++) s = s + p.x;\n\
+                  if (d === 0) return m === 4 ? s + undefined.y : s;\n\
+                  return s + down(p, d - 1);\n\
+                }\n\
+                const p = new P(2);\n\
+                for (let i = 0; i < 3; i++) print(f(p, 4, 9), down(p, 2));\n\
+                print(f(m === 3 ? undefined : p, 4, 2));\n\
+                print(down(p, 2));\n";
+    for &threaded in forms() {
+        let on_one_thread = || {
+            let bytes = optimized_as(text, threaded, 4, Take::All);
+            for m in 0..5 {
+                MODE.set(m);
+                let (want, _) = run_here(with_source(text), FIRST);
+                assert_eq!(want.contains(" at "), m != 0, "{want}");
+                for gc_stress in [0, 11] {
+                    let Opened::Native { unit, native } = bunit::open(&bytes, &HostInfo::current())
+                    else {
+                        panic!("a unit with native code");
+                    };
+                    native.code(&unit).expect("the rows lie in pieces").offer();
+                    let (got, counts) = run_here(unit, Mode { gc_stress, ..FIRST });
+                    let at =
+                        format!("mode {m}, form T: {threaded}, stress {gc_stress}: {counts:?}");
+                    assert_eq!(got, want, "{at}");
+                    assert!(count(&counts, "opt") >= 4, "{at}");
+                }
+            }
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+/// A function that is called once finds each inline cache empty in the first round of its loop, and leaves its code
+/// there. Each time T0 fills the cache, and the frame goes on in the optimized code of that loop at the next round.
+/// (Form N has no way into a loop.) A fact that is wrong in each round pins the function.
+#[test]
+fn a_loop_that_left_goes_on_in_its_optimized_code() {
+    let text = "const m = mode();\n\
+                class P { constructor(x, y) { this.x = x; this.y = y; } }\n\
+                function once(p, n) {\n\
+                  let s = 0;\n\
+                  for (let i = 0; i < n; i++) {\n\
+                    for (let j = 0; j < 20; j++) { s = s + (j & 3); s = s + p.x; }\n\
+                    s = s - p.y;\n\
+                  }\n\
+                  return s;\n\
+                }\n\
+                print(once(new P(m ? 0.5 : 1, 2), 8));\n";
+    for &threaded in forms() {
+        let on_one_thread = || {
+            let bytes = optimized(text, threaded, 1);
+            for (m, want) in [(0, "384\n"), (1, "304\n")] {
+                for gc_stress in [0, 13] {
+                    MODE.set(m);
+                    let Opened::Native { unit, native } = bunit::open(&bytes, &HostInfo::current())
+                    else {
+                        panic!("a unit with native code");
+                    };
+                    native.code(&unit).expect("the rows lie in pieces").offer();
+                    let (got, counts) = run_here(unit, Mode { gc_stress, ..FIRST });
+                    let at =
+                        format!("values {m}, form T: {threaded}, stress {gc_stress}: {counts:?}");
+                    assert_eq!(got, want, "{at}");
+                    let [loops, exits, unfilled, pinned] =
+                        ["opt-loops", "exits", "exits-unfilled", "pinned"]
+                            .map(|n| count(&counts, n));
+                    match (threaded, m) {
+                        // The inner loop at `p.x`, the outer one at `p.y`: each is empty once.
+                        (true, 0) => assert!(
+                            (1..=2).contains(&loops) && exits == 2 && unfilled == 2 && pinned == 0,
+                            "{at}"
+                        ),
+                        (true, _) => assert!(loops >= 1 && exits >= 16 && pinned == 1, "{at}"),
+                        (false, _) => assert!(loops == 0 && exits == 1, "{at}"),
+                    }
+                }
+            }
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+/// The unit of `bytes`, and an isolate that has the host functions of `text` and gives the unit its native code.
+fn ready(bytes: &[u8]) -> (VerifiedUnit, Isolate) {
+    let Opened::Native { unit, native } = bunit::open(bytes, &HostInfo::current()) else {
+        panic!("a unit with native code");
+    };
+    native.code(&unit).expect("the rows lie in pieces").offer();
+    let config = IsolateConfig {
+        dispatch: FIRST.dispatch,
+        feedback_threshold: FIRST.threshold,
+        ..IsolateConfig::default()
+    };
+    let mut iso = Isolate::new_with(config, ExecOptions::jitless()).expect("the preset");
+    PRINTED.with(|p| p.borrow_mut().clear());
+    iso.register_host_function("print", 1, print);
+    iso.register_host_function("native_frames", 0, native_frames);
+    iso.register_host_function("mode", 0, mode_number);
+    iso.register_host_function("come", 0, come);
+    (unit, iso)
+}
+
+fn run_in(iso: &mut Isolate, unit: VerifiedUnit) {
+    iso.with_cx(|cx| cx.run_script(unit, "unit.js").map(|_| ()))
+        .expect("no exception");
+}
+
+/// A major collection takes the shape of an object away with its last object, and the inline caches of that shape
+/// with it. The guess is still right, so however often that happens, the function keeps its optimized code.
+#[test]
+fn a_collection_that_empties_a_cache_takes_no_code_away() {
+    // 8 shapes, each at a site of its own, so each collection is followed by 8 calls that leave.
+    let each = |f: fn(usize) -> String| (0..8).map(f).collect::<String>();
+    let text = format!(
+        "function f(o, k) {{ {} return 0; }}\n\
+         function make(k) {{ const o = {{}}; {} return o; }}\n\
+         function round() {{ let t = 0; for (let k = 0; k < 8; k++) t += f(make(k), k); return t; }}\n\
+         round();\n",
+        each(|k| format!("if (k === {k}) return o.p{k} + 1; ")),
+        each(|k| format!("if (k === {k}) o.p{k} = k; ")),
+    );
+    let on_one_thread = || {
+        let threaded = CodegenOptions::current().threaded;
+        let (unit, mut iso) = ready(&optimized_as(&text, threaded, 1, Take::All));
+        run_in(&mut iso, unit);
+        // (From Rust: in a debug build a loop of the interpreter keeps each object that it saw on the native stack.)
+        for _ in 0..16 {
+            iso.collect_garbage();
+            run_in(&mut iso, compiled("print(round());\n"));
+        }
+        assert_eq!(PRINTED.with(|p| p.borrow().clone()), "36\n".repeat(16));
+        let counts = iso.with_cx(|cx| Ok(cx.unit_code_counts())).unwrap();
+        // (64 is the bound between two collections, `UNFILLED_MAX` in `unit_hot.rs`.)
+        assert!(count(&counts, "exits-unfilled") > 64, "{counts:?}");
+        assert_eq!(count(&counts, "pinned"), 0, "{counts:?}");
+    };
+    std::thread::scope(|s| on_a_thread(s, on_one_thread));
+}
+
+/// A debugger that is connected or not, at the next poll.
+struct Client(Cell<bool>);
+
+impl DebugHost for Client {
+    fn script(&self, unit: &UnitNote<'_>) -> Option<ScriptNote> {
+        Some(ScriptNote {
+            url: unit.file.to_owned(),
+            ..ScriptNote::default()
+        })
+    }
+    fn script_loaded(&self, _: &Debugger<'_>, _: u32) {}
+    fn debug_info(&self, _: &UnitNote<'_>) -> Option<ep9_bytecode::DebugInfo> {
+        None
+    }
+    fn poll(&self, cx: &mut DebugCx<'_, '_>) {
+        let d = cx.debugger();
+        if self.0.get() {
+            d.connect();
+        } else {
+            d.disconnect();
+        }
+    }
+    fn paused(&self, _: &mut DebugCx<'_, '_>, _: &Why) -> Go {
+        Go::Resume
+    }
+}
+
+/// A function that gets its feedback vector in a debugger session runs its bytecode until the session ends, and
+/// then its native code: no machine code of a program starts while a client is there (`debug/park.rs`).
+#[test]
+fn a_debugger_session_starts_no_code_of_a_unit() {
+    let text = "class P { constructor(x) { this.x = x; } }\n\
+                const p = new P(2);\n\
+                function f(n) { let s = 0; for (let i = 0; i < n; i++) { s = (s + i) & 255; s = s + p.x; } return s; }\n\
+                for (let i = 0; i < 12; i++) print(f(20), native_frames());\n\
+                function g(n) { let s = native_frames(); for (let i = 0; i < n; i++) s = s + 1; return s; }\n\
+                print(g(3));\n";
+    for optimize in [false, true] {
+        let on_one_thread = || {
+            let bytes = if optimize {
+                optimized(text, CodegenOptions::current().threaded, 1)
+            } else {
+                baseline(text)
+            };
+            let (unit, mut iso) = ready(&bytes);
+            let client = std::rc::Rc::new(Client(Cell::new(true)));
+            let handle = iso.attach_debugger(client.clone());
+            let installed = |iso: &mut Isolate| {
+                let counts = iso.with_cx(|cx| Ok(cx.unit_code_counts())).unwrap();
+                assert_eq!(count(&counts, "units"), 1, "{counts:?}");
+                (count(&counts, "installed"), count(&counts, "opt"))
+            };
+            handle.request();
+            iso.with_cx(|cx| cx.debug_poll()).expect("a poll");
+            run_in(&mut iso, unit);
+            assert_eq!(installed(&mut iso), (0, 0), "optimized: {optimize}");
+            client.0.set(false);
+            handle.request();
+            iso.with_cx(|cx| cx.debug_poll()).expect("a poll");
+            let (all, opt) = installed(&mut iso);
+            assert!(all >= 2 && (opt >= 1) == optimize, "{all} {opt}");
+            run_in(&mut iso, compiled("print(f(20), g(3) > 3);\n"));
+            let want = "230 0\n".repeat(12) + "3\n230 true\n";
+            assert_eq!(PRINTED.with(|p| p.borrow().clone()), want);
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+/// A client that comes while a function runs: its frame goes on in the interpreter at the next poll, with each
+/// register that it still reads, also if the code is optimized. In form T only: a text of form N calls the
+/// interpreter for the rest of its frame, so its own native frame stays below it, and no count says that it left.
+#[test]
+fn a_frame_leaves_when_a_debugger_comes() {
+    // The second loop runs until the frame has left its native code. The third one is longer than a budget: no poll
+    // of it takes the frame back.
+    let text = "function f(n, d) {\n\
+                  let s = 0, a = n * 3, b = d + 0.5, k = 0;\n\
+                  for (let i = 0; i < n; i++) { s = (s + i) & 255; b = b + 0.25; }\n\
+                  const first = b, native = native_frames() > 0;\n\
+                  come();\n\
+                  while (k < 3 || (k < 90000 && native_frames() > 0)) { k = k + 1; b = b + d; }\n\
+                  const left = k > 3 && k < 90000;\n\
+                  if (left) for (let i = 0; i < 12000; i++) s = (s + i) & 255;\n\
+                  return s + ' ' + first + ' ' + (b === first + k * d) + ' ' + a + ' ' + native + ' ' + left + ' ' + (native_frames() > 0);\n\
+                }\n\
+                for (let i = 0; i < 4; i++) f(40, 2);\n";
+    for optimize in [false, true] {
+        for &threaded in forms().iter().filter(|t| **t) {
+            let on_one_thread = || {
+                let bytes = if optimize {
+                    optimized_as(text, threaded, 1, Take::All)
+                } else {
+                    in_form(text, threaded)
+                };
+                let (unit, mut iso) = ready(&bytes);
+                let client = std::rc::Rc::new(Client(Cell::new(false)));
+                let handle = iso.attach_debugger(client.clone());
+                // (0 in the warm-up, so its second loop ends after 3 rounds.)
+                iso.register_host_function("native_frames", 0, mode_number);
+                run_in(&mut iso, unit);
+                iso.register_host_function("native_frames", 0, native_frames);
+                CLIENT.set(Some((client, handle)));
+                run_in(&mut iso, compiled("print(f(40, 2));\n"));
+                CLIENT.set(None);
+                let got = PRINTED.with(|p| p.borrow().clone());
+                assert_eq!(
+                    got, "156 12.5 true 120 true true false\n",
+                    "{optimize} {threaded}"
+                );
+            };
+            std::thread::scope(|s| on_a_thread(s, on_one_thread));
+        }
+    }
+}
+
+/// A client that comes at a poll, calls the JS function that the program gave, and goes before the poll ends.
+struct Passer;
+
+impl DebugHost for Passer {
+    fn script(&self, _: &UnitNote<'_>) -> Option<ScriptNote> {
+        Some(ScriptNote::default())
+    }
+    fn script_loaded(&self, _: &Debugger<'_>, _: u32) {}
+    fn debug_info(&self, _: &UnitNote<'_>) -> Option<ep9_bytecode::DebugInfo> {
+        None
+    }
+    fn poll(&self, cx: &mut DebugCx<'_, '_>) {
+        cx.debugger().connect();
+        let change = cx.cx().debug_held(HELD.get()).expect("the program gave it");
+        cx.cx()
+            .call(change, ep9_vm::Local::undefined(), &[])
+            .expect("no exception");
+        cx.debugger().disconnect();
+    }
+    fn paused(&self, _: &mut DebugCx<'_, '_>, _: &Why) -> Go {
+        Go::Resume
+    }
+}
+
+/// `hold(f)`: what [`Passer`] calls.
+fn hold<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    _this: ep9_vm::Local<'s>,
+    args: ep9_vm::Args<'s>,
+    _nt: ep9_vm::Local<'s>,
+) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
+    HELD.set(cx.debug_hold(args.get(0)));
+    Ok(ep9_vm::Local::undefined())
+}
+
+/// Optimized code reads a field that its loop does not write 1 time, before the loop. A debugger client can write
+/// it at a poll of the loop, also one that is gone when the poll ends.
+#[test]
+fn a_loop_sees_the_write_of_a_client_that_is_gone() {
+    let text = "const o = { x: 1 };\n\
+                function f(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s + o.x; return s; }\n\
+                for (let i = 0; i < 4; i++) f(o, 20);\n\
+                if (mode() === 1) hold(() => { o.x = 1000; });\n";
+    for optimize in [false, true] {
+        let on_one_thread = || {
+            let threaded = CodegenOptions::current().threaded;
+            let bytes = if optimize {
+                optimized_as(text, threaded, 1, Take::All)
+            } else {
+                baseline(text)
+            };
+            let (unit, mut iso) = ready(&bytes);
+            iso.register_host_function("hold", 1, hold);
+            let handle = iso.attach_debugger(std::rc::Rc::new(Passer));
+            MODE.set(1);
+            run_in(&mut iso, unit);
+            handle.request();
+            run_in(&mut iso, compiled("print(f(o, 60000) > 60000);\n"));
+            assert_eq!(PRINTED.with(|p| p.borrow().clone()), "true\n", "{optimize}");
         };
         std::thread::scope(|s| on_a_thread(s, on_one_thread));
     }

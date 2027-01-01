@@ -622,11 +622,14 @@ const VM_FACTS: &[(&str, &str)] = &[
     ("steps.rs", "use ep9_vm::layout;"),
     ("native.rs", "Cx::unit_function_digests"),
     ("native.rs", "Cx::unit_function_flags"),
+    ("opt.rs", "use ep9_vm::Cx;"),
+    ("opt.rs", "Cx::unit_function_flags"),
 ];
 
 /// Row I9 (07:141; 13:246): `ep9c` never compiles an eval or `Function()` string. (1) In the
-/// source of the crate the one compile call is the file entry `ep9_frontend::compile` in
-/// `src/build.rs`; no string compile entry, no run-time compile hook and no isolate is named, and the
+/// source of the crate the one compile call of a text is the file entry `ep9_frontend::compile` in
+/// `src/build.rs` (`src/opt.rs` compiles the bytecode of that unit with `ep9_opt::compile`, and takes no
+/// text); no string compile entry, no run-time compile hook and no isolate is named, and the
 /// VM is named only for the facts of the writer of native code ([`VM_FACTS`]).
 /// (2) A file that calls `eval` and `Function` builds to the unit of the file alone: a script
 /// unit with the functions of the file, equal to the compile of the file.
@@ -662,6 +665,9 @@ fn inv_i9_strings_stay_out() {
                 let call = &code[at..];
                 let end = call.find('(').unwrap_or(call.len());
                 assert!(allowed(&call[..end]), "src/{name}:{}: {call}", i + 1);
+            }
+            if name == "opt.rs" && code.contains("ep9_opt::compile(") {
+                continue;
             }
             compile_calls.extend(
                 code.match_indices("compile(")

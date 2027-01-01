@@ -46,7 +46,23 @@ fn every_refusal() {
         assert_eq!(no(&|r| r.bytecode = &[]), Refusal::Bytecode(0));
         assert_eq!(no(&|r| r.lowering = Lowering::Jitless), Refusal::Mode);
         assert_eq!(no(&|r| r.lowering = Lowering::Hybrid), Refusal::Mode);
-        assert_eq!(no(&|r| r.target = Target::Unit { slot: 1 }), Refusal::Mode);
+        assert_eq!(no(&|r| r.target = Target::Unit { slot: 0 }), Refusal::Mode);
+        // Unit text has no id of one run.
+        let live = LiveIds::default();
+        let unit = CompileRequest {
+            target: Target::Unit { slot: 0 },
+            lowering: Lowering::Jitless,
+            guards: GuardTable::AOT,
+            live: Some(&live),
+            ..*req
+        };
+        assert_eq!(compile(&unit).err(), Some(Refusal::Mode));
+        let slow = CompileRequest {
+            guards: GuardTable::JITLESS,
+            live: None,
+            ..unit
+        };
+        assert_eq!(compile(&slow).err(), Some(Refusal::Mode));
         assert_eq!(no(&|r| r.guards = GuardTable::JITLESS), Refusal::Mode);
         // With no fact the loop is all steps.
         assert_eq!(no(&|_| ()), Refusal::NotWorth);

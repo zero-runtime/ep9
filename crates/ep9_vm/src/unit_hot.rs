@@ -10,8 +10,13 @@
 //!  feedback::make (the vector of a function exists now)
 //!    vector_made: the rows of the function --> its digest --> select() --> the piece of the text
 //!                 (mapped at its first use) --> the dispatch slot --> fill_hints
+//!  a check fails in optimized code (kind 4) --> native::rt_deopt_code: the frame is right, T0 goes on
+//!    exited: counts; after FAILED_MAX exits the function has its second code for good (PIN): the baseline
+//!            code of the unit, or its bytecode
+//!    look_soon: T0 polls at each of its next units, so a loop does not wait for the end of the budget
 //!  a loop of a T0 frame of a function with unit code, after a poll
-//!    loop_entry: the loops of the row --> the frame shows what the code needs --> the code goes on
+//!    loop_entry: the optimized code for this loop, if the function has some and is not pinned; else the
+//!                loops of the baseline row --> the frame shows what the code needs --> the code goes on
 //!  the call that made the vector enters the native code: its frame starts at the ENTER stub
 //!  (`call::start_pc`); so does an entry from Rust (interp::run). In form N, which no writer makes now, a
 //!  call from JS and a construct run the bytecode once more
@@ -25,16 +30,23 @@
 //! | A piece is in the process text map of the loader (H35 S2: text is per process), keyed by the content hash of its unit and its place. Code belongs to one function of an isolate, so a second unit with equal bytes in one isolate has a map of its own | [`piece_key`], [`HotCode::copy`] |
 //! | The bytecode of a function decides: another digest, a CPU bit that the host lacks, an isolate that takes no unit code, a text that does not map or an unwind section that does not fit, and the function runs its bytecode. Each outcome is a [`Reason`] | [`HotCode::install`] |
 //! | An `ics_only` isolate writes no record into a vector, and T1 text asks the hint bits of a site before it tries doubles, strings or objects. So the install sets them. An `ics_only` export keeps no such slot (`facts_export::keep`), and T0 reads none in this mode | [`fill_hints`] |
+//! | A function has a row for its optimized code, one for each loop of it, and one for its baseline code, and `select()` picks optimized code first. All have the kind `AotBaseline` in the slot and in the registry: the call paths enter both by the form byte, since the entry contract is one. The rows know which is which. No slot has the code of a loop | [`HotCode::take`], [`HotCode::loop_at`] |
+//! | No code comes into a slot while a debugger is connected; the functions wait for the end of the session | [`HotCode::install`], [`session_ended`] |
+//! | The deopt records of optimized code are in the side table of the isolate before the slot has the code | [`HotCode::make_live`] |
+//! | An exit whose record names an inline cache that T0 has not filled yet is no wrong guess. It has a bound of its own, for a site that T0 never fills; each major collection starts that count again. The exits of the code of a loop count for its function | [`HotCode::exited`] |
 //! | A run with no unit pays one load per loaded unit and one test per vector | [`attach`], [`vector_made`] |
 
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ops::Range;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ep9_bytecode::FeedbackSlotKind;
 use ep9_bytecode::sha256::Sha256;
 
-use crate::dispatch::{DispatchKind, FORM_NESTED, FORM_THREADED};
+use crate::deopt::CodeMeta;
+use crate::dispatch::{CodeEntry, CodeRegistry as _, DispatchKind, FORM_NESTED, FORM_THREADED};
+use crate::interp::Cx;
 use crate::layout;
 use crate::runtime::Runtime;
 use crate::select::{CodeObject, CodeSet, ObjectState, Pick, Policy, Session, select};
@@ -47,6 +59,52 @@ mod tag {
     pub(super) const THREADED: u8 = 1;
     /// The function has a loop: 1 call can be all of its work.
     pub(super) const LOOP: u8 = 2;
+    /// The code starts at the header of a loop, for a frame that is in it: no slot has this code.
+    pub(super) const IN_LOOP: u8 = 4;
+}
+
+/// The wrong guesses of the optimized code of one function before its second code has the slot for good (the
+/// PIN rule of H32).
+const FAILED_MAX: u32 = 16;
+/// The same for exits at inline caches that are not filled yet, from one major collection to the next: a
+/// collection empties the cache of a shape whose last object is gone, and the guess is still right.
+const UNFILLED_MAX: u32 = 64;
+
+/// The exits of the optimized code of one function.
+#[derive(Clone, Copy, Debug, Default)]
+struct Exits {
+    failed: u32,
+    /// All exits at an empty cache, and the ones after the collection number `collection`.
+    unfilled: u32,
+    since: u32,
+    collection: u64,
+    /// The function lost its optimized code for good.
+    pinned: bool,
+}
+
+/// The counts of the optimized code of units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OptCounts {
+    /// The functions that got such code.
+    pub functions: u64,
+    /// The loops that a frame went on in.
+    pub loops: u64,
+    /// The exits by a wrong guess.
+    pub failed: u64,
+    /// The exits at an inline cache that was not filled yet.
+    pub unfilled: u64,
+    /// The functions that lost the code.
+    pub pinned: u64,
+}
+
+impl OptCounts {
+    pub(crate) fn add(&mut self, o: &OptCounts) {
+        self.functions += o.functions;
+        self.loops += o.loops;
+        self.failed += o.failed;
+        self.unfilled += o.unfilled;
+        self.pinned += o.pinned;
+    }
 }
 
 /// The size of a piece of text, and the alignment of its start in the text.
@@ -75,6 +133,19 @@ pub(crate) struct Row {
     /// of a resume marker in the code, the needs (bit 31: the receiver is a cell; bits 0 to 15: a count of
     /// contexts), and for each context a register operand (`i32::MIN`: the current context), the hops, the slots.
     pub loops: Box<[u32]>,
+    /// The deopt table of optimized code (the H29 bytes); empty for baseline code.
+    pub deopt: Box<[u8]>,
+}
+
+impl Row {
+    fn is_opt(&self) -> bool {
+        self.kind == DispatchKind::AotOpt as u8
+    }
+
+    /// The code starts at the first instruction of the function.
+    fn whole(&self) -> bool {
+        self.tag & tag::IN_LOOP == 0
+    }
 }
 
 /// A piece of the text and, after its first use, where it is mapped.
@@ -102,6 +173,8 @@ pub(crate) struct HotCode {
     live: Box<[Cell<bool>]>,
     /// For each row: a frame that was in a loop went on in this code.
     entered: Box<[Cell<bool>]>,
+    /// By function, for the ones that left their optimized code.
+    exits: RefCell<BTreeMap<u32, Exits>>,
     /// By place.
     pieces: Box<[Piece]>,
     /// The digest of the string table of the unit, made at the first install.
@@ -109,6 +182,8 @@ pub(crate) struct HotCode {
     unwind: OnceCell<Option<Unwind>>,
     policy: Cell<Option<Policy>>,
     report: RefCell<Report>,
+    /// The functions whose vector came while a debugger was connected ([`session_ended`]).
+    later: RefCell<Vec<u32>>,
 }
 
 thread_local! {
@@ -165,11 +240,13 @@ impl Offer {
             live: rows.iter().map(|_| Cell::new(false)).collect(),
             entered: rows.iter().map(|_| Cell::new(false)).collect(),
             rows: rows.into_boxed_slice(),
+            exits: RefCell::new(BTreeMap::new()),
             pieces,
             strings: OnceCell::new(),
             unwind: OnceCell::new(),
             policy: Cell::new(None),
             report: RefCell::new(Report::default()),
+            later: RefCell::new(Vec::new()),
         };
         Some(Offer { source, hot })
     }
@@ -284,6 +361,17 @@ pub(crate) fn vector_made(rt: &Runtime, fi: &FunctionInfo) {
     }
 }
 
+/// The end of a debugger session: the functions whose vector came in it get their code. No machine code of a
+/// program's function starts while a debugger is connected (`debug/park.rs`).
+pub(crate) fn session_ended(rt: &Runtime) {
+    for lu in &*rt.units.borrow() {
+        let Some(hot) = lu.native.get() else { continue };
+        for id in hot.later.take() {
+            hot.install(rt, lu, &lu.infos[id as usize]);
+        }
+    }
+}
+
 /// True if `fi`, which ran its bytecode before this call made its vector, has unit code now: the
 /// call goes on in it (`interp::run`), and its loops do (`tier::loop_entry`).
 #[inline]
@@ -292,21 +380,142 @@ pub(crate) fn came_with_the_vector(fi: &FunctionInfo) -> bool {
 }
 
 /// Where the loop of the T0 frame at the top, whose header is at the bytecode offset `header`, goes on in the
-/// baseline code of a unit for the function `fi`: the address of a resume marker. `None`: there is no such code
-/// or no entry for this header, or the frame does not show what the code takes for true.
+/// code of a unit for the function `fi`: the address of a resume marker, in optimized code for this loop or in
+/// baseline code. `None`: there is no such code or no entry for this header, or the frame does not show what the
+/// code takes for true.
 ///
 /// The state is that of a `JumpLoop` in the code (`tier.rs`, `loop_entry`): each register is in the frame, and
-/// the accumulator holds nothing that an instruction reads. The slot of `fi` does not count: optimized code of
-/// a unit whose check failed goes on in the baseline code of the same unit this way.
+/// the accumulator holds nothing that an instruction reads. The slot of `fi` does not count: a frame whose
+/// optimized code left by a check goes on in code of the same unit this way.
 pub(crate) fn loop_entry(rt: &Runtime, fi: &FunctionInfo, header: u32) -> Option<usize> {
     let hot = fi.loaded_unit()?.native.get()?;
-    hot.loop_at(rt, fi, header)
+    let to = hot.loop_at(rt, fi, header)?;
+    rt.look_soon.set(0);
+    Some(to)
+}
+
+/// The units of T0 after an exit that each poll: the frame that left can be in a loop, and the code for it is
+/// there. Most loops come to their end before that; a call in the loop, or a loop of a callee, uses some up.
+const LOOKS: u32 = 64;
+
+/// True if the budget after this poll is one unit ([`LOOKS`]).
+pub(crate) fn polls_soon(rt: &Runtime) -> bool {
+    let n = rt.look_soon.get();
+    n != 0 && {
+        rt.look_soon.set(n - 1);
+        true
+    }
+}
+
+/// Optimized code of `fi` left by the check at the feedback slot `slot`, and its frame is right again. No GC
+/// point.
+#[cold]
+#[inline(never)]
+pub(crate) fn exited(cx: &mut Cx, fi: &FunctionInfo, slot: Option<u32>) {
+    let rt = cx.rt();
+    if let Some(hot) = fi.loaded_unit().and_then(|lu| lu.native.get()) {
+        hot.exited(rt, fi, slot);
+        rt.look_soon.set(LOOKS);
+        cx.budget = cx.budget.min(1);
+    }
+}
+
+/// True if the slot `slot` of `fi` is an inline cache with no entry yet.
+fn not_filled(fi: &FunctionInfo, slot: u32) -> bool {
+    use FeedbackSlotKind as K;
+    let unit = fi.loaded_unit();
+    let function = unit.and_then(|lu| lu.unit.functions.get(fi.function_id as usize));
+    let kind = function.and_then(|f| f.feedback_slots.get(slot as usize));
+    let cache = matches!(
+        kind,
+        Some(
+            K::LoadNamed
+                | K::StoreNamed
+                | K::DefineNamedOwn
+                | K::LoadGlobal
+                | K::LoadGlobalInsideTypeof
+                | K::StoreGlobal
+        )
+    );
+    cache
+        && crate::feedback::vector(fi)
+            .is_some_and(|v| crate::ic::state(v, slot) == crate::ic::State::Uninitialized)
 }
 
 impl HotCode {
+    /// [`exited`] in this unit.
+    fn exited(&self, rt: &Runtime, fi: &FunctionInfo, slot: Option<u32>) {
+        let mut all = self.exits.borrow_mut();
+        let e = all.entry(fi.function_id).or_default();
+        if slot.is_some_and(|s| not_filled(fi, s)) {
+            e.unfilled = e.unfilled.saturating_add(1);
+            let now = rt.heap.major_collections();
+            if e.collection != now {
+                (e.collection, e.since) = (now, 0);
+            }
+            e.since += 1;
+        } else {
+            e.failed = e.failed.saturating_add(1);
+        }
+        // (Or a debugger had the code aside when the bound was reached.)
+        if !e.pinned && e.failed < FAILED_MAX && e.since < UNFILLED_MAX {
+            return;
+        }
+        e.pinned = true;
+        drop(all);
+        let places = self.rows_of(fi.function_id);
+        let mut first = places
+            .clone()
+            .filter(|&i| self.rows[i].is_opt() && self.rows[i].whole());
+        // Not in the slot: the function lost this code before, or a debugger took the slot. The code of a loop has
+        // no slot: it goes with the one that has.
+        if !first.any(|i| self.address(i) == Some(fi.slot.entry())) {
+            return;
+        }
+        let second = self.pick(rt, places, true, Row::whole);
+        if second.is_none_or(|i| self.take(rt, fi, i).is_err()) {
+            fi.install_bytecode();
+        }
+    }
+
+    /// The counts of the optimized code.
+    pub(crate) fn opt_counts(&self) -> OptCounts {
+        let mut out = OptCounts::default();
+        for (r, _) in
+            (self.rows.iter().zip(&self.live)).filter(|(r, live)| r.is_opt() && live.get())
+        {
+            let n = if r.whole() {
+                &mut out.functions
+            } else {
+                &mut out.loops
+            };
+            *n += 1;
+        }
+        for e in self.exits.borrow().values() {
+            out.failed += u64::from(e.failed);
+            out.unfilled += u64::from(e.unfilled);
+            out.pinned += u64::from(e.pinned);
+        }
+        out
+    }
+
     /// [`loop_entry`] in this unit.
     fn loop_at(&self, rt: &Runtime, fi: &FunctionInfo, header: u32) -> Option<usize> {
-        let i = self.live_baseline(fi)?;
+        let places = self.rows_of(fi.function_id);
+        // Some code of `fi` was installed: so its bytecode passed the check, and its hints are in the vector.
+        if !places.clone().any(|i| self.live[i].get()) {
+            return None;
+        }
+        let pinned = (self.exits.borrow().get(&fi.function_id)).is_some_and(|e| e.pinned);
+        let starts_here = |r: &Row| !r.whole() && r.loops.first() == Some(&header);
+        if !pinned
+            && let Some(i) = self.pick(rt, places.clone(), false, starts_here)
+            && let Ok(start) = self.make_live(rt, fi, i)
+        {
+            self.entered[i].set(true);
+            return self.rows[i].loops.get(1).map(|&at| start + at as usize);
+        }
+        let i = self.live_baseline(rt, fi, places)?;
         let row = &self.rows[i];
         let mut words = &row.loops[..];
         while let [off, at, needs, rest @ ..] = words {
@@ -327,13 +536,52 @@ impl HotCode {
         None
     }
 
-    /// The place of the row of the baseline code of `fi` in form T, if that code was installed: so its bytecode, its CPU
-    /// bits and its text passed all checks, and its hints are in the vector.
-    fn live_baseline(&self, fi: &FunctionInfo) -> Option<usize> {
-        let kind = DispatchKind::AotBaseline as u8;
-        self.rows_of(fi.function_id)
-            .find(|&i| self.live[i].get() && self.rows[i].kind == kind)
-            .filter(|&i| self.rows[i].tag & tag::THREADED != 0)
+    /// The place of the row of the baseline code of `fi` in form T, one of `places`. The baseline code behind optimized code
+    /// comes into the registry here, at the first loop that needs it.
+    fn live_baseline(
+        &self,
+        rt: &Runtime,
+        fi: &FunctionInfo,
+        places: Range<usize>,
+    ) -> Option<usize> {
+        let i = self.pick(rt, places, true, Row::whole)?;
+        let row = &self.rows[i];
+        if row.is_opt() || row.tag & tag::THREADED == 0 {
+            return None;
+        }
+        self.make_live(rt, fi, i).ok().map(|_| i)
+    }
+
+    /// The row among `places`, the ones of 1 function, whose code the policy of the isolate picks, of those
+    /// that `fits` takes; `pinned`: not an optimized one.
+    fn pick(
+        &self,
+        rt: &Runtime,
+        places: Range<usize>,
+        pinned: bool,
+        fits: impl Fn(&Row) -> bool,
+    ) -> Option<usize> {
+        let places: Vec<usize> = places.filter(|&i| fits(&self.rows[i])).collect();
+        let objects = places.iter().map(|&i| &self.rows[i]).map(|r| CodeObject {
+            kind: r.kind,
+            lowering: r.lowering,
+            state: ObjectState::Active,
+            cpu: r.cpu,
+            deps: Vec::new(),
+        });
+        let set = CodeSet {
+            objects: objects.collect(),
+            pinned,
+            ..CodeSet::default()
+        };
+        let session = Session {
+            connected: crate::debug::connected(rt),
+            cpu: self.cpu,
+        };
+        match select(&set, &self.policy.get()?, &session) {
+            Pick::Code(i) => places.get(i).copied(),
+            _ => None,
+        }
     }
 
     /// The places of the rows of the function `id`.
@@ -375,10 +623,15 @@ impl HotCode {
     #[inline(never)]
     fn install(&self, rt: &Runtime, lu: &LoadedUnit, fi: &FunctionInfo) {
         let rows = self.rows_of(fi.function_id);
-        if !rows.is_empty() {
-            let r = self.install_one(rt, lu, fi, rows);
-            self.report.borrow_mut().add(r, 1);
+        if rows.is_empty() {
+            return;
         }
+        if crate::debug::connected(rt) {
+            self.later.borrow_mut().push(fi.function_id);
+            return;
+        }
+        let r = self.install_one(rt, lu, fi, rows);
+        self.report.borrow_mut().add(r, 1);
     }
 
     /// Steps 5 to 8 of H35 S4 for one function.
@@ -398,51 +651,92 @@ impl HotCode {
         if rows.iter().any(|r| r.digest != digest) {
             return Reason::Digest;
         }
-        let objects = rows.iter().map(|r| CodeObject {
-            kind: r.kind,
-            lowering: r.lowering,
-            state: ObjectState::Active,
-            cpu: r.cpu,
-            deps: Vec::new(),
-        });
-        let set = CodeSet {
-            objects: objects.collect(),
-            ..CodeSet::default()
-        };
-        let session = Session {
-            connected: crate::debug::connected(rt),
-            cpu: self.cpu,
-        };
-        let policy = self.policy.get();
-        let Some(Pick::Code(i)) = policy.map(|p| select(&set, &p, &session)) else {
-            return Reason::Bytecode;
-        };
-        let row = &rows[i];
-        let threaded = row.tag & tag::THREADED != 0;
-        // An AotOpt variant has no entry yet.
-        if row.kind != DispatchKind::AotBaseline as u8 {
-            return Reason::NotInstallable;
+        let mut reason = Reason::Bytecode;
+        // The optimized code first; if it does not install, the second one.
+        for pinned in [false, true] {
+            let Some(i) = self.pick(rt, places.clone(), pinned, Row::whole) else {
+                break;
+            };
+            match self.take(rt, fi, i) {
+                Ok(()) => {
+                    fill_hints(rt, lu, fi);
+                    return Reason::Installed;
+                }
+                Err(why) => reason = why,
+            }
+            if !self.rows[i].is_opt() {
+                break;
+            }
+            let mut all = self.exits.borrow_mut();
+            all.entry(fi.function_id).or_default().pinned = true;
         }
-        let (text, at) = match self.piece_of(row.entry) {
-            Ok(x) => x,
-            Err(reason) => return reason,
-        };
-        let start = text.base() + (row.entry as usize - at);
-        let code = start..start + row.len as usize;
-        // SAFETY: the contract of `Offer::new`: the code of the row has the ABI of its form and runs the
-        // bytecode with the digest that `fi` has; it follows the RuntimeTable rules (`ep9_baseline`
-        // wrote it). It lies in the piece (`pieces`), which is mapped, with its unwind data
-        // registered, until the unit drops: with the isolate, when no frame is left.
-        let entry =
-            unsafe { crate::native::register_code(rt, fi, DispatchKind::AotBaseline, code) };
-        let Ok(entry) = entry else {
-            return Reason::NotInstallable;
-        };
+        reason
+    }
+
+    /// Gives `fi` the code of the row `i`.
+    fn take(&self, rt: &Runtime, fi: &FunctionInfo, i: usize) -> Result<(), Reason> {
+        let start = self.make_live(rt, fi, i)?;
+        let threaded = self.rows[i].tag & tag::THREADED != 0;
         let form = if threaded { FORM_THREADED } else { FORM_NESTED };
-        fi.install(DispatchKind::AotBaseline, entry.start, form);
-        self.live[places.start + i].set(true);
-        fill_hints(rt, lu, fi);
-        Reason::Installed
+        fi.install(DispatchKind::AotBaseline, start, form);
+        Ok(())
+    }
+
+    /// The address of the code of the row `i`, if a frame or a slot has it.
+    fn address(&self, i: usize) -> Option<usize> {
+        let row = &self.rows[i];
+        let (text, at) = self.live[i]
+            .get()
+            .then(|| self.piece_of(row.entry).ok())??;
+        Some(text.base() + (row.entry as usize - at))
+    }
+
+    /// The address of the code of the row `i`, which is a row of `fi` with the digest of its bytecode: mapped,
+    /// in the registry of the isolate, and with its deopt records in the side table.
+    fn make_live(&self, rt: &Runtime, fi: &FunctionInfo, i: usize) -> Result<usize, Reason> {
+        let row = &self.rows[i];
+        let (text, at) = self.piece_of(row.entry)?;
+        let start = text.base() + (row.entry as usize - at);
+        if self.live[i].get() {
+            return Ok(start);
+        }
+        let len = row.len as usize;
+        let function = core::ptr::from_ref(fi).addr();
+        let meta = if row.is_opt() {
+            let starts: Vec<u32> = (crate::tier::FunctionRef::of(fi).instructions())
+                .map(|i| i.offset)
+                .collect();
+            let known = |o| starts.binary_search(&o).is_ok();
+            let meta = CodeMeta::read(len, function, &row.deopt, known);
+            Some(meta.map_err(|_| Reason::NotInstallable)?)
+        } else {
+            None
+        };
+        let code = start..start + len;
+        let entry = if fi.slot.kind_byte() == DispatchKind::Interp as u8 {
+            // SAFETY: the contract of `Offer::new`: the code of the row has the ABI of its form and runs the
+            // bytecode with the digest that `fi` has; it follows the RuntimeTable rules (`ep9_baseline` or
+            // `ep9_opt` wrote it). It lies in the piece (`pieces`), which is mapped, with its unwind data
+            // registered, until the unit drops: with the isolate, when no frame is left.
+            unsafe { crate::native::register_code(rt, fi, DispatchKind::AotBaseline, code) }.is_ok()
+        } else {
+            // The second code of `fi`: the first one passed the checks of `register_code`.
+            let entry = CodeEntry {
+                kind: DispatchKind::AotBaseline,
+                start,
+                len,
+                function,
+            };
+            rt.registry.borrow_mut().register(entry).is_ok()
+        };
+        if !entry {
+            return Err(Reason::NotInstallable);
+        }
+        if let Some(meta) = meta {
+            rt.deopt.insert(start, meta);
+        }
+        self.live[i].set(true);
+        Ok(start)
     }
 
     /// The mapped piece that holds the text offset `at`, and the offset of its start.
@@ -625,6 +919,7 @@ mod tests {
             len: len as u32,
             cpu: 0,
             loops: Box::default(),
+            deopt: Box::default(),
         }
     }
 

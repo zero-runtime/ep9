@@ -268,7 +268,7 @@ ep9_vm::Cx :: impl Cx<'_>
 ep9_vm::Cx :: impl Cx<'_> :: fn unit_code_counts(&self) -> alloc::vec::Vec<(&'static str, u64)>
 ep9_vm::Cx :: impl Cx<'_> :: fn unit_function_digests(&ep9_bytecode::unit::VerifiedUnit) -> alloc::vec::Vec<[u8; 16]>
 ep9_vm::Cx :: impl Cx<'_> :: fn unit_function_flags(&ep9_bytecode::unit::Function) -> u32
-ep9_vm::Cx :: impl Cx<'_> :: unsafe fn unit_code(&ep9_bytecode::unit::VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, alloc::vec::Vec<u32>)]) -> core::option::Option<UnitCode>
+ep9_vm::Cx :: impl Cx<'_> :: unsafe fn unit_code(&ep9_bytecode::unit::VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, alloc::vec::Vec<u32>, alloc::vec::Vec<u8>)]) -> core::option::Option<UnitCode>
 ep9_vm::Cx :: impl<'s> !core::marker::Send for Cx<'s> (auto)
 ep9_vm::Cx :: impl<'s> !core::marker::Sync for Cx<'s> (auto)
 ep9_vm::Cx :: impl<'s> Cx<'s>
@@ -970,6 +970,7 @@ ep9_vm::ExecOptions :: impl ExecOptions :: const fn jit() -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn jitless() -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn preset(&self) -> Preset
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn sample_code(self) -> ExecOptions
+ep9_vm::ExecOptions :: impl ExecOptions :: const fn stable_facts(self) -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn tier_hooks(self, &'static TierHooks, TierStart) -> ExecOptions
 ep9_vm::ExecOptions :: impl core::clone::Clone for ExecOptions
 ep9_vm::ExecOptions :: impl core::clone::TrivialClone for ExecOptions

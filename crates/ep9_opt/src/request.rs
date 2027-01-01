@@ -35,9 +35,10 @@ pub enum Control {
 pub enum Target {
     /// The code space of one isolate.
     Jit,
-    /// A unit. `slot` is the word of the unit data that holds the function's FEEDBACK cell.
+    /// A unit. The data register is the FEEDBACK cell of the function, as in the JIT, so no word of the unit
+    /// data is read and `slot` is 0.
     Unit {
-        /// The word index in the unit data.
+        /// The word index in the unit data; not read.
         slot: u32,
     },
 }
@@ -99,6 +100,16 @@ impl GuardTable {
         function_budget: 0,
     };
 
+    /// The column of unit text: a failed check leaves to T0, as in the JIT. No process can compile the
+    /// function again, so a site has no budget; a function that fails too often gets its second path.
+    pub const AOT: GuardTable = GuardTable {
+        runtime: Policy::Deopt,
+        profiled: Policy::Deopt,
+        hinted: Policy::Deopt,
+        site_budget: 0,
+        function_budget: 16,
+    };
+
     /// The policy for a fact of `source`.
     pub const fn policy(&self, source: FactSource) -> Policy {
         match source {
@@ -127,6 +138,10 @@ pub struct TestControls {
     pub check_alloc: bool,
     /// The slow arm of each added field takes the shape after its step for another one.
     pub lose_add: bool,
+    /// No loop polls: what the polls cost. Nothing can stop such a loop.
+    pub no_poll: bool,
+    /// The checks of a loop stay in it: what `pass/hoist.rs` wins.
+    pub no_hoist: bool,
 }
 
 impl TestControls {
@@ -138,6 +153,8 @@ impl TestControls {
         leave_at: None,
         check_alloc: false,
         lose_add: false,
+        no_poll: false,
+        no_hoist: false,
     };
 }
 
@@ -486,7 +503,7 @@ pub enum Refusal {
     Verify(crate::ir::Rule),
     /// The function has no FEEDBACK cell.
     NoVector,
-    /// The target, the lowering or the guard table is not built (unit text is step A1).
+    /// The target, the lowering and the guard table do not go together, or that form is not built.
     Mode,
     /// The code needs this part, and the request does not have it.
     Missing(Part),
@@ -538,10 +555,14 @@ pub fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
     }
     let deopt = |p: Policy| p != Policy::SlowPath;
     let g = &req.guards;
-    if req.target != Target::Jit
-        || req.lowering != Lowering::Jit
-        || !(deopt(g.runtime) && deopt(g.profiled) && deopt(g.hinted))
-    {
+    // Unit text names nothing of one run: no shape id, no cell, no body that such an id chose.
+    let mode = match req.target {
+        Target::Jit => req.lowering == Lowering::Jit,
+        Target::Unit { .. } => {
+            req.lowering != Lowering::Jit && req.live.is_none() && req.inlinees.is_empty()
+        }
+    };
+    if !mode || !(deopt(g.runtime) && deopt(g.profiled) && deopt(g.hinted)) {
         return Err(Refusal::Mode);
     }
     Ok(())
