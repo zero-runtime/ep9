@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleDetection": "force",
+    "lib": ["es2022", "dom"],
+    "types": [],
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "noEmit": true
+  },
+  "include": ["ts/*.ts"]
+}

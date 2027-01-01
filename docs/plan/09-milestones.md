@@ -137,7 +137,7 @@ All exit items of a milestone must hold. All 4 targets are tier-1 from week 1, W
 
 **M5. Baseline JIT + GC S2b (x64 and arm64, all 4 targets)**
 - Scope (v1): `ep9_masm`, W^X code space, dispatch table, unwinding (DWARF and SEH), jitdump, inline TLAB allocation. M5a Sparkplug style. M5b inline ICs and int32 paths. OSR. RX1 finish. RX2 native regexp. S2b concurrent marking. [2026-12-30: T1 is built with inline ICs, int32 paths, generators (#312, row T1-GEN), direct host leaf calls (#366, row T1-HOST-CALL), shared near routines (#374, row T1-ONE-COPY-SPACE), and threaded form on Windows x64 too (#335, row T1-WIN-FLIP); it runs by flag (`--tier=baseline`) and is off by default ([PLAN](../PLAN.md) section 2, Q3). RX1 is the default backend since 2026-12-18 (row RX-SWITCH-U17); RX2 makes machine code when T1 is on (row RX2, 2026-12-23), without the linear-time fallback of [04-execution](./04-execution.md) section 3. The jitdump writer exists (`ep9_platform::perf`), but no switch of `ep9` turns it on. Not built: OSR (the hook `on_osr` has no caller), allocation in the T1 text, and S2b (design only, row S2B-DESIGN).]
-- Scope (new): T1 emits through the H34 relocation kinds. A2 is due at M5 start. A3 (`ep9c build --baseline`) is built on T1.
+- Scope (new): T1 emits through the H34 relocation kinds. A2 is due at M5 start. A3 (`ep9c build --baseline`) is built on T1. [2027-01-01, row AOT-ROADMAP: by the owner's order OA-1 (connect `ep9_opt`), OA-2 (whole-program link step) and OA-3 (optimized code first) are built in this window, with the three small tests OA-0 on the way. They are no exit line of M5 (§9.8).]
 - K-A3 pre-check (whatever D16 says): when baseline-AOT first runs JITLESS-SET (target: M5 exit), record baseline-AOT vs T0. It does not gate M5. If it is < 1.3x, the D11 rule picks M5c or T0 as the jitless top tier, the D16 rule keeps iOS out, and the AOT lane builds M5c in the M7 window (§3). [2026-12-27: no value of record. A3 is not in the line: `ep9c build` has no `--baseline`, and a unit of the line holds no native code of JS functions; a first form stands on a branch and is held (row LINE-M3M18).]
 - Exit:
   1. M5a: Octane-7 ≥ 2.0x QuickJS, TS workload ≤ 1.8 s. M5b: Octane-7 ≥ 3.5x, TS workload ≤ 1.1 s. [2026-12-27: open, not read in this form. The scores that exist are another measure, T1 against Sparkplug on 34 JetStream programs: [PLAN](../PLAN.md) section 2, Q3.]
@@ -158,7 +158,7 @@ All exit items of a milestone must hold. All 4 targets are tier-1 from week 1, W
 
 **M7. Speculative mid tier + fact inputs (A4 build)**
 - Scope (v1): CFG SSA IR, feedback snapshot, off-thread compile, representation selection, shape guards, elements specialization, small inlining, linear-scan register allocation, eager + lazy deopt, OSR, watchpoints, exit counters. [2026-12-27: started early as the crate `crates/ep9_opt`, which no other crate links (row T2-CRATE); no program runs its code. The seam to the engine needs an ADR row first.]
-- Scope (new): one T2 graph builder reads RUNTIME, PROFILED and HINTED FactSnapshots (H30). The AOT lane builds A4 on it. SP-TypedBound runs on TYPED-KERNELS.
+- Scope (new): one T2 graph builder reads RUNTIME, PROFILED and HINTED FactSnapshots (H30). The AOT lane builds A4 on it. SP-TypedBound runs on TYPED-KERNELS. [2027-01-01, row AOT-ROADMAP: OA-1, OA-2 and OA-3 start before M7. What stays in M7: OA-5 `BigInt` as 64 bits, OA-4 inlining through closures and `new`, then short-lived objects, and the exits and gates (§9.8).]
 - Exit:
   1. Octane-7 ≥ 10x QuickJS (aim 14x).
   2. TS workload ≤ 0.6 s.
@@ -179,12 +179,12 @@ All exit items of a milestone must hold. All 4 targets are tier-1 from week 1, W
   5. All gates green on every tier-1 platform.
   6. Each decided D item meets its own gate.
   7. A3 gate (FV1; K-A3), unless it already ran at M5 exit.
-  8. A4 gates measured (K-A4J, K-A4P, K-A4H). The orchestrator applies the kill rules at the AOT ship review and logs them (D11, D15, D18; [11-decisions](./11-decisions.md) §2). Losers then leave the v1 build.
+  8. A4 gates measured (K-A4J, K-A4P, K-A4H). The orchestrator applies the kill rules at the AOT ship review and logs them (D11, D15, D18; [11-decisions](./11-decisions.md) §2). Losers then leave the v1 build. [2027-01-01, row AOT-ROADMAP: A4-T is read here too; it stops nothing until the owner confirms its number (§9.8).]
   9. test262 pass set equal in every shipped mode x code kind (G12).
   10. Mode acceptance: tsc and prettier output equals node in each shipped mode.
   11. G15 report: per-app payload, total shipped size, startup and RSS per mode. It adds the SHORT-RUN latency metric and the AOT-vs-own-JIT speed report ([05-aot](./05-aot.md) §3).
 
-**M9. Top tier (optional).** Own-IR passes (LICM, load elimination, escape analysis) or a Cranelift lowering. It serves JIT emit and optimized-AOT emit. Exit: Octane-7 ≥ 20x QuickJS.
+**M9. Top tier (optional).** Own-IR passes (LICM, load elimination, escape analysis) or a Cranelift lowering. It serves JIT emit and optimized-AOT emit. Exit: Octane-7 ≥ 20x QuickJS. [2027-01-01, row AOT-ROADMAP: escape analysis comes to the end of M7 (OA-4). Two parts wait here for a decision at the M7 exit: bare double fields (OA-6a) and LLVM in `ep9c` (OA-6b) (§9.8).]
 
 **M10. Sound typed code (optional) = A5.** The D17 rule (M7 exit) picks (d) automatic VERIFIED regions or (c) an opt-in sound subset, or drops M10. (d) stays legal in test262 mode; (c) runs outside it. Exit: FV3 (≥ 1.1x V8 full at peak on ≥ 2 of 4 TYPED-KERNELS and ≥ 1.3x ep9 A4 hinted code) and K-A5v or K-A5.
 
@@ -211,8 +211,8 @@ Detail and kill rules live in [05-aot](./05-aot.md). Benchmark sets live in [10-
 | A1h Hint oracle v0 | after M1 exit, due M4 exit | AOT | tools/ep9-typecheck builds (unix), ep9_hints schema v0, join in ep9_frontend (no codegen use), SP-HintPrecision report on HINT-SET, SP-RegionCoverage (K-A5v-cov) | join ≥ 99.5% of core node kinds | early D18 off-ramp; K-A5v-cov | 1-3 [2026-12-27: gate met: join 100% (2026-12-03); K-A5v-cov trips. Numbers: M4 exit 8 (§2.2).] |
 | A1 Bytecode AOT | M4 | CORE (serializer, snapshot 2-4 PM, already in v1 M4) + AOT (packaging) | code cache, startup snapshot, `ep9c build --bytecode` | typescript.js + 1 call loads ≥ 2x faster from a unit than the ep9 cold source path; snapshot start ≥ 2x; warm tsc with cache ≥ 1.5x; 100% invalidation tests | none (the runtime needs it) | 1-2 [2026-12-30: the unit load is met, provisional; the startup snapshot is built (#327, row SNAPSHOT); warm tsc and invalidation tests: M4 exits 2 and 8 (§2.2).] |
 | A2 Unit machinery | after M1 exit, due M5 start | AOT (+CORE JIT lead review) | ep9_masm relocation kinds, ep9_unit writer/loader (.o + .ep9u), link table, RW cells, registry entries, unwind on 4 targets, version fallback, optional embedded stub corpus | a unit with stub calls loads as blob and .o on 4 targets; zero text relocations; 100% of header mutations end in their H35 S3 outcome; exceptions and Error.stack through AOT frames; GC-stress clean with AOT frames | none | 4-8 [2026-12-27: 5 of the 6 gate items have CI evidence; the last one, GC-stress with AOT frames, is partial and waits for A3 code (row M9-PRE-A2GATE, 2026-11-16; no later read)] |
-| A3 Baseline-AOT + AOT-jitless mode | built with/after M5 (T1); gate at M8 exit, or M5 exit if D16 = yes | AOT | `ep9c build --baseline`, PGO hot-set selection, jitless load path | FV1: JITLESS-SET ≥ 1.6x node --jitless and ≥ 1.6x T0; test262 equal; TS workload ≤ 1.8 s; unit text ≤ 8x the bytecode of compiled functions | K-A3 | 6-12 (+2-4 iOS if D16 = yes) |
-| A4 Optimized-AOT, hybrid, hints | with M7; gates by M8 exit | AOT + CORE T2 owners | T2 AOT emit, guard variants (H32), PROFILED and HINTED inputs, hybrid re-tier (H33) | A4-J: optimized-AOT ≥ 1.5x baseline-AOT on JITLESS-SET. A4-P: the FV2 numbers + test262 equal. A4-H: the K-A4H keep rule | K-A4J, K-A4P, K-A4H | 16-32 (driver + PGO 3-6, T2 AOT emit 6-12, re-tier 2-4, hints 3-6, tests 2-4) |
+| A3 Baseline-AOT + AOT-jitless mode | built with/after M5 (T1); gate at M8 exit, or M5 exit if D16 = yes | AOT | `ep9c build --baseline`, PGO hot-set selection, jitless load path | FV1: JITLESS-SET ≥ 1.6x node --jitless and ≥ 1.6x T0; test262 equal; TS workload ≤ 1.8 s; unit text ≤ 8x the bytecode of compiled functions | K-A3 | 6-12 (+2-4 iOS if D16 = yes) [2027-01-01, row AOT-ROADMAP: its code is built now, as the second body of an optimized unit (OA-3, §9.8)] |
+| A4 Optimized-AOT, hybrid, hints | with M7; gates by M8 exit | AOT + CORE T2 owners | T2 AOT emit, guard variants (H32), PROFILED and HINTED inputs, hybrid re-tier (H33) | A4-J: optimized-AOT ≥ 1.5x baseline-AOT on JITLESS-SET. A4-P: the FV2 numbers + test262 equal. A4-H: the K-A4H keep rule | K-A4J, K-A4P, K-A4H | 16-32 (driver + PGO 3-6, T2 AOT emit 6-12, re-tier 2-4, hints 3-6, tests 2-4) [2027-01-01, row AOT-ROADMAP: the first form is built now, before M7: OA-2, the whole-program link step, and OA-3, optimized code first; new reading A4-T (§9.8)] |
 | A5 Sound typed code (= M10, optional) | after M7 (+ M9 backend for FV3) | AOT | by the D17 rule: (d) automatic VERIFIED regions in `ep9c` AOT units (finder + verifier, fuses, region code + generic sibling), or (c) an opt-in sound subset (`ep9c build --sound`) | FV3; for (d) also K-A5v | K-A5pre, K-A5v-cov, K-A5v-bound, K-A5v, K-A5 | (d) 16-33 (10-21 own); (c) 12-24 prototype |
 
 Why these gate levels (all est.):
@@ -477,7 +477,7 @@ Only the owner posts (D12; [12-governance](./12-governance.md) §5). No work wai
 | TC-5 | A1 units from Rolldown chunks, after `ep9c build --bytecode` [2026-12-27: built: `tools/rolldown-plugin-ep9` writes the units and `ep9 run --unit-dir` uses them (row AOT-RUN)] |
 | TC-6 | Hint join for bundles (CF-3) |
 | TC-7 | PGO on built output, with a Vite build wrapper, after A3 |
-| TC-8 | Closed-world memo; due M7 exit |
+| TC-8 | Closed-world memo; due M7 exit [2027-01-01, row AOT-ROADMAP: due before OA-2 is on by default (§9.8)] |
 | TC-9 | Perf lint patterns for the oxc linter; low value |
 | TC-10 | Unit shape section, after the CF-4 count |
 
@@ -497,3 +497,35 @@ Only the owner posts (D12; [12-governance](./12-governance.md) §5). No work wai
 - The ARCH code has its own implementer seat, apart from the M4 seat, with tickets A-1 to A-6 (row ARCH-SEAT; the routes are in row ARCH-ROUTES).
 - Two URL bars (row URL-BARS). Parse: `ep9_url` parse time / ada 4.1.1 at or below 1.00 on x64 and arm64, in route URL-PARSE-SPEED (row OWNER-URL-BAR). Loop: S-B, ep9rt / node `--jitless` at or below 1.00, in this route. Each number is provisional (no gate host). [2026-12-27: the parse bar is met on both hosts since 2026-12-17 (0.8192 on x64, 0.8108 on arm64) and route URL-PARSE-SPEED is closed (row URL-SPEED-READ-3, provisional). The same day the loop bar was met on arm64 (0.9367) and missed on x64 (1.1508); it was not read again in this form.]
 - The line branch is `m3/m17` = dc99c69c (a `-s ours` merge of main 40120d40 into fd24ec00); side branches are `m3m17/<name>` (row LINE-M3M17). [2026-12-24: the next line branch is `m3/m18` (row LINE-M3M18)] [2026-12-31: the next line branch is `m3/m19` (row LINE-M3M19)]
+
+### 9.8 Fast AOT code: six changes and their stages (research 44; appended 2027-01-01)
+
+Row AOT-ROADMAP. The owner asked if compilers from TypeScript to native code are 100x faster than node, then to put the changes that follow from the answer into this roadmap, and then, for OA-1, OA-2 and OA-3: "These should be done asap. We need to make sure our AOT is working now rather than leave it as it blindly". Why, and all numbers: [research 44](../research/44-ts-aot-2026.md), sections 7 and 8. Short: no normal program is near 100x; the best tools have 2.1x to 2.6x of node 24 on 18 typed programs, ep9 T1 has 0.20x. Our design allows about 2x (computed, not measured on ep9).
+
+**Where AOT is on 2027-01-01:** `ep9c` writes bytecode units, and `ep9 run --unit-dir` runs them. That makes the start faster, but not the program itself. Native code in a unit was built and held; `ep9_opt` compiles, and no program runs its code. So the first line below is "it runs", not "it is fast".
+
+```
+      NOW, in the M5 window                                M7                         M8              M9 (optional)
+      OA-1 ep9_opt runs in ep9 run (T2, by flag) ---+---> OA-5 BigInt as 64 bits
+                                                    |     OA-4 inlining -> no         gate A4-T:      OA-6a bare double fields?
+      baseline code in units (second body) --+      |          short-lived objects    1.0x of node    OA-6b LLVM in ep9c?
+                                             v      v                                                 goal: 2x of node
+      OA-2 link step: hints ---------> OA-3 units with optimized code first
+      a gate in the CI: each typed program runs in each mode, with the output of node
+      OA-0 three small tests, on the way
+```
+
+| ID | Change | Stage | First line: "it works" | The number that decides later | What it moves in the plan |
+|---|---|---|---|---|---|
+| OA-1 | Connect `ep9_opt`: T2 code runs in `ep9 run` by flag, off by default, as T1 did | now | the 5 kernels, the 18 typed programs, the 34 JetStream programs and test262 give the same results with T2 forced | at least 3x of T1 on 4 of the 5 kernels. Below: first repair the way in and out | from M7 to now. No M7 exit is read before M5 exit |
+| OA-2 | A link step over the whole program: kinds of fields, targets of calls, built-ins that nobody changes. Its results are hints with a guard (N11, H30 stay) | now | a wrong, a missing and a random hint change no result; seconds, not minutes, for a program of 8 MB | OA-0 (a): 50% or more in 3 of 4 programs: go on. Below 25%: keep it small, and say that A4-T is not in reach | from A4 to now; new item of the A4 scope. TC-8 is due before it is on by default |
+| OA-3 | Optimized code first: a unit holds T2 code; baseline code or bytecode is its second path, where a failed check goes | now, behind OA-1 and the native loader | the 18 typed programs run from optimized units in a process with no JIT, with the output of node | K-A4J, and the table beside node | from A4 to now. Baseline code in units (A3) is built with it. K-A4J measures against the better of baseline-AOT and T0 |
+| OA-0 | Three tests: (a) count in T0 how many named reads have a field of one kind and at most 4 shapes; (b) the kernel `solve` of `ep9_opt` with the fact "doubles only", and with bare doubles; (c) checks and poll once per 1,024 steps against each step | on the way | none of them stops a start | they are the numbers of OA-2, OA-3 and OA-6 | nothing |
+| OA-5 | `BigInt.asUintN(64, ..)` chains as 64-bit integers, in T2; units get it with the same code | M7, first item | - | SplitMix64 at or below node 24 in the same form (11.1 ms on linux-x64) | new item of the M7 scope |
+| OA-4 | Inlining through closures and `new`; then short-lived objects stay out of the heap | M7, before exit 1 is read | - | inlining: 1.2x on 2 of the 4 TYPED-KERNELS. The second part only if the first one passes | "small inlining" of the M7 scope grows; escape analysis comes from M9 to the end of M7 |
+| OA-6a | Fields that hold bare doubles | M9, decided at the M7 exit | - | OA-0 (b): `solve` at 65 ns or less and clearly better than "doubles only": build. Above 95 ns: never | H16, H17, H30 and the GC; so not before v1 |
+| OA-6b | LLVM for loops with numbers only, in `ep9c` and never in the runtime | M9, decided at the M7 exit | - | the graphs of 3 loops written by hand: 2x or more over `ep9_opt` on 2 of 3. Else a small vector pass of our own, or nothing | N5 says no LLVM, so it needs the owner |
+
+- **AOT must stay working:** a gate in the CI builds and runs the typed programs in each AOT mode, compares the output with node, and counts the functions that ran native code. A unit that falls back to bytecode without a word is a failure there.
+- **Gate A4-T (M8 exit, read with the A4 gates):** optimized-AOT at or above 1.0x of node 24.22.1 with its JIT, geometric mean of the 18 typed programs in [the programs of research 44](../research/artifacts/ts-aot-2026/README.md), with and without class field lines. **Goal (M9): 2x.** Both numbers are a proposal until the owner confirms them. Until then A4-T is read and reported, and it stops nothing.
+- **What stays:** no general claim "AOT beats V8" (N10); hints are never proof (N11); every exit line of M5, M7 and M8; K-A3, K-A4P and K-A4H; no AOT mode is on by default before its gate; the AOT work never gates M5 or M7.

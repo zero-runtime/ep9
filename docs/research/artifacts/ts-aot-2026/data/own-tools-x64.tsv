@@ -1,0 +1,57 @@
+job	program	engine	runs	wall s	cpu s	peak MB	factor of wall to node26	warm ms	factor of warm to node26
+types	tsc-effect	node26	5	12.54	21.04	1725	1.00	-	-
+types	tsc-effect	bun-aot	5	3.544	4.959	1088	3.54	-	-
+types	tsc-effect	bun-aot, types taken out	5	9.041	11.36	1493	1.39	-	-
+tsc in tsn	tsc-effect	node26	3	11.97	20.13	1732	1.00	-	-
+tsc in tsn	tsc-effect	bun-aot	3	3.448	4.869	1098	3.47	-	-
+tsc in tsn	tsc-effect	tsn	3	17.52	17.51	1708	0.68	-	-
+one line	tsc-1-line	node24	9	1.178	2.6	392	1.03	-	-
+one line	tsc-1-line	node26	9	1.212	2.446	343	1.00	-	-
+one line	tsc-1-line	bun-jit	9	1.089	3.711	517	1.11	-	-
+one line	tsc-1-line	bun-aot	9	0.3104	0.3986	207	3.91	-	-
+one line	tsc-1-line	ep9-T1	9	3.483	3.741	440	0.35	-	-
+one line	tsc-1-line	ep9-T0	9	4.846	5.108	434	0.25	-	-
+cli	prettier-small	node24	15	0.1284	0.2058	94	1.00	-	-
+cli	prettier-small	node26	15	0.1284	0.203	94	1.00	-	-
+cli	prettier-small	bun-jit	15	0.1035	0.2437	92	1.24	-	-
+cli	prettier-small	bun-aot	15	0.03426	0.03513	50	3.75	-	-
+cli	prettier-small	tsn	1	stops	-	-	-	-	-
+cli	terser-small	node24	15	0.1172	0.1824	79	1.00	-	-
+cli	terser-small	node26	15	0.1173	0.1809	81	1.00	-	-
+cli	terser-small	bun-jit	15	0.1099	0.2705	84	1.07	-	-
+cli	terser-small	bun-aot	15	0.03257	0.03283	40	3.60	-	-
+cli	prettier-large	node24	5	0.757	1.298	320	0.91	-	-
+cli	prettier-large	node26	5	0.6881	1.147	255	1.00	-	-
+cli	prettier-large	bun-jit	5	0.7515	1.925	297	0.92	-	-
+cli	prettier-large	bun-aot	5	0.573	0.6873	248	1.20	-	-
+cli	prettier-large	tsn	1	stops	-	-	-	-	-
+cli	terser-large	node24	5	1.287	2.214	301	0.95	-	-
+cli	terser-large	node26	5	1.226	2.097	239	1.00	-	-
+cli	terser-large	bun-jit	5	1.062	2.55	281	1.15	-	-
+cli	terser-large	bun-aot	5	0.753	0.8418	181	1.63	-	-
+cli tsn	terser-small	node26	15	0.1205	0.1843	81	1.00	-	-
+cli tsn	terser-small	bun-aot	15	0.0328	0.03304	41	3.67	-	-
+cli tsn	terser-small	tsn	15	0.04564	0.04531	35	2.64	-	-
+cli tsn	terser-large	node26	5	1.294	2.21	238	1.00	-	-
+cli tsn	terser-large	bun-aot	5	0.7963	0.8874	182	1.63	-	-
+cli tsn	terser-large	tsn	5	1.797	1.796	160	0.72	-	-
+loop	prettier-loop-small	node24	2	0.8001	1.492	271	0.92	12.85	1.03
+loop	prettier-loop-small	node26	2	0.7324	1.282	198	1.00	13.25	1.00
+loop	prettier-loop-small	bun-jit	2	0.777	2.06	178	0.94	14.35	0.92
+loop	prettier-loop-small	bun-aot	2	0.5399	0.5541	55	1.36	12.9	1.03
+loop	prettier-loop-small	tsn	2	1.01	1.01	51	0.72	25.05	0.53
+loop	terser-loop-small	node24	2	1.135	1.931	260	0.89	19.95	0.97
+loop	terser-loop-small	node26	2	1.013	1.815	195	1.00	19.3	1.00
+loop	terser-loop-small	bun-jit	2	1.012	2.212	163	1.00	19.45	0.99
+loop	terser-loop-small	bun-aot	2	0.6269	0.6384	55	1.62	15.05	1.28
+loop	terser-loop-small	tsn	2	2	1.999	186	0.51	69.2	0.28
+loop	prettier-loop-large	node24	2	5.422	7.691	655	0.91	504.1	0.89
+loop	prettier-loop-large	node26	2	4.932	6.953	552	1.00	450.9	1.00
+loop	prettier-loop-large	bun-jit	2	5.455	9.19	899	0.90	517.8	0.87
+loop	prettier-loop-large	bun-aot	2	5.244	6.398	540	0.94	517.8	0.87
+loop	prettier-loop-large	tsn	2	9.944	9.943	240	0.50	995.1	0.45
+loop	terser-loop-large	node24	2	10.47	14.06	517	0.99	980.2	1.03
+loop	terser-loop-large	node26	2	10.39	14.4	407	1.00	1012	1.00
+loop	terser-loop-large	bun-jit	2	8.198	12.62	598	1.27	764.7	1.32
+loop	terser-loop-large	bun-aot	2	7.186	8.126	305	1.45	714.1	1.42
+loop	terser-loop-large	tsn	2	41.6	41.6	621	0.25	5501	0.18
