@@ -1683,7 +1683,7 @@ const NO_WRITER: [NoWriter; 16] = [
 /// exporter's read of the LoadKeyed slot bit 26, which no T0 code sets (H16 "Declared, no
 /// writer"), the definition of that bit, and the representation join, which gives `NONE` only
 /// for two `NONE` inputs.
-const NOT_WRITERS: [(&str, &str); 5] = [
+const NOT_WRITERS: [(&str, &str); 9] = [
     (
         "facts_export.rs",
         "let flags = if ran && bits & crate::profile::keyed::RAN != 0 {",
@@ -1696,6 +1696,13 @@ const NOT_WRITERS: [(&str, &str); 5] = [
         "interp/ops.rs",
         "Some(ic::setter::StoreFront::Setter(f)) => {",
     ),
+    // The accessor of a local export: the facts of a compile in this isolate, which nothing writes to a file.
+    // A snapshot of `export_facts` has none (`assert_no_declared_field`).
+    ("facts_export/live.rs", "hk::GETTER => Access::Getter {"),
+    ("facts_export/live.rs", "_ => Access::Setter {"),
+    // `LiveAccess`, another type.
+    ("facts_export/live.rs", "StringLength,"),
+    ("facts_export/live.rs", "access: LiveAccess::StringLength,"),
 ];
 
 /// True if `code` has `word` with no identifier character on either side.

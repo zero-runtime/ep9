@@ -14,7 +14,7 @@
 //!             key half once copied the FUNCTION +24 word this way, MC-w13-1)
 //!   hand      the encoding offset ([`OFFSETS`]: `DOUBLE_ENCODE_OFFSET`, `NATIVE_WORD_OFFSET`)
 //!             outside the encoding crate ep9_value, frame.rs, external_ref.rs, layout.rs,
-//!             test code, the [`DOUBLE_VALUE`] list and the one [`NATIVE_FEED`] field init:
+//!             test code, the [`DOUBLE_VALUE`] list and the 2 [`NATIVE_FEED`] field inits:
 //!             a native word made or decoded by hand (`w - DOUBLE_ENCODE_OFFSET`; M5-P3 A F3)
 //! ```
 //!
@@ -180,8 +180,8 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
 /// as the whole value. That Rust code makes and decodes no word: the T1 translator bakes the
 /// value into one `eor` of the frame's FunctionInfo slot (`Ops::untag_native`), a VM stack
 /// slot, not a heap cell. Any other use of an [`OFFSETS`] name in that function is a finding,
-/// and so is the same field init in any other function or file. One entry: a second feed is
-/// an H25 change first (`tests::the_native_feed_list_is_the_one_h25_site`).
+/// and so is the same field init in any other function or file. Two entries, T1 and T2: a third feed is
+/// an H25 change first (`tests::the_native_feed_list_is_the_two_h25_sites`).
 ///
 /// The field carries the offset, so its name [`FEED_FIELD`] is a `hand` name too (H25 R2 F1:
 /// `w ^ v.native_word_offset` is the same hand decode by another name). It passes at 3 sites
@@ -211,7 +211,23 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
 /// second `VmLayout` in the file of [`FEED_FIELD_DEF`]. The crate name `ep9_vm` itself (a
 /// rename in a `Cargo.toml`, an `extern crate .. as ep9_vm` at the crate root) is in other
 /// files, which this per-file check does not read.
-pub(crate) const NATIVE_FEED: &[(&str, &str)] = &[("crates/ep9_tier/src/t1.rs", "layout")];
+///
+/// The second feed is the one of the optimizer (H25, the second feed row): the same form, in the literal of
+/// `ep9_opt::request::FrameFacts`.
+pub(crate) const NATIVE_FEED: &[(&str, &str)] = &[
+    ("crates/ep9_tier/src/t1.rs", "layout"),
+    ("crates/ep9_tier/src/t2.rs", "layout"),
+];
+
+/// The 2 places in the optimizer that may name [`FEED_FIELD`], by file and item: its definition in the layout
+/// facts, and the one function that hands it to `Mach::untag_native`.
+pub(crate) const OPT_FIELD: &[(&str, &str)] = &[
+    ("crates/ep9_opt/src/request.rs", "facts!(pub)"),
+    ("crates/ep9_opt/src/lower/seams.rs", "native"),
+];
+
+/// The struct of the second feed.
+const OPT_FEED_STRUCT: &str = "FrameFacts";
 
 /// The [`NATIVE_FEED`] form: the struct of the literal, its field, and the last two segments
 /// of the path that is the field's whole value: the `ep9_vm::layout` export by its own name,
@@ -354,6 +370,7 @@ const WHY_DOUBLE: &str = "double Value";
 const WHY_FEED: &str = "native-code feed";
 const WHY_FIELD_DEF: &str = "feed field definition";
 const WHY_READ: &str = "untag_native argument";
+const WHY_OPT: &str = "feed field of the optimizer";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Finding {
@@ -465,6 +482,7 @@ fn unused_allows(scanned: &[String], report: &mut Report) {
         (VM_STACK, WHY_STACK, "VM_STACK", "encoding"),
         (DOUBLE_VALUE, WHY_DOUBLE, "DOUBLE_VALUE", "offset"),
         (NATIVE_FEED, WHY_FEED, "NATIVE_FEED", "offset feed"),
+        (OPT_FIELD, WHY_OPT, "OPT_FIELD", "field"),
     ];
     for (list, why, name, what) in lists {
         for (file, item) in list {
@@ -776,7 +794,7 @@ impl<'ast> Visit<'ast> for Regions {
         if s.path
             .segments
             .last()
-            .is_some_and(|g| name_of(&g.ident) == ty)
+            .is_some_and(|g| [ty, OPT_FEED_STRUCT].contains(&name_of(&g.ident).as_str()))
         {
             for f in &s.fields {
                 if let Some(path) = feed_path(f) {
@@ -1338,6 +1356,12 @@ pub(crate) fn lint_source(rel: &str, src: &str, report: &mut Report) -> Result<(
                         allowed(WHY_FIELD_DEF, Some(FEED_INIT.0.into()), report)
                     }
                     Some(FeedSite::Init) if feed_fn => allowed(WHY_FEED, item, report),
+                    _ if item
+                        .as_ref()
+                        .is_some_and(|it| OPT_FIELD.contains(&(rel, it.as_str()))) =>
+                    {
+                        allowed(WHY_OPT, item, report)
+                    }
                     Some(FeedSite::Read) if rel.starts_with(FEED_READ.0) => {
                         allowed(WHY_READ, item, report)
                     }
@@ -2059,11 +2083,15 @@ mod other {
     /// The feed list is the one site that H25 names (Rules, the T1 feed note): a second
     /// entry is an H25 change first, then this test.
     #[test]
-    fn the_native_feed_list_is_the_one_h25_site() {
+    fn the_native_feed_list_is_the_two_h25_sites() {
         assert_eq!(
             super::NATIVE_FEED,
-            [("crates/ep9_tier/src/t1.rs", "layout")]
+            [
+                ("crates/ep9_tier/src/t1.rs", "layout"),
+                ("crates/ep9_tier/src/t2.rs", "layout")
+            ]
         );
+        assert_eq!(super::OPT_FIELD.len(), 2);
     }
 
     /// A feed entry of a scanned file that no field init uses is a finding (`allow`).

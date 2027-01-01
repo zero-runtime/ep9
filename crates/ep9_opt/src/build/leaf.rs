@@ -225,6 +225,7 @@ pub(super) fn plan<'r>(b: &mut Builder<'r>, index: u32) -> Option<Plan<'r>> {
         facts: leaf.facts,
         exited: leaf.exited,
         live: Some(leaf.live),
+        osr: None,
         tests: TestControls::OFF,
         ..*b.req
     };
@@ -321,7 +322,8 @@ pub(super) fn build(
         b.settle();
     }
     b.work.taken += cfg.insns.len();
-    b.g.bodies.push((bc, plan.name));
+    let copy = b.g.block(block).copy;
+    b.g.bodies.push((bc, copy, plan.name));
     b.g.asked.calls += 1;
     Ok(Some(v))
 }
@@ -344,7 +346,7 @@ pub(super) fn switch(
             b.check(Op::CheckIs(*cell), &[callee], guard)?;
         } else {
             let test = b.op(Op::Is(*cell), &[callee]);
-            let (yes, no) = (b.g.add_block(bc), b.g.add_block(bc));
+            let (yes, no) = (b.add_block(bc), b.add_block(bc));
             b.g.push(b.block, bc, Op::Branch, &[test]);
             b.g.add_edge(b.block, yes);
             b.g.add_edge(b.block, no);
@@ -508,7 +510,7 @@ impl Builder<'_> {
             return Ok(end.value);
         }
         self.late.clear();
-        let to = self.g.add_block(bc);
+        let to = self.add_block(bc);
         for e in &ends {
             self.put_late(e.block, &e.late);
             self.g.push(e.block, bc, Op::Jump, &[]);

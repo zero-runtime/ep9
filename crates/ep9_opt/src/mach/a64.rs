@@ -19,14 +19,14 @@
 //! | A3 | The address of a live cell is a word below the code: 8 bytes, at a multiple of 8, one for each cell. A load with a distance of up to 1 MiB reads it. No code runs into the words: the last instruction above them is a jump, a return or a trap |
 
 use ep9_masm::enc::a64::{
-    self as e, Cond as Flag, EncError, FReg, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X4, X16,
-    X17, X26, X27, X28, X29, X30, XZR,
+    self as e, Cond as Flag, EncError, FReg, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X4, X12,
+    X16, X17, X26, X27, X28, X29, X30, XZR,
 };
 use ep9_masm::{Arch, Assembler, CodeDesc, Form, Label, Target};
 
 use super::enc_a64 as n;
 use super::{
-    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, RtArg, Src, Src64,
+    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, RtArg, Src, Src64, This,
     ValueBits, bool_base, halves,
 };
 use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
@@ -83,6 +83,8 @@ pub static MACHINE: Machine = Machine {
     ],
     acc: Gp(0),
     seam: [Gp(9), Gp(10)],
+    info: Gp(11),
+    back: Gp(15),
     vm_fp: VM_FP,
     spill_bias: 384,
     needs,
@@ -137,6 +139,8 @@ impl From<EncError> for MachError {
 const XCX: Reg = X28;
 const XFP: Reg = X26;
 const XDATA: Reg = X27;
+/// The FunctionInfo of the frame at a way back (`Machine::back`).
+const X_BACK: Reg = e::X15;
 /// The size of the native frame record.
 const RECORD: i64 = 48;
 /// The bytes of the two dumps of an exit.
@@ -1424,14 +1428,100 @@ impl Mach for A64 {
         Ok(())
     }
 
-    fn marker(&mut self) -> MachResult {
-        self.asm.put32(e::udf(u16::from(super::RESUME)));
-        Ok(())
+    fn marker(&mut self, vector: Option<u32>) -> MachResult {
+        // `ldr x27, [x15, ..]` and `mov x27, x15` have the marker byte in front.
+        match vector {
+            Some(at) => self.mem(true, XDATA, X_BACK, i64::from(at)),
+            None => self.put(e::mov(XDATA, X_BACK)),
+        }
+    }
+
+    fn site_call(&mut self, s: &super::Site<'_>, way: Label) -> MachResult {
+        // T1 has the place in x10, the callee in x13, the offset in x2 and the limit in x3.
+        const PLACE: Gp = Gp(10);
+        const TEMPS: [Gp; 2] = [Gp(9), Gp(11)];
+        if let This::New(target, _) = s.this {
+            self.mov(Gp(0), target)?;
+        }
+        self.put(e::mov(x(PLACE)?, XFP))?;
+        self.add_imm(PLACE, u32::try_from(s.place).map_err(|_| MachError::Range)?)?;
+        for (i, pair) in s.args.chunks(2).enumerate() {
+            let low = s.first - 16 * i as i32;
+            for (&t, &a) in TEMPS.iter().zip(pair) {
+                self.load64(t, Place::Frame(a))?;
+            }
+            for (k, &t) in TEMPS.iter().enumerate().take(pair.len()) {
+                self.store64(t, Place::At(PLACE, low - 8 * k as i32))?;
+            }
+        }
+        self.load64(Gp(13), Place::Frame(s.callee))?;
+        match s.this {
+            This::At(at) => self.load64(Gp(0), Place::Frame(at))?,
+            This::Bits(v) => self.imm64(Gp(0), v)?,
+            This::New(_, slot) => self.imm64(Gp(9), slot.into())?,
+        }
+        self.imm(X2, u64::from(s.off))?;
+        self.imm(X3, u64::from(s.limit))?;
+        self.asm
+            .a64(e::bl(0)?, Form::A64Branch26, Target::Local(way))?;
+        self.marker(s.vector)
+    }
+
+    fn site_way(&mut self, entry: u32) -> MachResult {
+        self.asm.a64(
+            e::ldr(X16, XCX, 0)?,
+            Form::A64Ldst64Imm12,
+            Target::Runtime(entry),
+        )?;
+        self.put(e::br(X16))
     }
 
     fn direct_entry_off(&self, _limit: u32) -> u32 {
-        // The pad 1, the record 4, the arguments 3, the stack check 4 instructions.
-        4 * (1 + 4 + 3 + 4)
+        // The pad 1, the record 4, the arguments 3, the stack check 4, the FunctionInfo 2 instructions, the
+        // accumulator 1.
+        4 * (1 + 4 + 3 + 4 + 2 + 1)
+    }
+
+    fn fill(&mut self, n: u32) -> MachResult {
+        const V2: Fp = Fp(2);
+        const ACC: Gp = Gp(0);
+        let at = |i: u32| i64::from(8 * i);
+        if n > 96 {
+            // 4 for each pass, up to 3 past the end.
+            let next = self.new_label();
+            self.put(e::mov(X12, XFP))?;
+            self.imm(X17, u64::from(8 * n))?;
+            self.put(e::add(X17, XFP, X17, Shift::NONE))?;
+            self.put(n::dup_2d(V2, ACC))?;
+            self.bind(next)?;
+            self.put(n::stp_q_post(V2, Gp(12)))?;
+            self.put(e::cmp(X12, X17, Shift::NONE))?;
+            return self.b(Flag::Lo, next);
+        }
+        if n <= 4 {
+            for i in 0..n / 2 {
+                self.put(e::stp(X0, X0, XFP, at(2 * i), PairMode::Offset))?;
+            }
+            if n % 2 != 0 {
+                self.put(e::str(X0, XFP, at(n - 1)))?;
+            }
+            return Ok(());
+        }
+        // 2 in a register, up to 1 past the end.
+        self.put(n::dup_2d(V2, ACC))?;
+        let pairs = n.div_ceil(2);
+        for i in 0..pairs / 2 {
+            self.put(n::stp_q(V2, VM_FP, 32 * i))?;
+        }
+        if pairs % 2 != 0 {
+            self.put(n::str_q(V2, VM_FP, 16 * (pairs - 1)))?;
+        }
+        Ok(())
+    }
+
+    fn to_site(&mut self, pc: Gp, _vector: u32) -> MachResult {
+        // The instruction at the marker loads the data register.
+        self.put(n::ret_to(pc))
     }
 
     fn spill_alloc(&mut self, slots: u32) -> MachResult<Vec<UnwindRow>> {

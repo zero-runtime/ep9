@@ -140,6 +140,12 @@ pub struct IsolateTier {
     brake: Brake,
     /// The loop entries of each code object that has some, by the address of its first byte.
     loops: HashMap<usize, Box<[LoopPlace]>>,
+    /// What T2 knows of the functions of the isolate.
+    #[cfg(any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    ))]
+    pub(crate) opt: crate::t2::Functions,
     /// Linux THP: 2 MiB-aligned bases of code regions written since the last `MADV_COLLAPSE`.
     #[cfg(target_os = "linux")]
     dirty_huge: Vec<usize>,
@@ -177,6 +183,11 @@ impl IsolateTier {
             counts: Counts::default(),
             brake: Brake::default(),
             loops: HashMap::new(),
+            #[cfg(any(
+                all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+                all(windows, target_arch = "x86_64")
+            ))]
+            opt: crate::t2::Functions::default(),
             #[cfg(target_os = "linux")]
             dirty_huge: Vec::new(),
             #[cfg(target_os = "linux")]
@@ -1001,6 +1012,7 @@ impl IsolateTier {
         let before = self.committed();
         let chunks = self.spaces.len();
         let ended = cx.round(|r| self.end_chunks(r, cap, need));
+        self.opt.unroot(cx);
         self.look(cx);
         self.brake.ran(before - self.committed(), cap);
         ROUNDS.add(from.elapsed(), ended, chunks - self.spaces.len());
@@ -1077,6 +1089,7 @@ impl IsolateTier {
             if unused[span].iter().all(|&u| u) {
                 let gone = self.spaces[i].chunk_range();
                 self.loops.retain(|start, _| !gone.contains(start));
+                self.opt.leave(&gone);
                 release(self.spaces.remove(i));
             }
         }
@@ -1622,6 +1635,10 @@ pub(crate) struct VmSink<'a, 't: 'r, 'r, P> {
     cx: &'a mut TierCx<'t>,
     f: FunctionRef<'r>,
     form: CodeForm,
+    /// The deopt bytes of optimized code (T2), which can take the place of other code of `f`.
+    deopt: Option<&'a [u8]>,
+    /// The code gets the slot; false: only a frame that is in a loop enters it.
+    slot: bool,
     pending: Option<Registered<'r>>,
     refused: Option<InstallRefused>,
     profiler: P,
@@ -1650,6 +1667,8 @@ impl<'a, 't: 'r, 'r, P: FnMut(Range<usize>, &str)> VmSink<'a, 't, 'r, P> {
             cx,
             f,
             form,
+            deopt: None,
+            slot: true,
             pending: None,
             refused: None,
             profiler,
@@ -1670,7 +1689,13 @@ impl<'t: 'r, 'r, P: FnMut(Range<usize>, &str)> PublishSink for VmSink<'_, 't, 'r
         // SAFETY: the contract of `VmSink::new` covers every range given to this step. The
         // type is crate-private and `publish_form` is its only maker, which gives the sink to
         // `Unwound::publish` only, so `code` is the text of the object that it publishes.
-        match unsafe { self.cx.register_form(self.f, kind, self.form, code) } {
+        // For optimized code `publish_opt` has the contract of `TierCx::register_opt`.
+        match unsafe {
+            match self.deopt {
+                Some(deopt) => self.cx.register_opt(self.f, self.form, code, deopt),
+                None => self.cx.register_form(self.f, kind, self.form, code),
+            }
+        } {
             Ok(r) => {
                 self.pending = Some(r);
                 Ok(())
@@ -1692,7 +1717,11 @@ impl<'t: 'r, 'r, P: FnMut(Range<usize>, &str)> PublishSink for VmSink<'_, 't, 'r
             .take()
             .expect("the D6 order: the registry step comes before the slot step");
         assert_eq!(r.entry().start, entry, "the slot names the registered code");
-        r.commit();
+        if self.slot {
+            r.commit()
+        } else {
+            r.keep()
+        };
     }
 }
 
@@ -1749,6 +1778,33 @@ pub unsafe fn publish_form<'t: 'r, 'r>(
     let mut sink = unsafe { VmSink::new(cx, f, form, profiler) };
     object
         .publish(&mut sink, name)
+        .map_err(|e| match sink.refusal() {
+            Some(r) => PublishError::Refused(r),
+            None => PublishError::Sink(e),
+        })
+}
+
+/// [`publish_form`] for optimized code (T2) with the deopt bytes `deopt`: `f` can have other code, which
+/// loses the slot (`TierCx::register_opt`). With no `slot` the code is one for a frame in a loop
+/// (`Registered::keep`).
+///
+/// # Safety
+/// As [`publish_form`], and as `TierCx::register_opt`: each exit of the code has a record in `deopt`, and the
+/// values of that record are where it says.
+pub(crate) unsafe fn publish_opt<'t: 'r, 'r>(
+    object: Unwound<'_>,
+    cx: &mut TierCx<'t>,
+    f: FunctionRef<'r>,
+    form: CodeForm,
+    deopt: &[u8],
+    slot: bool,
+) -> Result<Published, PublishError> {
+    // SAFETY: the caller's contract.
+    let mut sink = unsafe { VmSink::new(cx, f, form, |_, _| {}) };
+    sink.deopt = Some(deopt);
+    sink.slot = slot;
+    object
+        .publish(&mut sink, "ep9 t2")
         .map_err(|e| match sink.refusal() {
             Some(r) => PublishError::Refused(r),
             None => PublishError::Sink(e),

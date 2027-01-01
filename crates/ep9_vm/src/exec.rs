@@ -211,6 +211,21 @@ impl ExecOptions {
         }
     }
 
+    /// The same options for a table that makes a second code for a function: a function with code is sampled
+    /// too, so [`TierHooks::on_hot`](crate::tier::TierHooks::on_hot) gets it.
+    #[must_use]
+    pub const fn sample_code(self) -> ExecOptions {
+        ExecOptions {
+            tier: self.tier.higher(),
+            ..self
+        }
+    }
+
+    /// True after [`ExecOptions::sample_code`].
+    pub(crate) const fn tier_higher(&self) -> bool {
+        self.tier.is_higher()
+    }
+
     /// The same options with `jumps`: the table calls and the exits of T1 text go through them, not to the
     /// program text at once.
     #[must_use]
@@ -238,13 +253,20 @@ impl ExecOptions {
     }
 
     /// The feedback threshold of an isolate with these options whose `IsolateConfig` says
-    /// `configured`: 0 under [`crate::tier::TierStart::FirstEntry`] (each function gets its
-    /// vector at its first call, S4 design §10), else `configured`.
+    /// `configured`: 0 under [`crate::tier::TierStart::FirstEntry`] and
+    /// [`crate::tier::TierStart::EachUnit`] (each function gets its vector at its first call, S4 design
+    /// §10), else `configured`.
     pub(crate) const fn feedback_threshold(&self, configured: u32) -> u32 {
+        use crate::tier::TierStart::{EachUnit, FirstEntry};
         match (self.tier_table(), self.tier_start()) {
-            (Some(_), crate::tier::TierStart::FirstEntry) => 0,
+            (Some(_), FirstEntry | EachUnit) => 0,
             _ => configured,
         }
+    }
+
+    /// True under [`crate::tier::TierStart::EachUnit`]: each budget unit polls.
+    pub(crate) const fn polls_each_unit(&self) -> bool {
+        self.tier_table().is_some() && matches!(self.tier_start(), crate::tier::TierStart::EachUnit)
     }
 }
 

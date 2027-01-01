@@ -5,6 +5,7 @@
 //! | a typed operation, a check, a load, a store | [`TYPED`] for |
 //! | a step | [`STEP`] against |
 //! | a nested call | [`CALL`] against |
+//! | a call with no Rust between | [`SITE`] against: it costs what it costs in T1 |
 //! | a leave in a loop | the answer is no |
 //! | a leave in a function with no loop | [`STEP`] against: T0 runs the rest |
 //!
@@ -22,6 +23,8 @@ pub const TYPED: u64 = 1;
 pub const STEP: u64 = 10;
 /// The weight of a nested call.
 pub const CALL: u64 = 30;
+/// The weight of a call of [`Graph::sites`].
+pub const SITE: u64 = 2;
 /// How much more typed weight than generic weight a function needs.
 pub const RATIO: u64 = 2;
 /// The least typed weight of a function with no loop.
@@ -50,6 +53,7 @@ pub fn weigh(g: &Graph, a: &Analysis) -> Weights {
         for &n in &g.block(b).nodes {
             let (typed, generic) = match g.node(n).op {
                 Op::Step { .. } | Op::StepBranch { .. } => (0, STEP),
+                Op::CallAny if g.site(n).is_some() => (0, SITE),
                 Op::CallAny => (0, CALL),
                 Op::LeaveT0 => {
                     w.leaves_in_loop |= depth > 0;

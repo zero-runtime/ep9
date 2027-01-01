@@ -368,7 +368,7 @@ impl Isolate {
             table: *config.dispatch.table(crate::exec::feedback_mode(&rt)),
             rt: &*rt,
             stack_limit: rt.stack().limit(),
-            budget: BUDGET,
+            budget: if exec.polls_each_unit() { 1 } else { BUDGET },
             global_this: rt.global(),
             out_fp: core::ptr::null_mut(),
             out_pc: core::ptr::null(),

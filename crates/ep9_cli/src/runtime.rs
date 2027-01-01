@@ -156,12 +156,7 @@ pub fn main(argv: &[String]) -> ExitCode {
         return ExitCode::from(EXIT_USAGE);
     }
     // The process permit (doc 13 L-P), once, before the first isolate: T1 only with a T1 flag.
-    let permit = if tier.flags.on() {
-        ep9_tier::Permit::BUILD
-    } else {
-        ep9_tier::Permit::NONE
-    };
-    if let Err(msg) = ep9_tier::set_permit(permit) {
+    if let Err(msg) = ep9_tier::set_permit(ep9_tier::Permit::of(tier.flags)) {
         eprintln!("{}: {msg}", front.program);
         return ExitCode::from(EXIT_USAGE);
     }

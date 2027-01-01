@@ -191,6 +191,34 @@ pub fn stp_d(ft: Fp, fu: Fp, rn: Gp, offset: i32) -> Word {
     Ok(0x6d00_0000 | imm << 15 | f(fu)? << 10 | base(rn)? << 5 | f(ft)?)
 }
 
+/// `dup vd.2d, xn`.
+pub fn dup_2d(vd: Fp, rn: Gp) -> Word {
+    Ok(0x4e08_0c00 | g(rn)? << 5 | f(vd)?)
+}
+
+/// `stp qt, qt, [xn, #offset]`: a multiple of 16 from 0 to 1008. The same register two times.
+pub fn stp_q(vt: Fp, rn: Gp, offset: u32) -> Word {
+    if offset & 15 != 0 || offset > 1008 {
+        return Err(Range);
+    }
+    Ok(0xad00_0000 | (offset >> 4) << 15 | f(vt)? << 10 | base(rn)? << 5 | f(vt)?)
+}
+
+/// `stp qt, qt, [xn], #32`. The same register two times.
+pub fn stp_q_post(vt: Fp, rn: Gp) -> Word {
+    Ok(0xac81_0000 | f(vt)? << 10 | base(rn)? << 5 | f(vt)?)
+}
+
+/// `str qt, [xn, #offset]`: a multiple of 16 below 65536.
+pub fn str_q(vt: Fp, rn: Gp, offset: u32) -> Word {
+    Ok(0x3d80_0000 | scaled(offset, 16)? | base(rn)? << 5 | f(vt)?)
+}
+
+/// `ret xn`.
+pub fn ret_to(rn: Gp) -> Word {
+    Ok(0xd65f_0000 | g(rn)? << 5)
+}
+
 /// `fneg dd, dn`.
 pub fn fneg(fd: Fp, fnn: Fp) -> Word {
     Ok(0x1e61_4000 | f(fnn)? << 5 | f(fd)?)

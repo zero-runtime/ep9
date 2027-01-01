@@ -174,9 +174,10 @@ pub const fn row(op: Opcode) -> Row {
         | O::CallUndefinedReceiver
         | O::CallUndefinedReceiver0
         | O::CallUndefinedReceiver1
-        | O::CallUndefinedReceiver2 => Fallback::Call,
+        | O::CallUndefinedReceiver2
+        | O::Construct => Fallback::Call,
         O::CallRuntime | O::CallRuntimeForPair => STEP,
-        O::CallWithSpread | O::Construct | O::ConstructWithSpread | O::TailCall => Fallback::Leave,
+        O::CallWithSpread | O::ConstructWithSpread | O::TailCall => Fallback::Leave,
         // ---- literals, closures, contexts, arguments ----
         O::CreateRegExpLiteral
         | O::CreateArrayLiteral

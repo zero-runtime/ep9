@@ -1,0 +1,89 @@
+# H43: Optimizing tier T2
+
+| Field | Value |
+|---|---|
+| Status | Draft (2027-01-01) |
+| Fix by | Before T2 is on by default |
+| Freeze point | Decision 1, 2, 3 and 7 and the Rules at M7 exit; the numbers of Decision 4 and 5 are tuning and have none |
+| Origin | The owner on 2027-01-01: "Connect ep9_opt to the compiler and to the runtime." (row AOT-ROADMAP, OA-1) |
+| Crates | `ep9_opt` (graph, passes, registers, text); `ep9_tier` (`t2.rs`: when, and what comes after an exit); `ep9_vm` (`tier/opt.rs`: the slot; `facts_export/live.rs`: the ids of an isolate; RuntimeTable entry 33) |
+| Owner (plan role) | JIT lead |
+| Validated by | `ep9_tier` `tests/t2_run.rs`, `tests/t2_random.rs`; `ep9_opt` `tests/`; `ep9_cli` `tests/debugger.rs`; test262 with `--force-tier=opt` |
+| Plan sources | [04 §2](../plan/04-execution.md), [13](../plan/13-execution-modes.md), [09 §9.8](../plan/09-milestones.md) |
+
+## Context
+
+- `ep9_opt` was a crate that nothing called (row T2-CRATE of the decisions log, which gave this ADR the number H41; that number went to
+  another ADR).
+- Depends on H14 (the frame, the slot), H16 and H30 (facts), H24 (a debugger), H25 (native words), H29 (exits), H32 (what a failed check
+  does), H34 (kinds of relocation) and H38 (T1, whose seams T2 has).
+
+## Decision
+
+**T2 compiles one function from guesses, and each guess has a check.**
+
+```text
+ T0 ──samples──> T1 ──3 samples in T1 code──> T2 ──a check fails──> T0 (this frame) ──its next poll──> T1 ──> T2
+                                              │ 2 exits at one place, or 8 in all: the T1 code gets the slot again,
+                                              │ and the next compile has the new records; 5 codes at most
+ a frame that is in a loop: T1 text ──its poll──> T2 code that starts at the header of that loop
+```
+
+1. **The crate knows no VM.** `ep9_opt` gets bytecode, facts and numbers (`CompileRequest`, `OptLayout`), and gives text, relocations, deopt
+   bytes in the H29 form and unwind rows, or a reason why there is no code. Nothing of a file, a name of a program or an address of Rust
+   goes in. `ep9_tier` is its one caller in the engine.
+2. **Three kinds of facts.** The records of the feedback slots (H16); the ids of this isolate (`LiveIds`: ShapeIds, holders, validity cells
+   and functions, from the entries of the inline caches); what the bytecode itself says. Only the last kind has no check.
+3. **One exit for each check.** A stub of one call instruction, one shared exit, RuntimeTable entry 33, and T0 goes on at the instruction of
+   the check with the same VM frame. Every live register is in its frame slot at each call and each poll, so a throw, a debugger and the
+   garbage collector see the frame of T0. No record of a poll or of a call is written.
+4. **When.** 3 samples in T1 code; the numbers of the diagram after an exit; a slot whose check failed in 2 codes has no check in the next
+   one. `pass/worth.rs` weighs typed work against generic work by the loops around it, and refuses a function that gains nothing. A refusal
+   is for ever, but the one for "no room in the code memory".
+5. **Calls.** A small function with no loop and no call is in the text of its caller (48 instructions, 600 in all). An exit in it runs the
+   whole call again, so its checks come before its first effect, and no exit needs 2 frames. Every other call, and each `new`, is a site of
+   T1 text in form T: the callee is a jump away, and nothing but the VM frame lives over it. In form N a call is a table call.
+6. **Loops.** A frame does not wait for its next call: the poll of its T1 code goes on in T2 code that starts at the header of its loop, the
+   innermost loop first. Such code has no slot, and a function has at most 12.
+7. **Roots are strong** from the compile until the memory of the text is given back. A shape that dies gives its id to the next one, so a
+   weak key is not enough.
+8. **Off by default.** `--tier=opt` and `--force-tier=opt`. With no flag no line of T2 runs.
+9. **Not in T2 v1:** a compile on another thread, a slow path beside a check, objects that stay out of the heap, calls through closures and
+   `new` in the text of the caller, `BigInt` as 64 bits, OSR into unit code.
+
+## Rules
+
+| Rule | Check | From |
+|---|---|---|
+| T2 never changes what a program prints | `t2_random` (random programs, T2 against T0, in both control forms, with a collection at each 37th allocation, a wrong value in each dead register, each check made to fail and a leave at each instruction); test262 with `--force-tier=opt` | the merge |
+| The seams of T2 are those of T1, byte by byte | `ep9_opt` `tests/seams.rs` (`the_twins_of_t1`) | the merge |
+| A native word of the frame has one reader in `ep9_opt` | `cargo xtask extref-lint`, the list `OPT_FIELD` (H25:56) | the merge |
+| Only `ep9_tier` depends on `ep9_opt` in the engine, with the feature `jit` | dep-guards 29 | the merge |
+| No pointer into an element store lives over a call. One that lives over the polls of a loop is a store of doubles in a loop with no call and no store that can change a kind (rules H1, H5 and H6 of `pass/hoist.rs`): `shift` moves the start of a store (H09-Q2) | `ep9_opt` `tests/build.rs`, `the_cell_of_doubles_is_read_once_only_where_it_stays` | the merge |
+| No T2 code runs for a function while a client of the debugger is connected | `ep9_cli` `tests/debugger.rs` (H24:75) | the merge |
+
+## Consequences
+
+- **Gains.** T2 beside T1: 18 typed programs 1.69x on linux-x64 and on linux-arm64, 34 JetStream programs 1.138x and 1.157x.
+- **Costs.** 847 KB more in the stripped binary on x64 and 768 KB on arm64. `regexp-octane` has 0.94 of its T1 score: functions that T2 looks
+  at and refuses cost 17 ms on the thread of the program.
+- **Follow-ups.** The budget unit of a back edge is in memory, which holds the kernel `loop` at 1.70x on arm64 (a poll form of its own gave
+  1.00 to 1.13 and is not built).
+
+## Open questions
+
+| ID | Question | Needed by | Proposed default |
+|---|---|---|---|
+| H43-Q1 | A compile on another thread | T2 on by default | The facts are a copy already; the ids of the isolate need a second look at the publish |
+| H43-Q2 | May the budgets differ per platform? | with H32, the A4 gate | no |
+
+## Reopens if
+
+- The heap starts to move cells: text names them by address (Decision 7).
+- A program needs an exit with more than 1 frame: a body with an effect before a check.
+
+## Change log
+
+| Date | Change kind | Change | By |
+|---|---|---|---|
+| 2027-01-01 | draft | T2-SEAM: written from the code and the record texts of the t2-seam lane (M6-ORCH-3664) | the agent that joined the 5 AOT lanes (Claude, Opus) |

@@ -24,6 +24,10 @@ cmp ecx, dword ptr [rax + 24]
 cmp r8d, dword ptr [r11 + 8]
 cmp byte ptr [rax + 4], 21
 cmp byte ptr [r11 + 4], 200
+movups xmmword ptr [r13], xmm2
+movups xmmword ptr [r11 + 16], xmm2
+movups xmmword ptr [r13 + 256], xmm2
+punpcklqdq xmm2, xmm2
 xorpd xmm0, xmm0
 xorpd xmm14, xmm3
 cvttsd2si rax, xmm1

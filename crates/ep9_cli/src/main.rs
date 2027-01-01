@@ -151,14 +151,10 @@ fn needed_feedback(exec: ep9_vm::ExecOptions, tier: bool, facts: bool) -> ep9_vm
     }
 }
 
-/// The process permit of a run with the T1 flags `tier` (doc 13 L-P): every producer of the
-/// build with a T1 flag, else none (T1 stays OFF by default).
+/// The process permit of a run with the tier flags `tier` (doc 13 L-P): the producers that they ask for,
+/// so none by default.
 fn permit_of(tier: args::Tier) -> ep9_tier::Permit {
-    if tier.flags.on() {
-        ep9_tier::Permit::BUILD
-    } else {
-        ep9_tier::Permit::NONE
-    }
+    ep9_tier::Permit::of(tier.flags)
 }
 
 #[cfg(test)]
@@ -217,7 +213,7 @@ mod tests {
         }
     }
 
-    /// C-P1, the permit of a run (doc 13 L-P, M-R2): no T1 flag gives none, a T1 flag gives
+    /// C-P1, the permit of a run (doc 13 L-P, M-R2): no tier flag gives none, a T1 flag T1 alone, and a T2 flag
     /// every producer of the build. It reads no process permit. In the jitless ep9 (the
     /// feature-matrix jitless cell) a T1 flag gives none: this fails if `ep9_tier/jit` comes
     /// back into that build by feature unification.
@@ -229,15 +225,15 @@ mod tests {
         let t0 = tier_of(&["--tier=interpreter", "x.js"]);
         assert_eq!(permit_of(t0), Permit::NONE);
         let force = permit_of(tier_of(&["--force-tier=baseline", "x.js"]));
-        assert_eq!(force, Permit::BUILD);
-        assert_eq!(
-            permit_of(tier_of(&["--tier=baseline", "x.js"])),
-            Permit::BUILD
-        );
+        assert_eq!(permit_of(tier_of(&["--tier=baseline", "x.js"])), force);
+        assert!(!force.allows_t2());
+        for a in ["--tier=opt", "--force-tier=opt"] {
+            assert_eq!(permit_of(tier_of(&[a, "x.js"])), Permit::BUILD);
+        }
         #[cfg(not(feature = "jit"))]
         {
             assert_eq!(Permit::BUILD, Permit::NONE);
-            assert!(!force.allows_t1());
+            assert_eq!(force, Permit::NONE);
         }
     }
 }

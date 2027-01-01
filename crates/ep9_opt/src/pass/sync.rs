@@ -4,6 +4,7 @@
 //!
 //! ```text
 //!  entry        a<k>, receiver = their Param      r<i> = undefined (the VM fills the frame)
+//!   (in a loop) only what the SlotLoads of the entry say
 //!  safepoint    every register of the state has its value ; the registers that a step writes are
 //!   (hot)       new, and their SlotLoad names them
 //!  safepoint    the cold block does the same ; after it a slot is known only if it had the value
@@ -55,8 +56,10 @@ impl SyncPlan {
             return plan;
         }
         let mut first: Vec<Held> = vec![None; slots];
-        for held in first.iter_mut().skip(1 + g.parameter_count as usize) {
-            *held = Some(JsValue::Const(g.values.undefined));
+        if !g.osr {
+            for held in first.iter_mut().skip(1 + g.parameter_count as usize) {
+                *held = Some(JsValue::Const(g.values.undefined));
+            }
         }
         for &n in &g.block(BlockId(0)).nodes {
             if let Op::Param(r) = g.node(n).op {

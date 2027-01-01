@@ -703,6 +703,15 @@ pub struct RuntimeTableTail {
     /// the site loads it again. No C function: a site in form T text calls it, or a text of [`access_text`]
     /// jumps to it.
     pub access_site: RtSite,
+    /// Entry 33, the exit of T2 code (H29, H43): a check failed, or the code gives the rest to T0.
+    /// `(cx, fp, pc offset, dump, native fp)`: as entry 10 `deopt`, but the code is the one that the dump
+    /// names, not the one in the slot of the function: a frame can run code that lost its slot. The dump is 32
+    /// words: the general registers by their number (x0 to x30; on x86-64 rax to r15 are the words 0 to 15), and
+    /// word 31 is the address of the first byte of the code. The native fp is a place in the native frame: a
+    /// value of a record that is no register is a word above it. The accumulator is the result, and `Cx::out_fp`
+    /// and `Cx::out_pc` the frame and the bytecode where T0 goes on. Then the tier manager hears of the exit
+    /// (`TierHooks::on_invalidate`). It never gives 0: an exit that makes no frame ends the process.
+    pub deopt_code: RtFn2,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -1235,3 +1244,23 @@ pub const RT_CONSTRUCT_SITE: usize = offset_of!(RuntimeTable, tail.construct_sit
 pub const RT_PLACED_SITE: usize = offset_of!(RuntimeTable, tail.placed_site);
 /// VM_LAYOUT. Entry 32: the named access of a site of form T that is no field `access_site`.
 pub const RT_ACCESS_SITE: usize = offset_of!(RuntimeTable, tail.access_site);
+
+// ---- entry 33, and the facts of T2 code (H43) ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an H13 index
+// (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 33: the exit of T2 code `deopt_code`.
+pub const RT_DEOPT_CODE: usize = offset_of!(RuntimeTable, tail.deopt_code);
+/// VM_LAYOUT. The flag of a strict function in `FunctionInfo::flags`.
+pub const FI_FLAG_STRICT: u32 = crate::function_info::fi_flags::STRICT;
+/// VM_LAYOUT. The flag of a class constructor: a call of it throws.
+pub const FI_FLAG_CLASS_CONSTRUCTOR: u32 = crate::function_info::fi_flags::CLASS_CONSTRUCTOR;
+/// VM_LAYOUT. The flag of a generator function.
+pub const FI_FLAG_GENERATOR: u32 = crate::function_info::fi_flags::GENERATOR;
+/// VM_LAYOUT. The flag of an async function.
+pub const FI_FLAG_ASYNC: u32 = crate::function_info::fi_flags::ASYNC;
+/// VM_LAYOUT. The flag of an async generator function.
+pub const FI_FLAG_ASYNC_GENERATOR: u32 = crate::function_info::fi_flags::ASYNC_GENERATOR;
+
+/// The bit of the slot argument of `poll_loop` ([`RT_POLL_LOOP`]) that optimized text (T2) sets: the sample is
+/// not one of text that waits for it.
+pub const POLL_OPTIMIZED: u64 = 1 << 32;

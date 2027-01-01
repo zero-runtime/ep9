@@ -884,7 +884,8 @@ pub enum Op {
         /// The table entry.
         entry: StepEntry,
     },
-    /// A call instruction, nested. The callee, the receiver and the arguments are in their slots.
+    /// A call or a construct instruction. The callee, the receiver and the arguments are in their slots; the
+    /// input of a construct is new.target. Nested, but for the ones of [`Graph::sites`](super::Graph::sites).
     CallAny,
     /// The budget of a back edge: takes 1; at 0 the poll of the loop runs in a cold block.
     Poll {
@@ -932,10 +933,10 @@ impl Op {
             | Op::Realm(_)
             | Op::ContextOf(_)
             | Op::CheckValid { .. }
-            | Op::CallAny
             | Op::Poll { .. }
             | Op::Jump
             | Op::Exit => (0, 0),
+            Op::CallAny => (0, 1),
             Op::Phi => (0, usize::MAX),
             Op::CheckInt32
             | Op::CheckNumber

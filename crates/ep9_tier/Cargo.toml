@@ -20,7 +20,9 @@ jit = [
     "ep9_vm/rx2",
     "dep:ep9_baseline",
     "dep:ep9_bytecode",
+    "dep:ep9_facts",
     "dep:ep9_masm",
+    "dep:ep9_opt",
     "ep9_masm/jit",
 ]
 # Tests only, for test262 and random programs; no crate turns them on (dep-guards check 11). In both the
@@ -34,7 +36,9 @@ small-cap = ["jit"]
 [dependencies]
 ep9_baseline = { path = "../ep9_baseline", optional = true }
 ep9_bytecode = { path = "../ep9_bytecode", optional = true } # the opcodes that `choose` counts
+ep9_facts = { path = "../ep9_facts", optional = true } # the snapshot of a T2 compile
 ep9_masm = { path = "../ep9_masm", default-features = false, optional = true }
+ep9_opt = { path = "../ep9_opt", optional = true } # T2, the optimizer
 ep9_platform = { path = "../ep9_platform" }
 ep9_vm = { path = "../ep9_vm" }
 
@@ -45,6 +49,7 @@ ep9_vm = { path = "../ep9_vm" }
 ep9_baseline = { path = "../ep9_baseline" }
 ep9_builtins = { path = "../ep9_builtins" }
 ep9_bytecode = { path = "../ep9_bytecode" }
+ep9_facts = { path = "../ep9_facts" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_masm = { path = "../ep9_masm", default-features = false, features = ["jit"] }
 

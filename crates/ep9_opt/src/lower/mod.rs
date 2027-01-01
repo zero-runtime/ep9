@@ -38,10 +38,10 @@ use ep9_bytecode::Register;
 use ep9_masm::{Arch, Label};
 
 use crate::ir::eval::POISON;
-use crate::ir::{BlockId, Cond, FrameWord, Graph, NodeId, Op, Repr, Safepoint, StepEntry};
+use crate::ir::{BlockId, Cond, FrameWord, Graph, NodeId, Op, Repr, Safepoint, Site, StepEntry};
 use crate::mach::a64::A64;
 use crate::mach::x64::X64;
-use crate::mach::{Bits, Fp, Gp, Mach, Machine, Place, RtArg, Src, Src64, machine};
+use crate::mach::{self, Bits, Fp, Gp, Mach, Machine, Place, RtArg, Src, Src64, This, machine};
 use crate::pass::Passed;
 use crate::product::Product;
 use crate::regalloc::{Allocation, Loc, Move, NodeAlloc};
@@ -109,6 +109,8 @@ struct Lower<'a, M> {
     cold: Vec<Cold>,
     /// The native slot of [`acc_slot`].
     old_acc: Place,
+    /// The code reads the data register.
+    data: bool,
 }
 
 impl<'a, M: Mach> Lower<'a, M> {
@@ -157,11 +159,13 @@ impl<'a, M: Mach> Lower<'a, M> {
             slow: vec![None; g.nodes.len()],
             cold: Vec::new(),
             old_acc: Place::Spill(alloc.spills + cycles),
+            data: false,
         };
         this.m.bind(text)?;
-        let data = g
-            .order()
-            .any(|n| matches!(g.node(n).op, Op::CheckShape { .. }));
+        let shapes = |n| matches!(g.node(n).op, Op::CheckShape { .. });
+        // The text of a construct reads its slot.
+        let data = g.order().any(shapes) || g.sites.iter().any(|s| s.1.new.is_some());
+        this.data = data;
         this.seams.enter(&mut this.m, data)?;
         for b in g.block_ids() {
             this.block(b)?;
@@ -172,6 +176,7 @@ impl<'a, M: Mach> Lower<'a, M> {
             next += 1;
             this.cold_block(c)?;
         }
+        this.seams.site_ways(&mut this.m)?;
         this.seams.full(&mut this.m)?;
         let records = exit::emit(
             &mut this.m,
@@ -188,7 +193,7 @@ impl<'a, M: Mach> Lower<'a, M> {
         Ok(Product {
             deopt: deopt_meta::write(&records)?,
             unwind: this.seams.rows,
-            osr: Vec::new(),
+            osr: req.osr.zip(this.seams.way_in).into_iter().collect(),
             exits: this.sites.len() as u32,
             spills: alloc.spills + extra,
             stats: Default::default(),
@@ -377,7 +382,8 @@ impl<'a, M: Mach> Lower<'a, M> {
         }
         for r in self.free.get(n.index()).into_iter().flatten() {
             let to = self.slot(*r);
-            self.m.store_imm(POISON, to)?;
+            self.m
+                .store_imm(self.req.tests.poison_value.unwrap_or(POISON), to)?;
         }
         Ok(())
     }
@@ -393,12 +399,14 @@ impl<'a, M: Mach> Lower<'a, M> {
         let kept = |l: Loc| l == acc || a.saves.iter().any(|m| m.from == l);
         for &r in self.machine.gp {
             if !kept(Loc::Gp(r)) {
-                self.m.imm64(r, POISON)?;
+                self.m
+                    .imm64(r, self.req.tests.poison_value.unwrap_or(POISON))?;
             }
         }
         for &r in self.machine.fp {
             if !kept(Loc::Fp(r)) {
-                self.m.fimm(r, POISON)?;
+                self.m
+                    .fimm(r, self.req.tests.poison_value.unwrap_or(POISON))?;
             }
         }
         Ok(())
@@ -769,10 +777,18 @@ impl<'a, M: Mach> Lower<'a, M> {
                     off: node.bc,
                 });
             }
+            Op::CallAny if let Some(site) = self.g.site(n) => {
+                self.sync(n)?;
+                self.site_call(n, site)?;
+                self.poison_registers(n)?;
+            }
             Op::CallAny => {
                 self.sync(n)?;
                 // The 4th argument is `new.target` of a construct. A call has none, as in T1.
-                let arg = RtArg::Imm(v.undefined);
+                let arg = match node.ins.is_empty() {
+                    true => RtArg::Imm(v.undefined),
+                    false => RtArg::Reg(self.gp(n, 0)?),
+                };
                 self.m.call_rt(self.l.rt.call_any, node.bc, arg)?;
                 self.poison_registers(n)?;
                 let label = self.m.new_label();
@@ -806,6 +822,37 @@ impl<'a, M: Mach> Lower<'a, M> {
             Op::Jump | Op::Branch | Op::StepBranch { .. } => return Err(Refusal::Emit),
         }
         Ok(())
+    }
+
+    /// The call of rule L9 of `build/call.rs`. Its operands are in the frame.
+    fn site_call(&mut self, n: NodeId, site: &Site) -> Result<(), Refusal> {
+        let (l, argc) = (self.l, site.args.len() as u32);
+        let mut above = self.g.register_count + argc + 1 + l.frame.header_words;
+        let mut limit = argc << l.runtime.site_argc_shift | l.runtime.site_low_bits;
+        let this = match (site.new, site.this) {
+            (Some(slot), _) => {
+                above += l.runtime.construct_stub;
+                limit = argc;
+                // 2 words for each slot.
+                This::New(self.gp(n, 0)?, 2 * slot)
+            }
+            (None, Some(r)) => This::At(l.frame.slot(r)),
+            (None, None) => This::Bits(l.values.undefined),
+        };
+        let args: Vec<i32> = site.args.iter().map(|&r| l.frame.slot(r)).collect();
+        self.seams.site(
+            &mut self.m,
+            &mach::Site {
+                place: i32::try_from(8 * above).map_err(|_| Refusal::Emit)?,
+                first: l.frame.receiver - 8,
+                callee: l.frame.slot(site.callee),
+                this,
+                args: &args,
+                limit,
+                off: self.g.node(n).bc,
+                vector: self.data.then_some(l.function.vector),
+            },
+        )
     }
 
     /// The sync and the step entry of `n`, with the accumulator of its state.
@@ -863,7 +910,7 @@ impl<'a, M: Mach> Lower<'a, M> {
                 };
                 self.moves(&self.alloc(n).saves)?;
                 self.sync(n)?;
-                let arg = RtArg::Imm(u64::from(slot));
+                let arg = RtArg::Imm(u64::from(slot) | self.l.runtime.poll_bit);
                 self.m.call_rt(self.l.rt.poll_loop, node.bc, arg)?;
                 let threw = self.m.new_label();
                 self.m

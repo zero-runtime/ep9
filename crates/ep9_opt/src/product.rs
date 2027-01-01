@@ -6,7 +6,7 @@
 //!    desc    one instruction stream with relocations ──> finalize_jit
 //!    deopt   the H29 bytes: one exit record for each guard and for each added field ──> the side table of the isolate
 //!    unwind  the rows of the native record and of the spill area ──> DWARF CFI or Win64 codes
-//!    osr     (bytecode offset, text offset): empty before step S5
+//!    osr     (bytecode offset, text offset): 1 for a request with a loop header, else empty
 //! ```
 //!
 //! | Rule | Text |

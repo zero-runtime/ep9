@@ -32,8 +32,11 @@ const HAS_T1: bool = cfg!(all(
     )
 ));
 
-/// The bit of the T1 producer. Bits 1 to 5 are free for later producers (append-only).
+/// The bit of the T1 producer. Bits 2 to 5 (values 4 to 32) are free for later producers (append-only).
 const T1_BIT: u8 = 1;
+/// The bit of the T2 producer (`crate::t2`). It needs T1: a check that fails too often gives the function its T1 code
+/// again. The cfg of T2 is that of T1.
+const T2_BIT: u8 = 2;
 
 /// The process permit (doc 13 layer L-P): the producers that may run in this process. Opaque:
 /// only the constants of this type make one.
@@ -56,20 +59,38 @@ impl Permit {
     ))]
     pub const T1: Permit = Permit(T1_BIT);
 
-    /// Every producer of this build: `Permit::T1` in a build with T1, else [`Permit::NONE`]
+    /// Every producer of this build: T1 and T2 in a build with T1, else [`Permit::NONE`]
     /// (doc 13 M-R2: without `jit` the permit is empty).
-    pub const BUILD: Permit = if HAS_T1 { Permit(T1_BIT) } else { Permit(0) };
+    pub const BUILD: Permit = if HAS_T1 {
+        Permit(T1_BIT | T2_BIT)
+    } else {
+        Permit(0)
+    };
+
+    /// The permit of a run with the flags `flags`: only the producers that they ask for.
+    pub const fn of(flags: crate::TierFlags) -> Permit {
+        let asked = match (flags.on(), flags.opt) {
+            (false, _) => 0,
+            (true, false) => T1_BIT,
+            (true, true) => T1_BIT | T2_BIT,
+        };
+        Permit(Permit::BUILD.0 & asked)
+    }
 
     /// True if the T1 producer may run under this permit; never in a build with no T1.
     pub const fn allows_t1(self) -> bool {
         HAS_T1 && (self.0 & T1_BIT) != 0
     }
+
+    /// True if the T2 producer may run under this permit; never in a build with no T1.
+    pub const fn allows_t2(self) -> bool {
+        self.allows_t1() && (self.0 & T2_BIT) != 0
+    }
 }
 
-// BUILD holds the T1 bit only. A T1 flag gives BUILD (ep9 `permit_of`, the runner
-// `t1_permit`), so a new producer bit in BUILD is a build error here: its author first decides
-// which flag gives that producer.
-const _: () = assert!(Permit::BUILD.0 & !T1_BIT == 0);
+// A new producer bit in BUILD is a build error here: its author first decides which flag gives that producer
+// (`Permit::of`).
+const _: () = assert!(Permit::BUILD.0 & !(T1_BIT | T2_BIT) == 0);
 
 /// The error of a second [`set_permit`].
 const TWICE: &str = "the process permit is set once: this is a second set";
@@ -227,9 +248,11 @@ mod tests {
             )
         ))]
         {
-            assert_eq!(Permit::BUILD, Permit::T1);
-            assert!(Permit::T1.allows_t1());
-            assert!(Permit::BUILD.allows_t1());
+            assert_eq!(Permit::BUILD, Permit(T1_BIT | T2_BIT));
+            assert!(Permit::T1.allows_t1() && !Permit::T1.allows_t2());
+            assert!(Permit::BUILD.allows_t1() && Permit::BUILD.allows_t2());
+            // T2 starts from the records and the code of T1: its bit alone allows nothing.
+            assert!(!Permit(T2_BIT).allows_t2());
         }
         #[cfg(not(all(
             feature = "jit",

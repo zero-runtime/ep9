@@ -296,7 +296,7 @@ const MEMORY: &[Row] = &[
 const REST: &[Row] = &[
     ("id(a)", &[&[U]], "Step(access) CallAny"),
     ("a(...b)", &[], "Step(step1) LeaveT0"),
-    ("new a(b)", &[], "LeaveT0"),
+    ("new a(b)", &[], "CallAny"),
     ("[]", &[], "Step(step1)"),
     ("function() {}", &[], "Step(step1)"),
     ("/x/", &[], "Step(step1)"),

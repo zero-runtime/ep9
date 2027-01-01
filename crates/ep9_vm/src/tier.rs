@@ -75,7 +75,9 @@ pub struct TierHooks {
     /// [`TierCx::receiver_is_cell`] and [`TierCx::has_context`] said yes to all that the code behind it takes
     /// for true. The contract of [`TierCx::register_form`] has this too.
     pub on_osr: fn(&mut TierCx<'_>, FunctionRef<'_>, u32) -> usize,
-    /// The code `CodeEntry` is no longer valid (a deopt or a fuse). No caller yet.
+    /// A check in the code `CodeEntry` failed, and its frame goes on in T0 (RuntimeTable entry 33): each
+    /// exit calls it, after the frame is right again. The hook can give the function other code
+    /// ([`TierCx::register_opt`], [`TierCx::restore`]). [`TierCx::exits`] has the counts.
     pub on_invalidate: fn(&mut TierCx<'_>, CodeEntry),
 }
 
@@ -112,6 +114,9 @@ pub enum TierStart {
     /// each function gets its vector at its first call, and an entry from Rust samples with
     /// [`HotReason::Forced`].
     FirstEntry,
+    /// The forced tier of code that needs records (`--force-tier=opt`): the feedback threshold is 0, and
+    /// each budget unit polls, so each call and each pass of a loop is a sample. Tests only: T0 is slow.
+    EachUnit,
 }
 
 /// The tier hooks of [`ExecOptions`](crate::ExecOptions): a `&'static` table (equal by its
@@ -122,7 +127,8 @@ pub enum TierStart {
 #[repr(C, packed)]
 pub(crate) struct TierSeat {
     table: Option<&'static TierHooks>,
-    /// [`TierStart`] as a byte (no niche, so the seat keeps its place in the options).
+    /// [`TierStart`] as a byte, and [`TierSeat::HIGHER`] (no niche, so the seat keeps its place in the
+    /// options).
     start: u8,
 }
 
@@ -140,6 +146,23 @@ impl TierSeat {
         }
     }
 
+    /// The bit of `start` for a table that makes a second code for a function: its samples go on after the
+    /// first one.
+    const HIGHER: u8 = 0x80;
+
+    /// The same seat with the bit [`TierSeat::HIGHER`].
+    pub(crate) const fn higher(self) -> TierSeat {
+        TierSeat {
+            start: self.start | Self::HIGHER,
+            ..self
+        }
+    }
+
+    /// True if a function with code is sampled too.
+    pub(crate) const fn is_higher(self) -> bool {
+        self.start & Self::HIGHER != 0
+    }
+
     /// The table, if one is set.
     #[inline(always)]
     pub(crate) const fn table(self) -> Option<&'static TierHooks> {
@@ -147,16 +170,18 @@ impl TierSeat {
     }
 
     pub(crate) const fn start(self) -> TierStart {
-        if self.start == TierStart::FirstEntry as u8 {
-            TierStart::FirstEntry
-        } else {
-            TierStart::Sampled
+        const FIRST: u8 = TierStart::FirstEntry as u8;
+        const EACH: u8 = TierStart::EachUnit as u8;
+        match self.start & !Self::HIGHER {
+            FIRST => TierStart::FirstEntry,
+            EACH => TierStart::EachUnit,
+            _ => TierStart::Sampled,
         }
     }
 }
 
 impl PartialEq for TierSeat {
-    /// The same table (by address) and the same start.
+    /// The same table (by address), the same start and the same bit.
     fn eq(&self, other: &TierSeat) -> bool {
         let (a, b) = (self.table, other.table);
         let same = match (a, b) {
@@ -164,7 +189,7 @@ impl PartialEq for TierSeat {
             (Some(a), Some(b)) => core::ptr::eq(a, b),
             _ => false,
         };
-        same && self.start() == other.start()
+        same && { self.start } == other.start
     }
 }
 
@@ -349,6 +374,8 @@ impl core::fmt::Debug for FunctionRef<'_> {
 pub enum InstallRefused {
     /// A breakpoint needs T0 for the function (its code set has one).
     Breakpoint,
+    /// The deopt bytes of the code are not good (H29).
+    Deopt,
     /// The function has no feedback vector (H38 R10).
     NoVector,
     /// `native::install_code` refused.
@@ -526,10 +553,11 @@ impl Registered<'_> {
 
 impl Drop for Registered<'_> {
     /// Not committed: takes the registry entry back, puts the tier word back and clears the
-    /// pending mark. No deopt record of the code exists yet, so there is none to remove.
+    /// pending mark. Optimized code has deopt records already (`opt.rs`): they go too.
     fn drop(&mut self) {
         if self.live.is_some() {
             self.rt.registry.borrow_mut().unregister(self.entry.start);
+            self.rt.deopt.remove(self.entry.start);
             set_word(self.rt, self.fi, self.word);
             self.pending.set(0);
         }
@@ -619,7 +647,8 @@ fn sample_slow(
             fi.records.set(mark);
         }
     }
-    if word.state() == TierState::Installed || fi.feedback.get().is_null() || breakpoint(fi) {
+    let done = word.state() == TierState::Installed && !rt.exec.get().tier_higher();
+    if done || fi.feedback.get().is_null() || breakpoint(fi) {
         return;
     }
     if used == Use::Ask && word.state() != TierState::Waiting {
@@ -1008,6 +1037,11 @@ pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
         let same_as_caller =
             role == Role::Callee && core::ptr::eq(crate::error::FrameRef(fp).info(), callee);
         sample_called(rt, callee, reason, role, same_as_caller);
+    }
+    // With 1 unit in each period no call is in the window of the records (`profile::record_call`).
+    if rt.exec.get().polls_each_unit() && !site.construct {
+        let fi = crate::error::FrameRef(fp).info();
+        crate::profile::record_call_now(rt, fi, pc, site.callee);
     }
 }
 
@@ -1545,6 +1579,18 @@ pub(crate) struct Look {
     ended: Cell<i64>,
     /// No look comes before this time.
     next: Cell<i64>,
+    /// Where the loop that polls goes on (`opt.rs`); 0: as it is.
+    go_on: Cell<usize>,
+    /// The frame whose text left for that; 0: none.
+    moved: Cell<usize>,
+    /// The poll is one of optimized text.
+    optimized: Cell<bool>,
+    /// The poll is one of text.
+    text: Cell<bool>,
+    /// The polls of Rust code since the last poll of bytecode or text ([`Look::each_unit`]).
+    rust_polls: Cell<u32>,
+    /// The isolate has more than 1 realm.
+    realms: Cell<bool>,
 }
 
 impl Look {
@@ -1563,6 +1609,12 @@ impl Look {
             clock: Cell::new(0),
             ended: Cell::new(0),
             next: Cell::new(0),
+            go_on: Cell::new(0),
+            moved: Cell::new(0),
+            optimized: Cell::new(false),
+            text: Cell::new(false),
+            rust_polls: Cell::new(0),
+            realms: Cell::new(false),
         }
     }
 
@@ -1737,6 +1789,15 @@ pub(crate) fn forget(rt: &Runtime, fi: &FunctionInfo) {
 
 mod end;
 pub use end::{CodeUse, ENDED, ENDS_MAX, Round};
+
+// ---- the second code of a function (T2) ---------------------------------------------------------
+
+mod opt;
+pub(crate) use opt::exited;
+pub use opt::{
+    CellRoots, LiveAccess, LiveCells, LiveRow, LiveRows, LiveTarget, SlotCode, TargetIs,
+};
+pub(crate) use opt::{after_text_poll, moved, text_polls};
 
 // ---- the jumps out of the code range (`ep9_tier` `far.rs`) ------------------------------------
 // At the end of the file, so no line above moves.
@@ -1988,6 +2049,7 @@ fn into_text(
     pc: *const u8,
 ) -> *const u8 {
     let rt = cx.rt();
+    let to = rt.look.go_on.take();
     let fi = crate::error::FrameRef(fp).info();
     if !installed(fi)
         || !crate::native::is_threaded(fi)
@@ -2000,6 +2062,9 @@ fn into_text(
     let Some(header) = fi.offset_of(pc) else {
         return pc;
     };
+    if to != 0 {
+        return core::ptr::with_exposed_provenance(to);
+    }
     let mut state = rt.tier_state.take();
     let pending = Cell::new(0);
     let mut tier = TierCx {

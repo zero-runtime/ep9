@@ -58,7 +58,8 @@ pub use permit::{Permit, permit, set_permit};
 // `on_hot` (`t1`): the `jit` feature on a T1 target (the targets of `tests/t1_run.rs`).
 mod exec;
 pub use exec::{
-    Report, TierFlags, calls_line, detail_lines, exec_options, exec_options_for, report, steps_line,
+    Report, TierFlags, calls_line, detail_lines, exec_options, exec_options_for, opt_counts,
+    report, steps_line,
 };
 #[cfg(all(
     feature = "jit",
@@ -98,6 +99,25 @@ mod far;
     )
 ))]
 mod choose;
+// T2, the optimizer, over T1: the cfg of `t1`.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[allow(unsafe_code)]
+mod t2;
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[doc(hidden)]
+pub use t2::{OptTests, set_opt_tests};
 // The facts of the steps: the cfg of `t1`.
 #[cfg(all(
     feature = "jit",

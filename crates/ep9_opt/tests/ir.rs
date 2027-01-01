@@ -917,7 +917,7 @@ fn a_set_of_ids_is_there_once() {
 /// A body has no step, no check of the IC cell and no word of the frame. Its guards are those of the call.
 #[test]
 fn v10_the_nodes_of_a_body() {
-    let make = |body: bool, op: Op| {
+    let make = |body: Option<u32>, op: Op| {
         let (mut m, [p, q], f) = two_objects();
         let ids = m.g.add_ids(&[0x80]);
         let c = m.guard(Op::CheckShapes(ids), &[p], f);
@@ -929,8 +929,8 @@ fn v10_the_nodes_of_a_body() {
             m.safe(op, &[], f)
         };
         m.at(8).op(Op::Return, &[v]);
-        if body {
-            m.g.bodies.push((4, FunctionRef::Builtin(0)));
+        if let Some(copy) = body {
+            m.g.bodies.push((4, copy, FunctionRef::Builtin(0)));
         }
         m.g
     };
@@ -939,8 +939,10 @@ fn v10_the_nodes_of_a_body() {
         Op::FrameWord(FrameWord::NewTarget),
         Op::UnitConst(0),
     ] {
-        good(&make(false, op));
-        assert_eq!(rules(&make(true, op)), [Rule::Body], "{op:?}");
+        good(&make(None, op));
+        assert_eq!(rules(&make(Some(0), op)), [Rule::Body], "{op:?}");
+        // The body is in another copy of the block.
+        good(&make(Some(1), op));
     }
 }
 
@@ -969,7 +971,7 @@ fn v3_an_exit_is_a_guard() {
         m.b = no;
         m.op(store(X), &[c, null]);
         m.op(Op::Return, &[null]);
-        m.g.bodies.push((4, FunctionRef::Builtin(0)));
+        m.g.bodies.push((4, 0, FunctionRef::Builtin(0)));
         m.g
     };
     good(&make(false, false));

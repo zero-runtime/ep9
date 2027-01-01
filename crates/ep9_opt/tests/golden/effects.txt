@@ -104,7 +104,7 @@
 0x66 CallUndefinedReceiver2 | call | write | callee, arg0, arg1 | - |
 0x67 CallWithSpread | leave | write | callee, args n | - |
 0x68 CallRuntime | step step1 | write | args n | - |
-0x69 Construct | leave | read, write | constructor, args n | - |
+0x69 Construct | call | read, write | constructor, args n | - |
 0x6a ConstructWithSpread | leave | read, write | constructor, args n | - |
 0x6b TailCall | leave | write | callee, args n | - |
 0x6c CreateRegExpLiteral | step step1 | write | - | - |

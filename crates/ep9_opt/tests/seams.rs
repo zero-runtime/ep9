@@ -72,6 +72,16 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The bytes of a leave as the golden files have them. On Windows its last jump has REX.W (`mach/x64.rs`, `leave_t`;
+/// T1 has the same, `ep9_baseline/tests/ops_golden.rs`): 49 for 41, and nothing else.
+fn as_golden(arch: Arch, mut bytes: Vec<u8>) -> Vec<u8> {
+    if cfg!(windows) && arch == Arch::X64 && bytes.ends_with(&[0x49, 0xff, 0xe3]) {
+        let rex = bytes.len() - 3;
+        bytes[rex] &= !8;
+    }
+    bytes
+}
+
 type Case = (
     &'static str,
     fn(&mut dyn Mach, &Machine, Label) -> MachResult,
@@ -80,7 +90,7 @@ type Case = (
 /// The methods that are twins of an op of T1, with the operands of the golden case. Two cases are not here,
 /// because T1 takes a second scratch register for them that may hold a value of T2 (x12, rcx): `barrier`,
 /// which is no seam, and `budget_dec_far`, for an offset above 32760. The budget of the isolate is near.
-const TWINS: [Case; 26] = [
+const TWINS: [Case; 35] = [
     ("pad", |m, _, _| m.pad()),
     ("pad_jc", |m, _, _| m.pad_jc()),
     ("enter_record", |m, _, _| m.enter_record().map(drop)),
@@ -127,6 +137,20 @@ const TWINS: [Case; 26] = [
         m.load_data(Place::At(r.seam[0], 168))
     }),
     ("ld_ic", |m, r, _| m.load_ic(r.seam[1], 3)),
+    // The golden case has the FunctionInfo of the caller in front of the return.
+    ("to_site", |m, r, _| {
+        m.load64(r.back, Place::Frame(-32))?;
+        m.untag_native(r.back, NATIVE_WORD)?;
+        m.to_site(r.seam[0], 24)
+    }),
+    ("fill_0", |m, _, _| m.fill(0)),
+    ("fill_1", |m, _, _| m.fill(1)),
+    ("fill_2", |m, _, _| m.fill(2)),
+    ("fill_3", |m, _, _| m.fill(3)),
+    ("fill_4", |m, _, _| m.fill(4)),
+    ("fill_6", |m, _, _| m.fill(6)),
+    ("fill_11", |m, _, _| m.fill(11)),
+    ("fill_97", |m, _, _| m.fill(97)),
 ];
 
 fn emit<M: Mach + 'static>(arch: Arch, case: &Case) -> Vec<u8> {
@@ -143,7 +167,7 @@ fn the_twins_of_t1() {
     for case in &TWINS {
         let ours = emit::<A64>(Arch::A64, case);
         assert_eq!(hex(&ours), hex(&of_t1(Arch::A64, case.0)), "a64 {}", case.0);
-        let ours = emit::<X64>(Arch::X64, case);
+        let ours = as_golden(Arch::X64, emit::<X64>(Arch::X64, case));
         assert_eq!(hex(&ours), hex(&of_t1(Arch::X64, case.0)), "x64 {}", case.0);
     }
 }
@@ -158,6 +182,10 @@ fn the_direct_entry() {
             m.pad_jc().expect("pad");
             m.enter_record_t(false).expect("record");
             m.native_stack_check(limit, l).expect("test");
+            let r = machine(arch);
+            m.load64(r.info, Place::Frame(-32)).expect("ld");
+            m.untag_native(r.info, NATIVE_WORD).expect("untag");
+            m.imm64(r.acc, V.undefined).expect("undefined");
             assert_eq!(m.offset(), m.direct_entry_off(limit), "{arch:?} {limit}");
         }
     }
@@ -242,7 +270,7 @@ fn of_templates<M: Mach>(req: &CompileRequest<'_>, slots: u32, data: bool, way: 
     let mut m = M::new(V);
     let (overflow, exit) = (m.new_label(), m.new_label());
 
-    // `enter_seam`, `direct_pad`, `data_reg`. T1 also gives the accumulator a value here (rule N1).
+    // `enter_seam`, `direct_pad`, `data_reg`. T1 also gives the accumulator a value in form N (rule N1).
     if threaded {
         m.pad_jc().expect("pad_jc");
         m.enter_record_t(false).expect("enter_record_t");
@@ -252,12 +280,16 @@ fn of_templates<M: Mach>(req: &CompileRequest<'_>, slots: u32, data: bool, way: 
     }
     m.native_stack_check(l.cx.native_limit, overflow)
         .expect("native_stack_check");
+    if threaded || data {
+        native(&mut m, r.info, l.frame.function_info);
+    }
     if threaded {
+        m.imm64(acc, l.values.undefined).expect("mov_imm");
         m.pad_jc().expect("pad_jc");
+        m.fill(req.register_count).expect("fill");
     }
     if data {
-        native(&mut m, t0, l.frame.function_info);
-        m.load_data(Place::At(t0, l.function.vector as i32))
+        m.load_data(Place::At(r.info, l.function.vector as i32))
             .expect("ld_data");
     }
     m.spill_alloc(slots).expect("spill_alloc");
@@ -299,10 +331,18 @@ fn of_templates<M: Mach>(req: &CompileRequest<'_>, slots: u32, data: bool, way: 
     };
     match way {
         Way::Return if threaded => {
-            // `return_state`, then the last way of `return_exit`.
+            // `return_exit`: `return_state`, `return_direct`, then its last way.
             native(&mut m, t0, l.frame.return_pc);
             native(&mut m, t1, l.frame.caller_fp);
-            end(&mut m);
+            m.spill_free(slots).expect("spill_free");
+            let other = m.new_label();
+            m.br_byte(Place::At(t0, 0), 0xFB, false, other)
+                .expect("is_kind");
+            m.mov(r.vm_fp, t1).expect("set_fp");
+            native(&mut m, r.back, l.frame.function_info);
+            m.to_site(t0, l.function.vector).expect("to_site");
+            m.bind(other).expect("other");
+            m.leave_t(t0, t1, l.cx.table).expect("leave_t");
         }
         Way::Return => {
             bind(&mut m);
@@ -424,7 +464,7 @@ fn seam_bytes() {
                 Arch::X64 => parts::<X64>(&req, slots),
             };
             for (name, bytes) in parts {
-                let _ = writeln!(out, "{name}: {}", hex(&bytes));
+                let _ = writeln!(out, "{name}: {}", hex(&as_golden(arch, bytes)));
             }
         }
         golden(&format!("seams-{}.txt", name(arch)), &out);
@@ -615,6 +655,74 @@ fn compiled(g: &Graph, arch: Arch) -> Product {
     match compile_graph(&req, g) {
         Ok(p) => p,
         Err(e) => panic!("{e:?}\n{g}"),
+    }
+}
+
+/// Form T: a call and a construct of `Graph::sites` have the marker of T1 where a return looks for it, and the
+/// native slots are gone for the time of the call.
+#[test]
+fn a_site_has_the_marker_of_t1() {
+    let layout = OptLayout {
+        rt: RtFacts {
+            call_site: 26,
+            construct_site: 30,
+            ..LAYOUT.rt
+        },
+        ..LAYOUT
+    };
+    for (arch, new) in ARCHS.into_iter().flat_map(|a| [(a, false), (a, true)]) {
+        let mut m = Make::new(2, 3);
+        let (p, q) = (m.op(Op::Param(a(0)), &[]), m.op(Op::Param(a(1)), &[]));
+        let f = m.state(None, &[(a(0), p), (a(1), q)]);
+        let i = m.guard(Op::CheckNumber, &[p], f);
+        // It lives over the call, and the slot of the frame has it as a Value.
+        let d = m.op(Op::Float64(FloatOp::Mul), &[i, i]);
+        m.at(4);
+        let f = m.state(
+            new.then_some(q),
+            &[(a(1), q), (r(0), d), (r(1), p), (r(2), q)],
+        );
+        let ins: &[NodeId] = if new { &[q] } else { &[] };
+        let call = m.safe(Op::CallAny, ins, f);
+        m.g.sites.push((
+            call,
+            Site {
+                callee: a(1),
+                this: None,
+                args: vec![r(1), r(2), r(0)],
+                new: new.then_some(2),
+            },
+        ));
+        m.at(8);
+        let f = m.state(Some(call), &[(r(0), d)]);
+        let x = m.guard(Op::CheckNumber, &[call], f);
+        let x = m.op(Op::Float64(FloatOp::Add), &[x, d]);
+        let x = m.op(Op::BoxFloat64, &[x]);
+        m.op(Op::Return, &[x]);
+        m.g.settle();
+        let facts = no_facts();
+        let req = CompileRequest {
+            register_count: 3,
+            parameter_count: 2,
+            layout: &layout,
+            ..no_code(Control::Threaded, arch, &facts)
+        };
+        let p = compile_graph(&req, &m.g).unwrap_or_else(|e| panic!("{e:?}\n{}", m.g));
+        let text = &p.desc.text;
+        let found = match arch {
+            // `mov edx, 0xfb000004` ; `call rel32`: the marker is 6 bytes before the return address.
+            Arch::X64 => text.windows(6).any(|w| w == [0xba, 4, 0, 0, 0xfb, 0xe8]),
+            // `bl` ; the marker, an instruction with this first byte.
+            Arch::A64 => {
+                let words: Vec<u32> = (text.as_chunks::<4>().0.iter())
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect();
+                words
+                    .windows(2)
+                    .any(|w| w[0] >> 26 == 0b10_0101 && w[1] & 0xff == 0xfb)
+            }
+        };
+        assert!(found, "{arch:?}, new {new}: {}", hex(text));
     }
 }
 

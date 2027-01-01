@@ -964,6 +964,7 @@ ep9_vm::ExecOptions :: impl ExecOptions :: const fn feedback_mode(&self) -> Feed
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn jit() -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn jitless() -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn preset(&self) -> Preset
+ep9_vm::ExecOptions :: impl ExecOptions :: const fn sample_code(self) -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn tier_hooks(self, &'static TierHooks, TierStart) -> ExecOptions
 ep9_vm::ExecOptions :: impl core::clone::Clone for ExecOptions
 ep9_vm::ExecOptions :: impl core::clone::TrivialClone for ExecOptions
@@ -2810,6 +2811,11 @@ ep9_vm::layout::FEEDBACK_VALUE :: const FEEDBACK_VALUE: u32
 ep9_vm::layout::FI_CODE :: const FI_CODE: usize
 ep9_vm::layout::FI_CONSTS :: const FI_CONSTS: usize
 ep9_vm::layout::FI_FEEDBACK :: const FI_FEEDBACK: usize
+ep9_vm::layout::FI_FLAG_ASYNC :: const FI_FLAG_ASYNC: u32
+ep9_vm::layout::FI_FLAG_ASYNC_GENERATOR :: const FI_FLAG_ASYNC_GENERATOR: u32
+ep9_vm::layout::FI_FLAG_CLASS_CONSTRUCTOR :: const FI_FLAG_CLASS_CONSTRUCTOR: u32
+ep9_vm::layout::FI_FLAG_GENERATOR :: const FI_FLAG_GENERATOR: u32
+ep9_vm::layout::FI_FLAG_STRICT :: const FI_FLAG_STRICT: u32
 ep9_vm::layout::FI_PARAMETER_COUNT :: const FI_PARAMETER_COUNT: usize
 ep9_vm::layout::FI_REGISTER_COUNT :: const FI_REGISTER_COUNT: usize
 ep9_vm::layout::FI_SLOT_ENTRY :: const FI_SLOT_ENTRY: usize
@@ -2909,6 +2915,7 @@ ep9_vm::layout::NativeCx :: impl core::marker::Sync for NativeCx (auto)
 ep9_vm::layout::NativeEntry :: type NativeEntry = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64) -> u64
 ep9_vm::layout::OBJECT_FIELDS :: const OBJECT_FIELDS: u32
 ep9_vm::layout::OBJECT_SLOTS :: const OBJECT_SLOTS: u32
+ep9_vm::layout::POLL_OPTIMIZED :: const POLL_OPTIMIZED: u64
 ep9_vm::layout::POLY_CASES :: const POLY_CASES: u32
 ep9_vm::layout::POLY_CASE_SIZE :: const POLY_CASE_SIZE: u32
 ep9_vm::layout::POLY_COUNT :: const POLY_COUNT: u32
@@ -2942,6 +2949,7 @@ ep9_vm::layout::RT_CONSTRUCT :: const RT_CONSTRUCT: usize
 ep9_vm::layout::RT_CONSTRUCT_FRAME :: const RT_CONSTRUCT_FRAME: usize
 ep9_vm::layout::RT_CONSTRUCT_SITE :: const RT_CONSTRUCT_SITE: usize
 ep9_vm::layout::RT_DEOPT :: const RT_DEOPT: usize
+ep9_vm::layout::RT_DEOPT_CODE :: const RT_DEOPT_CODE: usize
 ep9_vm::layout::RT_FAMILY_ACCESS :: const RT_FAMILY_ACCESS: usize
 ep9_vm::layout::RT_FAMILY_NUMBER :: const RT_FAMILY_NUMBER: usize
 ep9_vm::layout::RT_GET_KEYED :: const RT_GET_KEYED: usize
@@ -2996,12 +3004,13 @@ ep9_vm::layout::RuntimeTableTail :: field call_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct_site: RtSite
+ep9_vm::layout::RuntimeTableTail :: field deopt_code: RtFn2
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field placed_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field record_call: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field resume_site: RtSite
-ep9_vm::layout::RuntimeTableTail :: field placed_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field run_t0: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field step1: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field steps: &'static [RtFn1; 256]
@@ -3070,6 +3079,11 @@ ep9_vm::layout::site_text :: fn site_text(core::option::Option<usize>, bool) -> 
 ep9_vm::prepare_process :: fn prepare_process()
 ep9_vm::tier :: #[doc(hidden)] mod tier
 ep9_vm::tier::CAUSE_MAX :: const CAUSE_MAX: u8
+ep9_vm::tier::CellRoots :: impl core::default::Default for CellRoots
+ep9_vm::tier::CellRoots :: impl core::fmt::Debug for CellRoots
+ep9_vm::tier::CellRoots :: impl core::marker::Send for CellRoots (auto)
+ep9_vm::tier::CellRoots :: impl core::marker::Sync for CellRoots (auto)
+ep9_vm::tier::CellRoots :: struct CellRoots(_)
 ep9_vm::tier::CodeForm :: enum CodeForm
 ep9_vm::tier::CodeForm :: impl core::clone::Clone for CodeForm
 ep9_vm::tier::CodeForm :: impl core::clone::TrivialClone for CodeForm
@@ -3144,6 +3158,7 @@ ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn instructions(self) -
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn parameter_count(self) -> u32
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn register_count(self) -> u32
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn site_use(self, &ep9_bytecode::decode::Instruction<'_>) -> SiteUse
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn slot_kinds(self) -> &'t [ep9_bytecode::feedback::FeedbackSlotKind]
 ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn tier(self) -> TierWord
 ep9_vm::tier::FunctionRef :: impl<'t> core::clone::Clone for FunctionRef<'t>
 ep9_vm::tier::FunctionRef :: impl<'t> core::clone::TrivialClone for FunctionRef<'t>
@@ -3195,9 +3210,62 @@ ep9_vm::tier::InstallRefused :: impl core::marker::Send for InstallRefused (auto
 ep9_vm::tier::InstallRefused :: impl core::marker::StructuralPartialEq for InstallRefused
 ep9_vm::tier::InstallRefused :: impl core::marker::Sync for InstallRefused (auto)
 ep9_vm::tier::InstallRefused :: variant Breakpoint
+ep9_vm::tier::InstallRefused :: variant Deopt
 ep9_vm::tier::InstallRefused :: variant Install(InstallError)
 ep9_vm::tier::InstallRefused :: variant NoVector
 ep9_vm::tier::KEYED_NAME_BIT :: const KEYED_NAME_BIT: u32
+ep9_vm::tier::LiveAccess :: enum LiveAccess<'t>
+ep9_vm::tier::LiveAccess :: impl<'t> !core::marker::Send for LiveAccess<'t> (auto)
+ep9_vm::tier::LiveAccess :: impl<'t> !core::marker::Sync for LiveAccess<'t> (auto)
+ep9_vm::tier::LiveAccess :: impl<'t> core::clone::Clone for LiveAccess<'t>
+ep9_vm::tier::LiveAccess :: impl<'t> core::clone::TrivialClone for LiveAccess<'t>
+ep9_vm::tier::LiveAccess :: impl<'t> core::fmt::Debug for LiveAccess<'t>
+ep9_vm::tier::LiveAccess :: impl<'t> core::marker::Copy for LiveAccess<'t>
+ep9_vm::tier::LiveAccess :: variant Accessor { holder: u32, valid: u32, pair: u32, function: u32, body: FunctionRef<'t> }
+ep9_vm::tier::LiveAccess :: variant Add { to: u32, valid: core::option::Option<u32> }
+ep9_vm::tier::LiveAccess :: variant Global { lexical: u32 }
+ep9_vm::tier::LiveAccess :: variant Lexical
+ep9_vm::tier::LiveAccess :: variant Missing { valid: u32 }
+ep9_vm::tier::LiveAccess :: variant Own
+ep9_vm::tier::LiveAccess :: variant Proto { holder: u32, valid: u32 }
+ep9_vm::tier::LiveAccess :: variant StringLength
+ep9_vm::tier::LiveCells :: impl LiveCells
+ep9_vm::tier::LiveCells :: impl LiveCells :: fn cells(&self) -> &[u64]
+ep9_vm::tier::LiveCells :: impl core::default::Default for LiveCells
+ep9_vm::tier::LiveCells :: impl core::fmt::Debug for LiveCells
+ep9_vm::tier::LiveCells :: impl core::marker::Send for LiveCells (auto)
+ep9_vm::tier::LiveCells :: impl core::marker::Sync for LiveCells (auto)
+ep9_vm::tier::LiveCells :: struct LiveCells { .. }
+ep9_vm::tier::LiveRow :: field access: LiveAccess<'t>
+ep9_vm::tier::LiveRow :: field case: u32
+ep9_vm::tier::LiveRow :: field handler: u64
+ep9_vm::tier::LiveRow :: field shape_id: u32
+ep9_vm::tier::LiveRow :: field slot: u32
+ep9_vm::tier::LiveRow :: impl<'t> !core::marker::Send for LiveRow<'t> (auto)
+ep9_vm::tier::LiveRow :: impl<'t> !core::marker::Sync for LiveRow<'t> (auto)
+ep9_vm::tier::LiveRow :: impl<'t> core::clone::Clone for LiveRow<'t>
+ep9_vm::tier::LiveRow :: impl<'t> core::clone::TrivialClone for LiveRow<'t>
+ep9_vm::tier::LiveRow :: impl<'t> core::fmt::Debug for LiveRow<'t>
+ep9_vm::tier::LiveRow :: impl<'t> core::marker::Copy for LiveRow<'t>
+ep9_vm::tier::LiveRow :: struct LiveRow<'t> {}
+ep9_vm::tier::LiveRows :: field calls: alloc::vec::Vec<LiveTarget<'t>>
+ep9_vm::tier::LiveRows :: field cases: alloc::vec::Vec<LiveRow<'t>>
+ep9_vm::tier::LiveRows :: field methods: alloc::vec::Vec<(u64, LiveTarget<'t>)>
+ep9_vm::tier::LiveRows :: impl<'t> !core::marker::Send for LiveRows<'t> (auto)
+ep9_vm::tier::LiveRows :: impl<'t> !core::marker::Sync for LiveRows<'t> (auto)
+ep9_vm::tier::LiveRows :: impl<'t> core::default::Default for LiveRows<'t>
+ep9_vm::tier::LiveRows :: impl<'t> core::fmt::Debug for LiveRows<'t>
+ep9_vm::tier::LiveRows :: struct LiveRows<'t> {}
+ep9_vm::tier::LiveTarget :: field callee: u32
+ep9_vm::tier::LiveTarget :: field is: TargetIs<'t>
+ep9_vm::tier::LiveTarget :: field slot: u32
+ep9_vm::tier::LiveTarget :: impl<'t> !core::marker::Send for LiveTarget<'t> (auto)
+ep9_vm::tier::LiveTarget :: impl<'t> !core::marker::Sync for LiveTarget<'t> (auto)
+ep9_vm::tier::LiveTarget :: impl<'t> core::clone::Clone for LiveTarget<'t>
+ep9_vm::tier::LiveTarget :: impl<'t> core::clone::TrivialClone for LiveTarget<'t>
+ep9_vm::tier::LiveTarget :: impl<'t> core::fmt::Debug for LiveTarget<'t>
+ep9_vm::tier::LiveTarget :: impl<'t> core::marker::Copy for LiveTarget<'t>
+ep9_vm::tier::LiveTarget :: struct LiveTarget<'t> {}
 ep9_vm::tier::OPS_F :: const OPS_F: usize
 ep9_vm::tier::OPS_I :: const OPS_I: usize
 ep9_vm::tier::OPS_S :: const OPS_S: usize
@@ -3206,6 +3274,7 @@ ep9_vm::tier::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
 ep9_vm::tier::Registered :: impl Registered<'_>
 ep9_vm::tier::Registered :: impl Registered<'_> :: fn commit(self) -> CodeEntry
 ep9_vm::tier::Registered :: impl Registered<'_> :: fn entry(&self) -> CodeEntry
+ep9_vm::tier::Registered :: impl Registered<'_> :: fn keep(self) -> CodeEntry
 ep9_vm::tier::Registered :: impl core::fmt::Debug for Registered<'_>
 ep9_vm::tier::Registered :: impl core::ops::drop::Drop for Registered<'_>
 ep9_vm::tier::Registered :: impl<'r> !core::marker::Send for Registered<'r> (auto)
@@ -3239,11 +3308,35 @@ ep9_vm::tier::SiteUse :: variant Name
 ep9_vm::tier::SiteUse :: variant Plain
 ep9_vm::tier::SiteUse :: variant Step
 ep9_vm::tier::SiteUse :: variant Unused
+ep9_vm::tier::SlotCode :: impl SlotCode
+ep9_vm::tier::SlotCode :: impl SlotCode :: fn start(&self) -> usize
+ep9_vm::tier::SlotCode :: impl core::clone::Clone for SlotCode
+ep9_vm::tier::SlotCode :: impl core::clone::TrivialClone for SlotCode
+ep9_vm::tier::SlotCode :: impl core::cmp::Eq for SlotCode
+ep9_vm::tier::SlotCode :: impl core::cmp::PartialEq for SlotCode
+ep9_vm::tier::SlotCode :: impl core::fmt::Debug for SlotCode
+ep9_vm::tier::SlotCode :: impl core::marker::Copy for SlotCode
+ep9_vm::tier::SlotCode :: impl core::marker::Send for SlotCode (auto)
+ep9_vm::tier::SlotCode :: impl core::marker::StructuralPartialEq for SlotCode
+ep9_vm::tier::SlotCode :: impl core::marker::Sync for SlotCode (auto)
+ep9_vm::tier::SlotCode :: struct SlotCode { .. }
+ep9_vm::tier::TargetIs :: enum TargetIs<'t>
+ep9_vm::tier::TargetIs :: impl<'t> !core::marker::Send for TargetIs<'t> (auto)
+ep9_vm::tier::TargetIs :: impl<'t> !core::marker::Sync for TargetIs<'t> (auto)
+ep9_vm::tier::TargetIs :: impl<'t> core::clone::Clone for TargetIs<'t>
+ep9_vm::tier::TargetIs :: impl<'t> core::clone::TrivialClone for TargetIs<'t>
+ep9_vm::tier::TargetIs :: impl<'t> core::fmt::Debug for TargetIs<'t>
+ep9_vm::tier::TargetIs :: impl<'t> core::marker::Copy for TargetIs<'t>
+ep9_vm::tier::TargetIs :: variant Builtin(&'static str, &'static str)
+ep9_vm::tier::TargetIs :: variant Function(FunctionRef<'t>)
 ep9_vm::tier::TierCx :: impl TierCx<'_>
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn drop_cells(&mut self, CellRoots)
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn far_jumps(&self) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn has_context(&self, core::option::Option<i32>, u32, u32) -> bool
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn keep_cells(&mut self, &LiveCells) -> CellRoots
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn later(&mut self, FunctionRef<'_>, bool)
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn live_rows<'t>(&self, FunctionRef<'t>, core::option::Option<u32>, &ep9_facts::snapshot::FactSnapshot, &mut LiveCells) -> LiveRows<'t>
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn look(&mut self, &[core::ops::range::Range<usize>])
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn offset(&self) -> u32
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn receiver_is_cell(&self) -> bool
@@ -3258,8 +3351,21 @@ ep9_vm::tier::TierCx :: impl TierCx<'_> :: unsafe fn install(&mut self, Function
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Send for TierCx<'t> (auto)
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Sync for TierCx<'t> (auto)
 ep9_vm::tier::TierCx :: impl<'t> TierCx<'t>
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn exited_slots(&self, FunctionRef<'_>) -> alloc::vec::Vec<(u32, u64)>
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn exits(&self, usize) -> u64
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn facts(&self, FunctionRef<'_>) -> core::option::Option<ep9_facts::snapshot::FactSnapshot>
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn function_of(&self, &CodeEntry) -> core::option::Option<FunctionRef<'t>>
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn has_code(&self, FunctionRef<'_>, usize) -> bool
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn in_optimized(&self) -> bool
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn in_text(&self) -> bool
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn loop_header(&self, FunctionRef<'_>) -> core::option::Option<u32>
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn restore(&mut self, FunctionRef<'_>, SlotCode) -> bool
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn slot(&self, FunctionRef<'_>) -> core::option::Option<SlotCode>
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: fn to_t0(&mut self, FunctionRef<'_>)
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: unsafe fn go_on_at(&mut self, usize)
 ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: unsafe fn register<'r>(&mut self, FunctionRef<'r>, DispatchKind, core::ops::range::Range<usize>) -> core::result::Result<Registered<'r>, InstallRefused> where 't: 'r
 ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, core::ops::range::Range<usize>) -> core::result::Result<Registered<'r>, InstallRefused> where 't: 'r
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: unsafe fn register_opt<'r>(&mut self, FunctionRef<'r>, CodeForm, core::ops::range::Range<usize>, &[u8]) -> core::result::Result<Registered<'r>, InstallRefused> where 't: 'r
 ep9_vm::tier::TierCx :: struct TierCx<'t> { .. }
 ep9_vm::tier::TierHooks :: field on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
 ep9_vm::tier::TierHooks :: field on_invalidate: fn(&mut TierCx<'_>, CodeEntry)
@@ -3280,6 +3386,7 @@ ep9_vm::tier::TierStart :: impl core::marker::Copy for TierStart
 ep9_vm::tier::TierStart :: impl core::marker::Send for TierStart (auto)
 ep9_vm::tier::TierStart :: impl core::marker::StructuralPartialEq for TierStart
 ep9_vm::tier::TierStart :: impl core::marker::Sync for TierStart (auto)
+ep9_vm::tier::TierStart :: variant EachUnit
 ep9_vm::tier::TierStart :: variant FirstEntry
 ep9_vm::tier::TierStart :: variant Sampled
 ep9_vm::tier::TierState :: enum TierState

@@ -340,11 +340,12 @@ pub fn version_text() -> String {
     format!("{VERSION_LINE}\n{}\n", ep9_vm::build_info())
 }
 
-/// The T1 flags of a run (W1-7; the T1 S4 design, section 10). The default is OFF: no tier
+/// The tier flags of a run (W1-7; the T1 S4 design, section 10). The default is OFF: no tier
 /// hooks, T0 only (DL FWD-MAIN item 5: hooks by a flag only, until the M5a read row).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tier {
-    /// `--tier=baseline`, `--force-tier=baseline` (`ep9_tier::exec_options`).
+    /// `--tier=baseline` and `--tier=opt`, `--force-tier=baseline` and `--force-tier=opt`
+    /// (`ep9_tier::exec_options`).
     pub flags: ep9_tier::TierFlags,
     /// `--tier=interpreter`: T0 only, whatever the default is. No T1 flag goes with it.
     pub t0: bool,
@@ -355,15 +356,20 @@ pub struct Tier {
 /// The usage lines of the tier flags (after [`USAGE`]). The flags are a diagnostic: the report
 /// line has no fixed format.
 pub const TIER_USAGE: &str = "
-Tier flags (a diagnostic; default: --tier=interpreter; exit 2 with --reprl, and for baseline in a
-build with no T1):
+Tier flags (a diagnostic; default: --tier=interpreter; exit 2 with --reprl, and for baseline and opt
+in a build with no T1):
   --tier=interpreter   T0 only: no JIT code
   --tier=baseline      T0, and compile a hot function to T1 code (one with a feedback vector that
                        runs at a budget poll)
+  --tier=opt           as baseline, and compile a function that is hot in T1 code to T2 code, the
+                       optimizer
   --force-tier=baseline
                        compile each function to T1 code at its first call
-  --tier-report        at exit, print the T1 counts to stderr (\"ep9: t1 compiled=N refused=M
-                       causes=... text=BYTES\"); needs --tier=baseline or --force-tier
+  --force-tier=opt     compile each function to T2 code after its first run; T0 records and polls at each
+                       call and each pass of a loop (slow, for tests)
+  --tier-report        at exit, print the counts of T1 and T2 to stderr (\"ep9: t1 compiled=N
+                       refused=M causes=... text=BYTES\"); needs --tier=baseline, --tier=opt or
+                       --force-tier
 ";
 
 /// Parses one tier flag (`--tier`, `--force-tier`, `--tier-report`, or `--tier=` / `--force-tier=`).
@@ -402,7 +408,7 @@ pub(crate) fn check_tier(tier: Tier) -> Result<(), String> {
         return Err("--tier=interpreter and --force-tier do not go together".into());
     }
     if tier.report && !tier.flags.on() {
-        return Err("--tier-report needs --tier=baseline or --force-tier=baseline".into());
+        return Err("--tier-report needs --tier=baseline, --tier=opt or --force-tier".into());
     }
     Ok(())
 }
@@ -415,27 +421,29 @@ fn is_tier_flag(a: &str) -> bool {
         || a.starts_with("--force-tier=")
 }
 
-/// The value of `--tier`: `interpreter` (T0 only) or `baseline` (T1). The last one wins.
+/// The value of `--tier`: `interpreter` (T0 only), `baseline` (T1) or `opt` (T1 and T2). The last one wins.
 fn set_tier(tier: &mut Tier, v: &str) -> Result<(), String> {
     tier.t0 = v == "interpreter";
-    tier.flags.t1 = v == "baseline";
+    tier.flags.t1 = matches!(v, "baseline" | "opt");
+    tier.flags.opt = v == "opt";
     if tier.t0 || tier.flags.t1 {
         Ok(())
     } else {
         Err(format!(
-            "bad --tier value {v:?} (one of: interpreter, baseline)"
+            "bad --tier value {v:?} (one of: interpreter, baseline, opt)"
         ))
     }
 }
 
-/// The value of `--force-tier`: `baseline` (T1), the one tier of this ep9 that compiles.
+/// The value of `--force-tier`: `baseline` (T1) or `opt` (T2).
 fn set_force_tier(tier: &mut Tier, v: &str) -> Result<(), String> {
-    tier.flags.force = v == "baseline";
+    tier.flags.force = matches!(v, "baseline" | "opt");
+    tier.flags.opt = v == "opt";
     if tier.flags.force {
         Ok(())
     } else {
         Err(format!(
-            "bad --force-tier value {v:?} (baseline; this ep9 compiles for no other tier)"
+            "bad --force-tier value {v:?} (one of: baseline, opt)"
         ))
     }
 }
@@ -695,10 +703,12 @@ mod tests {
         let t1 = TierFlags {
             t1: true,
             force: false,
+            ..TierFlags::OFF
         };
         let force = TierFlags {
             t1: false,
             force: true,
+            ..TierFlags::OFF
         };
         for args in [
             &["--tier=baseline", "x.js"][..],
@@ -724,14 +734,34 @@ mod tests {
                 .gc_stress,
             1
         );
+        // T2: with the sampled tier it comes after T1, with the forced one it is alone.
+        let opt = |f: TierFlags| TierFlags { opt: true, ..f };
+        for args in [
+            &["--tier=opt", "x.js"][..],
+            &["--tier=baseline", "--tier", "opt", "x.js"][..],
+        ] {
+            assert_eq!(tier(args).unwrap().flags, opt(t1), "{args:?}");
+        }
+        for args in [
+            &["--force-tier=opt", "x.js"][..],
+            &["--force-tier", "opt", "--tier-report", "x.js"][..],
+        ] {
+            assert_eq!(tier(args).unwrap().flags, opt(force), "{args:?}");
+        }
+        assert_eq!(
+            tier(&["--tier=opt", "--tier=baseline", "x.js"])
+                .unwrap()
+                .flags,
+            t1
+        );
         for args in [
             &["--tier-report", "x.js"][..],
             &["--tier=interpreter", "--tier-report", "x.js"][..],
             &["--tier=interpreter", "--force-tier=baseline", "x.js"][..],
             &["--force-tier=baseline", "--tier=interpreter", "x.js"][..],
             &["--force-tier=interpreter", "x.js"][..],
-            &["--force-tier=opt", "x.js"][..],
-            &["--force-tier", "opt", "x.js"][..],
+            &["--force-tier=maglev", "x.js"][..],
+            &["--tier=interpreter", "--force-tier=opt", "x.js"][..],
             &["--tier=x", "x.js"][..],
             &["--tier=", "x.js"][..],
             &["x.js", "--tier"][..],

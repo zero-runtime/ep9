@@ -62,7 +62,7 @@ impl fmt::Display for Graph {
             }
             writeln!(f)?;
         }
-        for (bc, body) in &self.bodies {
+        for (bc, _, body) in &self.bodies {
             match body {
                 FunctionRef::Js { function, .. } => writeln!(f, "@{bc} is function {function}")?,
                 FunctionRef::Builtin(id) => writeln!(f, "@{bc} is builtin {id:#x}")?,

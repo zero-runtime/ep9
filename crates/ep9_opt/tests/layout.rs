@@ -15,9 +15,7 @@ fn source(path: &str) -> String {
 #[test]
 fn every_fact_has_a_source_in_the_vm() {
     let layout = source("ep9_vm/src/layout.rs");
-    let flags = source("ep9_vm/src/function_info.rs");
     let value = source("ep9_value/src/value.rs");
-    let mut seams = Vec::new();
     let mut count = 0;
     for (group, fields) in OptLayout::sources() {
         for (field, from) in fields {
@@ -33,7 +31,6 @@ fn every_fact_has_a_source_in_the_vm() {
             let constant = [format!("pub const {name}")];
             let ok = match file {
                 "layout" => there(&layout, &constant),
-                "fi_flags" => there(&flags, &constant),
                 "Value" => there(
                     &value,
                     &[
@@ -42,25 +39,12 @@ fn every_fact_has_a_source_in_the_vm() {
                         format!("pub fn {name}"),
                     ],
                 ),
-                "seam" => {
-                    seams.push(name);
-                    true
-                }
                 _ => false,
             };
             assert!(ok, "{group}.{field}: no {from} in the VM");
         }
     }
     assert!(count > 70, "{count} facts");
-    // What the VM does not have yet: the seam of T2 adds it.
-    assert_eq!(seams, ["RT_DEOPT_CODE", "BIGINT_LENGTH"]);
-    // It has this one, under a name that no other crate can use.
-    let bigint = source("ep9_vm/src/bigint.rs");
-    assert!(
-        bigint.contains(
-            "/// u32: digit count (bits 0-30) and sign (bit 31).\n    pub const LEN: usize"
-        )
-    );
 }
 
 /// A native slot of the frame: the receiver, the parameters below it, the locals at the frame pointer.

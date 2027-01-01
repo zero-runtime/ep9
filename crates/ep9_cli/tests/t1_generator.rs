@@ -22,10 +22,12 @@ use ep9_vm::{Args, Cx, Dispatch, ExecOptions, Isolate, IsolateConfig, JsResult, 
 const FORCE: TierFlags = TierFlags {
     t1: false,
     force: true,
+    ..TierFlags::OFF
 };
 const SAMPLED: TierFlags = TierFlags {
     t1: true,
     force: false,
+    ..TierFlags::OFF
 };
 
 const STACK: usize = if cfg!(debug_assertions) { 64 } else { 8 } << 20;

@@ -756,14 +756,26 @@ mod unix {
                 Some("baseline") => Some(TierFlags {
                     t1: true,
                     force: false,
+                    ..TierFlags::OFF
                 }),
                 Some("force") => Some(TierFlags {
                     t1: false,
                     force: true,
+                    ..TierFlags::OFF
+                }),
+                Some("opt") => Some(TierFlags {
+                    t1: true,
+                    opt: true,
+                    ..TierFlags::OFF
+                }),
+                Some("force-opt") => Some(TierFlags {
+                    force: true,
+                    opt: true,
+                    ..TierFlags::OFF
                 }),
                 Some(v) => {
                     return Err(format!(
-                        "bad EP9_REPRL_TIER value {v:?} (interpreter, baseline, force)"
+                        "bad EP9_REPRL_TIER value {v:?} (interpreter, baseline, force, opt, force-opt)"
                     ));
                 }
             };
@@ -805,12 +817,7 @@ mod unix {
         let Some(flags) = settings.more.tier else {
             return Ok(settings);
         };
-        let permit = if flags.on() {
-            ep9_tier::Permit::BUILD
-        } else {
-            ep9_tier::Permit::NONE
-        };
-        ep9_tier::set_permit(permit)?;
+        ep9_tier::set_permit(ep9_tier::Permit::of(flags))?;
         let preset = settings.exec.preset();
         let exec = ep9_tier::exec_options_for(preset, flags, settings.more.dispatch)?;
         settings.exec = crate::needed_feedback(exec, flags.on(), false);
@@ -1663,13 +1670,15 @@ mod tests {
         assert_eq!(more.tier, None);
         assert_eq!(more.dispatch, Dispatch::DEFAULT);
         assert_eq!(more.lazy_files, LazyEval::Off);
-        for (v, t1, force) in [
-            ("interpreter", false, false),
-            ("baseline", true, false),
-            ("force", false, true),
+        for (v, t1, force, opt) in [
+            ("interpreter", false, false, false),
+            ("baseline", true, false, false),
+            ("force", false, true, false),
+            ("opt", true, false, true),
+            ("force-opt", false, true, true),
         ] {
             let more = with(&[("EP9_REPRL_TIER", v)]).unwrap().more;
-            assert_eq!(more.tier, Some(TierFlags { t1, force }), "{v}");
+            assert_eq!(more.tier, Some(TierFlags { t1, force, opt }), "{v}");
         }
         for d in Dispatch::ALL {
             let more = with(&[("EP9_REPRL_DISPATCH", d.name())]).unwrap().more;

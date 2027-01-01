@@ -51,6 +51,7 @@ use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
+use ep9_bytecode::Register;
 use ep9_facts::{FactSource, FunctionRef, ShapeDesc};
 
 use range::Range;
@@ -283,6 +284,8 @@ pub struct Block {
     /// The offset of its first instruction. The block of a split edge has the offset of its
     /// successor.
     pub bc: u32,
+    /// The copies of its bytecode block before this one (rule L4 of `cfg.rs`).
+    pub copy: u32,
     /// Phis first, then the other nodes, then one terminator.
     pub nodes: Vec<NodeId>,
     /// Where control comes from. The order is the order of the phi inputs.
@@ -323,13 +326,33 @@ pub struct Graph {
     /// The ShapeIds of arrays, and those that an added field takes away: an object with one of them can
     /// get another shape between two steps (rule K6 of `keep.rs`).
     pub loose: BTreeSet<u32>,
-    /// The bodies that are in the graph: the instruction of the call or of the access, and the function.
-    /// Every node of a body has the offset of that instruction and the state before it (rule V10).
-    pub bodies: Vec<(u32, FunctionRef)>,
+    /// The bodies that are in the graph: the instruction of the call or of the access, the copy of its block
+    /// ([`Block::copy`]), and the function. Every node of a body has the offset of that instruction and the state
+    /// before it (rule V10). In another copy the same call can have no body.
+    pub bodies: Vec<(u32, u32, FunctionRef)>,
     /// The int32 phis of loop headers with a range that holds in every round ([`range`]).
     pub claims: Vec<(NodeId, Range)>,
     /// What `build` counted.
     pub asked: Asked,
+    /// The entry is the header of a loop, for a frame that is there already: each register of the entry is the
+    /// `SlotLoad` of its slot, and no slot has a value that is known (rule L1 of `cfg.rs`).
+    pub osr: bool,
+    /// The calls that go to their callee with no Rust between, each with its operands (rule L9 of
+    /// `build/call.rs`).
+    pub sites: Vec<(NodeId, Site)>,
+}
+
+/// The registers of a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Site {
+    /// The function.
+    pub callee: Register,
+    /// `None`: the receiver is `undefined`.
+    pub this: Option<Register>,
+    /// The arguments.
+    pub args: Vec<Register>,
+    /// A construct: its feedback slot. The input of its node is new.target.
+    pub new: Option<u32>,
 }
 
 /// The lengths of the tables of a graph ([`Graph::mark`]).
@@ -342,6 +365,11 @@ pub struct Mark {
 }
 
 impl Graph {
+    /// The operands of the call `n`, if it goes to its callee with no Rust between.
+    pub fn site(&self, n: NodeId) -> Option<&Site> {
+        self.sites.iter().find(|s| s.0 == n).map(|s| &s.1)
+    }
+
     /// What the graph has now, with `block` as the last block that has nodes and no terminator.
     pub fn mark(&self, block: BlockId) -> Mark {
         Mark {
@@ -404,6 +432,8 @@ impl Graph {
             bodies: Vec::new(),
             claims: Vec::new(),
             asked: Asked::default(),
+            osr: false,
+            sites: Vec::new(),
         }
     }
 
