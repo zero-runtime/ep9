@@ -2022,7 +2022,9 @@ fn write_steps<'s>(
 fn bytes_of<'s>(cx: &mut Cx<'s>, chunk: Local<'s>, encoding: Local<'s>) -> JsResult<f64> {
     if let Some(s) = chunk.as_string() {
         let enc = buffer::name_enc(cx, encoding)?.unwrap_or(Enc::Utf8);
-        return common::with_text(cx, s, |t| byte_len(t, enc) as f64);
+        // (each form of the string gives the same count, so a long body needs no look for wide characters)
+        let flat = cx.flatten(s)?;
+        return Ok(byte_len(cx.string_units(flat), enc) as f64);
     }
     let view = ViewBytes::of_uint8(cx, chunk)?;
     Ok(view.map_or(0.0, |v| v.room() as f64))
@@ -2609,7 +2611,7 @@ fn end_without_chunk<'s>(
     Ok(())
 }
 
-fn finish_steps<'s>(
+pub(super) fn finish_steps<'s>(
     cx: &mut Cx<'s>,
     h: H<'s>,
     this: Local<'s>,

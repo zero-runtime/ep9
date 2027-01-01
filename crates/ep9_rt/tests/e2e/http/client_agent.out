@@ -1,0 +1,85 @@
+_events,_eventsCount,_maxListeners,options,defaultPort,protocol,requests,sockets,freeSockets,keepAliveMsecs,keepAlive,maxSockets,maxFreeSockets,scheduling,maxTotalSockets,totalSocketCount,agentKeepAliveTimeoutBuffer keepAlive,x,noDelay,path {"keepAlive":true,"x":1,"noDelay":true,"path":null} null
+Infinity 256 Infinity 1000 lifo 80 http: 1000 Infinity 1 createConnection,getName,addRequest,createSocket,removeSocket,keepSocketAlive,reuseSocket,destroy defaultMaxSockets
+true 3 1 1
+true lifo 5000 true
+true true true
+TypeError ERR_INVALID_ARG_VALUE The argument 'scheduling' must be one of: 'fifo', 'lifo'. Received 'x'
+RangeError ERR_OUT_OF_RANGE The value of "maxTotalSockets" is out of range. It must be >= 1. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "maxTotalSockets" argument must be of type number. Received type string ('a')
+["localhost::","localhost::","h:5:","localhost:5:1.1.1.1","h:::4","h::","h:1::6:/p"]
+1:/:keep-alive reused=false mine127.0.0.1:PORT:
+2:/k0:keep-alive reused=false 0/1/0 1
+0/1/0 1
+2:/k1:keep-alive reused=true 0/1/0 1
+0/1/0 1
+2:/k2:keep-alive reused=true 0/1/0 1
+0/1/0 1
+127.0.0.1:PORT:
+null null 0 1 1 1 1 1 0 1
+0/0/0 0
+3:/:keep-alive reused=false 0/1/0 1
+4:/:close reused=false 5:/:close reused=false
+0/0/0 0
+6:/:close reused=false 7:/:close reused=false
+fifo 1:/1:keep-alive reused=false 2:/2:keep-alive reused=false 3:/3:keep-alive reused=false
+0/3/0 3
+1:/n:keep-alive reused=true
+2:/n:keep-alive reused=true
+3:/n:keep-alive reused=true
+lifo 1:/1:keep-alive reused=false 2:/2:keep-alive reused=false 3:/3:keep-alive reused=false
+0/3/0 3
+3:/n:keep-alive reused=true
+3:/n:keep-alive reused=true
+3:/n:keep-alive reused=true
+1/0/2 1 1
+:/a:keep-alive reused=false :/b:keep-alive reused=false :/c:keep-alive reused=false
+0/1/0 1
+2+0/0/1+1 2
+:/1:close reused=false :/2:close reused=false :/3:close reused=false x reused=false
+0/0/0 0
+free 0/1/0 1
+21:/close:close reused=false
+0/0/0 0
+timeout=1 0/0/0 0 undefined
+timeout=3 0/1/0 1 2000
+timeout=9 0/1/0 1 5000
+max=3, timeout=9 0/1/0 1 5000
+x 0/1/0 1 5000
+0/1/0 1 0
+0/1/0 1 0/0/0 0 :/:keep-alive reused=false
+0/1/0 1 0/0/0 0 :/:keep-alive reused=false
+0/1/0 1 0/0/0 0 :/:keep-alive reused=false
+error 0/0/0 0
+time 0/0/0 0
+ 1/0/1 1
+:/1:keep-alive reused=false
+ECONNRESET socket hang up,close 0/1/0 1
+socket 1,response 1,data 1,end 1,close 1 ; socket 2,response 2,data 2,end 2,close 2 ; socket 3,response 3,data 3,end 3,close 3
+socket 4,response 4,data 4,end 4,close 4
+1 end 1; 1 close 1; 2 error 2; 2 close 2; 3 error 3; 3 close 3; 4 end 4; 4 close 4; 5 timeout 5; 5 error 5; 5 close 5; 6 error 6; 6 close 6; 7 end 7; 7 close 7
+36:/:keep-alive reused=false
+36:/:keep-alive reused=true
+connection,function,127.0.0.1:PORT:,true,1000,true,,,true,keep,reuse,keep
+error NOPE no way reused=false 0/0/0 0
+:/:close reused=false
+p reused=false ["GET http://some.test:8080/p?q HTTP/1.1\r\nHost: some.test:8080\r\nproxy-authorization: Basic dSBzOnA=\r\nproxy-connection: keep-alive\r\nConnection: keep-alive\r\n\r\n"]
+p reused=false ["OPTIONS * HTTP/1.1\r\nHost: some.test\r\nproxy-authorization: Basic dSBzOnA=\r\nproxy-connection: keep-alive\r\nConnection: keep-alive\r\n\r\n"]
+TypeError ERR_INVALID_ARG_VALUE The property 'options.path' must be in absolute-form or start with /. Received 'x'
+TypeError ERR_INVALID_ARG_VALUE The property 'Host in options.headers' must match the request authority (some.test). Received 'other'
+TypeError ERR_INVALID_ARG_VALUE The property 'options.path' must match the request authority (some.test). Received URL {
+  href: 'http://other/',
+  origin: 'http://other',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'other',
+ ...
+Error ERR_PROXY_INVALID_CONFIG Invalid proxy URL: http://
+38:/:close reused=false
+one.test / one.test undefined; ONE.test:9 / ONE.test:9 undefined; two.test http://two.test/ two.test close; two.test:81 / two.test:81 undefined; three.test / three.test undefined; a.three.test / a.three.test undefined; athree.test http://athree.test/ athree.test close; four.test http://four.test/ four.test close; b.four.test / b.four.test undefined; 10.0.0.0 http://10.0.0.0/ 10.0.0.0 close; 10.0.0.1 / 10.0.0.1 undefined; 10.0.0.9 / 10.0.0.9 undefined; 10.0.1.2 http://10.0.1.2/ 10.0.1.2 close; [::1] http://[::1]/ [::1] close; ::1 / [::1] undefined
+ftp://x /
+socks /
+ /
+http://a
+b Error ERR_PROXY_INVALID_CONFIG Invalid proxy URL: http://a
+b

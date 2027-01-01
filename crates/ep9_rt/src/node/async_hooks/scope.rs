@@ -12,6 +12,7 @@
 //!  scope::let_go(cx, Held::Handle(id));
 //!
 //!  let f = scope::bind(cx, "WRITEWRAP", f)?;                      one function: it runs in the context of now
+//!  let f = scope::bind_once(cx, "WRITEWRAP", f)?;                 the same for a request: over after its one call
 //! ```
 //!
 //! - `kept` is a JS value (undefined, or a record that no program gets): it stands in the JS object or record of the
@@ -499,6 +500,10 @@ pub(crate) enum Held {
     Handle(u32),
     /// A standard stream (`node/stdio.rs`).
     Stream(u32),
+    /// A socket or a server of `node:net` (`node/net/handle.rs`).
+    Socket(u32),
+    /// The connect of such a socket: its request has a context of its own.
+    Connect(u32),
 }
 
 /// [`keep`] for `source`, until [`let_go`].
@@ -570,6 +575,28 @@ fn run_bound<'s>(
     let parts = Data::of(cx, &args)?;
     let (kept, f) = (parts.item(cx, 0_u64), parts.item(cx, 1_u64));
     run(cx, kept, |cx| cx.call_args(f, this, args.rest(0)))
+}
+
+/// [`bind`] for the callback of a request, which is called once: then the request is over ([`over`]).
+pub(crate) fn bind_once<'s>(cx: &mut Cx<'s>, kind: &str, f: Local<'s>) -> JsResult<Local<'s>> {
+    let kept = keep(cx, kind, Local::undefined())?;
+    if kept.is_undefined() {
+        return Ok(f);
+    }
+    let parts = cx.new_record(&[kept, f]);
+    Ok(cx.new_builtin_closure(run_once, "", 0, parts).into())
+}
+
+fn run_once<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    new_target: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let kept = Data::of(cx, &args)?.item(cx, 0_u64);
+    let out = run_bound(cx, this, args, new_target);
+    over(cx, kept);
+    out
 }
 
 /// Runs `f`, which makes a timer or an operation that is a part of another source (the polls of `fs.watchFile`): it gets

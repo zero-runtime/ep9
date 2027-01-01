@@ -790,7 +790,7 @@ fn t3_built_in_modules_under_require_and_import() {
     assert_eq!(rest, ["import dgram true", "import os true"], "{out}");
 }
 
-/// The network modules but `node:net`, the lookups of `node:dns` and the messages of `node:http` have names only: a program that imports them starts,
+/// The network modules but `node:net`, the lookups of `node:dns` and `node:http` without its server have names only: a program that imports them starts,
 /// plain data are real, and a call throws an error that names the function. (No e2e twin: in node
 /// the functions work.)
 #[test]
@@ -804,8 +804,8 @@ fn t3_the_network_modules_have_names_and_no_bodies() {
           const t = (f) => { try { print(f()); } catch (e) { print(e.code, e.message); } };\n\
           print(typeof createServer, STATUS_CODES[404], http.METHODS.length, NODATA, zlib.constants.Z_BEST_SPEED, zlib.codes[-3]);\n\
           print(net.isIP('::1'), net.isIP('1.2.3.4'), net.isIP('1.2.3.256'), promises === dns.promises);\n\
-          t(() => typeof createServer().listen); t(() => new http.Agent()); t(() => typeof http.ServerResponse.prototype.writeHead);\n\
-          t(() => https.globalAgent); t(() => http2.constants.NGHTTP2_CANCEL); t(() => tls.rootCertificates);\n\
+          t(() => typeof createServer().listen); t(() => new http.CloseEvent()); t(() => typeof http.ServerResponse.prototype.writeHead);\n\
+          t(() => https.globalAgent); t(() => http2.constants.HTTP2_HEADER_STATUS); t(() => http2.connect()); t(() => tls.rootCertificates);\n\
           t(() => dns.resolve4('x')); t(() => promises.getServers()); t(() => new dns.Resolver());\n\
           print(...[http, https, http2, net, tls, dns, zlib].map((m) => typeof { ...(m.default ?? m) }));\n",
     );
@@ -816,10 +816,11 @@ fn t3_the_network_modules_have_names_and_no_bodies() {
             0,
             "function Not Found 35 ENODATA 1 Z_DATA_ERROR\n6 4 0 true\n\
              function\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9 has no class http.Agent yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no class http.CloseEvent yet\n\
              function\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no https.globalAgent yet\n\
-             8\n\
+             :status\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no http2.connect() yet\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no tls.rootCertificates yet\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9_rt does not have dns.resolve4 yet\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9_rt does not have dns.getServers yet\n\

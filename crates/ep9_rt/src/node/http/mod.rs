@@ -40,7 +40,9 @@
 //! | `parser.rs` | the classes `HTTPParser` and `ConnectionsList` |
 //! | `incoming.rs`, `outgoing.rs` | the two messages |
 //! | `server/` | `Server`, `ServerResponse`, `createServer`, `_connectionListener` |
-//! | `client.rs`, `agent.rs` | `ClientRequest`, `request`, `get`, `WebSocket`, `CloseEvent`; `Agent`, `globalAgent`: names that throw, not built yet |
+//! | `client.rs` | `ClientRequest`, `request`, `get`; `WebSocket` and `CloseEvent` are names that throw |
+//! | `agent.rs` | `Agent`, `globalAgent`: the pool of the sockets of a client |
+//! | `proxy.rs` | the option `proxyEnv` of an agent |
 //!
 //! All JS values live in one record ([`H`], items [`It`]), the closure data of each function here (H40 rule 4),
 //! kept as `K.mods["ep9:http"]`. The state of a parser is Rust data by its id ([`State`]); no borrow of it lives
@@ -59,6 +61,7 @@ mod common;
 mod incoming;
 mod outgoing;
 mod parser;
+mod proxy;
 mod server;
 
 use ep9_vm::{
@@ -151,7 +154,16 @@ items! {
     // the parser that has bytes left for the next turn: parser.rs
     Rest
     // --- of client.rs and agent.rs only ---
-    ClientRequest Agent WebSocket CloseEvent
+    ClientRequest Agent WebSocket CloseEvent Emitter Url UrlOptions GlobalAgent
+    // symbols of a request and of an agent
+    KError KPath KAuthority KProxyRewritten KOnKeylog KRequestOptions KRequestResource KFreeGuard KProxyConfig KWaitForTunnel
+    // the fields of a new request, in two parts
+    ClientFieldsA ClientFieldsB
+    // the listeners and the steps of the next tick: one function each
+    OnDrain SocketClose SocketError SocketEnd SocketData ResponseEnd ResponseTimeout RequestFinish RequestTimeout
+    EmitFreeNt EmitAbortNt OnSocketNt ParserIncoming FreeSocketError EnableKeylog
+    // the last name of a pool, as a key
+    PoolName
 }
 
 names! {
@@ -207,6 +219,35 @@ names! {
     Data "data" Encoding "encoding" Callback "callback"
 
     // --- of client.rs and agent.rs only ---
+
+    // options of a request
+    Hostname "hostname" Port "port" Path "path" Protocol "protocol" DefaultPort "defaultPort"
+    DefaultAgent_ "_defaultAgent" CreateConnection "createConnection" SetHost "setHost"
+    SetDefaultHeaders "setDefaultHeaders" SocketPath "socketPath"
+    Auth "auth" UniqueHeaders "uniqueHeaders" HighWaterMark "highWaterMark"
+    LocalAddress "localAddress" Family "family" Servername "servername" AgentKey_ "_agentKey"
+    KeepAlive "keepAlive" KeepAliveDelay "keepAliveInitialDelay" Href "href" NoDelay "noDelay" ProxyEnv "proxyEnv"
+    // of a request
+    Ended_ "_ended" Res "res" TimeoutCb "timeoutCb" UpgradeOrConnect "upgradeOrConnect"
+    ReusedSocket "reusedSocket" OnSocket "onSocket"
+    WritableFinished "writableFinished" GetHeader "getHeader"
+    DeferToConnect_ "_deferToConnect"
+    // of a socket and its handle
+    Connecting "connecting" ReadableFlowing "readableFlowing" ReadableLength "readableLength"
+    SetKeepAlive "setKeepAlive" Ref "ref" Unref "unref" Onread "onread"
+    ReadStart "readStart" HasPendingRead "hasPendingRead" AsyncReset "asyncReset"
+    // of an agent
+    Options "options" Requests "requests" Sockets "sockets" FreeSockets "freeSockets" KeepAliveMsecs "keepAliveMsecs"
+    MaxSockets "maxSockets" MaxFreeSockets "maxFreeSockets" Scheduling "scheduling" MaxTotalSockets "maxTotalSockets"
+    TotalSocketCount "totalSocketCount" TimeoutBuffer "agentKeepAliveTimeoutBuffer" AddRequest "addRequest"
+    CreateSocket "createSocket" GetName "getName" RemoveSocket "removeSocket" KeepSocketAlive "keepSocketAlive"
+    ReuseSocket "reuseSocket" DefaultMaxSockets "defaultMaxSockets"
+    // methods
+    Execute "execute" Finish "finish" Alloc "alloc" Shift "shift" Pop "pop" Splice "splice"
+    // events
+    Response "response" Close "close" Error "error" Drain "drain" Free "free" AgentRemove "agentRemove"
+    Connect "connect" Abort "abort" Continue "continue" Information "information" NewListener "newListener"
+    Keylog "keylog"
 }
 
 // ---- small helpers: one copy of the code for this folder ----------------------------------------------------

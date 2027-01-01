@@ -166,15 +166,19 @@ impl<'s> Cx<'s> {
         Self::local(o)
     }
 
-    /// The key of field `i` of `like`, or `None` if it has no such field (or no fast shape any more).
-    /// Not a GC point.
+    /// The key of field `i` of `like`, or `None` if it has no such field. It is there for a `like` with no fast
+    /// shape too: a program with more than `shape::MAX_TRANSITIONS` first keys on objects of one size gives the
+    /// next model a table. Not a GC point.
     pub fn field_key(
         &self,
         like: impl Into<Local<'s, JsObject>>,
         i: usize,
     ) -> Option<Local<'s, JsKey>> {
-        let s = form_of(like.into().bits())?;
-        (i < shape::count(s)).then(|| Self::local(shape::key_at(s, i)))
+        let like = like.into().bits();
+        match form_of(like) {
+            Some(s) => (i < shape::count(s)).then(|| Self::local(shape::key_at(s, i))),
+            None => (i < props::own_count(like)).then(|| Self::local(props::own_entry(like, i).0)),
+        }
     }
 
     /// The value of field `i` of `o`, if `o` (any value) has the shape of `like`; `None` says nothing
@@ -498,6 +502,30 @@ mod tests {
             assert!(cx.new_object_from(f.like, &[Local::null()]).is_none());
             assert!(cx.field_key(f.like, N).is_none());
             assert!(cx.field_of(f.like, f.like, N).is_none());
+        });
+    }
+
+    /// A model whose first key is one too many for the shape of an empty object: no fast form, but it still knows
+    /// its keys, so that the slow way makes the whole object.
+    #[test]
+    fn a_model_with_no_fast_shape_has_its_keys() {
+        with_cx(|cx| {
+            let proto = cx.new_object();
+            // (a shape dies with its last object, so the models stay on the stack)
+            let held: [_; crate::shape::MAX_TRANSITIONS] = core::array::from_fn(|i| {
+                let (first, b) = (cx.key(&format!("first{i}")), cx.key("b"));
+                cx.new_template(proto, &[(first, Local::null()), (b, Local::null())])
+            });
+            let (a, b) = (cx.key("a"), cx.key("b"));
+            let like = cx.new_template(proto, &[(a, Local::null()), (b, Local::null())]);
+            assert!(
+                cx.new_object_from(like, &[Local::null(), Local::null()])
+                    .is_none()
+            );
+            assert!(cx.field_key(like, 0).unwrap().is_same_bits(&a));
+            assert!(cx.field_key(like, 1).unwrap().is_same_bits(&b));
+            assert!(cx.field_key(like, 2).is_none());
+            assert!(held.iter().all(|o| cx.field_key(*o, 1).is_some()));
         });
     }
 

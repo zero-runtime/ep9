@@ -1,0 +1,13 @@
+few headers  => undefined | /1, /2, /3, HPE_INVALID_HEADER_TOKEN, tick /1, tick /2, tick /3, end /1, end /2, end /3, close /1, close /2, close /3
+many in the first  => HTTP/1.1 200 ok /1 HTTP/1.1 200 ok /2 | /1, tick /1, end /1, close /1, /2, tick /2, end /2, close /2, /3, HPE_INVALID_HEADER_TOKEN, tick /3, end /3, close /3
+many in the second  => HTTP/1.1 200 ok /1 HTTP/1.1 200 ok /2 HTTP/1.1 200 ok /3 | /1, tick /1, end /1, close /1, /2, tick /2, end /2, close /2, /3, tick /3, end /3, close /3, /4, HPE_INVALID_HEADER_TOKEN, tick /4, end /4, close /4
+a trailer  => HTTP/1.1 200 ok /1 HTTP/1.1 200 ok /2 | /1, tick /1, end /1, close /1, /2, tick /2, end /2, close /2, /3, HPE_INVALID_HEADER_TOKEN, tick /3, end /3, close /3
+a body  => undefined | /1, tick /1, /2, /3, HPE_INVALID_HEADER_TOKEN, end /1, tick /2, tick /3, end /2, end /3, close /1, close /2, close /3
+no invalid one  => HTTP/1.1 200 ok /1 HTTP/1.1 200 ok /2 HTTP/1.1 200 ok /3 HTTP/1.1 200 ok /4 | /1, tick /1, end /1, close /1, /2, tick /2, end /2, close /2, /3, tick /3, end /3, close /3, /4, tick /4, end /4, close /4
+an upgrade  => HTTP/1.1 200 ok /1 HTTP/1.1 200 ok /2 | /1, tick /1, end /1, close /1, /2, tick /2, end /2, close /2, upgrade rest
+uncaught mine
+many in the first with a throw => HTTP/1.1 200 ok /1 HTTP/1.1 200 ok /2 HTTP/1.1 200 ok /3 | /1, tick /1, end /1, /2, tick /2, end /2, /3, tick /3, end /3
+uncaught mine
+a trailer with a throw => HTTP/1.1 200 ok /1 HTTP/1.1 200 ok /2 HTTP/1.1 200 ok /3 | /1, tick /1, end /1, /2, tick /2, end /2, /3, tick /3, end /3
+uncaught mine
+no invalid one with a throw => HTTP/1.1 200 ok /1 HTTP/1.1 200 ok /2 HTTP/1.1 200 ok /3 HTTP/1.1 200 ok /4 | /1, tick /1, end /1, /2, tick /2, end /2, /3, tick /3, end /3, /4, tick /4, end /4

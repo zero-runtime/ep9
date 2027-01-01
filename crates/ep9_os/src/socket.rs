@@ -83,6 +83,11 @@ pub fn take_error(s: Borrowed<'_>) -> io::Result<Option<io::Error>> {
     sys::take_error(s)
 }
 
+/// Would a read of the socket `s` give something now: bytes, the end, or an error? Nothing is read.
+pub fn has_pending(s: Borrowed<'_>) -> bool {
+    sys::has_pending(s)
+}
+
 /// Writes what the socket `s` takes now of `parts`, in one call of the system. An error of the kind
 /// `WouldBlock`: it takes nothing now.
 pub fn write_now(s: Borrowed<'_>, parts: &[IoSlice<'_>]) -> io::Result<usize> {

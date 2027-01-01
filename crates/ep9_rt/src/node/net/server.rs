@@ -261,10 +261,10 @@ fn make_handle<'s>(
         }
         handle
     } else if port.as_number() == Some(-1.0) && kind.as_number() == Some(-1.0) {
-        handle::fresh(cx, n, SockKind::Pipe)?
+        handle::fresh_server(cx, n, SockKind::Pipe)?
     } else {
         is_tcp = true;
-        handle::fresh(cx, n, SockKind::Tcp)?
+        handle::fresh_server(cx, n, SockKind::Tcp)?
     };
     if !is_tcp && !cx.to_boolean(address) && !cx.to_boolean(port) {
         return Ok(handle);

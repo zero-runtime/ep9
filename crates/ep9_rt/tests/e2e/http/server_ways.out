@@ -14,6 +14,23 @@ Keep-Alive: timeout=5\r\n
 Content-Length: 2\r\n
 \r\n
 /2"
+data true true 1
+data false true 0
+data heard 28
+--- data, one by one
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/1HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/2"
 readable true true 1
 readable false true 0
 readable heard undefined
@@ -35,6 +52,23 @@ end true true 1
 end true true 1
 end heard undefined
 --- end
+"HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/1HTTP/1.1 200 OK\r\n
+Date: D\r\n
+Connection: keep-alive\r\n
+Keep-Alive: timeout=5\r\n
+Content-Length: 2\r\n
+\r\n
+/2"
+end true true 1
+end true true 1
+end heard undefined
+--- end, one by one
 "HTTP/1.1 200 OK\r\n
 Date: D\r\n
 Connection: keep-alive\r\n

@@ -920,7 +920,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | `node:timers/promises` | `timers_promises.rs` (Rust), lazy strict-TS `lib/timers_interval.ts` | all (`setTimeout`, `setImmediate`, and `scheduler.{wait,yield}` are Rust F1 answer promises on `HostTable`; `setInterval` stays `async function*` in lazy strict-TS, R2). `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:zlib` | `zlib/` (Rust only) on the crate `ep9_zlib`, and the threads of `pool.rs` | everything of node 24: the 11 classes and their `create` functions, the 22 functions that take all data at once, `crc32`, `codes`, `constants`. The section "node:zlib" below has the differences |
-| `node:http`, `node:_http_common`, `node:_http_incoming`, `node:_http_outgoing`, `node:_http_server` | `http/` (Rust only; the parser is `ep9_http::node`) | the server (`http/server/`): `createServer`, `Server`, `ServerResponse`, `_connectionListener`, `setupConnectionsTracking`, `storeHTTPOptions`; the messages: `IncomingMessage`, `OutgoingMessage`, `HTTPParser`, the pool of parsers, `METHODS`, `STATUS_CODES`, `validateHeaderName`, `validateHeaderValue`, `maxHeaderSize`, `setMaxIdleHTTPParsers`. `ClientRequest`, `Agent`, `request`, `get`, `globalAgent`, `WebSocket` and `CloseEvent` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` (also in `node:_http_client`, `node:_http_agent`). `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
+| `node:http`, `node:_http_common`, `node:_http_incoming`, `node:_http_outgoing`, `node:_http_server`, `node:_http_client`, `node:_http_agent` | `http/` (Rust only; the parser is `ep9_http::node`) | the server (`http/server/`): `createServer`, `Server`, `ServerResponse`, `_connectionListener`, `setupConnectionsTracking`, `storeHTTPOptions`; the messages: `IncomingMessage`, `OutgoingMessage`, `HTTPParser`, the pool of parsers, `METHODS`, `STATUS_CODES`, `validateHeaderName`, `validateHeaderValue`, `maxHeaderSize`, `setMaxIdleHTTPParsers`; the client: `ClientRequest`, `request`, `get`, `Agent`, `globalAgent`. `WebSocket` and `CloseEvent` are names that throw `ERR_METHOD_NOT_IMPLEMENTED`. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
 | `node:https`, `node:http2`, `node:tls` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real |
 
 `node:http`, from the bytes to the program and back:
@@ -933,6 +933,10 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
  the program ─► outgoing.rs  OutgoingMessage: the head as text, chunks, the queue ─► socket.write
                       ▲
                       server/response.rs  ServerResponse: the status line, 1xx answers
+
+ request(..) ─► client.rs  ClientRequest ─► agent.rs  a free socket, a new one, or the queue ─► req.onSocket ─► the head goes out
+                                               ▲ proxy.rs: the option `proxyEnv` (HTTP_PROXY, NO_PROXY)
+ end of the response ─► the socket is free ─► the next request of the queue, or `freeSockets` with a guard against bytes
 ```
 
 A connection of a server (`http/server/connection.rs`) has one record: the server, the socket, the parser, the queue of
@@ -946,10 +950,12 @@ requests and the queue of answers.
 
 - The bytes of a plain connection go to the parser straight. As in node, `parser._consumed` and `handle._consumed` tell it,
   and the ticks and the jobs run behind each part of a body: the turn ends there and `parser.rs go_on` has the rest.
-
 - Not as in node: there is no `--max-http-header-size` and no `--insecure-http-parser`; a parser has no `getAsyncId`, and
   its `execute()` from inside its own callback for a head is a parse error; a header value with a NUL byte and
   `httpValidation: 'relaxed'` is a parse error (the parser of node 24.22.1 never comes back from it).
+- The client, not as in node: `http.WebSocket` and `http.CloseEvent` throw (no undici); `setGlobalProxyFromEnv` throws if there
+  is a proxy (`fetch` cannot use one), and there is no `--use-env-proxy`; a proxy with TLS throws; no entries of the kind
+  `http` in `node:perf_hooks`, no trace events, no output for `NODE_DEBUG=http`.
 
 ## node:async_hooks, node:diagnostics_channel, node:constants, node:punycode
 
@@ -1471,6 +1477,10 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   failed in the call) has its turn behind the events of the POLL and before the immediates (`Net::take_fed`, libuv's
   pending queue). A listener gives one connection for each POLL (Windows: 32). A socket that does not read hears
   nothing of its peer.
+- The events of a socket run in the async context that made its handle (`Held::Socket`). A connect (`Held::Connect`), and
+  a write or an end that must wait (`scope::bind_once`), run in the context of their own call, as in node. The agent of
+  `node:http` gives a used socket the context of the next request (`handle.asyncReset`), and asks before if bytes wait
+  that no event told yet (`handle.hasPendingRead`: one `recv` with `MSG_PEEK`).
 - A write goes to the system in the call. Of what the system does not take, less than 64 KiB is copied and waits;
   more stays in its place, and the runtime keeps a second ArrayBuffer on the same bytes
   (`Cx::second_array_buffer`), because a program may give its buffer away (`transfer()`) before the write is over.

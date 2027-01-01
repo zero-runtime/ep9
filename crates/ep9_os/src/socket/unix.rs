@@ -252,6 +252,26 @@ pub(super) fn take_error(s: Borrowed<'_>) -> Result<Option<Error>> {
     Ok((e != 0).then(|| Error::from_raw_os_error(e)))
 }
 
+pub(super) fn has_pending(s: Borrowed<'_>) -> bool {
+    let mut byte = 0_u8;
+    let to = (&raw mut byte).cast::<c_void>();
+    let flags = libc::MSG_PEEK | libc::MSG_DONTWAIT;
+    loop {
+        // SAFETY: `byte` lives for the call and has room for the one byte.
+        if unsafe { clib::recv(s.as_raw_fd(), to, 1, flags) } >= 0 {
+            return true;
+        }
+        match Error::last_os_error().raw_os_error() {
+            Some(libc::EINTR) => {}
+            Some(e) => {
+                let is_quiet = Error::from_raw_os_error(e).kind() == ErrorKind::WouldBlock;
+                return !is_quiet && e != libc::ENOTCONN;
+            }
+            None => return false,
+        }
+    }
+}
+
 pub(super) fn write_now(s: Borrowed<'_>, parts: &[IoSlice<'_>]) -> Result<usize> {
     /// The most parts that one call takes on each system.
     const MOST: usize = 1024;

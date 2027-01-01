@@ -265,6 +265,8 @@ pub struct Parser {
     status: u16,
     length: u64,
     fault: Option<Fault>,
+    /// [`Parser::pause`] ran: the next piece is refused.
+    is_paused: bool,
     /// The bytes of the word that is read now, over the end of a piece, and which word it is.
     seen: usize,
     which: u8,
@@ -319,6 +321,7 @@ impl Parser {
             status: 0,
             length: 0,
             fault: None,
+            is_paused: false,
             seen: 0,
             which: 0,
             at: 0,
@@ -467,6 +470,9 @@ impl Parser {
     /// A new piece starts.
     pub fn start_input(&mut self) {
         self.at = 0;
+        if self.is_paused {
+            self.pause_with("Paused");
+        }
         if let Some((_, from)) = &mut self.open {
             *from = 0;
         }
@@ -506,9 +512,10 @@ impl Parser {
         });
     }
 
-    /// The next piece is refused with `HPE_PAUSED`, until [`Parser::resume`].
+    /// The next piece is refused with `HPE_PAUSED`, until [`Parser::resume`]. A piece that is parsed now goes on to its
+    /// end: llhttp looks for this error only where a piece starts.
     pub fn pause(&mut self) {
-        self.pause_with("Paused");
+        self.is_paused = self.fault.is_none();
     }
 
     fn pause_with(&mut self, reason: &'static str) {
@@ -519,6 +526,7 @@ impl Parser {
 
     /// Ends [`Parser::pause`].
     pub fn resume(&mut self) {
+        self.is_paused = false;
         if self.fault.is_some_and(|f| f.code == PAUSED) {
             self.fault = None;
         }
@@ -526,7 +534,7 @@ impl Parser {
 
     /// The connection ended. `Ok(true)`: that was the end of the message.
     pub fn finish(&mut self) -> Result<bool, Fault> {
-        if self.fault.is_some() {
+        if self.fault.is_some() || self.is_paused {
             return Ok(false);
         }
         match self.finish {

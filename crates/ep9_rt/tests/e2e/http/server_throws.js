@@ -57,6 +57,8 @@ serve(server, async (port) => {
     // (the parser says what happened with the next bytes)
     const threw = () => log.some((line) => line.startsWith('uncaught'));
     const text = await talk(port, [post(path, ['ab', 'cd']), { when: threw }, post('/next', ['ef'], last)]);
+    // (the end of the socket comes a moment after its last byte)
+    while (!log.includes('closed')) await new Promise((done) => setTimeout(done, 1));
     show(name, text);
     console.log(log.splice(0).join('; '));
   }

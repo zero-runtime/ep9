@@ -1,0 +1,101 @@
+_events,_eventsCount,_maxListeners,outputData,outputSize,writable,destroyed,_last,chunkedEncoding,shouldKeepAlive,maxRequestsOnConnectionReached,_defaultKeepAlive,useChunkedEncodingByDefault,sendDate,_removedConnection,_removedContLen,_removedTE,strictContentLength,_contentLength,_hasBody,_trailer,finished,_headerSent,_closed,_header,_keepAliveTimeout,_onPendingData,agent,socketPath,method,maxHeaderSize,insecureHTTPParser,httpValidation,joinDuplicateHeaders,_ended,res,aborted,timeoutCb,upgradeOrConnect,parser,maxHeadersCount,reusedSocket,host,protocol Symbol(shapeMode),Symbol(kCapture),Symbol(kBytesWritten),Symbol(kNeedDrain),Symbol(corked),Symbol(kChunkedBuffer),Symbol(kChunkedLength),Symbol(kSocket),Symbol(kOutHeaders),Symbol(errored),Symbol(kWritableFinished),Symbol(kEndCallbacks),Symbol(kFlushError),Symbol(kHighWaterMark),Symbol(kRejectNonStandardBodyWrites),Symbol(kPath),Symbol(kProxyRewrittenToAbsolute),Symbol(kAuthority),Symbol(kUniqueHeaders)
+GET / 127.0.0.1 http: false null undefined false true ClientRequest 3 path,_finish,_implicitHeader,abort,destroy,onSocket,_deferToConnect,setTimeout,setNoDelay,setSocketKeepAlive,clearTimeout
+own ECONNRESET socket hang up
+request 3 get 3 true
+"GET / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"GET /a/b?c=d HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"POST /u HTTP/1.1\r\nX-B: b\r\nx-list: 1\r\nx-list: 2\r\nHost: 127.0.0.1:PORT\r\nAuthorization: Basic dXNAZXI6cHc=\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n" 200 ok
+"GET /old?q HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"GET /other HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\n" 200 ok
+"GET /h HTTP/1.1\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"GET / HTTP/1.1\r\nA: 1\r\nB: 2\r\na: 3\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"GET / HTTP/1.1\r\nA: 1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"GET / HTTP/1.1\r\nhost: other\r\nConnection: close\r\nAuthorization: Basic YTpi\r\n\r\n" 200 ok
+"GET / HTTP/1.1\r\nauthorization: mine\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"GET / HTTP/1.1\r\n\r\n" 200 ok
+"DELETE / HTTP/1.1\r\nx-list: 1; 2\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"GET / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n" 200 ok
+"GET / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\n" 200 ok
+"GET / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n" 200 ok
+/changed true true 1 content-length,x-a
+"GET /get HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: keep-alive\r\n\r\n"
+TypeError ERR_INVALID_PROTOCOL Protocol "https:" not supported. Expected "http:" | code
+TypeError ERR_UNESCAPED_CHARACTERS Request path contains unescaped characters | code
+TypeError ERR_UNESCAPED_CHARACTERS Request path contains unescaped characters | code
+TypeError ERR_INVALID_HTTP_TOKEN Method must be a valid HTTP token ["a b"] | code
+TypeError ERR_INVALID_ARG_TYPE The "options.method" property must be of type string. Received type number (7) | code
+TypeError ERR_INVALID_ARG_TYPE The "options.host" property must be of type string or one of undefined or null. Received type number (5) | code
+TypeError ERR_INVALID_ARG_TYPE The "options.hostname" property must be of type string or one of undefined or null. Received an instance of Object | code
+TypeError ERR_INVALID_ARG_TYPE The "options.agent" property must be one of Agent-like Object, undefined, or false. Received type number (5) | code
+TypeError ERR_INVALID_ARG_TYPE The "options.agent" property must be one of Agent-like Object, undefined, or false. Received an instance of Object | code
+TypeError ERR_INVALID_ARG_TYPE The "timeout" argument must be of type number. Received type string ('x') | code
+RangeError ERR_OUT_OF_RANGE The value of "timeout" is out of range. It must be a non-negative finite number. Received -1 | code
+RangeError ERR_OUT_OF_RANGE The value of "maxHeaderSize" is out of range. It must be an integer. Received 1.5 | code
+TypeError ERR_INVALID_ARG_TYPE The "options.insecureHTTPParser" property must be of type boolean. Received type number (0) | code
+TypeError ERR_INVALID_ARG_TYPE The "options.joinDuplicateHeaders" property must be of type boolean. Received type string ('x') | code
+TypeError ERR_INVALID_ARG_VALUE The property 'options.httpValidation' must be one of: 'strict', 'relaxed', 'insecure'. Received 'x' | code
+TypeError ERR_INVALID_ARG_VALUE The property 'options.httpValidation' cannot be used together with options.insecureHTTPParser. Received 'strict' | code
+TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"] | code
+TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "a" | code
+TypeError ERR_INVALID_CHAR Invalid character in header content ["a"] | code
+TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received type number (5) | code
+TypeError ERR_INVALID_URL Invalid URL | code,input
+TypeError ERR_INVALID_PROTOCOL Protocol "https:" not supported. Expected "http:" | code
+Error ERR_HTTP_HEADERS_SENT Cannot set headers after they are sent to the client | code
+TypeError ERR_UNESCAPED_CHARACTERS Request path contains unescaped characters | code /
+""
+plain socket finish response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false
+body socket finish response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false "POST / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n"
+length socket finish response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false "PUT / HTTP/1.1\r\nContent-Length: 3\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\nabc"
+end only socket finish response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false "POST / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\nContent-Length: 3\r\n\r\nabc"
+destroy at once error=ECONNRESET socket hang up close | true,false,true,true,true,false,false
+destroy with error error=X mine close | true,false,true,true,true,false,false
+abort at once close abort | true,true,true,true,true,false,false
+abort in response socket finish response=200 abort res.end res.close close | true,true,true,true,true,false,false
+destroy in response socket finish res.aborted response=200 res.end res.close close | true,false,true,true,true,false,false
+destroy in socket socket error=ECONNRESET socket hang up close | true,false,true,true,true,false,false
+no listener socket finish close | true,false,true,true,true,false,false
+signal error=ABORT_ERR The operation was aborted close | true,false,true,true,true,false,false
+signal before error=ABORT_ERR The operation was aborted close | true,false,true,true,true,false,false
+refused socket error=ECONNREFUSED connect ECONNREFUSED 127.0.0.1:PORT close | true,false,true,true,true,false,false
+connection socket finish response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false
+connection later socket finish response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false
+connection throws made
+100 GET socket finish continue information=100 [] response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false
+101 GET socket finish upgrade close | true,false,true,true,true,false,false
+103 GET socket finish information=103 ["Link","</a>"] response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false
+204 GET socket finish response=204 res.end res.close close | true,false,true,true,true,false,false
+304 GET socket finish response=304 res.end res.close close | true,false,true,true,true,false,false
+304 HEAD socket finish response=304 res.end res.close close | true,false,true,true,true,false,false
+102 100 GET socket finish information=102 [] continue information=100 [] response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false
+chunked GET socket finish response=200 res.data=ab res.data=cde res.end res.close close | true,false,true,true,true,false,false
+chunked HEAD socket finish response=200 error=HPE_INVALID_CONSTANT Parse Error: Expected HTTP/, RTSP/ or ICE/ res.end res.close close | true,false,true,true,true,false,false
+to the end GET socket finish response=200 res.data=abc res.end res.close close | true,false,true,true,true,false,false
+cut GET socket finish response=200 res.data=abc res.aborted close res.error=ECONNRESET aborted res.close | true,false,true,true,true,false,false
+nothing GET socket finish error=ECONNRESET socket hang up close | true,false,true,true,true,false,false
+half a head GET socket finish error=ECONNRESET socket hang up close | true,false,true,true,true,false,false
+bad GET socket finish error=HPE_INVALID_CONSTANT Parse Error: Expected HTTP/, RTSP/ or ICE/ close | true,false,true,true,true,false,false
+two GET socket finish response=200 res.data=ok res.end res.close close | true,false,true,true,true,false,false
+reset GET socket finish error=ECONNRESET read ECONNRESET close | true,false,true,true,true,false,false
+big head GET socket finish error=HPE_HEADER_OVERFLOW Parse Error: Header overflow close | true,false,true,true,true,false,false
+upgrade 101 "" 0 0 0 0 null null
+upgrade closed true
+echo hi
+upgrade 101 "" 0 0 0 0 null null
+upgrade closed true
+echo hi
+connect 200 "head" 0 0 0 0 null null
+connect closed true
+echo hi
+connect 200 "head" 0 0 0 0 null null
+connect closed true
+echo hi
+timeout option socket finish timeout error=ECONNRESET socket hang up close | true,false,true,true,true,false,false
+true
+called emitRequestTimeout
+setTimeout socket finish timeout error=ECONNRESET socket hang up close | true,false,true,true,true,false,false
+agent timeout socket finish timeout error=ECONNRESET socket hang up close | true,false,true,true,true,false,false
+undefined undefined undefined TypeError ERR_INVALID_ARG_TYPE The "msecs" argument must be of type number. Received type string ('x') | code
+request.error(request,error) true head; request.created(request) true no head; request.start(request) true head; response.finish(request,response) true head; request.created(request) true no head; request.start(request) true head; request.error(request,error) true head
+true TypeError [Function (anonymous)] TypeError ERR_INVALID_ARG_TYPE The "proxyEnv" argument must be of type object. Received type number (5) | code

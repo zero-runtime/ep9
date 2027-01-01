@@ -55,6 +55,9 @@ run('no functions', REQUEST, 'POST /x HTTP/1.1\r\nContent-Length: 2\r\n\r\nab', 
 // remove: no function runs any more; initialize: it does
 { const { p, log } = make(REQUEST); p.remove(); console.log(p.execute(bytes('GET / HTTP/1.1\r\n\r\n')), log.length); p.initialize(RESPONSE, {}); console.log(p.execute(bytes('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n')), log.join('; ')); p.free(); p.close(); }
 { const { p } = make(REQUEST); p.pause(); console.log(code(p.execute(bytes('GET / HTTP/1.1\r\n\r\n')))); p.resume(); console.log(show(p.execute(bytes('GET / HTTP/1.1\r\n\r\n')))); }
-// the pool
-{ console.log(parsers.name, parsers.max, parsers.list.length, parsers.constructor.name, parsers.ctor.name); const p = parsers.alloc(); const socket = { parser: p }, req = { parser: p }; p.socket = socket; p.incoming = req; freeParser(p, req, socket); console.log(socket.parser, req.parser, p.socket, p.incoming, parsers.list.length, parsers.alloc() === p, parsers.list.length, parsers.free(1), parsers.list.pop()); }
+// a pause in a callback: this input goes on to its end, and the next one is refused
+{ const { p, log } = make(REQUEST), body = p[kOnBody], text = bytes('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n1\r\nb\r\n0\r\n\r\n'); p[kOnBody] = (b) => { body(b); p.pause(); };
+  console.log(show(p.execute(text)), show(p.finish()), code(p.execute(text)), code(p.execute(text))); p.resume(); console.log(show(p.execute(text)), log.filter((l) => !l.startsWith('head'))); }
+// the pool (node reads a pointer that nobody set if a parser with no `initialize` is given back: a crash on Linux)
+{ console.log(parsers.name, parsers.max, parsers.list.length, parsers.constructor.name, parsers.ctor.name); const p = parsers.alloc(); p.initialize(REQUEST, {}); const socket = { parser: p }, req = { parser: p }; p.socket = socket; p.incoming = req; freeParser(p, req, socket); console.log(socket.parser, req.parser, p.socket, p.incoming, parsers.list.length, parsers.alloc() === p, parsers.list.length, parsers.free(1), parsers.list.pop()); }
 console.log(methods.length, methods.join());
