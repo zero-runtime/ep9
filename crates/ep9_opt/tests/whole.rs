@@ -298,6 +298,102 @@ fn the_property_kernels() {
     enough(&seen, 500);
 }
 
+/// `cells` (the solver loop of navier-stokes), `saxpy` and a sum of int32 values, `r` times over. The training
+/// has 1 round, and the timed run many.
+const TIMED: &[(&str, &str, &[A], usize)] = &[
+    (
+        "cells",
+        "function f(x, y, n, a, c, r) { for (var k = 0; k < r; k++) for (var j = 1; j < n - 1; j++) { var row = j * n; var last = x[row]; for (var i = 1; i < n - 1; i++) { var at = row + i; last = x[at] = (y[at] + a * (last + x[at + 1] + x[at - n] + x[at + n])) / c; } } return x[n + 1]; }",
+        &[GRID20, GRID20, N(20.0), N(0.25), N(2.5), N(1.0)],
+        5,
+    ),
+    (
+        "saxpy",
+        "function f(x, y, n, a, r) { for (var k = 0; k < r; k++) for (var i = 0; i < n; i++) y[i] = a * x[i] + y[i] * 0.5; return y[1]; }",
+        &[GRID20, GRID20, N(400.0), N(0.25), N(1.0)],
+        4,
+    ),
+    (
+        "sum",
+        "function f(a, n, r) { var s = 0; for (var k = 0; k < r; k++) { s = 0; for (var i = 0; i < n; i++) s = (s + (i ^ a)) | 0; } return s; }",
+        &[N(3.0), N(400.0), N(1.0)],
+        2,
+    ),
+];
+
+const GRID20: A = K(ep9_facts::ElementsKind::PackedDouble, &[N(1.5); 400]);
+
+/// What the poll of each pass costs, and what the checks cost that `pass/hoist.rs` moves out of a loop. Code
+/// with no poll is the bound for each cheaper form of the poll. The numbers are for a release build:
+/// `cargo test --release -p ep9_opt --test whole -- --ignored --nocapture the_time_of`
+#[test]
+#[ignore = "a measurement"]
+fn the_time_of_polls_and_of_checks_in_loops() {
+    let off = TestControls::OFF;
+    let ways = [
+        ("as built", off),
+        (
+            "no poll",
+            TestControls {
+                no_poll: true,
+                ..off
+            },
+        ),
+        (
+            "checks in the loop",
+            TestControls {
+                no_hoist: true,
+                ..off
+            },
+        ),
+    ];
+    for &(name, src, args, rounds) in TIMED {
+        trained(src, 1, &[args], |t| {
+            let mut many = args.to_vec();
+            many[rounds] = N(20_000.0);
+            let mut w = t.with(
+                |_| (),
+                |req| {
+                    let g = Graph::new(1, req.parameter_count, req.register_count, V);
+                    let stores = Default::default();
+                    World::new(&Plan { g, stores }, req.control)
+                },
+            );
+            w.start = 1 << 40;
+            let mut best = [Duration::MAX; 3];
+            let mut ends = Vec::new();
+            for _ in 0..15 {
+                for (i, (_, tests)) in ways.iter().enumerate() {
+                    let host = |req: &mut CompileRequest<'_>| {
+                        (req.arch, req.layout, req.tests) = (HOST, &LAYOUT, *tests);
+                    };
+                    let (code, control, records) = t.with(host, |req| {
+                        let p = compile(req).expect("the kernel compiles");
+                        let cells = Mirror::cells_of(&w.arena, &t.t0);
+                        let records = reader::check(req, &p).expect("good records");
+                        (Code::with_cells(&p.desc, &cells), req.control, records)
+                    });
+                    (w.control, w.records) = (control, records);
+                    let (mut time, mut way) = (Duration::ZERO, None);
+                    ends.push(t.end(&many, |t0, args| {
+                        let start = Instant::now();
+                        let (out, how) = call(&mut w, &code, t0, args);
+                        (time, way) = (start.elapsed(), Some(how));
+                        out
+                    }));
+                    assert_eq!(way, Some(Way::Return), "{name}");
+                    best[i] = best[i].min(time);
+                }
+            }
+            assert!(ends.iter().all(|e| *e == ends[0]), "{name}: other results");
+            for (i, (way, _)) in ways.iter().enumerate() {
+                let ratio = best[i].as_secs_f64() / best[0].as_secs_f64();
+                eprintln!("{name:6} {way:20} {:>9.1?} {ratio:.3}", best[i]);
+            }
+        });
+    }
+}
+
 fn number(name: &str) -> Option<u64> {
     let text = std::env::var(name).ok()?;
     Some(text.parse().expect("a number"))

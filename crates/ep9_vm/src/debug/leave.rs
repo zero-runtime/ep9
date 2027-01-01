@@ -8,7 +8,8 @@
 //!
 //! ```text
 //! connect at a poll of the top frame, or of a frame above F
-//!   F polls (`poll_loop`, a call)     --> [`after_poll`]       0, then the unwind entry: [`left`]
+//!   F polls (`poll_loop`, a call)     --> [`after_poll`]       0, then the unwind entry: [`left`]. Also for a
+//!                                                              client that came and went in the poll
 //!   F waits, Rust code has its pc     --> [`after_step`]       when the call ends: 0, the state in Cx::out_*
 //!     (a builtin; each call of form N)    [`after_call`]       the same for `call_any`: 0, then [`left`]
 //!   F waits, its callee returns to    --> [`waiting_frames`]   the return pc becomes [`BACK`]; when the
@@ -22,8 +23,10 @@
 //! by the jump to the state. Form N: the text ends with the result of the interpreter
 //! (`native::rt_run_t0`).
 //!
-//! A frame of T2 code is one of this kind too: at each call and at each poll each register that the bytecode still
-//! reads is in the frame (`ep9_opt`, `pass/sync.rs`). Not here: a frame of AOT code, which can keep one outside of it.
+//! Frames of T2 code, and of code of a unit that came into its slot with the feedback vector (`unit_hot.rs`, its
+//! optimized code too), are of this kind: at each call and at each poll each register that the bytecode still reads
+//! is in the frame (`ep9_opt`, `pass/sync.rs`). Not here: a frame of a unit that
+//! `Cx::run_script_installing_unit_code` installed. Such code can keep a register outside of the frame.
 
 use ep9_bytecode::{Opcode, RuntimeId, decode_at};
 
@@ -187,7 +190,10 @@ pub(crate) fn after_poll(cx: &mut Cx, fp: *mut u64, pc: *const u8, r: u64) -> u6
 #[inline(never)]
 fn poll_ended(cx: &mut Cx, fp: *mut u64, pc: *const u8, r: u64) -> u64 {
     let d = state(cx.rt()).expect("tested by the caller");
-    if r == 0 || !must_leave(d, fp) {
+    // Optimized code of a unit keeps checks and loads over the poll of a loop. So a frame leaves after JS of the
+    // client, also if the client is gone again, and if it is no frame of the program.
+    let changed = d.served.replace(false) && !park::optimized(d, FrameRef(fp).info());
+    if r == 0 || !(changed || must_leave(d, fp)) {
         return r;
     }
     go_on(cx, fp, pc, UNDEFINED);

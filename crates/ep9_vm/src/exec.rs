@@ -129,6 +129,7 @@ pub struct ExecOptions {
     policy: Option<crate::select::Policy>,
     tier: crate::tier::TierSeat,
     far_jumps: Option<&'static crate::tier::FarJumps>,
+    stable_facts: bool,
 }
 
 impl ExecOptions {
@@ -151,6 +152,7 @@ impl ExecOptions {
             policy: Some(crate::select::Policy::JITLESS),
             tier: crate::tier::TierSeat::NONE,
             far_jumps: None,
+            stable_facts: false,
         }
     }
 
@@ -171,6 +173,31 @@ impl ExecOptions {
             feedback: f,
             ..self
         }
+    }
+
+    /// The same options for a run that writes its facts (`--facts-out` of `ep9`).
+    /// The garbage collector changes nothing in them, so the same program with the same input gives the same
+    /// facts, but for what depends on the clock:
+    ///
+    /// ```text
+    ///              other runs                                       this one
+    ///  a shape     goes with its last object, and the next object   stays, so a site keeps its case and gets no
+    ///              gets a new one                                   second one for the same shape
+    ///  a poll      comes sooner before a collection                 after a full budget
+    ///  the sweep   on a thread of its own: the next collection      on the thread of the program, for the whole
+    ///              depends on its speed                             process
+    /// ```
+    #[must_use]
+    pub const fn stable_facts(self) -> ExecOptions {
+        ExecOptions {
+            stable_facts: true,
+            ..self
+        }
+    }
+
+    /// True after [`ExecOptions::stable_facts`].
+    pub(crate) const fn has_stable_facts(&self) -> bool {
+        self.stable_facts
     }
 
     /// The preset.

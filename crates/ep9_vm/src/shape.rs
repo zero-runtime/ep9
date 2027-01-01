@@ -321,13 +321,20 @@ pub(crate) fn heap_config(mut cfg: HeapConfig) -> HeapConfig {
 
 // ---- kinds ----------------------------------------------------------------------------------
 
-fn trace_shape(c: CellPtr, t: &mut Tracer<'_>) {
+/// `KEEP`, here and in [`trace_transitions`]: the transitions are strong
+/// ([`ExecOptions::stable_facts`](crate::ExecOptions::stable_facts)).
+fn trace_shape<const KEEP: bool>(c: CellPtr, t: &mut Tracer<'_>) {
     // SAFETY: the heap passes a live SHAPE cell; +8 .. +64 are its 7 Value slots.
     let s = unsafe { c.slots(8, 7) };
     t.visit(&s[0]); // proto
     t.visit(&s[1]); // parent
     t.visit(&s[2]); // descriptors
-    t.visit_weak(&s[3]); // the single transition
+    // The single transition.
+    if KEEP {
+        t.visit(&s[3]);
+    } else {
+        t.visit_weak(&s[3]);
+    }
     t.visit(&s[4]); // the TRANSITIONS table (its entries are weak) or a PROTO_INFO
 }
 
@@ -358,11 +365,15 @@ fn transitions_size(c: CellPtr) -> usize {
     trf::ENTRIES + 8 * rd_i32(c, trf::CAPACITY) as usize
 }
 
-fn trace_transitions(c: CellPtr, t: &mut Tracer<'_>) {
+fn trace_transitions<const KEEP: bool>(c: CellPtr, t: &mut Tracer<'_>) {
     let n = rd_i32(c, trf::CAPACITY) as usize;
     // SAFETY: the heap passes a live TRANSITIONS cell; it has `n` Value slots from +16.
     for s in unsafe { c.slots(trf::ENTRIES, n) } {
-        t.visit_weak(s);
+        if KEEP {
+            t.visit(s);
+        } else {
+            t.visit_weak(s);
+        }
     }
 }
 
@@ -372,13 +383,17 @@ fn trace_proto_info(c: CellPtr, t: &mut Tracer<'_>) {
 
 /// Registers the shape cell kinds: SHAPE in the shape space (H08-Q1), the others in the
 /// normal space.
-pub(crate) fn register_kinds(heap: &Heap) {
+pub(crate) fn register_kinds(heap: &Heap, keep: bool) {
     heap.register_kind_in(
         kind::SHAPE,
         CellKind {
             name: "shape",
             size: CellSize::Fixed(shf::SIZE),
-            trace: trace_shape,
+            trace: if keep {
+                trace_shape::<true>
+            } else {
+                trace_shape::<false>
+            },
         },
         Space::Shape,
     )
@@ -413,7 +428,11 @@ pub(crate) fn register_kinds(heap: &Heap) {
             CellKind {
                 name: "transitions",
                 size: TRANSITIONS_SIZE,
-                trace: trace_transitions,
+                trace: if keep {
+                    trace_transitions::<true>
+                } else {
+                    trace_transitions::<false>
+                },
             },
         ),
         (

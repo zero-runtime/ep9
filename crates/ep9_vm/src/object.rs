@@ -552,8 +552,9 @@ fn trace_realm(c: CellPtr, t: &mut Tracer<'_>) {
 
 /// Registers every VM cell kind with a new heap: the kinds of this file, then each module
 /// that owns a layout (strings, the property dictionary, symbols, shapes, feedback,
-/// accessors, ICs, the ordered tables).
-pub(crate) fn register_kinds(heap: &Heap) {
+/// accessors, ICs, the ordered tables). `keep`: the feedback, the ICs and the shapes keep what they name
+/// ([`ExecOptions::stable_facts`](crate::ExecOptions::stable_facts)).
+pub(crate) fn register_kinds(heap: &Heap, keep: bool) {
     let kinds: [(KindId, CellKind); 17] = [
         (
             kind::OBJECT,
@@ -716,10 +717,10 @@ pub(crate) fn register_kinds(heap: &Heap) {
     crate::bigint::register_kind(heap);
     crate::props::register_kinds(heap);
     crate::symbol::register_kinds(heap);
-    crate::shape::register_kinds(heap);
-    crate::feedback::register_kinds(heap);
+    crate::shape::register_kinds(heap, keep);
+    crate::feedback::register_kinds(heap, keep);
     crate::accessor::register_kinds(heap);
-    crate::ic::register_kinds(heap);
+    crate::ic::register_kinds(heap, keep);
     crate::ordered_table::register_kinds(heap);
 }
 

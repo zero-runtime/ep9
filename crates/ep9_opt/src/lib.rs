@@ -69,6 +69,39 @@ pub fn compile(req: &CompileRequest<'_>) -> Result<Product, Refusal> {
     back(req, &g, &passed, times)
 }
 
+/// An instruction that stays generic in the graph of a function: a table step, a nested call or a leave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Generic {
+    /// The offset of the instruction.
+    pub at: u32,
+    /// The loops around it.
+    pub depth: u32,
+}
+
+/// Why a function is [`Refusal::NotWorth`], or what is still slow in its code: its generic instructions, in
+/// the order of the graph. For the report of a compiler; no code is made.
+pub fn generic(req: &CompileRequest<'_>) -> Result<Vec<Generic>, Refusal> {
+    let req = &CompileRequest {
+        force: true,
+        ..*req
+    };
+    request::check(req)?;
+    let mut g = build::build(req, &cfg::build(req)?)?;
+    let passed = pass::run(&mut g, req)?;
+    let list = g.order().filter_map(|n| {
+        let node = g.node(n);
+        let generic = matches!(
+            node.op,
+            ir::Op::Step { .. } | ir::Op::StepBranch { .. } | ir::Op::CallAny | ir::Op::LeaveT0
+        );
+        generic.then(|| Generic {
+            at: node.bc,
+            depth: passed.analysis.depth(node.block),
+        })
+    });
+    Ok(list.collect())
+}
+
 /// The back half for a graph that is made by hand: `verify`, `sync`, `regalloc` and `lower`. Only tests
 /// use it; the bytecode of `req` still gives the prologue and the exits.
 pub fn compile_graph(req: &CompileRequest<'_>, g: &Graph) -> Result<Product, Refusal> {
@@ -93,6 +126,11 @@ fn back(
     times.regalloc = nanos(start);
     let start = Instant::now();
     let mut product = lower::lower(req, g, passed, &alloc)?;
+    // The rows of `live` are the one source of a cell in the text, and unit text has none (`request::check`).
+    let cell = |r: &ep9_masm::Reloc| r.code == ep9_masm::RelocKind::HeapConst.code();
+    if req.target != request::Target::Jit && product.desc.relocs.iter().any(cell) {
+        return Err(Refusal::Emit);
+    }
     times.lower = nanos(start);
     let mut stats = Stats::of(g, passed.analysis.loops.len(), req.bytecode.len());
     stats.text = product.desc.text.len() as u32;

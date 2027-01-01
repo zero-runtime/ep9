@@ -336,6 +336,9 @@ impl Isolate {
         exec: ExecOptions,
     ) -> Result<Box<Runtime>, IsolateError> {
         crate::set_arm_init::set_arm_init();
+        if exec.has_stable_facts() {
+            ep9_heap::run_without_helpers();
+        }
         let heap =
             Heap::new(shape::heap_config(config.heap.clone())).map_err(IsolateError::Heap)?;
         let bounds = ep9_platform::current_thread_stack_bounds()
@@ -347,6 +350,7 @@ impl Isolate {
             native_limit,
             config.stack_trace_limit,
             config.compiler,
+            exec.has_stable_facts(),
         );
         builtins::prepare(&rt, config.builtins);
         crate::exec::install(&rt, exec, config.feedback_threshold).map_err(IsolateError::Config)?;
@@ -390,7 +394,8 @@ impl Isolate {
         }
         rt.jobs.set_tracker(config.promise_rejection_tracker);
         // From here on a budget GC waits for an interrupt poll (`interp::stack_clear`).
-        rt.heap.set_gc_at_polls(true);
+        // Not in a run for facts: the polls would come by the free memory, and the profile counts at them.
+        rt.heap.set_gc_at_polls(!exec.has_stable_facts());
         Ok(Isolate {
             cx,
             rt,

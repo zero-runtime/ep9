@@ -47,6 +47,7 @@ load-stats: unit load <file>                              one line for each unit
 load-stats: native-functions 9                            functions that got the native code of their unit (when they are hot)
 load-stats: native-entered 5                              of these, the ones that the interpreter or the runtime went into; 0: no native code ran
 load-stats: native-opt 4                                  of the 9, with optimized code
+load-stats: native-loops 2                                loops where a frame that left went on in optimized code
 load-stats: native-exits 1                                failed checks of optimized code
 ```
 
@@ -75,4 +76,5 @@ and arrays whose store moves in the hot loop over them (`shift`, `unshift`, `spl
 and changes the facts of a run at random (`crates/ep9_facts/examples/wrong_facts.rs`). Facts are guesses and a unit is a
 copy: no wrong fact, no unit of another program, no changed byte and no older unit may change what a program prints.
 Read the line of each kind of run: `0 different` with few optimized functions says little. `ep9c build --opt` leaves out
-a function that gains nothing, and that is nearly every function of these small programs.
+a function that gains nothing, and that is nearly every function of these small programs. So the units are made with
+`--force-opt`, which takes each function of the facts; one kind of run has the units of `--opt`.

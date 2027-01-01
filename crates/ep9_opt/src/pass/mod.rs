@@ -46,8 +46,10 @@ pub fn run(g: &mut Graph, req: &CompileRequest<'_>) -> Result<Passed, Refusal> {
     check(g)?;
     repr::run(g)?;
     check(g)?;
-    hoist::run(g)?;
-    check(g)?;
+    if !req.tests.no_hoist {
+        hoist::run(g)?;
+        check(g)?;
+    }
     gvn::run(g);
     check(g)?;
     range::run(g);

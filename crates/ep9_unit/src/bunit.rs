@@ -418,8 +418,8 @@ fn continues(rest: &str) -> bool {
 // ---- the native part (A3) ------------------------------------------------------------------------
 
 /// One row of [`NativePart`], as `ep9_vm::Cx::unit_code` takes it: function, digest, kind,
-/// lowering, tag, entry, length, CPU bits, the words of its loops ([`functions::loop_words`]).
-type Row = (u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>);
+/// lowering, tag, entry, length, CPU bits, the words of its loops ([`functions::loop_words`]), its deopt table.
+type Row = (u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>, Vec<u8>);
 
 /// The native part of a unit whose checks all passed ([`Opened::Native`]): its text, its unwind
 /// section and its function table. It borrows the bytes that were checked, so they cannot change
@@ -484,10 +484,19 @@ fn native_part<'a>(
 ) -> Option<NativePart<'a>> {
     let text = section(SectionKind::Text)?;
     let unwind = section(SectionKind::Unwind)?;
-    let (entries, _) = functions::decode(section(SectionKind::Rodata)?, text.len()).ok()?;
+    let rodata = section(SectionKind::Rodata)?;
+    let (entries, _) = functions::decode(rodata, text.len()).ok()?;
     let mut rows = Vec::with_capacity(entries.len());
     for e in &entries {
         for v in e.variants.iter().filter(|v| v.fuse_count == 0) {
+            // `decode` checked the range.
+            let deopt = match v.meta {
+                functions::NO_META => Vec::new(),
+                at => rodata
+                    .get(at as usize..)?
+                    .get(..v.meta_len as usize)?
+                    .to_vec(),
+            };
             rows.push((
                 e.function,
                 e.digest,
@@ -498,6 +507,7 @@ fn native_part<'a>(
                 v.text_len,
                 v.cpu_required,
                 functions::loop_words(&v.loops),
+                deopt,
             ));
         }
     }

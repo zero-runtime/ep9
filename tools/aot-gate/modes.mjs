@@ -20,6 +20,7 @@ export const MODES = {
   'bytecode-t1': { engine: 'ep9', args: ['--tier=baseline'], report: JIT, native: true, units: ['--bytecode'], needs: [['ep9', /--tier=baseline/]], what: 'bytecode units, first JIT' },
   baseline: { engine: 'jitless', args: [], units: ['--baseline'], native: true, needs: [['ep9c', /--baseline/]], what: 'units with baseline code' },
   'baseline-facts': { engine: 'jitless', args: [], units: ['--baseline'], facts: 'run', native: true, needs: [['ep9c', /--baseline .*--facts/], ['ep9', /--facts-out/]], what: 'units with baseline code of the functions that a run needed' },
-  'opt-facts': { engine: 'jitless', args: [], units: ['--opt'], facts: 'run', native: true, opt: true, needs: [['ep9c', /--opt\b/], ['ep9c', /--facts/], ['ep9', /--facts-out/]], what: 'units with optimized code, facts of a run' },
-  'opt-link': { engine: 'jitless', args: [], units: ['--opt'], facts: 'link', native: true, opt: true, needs: [['ep9c', /--opt\b/], ['ep9c', /^ *(usage: )?ep9c link\b/m]], what: 'units with optimized code, facts of the link step' },
+  'opt-facts': { engine: 'jitless', args: [], units: ['--opt', '--no-link'], facts: 'run', native: true, opt: true, needs: [['ep9c', /--opt\b/], ['ep9c', /--no-link/], ['ep9', /--facts-out/]], what: 'units with optimized code, facts of a run' },
+  'opt-link': { engine: 'jitless', args: [], units: ['--opt', '--no-link'], facts: 'link', native: true, opt: true, needs: [['ep9c', /--opt\b/], ['ep9c', /^ *(usage: )?ep9c link\b/m]], what: 'units with optimized code, facts of the link step' },
+  'opt-both': { engine: 'jitless', args: [], units: ['--opt'], facts: 'run', native: true, opt: true, needs: [['ep9c', /--no-link/], ['ep9', /--facts-out/]], what: 'units with optimized code, facts of a run and of the whole program (what `ep9c build --opt --facts` does)' },
 };

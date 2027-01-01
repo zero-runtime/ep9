@@ -136,13 +136,14 @@ fn exec_of(
 /// only if something reads the records, which is T1 (a flag of `tier`) or `--facts-out` (`facts`). With no
 /// reader the run is as one of the jitless preset: `ics_only`. T1 needs less than a profile
 /// (`Feedback::WINDOW`) and `--jitless` alone gives `ics_only`, so `--facts-out` asks for each record of the
-/// run. (An `ep9` that is built without a JIT stays at `ics_only`.)
+/// run, the same ones in each run. (An `ep9` that is built without a JIT stays at `ics_only`.)
 fn needed_feedback(
     exec: ep9_vm::ExecOptions,
     tier: args::Tier,
     facts: bool,
 ) -> ep9_vm::ExecOptions {
     use ep9_vm::Feedback;
+    let exec = if facts { exec.stable_facts() } else { exec };
     if !tier.flags.on() && !facts {
         exec.feedback(Feedback::ICS_ONLY)
     } else if facts && (tier.jitless || exec.feedback_mode() == Feedback::WINDOW) {
@@ -181,13 +182,14 @@ mod tests {
             .expect("the one set of this test process");
         let default = Ok(ep9_vm::ExecOptions::default());
         let lean = default.map(|d| d.feedback(ep9_vm::Feedback::ICS_ONLY));
+        let facts = default.map(ep9_vm::ExecOptions::stable_facts);
         for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
             assert_eq!(exec_of(tier_of(&["x.js"]), false, dispatch), lean);
             let t0 = tier_of(&["--tier=interpreter", "x.js"]);
             assert_eq!(exec_of(t0, false, dispatch), lean);
-            assert_eq!(exec_of(t0, true, dispatch), default);
+            assert_eq!(exec_of(t0, true, dispatch), facts);
             assert_eq!(exec_of(args::Tier::default(), false, dispatch), lean);
-            assert_eq!(exec_of(args::Tier::default(), true, dispatch), default);
+            assert_eq!(exec_of(args::Tier::default(), true, dispatch), facts);
         }
         // `--jitless`: few records, but for a run that writes its facts.
         for (facts, mode) in [

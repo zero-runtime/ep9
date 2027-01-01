@@ -407,6 +407,8 @@ pub(crate) struct DebugState {
     parked: RefCell<HashMap<usize, park::Parked>>,
     /// The frame of T1 code whose poll or call entry gave 0 with no exception ([`leave::left`]).
     left: Cell<usize>,
+    /// The poll that runs served a request of the client, which can have run JS ([`leave::after_poll`]).
+    served: Cell<bool>,
     held: Rc<Held>,
 }
 
@@ -453,6 +455,7 @@ impl DebugState {
             flooded: RefCell::default(),
             parked: RefCell::default(),
             left: Cell::new(0),
+            served: Cell::new(false),
             held,
         }
     }

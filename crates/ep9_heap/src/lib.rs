@@ -64,6 +64,7 @@ pub use cell::{
 pub use ep9_platform::CageConfig;
 pub use heap::{AllocError, GcStats, Heap, HeapConfig, TlabRoom, VerifyMode};
 pub use memory::HeapError;
+pub use parallel::run_without_helpers;
 pub use phase::{GcKindStats, GcPhase, GcPhaseStats, gc_phase_stats, set_gc_phase_stats};
 pub use roots::{GlobalHandle, RootId, RootStrength, ScratchRoots, WeakHandle};
 pub use trace::RootPass;

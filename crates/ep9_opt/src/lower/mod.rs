@@ -799,6 +799,7 @@ impl<'a, M: Mach> Lower<'a, M> {
                     off: node.bc,
                 });
             }
+            Op::Poll { .. } if self.req.tests.no_poll => {}
             Op::Poll { .. } => {
                 let (label, back) = (self.m.new_label(), self.m.new_label());
                 self.m.budget_dec(self.l.cx.budget, label)?;

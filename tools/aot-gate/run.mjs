@@ -298,6 +298,8 @@ function counters(text) {
   const jit = last(/\bt1 compiled=(\d+).*?\btext=(\d+)/g);
   if (jit) c.t1 = { functions: Number(jit[1]), text: Number(jit[2]) };
   const opt = last(/\bt2 compiled=(\d+)(?:.*?\btext=(\d+))?/g);
+  // A run in which no function got that far has no line of the second JIT.
+  if (!opt && jit) c.t2 = { functions: 0, text: 0 };
   if (opt) c.t2 = { functions: Number(opt[1]), text: Number(opt[2] ?? 0), causes: last(/\bt2 compiled=.*?\bcauses=(\S+)/g)?.[1] };
   const native = [...text.matchAll(/^load-stats: native-(\w+) (\d+)$/gm)];
   if (native.length) c.native = Object.fromEntries(native.map(([, k, v]) => [k, Number(v)]));

@@ -322,33 +322,47 @@ const fn case_key_off(i: usize) -> usize {
 
 // ---- kinds -----------------------------------------------------------------------------------
 
-fn trace_poly(c: CellPtr, t: &mut Tracer<'_>) {
+/// `KEEP`, here and in [`trace_handler`]: as in `feedback::trace_vector`.
+fn trace_poly<const KEEP: bool>(c: CellPtr, t: &mut Tracer<'_>) {
     // SAFETY: the heap passes a live POLY_IC cell; its words [8, 72) are 4 (key, handler)
     // Value pairs.
     let s = unsafe { c.slots(pc::CASES, 2 * POLY_CASES) };
     for [key, handler] in s.as_chunks::<2>().0 {
-        t.visit_weak(key);
+        if KEEP {
+            t.visit(key);
+        } else {
+            t.visit_weak(key);
+        }
         t.visit(handler);
     }
 }
 
-fn trace_handler(c: CellPtr, t: &mut Tracer<'_>) {
+fn trace_handler<const KEEP: bool>(c: CellPtr, t: &mut Tracer<'_>) {
     // SAFETY: the heap passes a live IC_HANDLER cell; +16 is a Value slot (a validity cell,
     // undefined or an int32).
     t.visit(unsafe { c.slot(hc::CELL) });
     // SAFETY: as above; +24 is a Value slot (the other words are int32s).
-    t.visit_weak(unsafe { c.slot(hc::REF) });
+    let named = unsafe { c.slot(hc::REF) };
+    if KEEP {
+        t.visit(named);
+    } else {
+        t.visit_weak(named);
+    }
 }
 
 /// Registers the POLY_IC and IC_HANDLER cell kinds.
-pub(crate) fn register_kinds(heap: &Heap) {
+pub(crate) fn register_kinds(heap: &Heap, keep: bool) {
     for (id, k) in [
         (
             kind::POLY_IC,
             CellKind {
                 name: "poly-ic",
                 size: CellSize::Fixed(pc::SIZE),
-                trace: trace_poly,
+                trace: if keep {
+                    trace_poly::<true>
+                } else {
+                    trace_poly::<false>
+                },
             },
         ),
         (
@@ -356,7 +370,11 @@ pub(crate) fn register_kinds(heap: &Heap) {
             CellKind {
                 name: "ic-handler",
                 size: CellSize::Fixed(hc::SIZE),
-                trace: trace_handler,
+                trace: if keep {
+                    trace_handler::<true>
+                } else {
+                    trace_handler::<false>
+                },
             },
         ),
     ] {

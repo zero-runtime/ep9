@@ -239,25 +239,34 @@ fn vector_size(c: CellPtr) -> usize {
     slot_offset(rd_i32(c, fv::COUNT) as usize)
 }
 
-fn trace_vector(c: CellPtr, t: &mut Tracer<'_>) {
+/// `KEEP`: the keys are strong ([`ExecOptions::stable_facts`](crate::ExecOptions::stable_facts)).
+fn trace_vector<const KEEP: bool>(c: CellPtr, t: &mut Tracer<'_>) {
     let n = rd_i32(c, fv::COUNT) as usize;
     // SAFETY: the heap passes a live FEEDBACK cell; its words [24, 24 + 16 n) are n
     // (key, value) Value pairs.
     let slots = unsafe { c.slots(fv::SLOTS, 2 * n) };
     for [key, value] in slots.as_chunks::<2>().0 {
-        t.visit_weak(key);
+        if KEEP {
+            t.visit(key);
+        } else {
+            t.visit_weak(key);
+        }
         t.visit(value);
     }
 }
 
 /// Registers the FEEDBACK cell kind.
-pub(crate) fn register_kinds(heap: &Heap) {
+pub(crate) fn register_kinds(heap: &Heap, keep: bool) {
     heap.register_kind(
         kinds::FEEDBACK,
         CellKind {
             name: "feedback",
             size: VECTOR_SIZE,
-            trace: trace_vector,
+            trace: if keep {
+                trace_vector::<true>
+            } else {
+                trace_vector::<false>
+            },
         },
     )
     .expect("register the FEEDBACK kind");

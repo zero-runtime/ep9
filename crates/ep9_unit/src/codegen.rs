@@ -128,6 +128,7 @@ pub const LAYOUT: &[u64] = &[
     layout::RT_RUN_T0 as u64,
     layout::RT_RECORD_CALL as u64,
     layout::RT_POLL_LOOP as u64,
+    layout::POLL_OPTIMIZED,
     layout::RT_FAMILY_NUMBER as u64,
     layout::RT_FAMILY_ACCESS as u64,
     layout::RT_CONSTRUCT as u64,
@@ -314,6 +315,17 @@ pub const LAYOUT: &[u64] = &[
     ep9_vm::tier::STUB_OP_NAME_LOAD as u64,
     ep9_vm::tier::KEYED_NAME_BIT as u64,
     ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u64,
+    // The optimized code (`ep9_tier/src/t2_facts.rs`).
+    layout::FP_BYTECODE_OFFSET as u64,
+    layout::FI_FLAG_GENERATOR as u64,
+    layout::FI_FLAG_ASYNC as u64,
+    layout::FI_FLAG_ASYNC_GENERATOR as u64,
+    layout::FI_FLAG_CLASS_CONSTRUCTOR as u64,
+    layout::FI_FLAG_STRICT as u64,
+    layout::RT_DEOPT_CODE as u64,
+    layout::OBJECT_FIELDS as u64,
+    layout::FUNCTION_CONTEXT as u64,
+    layout::DUMP_BYTES as u64,
 ];
 
 #[cfg(test)]

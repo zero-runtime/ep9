@@ -141,7 +141,7 @@ const PROFILES = ['profile.release', 'profile.dev-opt'];
 const EP9C = 'crates/ep9c';
 // Stage A3 (native code in a unit, `ep9c::native`): the translator, the unwind writers and the layout constants.
 const EP9C_DEPS = [
-  'ep9_aot', 'ep9_baseline', 'ep9_bytecode', 'ep9_facts', 'ep9_frontend', 'ep9_platform', 'ep9_unit', 'ep9_vm',
+  'ep9_aot', 'ep9_baseline', 'ep9_bytecode', 'ep9_facts', 'ep9_frontend', 'ep9_opt', 'ep9_platform', 'ep9_unit', 'ep9_vm',
 ];
 const EP9C_EXACT = { ep9_masm: { path: '../ep9_masm', 'default-features': false } };
 const EP9C_FEATURES = { default: ['aot'], aot: ['ep9_masm/aot', 'ep9_unit/aot'] };

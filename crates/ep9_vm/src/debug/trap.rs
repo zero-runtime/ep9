@@ -231,6 +231,7 @@ pub(super) fn poll_now(cx: &mut Cx) -> u64 {
     let Some(d) = state(rt).filter(|d| !d.busy.get()) else {
         return crate::frame::TRUE;
     };
+    d.served.set(false);
     let asked = rt.terminate.load(Ordering::Relaxed) & interrupt::DEBUG != 0
         && rt.terminate.fetch_and(!interrupt::DEBUG, Ordering::AcqRel) & interrupt::DEBUG != 0;
     if asked && let Some(host) = d.host() {
@@ -244,6 +245,7 @@ pub(super) fn poll_now(cx: &mut Cx) -> u64 {
             });
         }
         client_ended(cx, d);
+        d.served.set(true);
         if rt.terminating.get() {
             return rt.throw_value(UNDEFINED);
         }

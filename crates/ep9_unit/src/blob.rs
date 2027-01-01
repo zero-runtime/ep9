@@ -247,6 +247,9 @@ pub struct NativeSections<'a> {
     pub text: &'a [u8],
     /// The function table, by function index. A function with no native code has no entry.
     pub functions: &'a [Entry],
+    /// What stands behind the function table in rodata: the deopt tables that `Variant::meta` names. That
+    /// offset counts from the start of rodata ([`crate::functions::encode`] gives the length of the table).
+    pub deopt: &'a [u8],
     /// The unwind data in the form of the target (`ep9_vm`, `unit_loader.rs`), by place in the text.
     pub unwind: &'a [u8],
 }
@@ -293,7 +296,7 @@ pub fn write_unit_with(
         header.runtime_table_len = host.runtime_table_len;
         let variants = n.functions.iter().flat_map(|e| &e.variants);
         header.cpu_required = variants.fold(0, |bits, v| bits | v.cpu_required);
-        table = crate::functions::encode(n.functions);
+        table = [&crate::functions::encode(n.functions)[..], n.deopt].concat();
         sections.push((SectionKind::Text, n.text));
         sections.push((SectionKind::Rodata, &table));
         sections.push((SectionKind::Unwind, n.unwind));

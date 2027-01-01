@@ -5,6 +5,7 @@
 //!  ep9c build --bytecode <file> [--module | --script] [--strict] -o <out.ep9u>
 //!  ep9c build --bytecode <file>... [--module | --script] [--strict] --out-dir <dir>
 //!  ep9c build --baseline ...   the same, and the native code of the baseline tier (stage A3)
+//!  ep9c build --opt [--facts <file>] ...  and optimized code, from the whole program and a training run (stage A4)
 //!  ep9c inspect <unit.ep9u>
 //!
 //!  build    the file (UTF-8) --ep9_frontend::compile (no source inside, this build's id)-->
@@ -39,8 +40,11 @@ mod facts;
 pub mod inspect;
 pub mod link;
 pub mod native;
+pub mod opt;
 #[path = "../../ep9_tier/src/steps.rs"]
 mod steps;
+#[path = "../../ep9_tier/src/t2_facts.rs"]
+mod t2_facts;
 
 pub use ep9_unit::cache::Tree;
 

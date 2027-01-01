@@ -133,6 +133,15 @@ pub(crate) const SHARE_WORTH: u32 = 48;
 /// too, takes up to 1.4 times as long.)
 pub(crate) const SHARE_FEW_EVERY: u32 = 8;
 
+/// The helper count of the process, once it is known.
+static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// The collections of this process get no helper thread, as with `EP9_GC_HELPERS=0`: then two runs of one program
+/// collect at the same places. Call it before the first heap; later it changes nothing.
+pub fn run_without_helpers() {
+    let _ = COUNT.set(0);
+}
+
 /// The helper count of this process: `EP9_GC_HELPERS`, read once (module doc).
 pub(crate) fn helpers() -> usize {
     #[cfg(test)]
@@ -142,8 +151,7 @@ pub(crate) fn helpers() -> usize {
     if cfg!(any(miri, loom)) {
         return 0;
     }
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| {
+    *COUNT.get_or_init(|| {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         helpers_from(std::env::var("EP9_GC_HELPERS").ok().as_deref(), cores)
     })

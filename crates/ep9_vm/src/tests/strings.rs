@@ -1904,7 +1904,7 @@ fn a_static_atom_text_gives_its_root() {
 fn intern_str_before_init_static_takes_the_table_path() {
     // A runtime with no realm: `init_static` has not run, so every root is UNDEFINED.
     let heap = ep9_heap::Heap::new(crate::shape::heap_config(HeapConfig::default())).unwrap();
-    let rt = Runtime::new(heap, 1 << 12, 0, 10, None);
+    let rt = Runtime::new(heap, 1 << 12, 0, 10, None, false);
     let rt = &*rt;
     assert_eq!(rt.atom(Atom::Length), crate::frame::UNDEFINED);
     assert_eq!(atoms::lookup(rt, "length"), None);
