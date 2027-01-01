@@ -138,6 +138,8 @@ enum VmItem {
     RunNew,
     /// The private name of the field of a Script.
     ScriptName,
+    /// A Script with its URLs, for the form of the others.
+    ScriptLike,
     /// node's symbols: `kParsingContext`, `kVmBreakFirstLineSymbol` and the two of `vm.constants`.
     ParsingContext,
     BreakFirstLine,
@@ -497,21 +499,25 @@ fn refused_eval<'s>(
 
 /// HostEnsureCanCompileStrings (sec-hostensurecancompilestrings) of a runtime: an EvalError of the
 /// callee realm if that realm has the [`MARK`] (the `Function` constructors, and `%eval%` where
-/// code still reaches it).
+/// code still reaches it). A source map that the text names is kept, if they are on.
 pub(crate) fn compile_strings(
     cx: &mut Cx<'_>,
     _parameters: &[String],
-    _body: &str,
+    body: &str,
     _direct: bool,
 ) -> JsResult<()> {
-    if !MARKS.get() {
-        return Ok(());
+    if MARKS.get() {
+        let marked = cx.intrinsic(MARKED);
+        let mark = cx.well_known_symbol(MARK);
+        if cx.get_own_property(marked, mark)?.is_some() {
+            return Err(cx.throw_error(ErrorKind::EvalError, NO_STRINGS));
+        }
     }
-    let marked = cx.intrinsic(MARKED);
-    let mark = cx.well_known_symbol(MARK);
-    match cx.get_own_property(marked, mark)? {
-        None => Ok(()),
-        Some(_) => Err(cx.throw_error(ErrorKind::EvalError, NO_STRINGS)),
+    match crate::state::current() {
+        Some(shared) if shared.source_maps.is_on() => {
+            super::source_map::cache::generated(cx, &shared, body)
+        }
+        _ => Ok(()),
     }
 }
 

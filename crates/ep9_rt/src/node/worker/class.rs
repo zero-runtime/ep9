@@ -771,13 +771,11 @@ fn new_worker_class<'s>(
         return Err(option_not_implemented(cx, "env: SHARE_ENV"));
     }
 
-    let exec_argv_src = {
-        let v = cx.get_v(options, "execArgv")?;
-        if cx.to_boolean(v) {
-            v
-        } else {
-            js::get(cx, process, "execArgv")?
-        }
+    let given = cx.get_v(options, "execArgv")?;
+    let has_exec_argv = cx.to_boolean(given);
+    let exec_argv_src = match has_exec_argv {
+        true => given,
+        false => js::get(cx, process, "execArgv")?,
     };
     let exec_argv = texts_of(cx, exec_argv_src)?;
     let limits_opt = cx.get_v(options, "resourceLimits")?;
@@ -910,6 +908,7 @@ fn new_worker_class<'s>(
             name,
             argv,
             exec_argv,
+            has_exec_argv,
             env,
             limits,
         };

@@ -60,6 +60,7 @@ use ep9_vm::{
 use super::buffer::check::old_kind;
 use super::crypto::data::Data;
 use super::errors::{self, Code, Text, validate};
+use super::source_map::cache as source_map;
 use super::{fs, path as node_path, path_win32, shared, string_arg};
 use crate::keep;
 use crate::load::{self as code_load, EnableError, Enabled};
@@ -101,10 +102,8 @@ pub(super) enum ModuleItem {
     BuiltinModules,
     /// Frozen object `Module.constants`.
     Constants,
-    /// `SourceMap` class (`super::source_map::class`).
+    /// `SourceMap` class (`super::source_map::cache`).
     SourceMap,
-    /// Current frozen `{ __proto__: null, enabled, nodeModules, generatedCode }`.
-    SourceMapsSupport,
     /// Internal `modulePaths` array (separate from `Module.globalPaths`).
     ModulePaths,
     /// Initial `Module.globalPaths` array (copied from `modulePaths`).
@@ -767,17 +766,15 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     put_item(cx, data, ModuleItem::ArrayPush, arr_push)?;
     put_item(cx, data, ModuleItem::ArrayJoin, arr_join)?;
 
-    // Frozen `builtinModules`, `constants`, `SourceMap`, `sourceMapsSupport`, and CJS conditions.
+    // Frozen `builtinModules`, `constants`, `SourceMap`, and CJS conditions.
     let builtins = make_builtin_modules(cx)?;
     let constants = make_constants(cx)?;
-    let sm = super::source_map::class(cx)?;
-    let support = make_source_maps_support(cx, false, false, false)?;
+    let sm = super::source_map::cache::class(cx, k)?;
     let (cond_arr, cond_set) = make_cjs_conditions(cx)?;
     for (item, val) in [
         (ModuleItem::BuiltinModules, builtins.into()),
         (ModuleItem::Constants, constants.into()),
-        (ModuleItem::SourceMap, sm.into()),
-        (ModuleItem::SourceMapsSupport, support.into()),
+        (ModuleItem::SourceMap, sm),
         (ModuleItem::CjsConditionsArray, cond_arr.into()),
         (ModuleItem::CjsConditionsSet, cond_set.into()),
     ] {
@@ -1211,21 +1208,6 @@ fn make_constants<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     set_own_property(cx, constants, "compileCacheStatus", status.into())?;
     freeze_object(cx, constants)?;
     Ok(constants)
-}
-
-#[inline(never)]
-fn make_source_maps_support<'s>(
-    cx: &mut Cx<'s>,
-    enabled: bool,
-    node_modules: bool,
-    generated_code: bool,
-) -> JsResult<Local<'s, JsObject>> {
-    let obj = cx.new_object_with_proto(Local::null());
-    set_own_property(cx, obj, "enabled", Local::boolean(enabled))?;
-    set_own_property(cx, obj, "nodeModules", Local::boolean(node_modules))?;
-    set_own_property(cx, obj, "generatedCode", Local::boolean(generated_code))?;
-    freeze_object(cx, obj)?;
-    Ok(obj)
 }
 
 #[inline(never)]
@@ -2092,12 +2074,20 @@ fn get_compile_cache_dir_steps<'s>(
 
 // ---- source maps support ------------------------------------------------------------------------
 
+/// `findSourceMap(sourceURL)`: the map of a file or a URL, or undefined.
 fn find_source_map_steps<'s>(
-    _cx: &mut Cx<'s>,
+    cx: &mut Cx<'s>,
     _this: Local<'s>,
-    _args: Args<'s>,
+    args: Args<'s>,
 ) -> JsResult<Local<'s>> {
-    Ok(Local::undefined())
+    let data = Data::of(cx, &args)?;
+    let rt = shared(cx)?;
+    if !args.get(0).is_string() {
+        return Ok(Local::undefined());
+    }
+    let k = k_of(cx, data)?;
+    let name = cx.to_rust_string(args.get(0))?;
+    source_map::find(cx, k, &rt, &name)
 }
 
 fn get_source_maps_support_steps<'s>(
@@ -2106,7 +2096,8 @@ fn get_source_maps_support_steps<'s>(
     args: Args<'s>,
 ) -> JsResult<Local<'s>> {
     let data = Data::of(cx, &args)?;
-    Ok(data.item(cx, ModuleItem::SourceMapsSupport))
+    let k = k_of(cx, data)?;
+    source_map::support(cx, k)
 }
 
 fn set_source_maps_support_steps<'s>(
@@ -2138,19 +2129,13 @@ fn set_source_maps_support_steps<'s>(
     };
     validate::boolean(cx, nm_v, "options.nodeModules".into())?;
     validate::boolean(cx, gc_v, "options.generatedCode".into())?;
-    if enabled {
-        return Err(throw_method_not_implemented(
-            cx,
-            "module.setSourceMapsSupport(true)",
-        ));
-    }
-    let support = make_source_maps_support(
-        cx,
+    let k = k_of(cx, data)?;
+    let support = source_map::Support {
         enabled,
-        nm_v.as_bool().unwrap_or(false),
-        gc_v.as_bool().unwrap_or(false),
-    )?;
-    data.put(cx, ModuleItem::SourceMapsSupport, support)?;
+        node_modules: nm_v.as_bool().unwrap_or(false),
+        generated_code: gc_v.as_bool().unwrap_or(false),
+    };
+    source_map::set_support(cx, k, support)?;
     Ok(Local::undefined())
 }
 

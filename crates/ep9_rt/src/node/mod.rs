@@ -15,7 +15,7 @@
 //! | `node:buffer` (and the global `Buffer`) | Rust (`buffer/`, a port of node's, MIT) | first use |
 //! | `node:assert`, `node:assert/strict` | Rust (`assert/`, a port of node's, MIT) on `errors/`, `inspect.rs`, and `crate::flow` | first use |
 //! | `node:stream`, `node:stream/consumers` | Rust (`stream.rs`, `stream/`: ports of node's, MIT) + lazy strict-TS `lib/stream_iter.ts` (R2) | first use |
-//! | `node:readline` | Rust (`readline.rs`: a port of node's cursor/screen helpers, MIT) | first use |
+//! | `node:readline`, `node:readline/promises` | Rust (`readline.rs`, `readline/`: a port of node's, MIT) | first use |
 //! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: argon2, hash functions, random values; a port of parts of node's, MIT) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop; a port of node's, MIT) | first use |
 //! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
@@ -92,7 +92,7 @@ mod punycode;
 mod querystring;
 mod readline;
 pub(crate) mod signals;
-mod source_map;
+pub(crate) mod source_map;
 mod stack;
 pub(crate) mod stdio;
 mod stream;
@@ -616,7 +616,8 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:assert" | "node:assert/strict" => ASSERT,
         "node:stream" => STREAM,
         "node:stream/consumers" => &["text"],
-        "node:readline" => &["clearLine", "clearScreenDown", "cursorTo", "moveCursor"],
+        "node:readline" => readline::NAMES,
+        "node:readline/promises" => readline::PROMISES_NAMES,
         "node:crypto" => CRYPTO,
         "node:child_process" => CHILD_PROCESS,
         "node:string_decoder" => &["StringDecoder"],
@@ -722,7 +723,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:buffer" => buffer::make(cx, k)?,
         "node:assert" | "node:assert/strict" => assert::make(cx, k, name)?,
         "node:stream" | "node:stream/consumers" => stream::make(cx, k, name)?,
-        "node:readline" => readline::make(cx, k)?,
+        "node:readline" | "node:readline/promises" => readline::make(cx, k, name)?,
         "node:crypto" => crypto::make(cx, k)?,
         "node:child_process" => child::make(cx, k)?,
         "node:string_decoder" => string_decoder::make(cx, k)?,
@@ -798,7 +799,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 return Ok(v);
             }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib; of node:http, node:https, node:http2 and node:tls only the names)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib, node:readline/promises; of node:http, node:https, node:http2 and node:tls only the names)"
             );
             return Err(throw_code(
                 cx,

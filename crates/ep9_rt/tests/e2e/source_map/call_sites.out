@@ -1,0 +1,51 @@
+{"functionName":"inner","scriptId":"string","scriptName":"call_sites.js","lineNumber":18,"columnNumber":10,"column":10}
+{"functionName":"","scriptId":"string","scriptName":"call_sites.js","lineNumber":15,"columnNumber":17,"column":17}
+{"functionName":"outer","scriptId":"string","scriptName":"call_sites.js","lineNumber":15,"columnNumber":39,"column":39}
+{"functionName":"inner","scriptId":"string","scriptName":"call_sites.js","lineNumber":18,"columnNumber":10,"column":10} null functionName,scriptId,scriptName,lineNumber,columnNumber,column
+2 true 23
+RangeError ERR_OUT_OF_RANGE The value of "frameCount" is out of range. It must be >= 1 && <= 200. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "frameCount" is out of range. It must be >= 1 && <= 200. Received 201
+RangeError ERR_OUT_OF_RANGE The value of "frameCount" is out of range. It must be an integer. Received 1.5
+TypeError ERR_INVALID_ARG_TYPE The "frameCount" argument must be of type number. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options.sourceMap" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.sourceMap" property must be of type boolean. Received null
+TypeError ERR_INVALID_ARG_TYPE The "frameCount" argument must be of type number. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "frameCount" argument must be of type number. Received function 
+getCallSites 0 true
+{"functionName":"toString","scriptId":"string","scriptName":"call_sites.js","lineNumber":33,"columnNumber":37,"column":37}
+{"functionName":"open","scriptName":"URL/maps/shop.ts","lineNumber":6,"column":12,"columnNumber":12,"scriptId":"undefined"}
+{"functionName":"","scriptId":"string","scriptName":"call_sites.js","lineNumber":34,"columnNumber":26,"column":26}
+{"functionName":"toString","scriptId":"string","scriptName":"call_sites.js","lineNumber":33,"columnNumber":75,"column":75}
+{"functionName":"open","scriptId":"string","scriptName":"maps/shop.js","lineNumber":1,"columnNumber":125,"column":125}
+{"functionName":"toString","scriptId":"string","scriptName":"call_sites.js","lineNumber":39,"columnNumber":54,"column":54}
+{"functionName":"open","scriptId":"string","scriptName":"maps/shop.js","lineNumber":1,"columnNumber":125,"column":125}
+{"functionName":"","scriptId":"string","scriptName":"call_sites.js","lineNumber":42,"columnNumber":27,"column":27}
+{"functionName":"","scriptId":"string","scriptName":"call_sites.js","lineNumber":42,"columnNumber":17,"column":17}
+{"functionName":"","scriptId":"string","scriptName":"call_sites.js","lineNumber":43,"columnNumber":67,"column":67}
+{"functionName":"eval","scriptId":"string","scriptName":"","lineNumber":1,"columnNumber":8,"column":8}
+true false true
+ENOENT no such file or directory true true
+EPERM operation not permitted true true
+EADDRINUSE address already in use true true
+EOF end of file true true
+EAI_AGAIN temporary failure true true
+Unknown system error -99999 Unknown system error -99999
+TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received type string ('1')
+TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received type string ('1')
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received 5
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received 5
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received -1.5
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received -1.5
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received NaN
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received NaN
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received -1_152_921_504_606_847_000
+RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received -1_152_921_504_606_847_000
+waits {"functionName":"waits","scriptId":"string","scriptName":"call_sites.js","lineNumber":44,"columnNumber":48,"column":48}

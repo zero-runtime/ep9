@@ -8,6 +8,7 @@ use ep9_vm::{
 
 use super::super::buffer::check::old_kind;
 use super::super::errors::{self, Code, validate};
+use super::super::source_map::cache as source_map;
 use super::super::{get, shared, signals, sys, uv};
 #[cfg(not(windows))]
 use super::push_idx;
@@ -631,12 +632,9 @@ pub(super) fn set_source_maps_enabled_steps<'s>(
 ) -> JsResult<Local<'s>> {
     let v = args.get(0);
     validate::boolean(cx, v, "enabled".into())?;
-    if v.as_bool() == Some(true) {
-        return Err(errors::throw_not_built(
-            cx,
-            "process.setSourceMapsEnabled(true)",
-        ));
-    }
+    let k = keep::of_global(cx)?;
+    let support = source_map::Support::all(v.as_bool() == Some(true));
+    source_map::set_support(cx, k, support)?;
     Ok(Local::undefined())
 }
 

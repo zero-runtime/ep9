@@ -134,7 +134,7 @@ fn first_at<T: Copy + PartialEq>(part: &[T], c: T) -> Option<usize> {
 
 /// The index of the first byte equal to `b` in `hay`.
 #[inline]
-pub(super) fn find_byte_fwd(hay: &[u8], b: u8) -> Option<usize> {
+pub(in crate::node) fn find_byte_fwd(hay: &[u8], b: u8) -> Option<usize> {
     const N: usize = 64;
     let (blocks, rest) = hay.as_chunks::<N>();
     let mut at = 0;
@@ -327,7 +327,7 @@ pub(super) fn find_bytes_fwd(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Last match of `needle` in `hay`, pure safe Rust with guaranteed O(n + m) worst case.
 #[inline]
-pub(super) fn find_bytes_rev(hay: &[u8], needle: &[u8]) -> Option<usize> {
+pub(in crate::node) fn find_bytes_rev(hay: &[u8], needle: &[u8]) -> Option<usize> {
     let m = needle.len();
     if m == 0 {
         return Some(hay.len());

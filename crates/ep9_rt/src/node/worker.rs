@@ -666,6 +666,8 @@ pub(super) struct StartConfig {
     pub(super) name: String,
     pub(super) argv: Vec<String>,
     pub(super) exec_argv: Vec<String>,
+    /// `execArgv` is an option of the program, not that of its parent.
+    pub(super) has_exec_argv: bool,
     pub(super) env: Vec<Pair>,
     pub(super) limits: [f64; 4],
 }
@@ -770,6 +772,13 @@ pub(super) fn start_worker<'s>(
     // (a worker never gets the right to load addons back: `seed` has what the command line says)
     if cfg.exec_argv.iter().any(|a| is_no_addons(a)) {
         opts.addons = false;
+    }
+    if cfg.has_exec_argv {
+        let flags = cfg.exec_argv.iter().rev();
+        opts.source_maps = flags
+            .filter_map(|a| crate::cli::source_maps_flag(a))
+            .next()
+            .unwrap_or(false);
     }
     let names = rt.threads.names();
     let last_id = Arc::clone(&rt.workers.last_id);

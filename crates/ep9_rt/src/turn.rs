@@ -321,6 +321,17 @@ impl<'a> VmHost<'a> {
             }
             _ => e,
         };
+        let mapped;
+        let e = match self.shared.source_maps.error_at.take() {
+            Some(at) => {
+                mapped = Exception {
+                    location: Some(at),
+                    ..e.clone()
+                };
+                &mapped
+            }
+            None => e,
+        };
         let mut text = uncaught_text(e);
         let place = self.shared.uncaught_place.take();
         if let Some(place) = &place {

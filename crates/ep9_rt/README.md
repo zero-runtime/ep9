@@ -424,8 +424,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   read again at the next `import`; node keeps the first scan.
 - `createRequire` of a plain path or `file:` URL is one step in Rust (`src/node/module/mod.rs`
   `create_require_steps`).
-- `Module.register`, `Module.stripTypeScriptTypes` and `Module.setSourceMapsSupport(true)` throw
-  `ERR_METHOD_NOT_IMPLEMENTED`.
+- `Module.register` and `Module.stripTypeScriptTypes` throw `ERR_METHOD_NOT_IMPLEMENTED`. `findSourceMap` and
+  `setSourceMapsSupport`: the section "Source maps".
 - `Module.enableCompileCache()`, `getCompileCacheDir()` and `flushCompileCache()` are the front of the code
   cache (the next section). `ep9rt` has none: the status is `DISABLED`.
 - Gaps (M, node v24.22.1): `Module._pathCache` has no entry of a load in Rust; the exports of a module in a
@@ -433,6 +433,34 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   `import` does not go through `require.cache`; an `import` that failed because a file is missing gives the
   same error again when a hook that supplies the file comes later (node asks the hook; with the hook there
   before the first `import`, or under a URL with a query, it works here too).
+
+## Source maps
+
+`process.setSourceMapsEnabled(true)`, `module.setSourceMapsSupport(true, { nodeModules, generatedCode })` and
+`ep9 run --enable-source-maps` (`src/node/source_map/cache.rs`, a port of node's; the class `SourceMap` is
+`src/node/source_map.rs`).
+
+```text
+ a file is loaded, or eval / new Function ran, while the maps are on
+   its last comment `//# sourceMappingURL=x` ─► an entry: URL, x, the lengths of the lines (no file is read)
+ error.stack, findSourceMap(name), an uncaught error, util.getCallSites(n, { sourceMap: true })
+   the entry of the file ─► reads and parses the map once ─► `f (dist/a.js:1:99)` is `f (/src/a.ts:12:3)`
+```
+
+- Off, a load and a `stack` ask one flag, and nothing else happens.
+- A worker has the flag of the command line, or what its option `execArgv` says; not what a program switched on.
+- The entry of a CommonJS module goes with its module object (a WeakRef), so `delete require.cache[file]` frees the
+  map, as in node. Those of ES modules and of `eval` stay.
+- `eval` and `new Function` have a map only if their text has both comments, `sourceURL` and `sourceMappingURL`, as
+  in node. A `vm.Script` has none, but its `sourceURL` and `sourceMapURL`.
+- `Error.prepareStackTrace(error, sites)` of the program gets the places of the generated code, as in node; the
+  function that it finds there gives the text with the places of the source.
+- Not as in node: the last comment of a file is found by its text, also inside of another comment or on a line of
+  its own in a template; one whose value has a quote or `${` does not count. `lineLengths` of a `new Function` counts the lines of its body, without the head that V8 puts in
+  front. The report of an uncaught error keeps the form of ep9 (`file:line:column: Uncaught ..`), with the
+  place in the source and, in front, the line of the source and the mark. An explicit `constructor` counts from the
+  start of its class: with a name in the map at that place, the line has that name, where node has the one of
+  the generated code.
 
 ## The code cache
 
@@ -647,7 +675,7 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
 - `console` writes to the file at once while nobody can see a difference; if the program has changed the
   stream (its own `write`, a listener, another object in `process.stdout`), through the stream.
 - Not in `process`: these throw and name themselves: `execve`, `binding`,
-  `setSourceMapsEnabled(true)`, `report.reportOnFatalError = true`, `report.reportOnUncaughtException =
+  `report.reportOnFatalError = true`, `report.reportOnUncaughtException =
   true`. `memoryUsage().heapUsed` is `heapTotal` (ep9 counts the live bytes only in a collection);
   `allowedNodeEnvironmentFlags` is empty (ep9 reads no `NODE_OPTIONS`); `process.config` has no list of
   node's source files; `process.env` is a Proxy; `getActiveResourcesInfo()` does not count the timer that
@@ -726,6 +754,7 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:net` | `net/` (Rust only), `src/net/sock.rs`; its section below | all but the transfer of a socket to a worker, sockets of `cluster`, and what is named below |
 | `node:dns`, `node:dns/promises` | `dns.rs`, on the threads of `pool.rs` (Rust only) | `lookup`, `lookupService`, the default order, the constants. `Resolver`, `resolve*`, `reverse`, `getServers` and `setServers` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` |
 | `node:readline` | `readline.rs` (Rust only) | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
+| `node:readline`, `node:readline/promises` | `readline.rs`, `readline/`, `util/width.rs` (Rust only); its section below | all |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` (Rust only) | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
 | `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` (Rust only) | the ports and the Worker (their sections below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs` (Rust only) | all but the transfer to another thread |
@@ -796,6 +825,33 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The pool of the small Buffers cannot be transferred away (it has a detach key).
 - Gaps: a path of bytes that are no UTF-8 on Windows (it throws); `console.log` of a Buffer above
   1 MiB does not show keys that a program added.
+
+## node:readline
+
+A port of `lib/readline.js`, `lib/readline/promises.js` and `lib/internal/readline/` of node (`src/node/readline.rs`
+and `src/node/readline/`), all in Rust.
+
+| File | What |
+|---|---|
+| `readline.rs` | the record of the module, the exports, the methods with a symbol and with a name `_x` |
+| `readline/interface.rs` | the class: constructor, events, `question`, `pause`, `close`, lines from a stream, the async iterator |
+| `readline/edit.rs` | the line of a terminal: the keys, the kill ring, undo, tab, the drawing |
+| `readline/keys.rs` | the bytes of a terminal to `keypress` events, `emitKeypressEvents` |
+| `readline/history.rs` | the history and the search in it |
+| `readline/callbacks.rs` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
+| `readline/legacy.rs` | `readline.Interface` (a function), `createInterface` |
+| `readline/promises.rs` | `node:readline/promises`: `Interface`, `Readline`, `createInterface` |
+
+- Each step with a name is asked as in node, so a program can replace it: `rl._writeToOutput`, `rl._ttyWrite`,
+  `rl.setPrompt`, `input.on`. Is it still ours, its steps run with no call.
+- Not as in node: a step that has only a symbol there (undo, redo, yank, the state for undo) is not asked. `up` and
+  `down` in a line of many lines that is wider than the terminal move the cursor, where node throws a TypeError.
+  `rl.historyManager` has no `initialize` (the history file of the REPL).
+- A paste of more than about 50 KB into one line is slower than in node (the array of the 2,048 states for undo
+  loses its first element with each key, and `Array.prototype.shift` of ep9 moves all of them).
+- The columns of a text (`src/node/util/width.rs`) come from a table of the answers of node (Unicode 17).
+- The 21 programs `test-readline*.js` of node pass, and the prompts of npm (inquirer, clack, prompts, and enquirer up
+  to the error that its Ctrl-C ends with) give the same bytes on a terminal as in node.
 
 ## The rest of node:fs
 

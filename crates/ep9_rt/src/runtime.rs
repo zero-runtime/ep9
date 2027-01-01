@@ -239,6 +239,7 @@ impl Runtime {
             late_main: RefCell::default(),
             uncaught_place: std::cell::RefCell::default(),
             uncaught_lines: std::cell::RefCell::default(),
+            source_maps: crate::node::source_map::cache::SourceMaps::new(opts.source_maps),
             vm: RefCell::default(),
             console: Default::default(),
             patterns: RefCell::default(),
@@ -718,6 +719,9 @@ impl Runtime {
                 Ok(self.cjs_entry(&name, real, format, unit))
             }
             Goal::Module => {
+                if path.is_some() && self.shared.source_maps.is_on() {
+                    self.shared.source_maps.loaded(&name, &source);
+                }
                 let unit = match asked.and_then(Asked::take) {
                     Some(unit) => unit,
                     None if let Some(unit) = known => *unit,

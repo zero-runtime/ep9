@@ -1,0 +1,145 @@
+1
+"a" {"sequence":"a","name":"a","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"Z" {"sequence":"Z","name":"z","ctrl":false,"meta":false,"shift":true} sequence,name,ctrl,meta,shift
+"7" {"sequence":"7","name":"7","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"." {"sequence":".","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+" " {"sequence":" ","name":"space","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"é" {"sequence":"é","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"😀" {"sequence":"😀","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\ud83d" {"sequence":"\ud83d","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\u0000" {"sequence":"\u0000","name":"`","ctrl":true,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\u0001" {"sequence":"\u0001","name":"a","ctrl":true,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\u0003" {"sequence":"\u0003","name":"c","ctrl":true,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\u001a" {"sequence":"\u001a","name":"z","ctrl":true,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\u001c" {"sequence":"\u001c","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"" {"sequence":"","name":"backspace","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\b" {"sequence":"\b","name":"backspace","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\r" {"sequence":"\r","name":"return","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\n" {"sequence":"\n","name":"enter","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"\t" {"sequence":"\t","name":"tab","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001ba","name":"a","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001bA","name":"a","ctrl":false,"meta":true,"shift":true} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b\r","name":"return","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b\t","name":"tab","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b ","name":"space","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b","name":"backspace","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b.","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b😀","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b\u001ba","name":"a","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[A","name":"up","ctrl":false,"meta":false,"shift":false,"code":"[A"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[B","name":"down","ctrl":false,"meta":false,"shift":false,"code":"[B"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[C","name":"right","ctrl":false,"meta":false,"shift":false,"code":"[C"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[D","name":"left","ctrl":false,"meta":false,"shift":false,"code":"[D"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[E","name":"clear","ctrl":false,"meta":false,"shift":false,"code":"[E"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[F","name":"end","ctrl":false,"meta":false,"shift":false,"code":"[F"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[H","name":"home","ctrl":false,"meta":false,"shift":false,"code":"[H"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[P","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"[P"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[Q","name":"f2","ctrl":false,"meta":false,"shift":false,"code":"[Q"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[R","name":"f3","ctrl":false,"meta":false,"shift":false,"code":"[R"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[S","name":"f4","ctrl":false,"meta":false,"shift":false,"code":"[S"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[Z","name":"tab","ctrl":false,"meta":false,"shift":true,"code":"[Z"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[a","name":"up","ctrl":false,"meta":false,"shift":true,"code":"[a"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[e","name":"clear","ctrl":false,"meta":false,"shift":true,"code":"[e"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[x","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[x"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[1~","name":"home","ctrl":false,"meta":false,"shift":false,"code":"[1~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[2~","name":"insert","ctrl":false,"meta":false,"shift":false,"code":"[2~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[3$","name":"delete","ctrl":false,"meta":false,"shift":true,"code":"[3$"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[5^","name":"pageup","ctrl":true,"meta":false,"shift":false,"code":"[5^"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[6~","name":"pagedown","ctrl":false,"meta":false,"shift":false,"code":"[6~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[7~","name":"home","ctrl":false,"meta":false,"shift":false,"code":"[7~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[8$","name":"end","ctrl":false,"meta":false,"shift":true,"code":"[8$"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[11~","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"[11~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[15~","name":"f5","ctrl":false,"meta":false,"shift":false,"code":"[15~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[17~","name":"f6","ctrl":false,"meta":false,"shift":false,"code":"[17~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[24~","name":"f12","ctrl":false,"meta":false,"shift":false,"code":"[24~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[24^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[24^"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[200~","name":"paste-start","ctrl":false,"meta":false,"shift":false,"code":"[200~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[201~","name":"paste-end","ctrl":false,"meta":false,"shift":false,"code":"[201~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[[A","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"[[A"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[[E","name":"f5","ctrl":false,"meta":false,"shift":false,"code":"[[E"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[[5~","name":"pageup","ctrl":false,"meta":false,"shift":false,"code":"[[5~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[1;5C","name":"right","ctrl":true,"meta":false,"shift":false,"code":"[C"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[1;2H","name":"home","ctrl":false,"meta":false,"shift":true,"code":"[H"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[1;10","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[1;10"} sequence,name,ctrl,meta,shift,code
+"A" {"sequence":"A","name":"a","ctrl":false,"meta":false,"shift":true} sequence,name,ctrl,meta,shift
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[3;5~","name":"delete","ctrl":true,"meta":false,"shift":false,"code":"[3~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[24;2~","name":"f12","ctrl":false,"meta":false,"shift":true,"code":"[24~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[5A","name":"up","ctrl":true,"meta":false,"shift":false,"code":"[A"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[123;4~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[123;4~"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[1;x","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[1;x"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[99|","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[99|"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001b[;|","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[;|"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001b[12x","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[12x"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[0;0A","name":"up","ctrl":true,"meta":true,"shift":true,"code":"[A"} sequence,name,ctrl,meta,shift,code
+"|" {"sequence":"|","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001bOA","name":"up","ctrl":false,"meta":false,"shift":false,"code":"OA"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bOE","name":"clear","ctrl":false,"meta":false,"shift":false,"code":"OE"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bOF","name":"end","ctrl":false,"meta":false,"shift":false,"code":"OF"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bOP","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"OP"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bOS","name":"f4","ctrl":false,"meta":false,"shift":false,"code":"OS"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bOa","name":"up","ctrl":true,"meta":false,"shift":false,"code":"Oa"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bOe","name":"clear","ctrl":true,"meta":false,"shift":false,"code":"Oe"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bO5P","name":"f1","ctrl":true,"meta":false,"shift":false,"code":"OP"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bO0A","name":"up","ctrl":true,"meta":true,"shift":true,"code":"OA"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bOx","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"Ox"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001bO5x","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"Ox"} sequence,name,ctrl,meta,shift,code
+undefined {"sequence":"\u001b\u001b[A","name":"up","ctrl":false,"meta":false,"shift":false,"code":"[A"} sequence,name,ctrl,meta,shift,code
+"a" {"sequence":"a","name":"a","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+"b" {"sequence":"b","name":"b","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[A","name":"up","ctrl":false,"meta":false,"shift":false,"code":"[A"} sequence,name,ctrl,meta,shift,code
+"c" {"sequence":"c","name":"c","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+undefined {"sequence":"\u001b[1;5C","name":"right","ctrl":true,"meta":false,"shift":false,"code":"[C"} sequence,name,ctrl,meta,shift,code
+"é" {"sequence":"é","ctrl":false,"meta":false,"shift":false} sequence,name,ctrl,meta,shift
+no x
+good x
+good y
+good z
+0 1
+1 0
+key a
+0 1
+key c
+1 0
+timed undefined {"sequence":"\u001b","name":"escape","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift {"escapeCodeTimeout":5,"isCompletionEnabled":true}
+timed undefined {"sequence":"\u001b\u001b","name":"escape","ctrl":false,"meta":true,"shift":false} sequence,name,ctrl,meta,shift {"escapeCodeTimeout":5,"isCompletionEnabled":true}

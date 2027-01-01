@@ -2095,6 +2095,14 @@ fn proto_compile_steps<'s>(
             }
         } else {
             let content_str = rust_str(cx, content_v)?;
+            let rt = shared(cx)?;
+            if rt.source_maps.is_on()
+                && let Some(module) = this.as_object()
+            {
+                let k = k_of(cx, data)?;
+                let text = [filename.as_str(), content_str.as_str()];
+                super::super::source_map::cache::loaded_module(cx, k, &rt, module, text)?;
+            }
             cjs::compile_text(cx, &filename, &content_str, typescript, detect)?
         };
         if !compiled_wrapper.is_undefined() {

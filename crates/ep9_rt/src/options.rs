@@ -61,6 +61,9 @@ pub struct RuntimeOptions {
     /// An exception in a callback of a thread-safe function of an addon below Node-API version 10 is an uncaught
     /// exception, not a warning (`--force-node-api-uncaught-exceptions-policy`).
     pub addon_errors: bool,
+    /// `--enable-source-maps`: a stack shows the places of the source that a `sourceMappingURL` comment names, from
+    /// the start on (`process.setSourceMapsEnabled(true)` does it later). A worker has it too.
+    pub source_maps: bool,
     /// `--inspect`, `--inspect-brk`: listen for a debugger. `None`: no endpoint.
     pub inspect: Option<InspectOptions>,
 }
@@ -89,6 +92,7 @@ impl Default for RuntimeOptions {
             debug_stress: false,
             addons: false,
             addon_errors: false,
+            source_maps: false,
             inspect: None,
         }
     }

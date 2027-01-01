@@ -1,0 +1,4 @@
+ false shop.js:1:87
+the worker false shop.js:1:87
+--enable-source-maps --enable-source-maps true shop.ts:6:12
+the worker true shop.ts:6:12

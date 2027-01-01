@@ -179,6 +179,7 @@ codes! {
     UnsupportedEsmUrlScheme Error "ERR_UNSUPPORTED_ESM_URL_SCHEME" "";
     UnsupportedNodeModulesTypeStripping Error "ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING" "Stripping types is currently unsupported for files under node_modules, for \"%s\"";
     UnsupportedResolveRequest TypeError "ERR_UNSUPPORTED_RESOLVE_REQUEST" "Failed to resolve module specifier \"%s\" from \"%s\": Invalid relative URL or base scheme is not hierarchical.";
+    UseAfterClose Error "ERR_USE_AFTER_CLOSE" "%s was closed";
     VmDynamicImportCallbackMissing TypeError "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING" "A dynamic import callback was not specified.";
     VmDynamicImportCallbackMissingFlag TypeError "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG" "A dynamic import callback was invoked without --experimental-vm-modules";
     WorkerInitFailed Error "ERR_WORKER_INIT_FAILED" "Worker initialization failure: %s";

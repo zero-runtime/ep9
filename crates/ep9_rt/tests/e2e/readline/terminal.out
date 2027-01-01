@@ -1,0 +1,155 @@
+"\u001b[1G\u001b[0J> \u001b[3G" 20 true 0
+"h" "h" "h" 1 {"cols":3,"rows":0}
+"ello" "ello" "hello" 5 {"cols":7,"rows":0}
+" wor.ld" " wor.ld" "hello wor.ld" 12 {"cols":14,"rows":0}
+"\u001b[D" "\u001b[1D" "hello wor.ld" 11 {"cols":13,"rows":0}
+"\u001b[D" "\u001b[1D" "hello wor.ld" 10 {"cols":12,"rows":0}
+"X" "\u001b[1G\u001b[0J> hello wor.Xld\u001b[14G" "hello wor.Xld" 11 {"cols":13,"rows":0}
+"\u001b[H" "\u001b[11D" "hello wor.Xld" 0 {"cols":2,"rows":0}
+"Y" "\u001b[1G\u001b[0J> Yhello wor.Xld\u001b[4G" "Yhello wor.Xld" 1 {"cols":3,"rows":0}
+"\u001b[C" "\u001b[1C" "Yhello wor.Xld" 2 {"cols":4,"rows":0}
+"\u001b[3~" "\u001b[1G\u001b[0J> Yhllo wor.Xld\u001b[5G" "Yhllo wor.Xld" 2 {"cols":4,"rows":0}
+"\u001b[F" "\u001b[11C" "Yhllo wor.Xld" 13 {"cols":15,"rows":0}
+"" "\u001b[1G\u001b[0J> Yhllo wor.Xl\u001b[15G" "Yhllo wor.Xl" 12 {"cols":14,"rows":0}
+"\u001b[1;5D" "\u001b[2D" "Yhllo wor.Xl" 10 {"cols":12,"rows":0}
+"\u001b[1;5D" "\u001b[1D" "Yhllo wor.Xl" 9 {"cols":11,"rows":0}
+"\u001b[1;5D" "\u001b[3D" "Yhllo wor.Xl" 6 {"cols":8,"rows":0}
+"\u001b[1;5C" "\u001b[3C" "Yhllo wor.Xl" 9 {"cols":11,"rows":0}
+"\u001b[1;5C" "\u001b[1C" "Yhllo wor.Xl" 10 {"cols":12,"rows":0}
+"\u001bb" "\u001b[1D" "Yhllo wor.Xl" 9 {"cols":11,"rows":0}
+"\u001bf" "\u001b[1C" "Yhllo wor.Xl" 10 {"cols":12,"rows":0}
+"\u001bd" "\u001b[1G\u001b[0J> Yhllo wor.\u001b[13G" "Yhllo wor." 10 {"cols":12,"rows":0}
+"\u001b" "\u001b[1G\u001b[0J> Yhllo wor\u001b[12G" "Yhllo wor" 9 {"cols":11,"rows":0}
+"\u001b[3;5~" "" "Yhllo wor" 9 {"cols":11,"rows":0}
+"\u0001" "\u001b[9D" "Yhllo wor" 0 {"cols":2,"rows":0}
+"\u0005" "\u001b[9C" "Yhllo wor" 9 {"cols":11,"rows":0}
+"\u0002" "\u001b[1D" "Yhllo wor" 8 {"cols":10,"rows":0}
+"\u0006" "\u001b[1C" "Yhllo wor" 9 {"cols":11,"rows":0}
+"\b" "\u001b[1G\u001b[0J> Yhllo wo\u001b[11G" "Yhllo wo" 8 {"cols":10,"rows":0}
+"\u0017" "\u001b[1G\u001b[0J> Yhllo \u001b[9G" "Yhllo " 6 {"cols":8,"rows":0}
+"\u001f" "\u001b[1G\u001b[0J> Yhllo wo\u001b[11G" "Yhllo wo" 8 {"cols":10,"rows":0}
+"\u001f" "\u001b[1G\u001b[0J> Yhllo wor\u001b[12G" "Yhllo wor" 9 {"cols":11,"rows":0}
+"\u001e" "\u001b[1G\u001b[0J> Yhllo wo\u001b[11G" "Yhllo wo" 8 {"cols":10,"rows":0}
+"\u001e" "\u001b[1G\u001b[0J> Yhllo \u001b[9G" "Yhllo " 6 {"cols":8,"rows":0}
+"one two three" "one two three" "Yhllo one two three" 19 {"cols":1,"rows":1}
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0 {"cols":2,"rows":0}
+"more" "more" "more" 4 {"cols":6,"rows":0}
+"\u0001" "\u001b[4D" "more" 0 {"cols":2,"rows":0}
+"\u000b" "\u001b[1G\u001b[0J> \u001b[3G" "" 0 {"cols":2,"rows":0}
+"\u0019" "more" "more" 4 {"cols":6,"rows":0}
+"\u0019" "more" "moremore" 8 {"cols":10,"rows":0}
+"\u001by" "\u001b[1G\u001b[0J> moreYhllo one two three\u001b[6G" "moreYhllo one two three" 23 {"cols":5,"rows":1}
+"\u001by" "\u001b[1A\u001b[1G\u001b[0J> moremore\u001b[11G" "moremore" 8 {"cols":10,"rows":0}
+"\u0004" "" "moremore" 8 {"cols":10,"rows":0}
+"\f" "\u001b[1;1H\u001b[0J\u001b[1G\u001b[0J> moremore\u001b[11G" "moremore" 8 {"cols":10,"rows":0}
+"\r" "\r\n<line moremore>" "" 0 {"cols":2,"rows":0}
+"second\r" "second\r\n<line second>" "" 0 {"cols":2,"rows":0}
+"third\n" "third\r\n<line third>" "" 0 {"cols":2,"rows":0}
+"\u001b[A" "\u001b[1G\u001b[0J> third\u001b[8G" "third" 5 {"cols":7,"rows":0}
+"\u001b[A" "\u001b[1G\u001b[0J> second\u001b[9G" "second" 6 {"cols":8,"rows":0}
+"\u001b[B" "\u001b[1G\u001b[0J> third\u001b[8G" "third" 5 {"cols":7,"rows":0}
+"\u001b[B" "\u001b[1G\u001b[0J> \u001b[3G" "" 0 {"cols":2,"rows":0}
+"se" "se" "se" 2 {"cols":4,"rows":0}
+"\u001b[A" "\u001b[1G\u001b[0J> second\u001b[9G" "second" 6 {"cols":8,"rows":0}
+"\u001b[A" "\u001b[1G\u001b[0J> se\u001b[5G" "se" 2 {"cols":4,"rows":0}
+"\u001b[B" "\u001b[1G\u001b[0J> second\u001b[9G" "second" 6 {"cols":8,"rows":0}
+"\u001b[B" "\u001b[1G\u001b[0J> se\u001b[5G" "se" 2 {"cols":4,"rows":0}
+"\u0010" "\u001b[1G\u001b[0J> third\u001b[8G" "third" 5 {"cols":7,"rows":0}
+"\u000e" "\u001b[1G\u001b[0J> \u001b[3G" "" 0 {"cols":2,"rows":0}
+"\u000e" "" "" 0 {"cols":2,"rows":0}
+"\r\n" "\r\n<line >" "" 0 {"cols":2,"rows":0}
+"a long line that does not fit into one row of it" "a long line that does not fit into one row of it" "a long line that does not fit into one row of it" 48 {"cols":10,"rows":2}
+"\u001b[H" "\u001b[1G\u001b[0J> a long line that does not fit into one row of it\u001b[3G\u001b[2A" "a long line that does not fit into one row of it" 0 {"cols":2,"rows":0}
+"\u001b[F" "\u001b[1G\u001b[0J> a long line that does not fit into one row of it\u001b[11G" "a long line that does not fit into one row of it" 48 {"cols":10,"rows":2}
+"\u001b[1;5D" "\u001b[2D" "a long line that does not fit into one row of it" 46 {"cols":8,"rows":2}
+"x" "\u001b[2A\u001b[1G\u001b[0J> a long line that does not fit into one row of xit\u001b[10G" "a long line that does not fit into one row of xit" 47 {"cols":9,"rows":2}
+"一丁" "一\u001b[2A\u001b[1G\u001b[0J> a long line that does not fit into one row of x一丁it\u001b[14G" "a long line that does not fit into one row of x一丁it" 49 {"cols":13,"rows":2}
+"😀" "\u001b[2A\u001b[1G\u001b[0J> a long line that does not fit into one row of x一丁😀it\u001b[16G" "a long line that does not fit into one row of x一丁😀it" 51 {"cols":15,"rows":2}
+"\u001b[D" "\u001b[2D" "a long line that does not fit into one row of x一丁😀it" 49 {"cols":13,"rows":2}
+"\u001b[D" "\u001b[2D" "a long line that does not fit into one row of x一丁😀it" 48 {"cols":11,"rows":2}
+"" "\u001b[2A\u001b[1G\u001b[0J> a long line that does not fit into one row of x丁😀it\u001b[10G" "a long line that does not fit into one row of x丁😀it" 47 {"cols":9,"rows":2}
+"\u001b[3~" "\u001b[2A\u001b[1G\u001b[0J> a long line that does not fit into one row of x😀it\u001b[10G" "a long line that does not fit into one row of x😀it" 47 {"cols":9,"rows":2}
+"é" "e\u001b[2A\u001b[1G\u001b[0J> a long line that does not fit into one row of xé😀it\u001b[11G" "a long line that does not fit into one row of xé😀it" 49 {"cols":10,"rows":2}
+"\r" "\u001b[4C\r\n<line a long line that does not fit into one row of xé😀it>" "" 0 {"cols":2,"rows":0}
+"pasted\ntext with\r\nlines" "pasted\r\n<line pasted>text with\r\n<line text with>lines" "lines" 5 {"cols":7,"rows":0}
+"\u001b[3;6~" "\u001b[1G\u001b[0J> lines\u001b[8G" "lines" 5 {"cols":7,"rows":0}
+"\t" "\t" "lines\t" 6 {"cols":8,"rows":0}
+"q" "q" "lines\tq" 7 {"cols":9,"rows":0}
+"\t" "\t" "lines\tq\t" 8 {"cols":16,"rows":0}
+["text with","pasted","a long line that does not fit into one row of xé😀it","third","second","moremore"] -1 30
+"\u001b[1G\u001b[0J> lines\tq\t\u001b[17G"
+"\u001b[1G\u001b[0J> lines\tq\tby write\u001b[5G\u001b[1A\u001b[1G\u001b[0J> \u001b[3G" 
+"\u001b[1G\u001b[0J? \u001b[3G"
+closed by c
+"\u0003" "" "" 0 {"cols":2,"rows":0}
+closed by d
+"\u0004" "" "" 0 {"cols":2,"rows":0}
+SIGINT
+SIGTSTP
+true ""
+"\u001b[A" "\u001b[1G\u001b[0J> last\n| and\n| first\u001b[8G" "last\nand\nfirst" 14 {"cols":7,"rows":2}
+"\u001b[A" "\u001b[2A\u001b[1G\u001b[0J> last\n| and\n| first\u001b[6G\u001b[1A" "last\nand\nfirst" 8 {"cols":5,"rows":1}
+"\u001b[D" "\u001b[1D" "last\nand\nfirst" 7 {"cols":4,"rows":1}
+"\u001b[A" "\u001b[1A\u001b[1G\u001b[0J> last\n| and\n| first\u001b[5G\u001b[2A" "last\nand\nfirst" 2 {"cols":4,"rows":0}
+"\u001b[A" "\u001b[1G\u001b[0J> plain\u001b[8G" "plain" 5 {"cols":7,"rows":0}
+"\u001b[B" "\u001b[1G\u001b[0J> plain\u001b[8G" "plain" 5 {"cols":7,"rows":0}
+"\u001b[B" "" "plain" 5 {"cols":7,"rows":0}
+"\u001b[H" "\u001b[5D" "plain" 0 {"cols":2,"rows":0}
+"A" "\u001b[1G\u001b[0J> Aplain\u001b[4G" "Aplain" 1 {"cols":3,"rows":0}
+"\r" "\u001b[5C\r\n<line Aplain>" "" 0 {"cols":2,"rows":0}
+["Aplain","first\rand\rlast","plain"]
+history ["a"]
+"a\r" "a\r\n<line a>" "" 0 {"cols":2,"rows":0}
+history ["b","a"]
+"b\r" "b\r\n<line b>" "" 0 {"cols":2,"rows":0}
+history ["a","b"]
+"a\r" "a\r\n<line a>" "" 0 {"cols":2,"rows":0}
+"  \r" "  \r\n<line   >" "" 0 {"cols":2,"rows":0}
+"\r" "\r\n<line >" "" 0 {"cols":2,"rows":0}
+history ["c","a","b"]
+"c\r" "c\r\n<line c>" "" 0 {"cols":2,"rows":0}
+history ["d","c","a"]
+"d\r" "d\r\n<line d>" "" 0 {"cols":2,"rows":0}
+history ["secret","d","c"]
+"secret\r" "secret\r\n<line secret>" "" 0 {"cols":2,"rows":0}
+"\u001b[A" "\u001b[1G\u001b[0J> x\u001b[4G" "x" 1 {"cols":3,"rows":0}
+"f" "f" "f" 1 {"cols":3,"rows":0}
+"\t" "oo" "foo" 3 {"cols":5,"rows":0}
+"\t" "\r\nfoo     foobar  foobaz\r\n\r\n\u001b[1G\u001b[0J> foo\u001b[6G" "foo" 3 {"cols":5,"rows":0}
+"\t" "\r\nfoo     foobar  foobaz\r\n\r\n\u001b[1G\u001b[0J> foo\u001b[6G" "foo" 3 {"cols":5,"rows":0}
+"b" "b" "foob" 4 {"cols":6,"rows":0}
+"\t" "a" "fooba" 5 {"cols":7,"rows":0}
+"\t" "\r\nfoobar  foobaz\r\n\r\n\u001b[1G\u001b[0J> fooba\u001b[8G" "fooba" 5 {"cols":7,"rows":0}
+"r" "r" "foobar" 6 {"cols":8,"rows":0}
+"\t" "" "foobar" 6 {"cols":8,"rows":0}
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0 {"cols":2,"rows":0}
+"*" "*" "*" 1 {"cols":3,"rows":0}
+"\t" "" "*" 1 {"cols":3,"rows":0}
+"\t" "\r\nfoo     foobar  foobaz\r\n\r\n一丁    b\u001b[1mold\u001b[22m\r\n\r\n\u001b[1G\u001b[0J> *\u001b[4G" "*" 1 {"cols":3,"rows":0}
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0 {"cols":2,"rows":0}
+"zz" "zz" "zz" 2 {"cols":4,"rows":0}
+"\t" "" "zz" 2 {"cols":4,"rows":0}
+"\t" "" "zz" 2 {"cols":4,"rows":0}
+"a" "a" "a" 1 {"cols":3,"rows":0}
+"\t" "\u001b[1G\u001b[0J> Ab\u001b[5G" "Ab" 2 {"cols":4,"rows":0}
+"a" "a" "a" 1 {"cols":3,"rows":0}
+"\t" "Tab completion error: 'text only'" "a" 1 {"cols":3,"rows":0}
+"\t" "Tab completion error: 'text only'" "a" 1 {"cols":3,"rows":0}
+"\t" "\t" "\t" 1 {"cols":4,"rows":0}
+"a\tb" "a\tb" "\ta\tb" 4 {"cols":9,"rows":0}
+"" "\u001b[1G\u001b[0J> \ta\t\u001b[9G" "\ta\t" 3 {"cols":8,"rows":0}
+"me" "\u001b[1G\u001b[0Jname? \u001b[7G\u001b[1G\u001b[0Jname? \u001b[7Gme" "me" 2 {"cols":8,"rows":0}
+answer me
+"\r" "\r\n" "" 0 {"cols":3,"rows":0}
+p> 
+"x" "\u001b[1G\u001b[0Jagain? \u001b[8Gx" "x" 1 {"cols":8,"rows":0}
+"\r\n" p>  ""
+"pass" "****" "pass" 4 {"cols":7,"rows":0}
+"\u001b[D" "\u001b[1D" "pass" 3 {"cols":6,"rows":0}
+"w" "\u001b[1G\u001b[0J*> *****\u001b[8G" "pasws" 4 {"cols":7,"rows":0}
+"\r" "\u001b[1C\r\n<line pasws>" "" 0 {"cols":3,"rows":0}
+key escape true
+key x false
+"x" "x" "x" 1 {"cols":3,"rows":0}
+key left false
+"\u001b[1;5D" "\u001b[1D" "x" 0 {"cols":2,"rows":0}

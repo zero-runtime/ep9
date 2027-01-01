@@ -221,7 +221,7 @@ fn strip_latin1(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn strip_utf16(units: &[u16]) -> Vec<u16> {
+pub(in crate::node) fn strip_utf16(units: &[u16]) -> Vec<u16> {
     let mut out: Vec<u16> = Vec::with_capacity(units.len());
     let mut no_osc = false;
     let mut i = 0usize;

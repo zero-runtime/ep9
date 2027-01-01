@@ -148,7 +148,7 @@ pub(crate) fn range<'s>(
 }
 
 /// The limits of `validateInteger`: the safe integers.
-const SAFE: (f64, f64) = (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0);
+pub(crate) const SAFE: (f64, f64) = (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0);
 /// Those of `validateInt32`.
 pub(crate) const INT32: (f64, f64) = (-2_147_483_648.0, 2_147_483_647.0);
 /// Those of `validateUint32`.

@@ -766,6 +766,10 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         push_idx(cx, argv, i, s.into())?;
     }
     let exec_argv = cx.new_array();
+    if rt.source_maps.by_flag {
+        let flag = cx.new_string("--enable-source-maps")?;
+        push_idx(cx, exec_argv, 0, flag.into())?;
+    }
     let exec_path = cx.new_string(&rt.proc.exec_path)?;
     put_props(
         cx,
@@ -1039,7 +1043,8 @@ fn get_source_maps_enabled<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Ok(Local::boolean(false))
+    let on = crate::state::current().is_some_and(|rt| rt.source_maps.is_on());
+    Ok(Local::boolean(on))
 }
 
 fn get_allowed_flags<'s>(
@@ -1719,17 +1724,44 @@ pub(crate) fn read_for_report<'s>(cx: &mut Cx<'s>, err: Local<'s>) -> JsResult<(
         return Ok(());
     };
     let lines = cx.stack_lines(e);
+    let rt = crate::state::current();
+    let mapped = rt.as_ref().filter(|rt| rt.source_maps.is_on());
+    let mapped = mapped.map(|rt| (rt, cx.stack_frames(e)));
     if let Err(t) = cx.get(e, "stack") {
         cx.catch_exception(t)?;
     }
     let is_no_text = cx.stack_value(e).is_some_and(|v| v.as_string().is_none());
-    let place = crate::module::place_of(cx, err);
-    if let Some(rt) = crate::state::current() {
+    let mut place = crate::module::place_of(cx, err);
+    if let Some((rt, frames)) = mapped
+        && place.is_none()
+        && let Some((at, lines)) = mapped_place(cx, rt, frames)?
+    {
+        rt.source_maps.error_at.replace(Some(at));
+        place = Some(lines);
+    }
+    if let Some(rt) = rt {
         rt.uncaught_place.replace(place);
         rt.uncaught_lines
             .replace((is_no_text && !lines.is_empty()).then_some(lines));
     }
     Ok(())
+}
+
+/// `source_map::error_place`, or `None` if it throws.
+#[cold]
+fn mapped_place<'s>(
+    cx: &mut Cx<'s>,
+    rt: &crate::state::Shared,
+    frames: (Local<'s, JsObject>, u32),
+) -> JsResult<Option<(ep9_vm::SourceLocation, String)>> {
+    let k = keep::of_global(cx)?;
+    match super::source_map::cache::error_place(cx, k, rt, frames) {
+        Ok(place) => Ok(place),
+        Err(t) => {
+            cx.catch_exception(t)?;
+            Ok(None)
+        }
+    }
 }
 
 /// Calls `K.hooks.rejected(reason, promise)`: `None` if an `unhandledRejection` listener took the

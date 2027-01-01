@@ -1,0 +1,16 @@
+Error: ES: closed for x
+    at t.open (maps/module.ts:6:12)
+    at e (maps/module.ts:14:8)
+Error: later: closed for you
+    at t.open (maps/module.ts:6:12)
+    at t.wait (maps/module.ts:10:10)
+URL/maps/module.ts true
+Error: again: closed for x
+    at t.open (maps/module.ts:6:12)
+Error: CJS: closed for x
+    at t.open (maps/shop.ts:6:12)
+    at Object.e (maps/shop.ts:14:8)
+Error: made
+    at module.exports (made.js:2:9)
+Error: made
+    at module.exports (made.ts:2:1)

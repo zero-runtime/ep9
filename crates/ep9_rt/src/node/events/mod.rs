@@ -38,7 +38,7 @@ mod on;
 mod statics;
 
 use ep9_vm::{
-    Args, Cx, HostFn, HostKey, HostMember, HostTable, JsFunction, JsObject, JsResult, Local,
+    Args, Cx, HostFn, HostKey, HostMember, HostTable, JsFunction, JsKey, JsObject, JsResult, Local,
     PropAttrs, PropertyDescriptor,
 };
 
@@ -210,6 +210,19 @@ fn late_statics(t: &mut HostTable) {
     );
     old(t, "setMaxListeners", 0, set_max_listeners).named("");
     old(t, "init", 1, emitter::init).named("");
+}
+
+/// The symbol of an option of `EventEmitter.on`: with it the iterator gives the first argument of an event and not
+/// the list of them. `emitter` is the class.
+pub(in crate::node) fn first_param_key<'s>(
+    cx: &mut Cx<'s>,
+    emitter: Local<'s>,
+) -> JsResult<Local<'s, JsKey>> {
+    let data = match emitter.as_function() {
+        Some(class) => cx.closure_data(class),
+        None => Local::undefined(),
+    };
+    Data::from(cx, data)?.key(cx, Item::FirstParam)
 }
 
 /// The exports of `node:events`: the class `EventEmitter`.

@@ -52,6 +52,8 @@ pub(crate) struct Shared {
     pub(crate) uncaught_place: RefCell<Option<String>>,
     /// The lines of its frames, if a `prepareStackTrace` of the program made a `stack` that is no string.
     pub(crate) uncaught_lines: RefCell<Option<String>>,
+    /// The source maps of the program (`node/source_map/cache.rs`).
+    pub(crate) source_maps: crate::node::source_map::cache::SourceMaps,
     /// The compiled units of `vm.Script` objects (`node/vm/`; Rust data by id, rule G-8).
     pub(crate) vm: RefCell<crate::node::vm::Units>,
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research
@@ -301,6 +303,7 @@ impl Shared {
             ("refused", is_held(&self.refused)),
             ("late_main", is_held(&self.late_main)),
             ("proc.title", is_held(&self.proc.title)),
+            ("source_maps", self.source_maps.is_held()),
         ];
         cells
             .into_iter()

@@ -92,6 +92,8 @@
     clippy::unreachable
 )]
 
+pub(crate) mod cache;
+
 use std::cmp::Ordering;
 
 use ep9_vm::{
@@ -160,7 +162,7 @@ fn table(t: &mut HostTable) {
 }
 
 /// Makes the class.
-pub(super) fn class<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsFunction>> {
+fn class<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsFunction>> {
     let data = Data::new::<ITEMS>(cx);
     let name = cx.new_private_name("#mappings");
     data.put(cx, Item::Name, name.value())?;
@@ -223,6 +225,22 @@ fn fields<'s>(
             ),
         )),
     }
+}
+
+/// [`fields`] for a map that [`cache`] made; `class` is its class.
+fn fields_of_ours<'s>(
+    cx: &mut Cx<'s>,
+    class: Local<'s>,
+    map: Local<'s>,
+) -> JsResult<Option<Local<'s, JsArray>>> {
+    let Some(class) = class.as_function() else {
+        return Ok(None);
+    };
+    let Some(data) = Data::from(cx.closure_data(class)) else {
+        return Ok(None);
+    };
+    let key = data.key(cx, Item::Name)?;
+    Ok(cx.private_get(map, key).and_then(|list| list.as_array()))
 }
 
 fn field<'s>(cx: &Cx<'s>, fields: Local<'s, JsArray>, field: Field) -> Local<'s> {

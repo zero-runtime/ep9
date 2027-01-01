@@ -1,0 +1,21 @@
+true false
+1 "one? " "> "
+AbortError ABORT_ERR The operation was aborted because
+AbortError ABORT_ERR The operation was aborted because
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+5 "two? \r\nfive? "
+Error ERR_USE_AFTER_CLOSE readline was closed undefined
+AbortError ABORT_ERR Aborted with Ctrl+C undefined true
+AbortError ABORT_ERR Aborted with Ctrl+D undefined true
+"wor" wor
+"\r\nword\r\nwork\r\n\r\n\u001b[1G\u001b[0J> wor\u001b[6G"
+yes "old? "
+AbortError ABORT_ERR The operation was aborted gone
+AbortError ABORT_ERR The operation was aborted later
+""
+null "\u001b[4G\u001b[6;5H\u001b[1D\u001b[2B\u001b[1C\u001b[1A\u001b[1K\u001b[2K\u001b[0K\u001b[0J" null ""
+""
+""
+"\u001b[2G\u001b[2K"
+resumed
+no output
