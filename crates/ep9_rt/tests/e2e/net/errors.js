@@ -1,13 +1,14 @@
 // stress-every: 1500
 // node:net: the errors of the system with their fields, the checks of the arguments, and the states of a server.
+// (port 1: no server has it, and no system gives it to a program. A port that was just closed can get a new owner.)
 'use strict';
 const net = require('net'); const once = (o, e) => new Promise((r) => o.once(e, (...a) => r(a)));
 const t = (f) => { try { const v = f(); console.log('no error', typeof v); if (v?.destroy) { v.on('error', () => {}); v.destroy(); } else v?.close?.(); } catch (e) { console.log(e.name, e.code, e.message.split('\n')[0].slice(0, 160)); } };
 const free = async () => { const s = net.createServer().listen(0, '127.0.0.1'); await once(s, 'listening'); const { port } = s.address(); s.close(); await once(s, 'close'); return port; };
 (async () => {
-  const port = await free(); let c = net.connect(port, '127.0.0.1'); const [e] = await once(c, 'error');
+  const port = 1; let c = net.connect(port, '127.0.0.1'); const [e] = await once(c, 'error');
   console.log(e.name, e.code, typeof e.errno, e.syscall, e.address, e.port === port, e.message === `connect ECONNREFUSED 127.0.0.1:${port}`, Object.keys(e).join(), c.destroyed); console.log((await once(c, 'close'))[0]);
-  c = net.connect({ port, host: '127.0.0.1', localAddress: '127.0.0.1', localPort: await free() }); { const [e] = await once(c, 'error'); console.log(e.code, e.syscall, Object.keys(e).join(), / - Local \(127\.0\.0\.1:\d+\)$/.test(e.message)); }
+  { let e; do { c = net.connect({ port, host: '127.0.0.1', localAddress: '127.0.0.1', localPort: await free() }); [e] = await once(c, 'error'); } while (e.code === 'EADDRINUSE'); console.log(e.code, e.syscall, Object.keys(e).join(), / - Local \(127\.0\.0\.1:\d+\)$/.test(e.message)); }
   const a = net.createServer().listen(0, '127.0.0.1'); await once(a, 'listening'); const b = net.createServer().listen(a.address().port, '127.0.0.1'); { const [e] = await once(b, 'error'); console.log(e.code, e.syscall, e.address, e.port === a.address().port, e.message.replace(/\d+$/, 'N'), Object.keys(e).join(), b.listening, b.address()); }
   t(() => a.listen(0)); a.close((e) => console.log('closed', e)); await once(a, 'close'); await new Promise((r) => a.close((e) => { console.log(e.code, e.message); r(); }));
   for (const f of [() => net.connect(), () => net.connect({}), () => net.connect(-1), () => net.connect(65536), () => net.connect('99999'), () => net.connect({ port: true }), () => net.connect({ port: 1, host: 5 }), () => net.connect({ port: 1, host: 'a\0b' }), () => net.connect({ port: 1, localAddress: 'x' }), () => net.connect({ port: 1, localPort: 'x' }), () => net.connect({ path: 5 }), () => net.connect({ port: 1, host: 'x', lookup: 1 }), () => net.connect({ port: 1, host: 'x', family: 5 }), () => net.connect({ port: 1, autoSelectFamily: 1 }), () => net.connect({ port: 1, autoSelectFamilyAttemptTimeout: 0 }), () => net.connect({ port: 1, blockList: {} }), () => net.connect({ port: 1, signal: 1 }),

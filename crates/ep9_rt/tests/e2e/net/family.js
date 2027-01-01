@@ -7,7 +7,7 @@ const watch = (s, port) => { const out = []; for (const e of names) s.on(e, (...
 const lookup = (list) => (name, options, cb) => { if (options.all) process.nextTick(cb, null, list); else process.nextTick(cb, null, list[0].address, list[0].family); };
 const v4 = (address) => ({ address, family: 4 }), v6 = (address) => ({ address, family: 6 });
 (async () => {
-  const gone = net.createServer().listen(0, '127.0.0.1'); await once(gone, 'listening'); const none = gone.address().port; gone.close(); await once(gone, 'close');
+  const none = 1; // no server has it, and no system gives it to a program (a port that was just closed can get a new owner)
   const server = net.createServer((s) => { s.on('error', () => {}); s.end('hello'); }).listen(0, '127.0.0.1'); await once(server, 'listening'); const port = server.address().port;
   { const c = net.connect({ port, host: 'one.test', lookup: lookup([v4('127.0.0.1')]) }), out = watch(c, port); c.resume(); await once(c, 'close'); console.log(out.join(' | '), c.autoSelectFamilyAttemptedAddresses); }
   { const c = net.connect({ port: none, host: 'two.test', lookup: lookup([v4('127.0.0.1'), v4('127.0.0.1')]) }), out = watch(c, none); const [e] = await once(c, 'error'); await once(c, 'close'); console.log(out.join(' | '), e.code, e.name); }

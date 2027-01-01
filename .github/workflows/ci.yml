@@ -2207,16 +2207,17 @@ jobs:
       - if: ${{ matrix.leg == 'jitless' }}
         env: { EP9_RT_BIN: target/debug/ep9rt }
         run: cargo --config .github/ci-debug-fast.toml test --locked -p ep9_cli --no-default-features --test run -- --include-ignored
-      # The release leg. On linux-arm64, bound fat-LTO test linking to -j 2 (~7 GB peak RSS each;
-      # default -j 4 OOM-kills 15 GiB ubuntu-24.04-arm runners, row CI-RT-RELEASE-JOBS).
+      # The release leg. A fat-LTO link of a test needs about 7 GB, and a runner has 16 GB: -j 2 (with -j 4 linux-arm64
+      # was killed, row CI-RT-RELEASE-JOBS, and rustc on windows-x64 had no memory left, run 53016558833).
+      # macos-15 has 3 CPUs and 7 GB: with the default this build took 65 minutes (run 52978857891), so -j 1.
       - if: ${{ matrix.leg == 'release' }}
-        run: cargo test --locked -p ep9_rt --release ${{ matrix.target.name == 'linux-arm64' && '-j 2' || '' }}
+        run: cargo test --locked -p ep9_rt --release ${{ matrix.target.name == 'macos-arm64' && '-j 1' || '-j 2' }}
       # The release `ep9 run` (fat LTO, panic = "abort": the form that ships) is tested only here.
       # It is one more fat-LTO link: read the leg time again on the first run (rule 25).
       # The build line makes ep9rt in the leg `release run`; in the leg release it finds it built.
       - if: ${{ matrix.leg == 'release run' || (matrix.leg == 'release' && matrix.target.name != 'windows-x64') }}
         env: { EP9_RT_BIN: target/release/ep9rt }
-        run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release --test run --test debugger --test cdp -- --include-ignored
+        run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release ${{ matrix.target.name == 'macos-arm64' && '-j 1' || '-j 2' }} --test run --test debugger --test cdp -- --include-ignored
       # The gate of M4 exit 3 (tools/m4-tools; research 33, P3 and P4): tsc 6.0.3 builds hono and
       # prettier 3.10.2 formats 100 files, as npm gives them, in the release ep9 of the step before
       # (T0 and T1): every file is equal to the one of node 24.22.1. In this job, not in one of its
