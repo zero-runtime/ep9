@@ -1,0 +1,21 @@
+old/deep/f
+old/g
+new
+new/in
+new/in
+exact change old/g rename z rename old/deep/f
+a tree rename t rename t/u rename t/u/v
+t/again
+FSWatcher 0 undefined undefined
+closed
+1
+a file g
+ENOENT true
+gone => undefined
+options threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.persistent" property must be of type boolean. Received type number (1)
+options threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+options threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.ignore" property must be one of type string or function or an instance of RegExp. Received type number (5)
+links 6
+undefined {value} undefined {done} undefined {done} undefined undefined
+two names change g change hard
+the end

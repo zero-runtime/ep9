@@ -7079,23 +7079,9 @@ fn run_not_built<'s>(cx: &mut Cx<'s>, which: u8) -> JsResult<Local<'s>> {
         1 => "globSync",
         2 => "openAsBlob",
         3 => "promises.glob",
-        4 => "promises.watch",
         _ => "Utf8Stream",
     };
     Err(throw_not_built(cx, name))
-}
-
-/// `fs.watch(filename, options)`: validates arguments, then throws not-built.
-pub(super) fn watch_stub<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    let _ = checks::options(cx, record, args.get(1), Options::Empty)?;
-    let _ = checks::given_path(cx, record, args.get(0), "path")?;
-    Err(throw_not_built(cx, "watch"))
 }
 
 /// Lazy getter `fs.Utf8Stream`: builds the host class on first read.

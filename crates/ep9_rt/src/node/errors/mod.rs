@@ -51,7 +51,7 @@ pub(crate) use serdes::make_serdes;
 pub(crate) use system::throw_credential_error;
 pub(crate) use system::{
     make_system, throw_errno_exception, throw_not_built, throw_system_error, throw_unknown_signal,
-    throw_uv_exception,
+    throw_uv_exception, uv_exception_on,
 };
 
 /// Throws an error of `kind` with `message` and a `code` property: the form of an error that a binding of

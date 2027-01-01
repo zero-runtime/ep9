@@ -85,6 +85,38 @@ pub(crate) fn throw_uv_exception(
     super::thrown(cx, e)
 }
 
+/// `new UVException({ errno, syscall, path, message })` of node's JS part, whose `code` stands behind `syscall`.
+/// `message`: `None` for the text of libuv.
+pub(crate) fn uv_exception_on<'s>(
+    cx: &mut Cx<'s>,
+    errno: i32,
+    message: Option<&str>,
+    syscall: &str,
+    path: Option<&str>,
+) -> JsResult<Local<'s, JsObject>> {
+    let (code, own) = uv::code_and_text(errno);
+    let mut text = format!("{code}: {}, {syscall}", message.unwrap_or(&own));
+    if let Some(path) = path {
+        text = format!("{text} '{path}'");
+    }
+    let message = cx.new_string(&text)?;
+    let proto = cx.intrinsic(IntrinsicId::ErrorPrototype);
+    let e = cx.new_error_object(proto, Some(message));
+    cx.put(e, "errno", Local::int32(errno))?;
+    let rest = [
+        ("syscall", Some(syscall)),
+        ("code", Some(&code)),
+        ("path", path),
+    ];
+    for (key, v) in rest {
+        if let Some(v) = v {
+            let v = cx.new_string(v)?;
+            cx.put(e, key, v)?;
+        }
+    }
+    Ok(e)
+}
+
 /// Throws `uv.credentialError(errno, syscall)`.
 #[cfg(not(windows))]
 pub(crate) fn throw_credential_error(cx: &mut Cx<'_>, errno: i32, syscall: &str) -> Throw {

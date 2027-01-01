@@ -12,7 +12,7 @@
 //!  error of the system            ─► error.rs: node's code, number and text
 //!  numbers of open files          ─► files.rs (`Shared::files`)
 //!  object & stream classes        ─► dir.rs (`Dir`), handle.rs (`FileHandle`), cp.rs (`cp`),
-//!                                    watch.rs (`StatWatcher`), streams.rs (`ReadStream`, `WriteStream`)
+//!                                    watch.rs (`StatWatcher`), watcher.rs (`FSWatcher`), streams.rs (`ReadStream`, `WriteStream`)
 //! ```
 //!
 //! A read with no encoding gives a `Buffer`.
@@ -22,7 +22,7 @@
 //! file. A relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`), not to the current
 //! directory of the host.
 //!
-//! Not here: `fs.watch`, `fs.glob`, `fs.openAsBlob`, `fs.Utf8Stream` (a call throws an error that names
+//! Not here: `fs.glob`, `fs.openAsBlob`, `fs.Utf8Stream` (a call throws an error that names
 //! it), and on Windows a path of bytes that are no UTF-8 (throws).
 #![deny(
     clippy::unwrap_used,
@@ -40,6 +40,7 @@ mod dir;
 mod error;
 mod files;
 mod front;
+mod glob;
 mod handle;
 mod more;
 mod ops;
@@ -52,6 +53,7 @@ mod stats;
 mod streams;
 mod system_error;
 mod watch;
+mod watcher;
 mod work;
 
 use std::borrow::Cow;
@@ -68,6 +70,9 @@ pub(crate) use self::error::text_of;
 use self::error::{throw_uv, uv, uv_of};
 use self::files::Whole;
 pub(crate) use self::files::{Files, SharedNumbers};
+#[cfg(target_os = "linux")]
+pub(crate) use self::watcher::Trees;
+pub(crate) use self::watcher::{owner_of as watcher_of, watched};
 use self::work::Gave;
 pub(crate) use self::work::last_calls;
 use super::{buffer, shared, throw_code};

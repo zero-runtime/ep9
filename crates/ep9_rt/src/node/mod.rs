@@ -32,7 +32,7 @@
 //! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | Rust (`tty.rs`, `stdio.rs`, `util/colors.rs`: ports of parts of node's, MIT), cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
 //! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); internal records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`, `util/`: `HostTable`; `inspect.rs`: `util.inspect`, cached as `K.mods["ep9:inspect"]`; `assert/compare.rs`: `isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
-//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: ports of parts of node's, MIT) + lazy strict-TS `lib/fs_lines.ts` (R2) | first use; `lib/fs_lines.ts` at first `readLines` iteration |
+//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: ports of parts of node's, MIT) + lazy strict-TS `lib/fs_lines.ts`, `lib/fs_watch.ts` (R2); `fs.watch` on `crate::watch` | first use; `lib/fs_lines.ts` at first `readLines` iteration, `lib/fs_watch.ts` at the first `promises.watch` |
 //! | `node:module` | Rust (`module/`, `../module/`: ports of node's, MIT; `source_map.rs`: the class `SourceMap`, a port of V8's) | first use |
 //! | (`error.stack`, `Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`) | Rust (`stack.rs`, on the frames of the VM), one per realm | the bootstrap; the class `CallSite` at its first object |
 //! | (`util.parseEnv`, `process.loadEnvFile`) | Rust (`dotenv.rs`: a port of node's parser, MIT) | with their modules |
@@ -117,7 +117,9 @@ pub(crate) use event_target::lazy_names;
 /// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
 pub(crate) use event_target::{global_value, set_lazy};
 /// The open files (`Shared::files`).
-pub(crate) use fs::{Dirs, Files, SharedNumbers, last_calls};
+#[cfg(target_os = "linux")]
+pub(crate) use fs::Trees;
+pub(crate) use fs::{Dirs, Files, SharedNumbers, last_calls, watched, watcher_of};
 /// The define of a lazy global as a data property (also for `crate::clone`).
 pub(crate) use lazy_global::settle;
 /// `path.posix.resolve` and `path.win32.resolve` for `web/url/node_url.rs`.

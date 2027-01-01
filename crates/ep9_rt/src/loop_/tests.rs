@@ -102,6 +102,11 @@ impl TurnHost for Rec {
                 self.log.push(format!("stream@{now}"));
                 return Turn::Continue;
             }
+            #[cfg(unix)]
+            Task::Files => {
+                self.log.push(format!("files@{now}"));
+                return Turn::Continue;
+            }
             Task::Io { handle, token } => {
                 self.log.push(format!("io {handle} {token}@{now}"));
                 return Turn::Continue;

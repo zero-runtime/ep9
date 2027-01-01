@@ -81,6 +81,24 @@ type Ep9CreateLinesIterator = (
   input: Ep9AsyncIterableChunkSource,
 ) => AsyncGenerator<string, void, undefined>;
 
+/** What `open` of `Ep9FsWatchHost` gives: a record of `node/fs/watcher/queue.rs`. */
+type Ep9FsWatchState = object;
+
+/** Host helpers supplied by `node/fs/watcher/queue.rs` to `node/lib/fs_watch.ts`. */
+interface Ep9FsWatchHost {
+  readonly open: (filename: unknown, options: unknown) => Ep9FsWatchState;
+  readonly wait: (state: Ep9FsWatchState) => Promise<void>;
+  readonly take: (state: Ep9FsWatchState) => unknown;
+  readonly end: (state: Ep9FsWatchState) => void;
+  readonly aborted: (state: Ep9FsWatchState, throws?: boolean) => boolean;
+  readonly tree: (filename: unknown, options: unknown) => AsyncIterable<unknown> | undefined;
+}
+
+type Ep9FsWatch = (
+  filename: unknown,
+  options?: object,
+) => AsyncGenerator<unknown, void, undefined>;
+
 /** Readable.prototype surface used by `node/lib/stream_from.ts`. */
 interface Ep9ReadableProtoAsyncIter {
   [Symbol.asyncIterator](this: unknown): AsyncIterable<unknown>;

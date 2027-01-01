@@ -43,7 +43,7 @@ use super::promises::{
     OP_FSYNC, OP_FTRUNCATE, OP_FUTIMES, OP_LCHOWN, OP_LINK, OP_LUTIMES, OP_MKDTEMP, OP_READLINK,
     OP_RENAME, OP_STATFS, OP_UNLINK, OP_UTIMES,
 };
-use super::{FsPath, Numbers, files, more, parts, realpath, stats, system_error};
+use super::{FsPath, Numbers, files, more, parts, realpath, stats, system_error, watcher};
 use crate::keep;
 use crate::web::slots;
 
@@ -230,7 +230,7 @@ fn exports(t: &mut HostTable) {
     f("truncate", 3, promises::truncate_cb);
     f("unlink", 2, promises::simple_cb::<OP_UNLINK>);
     f("utimes", 4, promises::simple_cb::<OP_UTIMES>);
-    f("watch", 3, promises::watch_stub);
+    f("watch", 3, watcher::watch);
     f("write", 6, promises::write_cb);
     f("writeFile", 4, promises::write_file_cb);
     f("writev", 4, promises::writev_cb);
@@ -296,8 +296,12 @@ fn promises_table(t: &mut HostTable) {
     f("truncate", 1, promises::truncate_promise);
     f("unlink", 1, promises::simple_promise::<OP_UNLINK>);
     f("utimes", 3, promises::simple_promise::<OP_UTIMES>);
-    f("watch", 1, promises::not_built::<4>);
     f("writeFile", 3, promises::write_file_promise);
+    // (node has two functions, and gives the name of the one that the system needs)
+    let has_trees = cfg!(any(target_os = "macos", windows));
+    t.method("watch", 1, watcher::promises_watch)
+        .enumerable()
+        .named(if has_trees { "watch" } else { "_watch" });
 }
 
 /// Makes the exports of `node:fs` and the shared record (`promises` is built lazily).

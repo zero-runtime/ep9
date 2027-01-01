@@ -497,6 +497,15 @@ fn programs_print_the_expected_output() {
     assert_all_pass("programs", &files, &[], "plain");
 }
 
+/// The programs of `fs.watch` alone, whose code differs on each system: `cargo test -p ep9_rt --test e2e fs_watch`.
+#[test]
+fn fs_watch_programs() {
+    let mut files = programs();
+    files.retain(|f| f.parent().is_some_and(|d| d.ends_with("fs")) && rel(f).contains("watch"));
+    assert!(files.len() >= 5, "{files:?}");
+    assert_all_pass("programs of fs.watch", &files, &[], "plain");
+}
+
 /// T1.5, with a collection before every allocation and the heap verifier (each run's time is
 /// printed).
 #[test]

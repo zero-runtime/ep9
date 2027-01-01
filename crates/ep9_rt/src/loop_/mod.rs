@@ -131,6 +131,9 @@ pub(crate) enum Task {
     Net(u32),
     /// That socket closed: its close callback.
     NetClosed(u32),
+    /// The watched files have events (`crate::watch`): each one in a turn of its own.
+    #[cfg(unix)]
+    Files,
     /// A signal of the system came for the listener with this handle ([`Source::Signal`]).
     Signal(u32),
     /// A standard stream has an event: the next one of its list (`node/stdio.rs`).
