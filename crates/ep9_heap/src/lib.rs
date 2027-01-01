@@ -19,6 +19,7 @@
 //!   |   roots:   handles, ScratchRoots, root sources, root ranges, weak sources            |
 //!   |   barrier: version 2, Riptide fast path, slow paths (H11)                            |
 //!   |   remembered: S1 logs: per-page remembered lists, LOS cards (V9-D21)               |
+//!   |   front:   the start of a cell moves (`shift`); the logs of a move inside a cell     |
 //!   |   verify:  heap verifier (after a GC: checked mark + checked sweep); E2 check        |
 //!   |   image:   the cells of a heap as an image, and a new heap from one (snapshot)       |
 //!   |   phase:   GC phase stats per thread, behind a switch that is off (R35 F5)           |
@@ -40,6 +41,7 @@ pub mod barrier;
 mod cell;
 #[cfg(not(miri))]
 mod css;
+mod front;
 mod heap;
 pub mod image;
 pub mod layout;

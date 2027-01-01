@@ -496,7 +496,7 @@ var plain = {\n\
 var other = {\n\
   callback: [class {}], bind: [Object.defineProperty(function () {}, 'name', { get: function () {} })], keys: [{ 1: 1 }], values: [{ get a() {} }],\n\
   entries: [new Proxy({}, {})], assign: [new Proxy({}, {}), {}], walk: [Object.assign([1], { [Symbol.iterator]: 1 })],\n\
-  spread: [Object.assign([1], { [Symbol.isConcatSpreadable]: 1 })], unshift: [[1, , 2], 3], pop: [Object.freeze([1])], element: [[, 1]],\n\
+  spread: [Object.assign([1], { [Symbol.isConcatSpreadable]: 1 })], unshift: [Object.freeze([1, 2]), 3], pop: [Object.freeze([1])], element: [[, 1]],\n\
   concat: [[1], 0, new Proxy([], {})], concat_object: [[1], { __proto__: { [Symbol.isConcatSpreadable]: false } }], slice: [Object.defineProperty([1], 'constructor', { value: Object })], put_all: [[, 1], 2]\n\
 };\n\
 var out = []; for (var cases of [plain, other]) for (var k in cases) out.push(k + ' ' + short.apply(null, [k].concat(cases[k])));\n\

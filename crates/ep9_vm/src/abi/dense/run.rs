@@ -86,6 +86,23 @@ impl Source {
         self.kind & !ek::HOLEY_BIT == ek::PACKED_DOUBLE
     }
 
+    #[inline(always)]
+    fn store(&self) -> Store {
+        Store {
+            cell: self.cell,
+            doubles: self.has_doubles(),
+            packed: self.is_packed(),
+            ints: self.kind & !ek::HOLEY_BIT == ek::PACKED_INT32,
+            end: self.end,
+        }
+    }
+
+    /// Whether a hole of the store moves as a hole (or it has none): [`Store::passes_holes`].
+    #[inline(always)]
+    fn passes_holes(&self, rt: &Runtime) -> bool {
+        self.is_packed() || !shape::proto_index_keys(rt)
+    }
+
     /// Whether the Value `v`, which is no hole, goes in with no other kind.
     #[inline(always)]
     fn takes(&self, v: u64) -> bool {
@@ -394,9 +411,49 @@ impl<'s> Cx<'s> {
     }
 }
 
+/// Writes the `length` of the Array `a` of a dense kind: an int32.
+#[inline(always)]
+fn set_len(a: u64, n: u32) {
+    debug_assert!(n <= object::arr::MAX_LENGTH);
+    // SAFETY: an int32 is no cell (E1).
+    unsafe { store_non_cell(object::cell(a), object::arr::LENGTH, int32_bits(n as i32)) };
+}
+
 impl<'s> Cx<'s> {
-    /// [`Cx::dense_replace`] of an Array that has the usual shape and no hole in the touched range, when no poll is
-    /// due, its kind takes the `items` and its store has the room: the new `length`. `more`: the interrupt units
+    /// [`Cx::dense_shift`] of an Array that has the usual shape: the result of `shift`. `None`: nothing is done
+    /// (also if the elements move and an interrupt poll is due). Not a GC point; runs no JS.
+    #[inline]
+    pub fn dense_shift_run(&mut self, o: impl Into<Local<'s>>) -> Option<Local<'s>> {
+        let (rt, a) = (self.rt(), o.into().bits());
+        let s = Source::of(rt, a)?;
+        debug_assert!(!shape::is_prototype_object(a));
+        if s.end != s.len || !s.passes_holes(rt) {
+            return None;
+        }
+        let Some(tail) = s.len.checked_sub(1) else {
+            call::fast_hit!(10);
+            return Some(Self::local(UNDEFINED));
+        };
+        let store = s.store();
+        let first = store.at(0).unwrap_or(UNDEFINED);
+        if front::is_front(0, tail, s.cap) {
+            let (_, moved) = store.drop_front(rt, a, 1);
+            self.cx.budget -= front::units(moved);
+        } else {
+            if !self.has_units(u64::from(tail)) {
+                return None;
+            }
+            self.cx.budget -= i64::from(tail);
+            store.move_words(rt, 1, 0, tail);
+            store.clear(rt, tail, s.len);
+        }
+        set_len(a, tail);
+        call::fast_hit!(10);
+        Some(Self::local(first))
+    }
+
+    /// [`Cx::dense_replace`] of an Array that has the usual shape and no hole that a prototype may fill in the
+    /// touched range (a hole moves as a hole), when no poll is due, its kind takes the `items` and its store has the room (or can get it at its front): the new `length`. `more`: the interrupt units
     /// beside the one for each element that moves. `None`: nothing is done. GC point.
     ///
     /// The guards of `Replace::of` that the shape does not give: it is no prototype object (a write of it is a change
@@ -416,43 +473,6 @@ impl<'s> Cx<'s> {
         // array shape (`is_first_array_shape`).
         debug_assert!(!shape::is_prototype_object(a));
         let len = u64::from(s.len);
-        // Fast path for `a.shift()` (`start = 0, delete = 1, items = &[], more = 0`) on a packed
-        // non-empty dense store: skips general slice/proto/insert checks.
-        if start == 0
-            && delete == 1
-            && items.is_empty()
-            && more == 0
-            && s.is_packed()
-            && s.end == s.len
-            && s.len > 0
-        {
-            let tail = s.len - 1;
-            if !self.has_units(u64::from(tail)) {
-                return None;
-            }
-            self.cx.budget -= i64::from(tail);
-            let store = Store {
-                cell: s.cell,
-                doubles: s.has_doubles(),
-                packed: true,
-                ints: s.kind == ek::PACKED_INT32,
-                end: s.end,
-            };
-            if tail > 0 {
-                store.move_words(rt, 1, 0, tail);
-            }
-            store.clear(rt, tail, s.len);
-            // SAFETY: `tail < s.len <= s.cap <= i32::MAX`, so `int32_bits` is a non-cell (E1).
-            unsafe {
-                store_non_cell(
-                    object::cell(a),
-                    object::arr::LENGTH,
-                    int32_bits(tail as i32),
-                )
-            };
-            call::fast_hit!(10);
-            return Some(u64::from(tail));
-        }
         // Fast path for 1-for-1 in-place replacement (`a.splice(k, 1, x)`): no elements move.
         if delete == 1 && items.len() == 1 && more == 0 {
             let v = items[0].bits();
@@ -492,18 +512,24 @@ impl<'s> Cx<'s> {
         let new_len = len - delete + count;
         // (as many items as deleted elements: no element moves, and no loop of the steps runs)
         let tail = if new_len == len { 0 } else { len - from };
-        let units = tail.checked_add(more)?;
-        if !self.has_units(units) || (new_len > len && shape::proto_index_keys(rt)) {
+        if new_len > len && shape::proto_index_keys(rt) {
             return None;
         }
         let packed = s.is_packed();
-        let store = Store {
-            cell: s.cell,
-            doubles: s.has_doubles(),
-            packed,
-            ints: s.kind & !ek::HOLEY_BIT == ek::PACKED_INT32,
-            end: s.end,
-        };
+        let store = s.store();
+        // (`unshift` on a small store with room at its end: its elements move, `Store::front_way`)
+        let small = new_len > len && new_len <= u64::from(s.cap) && s.cap <= front::SMALL;
+        if new_len != len
+            && !small
+            && front::is_front(start as u32, tail as u32, s.cap)
+            && let Some(n) = self.front_run(a, &s, (start as u32, delete as u32), items)
+        {
+            return Some(n);
+        }
+        let units = tail.checked_add(more)?;
+        if !self.has_units(units) {
+            return None;
+        }
         if new_len == len {
             if from > u64::from(s.end) {
                 return None;
@@ -515,7 +541,8 @@ impl<'s> Cx<'s> {
             if u64::from(s.end) != len || new_len > u64::from(s.cap) {
                 return None;
             }
-            if !packed && store.full(start as u32, (len - start) as u32) < (len - start) as u32 {
+            let rest = (len - start) as u32;
+            if !s.passes_holes(rt) && store.full(start as u32, rest) < rest {
                 return None;
             }
         }
@@ -532,18 +559,48 @@ impl<'s> Cx<'s> {
             if new_len < len {
                 store.clear(rt, new_len, len);
             }
-            // SAFETY: `new_len <= s.cap <= i32::MAX`, so `int32_bits` is a non-cell (E1).
-            unsafe {
-                store_non_cell(
-                    object::cell(a),
-                    object::arr::LENGTH,
-                    int32_bits(new_len as i32),
-                )
-            };
+            set_len(a, new_len);
         }
         for (i, v) in (start..).zip(items) {
             store.put(rt, i, v.bits());
         }
+        call::fast_hit!(10);
+        Some(u64::from(new_len))
+    }
+
+    /// [`Cx::dense_replace_run`] of a change with few elements before it (front.rs), whose other guards hold:
+    /// they move, and not the many after it. `None`: nothing is done. GC point.
+    #[inline(always)]
+    fn front_run(
+        &mut self,
+        a: u64,
+        s: &Source,
+        (start, delete): (u32, u32),
+        items: &[Local<'s>],
+    ) -> Option<u64> {
+        let rt = self.rt();
+        let store = s.store();
+        if s.end != s.len || !self.has_units(u64::from(start)) {
+            return None;
+        }
+        if !s.passes_holes(rt) && store.full(start, s.len - start) < s.len - start {
+            return None;
+        }
+        let count = items.len() as u32;
+        let new_len = s.len - delete + count;
+        let way = match count.checked_sub(delete) {
+            None => None,
+            Some(_) if is_past_limit(a, u64::from(new_len)) => return None,
+            Some(more) => Some(store.front_way(rt, more)?),
+        };
+        // GC point (a store that grows): `a` and the cell live in Rust locals (CSS), the items in the
+        // argument list.
+        let (store, moved) = store.replace_front(rt, a, (start, delete, count), way);
+        self.cx.budget -= i64::from(start) + front::units(moved);
+        for (i, v) in (start..).zip(items) {
+            store.put(rt, i, v.bits());
+        }
+        set_len(a, new_len);
         call::fast_hit!(10);
         Some(u64::from(new_len))
     }

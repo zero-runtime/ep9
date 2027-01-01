@@ -16,7 +16,7 @@
 //! | `Array.fromAsync` | 7 | an async iterable, an iterable or an array-like, read by an async closure: a state record and one built-in closure pair per Await (`from_async`) |
 //! | `map`, `filter`, `slice`, `splice`, `concat`, `flat`, `flatMap` | 6 | ArraySpeciesCreate (`array_species_create`): `@@species` read through `%Symbol%` |
 //! | `sort`, `toSorted` | 6 | SortIndexedProperties: the values in a `ScratchList`, a stable sort of indices (`Order::sort`: binary insertion below 64 values, else `merge_sort`) |
-//! | `shift`, `indexOf`, `lastIndexOf`, `includes` | 6 | ARRAY-DENSE-FAST: on an Array with a dense store, the VM's fast path first (`Cx::dense_shift`; the loops `Cx::dense_index_of`, `dense_last_index_of`, `dense_includes`, which stop at a hole if a prototype may have an index key); the spec steps for the rest. The fast paths take one budget unit per index, as the spec loop (M2-P2-POLL) |
+//! | `shift`, `indexOf`, `lastIndexOf`, `includes` | 6 | ARRAY-DENSE-FAST: on an Array with a dense store, the VM's fast path first (`Cx::dense_shift`; the loops `Cx::dense_index_of`, `dense_last_index_of`, `dense_includes`, which stop at a hole if a prototype may have an index key); the spec steps for the rest. The fast paths take one budget unit per index, as the spec loop (M2-P2-POLL); a `shift` that moves the start of the store has no loop and takes none |
 //! | `slice`, `concat`, `splice`, `reverse` | 6 | ARRAY-DENSE-COPY: the whole result in one pass when no step runs JS (`Cx::dense_concat`, `Cx::dense_slice`), else the elements up to the next hole in one block (`Cx::dense_copy`, `Cx::dense_reverse`), then the spec steps; one budget unit per index |
 //! | `map`, `filter` | 6 | the result is made at the end (`Cx::late_array`) when ArraySpeciesCreate gives a plain %Array% |
 //! | `get Array[@@species]` | 5 | a getter with a symbol key |
@@ -2513,8 +2513,8 @@ fn splice<'s>(
         } else {
             splice_deleted(cx, o, actual_start, actual_delete_count)?
         };
-    // ARRAY-DENSE-MOVE: steps 16-20 in one block move, on a dense Array with no hole from
-    // actualStart on. (Steps 3-10 `splice_range` or steps 12-15 can run JS and change `length`,
+    // ARRAY-DENSE-MOVE: steps 16-20 in one block move, on a dense Array with no hole that a
+    // prototype may fill from actualStart on (near index 0 the start of the store moves). (Steps 3-10 `splice_range` or steps 12-15 can run JS and change `length`,
     // so `length` must still be `len`.)
     if cx.array_length(o) == Some(len) {
         let more = actual_delete_count.saturating_sub(item_count);
@@ -2950,7 +2950,8 @@ fn unshift<'s>(
         if len + arg_count > MAX_SAFE_INTEGER {
             return Err(cx.throw_type_error("Array.prototype.unshift: the result is too long"));
         }
-        // ARRAY-DENSE-MOVE: steps 4.b-5 in one block move, on a dense Array with no hole.
+        // ARRAY-DENSE-MOVE: steps 4.b-5 in one block move, on a dense Array with no hole that
+        // a prototype may fill.
         let replaced = match args.len() {
             1 => cx.dense_replace_run(o, 0, 0, &[args.get(0)], 0),
             n if n <= 4 => {

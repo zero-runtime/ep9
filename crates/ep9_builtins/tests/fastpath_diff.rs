@@ -318,7 +318,8 @@ const INVENTORY: &[FastPath] = &[
         off: Off::Switch,
         what: "Array.prototype.shift, unshift, splice and pop on an extensible Array that is not \
                a prototype, with a dense store, a writable length and no hole among the indices \
-               that move: the steps after the length in one move of the elements",
+               that move (or no index key on a prototype): the steps after the length in one move of \
+               the elements, or of the start of the store",
     },
     FastPath {
         id: "array-dense-search",
