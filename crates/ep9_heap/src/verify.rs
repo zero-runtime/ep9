@@ -34,8 +34,8 @@ use crate::barrier::gc_state;
 use crate::cell::{CellPtr, KindTable, Space};
 use crate::heap::{Heap, Inner};
 use crate::layout::{
-    BITMAP_WORDS, FIRST_CELL_OFFSET, LARGE_CELL_OFFSET, Large, MAX_SMALL_SIZE, PAGE_KIND_LARGE,
-    PAGE_KIND_SMALL, PAGE_MAGIC, PAGE_SIZE,
+    BITMAP_WORDS, FIRST_CELL_OFFSET, GRANULE, LARGE_CELL_OFFSET, Large, MAX_SMALL_SIZE,
+    MIN_CELL_SIZE, PAGE_KIND_LARGE, PAGE_KIND_SMALL, PAGE_MAGIC, PAGE_SIZE,
 };
 use crate::memory::Chunk;
 use crate::trace::{CardView, Context, Mode, Tracer, record_error};
@@ -341,7 +341,7 @@ pub(crate) fn check_old_cells(inner: &Inner, errors: &mut Vec<String>) -> usize 
         check_cards(&mut t, idx);
         // SAFETY: chunk `idx` is the committed head of a large object.
         let large = unsafe { Large::from_base(mem.chunk_base(idx)) };
-        // SAFETY: the LOS cell starts right after the header.
+        // SAFETY: the LOS cell starts there (`LargeHeader::start`).
         let c = unsafe { CellPtr::from_raw(large.cell_ptr().cast()) };
         let marked = h.mark.load(Relaxed) != 0;
         // SAFETY: as above.
@@ -384,17 +384,18 @@ fn age_colour(marked: bool, st: u8, large: bool) -> Option<&'static str> {
 
 /// [`check_cell`] for the large object at chunk `idx`. `old` (generational, marked): the
 /// generational invariant: strict without a dirty card; with one, strict only in the clean
-/// cards of `visit_slots` (trace.rs), and for the word0 shape only if card 0 is clean (a shape
-/// install logs the cell start, card 0: `barrier_slow_shape`).
+/// cards of `visit_slots` (trace.rs), and for the word0 shape only if the card of word0 is clean (a
+/// shape install logs the cell start: `barrier_slow_shape`).
 fn check_large_cell(t: &mut Tracer<'_>, idx: usize, c: CellPtr, old: bool) -> Option<usize> {
     if !old {
         return check_cell(t, c, true, false);
     }
-    let h = large_header(t.mem(), idx);
-    let cards = (h.dirty.load(Relaxed) != 0)
-        .then(|| CardView::of(h, c.addr()))
+    // SAFETY: chunk `idx` is the committed head of a large object.
+    let large = unsafe { Large::from_base(t.mem().chunk_base(idx)) };
+    let cards = (large.header().dirty.load(Relaxed) != 0)
+        .then(|| CardView::of(large))
         .flatten();
-    t.young_strict = cards.is_none_or(|v| !v.dirty(0));
+    t.young_strict = cards.is_none_or(|v| v.card_of(c.addr()).is_none_or(|i| !v.dirty(i)));
     t.set_cards(cards);
     let size = check_cell_with(t, c, true, false, Some(cards.is_none()));
     t.set_cards(None);
@@ -424,6 +425,10 @@ fn check_large_header(
         || h.chunks != chunks
         || total.div_ceil(PAGE_SIZE) != chunks as usize
         || h.committed < total
+        || h.size <= MAX_SMALL_SIZE
+        || !(LARGE_CELL_OFFSET..PAGE_SIZE).contains(&large.start())
+        || large.start() + MIN_CELL_SIZE > total
+        || !large.start().is_multiple_of(GRANULE)
     {
         t.error(format_args!("large object at chunk {idx}: bad header"));
         return None;
@@ -441,7 +446,7 @@ fn check_large_header(
             ));
         }
     }
-    // SAFETY: the LOS cell starts right after the header.
+    // SAFETY: the LOS cell starts there (the header checks passed).
     let c = unsafe { CellPtr::from_raw(large.cell_ptr().cast()) };
     // SAFETY: the header checks passed, so the cell's word0 is the allocator's.
     if sticky && marked && unsafe { c.header() }.gc_state() == gc_state::WHITE {
@@ -508,15 +513,14 @@ fn check_cards(t: &mut Tracer<'_>, idx: usize) {
     }
 }
 
-/// The kind's size of the LOS cell `c` equals its header size.
+/// The kind's size of the LOS cell `c` is that of the area of its header from its start on.
 fn check_large_size(t: &mut Tracer<'_>, idx: usize, c: CellPtr, size: usize) {
     // SAFETY: chunk `idx` is the committed head of a large object.
     let large = unsafe { Large::from_base(t.mem().chunk_base(idx)) };
-    let h = large.header();
-    if size != h.size {
+    if size != large.cell_bytes() {
         t.error(format_args!(
             "large cell {c:?}: kind size {size} != header size {}",
-            h.size
+            large.cell_bytes()
         ));
     }
 }
@@ -584,15 +588,9 @@ pub(crate) fn cell_checks(
         record_error(errors, ctx, format_args!("size overflows"));
         return None;
     };
-    if large != (size > MAX_SMALL_SIZE) {
-        record_error(
-            errors,
-            ctx,
-            format_args!(
-                "{} cell has size {size}",
-                if large { "large" } else { "small" }
-            ),
-        );
+    // (A large cell whose start moved can be this short: `check_large_size`.)
+    if !large && size > MAX_SMALL_SIZE {
+        record_error(errors, ctx, format_args!("small cell has size {size}"));
     }
     let st = h.gc_state();
     if !matches!(st, gc_state::BLACK | gc_state::WHITE | gc_state::GREY) {

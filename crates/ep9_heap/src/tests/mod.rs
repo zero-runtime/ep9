@@ -6,6 +6,7 @@
 //! | `model.rs` | the H11 decision model: exhaustive interleavings, 6 scenarios, negative controls |
 //! | `alloc.rs` | TLAB, holes, overflow (under GC-stress: a free-line run of a swept page first, GCZIP), LOS, pre-fill, kinds, limits, offsets |
 //! | `ephemeron.rs` | `Tracer::visit_ephemeron`: own-key values, cycles, key1 -> value1 -> key2 chains (rounds and the linear form), non-cell keys, random graphs against a model fixpoint |
+//! | `front.rs` | the start of a cell moves: small and large cells, young, old and remembered ones, a GC of each kind right after, the free front of a large cell, the dirty cards of a move inside a cell |
 //! | `gc.rs` | mark-sweep with precise roots, weak slots, lazy sweep, zapping, GC-stress, verifier |
 //! | `css.rs` | conservative stack scan: locals, interior and one-past-end pointers, S7 (not Miri) |
 //! | `stress.rs` | randomized mutator against a model of the object graph |
@@ -36,6 +37,7 @@ mod barrier;
 mod css;
 mod ephemeron;
 mod external;
+mod front;
 mod gc;
 mod image;
 mod keep;

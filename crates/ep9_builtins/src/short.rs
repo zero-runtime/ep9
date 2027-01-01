@@ -108,17 +108,20 @@ fn splice_range<'a, 's>(args: &'a [Local<'s>], len: u64) -> Option<(u64, u64, &'
 pub(crate) fn array_splice<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: &[Local<'s>]) -> Answer<'s> {
     let (o, len) = an_array(cx, this)?;
     let (from, count, items) = splice_range(args, len)?;
-    // (one unit for each element that goes out, and one for each that moves or comes in)
-    if !cx.has_units(len - from + items.len() as u64 + count) {
-        return None;
-    }
+    // (one unit for each element that goes out, and one for each that moves or comes in: a change near the start
+    // moves few, and `dense_replace_run` counts them)
+    let moves = len - from + items.len() as u64;
     let more = count.saturating_sub(items.len() as u64);
     let gone = match cx.dense_run(o, from, count, array::SPECIES) {
         Some(gone) => gone,
+        None if !cx.has_units(moves + count) => return None,
         None => cx.dense_slice(o, from, count, array::SPECIES).ok()??,
     };
     // (the slice before it changed nothing that JS can see)
     if cx.dense_replace_run(o, from, count, items, more).is_none() {
+        if !cx.has_units(moves) {
+            return None;
+        }
         cx.dense_replace_list(o, from, count, items).ok()??;
     }
     Some(gone.value())
@@ -154,22 +157,19 @@ pub(crate) fn array_reverse<'s>(
     cx.dense_reverse_all(this.as_object()?).then_some(this)
 }
 
-/// Array.prototype.shift ( ) of an Array with no hole.
+/// Array.prototype.shift ( ) of an Array with no hole that a prototype may fill.
 pub(crate) fn array_shift<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     _: Local<'s>,
     _: Local<'s>,
 ) -> Answer<'s> {
+    if let Some(first) = cx.dense_shift_run(this) {
+        return Some(first);
+    }
     let len = cx.dense_length(this)?;
     if !cx.has_units(len) {
         return None;
-    }
-    if len > 0 {
-        let first = cx.dense_slot(this.as_object()?, 0)??;
-        if cx.dense_replace_run(this, 0, 1, &[], 0).is_some() {
-            return Some(first);
-        }
     }
     match cx.dense_shift(this.as_object()?).ok()?? {
         ep9_vm::DenseShift::Done(first) => Some(first),
@@ -185,11 +185,11 @@ pub(crate) fn array_unshift<'s>(
     _: Local<'s>,
 ) -> Answer<'s> {
     let (o, len) = an_array(cx, this)?;
-    if !cx.has_units(len) {
-        return None;
-    }
     if let Some(n) = cx.dense_replace_run(o, 0, 0, &[item], 0) {
         return Some(number(n));
+    }
+    if !cx.has_units(len) {
+        return None;
     }
     cx.dense_replace_one(o, 0, 0, Some(item)).ok()?.map(number)
 }

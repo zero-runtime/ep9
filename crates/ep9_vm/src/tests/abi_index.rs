@@ -705,8 +705,8 @@ fn dense_shift_moves_the_elements_of_each_dense_form() {
     });
 }
 
-/// `dense_shift` declines (`None`, nothing changed) for each failed guard: a hole, a `length`
-/// past the elements, not extensible, sealed, frozen, a read-only `length`, DICTIONARY
+/// `dense_shift` declines (`None`, nothing changed) for each failed guard: a hole and a `length`
+/// past the elements while a prototype has an index key, not extensible, sealed, frozen, a read-only `length`, DICTIONARY
 /// elements, a prototype, an object that is not an Array (a plain object, a proxy of an
 /// Array), and the human fast paths off.
 #[test]
@@ -716,11 +716,15 @@ fn dense_shift_declines_each_failed_guard() {
         let objects: Local<'_, JsObject> = cx.new_array().into();
         let mut names: Vec<&str> = Vec::new();
         let mut n = 0;
+        let p = cx.new_object();
+        cx.set_index(p, 9, Local::int32(-9), true).unwrap();
         let hole = number_array(rt, 3, 3);
         cx.delete_index(hole, 1, true).unwrap();
+        assert!(cx.set_prototype_of(hole, p).unwrap());
         push(cx, objects, &mut n, hole);
         names.push("a hole");
         let short = number_array(rt, 2, 3);
+        assert!(cx.set_prototype_of(short, p).unwrap());
         push(cx, objects, &mut n, short);
         names.push("length past the elements");
         let ne = number_array(rt, 3, 3);
@@ -792,6 +796,38 @@ fn dense_shift_declines_each_failed_guard() {
         assert!(off.is_none(), "fast paths off");
         assert_eq!(store_text(cx, a), "0,1,2 len 3 kind 0");
         assert_eq!(shift(cx, a).unwrap().as_int32(), Some(0));
+    });
+}
+
+/// `shift` with a hole and no index key on a prototype: the hole moves as a hole, and one at index 0 is
+/// undefined; on a short Array, whose elements move, and on a long one, whose start does. A hole past the
+/// end of the store is left to the steps of the spec.
+#[test]
+fn dense_shift_moves_a_hole_as_a_hole() {
+    with_cx(false, |cx, rt| {
+        for n in [5, 300, 2_000] {
+            let a = number_array(rt, n, n);
+            for i in [0, 2] {
+                cx.delete_index(a, i, true).unwrap();
+            }
+            assert!(shift(cx, a).expect("the fast path").is_undefined());
+            assert_eq!(shift(cx, a).unwrap().as_int32(), Some(1));
+            assert_eq!(object::array_get(a.bits(), 0), None);
+            assert_eq!(object::array_len(a.bits()), n - 2);
+            assert!(shift(cx, a).unwrap().is_undefined());
+            for i in 0..n - 3 {
+                let v = object::array_get(a.bits(), i).map(crate::runtime::val);
+                assert_eq!(v.and_then(|v| v.as_int32()), Some(i as i32 + 3), "{n}");
+            }
+            crate::elements::check(a.bits()).unwrap();
+        }
+        // `length` past the store, also by 1 with no store at all: the last index has no place to clear.
+        for len in [1, 2, 50] {
+            let sparse = number_array(rt, 0, len);
+            assert!(shift(cx, sparse).is_none(), "{len}");
+            assert!(cx.dense_shift_run(sparse).is_none(), "{len}");
+            assert_eq!(object::array_len(sparse.bits()), len);
+        }
     });
 }
 
@@ -1092,6 +1128,15 @@ pub(super) fn budget_after_spec_units(cx: &mut Cx<'_>, b0: i64, units: u64) -> i
     cx.inner().budget
 }
 
+/// An Array whose `shift` moves each element, in chunks with polls between them, and not its start:
+/// `0, 1, .., len - 1` in a holey kind, below a prototype with an index key (99, [`put_index_key_above`]).
+fn array_that_moves<'s>(cx: &mut Cx<'s>, rt: &Runtime, len: u32) -> Local<'s, JsObject> {
+    put_index_key_above(cx, rt);
+    let a = number_array(rt, len, len + 1);
+    assert!(object::array_set_length(rt, a.bits(), len));
+    a
+}
+
 /// The text `store_text` gives for the Array `0, 1, .., 19` after a `shift` that stopped
 /// before the move of index 5: elements 1..=4 moved down one index, the rest as they were.
 fn shift_stopped_at_5() -> String {
@@ -1123,6 +1168,8 @@ fn dense_paths_take_one_budget_unit_per_index() {
         let empty = number_array(rt, 7, POLL_LEN);
         // At or below 0 (a call can leave 0), at the poll edge, inside a period, above one.
         for b0 in [-3, 0, 1, 2, 3, 100, 9_999, 10_000, 10_001, 25_000] {
+            // (no poll below finds a GC that waits for one: it would set another budget)
+            cx.collect_garbage();
             macro_rules! check {
                 ($name:expr, $call:expr, $want:expr, $units:expr) => {{
                     let want_budget = budget_after_spec_units(cx, b0, $units);
@@ -1217,16 +1264,26 @@ fn dense_paths_take_one_budget_unit_per_index() {
                 Ok(Absent),
                 n
             );
-            // shift: one unit per k of step 6 (1..len).
-            let s = number_array(rt, POLL_LEN, POLL_LEN);
-            check!(
-                "shift",
-                shift(cx, s).and_then(|f| f.as_int32()),
-                Some(0),
-                n - 1
-            );
-            assert_eq!(object::array_len(s.bits()), POLL_LEN - 1);
-            assert_eq!(cx.get_index(s, 0).unwrap().as_int32(), Some(1));
+            // shift: one unit per k of step 6 (1..len) if the elements move, none if the start does.
+            let start = number_array(rt, POLL_LEN, POLL_LEN);
+            let short = number_array(rt, 20, 20);
+            let moves = number_array(rt, POLL_LEN, POLL_LEN + 1);
+            assert!(object::array_set_length(rt, moves.bits(), POLL_LEN));
+            assert!(cx.set_prototype_of(moves, p).unwrap());
+            for (s, len, units) in [
+                (start, POLL_LEN, 0),
+                (short, 20, 19),
+                (moves, POLL_LEN, n - 1),
+            ] {
+                check!(
+                    format!("shift, {units} moves"),
+                    shift(cx, s).and_then(|f| f.as_int32()),
+                    Some(0),
+                    units
+                );
+                assert_eq!(object::array_len(s.bits()), len - 1);
+                assert_eq!(cx.get_index(s, 0).unwrap().as_int32(), Some(1));
+            }
         }
     });
 }
@@ -1263,7 +1320,7 @@ fn dense_paths_poll_for_callbacks_and_termination() {
             "includes" => assert_eq!(cx.dense_includes(a, m1, 0, n), Ok(Absent)),
             "lastIndexOf" => assert_eq!(cx.dense_last_index_of(a, m1, n - 1), Ok(Absent)),
             _ => {
-                let s = number_array(rt, POLL_LEN, POLL_LEN);
+                let s = array_that_moves(&mut cx, rt, POLL_LEN);
                 assert_eq!(shift(&mut cx, s).and_then(|f| f.as_int32()), Some(0));
             }
         }
@@ -1271,8 +1328,8 @@ fn dense_paths_poll_for_callbacks_and_termination() {
     }
     for name in ["indexOf", "includes", "lastIndexOf", "shift"] {
         t.terminate();
+        let s = array_that_moves(&mut cx, rt, POLL_LEN);
         cx.inner().budget = crate::interp::BUDGET;
-        let s = number_array(rt, POLL_LEN, POLL_LEN);
         let r = match name {
             "indexOf" => cx.dense_index_of(a, m1, 0, n).map(|_| ()),
             "includes" => cx.dense_includes(a, m1, 0, n).map(|_| ()),
@@ -1427,7 +1484,9 @@ fn replace<'s>(
 }
 
 /// `Cx::dense_replace` takes one budget unit per index that moves or goes (none if as many elements come as go), from
-/// any start budget and across polls, before it writes; and the elements are those of `splice`.
+/// any start budget and across polls, before it writes; and the elements are those of `splice`. Near the start it
+/// moves the elements before the change only, and a slide of all elements for free places at the front takes one unit
+/// per 64 with no poll.
 #[test]
 fn dense_replace_takes_its_units_and_moves_the_elements() {
     with_cx(false, |cx, rt| {
@@ -1435,16 +1494,27 @@ fn dense_replace_takes_its_units_and_moves_the_elements() {
         let n = POLL_LEN;
         for b0 in [-3, 0, 1, 2, 3, 100, 9_999, 10_000, 10_001, 25_000] {
             // (start, delete, an item?): unshift, a splice that deletes, one that inserts.
-            for (start, delete, item) in [(0, 0, true), (5_000, 3, false), (7, 1, true)] {
+            for (start, delete, item) in [
+                (0, 0, true),
+                (5_000, 3, false),
+                (15_000, 3, false),
+                (14_000, 0, true),
+                (7, 1, true),
+            ] {
                 let a = number_array(rt, n, n);
                 let x = item.then(|| Local::int32(-7));
                 let moved = u64::from(n - start - delete);
-                let units = moved + u64::from(delete.saturating_sub(u32::from(item)));
+                let units = if start < n / 2 {
+                    u64::from(start)
+                } else {
+                    moved + u64::from(delete.saturating_sub(u32::from(item)))
+                };
+                let slide = if start == 0 { i64::from(n / 64) } else { 0 };
                 // (with as many items as deleted elements no loop runs, and no poll)
                 let want_budget = if delete == u32::from(item) {
                     b0
                 } else {
-                    budget_after_spec_units(cx, b0, units)
+                    budget_after_spec_units(cx, b0, units) - slide
                 };
                 let new_len = u64::from(n - delete + u32::from(item));
                 let got = replace(cx, rt, a, (start, delete, b0), x);
@@ -1465,7 +1535,7 @@ fn dense_replace_takes_its_units_and_moves_the_elements() {
 }
 
 /// A stop at a poll of `Cx::dense_replace` leaves the Array as it was; a change of the Array at a
-/// poll (each one stands in for the JS of an inspector session, H23) fails the guards that are
+/// poll (each one stands in for the JS of an inspector session, H23) is seen by the guards that are
 /// read after the last poll, and the builtin takes the spec steps.
 #[test]
 fn dense_replace_reads_the_array_again_after_its_polls() {
@@ -1501,10 +1571,15 @@ fn dense_replace_reads_the_array_again_after_its_polls() {
         h.request(Box::new(move || c.run()));
         let r = replace(cx, rt, a, (0, 0, 5), Some(x));
         cx.set_human_fast_paths(true);
-        assert_eq!(r.map(|(len, _)| len), Some(None), "change {change}");
+        // (a hole that no prototype has a value for moves as a hole)
+        let len = (change == 1).then_some(21);
+        assert_eq!(r.map(|(len, _)| len), Some(len), "change {change}");
         let want = match change {
             0 => before,
-            1 => before.replace(",15,", ",_,"),
+            1 => format!(
+                "-7,{}",
+                before.replace(",15,", ",_,").replace("len 20", "len 21")
+            ),
             _ => String::from("0,1,2,3,4,5,6,7 len 8 kind 1"),
         };
         assert_eq!(store_text(cx, a), want, "change {change}");
@@ -1750,6 +1825,8 @@ fn dense_shift_polls_before_it_reads_past_its_first_chunk() {
     let iso: &mut Isolate = &mut iso;
     let mut cx = Cx::new(&mut iso.cx);
     let rt: &Runtime = &iso.rt;
+    // (else the start of the store moves, and no element)
+    put_index_key_above(&mut cx, rt);
     for b0 in [1u32, 2, 100] {
         let a = number_array(rt, N - 1, N);
         t.terminate();
@@ -1785,6 +1862,7 @@ fn dense_shift_stops_at_a_hole_past_its_first_chunk() {
     const N: u32 = 25_000;
     with_cx(false, |cx, rt| {
         rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+        put_index_key_above(cx, rt);
         let mut got = Vec::new();
         for fast in [true, false] {
             let a = number_array(rt, N - 1, N);

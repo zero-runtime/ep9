@@ -7,19 +7,20 @@
 //!   host outside every generational cage of this thread: done (S0, or no heap cell)
 //!   base = host & PAGE_MASK; the header kind byte at base + 4:
 //!     small page:    host BLACK -> GREY; push (host - base) on the page's remembered list
-//!     large object:  card[(slot - cell) / 512] = 1; dirty = 1   (the host stays BLACK)
+//!     large object:  card[(slot - area) / 512] = 1; dirty = 1   (the host stays BLACK)
+//!                    (area = base + 64, where the cell starts until `Heap::trim_front`)
 //!
 //! small page header +16 (PAGE_REMEMBERED_OFFSET): { pointer, length, capacity }
 //!     a growable array of u32 byte offsets, one per remembered (GREY) host of the page
 //! large object header +32 (LARGE_CARDS_OFFSET): card table pointer, one byte per 512 B of
-//!     the cell, made on the first logged store; +40 (LARGE_DIRTY_OFFSET): 1 if a card is dirty
+//!     the area, made on the first logged store; +40 (LARGE_DIRTY_OFFSET): 1 if a card is dirty
 //! ```
 //!
 //! | Rule | Why |
 //! |---|---|
 //! | A small host is logged once per GC cycle | GREY is above the GEN threshold, so a remembered host does not fire again until a GC sets it BLACK (the mark does) |
 //! | A large host dirties a card at every logged store | It stays BLACK (03-gc §3, H11 "S1 logs"): the minor GC rescans only the dirty 512-byte cards of a large array |
-//! | The lists and cards hold no `Value`; they name old hosts | Cells never move in S1. A minor GC (step 2, M4-P3) traces every listed host again and the dirty cards of each old large object, then empties them after its mark; a major GC traces everything and empties them too |
+//! | The lists and cards hold no `Value`; they name old hosts | No GC of S1 moves a cell, and `Heap::trim_front` puts the new start of a listed host in its list. A minor GC (step 2, M4-P3) traces every listed host again and the dirty cards of each old large object, then empties them after its mark; a major GC traces everything and empties them too |
 //! | Rust memory, not heap cells | The slow path must not allocate on the GC heap or reach a GC point (H11); `std::alloc` does neither. A list is freed with its page, a card table with its large object, both when the heap is dropped |
 //! | The cage check | `barrier_slow` gets only a `&Word0`. The thread-local list of generational cages shows that the host lies in a heap of this thread before the slow path reads a page header, and gives the cage base pointer whose provenance covers that header (no integer-to-pointer cast). A host outside (any heap in S0, a word on a test's stack) only stores |
 
@@ -98,6 +99,26 @@ impl Remembered {
         self.len.load(Relaxed) as usize
     }
 
+    /// The listed host at `old` starts at `new` now. The entry becomes the last one: a host whose
+    /// start moves again and again is found at once, whatever the length of the list. (Many listed
+    /// hosts of one page in turn search a part of the list each time. An end of the search after 32
+    /// or 128 entries, with a move of the words then, was slower in most programs.)
+    pub(crate) fn replace(&self, old: u32, new: u32) {
+        let len = self.len();
+        let p = self.ptr.load(Relaxed);
+        // SAFETY: `ptr` holds `len` initialized u32s, only the heap's thread reaches them, and no
+        // slice from `offsets` is live (as in `push`).
+        let at = (0..len).rev().find(|&i| unsafe { p.add(i).read() } == old);
+        debug_assert!(at.is_some(), "a GREY host at {old:#x} that no list has");
+        if let Some(i) = at {
+            // SAFETY: as above; `i` and `len - 1` are below `len`.
+            unsafe {
+                p.add(i).write(p.add(len - 1).read());
+                p.add(len - 1).write(new);
+            }
+        }
+    }
+
     /// The offsets logged since the last [`Remembered::clear`].
     ///
     /// # Safety
@@ -137,7 +158,7 @@ pub(crate) fn card_count(size: usize) -> usize {
 }
 
 /// Marks card `card` of the large object `h` dirty, making its card table on first use.
-fn dirty_card(h: &LargeHeader, card: usize) {
+pub(crate) fn dirty_card(h: &LargeHeader, card: usize) {
     let n = card_count(h.size);
     debug_assert!(card < n, "card {card} of {n}");
     let card = card.min(n - 1);
@@ -252,8 +273,8 @@ pub(crate) fn log_store(host: &Word0, slot_addr: usize) {
     let header = cage.with_addr(core::num::NonZeroUsize::new(base).expect("a cage address"));
     // SAFETY: `addr` lies in the cage of a live heap of this thread, and `host` is a valid
     // reference there, so the chunk that holds it is committed from its base on: a small page
-    // (its header at the base) or the first chunk of a large object (the cell starts at
-    // base + 64). Both headers start with the magic (u32) and the kind byte at +4.
+    // (its header at the base) or the first chunk of a large object (the cell starts in
+    // that chunk). Both headers start with the magic (u32) and the kind byte at +4.
     let (magic, kind) = unsafe { (header.cast::<u32>().read(), header.add(4).read()) };
     debug_assert_eq!(
         magic, PAGE_MAGIC,
@@ -275,12 +296,12 @@ pub(crate) fn log_store(host: &Word0, slot_addr: usize) {
         PAGE_KIND_LARGE => {
             // SAFETY: a large object header (checked above); its S1 fields are atomics.
             let h = unsafe { header.cast::<LargeHeader>().as_ref() };
-            let cell = base + LARGE_CELL_OFFSET;
+            let area = base + LARGE_CELL_OFFSET;
             debug_assert!(
-                (cell..cell + h.size).contains(&slot_addr),
-                "S1 log: slot {slot_addr:#x} outside its large host {cell:#x}"
+                (area..area + h.size).contains(&slot_addr),
+                "S1 log: slot {slot_addr:#x} outside its large host {area:#x}"
             );
-            dirty_card(h, slot_addr.saturating_sub(cell) / CARD_SIZE);
+            dirty_card(h, slot_addr.saturating_sub(area) / CARD_SIZE);
         }
         _ => debug_assert!(false, "S1 log: page kind {kind} at {base:#x}"),
     }

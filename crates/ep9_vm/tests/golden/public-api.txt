@@ -398,6 +398,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_reverse_all(&mut self, impl core::conv
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_run(&mut self, Local<'s, JsObject>, u64, u64, BuiltinId) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_run_with(&mut self, Local<'s, JsObject>, u64, &[Local<'s>], (u64, u64), bool) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_shift(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<core::option::Option<DenseShift<'s>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_shift_run(&mut self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_slice(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, BuiltinId) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_slot(&self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> core::option::Option<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn descriptive_string(&mut self, Local<'s, JsSymbol>) -> ep9_value::JsResult<Local<'s, JsString>>

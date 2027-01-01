@@ -1362,12 +1362,13 @@ pub(crate) fn element_set(rt: &Runtime, o: u64, i: u32, v: u64) -> bool {
 
 /// The other cases of [`store_element`]: kind `from` -> `to` (a transition when they differ),
 /// then `v` (or the hole) at `i` in `to`'s storage form, growing the cell to
-/// max(i + 1, 2 × capacity, 4). GC point.
+/// max(i + 1, 2 × capacity, 4). An Array whose store has enough free places before its start
+/// (`shift` left them) moves its elements down to them and does not grow. GC point.
 #[inline(never)]
 fn store_element_slow(rt: &Runtime, o: u64, i: u32, v: u64, from: u8, to: u8) {
     use crate::elements::{Storage, storage};
     // Only a prototype pays for more than the flag test.
-    let cap = elements_of(o).map_or(0, |e| rd_i32(e, elems::CAPACITY) as usize);
+    let mut cap = elements_of(o).map_or(0, |e| rd_i32(e, elems::CAPACITY) as usize);
     if v != HOLE && (i as usize) >= cap + crate::elements::ARRAY_GAP as usize && kind::is_array(o) {
         // H18-Q2: a far index moves the array to DICTIONARY (no dense kind on the way, so the
         // site of a literal array is not generalized), not to a dense allocation. GC point:
@@ -1388,6 +1389,10 @@ fn store_element_slow(rt: &Runtime, o: u64, i: u32, v: u64, from: u8, to: u8) {
     if (i as usize) >= cap && v == HOLE {
         // A hole past the capacity: no element is there.
         return;
+    }
+    if i as usize == cap && kind::is_array(o) && crate::abi::dense::room_at_end(rt, o) {
+        // (`shift` left free places before the start: the elements moved down to them)
+        cap = elements_of(o).map_or(0, |e| rd_i32(e, elems::CAPACITY) as usize);
     }
     let e = if (i as usize) < cap {
         elements_of(o).expect("elements")

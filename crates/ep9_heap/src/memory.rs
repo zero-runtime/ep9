@@ -352,6 +352,11 @@ impl Memory {
         self.max_committed
     }
 
+    /// The bytes that can be committed before the limit or the end of the cage.
+    pub(crate) fn uncommitted_bytes(&self) -> usize {
+        (self.max_committed.min(self.size)).saturating_sub(self.committed)
+    }
+
     /// Sets the commit limit (`HeapConfig::near_limit`, H23); the next commit checks the new
     /// value. A limit below the committed bytes stops new commits without decommitting.
     pub(crate) fn set_max_committed(&mut self, max_committed: usize) {

@@ -3,8 +3,9 @@
 //! ```text
 //! small page (256 KiB, 256 KiB aligned)          large object (LOS, one run of whole chunks)
 //! +0      PageHeader (64 B area)                 +0    LargeHeader (64 B area): size, chunks,
-//!           +16 S1 remembered list                       mark; +32 S1 card table, +40 dirty
-//! +64     mark bitmap   1 bit / 8 B  (4 KiB)     +64   the cell (word0 first)
+//!           +16 S1 remembered list                       mark; +32 S1 card table, +40 dirty,
+//!                                                        +44 where the cell starts
+//! +64     mark bitmap   1 bit / 8 B  (4 KiB)     +64   the cell (word0 first); it can start later
 //! +4160   VO bitmap     1 bit / 8 B  (4 KiB)     ...   committed up to the OS page after the cell
 //! +8256   line marks    1 B / 256 B line (1 KiB)
 //! +9472   cells (bump allocation into free lines; first line = 37)
@@ -20,11 +21,12 @@
 //! | Medium cell | above 256 B | Immix overflow allocation, so a medium cell never wastes a hole |
 //! | Remembered list (S1) | header +16: pointer, length, capacity | the byte offsets of the page's remembered hosts (V9-D21; remembered.rs) |
 //! | Card (S1) | 512 B of a LOS cell; header +32: card table pointer, +40: dirty byte | 03-gc §3: a LOS host dirties the card of the slot (remembered.rs) |
+//! | Start of a LOS cell | header +44: 64 for a new cell, later in the first chunk after [`crate::Heap::trim_front`] | `addr & PAGE_MASK` still finds the header; size and cards stay those of the whole area from +64 on (front.rs) |
 //!
 //! The bitmaps cover the whole page, metadata included; their first bits stay 0.
 
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// Page size and alignment (H9).
 pub const PAGE_SIZE: usize = 256 << 10;
@@ -53,7 +55,8 @@ pub const FIRST_CELL_OFFSET: usize =
 pub(crate) const FIRST_LINE: usize = FIRST_CELL_OFFSET / LINE_SIZE;
 /// Bytes for cells in one small page.
 pub const PAGE_CELL_BYTES: usize = PAGE_SIZE - FIRST_CELL_OFFSET;
-/// Offset of the cell in the first chunk of a large object.
+/// Offset of a new cell in the first chunk of a large object. The cell can start later
+/// ([`crate::Heap::trim_front`]); its area always starts here.
 pub const LARGE_CELL_OFFSET: usize = 64;
 
 /// Freed memory is filled with this word when zapping is on. As a Value it is invalid (int32
@@ -127,15 +130,19 @@ pub(crate) struct LargeHeader {
     _pad: [u8; 1],
     pub(crate) chunks: u32,
     pub(crate) chunk: u32,
-    /// Cell size in bytes (from `cell_size_for`).
+    /// Bytes of the area of the cell (the size that it was made with, from `cell_size_for`). The
+    /// cell has fewer if its start moved (`start`).
     pub(crate) size: usize,
     /// Bytes committed from the chunk base.
     pub(crate) committed: usize,
-    /// S1: one byte per [`CARD_SIZE`] bytes of the cell, 1 = dirty; null until the first
+    /// S1: one byte per [`CARD_SIZE`] bytes of the area, 1 = dirty; null until the first
     /// store into the cell logs (Rust memory, freed with the object).
     pub(crate) cards: core::sync::atomic::AtomicPtr<u8>,
     /// S1: 1 once any card is dirty, so a GC skips clean objects with one load.
     pub(crate) dirty: AtomicU8,
+    /// Offset of word0 from the chunk base: [`LARGE_CELL_OFFSET`] for a new cell, always in the
+    /// first chunk. Only the heap's thread moves it, and never in a GC (front.rs).
+    pub(crate) start: AtomicU32,
 }
 
 /// A small page, by its base pointer. The pointer carries the provenance of the heap
@@ -214,6 +221,23 @@ impl Page {
         // Only the mutator thread writes VO bits (allocation and sweep), so load + store is
         // enough; no RMW needed.
         word.store(word.load(Relaxed) | m, Relaxed);
+    }
+
+    /// Clears the VO bit at `addr`: the cell starts elsewhere now (front.rs).
+    pub(crate) fn clear_vo(self, addr: usize) {
+        let (w, m) = self.bit(addr);
+        let word = self.vo_word(w);
+        // As in `set_vo`: only the mutator thread writes VO bits.
+        word.store(word.load(Relaxed) & !m, Relaxed);
+    }
+
+    /// Clears the mark bit at `addr`; true if it was set.
+    pub(crate) fn unmark(self, addr: usize) -> bool {
+        let (w, m) = self.bit(addr);
+        let word = self.mark_word(w);
+        let old = word.load(Relaxed);
+        word.store(old & !m, Relaxed);
+        old & m != 0
     }
 
     pub(crate) fn is_marked(&self, addr: usize) -> bool {
@@ -312,6 +336,7 @@ impl Large {
                 committed,
                 cards: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
                 dirty: AtomicU8::new(0),
+                start: AtomicU32::new(LARGE_CELL_OFFSET as u32),
             })
         };
         Large(base)
@@ -323,13 +348,30 @@ impl Large {
         unsafe { self.0.cast::<LargeHeader>().as_ref() }
     }
 
+    /// Offset of the cell from the chunk base.
+    pub(crate) fn start(&self) -> usize {
+        self.header().start.load(Relaxed) as usize
+    }
+
     pub(crate) fn cell_addr(self) -> usize {
-        self.0.addr().get() + LARGE_CELL_OFFSET
+        self.0.addr().get() + self.start()
     }
 
     pub(crate) fn cell_ptr(self) -> NonNull<u8> {
-        // SAFETY: the cell starts inside the committed first chunk.
+        // SAFETY: the cell starts inside the committed first chunk (`LargeHeader::start`).
+        unsafe { self.0.add(self.start()) }
+    }
+
+    /// The area of the cell: `size` bytes, of which the cell has the last ones. The cards count
+    /// from here.
+    pub(crate) fn area_ptr(self) -> NonNull<u8> {
+        // SAFETY: the area starts inside the committed first chunk.
         unsafe { self.0.add(LARGE_CELL_OFFSET) }
+    }
+
+    /// Bytes of the cell: those of the area from the start of the cell on.
+    pub(crate) fn cell_bytes(&self) -> usize {
+        self.header().size + LARGE_CELL_OFFSET - self.start()
     }
 }
 

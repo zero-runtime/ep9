@@ -787,6 +787,12 @@ pub(super) unsafe fn copy_disjoint(
     unsafe { crate::words::up(src, dst, n) };
 }
 
+/// From this many words on a move to higher addresses is `memmove`: its loop from the end is up to 30%
+/// faster there than ours on Zen 5 and 10% on Neoverse N2 (glibc). To lower addresses ours is as fast or
+/// faster at each size.
+#[cfg(all(not(miri), unix))]
+const MEMMOVE_UP: usize = 1000;
+
 /// Copies `n` 64-bit words between potentially overlapping ranges in one cell using the detected
 /// SIMD body (256 B/step aligned AVX2 on Zen 3 avoids glibc `rep movsb` slowdown on 8 KiB shifts;
 /// inline software-pipelined NEON on aarch64 saturates dual load/store pipes with zero PLT call).
@@ -802,6 +808,11 @@ pub(super) unsafe fn move_overlap(
     n: usize,
 ) {
     let down = (dst as usize) > (src as usize);
+    #[cfg(all(not(miri), unix))]
+    if down && n >= MEMMOVE_UP {
+        // SAFETY: caller contract: the words are plain bytes to this thread, and no other one reads them.
+        return unsafe { core::ptr::copy(src.cast::<u64>(), dst.cast::<u64>(), n) };
+    }
     #[cfg(not(miri))]
     {
         match Kernel::detect().path() {

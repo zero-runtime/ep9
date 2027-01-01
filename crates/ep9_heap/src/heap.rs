@@ -536,7 +536,7 @@ impl Drop for UnmarkOnUnwind<'_> {
             let large = unsafe { Large::from_base(mem.chunk_base(idx)) };
             large.header().mark.store(u8::from(self.sticky), Relaxed);
             if self.sticky {
-                // SAFETY: the LOS cell starts right after the header and is live.
+                // SAFETY: the LOS cell starts there and is live.
                 blacken_white(unsafe { CellPtr::from_raw(large.cell_ptr().cast()) });
             }
         }
@@ -1018,6 +1018,20 @@ impl Heap {
     #[inline(always)]
     pub fn cage_base(&self) -> usize {
         self.hot.cage_base
+    }
+
+    /// [`Heap::cage_base`] with the provenance of the whole reservation.
+    #[inline(always)]
+    pub(crate) fn cage_ptr(&self) -> NonNull<u8> {
+        self.base
+    }
+
+    /// The sweeper thread still has a page of this heap: it reads the bitmaps and the cells of its pages.
+    #[inline]
+    pub(crate) fn sweeper_works(&self) -> bool {
+        let inner = self.inner.borrow();
+        (inner.concurrent.0.as_ref())
+            .is_some_and(|job| !(job.claims.taken() && job.claims.settled()))
     }
 
     /// Bytes of the shape region; 0 when the heap has no shape space.
@@ -1936,8 +1950,8 @@ fn trace_s1_logs(mem: &Memory, t: &mut Tracer<'_>) {
         if h.dirty.load(Relaxed) == 0 || h.mark.load(Relaxed) == 0 {
             continue;
         }
-        if let Some(cards) = crate::trace::CardView::of(h, large.cell_addr()) {
-            // SAFETY: the LOS cell starts right after the header and is live.
+        if let Some(cards) = crate::trace::CardView::of(large) {
+            // SAFETY: the LOS cell starts there and is live.
             t.trace_by_cards(unsafe { CellPtr::from_raw(large.cell_ptr().cast()) }, cards);
         }
     }
@@ -3200,11 +3214,11 @@ impl Inner {
             self.stats.freed_cells += 1;
             self.stats.freed_bytes += size as u64;
             if self.s.zap {
-                // SAFETY: the object is unmarked (below), and its cell is `size` committed bytes,
+                // SAFETY: the object is unmarked (below), and its area is `size` committed bytes,
                 // a multiple of 8. A kept range must not show its old cells to a stale access.
                 unsafe {
                     core::slice::from_raw_parts_mut(
-                        large.cell_ptr().cast::<u64>().as_ptr(),
+                        large.area_ptr().cast::<u64>().as_ptr(),
                         size / 8,
                     )
                     .fill(ZAP_WORD);

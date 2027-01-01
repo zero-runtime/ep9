@@ -5,7 +5,7 @@
 //! H18).
 //!
 //! ```text
-//! Cx::dense_shift          shift (§23.1.3.27) steps 2-9, in one move
+//! Cx::dense_shift          shift (§23.1.3.27) steps 2-9, in one move, or none (front.rs)
 //! Cx::dense_index_of       the step-10 loop of indexOf (§23.1.3.17)
 //! Cx::dense_last_index_of  the step-8 loop of lastIndexOf (§23.1.3.20)
 //! Cx::dense_includes       the step-10 loop of includes (§23.1.3.16)
@@ -51,7 +51,11 @@
 //! | extensible | only a non-extensible Array has an integrity level (SEALED: no element is configurable; FROZEN: none is writable), so each Set and the Delete succeed |
 //! | `length` writable | the Set of `length` succeeds (it holds by the 2 rows above; read again) |
 //! | not a prototype | an element that goes away on a prototype is a structural change (OM-8) |
-//! | no hole in `0..length` | HasProperty of a hole reads the prototype chain |
+//! | no hole in `0..length`, or no prototype has an index key ([`holes_of`]) | HasProperty of a hole reads the prototype chain; with nothing there a hole moves as a hole: the Delete of step 6.e, and Get of a hole at 0 is undefined |
+//!
+//! An Array with more than [`front::FEW_SMALL`] elements (fewer in a large store) that may move with no
+//! search for holes: the START of its store moves and no element does (front.rs). No loop runs then, so there
+//! is no unit and no poll (H23). For the others:
 //!
 //! The hole guard is read per budget-sized chunk, just before the chunk's move, so no read of
 //! the whole store comes before a due poll. A hole in the first chunk is a failed guard. A hole
@@ -61,9 +65,9 @@
 //! index the move writes: a change at the poll can make it a hole, and the Set of a hole reads
 //! the prototype chain (an inherited setter, or a read-only property, can be there).
 //!
-//! No guard of `shift` reads the no-elements fuse (`shape::proto_index_keys`; a JetStream realm
-//! pops it): with no hole, each Set writes an element that exists, and each HasProperty and
-//! Get stops at the own element. The kind of the Array does not change (the spec steps make it
+//! For a packed kind no guard of `shift` reads the no-elements fuse (`shape::proto_index_keys`; a
+//! JetStream realm pops it): with no hole, each Set writes an element that exists, and each
+//! HasProperty and Get stops at the own element. The kind of the Array does not change (the spec steps make it
 //! holey: their Delete of the last index comes before the `length` cut).
 //!
 //! Each is a human fast path (FASTDIFF rows `array-dense-shift` and `array-dense-search`): with
@@ -83,12 +87,14 @@ use crate::object::{self, delems, elems, obj};
 use crate::runtime::{Atom, Root, Runtime};
 use crate::{accessor, call, conv, elements, interp, kinds, props, shape, string, symbol, words};
 
+mod front;
 mod late;
 mod run;
 mod scan;
 mod whole;
 pub use late::LateArray;
 
+pub(crate) use self::front::room_at_end;
 pub(crate) use self::run::pair_of;
 pub(crate) use self::whole::{copy_of, copy_plain};
 
@@ -122,11 +128,12 @@ pub enum DenseShift<'s> {
 impl<'s> Cx<'s> {
     /// Array.prototype.shift ( ) (§23.1.3.27) steps 2-9 on `o` after step 1, in one move:
     /// when `o` is an extensible Array that is not a prototype, with a dense store, a writable
-    /// `length` and no hole below it, each element moves down one index, the last index goes,
+    /// `length` and no hole that a prototype may fill, each element moves down one index, the last index goes,
     /// `length` becomes `length` - 1, and the result is the old element 0 (undefined for
     /// `length` 0, which changes nothing): [`DenseShift::Done`]. The observable result is that
     /// of the spec steps. `None` if a guard fails (module docs): nothing changed, and the
-    /// builtin runs the spec steps from step 2. One interrupt budget unit per index of step 6,
+    /// builtin runs the spec steps from step 2. When the start of the store moves (front.rs) no element
+    /// moves, and it takes no unit. Else one interrupt budget unit per index of step 6,
     /// with the poll at the spec loop's index (module docs): `Err` if the isolate must stop
     /// there (the elements below that index have moved, as in the spec loop), and
     /// [`DenseShift::Stop`] at a hole past the first chunk or if the Array changed at a poll.
@@ -145,17 +152,32 @@ impl<'s> Cx<'s> {
             call::fast_hit!(10);
             return Ok(Some(DenseShift::Done(Self::local(UNDEFINED))));
         }
-        // Step 4: first = Get(O, "0") (a hole there reads the prototype chain).
-        let Some(v0) = store.at(0) else {
+        if store.end < len {
+            // `length` goes past the store (`a.length = 1` of an empty Array): the last index has no place.
             return Ok(None);
+        }
+        // Step 4: first = Get(O, "0") (a hole there reads the prototype chain: undefined if no
+        // prototype has an index key).
+        let mut holes = store.passes_holes(self.rt(), a, len);
+        let first = match store.at(0) {
+            Some(v) => Self::local(v),
+            None if holes => Self::local(UNDEFINED),
+            None => return Ok(None),
         };
-        let first = Self::local(v0);
+        if holes && front::is_front(0, len - 1, store.capacity()) {
+            // Steps 5-8 with no loop: element 1 is element 0 now.
+            call::fast_hit!(10);
+            let (_, moved) = store.drop_front(self.rt(), a, 1);
+            self.cx.budget -= front::units(moved);
+            object::set_array_len(self.rt(), a, len - 1);
+            return Ok(Some(DenseShift::Done(first)));
+        }
         // Steps 5-6: Set(O, k - 1, Get(O, k), true) for each k in 1..len, in budget-sized
         // chunks (module docs). Each index of a chunk holds an element (checked just before
         // its move), so no Delete of step 6.e runs. The first chunk's check comes before any
         // write: a hole there changes nothing.
         let mut n = self.free_units().min(u64::from(len - 1)) as u32;
-        let mut end = store.movable(1, 1 + n, false);
+        let mut end = store.movable(1, 1 + n, false, holes);
         if end < 1 + n {
             return Ok(None);
         }
@@ -192,11 +214,12 @@ impl<'s> Cx<'s> {
                 }
             }
             n = self.free_units().min(u64::from(len - k)) as u32;
-            end = store.movable(k, k + n, true);
+            holes = store.passes_holes(self.rt(), a, len);
+            end = store.movable(k, k + n, true, holes);
         }
         // Steps 7-8: DeletePropertyOrThrow(O, len - 1), then Set(O, "length", len - 1): the
         // hole at len - 1 and the new `length`, as `dense_pop`; the kind stays. (`store` was read
-        // after the last poll, and it holds an element at len - 1: `movable`.)
+        // after the last poll, and it has the index len - 1: `movable`.)
         let rt = self.rt();
         store.clear(rt, len - 1, len);
         object::set_array_len(rt, a, len - 1);
@@ -849,8 +872,12 @@ impl Store {
     /// so [`Store::move_words`] moves them; HasProperty of the index it gives reads the
     /// prototype chain. With `target` (after a poll): `from` if index `from - 1`, the first
     /// index the move writes, holds no element (the Set of a hole reads the prototype chain;
-    /// each later index the move writes is one this checks).
-    fn movable(&self, from: u32, to: u32, target: bool) -> u32 {
+    /// each later index the move writes is one this checks). `holes`: a hole of the store moves as a
+    /// hole ([`Store::passes_holes`]), so only its end counts.
+    fn movable(&self, from: u32, to: u32, target: bool, holes: bool) -> u32 {
+        if holes {
+            return to.min(self.end).max(from);
+        }
         if target && self.at(from - 1).is_none() {
             return from;
         }
@@ -858,6 +885,14 @@ impl Store {
         // `end` below `from`: then `from`).
         let stop = to.min(self.end).max(from);
         from + self.full(from, stop - from)
+    }
+
+    /// Whether the elements below `len` of this store of `a` move with no look at holes: the kind has
+    /// none, or no prototype has an index key ([`holes_of`]): then HasProperty of a hole is false, so the
+    /// spec steps delete the target, and the Set of a hole finds no setter. Holds up to the next poll.
+    #[inline(always)]
+    fn passes_holes(&self, rt: &Runtime, a: u64, len: u32) -> bool {
+        self.packed || holes_of(rt, a, Want::Bits(NULL), false, u64::from(len)) == Holes::Absent
     }
 
     /// How many of the `n` elements from `from` on come before the first hole (`from + n` at
@@ -880,12 +915,9 @@ impl Store {
     /// same store: the result is that of a copy through a buffer (the two ranges can overlap).
     /// Both ranges are inside the capacity.
     ///
-    /// The barrier (H11) is that of `object::wr` per word, tested once: a store fires only for
-    /// a cell Value in a host whose GC state is at or below the threshold. The state of the
-    /// host changes at a store that fires (a host on a page becomes GREY, a large one keeps its
-    /// state and marks a card per slot) or in a GC, and there is no GC point here. So the words
-    /// go through `wr` for as long as the host would fire, and the others need no barrier (none
-    /// of a store of int32 Values does). Not a GC point.
+    /// The barrier (H11) is one test for all words (`Heap::note_moved`): the words are of this cell
+    /// already, so a small host has nothing to log, and in a large one the dirty cards go with the
+    /// words. Only next to a marker (S2b) each word goes through `object::wr`. Not a GC point.
     #[inline(always)]
     fn move_words(&self, rt: &Runtime, from: u32, to: u32, n: u32) {
         let at = |i: usize| elems::DATA + 8 * i;
@@ -908,53 +940,49 @@ impl Store {
             unsafe { move_block(self.cell, at(from), at(to), n, simd) };
             return;
         }
-        // SAFETY: `cell` is live (crate invariant).
-        let header = unsafe { self.cell.header() };
-        let fires = || header.gc_state() <= threshold;
-        let word = |i: usize| {
-            let v = object::rd(self.cell, at(from + i));
-            object::wr(&rt.heap, self.cell, at(to + i), v);
-        };
-        let mut left = 0..n;
-        if to <= from {
-            while !left.is_empty() && fires() {
-                word(left.start);
-                left.start += 1;
+        if !simd {
+            let word = |i: usize| {
+                let v = object::rd(self.cell, at(from + i));
+                object::wr(&rt.heap, self.cell, at(to + i), v);
+            };
+            if to <= from {
+                (0..n).for_each(word);
+            } else {
+                (0..n).rev().for_each(word);
             }
-        } else {
-            while !left.is_empty() && fires() {
-                left.end -= 1;
-                word(left.end);
-            }
+            return;
         }
-        let (lo, n) = (left.start, left.len());
         // SAFETY: both ranges are data words inside the capacity (asserted above) of the live
-        // ELEMENTS cell. The words are Values of this cell, and no store of them would fire
-        // (the loop above), so a store with no barrier is the store of `Slot::set`.
-        unsafe { move_block(self.cell, at(from + lo), at(to + lo), n, simd) };
+        // ELEMENTS cell. The words are Values of this cell, and no marker runs (`simd`): the logs of
+        // the move are those of `note_moved`.
+        unsafe {
+            rt.heap.note_moved(self.cell, at(from), at(to), 8 * n);
+            move_block(self.cell, at(from), at(to), n, true);
+        }
     }
 
     /// Copies `n` Values of another ELEMENTS cell `src`, from its element `from` on, to the elements from `to`
-    /// on. Both ranges are inside the capacities. The barrier is that of [`Store::move_words`]: the words go
-    /// through `wr` for as long as this cell would fire. Not a GC point.
+    /// on. Both ranges are inside the capacities. The barrier (H11) is one test for all words
+    /// (`Heap::note_copied`): an old small host goes in its list once, an old large one gets a dirty card per
+    /// 512 bytes. Not a GC point.
     fn copy_words(&self, rt: &Runtime, to: u32, src: CellPtr, from: u32, n: u32) {
         let at = |i: usize| elems::DATA + 8 * i;
         let (to, from, n) = (to as usize, from as usize, n as usize);
         assert!(!self.doubles && src != self.cell && to + n <= self.capacity() as usize);
         assert!(from + n <= object::rd_i32(src, elems::CAPACITY) as usize);
-        let threshold = rt.heap.barrier().threshold();
-        let bulk = threshold < ep9_heap::threshold::MARKING;
-        // SAFETY: `cell` is live (crate invariant).
-        let header = unsafe { self.cell.header() };
-        let mut done = 0;
-        while done < n && (!bulk || header.gc_state() <= threshold) {
-            let v = object::rd(src, at(from + done));
-            object::wr(&rt.heap, self.cell, at(to + done), v);
-            done += 1;
+        if !rt.heap.moves_in_blocks() {
+            for i in 0..n {
+                let v = object::rd(src, at(from + i));
+                object::wr(&rt.heap, self.cell, at(to + i), v);
+            }
+            return;
         }
-        // SAFETY: both ranges are inside live cells that are not the same (asserted above). No store of these
-        // words would fire (the loop above), and no marker runs next to this thread (`bulk`).
-        unsafe { copy_block((src, at(from + done)), (self.cell, at(to + done)), n - done) };
+        // SAFETY: both ranges are inside live cells that are not the same (asserted above), and no marker runs
+        // next to this thread: the logs of the copy are those of `note_copied`.
+        unsafe {
+            rt.heap.note_copied(self.cell, at(to), 8 * n);
+            copy_block((src, at(from)), (self.cell, at(to)), n);
+        }
     }
 
     /// Writes a hole into the elements `from..to`, inside the capacity. A hole is no cell: no
@@ -2110,11 +2138,12 @@ pub(crate) fn room_for(rt: &Runtime, a: u64, n: u32) -> CellPtr {
 // | Rule | Why the result is that of the spec steps |
 // |---|---|
 // | the guards of `dense_shift` (module docs) | each Set and each Delete of an own element succeeds and runs no JS |
-// | no hole in `start..length` | HasProperty and Get of each moved index stop at the own element |
+// | no hole in `start..length`, or no prototype has an index key | HasProperty and Get of each moved index stop at the own element, or a hole moves as a hole |
 // | as many items as deleted elements: no hole among these only | no loop of the steps runs, so no other index is read or written |
 // | with more items than deleted elements: no prototype has an index key (`shape::store_walks`) | the Set of an index at or past the old `length` finds no setter and no read-only property |
 // | the new `length` is at most the dense limit | the Array stays dense |
-// | the interrupt units of the loops (one per moved and per deleted index) come off first, with their polls | the move has no poll in it; after the last poll the guards are read again, once. A run that must stop at a poll leaves the Array as it was |
+// | many more elements after the change than before it: those before it move, and the start of the store (front.rs) | the elements and `length` are the same as after the loop, and no JS sees the way |
+// | the interrupt units of the loops (one per moved and per deleted index; for a change at the front one per element before it) come off first, with their polls | the move has no poll in it; after the last poll the guards are read again, once. A run that must stop at a poll leaves the Array as it was |
 //
 // The kind stays packed where it was: the spec steps make a hole for a moment (the first Set of
 // unshift goes past `length`), which nothing can see, since no step runs JS.
@@ -2171,7 +2200,11 @@ impl<'s> Cx<'s> {
         };
         // One unit per index of the loops: each moved index, and with fewer items than deleted
         // elements each index that goes.
-        let mut units = u64::from(p.tail) + delete.saturating_sub(items.len() as u64);
+        let mut units = if p.front {
+            u64::from(p.start)
+        } else {
+            u64::from(p.tail) + delete.saturating_sub(items.len() as u64)
+        };
         let mut polled = false;
         loop {
             let free = self.free_units().min(units);
@@ -2192,7 +2225,8 @@ impl<'s> Cx<'s> {
             }
         }
         call::fast_hit!(10);
-        p.run(self.rt(), a, items);
+        let moved = p.run(self.rt(), a, items);
+        self.cx.budget -= front::units(moved);
         Ok(Some(u64::from(p.new_len)))
     }
 
@@ -2270,6 +2304,8 @@ struct Replace {
     /// The first index after the deleted elements, and how many elements move from it on.
     from: u32,
     tail: u32,
+    /// The elements before `start` move, and not the tail (front.rs).
+    front: bool,
 }
 
 impl Replace {
@@ -2294,6 +2330,7 @@ impl Replace {
                 start: start as u32,
                 from: from as u32,
                 tail: 0,
+                front: false,
             });
         }
         // The store holds an element at each index of `start..len`.
@@ -2303,27 +2340,34 @@ impl Replace {
         {
             return None;
         }
-        let (start, from) = (start as u32, from as u32);
-        if store.full(start, len - start) < len - start {
+        let (start, from, new_len) = (start as u32, from as u32, new_len as u32);
+        if !store.passes_holes(rt, a, len.max(new_len))
+            && store.full(start, len - start) < len - start
+        {
             return None;
         }
+        let tail = len - from;
+        let front = front::is_front(start, tail, store.capacity())
+            && (new_len < len || store.front_way(rt, new_len - len).is_some());
         Some(Replace {
             len,
-            new_len: new_len as u32,
+            new_len,
             start,
             from,
-            tail: len - from,
+            tail,
+            front,
         })
     }
 
-    /// The move, the items and `length`. The guards hold. GC point: `a` lives in a Rust local
-    /// (CSS), the items in the argument list.
+    /// The move, the items and `length`. The guards hold. The elements that a change at the front moved
+    /// beside those before `start`. GC point: `a` lives in a Rust local (CSS), the items in the argument
+    /// list.
     fn run<'s>(
         &self,
         rt: &Runtime,
         a: u64,
         items: impl ExactSizeIterator<Item = Local<'s>> + Clone,
-    ) {
+    ) -> u32 {
         let have = elements::kind_of(a);
         let mut need = have;
         for v in items.clone() {
@@ -2335,8 +2379,16 @@ impl Replace {
         let count = items.len() as u32;
         let to = self.start + count;
         let mut store = Store::of(a).expect("a dense Array");
+        let mut moved = 0;
+        // (a new kind can have a new store: the way is that of the store now)
+        let more = self.new_len.saturating_sub(self.len);
+        let way = (self.front && more > 0).then(|| store.front_way(rt, more));
         if self.new_len == self.len {
             // (no element moves)
+        } else if self.front && way.is_none_or(|w| w.is_some()) {
+            // GC point as `grow` below.
+            let change = (self.start, self.from - self.start, count);
+            (store, moved) = store.replace_front(rt, a, change, way.flatten());
         } else if self.new_len > store.capacity() {
             // The old cell lives in this frame over the GC point of the new one.
             store = self.grow(rt, a, &store, to);
@@ -2352,6 +2404,7 @@ impl Replace {
         if self.new_len != self.len {
             object::set_array_len(rt, a, self.new_len);
         }
+        moved
     }
 
     /// The elements of `old` in a new cell with room for the new `length` (twice the old
@@ -2606,34 +2659,36 @@ mod tests {
     use crate::{Dispatch, Isolate};
 
     /// A long move reads its hole guard once with no poll, and twice with polls, not once per
-    /// poll: `unshift` stays linear in the length.
+    /// poll: a `splice` in the middle stays linear in the length. (A holey kind below a prototype with an
+    /// index key: else there is no guard to read.)
     #[test]
     fn a_long_move_reads_its_guards_at_most_twice() {
         let mut iso = isolate(config(Dispatch::DEFAULT, false));
         let iso: &mut Isolate = &mut iso;
         let mut cx = Cx::new(&mut iso.cx);
         let rt: &Runtime = &iso.rt;
-        // 30 interrupt budgets in the second one.
-        for (len, want) in [(1_000, 1_000), (300_000, 600_000)] {
-            let a = object::new_array(rt, len as usize);
+        let p = cx.new_object();
+        cx.set_index(p, 3, Local::int32(0), true).unwrap();
+        // 15 interrupt budgets in the second one.
+        for (len, want) in [(1_000, 500), (300_000, 300_000)] {
+            let a = object::new_array(rt, len as usize + 1);
             for i in 0..len {
                 assert!(object::array_set(rt, a, i, int32_bits(i as i32)));
             }
-            let item = int32_bits(-1);
-            let items = Rest {
-                a0: &item,
-                len: 1,
-                _scope: PhantomData,
-            };
-            cx.cx.budget = interp::BUDGET;
+            assert!(object::array_set_length(rt, a, len + 1));
+            assert!(object::array_set_length(rt, a, len));
             let a: Local<'_, JsObject> = Local::from_bits(a);
+            assert!(cx.set_prototype_of(a, p).unwrap());
+            cx.cx.budget = interp::BUDGET;
             guard::WORDS.set(0);
-            let r = cx.dense_replace(a, 0, 0, items);
-            assert_eq!(r, Ok(Some(u64::from(len) + 1)));
+            let middle = len / 2;
+            let r = cx.dense_replace_list(a, u64::from(middle), 1, &[]);
+            assert_eq!(r, Ok(Some(u64::from(len) - 1)));
             assert_eq!(guard::WORDS.get(), want, "{len} elements");
-            assert_eq!(object::array_get(a.bits(), 0), Some(item));
-            let last = int32_bits(len as i32 - 1);
-            assert_eq!(object::array_get(a.bits(), len), Some(last));
+            for i in [middle, len - 2] {
+                let next = int32_bits(i as i32 + 1);
+                assert_eq!(object::array_get(a.bits(), i), Some(next));
+            }
         }
     }
 
@@ -2971,14 +3026,13 @@ mod tests {
         assert_eq!(object::array_get(h_int, 0), Some(int32_bits(1)));
         assert_eq!(object::array_get(h_int, 49), Some(int32_bits(777)));
 
-        // Introduce an actual hole: `dense_run_with` and `dense_replace_run` decline, while
-        // `dense_rebuild` and `copy_plain` turn the hole into `undefined`.
+        // Introduce an actual hole: `dense_run_with` declines, and so does `dense_replace_run` at the hole,
+        // while `dense_rebuild` and `copy_plain` turn the hole into `undefined`.
         assert!(object::array_set(rt, h_int, 10, HOLE));
         assert!(
             cx.dense_run_with(h_obj, 20, &[Local::int32(5)], (21, 78), false)
                 .is_none()
         );
-        assert!(cx.dense_replace_run(h_obj, 0, 1, &[], 0).is_none());
         assert!(
             cx.dense_replace_run(h_obj, 10, 1, &[Local::int32(5)], 0)
                 .is_none()

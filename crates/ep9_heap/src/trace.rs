@@ -65,7 +65,7 @@ use ep9_value::Value;
 
 use crate::barrier::{Slot, gc_state, is_cell_bits};
 use crate::cell::{CellPtr, KindTable, Space};
-use crate::layout::{CARD_SIZE, FIRST_CELL_OFFSET, Large, LargeHeader, MAX_SMALL_SIZE, PAGE_MASK};
+use crate::layout::{CARD_SIZE, FIRST_CELL_OFFSET, Large, MAX_SMALL_SIZE, PAGE_MASK};
 use crate::memory::{Chunk, Memory};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,28 +152,28 @@ pub enum RootPass {
 }
 
 /// The card table of one large object (S1, remembered.rs): one byte per [`CARD_SIZE`] bytes
-/// of the cell from `cell`, 1 = dirty.
+/// of the area of its cell from `area`, 1 = dirty.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CardView {
-    cell: usize,
+    area: usize,
     cards: *const AtomicU8,
     len: usize,
 }
 
 impl CardView {
-    /// The cards of a large object's header, or `None` before its first logged store.
-    pub(crate) fn of(h: &LargeHeader, cell: usize) -> Option<CardView> {
-        let cards = crate::remembered::cards(h)?;
+    /// The cards of a large object, or `None` before its first logged store.
+    pub(crate) fn of(large: Large) -> Option<CardView> {
+        let cards = crate::remembered::cards(large.header())?;
         Some(CardView {
-            cell,
+            area: large.area_ptr().addr().get(),
             cards: cards.as_ptr(),
             len: cards.len(),
         })
     }
 
-    /// The card that holds the byte at `addr`, if it lies in the cell.
-    fn card_of(self, addr: usize) -> Option<usize> {
-        let i = addr.wrapping_sub(self.cell) / CARD_SIZE;
+    /// The card that holds the byte at `addr`, if it lies in the area.
+    pub(crate) fn card_of(self, addr: usize) -> Option<usize> {
+        let i = addr.wrapping_sub(self.area) / CARD_SIZE;
         (i < self.len).then_some(i)
     }
 
@@ -377,9 +377,9 @@ impl<'h> Tracer<'h> {
                 i += 1;
                 continue;
             };
-            // The slots up to the end of this card (slots are 8-aligned in the cell, and a
+            // The slots up to the end of this card (slots are 8-aligned in the area, and a
             // card is a multiple of 8 bytes).
-            let card_end = cards.cell + (card + 1) * CARD_SIZE;
+            let card_end = cards.area + (card + 1) * CARD_SIZE;
             let n = ((card_end - addr) / 8).max(1).min(slots.len() - i);
             let dirty = cards.dirty(card);
             match self.mode {
@@ -1029,9 +1029,8 @@ fn large_containing(mem: &Memory, head: usize, addr: usize) -> Option<CellPtr> {
     // SAFETY: chunk `head` is the committed first chunk of a large object.
     let large = unsafe { Large::from_base(mem.chunk_base(head)) };
     let start = large.cell_addr();
-    let size = large.header().size;
-    // SAFETY: the LOS cell starts right after the header.
-    (start <= addr && addr < start + size)
+    // SAFETY: the LOS cell starts there.
+    (start <= addr && addr < start + large.cell_bytes())
         .then(|| unsafe { CellPtr::from_raw(large.cell_ptr().cast()) })
 }
 

@@ -7,6 +7,8 @@
 
 #[path = "array.rs"]
 mod array;
+#[path = "array_front.rs"]
+mod array_front;
 #[path = "async_context.rs"]
 mod async_context;
 #[path = "async_noawait.rs"]

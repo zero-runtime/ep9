@@ -813,10 +813,9 @@ fn run_counting(src: &'static str, row: &str) -> (Result<Vec<String>, String>, u
 }
 
 /// `shift` takes the dense fast path (`Cx::dense_shift`, FASTDIFF row `array-dense-shift`) for
-/// an extensible Array that is not a prototype, with a dense store, a writable `length` and no
-/// hole (also a holey kind with no hole, `length` 0, and a realm whose no-elements fuse popped,
-/// as in JetStream), and declines for each other case: a hole (also in a DOUBLE store, where
-/// the hole is a NaN bit pattern), not extensible, sealed, frozen, a read-only `length`, an
+/// an extensible Array that is not a prototype, with a dense store and a writable `length` (also a
+/// holey kind with no hole or with one, `length` 0, and a realm whose no-elements fuse popped, as in
+/// JetStream), and declines for each other case: not extensible, sealed, frozen, a read-only `length`, an
 /// accessor element, a prototype, a proxy, an array-like, and a hole with an element on
 /// `Array.prototype`. The lines are node v26.13.1's for the same script.
 #[test]
@@ -850,13 +849,13 @@ fn shift_takes_the_dense_fast_path_only_when_each_guard_holds() {
             "a hole",
             "var a = [1, , 3]; print(a.shift(), a.length, 0 in a, a[1]);",
             &["1 2 false 3"],
-            0,
+            1,
         ),
         (
             "a hole in a DOUBLE store",
             "var d = [1.5, 2.5, 3.5]; delete d[1]; print(d.shift(), 0 in d, d[1], d.length);",
             &["1.5 false 3.5 2"],
-            0,
+            1,
         ),
         (
             "not extensible",
@@ -1019,23 +1018,28 @@ fn index_of_last_index_of_and_includes_take_the_dense_fast_path_up_to_a_hole() {
 
 /// The dense fast paths take the interrupt budget units of the spec loops, one per index (DL
 /// M2-P2-POLL), and poll in the loop: a termination requested before the call stops a search
-/// or a `shift` of a packed Array of 20,000 elements (INT32, DOUBLE, strings), more than one
+/// or a `splice` in the middle of a packed Array of 30,000 elements (INT32, DOUBLE, strings), more than one
 /// budget (10,000 units plus a jitter below 128), as the spec loop stops it. The script has no
 /// loop, and a call of a host function takes no unit, so only a poll in the call stops it.
-/// The FASTDIFF hits show that the fast path ran; with the human fast paths off the spec loop
+/// The FASTDIFF hits show that the fast path ran (`splice` polls before its move, so it has none);
+/// with the human fast paths off the spec loop
 /// stops it (the control). Codex review of ARRAY-DENSE-FAST: the fast paths took no unit, so
 /// the call ended and printed its result.
+///
+/// A `shift` that moves the start of the store has no loop and no unit (ARRAY-SHIFT): the loop around many
+/// of them stops at its back edge.
 #[test]
 fn termination_stops_the_dense_fast_paths() {
     const SETUP: &str = "var a = [], d = [], s = [];
-         for (var i = 0; i < 20000; i++) { a.push(i); d.push(i + 0.5); s.push('e' + i); }";
+         for (var i = 0; i < 30000; i++) { a.push(i); d.push(i + 0.5); s.push('e' + i); }";
     for (call, want) in [
         ("a.indexOf(-1)", (1, 0)),
         ("a.includes(-1)", (1, 0)),
         ("a.lastIndexOf(-1)", (1, 0)),
         ("d.indexOf(0.25)", (1, 0)),
         ("s.includes('x')", (1, 0)),
-        ("a.shift()", (0, 1)),
+        ("a.splice(14000, 1)", (0, 0)),
+        ("s.splice(16000, 1)", (0, 0)),
     ] {
         assert_eq!(
             assert_terminates_after(SETUP, call, true),
@@ -1048,6 +1052,10 @@ fn termination_stops_the_dense_fast_paths() {
             "{call}: hits off"
         );
     }
+    let all = "(function () { while (a.length > 5) a.shift(); return a.length; })()";
+    let (_, shifts) = assert_terminates_after(SETUP, all, true);
+    assert!((1..29_000).contains(&shifts), "{shifts}");
+    assert_terminates_after(SETUP, "a.shift()", false);
 }
 
 /// A recursion through a spread call ends with the RangeError of a full stack (CALL-SPREAD: the

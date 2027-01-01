@@ -12,7 +12,8 @@
 //! - Kind 0 is never registered, so zeroed memory is never a valid cell.
 //! - Size comes from the header (H9 "heap always parsable"): a fixed size, or a function that
 //!   reads only the cell itself (a length field). The size of a cell never changes after the
-//!   first GC point that follows its allocation.
+//!   first GC point that follows its allocation, but for a cell whose start moves
+//!   ([`crate::Heap::trim_front`]): it ends where it did.
 //! - Each kind lives in one [`Space`]: `Normal` cells come from [`crate::Heap::alloc`], `Shape`
 //!   cells from [`crate::Heap::alloc_shape`] in the shape region (H08-Q1).
 //! - No `Drop` (H12): the sweep frees a dead cell without running Rust code. A kind whose
@@ -431,8 +432,8 @@ impl std::fmt::Debug for CellPtr {
 ///
 /// The word32 and int32 forms read the `u32` at the offset (for a slot: the low half, its
 /// int32 payload on a little-endian target). The size field of a cell is written only
-/// before the first GC point after its allocation (the cell's size never changes after it),
-/// so no write races with that read in a sweep. The constructors are `const fn`s and check
+/// before the first GC point after its allocation, or after [`crate::Heap::trim_front`], which leaves a
+/// small cell alone while the sweeper thread works, so no write races with that read in a sweep. The constructors are `const fn`s and check
 /// their numbers when the constant is built: `base` and `scale` fit in 16 bits, `base` is at
 /// least [`MIN_CELL_SIZE`] and both are multiples of [`GRANULE`] (so the size needs no
 /// rounding), the offset is below 256, a mask is a low-bit mask of at most 31 bits.

@@ -66,7 +66,7 @@
 //! |---|---|
 //! | One thread per page | a page belongs to the thread whose claim took it ([`Claims`]: one atomic counter) until its result is filed; the mutator allocates only in pages it took from its own lists |
 //! | No sweep during a GC | every GC ends the last sweep before its root and CSS scan (`finish_sweeping` first); the sweeper never overlaps the roots, the CSS or the markers |
-//! | What the sweeper reads of a live cell | the kind byte (an atomic) and the size fields of its kind, which the mutator never writes after the cell's first GC (a THIN string changes its kind, but CONS, SLICED and THIN are all 32 B) |
+//! | What the sweeper reads of a live cell | the kind byte (an atomic) and the size fields of its kind, which the mutator never writes after the cell's first GC but in `Heap::trim_front`, and there only when every page is settled (a THIN string changes its kind, but CONS, SLICED and THIN are all 32 B) |
 //! | What the sweeper writes | the page's bitmaps, line marks and dead cells (zap); never a live cell, a page header, `Memory`, the heap's stats or kind table |
 //! | Hand-offs | the job through the sweeper's mutex; each result through the job's mutex; the end wait reads `open` with SeqCst after every index is taken ([`Claims`] doc) |
 //! | A panic | caught on the sweeper thread and raised again on the heap's thread at the next filing (release builds abort, `panic = "abort"`) |
@@ -1112,7 +1112,8 @@ mod sweeper {
     // `ConcurrentSweep`), and the sweeper thread touches a page only between a claim and its
     // `done` (`Claims`). Each page goes to one thread. The cells of a page are read only for
     // their kind byte (an atomic) and the size fields of their kind, which the mutator never
-    // writes after the cell's first GC (03-gc S2a part-2 note); dead cells are zapped, and no
+    // writes after the cell's first GC (03-gc S2a part-2 note) but in `Heap::trim_front`, which
+    // changes no small cell and no bitmap before every page settled; dead cells are zapped, and no
     // thread reaches a dead cell. The other fields are atomics, mutexes, or not written after
     // the job is made.
     unsafe impl Send for Job {}
