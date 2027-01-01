@@ -1,0 +1,81 @@
+own: 1
+own set: 39,78
+proto get: 2
+proto set: 39,40
+super get: 4
+super set: 39,40
+private: 6
+private set: 78
+field: 80
+static: AB
+fields: 8
+out of line: 4
+out of line set: 78
+out of line proto: 40
+out of line proto set: 78
+mega get: 360
+mega set: 738
+poly get: 60
+string strict: string3
+string sloppy: object3
+string set: 1
+number: 79
+symbol and string: string2symstring2undefined
+getter throws: Error: in getter t@30 hot@31 reps@10
+setter throws: TypeError: in setter 3 t@30 hot2@31 reps@10
+no setter sloppy: ok 5
+no setter strict: TypeError: Cannot set property only of #<Object> which has only a getter @32 reps@10 @32
+no getter: ok undefined
+caught inside: ok c in getter
+class as getter: TypeError: Class constructor K cannot be invoked without 'new' @34 reps@10 @34
+class as setter: TypeError: Class constructor K cannot be invoked without 'new' @34 reps@10 @34
+bound getter: number5
+bound setter: 39
+proxy getter: proxy object
+getter with parameters: true
+setter with none: 40
+setter with 3: [39,null,null]
+generator getter: 4
+async getter: function
+host getters: 12gitrue
+proto: true
+set proto: true
+host getter wrong: TypeError: Method get Map.prototype.size called on incompatible receiver #<Map> @42 reps@10 @42
+regexp: ok undefined
+changed 199: 1
+changed 200: 2
+changed 299: 2
+changed 300: 3
+changed 399: 3
+deleted: [2,null,null,5,5]
+self change: [8,9,8,9]
+warm: 4
+deep get: RangeError true
+deep set: RangeError true
+deep get: RangeError true
+deep set: RangeError true
+deep get: RangeError true
+deep set: RangeError true
+order: ["a","v","b7","a","gb","v","b9"]
+initializers: 2,2,2,2,3,4
+initializer throws: RangeError: field @49 @49 T@49
+constant fields: {"x":1,"y":"k","z":null}
+constant fields derived: {"x":1,"y":"k","z":null,"w":2}
+destructure: 200
+getter with loop: 190
+setter chain: 81
+field of this: 39
+field out of line: 39
+no such field: undefined
+field of the prototype: up
+getter of a getter: 39
+private field: 16
+field, 4 shapes: 6
+field, 12 shapes: 66
+field of each type: NaNfalse
+field after a delete: 39
+private of another object: TypeError: Cannot read private member #s from an object whose class did not declare it secret@52 @55 reps@10
+another object: 5
+a field that is a getter now: now a getter
+field of a proxy: 4
+own field of a prototype: false

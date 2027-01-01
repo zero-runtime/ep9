@@ -2492,10 +2492,10 @@ impl crate::frame::VmStack {
     /// Slots past [`VmStack::end`](crate::frame::VmStack::end) for the stores of a call site of T1
     /// text (`t1_call.rs`). They come before the size test of the new frame: the arguments, 255 at
     /// most (or as many elements of the list of an `apply`), right above the registers of the caller, then
-    /// the receiver and the header. The fill of the registers there writes up to 4 slots past a frame that
-    /// fits. Any other text that writes words right above the registers before a size test (the 2 words of
-    /// an accessor call) has its room here too: these slots, and not the ones of `GUARD`, are for writes of
-    /// T1 text.
+    /// the receiver and the header. The registers of a frame that fits get up to 4 slots more past its end for
+    /// a callee in T0 and from Rust, and up to 3 from form T code, which writes its own ones behind its DE.
+    /// Any other text that writes words right above the registers before a size test (the value of a store,
+    /// for a setter) has its room here too: these slots, and not the ones of `GUARD`, are for writes of T1 text.
     pub(crate) const SITE_ROOM: usize = 256 + HEADER;
 
     /// All slots past the end that the stack allocates.

@@ -13,7 +13,7 @@
 //! | `the_stack_trace_of_a_constructor` | the names and the places are those of T0 |
 //! | `the_frames_of_classes_with_fields` | a class with fields and a default constructor pushes its frames and those of its parents in 1 step, also at its first construct, from T1 code of both forms |
 //! | `the_constructor_after_default_ones_is_sampled` | a construct that passes default constructors samples the constructor that runs, so it can get code; T0, no hook makes code here |
-//! | `form_t_text_constructs_directly` | entry 25 makes nearly each `new` of a program: a class, fields, a derived class, a plain function, 1 in dictionary mode. A count of the VM: only in a build with `--features ep9_vm/tier-stats` |
+//! | `form_t_text_constructs_directly` | entry 30 makes nearly each `new` of a program: a class, fields, a derived class, a plain function, 1 in dictionary mode. A count of the VM: only in a build with `--features ep9_vm/tier-stats` |
 //!
 //! Every test body runs on a worker thread with a time guard of 120 s.
 #![cfg(all(
@@ -351,7 +351,7 @@ fn form_t_text_constructs_directly() {
             plan(None);
             let after = ep9_vm::tier::construct_frame_counts();
             assert_eq!(r, Ok(ROUNDS.to_string()), "{ctor}");
-            // Entry 25 in the leaf, with a new receiver from the heap, or for a callee in T0. The
+            // Entry 30 in the leaf, with a new receiver from the heap, or for a callee in T0. The
             // counts are totals of the process, and the tests of this file run at the same time.
             let direct: u64 = (0..3).map(|i| after[i] - before[i]).sum();
             assert!(direct > ROUNDS * 9 / 10, "{ctor}: {before:?} {after:?}");

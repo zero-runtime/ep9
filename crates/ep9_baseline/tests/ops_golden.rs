@@ -6,8 +6,8 @@
 //! `golden/ops-<arch>.txt` (made by `scripts/t1-ops-golden.sh`, never by ep9 code).
 
 use ep9_baseline::ops::{
-    self, Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
-    Raw, ShiftOp, SmiField, StubCase,
+    self, Arg, Base, Bit, Cc, F, FOp, LastField, Native, NumberBits, OpError, OpResult, Ops,
+    PolyFacts, R, Raw, ShiftOp, SmiField, StubCase,
 };
 use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
 
@@ -78,7 +78,7 @@ fn cases() -> Vec<Case> {
         ("mov_imm_int32_neg", |o, _| {
             o.mov_imm(R::T0, TAG | 0xffff_ffff)
         }),
-        ("untag_native", |o, _| o.untag_native(R::T0, 1 << 49)),
+        ("untag_native", |o, _| o.untag_native(R::T0.into(), 1 << 49)),
         ("add_imm_small", |o, _| o.add_imm(R::T1, 7)),
         ("add_imm_big", |o, _| o.add_imm(R::T1, 70000)),
         ("is_int32", |o, l| o.is_int32(R::Acc, TAG, l)),
@@ -122,9 +122,12 @@ fn cases() -> Vec<Case> {
         ("call_rt_unwind_frame", |o, _| {
             o.call_rt(21, 0, Arg::None).map(drop)
         }),
-        // Form T (the CALL car): the marker R, the address of P, the pad, the record with the
+        // Form T (the CALL car): the way back with the marker R, its address, the pad, the record with the
         // handler arguments, the leave by a jump, and the call seam (entry 22).
-        ("marker", |o, _| o.marker()),
+        ("resume_point", |o, _| {
+            let pad = o.asm().new_label();
+            o.resume_point(pad, Some(24))
+        }),
         ("addr", |o, l| o.addr(R::T0, l)),
         ("pad_jc", |o, _| o.pad_jc()),
         ("enter_record_t", |o, _| o.enter_record_t().map(drop)),
@@ -267,8 +270,6 @@ fn cases() -> Vec<Case> {
         ("call_rt_off_none", |o, _| {
             o.call_rt_off(7, Arg::None).map(drop)
         }),
-        ("call_rt_case", |o, _| o.call_rt_case(7).map(drop)),
-        ("set_off_slot", |o, _| o.set_off_slot(-8)),
         // The named store.
         ("is_no_number", |o, l| o.is_no_number(R::Acc, 1 << 49, l)),
         ("kind_in", |o, l| o.kind_in(R::T1, R::T2, l)),
@@ -344,7 +345,7 @@ fn cases() -> Vec<Case> {
         ("tst32_imm_long", |o, _| o.tst32_imm(R::T0, 5)),
         ("kind_below", |o, l| o.kind_below(R::Acc, 5, 16, l)),
         ("add_off", |o, _| o.add_off(R::T0)),
-        // The call of a site (entry 26) and the pad P (entry 27).
+        // The call of a site, and the return to it: it goes on at R + SITE_MARK, there is no pad.
         ("lea_slot", |o, _| o.lea_slot(R::T1, 14)),
         ("lea_slot_far", |o, _| o.lea_slot(R::T1, 600)),
         ("ld_pair", |o, _| o.ld_pair(R::T1, R::T0, Base::Fp, -64)),
@@ -363,9 +364,14 @@ fn cases() -> Vec<Case> {
         ("st_pair_far", |o, _| {
             o.st_pair(R::T2, R::T0, Base::R(R::T1), -520)
         }),
-        ("call_site", |o, _| o.call_site(2400, 11).map(drop)),
-        ("jmp_site", |o, _| o.jmp_site()),
-        ("pad_resume", |o, _| o.pad_resume(2408).map(drop)),
+        ("call_site", |o, l| {
+            o.call_site(l, 40, Some(11), Some(24)).map(drop)
+        }),
+        ("tail_site", |o, _| o.tail_site(2400, Some(11))),
+        ("to_site", |o, _| {
+            o.untag_native(Native::Info(-32), 1 << 49)?;
+            o.to_site(R::T0, 24)
+        }),
         // The exit through the shared jump out of the code range (aarch64).
         ("leave_t_far", |o, _| {
             o.leave_t(R::T0, R::T1, 0, 3000).map(drop)
@@ -385,6 +391,26 @@ fn cases() -> Vec<Case> {
         ("inc_slot", |o, _| o.inc_slot(4)),
         ("inc_slot_far", |o, _| o.inc_slot(200)),
         ("step_stub", |o, _| o.step_stub(2424, 17)),
+        // The other forms of a site, and the registers of a new frame.
+        ("resume_point_data", |o, _| {
+            let pad = o.asm().new_label();
+            o.resume_point(pad, None)
+        }),
+        ("call_site_known", |o, l| {
+            o.call_site(l, 40, None, None).map(drop)
+        }),
+        ("tail_site_known", |o, _| o.tail_site(2400, None)),
+        ("untag_native_fp", |o, _| {
+            o.untag_native(Native::ToFp(R::T1), 1 << 49)
+        }),
+        ("fill_0", |o, _| o.fill(0)),
+        ("fill_1", |o, _| o.fill(1)),
+        ("fill_2", |o, _| o.fill(2)),
+        ("fill_3", |o, _| o.fill(3)),
+        ("fill_4", |o, _| o.fill(4)),
+        ("fill_6", |o, _| o.fill(6)),
+        ("fill_11", |o, _| o.fill(11)),
+        ("fill_97", |o, _| o.fill(97)),
     ]
 }
 
@@ -515,8 +541,9 @@ fn x64_ops_match_the_llvm_golden() {
     check(Arch::X64, X64_S, X64_TXT);
 }
 
-/// T1 S6 head 3: the distances to the direct pads DE and DP are the lengths of the 2 seams, with
-/// a limit offset of a short and of a long displacement on x86-64.
+/// T1 S6 head 3: the distance to the direct pad DE is the length of the enter seam, with
+/// a limit offset of a short and of a long displacement on x86-64; and a marker lies `site_mark` before the
+/// return address of its call.
 #[test]
 fn the_direct_offsets_are_the_lengths_of_the_seams() {
     for arch in [Arch::A64, Arch::X64] {
@@ -527,22 +554,24 @@ fn the_direct_offsets_are_the_lengths_of_the_seams() {
             o.enter_record_t().expect("record");
             o.native_stack_check(limit, l).expect("check");
             o.ld(R::T2, Base::Fp, -32).expect("the info");
-            o.untag_native(R::T2, 1 << 49).expect("the info");
+            o.untag_native(R::T2.into(), 1 << 49).expect("the info");
             o.mov_imm(R::Acc, 10).expect("undefined");
             let k = o.asm().offset();
             assert_eq!(o.direct_entry_off(limit), k, "{arch:?}: DE, limit {limit}");
         }
         let mut o = ops::new(arch);
-        o.marker().expect("marker");
-        o.pad_resume(2408).expect("pad");
-        let c = o.asm().offset();
-        assert_eq!(o.resume_direct_off(), c, "{arch:?}: DP");
-        let mut o = ops::new(arch);
-        o.marker().expect("marker");
+        let to = o.asm().new_label();
+        let ret = o.call_site(to, 40, None, Some(24)).expect("a call");
+        let r = ret - o.site_mark();
+        o.bind(to).expect("bind");
         let text = finalize_jit(&o.into_asm().finish().expect("finish"), &Env)
             .expect("finalize")
             .text;
-        assert_eq!(text[0], ops::STUB_RESUME, "{arch:?}: the first byte of R");
+        assert_eq!(
+            text[r as usize],
+            ops::STUB_RESUME,
+            "{arch:?}: the first byte of R"
+        );
     }
 }
 

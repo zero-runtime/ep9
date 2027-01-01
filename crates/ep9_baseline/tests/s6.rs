@@ -593,7 +593,7 @@ fn head_3b_the_text_by_class() {
 /// The shared tail of a step result 0: a function has 1, its 1 table call takes the offset from
 /// the register, and the rows of the site table give the sizes of a class F site (the site, its
 /// way to the tail), of the miss block of a named load, and of the tail (the last row). In form T that
-/// block also has the way to the shared part of the accessors, which has 1 more table call of that kind.
+/// block is the call of an accessor, which has no way to the tail.
 #[test]
 fn head_3b_the_shared_tail() {
     let u = unit("function f(a, b, o) { const x = a ** b; return o.x; }");
@@ -605,9 +605,9 @@ fn head_3b_the_shared_tail() {
     let rt = common::layout().rt;
     for (arch, control, entry, want) in [
         (Arch::A64, Control::Nested, rt.run_t0, [28, 8, 36, 28]),
-        (Arch::A64, Control::Threaded, rt.unwind, [28, 8, 64, 36]),
+        (Arch::A64, Control::Threaded, rt.unwind, [28, 8, 32, 36]),
         (Arch::X64, Control::Nested, rt.run_t0, [33, 10, 43, 31]),
-        (Arch::X64, Control::Threaded, rt.unwind, [33, 10, 85, 51]),
+        (Arch::X64, Control::Threaded, rt.unwind, [33, 10, 31, 51]),
     ] {
         let mut r = request(f, arch, DataReg::Vector);
         r.control = control;
@@ -615,11 +615,9 @@ fn head_3b_the_shared_tail() {
         let calls = t.calls.iter().filter(|c| c.off == OFF_IN_REGISTER);
         let calls: Vec<_> = calls.map(|c| c.entry).collect();
         let threaded = control == Control::Threaded;
-        let shared = threaded.then_some(rt.access_frame);
-        let all: Vec<_> = shared.into_iter().chain([entry]).collect();
-        assert_eq!(calls, all, "{arch:?}: 1 tail");
-        // The load has 2 jumps in form T: a case that is no field, and a miss that `access_push` leaves at 0.
-        let jumps = 2 + usize::from(threaded);
+        assert_eq!(calls, [entry], "{arch:?}: 1 tail");
+        // The load has none in form T.
+        let jumps = 2 - usize::from(threaded);
         assert_eq!(t.tail_jumps.len(), jumps, "{arch:?}: {:?}", t.tail_jumps);
         // The instruction before each jump sets the offset: `movz x2, #off`, `mov edx, off`.
         for &(at, off) in &t.tail_jumps {
@@ -643,86 +641,86 @@ fn head_3b_the_shared_tail() {
             of.nth(n).expect("the row")
         };
         let (step, load) = (off(Opcode::Exp), off(Opcode::GetNamedProperty));
-        // The miss block is the one with the second jump to the tail.
-        let miss = rows.partition_point(|r| r.0 <= t.tail_jumps[1].0) - 1;
+        // The miss block is the one with the second jump to the tail, or with the call of an accessor.
+        let miss = match t.calls.iter().find(|c| c.entry == rt.access_site) {
+            Some(c) => c.ret,
+            None => t.tail_jumps[1].0,
+        };
+        let miss = rows.partition_point(|r| r.0 <= miss) - 1;
         assert_eq!(rows[miss].1, load);
         let got = [nth(step, 0), nth(step, 1), miss, rows.len() - 1].map(size);
         assert_eq!(got, want, "{arch:?} {control:?}");
     }
 }
 
-/// Form T: a load or a store that is no field goes to `access_frame`, with what the routine of the other
-/// cases says of it, and a plain miss calls `access_push` in the site. (Each way gives the right result, so no
-/// run shows a wrong one: it is only slower.) On aarch64, where a word is an instruction.
+/// Form T: a load or a store that is no field calls the routine of its accessors in the site, with the case that
+/// the routine of the other cases gives, and a plain miss comes to the same call with no case. (Each way gives
+/// the right result, so no run shows a wrong one: it is only slower.)
 #[test]
-fn a_case_that_is_no_field_goes_to_access_frame() {
-    let rt = common::layout().rt;
-    for src in [
-        "function f(o) { return o.x; }",
-        "function f(o) { o.x(); }",
-        "function f(o, v) { o.x = v; }",
-    ] {
-        let u = unit(src);
-        let mut r = request(&u.functions[1], Arch::A64, DataReg::Vector);
-        r.control = Control::Threaded;
-        let t = translate(&r).expect("translates");
-        let code = finalize_unit(&t.desc, &Unit).expect("finalizes");
-        let word = |at: u32| {
-            let at = at as usize;
-            u32::from_le_bytes(code.text()[at..at + 4].try_into().expect("4 bytes"))
-        };
-        let next_call = |at: u32| t.calls.iter().find(|c| c.ret > at).expect("a call");
-        let [case, push] = [0, 1].map(|i| t.tail_jumps[i].0);
-        // The block of the case is where the routine comes back: `b.eq done`, `cbz T1, miss`, `adr`,
-        // `movz`, `b`. `blr x16` comes before it.
-        assert_eq!(word(case - 20), 0xd63f_0200, "{src}: the call");
-        assert_eq!(word(case - 16) & 0xff00_001f, 0x5400_0000, "{src}: `b.eq`");
-        // `cbz`: the condition has 19 bits, in words. The miss is the next instruction after the jump.
-        let mut o = ops::new(Arch::A64);
-        let miss = o.asm().new_label();
-        o.jz(R::T1, miss).expect("the op");
-        for _ in 0..3 {
-            o.pad_jc().expect("the op");
-        }
-        o.bind(miss).expect("the op");
-        o.pad_jc().expect("the op");
-        let jz = finalize_unit(&o.into_asm().finish().expect("finish"), &Unit).expect("finalizes");
-        assert_eq!(
-            word(case - 12).to_le_bytes(),
-            jz.text()[..4],
-            "{src}: `cbz`"
-        );
-        let call = next_call(case);
-        assert_eq!(call.entry, rt.access_push, "{src}: the miss");
-        // Its result 0 goes to the shared tail (`cbnz acc`, `adr`, `movz`, `b`).
-        assert_eq!(push, call.ret + 12, "{src}");
-        assert_eq!(word(call.ret) >> 24, 0xb5, "{src}: `cbnz`");
-        // `b label`: 26 bits, in words.
-        assert_eq!(word(case) >> 26, 0b00_0101, "{src}: `b`");
-        let shared = case.wrapping_add_signed((word(case) << 6).cast_signed() >> 4);
-        assert_eq!(next_call(shared).entry, rt.access_frame, "{src}: the case");
-    }
-}
-
-/// The offset register does not live through the call of `access_frame`. After its 0 the shared tail reads
-/// the offset again, or an error that leaves the function would ask for the handler of another place.
-#[test]
-fn a_0_of_access_frame_reads_the_offset_again() {
+fn a_case_that_is_no_field_goes_to_access_site() {
     let l = common::layout();
-    for (arch, off_slot) in [Arch::A64, Arch::X64].map(|a| (a, i64::from(l.access.offset_slot))) {
-        let u = unit("function f(o) { return o.x; }");
-        let mut r = request(&u.functions[1], arch, DataReg::Vector);
-        r.control = Control::Threaded;
-        let t = translate(&r).expect("translates");
-        let code = finalize_unit(&t.desc, &Unit).expect("finalizes");
-        let mut o = ops::new(arch);
-        o.set_off_slot(off_slot).expect("the op");
-        let read =
-            finalize_unit(&o.into_asm().finish().expect("finish"), &Unit).expect("finalizes");
-        let read = read.text();
-        let call = t.calls.iter().find(|c| c.entry == l.rt.access_frame);
-        let after = &code.text()[call.expect("the call").ret as usize..];
-        let n = after.windows(read.len()).filter(|w| *w == read).count();
-        assert_eq!(n, 1, "{arch:?}");
+    for (src, set) in [
+        ("function f(o) { return o.x; }", false),
+        ("function f(o) { o.x(); }", false),
+        ("function f(o, v) { o.x = v; }", true),
+    ] {
+        for arch in [Arch::A64, Arch::X64] {
+            let u = unit(src);
+            let mut r = request(&u.functions[1], arch, DataReg::Vector);
+            r.control = Control::Threaded;
+            let t = translate(&r).expect("translates");
+            let mut calls = t.calls.iter().filter(|c| c.entry == l.rt.access_site);
+            let call = calls.next().expect("the call");
+            assert!(calls.next().is_none(), "{src}");
+            let text = finalize_unit(&t.desc, &Unit)
+                .expect("finalizes")
+                .text()
+                .to_vec();
+            // The place of the frame: for a setter the kept slots and the argument, then the receiver, the header.
+            let below = if set {
+                i64::from(l.access.slots) + 1
+            } else {
+                0
+            };
+            let place = i64::from(r.register_count) + below + 9;
+            let mut o = ops::new(arch);
+            o.lea_slot(R::T0, place).expect("the op");
+            let to = o.asm().new_label();
+            let ret = o
+                .call_site(to, call.off, None, Some(l.fi_vector))
+                .expect("the op");
+            if set {
+                let kept = i64::from(r.register_count) + i64::from(l.access.slots) - 1;
+                o.ld_slot(R::Acc, kept).expect("the op");
+            }
+            let end = o.asm().offset() as usize;
+            // The block of a plain miss: T1 = 0, then the jump up to the call.
+            o.mov_imm(R::T1, 0).expect("the op");
+            let miss = end..o.asm().offset() as usize;
+            o.bind(to).expect("the op");
+            o.pad_jc().expect("the op");
+            let want =
+                finalize_unit(&o.into_asm().finish().expect("finish"), &Unit).expect("finalizes");
+            let want = want.text();
+            let at = (call.ret - ret) as usize;
+            // (The distance of the call is another one there.)
+            let field = match arch {
+                Arch::A64 => ret as usize - 8..ret as usize - 4,
+                Arch::X64 => ret as usize - 4..ret as usize,
+            };
+            assert_eq!(
+                text[at..][..field.start],
+                want[..field.start],
+                "{src} {arch:?}"
+            );
+            let back = field.end..end;
+            assert_eq!(text[at..][back.clone()], want[back], "{src} {arch:?}");
+            let jump = if arch == Arch::A64 { 4 } else { 5 };
+            assert_eq!(
+                text[at + end + jump..][..miss.len()],
+                want[miss],
+                "{src} {arch:?}"
+            );
+        }
     }
 }

@@ -287,10 +287,12 @@ fn every_table_call_passes_an_instruction_start() {
     assert!(prefixed > 0, "no table call at a prefixed instruction");
 }
 
-/// The function of the corpus with a call and a construct (`c`), and the text of its form T
-/// translation, finalized as unit text (`finalize_unit` runs `check_text`).
+/// A function with a call, a construct and a call with 256 arguments (entry 22), and the text of its form T translation, finalized as unit text (`finalize_unit` runs `check_text`).
 fn form_t_text(arch: Arch) -> (ep9_baseline::Translation, Vec<u8>) {
-    let u = unit(CORPUS[6]);
+    let many = "a, ".repeat(256);
+    let u = unit(&format!(
+        "function c(f, a) {{ f(a); new f(a); return f({many}); }}"
+    ));
     let f = &u.functions[1];
     let r = ep9_baseline::CompileRequest {
         control: Control::Threaded,
@@ -304,13 +306,13 @@ fn form_t_text(arch: Arch) -> (ep9_baseline::Translation, Vec<u8>) {
 
 /// The call sequence of form T (the S4 design :164): the whole text of a function with calls
 /// passes `check_text` (each `adr` reaches its text, the x86-64 decode takes `sti`, `endbr64`,
-/// `lea [rip]` and `jmp r11`); the piece entry pad + `adr` + marker R + pad P alone passes
-/// `check_pads`; in a full `check_pads` run the only findings are `IndirectTargetNotProven` (at
+/// `lea [rip]` and `jmp r11`); in a full `check_pads` run the only findings are
+/// `IndirectTargetNotProven` (at
 /// the `br x16` of the exit and at the table calls: the text writes x28, route
-/// UNIT-PADS-WIRING, O-11) and `NoLandingPad` at a marker R, which is data.
+/// UNIT-PADS-WIRING, O-11) and `NoLandingPad` at a marker R, whose address is a return pc: only a `ret`
+/// goes there.
 #[test]
 fn form_t_call_sequence_checks() {
-    use ep9_baseline::ops::{self, R};
     use ep9_masm::{Finding, check_pads};
     for arch in [Arch::A64, Arch::X64] {
         let (t, text) = form_t_text(arch);
@@ -320,25 +322,11 @@ fn form_t_call_sequence_checks() {
                 .any(|c| c.entry == common::layout().rt.call_push),
             "{arch:?}: the function calls entry 22"
         );
-        let mut o = ops::new(arch);
-        let p = o.asm().new_label();
-        o.pad_jc().expect("pad");
-        o.addr(R::T0, p).expect("adr");
-        o.marker().expect("marker");
-        o.bind(p).expect("bind");
-        o.pad_jc().expect("pad");
-        let desc = o.into_asm().finish().expect("finish");
-        let piece = finalize_unit(&desc, &Unit).expect("check_text takes the piece");
-        let piece = piece.text();
-        assert_eq!(check_pads(arch, piece), vec![], "{arch:?}: the piece");
-        let marker_len = if arch == Arch::A64 { 4 } else { 1 };
-        let at = piece.len() - 4 - marker_len;
-        assert_eq!(piece[at], 0xfb, "{arch:?}: R starts with 0xFB");
         if arch == Arch::A64 {
             let full = check_pads(arch, &text);
-            // A direct call takes the address of its marker R as a return pc (`adr`). No jump
-            // goes to R: a return exit adds the distance of the pad DP to it.
-            let marker = |at: u32| text[at as usize..].starts_with(&[0xfb, 0, 0, 0]);
+            // `call_push` takes the address of a way back (`adr`). No jump goes there.
+            let marker =
+                |at: u32| text[at as usize & !3..][0] == 0xfb || text[at as usize - 4] == 0xfb;
             assert!(
                 full.iter().all(|f| match *f {
                     Finding::IndirectTargetNotProven { .. } => true,
@@ -359,11 +347,11 @@ fn form_t_call_sequence_checks() {
 }
 
 /// Form T text leaves by jumps only (the S4 design :166): each epilogue (a remember row to a
-/// restore row) ends in the exit jump (`br x16` / `jmp r11`, on Windows with REX.W), or in the jump of a pad P to entry
-/// 27 (`br x16` / `jmp [rdi + disp32]`), and no aarch64 word outside the shared
-/// routines and the ones of the generator steps, whose caller is the text itself, is a `ret`.
+/// restore row) ends in the exit jump (`br x16` / `jmp r11`, on Windows with REX.W), and the 1 aarch64 `ret`
+/// outside the shared routines and the ones of the generator steps, whose caller is the text itself, is the
+/// return to a site: `ret x9`, which leaves the native record as it is.
 #[test]
-fn form_t_never_returns_by_ret() {
+fn form_t_leaves_by_jumps() {
     for arch in [Arch::A64, Arch::X64] {
         let (t, text) = form_t_text(arch);
         let jump: &[u8] = match arch {
@@ -380,23 +368,22 @@ fn form_t_never_returns_by_ret() {
             })
             .collect();
         assert!(!ends.is_empty(), "{arch:?}: the shared exit");
-        let l = common::layout();
-        let word = l.rt_word(l.rt.resume_site).to_le_bytes();
-        let pad = [&[0xff, 0xa7][..], &word].concat();
         for at in ends {
             let before = &text[..at as usize];
-            assert!(
-                before.ends_with(jump) || (arch == Arch::X64 && before.ends_with(&pad)),
-                "{arch:?}: the exit at {at}"
-            );
+            assert!(before.ends_with(jump), "{arch:?}: the exit at {at}");
         }
         if arch == Arch::A64 {
             let near = t.share.routines[0] as usize..t.share.generator_routines[1] as usize;
+            let mut returns = 0;
             for (i, w) in text.chunks(4).enumerate() {
                 let w = u32::from_le_bytes(w.try_into().expect("a word"));
                 let ret = w & 0xffff_fc1f == 0xd65f_0000;
-                assert!(!ret || near.contains(&(4 * i)), "`ret` at {}", 4 * i);
+                if ret && !near.contains(&(4 * i)) {
+                    assert_eq!(w, 0xd65f_0120, "`ret` at {}", 4 * i);
+                    returns += 1;
+                }
             }
+            assert_eq!(returns, 1, "the return exit");
         }
     }
 }

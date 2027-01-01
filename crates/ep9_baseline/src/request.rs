@@ -46,8 +46,9 @@ pub enum Control {
     /// Form T (the CALL car): the T0 handler ABI `(cx, pc, fp, acc) -> u64`, entered by a jump
     /// from the handler of byte 0xFD. It never nests: a call goes through
     /// `RuntimeTable::call_push` (a frame push, then a jump), and the leave, the return and the
-    /// throw leave by a jump to `Cx.table[*pc]`. A callee returns to the resume marker R after
-    /// the call (first byte 0xFB); the handler of 0xFB jumps to the pad P after it.
+    /// throw leave by a jump to `Cx.table[*pc]`. A callee returns to the resume marker R of
+    /// the call (first byte 0xFB): the text goes on `SITE_MARK` bytes behind R (`ep9_vm::layout`), there is
+    /// no pad.
     Threaded,
 }
 
@@ -101,14 +102,15 @@ pub struct RtEntries {
     pub call_push: u32,
     /// 24, `access_push` (the access entry of form T).
     pub access_push: u32,
-    /// 25, `construct_frame` (the direct construct of form T).
-    pub construct_frame: u32,
     /// 26, `call_site` (the call of form T).
     pub call_site: u32,
-    /// 27, `resume_site` (the code after a pad P of form T).
-    pub resume_site: u32,
-    /// 28, `access_frame` (the getter or the setter of a case that form T text found).
-    pub access_frame: u32,
+    /// 30, `construct_site` (the direct construct of form T).
+    pub construct_site: u32,
+    /// 31, `placed_site` (the part of `call_site` for a FUNCTION with no push word).
+    pub placed_site: u32,
+    /// 32, `access_site` (the getter or the setter of a case that form T text found, and every other named
+    /// access that is no field).
+    pub access_site: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
@@ -278,8 +280,6 @@ pub struct VmLayout {
     pub length: LengthFacts,
     /// The facts of the inline named store of T1 S6 head 3b.
     pub store: StoreFacts,
-    /// The site word of `RtEntries::construct_frame`.
-    pub call_frame: CallFrameFacts,
     /// The operand of `RtEntries::call_site`.
     pub call_site: CallSiteFacts,
     /// The cell facts of `SwitchOnGeneratorState`.
@@ -290,7 +290,7 @@ pub struct VmLayout {
     pub shared: SharedFacts,
     /// The result of `RtEntries::access_push`.
     pub access: AccessFacts,
-    /// What the direct construct needs besides [`CallFrameFacts`].
+    /// What the direct construct needs.
     pub construct: ConstructFacts,
     /// The facts of the steps of T1 text and of the paths that take their place.
     pub steps: StepFacts,
@@ -525,20 +525,6 @@ pub struct CallSiteFacts {
     pub low_bits: u32,
 }
 
-/// The site word of a direct construct, but for its Call slot ([`ConstructFacts`]): the operand of
-/// `RtEntries::construct_frame` (VM_LAYOUT in `ep9_vm::layout`, `CALL_FRAME_*`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CallFrameFacts {
-    /// The first bit of the frame slot of the callee (an i16).
-    pub callee: u32,
-    /// The first bit of the argument count (8 bits).
-    pub argc: u32,
-    /// The first bit of the register count of the caller (16 bits).
-    pub registers: u32,
-    /// The result of `RtEntries::construct_frame` for a constructor that runs in T0.
-    pub t0: u64,
-}
-
 /// The cell facts of the inline generator steps (OBJECT_LAYOUT in `ep9_vm::layout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GeneratorFacts {
@@ -732,31 +718,20 @@ impl StubFacts {
     }
 }
 
-/// What `RtEntries::access_push` and `RtEntries::access_frame` give for a pushed frame
-/// (`ep9_vm::layout::ACCESS_*`).
+/// The facts of `RtEntries::access_site` (`ep9_vm::layout::ACCESS_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccessFacts {
-    /// `Cx.out_acc` for a pushed frame.
-    pub pushed: u64,
-    /// The result of `RtEntries::access_frame` for a pushed frame of form T code (`Cx.out_pc` is the
-    /// start of the code).
-    pub entered: u64,
-    /// The slots between the registers of the caller and that frame: the first one is for the text,
-    /// the last one holds the value of a store.
+    /// The slots between the registers of the caller and the frame of a setter: the last one holds the value of
+    /// the store. The frame of a getter has none.
     pub slots: u32,
     /// The runtime id of `RunClassFieldsInitializer`.
     pub initializer: u32,
-    /// The frame slot of the bytecode offset (an int32 Value).
-    pub offset_slot: i32,
 }
 
-/// The facts of `RtEntries::construct_frame` (`ep9_vm::layout::CONSTRUCT_FRAME_*`), whose operand is the
-/// site word of [`CallFrameFacts`] with the Call slot of the site, and of the
-/// opcodes around a `super(...)`.
+/// The facts of `RtEntries::construct_site` (`ep9_vm::layout::CONSTRUCT_FRAME_STUB`), and of the opcodes around a
+/// `super(...)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConstructFacts {
-    /// The first bit of the Call slot in the site word (16 bits).
-    pub slot: u32,
     /// The slots from the registers of the caller to the `fp` of the construct stub frame.
     pub stub: u32,
     /// The kind id of a FUNCTION cell.

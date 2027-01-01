@@ -53,8 +53,6 @@ pub(super) const QUIET: i64 = BUDGET / 2;
 
 /// A resume marker: its first byte is the RESUME stub.
 pub(super) static MARKER: [u8; 4] = [crate::interp::OP_RESUME_NATIVE; 4];
-/// Fake code starts: no test here calls the code.
-pub(super) static TEXT: [u8; 16] = [0; 16];
 
 /// The callees: the name (`s<n>` is sloppy and `t<n>` strict), the formals `n`, the registers.
 pub(super) const CALLEES: [(&str, bool, u32, u32); 8] = [
@@ -69,7 +67,7 @@ pub(super) const CALLEES: [(&str, bool, u32, u32); 8] = [
 ];
 
 /// The callees, `cold` (a function that stays in T0), `nested` and `bare` (as `cold`; a test gives them
-/// code), the class constructor `C`, and `caller` with a call of each kind.
+/// code), the class constructors `C` and `D` (derived), and `caller` with a call of each kind.
 pub(super) fn program() -> VerifiedUnit {
     let mut fns: Vec<(&str, FunctionCode)> = Vec::new();
     for (name, strict, formals, registers) in CALLEES {
@@ -95,6 +93,15 @@ pub(super) fn program() -> VerifiedUnit {
     let mut c = Asm::new(m);
     c.b.lda_undefined().return_();
     fns.push(("C", c.finish()));
+    let mut m = meta("D", 2, 0, 0, 0);
+    m.kind = FunctionKind::DerivedConstructor;
+    m.flags = FunctionFlags::STRICT | FunctionFlags::SIMPLE_PARAMETERS;
+    let mut d = FunctionBuilder::new(m);
+    for _ in 0..5 {
+        d.new_register();
+    }
+    d.lda_undefined().return_();
+    fns.push(("D", d.finish().expect("a function")));
     let mut a = Asm::new(meta("caller", 0, 0, 0, 0));
     let (f, slot) = (a.f, a.call);
     let l = a.b.new_register_list(4);
@@ -234,6 +241,7 @@ pub(super) fn setup_in(
     iso.register_host_function("host", 1, super::print);
     iso.with_cx_checkpoint(|cx| cx.run_script(program(), "t1f.js").map(|_| ()))
         .unwrap();
+    super::t1_site::more_realms(&mut iso);
     for (i, (name, strict, formals, registers)) in CALLEES.into_iter().enumerate() {
         let fi = function_info(global(&iso, name));
         let got = (fi.is_strict(), fi.parameter_count, fi.register_count);
@@ -242,7 +250,7 @@ pub(super) fn setup_in(
         if !code {
             continue;
         }
-        let at = core::ptr::from_ref(&TEXT[i]).addr();
+        let at = super::t1_site::code(i);
         // SAFETY: nothing calls `name` while it has the fake range.
         unsafe {
             install_code_form(
@@ -633,7 +641,7 @@ fn t1_frame_a_result_0_changes_nothing() {
             .into_iter()
             .enumerate()
         {
-            let at = core::ptr::from_ref(&TEXT[CALLEES.len() + i]).addr();
+            let at = super::t1_site::code(CALLEES.len() + i);
             // SAFETY: nothing calls the function while it has the fake range.
             unsafe { install_code_form(&iso.rt, fi, DispatchKind::Baseline, form, at..at + 1) }
                 .unwrap();
@@ -1353,7 +1361,7 @@ fn short_ways_equal(code: bool) {
         // A class with form T code, and a function with form T code and no vector.
         crate::feedback::ensure(&iso.rt, 0, function_info(functions[5].1));
         for (i, f) in [functions[5].1, bare].into_iter().enumerate() {
-            let (fi, at) = (function_info(f), core::ptr::from_ref(&TEXT[8 + i]).addr());
+            let (fi, at) = (function_info(f), super::t1_site::code(8 + i));
             let (kind, form) = (DispatchKind::Baseline, CodeForm::Threaded);
             // SAFETY: nothing calls the function while it has the fake range.
             unsafe { install_code_form(&iso.rt, fi, kind, form, at..at + 1) }.unwrap();
@@ -1501,7 +1509,7 @@ fn t1_frame_the_layout() {
             offset_of!(layout::RuntimeTable, tail.call_frame),
             size_of::<layout::RuntimeTable>()
         ),
-        (184, 184, 240)
+        (184, 184, 264)
     );
     let s = Site {
         off: 0,
@@ -1640,7 +1648,7 @@ fn t1_frame_a_cold_step_sees_the_return_pc_of_its_form() {
 // ---- entry 25: the direct construct ---------------------------------------------------------
 
 /// A `Construct` of `caller`: the site as entry 25 gets it, and its Call slot.
-fn construct_sites(fp: *mut u64) -> Vec<(Site, u32)> {
+pub(super) fn construct_sites(fp: *mut u64) -> Vec<(Site, u32)> {
     let fi = FrameRef(fp).info();
     // SAFETY: as in `sites`.
     let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
@@ -1669,13 +1677,20 @@ fn construct_frame(cx: &mut Cx, fp: *mut u64, s: &Site, slot: u32) -> u64 {
 }
 
 /// [`prepare`] for a construct of `callee` with `new_target`.
-fn prepare_construct(cx: &mut Cx, fp: *mut u64, s: &Site, callee: u64, new_target: u64, b: i64) {
+pub(super) fn prepare_construct(
+    cx: &mut Cx,
+    fp: *mut u64,
+    s: &Site,
+    callee: u64,
+    new_target: u64,
+    b: i64,
+) {
     prepare(cx, fp, s, callee, UNDEFINED, b);
     cx.tier.out_acc = new_target;
 }
 
 /// Puts the Call slot `slot` of `caller` back to (`key`, `value`).
-fn set_record(iso: &Isolate, fp: *mut u64, slot: u32, key: u64, value: u64) {
+pub(super) fn set_record(iso: &Isolate, fp: *mut u64, slot: u32, key: u64, value: u64) {
     let v = crate::feedback::vector(FrameRef(fp).info()).expect("a vector");
     crate::feedback::set_slot(&iso.rt, v, slot, key, value);
 }
@@ -1798,7 +1813,7 @@ fn t1_frame_a_construct_that_t0_must_make_changes_nothing() {
         let other = other.unwrap();
         let fi = function_info(other);
         crate::feedback::ensure(&iso.rt, 0, fi);
-        let at = core::ptr::from_ref(&TEXT[CALLEES.len()]).addr();
+        let at = super::t1_site::code(CALLEES.len());
         let form = CodeForm::Threaded;
         // SAFETY: nothing calls the function while it has the fake range.
         unsafe { install_code_form(&iso.rt, fi, DispatchKind::Baseline, form, at..at + 1) }

@@ -3,7 +3,7 @@
 //! entry 20 `construct` and never entry 1 `call_any`; a `Throw` calls entry 21 `unwind_frame`
 //! at its offset; no code calls entry 7 `unwind` (its walk goes on below the frame). Form T (the
 //! CALL car): a call of the call seam calls entry 26 `call_site` and no other; a `Construct` calls
-//! entry 25 `construct_frame`, then entry 22 `call_push`; a `Throw` calls entry 7 `unwind` (the full
+//! entry 30 `construct_site`; a `Throw` calls entry 7 `unwind` (the full
 //! walk); so does the shared tail that the result 0 of
 //! each step entry call jumps to with its offset (class S, class F, `ReThrow`: a throw that
 //! stopped at the frame walks on); no code calls `call_any`, `construct`, `record_call`, `run_t0`
@@ -65,8 +65,8 @@ fn the_seams_call_entries_20_and_21() {
 fn form_t_seams_call_entries_22_and_7() {
     let rt = layout().rt;
     assert_eq!((rt.unwind, rt.call_push), (7, 22));
-    assert_eq!((rt.access_push, rt.construct_frame), (24, 25));
-    assert_eq!((rt.call_site, rt.access_frame), (26, 28));
+    assert_eq!((rt.access_push, rt.construct_site), (24, 30));
+    assert_eq!((rt.call_site, rt.access_site), (26, 32));
     let nested = [
         rt.call_any,
         rt.construct,
@@ -74,7 +74,7 @@ fn form_t_seams_call_entries_22_and_7() {
         rt.run_t0,
         rt.unwind_frame,
     ];
-    let (mut calls, mut throws, mut steps) = (0, 0, 0);
+    let (mut calls, mut throws, mut steps, mut accesses) = (0, 0, 0, 0);
     for src in CORPUS {
         let u = unit(src);
         for (i, f) in u.functions.iter().enumerate() {
@@ -107,7 +107,7 @@ fn form_t_seams_call_entries_22_and_7() {
                                 .map(|c| c.entry)
                                 .collect();
                             let want: &[u32] = match s {
-                                Seam::Construct => &[rt.construct_frame, rt.call_push],
+                                Seam::Construct => &[rt.construct_site],
                                 _ => &[rt.call_site],
                             };
                             assert_eq!(got, want, "{what}: the calls at {off}");
@@ -127,6 +127,11 @@ fn form_t_seams_call_entries_22_and_7() {
                             ) => {}
                         Class::Step | Class::Family(_) | Class::Seam(Seam::Throw) => {
                             steps += 1;
+                            // A named access goes to the routine of the accessors in place of a step.
+                            if at(off, rt.access_site) {
+                                accesses += 1;
+                                continue;
+                            }
                             let to_tail = t.tail_jumps.iter().any(|j| j.1 == off);
                             let tail = at(OFF_IN_REGISTER, rt.unwind);
                             assert!(to_tail && tail, "{what}: step unwind at {off}");
@@ -139,5 +144,9 @@ fn form_t_seams_call_entries_22_and_7() {
     }
     assert!(calls >= 8, "{calls} call seams");
     assert!(throws >= 4, "{throws} Throw instructions");
-    assert!(steps >= 8, "{steps} step entry calls");
+    assert!(
+        steps - accesses >= 8,
+        "{steps} step entry calls, {accesses} accesses"
+    );
+    assert!(accesses >= 4, "{accesses} accesses");
 }

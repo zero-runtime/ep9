@@ -627,9 +627,12 @@ struct Weights {
     host: i64,
     /// Another call.
     call: i64,
+    /// A construct of a class or a function with bytecode, and another one.
     construct: i64,
-    /// Before the hotness [`ACCESSOR_HOT`].
+    new_host: i64,
+    /// Before the hotness [`ACCESSOR_HOT`], and from there on.
     accessor: i64,
+    accessor_hot: i64,
 }
 
 impl Weights {
@@ -646,7 +649,9 @@ impl Weights {
         host: HOST,
         call: CALL,
         construct: CONSTRUCT,
+        new_host: CONSTRUCT,
         accessor: STEP,
+        accessor_hot: ACCESSOR,
     };
     /// In a loop that runs ([`Pass`]): what 1 more of them in a loop wins or costs, measured with loops of 2 and 6
     /// of them, in 0.1 ns (an instruction is about as much). The first part: 2 models of AMD, 1 of Intel and a
@@ -658,8 +663,6 @@ impl Weights {
     ///   an array or an object literal                + 2 to - 39
     ///   `in`, a BigInt                               - 17 to - 43, - 11 to - 23
     ///   a call of a host function                    + 110 to - 28, most + 30
-    ///   a call of a function with code               + 33 to + 6
-    ///   a construct, a getter                        + 33 to - 7, + 64 to + 133
     ///   a load with 8 shapes                         0 (without its index)
     ///
     ///                                                x86-64          aarch64
@@ -669,6 +672,10 @@ impl Weights {
     ///   `()=>1`, `[]`, `{}`, `/x/`, a join of texts  + 3 to + 69     + 12 to + 121
     ///   a character `s[i]`                           + 15 to + 22    + 49 to + 71
     ///   for-in with 1 key, `finally`, `[i, s]`       + 95 to + 194   + 133 to + 175
+    ///   a call of a function with code               + 10 to + 22    + 33 to + 49
+    ///   a construct of one with bytecode             + 31 to + 132   + 68 to + 236
+    ///   another construct (`new Map()`)              - 26 to - 18    - 89 to - 78
+    ///   a getter; a setter                           + 84, + 21      + 108, + 81
     /// ```
     const PASS: Weights = Weights {
         mov: 2,
@@ -683,8 +690,10 @@ impl Weights {
         mega: 5,
         host: 0,
         call: -10,
-        construct: 10,
-        accessor: ACCESSOR,
+        construct: -20,
+        new_host: 90,
+        accessor: -10,
+        accessor_hot: -10,
     };
 
     fn step(&self, op: Opcode) -> i64 {
@@ -713,17 +722,22 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>, weights: &Weigh
         Control::Threaded => weights,
         Control::Nested => &Weights::CALL,
     };
-    let accessor = if hot { ACCESSOR } else { weights.accessor };
+    let accessor = if hot {
+        weights.accessor_hot
+    } else {
+        weights.accessor
+    };
     let ([lean, _, miss], inline) = (weights.steps, weights.inline);
-    let (construct, host, call, accessor, fields) = match control {
+    let (construct, new_host, host, call, accessor, fields) = match control {
         Control::Threaded => (
             weights.construct,
+            weights.new_host,
             weights.host,
             weights.call,
             -accessor,
             FIELDS,
         ),
-        Control::Nested => (CALL_N, CALL_N, CALL_N, -STEP, -STEP),
+        Control::Nested => (CALL_N, CALL_N, CALL_N, CALL_N, -STEP, -STEP),
     };
     let mut starts = code.starts.iter().peekable();
     let mut blocks = Vec::with_capacity(2 * code.starts.len() + 1);
@@ -765,7 +779,9 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>, weights: &Weigh
                 Some(gain) => weights.scale(gain),
                 None => -weights.step(insn.opcode),
             },
-            (Class::Seam(Seam::Construct), _) => -construct,
+            // The record names a constructor with bytecode only.
+            (Class::Seam(Seam::Construct), SiteUse::Inline) => -construct,
+            (Class::Seam(Seam::Construct), _) => -new_host,
             (Class::Seam(Seam::Call { .. }), SiteUse::Step) => -host,
             (Class::Seam(Seam::Call { .. }), _) => -call,
             (Class::Seam(_) | Class::Prefix, _) => 0,
@@ -2890,6 +2906,23 @@ mod tests {
         assert!(!has_code(&s, "steps") && has_code(&s, "ints"), "{s:?}");
         let last = of(&s, "steps").last().expect("a sample").2;
         assert!(last > 0, "the whole function gains: {last}");
+    }
+
+    /// A loop of constructs of a class goes over: its text pushes the 2 frames with no Rust. In the gain of the
+    /// whole function such a construct counts as a step.
+    #[test]
+    fn a_loop_of_constructs_goes_over() {
+        let src = "class C { constructor(a) { this.a = a; } }
+                   function make(n) {
+                       let r;
+                       for (let i = 0; i < n; i++) { r = new C(i); r = new C(i); r = new C(i); r = new C(i); }
+                       return r;
+                   }
+                   make(60000).a;";
+        let s = samples(Control::Threaded, src).expect("form T");
+        assert!(has_code(&s, "make"), "{s:?}");
+        let last = of(&s, "make").last().expect("a sample").2;
+        assert!(last < 0, "the whole function loses: {last}");
     }
 
     /// On aarch64 the table call of a `**` costs more than a small loop around it gains, and a larger loop pays for

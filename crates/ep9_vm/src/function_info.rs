@@ -75,9 +75,9 @@ pub(crate) struct FunctionInfo {
     pub flags: u32,
     pub function_id: u32,
     pub code: *const u8,
-    pub code_len: u32,
-    /// The JS `length` property.
-    pub length: u32,
+    /// The push word ([`push_word`]): what a push of a frame by T1 code asks of this function, in 1 load, next to
+    /// the entry of the slot. Each write of the slot and of the vector writes it again, and nothing else ([`kept`]).
+    pub push: Kept<u64>,
     /// Constant pool (Values, see unit.rs). Null for host functions and stubs.
     pub consts: *const Slot,
     /// Owning unit. Null for host functions and stubs.
@@ -131,10 +131,10 @@ pub(crate) struct FunctionInfo {
     /// when `leaf_key` fits the call. The builtin tables set both
     /// (`builtins::function_infos`).
     pub leaf: Option<crate::leaf::LeafFn>,
-    /// The push word ([`push_word`]): what a push of a frame by T1 code asks of this function, in 1
-    /// load. Each write of the dispatch slot and of the vector writes it again, and no other code can write
-    /// one of them ([`kept`]). The last field.
-    pub push: Kept<u64>,
+    /// The bytes of `code`.
+    pub code_len: u32,
+    /// The JS `length` property.
+    pub length: u32,
 }
 
 /// The FunctionInfo flags of a unit function.
@@ -612,18 +612,28 @@ mod tests {
 /// |---|---|
 /// | `T0` | the function runs in T0 and has a vector (a call has nothing to count); clear: it has form T code |
 /// | `SLOPPY` | not strict: a receiver that is no object is bound |
-/// | all 64 set ([`push_word::NEVER`]) | another path makes the call: a host function, a VM stub, a class constructor, form N or other native code, a function with no vector, a lazy stub |
+/// | the upper half all set ([`push_word::NO_CALL`]) | a class constructor: no call covers it, but a construct pushes its frame (`t1_call::construct_text`) |
+/// | all 64 set ([`push_word::NEVER`]) | another path makes the call and the construct: a host function, a VM stub, form N or other native code, a function with no vector, a lazy stub. (The registers have no room in any stack.) |
 ///
 /// It repeats what the dispatch slot, the flags, the counts and `feedback` say. So a tier change
 /// still writes the slot, which has the code address: this word has none.
 pub(crate) mod push_word {
     pub(crate) const NEVER: u64 = u64::MAX;
+    /// The upper half of a word that no call covers. The word of a class constructor has it with the bytes of
+    /// the registers in its lower half, for a construct (`t1_call::construct_text`).
+    pub(crate) const NO_CALL: u32 = u32::MAX;
     /// Bit 32: the callee is sloppy.
     pub(crate) const SLOPPY: u32 = 1;
     /// Bit 33: the callee runs in T0.
     pub(crate) const T0: u32 = 2;
     /// Parameter and register counts from here on have no room.
     pub(crate) const COUNT_END: u32 = 1 << 28;
+
+    /// Whether a call from T1 code can push a frame with the push word `w`.
+    #[inline(always)]
+    pub(crate) const fn has_call(w: u64) -> bool {
+        (w >> 32) as u32 != NO_CALL
+    }
 
     /// The largest upper half of a push word that a call with `argc` arguments covers.
     #[inline(always)]
@@ -768,7 +778,6 @@ pub(crate) mod kept {
                 _ => return push_word::NEVER,
             };
             if !self.is_bytecode()
-                || self.is_class_constructor()
                 || self.parameter_count >= push_word::COUNT_END
                 || self.register_count >= push_word::COUNT_END
             {
@@ -779,7 +788,11 @@ pub(crate) mod kept {
             } else {
                 push_word::SLOPPY
             };
-            let call = self.parameter_count << 2 | t0 | sloppy;
+            let call = if self.is_class_constructor() {
+                push_word::NO_CALL
+            } else {
+                self.parameter_count << 2 | t0 | sloppy
+            };
             u64::from(call) << 32 | u64::from(8 * self.register_count)
         }
     }

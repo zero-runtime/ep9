@@ -442,6 +442,7 @@ mod t1_frame;
 
 // Entry 26 `call_site`, the call of a site of T1 text (t1_site.rs).
 mod t1_site;
+mod t1_site_construct;
 
 // QUIET-GC: the GC between two jobs of a checkpoint (`abi/jobs.rs`). At the file end.
 mod jobs_quiet;
@@ -472,7 +473,7 @@ mod short_steps;
 // The short call path of T0 (call_short.rs).
 mod call_short;
 
-// T1-ACCESS-FRAME: entry 28 `access_frame` against entry 24 (t1_access_frame.rs). At the file end.
+// T1-ACCESS-FRAME: entries 32 `access_site` and 28 `access_frame` against entry 24 (t1_access_frame.rs). At the file end.
 mod t1_access_frame;
 
 // The frames of an error as data (`stack_frames.rs`, `abi/stack.rs`). At the file end.

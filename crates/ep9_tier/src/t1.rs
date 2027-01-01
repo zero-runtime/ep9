@@ -44,10 +44,10 @@ use std::sync::OnceLock;
 
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CallSiteFacts, CompileRequest, ContextNeed, Control, DataReg,
-    GeneratorFacts, HeapFacts, IcFacts, LengthFacts, LoopEntry, ModuleFacts, NumberFacts,
-    ProtoFacts, RtEntries, SHARED_ROUTINE_COUNT, StoreFacts, TestControls, Translation, ValueBits,
-    VmLayout, shared_routines, translate, translate_shared,
+    Arch, CallSiteFacts, CompileRequest, ContextNeed, Control, DataReg, GeneratorFacts, HeapFacts,
+    IcFacts, LengthFacts, LoopEntry, ModuleFacts, NumberFacts, ProtoFacts, RtEntries,
+    SHARED_ROUTINE_COUNT, SiteTexts, StoreFacts, TestControls, Translation, ValueBits, VmLayout,
+    shared_routines, translate, translate_shared,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_platform::CodeRange;
@@ -300,8 +300,20 @@ fn shared_stubs(control: Control) -> Option<&'static SharedStubs> {
         .as_ref()
 }
 
+/// The calls, the accesses and the constructs of a site for the shared slab.
+fn site_texts() -> SiteTexts {
+    SiteTexts {
+        calls: core::array::from_fn(|i| {
+            let count = (i < layout::SITE_TEXTS).then_some(i);
+            [false, true].map(|receiver| layout::site_text(count, receiver))
+        }),
+        accesses: [false, true].map(layout::access_text),
+        construct: layout::construct_text(),
+    }
+}
+
 fn build_shared_stubs(control: Control) -> Option<SharedStubs> {
-    let routines = shared_routines(HOST, control, layout()).ok()?;
+    let routines = shared_routines(HOST, control, layout(), &site_texts()).ok()?;
     let text_len = routines.desc.text.len();
     if text_len == 0 {
         return None;
@@ -534,8 +546,9 @@ fn place_code(
     };
     // SAFETY: the translator's code has the ABI of its control form (form N: the NativeEntry
     // ABI; form T: the T0 handler ABI, entered by a jump from the handler of byte 0xFD, leaves
-    // only by a jump through `Cx.table` or a direct form T jump, has a valid DE pad at
-    // `code.start + direct_entry_off` and valid P/DP pads after each 0xFB resume marker) and runs
+    // only by a jump through `Cx.table`, a direct form T jump or a return to a site, has a valid DE pad at
+    // `code.start + direct_entry_off`, behind which it writes all its registers before any GC point, and goes
+    // on after a return `SITE_MARK` behind each 0xFB resume marker) and runs
     // the bytecode of `f` (`req.bytecode` is `f.bytecode()`; every instruction goes through its
     // template, a table entry or the leave to T0) and follows the RuntimeTable rules (each table
     // call passes its own cx, frame and offset; no Value in a caller-saved register across a
@@ -633,10 +646,10 @@ pub(crate) fn layout() -> VmLayout {
             unwind_frame: rt(layout::RT_UNWIND_FRAME),
             call_push: rt(layout::RT_CALL_PUSH),
             access_push: rt(layout::RT_ACCESS_PUSH),
-            construct_frame: rt(layout::RT_CONSTRUCT_FRAME),
+            construct_site: rt(layout::RT_CONSTRUCT_SITE),
             call_site: rt(layout::RT_CALL_SITE),
-            resume_site: rt(layout::RT_RESUME_SITE),
-            access_frame: rt(layout::RT_ACCESS_FRAME),
+            placed_site: rt(layout::RT_PLACED_SITE),
+            access_site: rt(layout::RT_ACCESS_SITE),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -733,23 +746,13 @@ pub(crate) fn layout() -> VmLayout {
             gc_state: layout::GC_STATE_BYTE,
         },
         access: ep9_baseline::AccessFacts {
-            pushed: layout::ACCESS_PUSHED,
-            entered: layout::ACCESS_ENTERED,
             slots: layout::ACCESS_SLOTS as u32,
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
-            offset_slot: (layout::FP_BYTECODE_OFFSET / 8) as i32,
         },
         steps: crate::steps::facts(),
         construct: ep9_baseline::ConstructFacts {
-            slot: layout::CONSTRUCT_FRAME_SLOT,
             stub: layout::CONSTRUCT_FRAME_STUB as u32,
             kind_function: layout::KIND_FUNCTION,
-        },
-        call_frame: CallFrameFacts {
-            callee: layout::CALL_FRAME_CALLEE,
-            argc: layout::CALL_FRAME_ARGC,
-            registers: layout::CALL_FRAME_REGISTERS,
-            t0: layout::CALL_FRAME_T0,
         },
         call_site: CallSiteFacts {
             argc_shift: layout::CALL_SITE_ARGC_SHIFT,
@@ -999,8 +1002,8 @@ pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
             }
         }
         // SAFETY: the codes follow the prolog of the enter seam (push rbp, mov rbp rsp, 3
-        // pushes, sub rsp 8). The 2 instructions of a pad P of form T run with the state of the entry,
-        // and both start before the place of the first code; the whole record holds behind the pad and
+        // pushes, sub rsp 8). The 2 instructions of a pad P of form T (no op makes one now) run with the
+        // state of the entry, and both start before the place of the first code; the whole record holds behind the pad and
         // at each call. Shared routines in `leaves` are pure leaves (entered by `near_call` with their
         // return address at `[rsp]`, exiting by `ret`), so excluding them from the function table lets
         // the Win64 leaf rule pop their return address into the enclosing frame before restoring all
@@ -1863,22 +1866,6 @@ mod tests {
             0
         }
 
-        // Entry 25 refuses, so the construct of `caller` goes through `fake_call_push`.
-        #[cfg(target_arch = "x86_64")]
-        unsafe extern "sysv64" fn fake_construct_frame(
-            _: *mut u8,
-            _: *mut u64,
-            _: u32,
-            _: u64,
-        ) -> u64 {
-            0
-        }
-
-        #[cfg(not(target_arch = "x86_64"))]
-        unsafe extern "C" fn fake_construct_frame(_: *mut u8, _: *mut u64, _: u32, _: u64) -> u64 {
-            0
-        }
-
         #[cfg(target_arch = "x86_64")]
         unsafe extern "sysv64" fn fake_enter_handler(
             cx: *mut u8,
@@ -1931,8 +1918,12 @@ mod tests {
         }
 
         let lay = super::layout();
+        // A construct with that many arguments goes to entry 22 from its text.
+        let many = "1, ".repeat(250);
         let unit = ep9_frontend::compile_script_with_completion(
-            "function caller(g) { return new g(); } function callee() { return 999; }",
+            &format!(
+                "function caller(g) {{ return new g({many}); }} function callee() {{ return 999; }}"
+            ),
             ep9_frontend::Strictness::Sloppy,
         )
         .expect("compiles");
@@ -1986,7 +1977,7 @@ mod tests {
             lay.cx_out_fp as usize + 8,
             lay.cx_out_pc as usize + 8,
             lay.cx_out_acc as usize + 8,
-            layout::CX_RT_INLINE + layout::RT_CONSTRUCT_FRAME + 8,
+            layout::CX_RT_INLINE + layout::RT_CALL_PUSH + 8,
         ]
         .into_iter()
         .max()
@@ -2006,9 +1997,9 @@ mod tests {
             + 8;
         let caller_fi = vec![0u64; fi_words];
         let mut callee_fi = vec![0u64; fi_words];
-        let mut caller_stack = [0u64; 32];
+        let mut caller_stack = [0u64; 320];
         let mut callee_stack = [0u64; 32];
-        // SAFETY: 16 words below and 16 words above `caller_fp` cover every header and local slot.
+        // SAFETY: 16 words below and 304 words above `caller_fp` cover every header and local slot.
         let caller_fp = unsafe { caller_stack.as_mut_ptr().add(16) };
         // SAFETY: 16 words below and 16 words above `callee_fp` cover every header and local slot.
         let callee_fp = unsafe { callee_stack.as_mut_ptr().add(16) };
@@ -2020,10 +2011,6 @@ mod tests {
                 .add(layout::CX_RT_INLINE + layout::RT_CALL_PUSH)
                 .cast::<usize>()
                 .write(fake_call_push as *const () as usize);
-            cx_ptr
-                .add(layout::CX_RT_INLINE + layout::RT_CONSTRUCT_FRAME)
-                .cast::<usize>()
-                .write(fake_construct_frame as *const () as usize);
             cx_ptr
                 .add(lay.cx_table as usize + 8 * usize::from(layout::STUB_ENTER_NATIVE))
                 .cast::<usize>()
@@ -2479,7 +2466,7 @@ mod tests {
     fn multi_chunk_growth_and_cross_chunk_calls() {
         let _l = lock();
         let count = 24;
-        let src = multi_chunk_script(count, 260);
+        let src = multi_chunk_script(count, 300);
         let cause = usize::from(CAUSE_SPACE);
         for dispatch in [Dispatch::Match, Dispatch::Sibling] {
             let want = {
@@ -2980,7 +2967,7 @@ mod tests {
         for control in [Control::Nested, Control::Threaded] {
             let stubs = shared_stubs(control).expect("shared stubs slab");
             let slab_base = stubs.mem.memory().exec_base();
-            let slab_len = ep9_baseline::shared_routines(HOST, control, layout())
+            let slab_len = ep9_baseline::shared_routines(HOST, control, layout(), &site_texts())
                 .expect("shared routines")
                 .desc
                 .text
@@ -3124,7 +3111,7 @@ mod tests {
             }
         }
         assert!(
-            calls > 30 && pads >= 2 && cold_jmps > 10 && stub_checks > 200,
+            calls > 30 && pads == 0 && cold_jmps > 10 && stub_checks > 200,
             "calls={calls} pads={pads} cold_jmps={cold_jmps} stub_checks={stub_checks}"
         );
     }

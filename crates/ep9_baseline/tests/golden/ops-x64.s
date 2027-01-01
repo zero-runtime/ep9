@@ -175,8 +175,9 @@ mov rsi, r13
 mov edx, 0
 {disp32} mov r11, qword ptr [r15 + 2360]
 call r11
-# op marker
+# op resume_point
 sti
+{disp8} nop dword ptr [rax + rax]
 # op addr
 lea r10, [rip + .Laddr]
 .Laddr:
@@ -524,14 +525,6 @@ mov rdi, r15
 mov rsi, r13
 {disp32} mov r11, qword ptr [r15 + 2248]
 call r11
-# op call_rt_case
-mov rcx, rax
-mov rdi, r15
-mov rsi, r13
-{disp32} mov r11, qword ptr [r15 + 2248]
-call r11
-# op set_off_slot
-mov rdx, qword ptr [r13 - 64]
 # op is_no_number
 mov r11, rax
 shr r11, 49
@@ -879,12 +872,19 @@ mov qword ptr [r8 - 520], r9
 mov qword ptr [r8 - 512], r10
 # op call_site
 mov ecx, 11
-call qword ptr [r15 + 2400]
-# op jmp_site
-jmp r11
-# op pad_resume
-endbr64
-{disp32} jmp qword ptr [rdi + 2408]
+mov edx, 0xfb000028
+call .Lcall_site
+.Lcall_site:
+# op tail_site
+mov ecx, 11
+{disp32} jmp qword ptr [r15 + 2400]
+# op to_site
+mov r9, qword ptr [r13 - 32]
+btc r9, 49
+mov r14, qword ptr [r9 + 24]
+lea r11, [r10 + 6]
+push r11
+ret
 # op leave_t_far
 mov rcx, rax
 mov rsi, r10
@@ -935,3 +935,58 @@ mov rdi, r15
 mov rsi, r13
 mov r11, qword ptr [r15 + 2424]
 {disp32} jmp qword ptr [r11 + 136]
+
+# The other forms of a site, and the registers of a new frame.
+# op resume_point_data
+sti
+{disp8} nop dword ptr [rax + rax]
+# op call_site_known
+mov edx, 0xfb000028
+call .Lcall_site_known
+.Lcall_site_known:
+# op tail_site_known
+{disp32} jmp qword ptr [r15 + 2400]
+# op untag_native_fp
+mov r13, r8
+btc r13, 49
+# op fill_0
+# op fill_1
+mov qword ptr [r13], rax
+# op fill_2
+mov qword ptr [r13], rax
+mov qword ptr [r13 + 8], rax
+# op fill_3
+mov qword ptr [r13], rax
+mov qword ptr [r13 + 8], rax
+mov qword ptr [r13 + 16], rax
+# op fill_4
+movq xmm2, rax
+punpcklqdq xmm2, xmm2
+{disp8} movups xmmword ptr [r13], xmm2
+movups xmmword ptr [r13 + 16], xmm2
+# op fill_6
+movq xmm2, rax
+punpcklqdq xmm2, xmm2
+{disp8} movups xmmword ptr [r13], xmm2
+movups xmmword ptr [r13 + 16], xmm2
+movups xmmword ptr [r13 + 32], xmm2
+# op fill_11
+movq xmm2, rax
+punpcklqdq xmm2, xmm2
+{disp8} movups xmmword ptr [r13], xmm2
+movups xmmword ptr [r13 + 16], xmm2
+movups xmmword ptr [r13 + 32], xmm2
+movups xmmword ptr [r13 + 48], xmm2
+movups xmmword ptr [r13 + 64], xmm2
+movups xmmword ptr [r13 + 80], xmm2
+# op fill_97
+movq xmm2, rax
+punpcklqdq xmm2, xmm2
+mov r11, r13
+lea rcx, [r13 + 776]
+.Lfill_97:
+movups xmmword ptr [r11], xmm2
+movups xmmword ptr [r11 + 16], xmm2
+add r11, 32
+cmp r11, rcx
+{disp32} jb .Lfill_97

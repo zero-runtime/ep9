@@ -466,7 +466,15 @@ impl Assembler {
 
     /// Binds `label` to the current offset.
     pub fn bind(&mut self, label: Label) -> Result<(), EmitError> {
-        let at = self.offset();
+        self.bind_back(label, 0)
+    }
+
+    /// Binds `label` to the place `back` bytes before the current offset: it can be a byte in an instruction.
+    pub fn bind_back(&mut self, label: Label, back: u32) -> Result<(), EmitError> {
+        let now = self.offset();
+        let at = now
+            .checked_sub(back)
+            .ok_or(EmitError::FieldOutOfText { at: now })?;
         match self.labels.get_mut(label.0 as usize) {
             None => Err(EmitError::NoSuchLabel(label)),
             Some(Some(_)) => Err(EmitError::BoundTwice(label)),

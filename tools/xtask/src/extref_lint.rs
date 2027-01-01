@@ -160,6 +160,9 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
     // T1 CALL car: the resume marker R in the text of form T code as the return pc of the
     // lowest frame that `call_push` (RuntimeTable entry 22) pushed, the `RETURN_PC` slot.
     ("crates/ep9_vm/src/native.rs", "resume_as_return_pc"),
+    // The 2 constant words of the construct stub frame that the text of a construct writes: its
+    // FunctionInfo, and the return pc of the constructor. They are in the `Cx`, no heap cell.
+    ("crates/ep9_vm/src/t1_call.rs", "text_words"),
     // The debugger: a frame goes on in the debug copy of its function (H24): its FunctionInfo slot,
     // and the return pc in the header of its callee.
     ("crates/ep9_vm/src/debug/frames.rs", "top_to_copy"),

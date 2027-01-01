@@ -7,7 +7,7 @@
 //!
 //! The first shape of each constructor is also in a table of the isolate (FIRST-SHAPE below), which
 //! answers a hit first, and the other ways to make an object for a constructor: the cold path, Rust,
-//! `super(...)`, entry 25 of T1 text. With the constant fields of a class it also answers the call of
+//! `super(...)`, entry 30 of T1 text. With the constant fields of a class it also answers the call of
 //! its field initializer (FIRST-FIELDS).
 //!
 //! ```text
@@ -742,7 +742,7 @@ fn stays_data(attrs: i32) -> bool {
 //
 //   the site hit of T0, `call::construct_receiver`           ── hit ──> the object    (T0 and Rust)
 //        │ miss: the generic steps, then `put`
-//   entry 25 of T1 text (`native::rt_construct_frame`)       ── hit ──> the object, in the TLAB
+//   a `Construct` of T1 text (`t1_call::construct_text`), or entry 30 ── hit ──> the object, in the TLAB
 //        │ miss: the site handler, the object, then `put`, as T0 does; else entry 22
 //
 //   every GC (a weak source of the heap) ──> every entry empty
@@ -799,6 +799,7 @@ const FIELDS_MAX: usize = 12;
 const FIELDS_LISTS: usize = 1024;
 
 /// The fields that the initializer of a base class defines with constants (FIRST-FIELDS).
+#[repr(C)]
 pub(crate) struct FirstFields {
     /// The class.
     callee: u64,
@@ -885,6 +886,30 @@ impl FirstShape {
     }
 }
 
+/// The byte offsets of [`FirstShape`] and [`FirstFields`], and the 3 numbers of [`FirstShapes::places`], for the
+/// text of `t1_call::construct_text`.
+pub(crate) mod first {
+    use super::{FIRST_LOG2, FirstFields, FirstShape, IN_TABLE};
+    use core::mem::offset_of;
+    pub(crate) const KEY: usize = offset_of!(FirstShape, key);
+    pub(crate) const PROTO: usize = offset_of!(FirstShape, proto);
+    pub(crate) const WORD0: usize = offset_of!(FirstShape, word0);
+    pub(crate) const FIELDS: usize = offset_of!(FirstShape, fields);
+    pub(crate) const KEY_SHAPE: usize = offset_of!(FirstShape, key_shape);
+    pub(crate) const AT: usize = offset_of!(FirstShape, at);
+    pub(crate) const SIZE: usize = offset_of!(FirstShape, size);
+    pub(crate) const FIELDS_CALLEE: usize = offset_of!(FirstFields, callee);
+    pub(crate) const FIELDS_WORD0: usize = offset_of!(FirstFields, word0);
+    pub(crate) const FIELDS_COUNT: usize = offset_of!(FirstFields, count);
+    pub(crate) const FIELDS_VALUES: usize = offset_of!(FirstFields, values);
+    /// The place is `((f ^ f >> FOLD) >> 3) & MASK`, and an entry has `1 << ENTRY_LOG2` bytes.
+    pub(crate) const FOLD: u32 = 6;
+    pub(crate) const MASK: u32 = (1 << FIRST_LOG2) - 1;
+    pub(crate) const ENTRY_LOG2: u32 = size_of::<FirstShape>().trailing_zeros();
+    /// The bit of the word `at` for a function in dictionary mode.
+    pub(crate) const TABLE_BIT: u32 = IN_TABLE.trailing_zeros();
+}
+
 /// 1 of so many requests to replace an entry of [`FirstShapes`] does it. A program with 600 classes at
 /// 1 site lost 8% of its cycles with 32, 6% with 128 and 1% with 512: a new entry went before its
 /// second use. An entry that a change of its function made wrong waits as long, or until a GC.
@@ -919,6 +944,11 @@ impl FirstShapes {
             replaced: Cell::new(0),
             lists,
         }
+    }
+
+    /// The address of the first entry. It never changes.
+    pub(crate) fn address(&self) -> usize {
+        self.entries.as_ptr().expose_provenance()
     }
 
     /// The 2 entries for the function `f`: where it comes first, and where another one with the same
@@ -1091,7 +1121,7 @@ fn new_in_tlab(rt: &Runtime, shape: u64) -> Option<u64> {
 }
 
 /// [`FirstShapes::put`] at a site whose handler has the first `shape` of `f` and the table has not (it
-/// is empty after a GC), after the allocation of the object: in T0 ([`fast`]) and in entry 25 alike.
+/// is empty after a GC), after the allocation of the object: in T0 ([`fast`]) and in entry 30 alike.
 /// Not a GC point.
 #[cold]
 #[inline(never)]

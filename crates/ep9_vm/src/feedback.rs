@@ -318,3 +318,11 @@ fn made(rt: &Runtime, fi: &FunctionInfo, slot: &Slot, v: u64) {
     link(fi, slot, v);
     crate::tier::sample(rt, fi, crate::tier::HotReason::VectorMade);
 }
+
+// ---- the texts of T1 (`t1_call.rs`), at the file end, so no line above moves ----
+
+/// The byte offset of the first slot from the vector, for the text of a construct: 2 words for each slot.
+pub(crate) const FIRST_SLOT: usize = {
+    assert!(fv::SLOT_SIZE == 16 && fv::KEY == 0 && fv::VALUE == 8);
+    slot_offset(0)
+};

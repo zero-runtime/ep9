@@ -1560,19 +1560,25 @@ embed (not core): RuntimeTableTail field 13: pub resume_site: RtSite
 embed (not core): pub const CALL_SITE_ARGC_SHIFT: u32
 embed (not core): pub const CALL_SITE_LOW_BITS: u32
 embed (not core): pub const DIRECT_ENTRY: u32
-embed (not core): pub const RESUME_DIRECT: u32
 embed (not core): pub const ROOTS_CHARS: u32
 embed (not core): pub const ROOTS_ARRAY_PROTOTYPE: u32
 embed (not core): pub const ROOTS_FUSES: u32
 embed (not core): pub const ROOTS_TYPEOF: [u32; 12] =
 embed (not core): pub const RT_CALL_SITE: usize
 embed (not core): pub const RT_RESUME_SITE: usize
-embed (not core): pub const SITE_JUMP: u32
+embed (not core): pub const SITE_MARK: u32
+embed (not core): pub const SITE_TEXTS: usize
+embed (not core): pub fn site_text(Option<usize>, bool) -> &'static [u8]
+embed (not core): pub fn access_text(bool) -> &'static [u8]
+embed (not core): pub fn construct_text() -> &'static [u8]
 abi: impl<'s> Cx<'s> :: pub fn heap_bytes(&mut self) -> (usize, usize)
 abi: impl<'s> Cx<'s> :: pub fn local_tz_changed(&mut self)
 abi: impl<'s> Cx<'s> :: pub fn poll_interrupt_now(&mut self) -> JsResult<()>
 embed (not core): RuntimeTableTail field 14: pub access_frame: RtFn3
 embed (not core): RuntimeTableTail field 15: pub steps: &'static [RtFn1; 256]
+embed (not core): RuntimeTableTail field 16: pub construct_site: RtSite
+embed (not core): RuntimeTableTail field 17: pub placed_site: RtSite
+embed (not core): RuntimeTableTail field 18: pub access_site: RtSite
 embed (not core): pub const ACCESS_ENTERED: u64
 embed (not core): pub const HEADER_PROTOTYPE: (u32, u32) =
 embed (not core): pub const KEYED_ARRAY_BIT: u32
@@ -1580,6 +1586,9 @@ embed (not core): pub const KEYED_HOLE_BIT: u32
 embed (not core): pub const KEYED_INDEX_BIT: u32
 embed (not core): pub const KEYED_STRING_BIT: u32
 embed (not core): pub const RT_ACCESS_FRAME: usize
+embed (not core): pub const RT_ACCESS_SITE: usize
+embed (not core): pub const RT_CONSTRUCT_SITE: usize
+embed (not core): pub const RT_PLACED_SITE: usize
 embed (not core): pub const IC_HANDLER_PROTO_DICT_LOAD: i32
 embed (not core): impl TerminateHandle :: pub fn terminate_promptly(&self)
 embed (not core): #[doc(hidden)] pub fn set_entry_check(Option<fn()>)
@@ -1679,12 +1688,11 @@ embed (not core): impl FarJumps :: pub const STUB_LEN: usize
 embed (not core): impl FarJumps :: pub const unsafe fn new(usize) -> FarJumps
 embed (not core): impl TierCx<'_> :: pub fn far_jumps(&self) -> bool
 embed (not core): pub const CX_FAR_EXIT: usize
-embed (not core): impl FarJumps :: pub fn site_text() -> [&'static [u32]; 2]
+embed (not core): impl FarJumps :: pub fn site_text() -> &'static [u32]
 embed (not core): impl FarJumps :: pub const ENTRIES: usize
 embed (not core): impl FarJumps :: pub const LEAVE: usize
 embed (not core): impl FarJumps :: pub const LEN: usize
 embed (not core): impl FarJumps :: pub const REALMS: usize
-embed (not core): impl FarJumps :: pub const RESUME: usize
 embed (not core): pub const CX_LEAVE_SITE: usize
 embed (not core): pub const CX_PENDING_MESSAGE: usize
 embed (not core): pub const CX_SITE_REALMS: usize

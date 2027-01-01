@@ -33,3 +33,6 @@
      27     216  resume_site  RtSite
      28     224  access_frame  RtFn3
      29     232  steps  *const [RtFn1; 256]
+     30     240  construct_site  RtSite
+     31     248  placed_site  RtSite
+     32     256  access_site  RtSite

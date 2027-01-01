@@ -654,8 +654,8 @@ pub const RT_INLINE_CAP: usize = 128;
 
 const RT_ENTRIES: usize = size_of::<RuntimeTable>() / size_of::<usize>();
 /// The words of the inline copy after the entries, from the end: the 2 of the stub cache, the exit of
-/// [`FarJumps`], `t1_call::leave_site` (or its copy), `t1_call::call_site_realms`, and with [`FarJumps`] the
-/// handler of stub 0xFD that every other isolate has (`t1_call::way_in`).
+/// [`FarJumps`], `t1_call::leave_site` (or its copy), `t1_call::call_site_realms`, with [`FarJumps`] the
+/// handler of stub 0xFD that every other isolate has, and `t1_call::LIMIT_WORD` (`t1_call::way_in`).
 const EXIT_WORD: usize = RT_INLINE_CAP - 3;
 pub(crate) const LEAVE_WORD: usize = RT_INLINE_CAP - 4;
 pub(crate) const REALMS_WORD: usize = RT_INLINE_CAP - 5;
@@ -680,10 +680,10 @@ pub(crate) struct CxWords {
     pub tier_ops: [u64; 4],
     /// A copy of the process RuntimeTable (`native::RUNTIME_TABLE`), entry `i` at word `i`, so
     /// a table call is 1 load from the isolate register (S4 design §2, K4). Made once, with
-    /// the `Cx`; only a second realm writes 1 word later (`t1_call::more_realms`). Words past the
-    /// table are 0, but the last 8: [`MESSAGE_WORD`] to [`EXIT_WORD`], and the stub cache entries of
-    /// the loads, and of the stores and defines (`layout::CX_STUB_LOADS`). With [`FarJumps`] each
-    /// entry is a stub that goes to it.
+    /// the `Cx`; only a second realm writes 2 words later (`t1_call::more_realms`). Words past the
+    /// table are 0, but 4 words of the texts of a site (`t1_call::way_in`), `t1_call::LIMIT_WORD`,
+    /// [`MESSAGE_WORD`] to [`EXIT_WORD`], and the stub cache entries of the loads, and of the stores and
+    /// defines (`layout::CX_STUB_LOADS`). With [`FarJumps`] each entry is a stub that goes to it.
     pub rt_inline: [usize; RT_INLINE_CAP],
 }
 
@@ -869,10 +869,11 @@ impl<'t> TierCx<'t> {
     /// As [`TierCx::install`], with the ABI of `form`: for [`CodeForm::Threaded`], `code.start`
     /// is the entry of a function with the T0 handler ABI (`(cx, pc, fp, acc) -> u64`, jumped to
     /// from byte 0xFD with `pc` = ENTER stub, `fp` = frame of `f`) that runs `f`'s bytecode,
-    /// leaves only per S4 §5 (a jump through `Cx.table` or direct form T jump), has a valid DE
-    /// pad at `code.start + direct_entry_off`, and valid P/DP pads after each 0xFB resume marker. Each
-    /// address that [`TierHooks::on_osr`] gives for `f` later is such a marker, whose code goes on at the
-    /// loop header that was asked for, with the registers of the frame as they are.
+    /// leaves only per S4 §5 (a jump through `Cx.table`, a direct form T jump, or a return to a site),
+    /// has a valid DE pad at `code.start + direct_entry_off`, behind which it writes all its registers
+    /// before any GC point, and goes on after a return at `R + layout::SITE_MARK` for each 0xFB resume
+    /// marker R. Each address that [`TierHooks::on_osr`] gives for `f` later is such a marker, whose code goes
+    /// on at the loop header that was asked for, with the registers of the frame as they are.
     pub unsafe fn register_form<'r>(
         &mut self,
         f: FunctionRef<'r>,
@@ -937,7 +938,7 @@ pub fn call_frame_counts() -> [u64; 9] {
     crate::native::call_frame_counts()
 }
 
-/// What the RuntimeTable entry 25 `construct_frame` did, as the totals of the process: the constructs
+/// What the RuntimeTable entry 30 `construct_site` did, as the totals of the process: the constructs
 /// of form T code by the leaf; the ones with a receiver from the heap or a first shape from the site;
 /// those of a constructor that runs in T0; and the ones that it left to entry 22. A [`STATS`] build
 /// only; zeros in every other build.
@@ -1749,7 +1750,7 @@ pub use end::{CodeUse, ENDED, ENDS_MAX, Round};
 /// | 0 | the exit: the 1 branch |
 /// | [`STUB_LEN`](Self::STUB_LEN) `* (1 + i)` | a stub for table entry `i` |
 /// | [`REALMS`](Self::REALMS) | a stub for the entry of a site in an isolate with more realms |
-/// | [`LEAVE`](Self::LEAVE), [`RESUME`](Self::RESUME) | the 2 routines of a site that jump (`t1_call.rs`) |
+/// | [`LEAVE`](Self::LEAVE) | the leave of a site to T0 (`t1_call.rs`) |
 #[derive(Debug, PartialEq, Eq)]
 pub struct FarJumps {
     text: usize,
@@ -1764,28 +1765,24 @@ impl FarJumps {
     pub const REALMS: usize = Self::STUB_LEN * (1 + RT_ENTRIES);
     /// The place of the leave of a site to T0.
     pub const LEAVE: usize = Self::REALMS + Self::STUB_LEN;
-    /// The place of the code of a pad P.
-    pub const RESUME: usize = Self::LEAVE + 4 * Self::STUB_LEN;
     /// The bytes of the text.
-    pub const LEN: usize = Self::RESUME + 4 * Self::STUB_LEN;
+    pub const LEN: usize = Self::LEAVE + 4 * Self::STUB_LEN;
 
     /// The table with the text at `text`.
     ///
     /// # Safety
     /// The exit jumps to the address in x17. Stub `i` jumps to entry `i` of the table at
     /// `layout::CX_RUNTIME_TABLE` of the isolate register, and the stub at [`REALMS`](Self::REALMS) to the
-    /// address in the word `layout::CX_SITE_REALMS`; both change x17 only, and not the stack. The other 2 are
-    /// the texts of [`FarJumps::site_text`]: the first one ends with a jump to the address in x16 that changes
-    /// x17 only, the second one with `br x16`. The text stays mapped and unchanged for as long as the process
-    /// runs.
+    /// address in the word `layout::CX_SITE_REALMS`; both change x17 only, and not the stack. The other one is
+    /// the text of [`FarJumps::site_text`], and a jump to the address in x16 that changes x17 only. The text
+    /// stays mapped and unchanged for as long as the process runs.
     pub const unsafe fn new(text: usize) -> FarJumps {
         FarJumps { text }
     }
 
-    /// The texts for [`LEAVE`](Self::LEAVE) and [`RESUME`](Self::RESUME), without the jumps at their ends;
-    /// empty but on aarch64.
-    pub fn site_text() -> [&'static [u32]; 2] {
-        crate::t1_call::site_text()
+    /// The text for [`LEAVE`](Self::LEAVE), without the jump at its end; empty but on aarch64.
+    pub fn site_text() -> &'static [u32] {
+        crate::t1_call::far_text()
     }
 
     /// The stub that the sites call in an isolate with more realms.
@@ -1798,7 +1795,6 @@ impl FarJumps {
         for (i, word) in words[..RT_ENTRIES].iter_mut().enumerate() {
             *word = self.text + Self::STUB_LEN * (1 + i);
         }
-        words[crate::layout::RT_RESUME_SITE / 8] = self.text + Self::RESUME;
         words[LEAVE_WORD] = self.text + Self::LEAVE;
         words[EXIT_WORD] = self.text;
     }
@@ -1964,7 +1960,7 @@ pub(crate) const fn samples(exec: &crate::exec::ExecOptions) -> bool {
 //                           on_osr: no entry for the header, or the frame does not show what it needs
 //                                                                    the same; the next poll asks again
 //                           else                                     R in the text of the code
-//                     --> cx.table[*R] = the handler of stub 0xFB --> the pad behind R
+//                     --> cx.table[*R] = the handler of stub 0xFB (`t1_call::resume_site`) --> behind R
 // ```
 //
 // - The state is that of a `JumpLoop` in T1 text: each register is in the frame and the accumulator holds

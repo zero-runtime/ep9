@@ -4,14 +4,14 @@
 //! x0-x3 (the Rust ABI of the T0 handlers) and leaves with `br x16`.
 
 use ep9_masm::enc::a64::{
-    self as e, Cond, EncError, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X4, X5, X9, X10, X11, X12,
-    X13, X16, X17, X26, X27, X28, X29, X30, XZR,
+    self as e, Cond, EncError, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X9, X10, X11, X12, X13,
+    X15, X16, X17, X26, X27, X28, X29, X30, XZR,
 };
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R, Raw,
-    STUB_RESUME, ShiftOp, SmiField, StubCase, UnwindReg, UnwindRow, count32, halves, small,
+    Arg, Base, Bit, Cc, F, FOp, LastField, Native, NumberBits, OpError, OpResult, Ops, PolyFacts,
+    R, Raw, STUB_RESUME, ShiftOp, SmiField, StubCase, UnwindReg, UnwindRow, count32, halves, small,
     top_run,
 };
 
@@ -29,6 +29,10 @@ const S0: Reg = X17;
 const S1: Reg = X12;
 /// The call target.
 const CALL: Reg = X16;
+/// The FunctionInfo of the frame at the way back of a site.
+const INFO: Reg = X15;
+/// The number of the double scratch, v2.
+const V2: Reg = X2;
 /// The size of the native frame record.
 const RECORD: i64 = 48;
 
@@ -292,8 +296,16 @@ impl Ops for A64 {
         self.imm(reg(dst), imm)
     }
 
-    fn untag_native(&mut self, r: R, offset: u64) -> OpResult {
-        self.logic(Logic::Eor, reg(r), reg(r), offset, S0)
+    fn untag_native(&mut self, word: Native, offset: u64) -> OpResult {
+        let (dst, src) = match word {
+            Native::At(r) => (reg(r), reg(r)),
+            Native::ToFp(r) => (FP, reg(r)),
+            Native::Info(disp) => {
+                self.mem(true, INFO, FP, i64::from(disp))?;
+                (INFO, INFO)
+            }
+        };
+        self.logic(Logic::Eor, dst, src, offset, S0)
     }
 
     fn add_imm(&mut self, r: R, imm: u32) -> OpResult {
@@ -516,9 +528,9 @@ impl Ops for A64 {
         Ok(rows)
     }
 
-    fn marker(&mut self) -> OpResult {
-        self.asm.put32(e::udf(u16::from(STUB_RESUME)));
-        Ok(())
+    fn resume_point(&mut self, pad: Label, vector: Option<u32>) -> OpResult {
+        self.way_back(vector)?;
+        self.bind(pad)
     }
 
     fn addr(&mut self, dst: R, l: Label) -> OpResult {
@@ -861,17 +873,6 @@ impl Ops for A64 {
         Ok(self.asm.offset())
     }
 
-    fn call_rt_case(&mut self, entry: u32) -> OpResult<u32> {
-        self.put(e::mov(X4, reg(R::T1)))?;
-        self.put(e::mov(X5, reg(R::T2)))?;
-        self.call_rt_off(entry, Arg::R(R::Acc))
-    }
-
-    fn set_off_slot(&mut self, slot: i64) -> OpResult {
-        // The callee reads the low 32 bits.
-        self.mem(true, X2, FP, 8 * slot)
-    }
-
     fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult {
         self.logic(Logic::Ands, XZR, reg(r), offset.wrapping_neg(), S0)?;
         self.jcc(Cc::Ne, l)
@@ -961,9 +962,8 @@ impl Ops for A64 {
         4 * (1 + 4 + 3 + 4 + 2 + 1)
     }
 
-    fn resume_direct_off(&self) -> u32 {
-        // The marker 1, the pad 1, the table entry 1, the jump 1 instructions.
-        4 * (1 + 1 + 1 + 1)
+    fn site_mark(&self) -> u32 {
+        0
     }
 
     fn near_call(&mut self, l: Label) -> OpResult {
@@ -1144,14 +1144,28 @@ impl Ops for A64 {
         }
     }
 
-    fn call_site(&mut self, word: u32, limit: u32) -> OpResult<u32> {
-        self.imm(X3, u64::from(limit))?;
-        self.put(e::ldr(CALL, CX, i64::from(word)))?;
-        self.put(e::blr(CALL))?;
-        Ok(self.asm.offset())
+    fn call_site(
+        &mut self,
+        to: Label,
+        off: u32,
+        limit: Option<u32>,
+        vector: Option<u32>,
+    ) -> OpResult<u32> {
+        self.imm(X2, u64::from(off))?;
+        if let Some(limit) = limit {
+            self.imm(X3, u64::from(limit))?;
+        }
+        self.near_call(to)?;
+        let ret = self.asm.offset();
+        self.way_back(vector)?;
+        Ok(ret)
     }
 
-    fn jmp_site(&mut self) -> OpResult {
+    fn tail_site(&mut self, word: u32, limit: Option<u32>) -> OpResult {
+        if let Some(limit) = limit {
+            self.imm(X3, u64::from(limit))?;
+        }
+        self.put(e::ldr(CALL, CX, i64::from(word)))?;
         self.put(e::br(CALL))
     }
 
@@ -1195,33 +1209,44 @@ impl Ops for A64 {
         self.mem(false, t, FP, 8 * slot)
     }
 
-    fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>> {
-        // The handler of 0xFB jumps here with the entry state: no record, the CFA at sp.
-        let at = self.asm.offset();
-        let mut rows = vec![
-            UnwindRow::Remember { at },
-            UnwindRow::Cfa {
-                at,
-                reg: UnwindReg::Sp,
-                off: 0,
-            },
-        ];
-        for reg in [
-            UnwindReg::X29,
-            UnwindReg::X30,
-            UnwindReg::X26,
-            UnwindReg::X27,
-            UnwindReg::X28,
-        ] {
-            rows.push(UnwindRow::Restored { at, reg });
+    fn to_site(&mut self, r: R, _: u32) -> OpResult {
+        self.asm.put32(raw::RET | reg(r).code() << 5);
+        Ok(())
+    }
+
+    fn fill(&mut self, n: u32) -> OpResult {
+        let at = |i: u32| i64::from(8 * i);
+        if n > 96 {
+            // 4 for each pass, up to 3 past the end.
+            let next = self.asm.new_label();
+            self.put(e::mov(S1, FP))?;
+            self.imm(S0, u64::from(8 * n))?;
+            self.put(e::add(S0, FP, S0, Shift::NONE))?;
+            self.raw(raw::DUP_2D, V2, ACC)?;
+            self.bind(next)?;
+            self.raw(raw::STP_Q_POST_32 | V2.code() << 10, V2, S1)?;
+            self.put(e::cmp(S1, S0, Shift::NONE))?;
+            return self.jcc(Cc::Lo, next);
         }
-        self.pad_jc()?;
-        self.put(e::ldr(CALL, X0, i64::from(word)))?;
-        self.put(e::br(CALL))?;
-        rows.push(UnwindRow::RestoreState {
-            at: self.asm.offset(),
-        });
-        Ok(rows)
+        if n <= 4 {
+            for i in 0..n / 2 {
+                self.put(e::stp(ACC, ACC, FP, at(2 * i), PairMode::Offset))?;
+            }
+            if n % 2 != 0 {
+                self.put(e::str(ACC, FP, at(n - 1)))?;
+            }
+            return Ok(());
+        }
+        // 2 in a register, up to 1 past the end.
+        self.raw(raw::DUP_2D, V2, ACC)?;
+        let pairs = n.div_ceil(2);
+        for i in 0..pairs / 2 {
+            self.raw(raw::STP_Q | (2 * i) << 15 | V2.code() << 10, V2, FP)?;
+        }
+        if pairs % 2 != 0 {
+            self.raw(raw::STR_Q | (pairs - 1) << 10, V2, FP)?;
+        }
+        Ok(())
     }
 
     fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {
@@ -1279,9 +1304,29 @@ mod raw {
     // `[xn, wm, uxtw #size]`, with `wm` from bit 16.
     pub(super) const LDRB_X: u32 = 0x3860_4800;
     pub(super) const LDRH_X: u32 = 0x7860_5800;
+    /// `ret rn`, for a register that is not x30.
+    pub(super) const RET: u32 = 0xd65f_0000;
+    /// `dup vd.2d, xn`.
+    pub(super) const DUP_2D: u32 = 0x4e08_0c00;
+    /// `stp qt, qt2, [xn, #imm]`: `qt2` from bit 10, the offset in units of 16 from bit 15.
+    pub(super) const STP_Q: u32 = 0xad00_0000;
+    /// `stp qt, qt2, [xn], #32`.
+    pub(super) const STP_Q_POST_32: u32 = 0xac81_0000;
+    /// `str qt, [xn, #imm]`: the offset in units of 16 from bit 10.
+    pub(super) const STR_Q: u32 = 0x3d80_0000;
 }
 
 impl A64 {
+    /// Where a return to a site goes on. Its first byte is the marker: each `ldr x27, [xn, ..]` and `mov x27, xn`
+    /// has it for `n` = 7, 15 or 23, and so [`INFO`] is the FunctionInfo of the frame here.
+    fn way_back(&mut self, vector: Option<u32>) -> OpResult {
+        const { assert!(STUB_RESUME as u32 == (INFO.code() & 7) << 5 | DATA.code()) };
+        match vector {
+            Some(at) => self.put(e::ldr(DATA, INFO, i64::from(at))),
+            None => self.put(e::mov(DATA, INFO)),
+        }
+    }
+
     /// The word `op` ([`raw`]) with `rd` or `rt`, and `rn`.
     fn raw(&mut self, op: u32, rt: Reg, rn: Reg) -> OpResult {
         self.asm.put32(op | rn.code() << 5 | rt.code());

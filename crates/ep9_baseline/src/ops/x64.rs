@@ -21,8 +21,9 @@ use ep9_masm::enc::x64::{
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R, Raw,
-    ShiftOp, SmiField, StubCase, UnwindReg, UnwindRow, count32, small, top_run,
+    Arg, Base, Bit, Cc, F, FOp, LastField, Native, NumberBits, OpError, OpResult, Ops, PolyFacts,
+    R, Raw, STUB_RESUME, ShiftOp, SmiField, StubCase, UnwindReg, UnwindRow, count32, small,
+    top_run,
 };
 
 /// The isolate register.
@@ -87,8 +88,7 @@ fn disp(d: i64) -> Result<i32, OpError> {
 }
 
 /// `xor edx, edx`, `idiv r11d` ([`S0`]) and `xorps xmm, xmm` of [`F::F0`] and [`F::F1`]: `ep9_masm`
-/// has no encoder for them (nor for the call and the jump through memory of [`Ops::call_site`] and
-/// [`Ops::pad_resume`]). `tests/ops_golden.rs` holds them against `llvm-mc`.
+/// has no encoder for them (nor for the jump through memory of [`Ops::tail_site`]). `tests/ops_golden.rs` holds them against `llvm-mc`.
 const XOR_EDX_EDX: [u8; 2] = [0x31, 0xd2];
 const IDIV_R11D: [u8; 3] = [0x41, 0xf7, 0xfb];
 const CLEAR_F0: [u8; 3] = [0x0f, 0x57, 0xc0];
@@ -310,12 +310,23 @@ impl Ops for X64 {
         self.imm(reg(dst), imm)
     }
 
-    fn untag_native(&mut self, r: R, offset: u64) -> OpResult {
+    fn untag_native(&mut self, word: Native, offset: u64) -> OpResult {
+        let r = match word {
+            Native::At(r) => reg(r),
+            Native::ToFp(r) => {
+                self.set_fp(r)?;
+                FP
+            }
+            Native::Info(disp) => {
+                self.ld(R::T2, Base::Fp, i64::from(disp))?;
+                reg(R::T2)
+            }
+        };
         if offset.is_power_of_two() {
-            return self.put_r(e::btc_ri(reg(r), offset.trailing_zeros() as u8));
+            return self.put_r(e::btc_ri(r, offset.trailing_zeros() as u8));
         }
         self.imm(S1, offset)?;
-        self.put(e::xor(reg(r), S1));
+        self.put(e::xor(r, S1));
         Ok(())
     }
 
@@ -556,8 +567,11 @@ impl Ops for X64 {
         Ok(rows)
     }
 
-    fn marker(&mut self) -> OpResult {
+    fn resume_point(&mut self, pad: Label, _: Option<u32>) -> OpResult {
+        // The marker, and a `nop` of 5 bytes in the place of the call of a site.
         self.put(e::sti());
+        self.bind(pad)?;
+        self.asm.put(&[0x0f, 0x1f, 0x44, 0x00, 0x00]);
         Ok(())
     }
 
@@ -922,19 +936,6 @@ impl Ops for X64 {
         Ok(self.asm.offset())
     }
 
-    fn call_rt_case(&mut self, entry: u32) -> OpResult<u32> {
-        // T1 and T2 are the argument registers r8 and r9.
-        const { assert!(matches!((reg(R::T1), reg(R::T2)), (R8, R9))) };
-        self.call_rt_off(entry, Arg::R(R::Acc))
-    }
-
-    fn set_off_slot(&mut self, slot: i64) -> OpResult {
-        // The callee reads the low 32 bits.
-        let d = disp(slot.checked_mul(8).ok_or(OpError::Range)?)?;
-        self.put(e::mov_load(RDX, Mem::new(FP, d)));
-        Ok(())
-    }
-
     fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult {
         debug_assert!(offset.is_power_of_two());
         self.put(e::mov_rr(S0, reg(r)));
@@ -1043,9 +1044,9 @@ impl Ops for X64 {
         4 + 14 + 9 + 12 + disp + 9 + 7
     }
 
-    fn resume_direct_off(&self) -> u32 {
-        // The marker 1, the pad 4, the jump through the table 6 bytes.
-        1 + 4 + 6
+    fn site_mark(&self) -> u32 {
+        // The marker 1, the call 5 bytes.
+        1 + 5
     }
 
     fn near_call(&mut self, l: Label) -> OpResult {
@@ -1242,16 +1243,32 @@ impl Ops for X64 {
         self.st(hi, base, disp + 8)
     }
 
-    fn call_site(&mut self, word: u32, limit: u32) -> OpResult<u32> {
-        self.put(e::mov_r32_imm(RCX, limit));
-        // `call qword ptr [r15 + disp32]`.
-        let [a, b, c, d] = small(u64::from(word))?.to_le_bytes();
-        self.asm.put(&[0x41, 0xff, 0x97, a, b, c, d]);
+    fn call_site(
+        &mut self,
+        to: Label,
+        off: u32,
+        limit: Option<u32>,
+        _: Option<u32>,
+    ) -> OpResult<u32> {
+        if off >= 1 << 24 {
+            return Err(OpError::Range);
+        }
+        if let Some(limit) = limit {
+            self.put(e::mov_r32_imm(RCX, limit));
+        }
+        // `mov edx, imm32`: its last byte is the marker, right before the call.
+        self.put(e::mov_r32_imm(RDX, u32::from(STUB_RESUME) << 24 | off));
+        self.near_call(to)?;
         Ok(self.asm.offset())
     }
 
-    fn jmp_site(&mut self) -> OpResult {
-        self.put(e::jmp_r(S0));
+    fn tail_site(&mut self, word: u32, limit: Option<u32>) -> OpResult {
+        if let Some(limit) = limit {
+            self.put(e::mov_r32_imm(RCX, limit));
+        }
+        // `jmp qword ptr [r15 + disp32]`.
+        let [a, b, c, d] = small(u64::from(word))?.to_le_bytes();
+        self.asm.put(&[0x41, 0xff, 0xa7, a, b, c, d]);
         Ok(())
     }
 
@@ -1300,35 +1317,51 @@ impl Ops for X64 {
         Ok(())
     }
 
-    fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>> {
-        // The handler of 0xFB jumps here with the entry state: no record, the CFA at rsp + 8.
-        let at = self.asm.offset();
-        let mut rows = vec![
-            UnwindRow::Remember { at },
-            UnwindRow::Cfa {
-                at,
-                reg: UnwindReg::Rsp,
-                off: 8,
-            },
-        ];
-        for reg in [
-            UnwindReg::Rbp,
-            UnwindReg::R13,
-            UnwindReg::R14,
-            UnwindReg::R15,
-        ] {
-            rows.push(UnwindRow::Restored { at, reg });
+    fn to_site(&mut self, r: R, vector: u32) -> OpResult {
+        // The site needs no load of its own.
+        self.ld_data(Base::R(R::T2), i64::from(vector))?;
+        self.put(e::lea(S0, Mem::new(reg(r), 1 + 5)));
+        self.put(e::push(S0));
+        self.put(e::ret());
+        Ok(())
+    }
+
+    fn fill(&mut self, n: u32) -> OpResult {
+        if n < 4 {
+            for i in 0..n {
+                self.st_slot(R::Acc, i64::from(i))?;
+            }
+            return Ok(());
         }
-        self.pad_jc()?;
-        // `jmp qword ptr [rdi + disp32]`.
-        let [a, b, c, d] = small(u64::from(word))?.to_le_bytes();
-        self.asm.put(&[0xff, 0xa7, a, b, c, d]);
-        let end = self.asm.offset();
-        rows.push(UnwindRow::RestoreState { at: end });
-        // The state of the entry holds in all of it: the first code of the entry is behind its pad and
-        // its push, 1 byte after the start of this jump.
-        rows.insert(0, UnwindRow::Pad { at, end });
-        Ok(rows)
+        // `movq xmm2, rax`, `punpcklqdq xmm2, xmm2`: 2 for each store, up to 1 past the end.
+        self.asm.put(&[0x66, 0x48, 0x0f, 0x6e, 0xd0]);
+        self.asm.put(&[0x66, 0x0f, 0x6c, 0xd2]);
+        let pairs = n.div_ceil(2);
+        if pairs > 32 {
+            // 4 for each pass, up to 3 past the end.
+            let next = self.asm.new_label();
+            self.put(e::mov_rr(S0, FP));
+            let end = disp(8 * i64::from(n))?;
+            self.put(e::lea(S1, Mem::new(FP, end)));
+            self.bind(next)?;
+            // `movups [r11], xmm2`, `movups [r11 + 16], xmm2`.
+            self.asm.put(&[0x41, 0x0f, 0x11, 0x13]);
+            self.asm.put(&[0x41, 0x0f, 0x11, 0x53, 16]);
+            self.put(e::add_ri(S0, 32));
+            self.put(e::cmp(S0, S1));
+            return self.jcc(Cc::Lo, next);
+        }
+        for i in 0..pairs {
+            // `movups [r13 + 16 i], xmm2`.
+            match i8::try_from(16 * i) {
+                Ok(d) => self.asm.put(&[0x41, 0x0f, 0x11, 0x55, d as u8]),
+                Err(_) => {
+                    let [a, b, c, d] = (16 * i).to_le_bytes();
+                    self.asm.put(&[0x41, 0x0f, 0x11, 0x95, a, b, c, d]);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {

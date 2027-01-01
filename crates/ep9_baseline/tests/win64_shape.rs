@@ -71,9 +71,6 @@ const RECORD: [u8; 18] = [
     0xec, 0x08,
 ];
 
-/// The start of a pad P: `endbr64`, and the opcode of `jmp qword ptr [rdi + disp32]`.
-const PAD: [u8; 6] = [0xf3, 0x0f, 0x1e, 0xfa, 0xff, 0xa7];
-
 #[test]
 fn the_codes_are_the_record_of_the_entry() {
     use UnwindReg::*;
@@ -118,46 +115,20 @@ fn the_codes_are_the_record_of_the_entry() {
     }
 }
 
+/// T0 comes back into the text with the native record made (`t1_call::resume_site`): so no text has a place
+/// behind its entry with the state of the entry.
 #[test]
-fn each_pad_has_the_state_of_the_entry() {
-    each_text(Control::Nested, |what, t, _| {
-        assert_eq!(pads(t), [], "{what}");
-    });
-    let mut most = 0;
-    each_text(Control::Threaded, |what, t, text| {
-        let pads = pads(t);
-        let mut before = RECORD.len();
-        for p in &pads {
-            // The marker R is right before it.
-            assert!(p.start > before, "{what}: {p:?}");
-            assert_eq!(text[p.start - 1], STUB_RESUME, "{what}: {p:?}");
-            // `endbr64`; `jmp [rdi + disp32]` to entry 27: at 0 and at 4 no code of the entry holds
-            // yet, because the first one is at 5.
-            assert_eq!(text[p.start..p.start + 6], PAD, "{what}: {p:?}");
-            assert_eq!(p.len(), 10, "{what}: {p:?}");
-            before = p.end;
-        }
-        assert!(before < text.len(), "{what}");
-        // Each place behind the entry where the text starts again with the state of the entry is in a pad.
-        let entries = t.unwind.iter().filter_map(|r| match *r {
-            UnwindRow::Cfa {
-                at,
-                reg: UnwindReg::Rsp,
-                off: 8,
-            } if t.unwind.contains(&UnwindRow::Restored {
-                at,
-                reg: UnwindReg::R15,
-            }) =>
-            {
-                Some(at as usize)
-            }
-            _ => None,
+fn only_the_entry_has_the_state_of_the_entry() {
+    for control in [Control::Nested, Control::Threaded] {
+        each_text(control, |what, t, _| {
+            assert_eq!(pads(t), [], "{what}");
+            let again = t.unwind.iter().filter(|r| {
+                matches!(r, UnwindRow::Cfa { reg: UnwindReg::Rsp, off: 8, at } if *at > 0
+                    && t.unwind.contains(&UnwindRow::Restored { at: *at, reg: UnwindReg::R15 }))
+            });
+            assert_eq!(again.count(), 0, "{what}");
         });
-        let starts: Vec<usize> = pads.iter().map(|p| p.start).collect();
-        assert_eq!(entries.collect::<Vec<_>>(), starts, "{what}");
-        most = most.max(pads.len());
-    });
-    assert!(most > 2, "{most} pads in 1 text");
+    }
 }
 
 /// `add rsp, 8`, the pops of r15, r14, r13 and rbp, and the jump to r11.
@@ -224,10 +195,10 @@ fn no_return_address_looks_like_an_epilogue() {
             let excl = excluded(t);
             for c in &t.calls {
                 let ret = c.ret as usize;
-                // `call r11`, or the call of entry 26: `call qword ptr [r15 + disp32]`.
+                // `call r11`, or the call of a site: `call rel32` behind the marker.
                 assert!(
                     text[ret - 3..ret] == [0x41, 0xff, 0xd3]
-                        || text[ret - 7..ret - 4] == [0x41, 0xff, 0x97],
+                        || text[ret - 6..ret - 4] == [STUB_RESUME, 0xe8],
                     "{what}: a call"
                 );
                 assert!(ret < text.len(), "{what}: a call at the end of the text");
@@ -267,7 +238,9 @@ fn each_shared_routine_range_is_a_leaf_row() {
                     .any(|c| (start..end).contains(&(c.ret as usize))),
                 "{what}: table call inside leaf"
             );
-            assert_eq!(text[end - 1], 0xc3, "{what}: leaf ends in ret");
+            // `ret`, or the jump of `Near::Call` to entry 26: `jmp qword ptr [r15 + disp32]`.
+            let jump = text[end - 7..end - 4] == [0x41, 0xff, 0xa7];
+            assert!(text[end - 1] == 0xc3 || jump, "{what}: the end of the leaf");
             with_leaf += 1;
         });
         assert!(with_leaf > 5, "{control:?}: {with_leaf}");

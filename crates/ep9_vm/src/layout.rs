@@ -640,9 +640,9 @@ pub struct RuntimeTableTail {
     /// no record and no poll. Operand: the accumulator. The step result rule; and for a pushed frame
     /// 0 with [`ACCESS_PUSHED`] in `Cx::out_acc`, the frame in `Cx::out_fp`, its start (as entry 22)
     /// in `Cx::out_pc`, the budget unit taken and `off` in the offset slot of `fp`. The frame has no
-    /// return pc yet: the text writes one (a resume marker R) before anything can walk it. It
-    /// starts [`ACCESS_SLOTS`] slots above the registers of `fp`: the first one is free for a native
-    /// word of the text, the last one holds the value of a store (else undefined).
+    /// return pc yet: the caller writes one (a resume marker R) before anything can walk it. It
+    /// starts right above the registers of `fp`, and for a store above the [`ACCESS_SLOTS`] with its
+    /// value.
     pub access_push: RtFn1,
     /// Entry 25, the direct construct of form T: pushes the 2 frames of the `Construct` at `off`
     /// (the stub frame with the receiver, then the frame of the constructor, H14) when T0 would push
@@ -653,14 +653,16 @@ pub struct RuntimeTableTail {
     /// **stub frame** (the resume marker R), which starts [`CONSTRUCT_FRAME_STUB`] slots above the
     /// registers of `fp`. 0: nothing that JS or a later step sees changed, and the text makes the
     /// construct through entry 22. GC point (the receiver), before the first write to a frame.
+    /// No text calls it any more: entry 30 is in its place.
     pub construct_frame: RtFn1,
     /// Entry 26, the call of a `Call*` site of form T with no spread (`t1_call.rs` has its registers and
     /// its rules). It makes the call as entries 23 and 22 do, with the arguments and the return pc in the
-    /// new frame, and gives the address where the text goes on: the code of the callee, the leave to T0,
-    /// or the direct pad of the site. No C function: a site in form T text calls it.
+    /// new frame, and goes on in the code of the callee, in the leave to T0, or with the result at the
+    /// return address. No C function: a site in form T text calls it, or a text of [`site_text`] jumps to it.
     pub call_site: RtSite,
-    /// Entry 27, the code after each pad P of form T: the native record, then the direct pad after the
-    /// marker (`t1_call.rs`). A jump of the text reaches it, with the handler arguments.
+    /// Entry 27, the way back from T0 into form T text: the native record, then the place after the marker
+    /// where the text goes on (`t1_call.rs`). A jump reaches it, with the handler arguments.
+    /// No text jumps to it any more: a site has no pad P, and the handler of stub 0xFB is the same function.
     pub resume_site: RtSite,
     /// Entry 28, a named access of form T that is no field of its receiver: `(cx, fp, off, v, h, o)`
     /// for the `GetNamedProperty`, `GetNamedPropertyStar` or `SetNamedProperty` at `off`, with the
@@ -668,16 +670,39 @@ pub struct RuntimeTableTail {
     /// the accumulator `v`. It does what entry 24 does, and gives its results. One is new, for a getter or a
     /// setter with form T code whose call T0 makes with no poll and no sample: [`ACCESS_ENTERED`], with the
     /// frame in `Cx::out_fp` and the start of the code in `Cx::out_pc`; the text writes the return pc before
-    /// a GC point can come. The text writes both [`ACCESS_SLOTS`] before it asks: a native word, and `v` (the
-    /// value of a store). After a value the first one has that word and the last one the value; after a 0 the
-    /// offset slot of `fp` has `off`. Above a frame that ends at the end of the VM stack they lie in its
-    /// `SITE_ROOM` slots.
+    /// a GC point can come. The text writes the 2 slots above the registers of `fp` before it asks: a native
+    /// word, and `v` (the value of a store). After a value the first one has that word and the last one the
+    /// value; after a 0 the offset slot of `fp` has `off`. Above a frame that ends at the end of the VM stack
+    /// they lie in its `SITE_ROOM` slots.
+    /// No text calls it any more: entry 32 is in its place.
     pub access_frame: RtFn3,
     /// Entry 29, no function: the table of the steps by the first byte of an instruction
     /// (`interp::step_op::TABLE`). Step `b` is entry 14 `step1` for an instruction that starts with the
     /// byte `b`, with no test of `off` in a release build. T1 text calls it through the stub of `b` in its
     /// shared slab, so each opcode has an indirect branch of its own.
     pub steps: &'static [RtFn1; 256],
+    /// Entry 30, the `Construct` of a site of form T (`t1_call.rs` has its registers): T3 is the callee, the
+    /// accumulator new.target, T0 the word index of the Call slot of the site in its vector, the limit the argument
+    /// count, and the arguments lie below T1, the place of the frame of a constructor with no missing argument,
+    /// above the construct stub frame, which starts [`CONSTRUCT_FRAME_STUB`] slots above the registers of `fp`.
+    /// It pushes the 2 frames when T0 would push them with no record and no poll, and makes every other
+    /// construct as entry 22 does; it goes on in the constructor, in T0, or with the result at the return
+    /// address, as entry 26. No C function: a site in form T text calls it, or the text of [`construct_text`]
+    /// jumps to it.
+    pub construct_site: RtSite,
+    /// Entry 31, the part of entry 26 for a FUNCTION with no push word (a host function, `f.call`, a class;
+    /// `t1_call.rs`): the texts of [`site_text`] jump to it. It tests the realm of the callee itself, so a
+    /// second realm does not change its word.
+    pub placed_site: RtSite,
+    /// Entry 32, a named access of form T that is no field of its receiver, for a `GetNamedProperty`,
+    /// `GetNamedPropertyStar` or `SetNamedProperty`, and the class field initializer of a `CallRuntime`
+    /// (`t1_call.rs` has its registers): T1 is the case that the site has for the shape of the receiver T2 (a
+    /// handler cell), or 0 for none, and the accumulator is the one of the instruction. It does what entry 24
+    /// does, writes the return pc of a pushed frame, and goes on in the callee, in T0, or with the value at
+    /// the return address, as entry 26. The value of a store is in the [`ACCESS_SLOTS`] too, where
+    /// the site loads it again. No C function: a site in form T text calls it, or a text of [`access_text`]
+    /// jumps to it.
+    pub access_site: RtSite,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -990,9 +1015,10 @@ pub const RT_ACCESS_PUSH: usize = offset_of!(RuntimeTable, tail.access_push);
 /// `Cx::out_acc` after a result 0 of entry 24 that pushed a frame: the hole, which is no
 /// accumulator at a boundary.
 pub const ACCESS_PUSHED: u64 = crate::frame::HOLE;
-/// The slots between the registers of the caller and the frame that entry 24 pushes: one for the text
-/// and, as the last one, one for the value of a store.
-pub const ACCESS_SLOTS: usize = 2;
+/// The slots between the registers of the caller and the frame of a setter that entry 24 or 32 pushes: the value
+/// of the store. The frame of a getter, or of the initializer of the fields of a class, has none below it: a GC
+/// reads each slot there.
+pub const ACCESS_SLOTS: usize = 1;
 
 // ---- the direct construct of T1 text: entry 25 ----
 // Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an
@@ -1017,16 +1043,15 @@ pub type RtSite = unsafe extern "sysv64" fn();
 pub type RtSite = unsafe extern "C" fn();
 /// VM_LAYOUT. Entry 26: the call of a site of form T `call_site`.
 pub const RT_CALL_SITE: usize = offset_of!(RuntimeTable, tail.call_site);
-/// VM_LAYOUT. Entry 27: the code after a pad P `resume_site`.
+/// VM_LAYOUT. Entry 27: the way back from T0 into form T text `resume_site`.
 pub const RT_RESUME_SITE: usize = offset_of!(RuntimeTable, tail.resume_site);
-/// The bytes of the jump between the return address of the table call of a site and its resume marker R:
-/// `br x16`, `jmp r11`.
-pub const SITE_JUMP: u32 = if cfg!(target_arch = "x86_64") { 3 } else { 4 };
+/// Form T text: the distance from a resume marker R to the instruction where a return to it goes on. The
+/// return address of the call of a site lies there. On aarch64 that instruction is the marker
+/// (`ldr x27, [x15, ..]`); on x86-64 the last byte before the call is it (`mov edx, imm32`).
+pub const SITE_MARK: u32 = if cfg!(target_arch = "x86_64") { 6 } else { 0 };
 /// Form T text: the distance from the entry of a function to its direct entry DE. The text of every
 /// function has its pad there (`ep9_baseline` refuses a function that has not).
 pub const DIRECT_ENTRY: u32 = if cfg!(target_arch = "x86_64") { 59 } else { 60 };
-/// Form T text: the distance from a resume marker R to its direct pad DP.
-pub const RESUME_DIRECT: u32 = if cfg!(target_arch = "x86_64") { 11 } else { 16 };
 /// The limit operand of entry 26 (`function_info::push_word::limit`): the first bit of the argument
 /// count.
 pub const CALL_SITE_ARGC_SHIFT: u32 = 2;
@@ -1042,7 +1067,8 @@ const _: () = {
 // H13 index (H13-Q3), and 1 result of it; no version moves (C-18).
 /// VM_LAYOUT. Entry 28: the direct accessor call of form T `access_frame`.
 pub const RT_ACCESS_FRAME: usize = offset_of!(RuntimeTable, tail.access_frame);
-/// The result of entry 28 for a pushed frame whose callee has form T code: no Value has these bits.
+/// The result of `native::rt_access_frame` for a pushed frame whose callee has form T code: no Value has these
+/// bits.
 pub const ACCESS_ENTERED: u64 = 3;
 /// IC_LAYOUT. IC_HANDLER cell [`IC_HANDLER_KIND`]: a load whose property is in the table of a prototype in
 /// dictionary mode (`ic::hk::PROTO_DICT_LOAD`), so no field and no accessor. A fact that exists already.
@@ -1171,3 +1197,41 @@ pub const FUSE_NO_ELEMENTS_INITIAL: u32 = crate::fuse::INITIAL_ENTRY;
 const _: () = assert!(FUSE_INTACT < 256 && cfg!(target_endian = "little"));
 /// VM_LAYOUT. Root table: the %Array.prototype% of the current realm (`Root::ArrayPrototype`).
 pub const ROOTS_ARRAY_PROTOTYPE: u32 = 8 * crate::runtime::Root::ArrayPrototype as u32;
+
+// ---- the texts of the call of a site ----
+// Appended at the end, so no line above moves; no version moves.
+/// The text of the call of a site with `argc` arguments (at most [`SITE_TEXTS`]; `None`: the limit of entry 26
+/// is in its operand register) and with a receiver in the accumulator or with none (undefined). It has no
+/// address, so a copy of it runs anywhere. It does what entry 26 does, with the same operands. Empty: the site
+/// calls entry 26 (`t1_call.rs`).
+pub fn site_text(argc: Option<usize>, receiver: bool) -> &'static [u8] {
+    crate::t1_call::site_text(argc, receiver)
+}
+/// The argument counts below this one have a text of their own ([`site_text`]).
+pub const SITE_TEXTS: usize = 4;
+
+// ---- the texts of a getter and a setter ----
+// Appended at the end, so no line above moves; no version moves.
+/// The text of a named access that found a getter (or with `set` a setter) case, with the operands of entry 32
+/// and T0 = the place of the new frame, `fp + 8 * (registers + set * ACCESS_SLOTS + argc + 1 + HEADER)`: the
+/// frame of the usual one, else the way to entry 32. As [`site_text`], a copy of it runs anywhere. Empty: the site
+/// calls entry 32.
+pub fn access_text(set: bool) -> &'static [u8] {
+    crate::t1_call::access_text(set)
+}
+
+/// VM_LAYOUT. The text of the direct construct of a `Construct` in form T, else the way to entry 30. As
+/// [`site_text`], a copy of it runs anywhere. Empty: the site goes to entry 30.
+pub fn construct_text() -> &'static [u8] {
+    crate::t1_call::construct_text()
+}
+
+// ---- the entries of the sites of a construct, a call and an access: 30 to 32 (`t1_call.rs`) ----
+// Appended at the end, so no line above moves: 3 more fields at the end of [`RuntimeTableTail`], H13 indices
+// (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 30: the construct of a site of form T `construct_site`.
+pub const RT_CONSTRUCT_SITE: usize = offset_of!(RuntimeTable, tail.construct_site);
+/// VM_LAYOUT. Entry 31: the call of a FUNCTION with no push word `placed_site`.
+pub const RT_PLACED_SITE: usize = offset_of!(RuntimeTable, tail.placed_site);
+/// VM_LAYOUT. Entry 32: the named access of a site of form T that is no field `access_site`.
+pub const RT_ACCESS_SITE: usize = offset_of!(RuntimeTable, tail.access_site);

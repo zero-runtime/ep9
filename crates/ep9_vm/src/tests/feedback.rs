@@ -592,7 +592,10 @@ fn the_feedback_mode_is_written_once() {
         };
         let d = IsolateConfig::default().dispatch;
         assert_ne!(words(d.table(first)), words(d.table(second)));
-        assert_eq!(words(&iso.cx.table), words(d.table(first)));
+        // Every isolate has the way back into T1 text of `t1_call::way_in`.
+        let mut want = words(d.table(first));
+        want[usize::from(crate::interp::OP_RESUME_NATIVE)] = crate::t1_call::resume_address();
+        assert_eq!(words(&iso.cx.table), want);
     }
 }
 

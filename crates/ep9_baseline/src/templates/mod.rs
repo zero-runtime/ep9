@@ -36,16 +36,16 @@
 //!
 //! | Block | Form N | Form T |
 //! |---|---|---|
-//! | enter seam | `bti c`, `enter_record` with `(cx, fp)` | `bti jc` / `endbr64`, `enter_record_t` with `(cx, pc, fp, acc)`, T2 = the FunctionInfo; then DE, where a direct call comes in: the pad, the data register through T2 |
+//! | enter seam | `bti c`, `enter_record` with `(cx, fp)` | `bti jc` / `endbr64`, `enter_record_t` with `(cx, pc, fp, acc)`, T2 = the FunctionInfo; then DE, where a direct call comes in: the pad, the registers = undefined, the data register through T2 |
 //! | the shared exit (`epilogue`) | `leave_record`: return the accumulator | `leave_t`: jump to `cx.table[*pc]` with (cx, pc = T0, fp = T1, acc); with `VmLayout::cx_far_exit` through the shared jump there |
 //! | return seam | jump to the exit | T0 = the frame's return pc, T1 = its caller fp, jump to the exit |
 //! | the leave seam | `acc = run_t0(off, acc)`, then the exit | T0 = `Cx.out_pc`, T1 = `Cx.out_fp`, jump to the exit |
 //! | throw seam | `unwind_frame(off)`, then the leave | `unwind(off)` (the full walk: the caller is a VM frame), then the leave |
 //! | overflow | `stack_overflow(0)`, then the exit (result 0) | `stack_overflow(0)`, then the throw seam |
-//! | call | `call_any` (nested) | the arguments above the frame, then `call_site(off, limit)`: it makes the call and gives the address where the text goes on; the jump to it, then R, P and DP in line (`Emitter::call_site`). No cold block |
-//! | construct | `construct` (nested) | `construct_frame` (`templates/construct.rs`): not 0 is the code of the callee, whose frame it pushed: the start of the callee, 1 block per function; 0 is a cold `Slow` block that calls `call_push` |
-//! | R, P, DP (`Emitter::resume_point`) | - | R: `marker`; P: the pad, the jump to `resume_site`, which pushes the native record; DP: the pad, the data register through T2 |
-//! | `Resume` (form T) | - | R, P and DP of a call with no direct way, then the jump to the next instruction |
+//! | call | `call_any` (nested) | the arguments above the frame, then the call of the routine for their count, which goes on in the callee (`Emitter::call_site`, `Near::Call`); the return address is the way back. No cold block |
+//! | construct | `construct` (nested) | `construct_site`, which makes the construct, as `call_site` a call (`templates/construct.rs`) |
+//! | the way back (`Emitter::resume_point`) | - | the marker R, the return pc of the callee: T1 text returns to the place behind it (the return address of the call), T0 through `resume_site`, which pushes the native record; the data register |
+//! | `Resume` (form T) | - | the way back of a call with no direct way, then the jump to the next instruction |
 //! | step result 0 (the tail) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
 
 mod block;
@@ -74,7 +74,8 @@ use ep9_unit::sites::SiteTableBuilder;
 use crate::classes::{Class, Family, Miss, class_of};
 use crate::ops::known::Known;
 use crate::ops::{
-    Arg, Base, Cc, OpError, OpResult, Ops, R, STUB_CONSTRUCT, STUB_ENTER, STUB_RESUME, UnwindRow,
+    Arg, Base, Cc, Native, OpError, OpResult, Ops, R, STUB_CONSTRUCT, STUB_ENTER, STUB_RESUME,
+    UnwindRow,
 };
 use crate::request::{Arch, CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, LoopEntry, Share, TextClass};
@@ -204,25 +205,9 @@ enum Cold {
     Throw { label: Label, off: u32 },
     /// The native stack check of the enter seam failed.
     Overflow { label: Label },
-    /// Form T: `access_push` gave 0 at the initializer call at `off` (`Emitter::initializer_call`): the
-    /// jump to PUSH (`templates/tail.rs`).
-    Pushed {
-        label: Label,
-        off: u32,
-        after: After,
-    },
-    /// Form T: the way back (`Emitter::resume_point`) of the call at `off` (`Emitter::call_t`) with the
-    /// pad P (`pad`), and the jump to `next`.
+    /// Form T: the way back (`Emitter::resume_point`, with its `pad`) of the call at `off`
+    /// (`Emitter::call_t`), and the jump to `next`.
     Resume { off: u32, pad: Label, next: u32 },
-    /// Form T: `construct_frame` gave 0 at the construct at `off` (`Emitter::construct_direct`):
-    /// `call_push`, whose way back is the one of the site (its pad P is `pad`). A result goes on at
-    /// `next`.
-    Slow {
-        label: Label,
-        off: u32,
-        pad: Label,
-        next: u32,
-    },
     /// The frame goes on in T0 at `off`, through the shared leave (`templates/tail.rs`): a test that
     /// fails for no function of the front end (the receiver and the contexts, `templates/block.rs`), and
     /// the throw for a hole. `trap`: the process stops there (`TestControls::context_trap`).
@@ -271,9 +256,10 @@ enum After {
     Load(Label),
     /// A setter: the accumulator is the stored value again, not the result.
     Store(Label),
-    /// The class field initializer: the accumulator is undefined.
-    Runtime(Label),
 }
+
+/// The bytecode offsets that a site can name (`Ops::call_site`).
+const SITE_OFFSETS: u32 = 1 << 24;
 
 /// The emitter of one function.
 pub(crate) struct Emitter<'r, 'a> {
@@ -284,9 +270,6 @@ pub(crate) struct Emitter<'r, 'a> {
     epilogue: Label,
     /// Form T: the return exit (`Emitter::return_exit`), before the epilogue.
     ret_exit: Label,
-    /// Form T: the start of a callee that `construct_frame` pushed (`Emitter::enter_callee`), when a site
-    /// jumps there.
-    enter: Option<Label>,
     /// Form T: the state after a result 0 of `call_push` (`Emitter::leave_or_enter`), when a site jumps
     /// there.
     pushed: Option<Label>,
@@ -300,10 +283,6 @@ pub(crate) struct Emitter<'r, 'a> {
     /// The shared tail of a step result 0, when a site uses it, and the jumps to it
     /// (`Translation::tail_jumps`).
     tail: Option<Label>,
-    /// The same for a result 0 of `access_push`, and for a named access that is no field
-    /// (`Emitter::accessor_tail`).
-    push_tail: Option<Label>,
-    access_tail: Option<Label>,
     /// The same for a frame that goes on in T0 (`Emitter::leave_tail`).
     leave_tail: Option<Label>,
     pub(crate) tail_jumps: Vec<(u32, u32)>,
@@ -319,6 +298,8 @@ pub(crate) struct Emitter<'r, 'a> {
     /// True when [`Emitter::near`] emits external `RelocKind::Stub` calls to a shared routines
     /// slab instead of duplicating `Near` routines inside this function.
     shared_stubs: bool,
+    /// The texts of `Near::Call` and `Near::Access` in the shared slab; empty in the text of a function.
+    site_texts: shared::SiteTexts,
     /// The routines of the generator steps (`templates/generator.rs`).
     generators: Generators,
     /// What the bytecode says about each instruction (`templates/block.rs`), and about this one.
@@ -365,7 +346,6 @@ impl<'r, 'a> Emitter<'r, 'a> {
             labels: vec![None; req.bytecode.len() + 1],
             epilogue,
             ret_exit,
-            enter: None,
             pushed: None,
             cold: Vec::new(),
             cold_text: Vec::new(),
@@ -374,15 +354,14 @@ impl<'r, 'a> Emitter<'r, 'a> {
             unwind: Vec::new(),
             share: Share::default(),
             tail: None,
-            push_tail: None,
             leave_tail: None,
-            access_tail: None,
             tail_jumps: Vec::new(),
             ic_sites: 0,
             own_sites: [0; 4],
             last: None,
             near: Vec::new(),
             shared_stubs,
+            site_texts: Default::default(),
             generators: Generators::default(),
             block: Block::new(req),
             facts: Facts::default(),
@@ -467,7 +446,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
     fn code_of(&mut self, dst: R) -> OpResult {
         let l = self.req.layout;
         self.ops.ld(dst, Base::Fp, i64::from(l.fp_function_info))?;
-        self.ops.untag_native(dst, l.native_word_offset)?;
+        self.ops.untag_native(dst.into(), l.native_word_offset)?;
         self.ops.ld(dst, Base::R(dst), i64::from(l.fi_code))
     }
 
@@ -513,7 +492,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         self.ops.is_kind(R::T0, 0, STUB_ENTER, self.epilogue)?;
         self.ops
             .ld(R::T2, Base::R(R::T1), i64::from(l.fp_function_info))?;
-        self.ops.untag_native(R::T2, l.native_word_offset)?;
+        self.ops.untag_native(R::T2.into(), l.native_word_offset)?;
         self.ops
             .is_kind(R::T2, l.fi_slot_form, l.slot_form_threaded, self.epilogue)?;
         self.ops.set_fp(R::T1)?;
@@ -523,21 +502,30 @@ impl<'r, 'a> Emitter<'r, 'a> {
         self.ops.jmp_at(R::T0, de)
     }
 
-    /// Form T, the way back of a call, after a jump: R, then P = R + the marker length (`pad`), then DP.
-    /// T0 returns to R, and the handler of 0xFB jumps to P with (cx, P, fp, acc); the code after P
-    /// (`resume_site`) pushes the native record and jumps to DP. The return exit of form T code jumps to
-    /// DP at once. At DP: fp, the accumulator, the record of the span, and T2 = the FunctionInfo of
-    /// this frame.
+    /// Form T, the way back of a call that entry `call_push` made, after a jump: the marker R, and `pad` 1
+    /// marker length behind it, whose address `call_push` takes. T0 returns to R, and the handler of 0xFB
+    /// (`resume_site`) makes the native record and goes on behind R; the return exit of form T code goes there
+    /// at once. There: fp, the accumulator, the record of the span, and the FunctionInfo of this frame.
     fn resume_point(&mut self, pad: Label) -> Result<(), Refusal> {
-        let marker = self.ops.asm().offset();
-        self.ops.marker()?;
-        self.ops.bind(pad)?;
-        let l = self.req.layout;
-        let rows = self.ops.pad_resume(l.rt_word(l.rt.resume_site))?;
-        self.unwind.extend(rows);
-        let dp = self.ops.resume_direct_off();
-        self.direct_pad(marker, dp)?;
-        Ok(self.data_reg()?)
+        let vector = self.site_vector();
+        self.ops.resume_point(pad, vector)?;
+        Ok(self.data_rest()?)
+    }
+
+    /// The word of the FunctionInfo for the data register at a way back; `None`: [`Emitter::data_rest`] loads it.
+    fn site_vector(&self) -> Option<u32> {
+        match self.req.data {
+            DataReg::Vector => Some(self.req.layout.fi_vector),
+            DataReg::UnitRw { .. } => None,
+        }
+    }
+
+    /// The data register at a way back, if it does not come from the FunctionInfo.
+    fn data_rest(&mut self) -> OpResult {
+        match self.req.data {
+            DataReg::Vector => Ok(()),
+            DataReg::UnitRw { .. } => self.data_reg(),
+        }
     }
 
     /// The throw seam, then the leave seam with its result. Form N: `acc = unwind_frame(off)`
@@ -567,7 +555,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// return pc:
     ///
     /// ```text
-    /// 0xFB STUB_RESUME     the marker R of form T code: the jump to its direct pad DP, with the
+    /// 0xFB STUB_RESUME     the marker R of form T code: the return to the place behind it, with the
     ///                      caller's frame and the native record as it is
     /// 0xFE STUB_CONSTRUCT  the caller frame is a construct stub frame: the [[Construct]] result
     ///                      check (an object stays; else the receiver of the stub frame), then the
@@ -577,12 +565,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// ```
     fn return_exit(&mut self) -> OpResult {
         let l = self.req.layout;
-        let [other, take, object, last] = [(); 4].map(|()| self.new_label());
+        let [state, other, take, object] = [(); 4].map(|()| self.new_label());
         self.ops.bind(self.ret_exit)?;
         self.return_state(Base::Fp)?;
+        self.ops.bind(state)?;
         self.return_direct(other)?;
         self.ops.bind(other)?;
-        self.ops.untag_native(R::T1, l.native_word_offset)?;
+        self.ops.untag_native(R::T1.into(), l.native_word_offset)?;
         self.ops.is_kind(R::T0, 0, STUB_CONSTRUCT, self.epilogue)?;
         self.ops.is_cell(R::Acc, l.values.not_cell_mask, take)?;
         self.ops.kind_outside(
@@ -600,35 +589,9 @@ impl<'r, 'a> Emitter<'r, 'a> {
         self.ops.jcc(Cc::Eq, self.epilogue)?;
         self.ops.mov(R::Acc, R::T2)?;
         self.ops.bind(object)?;
+        // No stub frame has the construct stub as its return pc.
         self.return_state(Base::R(R::T1))?;
-        self.return_direct(last)?;
-        self.enter_callee()?;
-        self.ops.bind(last)?;
-        self.ops.untag_native(R::T1, l.native_word_offset)
-    }
-
-    /// The start of the callee of a direct construct (`Emitter::construct_direct`), 1 per code object:
-    /// its frame is in T1 and the result of `construct_frame` in the accumulator. The jump to the direct
-    /// entry DE, or for a callee in T0 the shared exit with the state in `Cx.out_pc` and `Cx.out_fp`. The
-    /// accumulator is undefined, and T2 the FunctionInfo of the callee.
-    fn enter_callee(&mut self) -> OpResult {
-        let Some(enter) = self.enter else {
-            return Ok(());
-        };
-        let l = self.req.layout;
-        let to_t0 = self.new_label();
-        self.ops.bind(enter)?;
-        self.ops.mov(R::T0, R::Acc)?;
-        self.ops.mov_imm(R::Acc, l.values.undefined)?;
-        self.ops.cmp_imm(R::T0, l.call_frame.t0)?;
-        self.ops.jcc(Cc::Eq, to_t0)?;
-        self.ops.set_fp(R::T1)?;
-        self.frame_info()?;
-        let de = self.ops.direct_entry_off(l.cx_native_limit);
-        self.ops.jmp_at(R::T0, de)?;
-        self.ops.bind(to_t0)?;
-        self.ops.ld(R::T0, Base::Cx, i64::from(l.cx_out_pc))?;
-        self.ops.jmp(self.epilogue)
+        self.ops.jmp(state)
     }
 
     /// T0 = the return pc, and T1 = the native word of the caller fp, of the frame `frame`.
@@ -637,19 +600,19 @@ impl<'r, 'a> Emitter<'r, 'a> {
         debug_assert_eq!(l.fp_return_pc, l.fp_caller_fp + 8);
         self.ops
             .ld_pair(R::T1, R::T0, frame, i64::from(l.fp_caller_fp))?;
-        self.ops.untag_native(R::T0, l.native_word_offset)
+        self.ops.untag_native(R::T0.into(), l.native_word_offset)
     }
 
-    /// The jump to the form T caller with the return pc T0 and the frame word T1, or to `other` when
+    /// The way to the form T caller with the return pc T0 and the frame word T1, or to `other` when
     /// T0 is no resume marker.
     fn return_direct(&mut self, other: Label) -> OpResult {
+        let l = self.req.layout;
         self.ops.is_kind(R::T0, 0, STUB_RESUME, other)?;
         self.ops
-            .untag_native(R::T1, self.req.layout.native_word_offset)?;
-        self.ops.set_fp(R::T1)?;
-        self.frame_info()?;
-        let dp = self.ops.resume_direct_off();
-        self.ops.jmp_at(R::T0, dp)
+            .untag_native(Native::ToFp(R::T1), l.native_word_offset)?;
+        self.ops
+            .untag_native(Native::Info(l.fp_function_info), l.native_word_offset)?;
+        self.ops.to_site(R::T0, l.fi_vector)
     }
 
     /// A miss block for the inline path of `insn`: the entry, then resume at the next
@@ -700,7 +663,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             return Err(Refusal::Emit);
         };
         let (label, off) = (*miss, *off);
-        let Some(after) = after.filter(|_| self.threaded()) else {
+        let Some(after) = after.filter(|_| self.accessor_calls(off)) else {
             self.cold.push(near);
             return self.miss_at(label, entry, insn);
         };
@@ -715,6 +678,11 @@ impl<'r, 'a> Emitter<'r, 'a> {
             after,
         });
         Ok(())
+    }
+
+    /// True if a named access at `off` calls a getter or a setter from the text (`Emitter::access_block`).
+    fn accessor_calls(&self, off: u32) -> bool {
+        self.threaded() && off < SITE_OFFSETS
     }
 
     /// The feedback slot operand of `insn`.
@@ -780,7 +748,6 @@ impl<'r, 'a> Emitter<'r, 'a> {
             from = self.text_since(from, class, column);
         }
         self.pushed_tail()?;
-        self.accessor_tail()?;
         self.leave_tail()?;
         self.tail()?;
         self.loop_entries()?;
@@ -822,6 +789,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
         if self.threaded() {
             let at = self.ops.direct_entry_off(l.cx_native_limit);
             self.direct_pad(0, at)?;
+            // A call of T1 text leaves the registers to the callee. (Every other push has written them.)
+            self.ops.fill(self.req.register_count)?;
         }
         Ok(self.data_reg()?)
     }
@@ -831,7 +800,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         let l = self.req.layout;
         self.ops
             .ld(R::T2, Base::Fp, i64::from(l.fp_function_info))?;
-        self.ops.untag_native(R::T2, l.native_word_offset)
+        self.ops.untag_native(R::T2.into(), l.native_word_offset)
     }
 
     /// Form T: the pad of a direct jump, which other texts reach at `from + off`. Another
@@ -1056,12 +1025,6 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.site(off)?;
                 self.access_block(miss, call, off, after)?;
             }
-            Cold::Pushed { label, off, after } => {
-                self.ops.bind(label)?;
-                self.site(off)?;
-                let place = self.new_label();
-                self.push_block(off, place, after)?;
-            }
             Cold::Near {
                 label,
                 off,
@@ -1198,21 +1161,6 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.resume_point(pad)?;
                 let to = self.label(next)?;
                 self.ops.jmp(to)?;
-            }
-            Cold::Slow {
-                label,
-                off,
-                pad,
-                next,
-            } => {
-                self.ops.bind(label)?;
-                self.site(off)?;
-                self.push_call(off, pad)?;
-                self.ops.cmp_imm(R::Acc, 0)?;
-                let to = self.label(next)?;
-                self.ops.jcc(Cc::Ne, to)?;
-                let pushed = self.pushed();
-                self.ops.jmp(pushed)?;
             }
             Cold::Leave { label, off, trap } => {
                 self.ops.bind(label)?;

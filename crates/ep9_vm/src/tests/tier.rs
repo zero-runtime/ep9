@@ -570,8 +570,8 @@ fn vm_layout_2_appends_and_moves_nothing() {
     // The leaf form of a host function (lane host-calls): its key in the padding after
     // `slack_capacity`, its body after the tier word.
     assert_eq!(offset_of!(FunctionInfo, leaf), 184, "{MOVED}");
-    // The push word of T1 code, after the leaf form.
-    assert_eq!(offset_of!(FunctionInfo, push), 192, "{MOVED}");
+    // The push word of T1 code, in the first line with the entry of the slot (no layout export).
+    assert_eq!(offset_of!(FunctionInfo, push), 40, "{MOVED}");
     assert_eq!(size_of::<FunctionInfo>(), 200);
     let heap = [
         layout::HEAP_BARRIER_THRESHOLD,
@@ -583,7 +583,7 @@ fn vm_layout_2_appends_and_moves_nothing() {
     assert!(size_of::<crate::layout::RuntimeTable>() <= 8 * layout::RT_INLINE_CAP);
 }
 
-/// `Cx` words of a new isolate: the heap's address, the process RuntimeTable word by word, the 2 words of
+/// `Cx` words of a new isolate: the heap's address, the process RuntimeTable word by word, the words of
 /// the sites, 0 for no far jumps and the 2 stub cache tables at its end, UNDEFINED in `out_acc`, 0 counters.
 #[test]
 fn the_cx_words_hold_the_heap_and_the_runtime_table() {
@@ -597,7 +597,11 @@ fn the_cx_words_hold_the_heap_and_the_runtime_table() {
     let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), n) };
     assert_eq!(&w.rt_inline[..n], words);
     let (free, last) = w.rt_inline[n..].split_at(layout::RT_INLINE_CAP - 8 - n);
-    assert!(free.iter().all(|&x| x == 0));
+    let mut want = vec![0; free.len()];
+    for (i, word) in crate::t1_call::text_words(&iso.cx) {
+        want[i - n] = word;
+    }
+    assert_eq!(free, want);
     let (roots, last) = last.split_at(3);
     let [root_table, message] = iso.rt.root_addresses();
     assert_eq!(roots, [message, root_table, 0]);
@@ -614,10 +618,10 @@ fn the_cx_words_hold_the_heap_and_the_runtime_table() {
     }
 }
 
-/// With [`crate::tier::FarJumps`] each table word is the stub of its entry, but entry 27 and the leave of a
-/// site are the texts there, and the exit is in the word that is 0 without them. A second realm gives the
-/// sites their other stub. The other words stay, and so does the dispatch table but for the stubs 0xFB and
-/// 0xFD on aarch64.
+/// With [`crate::tier::FarJumps`] each table word is the stub of its entry, but the leave of a
+/// site is the text there, and the exit is in the word that is 0 without them. A second realm gives the
+/// sites their other stub, and the stack limit 0. The other words stay, and so does the dispatch table but for
+/// the stub 0xFB, and for 0xFD on aarch64.
 #[test]
 fn the_cx_words_hold_the_far_jumps() {
     use crate::tier::FarJumps;
@@ -630,7 +634,6 @@ fn the_cx_words_hold_the_far_jumps() {
     for (i, word) in want.iter_mut().enumerate().take(FarJumps::ENTRIES) {
         *word = 0x1000 + FarJumps::STUB_LEN * (1 + i);
     }
-    want[layout::RT_RESUME_SITE / 8] = 0x1000 + FarJumps::RESUME;
     want[at(layout::CX_FAR_EXIT)] = 0x1000;
     want[at(layout::CX_LEAVE_SITE)] = 0x1000 + FarJumps::LEAVE;
     want[at(layout::CX_SITE_REALMS)] = crate::t1_call::site_words()[0];
@@ -649,11 +652,15 @@ fn the_cx_words_hold_the_far_jumps() {
         assert_eq!(other, [0xfb, 0xfd]);
         want[crate::tier::ENTER_WORD] = base[0xfd] as usize;
     } else {
-        assert_eq!(other, []);
+        assert_eq!(other, [0xfb]);
+    }
+    for (i, word) in crate::t1_call::text_words(&iso.cx) {
+        want[i] = word;
     }
     assert_eq!(iso.cx.tier.rt_inline, want);
     iso.with_cx(|cx| cx.create_realm().map(drop)).unwrap();
     want[layout::RT_CALL_SITE / 8] = 0x1000 + FarJumps::REALMS;
+    want[crate::t1_call::LIMIT_WORD] = 0;
     assert_eq!(iso.cx.tier.rt_inline, want);
 }
 
@@ -1083,7 +1090,10 @@ fn t0_records_in_the_cold_bodies_of_the_functions_that_need_it() {
                 };
                 let mut iso = Isolate::new_with(c, exec).expect("an isolate");
                 iso.run_raw(program(), "k.js").expect("the script runs");
-                let table = d.table(exec.feedback_mode()).map(|h| h as usize);
+                let mut table = d.table(exec.feedback_mode()).map(|h| h as usize);
+                // Every isolate has the way back into T1 text of `t1_call::way_in`.
+                table[usize::from(crate::interp::OP_RESUME_NATIVE)] =
+                    crate::t1_call::resume_address();
                 let same = |iso: &Isolate| iso.cx.table.map(|h| h as usize) == table;
                 assert!(same(&iso), "the table of the mode");
                 let run = |iso: &mut Isolate, x: Value| {

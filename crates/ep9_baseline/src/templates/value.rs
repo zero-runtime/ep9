@@ -252,7 +252,7 @@ impl Emitter<'_, '_> {
         let l = self.req.layout;
         self.ops
             .ld(R::T0, Base::Fp, i64::from(l.fp_function_info))?;
-        self.ops.untag_native(R::T0, l.native_word_offset)?;
+        self.ops.untag_native(R::T0.into(), l.native_word_offset)?;
         self.ops
             .ld(R::T0, Base::R(R::T0), i64::from(l.heap.fi_consts))?;
         let at = 8 * insn.operand(0) + i64::from(self.req.tests.slot_bias);

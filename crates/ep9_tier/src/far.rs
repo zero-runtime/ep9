@@ -12,13 +12,11 @@
 //!  the exit       x17 = the T0 handler; ldr x16, [CX_FAR_EXIT]; br x16 ──> EXIT <───────────────────────┤
 //!  a site to T0   x16 = [CX_LEAVE_SITE]; br x16 ──> LEAVE   x17 = the T0 handler ───────────────────────┘
 //!                                                           EXIT: br x17 ──> the program text
-//!  a pad P        x16 = entry 27; br x16 ──> RESUME ──> DP, next to it
 //! ```
 //!
 //! The text of a function does not change but for its exit. A stub changes x17 only, which any call
-//! may change, and builds no frame. LEAVE and RESUME are copies of the 2 routines of `ep9_vm` that such a jump
-//! goes to: LEAVE takes the native record of T1 text away, RESUME makes it, and the text has unwind data for
-//! both. The text holds no address of the program.
+//! may change, and builds no frame. LEAVE is a copy of a routine of `ep9_vm`: it takes the native record of T1
+//! text away, and the text has unwind data for it. The text holds no address of the program.
 //!
 //! Every other processor keeps the direct way: the 2 steps more cost an M5 more than they save. If the code
 //! range stands in the window of the program text, no branch is far, and there is no such text either.
@@ -78,41 +76,28 @@ mod a64 {
         let at = FarJumps::REALMS;
         let word = ldr(X17, X28, layout::CX_SITE_REALMS as i64).ok()?;
         put(at, &[bti_jc(), word, exit(at + 8)?]);
-        let [leave, resume] = FarJumps::site_text();
-        // Their places have 16 words, and `leave` gets 3 more.
-        if leave.len().max(resume.len()) > 13 {
+        let leave = FarJumps::site_text();
+        // Its place has 16 words, and it gets 3 more.
+        if leave.len() > 13 {
             return None;
         }
         let end = 4 * (1 + leave.len());
         let to = [mov(X17, X16).ok()?, exit(FarJumps::LEAVE + end + 4)?];
         put(FarJumps::LEAVE, &[&[bti_jc()], leave, &to].concat());
-        put(
-            FarJumps::RESUME,
-            &[&[bti_jc()], resume, &[br(X16).ok()?]].concat(),
-        );
         Some(text)
     }
 
     /// The unwind rules of [`text`]. A stub has the ones of a leaf: the return address in x30, and nothing on
-    /// the stack. LEAVE has the record of T1 text (48 bytes: x29, x30, x26, x27, x28) up to its last word, and
-    /// RESUME makes it, with the stores in its words 1, 3 and 4 behind the pad.
+    /// the stack. LEAVE has the record of T1 text (48 bytes: x29, x30, x26, x27, x28) up to its last word.
     fn rules() -> Option<CfiProgram> {
         let words = |bytes: usize| (bytes / 4) as u32;
-        let taken = 1 + FarJumps::site_text()[0].len() as u32;
+        let taken = 1 + FarJumps::site_text().len() as u32;
         let mut p = CfiProgram::new();
         p.advance_loc(words(FarJumps::LEAVE)).remember_state();
         p.def_cfa(dwarf::FP, 48);
         p.offset(dwarf::FP, 6).offset(dwarf::LR, 5);
         p.offset(26, 4).offset(27, 3).offset(28, 2);
         p.advance_loc(taken).restore_state();
-        p.advance_loc(words(FarJumps::RESUME - FarJumps::LEAVE).checked_sub(taken)? + 2);
-        p.remember_state().def_cfa_offset(48);
-        p.offset(dwarf::FP, 6).offset(dwarf::LR, 5);
-        p.advance_loc(2).offset(26, 4).offset(27, 3);
-        p.advance_loc(1).offset(28, 2);
-        // The last word of the place, behind the text.
-        p.advance_loc(words(FarJumps::LEN - FarJumps::RESUME) - 6);
-        p.restore_state();
         Some(p)
     }
 
@@ -238,43 +223,6 @@ mod tests {
         assert_eq!(r, address(&cx));
     }
 
-    /// The code of a pad P makes the native record and goes on behind the pad, with the registers of a site.
-    #[test]
-    fn a_pad_goes_on_behind_it() {
-        const DISTANCE: u32 = layout::RESUME_DIRECT - 4;
-        const { assert!(DISTANCE == 12, "the 3 instructions at 3: below") };
-        let exit = a64::write().expect("a page of the code range");
-        let frame = [0x1230u64, 0, 0, 0];
-        let fp = address(&frame) + 32;
-        let (acc, cx, at, info): (usize, usize, usize, u64);
-        // SAFETY: the arguments of a handler at P. The code at DP takes the record away and returns.
-        unsafe {
-            core::arch::asm!(
-                "adr x1, 3f",
-                "adr x30, 2f",
-                "br x16",
-                "3:",
-                "brk #1",
-                "brk #1",
-                "brk #1",
-                "mov x4, x0",
-                "mov x5, x28",
-                "mov x6, x26",
-                "ldr x28, [sp, #32]",
-                "ldp x26, x27, [sp, #16]",
-                "ldp x29, x30, [sp], #48",
-                "ret",
-                "2:",
-                in("x16") exit + FarJumps::RESUME, in("x0") 0x1000, in("x2") fp, in("x3") 0x3000,
-                lateout("x4") acc, lateout("x5") cx, lateout("x6") at, lateout("x11") info,
-                clobber_abi("C"),
-            );
-        }
-        assert_eq!((acc, cx, at), (0x3000, 0x1000, fp));
-        // The word of the FunctionInfo, but for the bit of a native word.
-        assert!((info ^ frame[0]).is_power_of_two(), "{info:#x}");
-    }
-
     static WALK: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
     /// Walks the stack of its caller.
@@ -282,8 +230,7 @@ mod tests {
         *WALK.lock().unwrap() = ep9_platform::unwind::native_return_addresses(16);
     }
 
-    /// Walks the stack from its return address, which lies in the text, and keeps the registers that LEAVE and
-    /// RESUME read.
+    /// Walks the stack from its return address, which lies in the text, and keeps the registers that LEAVE reads.
     #[unsafe(naked)]
     extern "C" fn walk_and_go_on() {
         core::arch::naked_asm!(
@@ -309,82 +256,54 @@ mod tests {
         )
     }
 
-    /// The system unwinder walks out of both texts: a function that returns into them, with the record on the
+    /// The system unwinder walks out of LEAVE: a function that returns into it, with the record on the
     /// stack, sees the return address in the record next, and then the callers of this test.
     #[test]
-    fn the_unwinder_walks_out_of_the_leave_and_the_resume() {
+    fn the_unwinder_walks_out_of_the_leave() {
         let exit = a64::write().expect("a page of the code range");
-        let [leave, resume] = FarJumps::site_text();
-        // The words that the rules count: the record goes with the last one, and comes with these 4.
+        let leave = FarJumps::site_text();
+        // The record goes with the last word that the rules count.
         assert_eq!(leave.last(), Some(&0xa8c3_7bfd), "ldp x29, x30, [sp], #48");
-        // stp x29, x30, [sp, #-48]!; mov x29, sp; stp x26, x27, [sp, #16]; str x28, [sp, #32]
-        assert_eq!(
-            resume[..4],
-            [0xa9bd_7bfd, 0x9100_03fd, 0xa901_6ffa, 0xf900_13fc]
-        );
 
         let mut cx = [0usize; 256];
         cx[usize::from(PC[0])] = handler as *const () as usize;
-        let frame = [0u64; 4];
-        let fp = address(&frame) + 32;
-        for (at, resumes) in [
-            (FarJumps::LEAVE + 4, false),
-            (FarJumps::RESUME + 4 * 5, true),
-        ] {
-            let at = exit + at;
-            let (r, back): (usize, usize);
-            // SAFETY: the state of LEAVE behind its pad, or of RESUME behind its last store: the native record
-            // on the stack, and the registers that the rest of the text reads. The handler returns to 2, and so
-            // does the code behind the pad P at 3, which takes the record away first.
-            unsafe {
-                core::arch::asm!(
-                    "adr x30, 2f",
-                    "stp x29, x30, [sp, #-48]!",
-                    "mov x29, sp",
-                    "stp x26, x27, [sp, #16]",
-                    "str x28, [sp, #32]",
-                    "mov x30, x10",
-                    "cbnz x11, 4f",
-                    "mov x28, x1",
-                    "mov x26, x2",
-                    "br x16",
-                    "4:",
-                    "adr x1, 3f",
-                    "br x16",
-                    "3:",
-                    "brk #1",
-                    "brk #1",
-                    "brk #1",
-                    "ldr x28, [sp, #32]",
-                    "ldp x26, x27, [sp, #16]",
-                    "ldp x29, x30, [sp], #48",
-                    "ret",
-                    "2:",
-                    "adr x1, 2b",
-                    in("x16") walk_and_go_on as *const () as usize, in("x10") at,
-                    in("x11") usize::from(resumes), inlateout("x1") address(&cx) => back,
-                    inlateout("x2") if resumes { fp } else { 0x2000 } => _,
-                    in("x3") 0x3000, in("x9") address(&PC), inlateout("x0") 0x3000usize => r,
-                    clobber_abi("C"),
-                );
-            }
-            assert_eq!(r, if resumes { 0x3000 } else { address(&cx) });
-            let ips = core::mem::take(&mut *WALK.lock().unwrap());
-            let i = ips.iter().position(|&ip| ip == at).expect("the text");
-            assert_eq!(ips[i + 1], back, "{ips:x?}");
-            assert!(ips.len() > i + 4, "the callers of the test: {ips:x?}");
+        let at = exit + FarJumps::LEAVE + 4;
+        let (r, back): (usize, usize);
+        // SAFETY: the state of LEAVE behind its pad: the native record on the stack, and the registers that the
+        // rest of the text reads. The handler returns to 2.
+        unsafe {
+            core::arch::asm!(
+                "adr x30, 2f",
+                "stp x29, x30, [sp, #-48]!",
+                "mov x29, sp",
+                "stp x26, x27, [sp, #16]",
+                "str x28, [sp, #32]",
+                "mov x30, x10",
+                "mov x28, x1",
+                "mov x26, x2",
+                "br x16",
+                "2:",
+                "adr x1, 2b",
+                in("x16") walk_and_go_on as *const () as usize, in("x10") at,
+                inlateout("x1") address(&cx) => back, in("x2") 0x2000,
+                in("x9") address(&PC), inlateout("x0") 0x3000usize => r, clobber_abi("C"),
+            );
         }
+        assert_eq!(r, address(&cx));
+        let ips = core::mem::take(&mut *WALK.lock().unwrap());
+        let i = ips.iter().position(|&ip| ip == at).expect("the text");
+        assert_eq!(ips[i + 1], back, "{ips:x?}");
+        assert!(ips.len() > i + 4, "the callers of the test: {ips:x?}");
     }
 
-    /// The text has 1 branch that leaves the code range, the `br x17` of the exit, and 1 `br x16`, which stays
-    /// in it. Each other piece ends with a jump to the exit.
+    /// The text has 1 branch that leaves the code range, the `br x17` of the exit. Each other piece ends with a
+    /// jump to the exit.
     #[test]
     fn the_text_has_one_far_branch() {
         let text = a64::text().unwrap();
         let count = |mask: u32, bits: u32| text.iter().filter(|&w| w & mask == bits).count();
         assert_eq!(count(!0, 0xd61f_0220), 1);
-        assert_eq!(count(!0, 0xd61f_0200), 1);
-        assert_eq!(count(0xfe00_0000, 0xd600_0000), 2);
+        assert_eq!(count(0xfe00_0000, 0xd600_0000), 1);
         let mut jumps = 0;
         for (i, w) in text.iter().enumerate() {
             if w & 0xfc00_0000 == 0x1400_0000 {

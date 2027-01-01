@@ -1634,7 +1634,8 @@ impl<'a, 't: 'r, 'r, P: FnMut(Range<usize>, &str)> VmSink<'a, 't, 'r, P> {
     /// # Safety
     /// Every range given to the registry step is the text of code with the ABI of `form` (the
     /// `NativeEntry` ABI for form N; for form T, the T0 handler ABI, jump rules, a valid DE pad
-    /// at `code.start + direct_entry_off`, and valid P/DP pads after each 0xFB resume marker,
+    /// at `code.start + direct_entry_off`, behind which the text writes all its registers before any GC
+    /// point, and the place where a return goes on `SITE_MARK` behind each 0xFB resume marker,
     /// `TierCx::register_form`) that runs the bytecode of `f` and follows the `RuntimeTable`
     /// rules (the contract of `TierCx::install`), and it stays mapped and unchanged while the
     /// isolate lives: its space is in the isolate's tier state ([`Held::put_back`]). (A round
@@ -1732,8 +1733,9 @@ pub unsafe fn publish<'t: 'r, 'r>(
 /// # Safety
 /// As [`publish`], with the ABI of `form`: for `CodeForm::Threaded`, the object's entry has
 /// the T0 handler ABI (`(cx, pc, fp, acc) -> u64`, entered by a jump from the handler of byte
-/// 0xFD), leaves only by a jump through `Cx.table` or a direct form T jump, has a valid DE pad
-/// at `code.start + direct_entry_off`, and has valid P/DP pads after every 0xFB resume marker
+/// 0xFD), leaves only by a jump through `Cx.table`, a direct form T jump or a return to a site, has a
+/// valid DE pad at `code.start + direct_entry_off`, behind which it writes all its registers before any
+/// GC point, and goes on after a return `SITE_MARK` behind every 0xFB resume marker
 /// (`TierCx::register_form`).
 pub unsafe fn publish_form<'t: 'r, 'r>(
     object: Unwound<'_>,

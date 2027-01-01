@@ -8,9 +8,9 @@ mod steps;
 
 use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts,
-    HeapFacts, IcFacts, LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts,
-    TestControls, ValueBits, VmLayout,
+    Arch, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
+    LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
+    ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -69,10 +69,10 @@ pub fn layout() -> VmLayout {
             unwind_frame: rt(l::RT_UNWIND_FRAME),
             call_push: rt(l::RT_CALL_PUSH),
             access_push: rt(l::RT_ACCESS_PUSH),
-            construct_frame: rt(l::RT_CONSTRUCT_FRAME),
+            construct_site: rt(l::RT_CONSTRUCT_SITE),
             call_site: rt(l::RT_CALL_SITE),
-            resume_site: rt(l::RT_RESUME_SITE),
-            access_frame: rt(l::RT_ACCESS_FRAME),
+            placed_site: rt(l::RT_PLACED_SITE),
+            access_site: rt(l::RT_ACCESS_SITE),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -169,23 +169,13 @@ pub fn layout() -> VmLayout {
             gc_state: l::GC_STATE_BYTE,
         },
         access: ep9_baseline::AccessFacts {
-            pushed: l::ACCESS_PUSHED,
-            entered: l::ACCESS_ENTERED,
             slots: l::ACCESS_SLOTS as u32,
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
-            offset_slot: (l::FP_BYTECODE_OFFSET / 8) as i32,
         },
         steps: steps::facts(),
         construct: ep9_baseline::ConstructFacts {
-            slot: l::CONSTRUCT_FRAME_SLOT,
             stub: l::CONSTRUCT_FRAME_STUB as u32,
             kind_function: l::KIND_FUNCTION,
-        },
-        call_frame: CallFrameFacts {
-            callee: l::CALL_FRAME_CALLEE,
-            argc: l::CALL_FRAME_ARGC,
-            registers: l::CALL_FRAME_REGISTERS,
-            t0: l::CALL_FRAME_T0,
         },
         call_site: CallSiteFacts {
             argc_shift: l::CALL_SITE_ARGC_SHIFT,

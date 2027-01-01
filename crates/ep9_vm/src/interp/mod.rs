@@ -690,15 +690,15 @@ pub(crate) unsafe fn run_from(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64
 /// The match loop runs the bytecode instead (D4). In a `spike-native` build the same byte is
 /// `OP_ENTER_B`; its handler also enters a (b) slot.
 pub(crate) const OP_ENTER_NATIVE: u8 = 0xFD;
-/// VM-internal opcode RESUME: the first byte of the resume marker R that form T code puts
-/// before each resume pad P (a return pc in the text of form T code). Its handler jumps to
-/// P = R + [`MARKER_LEN`]. The match loop resumes the caller in T0 instead (plan D-6).
+/// VM-internal opcode RESUME: the first byte of the resume marker R at each call of form T code
+/// (a return pc in its text). Its handler `t1_call::resume_site` goes to the return address of
+/// that call (`layout::SITE_MARK`). The match loop resumes the caller in T0 instead (plan D-6).
 pub(crate) const OP_RESUME_NATIVE: u8 = 0xFB;
 
 /// The pc that a call continues at after the frame push of a form T callee.
 pub(crate) static ENTER_NATIVE_STUB: [u8; 1] = [OP_ENTER_NATIVE];
 
-/// The length of the resume marker: `sti` (1 byte) on x86-64, `udf #0xfb` (1 word) on aarch64.
+/// The length of the resume marker: 1 byte of an instruction on x86-64, 1 instruction on aarch64.
 pub(crate) const MARKER_LEN: usize = if cfg!(target_arch = "x86_64") { 1 } else { 4 };
 
 /// The smallest VM stub byte: a byte >= this is a stub, not an opcode.
