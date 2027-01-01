@@ -30,9 +30,9 @@
 //!  lookupService(ip, port, cb) ─► a thread: getnameinfo ─► the same way
 //! ```
 //!
-//! The threads ([`pool`]) are at most 4 for the program, as those of libuv: a name server that does not answer
-//! holds no timer and no socket up. A thread knows no JS value: its answer waits in [`State`] under the id of the
-//! operation, and what the program gave waits in `K.cb`.
+//! At most 2 questions run at a time, each on a thread of `pool.rs`, as in libuv: a name server that does not answer
+//! holds no timer, no socket and no packer of `node:zlib` up. A thread knows no JS value: its answer waits in
+//! [`State`] under the id of the operation, and what the program gave waits in `K.cb`.
 //!
 //! Not built: the questions to a name server itself (`Resolver`, `resolve*`, `reverse`, `getServers`,
 //! `setServers`). Their names are there, and a call throws.
@@ -61,10 +61,8 @@ use super::crypto::data::Data;
 use super::crypto::lists::words;
 use super::errors::{self, host, validate};
 use super::net::{self, call, call_m, define, port_of, read, text};
-use super::{get, shared, uv};
+use super::{get, pool, shared, uv};
 use crate::keep;
-
-mod pool;
 
 /// The record of this module among the modules: no id of a module.
 const RECORD: &str = "ep9:dns";
@@ -1048,7 +1046,7 @@ fn start<'s>(
         .insert(id, (Arc::clone(&place), kind));
     rt.lp.begin_op(id);
     let waker = rt.lp.waker();
-    pool::run(Box::new(move || {
+    pool::run_slow(Box::new(move || {
         let answer = f();
         *place.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
         waker.post(crate::loop_::Task::Completion {

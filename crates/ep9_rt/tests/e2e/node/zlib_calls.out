@@ -1,0 +1,1061 @@
+deflate inflate string true true true true 12 68c3a920e4b8ad20f09f9880
+deflate inflate empty true true true true 0 
+deflate inflate buffer true true true true 405 74686520717569636b206272
+deflate inflate part true true true true 94 7569636b2062726f776e2066
+deflate inflate u16 true true true true 6 010002000300
+deflate inflate view true true true true 5 0000000000
+deflate inflate array true true true true 7 00000000000000
+deflate inflate shared true true true true 4 00000000
+deflate undefined TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+deflate null TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+deflate 5 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (5) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) [code]
+deflate [object Object] TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object [code]
+deflate 1 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array [code]
+deflate Symbol(s) TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type symbol (Symbol(s)) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s)) [code]
+gzip gunzip string true true true true 12 68c3a920e4b8ad20f09f9880
+gzip gunzip empty true true true true 0 
+gzip gunzip buffer true true true true 405 74686520717569636b206272
+gzip gunzip part true true true true 94 7569636b2062726f776e2066
+gzip gunzip u16 true true true true 6 010002000300
+gzip gunzip view true true true true 5 0000000000
+gzip gunzip array true true true true 7 00000000000000
+gzip gunzip shared true true true true 4 00000000
+gzip undefined TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+gzip null TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+gzip 5 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (5) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) [code]
+gzip [object Object] TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object [code]
+gzip 1 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array [code]
+gzip Symbol(s) TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type symbol (Symbol(s)) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s)) [code]
+deflateRaw inflateRaw string true true true true 12 68c3a920e4b8ad20f09f9880
+deflateRaw inflateRaw empty true true true true 0 
+deflateRaw inflateRaw buffer true true true true 405 74686520717569636b206272
+deflateRaw inflateRaw part true true true true 94 7569636b2062726f776e2066
+deflateRaw inflateRaw u16 true true true true 6 010002000300
+deflateRaw inflateRaw view true true true true 5 0000000000
+deflateRaw inflateRaw array true true true true 7 00000000000000
+deflateRaw inflateRaw shared true true true true 4 00000000
+deflateRaw undefined TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+deflateRaw null TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+deflateRaw 5 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (5) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) [code]
+deflateRaw [object Object] TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object [code]
+deflateRaw 1 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array [code]
+deflateRaw Symbol(s) TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type symbol (Symbol(s)) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s)) [code]
+deflate unzip string true true true true 12 68c3a920e4b8ad20f09f9880
+deflate unzip empty true true true true 0 
+deflate unzip buffer true true true true 405 74686520717569636b206272
+deflate unzip part true true true true 94 7569636b2062726f776e2066
+deflate unzip u16 true true true true 6 010002000300
+deflate unzip view true true true true 5 0000000000
+deflate unzip array true true true true 7 00000000000000
+deflate unzip shared true true true true 4 00000000
+deflate undefined TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+deflate null TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+deflate 5 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (5) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) [code]
+deflate [object Object] TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object [code]
+deflate 1 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array [code]
+deflate Symbol(s) TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type symbol (Symbol(s)) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s)) [code]
+gzip unzip string true true true true 12 68c3a920e4b8ad20f09f9880
+gzip unzip empty true true true true 0 
+gzip unzip buffer true true true true 405 74686520717569636b206272
+gzip unzip part true true true true 94 7569636b2062726f776e2066
+gzip unzip u16 true true true true 6 010002000300
+gzip unzip view true true true true 5 0000000000
+gzip unzip array true true true true 7 00000000000000
+gzip unzip shared true true true true 4 00000000
+gzip undefined TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+gzip null TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+gzip 5 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (5) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) [code]
+gzip [object Object] TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object [code]
+gzip 1 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array [code]
+gzip Symbol(s) TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type symbol (Symbol(s)) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s)) [code]
+brotliCompress brotliDecompress string true true true true 12 68c3a920e4b8ad20f09f9880
+brotliCompress brotliDecompress empty true true true true 0 
+brotliCompress brotliDecompress buffer true true true true 405 74686520717569636b206272
+brotliCompress brotliDecompress part true true true true 94 7569636b2062726f776e2066
+brotliCompress brotliDecompress u16 true true true true 6 010002000300
+brotliCompress brotliDecompress view true true true true 5 0000000000
+brotliCompress brotliDecompress array true true true true 7 00000000000000
+brotliCompress brotliDecompress shared true true true true 4 00000000
+brotliCompress undefined TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+brotliCompress null TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+brotliCompress 5 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (5) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) [code]
+brotliCompress [object Object] TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object [code]
+brotliCompress 1 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array [code]
+brotliCompress Symbol(s) TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type symbol (Symbol(s)) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s)) [code]
+zstdCompress zstdDecompress string true true true true 12 68c3a920e4b8ad20f09f9880
+zstdCompress zstdDecompress empty true true true true 0 
+zstdCompress zstdDecompress buffer true true true true 405 74686520717569636b206272
+zstdCompress zstdDecompress part true true true true 94 7569636b2062726f776e2066
+zstdCompress zstdDecompress u16 true true true true 6 010002000300
+zstdCompress zstdDecompress view true true true true 5 0000000000
+zstdCompress zstdDecompress array true true true true 7 00000000000000
+zstdCompress zstdDecompress shared true true true true 4 00000000
+zstdCompress undefined TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+zstdCompress null TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+zstdCompress 5 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (5) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) [code]
+zstdCompress [object Object] TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object [code]
+zstdCompress 1 TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array [code]
+zstdCompress Symbol(s) TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type symbol (Symbol(s)) [code]
+  now TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s)) [code]
+inflate cut undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+inflate cut {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+inflate cut {"finishFlush":2} true
+  true
+inflate junk undefined Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+inflate junk {"rejectGarbageAfterEnd":true} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+inflate junk {"finishFlush":2} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+inflate empty undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+inflate empty {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+inflate empty {"finishFlush":2} 0
+  0
+inflate tail undefined 405
+  405
+inflate tail {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+inflate tail {"finishFlush":2} 405
+  405
+inflate zeros undefined 405
+  405
+inflate zeros {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+inflate zeros {"finishFlush":2} 405
+  405
+inflate twice undefined 405
+  405
+inflate twice {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+inflate twice {"finishFlush":2} 405
+  405
+gunzip cut undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+gunzip cut {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+gunzip cut {"finishFlush":2} true
+  true
+gunzip junk undefined Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+gunzip junk {"rejectGarbageAfterEnd":true} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+gunzip junk {"finishFlush":2} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+gunzip empty undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+gunzip empty {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+gunzip empty {"finishFlush":2} 0
+  0
+gunzip tail undefined Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+gunzip tail {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+gunzip tail {"finishFlush":2} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+gunzip zeros undefined 405
+  405
+gunzip zeros {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+gunzip zeros {"finishFlush":2} 405
+  405
+gunzip twice undefined 810
+  810
+gunzip twice {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+gunzip twice {"finishFlush":2} 810
+  810
+inflateRaw cut undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+inflateRaw cut {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+inflateRaw cut {"finishFlush":2} false
+  false
+inflateRaw junk undefined Error Z_DATA_ERROR -3 invalid code lengths set [errno,code]
+  later Error Z_DATA_ERROR -3 invalid code lengths set [errno,code] 1
+inflateRaw junk {"rejectGarbageAfterEnd":true} Error Z_DATA_ERROR -3 invalid code lengths set [errno,code]
+  later Error Z_DATA_ERROR -3 invalid code lengths set [errno,code] 1
+inflateRaw junk {"finishFlush":2} Error Z_DATA_ERROR -3 invalid code lengths set [errno,code]
+  later Error Z_DATA_ERROR -3 invalid code lengths set [errno,code] 1
+inflateRaw empty undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+inflateRaw empty {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+inflateRaw empty {"finishFlush":2} 0
+  0
+inflateRaw tail undefined 405
+  405
+inflateRaw tail {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+inflateRaw tail {"finishFlush":2} 405
+  405
+inflateRaw zeros undefined 405
+  405
+inflateRaw zeros {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+inflateRaw zeros {"finishFlush":2} 405
+  405
+inflateRaw twice undefined 405
+  405
+inflateRaw twice {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+inflateRaw twice {"finishFlush":2} 405
+  405
+unzip cut undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+unzip cut {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+unzip cut {"finishFlush":2} true
+  true
+unzip junk undefined Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+unzip junk {"rejectGarbageAfterEnd":true} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+unzip junk {"finishFlush":2} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+unzip empty undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+unzip empty {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+unzip empty {"finishFlush":2} 0
+  0
+unzip tail undefined 405
+  405
+unzip tail {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+unzip tail {"finishFlush":2} 405
+  405
+unzip zeros undefined 405
+  405
+unzip zeros {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+unzip zeros {"finishFlush":2} 405
+  405
+unzip twice undefined 405
+  405
+unzip twice {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+unzip twice {"finishFlush":2} 405
+  405
+unzip cut undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+unzip cut {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+unzip cut {"finishFlush":2} true
+  true
+unzip junk undefined Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+unzip junk {"rejectGarbageAfterEnd":true} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+unzip junk {"finishFlush":2} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+unzip empty undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+unzip empty {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+unzip empty {"finishFlush":2} 0
+  0
+unzip tail undefined Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+unzip tail {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+unzip tail {"finishFlush":2} Error Z_DATA_ERROR -3 incorrect header check [errno,code]
+  later Error Z_DATA_ERROR -3 incorrect header check [errno,code] 1
+unzip zeros undefined 405
+  405
+unzip zeros {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+unzip zeros {"finishFlush":2} 405
+  405
+unzip twice undefined 810
+  810
+unzip twice {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+unzip twice {"finishFlush":2} 810
+  810
+brotliDecompress cut undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+brotliDecompress cut {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+brotliDecompress cut {"finishFlush":1} false
+  false
+brotliDecompress junk undefined Error ERR__ERROR_FORMAT_PADDING_1 -14 Decompression failed [errno,code]
+  later Error ERR__ERROR_FORMAT_PADDING_1 -14 Decompression failed [errno,code] 1
+brotliDecompress junk {"rejectGarbageAfterEnd":true} Error ERR__ERROR_FORMAT_PADDING_1 -14 Decompression failed [errno,code]
+  later Error ERR__ERROR_FORMAT_PADDING_1 -14 Decompression failed [errno,code] 1
+brotliDecompress junk {"finishFlush":1} Error ERR__ERROR_FORMAT_PADDING_1 -14 Decompression failed [errno,code]
+  later Error ERR__ERROR_FORMAT_PADDING_1 -14 Decompression failed [errno,code] 1
+brotliDecompress empty undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+brotliDecompress empty {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+brotliDecompress empty {"finishFlush":1} 0
+  0
+brotliDecompress tail undefined 405
+  405
+brotliDecompress tail {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+brotliDecompress tail {"finishFlush":1} 405
+  405
+brotliDecompress zeros undefined 405
+  405
+brotliDecompress zeros {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+brotliDecompress zeros {"finishFlush":1} 405
+  405
+brotliDecompress twice undefined 405
+  405
+brotliDecompress twice {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+brotliDecompress twice {"finishFlush":1} 405
+  405
+zstdDecompress cut undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+zstdDecompress cut {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+zstdDecompress cut {"finishFlush":1} false
+  false
+zstdDecompress junk undefined Error ZSTD_error_prefix_unknown 10 Unknown frame descriptor [errno,code]
+  later Error ZSTD_error_prefix_unknown 10 Unknown frame descriptor [errno,code] 1
+zstdDecompress junk {"rejectGarbageAfterEnd":true} Error ZSTD_error_prefix_unknown 10 Unknown frame descriptor [errno,code]
+  later Error ZSTD_error_prefix_unknown 10 Unknown frame descriptor [errno,code] 1
+zstdDecompress junk {"finishFlush":1} Error ZSTD_error_prefix_unknown 10 Unknown frame descriptor [errno,code]
+  later Error ZSTD_error_prefix_unknown 10 Unknown frame descriptor [errno,code] 1
+zstdDecompress empty undefined Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+zstdDecompress empty {"rejectGarbageAfterEnd":true} Error Z_BUF_ERROR -5 unexpected end of file [errno,code]
+  later Error Z_BUF_ERROR -5 unexpected end of file [errno,code] 1
+zstdDecompress empty {"finishFlush":1} 0
+  0
+zstdDecompress tail undefined 405
+  405
+zstdDecompress tail {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+zstdDecompress tail {"finishFlush":1} 405
+  405
+zstdDecompress zeros undefined 405
+  405
+zstdDecompress zeros {"rejectGarbageAfterEnd":true} TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code]
+  later TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream [code] 1
+zstdDecompress zeros {"finishFlush":1} 405
+  405
+zstdDecompress twice undefined 810
+  810
+zstdDecompress twice {"rejectGarbageAfterEnd":true} 810
+  810
+zstdDecompress twice {"finishFlush":1} 810
+  810
+deflate {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+inflate {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+deflate {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+inflate {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+deflate {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+inflate {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+deflate {"chunkSize":null}NaN true
+inflate {"chunkSize":null}NaN 405
+deflate {"chunkSize":64.5}64.5 true
+inflate {"chunkSize":64.5}64.5 405
+deflate {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+inflate {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+deflate {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+inflate {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+deflate {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+inflate {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+deflate {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+inflate {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+deflate {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 [code]
+inflate {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 [code]
+deflate {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 [code]
+inflate {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 [code]
+deflate {"windowBits":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 0 [code]
+inflate {"windowBits":0} 405
+deflate {"windowBits":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.windowBits" property must be of type number. Received null [code]
+inflate {"windowBits":null} 405
+deflate {"windowBits":8} true
+inflate {"windowBits":8} Error Z_DATA_ERROR -3 invalid window size [errno,code]
+deflate {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+inflate {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+deflate {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+inflate {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+deflate {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+inflate {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+deflate {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+inflate {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+deflate {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+inflate {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+deflate {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+inflate {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+deflate {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+inflate {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+deflate {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+inflate {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+deflate {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+inflate {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+deflate {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+inflate {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+deflate {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+inflate {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+deflate {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+inflate {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+deflate {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+inflate {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+deflate {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+inflate {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+deflate {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+inflate {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+deflate {"params":5} true
+inflate {"params":5} 405
+deflate {"params":{"1":"x"}} true
+inflate {"params":{"1":"x"}} 405
+deflate {"params":{"x":1}} true
+inflate {"params":{"x":1}} 405
+deflate {"params":{"999":1}} true
+inflate {"params":{"999":1}} 405
+deflate {"params":{"1.5":1}} true
+inflate {"params":{"1.5":1}} 405
+deflate {"params":{"-1":1}} true
+inflate {"params":{"-1":1}} 405
+deflate {"params":null} true
+inflate {"params":null} 405
+deflate {"pledgedSrcSize":"x"} true
+inflate {"pledgedSrcSize":"x"} 405
+deflate {"pledgedSrcSize":1.5} true
+inflate {"pledgedSrcSize":1.5} 405
+deflate {"pledgedSrcSize":-1} true
+inflate {"pledgedSrcSize":-1} 405
+deflate null true
+inflate null 405
+deflate 0 true
+inflate 0 405
+deflate abc true
+inflate abc 405
+deflate 5 true
+inflate 5 405
+gzip {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+gunzip {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+gzip {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+gunzip {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+gzip {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+gunzip {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+gzip {"chunkSize":null}NaN true
+gunzip {"chunkSize":null}NaN 405
+gzip {"chunkSize":64.5}64.5 true
+gunzip {"chunkSize":64.5}64.5 405
+gzip {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+gunzip {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+gzip {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+gunzip {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+gzip {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+gunzip {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+gzip {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+gunzip {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+gzip {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 7 [code]
+gunzip {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 [code]
+gzip {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 16 [code]
+gunzip {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 [code]
+gzip {"windowBits":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 0 [code]
+gunzip {"windowBits":0} 405
+gzip {"windowBits":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.windowBits" property must be of type number. Received null [code]
+gunzip {"windowBits":null} 405
+gzip {"windowBits":8} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 8 [code]
+gunzip {"windowBits":8} 405
+gzip {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+gunzip {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+gzip {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+gunzip {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+gzip {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+gunzip {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+gzip {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+gunzip {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+gzip {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+gunzip {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+gzip {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+gunzip {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+gzip {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+gunzip {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+gzip {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+gunzip {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+gzip {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+gunzip {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+gzip {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+gunzip {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+gzip {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+gunzip {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+gzip {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+gunzip {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+gzip {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+gunzip {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+gzip {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+gunzip {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+gzip {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+gunzip {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+gzip {"params":5} true
+gunzip {"params":5} 405
+gzip {"params":{"1":"x"}} true
+gunzip {"params":{"1":"x"}} 405
+gzip {"params":{"x":1}} true
+gunzip {"params":{"x":1}} 405
+gzip {"params":{"999":1}} true
+gunzip {"params":{"999":1}} 405
+gzip {"params":{"1.5":1}} true
+gunzip {"params":{"1.5":1}} 405
+gzip {"params":{"-1":1}} true
+gunzip {"params":{"-1":1}} 405
+gzip {"params":null} true
+gunzip {"params":null} 405
+gzip {"pledgedSrcSize":"x"} true
+gunzip {"pledgedSrcSize":"x"} 405
+gzip {"pledgedSrcSize":1.5} true
+gunzip {"pledgedSrcSize":1.5} 405
+gzip {"pledgedSrcSize":-1} true
+gunzip {"pledgedSrcSize":-1} 405
+gzip null true
+gunzip null 405
+gzip 0 true
+gunzip 0 405
+gzip abc true
+gunzip abc 405
+gzip 5 true
+gunzip 5 405
+deflateRaw {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+inflateRaw {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+deflateRaw {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+inflateRaw {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+deflateRaw {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+inflateRaw {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+deflateRaw {"chunkSize":null}NaN true
+inflateRaw {"chunkSize":null}NaN 405
+deflateRaw {"chunkSize":64.5}64.5 true
+inflateRaw {"chunkSize":64.5}64.5 405
+deflateRaw {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+inflateRaw {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+deflateRaw {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+inflateRaw {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+deflateRaw {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+inflateRaw {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+deflateRaw {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+inflateRaw {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+deflateRaw {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 [code]
+inflateRaw {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 [code]
+deflateRaw {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 [code]
+inflateRaw {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 [code]
+deflateRaw {"windowBits":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 0 [code]
+inflateRaw {"windowBits":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 0 [code]
+deflateRaw {"windowBits":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.windowBits" property must be of type number. Received null [code]
+inflateRaw {"windowBits":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.windowBits" property must be of type number. Received null [code]
+deflateRaw {"windowBits":8} true
+inflateRaw {"windowBits":8} 405
+deflateRaw {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+inflateRaw {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+deflateRaw {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+inflateRaw {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+deflateRaw {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+inflateRaw {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+deflateRaw {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+inflateRaw {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+deflateRaw {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+inflateRaw {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+deflateRaw {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+inflateRaw {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+deflateRaw {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+inflateRaw {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+deflateRaw {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+inflateRaw {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+deflateRaw {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+inflateRaw {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+deflateRaw {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+inflateRaw {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+deflateRaw {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+inflateRaw {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+deflateRaw {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+inflateRaw {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+deflateRaw {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+inflateRaw {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+deflateRaw {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+inflateRaw {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+deflateRaw {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+inflateRaw {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+deflateRaw {"params":5} true
+inflateRaw {"params":5} 405
+deflateRaw {"params":{"1":"x"}} true
+inflateRaw {"params":{"1":"x"}} 405
+deflateRaw {"params":{"x":1}} true
+inflateRaw {"params":{"x":1}} 405
+deflateRaw {"params":{"999":1}} true
+inflateRaw {"params":{"999":1}} 405
+deflateRaw {"params":{"1.5":1}} true
+inflateRaw {"params":{"1.5":1}} 405
+deflateRaw {"params":{"-1":1}} true
+inflateRaw {"params":{"-1":1}} 405
+deflateRaw {"params":null} true
+inflateRaw {"params":null} 405
+deflateRaw {"pledgedSrcSize":"x"} true
+inflateRaw {"pledgedSrcSize":"x"} 405
+deflateRaw {"pledgedSrcSize":1.5} true
+inflateRaw {"pledgedSrcSize":1.5} 405
+deflateRaw {"pledgedSrcSize":-1} true
+inflateRaw {"pledgedSrcSize":-1} 405
+deflateRaw null true
+inflateRaw null 405
+deflateRaw 0 true
+inflateRaw 0 405
+deflateRaw abc true
+inflateRaw abc 405
+deflateRaw 5 true
+inflateRaw 5 405
+deflate {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+unzip {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+deflate {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+unzip {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+deflate {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+unzip {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+deflate {"chunkSize":null}NaN true
+unzip {"chunkSize":null}NaN 405
+deflate {"chunkSize":64.5}64.5 true
+unzip {"chunkSize":64.5}64.5 405
+deflate {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+unzip {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+deflate {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+unzip {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+deflate {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+unzip {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+deflate {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+unzip {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+deflate {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 [code]
+unzip {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 [code]
+deflate {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 [code]
+unzip {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 [code]
+deflate {"windowBits":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 0 [code]
+unzip {"windowBits":0} 405
+deflate {"windowBits":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.windowBits" property must be of type number. Received null [code]
+unzip {"windowBits":null} 405
+deflate {"windowBits":8} true
+unzip {"windowBits":8} Error Z_DATA_ERROR -3 invalid window size [errno,code]
+deflate {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+unzip {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+deflate {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+unzip {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+deflate {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+unzip {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+deflate {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+unzip {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+deflate {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+unzip {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+deflate {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+unzip {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+deflate {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+unzip {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+deflate {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+unzip {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+deflate {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+unzip {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+deflate {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+unzip {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+deflate {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+unzip {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+deflate {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+unzip {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+deflate {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+unzip {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+deflate {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+unzip {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+deflate {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+unzip {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+deflate {"params":5} true
+unzip {"params":5} 405
+deflate {"params":{"1":"x"}} true
+unzip {"params":{"1":"x"}} 405
+deflate {"params":{"x":1}} true
+unzip {"params":{"x":1}} 405
+deflate {"params":{"999":1}} true
+unzip {"params":{"999":1}} 405
+deflate {"params":{"1.5":1}} true
+unzip {"params":{"1.5":1}} 405
+deflate {"params":{"-1":1}} true
+unzip {"params":{"-1":1}} 405
+deflate {"params":null} true
+unzip {"params":null} 405
+deflate {"pledgedSrcSize":"x"} true
+unzip {"pledgedSrcSize":"x"} 405
+deflate {"pledgedSrcSize":1.5} true
+unzip {"pledgedSrcSize":1.5} 405
+deflate {"pledgedSrcSize":-1} true
+unzip {"pledgedSrcSize":-1} 405
+deflate null true
+unzip null 405
+deflate 0 true
+unzip 0 405
+deflate abc true
+unzip abc 405
+deflate 5 true
+unzip 5 405
+gzip {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+unzip {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+gzip {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+unzip {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+gzip {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+unzip {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+gzip {"chunkSize":null}NaN true
+unzip {"chunkSize":null}NaN 405
+gzip {"chunkSize":64.5}64.5 true
+unzip {"chunkSize":64.5}64.5 405
+gzip {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+unzip {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 9 [code]
+gzip {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+unzip {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+gzip {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+unzip {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received -1 [code]
+gzip {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+unzip {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 5.5 [code]
+gzip {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 7 [code]
+unzip {"windowBits":7} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 [code]
+gzip {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 16 [code]
+unzip {"windowBits":16} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 [code]
+gzip {"windowBits":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 0 [code]
+unzip {"windowBits":0} 405
+gzip {"windowBits":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.windowBits" property must be of type number. Received null [code]
+unzip {"windowBits":null} 405
+gzip {"windowBits":8} RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 8 [code]
+unzip {"windowBits":8} 405
+gzip {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+unzip {"level":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 [code]
+gzip {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+unzip {"level":-2} RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 [code]
+gzip {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+unzip {"level":"5"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('5') [code]
+gzip {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+unzip {"memLevel":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 [code]
+gzip {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+unzip {"memLevel":10} RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 [code]
+gzip {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+unzip {"strategy":5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 [code]
+gzip {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+unzip {"strategy":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 [code]
+gzip {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+unzip {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+gzip {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+unzip {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+gzip {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+unzip {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+gzip {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+unzip {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+gzip {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+unzip {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+gzip {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+unzip {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+gzip {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+unzip {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+gzip {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+unzip {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 11 [code]
+gzip {"params":5} true
+unzip {"params":5} 405
+gzip {"params":{"1":"x"}} true
+unzip {"params":{"1":"x"}} 405
+gzip {"params":{"x":1}} true
+unzip {"params":{"x":1}} 405
+gzip {"params":{"999":1}} true
+unzip {"params":{"999":1}} 405
+gzip {"params":{"1.5":1}} true
+unzip {"params":{"1.5":1}} 405
+gzip {"params":{"-1":1}} true
+unzip {"params":{"-1":1}} 405
+gzip {"params":null} true
+unzip {"params":null} 405
+gzip {"pledgedSrcSize":"x"} true
+unzip {"pledgedSrcSize":"x"} 405
+gzip {"pledgedSrcSize":1.5} true
+unzip {"pledgedSrcSize":1.5} 405
+gzip {"pledgedSrcSize":-1} true
+unzip {"pledgedSrcSize":-1} 405
+gzip null true
+unzip null 405
+gzip 0 true
+unzip 0 405
+gzip abc true
+unzip abc 405
+gzip 5 true
+unzip 5 405
+brotliCompress {"params":5} true
+brotliDecompress {"params":5} 405
+brotliCompress {"params":{"1":"x"}} TypeError ERR_INVALID_ARG_TYPE undefined The "options.params[key]" property must be of type number. Received type string ('x') [code]
+brotliDecompress {"params":{"1":"x"}} TypeError ERR_INVALID_ARG_TYPE undefined The "options.params[key]" property must be of type number. Received type string ('x') [code]
+brotliCompress {"params":{"x":1}} RangeError ERR_BROTLI_INVALID_PARAM undefined x is not a valid Brotli parameter [code]
+brotliDecompress {"params":{"x":1}} RangeError ERR_BROTLI_INVALID_PARAM undefined x is not a valid Brotli parameter [code]
+brotliCompress {"params":{"999":1}} RangeError ERR_BROTLI_INVALID_PARAM undefined 999 is not a valid Brotli parameter [code]
+brotliDecompress {"params":{"999":1}} RangeError ERR_BROTLI_INVALID_PARAM undefined 999 is not a valid Brotli parameter [code]
+brotliCompress {"params":{"1.5":1}} RangeError ERR_BROTLI_INVALID_PARAM undefined 1.5 is not a valid Brotli parameter [code]
+brotliDecompress {"params":{"1.5":1}} RangeError ERR_BROTLI_INVALID_PARAM undefined 1.5 is not a valid Brotli parameter [code]
+brotliCompress {"params":{"-1":1}} RangeError ERR_BROTLI_INVALID_PARAM undefined -1 is not a valid Brotli parameter [code]
+brotliDecompress {"params":{"-1":1}} RangeError ERR_BROTLI_INVALID_PARAM undefined -1 is not a valid Brotli parameter [code]
+zstdCompress {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+zstdDecompress {"chunkSize":63}63 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 [code]
+zstdCompress {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+zstdDecompress {"chunkSize":"64"}64 TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('64') [code]
+zstdCompress {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+zstdDecompress {"chunkSize":null}Infinity RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity [code]
+zstdCompress {"chunkSize":null}NaN true
+zstdDecompress {"chunkSize":null}NaN 405
+zstdCompress {"chunkSize":64.5}64.5 true
+zstdDecompress {"chunkSize":64.5}64.5 405
+zstdCompress {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 2. Received 9 [code]
+zstdDecompress {"flush":9} RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 2. Received 9 [code]
+zstdCompress {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+zstdDecompress {"flush":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('x') [code]
+zstdCompress {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 2. Received -1 [code]
+zstdDecompress {"finishFlush":-1} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 2. Received -1 [code]
+zstdCompress {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 2. Received 5.5 [code]
+zstdDecompress {"finishFlush":5.5} RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 2. Received 5.5 [code]
+zstdCompress {"windowBits":7} true
+zstdDecompress {"windowBits":7} 405
+zstdCompress {"windowBits":16} true
+zstdDecompress {"windowBits":16} 405
+zstdCompress {"windowBits":0} true
+zstdDecompress {"windowBits":0} 405
+zstdCompress {"windowBits":null} true
+zstdDecompress {"windowBits":null} 405
+zstdCompress {"windowBits":8} true
+zstdDecompress {"windowBits":8} 405
+zstdCompress {"level":10} true
+zstdDecompress {"level":10} 405
+zstdCompress {"level":-2} true
+zstdDecompress {"level":-2} 405
+zstdCompress {"level":"5"} true
+zstdDecompress {"level":"5"} 405
+zstdCompress {"memLevel":0} true
+zstdDecompress {"memLevel":0} 405
+zstdCompress {"memLevel":10} true
+zstdDecompress {"memLevel":10} 405
+zstdCompress {"strategy":5} true
+zstdDecompress {"strategy":5} 405
+zstdCompress {"strategy":-1} true
+zstdDecompress {"strategy":-1} 405
+zstdCompress {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+zstdDecompress {"dictionary":"abc"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') [code]
+zstdCompress {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+zstdDecompress {"dictionary":null} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null [code]
+zstdCompress {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+zstdDecompress {"dictionary":[1]} TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array [code]
+zstdCompress {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+zstdDecompress {"maxOutputLength":0} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 [code]
+zstdCompress {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+zstdDecompress {"maxOutputLength":"x"} TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('x') [code]
+zstdCompress {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+zstdDecompress {"maxOutputLength":9007199254740992} RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 9_007_199_254_740_992 [code]
+zstdCompress {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+zstdDecompress {"rejectGarbageAfterEnd":1} TypeError ERR_INVALID_ARG_TYPE undefined The "options.rejectGarbageAfterEnd" property must be of type boolean. Received type number (1) [code]
+zstdCompress {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 1 [code]
+zstdDecompress {"level":11,"chunkSize":1}1 RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 1 [code]
+zstdCompress {"params":5} true
+zstdDecompress {"params":5} 405
+zstdCompress {"params":{"1":"x"}} TypeError ERR_INVALID_ARG_TYPE undefined The "options.params[key]" property must be of type number. Received type string ('x') [code]
+zstdDecompress {"params":{"1":"x"}} TypeError ERR_INVALID_ARG_TYPE undefined The "options.params[key]" property must be of type number. Received type string ('x') [code]
+zstdCompress {"params":{"x":1}} RangeError ERR_ZSTD_INVALID_PARAM undefined x is not a valid zstd parameter [code]
+zstdDecompress {"params":{"x":1}} RangeError ERR_ZSTD_INVALID_PARAM undefined x is not a valid zstd parameter [code]
+zstdCompress {"params":{"999":1}} RangeError ERR_ZSTD_INVALID_PARAM undefined 999 is not a valid zstd parameter [code]
+zstdDecompress {"params":{"999":1}} RangeError ERR_ZSTD_INVALID_PARAM undefined 999 is not a valid zstd parameter [code]
+zstdCompress {"params":{"1.5":1}} RangeError ERR_ZSTD_INVALID_PARAM undefined 1.5 is not a valid zstd parameter [code]
+zstdDecompress {"params":{"1.5":1}} RangeError ERR_ZSTD_INVALID_PARAM undefined 1.5 is not a valid zstd parameter [code]
+zstdCompress {"params":{"-1":1}} RangeError ERR_ZSTD_INVALID_PARAM undefined -1 is not a valid zstd parameter [code]
+zstdDecompress {"params":{"-1":1}} RangeError ERR_ZSTD_INVALID_PARAM undefined -1 is not a valid zstd parameter [code]
+zstdCompress {"params":null} true
+zstdDecompress {"params":null} 405
+zstdCompress {"pledgedSrcSize":"x"} TypeError ERR_INVALID_ARG_TYPE undefined pledgedSrcSize must be a number [code]
+zstdDecompress {"pledgedSrcSize":"x"} TypeError ERR_INVALID_ARG_TYPE undefined pledgedSrcSize must be a number [code]
+zstdCompress {"pledgedSrcSize":1.5} RangeError ERR_OUT_OF_RANGE undefined pledgedSrcSize must be a safe integer [code]
+zstdDecompress {"pledgedSrcSize":1.5} RangeError ERR_OUT_OF_RANGE undefined pledgedSrcSize must be a safe integer [code]
+zstdCompress {"pledgedSrcSize":-1} RangeError ERR_OUT_OF_RANGE undefined pledgedSrcSize must be non-negative [code]
+zstdDecompress {"pledgedSrcSize":-1} RangeError ERR_OUT_OF_RANGE undefined pledgedSrcSize must be non-negative [code]
+zstdCompress null true
+zstdDecompress null 405
+zstdCompress 0 true
+zstdDecompress 0 405
+zstdCompress abc true
+zstdDecompress abc 405
+zstdCompress 5 true
+zstdDecompress 5 405
+now RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 99 [code] | true
+callback TypeError ERR_INVALID_ARG_TYPE undefined The "callback" argument must be of type function. Received undefined [code]
+callback TypeError ERR_INVALID_ARG_TYPE undefined The "callback" argument must be of type function. Received undefined [code]
+callback TypeError ERR_INVALID_ARG_TYPE undefined The "callback" argument must be of type function. Received type number (5) [code]
+callback TypeError ERR_INVALID_ARG_TYPE undefined The "callback" argument must be of type function. Received undefined [code]
+callback RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 99 [code]
+deflate flush 0 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflate flush 1 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflate flush 2 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflate flush 3 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflate flush 4 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/405 405/Z_BUF_ERROR
+deflate flush 5 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+gzip flush 0 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+gzip flush 1 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+gzip flush 2 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+gzip flush 3 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+gzip flush 4 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/405 405/Z_BUF_ERROR
+gzip flush 5 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflateRaw flush 0 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflateRaw flush 1 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflateRaw flush 2 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflateRaw flush 3 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+deflateRaw flush 4 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/405 405/Z_BUF_ERROR
+deflateRaw flush 5 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+brotliCompress flush 0 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+brotliCompress flush 1 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405 Z_BUF_ERROR/Z_BUF_ERROR
+brotliCompress flush 2 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/405 later Error ERR_BROTLI_COMPRESSION_FAILED -1 Compression failed [errno,code] 1/Z_BUF_ERROR
+brotliCompress flush 3 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/405 Z_BUF_ERROR/Z_BUF_ERROR
+zstdCompress flush 0 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405
+zstdCompress flush 1 Z_BUF_ERROR/Z_BUF_ERROR Z_BUF_ERROR/Z_BUF_ERROR 405/405
+zstdCompress flush 2 405/Z_BUF_ERROR 405/Z_BUF_ERROR 405/405
+inflate most 1 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code] 1
+inflate most 99999 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code] 1
+inflate most 100000 100000
+  100000
+inflate most 100001 100000
+  100000
+gunzip most 1 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code] 1
+gunzip most 99999 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code] 1
+gunzip most 100000 100000
+  100000
+gunzip most 100001 100000
+  100000
+inflateRaw most 1 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code] 1
+inflateRaw most 99999 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code] 1
+inflateRaw most 100000 100000
+  100000
+inflateRaw most 100001 100000
+  100000
+unzip most 1 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code] 1
+unzip most 99999 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code] 1
+unzip most 100000 100000
+  100000
+unzip most 100001 100000
+  100000
+unzip most 1 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code] 1
+unzip most 99999 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code] 1
+unzip most 100000 100000
+  100000
+unzip most 100001 100000
+  100000
+brotliDecompress most 1 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code] 1
+brotliDecompress most 99999 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code] 1
+brotliDecompress most 100000 100000
+  100000
+brotliDecompress most 100001 100000
+  100000
+zstdDecompress most 1 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes [code] 1
+zstdDecompress most 99999 RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code]
+  later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes [code] 1
+zstdDecompress most 100000 100000
+  100000
+zstdDecompress most 100001 100000
+  100000
+gunzipSync info buffer,engine true true true true
+gunzipSync info of 0 true
+gunzipSync getters true level,chunkSize,level,info,chunkSize,params,info
+gunzipSync proxy true windowBits,level,memLevel,strategy,dictionary,rejectGarbageAfterEnd,chunkSize,flush,finishFlush
+gunzipSync above RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 3 bytes [code]
+gunzipSync not known true true
+gunzip info buffer,engine true true true true
+gunzip info of 0 true
+gunzip getters true level,chunkSize,level,info,chunkSize,params,info
+gunzip proxy true windowBits,level,memLevel,strategy,dictionary,rejectGarbageAfterEnd,chunkSize,flush,finishFlush
+gunzip above later RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 3 bytes [code] 1
+gunzip not known true true
+deflate spoofed RangeError ERR_OUT_OF_RANGE undefined input buffer is out of bounds [code]
+gzip spoofed RangeError ERR_OUT_OF_RANGE undefined input buffer is out of bounds [code]
+deflateRaw spoofed RangeError ERR_OUT_OF_RANGE undefined input buffer is out of bounds [code]
+deflate spoofed RangeError ERR_OUT_OF_RANGE undefined input buffer is out of bounds [code]
+gzip spoofed RangeError ERR_OUT_OF_RANGE undefined input buffer is out of bounds [code]
+brotliCompress spoofed RangeError ERR_OUT_OF_RANGE undefined input buffer is out of bounds [code]
+zstdCompress spoofed RangeError ERR_OUT_OF_RANGE undefined input buffer is out of bounds [code]
+9
+inflate dictionary 100 true
+inflate dictionary 100 true
+inflate dictionary undefined Error Z_NEED_DICT 2 Missing dictionary [errno,code]
+inflate dictionary 11 Error Z_NEED_DICT 2 Bad dictionary [errno,code]
+gunzip dictionary 100 true
+gunzip dictionary 100 true
+inflateRaw dictionary 100 true
+inflateRaw dictionary 100 true
+unzip dictionary 100 true
+unzip dictionary 100 true
+unzip dictionary undefined Error Z_NEED_DICT 2 Missing dictionary [errno,code]
+unzip dictionary 11 Error Z_NEED_DICT 2 Bad dictionary [errno,code]
+unzip dictionary 100 true
+unzip dictionary 100 true
+brotliDecompress dictionary 100 true
+brotliDecompress dictionary 100 true
+zstdDecompress dictionary 100 true
+zstdDecompress dictionary 100 true
+{"pledgedSrcSize":405} true
+{"pledgedSrcSize":3} Error ZSTD_error_srcSize_wrong 72 Src size is incorrect [errno,code]
+{"params":{"100":9,"201":1}} true
+{"params":{"101":99}} Error ERR_ZLIB_INITIALIZATION_FAILED undefined Setting parameter failed [code]
+{"params":{"201":true}} true
+window Error ERR_ZLIB_INITIALIZATION_FAILED undefined Setting parameter failed [code]
+gunzip 5 true
+gunzip 2 true
+gunzip 0 true
+inflate 5 true
+inflate 2 true
+inflate 0 true
+unzip 5 true
+unzip 2 true
+unzip 0 true
+true,true,true,true,true,true,true

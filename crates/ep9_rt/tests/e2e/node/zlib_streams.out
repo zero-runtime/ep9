@@ -1,0 +1,215 @@
+Deflate Inflate 60000 16384 true 60000 true true true
+Deflate Inflate 1000 64 true 60000 true true true
+Deflate Inflate 70 1000 true 700 true true true
+Deflate pipeline undefined 120000
+Deflate flush one
+Deflate flush two
+Deflate flush three
+Deflate reset true
+Inflate Error Z_DATA_ERROR -3 incorrect header check | close true null
+Inflate cut Error Z_BUF_ERROR -5 unexpected end of file
+Inflate tail false 100
+Inflate tail true TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream
+Deflate closed Error ERR_STREAM_PREMATURE_CLOSE undefined Premature close true
+write after close false
+reset after close Error ERR_INTERNAL_ASSERTION undefined zlib binding closed
+This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+Deflate written undefined undefined undefined undefined
+Gzip Gunzip 60000 16384 true 60000 true true true
+Gzip Gunzip 1000 64 true 60000 true true true
+Gzip Gunzip 70 1000 true 700 true true true
+Gzip pipeline undefined 120000
+Gzip flush one
+Gzip flush two
+Gzip flush three
+Gzip reset true
+Gunzip Error Z_DATA_ERROR -3 incorrect header check | close true null
+Gunzip cut Error Z_BUF_ERROR -5 unexpected end of file
+Gunzip tail false 100
+Gunzip tail true TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream
+Gzip closed Error ERR_STREAM_PREMATURE_CLOSE undefined Premature close true
+write after close false
+reset after close Error ERR_INTERNAL_ASSERTION undefined zlib binding closed
+This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+Gzip written undefined undefined undefined undefined
+DeflateRaw InflateRaw 60000 16384 true 60000 true true true
+DeflateRaw InflateRaw 1000 64 true 60000 true true true
+DeflateRaw InflateRaw 70 1000 true 700 true true true
+DeflateRaw pipeline undefined 120000
+DeflateRaw flush one
+DeflateRaw flush two
+DeflateRaw flush three
+DeflateRaw reset true
+InflateRaw Error Z_DATA_ERROR -3 invalid block type | close true null
+InflateRaw cut Error Z_BUF_ERROR -5 unexpected end of file
+InflateRaw tail false 100
+InflateRaw tail true TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream
+DeflateRaw closed Error ERR_STREAM_PREMATURE_CLOSE undefined Premature close true
+write after close false
+reset after close Error ERR_INTERNAL_ASSERTION undefined zlib binding closed
+This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+DeflateRaw written undefined undefined undefined undefined
+Gzip Unzip 60000 16384 true 60000 true true true
+Gzip Unzip 1000 64 true 60000 true true true
+Gzip Unzip 70 1000 true 700 true true true
+Gzip pipeline undefined 120000
+Gzip flush one
+Gzip flush two
+Gzip flush three
+Gzip reset true
+Unzip Error Z_DATA_ERROR -3 incorrect header check | close true null
+Unzip cut Error Z_BUF_ERROR -5 unexpected end of file
+Unzip tail false 100
+Unzip tail true TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream
+Gzip closed Error ERR_STREAM_PREMATURE_CLOSE undefined Premature close true
+write after close false
+reset after close Error ERR_INTERNAL_ASSERTION undefined zlib binding closed
+This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+Gzip written undefined undefined undefined undefined
+Deflate Unzip 60000 16384 true 60000 true true true
+Deflate Unzip 1000 64 true 60000 true true true
+Deflate Unzip 70 1000 true 700 true true true
+Deflate pipeline undefined 120000
+Deflate flush one
+Deflate flush two
+Deflate flush three
+Deflate reset true
+Unzip Error Z_DATA_ERROR -3 incorrect header check | close true null
+Unzip cut Error Z_BUF_ERROR -5 unexpected end of file
+Unzip tail false 100
+Unzip tail true TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream
+Deflate closed Error ERR_STREAM_PREMATURE_CLOSE undefined Premature close true
+write after close false
+reset after close Error ERR_INTERNAL_ASSERTION undefined zlib binding closed
+This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+Deflate written undefined undefined undefined undefined
+BrotliCompress BrotliDecompress 60000 16384 true 60000 true true true
+BrotliCompress BrotliDecompress 1000 64 true 60000 true true true
+BrotliCompress BrotliDecompress 70 1000 true 700 true true true
+BrotliCompress pipeline undefined 120000
+BrotliCompress flush one
+BrotliCompress flush two
+BrotliCompress flush three
+BrotliCompress reset true
+BrotliDecompress Error ERR__ERROR_FORMAT_PADDING_2 -15 Decompression failed | close true null
+BrotliDecompress cut Error Z_BUF_ERROR -5 unexpected end of file
+BrotliDecompress tail false 100
+BrotliDecompress tail true TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream
+BrotliCompress closed Error ERR_STREAM_PREMATURE_CLOSE undefined Premature close true
+write after close false
+reset after close Error ERR_INTERNAL_ASSERTION undefined zlib binding closed
+This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+BrotliCompress written undefined undefined undefined undefined
+ZstdCompress ZstdDecompress 60000 16384 true 60000 true true true
+ZstdCompress ZstdDecompress 1000 64 true 60000 true true true
+ZstdCompress ZstdDecompress 70 1000 true 700 true true true
+ZstdCompress pipeline undefined 120000
+ZstdCompress flush one
+ZstdCompress flush two
+ZstdCompress flush three
+ZstdCompress reset true
+ZstdDecompress Error ZSTD_error_prefix_unknown 10 Unknown frame descriptor | close true null
+ZstdDecompress cut Error Z_BUF_ERROR -5 unexpected end of file
+ZstdDecompress tail false 100
+ZstdDecompress tail true TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END undefined Trailing junk found after the end of the compressed stream
+ZstdCompress closed Error ERR_STREAM_PREMATURE_CLOSE undefined Premature close true
+write after close false
+reset after close Error ERR_INTERNAL_ASSERTION undefined zlib binding closed
+This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+ZstdCompress written undefined undefined undefined undefined
+params undefined 0 0
+true true 5 1
+params 10,0 RangeError ERR_OUT_OF_RANGE undefined The value of "level" is out of range. It must be >= -1 and <= 9. Received 10
+params 1,9 RangeError ERR_OUT_OF_RANGE undefined The value of "strategy" is out of range. It must be >= 0 and <= 4. Received 9
+params x,0 TypeError ERR_INVALID_ARG_TYPE undefined The "level" argument must be of type number. Received type string ('x')
+params ,x TypeError ERR_INVALID_ARG_TYPE undefined The "strategy" argument must be of type number. Received type string ('x')
+params 1 undefined
+flush 9 RangeError ERR_OUT_OF_RANGE undefined The value of "kind" is out of range. It must be >= 0 and <= 5. Received 9
+flush -1 RangeError ERR_OUT_OF_RANGE undefined The value of "kind" is out of range. It must be >= 0 and <= 5. Received -1
+flush x TypeError ERR_INVALID_ARG_TYPE undefined The "kind" argument must be of type number. Received type string ('x')
+flush 2.5 TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined
+flush 3 of zstd RangeError ERR_OUT_OF_RANGE undefined The value of "kind" is out of range. It must be >= 0 and <= 2. Received 3
+sync false 2 true 0
+writeSync undefined 60000 0
+bounds RangeError ERR_OUT_OF_RANGE undefined input buffer is out of bounds
+bounds RangeError ERR_OUT_OF_RANGE undefined output buffer is out of bounds
+bounds undefined
+Inflate chunkSize 64 true true
+Inflate chunkSize 999 true true
+Inflate chunkSize 1001 true true
+Inflate chunkSize 5000 true true
+Inflate chunkSize 70000 true true
+Inflate writeSync between 1 true 2
+Inflate writeSync between 10 true 2
+Inflate writeSync between 3000 true 2
+Gunzip chunkSize 64 true true
+Gunzip chunkSize 999 true true
+Gunzip chunkSize 1001 true true
+Gunzip chunkSize 5000 true true
+Gunzip chunkSize 70000 true true
+Gunzip writeSync between 1 true 2
+Gunzip writeSync between 10 true 2
+Gunzip writeSync between 3000 true 2
+InflateRaw chunkSize 64 true true
+InflateRaw chunkSize 999 true true
+InflateRaw chunkSize 1001 true true
+InflateRaw chunkSize 5000 true true
+InflateRaw chunkSize 70000 true true
+InflateRaw writeSync between 1 true 2
+InflateRaw writeSync between 10 true 2
+InflateRaw writeSync between 3000 true 2
+Unzip chunkSize 64 true true
+Unzip chunkSize 999 true true
+Unzip chunkSize 1001 true true
+Unzip chunkSize 5000 true true
+Unzip chunkSize 70000 true true
+Unzip writeSync between 1 true 2
+Unzip writeSync between 10 true 2
+Unzip writeSync between 3000 true 2
+Unzip chunkSize 64 true true
+Unzip chunkSize 999 true true
+Unzip chunkSize 1001 true true
+Unzip chunkSize 5000 true true
+Unzip chunkSize 70000 true true
+Unzip writeSync between 1 true 2
+Unzip writeSync between 10 true 2
+Unzip writeSync between 3000 true 2
+BrotliDecompress chunkSize 64 true true
+BrotliDecompress chunkSize 999 true true
+BrotliDecompress chunkSize 1001 true true
+BrotliDecompress chunkSize 5000 true true
+BrotliDecompress chunkSize 70000 true true
+BrotliDecompress writeSync between 1 true 2
+BrotliDecompress writeSync between 10 true 2
+BrotliDecompress writeSync between 3000 true 2
+ZstdDecompress chunkSize 64 true true
+ZstdDecompress chunkSize 999 true true
+ZstdDecompress chunkSize 1001 true true
+ZstdDecompress chunkSize 5000 true true
+ZstdDecompress chunkSize 70000 true true
+ZstdDecompress writeSync between 1 true 2
+ZstdDecompress writeSync between 10 true 2
+ZstdDecompress writeSync between 3000 true 2
+reset between Error undefined undefined Cannot reset zlib stream while a write is in progress
+Old true false 1
+New true true undefined
+own write 7 0
+own write 7 4
+own close
+16384 false
+3 true
+DeprecationWarning DEP0184 Instantiating Gzip without the 'new' keyword has been deprecated.

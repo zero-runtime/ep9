@@ -23,7 +23,7 @@
 //               ep9_heap, ep9_vm, ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
 //               URL-CRATE), ep9_http (DL RT-NET-DEPS), ep9_inspector (the protocol of the
 //               debugger, M4 exit 5; no dependency), ep9_napi (native addons; optional), ep9_os and
-//               ep9_platform (calls of the system), and the
+//               ep9_platform (calls of the system), ep9_zlib (the codecs of node:zlib), and the
 //               exact registry pins oxc_resolver = "=11.25.1" (plan 07:20; stage 2), tokio = { version =
 //               "=1.55.0", features = ["net", "rt", "time"] } (plan 07:18; DL RT-NET-DEPS: the
 //               feature list of that row) and mio = { version = "=1.2.6", default-features = false,
@@ -67,6 +67,8 @@
 //               src/lib.rs and no `unsafe` in src or tests. dep-guards.sh checks 33 and 34 read
 //               the graph: 33 is the check 31 rule (only httparse here), and 34 is the check 32
 //               rule (only ep9_rt depends on this crate)
+//   ZLIBCRATE   crates/ep9_zlib (the codecs of node:zlib): the HTTPCRATE rule with the 4 dependencies and exact pins
+//               of ZLIB_DEPS. dep-guards.sh checks 42 and 43 read the graph (no build script and no C code in it)
 //   OSCRATE     crates/ep9_os (the calls of the system that ep9_rt, which has no unsafe code, needs) has
 //               #![deny(unsafe_code)] in src/lib.rs, and `unsafe` only in src/unix.rs, src/windows.rs,
 //               src/random.rs and files of src/pipe, src/files, src/folder and src/watch (OS_UNSAFE). dep-guards.sh
@@ -102,19 +104,28 @@ const URL_CRATE = 'crates/ep9_url';
 // The HTTP/1.1 request parser (R40 W4-3): 1 dependency.
 const HTTP_CRATE = 'crates/ep9_http';
 const HTTP_DEPS = { httparse: '=1.10.1' };
+// The codecs of node:zlib: 4 dependencies, all in Rust, with no C code and no build script.
+const ZLIB_CRATE = 'crates/ep9_zlib';
+const ZLIB_DEPS = {
+  // (portable-float: no log2 of the C library, so the packed bytes are the same on each system: H36)
+  brotli: { version: '=9.1.6', features: ['portable-float'] },
+  'brotli-decompressor': '=6.4.2',
+  'structured-zstd': { version: '=0.5.0', 'default-features': false, features: ['hash', 'ldm', 'std', 'kernel-scalar', 'kernel-sse', 'kernel-bmi2', 'kernel-avx2', 'kernel-neon', 'kernel-sve'] },
+  'zlib-rs': '=0.6.10',
+};
 // The calls of the system: the only crate of the runtime with unsafe code, in these files.
 const OS_CRATE = 'crates/ep9_os';
 const OS_UNSAFE = ['unix', 'windows', 'random', 'pipe/unix', 'pipe/windows', 'socket/unix', 'socket/windows', 'files/linux', 'files/macos', 'files/windows', 'folder/windows', 'watch/linux', 'watch/macos', 'watch/windows'].map((f) => `${OS_CRATE}/src/${f}.rs`);
 // The crates of the join (MEMBER), and the lock files that they had before it: none may come back.
-const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE];
+const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE, ZLIB_CRATE];
 const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-extra.txt`];
 // H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4);
 // DL RT-NET-DEPS: ep9_http (the request bridge of R40 W4-4). ep9_inspector: the protocol of the
 // debugger (M4 exit 5). ep9_os: terminals, node:os, pipes, the random source, files and folders
 // (libc and windows-sys only: dep-guards.sh checks 36 and 37). ep9_platform: signals, child
 // processes and the time zone, which H28 keeps there. ep9_napi: native addons, optional (feature `napi`;
-// dep-guards.sh checks 39 to 41).
-const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_napi', 'ep9_os', 'ep9_platform'];
+// dep-guards.sh checks 39 to 41). ep9_zlib: the codecs of node:zlib.
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_napi', 'ep9_os', 'ep9_platform', 'ep9_zlib'];
 const OPTIONAL = ['ep9_napi'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).
@@ -357,10 +368,10 @@ export function load(root) {
       rust.set(rel, read(rel));
     }
   }
-  // crates/ep9_http (HTTPCRATE) is read when it is there, as crates/ep9c below.
-  for (const sub of ['src', 'tests']) {
-    if (!existsSync(join(root, HTTP_CRATE, sub))) continue;
-    for (const p of walk(join(root, HTTP_CRATE, sub), '.rs', [])) {
+  // crates/ep9_http (HTTPCRATE) and crates/ep9_zlib (ZLIBCRATE) are read when they are there, as crates/ep9c below.
+  for (const dir of [HTTP_CRATE, ZLIB_CRATE].flatMap((c) => [join(root, c, 'src'), join(root, c, 'tests')])) {
+    if (!existsSync(dir)) continue;
+    for (const p of walk(dir, '.rs', [])) {
       const rel = relative(root, p).split(sep).join('/');
       rust.set(rel, read(rel));
     }
@@ -386,11 +397,60 @@ export function load(root) {
     httpToml: maybe(`${HTTP_CRATE}/Cargo.toml`),
     osToml: maybe(`${OS_CRATE}/Cargo.toml`),
     httpBuildRs: existsSync(join(root, HTTP_CRATE, 'build.rs')),
+    zlibToml: maybe(`${ZLIB_CRATE}/Cargo.toml`),
+    zlibBuildRs: existsSync(join(root, ZLIB_CRATE, 'build.rs')),
     rust,
   };
 }
 
 // ---- the checks ----------------------------------------------------------------------------
+
+/** HTTPCRATE and ZLIBCRATE: `crate` has exactly the dependencies `pins`, and no unsafe code and no build script of its own. */
+function pinned(input, crate, toml, hasBuildRs, pins) {
+  if (toml === null) return { errs: [`${crate}/Cargo.toml is missing`] };
+  const tables = parseToml(toml);
+  const errs = [];
+  // The URLCRATE name rule (plain names only, so the text is the key path), then: no
+  // dependency table or key but the one [dependencies] table, no [target.*], no [features].
+  const plain = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+  const banned = (path) =>
+    /(^|\.)((dev|build)[-_])?dependencies(\.|$)/.test(path) || /^target(\.|$)/.test(path) || /(^|\.)features(\.|$)/.test(path);
+  for (const t of tables) {
+    if (t.name !== '' && !plain.test(t.name)) {
+      errs.push(`[${t.name}] is not a plain dotted name (${crate}: bare keys only, no quote, escape or space around a dot)`);
+      continue;
+    }
+    if (t.name !== 'dependencies' && banned(t.name)) {
+      errs.push(`[${t.name}] (${crate} has only the [dependencies] table, no target or features table)`);
+      continue;
+    }
+    for (const k of t.entries.keys()) {
+      if (!plain.test(k)) {
+        errs.push(`key ${show(k)} ${t.name ? `in [${t.name}]` : 'at the top'} is not a plain dotted name (${crate}: bare keys only)`);
+        continue;
+      }
+      const path = [t.name, k].filter(Boolean).join('.');
+      if (t.name !== 'dependencies' && banned(path)) errs.push(`${path} (${crate} has no dependency, target or features key outside [dependencies])`);
+    }
+  }
+  // [dependencies]: one table, exactly the keys of pins, each its exact pin in one exact form.
+  const depTables = tables.filter((t) => t.name === 'dependencies');
+  if (depTables.length !== 1) errs.push(`${depTables.length} [dependencies] tables, want 1`);
+  const deps = table(tables, 'dependencies');
+  const got = deps ? [...deps.entries.keys()].sort().join(', ') : '';
+  const want = Object.keys(pins).sort().join(', ');
+  if (got !== want) errs.push(`[dependencies] keys {${got}}, want {${want}}`);
+  for (const [name, pin] of Object.entries(pins)) {
+    const v = deps?.entries.get(name);
+    if (v !== undefined && show(v) !== show(pin)) errs.push(`${name} = ${show(v)}, want ${show(pin)} (an exact pin, no other form)`);
+  }
+  if (hasBuildRs) errs.push(`${crate}/build.rs exists (no build script)`);
+  const lib = input.rust.get(`${crate}/src/lib.rs`);
+  if (lib === undefined) errs.push(`${crate}/src/lib.rs is missing`);
+  else if (!/#!\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]/.test(stripRust(lib))) errs.push(`${crate}/src/lib.rs has no #![forbid(unsafe_code)]`);
+  for (const at of hits(input, `${crate}/`, /\bunsafe\b/)) errs.push(`unsafe at ${at}`);
+  return { errs, note: `${crate}: ${want} only` };
+}
 
 /** Code lines of the Rust files under `prefix`: [{ path, line, text }]. */
 function codeLines(input, prefix) {
@@ -535,7 +595,7 @@ export const CHECKS = {
     const local = new Set(lockPackages(input.rootLock).packages.filter((p) => p.source === undefined).map((p) => p.name));
     // The text of a name with no quotes and no spaces: `[profile . "release"]` is profile.release.
     const plain = (n) => n.replace(/["'\s]/g, '');
-    const tomls = { [RT]: input.rtToml, [URL_CRATE]: input.urlToml, [HTTP_CRATE]: input.httpToml, [OS_CRATE]: input.osToml };
+    const tomls = { [RT]: input.rtToml, [URL_CRATE]: input.urlToml, [HTTP_CRATE]: input.httpToml, [OS_CRATE]: input.osToml, [ZLIB_CRATE]: input.zlibToml };
     for (const crate of JOINED) {
       if (Array.isArray(ex) && ex.includes(crate)) errs.push(`the root [workspace] exclude has "${crate}"`);
       if (!local.has(crate.slice('crates/'.length))) errs.push(`the root Cargo.lock has no path package of ${crate}`);
@@ -820,49 +880,11 @@ export const CHECKS = {
   },
 
   HTTPCRATE(input) {
-    if (input.httpToml === null) return { errs: [`${HTTP_CRATE}/Cargo.toml is missing`] };
-    const tables = parseToml(input.httpToml);
-    const errs = [];
-    // The URLCRATE name rule (plain names only, so the text is the key path), then: no
-    // dependency table or key but the one [dependencies] table, no [target.*], no [features].
-    const plain = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
-    const banned = (path) =>
-      /(^|\.)((dev|build)[-_])?dependencies(\.|$)/.test(path) || /^target(\.|$)/.test(path) || /(^|\.)features(\.|$)/.test(path);
-    for (const t of tables) {
-      if (t.name !== '' && !plain.test(t.name)) {
-        errs.push(`[${t.name}] is not a plain dotted name (${HTTP_CRATE}: bare keys only, no quote, escape or space around a dot)`);
-        continue;
-      }
-      if (t.name !== 'dependencies' && banned(t.name)) {
-        errs.push(`[${t.name}] (${HTTP_CRATE} has only the [dependencies] table, no target or features table)`);
-        continue;
-      }
-      for (const k of t.entries.keys()) {
-        if (!plain.test(k)) {
-          errs.push(`key ${show(k)} ${t.name ? `in [${t.name}]` : 'at the top'} is not a plain dotted name (${HTTP_CRATE}: bare keys only)`);
-          continue;
-        }
-        const path = [t.name, k].filter(Boolean).join('.');
-        if (t.name !== 'dependencies' && banned(path)) errs.push(`${path} (${HTTP_CRATE} has no dependency, target or features key outside [dependencies])`);
-      }
-    }
-    // [dependencies]: one table, exactly the keys of HTTP_DEPS, each its exact pin as a string.
-    const depTables = tables.filter((t) => t.name === 'dependencies');
-    if (depTables.length !== 1) errs.push(`${depTables.length} [dependencies] tables, want 1`);
-    const deps = table(tables, 'dependencies');
-    const got = deps ? [...deps.entries.keys()].sort().join(', ') : '';
-    const want = Object.keys(HTTP_DEPS).sort().join(', ');
-    if (got !== want) errs.push(`[dependencies] keys {${got}}, want {${want}}`);
-    for (const [name, pin] of Object.entries(HTTP_DEPS)) {
-      const v = deps?.entries.get(name);
-      if (v !== undefined && v !== pin) errs.push(`${name} = ${show(v)}, want ${show(pin)} (an exact pin, no table)`);
-    }
-    if (input.httpBuildRs) errs.push(`${HTTP_CRATE}/build.rs exists (no build script)`);
-    const lib = input.rust.get(`${HTTP_CRATE}/src/lib.rs`);
-    if (lib === undefined) errs.push(`${HTTP_CRATE}/src/lib.rs is missing`);
-    else if (!/#!\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]/.test(stripRust(lib))) errs.push(`${HTTP_CRATE}/src/lib.rs has no #![forbid(unsafe_code)]`);
-    for (const at of hits(input, `${HTTP_CRATE}/`, /\bunsafe\b/)) errs.push(`unsafe at ${at}`);
-    return { errs, note: `${HTTP_CRATE}: ${want} only` };
+    return pinned(input, HTTP_CRATE, input.httpToml, input.httpBuildRs, HTTP_DEPS);
+  },
+
+  ZLIBCRATE(input) {
+    return pinned(input, ZLIB_CRATE, input.zlibToml, input.zlibBuildRs, ZLIB_DEPS);
   },
 
   OSCRATE(input) {
@@ -972,7 +994,7 @@ export function runChecks(input) {
 // ---- the self-test -------------------------------------------------------------------------
 
 /** A field name that is a Rust file (a key of `input.rust`). */
-const isRustField = (field) => field.startsWith(`${RT}/`) || field.startsWith(`${HTTP_CRATE}/`) || field.startsWith(`${OS_CRATE}/`);
+const isRustField = (field) => field.startsWith(`${RT}/`) || field.startsWith(`${HTTP_CRATE}/`) || field.startsWith(`${OS_CRATE}/`) || field.startsWith(`${ZLIB_CRATE}/`);
 
 /** A copy of `input` with `f` applied to one field or one Rust file. */
 function mutate(input, field, f) {
@@ -1093,6 +1115,16 @@ const MUTANTS = [
   ['HTTPCRATE', `${HTTP_CRATE}/src/lib.rs`, sub(/^#!\[forbid\(unsafe_code\)\]$/m, ''), 'no forbid in src/lib.rs'],
   ['HTTPCRATE', `${HTTP_CRATE}/src/limits.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
   ['HTTPCRATE', 'httpBuildRs', () => true, 'a build.rs'],
+  // crates/ep9_zlib: the same rule with 4 dependencies.
+  ['MEMBER', 'rootToml', sub('"crates/ep9c"', '"crates/ep9c", "crates/ep9_zlib"'), 'ep9_zlib in exclude'],
+  ['MEMBER', 'zlibToml', add('[profile.release]\nlto = false'), 'an ep9_zlib profile table'],
+  ['ZLIBCRATE', 'zlibToml', sub('zlib-rs = "=0.6.10"', 'zlib-rs = "=0.6.10"\nlibz-sys = "1"'), 'a dependency with C code'],
+  ['ZLIBCRATE', 'zlibToml', sub('zlib-rs = "=0.6.10"', 'zlib-rs = "0.6.10"'), 'a pin that is not exact'],
+  ['ZLIBCRATE', 'zlibToml', sub('default-features = false', 'default-features = true'), 'the default features of the zstd crate'],
+  ['ZLIBCRATE', 'zlibToml', add('[dev-dependencies]\nzstd = "0.13"'), 'a dev-dependency'],
+  ['ZLIBCRATE', `${ZLIB_CRATE}/src/lib.rs`, sub(/^#!\[forbid\(unsafe_code\)\]$/m, ''), 'no forbid in src/lib.rs'],
+  ['ZLIBCRATE', `${ZLIB_CRATE}/src/zstd.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
+  ['ZLIBCRATE', 'zlibBuildRs', () => true, 'a build.rs'],
   // crates/ep9_os: unsafe code in the files of OS_UNSAFE.
   ['OSCRATE', `${OS_CRATE}/src/lib.rs`, sub(/^#!\[deny\(unsafe_code\)\]$/m, ''), 'no deny in src/lib.rs'],
   ['OSCRATE', `${OS_CRATE}/src/linux.rs`, add('fn f() { unsafe {} }'), 'an unsafe block outside OS_UNSAFE'],

@@ -589,6 +589,11 @@ pub(in crate::node) fn fast_stream_init_capture<'s>(
     cx.kept_prop(proto, key)
 }
 
+/// Whether `f` is the `on` of node.
+pub(in crate::node) fn is_first_on(cx: &Cx<'_>, f: Local<'_>) -> bool {
+    cx.runs_host(f, add_listener)
+}
+
 /// Direct `EventEmitter.prototype.on(ty, listener)` for plain stream instances when `ee_on` is
 /// unmodified [`add_listener`] and `target._events` has no `'newListener'` listener.
 /// Returns `Ok(true)` if inserted without JS dispatch, or `Ok(false)` to fall back to JS.

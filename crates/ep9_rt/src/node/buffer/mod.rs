@@ -451,6 +451,16 @@ pub(crate) fn buffer_view<'s>(
     view(cx, proto, buffer, offset, len)
 }
 
+/// A Buffer on the bytes of `part`: `buffer.slice()`.
+pub(in crate::node) fn view_of<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    part: ViewBytes<'s>,
+) -> JsResult<Local<'s>> {
+    let proto = prototype(cx, k)?;
+    view(cx, proto, part.buffer, part.offset, part.len)
+}
+
 /// A Buffer with `bytes`: a file with no size, a digest.
 pub(crate) fn new_buffer<'s>(
     cx: &mut Cx<'s>,

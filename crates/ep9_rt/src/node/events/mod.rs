@@ -46,7 +46,7 @@ use self::data::{Data, Item};
 use self::emitter::cold_members;
 pub(in crate::node) use self::emitter::{
     direct_add_listener_if_quiet, direct_remove_listener_if_quiet, fast_stream_init_capture,
-    stream_symbols,
+    is_first_on, stream_symbols,
 };
 
 /// What a stack trace names for the functions, as node.

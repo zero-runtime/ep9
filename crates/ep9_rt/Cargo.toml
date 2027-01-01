@@ -24,8 +24,8 @@ path = "src/bin/ep9rt.rs"
 # The engine crates of ep9_cli (ep9_platform: signals, child processes and the time zone, H28) and the URL parser ep9_url, public items only (H40 rule A-2; DL
 # URL-CRATE: "the 5 engine crates and ep9_url"), the HTTP/1.1 parser ep9_http (DL RT-NET-DEPS; R40
 # W4-4: the request bridge), the protocol of the debugger ep9_inspector (H24; no dependency), the
-# system calls that std does not have, ep9_os, and the C border of native addons, ep9_napi (this crate
-# forbids unsafe code), the
+# system calls that std does not have, ep9_os, the codecs of node:zlib, ep9_zlib, and the C border of
+# native addons, ep9_napi (this crate forbids unsafe code), the
 # package resolver of plan 07:20 (lane L5 stage 2, design RT-D9),
 # and tokio (DL RT-NET-DEPS: the POLL reactor, made at the first listen; the feature list of the
 # row), pinned exact, and mio (DL RT-TIMED-WAIT: the timed wait of the loop on macOS; tokio brings
@@ -43,6 +43,7 @@ ep9_os = { path = "../ep9_os" }
 ep9_platform = { path = "../ep9_platform" }
 ep9_url = { path = "../ep9_url" }
 ep9_vm = { path = "../ep9_vm" }
+ep9_zlib = { path = "../ep9_zlib" }
 mio = { version = "=1.2.6", default-features = false, features = ["os-poll"] }
 oxc_resolver = "=11.25.1"
 tokio = { version = "=1.55.0", features = ["net", "rt", "time"] }

@@ -793,4 +793,22 @@ if grep -q "ep9_cli" <<< "$members" && member_exists ep9_napi; then
   if [ -z "$napi_hosts" ]; then ok "(41) no other host names addons"; else bad "(41) a host that must not load native code names it: $napi_hosts"; fi
 fi
 
+# 42) ep9_zlib (the codecs of node:zlib) has no normal or build dependency but its 4 codecs, and none of the packages
+#     below it has a build script or links a library: no C code. Control: a sample graph with a build script. The pins:
+#     .github/scripts/rt-guards.mjs ZLIBCRATE.
+# 43) ep9_zlib is reached only from ep9_rt: the check 32 rule and controls.
+if member_exists ep9_zlib; then deps_within 42 ep9_zlib brotli brotli-decompressor structured-zstd zlib-rs; else bad "(42) ep9_zlib is no root member"; fi
+# built_by_scripts <package name>: the packages below it, itself too, with a build script or a `links` key.
+built_by_scripts() {
+  jq -r --arg n "$1" '(.packages | map({ key: .id, value: . }) | from_entries) as $p
+    | (.resolve.nodes | map({ key: .id, value: [.deps[] | select(any(.dep_kinds[]; .kind != "dev")) | .pkg] }) | from_entries) as $d
+    | def below($seen): if ($seen | length) == ([$seen[], $d[$seen[]][]] | unique | length) then $seen else below([$seen[], $d[$seen[]][]] | unique) end;
+    below([.packages[] | select(.name == $n) | .id])[] | $p[.] | select(.links != null or any(.targets[]; .kind | index("custom-build"))) | .name'
+}
+sample42='{"packages":[{"id":"z","name":"ep9_zlib","links":null,"targets":[]},{"id":"c","name":"c","links":null,"targets":[{"kind":["custom-build"]}]}],"resolve":{"nodes":[{"id":"z","deps":[{"pkg":"c","dep_kinds":[{"kind":null}]}]},{"id":"c","deps":[]}]}}'
+if [ "$(built_by_scripts ep9_zlib <<< "$sample42")" != c ]; then bad "(42) control: a build script below ep9_zlib passes"; fi
+scripts42="$(cargo metadata --format-version 1 --locked | built_by_scripts ep9_zlib | paste -sd ' ' -)"
+if [ -z "$scripts42" ]; then ok "(42) no build script and no linked library below ep9_zlib"; else bad "(42) build scripts or linked libraries below ep9_zlib: $scripts42"; fi
+rt_only 43 ep9_zlib
+
 exit "$fail"

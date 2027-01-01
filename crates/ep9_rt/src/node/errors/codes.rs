@@ -72,7 +72,9 @@ codes! {
     Assertion Error "ERR_ASSERTION" "%s";
     AsyncCallback TypeError "ERR_ASYNC_CALLBACK" "%s must be a function";
     AsyncType TypeError "ERR_ASYNC_TYPE" "Invalid name for async \"type\": %s";
+    BrotliInvalidParam RangeError "ERR_BROTLI_INVALID_PARAM" "%s is not a valid Brotli parameter";
     BufferOutOfBounds RangeError "ERR_BUFFER_OUT_OF_BOUNDS" "";
+    BufferTooLarge RangeError "ERR_BUFFER_TOO_LARGE" "Cannot create a Buffer larger than %s bytes";
     ChildProcessIpcRequired Error "ERR_CHILD_PROCESS_IPC_REQUIRED" "Forked processes must have an IPC channel, missing value 'ipc' in %s";
     ChildProcessStdioMaxbuffer RangeError "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" "%s maxBuffer length exceeded";
     ClosedMessagePort Error "ERR_CLOSED_MESSAGE_PORT" "Cannot send data on closed MessagePort";
@@ -163,6 +165,7 @@ codes! {
     StreamWriteAfterEnd Error "ERR_STREAM_WRITE_AFTER_END" "write after end";
     Synthetic Error "ERR_SYNTHETIC" "JavaScript Callstack";
     SystemError Error "ERR_SYSTEM_ERROR" "A system error occurred";
+    TrailingJunkAfterStreamEnd TypeError "ERR_TRAILING_JUNK_AFTER_STREAM_END" "Trailing junk found after the end of the compressed stream";
     TtyInitFailed Error "ERR_TTY_INIT_FAILED" "TTY initialization failed";
     UncaughtExceptionCaptureAlreadySet Error "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET" "`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active";
     UnhandledError Error "ERR_UNHANDLED_ERROR" "";
@@ -184,6 +187,7 @@ codes! {
     WorkerPath TypeError "ERR_WORKER_PATH" "";
     WorkerUnserializableError Error "ERR_WORKER_UNSERIALIZABLE_ERROR" "Serializing an uncaught exception failed";
     WorkerUnsupportedOperation TypeError "ERR_WORKER_UNSUPPORTED_OPERATION" "%s is not supported in workers";
+    ZstdInvalidParam RangeError "ERR_ZSTD_INVALID_PARAM" "%s is not a valid zstd parameter";
 }
 
 impl Code {
@@ -263,6 +267,7 @@ mod tests {
         "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH",
         "ERR_STRING_TOO_LONG",
         "ERR_UNHANDLED_REJECTION",
+        "ERR_ZLIB_INITIALIZATION_FAILED",
     ];
 
     /// Each `'ERR_..'` or `"ERR_.."` of the sources has a row.
