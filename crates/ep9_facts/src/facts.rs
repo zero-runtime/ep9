@@ -18,6 +18,8 @@
 //! Order: every list in a record is sorted by the derived `Ord` (fields in declaration order,
 //! variants in tag order) with no duplicates, so one set of facts has one encoding.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use ep9_bytecode::{FeedbackSlotKind, UnitString};
@@ -558,6 +560,27 @@ impl SlotFacts {
 
     /// Sorts the lists into canonical order, then checks the record ([`SlotFacts::check`]).
     pub fn normalize(&mut self) -> Result<(), FactError> {
+        self.sort_lists();
+        self.check()
+    }
+
+    /// [`SlotFacts::normalize`] for a writer whose records share their shapes: a shape that is in `seen` is
+    /// not checked again. So the work for a record does not grow with the size of its shapes.
+    pub(crate) fn normalize_shared(&mut self, seen: &mut CheckedShapes) -> Result<(), FactError> {
+        self.sort_lists();
+        let Some(p) = self.property_mut() else {
+            return self.check();
+        };
+        for case in &p.cases {
+            seen.check(&case.receiver)?;
+            if let Access::AddField { to, .. } = &case.access {
+                seen.check(to)?;
+            }
+        }
+        self.check_rules(Shapes::Checked)
+    }
+
+    fn sort_lists(&mut self) {
         if let Some(p) = self.property_mut() {
             p.cases.sort();
         }
@@ -567,7 +590,6 @@ impl SlotFacts {
             SlotFacts::CloneObject(c) => c.cases.sort(),
             _ => {}
         }
-        self.check()
     }
 
     /// Merges the cases that share a receiver (or a clone source) as the exporter does: equal
@@ -624,7 +646,7 @@ impl SlotFacts {
     /// strictly ascending lists (no duplicates, no two cases for one receiver or source),
     /// field indices inside their shape, and every shape and function reference.
     pub fn check(&self) -> Result<(), FactError> {
-        self.check_rules(None)
+        self.check_rules(Shapes::New)
     }
 
     /// [`SlotFacts::check`] for a record the decoder just read. Each of its shapes is an entry
@@ -633,21 +655,23 @@ impl SlotFacts {
     /// checked again and the case order is checked on the indices: the work per record does
     /// not grow with the size of its shapes.
     pub(crate) fn check_decoded(&self, order: &[u32]) -> Result<(), FactError> {
-        self.check_rules(Some(order))
+        self.check_rules(Shapes::Table(order))
     }
 
-    /// `table` is `None` for [`SlotFacts::check`] and the case order for
-    /// [`SlotFacts::check_decoded`].
-    fn check_rules(&self, table: Option<&[u32]>) -> Result<(), FactError> {
+    fn check_rules(&self, shapes: Shapes<'_>) -> Result<(), FactError> {
+        let table = match shapes {
+            Shapes::Table(order) => Some(order),
+            Shapes::New | Shapes::Checked => None,
+        };
         match self {
             SlotFacts::LoadNamed(p) | SlotFacts::StoreNamed(p) | SlotFacts::DefineNamedOwn(p) => {
-                check_property(p, table)
+                check_property(p, shapes)
             }
             SlotFacts::LoadKeyed(k)
             | SlotFacts::StoreKeyed(k)
             | SlotFacts::DefineKeyedOwn(k)
             | SlotFacts::HasKeyed(k)
-            | SlotFacts::StoreInArrayLiteral(k) => check_property(&k.property, table),
+            | SlotFacts::StoreInArrayLiteral(k) => check_property(&k.property, shapes),
             SlotFacts::Call(c) => check_targets(&c.callees),
             SlotFacts::InstanceOf(t) => check_targets(t),
             SlotFacts::Literal(l) => match (&l.shape, table) {
@@ -782,22 +806,47 @@ fn ascending<T>(items: &[T], less: impl Fn(&T, &T) -> bool) -> Result<(), FactEr
     }
 }
 
-/// `table`: see [`SlotFacts::check_rules`]. With the case order of a decoded record, the
-/// shapes are table entries the decoder checked already.
-fn check_property(p: &PropertyFacts, table: Option<&[u32]>) -> Result<(), FactError> {
-    check_count(p.state, p.cases.len())?;
-    match table {
-        Some(order) => ascending(order, |a, b| a < b)?,
-        None => ascending(&p.cases, |a, b| a.receiver < b.receiver)?,
+/// What [`SlotFacts::check_rules`] still has to check about the shapes of a record.
+#[derive(Clone, Copy)]
+enum Shapes<'a> {
+    /// Everything.
+    New,
+    /// The shapes are fine ([`CheckedShapes`]), their order is open.
+    Checked,
+    /// A decoded record: its shapes are entries of the table, which the decoder checked. This is their order.
+    Table(&'a [u32]),
+}
+
+/// The shapes that a writer has used already. It holds them, so an address stays the address of one shape and
+/// nobody can change that shape.
+#[derive(Default)]
+pub struct CheckedShapes(HashMap<*const ShapeDesc, Arc<ShapeDesc>>);
+
+impl CheckedShapes {
+    fn check(&mut self, s: &Arc<ShapeDesc>) -> Result<(), FactError> {
+        if let Entry::Vacant(place) = self.0.entry(Arc::as_ptr(s)) {
+            check_shape(s)?;
+            place.insert(Arc::clone(s));
+        }
+        Ok(())
     }
+}
+
+fn check_property(p: &PropertyFacts, shapes: Shapes<'_>) -> Result<(), FactError> {
+    check_count(p.state, p.cases.len())?;
+    match shapes {
+        Shapes::Table(order) => ascending(order, |a, b| a < b)?,
+        _ => ascending(&p.cases, |a, b| a.receiver < b.receiver)?,
+    }
+    let new = matches!(shapes, Shapes::New);
     for case in &p.cases {
-        if table.is_none() {
+        if new {
             check_shape(&case.receiver)?;
         }
         match &case.access {
             Access::OwnField { field } => check_field(&case.receiver, *field)?,
             Access::AddField { to, field } => {
-                if table.is_none() {
+                if new {
                     check_shape(to)?;
                 }
                 check_field(to, *field)?;

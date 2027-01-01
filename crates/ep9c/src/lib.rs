@@ -37,6 +37,7 @@ pub mod choice;
 #[path = "../../ep9_tier/src/facts.rs"]
 mod facts;
 pub mod inspect;
+pub mod link;
 pub mod native;
 #[path = "../../ep9_tier/src/steps.rs"]
 mod steps;

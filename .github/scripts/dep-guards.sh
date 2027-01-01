@@ -811,4 +811,13 @@ scripts42="$(cargo metadata --format-version 1 --locked | built_by_scripts ep9_z
 if [ -z "$scripts42" ]; then ok "(42) no build script and no linked library below ep9_zlib"; else bad "(42) build scripts or linked libraries below ep9_zlib: $scripts42"; fi
 rt_only 43 ep9_zlib
 
+# 44) ep9_aot (the step of the AOT build that looks at the whole program) reads bytecode units and writes
+#     facts: normal and build dependencies are ep9_bytecode and ep9_facts, and no other one.
+if member_exists ep9_aot; then
+  aot_deps="$(jq -r '.packages[] | select(.name == "ep9_aot") | .dependencies[] | select(.kind != "dev") | .name' <<< "$meta" | sort -u | paste -sd ' ' -)"
+  if [ "$aot_deps" = "ep9_bytecode ep9_facts" ]; then ok "(44) ep9_aot depends on $aot_deps"; else bad "(44) ep9_aot must depend on ep9_bytecode and ep9_facts; it has: $aot_deps"; fi
+else
+  bad "(44) ep9_aot is no root member"
+fi
+
 exit "$fail"

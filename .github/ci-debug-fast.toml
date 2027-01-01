@@ -47,6 +47,9 @@ opt-level = 1
 [profile.dev.package.ep9_bigint]
 opt-level = 1
 
+[profile.dev.package.ep9_aot]
+opt-level = 1
+
 [profile.dev.package.ep9_facts]
 opt-level = 1
 

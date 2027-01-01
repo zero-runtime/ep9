@@ -3,8 +3,8 @@
 //!
 //! ```text
 //!  read_text(file)                  not readable, not UTF-8 (row I5) ------------> Io (exit 2)
-//!  unit_bytes(name, text, goal, strict, host)
-//!    ep9_frontend::compile(text, goal + strict, { build id: host's, embed_source: false })
+//!  unit_bytes(name, text, mode, host)
+//!    compile_unit: ep9_frontend::compile(text, goal + strict, { build id: host's, embed_source: false })
 //!                                   a compile error: the text `ep9` prints ------> Compile (exit 1)
 //!    with native code: crate::native::native_part(unit, request)
 //!    ep9_unit::blob::write_unit(unit, text, host), with the native part
@@ -19,6 +19,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ep9_bytecode::VerifiedUnit;
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
 use ep9_unit::HostInfo;
 use ep9_unit::blob::write_unit_with;
@@ -87,17 +88,79 @@ pub fn read_text(path: &Path) -> Result<String, Failure> {
     })
 }
 
+/// How a file is compiled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileMode {
+    /// Module or script.
+    pub goal: Goal,
+    /// A strict script.
+    pub strict: bool,
+}
+
+impl FileMode {
+    /// A sloppy script.
+    pub const SCRIPT: FileMode = FileMode {
+        goal: Goal::Script,
+        strict: false,
+    };
+    /// A module.
+    pub const MODULE: FileMode = FileMode {
+        goal: Goal::Module,
+        strict: false,
+    };
+}
+
+/// What a command line says about its files.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileModes {
+    /// `--module`, `--script`; else by the name ([`Goal::of`]).
+    pub goal: Option<Goal>,
+    /// `--strict`.
+    pub strict: bool,
+}
+
+impl FileModes {
+    /// How the file at `path` is compiled.
+    pub fn of(&self, path: &Path) -> FileMode {
+        FileMode {
+            goal: self.goal.unwrap_or_else(|| Goal::of(path)),
+            strict: self.strict,
+        }
+    }
+}
+
+/// The verified unit of `text`, compiled as `ep9` compiles the file. `embed`: with the source inside, so its
+/// content hash is the one that the facts of a run name.
+pub fn compile_unit(
+    name: &str,
+    text: &str,
+    mode: FileMode,
+    host: &HostInfo,
+    embed: bool,
+) -> Result<VerifiedUnit, Failure> {
+    let options = CompileOptions {
+        engine_build_id: host.engine_build_id,
+        embed_source: embed,
+    };
+    let opts = match mode.goal {
+        Goal::Script if mode.strict => SourceOpts::script(Strictness::Strict),
+        Goal::Script => SourceOpts::script(Strictness::Sloppy),
+        Goal::Module => SourceOpts::module(),
+    };
+    ep9_frontend::compile(text, opts, options)
+        .map_err(|e| Failure::Compile(compile_error_text(name, &e)))
+}
+
 /// The bytecode unit of `text` (the file `name`) for `host`: the front-end compile of the text
-/// with no source inside, then the A1 writer (a `bytecode` and a `source` section). This is the
-/// one compile call of `ep9c`; no eval or `Function()` string is ever compiled (KR-2).
+/// with no source inside, then the A1 writer (a `bytecode` and a `source` section). [`compile_unit`] has the one
+/// compile call of `ep9c`; no eval or `Function()` string is ever compiled (KR-2).
 pub fn unit_bytes(
     name: &str,
     text: &str,
-    goal: Goal,
-    strict: bool,
+    mode: FileMode,
     host: &HostInfo,
 ) -> Result<Vec<u8>, Failure> {
-    unit_bytes_with(name, text, goal, strict, host, None).map(|(bytes, _)| bytes)
+    unit_bytes_with(name, text, mode, host, None).map(|(bytes, _)| bytes)
 }
 
 /// [`unit_bytes`]; with `native`, the unit also has native code ([`native_part`]), and the counts say
@@ -105,24 +168,14 @@ pub fn unit_bytes(
 pub fn unit_bytes_with(
     name: &str,
     text: &str,
-    goal: Goal,
-    strict: bool,
+    mode: FileMode,
     host: &HostInfo,
     native: Option<&Request<'_>>,
 ) -> Result<(Vec<u8>, Counts), Failure> {
-    let opts = match goal {
-        Goal::Script if strict => SourceOpts::script(Strictness::Strict),
-        Goal::Script => SourceOpts::script(Strictness::Sloppy),
-        Goal::Module => SourceOpts::module(),
-    };
-    let options = CompileOptions {
-        engine_build_id: host.engine_build_id,
-        // The facts of a run name the unit by its hash with the source in it, as `ep9` compiles it. The file
-        // has one copy of the source in each case (`write_unit_with`).
-        embed_source: native.is_some_and(|r| !r.facts.is_empty()),
-    };
-    let unit = ep9_frontend::compile(text, opts, options)
-        .map_err(|e| Failure::Compile(compile_error_text(name, &e)))?;
+    // The facts of a run and of the link step name the unit by its hash with the source in it. The file has one
+    // copy of the source in each case (`write_unit_with`).
+    let embed = native.is_some_and(|r| !r.facts.is_empty());
+    let unit = compile_unit(name, text, mode, host, embed)?;
     let native = native.map_or_else(Native::default, |r| native_part(&unit, r));
     write_unit_with(&unit, text, host, Some(native.sections()))
         .map(|bytes| (bytes, native.counts))

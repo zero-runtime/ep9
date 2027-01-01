@@ -1,12 +1,14 @@
 //! [`FactSnapshot`]: the facts of one unit, keyed by (unit hash, function id, slot index),
 //! and the validator that checks them against the unit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use ep9_bytecode::{ABI_VERSION, CompiledUnit, FeedbackSlotKind};
+use ep9_bytecode::{
+    ABI_VERSION, CompiledUnit, Constant, FeedbackSlotKind, Function, Instructions, Opcode,
+};
 
 use crate::bits::{FactSource, RecordFlags};
-use crate::facts::{FunctionRef, SlotFacts, UnitHash};
+use crate::facts::{Access, CheckedShapes, FunctionRef, SlotFacts, UnitHash};
 
 /// Why a snapshot or a record was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +133,8 @@ pub enum DropReason {
     },
     /// A function reference into this unit names a function it does not have.
     NoTarget,
+    /// The record gives the length of an array or a string to a load of another name.
+    NotLength,
 }
 
 /// A record the validator dropped.
@@ -195,6 +199,22 @@ impl FactSnapshot {
         Ok(())
     }
 
+    /// [`FactSnapshot::insert_with`] for many records that share their shapes: each shape is checked once.
+    pub fn insert_shared(
+        &mut self,
+        function: u32,
+        slot: u32,
+        mut facts: SlotFacts,
+        meta: RecordMeta,
+        seen: &mut CheckedShapes,
+    ) -> Result<(), FactError> {
+        facts.normalize_shared(seen)?;
+        check_meta(self.header.source, facts.kind(), meta)?;
+        self.records
+            .insert(SlotKey { function, slot }, (facts, meta));
+        Ok(())
+    }
+
     /// The record of a slot.
     pub fn get(&self, function: u32, slot: u32) -> Option<&SlotFacts> {
         self.records.get(&SlotKey { function, slot }).map(|r| &r.0)
@@ -248,8 +268,9 @@ impl FactSnapshot {
     /// - The whole snapshot is refused ([`Stale`]) if its bytecode ABI is not this build's,
     ///   or its unit hash is not `unit`'s content hash.
     /// - A record is dropped, never trusted, if its function or slot does not exist, if its
-    ///   kind is not `unit.functions[f].feedback_slots[i]`, or if it names a function of this
-    ///   unit that does not exist.
+    ///   kind is not `unit.functions[f].feedback_slots[i]`, if it names a function of this
+    ///   unit that does not exist, or if it says `length` at a load of another name. The check of
+    ///   such a load is the kind of the object only, so no run would see the mistake.
     ///
     /// Computing the content hash serializes the unit once.
     pub fn validate(mut self, unit: &CompiledUnit) -> Result<(FactSnapshot, Vec<Dropped>), Stale> {
@@ -264,6 +285,8 @@ impl FactSnapshot {
         }
         let mut dropped = Vec::new();
         let unit_hash = self.header.unit_hash;
+        // Of the function of the last record that says `length`: the records have the order of the functions.
+        let mut lengths: Option<(u32, BTreeSet<u32>)> = None;
         self.records.retain(|&key, (facts, _)| {
             let reason = match unit.functions.get(key.function as usize) {
                 None => Some(DropReason::NoFunction),
@@ -283,7 +306,17 @@ impl FactSnapshot {
                                 bad = true;
                             }
                         });
-                        bad.then_some(DropReason::NoTarget)
+                        if bad {
+                            Some(DropReason::NoTarget)
+                        } else if says_length(facts) {
+                            if lengths.as_ref().is_none_or(|l| l.0 != key.function) {
+                                lengths = Some((key.function, length_slots(unit, f)));
+                            }
+                            let fits = lengths.as_ref().is_some_and(|l| l.1.contains(&key.slot));
+                            (!fits).then_some(DropReason::NotLength)
+                        } else {
+                            None
+                        }
                     }
                 },
             };
@@ -297,4 +330,37 @@ impl FactSnapshot {
         });
         Ok((self, dropped))
     }
+}
+
+/// A case of the record is the length of an array or a string.
+fn says_length(facts: &SlotFacts) -> bool {
+    let SlotFacts::LoadNamed(p) = facts else {
+        return false;
+    };
+    let length = |a: &Access| matches!(a, Access::ArrayLength | Access::StringLength);
+    p.cases.iter().any(|c| length(&c.access))
+}
+
+/// The slots of the loads `o.length` in `f`.
+fn length_slots(unit: &CompiledUnit, f: &Function) -> BTreeSet<u32> {
+    let is_length = |constant: u32| match f.constants.get(constant as usize) {
+        Some(&Constant::String(id)) => unit
+            .string(id)
+            .to_utf16()
+            .iter()
+            .copied()
+            .eq("length".encode_utf16()),
+        _ => false,
+    };
+    Instructions::new(&f.bytecode)
+        .map_while(Result::ok)
+        .filter(|i| {
+            matches!(
+                i.opcode,
+                Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar
+            )
+        })
+        .filter(|i| is_length(i.unsigned(1)))
+        .map(|i| i.unsigned(2))
+        .collect()
 }

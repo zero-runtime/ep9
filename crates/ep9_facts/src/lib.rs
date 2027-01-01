@@ -38,9 +38,9 @@ pub use bits::{
 };
 pub use codec::{HEADER_SIZE, offsets};
 pub use facts::{
-    Access, CallFacts, CloneCase, CloneFacts, ClosureFacts, FunctionRef, GlobalFacts, KeyRef,
-    KeyedFacts, LiteralFacts, LoopFacts, MAX_CASES, Payload, PropertyCase, PropertyFacts, ProtoRef,
-    ShapeDesc, SlotFacts, TargetFacts, UnitHash,
+    Access, CallFacts, CheckedShapes, CloneCase, CloneFacts, ClosureFacts, FunctionRef,
+    GlobalFacts, KeyRef, KeyedFacts, LiteralFacts, LoopFacts, MAX_CASES, Payload, PropertyCase,
+    PropertyFacts, ProtoRef, ShapeDesc, SlotFacts, TargetFacts, UnitHash,
 };
 pub use set::{decode_set, encode_set};
 pub use snapshot::{
