@@ -169,10 +169,9 @@ test("matrix: every set of the feature matrix is there with and without its slow
     const faults = check(broken("ci", from, to)).filter((f) => !f.startsWith("count: "));
     assert.ok(faults.length >= 2 && faults.every((f) => f.startsWith("matrix: feature-matrix, only=")), faults.join("\n"));
   }
-  // A new set of the tool, and a new set with the slow test, need a row on each target. The row
-  // of macos-arm64 with `--slow skip` alone runs a new set already.
+  // A new set of the tool, and a new set with the slow test, need a row on each target.
   const set = '    ("default", &["-p", "ep9_cli"]),\n';
-  assert.equal(check(broken("features", set, `${set}    ("new", &["-p", "ep9_new"]),\n`)).length, 5);
+  assert.equal(check(broken("features", set, `${set}    ("new", &["-p", "ep9_new"]),\n`)).length, 6);
   assert.equal(check(broken("features", '["default", "jitless"];', '["default", "jitless", "aot"];')).length, 6);
 });
 
@@ -183,8 +182,8 @@ test("count: the header has the number of the jobs, within the limits", () => {
   const two = [["level 0"], ["xtask"]].map((p) => row("macos-arm64", "macos-15", { parts: p })).join(", ");
   const more = broken("ci", parts, two);
   more.ci = more.ci.replace(`${jobs} jobs (${mac} on macOS)`, `${jobs + 1} jobs (${mac + 1} on macOS)`);
-  assert.equal(mac, 28);
-  red(more, `count: ${mac + 1} jobs on macOS, at most 28`);
+  assert.equal(mac, 29);
+  red(more, `count: ${mac + 1} jobs on macOS, at most 29`);
   // Every job of the file has a matrix that rowsOf can read, for a pull request.
   for (const [job, lines] of Object.entries(jobsOf(REAL.ci))) assert.ok(rowsOf(lines, "all")?.length > 0, job);
   assert.deepEqual(rowsOf(jobsOf(REAL.ci).rt, "only").length, 7);

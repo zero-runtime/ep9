@@ -38,7 +38,7 @@ export const PROFILE = ".github/ci-debug-fast.toml";
 export const CI = ".github/workflows/ci.yml";
 export const FEATURES = "tools/xtask/src/features.rs";
 const MAX_JOBS = 220;
-const MAX_MAC = 28;
+const MAX_MAC = 29;
 
 /** The crates of crates/ that the profile must not name, each with the reason. */
 export const LEVEL0 = {

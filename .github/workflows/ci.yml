@@ -64,8 +64,8 @@
 #                      JetStream M2 list per platform; the windows Path B M2 set  Linux arm64,
 #                      on 4 runners; else one "off" leg                           Windows x64)
 #
-# A push or a pull request has 158 jobs (28 on macOS): ci-guard.mjs (the lint job) counts them, and
-# it fails when this line is wrong or when there are more than 220 jobs or 28 on macOS (GitHub runs
+# A push or a pull request has 159 jobs (29 on macOS): ci-guard.mjs (the lint job) counts them, and
+# it fails when this line is wrong or when there are more than 220 jobs or 29 on macOS (GitHub runs
 # 500 jobs at the same time for us, 50 of them on macOS, for all branches together).
 # CI-SPLIT (2026-12-23): a pull request must be done in 25 min, so a job longer than that is split
 # into parts, one row of its matrix each. Every part of a job runs on every target that it had, and
@@ -389,7 +389,7 @@ jobs:
         include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
             {"name":"macos-arm64","os":"macos-15","part":"default, GC-stress programs","args":"--set default --slow only"},
             {"name":"macos-arm64","os":"macos-15","part":"jitless, GC-stress programs","args":"--set jitless --slow only"},
-            {"name":"macos-arm64","os":"macos-15","part":"the rest","args":"--slow skip"},
+            {"name":"macos-arm64","os":"macos-15","part":"default, the rest","args":"--set default --slow skip"}, {"name":"macos-arm64","os":"macos-15","part":"jitless, aot, ep9c, the rest","args":"--set jitless --set aot --set ep9c --slow skip"},
             {"name":"linux-arm64","os":"ubuntu-24.04-arm","part":"default, GC-stress programs","args":"--set default --slow only"},
             {"name":"linux-arm64","os":"ubuntu-24.04-arm","part":"jitless, GC-stress programs","args":"--set jitless --slow only"},
             {"name":"linux-arm64","os":"ubuntu-24.04-arm","part":"default, the rest","args":"--set default --slow skip"},
