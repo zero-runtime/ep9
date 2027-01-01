@@ -540,15 +540,8 @@ fn made_frames_equal(code: bool) {
             );
             (r, state(cx, fp), mark)
         };
-        // Again while another test has the fast paths of its isolate off.
         let mut run = |budget, limit, direct| {
-            loop {
-                let (r, on) = crate::call::with_all_fast_paths_on(|| once(budget, limit, direct));
-                if on {
-                    return r;
-                }
-                std::thread::sleep(std::time::Duration::from_micros(50));
-            }
+            crate::call::with_all_fast_paths_on(|| once(budget, limit, direct))
         };
         let (r, got, mark) = run(QUIET, None, true);
         if !ok {
@@ -781,9 +774,9 @@ fn t1_frame_a_forwarder_with_no_mark_is_left_to_entry_22() {
             assert!(cx.out_fp.addr() > fp.addr(), "{s:?}: the frame of t1");
             // No FUNCTION: the host function runs, and throws.
             prepare(cx, fp, s, fcall, object, QUIET);
-            let (r, on) = crate::call::with_all_fast_paths_on(|| call_frame(cx, fp, s));
+            let r = crate::call::with_all_fast_paths_on(|| call_frame(cx, fp, s));
             assert_eq!(r, 0, "{s:?}");
-            assert!(!on || cx.out_fp.addr() % 8 == 1, "{s:?}: entry 23 runs it");
+            assert!(cx.out_fp.addr() % 8 == 1, "{s:?}: entry 23 runs it");
             let _ = cx.rt().take_pending();
             cx.out_fp = core::ptr::null_mut();
         }
@@ -814,8 +807,8 @@ fn t1_frame_reflect_construct_is_left_to_entry_22() {
                     let _ = cx.rt().take_pending();
                     state(cx, fp) == before
                 };
-                let (kept, on) = crate::call::with_all_fast_paths_on(&mut kept);
-                assert!(kept != runs || (runs && !on), "{s:?}: {callee:x}");
+                let kept = crate::call::with_all_fast_paths_on(&mut kept);
+                assert!(kept != runs, "{s:?}: {callee:x}");
                 cx.out_fp = core::ptr::null_mut();
             }
         }
@@ -849,14 +842,7 @@ fn t1_frame_the_switch_leaves_these_calls_to_entry_22() {
                         state(cx, fp) == before
                     };
                     if on {
-                        // Again while another test has the fast paths of its isolate off.
-                        let kept = loop {
-                            let (kept, on) = crate::call::with_all_fast_paths_on(&mut call);
-                            if on {
-                                break kept;
-                            }
-                            std::thread::yield_now();
-                        };
+                        let kept = crate::call::with_all_fast_paths_on(&mut call);
                         assert!(!kept, "{s:?}: {callee:x}");
                     } else {
                         assert!(call(), "{s:?}: {callee:x}");
@@ -983,18 +969,10 @@ fn t1_frame_the_count_of_a_callee_with_no_vector() {
             assert!(fi.feedback.get().is_null(), "{what}");
             // So does the frame of a bound function with a bound argument.
             let bound = crate::bound::new_bound_function(cx, cold, UNDEFINED, &[NULL]).unwrap();
-            let (made, on) = loop {
-                fi.invocations.set(calls);
-                prepare(cx, fp, &s, bound, UNDEFINED, QUIET);
-                let made = crate::call::with_all_fast_paths_on(|| call_frame(cx, fp, &s));
-                if made.1 {
-                    break made;
-                }
-            };
-            assert!(
-                made == 0 && on && cx.out_fp.addr() % 8 == 2,
-                "{what}: bound"
-            );
+            fi.invocations.set(calls);
+            prepare(cx, fp, &s, bound, UNDEFINED, QUIET);
+            let made = crate::call::with_all_fast_paths_on(|| call_frame(cx, fp, &s));
+            assert!(made == 0 && cx.out_fp.addr() % 8 == 2, "{what}: bound");
             assert_eq!(Some(fi.invocations.get()), after, "{what}: bound");
             // A call that does not fit, or that polls, counts nothing.
             fi.invocations.set(calls);
@@ -1059,10 +1037,10 @@ fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, way: Way) -> HostCall {
         }
         if way != Way::Table {
             if let Way::Direct(runs) = way {
-                let (r, on) = crate::call::with_all_fast_paths_on(|| call_frame(cx, fp, s));
+                let r = crate::call::with_all_fast_paths_on(|| call_frame(cx, fp, s));
                 assert_eq!(r, 0, "{s:?}");
                 let ran = cx.out_fp.addr() % 8 == 1;
-                assert!(ran == runs || !on, "{s:?}: entry 23 ran: {ran}");
+                assert!(ran == runs, "{s:?}: entry 23 ran: {ran}");
             }
             let r = call_push(cx, fp, s);
             assert_eq!(cx.out_fp.addr() % 8, 0, "{s:?}: the mark of entry 23 stays");
@@ -1252,7 +1230,8 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
                     cx.stack_limit = room.map_or(limit, |n| top(fp).wrapping_add(n));
                     // The frame that a walk of the GC starts at, as an earlier call left it.
                     cx.rt().stack().set_fp(core::ptr::null_mut());
-                    let (r, mut after, acc, _, thrown) = host_call(&mut iso, fp, &s, way);
+                    let (r, mut after, acc, _, thrown) =
+                        crate::call::with_all_fast_paths_on(|| host_call(&mut iso, fp, &s, way));
                     let published = iso.cx.rt().stack().fp();
                     iso.cx.rt().stack().set_fp(fp);
                     iso.cx.stack_limit = limit;
@@ -2127,7 +2106,8 @@ fn t1_frame_host_leaf_data_any_and_list() {
                     let limit = cx.stack_limit;
                     cx.stack_limit = room.map_or(limit, |n| top(fp).wrapping_add(n));
                     cx.rt().stack().set_fp(core::ptr::null_mut());
-                    let (r, mut after, acc, _, thrown) = host_call(&mut iso, fp, &s, way);
+                    let (r, mut after, acc, _, thrown) =
+                        crate::call::with_all_fast_paths_on(|| host_call(&mut iso, fp, &s, way));
                     let published = iso.cx.rt().stack().fp();
                     iso.cx.rt().stack().set_fp(fp);
                     iso.cx.stack_limit = limit;
@@ -2137,11 +2117,8 @@ fn t1_frame_host_leaf_data_any_and_list() {
                     ((r, after, acc, thrown), n)
                 };
                 let (want, table_hits) = run_way(Way::Table, None);
-                // `host_call(Way::Direct(_))` acquires `with_all_fast_paths_on` internally; never
-                // wrap it in an outer `with_all_fast_paths_on` (the lock is non-reentrant).
                 let (got_d, direct_hits) = run_way(Way::Direct(true), None);
-                let ((got_s, site_hits), on_s) =
-                    crate::call::with_all_fast_paths_on(|| run_way(Way::Site, None));
+                let (got_s, site_hits) = run_way(Way::Site, None);
                 assert_eq!(got_d, want, "{what}: direct");
                 assert_eq!(got_s, want, "{what}: site");
 
@@ -2160,15 +2137,8 @@ fn t1_frame_host_leaf_data_any_and_list() {
                 let takes_direct = expect_hit && short && ok_recv && argc <= 2;
                 let takes_site = expect_hit && ok_recv;
                 assert_eq!(table_hits, u64::from(takes_table), "{what}: table hits");
-                // When another parallel test has fast paths off, `Way::Direct` falls back to
-                // `call_push` (T0), which still takes `takes_table`.
-                assert!(
-                    direct_hits == u64::from(takes_direct) || direct_hits == u64::from(takes_table),
-                    "{what}: direct hits {direct_hits}"
-                );
-                if on_s {
-                    assert_eq!(site_hits, u64::from(takes_site), "{what}: site hits");
-                }
+                assert_eq!(direct_hits, u64::from(takes_direct), "{what}: direct hits");
+                assert_eq!(site_hits, u64::from(takes_site), "{what}: site hits");
 
                 // Stack limit edge: `size` fits, `size - 1` throws RangeError.
                 let size = argc + 1 + HEADER;
@@ -2228,16 +2198,14 @@ fn t1_frame_host_leaf_data_any_and_list() {
             prepare(&mut iso.cx, fp, &s, bound, UNDEFINED, QUIET);
             let want = host_call(&mut iso, fp, &s, Way::Table);
             prepare(&mut iso.cx, fp, &s, bound, UNDEFINED, QUIET);
-            let ((got, bound_hits), on) = crate::call::with_all_fast_paths_on(|| {
+            let (got, bound_hits) = crate::call::with_all_fast_paths_on(|| {
                 let _ = hits();
                 let got = host_call(&mut iso, fp, &s, Way::Site);
                 (got, hits())
             });
             assert_eq!(got.0, want.0, "{what}");
             assert_eq!(got.4, want.4, "{what}");
-            if on {
-                assert_eq!(bound_hits, 1, "{what}: bound target_placed leaf hit");
-            }
+            assert_eq!(bound_hits, 1, "{what}: bound target_placed leaf hit");
         }
     });
 }

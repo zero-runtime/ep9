@@ -1066,10 +1066,19 @@ fn run_host(
         HOST_ENTRY_HITS.with(|h| h.set(0));
         FORWARDED_CALLS.with(|h| h.set(0));
         T0_FORWARDED_CALLS.with(|h| h.set(0));
-        let r = iso.with_cx_checkpoint(|cx| {
-            cx.set_human_fast_paths(on);
-            cx.run_script(make(), "host.js").map(|v| cx.display(v))
-        });
+        let mut go = || {
+            iso.with_cx_checkpoint(|cx| {
+                if !on {
+                    cx.set_human_fast_paths(false);
+                }
+                cx.run_script(make(), "host.js").map(|v| cx.display(v))
+            })
+        };
+        // (tests that do not hold [`RUN_HOST`] turn the switch off, too)
+        let r = match on {
+            true => crate::call::with_all_fast_paths_on(go),
+            false => go(),
+        };
         let out = take_output();
         iso.collect_garbage();
         iso.verify_heap().unwrap();
