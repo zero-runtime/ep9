@@ -18,7 +18,7 @@ use std::rc::Rc;
 use ep9_masm::{Arch, Assembler, Label};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpResult, Ops, PolyFacts, R, ShiftOp,
+    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpResult, Ops, PolyFacts, R, Raw, ShiftOp,
     SmiField, StubCase, UnwindRow,
 };
 
@@ -263,5 +263,9 @@ impl Ops for KnownOps {
         call_site(word: u32, limit: u32) -> OpResult<u32>;
         jmp_site();
         pad_resume(word: u32) -> OpResult<Vec<UnwindRow>>;
+        step_stub(word: u32, byte: u8);
+        ld_kind(dst: R, r: R, off: u32, first: u8);
+        view_ld(t: Raw, dst: R, base: R, key: R, at: u32, tag: u64);
+        inc_slot(slot: i64);
     }
 }

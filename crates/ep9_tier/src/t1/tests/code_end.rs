@@ -279,7 +279,7 @@ fn functions_one_after_the_other_get_code_below_the_cap() {
 #[test]
 fn a_chunk_goes_beside_one_that_stays() {
     let _l = lock();
-    let n = 12_000;
+    let n = 14_000;
     let mut src = vec!["var fs = []; 0;".to_string()];
     src.extend(functions(0..n));
     src.push(format!(
@@ -321,11 +321,11 @@ fn code_with_a_frame_stays() {
             // The place of the script of each group, with the code of other scripts between them.
             let at = [0, 1, 2, 3].map(|k| {
                 src.push(calls(k));
-                src.extend(functions(1 + k * 2_500..1 + (k + 1) * 2_500));
-                src.len() - 6
+                src.extend(functions(1 + k * 3_000..1 + (k + 1) * 3_000));
+                src.len() - 7
             });
             let ready = src.len() - 1;
-            src.push(format!("a0({x}, 10000)"));
+            src.push(format!("a0({x}, 12000)"));
             let held = src.len() - 1;
             src.push(format!(
                 "var t = 0; for (let i = 0; i < {hot}; i++) t = (t + a0(i & 3, 1) + a1(i & 3, 1) + a2(i & 3, 1) + a3(i & 3, 1)) | 0; t;"
@@ -395,7 +395,7 @@ fn large(dispatch: Dispatch, name: &str, extra: &str) -> String {
     let loads = if form_t && cfg!(target_arch = "x86_64") {
         460
     } else if !form_t && cfg!(target_arch = "aarch64") {
-        760
+        1064
     } else {
         700
     };

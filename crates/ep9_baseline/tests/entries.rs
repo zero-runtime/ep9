@@ -117,6 +117,14 @@ fn form_t_seams_call_entries_22_and_7() {
                             assert!(at(off, rt.throw), "{what}: throw at {off}");
                             assert!(at(off, rt.unwind), "{what}: unwind at {off}");
                         }
+                        // Their text makes no call at all.
+                        Class::Step
+                            if matches!(
+                                insn.opcode,
+                                Opcode::ForInStep
+                                    | Opcode::JumpIfForInDone
+                                    | Opcode::SetPendingMessage
+                            ) => {}
                         Class::Step | Class::Family(_) | Class::Seam(Seam::Throw) => {
                             steps += 1;
                             let to_tail = t.tail_jumps.iter().any(|j| j.1 == off);

@@ -382,14 +382,14 @@ fn the_site_sizes_with_their_blocks() {
             "a[i]",
             "function f(a, i) { return a[i]; }",
             O::GetKeyedProperty,
-            316,
-            414,
+            288,
+            377,
         ),
         (
             "a[i] = v",
             "function f(a, i, v) { a[i] = v; }",
             O::SetKeyedProperty,
-            376,
+            380,
             502,
         ),
         (
@@ -553,7 +553,8 @@ fn the_site_cap() {
                 r.layout.ic.sites_max = sites_max;
                 translate(&r).expect("translates").share.inline
             };
-            let none = inline(0);
+            // (With a cap of 0 the stores into the literal are steps too: that layout has no records.)
+            let none = inline(1) - 1;
             assert_eq!(inline(7) - none, 7, "{ops:?} {arch:?}");
             assert_eq!(
                 inline(IC_SITES_MAX) - none,

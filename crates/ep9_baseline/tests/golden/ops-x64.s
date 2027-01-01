@@ -900,3 +900,38 @@ pop r14
 pop r13
 pop rbp
 jmp r11
+
+# The characters, for-in and the steps by opcode. A key is an int32 Value: its low half counts.
+# op ld_kind
+movzx r9, byte ptr [r8 + 5]
+sub r9, 34
+# op ld_kind_first
+movzx r9, byte ptr [r8 + 5]
+# op view_ld_u8
+mov r11d, eax
+movzx r11d, byte ptr [r10 + r11]
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op view_ld_u16
+mov r11d, eax
+movzx r11d, word ptr [r10 + 2*r11]
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op view_ld_at
+mov r11d, eax
+movzx r11d, byte ptr [r10 + r11 + 16]
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op inc_slot
+add qword ptr [r13 + 32], 1
+# op inc_slot_far
+add qword ptr [r13 + 1600], 1
+# op step_stub
+mov rcx, rax
+mov rdi, r15
+mov rsi, r13
+mov r11, qword ptr [r15 + 2424]
+{disp32} jmp qword ptr [r11 + 136]

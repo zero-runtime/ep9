@@ -145,8 +145,10 @@ const PREFIXES: [Opcode; 2] = [Opcode::Wide, Opcode::ExtraWide];
 /// What a run passes to the step entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Steps {
-    /// The entries of the table, as T1 text calls them.
+    /// The entries of the table, as T1 text calls them in an isolate with `tier::FarJumps`.
     Table,
+    /// The steps of table entry 29 by the first byte, as the stubs of T1 text call them.
+    Direct,
     /// `native::step_generic` and `native::call_generic` (the step and the call of head 1).
     Generic,
     /// The table entry at this `layout::RT_*` offset, at the end of the code + this number.
@@ -263,8 +265,13 @@ unsafe fn run_steps(cx: *mut NativeCx, fp: *mut u64, form: CodeForm) -> u32 {
             if form == CodeForm::Threaded && CALLS.contains(&op) {
                 call(cx, fp, off, acc)
             } else if STEPS.get() == Steps::Generic {
-                let pc = fi.code.add(off as usize);
-                (step_generic(&mut *cx.cast::<Cx>(), pc, fp, acc), 0)
+                (step_generic(cx, fp, off, acc), 0)
+            } else if STEPS.get() == Steps::Direct {
+                // As T1 text does: the step of the first byte, a prefix too.
+                let table = (*(&raw const (*cx.cast::<Cx>()).runtime_table).read())
+                    .tail
+                    .steps;
+                (table[code[off as usize] as usize](cx, fp, off, acc), 0)
             } else {
                 (entry::<RtFn1>(cx, rt)(cx, fp, at, acc), 0)
             }
@@ -932,6 +939,7 @@ fn t1_lean_steps_give_the_t0_results_and_facts() {
             let what = format!("{} {}", d.name(), fb.name());
             same(&format!("{what}: form N"), &lean, &want);
             let (generic, generic_steps) = nested(Steps::Generic);
+            assert_eq!(nested(Steps::Direct), (lean.clone(), steps.clone()));
             same(&format!("{what}: the generic steps"), &generic, &want);
             assert!(steps == generic_steps, "{what}: the step results");
             let ran = |steps: &[Step], op, kinds: &[u8]| {
@@ -950,6 +958,7 @@ fn t1_lean_steps_give_the_t0_results_and_facts() {
             let (lean, steps) = threaded(Steps::Table);
             same(&format!("{what}: form T"), &lean, &want);
             let (generic, generic_steps) = threaded(Steps::Generic);
+            assert_eq!(threaded(Steps::Direct), (lean.clone(), steps.clone()));
             same(&format!("{what}: form T, generic"), &generic, &want);
             assert!(steps == generic_steps, "{what}: the step results of form T");
             for op in CALLS {
@@ -989,6 +998,7 @@ fn t1_lean_steps_record_for_a_function_with_code() {
         let threaded = d != Dispatch::Match;
         for (form, steps) in [
             (CodeForm::Nested, Steps::Table),
+            (CodeForm::Nested, Steps::Direct),
             (CodeForm::Nested, Steps::Generic),
             (CodeForm::Threaded, Steps::Table),
             (CodeForm::Threaded, Steps::Generic),
@@ -1017,13 +1027,10 @@ fn t1_lean_steps_record_for_a_function_with_code() {
     }
 }
 
-/// The opcodes whose entry of `table` is not `generic`.
-fn lean_bytes(
-    table: &[crate::interp::Handler; 256],
-    generic: crate::interp::Handler,
-) -> Vec<Opcode> {
+/// The opcodes whose entry of `table` (the addresses) is not `generic`.
+fn lean_bytes(table: [usize; 256], generic: usize) -> Vec<Opcode> {
     (0..=u8::MAX)
-        .filter(|&b| table[b as usize] as usize != generic as usize)
+        .filter(|&b| table[b as usize] != generic)
         .map(|b| Opcode::from_u8(b).expect("a lean function of an opcode"))
         .collect()
 }
@@ -1035,7 +1042,8 @@ fn t1_lean_tables_name_the_hot_opcodes() {
         v.sort_by_key(|op| *op as u8);
         v
     };
-    let steps = lean_bytes(&crate::interp::step_op::TABLE, step_generic);
+    let steps = crate::interp::step_op::TABLE.map(|f| f as usize);
+    let steps = lean_bytes(steps, step_generic as *const () as usize);
     assert_eq!(steps, sorted(&[&HOT[..], &PREFIXES].concat()));
     for op in HOT {
         let f = op.info().flags;
@@ -1049,7 +1057,8 @@ fn t1_lean_tables_name_the_hot_opcodes() {
         );
         assert!(!f.contains(ep9_bytecode::OpcodeFlags::RETURN), "{op:?}");
     }
-    let calls = lean_bytes(&crate::interp::step_call::TABLE, call_generic);
+    let calls = crate::interp::step_call::TABLE.map(|f| f as usize);
+    let calls = lean_bytes(calls, call_generic as *const () as usize);
     assert_eq!(calls, sorted(&CALLS));
 }
 

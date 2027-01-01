@@ -680,7 +680,7 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:544	crates/
 # another line.
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:43	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
-pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1955	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1971	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1377	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
 # Wave 3 (2026-12-22): rule O13 keeps its line, but its text changed (the immutable context loads fuse too), so the

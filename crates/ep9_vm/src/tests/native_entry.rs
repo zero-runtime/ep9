@@ -91,7 +91,11 @@ fn golden_rows() -> Vec<(usize, usize, String)> {
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            assert_eq!(f.len(), 4, "a golden row is: index offset name type: {l:?}");
+            // (A type can have spaces.)
+            assert!(
+                f.len() >= 4,
+                "a golden row is: index offset name type: {l:?}"
+            );
             (
                 f[0].parse().unwrap(),
                 f[1].parse().unwrap(),
@@ -1679,6 +1683,13 @@ fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
         e!(call_site, RT_CALL_SITE),
         e!(resume_site, RT_RESUME_SITE),
         e!(access_frame, RT_ACCESS_FRAME),
+        // No function: the address of the table with 1 step function per opcode.
+        (
+            "steps",
+            offset_of!(RuntimeTable, tail.steps),
+            layout::RT_STEPS,
+            core::ptr::from_ref(t.tail.steps).addr(),
+        ),
     ]);
     all
 }

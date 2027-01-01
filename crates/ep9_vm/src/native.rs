@@ -2057,11 +2057,12 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     call_site: crate::t1_call::call_site,
     resume_site: crate::t1_call::resume_site,
     access_frame: rt_access_frame,
+    steps: &crate::interp::step_op::TABLE,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 15] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 16] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2077,6 +2078,7 @@ const TAIL_ENTRIES: [(&str, usize, &str); 15] = [
     ("call_site", layout::RT_CALL_SITE, "RtSite"),
     ("resume_site", layout::RT_RESUME_SITE, "RtSite"),
     ("access_frame", layout::RT_ACCESS_FRAME, "RtFn3"),
+    ("steps", layout::RT_STEPS, "*const [RtFn1; 256]"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -2990,8 +2992,9 @@ fn push_error(cx: &mut Cx, fp: *mut u64, pc: Option<*const u8>) -> u64 {
 // At the end of the file, so no cited line above moves.
 //
 // ```text
-// T1 code --14, 18, 19--> step_lean(cx, fp, off, acc): the bound test; pc = code + off
-//   --> step_op::TABLE[*pc](cx, pc, fp, acc): a tail jump
+// T1 code --the stub of the opcode--> step_op::TABLE[op](cx, fp, off, acc)
+// T1 code --14, 18, 19--> step_lean(cx, fp, off, acc): the bound test
+//   --> step_op::TABLE[code[off]](cx, fp, off, acc): a tail jump
 //         a hot opcode: the T0 fast body --> acc | Cx.out_* | step_cold
 //         a prefix: step_wide, step_extra_wide --> scaled::step
 //         any other byte: step_generic --> step_entry (enter, step_one::step)
@@ -3026,13 +3029,60 @@ unsafe fn step_lean(
         // SAFETY: caller contract; it gives the internal error.
         return unsafe { step_entry(cx, fp, off, acc, family) };
     }
+    // SAFETY: `off < code_len`, so the byte lies in the bytecode of `fp`.
+    let op = unsafe { *fi.code.add(off as usize) };
+    // SAFETY: caller contract: `off` is an instruction start of verified code in the live top frame
+    // `fp`, and the step of its first byte is at that index.
+    unsafe { crate::interp::step_op::TABLE[op as usize](cx, fp, off, acc) }
+}
+
+/// The start of a step of `interp::step_op`: the `Cx`, and the address of the instruction at `off` of
+/// frame `fp`. Debug builds give `cx` back for an `off` that is outside the bytecode or inside an
+/// instruction, and for another first byte than `op` ([`step_bad`] then throws). Release builds take
+/// both on trust: T1 text passes the offset of an instruction that it was made from, and calls the step
+/// of its first byte.
+///
+/// # Safety
+/// As [`rt_step1`].
+#[inline(always)]
+pub(crate) unsafe fn step_at<'a>(
+    cx: *mut NativeCx,
+    fp: *mut u64,
+    off: u32,
+    op: Option<u8>,
+) -> Result<(&'a mut Cx, *const u8), *mut NativeCx> {
+    let fi = FrameRef(fp).info();
     let pc = fi.code.wrapping_add(off as usize);
-    // SAFETY: `off < code_len`, so `pc` lies in the bytecode of `fp`.
-    let op = unsafe { *pc };
-    // SAFETY: caller contract: `cx` came from `&mut Cx` (`enter_native`), whose borrow is not
-    // used while native code runs; `pc` is an instruction start of verified code in the live top
-    // frame `fp`.
-    unsafe { crate::interp::step_op::TABLE[op as usize](&mut *cx.cast::<Cx>(), pc, fp, acc) }
+    if cfg!(debug_assertions) {
+        // SAFETY: the test before it: `off < code_len`.
+        let other = || op.is_some_and(|op| unsafe { *pc } != op);
+        if off >= fi.code_len || step_refused(fp, off, None) || other() {
+            return Err(cx);
+        }
+    }
+    // SAFETY: caller contract: `cx` came from `&mut Cx` (`enter_native`), whose borrow is not used
+    // while native code runs.
+    Ok((unsafe { &mut *cx.cast::<Cx>() }, pc))
+}
+
+/// Debug builds: the internal error of a step that [`step_at`] refused.
+///
+/// # Safety
+/// As [`rt_step1`], but for `off`.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn step_bad(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+    if off >= FrameRef(fp).info().code_len || step_refused(fp, off, None) {
+        // SAFETY: caller contract; it gives the internal error.
+        return unsafe { step_entry(cx, fp, off, acc, None) };
+    }
+    // SAFETY: caller contract.
+    let (cx, _) = unsafe { enter(cx, fp, off) };
+    let msg = format!(
+        "ep9 internal error: native code called the step of another opcode at bytecode offset {off}"
+    );
+    throw_error(cx, ErrorKind::Error, &msg);
+    step_exit(cx, fp)
 }
 
 /// Debug builds: whether [`step_entry`] refuses the step at `off` (`off` < `code_len`).
@@ -3053,17 +3103,16 @@ fn step_refused(fp: *mut u64, off: u32, family: Option<crate::tier::Family>) -> 
     }
 }
 
-crate::interp::dsl::handler! {
+native_fns! {
     /// The entry of `interp::step_op::TABLE` for every byte that is not on the lean step list
     /// (`interp::dsl::if_hot`): the whole generic step ([`step_entry`]).
     ///
     /// # Safety
-    /// `pc` is an instruction start of verified code in the live top frame `fp`.
+    /// As [`rt_step1`].
     #[inline(never)]
-    pub(crate) fn step_generic(cx, pc, fp, acc) {
-        let off = (pc.addr() - FrameRef(fp).info().code.addr()) as u32;
-        // SAFETY: caller contract; `pc` is `code + off`.
-        unsafe { step_entry(core::ptr::from_mut(cx).cast(), fp, off, acc, None) }
+    pub(crate) unsafe fn step_generic(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { step_entry(cx, fp, off, acc, None) }
     }
 }
 
@@ -3315,27 +3364,37 @@ unsafe fn step_prefixed<S: crate::interp::dsl::Scale>(
     }
 }
 
-crate::interp::dsl::handler! {
+native_fns! {
     /// The lean step of a `Wide` instruction ([`step_prefixed`]).
     ///
     /// # Safety
-    /// `pc` is a `Wide` byte of verified code in the live top frame `fp`.
+    /// As [`rt_step1`]; the byte at `off` is a `Wide`.
     #[inline(never)]
-    pub(crate) fn step_wide(cx, pc, fp, acc) {
-        // SAFETY: caller contract.
-        unsafe { step_prefixed::<crate::interp::dsl::S2>(cx, pc, fp, acc) }
+    pub(crate) unsafe fn step_wide(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract, for each of the calls.
+        unsafe {
+            match step_at(cx, fp, off, Some(Opcode::Wide as u8)) {
+                Ok((cx, pc)) => step_prefixed::<crate::interp::dsl::S2>(cx, pc, fp, acc),
+                Err(cx) => step_bad(cx, fp, off, acc),
+            }
+        }
     }
 }
 
-crate::interp::dsl::handler! {
+native_fns! {
     /// The lean step of an `ExtraWide` instruction ([`step_prefixed`]).
     ///
     /// # Safety
-    /// `pc` is an `ExtraWide` byte of verified code in the live top frame `fp`.
+    /// As [`rt_step1`]; the byte at `off` is an `ExtraWide`.
     #[inline(never)]
-    pub(crate) fn step_extra_wide(cx, pc, fp, acc) {
-        // SAFETY: caller contract.
-        unsafe { step_prefixed::<crate::interp::dsl::S4>(cx, pc, fp, acc) }
+    pub(crate) unsafe fn step_extra_wide(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract, for each of the calls.
+        unsafe {
+            match step_at(cx, fp, off, Some(Opcode::ExtraWide as u8)) {
+                Ok((cx, pc)) => step_prefixed::<crate::interp::dsl::S4>(cx, pc, fp, acc),
+                Err(cx) => step_bad(cx, fp, off, acc),
+            }
+        }
     }
 }
 
@@ -5369,3 +5428,6 @@ fn load_global_wide(
         }
     }
 }
+
+// ---- the macro of the entries, for `interp::dsl::expand_step_op` ----
+pub(crate) use native_fns;

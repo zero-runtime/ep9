@@ -1366,3 +1366,29 @@ fn char_of(rt: &Runtime, s: u64, k: u64) -> Option<u64> {
         _ => None,
     }
 }
+
+// ---- a missing element, for the steps of T1 code (`t1_step`) -------------------------------------
+// At the file end: no line above moves.
+
+/// True if `o[k]` of the Array `o` is `undefined` because no object has the element: `k` is an int32 `>= 0`,
+/// the dense store of `o` has no such element (a hole, or past `length`), and no object above `o` has an index
+/// key (the tests of `property::find_index`). Not a GC point; runs no JS.
+#[inline(always)]
+pub(crate) fn missing_element(rt: &Runtime, o: u64, k: u64) -> bool {
+    debug_assert!(kinds::is_array(o));
+    if k & NUMBER_TAG != NUMBER_TAG {
+        return false;
+    }
+    let Ok(i) = u32::try_from(int32_of(k)) else {
+        return false;
+    };
+    // The cell of a DICTIONARY array has no dense part: its elements are not looked at here.
+    if object::array_get(o, i).is_some() || elements::kind_of(o) == elements::kind::DICTIONARY {
+        return false;
+    }
+    if !shape::proto_index_keys(rt) {
+        return true;
+    }
+    let p = object::proto_of(o);
+    p == crate::frame::NULL || shape::read_ends_at(rt, p)
+}

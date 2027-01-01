@@ -1,0 +1,53 @@
+plain: a,b,c, | a=1,b=2,c=3, | a,b,c,
+none:  |  | 
+one: only, | only=1, | only,
+index: 1,2,x, | 1=a,2=b,x=c, | 1,2,x,
+p: a,b, | a=1,b=2, | a,b,
+q: a,b,c, | a=1,b=2,c=3, | a,b,c,
+above: w,x,y,z, | w=4,x=1,y=2,z=3, | w,
+deep: s,t,r,p,q, | s=4,t=5,r=3,p=1,q=2, | s,t,
+table: k0,k1,k2,k4,k5,k6,k7,k8,k9,k10,k11,k12,k13,k14,k15,k16,k17,k18,k19,k20,k21,k22,k23,k24,k25,k26,k27,k28,k29,k30,k31,k32,k33,k34,k35,k36,k37,k38,k39, | k0=0,k1=1,k2=2,k4=4,k5=5,k6=6,k7=7,k8=8,k9=9,k10=10,k11=11,k12=12,k13=13,k14=14,k15=15,k16=16,k17=17,k18=18,k19=19,k20=20,k21=21,k22=22,k23=23,k24=24,k25=25,k26=26,k27=27,k28=28,k29=29,k30=30,k31=31,k32=32,k33=33,k34=34,k35=35,k36=36,k37=37,k38=38,k39=39, | k0,k1,k2,k4,k5,k6,k7,k8,k9,k10,k11,k12,k13,k14,k15,k16,k17,k18,k19,k20,k21,k22,k23,k24,k25,k26,k27,k28,k29,k30,k31,k32,k33,k34,k35,k36,k37,k38,k39,
+list: 0,1,2,name, | 0=10,1=11,2=12,name=n, | 0,1,2,name,
+holes: 0,2,4, | 0=1,2=3,4=5, | 0,2,4,
+string: 0,1,2, | 0=a,1=b,2=c, | 0,1,2,
+number:  |  | 
+boxed: 0,1, | 0=x,1=y, | 0,1,
+nothing:  |  | 
+missing:  |  | 
+typed: 0,1,2, | 0=0,1=0,2=0, | 0,1,2,
+args: 0,1, | 0=7,1=8, | 0,1,
+func: u,v, | u=1,v=2, | u,v,
+proxy: b,a, | b=2,a=1, | b,a,
+sym: d, | d=1, | d,
+frozen: f,g, | f=1,g=2, | f,g,
+error: code, | code=1, | code,
+date: d, | d=1, | d,
+map: m,n, | m=1,n=2, | m,n,
+nul: n1,n2, | n1=1,n2=2, | n1,n2,
+285
+285
+285
+none a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4,
+add a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4,
+remove_next a1,c3,d4, a1,b2,d4, a1,b2,c3,d4, a1,b2,c3,d4,
+remove_this aundefined,b2,c3,d4, a1,bundefined,c3,d4, a1,b2,c3,dundefined, a1,b2,c3,d4,
+remove_all aundefined, a1,bundefined, a1,b2,c3,dundefined, a1,b2,c3,d4,
+hide a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4,
+proto a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4,
+index a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4,
+accessor a1,b2,c3,dg, a1,b2,c3,dg, a1,b2,c3,dg, a1,b2,c3,d4,
+back a1,b7,c3,d4, a1,b7,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4,
+value a1,b2,c3,dother, a1,b2,c3,dother, a1,b2,c3,dother, a1,b2,c3,d4,
+freeze a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4, a1,b2,c3,d4,
+above own,own2,x,y,own,own2,x,y, own,own2,x,y,own,own2,x,y, own,own2,x,y,own,own2,x,y, own,own2,x,y,own,own2,x,y,
+above own,own2,x,y,own,own2,x,y,late, own,own2,x,y,own,own2,x,y,late, own,own2,x,y,own,own2,x,y,late, own,own2,x,y,own,own2,x,y,late,
+above own,own2,x,own,own2,x, own,own2,x,own,own2,x, own,own2,x,own,own2,x, own,own2,x,y,own,own2,x,
+above own,own2,x,y,own,own2,y,x, own,own2,x,y,own,own2,y,x, own,own2,x,y,own,own2,y,x, own,own2,x,y,own,own2,y,x,
+above own,own2,x,y,own,own2,x,y, own,own2,x,y,own,own2,x,y, own,own2,x,y,own,own2,x,y, own,own2,x,y,own,own2,x,y,
+above own,own2,x,y,own,own2,x, own,own2,x,y,own,own2,x, own,own2,x,y,own,own2,x, own,own2,x,y,own,own2,x,
+own,x,y,z,
+own,y,z,
+own,
+ax;bxba;cx;
+a,b,thrown c,end,a
+ab01zhw

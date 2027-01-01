@@ -24,6 +24,12 @@
 //! | [`Near::ArrayStore`] | T0 = an Array, T1 = the key, T3 = the key word, acc = the value | the store is done |
 //! | [`Near::KeyLoad`] | T1 = the receiver, acc = the key (a symbol, or with `name` an atom), T3 = the value word | acc = the value |
 //! | [`Near::SymbolStore`] | T0 = the receiver, T1 = the key, T3 = the value word, acc = the value | the store is done |
+//! | [`Near::KeyAny`] | as [`Near::KeyLoad`], and the key is any value (`templates/typed.rs`) | acc = the value |
+//! | [`Near::StoreAny`] | as [`Near::SymbolStore`], and the key is any value (`templates/typed.rs`) | the store is done |
+//! | [`Near::ForInNext`] | T0 = the receiver, T1 = the index, T2 and T3 = the cache type and the keys, acc = the key word | acc = the key |
+//! | [`Near::TypeOf`] | acc = the operand, T1 = the value word | acc = the string |
+//! | [`Near::ForInPrepare`] | acc = the keys, T1 = the value word | acc stays, T0 = the cache type, T1 = the number of keys |
+//! | [`Near::LiteralElement`] | T0 = the Array, T1 = the index, acc = the value, T3 = the value word | the store is done |
 //! | [`Near::Truth`] | acc = a double, a BigInt or a symbol | its ToBoolean is true (a miss: false) |
 //!
 //! The second most common case of a site (a method of a prototype, a field out of line, the length
@@ -169,13 +175,46 @@ pub(super) enum Near {
     Element,
     /// ToBoolean of the accumulator, a double, a BigInt or a symbol: a hit is true, a miss is false.
     Truth,
+    /// A keyed load that is no element of an Array (`templates/typed.rs`).
+    KeyAny,
+    /// A keyed store that is no element of an Array (`templates/typed.rs`).
+    StoreAny,
+    /// The next key of a `for-in` (`templates/for_in.rs`).
+    ForInNext,
+    /// `typeof` (`templates/for_in.rs`).
+    TypeOf,
+    /// A computed element of an array literal (`templates/make.rs`).
+    LiteralElement,
+    /// The cache type and the number of the keys of a `for-in` (`templates/for_in.rs`).
+    ForInPrepare,
 }
 
-/// Number of shared `Near` routine entry points emitted into a [`SharedRoutines`] slab.
-pub const SHARED_ROUTINE_COUNT: usize = 30;
+/// The routines that the body of a routine goes on to, by the routine; in an order in which each one
+/// is before the routines that it needs.
+const TAILS: &[(Near, &[Near])] = &[
+    (Near::Element, &[Near::KeyAny]),
+    (
+        Near::KeyAny,
+        &[Near::KeyLoad { name: false }, Near::KeyLoad { name: true }],
+    ),
+    (Near::StoreAny, &[Near::SymbolStore { define: false }]),
+];
 
-/// Every shared [`Near`] entry point in stub-id order (`0..SHARED_ROUTINE_COUNT`).
-const ALL_SHARED_NEAR: [Near; SHARED_ROUTINE_COUNT] = [
+/// Number of entry points in a [`SharedRoutines`] slab: the shared `Near` routines, then the stubs of the
+/// steps (`step_label`).
+pub const SHARED_ROUTINE_COUNT: usize = NEAR_ROUTINES + 256;
+
+/// Number of shared `Near` routine entry points.
+const NEAR_ROUTINES: usize = 36;
+
+/// The entry of the slab with the stub of the step ([`crate::StepFacts::table`]) of an instruction with
+/// the first byte `byte`: a T1 site calls it with the accumulator and the offset of the instruction.
+pub(super) fn step_label(byte: u8) -> Label {
+    Label(STUB_LABEL_BIT | (NEAR_ROUTINES as u32 + u32::from(byte)))
+}
+
+/// Every shared [`Near`] entry point in stub-id order (`0..NEAR_ROUTINES`).
+const ALL_SHARED_NEAR: [Near; NEAR_ROUTINES] = [
     Near::Load,
     Near::LoadPoly,
     Near::LoadHandler,
@@ -224,6 +263,12 @@ const ALL_SHARED_NEAR: [Near; SHARED_ROUTINE_COUNT] = [
     Near::Global,
     Near::Element,
     Near::Truth,
+    Near::KeyAny,
+    Near::StoreAny,
+    Near::ForInNext,
+    Near::TypeOf,
+    Near::LiteralElement,
+    Near::ForInPrepare,
 ];
 
 impl Near {
@@ -278,6 +323,12 @@ impl Near {
             Near::Global => 27,
             Near::Element => 28,
             Near::Truth => 29,
+            Near::KeyAny => 30,
+            Near::StoreAny => 31,
+            Near::ForInNext => 32,
+            Near::TypeOf => 33,
+            Near::LiteralElement => 34,
+            Near::ForInPrepare => 35,
             Near::Compare { .. } => return None,
         })
     }
@@ -285,7 +336,7 @@ impl Near {
 
 const _: () = {
     let mut i = 0;
-    while i < SHARED_ROUTINE_COUNT {
+    while i < NEAR_ROUTINES {
         assert!(
             matches!(ALL_SHARED_NEAR[i].stub_id(), Some(id) if id as usize == i),
             "ALL_SHARED_NEAR order must match Near::stub_id"
@@ -307,7 +358,8 @@ pub struct SharedRoutines {
 /// Emits one shared copy of all `Near` routines for `(arch, control, layout)`.
 ///
 /// The emitted routines are pure leaves (no table call, no feedback write, no frame allocation,
-/// only `RelocKind::Local` relocations) and depend on no per-function property.
+/// only `RelocKind::Local` relocations) and depend on no per-function property. After them come the stubs of
+/// the steps, 1 for each opcode: a jump that leaves the return address of the site, so a stub is a leaf too.
 pub fn shared_routines(
     arch: Arch,
     control: Control,
@@ -335,6 +387,16 @@ pub fn shared_routines(
     let mut entries = [0u32; SHARED_ROUTINE_COUNT];
     for (dst, l) in entries.iter_mut().zip(labels) {
         *dst = em.ops.asm().bound(l).ok_or(Refusal::Emit)?;
+    }
+    let word = layout.rt_word(layout.steps.table);
+    // A byte that is no opcode has the stub before it: no text calls that one.
+    let mut at = 0;
+    for (byte, dst) in (0..=u8::MAX).zip(&mut entries[NEAR_ROUTINES..]) {
+        if byte == 0 || Opcode::from_u8(byte).is_some() {
+            at = em.ops.asm().offset();
+            em.ops.step_stub(word, byte)?;
+        }
+        *dst = at;
     }
     let desc = em.ops.into_asm().finish().map_err(|_| Refusal::Emit)?;
     Ok(SharedRoutines { desc, entries })
@@ -406,6 +468,7 @@ impl Emitter<'_, '_> {
             to,
             done,
             miss,
+            again: None,
         });
         label
     }
@@ -423,21 +486,12 @@ impl Emitter<'_, '_> {
             self.ops.ld_ic(r, w)?;
         }
         let end = self.new_label();
-        let s = self.req.layout.shared.stub;
-        // A site that has seen no such key (a typed array, a double) makes no call.
-        let none = miss.unwrap_or(end);
-        match to {
-            Near::KeyLoad { name: false } => {
-                let name = self.new_label();
-                self.ops.jz_bit(R::T3, s.symbol_bit, name)?;
-                self.key_call(slot, false, done, none)?;
-                self.ops.bind(name)?;
-                self.ops.jz_bit(R::T3, s.name_bit, none)?;
-                self.key_call(slot, true, done, none)?;
-                return Ok(self.ops.bind(end)?);
-            }
-            Near::SymbolStore { .. } => self.ops.jz_bit(R::T3, s.symbol_bit, none)?,
-            _ => {}
+        // A site that has seen nothing that the routine answers (a typed array, an object with index keys)
+        // makes no call.
+        let seen = self.answers(to);
+        if seen != 0 {
+            self.ops.tst32_imm(R::T3, seen)?;
+            self.ops.jcc(Cc::Eq, miss.unwrap_or(end))?;
         }
         if let Some(s) = slot {
             self.ops.ld_slot(R::T1, s)?;
@@ -451,21 +505,15 @@ impl Emitter<'_, '_> {
         Ok(self.ops.bind(end)?)
     }
 
-    /// The call of [`Near::KeyLoad`] for the receiver in `slot`: a hit goes on at `done`.
-    fn key_call(
-        &mut self,
-        slot: Option<i64>,
-        name: bool,
-        done: Label,
-        miss: Label,
-    ) -> Result<(), Refusal> {
-        if let Some(s) = slot {
-            self.ops.ld_slot(R::T1, s)?;
+    /// The bits in the value half of a keyed site without which [`Near::KeyAny`] or [`Near::StoreAny`] has no hit;
+    /// 0 for another routine.
+    fn answers(&self, to: Near) -> i32 {
+        let (s, k) = (self.req.layout.steps, self.req.layout.shared.stub);
+        match to {
+            Near::KeyAny => 1 << k.symbol_bit | 1 << k.name_bit | 1 << s.string_bit,
+            Near::StoreAny => 1 << k.symbol_bit | 1 << s.hole_bit | 1 << s.past_bit,
+            _ => 0,
         }
-        let to = self.near(Near::KeyLoad { name });
-        self.ops.near_call(to)?;
-        self.ops.jcc(Cc::Eq, done)?;
-        Ok(self.ops.jmp(miss)?)
     }
 
     /// The block of [`Cold::NearCases`]: `poly` comes here with the ShapeId of the object in T2,
@@ -503,8 +551,13 @@ impl Emitter<'_, '_> {
             };
             for &n in to {
                 self.near(n);
-                if n == (Near::KeyLoad { name: false }) {
-                    self.near(Near::KeyLoad { name: true });
+            }
+        }
+        // The routines that another one goes on to.
+        for (n, tails) in TAILS {
+            if self.near.iter().any(|&(m, _)| m == *n) {
+                for &t in *tails {
+                    self.near(t);
                 }
             }
         }
@@ -559,6 +612,12 @@ impl Emitter<'_, '_> {
                 Near::Global => self.routine(l, |e, _, miss| e.global_value(None, miss))?,
                 Near::Element => self.routine(l, Self::element_body)?,
                 Near::Truth => self.routine(l, Self::truth_body)?,
+                Near::KeyAny => self.routine(l, Self::key_any_body)?,
+                Near::StoreAny => self.routine(l, Self::store_any_body)?,
+                Near::ForInNext => self.routine(l, Self::for_in_next_body)?,
+                Near::TypeOf => self.routine(l, Self::type_of_body)?,
+                Near::LiteralElement => self.routine(l, Self::literal_element_body)?,
+                Near::ForInPrepare => self.routine(l, Self::for_in_prepare_body)?,
                 _ => {}
             }
         }
@@ -1252,13 +1311,18 @@ impl Emitter<'_, '_> {
         Ok(self.ops.jcc(Cc::Ne, miss)?)
     }
 
-    /// The body of [`Near::Element`]: T0 = the object, the accumulator is the key.
+    /// The body of [`Near::Element`]: T0 = the object, the accumulator is the key, T3 = the value half of
+    /// the site.
     fn element_body(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
-        let doubles = self.new_label();
+        let [doubles, other] = [0; 2].map(|_| self.new_label());
         self.ops
-            .is_int32(R::Acc, self.req.layout.values.int32_tag, miss)?;
-        self.element(None, doubles, miss)?;
+            .is_int32(R::Acc, self.req.layout.values.int32_tag, other)?;
+        self.element(None, doubles, other, miss)?;
         self.ops.jmp(done)?;
+        self.ops.bind(other)?;
+        self.ops.mov(R::T1, R::T0)?;
+        let any = self.near(Near::KeyAny);
+        self.ops.jmp(any)?;
         self.ops.bind(doubles)?;
         self.doubles_block(None, done, miss)
     }
@@ -1304,13 +1368,14 @@ impl Emitter<'_, '_> {
                 self.ops.ld_ic(R::T3, value)?;
             }
             Near::Element => {
-                // The routine has Arrays only, so a site that has seen another object does not call
-                // it. (T0 records no bit for the plain load of an Array: there is none to ask for.)
+                // A site that has seen another object than an Array, and nothing that `KeyAny` answers, makes no
+                // call. (T0 records no bit for the plain load of an Array: there is none to ask for.)
                 let go = self.new_label();
                 self.ops.ld_ic(R::T3, value)?;
                 self.ops
                     .jz_bit(R::T3, self.req.layout.shared.stub.object_bit, go)?;
-                self.ops.jmp(miss)?;
+                self.ops.tst32_imm(R::T3, self.answers(Near::KeyAny))?;
+                self.ops.jcc(Cc::Eq, miss)?;
                 self.ops.bind(go)?;
                 self.ops.ld_slot(R::T0, object)?;
             }

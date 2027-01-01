@@ -3,6 +3,9 @@
 //! the 2 finalizer envs (the inline table slot of entry i is `CX_RT_INLINE + 8i`, K4).
 #![allow(dead_code)]
 
+#[path = "../../../ep9_tier/src/steps.rs"]
+mod steps;
+
 use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
     Arch, CallFrameFacts, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts,
@@ -172,6 +175,7 @@ pub fn layout() -> VmLayout {
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
             offset_slot: (l::FP_BYTECODE_OFFSET / 8) as i32,
         },
+        steps: steps::facts(),
         construct: ep9_baseline::ConstructFacts {
             slot: l::CONSTRUCT_FRAME_SLOT,
             stub: l::CONSTRUCT_FRAME_STUB as u32,

@@ -113,7 +113,7 @@ const PROGRAMS: &[(&str, &str, bool)] = &[
      "function mk() { let a = 1, b = 2; return () => { let c = 3; return () => { let s = 0; for (let i = 0; i < 45000; i++) { a = (a + b) | 0; c = (c + a) | 0; s = (s ^ c) | 0; } return [a, b, c, s].join(); }; }; } mk()()();", true),
     ("a context for each pass",
      "function f(n) { const fs = []; let s = 0; for (let i = 0; i < n; i++) { let x = i; const g = () => (x += i); if (i % 4000 === 0) fs.push(g); s = (s + g()) | 0; } return s + ',' + fs.map((g) => g()).join(); } f(30000);", true),
-    ("arguments and rest", "function f(n, ...r) { let s = 0; for (let i = 0; i < n; i++) { s = (s + r[i & 1] + arguments[2]) | 0; } return s + r.length + arguments.length; } f(45000, 5, 6);", true),
+    ("arguments and rest", "function f(n, ...r) { let s = 0; for (let i = 0; i < n; i++) { s = (s + r[i & 1] + arguments[2]) | 0; s = (s ^ (i << 2) ^ (i >> 3)) & 65535; } return s + r.length + arguments.length; } f(45000, 5, 6);", true),
     ("calls and a construct", "class P { constructor(x) { this.x = x; } get y() { return this.x + 1; } } function g(a, b) { return (a ^ b) | 0; } function f(n) { let s = 0; for (let i = 0; i < n; i++) { s = g(s, new P(i).y); } return s; } f(30000);", false),
     ("for-of, for-in, a break that closes",
      "let closed = 0; const it = { [Symbol.iterator]() { let i = 0; return { next() { return { done: false, value: i++ }; }, return() { closed++; return {}; } }; } };
