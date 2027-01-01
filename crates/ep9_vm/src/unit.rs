@@ -149,6 +149,9 @@ pub(crate) struct LoadedUnit {
     /// (A1 EVAL-LAZY) The record of a lazy eval unit or of a fragment of one (they have stubs
     /// with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
     pub lazy: OnceCell<Box<crate::lazy_eval::LazyRecord>>,
+    /// The native part of a unit file, in an isolate that runs unit code (`unit_hot.rs`); set once,
+    /// at the end of the load.
+    pub native: OnceCell<Box<crate::unit_hot::HotCode>>,
 }
 
 impl LoadedUnit {
@@ -215,6 +218,7 @@ impl LoadedUnit {
             source_url: OnceCell::new(),
             hidden: Cell::new(None),
             lazy: OnceCell::new(),
+            native: OnceCell::new(),
         };
         let mut lu = Box::new_in(new, Kept);
         // SAFETY: the slice lives in a box that the LoadedUnit owns. LoadedUnit has no Drop and
@@ -311,6 +315,7 @@ impl LoadedUnit {
             function: core::ptr::from_ref(info).addr(),
         });
         rt.registry.borrow_mut().register_unit(entries);
+        crate::unit_hot::attach(rt, &lu);
         lu
     }
 

@@ -264,6 +264,11 @@ ep9_vm::ConstValue :: variant Null
 ep9_vm::ConstValue :: variant Number(f64)
 ep9_vm::ConstValue :: variant Str(&'static str)
 ep9_vm::ConstValue :: variant Undefined
+ep9_vm::Cx :: impl Cx<'_>
+ep9_vm::Cx :: impl Cx<'_> :: fn unit_code_counts(&self) -> alloc::vec::Vec<(&'static str, u64)>
+ep9_vm::Cx :: impl Cx<'_> :: fn unit_function_digests(&ep9_bytecode::unit::VerifiedUnit) -> alloc::vec::Vec<[u8; 16]>
+ep9_vm::Cx :: impl Cx<'_> :: fn unit_function_flags(&ep9_bytecode::unit::Function) -> u32
+ep9_vm::Cx :: impl Cx<'_> :: unsafe fn unit_code(&ep9_bytecode::unit::VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, alloc::vec::Vec<u32>)]) -> core::option::Option<UnitCode>
 ep9_vm::Cx :: impl<'s> !core::marker::Send for Cx<'s> (auto)
 ep9_vm::Cx :: impl<'s> !core::marker::Sync for Cx<'s> (auto)
 ep9_vm::Cx :: impl<'s> Cx<'s>
@@ -2133,6 +2138,12 @@ ep9_vm::TypedFind :: impl core::marker::Sync for TypedFind (auto)
 ep9_vm::TypedFind :: variant Absent
 ep9_vm::TypedFind :: variant Found(u64)
 ep9_vm::TypedFind :: variant Steps
+ep9_vm::UnitCode :: impl !core::marker::Sync for UnitCode (auto)
+ep9_vm::UnitCode :: impl UnitCode
+ep9_vm::UnitCode :: impl UnitCode :: fn offer(self)
+ep9_vm::UnitCode :: impl core::fmt::Debug for UnitCode
+ep9_vm::UnitCode :: impl core::marker::Send for UnitCode (auto)
+ep9_vm::UnitCode :: struct UnitCode(_)
 ep9_vm::Value :: pub use ep9_value::value::Value
 ep9_vm::Walk :: impl<'s> !core::marker::Send for Walk<'s> (auto)
 ep9_vm::Walk :: impl<'s> !core::marker::Sync for Walk<'s> (auto)
@@ -2260,9 +2271,11 @@ ep9_vm::abi::StackFrame :: struct StackFrame<'s> { .. }
 ep9_vm::abi::StackHooks :: struct StackHooks {}
 ep9_vm::abi::ToPrimitiveHint :: enum ToPrimitiveHint
 ep9_vm::abi::TypedFind :: enum TypedFind
+ep9_vm::abi::UnitCode :: struct UnitCode(_)
 ep9_vm::abi::Walk :: struct Walk<'s>(_)
 ep9_vm::abi::WalkIds :: struct WalkIds {}
 ep9_vm::abi::WeakId :: struct WeakId(_)
+ep9_vm::abi::export_all_facts :: fn export_all_facts(&Isolate) -> core::result::Result<alloc::vec::Vec<u8>, &'static str>
 ep9_vm::abi::export_facts :: fn export_facts(&Isolate, &ep9_facts::facts::UnitHash) -> core::result::Result<ep9_facts::snapshot::FactSnapshot, &'static str>
 ep9_vm::build_info :: fn build_info() -> BuildInfo
 ep9_vm::build_snapshot :: fn build_snapshot(core::option::Option<&'static BuiltinTable>) -> core::result::Result<[alloc::vec::Vec<u8>; 6], alloc::string::String>
@@ -2511,6 +2524,7 @@ ep9_vm::debug::WriteError :: impl core::marker::Sync for WriteError (auto)
 ep9_vm::debug::WriteError :: variant FrameNotInterpreted
 ep9_vm::debug::WriteError :: variant NoBinding
 ep9_vm::debug::WriteError :: variant NotWritable
+ep9_vm::export_all_facts :: fn export_all_facts(&Isolate) -> core::result::Result<alloc::vec::Vec<u8>, &'static str>
 ep9_vm::internals :: #[doc(hidden)] mod internals
 ep9_vm::internals::COLD_OPCODES :: const COLD_OPCODES: usize
 ep9_vm::internals::DateField :: const LOCAL: bool

@@ -2016,7 +2016,9 @@ pub(crate) const fn samples(exec: &crate::exec::ExecOptions) -> bool {
 // JumpLoop, units out --> slow::interrupt_at      the GC, the interrupts, the debugger, the vector, the
 //                                                 sample (it can make the code)
 //                     --> slow::after_loop_poll   the copy of a debugger, else loop_entry:
-//                           no tier table                            the header in T0 (1 test)
+//                           code of a unit (no tier)                 the entry in the unit, if the frame shows
+//                                                                    what it needs (`unit_hot::loop_entry`)
+//                           no tier table                            the header in T0 (2 tests)
 //                           no form T code, a debugger, the match loop    the same
 //                           on_osr: no entry for the header, or the frame does not show what it needs
 //                                                                    the same; the next poll asks again
@@ -2034,10 +2036,26 @@ pub(crate) const fn samples(exec: &crate::exec::ExecOptions) -> bool {
 /// code of the function (a resume marker).
 #[inline(always)]
 pub(crate) fn loop_entry(cx: &crate::interp::Cx, fp: *mut u64, pc: *const u8) -> *const u8 {
+    let unit = crate::unit_hot::came_with_the_vector(crate::error::FrameRef(fp).info());
     match cx.rt().exec.get().tier_table() {
+        _ if unit => into_unit_text(cx, fp, pc),
         None => pc,
         Some(table) => into_text(cx, table, fp, pc),
     }
+}
+
+/// [`loop_entry`] for a function with code of a unit (`unit_hot.rs`): the loops are in the unit.
+#[cold]
+#[inline(never)]
+fn into_unit_text(cx: &crate::interp::Cx, fp: *mut u64, pc: *const u8) -> *const u8 {
+    let rt = cx.rt();
+    let fi = crate::error::FrameRef(fp).info();
+    if cx.dispatch == crate::Dispatch::Match || crate::debug::connected(rt) {
+        return pc;
+    }
+    // A frame that runs the debug copy has no code. Its `pc` is no address of `fi`.
+    let to = (fi.offset_of(pc)).and_then(|header| crate::unit_hot::loop_entry(rt, fi, header));
+    to.map_or(pc, core::ptr::with_exposed_provenance)
 }
 
 #[cold]
@@ -2101,47 +2119,57 @@ impl TierCx<'_> {
 
     /// True if the receiver of the running frame is a cell.
     pub fn receiver_is_cell(&self) -> bool {
-        self.operand(-1).is_some_and(crate::kinds::is_cell_bits)
+        frame_receiver_is_cell(self.rt)
     }
 
     /// True if the context `depth` hops out from the register operand `from` of the running frame (`None`: from
     /// its current context) is there, with each one on the way, and has `slots` slots at least.
     pub fn has_context(&self, from: Option<i32>, depth: u32, slots: u32) -> bool {
-        let first = match from {
-            Some(r) => self.operand(r),
-            None => self.word(slot::CONTEXT),
-        };
-        let mut at = first.filter(|&c| crate::object::is_context(c));
-        for _ in 0..depth {
-            at = at.map(crate::object::context_previous);
-            at = at.filter(|&c| crate::object::is_context(c));
-        }
-        let last = slots.checked_sub(1);
-        at.is_some_and(|c| last.is_none_or(|i| crate::object::context_get(c, i).is_some()))
+        frame_has_context(self.rt, from, depth, slots)
     }
+}
 
-    /// The register operand `r` of the running frame, if its function has it.
-    fn operand(&self, r: i32) -> Option<u64> {
-        let fi = crate::error::FrameRef(self.top()?).info();
-        // The receiver is -1 and parameter `i` is -2 - i.
-        let known = match u32::try_from(r) {
-            Ok(r) => r < fi.register_count,
-            Err(_) => r.unsigned_abs() <= 1 + fi.parameter_count,
-        };
-        known.then(|| self.word(crate::interp::dsl::R::from_operand(r).0))?
-    }
+/// [`TierCx::receiver_is_cell`] of the top frame of `rt`.
+pub(crate) fn frame_receiver_is_cell(rt: &Runtime) -> bool {
+    operand(rt, -1).is_some_and(crate::kinds::is_cell_bits)
+}
 
-    /// Word `i` of the running frame: a header slot, or a register that the caller tested.
-    fn word(&self, i: isize) -> Option<u64> {
-        let fp = self.top()?;
-        // SAFETY: the top frame of the isolate is live for the whole hook, which runs no JS. Its header,
-        // its receiver, the parameters of its function and its registers are written words of the VM stack.
-        Some(unsafe { *fp.offset(i) })
+/// [`TierCx::has_context`] of the top frame of `rt`.
+pub(crate) fn frame_has_context(rt: &Runtime, from: Option<i32>, depth: u32, slots: u32) -> bool {
+    let first = match from {
+        Some(r) => operand(rt, r),
+        None => word(rt, slot::CONTEXT),
+    };
+    let mut at = first.filter(|&c| crate::object::is_context(c));
+    for _ in 0..depth {
+        at = at.map(crate::object::context_previous);
+        at = at.filter(|&c| crate::object::is_context(c));
     }
+    let last = slots.checked_sub(1);
+    at.is_some_and(|c| last.is_none_or(|i| crate::object::context_get(c, i).is_some()))
+}
 
-    /// The top frame, if it runs bytecode.
-    fn top(&self) -> Option<*mut u64> {
-        let fp = self.rt.stack().fp();
-        (!fp.is_null() && crate::error::FrameRef(fp).info().is_bytecode()).then_some(fp)
-    }
+/// The register operand `r` of the running frame, if its function has it.
+fn operand(rt: &Runtime, r: i32) -> Option<u64> {
+    let fi = crate::error::FrameRef(top(rt)?).info();
+    // The receiver is -1 and parameter `i` is -2 - i.
+    let known = match u32::try_from(r) {
+        Ok(r) => r < fi.register_count,
+        Err(_) => r.unsigned_abs() <= 1 + fi.parameter_count,
+    };
+    known.then(|| word(rt, crate::interp::dsl::R::from_operand(r).0))?
+}
+
+/// Word `i` of the running frame: a header slot, or a register that the caller tested.
+fn word(rt: &Runtime, i: isize) -> Option<u64> {
+    let fp = top(rt)?;
+    // SAFETY: the top frame of the isolate is live for the whole poll, which runs no JS. Its header,
+    // its receiver, the parameters of its function and its registers are written words of the VM stack.
+    Some(unsafe { *fp.offset(i) })
+}
+
+/// The top frame, if it runs bytecode.
+fn top(rt: &Runtime) -> Option<*mut u64> {
+    let fp = rt.stack().fp();
+    (!fp.is_null() && crate::error::FrameRef(fp).info().is_bytecode()).then_some(fp)
 }

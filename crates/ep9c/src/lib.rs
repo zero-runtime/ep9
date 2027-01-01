@@ -4,10 +4,12 @@
 //! ```text
 //!  ep9c build --bytecode <file> [--module | --script] [--strict] -o <out.ep9u>
 //!  ep9c build --bytecode <file>... [--module | --script] [--strict] --out-dir <dir>
+//!  ep9c build --baseline ...   the same, and the native code of the baseline tier (stage A3)
 //!  ep9c inspect <unit.ep9u>
 //!
 //!  build    the file (UTF-8) --ep9_frontend::compile (no source inside, this build's id)-->
 //!           ep9_unit::blob::write_unit (header v4 | bytecode | source) --> a temp file, rename
+//!           --baseline: [`native::native_part`] between the two (text | function table | unwind)
 //!  inspect  ep9_unit::bunit::open on this host --> outcome, verdict, header, sections, functions
 //!  exit     0 done; 1 a compile error (the text `ep9` prints), or (inspect) a unit that does not
 //!           load; 2 usage or I/O
@@ -20,8 +22,9 @@
 //! - The warning rule ([`warning`]): in a dirty or unpinned build `ep9c build` prints one warning
 //!   line, since the engine build id names the commit only (rows E4, E10; owner call OC-6). The
 //!   tree state is this binary's own freshness line ([`FRESHNESS`], `build.rs`).
-//! - A unit has no machine code and no snapshot binding (a1-design.md B-2): it loads in every
-//!   process of the same engine build.
+//! - A bytecode unit has no machine code and no snapshot binding (a1-design.md B-2): it loads in
+//!   every process of the same engine build. The machine code of a unit that has some ([`native`]) is for
+//!   the target of this `ep9c`.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -29,7 +32,14 @@
 compile_error!("ep9c is the aot build (H27-Q1): build it with its default features");
 
 pub mod build;
+pub mod choice;
+// The facts of the VM in the text: the files of the JIT, which `ep9c` does not link.
+#[path = "../../ep9_tier/src/facts.rs"]
+mod facts;
 pub mod inspect;
+pub mod native;
+#[path = "../../ep9_tier/src/steps.rs"]
+mod steps;
 
 pub use ep9_unit::cache::Tree;
 

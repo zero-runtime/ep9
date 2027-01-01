@@ -7,8 +7,8 @@
 //!
 //! | Kind | Form | Value |
 //! |---|---|---|
-//! | Local | every pc-relative form | the distance to the label, inside the function (H34-Q2) |
-//! | Stub | a register-relative form | a load of the stub's link cell through the unit-data register, then a call through a register; the in-unit pc-relative call is not built (H34-Q4, open) |
+//! | Local | every pc-relative form | the distance to the label, inside the text of this call (H34-Q2): one function, or the functions of a piece and the routines that they share |
+//! | Stub | a register-relative form | a load of the stub's link cell through the unit-data register, then a call through a register; a pc-relative call of a stub that is in the same text is a Local ([`CodeDesc::append`]) |
 //! | Runtime | a register-relative form | a load of the RuntimeTable entry through the isolate register |
 //! | LinkSlot | a register-relative form | a load of RW link cell i through the unit-data register x27/r14 (H34-Q1, H35-Q9) |
 //! | IcCell | a register-relative form | a load of RW IC cell i through the unit-data register (H34-Q1) |
@@ -126,7 +126,7 @@ impl UnitCode {
     }
 }
 
-/// Finalizes `desc` as the unit text of one function.
+/// Finalizes `desc` as the unit text of one function, or of the functions of a piece ([`CodeDesc::append`]).
 ///
 /// Refuses the whole stream on the first problem: an unknown kind code, a HeapConst, an
 /// absolute form, a form that the kind has not here, an operand that `env` cannot resolve, a
@@ -236,7 +236,8 @@ pub enum Finding {
         /// The instruction offset.
         at: u32,
     },
-    /// An AArch64 `bl` (a direct call out of the function: H34-Q3 unit text has none).
+    /// An AArch64 `bl` that no Local field names: a direct call of something that is not in this
+    /// text (H34-Q3: unit text has none).
     DirectCall {
         /// The instruction offset.
         at: u32,
@@ -404,7 +405,7 @@ impl fmt::Display for Finding {
 /// | each field's `insn` is an instruction start of that decode (else [`Finding::NotInstructionStart`]); each [`Form::X64Rel32`] field is the rel32 of the `call`, `jmp` or `jcc` at `insn`, or the disp32 of a RIP-relative operand at the end of that instruction (else [`Finding::FieldNotOperand`]) | - | yes |
 /// | each pc-relative branch (rel8, rel32) and RIP-relative operand of the decode reaches a byte of the text, with or without a field (else [`Finding::OutsideFunction`]); each branch target is an instruction start (else [`Finding::BranchIntoInstruction`]) | - | yes |
 /// | no absolute memory operand (`moffs`; SIB with no base and mod = 00; else [`Finding::AbsoluteAddress`]) | - | yes |
-/// | no `adrp`, no `bl` | yes | - |
+/// | no `adrp`; no `bl` but the field of a Local (a call inside this text, [`crate::CodeDesc::append`]) | yes | - |
 /// | each `b`, `b.cond`, `bc.cond` (FEAT_HBC), `cbz`/`cbnz`, `cb<cc>`/`cbb<cc>`/`cbh<cc>` (FEAT_CMPBR, register and immediate forms), `tbz`/`tbnz`, `adr` and `ldr` (literal) word reaches a byte of this function's text, with or without a field | yes | - |
 ///
 /// The AArch64 rules scan every word, so hand-written code with no relocation record is
@@ -458,13 +459,18 @@ pub fn check_text(arch: Arch, text: &[u8], fields: &[Field]) -> Vec<Finding> {
                 len: text.len() as u32,
             });
         }
+        // The calls that the emitter recorded: their distance is a field with a value.
+        let calls: std::collections::HashSet<u32> = (fields.iter())
+            .filter(|f| f.kind == RelocKind::Local && f.form == Form::A64Branch26)
+            .map(|f| f.at)
+            .collect();
         for at in (0..text.len() / 4 * 4).step_by(4) {
             let w = word(text, at);
             let at32 = at as u32;
             let distance = if is_adrp(w) {
                 out.push(Finding::Adrp { at: at32 });
                 None
-            } else if is_bl(w) {
+            } else if is_bl(w) && !calls.contains(&at32) {
                 out.push(Finding::DirectCall { at: at32 });
                 None
             } else if is_b_or_bl(w) {

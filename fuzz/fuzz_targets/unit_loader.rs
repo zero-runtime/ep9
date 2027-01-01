@@ -4,7 +4,7 @@
 //! jitless isolate per input (`rt.units` grows on each run).
 //!
 //! ```text
-//! input --pad (below)--> container --ENGINE_BUILD_ID, content hash--> check(bytes, this host)
+//! input --pad (below)--> container --ENGINE_BUILD_ID, codegen_flags, content hash--> check(bytes, this host)
 //!   Load: bytecode section --decode_unit, verify--> VerifiedUnit     (refused: no run)
 //!         text + rodata --functions::decode, the fuse-id lists--> the function table
 //!                                                    (refused: no table, the bytecode runs)
@@ -17,8 +17,8 @@
 //! Input form: a container with the zero bytes between the section table and its first section
 //! cut out. The text section is 64 KiB aligned (container v3), and the fuzz runs use -max_len
 //! 4096, so the target puts the zero bytes back: the first section then starts at the offset
-//! that its table entry names (at most `PAD_MAX` bytes). Then it writes `ENGINE_BUILD_ID` into
-//! the header and the content hash over the result (SHA-256 with the hash field and the
+//! that its table entry names (at most `PAD_MAX` bytes). Then it writes `ENGINE_BUILD_ID` and
+//! this build's `codegen_flags` (a hash of the VM layout) into the header and the content hash over the result (SHA-256 with the hash field and the
 //! signature section zero), as the writer does: the build id hashes the commit
 //! (`ep9_unit/build.rs`), so a committed seed would stop at step 3 on every later commit, and a
 //! mutation would stop at step 2. Every other header field stays as the input has it, so the
@@ -91,6 +91,8 @@ fuzz_target!(|data: &[u8]| {
     }
     let id = offsets::ENGINE_BUILD_ID;
     bytes[id..id + 16].copy_from_slice(&ENGINE_BUILD_ID);
+    let key = offsets::CODEGEN_FLAGS;
+    bytes[key..key + 8].copy_from_slice(&HostInfo::current().codegen_flags);
     let hash = content_hash(&bytes);
     bytes[offsets::CONTENT_HASH..offsets::CONTENT_HASH + 32].copy_from_slice(&hash);
     let host = HostInfo::current();

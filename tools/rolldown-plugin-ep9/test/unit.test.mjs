@@ -131,6 +131,24 @@ test("one_unit_for_each_chunk_and_none_for_an_asset", T, async () => {
   assert.ok(!fs.existsSync(path.join(b.dir, ".ep9u", "main.js.map.ep9u")));
 });
 
+test("baseline_asks_for_native_code", T, async () => {
+  const b = makeBuild({ "main.js": { isEntry: true } });
+  const r = fakeRunner();
+  await makeUnits(context(), ES(b.dir), b.bundle, checkOptions({ ep9c: "fake-ep9c", baseline: true }), r.run);
+  assert.deepEqual(
+    r.calls.map((c) => c.args),
+    [["build", "--baseline", "./main.js", "--module", "-o", "./.ep9u/main.js.ep9u"]],
+  );
+});
+
+test("the_facts_of_a_run_go_to_ep9c", T, async () => {
+  const b = makeBuild({ "main.js": { isEntry: true } });
+  const r = fakeRunner();
+  const opts = checkOptions({ ep9c: "fake-ep9c", baseline: true, facts: "app.facts" }, {}, b.dir);
+  await makeUnits(context(), ES(b.dir), b.bundle, opts, r.run);
+  assert.deepEqual(r.calls[0].args.slice(-2), ["--facts", path.join(b.dir, "app.facts")]);
+});
+
 test("units_json_is_sorted_and_stable", T, async () => {
   // The import lists are not in code-unit order: units.json keeps Rolldown's order.
   const files = {
@@ -235,6 +253,9 @@ test("the_unit_dir_option_must_stay_inside", T, () => {
   assert.throws(() => ep9Units({ jobs: 1.5 }), /option jobs/);
   assert.throws(() => ep9Units({ timeoutMs: 1 }), /option timeoutMs/);
   assert.throws(() => ep9Units({ strict: "yes" }), /option strict/);
+  assert.throws(() => ep9Units({ baseline: 1 }), /option baseline/);
+  assert.throws(() => ep9Units({ baseline: true, facts: "" }), /option facts/);
+  assert.throws(() => ep9Units({ facts: "app.facts" }), /option facts .* needs baseline/);
   assert.throws(() => ep9Units({ ep9c: "" }), /option ep9c/);
   assert.throws(() => ep9Units([]), /options must be an object/);
   const d = checkOptions(undefined, {});
@@ -242,6 +263,8 @@ test("the_unit_dir_option_must_stay_inside", T, () => {
   assert.equal(d.unitDir, ".ep9u");
   assert.equal(d.strict, true);
   assert.equal(d.timeoutMs, 120000);
+  assert.equal(d.baseline, false);
+  assert.equal(d.facts, null);
   assert.ok(d.jobs >= 1 && d.jobs <= 4);
   assert.equal(checkOptions({}, { EP9C: "/opt/ep9c" }).ep9c, path.resolve("/opt/ep9c"));
   assert.equal(checkOptions({ ep9c: "x" }, { EP9C: "/opt/ep9c" }).ep9c, "x");

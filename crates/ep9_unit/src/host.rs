@@ -29,7 +29,7 @@ pub struct HostInfo {
     pub runtime_table_len: u32,
     /// The root-shape hash of this build's snapshot; 0 (no snapshot: no root shape is baked).
     pub root_shapes: [u8; 8],
-    /// The codegen-flag hash of this run; 0 (no run-time flag changes emitted code yet).
+    /// The hash of the options that native text depends on ([`crate::CodegenOptions`]).
     pub codegen_flags: [u8; 8],
 }
 
@@ -70,7 +70,7 @@ impl HostInfo {
             cpu_features: detect_cpu(),
             runtime_table_len: RUNTIME_TABLE_LEN,
             root_shapes: [0; 8],
-            codegen_flags: [0; 8],
+            codegen_flags: crate::CodegenOptions::current().hash(),
         }
     }
 }

@@ -77,7 +77,7 @@ use crate::builtins::{self, IntrinsicId};
 use crate::conv::{self, Hint};
 use crate::descriptor::Desc;
 use crate::error;
-pub use crate::facts_export::export_facts;
+pub use crate::facts_export::{export_all_facts, export_facts};
 use crate::frame::{CONSTRUCT_BIT, HOLE, NULL, UNDEFINED, int32_of, slot};
 use crate::interp;
 use crate::key;
@@ -1984,3 +1984,6 @@ mod global;
 pub use self::global::{GlobalId, WeakId};
 mod handles;
 pub use self::handles::HANDLE_STACK_SLOTS;
+
+// The native part of a unit file (`abi/unit_code.rs`); at the file end, so no cited line moves.
+pub use self::unit_code::UnitCode;

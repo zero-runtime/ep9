@@ -13,7 +13,7 @@
 //!   the fuzz input form (at most 4,096 bytes: the fuzz runs use -max_len 4096)
 //! EP9_BLESS=1  write the 18 files
 //! else         each committed file, as the fuzz target reads it: put the zero bytes back,
-//!              write this build's engine build id and the content hash
+//!              write this build's engine build id, its `codegen_flags` and the content hash
 //!                -> its versions are Versions::current()
 //!                -> check(bytes, this host with the seed's target pair) == Load
 //!                -> the bytecode section decodes and verifies; the function table decodes
@@ -117,6 +117,7 @@ fn var(kind: VariantKind, low: u8, entry: u32, cpu: u64) -> Variant {
         fuse_refs: 0,
         fuse_count: 0,
         cpu_required: cpu,
+        loops: Vec::new(),
     }
 }
 
@@ -164,8 +165,10 @@ fn unit(
     let mut rodata = functions::encode(&entries);
     rodata.extend_from_slice(&tail);
     let mut header = header_for(&HostInfo::current(), 0);
-    // The fuzz target writes this build's id; zero bytes keep a rewrite byte-equal.
+    // The fuzz target writes this build's id and key of native code; zero bytes keep a rewrite
+    // byte-equal.
     header.engine_build_id = [0; 16];
+    header.codegen_flags = [0; 8];
     header.source_flags = 0;
     TestUnit {
         header,
@@ -287,6 +290,8 @@ fn as_the_target_reads(seed: &[u8]) -> Vec<u8> {
     let mut bytes = padded(seed);
     let id = offsets::ENGINE_BUILD_ID;
     bytes[id..id + 16].copy_from_slice(&ENGINE_BUILD_ID);
+    let key = offsets::CODEGEN_FLAGS;
+    bytes[key..key + 8].copy_from_slice(&HostInfo::current().codegen_flags);
     let mut copy = bytes.clone();
     copy[offsets::CONTENT_HASH..offsets::CONTENT_HASH + 32].fill(0);
     if let Some(sig) = TestUnit::parse(&bytes)

@@ -6,7 +6,7 @@
 //! ```text
 //! input: byte 0 = mode, then the container
 //!   mode bit 0 clear: raw form, the container as it is
-//!   mode bit 0 set:   fix-up form: write this host's engine build id into the header and into
+//!   mode bit 0 set:   fix-up form: write this host's engine build id and `codegen_flags` into the header, the id into
 //!                     the CompiledUnit of the bytecode section (when the section table names
 //!                     one inside the bytes and it holds a whole CompiledUnit header), the
 //!                     content hash of that unit, then the container content hash (the
@@ -15,7 +15,8 @@
 //! check(bytes, host) and bunit::open(bytes, host) on HostInfo::current():
 //!   check LoadError          -> open is a load error
 //!   check Source             -> open is source (the source section as it is) or a load error
-//!   check Load or Bytecode   -> open is load, native-n/a or bytecode (with a unit that has
+//!   check Load or Bytecode   -> open is load (also with native code whose function table and
+//!                               unwind section are good), native-n/a or bytecode (a unit that has
 //!                               this build id and fits the source section and the header
 //!                               flags), or a load error (the sections disagree)
 //! crash = a panic or an abort anywhere, or an outcome that breaks the table above
@@ -27,6 +28,7 @@
 use ep9_bytecode::sha256::sha256;
 use ep9_bytecode::{HEADER_SIZE, compute_content_hash, header_offsets};
 use ep9_unit::bunit::{self, Opened};
+use ep9_unit::functions;
 use ep9_unit::{
     HostInfo, MAX_SECTIONS, Outcome, SECTION_ENTRY_SIZE, SECTION_TABLE_OFFSET, SectionKind,
     UnitHeader, check, entry_offsets, offsets, unit_section,
@@ -42,6 +44,8 @@ fuzz_target!(|data: &[u8]| {
     if mode & 1 != 0 && bytes.len() >= SECTION_TABLE_OFFSET {
         let id = offsets::ENGINE_BUILD_ID;
         bytes[id..id + 16].copy_from_slice(&host.engine_build_id);
+        let key = offsets::CODEGEN_FLAGS;
+        bytes[key..key + 8].copy_from_slice(&host.codegen_flags);
         if let Some(r) = section_range(&bytes, SectionKind::Bytecode)
             && r.len() >= HEADER_SIZE
         {
@@ -85,8 +89,15 @@ fuzz_target!(|data: &[u8]| {
                     bunit::fits_text(unit, source, header.source_flags),
                     "a unit of another text or flags"
                 );
-                let text = unit_section(&bytes, SectionKind::Text).is_some();
-                let want = match (text, outcome) {
+                // Native code loads if the verdict is Load and its table and unwind data are there.
+                let text = unit_section(&bytes, SectionKind::Text);
+                let native = text.is_some_and(|text| {
+                    unit_section(&bytes, SectionKind::Unwind).is_some()
+                        && unit_section(&bytes, SectionKind::Rodata)
+                            .is_some_and(|table| functions::decode(table, text.len()).is_ok())
+                });
+                let want = match (text.is_some(), outcome) {
+                    (true, Outcome::Load) if native => "load",
                     (true, _) => "bytecode",
                     (false, Outcome::Load) => "load",
                     (false, _) => "native-n/a",

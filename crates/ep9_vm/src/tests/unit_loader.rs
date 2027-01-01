@@ -9,6 +9,7 @@
 //! | `unit_loader_api_*` | the Cx API: the isolate's policy (MC-w24-3 form), no install in M7-P4 (MC-w30-2), the bytecode runs; one intern table (MC-w25-9) |
 //! | `unit_loader_registered_*` | MC-w33-2.2: unit text copied at run time (`ep9_platform::unit_text`, no `jit`), its unwind records registered by the loader (JIT review O3), installed by step 8 from Rust, entered by `call_native` and walked by `ep9_platform::unwind` |
 //! | `unit_loader_installs_nothing_*`, `unit_loader_maps_*`, `unit_loader_a_text_larger_*` | O3: no unwind data, no install; A2-UNIT-SHARE and MC-w34-4: one text per process keyed by its bytes, mapped only on a pick, and a text that cannot fit gives "no-text" |
+//! | `unit_loader_hot_*` | `unit_hot.rs`: unit code that comes with the feedback vector: the first native call, the hints, the policy, two equal units |
 //! | `unit_loader_build_*` | SHSTK-ENGINE: the ep9_vm build script runs the shadow-stack refusal |
 //! | `unit_loader_a_text_from_*`, `unit_loader_a_whole_*`, `unit_loader_a_full_*` | M7-P5 Codex A1: a shared text is synced on the thread that runs it; Codex A2 (child processes, `unit_loader_child_case`): the unwind mode is chosen before a text maps, and a probe that could not run is not cached |
 //! | `unit_loader_a_constructor_*`, `unit_loader_construct_*`, `class_ctors::*` | M7-P5 JIT review F1 (M6-ORCH-386) form 2, then M8-P1 A2-CONSTRUCT (M8-PLAN-D25, D26): step 8 installs an ordinary function, and `new`, the Rust construct path (`Reflect.construct`), `super()`, a bound target and a construct of another realm enter its unit code with the results, receiver, errors and stacks of its bytecode; the caller counts a call or a construct of unit code (the vector at call 8). M8-P4 A2-GATE (MC-w29-8 step 2, MC-w33-6): a class constructor too (not with `spike-native`), and a call of one throws its TypeError |
@@ -3506,4 +3507,156 @@ fn unit_loader_a_registered_linked_text_runs_in_place_under_gc_stress() {
 
     iso.collect_garbage();
     iso.verify_heap().unwrap();
+}
+
+// ---- unit code that comes with the feedback vector (`unit_hot.rs`) ----------------------------
+
+/// The native part of a unit file with the text of `defs()`: the frame stub for `g` (form N), with the
+/// loop mark or not.
+fn g_part(looped: bool) -> crate::unit_hot::Offer {
+    let unit = defs();
+    let header = &unit.header;
+    let row = crate::unit_hot::Row {
+        function: G,
+        digest: digest(G),
+        kind: DispatchKind::AotBaseline as u8,
+        lowering: lowering::JITLESS,
+        tag: if looped { 2 } else { 0 },
+        entry: 0,
+        len: call0_bytes().0.len() as u32,
+        cpu: 0,
+        loops: Box::default(),
+    };
+    let source = (header.source_len, *header.source_hash.get());
+    // SAFETY: the text at offset 0 is the frame stub (it runs the bytecode of `g`), and `stub_unwind`
+    // describes it.
+    let part = unsafe {
+        let (text, unwind) = (stub_text(), stub_unwind());
+        crate::unit_hot::Offer::new(source, [7; 32], &text, &unwind, false, 0, vec![row])
+    };
+    part.expect("one row in one piece")
+}
+
+/// An isolate of `exec` that loaded `defs()` with the native part [`g_part`].
+fn hot_isolate(exec: ExecOptions, looped: bool) -> Isolate {
+    g_part(looped).wait();
+    defs_isolate(exec)
+}
+
+/// The count `name` of `Cx::unit_code_counts`.
+fn hot_count(iso: &mut Isolate, name: &str) -> u64 {
+    let counts = iso.with_cx(|cx| Ok(cx.unit_code_counts())).unwrap();
+    counts.iter().find(|c| c.0 == name).map_or(0, |c| c.1)
+}
+
+/// The frame stub of `g` is on the stack that the last `walk` saw.
+fn walked_through_g(iso: &Isolate) -> bool {
+    let ips = WALKED.with(|w| w.borrow_mut().take()).expect("walk ran");
+    let slot = &info(iso, "g").slot;
+    slot.kind_byte() == DispatchKind::AotBaseline as u8
+        && ips.contains(&(slot.entry() + call0_bytes().1))
+}
+
+/// The call that makes the vector gets the unit code: the 8th call (the threshold), or the 1st one of a
+/// function with a loop. From Rust it runs that code; from JS the next call does, because this code has
+/// form N (`ep9c/tests/native.rs`, `the_first_run_of_a_loop_is_native`, has form T).
+#[test]
+fn unit_loader_hot_the_call_that_makes_the_vector_runs_the_unit_code() {
+    for (looped, first) in [(false, 8), (true, 1)] {
+        for from_rust in [false, true] {
+            let mut iso = hot_isolate(ExecOptions::jitless(), looped);
+            assert_eq!(hot_count(&mut iso, "installed"), 0);
+            for i in 1..=9 {
+                let v = if from_rust {
+                    let [g, w] = ["g", "walk"].map(|n| iso.global_raw(n).unwrap());
+                    iso.call_raw(g, Value::UNDEFINED, &[w]).unwrap().to_bits()
+                } else {
+                    run_js(&mut iso, call_g_walk()).unwrap()
+                };
+                assert_eq!(v, Value::int32(42).to_bits());
+                let what = format!("call {i}, loop {looped}, from Rust {from_rust}");
+                let first = first + i32::from(!from_rust);
+                assert_eq!(walked_through_g(&iso), i >= first, "{what}");
+            }
+            assert_eq!(hot_count(&mut iso, "installed"), 1);
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+        }
+    }
+}
+
+/// The install sets the hint bits of the operator sites in an isolate that records none: with none set,
+/// each operator of T1 text would call the runtime. An isolate that records fills them itself.
+#[test]
+fn unit_loader_hot_the_install_sets_the_hints_of_an_ics_only_isolate() {
+    for (feedback, set) in [
+        (crate::Feedback::ICS_ONLY, true),
+        (crate::Feedback::FULL, false),
+    ] {
+        let mut iso = hot_isolate(ExecOptions::jitless().feedback(feedback), true);
+        for native in [false, true] {
+            run_js(&mut iso, call_g_walk()).unwrap();
+            assert_eq!(walked_through_g(&iso), native);
+        }
+        let fi = info(&iso, "g");
+        let v = crate::feedback::vector(fi).expect("the vector");
+        let slots = &fi.loaded_unit().unwrap().unit.functions[G as usize].feedback_slots;
+        let mut sites = 0;
+        for (i, kind) in slots.iter().enumerate() {
+            use ep9_bytecode::FeedbackSlotKind as K;
+            if matches!(kind, K::BinaryOp | K::CompareOp) {
+                let bits = crate::feedback::value(v, i as u32);
+                assert_eq!(bits != crate::frame::int32_bits(0), set, "{kind:?}");
+                sites += 1;
+            }
+        }
+        assert_eq!(sites, 2);
+    }
+}
+
+/// The policy of the JIT preset takes no unit code: the unit gets no native part, and its functions
+/// count as before. (This build may have no JIT, so the test gives the policy to `attach_offer`.)
+#[test]
+fn unit_loader_hot_the_policy_of_the_isolate_decides() {
+    let mut iso = defs_isolate(ExecOptions::jitless());
+    g_part(true).wait();
+    {
+        let g = info(&iso, "g");
+        let lu = g.loaded_unit().unwrap();
+        crate::unit_hot::attach_offer(&iso.rt, lu, Some(Policy::JIT));
+        assert!(lu.native.get().is_none());
+        assert_eq!(g.invocations.get(), 0);
+    }
+    run_js(&mut iso, call_g_walk()).unwrap();
+    assert!(!walked_through_g(&iso));
+    // The part is gone: it waits for no later unit. With the policy of a jitless isolate `g` gets it.
+    for wait in [false, true] {
+        if wait {
+            g_part(true).wait();
+        }
+        let mut iso = defs_isolate(ExecOptions::jitless());
+        assert_eq!(hot_count(&mut iso, "units"), u64::from(wait));
+    }
+}
+
+/// Two units with equal bytes in one isolate (two files with one text): each one has its own map of the
+/// text, because a code address names one function of an isolate.
+#[test]
+fn unit_loader_hot_two_units_with_equal_bytes_both_run_their_code() {
+    let mut iso = hot_isolate(ExecOptions::jitless(), true);
+    let twice = |iso: &mut Isolate| {
+        for native in [false, true] {
+            run_js(iso, call_g_walk()).unwrap();
+            assert_eq!(walked_through_g(iso), native);
+        }
+    };
+    twice(&mut iso);
+    let first = info(&iso, "g").slot.entry();
+    g_part(true).wait();
+    iso.with_cx_checkpoint(|cx| cx.run_script(defs(), "again.js").map(|_| ()))
+        .unwrap();
+    twice(&mut iso);
+    let counts = ["units", "installed"].map(|n| hot_count(&mut iso, n));
+    assert_eq!(counts, [2, 2]);
+    assert_ne!(first, info(&iso, "g").slot.entry());
 }

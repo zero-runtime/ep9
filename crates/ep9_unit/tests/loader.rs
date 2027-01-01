@@ -105,6 +105,7 @@ fn variant(lowering: u8, entry: u32) -> Variant {
         fuse_refs: 0,
         fuse_count: 0,
         cpu_required: 0,
+        loops: Vec::new(),
     }
 }
 

@@ -24,10 +24,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::TestUnit;
-use ep9_bytecode::{header_offsets, sha256::sha256};
+use ep9_bytecode::{VerifiedUnit, header_offsets, sha256::sha256};
 use ep9_unit::bunit::fits_text;
 use ep9_unit::cache::{Kind, Request};
-use ep9_unit::{HostInfo, SectionKind};
+use ep9_unit::{HostInfo, SectionKind, functions};
+use ep9_vm::Value;
 
 const LIFE: Duration = Duration::from_secs(120);
 
@@ -171,10 +172,78 @@ fn unit_of(module: bool, text: &str) -> TestUnit {
     a1::bytecode_unit(&unit, text, &HostInfo::current())
 }
 
-/// The unit with a text section: it has a native part, which no `ep9` runs yet.
+/// The unit with a text section, but no function table: it has a native part, which no `ep9` runs.
 fn with_native_part(mut unit: TestUnit) -> TestUnit {
     unit.sections
         .push((SectionKind::Text, common::filler(7, 64)));
+    unit
+}
+
+/// The unit with native code for function 1, which must be a `function f() {}`: it returns undefined.
+/// The code is written by hand, because no part of this build makes unit code.
+fn with_native_f(mut unit: TestUnit, code: &VerifiedUnit) -> TestUnit {
+    let undefined = Value::UNDEFINED.to_bits();
+    let mut text = Vec::new();
+    if cfg!(target_arch = "aarch64") {
+        // movz x0, #a; movk x0, #b, lsl 16; movk x0, #c, lsl 32; movk x0, #d, lsl 48; ret
+        for i in 0..4u32 {
+            let part = (undefined >> (16 * i)) as u32 & 0xFFFF;
+            let op = if i == 0 { 0xD280_0000 } else { 0xF280_0000 };
+            text.extend_from_slice(&(op | i << 21 | part << 5).to_le_bytes());
+        }
+        text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+    } else {
+        // mov rax, imm64; ret
+        text.extend_from_slice(&[0x48, 0xB8]);
+        text.extend_from_slice(&undefined.to_le_bytes());
+        text.push(0xC3);
+    }
+    let len = text.len() as u32;
+    let mut unwind = Vec::new();
+    if cfg!(windows) {
+        // A function with no prolog: UNWIND_INFO version 1 with no code, after the text.
+        text.resize(text.len().next_multiple_of(4), 0xCC);
+        for v in [0, len, text.len() as u32] {
+            unwind.extend_from_slice(&v.to_le_bytes());
+        }
+        text.extend_from_slice(&[1, 0, 0, 0]);
+    } else {
+        // The CIE: version 1, "zR" with absolute pointers, CFA = the stack pointer (and on x86-64 the
+        // return address below it). Then the FDE of the function, which changes nothing, and the end.
+        unwind.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 1, b'z', b'R', 0, 1, 0x78]);
+        if cfg!(target_arch = "aarch64") {
+            unwind.extend_from_slice(&[30, 1, 0, 0x0C, 31, 0, 0, 0, 0, 0]);
+        } else {
+            unwind.extend_from_slice(&[16, 1, 0, 0x0C, 7, 8, 0x90, 1, 0, 0]);
+        }
+        let back = unwind.len() as u32 + 4;
+        unwind.extend_from_slice(&24u32.to_le_bytes());
+        unwind.extend_from_slice(&back.to_le_bytes());
+        unwind.extend_from_slice(&0u64.to_le_bytes());
+        unwind.extend_from_slice(&u64::from(len).to_le_bytes());
+        unwind.extend_from_slice(&[0; 4 + 4]);
+    }
+    let table = functions::encode(&[functions::Entry {
+        function: 1,
+        digest: ep9_vm::Cx::unit_function_digests(code)[1],
+        variants: vec![functions::Variant {
+            kind: functions::VariantKind::AotBaseline,
+            lowering: functions::lowering::JITLESS,
+            tag: 0,
+            entry: 0,
+            text_len: len,
+            meta: functions::NO_META,
+            meta_len: 0,
+            fuse_refs: 0,
+            fuse_count: 0,
+            cpu_required: 0,
+            loops: Vec::new(),
+        }],
+    }]);
+    unit.header.runtime_table_len = HostInfo::current().runtime_table_len;
+    unit.sections.push((SectionKind::Text, text));
+    unit.sections.push((SectionKind::Rodata, table));
+    unit.sections.push((SectionKind::Unwind, unwind));
     unit
 }
 
@@ -700,6 +769,54 @@ fn inv_e3_native_fields() {
         assert_eq!(out.units(), ["bytecode a.js", "native-n/a b.js"], "{out:?}");
         out.one_warning(0, &["warning: a.js: native part ", "(bytecode: "]);
     }
+}
+
+/// The native code of a unit runs in a run with no JIT, in the bare engine and in the runtime. A run with a
+/// JIT takes the bytecode of the unit and says so.
+#[test]
+fn native_code_runs_with_jitless_only() {
+    // `f` gets its feedback vector, and its native code with it, at the 8th call.
+    let text = "function f() {}\nfor (let i = 0; i < 9; i++) f();\nprint(f());\n";
+    let code = |module| {
+        let kind = if module { Kind::Module } else { Kind::Script };
+        a1::compile(&Request::js(kind, module, text).expect("a request")).expect("compiles")
+    };
+    let d = script_dir("native", text);
+    d.write(
+        "a.ep9u",
+        with_native_f(unit_of(false, text), &code(false)).encode(),
+    );
+    let app = app("native-run", &[("app.js", text)], |_, u| {
+        Some(with_native_f(u, &code(true)).encode())
+    });
+    let jitless_build = ep9_vm::ExecOptions::default().preset() == ep9_vm::Preset::JITLESS;
+    let runs = |args: &[&str]| {
+        [
+            (with_unit(&d, args), "a.ep9u"),
+            (run_app(&app, args, "app.js"), "app.js"),
+        ]
+    };
+    for (out, name) in runs(&["--jitless"]) {
+        let out = out.ok("undefined\n");
+        assert_eq!(out.stat("native-functions"), 1, "{out:?}");
+        assert_eq!(out.stat("native-entered"), 1, "{out:?}");
+        assert!(out.stat("native-bytes") > 0);
+        out.all_loaded(&[format!("load {name}").as_str()]);
+    }
+    with_unit(&d, &["--jitless", "--unit-strict"]).ok("undefined\n");
+    if jitless_build {
+        return;
+    }
+    for (out, name) in runs(&[]) {
+        let out = out.ok("undefined\n");
+        assert_eq!(out.units(), [format!("bytecode {name}")], "{out:?}");
+        assert!(!out.stderr.contains("native-functions"), "{out:?}");
+        out.one_warning(
+            0,
+            &["(bytecode: the native code of a unit runs with --jitless only)"],
+        );
+    }
+    strict_refuses(&d, &[], "(bytecode: ");
 }
 
 /// E7: the hash seed is not in a unit.

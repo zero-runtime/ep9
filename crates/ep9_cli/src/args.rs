@@ -351,6 +351,19 @@ pub struct Tier {
     pub t0: bool,
     /// `--tier-report`: print the T1 counts of the run to stderr at exit.
     pub report: bool,
+    /// `--jitless`: the jitless preset, also in an ep9 with a JIT. The ep9 without one has no other.
+    pub jitless: bool,
+}
+
+impl Tier {
+    /// The preset of the run.
+    pub fn preset(self) -> ep9_vm::Preset {
+        if self.jitless {
+            ep9_vm::Preset::JITLESS
+        } else {
+            ep9_vm::ExecOptions::default().preset()
+        }
+    }
 }
 
 /// The usage lines of the tier flags (after [`USAGE`]). The flags are a diagnostic: the report
@@ -370,6 +383,8 @@ in a build with no T1):
   --tier-report        at exit, print the counts of T1 and T2 to stderr (\"ep9: t1 compiled=N
                        refused=M causes=... text=BYTES\"); needs --tier=baseline, --tier=opt or
                        --force-tier
+  --jitless            run with no JIT: the interpreter, and the native code of the units that have
+                       some; not with --tier or --force-tier
 ";
 
 /// Parses one tier flag (`--tier`, `--force-tier`, `--tier-report`, or `--tier=` / `--force-tier=`).
@@ -394,6 +409,10 @@ pub(crate) fn parse_tier_flag(
             tier.report = true;
             Some(Ok(()))
         }
+        "--jitless" => {
+            tier.jitless = true;
+            Some(Ok(()))
+        }
         a if a.starts_with("--tier=") => Some(set_tier(tier, &a["--tier=".len()..])),
         a if a.starts_with("--force-tier=") => {
             Some(set_force_tier(tier, &a["--force-tier=".len()..]))
@@ -410,13 +429,16 @@ pub(crate) fn check_tier(tier: Tier) -> Result<(), String> {
     if tier.report && !tier.flags.on() {
         return Err("--tier-report needs --tier=baseline, --tier=opt or --force-tier".into());
     }
+    if tier.jitless && tier.flags.on() {
+        return Err("--jitless does not go with --tier or --force-tier".into());
+    }
     Ok(())
 }
 
 /// True if `a` is a tier flag: `--tier`, `--force-tier`, `--tier-report`, or a `--tier=` or
 /// `--force-tier=` form.
 fn is_tier_flag(a: &str) -> bool {
-    matches!(a, "--tier" | "--force-tier" | "--tier-report")
+    matches!(a, "--tier" | "--force-tier" | "--tier-report" | "--jitless")
         || a.starts_with("--tier=")
         || a.starts_with("--force-tier=")
 }
@@ -766,6 +788,24 @@ mod tests {
             &["--tier=", "x.js"][..],
             &["x.js", "--tier"][..],
             &["x.js", "--force-tier"][..],
+        ] {
+            assert!(tier(args).is_err(), "{args:?}");
+        }
+    }
+
+    /// `--jitless` gives the jitless preset in every build; with a T1 flag it is a usage error.
+    #[test]
+    fn the_jitless_flag_gives_the_jitless_preset() {
+        let tier = |a: &[&str]| run_tier(a).map(|(_, t)| t);
+        let build = ep9_vm::ExecOptions::default().preset();
+        assert_eq!(tier(&["x.js"]).unwrap().preset(), build);
+        let t = tier(&["--jitless", "x.js"]).unwrap();
+        assert!(t.jitless && !t.flags.on());
+        assert_eq!(t.preset(), ep9_vm::Preset::JITLESS);
+        for args in [
+            &["--jitless", "--tier=baseline", "x.js"][..],
+            &["--force-tier=baseline", "--jitless", "x.js"][..],
+            &["--jitless", "--tier-report", "x.js"][..],
         ] {
             assert!(tier(args).is_err(), "{args:?}");
         }

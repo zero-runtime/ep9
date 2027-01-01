@@ -45,6 +45,17 @@ The package is private (not on npm). Import it by path: `tools/rolldown-plugin-e
 | `jobs` | the lower of 4 and `os.availableParallelism()` | an integer 1-64: the most `ep9c` processes at one time |
 | `strict` | `true` | `true`: one chunk with no unit fails the build, and the unit folder is removed (no `units.json`). `false`: one warning for each such chunk, and `"unit": null` in its entry |
 | `timeoutMs` | 120000 | an integer 1000-3600000: the time limit of each `ep9c` process |
+| `baseline` | `false` | `true`: `ep9c build --baseline`, so each unit also has native code for the target of that `ep9c`. An `ep9` that runs with no JIT (`ep9 run --jitless`) runs it, any other one runs the bytecode of the same unit |
+| `facts` | none | with `baseline`: a file of `ep9 run --facts-out <file>`. Only the functions that this run needed get native code, so the units are smaller and mostly faster. A relative name is resolved from the process directory. A chunk that is not in the file gets the choice with no facts, and a warning |
+
+Native code for the functions that count takes 2 builds with the same input:
+
+```sh
+rolldown -c                                                  # the chunks
+ep9 run --facts-out app.facts dist/app.js                    # a typical run, which ends by itself
+rolldown -c                                                  # with baseline: true, facts: "app.facts"
+ep9 run --jitless --unit-dir dist/.ep9u dist/app.js
+```
 
 An unknown option name or a bad value throws when the plugin is made.
 
@@ -137,9 +148,9 @@ built, and keep the unit folder as safe as the chunks.
 
 | Layer | File | What | Needs |
 |---|---|---|---|
-| T1 | `test/unit.test.mjs` | 16 tests of the logic with a fake runner in place of `ep9c` | node |
+| T1 | `test/unit.test.mjs` | 18 tests of the logic with a fake runner in place of `ep9c` | node |
 | T2 | `test/e2e.test.mjs` | the pinned app of `test/app` (4 chunks) built by Rolldown 1.5.0 with the real `ep9c`: 4 units, `ep9c inspect` says `outcome: load` for each | the Rolldown pin, an `ep9c` build |
-| T3 | `test/run.test.mjs` | the same app on `ep9 run --unit-dir`: node's output with `compiles 0`; a changed chunk gives 1 warning | as T2, and an `ep9` build |
+| T3 | `test/run.test.mjs` | the same app on `ep9 run --unit-dir`: node's output with `compiles 0`; a changed chunk gives 1 warning; with `baseline`, the native code of 2 chunks runs under `--jitless`, also when `facts` of a run chose it | as T2, and an `ep9` build |
 
 ```sh
 bash scripts/rolldown-plugin-test.sh --t1-only     # T1 (node only)

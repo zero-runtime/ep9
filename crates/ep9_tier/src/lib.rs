@@ -118,6 +118,15 @@ mod t2;
 ))]
 #[doc(hidden)]
 pub use t2::{OptTests, set_opt_tests};
+// The facts of the VM in T1 text, for `ep9c` too: the cfg of `t1`.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+mod facts;
 // The facts of the steps: the cfg of `t1`.
 #[cfg(all(
     feature = "jit",

@@ -426,6 +426,20 @@ pub fn shared_routines(
     layout: VmLayout,
     texts: &SiteTexts,
 ) -> Result<SharedRoutines, Refusal> {
+    some_routines(arch, control, layout, texts, &[true; SHARED_ROUTINE_COUNT])
+}
+
+/// [`SharedRoutines::entries`] of a routine that nobody asked for.
+pub(crate) const NO_ENTRY: u32 = u32::MAX;
+
+/// [`shared_routines`], with the entries `wanted` only, and the routines that those go on to.
+pub(crate) fn some_routines(
+    arch: Arch,
+    control: Control,
+    layout: VmLayout,
+    texts: &SiteTexts,
+    wanted: &[bool; SHARED_ROUTINE_COUNT],
+) -> Result<SharedRoutines, Refusal> {
     let req = CompileRequest {
         bytecode: &[],
         handlers: &[],
@@ -444,16 +458,25 @@ pub fn shared_routines(
     };
     let mut em = Emitter::new(&req);
     em.site_texts = *texts;
-    let labels = ALL_SHARED_NEAR.map(|n| em.near(n));
+    let mut labels = [None; NEAR_ROUTINES];
+    for ((l, n), _) in (labels.iter_mut().zip(ALL_SHARED_NEAR).zip(wanted)).filter(|(_, w)| **w) {
+        *l = Some(em.near(n));
+    }
     em.routines(&[])?;
-    let mut entries = [0u32; SHARED_ROUTINE_COUNT];
+    let mut entries = [NO_ENTRY; SHARED_ROUTINE_COUNT];
     for (dst, l) in entries.iter_mut().zip(labels) {
-        *dst = em.ops.asm().bound(l).ok_or(Refusal::Emit)?;
+        if let Some(l) = l {
+            *dst = em.ops.asm().bound(l).ok_or(Refusal::Emit)?;
+        }
     }
     let word = layout.rt_word(layout.steps.table);
     // A byte that is no opcode has the stub before it: no text calls that one.
     let mut at = 0;
-    for (byte, dst) in (0..=u8::MAX).zip(&mut entries[NEAR_ROUTINES..]) {
+    let steps = entries[NEAR_ROUTINES..].iter_mut();
+    for (byte, (dst, _)) in (0..=u8::MAX)
+        .zip(steps.zip(&wanted[NEAR_ROUTINES..]))
+        .filter(|(_, (_, w))| **w)
+    {
         if byte == 0 || Opcode::from_u8(byte).is_some() {
             at = em.ops.asm().offset();
             em.ops.step_stub(word, byte)?;

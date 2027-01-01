@@ -215,7 +215,7 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
 /// The second feed is the one of the optimizer (H25, the second feed row): the same form, in the literal of
 /// `ep9_opt::request::FrameFacts`.
 pub(crate) const NATIVE_FEED: &[(&str, &str)] = &[
-    ("crates/ep9_tier/src/t1.rs", "layout"),
+    ("crates/ep9_tier/src/facts.rs", "layout"),
     ("crates/ep9_tier/src/t2.rs", "layout"),
 ];
 
@@ -1748,7 +1748,7 @@ use ep9_value::encoding::*;
     /// findings of the push gate at e01953ef).
     #[test]
     fn the_native_code_feed_passes_and_its_neighbours_fail() {
-        const T1: &str = "crates/ep9_tier/src/t1.rs";
+        const T1: &str = "crates/ep9_tier/src/facts.rs";
         const INIT: &str = "native_word_offset: layout::NATIVE_WORD_OFFSET,";
         let feed = "\
 use ep9_vm::layout;
@@ -1835,7 +1835,7 @@ pub(crate) fn layout() -> VmLayout {
     /// `enter_seam`), and the feed init (`ep9_tier` `t1.rs` `layout`).
     const REQUEST: &str = "crates/ep9_baseline/src/request.rs";
     const TEMPLATES: &str = "crates/ep9_baseline/src/templates/mod.rs";
-    const T1_RS: &str = "crates/ep9_tier/src/t1.rs";
+    const T1_RS: &str = "crates/ep9_tier/src/facts.rs";
     const FIELD_DEF: &str = "\
 /// The VM facts that T1 text bakes in.
 pub struct VmLayout {
@@ -2087,7 +2087,7 @@ mod other {
         assert_eq!(
             super::NATIVE_FEED,
             [
-                ("crates/ep9_tier/src/t1.rs", "layout"),
+                ("crates/ep9_tier/src/facts.rs", "layout"),
                 ("crates/ep9_tier/src/t2.rs", "layout")
             ]
         );
@@ -2099,8 +2099,8 @@ mod other {
     fn an_unused_native_feed_entry_is_a_finding() {
         let mut r = Report::default();
         let src = "pub(crate) fn layout() -> VmLayout { VmLayout { hole: 1 } }";
-        lint_source("crates/ep9_tier/src/t1.rs", src, &mut r).expect("fixture parses");
-        super::unused_allows(&["crates/ep9_tier/src/t1.rs".to_string()], &mut r);
+        lint_source("crates/ep9_tier/src/facts.rs", src, &mut r).expect("fixture parses");
+        super::unused_allows(&["crates/ep9_tier/src/facts.rs".to_string()], &mut r);
         let f: Vec<_> = r.findings.iter().map(|f| (f.line, f.rule)).collect();
         assert_eq!(f, [(1, "allow")]);
         assert!(

@@ -128,23 +128,24 @@ fn exec_of(
     facts: bool,
     dispatch: ep9_vm::Dispatch,
 ) -> Result<ep9_vm::ExecOptions, &'static str> {
-    let exec = ep9_tier::exec_options_for(
-        ep9_vm::ExecOptions::default().preset(),
-        tier.flags,
-        dispatch,
-    )?;
-    Ok(needed_feedback(exec, tier.flags.on(), facts))
+    let exec = ep9_tier::exec_options_for(tier.preset(), tier.flags, dispatch)?;
+    Ok(needed_feedback(exec, tier, facts))
 }
 
 /// `exec` with no more type feedback than the run needs (MODES-D11): T0 runs its record hooks
-/// only if something reads the records, which is T1 (`tier`) or `--facts-out` (`facts`). With no reader
-/// the run is as one of the jitless preset: `ics_only`. T1 needs less than a profile
-/// (`Feedback::WINDOW`), so `--facts-out` asks for each record of the run.
-fn needed_feedback(exec: ep9_vm::ExecOptions, tier: bool, facts: bool) -> ep9_vm::ExecOptions {
+/// only if something reads the records, which is T1 (a flag of `tier`) or `--facts-out` (`facts`). With no
+/// reader the run is as one of the jitless preset: `ics_only`. T1 needs less than a profile
+/// (`Feedback::WINDOW`) and `--jitless` alone gives `ics_only`, so `--facts-out` asks for each record of the
+/// run. (An `ep9` that is built without a JIT stays at `ics_only`.)
+fn needed_feedback(
+    exec: ep9_vm::ExecOptions,
+    tier: args::Tier,
+    facts: bool,
+) -> ep9_vm::ExecOptions {
     use ep9_vm::Feedback;
-    if !tier && !facts {
+    if !tier.flags.on() && !facts {
         exec.feedback(Feedback::ICS_ONLY)
-    } else if facts && exec.feedback_mode() == Feedback::WINDOW {
+    } else if facts && (tier.jitless || exec.feedback_mode() == Feedback::WINDOW) {
         exec.feedback(Feedback::FULL)
     } else {
         exec
@@ -187,6 +188,18 @@ mod tests {
             assert_eq!(exec_of(t0, true, dispatch), default);
             assert_eq!(exec_of(args::Tier::default(), false, dispatch), lean);
             assert_eq!(exec_of(args::Tier::default(), true, dispatch), default);
+        }
+        // `--jitless`: few records, but for a run that writes its facts.
+        for (facts, mode) in [
+            (false, ep9_vm::Feedback::ICS_ONLY),
+            (true, ep9_vm::Feedback::FULL),
+        ] {
+            let exec = exec_of(
+                tier_of(&["--jitless", "x.js"]),
+                facts,
+                ep9_vm::Dispatch::RELEASE,
+            );
+            assert_eq!(exec.map(|e| e.feedback_mode()), Ok(mode), "facts {facts}");
         }
         for a in [
             &["--force-tier=baseline", "x.js"][..],

@@ -20,6 +20,12 @@ abi: #[derive(Debug)] pub enum PromiseCombination<'s> { Done(Local<'s, JsObject>
 abi: #[derive(Debug)] pub struct CollectionCursor<'s> { .. }
 abi: #[derive(Debug)] pub struct IteratorRecord<'s> { .. }
 abi: #[repr(transparent)] pub struct Local<'s, T = JsValue> { .. }
+abi: impl Cx<'_> :: pub fn unit_code_counts(&self) -> Vec<(&'static str, u64)>
+abi: impl Cx<'_> :: pub fn unit_function_digests(&VerifiedUnit) -> Vec<[u8; 16]>
+abi: impl Cx<'_> :: pub fn unit_function_flags(&ep9_bytecode::Function) -> u32
+abi: impl Cx<'_> :: pub unsafe fn unit_code(&VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>)]) -> Option<UnitCode>
+abi: impl UnitCode :: pub fn offer(self)
+abi: impl core::fmt::Debug for UnitCode
 abi: impl Downcast for FlatStr
 abi: impl Downcast for JsArray
 abi: impl Downcast for JsFunction
@@ -636,6 +642,7 @@ embed (not core): pub const fn int32_bits(i32) -> u64
 embed (not core): pub const fn int32_of(u64) -> i32
 embed (not core): pub fn build_info() -> BuildInfo
 embed (not core): pub fn build_snapshot(Option<&'static BuiltinTable>) -> Result<[Vec<u8>; SECTIONS], String>
+embed (not core): pub fn export_all_facts(&Isolate) -> Result<Vec<u8>, &'static str>
 embed (not core): pub fn export_facts(&Isolate, &ep9_facts::UnitHash) -> Result<ep9_facts::FactSnapshot, &'static str>
 embed (not core): pub static VM_BUILTINS: &BuiltinTable
 embed (not core): pub struct DebugCx<'c, 's> { .. }
@@ -773,9 +780,11 @@ path: ep9_vm::abi::PropertyDescriptor
 path: ep9_vm::abi::Rest
 path: ep9_vm::abi::ScratchList
 path: ep9_vm::abi::ToPrimitiveHint
+path: ep9_vm::abi::export_all_facts
 path: ep9_vm::abi::export_facts (part 2, not core: V8-A13)
 path: ep9_vm::build_info = exec::build_info
 path: ep9_vm::build_snapshot = snapshot::build_snapshot
+path: ep9_vm::export_all_facts = abi::export_all_facts
 path: ep9_vm::check_snapshot = snapshot::check_snapshot
 path: ep9_vm::check_tables = builtins::check_tables
 path: ep9_vm::debug = pub mod debug
@@ -1325,10 +1334,12 @@ abi: impl<'s> Cx<'s> :: pub fn walk_reserve(&mut self, impl Into<Local<'s, JsObj
 abi: impl<'s> Cx<'s> :: pub fn walk_to_array(&mut self, Walk<'s>) -> JsResult<Local<'s, JsArray>>
 path: ep9_vm::Callback = abi::Callback
 path: ep9_vm::OwnKind = abi::OwnKind
+path: ep9_vm::UnitCode = abi::UnitCode
 path: ep9_vm::Walk = abi::Walk
 path: ep9_vm::WalkIds = abi::WalkIds
 path: ep9_vm::abi::Callback
 path: ep9_vm::abi::OwnKind
+path: ep9_vm::abi::UnitCode
 path: ep9_vm::abi::Walk
 path: ep9_vm::abi::WalkIds
 abi: impl<'s> Cx<'s> :: pub fn set_result_length(&mut self, impl Into<Local<'s, JsArray>>, u64)
@@ -1347,6 +1358,7 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_split_kept(&mut self, impl Into<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn single_units(&mut self, impl Into<Local<'s, JsString>>, usize) -> Option<Local<'s, JsArray>>
 abi: impl<'s> Cx<'s> :: pub fn split_keep(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>)
 abi: impl<'s> Cx<'s> :: pub fn split_kept(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsArray>>
+abi: pub struct UnitCode(_)
 embed (not core): #[doc(hidden)] #[cfg(feature = "fastdiff-hits")] pub fn regexp_code_made(&Isolate) -> Option<u32>
 embed (not core): #[derive(Clone, Copy)] pub struct Leaf { .. }
 embed (not core): #[derive(Clone, Copy)] pub struct Snapshot { .. }

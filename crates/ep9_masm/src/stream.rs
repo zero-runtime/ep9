@@ -359,6 +359,62 @@ pub struct CodeDesc {
     pub labels: Vec<Option<u32>>,
 }
 
+impl CodeDesc {
+    /// Puts the text of `other` behind this one, at the next multiple of `align`, and gives its place. The
+    /// gap has an instruction that traps. A pc-relative call of the stub `id` in `other` becomes a call of the
+    /// label `stubs[id]` of this stream, so the 2 texts are 1 text with no reference out of it.
+    pub fn append(
+        &mut self,
+        other: &CodeDesc,
+        align: usize,
+        stubs: &[Label],
+    ) -> Result<u32, EmitError> {
+        if self.arch != other.arch {
+            return Err(EmitError::WrongArch { at: 0 });
+        }
+        let at = self.text.len().next_multiple_of(align.max(1));
+        let end = at + other.text.len();
+        if u32::try_from(end).is_err() {
+            return Err(EmitError::TooLong);
+        }
+        // `udf #0` is 4 bytes of 0; `int3`.
+        let trap = match self.arch {
+            Arch::A64 => 0,
+            Arch::X64 => 0xCC,
+        };
+        self.text.resize(at, trap);
+        self.text.extend_from_slice(&other.text);
+        let (at, first) = (at as u32, self.labels.len() as u32);
+        let moved = |l: &Option<u32>| l.map(|l| l + at);
+        self.labels.extend(other.labels.iter().map(moved));
+        for r in &other.relocs {
+            let target = match r.target() {
+                Some(Target::Local(l)) => Some(Target::Local(Label(first + l.0))),
+                Some(Target::Stub(id)) if r.form.class() == FormClass::PcRelative => {
+                    let l = stubs.get(id as usize).copied();
+                    Some(Target::Local(l.ok_or(EmitError::NoSuchLabel(Label(id)))?))
+                }
+                other => other,
+            };
+            let (code, index) = target.map_or((r.code, r.index), |t| (t.kind().code(), t.index()));
+            self.relocs.push(Reloc {
+                at: r.at + at,
+                insn: r.insn + at,
+                form: r.form,
+                code,
+                index,
+            });
+        }
+        Ok(at)
+    }
+
+    /// A new label at `at`.
+    pub fn label_at(&mut self, at: u32) -> Label {
+        self.labels.push(Some(at));
+        Label(self.labels.len() as u32 - 1)
+    }
+}
+
 /// An emit error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmitError {

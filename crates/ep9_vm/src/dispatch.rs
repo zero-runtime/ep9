@@ -76,6 +76,8 @@ pub const NO_CODE: u8 = 0xFF;
 #[repr(C)]
 pub struct DispatchSlot {
     kind: [Cell<u8>; 2],
+    /// T0 or Rust code went into native code of this slot ([`DispatchSlot::ran`]). In a byte that was padding.
+    ran: Cell<bool>,
     /// The call word ([`call_word`]), in bytes that were padding.
     call: Cell<u32>,
     entry: Cell<usize>,
@@ -88,6 +90,7 @@ impl DispatchSlot {
     pub const fn new(kind: DispatchKind, entry: usize) -> DispatchSlot {
         DispatchSlot {
             kind: [Cell::new(kind as u8), Cell::new(FORM_NESTED)],
+            ran: Cell::new(false),
             call: Cell::new(call_word::NEVER),
             entry: Cell::new(entry),
         }
@@ -97,6 +100,7 @@ impl DispatchSlot {
     pub const fn empty() -> DispatchSlot {
         DispatchSlot {
             kind: [Cell::new(NO_CODE), Cell::new(FORM_NESTED)],
+            ran: Cell::new(false),
             call: Cell::new(call_word::NEVER),
             entry: Cell::new(0),
         }
@@ -310,6 +314,18 @@ impl DispatchSlot {
         debug_assert!(form == FORM_NESTED || form == FORM_THREADED);
         self.entry.set(entry);
         self.set_kind_form(kind as u8, form);
+    }
+
+    /// T0 or Rust code goes into the native code of this slot now. A direct call from native code notes nothing:
+    /// it is in assembly that T1 shares. So no slot has the note only if no native code ran.
+    #[inline(always)]
+    pub(crate) fn note_ran(&self) {
+        self.ran.set(true);
+    }
+
+    /// True if T0 or Rust code ever went into native code of this slot. Only a count reads it (`unit_hot.rs`).
+    pub(crate) fn ran(&self) -> bool {
+        self.ran.get()
     }
 
     /// The form byte, then the kind byte (the kind byte is the one a call tests first).

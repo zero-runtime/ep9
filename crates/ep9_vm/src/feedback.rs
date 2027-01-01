@@ -312,11 +312,13 @@ fn link(fi: &FunctionInfo, slot: &Slot, v: u64) {
 
 /// The end of [`make`]: [`link`], then the tier sample `HotReason::VectorMade` of `fi` (one null
 /// test with no tier hooks; `tier.rs`). After the link, so the hook sees the vector, and the new
-/// cell is in its unit slot (a root).
+/// cell is in its unit slot (a root). Then the unit code of `fi`, if its unit has some
+/// (`unit_hot.rs`).
 #[inline(always)]
 fn made(rt: &Runtime, fi: &FunctionInfo, slot: &Slot, v: u64) {
     link(fi, slot, v);
     crate::tier::sample(rt, fi, crate::tier::HotReason::VectorMade);
+    crate::unit_hot::vector_made(rt, fi);
 }
 
 // ---- the texts of T1 (`t1_call.rs`), at the file end, so no line above moves ----

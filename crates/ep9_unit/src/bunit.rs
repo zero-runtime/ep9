@@ -19,8 +19,11 @@
 //!        no text section, Load --------------------------> Load(unit)
 //!        no text section, a step-4 difference -----------> NativeNa(unit): nothing to drop;
 //!                                                          counted by reason, no warning
-//!        a text section ---------------------------------> Bytecode(unit): native code is the
-//!                                                          A2 loader's case, not A1's
+//!        a text section, Load, a function table and
+//!          unwind data that decode ----------------------> Native(unit, NativePart): the caller
+//!                                                          gives the part to an isolate that runs
+//!                                                          unit code ([`NativePart::code`])
+//!        a text section, else ---------------------------> Bytecode(unit)
 //! ```
 //!
 //! NATIVE-N/A is the one new rule (a1-design.md 4.3; a1-adr-fill.md item 2): a unit with no
@@ -49,7 +52,8 @@ use ep9_bytecode::{
 use crate::cache::{flags_fit, unit_source_flags};
 use crate::check::{Outcome, Sections, Verdict, with_parts};
 use crate::codes::SectionKind;
-use crate::header::{BadUnit, UnitHeader};
+use crate::functions;
+use crate::header::{BadUnit, UnitHeader, compat_flags};
 use crate::host::HostInfo;
 
 /// Why a bytecode unit gives a load error.
@@ -100,8 +104,16 @@ pub enum Opened<'a> {
         /// The step-4 difference.
         verdict: Verdict,
     },
-    /// A unit with a text section: A1 runs its bytecode (native code is the A2 loader's).
-    /// `verdict` is `Load` when only the opener, not the host, leaves the native part out.
+    /// Every check passed and the unit has native code (A3): use every section, or leave the native
+    /// part out in an isolate that runs no unit code.
+    Native {
+        /// The unit, with the source section attached.
+        unit: VerifiedUnit,
+        /// The native part, which borrows the bytes of the unit.
+        native: NativePart<'a>,
+    },
+    /// A unit with a text section that does not run here: its bytecode runs. `verdict` is `Load` when
+    /// the function table or the unwind section is missing or bad.
     Bytecode {
         /// The unit, with the source section attached.
         unit: VerifiedUnit,
@@ -126,7 +138,7 @@ impl Opened<'_> {
     /// `load-error`.
     pub fn outcome_name(&self) -> &'static str {
         match self {
-            Self::Load(_) => "load",
+            Self::Load(_) | Self::Native { .. } => "load",
             Self::NativeNa { .. } => "native-n/a",
             Self::Bytecode { .. } => "bytecode",
             Self::Source { .. } => "source",
@@ -137,9 +149,10 @@ impl Opened<'_> {
     /// The unit, for the outcomes that run it.
     pub fn unit(&self) -> Option<&VerifiedUnit> {
         match self {
-            Self::Load(u) | Self::NativeNa { unit: u, .. } | Self::Bytecode { unit: u, .. } => {
-                Some(u)
-            }
+            Self::Load(u)
+            | Self::NativeNa { unit: u, .. }
+            | Self::Native { unit: u, .. }
+            | Self::Bytecode { unit: u, .. } => Some(u),
             Self::Source { .. } | Self::LoadError(_) => None,
         }
     }
@@ -153,7 +166,7 @@ impl Opened<'_> {
 /// (`check::with_parts`); the answer is the same.
 pub fn open<'a>(bytes: &'a [u8], host: &HostInfo) -> Opened<'a> {
     let opened = with_parts(bytes, host, |verdict, header, sections| {
-        open_parts(bytes, verdict, header, sections)
+        open_parts(bytes, host, verdict, header, sections)
     });
     opened.unwrap_or_else(|e| Opened::LoadError(OpenError::Check(e)))
 }
@@ -161,6 +174,7 @@ pub fn open<'a>(bytes: &'a [u8], host: &HostInfo) -> Opened<'a> {
 /// [`open`] behind S4 steps 1 and 2: the outcome of `verdict`.
 fn open_parts<'a>(
     bytes: &'a [u8],
+    host: &HostInfo,
     verdict: Verdict,
     header: &UnitHeader,
     sections: &Sections,
@@ -194,7 +208,13 @@ fn open_parts<'a>(
                 Err(e) => return Opened::LoadError(e),
             };
             if section(SectionKind::Text).is_some() {
-                Opened::Bytecode { unit, verdict }
+                let native = (verdict == Verdict::Load)
+                    .then(|| native_part(host, header, &section))
+                    .flatten();
+                match native {
+                    Some(native) => Opened::Native { unit, native },
+                    None => Opened::Bytecode { unit, verdict },
+                }
             } else if verdict == Verdict::Load {
                 Opened::Load(unit)
             } else {
@@ -368,4 +388,100 @@ fn continues(rest: &str) -> bool {
         || rest.starts_with([
             '.', '?', '[', '(', '`', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '=', ',',
         ])
+}
+
+// ---- the native part (A3) ------------------------------------------------------------------------
+
+/// One row of [`NativePart`], as `ep9_vm::Cx::unit_code` takes it: function, digest, kind,
+/// lowering, tag, entry, length, CPU bits, the words of its loops ([`functions::loop_words`]).
+type Row = (u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>);
+
+/// The native part of a unit whose checks all passed ([`Opened::Native`]): its text, its unwind
+/// section and its function table. It borrows the bytes that were checked, so they cannot change
+/// between the check and [`NativePart::code`].
+#[derive(Clone, Debug)]
+pub struct NativePart<'a> {
+    host: HostInfo,
+    content_hash: [u8; 32],
+    text: &'a [u8],
+    unwind: &'a [u8],
+    pads: bool,
+    rows: Vec<Row>,
+}
+
+impl NativePart<'_> {
+    /// The functions with native code (a function with 2 variants counts twice).
+    pub fn functions(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The length of the text.
+    pub fn text_len(&self) -> usize {
+        self.text.len()
+    }
+
+    /// A copy of the native part for the load of `unit` (`ep9_vm::UnitCode::offer`): each function of it
+    /// then gets its native code when it is hot, in an isolate whose preset runs unit code. `None`, and
+    /// `unit` runs its bytecode: the part was opened for another host than this one, or its function
+    /// table does not lie in the text in pieces.
+    pub fn code(&self, unit: &VerifiedUnit) -> Option<ep9_vm::UnitCode> {
+        let now = HostInfo::current();
+        if self.host != now {
+            return None;
+        }
+        // SAFETY: `open` made this value from bytes that it checked: the verdict (S4 steps 1-4) was
+        // Load on the host that this process runs on (compared just now), and the fields are the
+        // sections and the content hash of those bytes, which the borrow keeps unchanged. `unit` only
+        // names the source text: a function runs this code only if its bytecode has the digest that
+        // the table binds the code to.
+        #[allow(unsafe_code)]
+        unsafe {
+            ep9_vm::Cx::unit_code(
+                unit,
+                self.content_hash,
+                self.text,
+                self.unwind,
+                self.pads,
+                now.cpu_features,
+                &self.rows,
+            )
+        }
+    }
+}
+
+/// The native part of the sections of a unit with the verdict Load; `None` when there is no function
+/// table or no unwind section, or the table is bad. A variant that names a fuse has no row: this
+/// loader checks no fuse.
+fn native_part<'a>(
+    host: &HostInfo,
+    header: &UnitHeader,
+    section: &impl Fn(SectionKind) -> Option<&'a [u8]>,
+) -> Option<NativePart<'a>> {
+    let text = section(SectionKind::Text)?;
+    let unwind = section(SectionKind::Unwind)?;
+    let (entries, _) = functions::decode(section(SectionKind::Rodata)?, text.len()).ok()?;
+    let mut rows = Vec::with_capacity(entries.len());
+    for e in &entries {
+        for v in e.variants.iter().filter(|v| v.fuse_count == 0) {
+            rows.push((
+                e.function,
+                e.digest,
+                v.kind.code(),
+                v.lowering,
+                v.tag,
+                v.entry,
+                v.text_len,
+                v.cpu_required,
+                functions::loop_words(&v.loops),
+            ));
+        }
+    }
+    Some(NativePart {
+        host: *host,
+        content_hash: header.content_hash,
+        text,
+        unwind,
+        pads: header.compat_flags & compat_flags::HAS_PADS != 0,
+        rows,
+    })
 }

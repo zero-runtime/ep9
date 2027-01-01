@@ -327,3 +327,9 @@ pub use abi::{HostDataForm, HostForm, HostKey, HostMember, HostTable, HostTableF
 pub use abi::HostStep;
 // The fields of an object behind one look at its shape (HH-10, `abi/host_props.rs`).
 pub use abi::{Fields, Puts, ReadSite};
+// Native code of a unit that a function gets with its feedback vector: `unit_hot.rs`,
+// `abi/unit_code.rs`. Here, after the cited lines above, so their line numbers stay.
+mod unit_hot;
+pub use abi::UnitCode;
+// The facts of a run, for an embedder that writes them (`--facts-out`).
+pub use abi::export_all_facts;

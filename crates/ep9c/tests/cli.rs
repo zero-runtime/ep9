@@ -381,6 +381,17 @@ fn usage_errors_are_exit_2() {
         // Unit names that differ only in case: one file where names ignore case (Codex round 1
         // on PR-B, F2), so a usage error on every host.
         &["build", "--bytecode", "a.js", "y/A.js", "--out-dir", "u"],
+        // `--facts` is for the choice of native code.
+        &[
+            "build",
+            "--bytecode",
+            "a.js",
+            "--facts",
+            "a.js",
+            "-o",
+            "a.ep9u",
+        ],
+        &["build", "--baseline", "a.js", "-o", "a.ep9u", "--facts"],
         &["inspect"],
         &["inspect", "a.ep9u", "b.ep9u"],
     ];
@@ -389,6 +400,26 @@ fn usage_errors_are_exit_2() {
         assert_eq!(code(&o), EXIT_USAGE, "{args:?}: {}", stderr(&o));
         assert!(stderr(&o).contains("usage: ep9c build"), "{args:?}");
         assert!(stdout(&o).is_empty(), "{args:?}");
+    }
+    // A `--facts` file that is not there, and one that is no file of facts: before any unit is written.
+    for (file, why) in [
+        ("none.facts", "cannot read none.facts: "),
+        ("a.js", "a.js: no facts of a run: "),
+    ] {
+        let o = ep9c(
+            &[
+                "build",
+                "--baseline",
+                "a.js",
+                "--facts",
+                file,
+                "-o",
+                "a.ep9u",
+            ],
+            &dir,
+        );
+        assert_eq!(code(&o), EXIT_USAGE, "{}", stderr(&o));
+        assert!(stderr(&o).contains(why), "{}", stderr(&o));
     }
     assert!(!dir.join("a.ep9u").exists());
     assert!(!dir.join("u").exists());
@@ -404,6 +435,52 @@ fn usage_errors_are_exit_2() {
     let o = ep9c(&["--help"], &dir);
     assert_eq!(code(&o), EXIT_OK);
     assert!(stdout(&o).starts_with("usage: ep9c build"));
+}
+
+/// `--facts` takes a file with the snapshots of more units. With no snapshot of the text the build says so
+/// and gives the unit of a build with no facts.
+#[test]
+fn facts_of_other_files_give_a_warning() {
+    use ep9_facts::{BinaryHint, FactHeader, FactSnapshot, FactSource, SlotFacts};
+    let dir = fresh_dir("facts");
+    fs::write(dir.join("a.js"), SMALL).unwrap();
+    let of = |hash| {
+        let mut s = FactSnapshot::new(FactHeader {
+            bytecode_abi: ep9_bytecode::ABI_VERSION,
+            unit_hash: [hash; 32],
+            source: FactSource::Runtime,
+        });
+        s.insert(0, 0, SlotFacts::BinaryOp(BinaryHint::INT32))
+            .unwrap();
+        s
+    };
+    fs::write(
+        dir.join("f.facts"),
+        ep9_facts::encode_set(&[of(2), of(1)]).unwrap(),
+    )
+    .unwrap();
+    let plain = ep9c(&["build", "--baseline", "a.js", "-o", "plain.ep9u"], &dir);
+    assert_eq!(code(&plain), EXIT_OK, "{}", stderr(&plain));
+    let o = ep9c(
+        &[
+            "build",
+            "--baseline",
+            "a.js",
+            "--facts",
+            "f.facts",
+            "-o",
+            "a.ep9u",
+        ],
+        &dir,
+    );
+    assert_eq!(code(&o), EXIT_OK, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("warning: a.js: --facts not used: "),
+        "{}",
+        stderr(&o)
+    );
+    let read = |name| fs::read(dir.join(name)).unwrap();
+    assert_eq!(read("a.ep9u"), read("plain.ep9u"));
 }
 
 /// A command-line argument that is not UTF-8 (a Unix file name can be any bytes) is a usage
@@ -492,19 +569,38 @@ fn inv_i5_not_utf8() {
     assert!(!dir.join("a.ep9u").exists());
 }
 
+/// The files of `ep9_tier` that this crate includes (`#[path]`): the numbers of the VM for the translator.
+const OF_THE_TIER: [&str; 2] = ["facts.rs", "steps.rs"];
+
+/// The lines of the source that name `ep9_vm`, and the functions of `Cx` that it calls: numbers of the VM
+/// and facts of a compiled function. None runs JS or takes an isolate.
+const VM_FACTS: &[(&str, &str)] = &[
+    ("native.rs", "use ep9_vm::{Cx, layout};"),
+    ("facts.rs", "use ep9_vm::Value;"),
+    ("facts.rs", "use ep9_vm::layout;"),
+    ("facts.rs", "name_load: ep9_vm::tier::STUB_OP_NAME_LOAD,"),
+    ("facts.rs", "name_bit: ep9_vm::tier::KEYED_NAME_BIT,"),
+    ("steps.rs", "use ep9_vm::layout;"),
+    ("native.rs", "Cx::unit_function_digests"),
+    ("native.rs", "Cx::unit_function_flags"),
+];
+
 /// Row I9 (07:141; 13:246): `ep9c` never compiles an eval or `Function()` string. (1) In the
 /// source of the crate the one compile call is the file entry `ep9_frontend::compile` in
-/// `src/build.rs`; no string compile entry, no run-time compile hook and no isolate is named.
+/// `src/build.rs`; no string compile entry, no run-time compile hook and no isolate is named, and the
+/// VM is named only for the facts of the writer of native code ([`VM_FACTS`]).
 /// (2) A file that calls `eval` and `Function` builds to the unit of the file alone: a script
 /// unit with the functions of the file, equal to the compile of the file.
 #[test]
 fn inv_i9_strings_stay_out() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut compile_calls = Vec::new();
-    for e in fs::read_dir(&src).unwrap() {
-        let p = e.unwrap().path();
+    let own = fs::read_dir(&src).unwrap().map(|e| e.unwrap().path());
+    let tier = src.join("../../ep9_tier/src");
+    for p in own.chain(OF_THE_TIER.map(|name| tier.join(name))) {
         let name = p.file_name().unwrap().to_string_lossy().into_owned();
         let text = fs::read_to_string(&p).unwrap();
+        let text = text.split("#[cfg(test)]").next().unwrap();
         for (i, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap();
             for word in [
@@ -516,9 +612,17 @@ fn inv_i9_strings_stay_out() {
                 "FunctionCtorKind",
                 "CompilerHooks",
                 "Isolate",
-                "ep9_vm",
             ] {
                 assert!(!code.contains(word), "src/{name}:{}: {word}", i + 1);
+            }
+            let allowed = |c: &str| VM_FACTS.contains(&(name.as_str(), c));
+            if code.contains("ep9_vm") {
+                assert!(allowed(code.trim()), "src/{name}:{}: ep9_vm", i + 1);
+            }
+            for (at, _) in code.match_indices("Cx::") {
+                let call = &code[at..];
+                let end = call.find('(').unwrap_or(call.len());
+                assert!(allowed(&call[..end]), "src/{name}:{}: {call}", i + 1);
             }
             compile_calls.extend(
                 code.match_indices("compile(")

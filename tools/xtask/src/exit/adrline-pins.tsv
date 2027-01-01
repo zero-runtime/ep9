@@ -731,8 +731,8 @@ pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/trace.rs:1011	crates/ep9_
 # MEM-UNITS (2026-12-28): H02:43 got the dated fill note on Kept; facts_export.rs and runtime.rs changed Box<LoadedUnit> to KBox<LoadedUnit>; diff map shifts feedback.rs:180 to 182.
 pin	H37-hint-side-table.md	docs/adr/H02-bytecode-abi.md:43	docs/adr/H02-bytecode-abi.md	^All integers little endian\. Header 168 bytes \(ABI 5; 160 in ABI 1-4\); then 6 sections back to back	0
 pin	13-execution-modes.md	crates/ep9_vm/src/feedback.rs:180	crates/ep9_vm/src/feedback.rs	^        init\(c, slot_offset\(i\) \+ fv::VALUE, int32_bits\(0\)\);$	0
-pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:559-577	crates/ep9_vm/src/facts_export.rs	^    fn target_at\(&mut self, units: &\[KBox<LoadedUnit>\], addr: usize\) -> Option<FunctionRef> \{$	0	^        self\.builtin_infos\(\)\.get\(&addr\)\.copied\(\)$	1
-pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:673-682	crates/ep9_vm/src/facts_export.rs	^    fn instance_of\(&mut self, units: &\[KBox<LoadedUnit>\], v: u64, i: u32\) -> TargetFacts \{$	0	^    /// A Literal slot \(`literal_site\.rs`\):	-2
+pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:597-615	crates/ep9_vm/src/facts_export.rs	^    fn target_at\(&mut self, units: &\[KBox<LoadedUnit>\], addr: usize\) -> Option<FunctionRef> \{$	0	^        self\.builtin_infos\(\)\.get\(&addr\)\.copied\(\)$	1
+pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:711-720	crates/ep9_vm/src/facts_export.rs	^    fn instance_of\(&mut self, units: &\[KBox<LoadedUnit>\], v: u64, i: u32\) -> TargetFacts \{$	0	^    /// A Literal slot \(`literal_site\.rs`\):	-2
 pin	13-execution-modes.md	crates/ep9_vm/src/runtime.rs:256	crates/ep9_vm/src/runtime.rs	^    pub units: RefCell<Vec<KBox<LoadedUnit>>>,$	0
 # ISOLATES-IN-TURN (2026-12-28): H16:659 and H16:661 are historical car 3 MEGA-LEAN review rows whose stub_cache.rs cites must stay pinned at their recorded commits rather than mutating historical rows.
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:125-130	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^        heap\.add_weak_source\(move \|_\| \{$
@@ -752,6 +752,7 @@ history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:512-521	| 3 Veri
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:361-388	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^    fn find\(&self, op: Op, id: u32, name: u64\) -> Option<u64> \{$
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:394-411	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	87c09d58b	^    fn insert\(&self, op: Op, id: u32, name: u64, handler: u64\) \{$
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:256	| 3 Verifier (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^//  \(no multiply; the census picks A1 =
+history	13-execution-modes.md	crates/ep9_unit/src/host.rs:72-73	both are 0 today	d590237	^            root_shapes: \[0; 8\],$
 pin	H01-front-end-boundary.md	docs/plan/08-repo.md:197	docs/plan/08-repo.md	^- From crates\.io with exact pi	0
 pin	H05-always-linked-compiler.md	docs/plan/09-milestones.md:123	docs/plan/09-milestones.md	^  6\. All lone-surrogate eval c	0
 pin	H16-ics-and-feedback.md	docs/plan/02-architecture.md:227	docs/plan/02-architecture.md	^\| PGO capture \(`--profile-out`	0

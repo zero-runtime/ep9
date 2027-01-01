@@ -17,6 +17,7 @@ fn variant(entry: u32, lowering: u8) -> Variant {
         fuse_refs: 0,
         fuse_count: 0,
         cpu_required: 0,
+        loops: Vec::new(),
     }
 }
 
@@ -85,7 +86,7 @@ fn the_reader_refuses_a_bad_table() {
     assert_eq!(with(16 + 32 + 10, 1), Err(BadTable::Reserved));
     let v0 = 16 + 3 * 32;
     assert_eq!(with(v0, 5), Err(BadTable::Kind));
-    for at in [3, 26, 28, 40, 44, 47] {
+    for at in [3, 26, 27, 40, 44, 47] {
         assert_eq!(
             with(v0 + at, 1),
             Err(BadTable::Reserved),
@@ -103,6 +104,54 @@ fn the_reader_refuses_a_bad_table() {
     assert_eq!(with(v0 + 20, 8), Err(BadTable::Reserved));
     // An unknown lowering is not a format error: the loader skips that variant.
     assert!(with(v0 + 1, 9).is_ok());
+}
+
+/// The loops are behind the variants, in their order, and each other form of them is refused.
+#[test]
+fn the_loops_of_a_variant_round_trip_and_a_bad_one_is_refused() {
+    let context = |from, depth, slots| LoopContext { from, depth, slots };
+    let at = |off, at| LoopEntry {
+        off,
+        at,
+        ..LoopEntry::default()
+    };
+    let mut t = sample();
+    t[1].variants[1].loops = vec![
+        at(0, 0),
+        LoopEntry {
+            receiver: true,
+            contexts: vec![context(None, 2, 0), context(Some(-2), 0, 7)],
+            ..at(9, 15)
+        },
+    ];
+    t[2].variants[0].loops = vec![at(300, 4)];
+    let mut good = encode(&t);
+    let (first, second) = (table_size(3, 3), table_size(3, 3) + 4 * (1 + 12));
+    assert_eq!(good.len(), second + 4 * (1 + 3));
+    let end = good.len();
+    good.resize(700, 0);
+    assert_eq!(decode(&good, 48), Ok((t, end)));
+
+    let bad = |at: usize, v: u32| {
+        let mut b = good.clone();
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        assert_eq!(decode(&b, 48).map(|_| ()), Err(BadTable::Loops), "{at} {v}");
+    };
+    // Another place than the one behind the variants, or behind the loops before.
+    let osr = |variant: usize| 16 + 3 * 32 + variant * 48 + 28;
+    bad(osr(1), first as u32 + 4);
+    bad(osr(0), 4);
+    bad(osr(2), first as u32);
+    // No loop, a loop with no end, more words than there are.
+    bad(first, 0);
+    bad(first, 11);
+    bad(first, u32::MAX);
+    // An offset behind the code of the function, headers that do not ascend, an unknown bit, a count of
+    // contexts that is not there.
+    bad(first + 8, 16);
+    bad(first + 16, 0);
+    bad(first + 12, 1 << 16);
+    bad(first + 24, 5);
 }
 
 #[test]

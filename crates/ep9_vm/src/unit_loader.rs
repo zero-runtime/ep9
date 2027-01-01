@@ -148,6 +148,13 @@ type Registration = ep9_platform::unwind::EhFrameRegistration;
 #[cfg(windows)]
 type Registration = ep9_platform::unwind::FunctionTableRegistration;
 
+impl SharedText {
+    /// The address of the first byte of the text.
+    pub(crate) fn base(&self) -> usize {
+        self.text.base()
+    }
+}
+
 /// One mapped unit text of the process (H35 S2), with its unwind registration: shared by
 /// every function of every isolate that loaded the same text and unwind bytes (module doc).
 pub(crate) struct SharedText {
@@ -425,6 +432,21 @@ fn shared_text(text: &[u8], unwind: &[u8], pads: bool) -> Result<Arc<SharedText>
         return Err(Reason::NoText);
     }
     let key = text_key(text, unwind, pads);
+    shared_text_with(key, text, || unwind.to_vec(), pads)
+}
+
+/// [`shared_text`] under the key `key`, which stands for the bytes of `text` and of its unwind data
+/// `unwind()`. The unwind data is made only for a text that is not live.
+pub(crate) fn shared_text_with(
+    key: [u8; 32],
+    text: &[u8],
+    unwind: impl FnOnce() -> Vec<u8>,
+    pads: bool,
+) -> Result<Arc<SharedText>, Reason> {
+    let range = CodeRange::process().map_err(|_| Reason::NoText)?;
+    if text.is_empty() || text.len() > range.size() {
+        return Err(Reason::NoText);
+    }
     // One lock for the lookup and the map: two isolates that load one unit at once map it
     // once.
     let mut texts = TEXTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -437,6 +459,7 @@ fn shared_text(text: &[u8], unwind: &[u8], pads: bool) -> Result<Arc<SharedText>
         sync_text(); // another thread may have mapped it
         return Ok(t);
     }
+    let unwind = unwind();
     if unwind.is_empty() {
         return Err(Reason::NoUnwind);
     }
@@ -444,7 +467,7 @@ fn shared_text(text: &[u8], unwind: &[u8], pads: bool) -> Result<Arc<SharedText>
     #[cfg(unix)]
     ep9_platform::unwind::choose_mode().map_err(|_| Reason::NoUnwind)?;
     let mapped = UnitText::map_with_pads(range, text, pads).map_err(|_| Reason::NoText)?;
-    let reg = register_unwind(&mapped, unwind).map_err(|_| Reason::NoUnwind)?;
+    let reg = register_unwind(&mapped, &unwind).map_err(|_| Reason::NoUnwind)?;
     let t = Arc::new(SharedText {
         _unwind: Some(reg),
         text: mapped,
@@ -675,7 +698,7 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    fn add(&mut self, r: Reason, n: u32) {
+    pub(crate) fn add(&mut self, r: Reason, n: u32) {
         self.counts[r as usize] += n;
     }
 
@@ -723,7 +746,7 @@ pub(crate) fn unit_function_digest(unit: &VerifiedUnit, function: u32) -> Option
 
 /// SHA-256 over a tag and the string table of `unit` (the derived `Hash` of its strings): one
 /// pass, shared by the digests of all its functions ([`function_digest`]).
-fn strings_digest(unit: &VerifiedUnit) -> [u8; 32] {
+pub(crate) fn strings_digest(unit: &VerifiedUnit) -> [u8; 32] {
     #[cfg(test)]
     STRING_TABLE_PASSES.with(|n| n.set(n.get() + 1));
     let mut h = ShaHasher(Sha256::new());
@@ -734,7 +757,7 @@ fn strings_digest(unit: &VerifiedUnit) -> [u8; 32] {
 
 /// The digest of [`unit_function_digest`] for the function `f` of a unit whose
 /// [`strings_digest`] is `strings`.
-fn function_digest(f: &ep9_bytecode::Function, strings: &[u8; 32]) -> [u8; 16] {
+pub(crate) fn function_digest(f: &ep9_bytecode::Function, strings: &[u8; 32]) -> [u8; 16] {
     let mut h = ShaHasher(Sha256::new());
     h.write(b"ep9 unit function digest v2\0");
     f.hash(&mut h);

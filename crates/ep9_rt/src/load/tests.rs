@@ -99,6 +99,7 @@ impl UnitSource for Listed {
             outcome,
             reason: if outcome == Outcome::Load { "" } else { "why" }.to_string(),
             unit,
+            native: None,
         })
     }
 }

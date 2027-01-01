@@ -605,19 +605,21 @@ fn native_entry_registry_entries_and_refusals() {
     assert_eq!(e2.range(), e.range());
 }
 
-/// A generator function gets no unit code (T1: `native_entry_a_generator_resumes_in_its_t1_code`).
+/// A generator function gets unit code, as it gets T1 code
+/// (`native_entry_a_generator_resumes_in_its_t1_code` runs both kinds).
 #[test]
-fn native_entry_registry_refuses_a_generator() {
+fn native_entry_registry_takes_the_unit_code_of_a_generator() {
     let mut iso = isolate(IsolateConfig::default());
     iso.with_cx_checkpoint(|cx| cx.run_script(generator_unit(), "gen.js").map(|_| ()))
         .unwrap();
     let gen_fi = info(&iso, "gen");
     assert!(gen_fi.is_generator());
     let code = stub_range(stub_a0 as *const () as usize, &a0_bytes());
-    // SAFETY: refused before the slot or the registry changes.
+    // SAFETY: `stub_a0` obeys `NativeEntry` (it returns parameter 0, a Value).
     let r = unsafe { install_code(&iso.rt, gen_fi, DispatchKind::AotBaseline, code.clone()) };
-    assert_eq!(r, Err(InstallError::Generator));
-    assert_eq!(gen_fi.slot.kind(), Some(DispatchKind::Interp));
+    assert!(r.is_ok());
+    assert_eq!(gen_fi.slot.kind(), Some(DispatchKind::AotBaseline));
+    uninstall_code(&iso.rt, gen_fi).unwrap();
     // Plain async functions are tested in
     // `native_entry_run_resumed_handles_native_and_refuses_other_kinds`.
     for (name, flags) in [
@@ -640,10 +642,11 @@ fn native_entry_registry_refuses_a_generator() {
         assert!(!fi.is_async_function(), "{name}");
         assert!(fi.is_generator() || fi.is_async_generator(), "{name}");
         let n0 = iso.rt.registry.borrow().len();
-        // SAFETY: refused before the slot or the registry changes.
+        // SAFETY: as above.
         let r = unsafe { install_code(&iso.rt, fi, DispatchKind::AotBaseline, code.clone()) };
-        assert_eq!(r, Err(InstallError::Generator), "{name}");
-        assert_eq!(fi.slot.kind(), Some(DispatchKind::Interp), "{name}");
+        assert!(r.is_ok(), "{name}");
+        assert_eq!(fi.slot.kind(), Some(DispatchKind::AotBaseline), "{name}");
+        uninstall_code(&iso.rt, fi).unwrap();
         assert_eq!(iso.rt.registry.borrow().len(), n0, "{name}");
     }
 }
@@ -1878,8 +1881,7 @@ fn native_entry_an_async_function_resumes_in_its_native_code() {
     for kind in [DispatchKind::Baseline, DispatchKind::AotBaseline] {
         // SAFETY: `stub_a0` obeys `NativeEntry` (it returns parameter 0, a Value).
         unsafe { install_code(&iso.rt, info(&iso, "af"), kind, code.clone()) }.unwrap();
-        let direct = u32::from(kind == DispatchKind::Baseline);
-        assert_eq!(direct_runs(&mut iso), direct, "{kind:?}");
+        assert_eq!(direct_runs(&mut iso), 1, "{kind:?}");
         uninstall_code(&iso.rt, info(&iso, "af")).unwrap();
         assert_eq!(direct_runs(&mut iso), 1, "{kind:?}: back on T0");
     }
@@ -1926,10 +1928,10 @@ fn native_entry_a_generator_resumes_in_its_t1_code() {
         (r, count() - old)
     };
     let code = stub_range(stub_a0 as *const () as usize, &a0_bytes());
-    for _ in 0..2 {
+    for kind in [DispatchKind::Baseline, DispatchKind::AotBaseline] {
         let fi = info(&iso, "g");
         // SAFETY: `stub_a0` obeys `NativeEntry` (it returns parameter 0, a Value).
-        unsafe { install_code(&iso.rt, fi, DispatchKind::Baseline, code.clone()) }.unwrap();
+        unsafe { install_code(&iso.rt, fi, kind, code.clone()) }.unwrap();
         assert_eq!(next(&mut iso), (crate::frame::int32_bits(42), 1));
         uninstall_code(&iso.rt, info(&iso, "g")).unwrap();
         assert_eq!(next(&mut iso), (UNDEFINED, 1), "back on T0");

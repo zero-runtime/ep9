@@ -52,6 +52,10 @@ pub struct RuntimeOptions {
     /// `--load-stats`: the counts of the compiles and the units on stderr, after turn 0 and at the
     /// end ([`crate::load::stats_text`]).
     pub load_stats: bool,
+    /// `--facts-out`: at the end of the run [`crate::cli::run_opts`] writes what the main thread did into this
+    /// file (`ep9_vm::abi::export_all_facts`), for `ep9c build --facts`. The binary gives an `exec` that
+    /// records.
+    pub facts_out: Option<PathBuf>,
     /// `--debug-stress` (a test mode, not in the usage text): `Isolate::debug_stress`.
     pub debug_stress: bool,
     /// `process.dlopen` and `require` of a `.node` file load native code. Off by default: only the user of
@@ -89,6 +93,7 @@ impl Default for RuntimeOptions {
             port: None,
             units: None,
             load_stats: false,
+            facts_out: None,
             debug_stress: false,
             addons: false,
             addon_errors: false,
@@ -100,10 +105,13 @@ impl Default for RuntimeOptions {
 
 impl RuntimeOptions {
     /// What `lazy_files` comes to with the other options. With a debugger a file is whole: a unit with
-    /// stubs is no script for it (`register` in `ep9_vm/src/debug/mod.rs`).
+    /// stubs is no script for it (`register` in `ep9_vm/src/debug/mod.rs`). Facts are of whole files too: a unit
+    /// with stubs has another hash than the one of `ep9c`.
     pub(crate) fn files_mode(&self) -> LazyEval {
-        let whole =
-            self.lazy_eval == LazyEval::Off || self.units.is_some() || self.inspect.is_some();
+        let whole = self.lazy_eval == LazyEval::Off
+            || self.units.is_some()
+            || self.inspect.is_some()
+            || self.facts_out.is_some();
         if whole {
             LazyEval::Off
         } else {

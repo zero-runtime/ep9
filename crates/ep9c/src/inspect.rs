@@ -10,6 +10,7 @@
 //!  a field that differs from this host names the host's value)
 //!  section <kind> offset <o> size <s>                               one line per table entry
 //!  functions: <n>                                                   the bytecode section
+//!  native functions: <n>, text <s> bytes                            a unit whose native code runs
 //! ```
 
 use std::fmt::Write as _;
@@ -52,6 +53,10 @@ pub fn report(bytes: &[u8], host: &HostInfo) -> (String, bool) {
         Ok(n) => writeln!(s, "functions: {n}"),
         Err(e) => writeln!(s, "functions: unknown ({e})"),
     };
+    if let Opened::Native { native, .. } = &opened {
+        let (n, text) = (native.functions(), native.text_len());
+        let _ = writeln!(s, "native functions: {n}, text {text} bytes");
+    }
     (s, !matches!(opened, Opened::LoadError(_)))
 }
 

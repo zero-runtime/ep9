@@ -141,8 +141,6 @@ pub fn bytecode_unit(
     header.source_flags = cache::unit_source_flags(&unit.header);
     header.runtime_table_len = 0;
     header.unit_data_slot = 0;
-    header.root_shapes = [0; 8];
-    header.codegen_flags = [0; 8];
     super::common::TestUnit {
         header,
         sections: vec![

@@ -29,6 +29,7 @@
 pub mod bunit;
 pub mod cache;
 mod check;
+mod codegen;
 mod codes;
 pub mod functions;
 mod header;
@@ -39,6 +40,7 @@ pub mod size;
 pub mod snapshot;
 
 pub use check::{Outcome, Verdict, check, check_linked, unit_section, verdict};
+pub use codegen::{CodegenOptions, LAYOUT};
 pub use codes::{Contract, SectionKind, TEXT_ALIGN_LOG2, Versions, cpu, target_abi, target_arch};
 pub use header::{
     BadUnit, CONTAINER_VERSION, EXTENSION_ALIGN_LOG2, EXTENSION_KIND_MIN, ExtensionEntry,
