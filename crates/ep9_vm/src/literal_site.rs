@@ -1142,3 +1142,31 @@ pub(crate) fn native_clone_widen(
     }
     true
 }
+
+// ---- the empty array of a step of T1 code (`t1_step`) --------------------------------------
+
+/// [`fast_empty_array`] with the cell from the TLAB: no GC point and no call. 0 for each case that needs more.
+#[inline(always)]
+pub(crate) fn empty_array_in_tlab(rt: &Runtime, fi: &FunctionInfo, s: FSlot) -> u64 {
+    const SIZE: usize = obj::FIXED + 8 * arr::FIXED;
+    let Some(shape) = literal_shape(fi, s) else {
+        return 0;
+    };
+    if !is_array_shape(rt, shape) {
+        return 0;
+    }
+    let (shape, site) = site_shape(rt, fi, s, shape);
+    let word0 = ep9_value::Word0::pack(
+        rt.heap.shape_id_of(cell(shape)),
+        ep9_heap::gc_state::WHITE,
+        kind::ARRAY.get(),
+        0,
+    );
+    // SAFETY: an ARRAY cell with no in-object slot has this size, and `shape` is a live shape of the kind.
+    let Some(a) = (unsafe { rt.heap.alloc_in_tlab(SIZE, word0) }) else {
+        return 0;
+    };
+    crate::closure_site::put(a, arr::LENGTH, int32_bits(0));
+    crate::closure_site::put(a, arr::ALLOC_SITE, site);
+    a.to_value().to_bits()
+}

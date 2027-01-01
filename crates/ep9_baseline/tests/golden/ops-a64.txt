@@ -553,3 +553,25 @@ f94013fc ; ldr x28, [sp, #0x20]
 a8c37bfd ; ldp x29, x30, [sp], #0x30
 f945dc10 ; ldr x16, [x0, #0xbb8]
 d61f0200 ; br x16
+3940154b ; ldrb w11, [x10, #0x5]
+5100896b ; sub w11, w11, #0x22
+3940154b ; ldrb w11, [x10, #0x5]
+38604931 ; ldrb w17, [x9, w0, uxtw]
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+78605931 ; ldrh w17, [x9, w0, uxtw #1]
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+91004131 ; add x17, x9, #0x10
+38604a31 ; ldrb w17, [x17, w0, uxtw]
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+f9401349 ; ldr x9, [x26, #0x20]
+91000529 ; add x9, x9, #0x1
+f9001349 ; str x9, [x26, #0x20]
+f9432349 ; ldr x9, [x26, #0x640]
+91000529 ; add x9, x9, #0x1
+f9032349 ; str x9, [x26, #0x640]
+aa0003e3 ; mov x3, x0
+aa1c03e0 ; mov x0, x28
+aa1a03e1 ; mov x1, x26
+f944bf90 ; ldr x16, [x28, #0x978]
+f9404610 ; ldr x16, [x16, #0x88]
+d61f0200 ; br x16

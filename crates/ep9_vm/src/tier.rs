@@ -660,7 +660,10 @@ const EXIT_WORD: usize = RT_INLINE_CAP - 3;
 pub(crate) const LEAVE_WORD: usize = RT_INLINE_CAP - 4;
 pub(crate) const REALMS_WORD: usize = RT_INLINE_CAP - 5;
 pub(crate) const ENTER_WORD: usize = RT_INLINE_CAP - 6;
-const _: () = assert!(RT_ENTRIES <= ENTER_WORD);
+/// The address of the root table, and the one of the "pending message" (`layout::CX_ROOTS`).
+pub(crate) const ROOTS_WORD: usize = RT_INLINE_CAP - 7;
+pub(crate) const MESSAGE_WORD: usize = RT_INLINE_CAP - 8;
+const _: () = assert!(RT_ENTRIES <= MESSAGE_WORD && MESSAGE_WORD < ENTER_WORD);
 const _: () = assert!(size_of::<RuntimeTable>() == RT_ENTRIES * size_of::<usize>());
 
 /// The last field of `Cx` (VM_LAYOUT 2, S4 design §11 row 1): the words that T1 code reads
@@ -678,7 +681,7 @@ pub(crate) struct CxWords {
     /// A copy of the process RuntimeTable (`native::RUNTIME_TABLE`), entry `i` at word `i`, so
     /// a table call is 1 load from the isolate register (S4 design §2, K4). Made once, with
     /// the `Cx`; only a second realm writes 1 word later (`t1_call::more_realms`). Words past the
-    /// table are 0, but the last 6: [`ENTER_WORD`] to [`EXIT_WORD`], and the stub cache entries of
+    /// table are 0, but the last 8: [`MESSAGE_WORD`] to [`EXIT_WORD`], and the stub cache entries of
     /// the loads, and of the stores and defines (`layout::CX_STUB_LOADS`). With [`FarJumps`] each
     /// entry is a stub that goes to it.
     pub rt_inline: [usize; RT_INLINE_CAP],
@@ -696,6 +699,7 @@ impl CxWords {
         rt_inline[..RT_ENTRIES].copy_from_slice(words);
         rt_inline[RT_INLINE_CAP - 2..].copy_from_slice(&rt.stub_cache.tables());
         [rt_inline[REALMS_WORD], rt_inline[LEAVE_WORD]] = crate::t1_call::site_words();
+        [rt_inline[ROOTS_WORD], rt_inline[MESSAGE_WORD]] = rt.root_addresses();
         if let Some(jumps) = rt.exec.get().jumps() {
             jumps.write(&mut rt_inline);
         }
@@ -1197,7 +1201,7 @@ pub enum SiteUse {
     /// A keyed load with names as its keys, from objects only: a routine of the text asks the stub
     /// cache. A hit is cheaper than in T0, a miss is a step after 2 probes.
     Name,
-    /// A keyed load from strings only: a step, and T0 reads the character with no call.
+    /// A keyed load from strings only: a routine of the text reads the character.
     Char,
 }
 
@@ -1340,6 +1344,21 @@ impl FunctionRef<'_> {
         bits >= crate::frame::int32_bits(0)
             && int32_of(bits) as u32 & (KEY | RECEIVER) == keyed::SYMBOL | keyed::OBJECT
             && self.sees_private_names()
+    }
+
+    /// True for a [`SiteUse::Step`] site of an `Add` that saw a string with a string or with a number, and no
+    /// other pair but numbers: its step has a short body for them (`t1_step`).
+    pub fn text_site(self, insn: &ep9_bytecode::Instruction<'_>) -> bool {
+        use ep9_facts::BinaryHint;
+        const OTHER: u8 =
+            BinaryHint::ODDBALL.bits() | BinaryHint::BIGINT.bits() | BinaryHint::OTHER.bits();
+        let Some((ep9_bytecode::FeedbackSlotKind::BinaryOp, _, bits)) = self.site(insn) else {
+            return false;
+        };
+        insn.opcode == ep9_bytecode::Opcode::Add
+            && bits >= crate::frame::int32_bits(0)
+            && int32_of(bits) as u32 & u32::from(OTHER | BinaryHint::STRING.bits())
+                == u32::from(BinaryHint::STRING.bits())
     }
 
     /// True if a scope around the function has a private name: `#x`. (No variable has such a name, and

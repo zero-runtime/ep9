@@ -15,14 +15,15 @@
 //! handler that passes the address of a local makes no tail call (`call::forward_frame`).
 
 use ep9_bytecode::ScopeKind;
+use ep9_value::{ShapeId, Word0};
 
 use crate::error::FrameRef;
 use crate::external_ref::ExternalRef;
 use crate::frame::{int32_bits, slot};
 use crate::function_info::fi_flags;
 use crate::interp::Cx;
-use crate::object::{ctxf, fun, init, obj};
-use crate::runtime::{Atom, Root};
+use crate::object::{self, ctxf, fun, init, obj};
+use crate::runtime::{Atom, Root, Runtime};
 use crate::{kinds, shape};
 
 /// The in-object slots `length` and `name` of a FUNCTION cell, and its size.
@@ -115,6 +116,104 @@ pub(crate) fn context(
     #[cfg(test)]
     CONTEXTS.with(|n| n.set(n.get() + 1));
     c.to_value().to_bits()
+}
+
+/// [`closure`] for a step of T1 code (`t1_step`), with the cell from the TLAB: no GC point and no call. 0 for
+/// each case that needs more; the body of T0 has them all.
+#[inline(always)]
+pub(crate) fn closure_in_tlab(rt: &Runtime, fp: *mut u64, k: u32) -> u64 {
+    const OTHER: u32 = fi_flags::GENERATOR | fi_flags::ASYNC | fi_flags::ASYNC_GENERATOR;
+    let fi = FrameRef(fp).info();
+    let Some(u) = fi.loaded_unit() else {
+        return 0;
+    };
+    let id = fi.constant(k) as u32 as usize;
+    let Some(target) = u.infos.get(id) else {
+        return 0;
+    };
+    if target.flags & OTHER != 0 {
+        return 0;
+    }
+    let Some(shape) = shape::made_function_shape(rt) else {
+        return 0;
+    };
+    let name = match u.unit.functions[id].name {
+        Some(n) => u.string(n.index()),
+        None => rt.atom(Atom::Empty),
+    };
+    let realm = rt.root(Root::Realm);
+    let word0 = Word0::pack(
+        rt.heap.shape_id_of(object::cell(shape)),
+        ep9_heap::gc_state::WHITE,
+        kinds::FUNCTION.get(),
+        u16::from(fun::CAPACITY),
+    );
+    // SAFETY: a FUNCTION cell with this in-object count has this size, and `shape` is a live shape of the kind.
+    let Some(f) = (unsafe { rt.heap.alloc_in_tlab(SIZE, word0) }) else {
+        return 0;
+    };
+    let info = crate::lazy_eval::info_for_closure(target);
+    put(f, fun::INFO, ExternalRef::new(info).to_word());
+    put(f, fun::CONTEXT, context_of(fp));
+    put(f, fun::REALM, realm);
+    put(f, SLOTS, int32_bits(target.length as i32));
+    put(f, SLOTS + 8, name);
+    #[cfg(test)]
+    crate::interp::slow::CLOSURES_DIRECT.with(|n| n.set(n.get() + 1));
+    f.to_value().to_bits()
+}
+
+/// [`context`] for a step of T1 code (`t1_step`), as [`closure_in_tlab`].
+#[inline(always)]
+pub(crate) fn context_in_tlab(rt: &Runtime, fp: *mut u64, k: u32, slots: u32, block: bool) -> u64 {
+    // (The cells of the TLAB are small ones.)
+    const MOST: usize = 64;
+    let fi = FrameRef(fp).info();
+    let Some(u) = fi.loaded_unit() else {
+        return 0;
+    };
+    let id = fi.constant(k) as u32 as usize;
+    let (Some(record), Some(scope)) = (u.context_scopes.get(id), u.unit.scopes.get(id)) else {
+        return 0;
+    };
+    let len = if block {
+        scope.slots.len()
+    } else {
+        slots as usize
+    };
+    if scope.kind == ScopeKind::With || len > MOST {
+        return 0;
+    }
+    let word0 = Word0::pack(
+        ShapeId::new(0),
+        ep9_heap::gc_state::WHITE,
+        kinds::CONTEXT.get(),
+        0,
+    );
+    // SAFETY: `ctxf::SLOTS + 8 * len` is the size of a CONTEXT cell with `len` slots, a small one. The size
+    // function reads the length, which is written before any GC point. Each slot is `undefined`.
+    let Some(c) = (unsafe { rt.heap.alloc_in_tlab(ctxf::SLOTS + 8 * len, word0) }) else {
+        return 0;
+    };
+    put(c, ctxf::LENGTH, int32_bits(len as i32));
+    put(c, ctxf::PREVIOUS, context_of(fp));
+    put(c, ctxf::SCOPE, ExternalRef::new(record).to_word());
+    #[cfg(test)]
+    CONTEXTS.with(|n| n.set(n.get() + 1));
+    c.to_value().to_bits()
+}
+
+/// Writes the Value slot at byte `off` of the cell `c` that the TLAB just gave.
+#[inline(always)]
+pub(crate) fn put(c: ep9_heap::CellPtr, off: usize, v: u64) {
+    if cfg!(debug_assertions) {
+        // Checks that the cell is new.
+        init(c, off, v);
+    } else {
+        // SAFETY: as in `object::init`: `c` is a live cell (just made), and each caller gives the offset of a
+        // Value slot inside its layout.
+        unsafe { c.slot(off) }.init(crate::runtime::val(v));
+    }
 }
 
 /// The current context of the live frame `fp`.

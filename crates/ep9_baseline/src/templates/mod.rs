@@ -51,10 +51,12 @@
 mod block;
 mod construct;
 mod elements;
+mod for_in;
 mod generator;
 mod ic;
 mod inline;
 mod loop_entry;
+mod make;
 mod number;
 mod seam;
 pub(crate) mod shared;
@@ -62,6 +64,7 @@ mod step;
 mod store;
 mod switch;
 mod tail;
+mod typed;
 mod value;
 
 use ep9_bytecode::{Instruction, Opcode, OperandKind};
@@ -116,6 +119,8 @@ enum Cold {
         to: Near,
         done: Label,
         miss: Option<Label>,
+        /// A second entry, which loads this frame slot into T0 first.
+        again: Option<(Label, i64)>,
     },
     /// The 2 other cases of a named access: `poly` (the ShapeId of the object in T2 is not the one
     /// of the site) and `other` (its handler in T1 is not the one of the inline path). `value` is
@@ -417,9 +422,35 @@ impl<'r, 'a> Emitter<'r, 'a> {
 
     /// A table call, recorded for the site walk (R9).
     fn call(&mut self, entry: u32, off: u32, arg: Arg) -> OpResult {
-        let ret = self.ops.call_rt(entry, off, arg)?;
+        let ret = match self
+            .step_label(entry, off)
+            .filter(|_| arg == Arg::R(R::Acc))
+        {
+            Some(step) => {
+                self.ops.set_off(off)?;
+                self.ops.near_call(step)?;
+                self.ops.asm().offset()
+            }
+            None => self.ops.call_rt(entry, off, arg)?,
+        };
         self.calls.push(CallSite { ret, off, entry });
         Ok(())
+    }
+
+    /// The stub of the step of the instruction at `off` in the shared slab, for a call of a step entry
+    /// (14, 18 and 19): the same step with an indirect branch of its opcode alone, and a shorter site.
+    /// `None` for another entry, for a text with no shared slab, and with [`VmLayout::cx_far_exit`]: there
+    /// each indirect branch out of the code range has its price, so all of them share one.
+    ///
+    /// [`VmLayout::cx_far_exit`]: crate::VmLayout::cx_far_exit
+    fn step_label(&self, entry: u32, off: u32) -> Option<Label> {
+        let l = &self.req.layout;
+        let steps = [l.rt.step1, l.rt.family_number, l.rt.family_access];
+        if !self.shared_stubs || l.cx_far_exit != 0 || !steps.contains(&entry) {
+            return None;
+        }
+        let byte = self.req.bytecode.get(off as usize)?;
+        Some(shared::step_label(*byte))
     }
 
     /// The frame slot of register operand `o` (FRAME 2: a negative operand is below the
@@ -861,6 +892,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         }
         self.share.add(class);
         match class {
+            Class::Inline(miss) if self.path(insn, miss)? => {}
             Class::Inline(miss) => self.inline(insn, miss)?,
             Class::Family(f) => {
                 let entry = self.family_entry(f);
@@ -961,6 +993,15 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 Class::Step
             }
             Opcode::CallRuntime if Self::is_resume_mode(insn) => Class::Inline(Miss::Step),
+            // Steps of the table with a path in `templates/for_in.rs`.
+            Opcode::ForInPrepare
+            | Opcode::ForInNext
+            | Opcode::ForInStep
+            | Opcode::JumpIfForInDone
+            | Opcode::SetPendingMessage
+            | Opcode::StaInArrayLiteral
+            | Opcode::ToString
+            | Opcode::TypeOf => self.path_class(insn)?,
             op => class_of(op),
         })
     }
@@ -1029,7 +1070,12 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 to,
                 done,
                 miss,
+                again,
             } => {
+                if let Some((again, object)) = again {
+                    self.ops.bind(again)?;
+                    self.ops.ld_slot(R::T0, object)?;
+                }
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.near_block(slot, word, to, done, miss)?;

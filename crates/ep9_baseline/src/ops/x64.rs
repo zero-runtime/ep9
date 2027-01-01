@@ -21,7 +21,7 @@ use ep9_masm::enc::x64::{
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
+    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R, Raw,
     ShiftOp, SmiField, StubCase, UnwindReg, UnwindRow, count32, small, top_run,
 };
 
@@ -35,6 +35,16 @@ const DATA: Reg = R14;
 const S0: Reg = R11;
 /// Op scratch 2 (the 4th table argument; free between calls).
 const S1: Reg = RCX;
+
+/// Code unit S0 of the size `t` in the bytes at `base + at`.
+fn view(t: Raw, base: R, at: u32) -> OpResult<e::MemX> {
+    Ok(e::MemX {
+        base: reg(base),
+        index: S0,
+        shift: t.log2(),
+        disp: disp(i64::from(at))?,
+    })
+}
 
 impl From<EncError> for OpError {
     fn from(_: EncError) -> OpError {
@@ -83,7 +93,6 @@ const XOR_EDX_EDX: [u8; 2] = [0x31, 0xd2];
 const IDIV_R11D: [u8; 3] = [0x41, 0xf7, 0xfb];
 const CLEAR_F0: [u8; 3] = [0x0f, 0x57, 0xc0];
 const CLEAR_F1: [u8; 3] = [0x0f, 0x57, 0xc9];
-
 /// The x86-64 op set.
 #[derive(Debug)]
 pub struct X64 {
@@ -1243,6 +1252,51 @@ impl Ops for X64 {
 
     fn jmp_site(&mut self) -> OpResult {
         self.put(e::jmp_r(S0));
+        Ok(())
+    }
+
+    fn step_stub(&mut self, word: u32, byte: u8) -> OpResult {
+        self.put(e::mov_rr(RCX, RAX));
+        self.put(e::mov_rr(RDI, CX));
+        self.put(e::mov_rr(RSI, FP));
+        self.put(e::mov_load(S0, Mem::new(CX, small(u64::from(word))?)));
+        // `jmp qword ptr [r11 + disp32]`.
+        let [a, b, c, d] = (8 * u32::from(byte)).to_le_bytes();
+        self.asm.put(&[0x41, 0xff, 0xa3, a, b, c, d]);
+        Ok(())
+    }
+
+    fn ld_kind(&mut self, dst: R, r: R, off: u32, first: u8) -> OpResult {
+        let m = Mem::new(reg(r), disp(i64::from(off))?);
+        self.put(e::movzx_load8(reg(dst), m));
+        if first != 0 {
+            self.put(e::sub_ri(reg(dst), i32::from(first)));
+        }
+        Ok(())
+    }
+
+    fn view_ld(&mut self, t: Raw, dst: R, base: R, key: R, at: u32, tag: u64) -> OpResult {
+        self.put(e::mov_r32(S0, reg(key)));
+        let m = view(t, base, at)?;
+        self.put_r(match t {
+            Raw::U8 => e::movzx_load8_x(S0, m),
+            Raw::U16 => e::movzx_load16_x(S0, m),
+        })?;
+        self.box_int32(dst, tag)
+    }
+
+    fn inc_slot(&mut self, slot: i64) -> OpResult {
+        // `add qword [r13 + 8 * slot], 1`: the whole word, as the next load reads all of it.
+        const { assert!(matches!(FP, R13)) };
+        let d = disp(8 * slot)?;
+        match i8::try_from(d) {
+            Ok(d) => self.asm.put(&[0x49, 0x83, 0x45, d as u8, 1]),
+            Err(_) => {
+                self.asm.put(&[0x49, 0x83, 0x85]);
+                self.asm.put(&d.to_le_bytes());
+                self.asm.put(&[1]);
+            }
+        }
         Ok(())
     }
 

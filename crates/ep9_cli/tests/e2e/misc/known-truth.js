@@ -62,6 +62,8 @@ for (var c of forms) {
     var lines = all.map(f => values.map((a, k) => answer(f, a, values[(k * 7 + i) % values.length])));
   }
   var hash = 0;
-  for (var s of lines.map(l => l.join('|')).join('\n')) hash = (hash * 31 + s.charCodeAt(0)) | 0;
+  // (by index: a text for each character starts a collection, and ../../t1_shared.rs needs a run without one)
+  var text = lines.map(l => l.join('|')).join('\n');
+  for (var k = 0; k < text.length; k++) hash = (hash * 31 + text.charCodeAt(k)) | 0;
   print(c, hash, lines[0].slice(0, 6).join(' '));
 }

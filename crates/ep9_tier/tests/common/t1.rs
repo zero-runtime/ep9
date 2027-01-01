@@ -13,6 +13,9 @@
 
 use std::cell::RefCell;
 
+#[path = "../../src/steps.rs"]
+mod steps;
+
 use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
     Arch, CallFrameFacts, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts,
@@ -70,6 +73,8 @@ pub struct Plan {
     /// The request says that strict code is sloppy: the text then has the guard of a receiver that is
     /// no cell (`ep9_baseline` `templates/block.rs`), and a number can meet it.
     pub as_sloppy: bool,
+    /// The negative control of the paths in the place of a step: it changes their facts.
+    pub steps: Option<fn(&mut ep9_baseline::StepFacts)>,
 }
 
 impl Default for Plan {
@@ -89,6 +94,7 @@ impl Default for Plan {
             sites_max: None,
             own_sites: None,
             as_sloppy: false,
+            steps: None,
         }
     }
 }
@@ -283,6 +289,7 @@ pub fn layout() -> VmLayout {
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
             offset_slot: (l::FP_BYTECODE_OFFSET / 8) as i32,
         },
+        steps: steps::facts(),
         construct: ep9_baseline::ConstructFacts {
             slot: l::CONSTRUCT_FRAME_SLOT,
             stub: l::CONSTRUCT_FRAME_STUB as u32,
@@ -450,6 +457,9 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
     }
     lay.ic.sites_max = plan.sites_max.unwrap_or(lay.ic.sites_max);
     lay.shared.own_sites = plan.own_sites.unwrap_or(lay.shared.own_sites);
+    if let Some(change) = plan.steps {
+        change(&mut lay.steps);
+    }
     let control = plan.control;
     let req = CompileRequest {
         bytecode: f.bytecode(),

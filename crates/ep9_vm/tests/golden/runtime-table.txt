@@ -32,3 +32,4 @@
      26     208  call_site  RtSite
      27     216  resume_site  RtSite
      28     224  access_frame  RtFn3
+     29     232  steps  *const [RtFn1; 256]

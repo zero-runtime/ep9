@@ -20,10 +20,11 @@
 //!          table call (step, family, miss)                        - STEP      - STEP
 //!          table call that runs the T0 body and nothing more      - LEAN      - LEAN
 //!            a body that is always a call                         - LEAN_COLD - LEAN_COLD
+//!          a step with a short body for the common case           0           0
 //!          a megamorphic site                                     - MEGA      - MEGA
 //!          a private name in the stub cache                       + INLINE    + INLINE
 //!          a keyed load of an object by a name                    0           0
-//!          a keyed load of a character                            - CHAR      - CHAR
+//!          a keyed load of a character                            + INLINE    + INLINE
 //!          a getter or a setter with bytecode                     - ACCESSOR  - STEP
 //!            before the hotness ACCESSOR_HOT                      - STEP      - STEP
 //!          the class field initializer                            + FIELDS    - STEP
@@ -138,6 +139,9 @@ const STEP: i64 = 90;
 const LEAN: i64 = if X64 { 50 } else { 20 };
 /// The same for an opcode whose T0 body is its cold one.
 const LEAN_COLD: i64 = 70;
+/// A table call with a short body of its own for the common case (`ep9_vm`, `t1_step`): it saves about what the
+/// call costs.
+const QUICK: i64 = 0;
 /// The call of a host function in form T: entry 26 runs it with no frame of its own.
 const HOST: i64 = if X64 { 90 } else { 20 };
 /// A construct in form T.
@@ -146,8 +150,6 @@ const CONSTRUCT: i64 = STEP;
 /// often. As a gain it gave code to functions whose programs then lost time (up to 4%), and no program
 /// won.
 const MEGA: i64 = 40;
-/// A keyed load of a character: a step whose body in T0 makes no call.
-const CHAR: i64 = if X64 { STEP } else { 150 };
 /// A getter or a setter: form T pushes the frame, as for a call, and the site asks 1 table entry.
 const ACCESSOR: i64 = 10;
 /// The hotness from which an accessor counts as [`ACCESSOR`], and not as a table call. The gain of a
@@ -552,6 +554,7 @@ impl<'t> Code<'t> {
             Class::Inline(Miss::None) => no_miss(s.opcode),
             Class::Inline(_) => INLINE,
             Class::Step if s.opcode == Opcode::CallRuntime => FIELDS,
+            Class::Step => path(s.opcode).unwrap_or(0),
             _ => 0,
         };
         let gains = self.steps.iter().map(|s| best(s) * passes(s.loops()));
@@ -592,6 +595,20 @@ const fn no_miss(op: Opcode) -> i64 {
     }
 }
 
+/// The weight of an opcode that the class table has as a step and whose text has a path of its own
+/// (`ep9_baseline` `Emitter::path_class`).
+const fn path(op: Opcode) -> Option<i64> {
+    match op {
+        Opcode::ForInStep | Opcode::JumpIfForInDone | Opcode::SetPendingMessage => Some(MOVE),
+        Opcode::ForInNext
+        | Opcode::ForInPrepare
+        | Opcode::StaInArrayLiteral
+        | Opcode::ToString
+        | Opcode::TypeOf => Some(INLINE),
+        _ => None,
+    }
+}
+
 /// The weights of form T.
 struct Weights {
     /// [`MOVE`], [`INLINE`].
@@ -599,11 +616,14 @@ struct Weights {
     inline: i64,
     /// [`LEAN`], [`LEAN_COLD`], [`STEP`].
     steps: [i64; 3],
+    /// A keyed load that no inline path and no routine takes: a typed array, an object with index keys.
+    keyed: i64,
+    /// [`QUICK`].
+    quick: i64,
     /// `**`, a [`STEP`].
     exp: i64,
-    /// [`MEGA`], [`CHAR`].
+    /// [`MEGA`].
     mega: i64,
-    char: i64,
     host: i64,
     /// Another call.
     call: i64,
@@ -619,35 +639,48 @@ impl Weights {
         mov: MOVE,
         inline: INLINE,
         steps: [LEAN, LEAN_COLD, STEP],
+        keyed: STEP,
+        quick: QUICK,
         exp: STEP,
         mega: MEGA,
-        char: CHAR,
         host: HOST,
         call: CALL,
         construct: CONSTRUCT,
         accessor: STEP,
     };
     /// In a loop that runs ([`Pass`]): what 1 more of them in a loop wins or costs, measured with loops of 2 and 6
-    /// of them on 2 models of AMD, 1 of Intel and a Neoverse N2, in 0.1 ns (an instruction is about as much).
+    /// of them, in 0.1 ns (an instruction is about as much). The first part: 2 models of AMD, 1 of Intel and a
+    /// Neoverse N2. The second part changed its code later and was measured again, on an AMD of the family Zen 5
+    /// and the N2; the numbers have the other operators of the line in them (a load of the variable, an index).
     ///
     /// ```text
     ///   an operator, a load that hits; a move        9; 2
-    ///   an array or an object literal, a closure     + 2 to - 39
-    ///   a RegExp literal, `in`                       - 17 to - 43
-    ///   `**` (see `exp`), a typed array, a BigInt    - 11 to - 49
+    ///   an array or an object literal                + 2 to - 39
+    ///   `in`, a BigInt                               - 17 to - 43, - 11 to - 23
     ///   a call of a host function                    + 110 to - 28, most + 30
     ///   a call of a function with code               + 33 to + 6
     ///   a construct, a getter                        + 33 to - 7, + 64 to + 133
-    ///   a load with 8 shapes, a character `s[i]`     0 (without its index), - 35 to - 47
+    ///   a load with 8 shapes                         0 (without its index)
+    ///
+    ///                                                x86-64          aarch64
+    ///   `**` (see `exp`)                             + 9 to + 116    - 34 to - 28
+    ///   a load from a typed array                    - 31 to - 22    - 25 to - 21
+    ///   a store into one; one with a symbol          + 1 to + 5, - 31  - 5 to 0, - 62
+    ///   `()=>1`, `[]`, `{}`, `/x/`, a join of texts  + 3 to + 69     + 12 to + 121
+    ///   a character `s[i]`                           + 15 to + 22    + 49 to + 71
+    ///   for-in with 1 key, `finally`, `[i, s]`       + 95 to + 194   + 133 to + 175
     /// ```
     const PASS: Weights = Weights {
         mov: 2,
         inline: 9,
         steps: [20, 40, 50],
-        // With 50 on a Neoverse N2 a loop of 1 `(i & 7) ** 2` took 1.17 times its time in T0.
-        exp: if X64 { 50 } else { 110 },
+        // With 60 loops of 1 to 4 such loads, some with stores, took 1.05 to 1.37 times their time in T0. A store
+        // costs less.
+        keyed: 90,
+        quick: 0,
+        // On a Neoverse N2 a loop of 1 `(i & 7) ** 2` takes 1.12 times its time in T0.
+        exp: if X64 { 50 } else { 90 },
         mega: 5,
-        char: 45,
         host: 0,
         call: -10,
         construct: 10,
@@ -656,6 +689,7 @@ impl Weights {
 
     fn step(&self, op: Opcode) -> i64 {
         match step(op) {
+            QUICK => self.quick,
             LEAN => self.steps[0],
             LEAN_COLD => self.steps[1],
             _ if matches!(op, Opcode::Exp | Opcode::ExpSmi) => self.exp,
@@ -663,8 +697,9 @@ impl Weights {
         }
     }
 
-    fn no_miss(&self, op: Opcode) -> i64 {
-        match no_miss(op) {
+    /// The gain of an inline text, of [`no_miss`] or [`path`].
+    fn scale(&self, gain: i64) -> i64 {
+        match gain {
             MOVE => self.mov,
             _ => self.inline,
         }
@@ -715,14 +750,21 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>, weights: &Weigh
             // As a step it kept a program that fills a cache made from an object, and one with defaults
             // for options, at 1.2 to 1.35 times their time. Loops over a large dictionary lose 6% to 10%.
             (Class::Inline(_), SiteUse::Name) => 0,
-            (Class::Inline(_), SiteUse::Char) => -weights.char,
+            (Class::Inline(_), SiteUse::Char) => inline,
             (Class::Inline(_), SiteUse::Step) if f.accessor_site(&insn) => accessor,
             (Class::Inline(_), SiteUse::Step) if f.private_site(&insn) => inline,
+            (Class::Inline(_), SiteUse::Step) if f.text_site(&insn) => -weights.quick,
+            (Class::Inline(_), SiteUse::Step) if insn.opcode == Opcode::GetKeyedProperty => {
+                -weights.keyed
+            }
             (Class::Inline(_), SiteUse::Step | SiteUse::Unused) => -miss,
-            (Class::Inline(Miss::None), _) => weights.no_miss(insn.opcode),
+            (Class::Inline(Miss::None), _) => weights.scale(no_miss(insn.opcode)),
             (Class::Inline(_), _) => inline,
             (Class::Step, _) if runs_initializer(&insn) => fields,
-            (Class::Family(_) | Class::Step, _) => -weights.step(insn.opcode),
+            (Class::Family(_) | Class::Step, _) => match path(insn.opcode) {
+                Some(gain) => weights.scale(gain),
+                None => -weights.step(insn.opcode),
+            },
             (Class::Seam(Seam::Construct), _) => -construct,
             (Class::Seam(Seam::Call { .. }), SiteUse::Step) => -host,
             (Class::Seam(Seam::Call { .. }), _) => -call,
@@ -1021,17 +1063,21 @@ fn step(op: Opcode) -> i64 {
         // `op!(..) { Flow::Cold }` (`ep9_vm`, `interp/ops.rs`), or a fast body that seldom answers.
         O::CreateArrayFromIterable
         | O::CreateCatchContext
-        | O::CreateRegExpLiteral
         | O::CreateRestParameter
         | O::CreateUnmappedArguments
         | O::DeletePropertySloppy
         | O::DeletePropertyStrict
-        | O::ForInEnumerate
-        | O::GetIterator
         | O::GetTemplateObject
-        | O::StaInArrayLiteral
-        | O::TestIn
-        | O::ToString => LEAN_COLD,
+        | O::TestIn => LEAN_COLD,
+        // (`t1_step`)
+        O::CreateBlockContext
+        | O::CreateClosure
+        | O::CreateEmptyArrayLiteral
+        | O::CreateEmptyObjectLiteral
+        | O::CreateFunctionContext
+        | O::CreateRegExpLiteral
+        | O::ForInEnumerate
+        | O::GetIterator => QUICK,
         _ if is_lean_step(op) => LEAN,
         _ => STEP,
     }
@@ -1143,8 +1189,8 @@ mod tests {
     use ep9_vm::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Local};
 
     use super::{
-        Ask, Block, CHAR, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, GENERATOR, HOST, INLINE,
-        LEAN, LEAN_COLD, MOVE, RUNS, STEP, Targets, Ways, X64, asks, gain, gain_from, leave_loops,
+        Ask, Block, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, GENERATOR, HOST, INLINE, LEAN,
+        LEAN_COLD, MOVE, QUICK, RUNS, STEP, Targets, Ways, X64, asks, gain, gain_from, leave_loops,
         loops_run, never_run,
     };
 
@@ -1725,8 +1771,8 @@ mod tests {
     #[test]
     fn each_table_call_has_its_cost() {
         for (text, cost) in [
-            ("r = () => 1;", LEAN),
-            ("r = [];", LEAN),
+            ("r = () => 1;", QUICK),
+            ("r = [];", QUICK),
             ("r = x % 7;", LEAN),
             ("r = y in x;", LEAN_COLD),
             ("r = [...x];", LEAN_COLD),
@@ -1756,13 +1802,13 @@ mod tests {
         }
     }
 
-    /// A keyed load by a name counts nothing, one of a character more than another step, and one with other
-    /// keys or receivers as a step.
+    /// A keyed load by a name counts nothing, one of a character gains, and one with other keys or receivers
+    /// is a step.
     #[test]
     fn a_keyed_load_has_the_cost_of_its_key() {
         for (access, cost) in [
             ("o[k]", 0),
-            ("t[i]", CHAR),
+            ("t[i]", -INLINE),
             ("t[k]", STEP),
             ("o[i]", STEP),
             ("r[k]", STEP),
@@ -1929,7 +1975,7 @@ mod tests {
             Control::Nested,
             "let at = 0;
              function next() {
-                 for (;;) { const i = at; at = i + 1; if ((i & 1) === 0) continue; return [i & 7, i & 3]; }
+                 for (;;) { const i = at; at = i + 1; if ((i & 1) === 0) continue; return [(i ** 1) & 7, i & 3]; }
              }
              function scan(n) {
                  let p = 0; const out = [];
@@ -2315,7 +2361,7 @@ mod tests {
     }
 
     /// The first direct question of a helper can come after a period with no mark. If a cold body had a case in
-    /// that period (the characters of a text, where the helper had arrays before), the question waits for 1
+    /// that period (the elements of an object, where the helper had arrays before), the question waits for 1
     /// period with records, and they say no. With no such case it answers at once, and says yes.
     #[test]
     fn a_direct_question_waits_for_the_records_of_a_new_case() {
@@ -2326,7 +2372,7 @@ mod tests {
                 &format!(
                     "function same(o, i) {{ return (o[i] === o[i + 1] ? 1 : 0) + (o[i + 1] === o[i + 2] ? 1 : 0); }}
                      function scan(s, n) {{ let c = 0; for (let i = 0; i < n; i++) c = (c + same(s, i & 15)) | 0; return c; }}
-                     const A = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], T = 'abracadabra alakazam';
+                     const A = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], T = {{ ...A }};
                      let r = 0;
                      r = each(55000, (s, k) => (s + same(A, k & 15)) | 0);
                      for (let k = 0; k < 60; k++) r = (r + scan({then}, 2500)) | 0;
@@ -2357,7 +2403,7 @@ mod tests {
         }
     }
 
-    /// A self-recursive helper warmed on arrays and then called recursively on text reaches a real recursive
+    /// A self-recursive helper warmed on arrays and then called recursively on an object reaches a real recursive
     /// call poll with `MISSED` set. That poll must open the wait and let the helper run under the recording
     /// mark rather than consuming `AGAIN` in the callee half of the same poll and compiling on stale feedback.
     #[test]
@@ -2372,7 +2418,7 @@ mod tests {
                          if (n > 0) r = (r + same(n - 1, o, (i + 1) & 15)) | 0;
                          return r;
                      }}
-                     const A = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], T = 'abracadabra alakazam';
+                     const A = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], T = {{ ...A }};
                      let r = 0;
                      r = each(55000, (s, k) => (s + same(0, A, k & 15)) | 0);
                      for (let k = 0; k < 3000; k++) r = (r + same(30, {then}, k & 15)) | 0;
@@ -2867,6 +2913,30 @@ mod tests {
                    one(60000) + more(60000);";
         let s = samples(Control::Threaded, src).expect("form T");
         assert_eq!((has_code(&s, "one"), has_code(&s, "more")), (X64, true));
+    }
+
+    /// The text has no path for an element of a typed array or of an object with index keys, so a small loop with
+    /// 1 such load stays, and one with more work around it goes over.
+    #[test]
+    fn a_loop_with_a_keyed_step_goes_over_where_it_pays() {
+        let src = "const o = { 0: 1, 1: 2, 2: 3, 3: 4 };
+                   function one(n) {
+                       let s = 0;
+                       for (let i = 0; i < n; i++) s = o[i & 3];
+                       return s;
+                   }
+                   function more(n) {
+                       let s = 0, t = 1;
+                       for (let i = 0; i < n; i++) {
+                           s = (s + o[i & 3]) | 0;
+                           t = (t ^ (s >> 3) ^ (i << 2)) & 65535;
+                           s = (s ^ (t << 1) ^ (i >> 4)) & 65535;
+                       }
+                       return s + t;
+                   }
+                   one(60000) + more(60000);";
+        let s = samples(Control::Threaded, src).expect("form T");
+        assert_eq!((has_code(&s, "one"), has_code(&s, "more")), (false, true));
     }
 
     /// A function that is called often, with a loop of small gain: code if each call runs many passes, none if it

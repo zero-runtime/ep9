@@ -31,7 +31,9 @@
 //! | `DefineKeyedOwnProperty` with the flags of a private name | I: a routine finds the case in the stub cache, and the miss is `step1`; with other flags S |
 //! | named store, global load, context slots, `LdaConstant` | F (access family) |
 //! | `StaGlobal`, `ToObject` of an object | I with a `step1` miss; a global store past the limits of the request is S |
-//! | all other opcodes | S |
+//! | `TypeOf`, `ForInPrepare`, `ForInNext`, `StaInArrayLiteral`, `ToString` | S in this table; the text has a path with a `step1` miss (`Emitter::path_class`, `templates/for_in.rs`) |
+//! | `ForInStep`, `JumpIfForInDone`, `SetPendingMessage` | S in this table; the text has all of it, with no miss (the same place) |
+//! | all other opcodes | S: the site calls the step of its opcode (`layout::RuntimeTableTail::steps`) |
 //! | `Wide`, `ExtraWide` | decoded at compile time (never an instruction of their own) |
 
 use ep9_bytecode::Opcode;

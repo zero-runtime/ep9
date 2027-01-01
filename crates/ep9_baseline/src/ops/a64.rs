@@ -10,7 +10,7 @@ use ep9_masm::enc::a64::{
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
+    Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R, Raw,
     STUB_RESUME, ShiftOp, SmiField, StubCase, UnwindReg, UnwindRow, count32, halves, small,
     top_run,
 };
@@ -1155,6 +1155,46 @@ impl Ops for A64 {
         self.put(e::br(CALL))
     }
 
+    fn step_stub(&mut self, word: u32, byte: u8) -> OpResult {
+        self.put(e::mov(X3, ACC))?;
+        self.put(e::mov(X0, CX))?;
+        self.put(e::mov(X1, FP))?;
+        self.put(e::ldr(CALL, CX, i64::from(word)))?;
+        self.put(e::ldr(CALL, CALL, 8 * i64::from(byte)))?;
+        self.put(e::br(CALL))
+    }
+
+    fn ld_kind(&mut self, dst: R, r: R, off: u32, first: u8) -> OpResult {
+        self.put(e::ldrb(reg(dst), reg(r), i64::from(off)))?;
+        if first == 0 {
+            return Ok(());
+        }
+        self.put(e::sub_w_imm(reg(dst), reg(dst), u32::from(first), false))
+    }
+
+    fn view_ld(&mut self, t: Raw, dst: R, base: R, key: R, at: u32, tag: u64) -> OpResult {
+        let base = if at == 0 {
+            reg(base)
+        } else {
+            self.put(e::add_imm(S0, reg(base), at, false))?;
+            S0
+        };
+        let op = match t {
+            Raw::U8 => raw::LDRB_X,
+            Raw::U16 => raw::LDRH_X,
+        };
+        let word = op | reg(key).code() << 16 | base.code() << 5 | S0.code();
+        self.asm.put32(word);
+        self.box_int32(dst, tag)
+    }
+
+    fn inc_slot(&mut self, slot: i64) -> OpResult {
+        let t = reg(R::T0);
+        self.mem(true, t, FP, 8 * slot)?;
+        self.put(e::add_imm(t, t, 1, false))?;
+        self.mem(false, t, FP, 8 * slot)
+    }
+
     fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>> {
         // The handler of 0xFB jumps here with the entry state: no record, the CFA at sp.
         let at = self.asm.offset();
@@ -1236,6 +1276,9 @@ mod raw {
     pub(super) const SDIV_W: u32 = 0x1ac0_0c00;
     /// `rd = ra - rn x rm`, with `ra` from bit 10.
     pub(super) const MSUB_W: u32 = 0x1b00_8000;
+    // `[xn, wm, uxtw #size]`, with `wm` from bit 16.
+    pub(super) const LDRB_X: u32 = 0x3860_4800;
+    pub(super) const LDRH_X: u32 = 0x7860_5800;
 }
 
 impl A64 {

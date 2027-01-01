@@ -7,7 +7,7 @@
 
 use ep9_baseline::ops::{
     self, Arg, Base, Bit, Cc, F, FOp, LastField, NumberBits, OpError, OpResult, Ops, PolyFacts, R,
-    ShiftOp, SmiField, StubCase,
+    Raw, ShiftOp, SmiField, StubCase,
 };
 use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
 
@@ -370,6 +370,21 @@ fn cases() -> Vec<Case> {
         ("leave_t_far", |o, _| {
             o.leave_t(R::T0, R::T1, 0, 3000).map(drop)
         }),
+        // The characters, for-in and the steps by opcode.
+        ("ld_kind", |o, _| o.ld_kind(R::T2, R::T1, 5, 34)),
+        ("ld_kind_first", |o, _| o.ld_kind(R::T2, R::T1, 5, 0)),
+        ("view_ld_u8", |o, _| {
+            o.view_ld(Raw::U8, R::Acc, R::T0, R::Acc, 0, TAG)
+        }),
+        ("view_ld_u16", |o, _| {
+            o.view_ld(Raw::U16, R::Acc, R::T0, R::Acc, 0, TAG)
+        }),
+        ("view_ld_at", |o, _| {
+            o.view_ld(Raw::U8, R::Acc, R::T0, R::Acc, 16, TAG)
+        }),
+        ("inc_slot", |o, _| o.inc_slot(4)),
+        ("inc_slot_far", |o, _| o.inc_slot(200)),
+        ("step_stub", |o, _| o.step_stub(2424, 17)),
     ]
 }
 

@@ -2755,6 +2755,7 @@ ep9_vm::layout::COMPARE_HINT_STRING :: const COMPARE_HINT_STRING: u32
 ep9_vm::layout::COMPARE_HINT_SYMBOL :: const COMPARE_HINT_SYMBOL: u32
 ep9_vm::layout::CONSTRUCT_FRAME_SLOT :: const CONSTRUCT_FRAME_SLOT: u32
 ep9_vm::layout::CONSTRUCT_FRAME_STUB :: const CONSTRUCT_FRAME_STUB: usize
+ep9_vm::layout::CONS_PARTS :: const CONS_PARTS: [u32; 2]
 ep9_vm::layout::CONTEXT_LENGTH :: const CONTEXT_LENGTH: u32
 ep9_vm::layout::CONTEXT_PREVIOUS :: const CONTEXT_PREVIOUS: u32
 ep9_vm::layout::CONTEXT_SCOPE :: const CONTEXT_SCOPE: u32
@@ -2769,7 +2770,9 @@ ep9_vm::layout::CX_NATIVE_LIMIT :: const CX_NATIVE_LIMIT: usize
 ep9_vm::layout::CX_OUT_ACC :: const CX_OUT_ACC: usize
 ep9_vm::layout::CX_OUT_FP :: const CX_OUT_FP: usize
 ep9_vm::layout::CX_OUT_PC :: const CX_OUT_PC: usize
+ep9_vm::layout::CX_PENDING_MESSAGE :: const CX_PENDING_MESSAGE: usize
 ep9_vm::layout::CX_REALM :: const CX_REALM: usize
+ep9_vm::layout::CX_ROOTS :: const CX_ROOTS: usize
 ep9_vm::layout::CX_RT_INLINE :: const CX_RT_INLINE: usize
 ep9_vm::layout::CX_RUNTIME_TABLE :: const CX_RUNTIME_TABLE: usize
 ep9_vm::layout::CX_SITE_REALMS :: const CX_SITE_REALMS: usize
@@ -2815,6 +2818,7 @@ ep9_vm::layout::FI_SLOT_KIND :: const FI_SLOT_KIND: usize
 ep9_vm::layout::FI_VECTOR :: const FI_VECTOR: usize
 ep9_vm::layout::FLAGS_BYTE :: const FLAGS_BYTE: u32
 ep9_vm::layout::FLAG_ATOM_BIT :: const FLAG_ATOM_BIT: u32
+ep9_vm::layout::FOR_IN_BIT :: const FOR_IN_BIT: u32
 ep9_vm::layout::FP_ARGC :: const FP_ARGC: isize
 ep9_vm::layout::FP_BYTECODE_OFFSET :: const FP_BYTECODE_OFFSET: isize
 ep9_vm::layout::FP_CALLEE :: const FP_CALLEE: isize
@@ -2831,6 +2835,8 @@ ep9_vm::layout::FUNCTION_INFO :: const FUNCTION_INFO: usize
 ep9_vm::layout::FUSE_ENTRIES :: const FUSE_ENTRIES: u32
 ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
+ep9_vm::layout::FUSE_NO_ELEMENTS :: const FUSE_NO_ELEMENTS: u32
+ep9_vm::layout::FUSE_NO_ELEMENTS_INITIAL :: const FUSE_NO_ELEMENTS_INITIAL: u32
 ep9_vm::layout::FUSE_SIZE :: const FUSE_SIZE: u32
 ep9_vm::layout::GC_STATE_BYTE :: const GC_STATE_BYTE: u32
 ep9_vm::layout::GEN_ASYNC :: const GEN_ASYNC: u32
@@ -2842,6 +2848,7 @@ ep9_vm::layout::GEN_REGS :: const GEN_REGS: u32
 ep9_vm::layout::GEN_RESUME_MODE :: const GEN_RESUME_MODE: u32
 ep9_vm::layout::GEN_STATE :: const GEN_STATE: u32
 ep9_vm::layout::GEN_STATE_EXECUTING :: const GEN_STATE_EXECUTING: i32
+ep9_vm::layout::HEADER_PROTOTYPE :: const HEADER_PROTOTYPE: (u32, u32)
 ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
 ep9_vm::layout::HEAP_TLAB_CURSOR :: const HEAP_TLAB_CURSOR: usize
 ep9_vm::layout::HEAP_TLAB_LIMIT :: const HEAP_TLAB_LIMIT: usize
@@ -2859,8 +2866,14 @@ ep9_vm::layout::IC_MEGA :: const IC_MEGA: u64
 ep9_vm::layout::INSTANCEOF_CELL :: const INSTANCEOF_CELL: u32
 ep9_vm::layout::INSTANCEOF_FIELD :: const INSTANCEOF_FIELD: u32
 ep9_vm::layout::INSTANCEOF_SHAPE :: const INSTANCEOF_SHAPE: u32
+ep9_vm::layout::KEYED_ARRAY_BIT :: const KEYED_ARRAY_BIT: u32
+ep9_vm::layout::KEYED_HOLE_BIT :: const KEYED_HOLE_BIT: u32
+ep9_vm::layout::KEYED_INDEX_BIT :: const KEYED_INDEX_BIT: u32
 ep9_vm::layout::KEYED_KINDS_SET_SHIFT :: const KEYED_KINDS_SET_SHIFT: u32
+ep9_vm::layout::KEYED_KINDS_SHIFT :: const KEYED_KINDS_SHIFT: u32
 ep9_vm::layout::KEYED_OBJECT_BIT :: const KEYED_OBJECT_BIT: u32
+ep9_vm::layout::KEYED_OUT_OF_BOUNDS_BIT :: const KEYED_OUT_OF_BOUNDS_BIT: u32
+ep9_vm::layout::KEYED_STRING_BIT :: const KEYED_STRING_BIT: u32
 ep9_vm::layout::KEYED_SYMBOL_BIT :: const KEYED_SYMBOL_BIT: u32
 ep9_vm::layout::KIND_ARRAY :: const KIND_ARRAY: u8
 ep9_vm::layout::KIND_BIGINT :: const KIND_BIGINT: u8
@@ -2886,6 +2899,7 @@ ep9_vm::layout::KIND_PROXY_CALLABLE :: const KIND_PROXY_CALLABLE: u8
 ep9_vm::layout::KIND_SHAPE :: const KIND_SHAPE: u8
 ep9_vm::layout::KIND_STRING_LAST :: const KIND_STRING_LAST: u8
 ep9_vm::layout::KIND_SYMBOL :: const KIND_SYMBOL: u8
+ep9_vm::layout::KIND_VALIDITY_CELL :: const KIND_VALIDITY_CELL: u8
 ep9_vm::layout::MODULE_ENVIRONMENT :: const MODULE_ENVIRONMENT: u32
 ep9_vm::layout::MODULE_ENV_CELLS :: const MODULE_ENV_CELLS: u32
 ep9_vm::layout::NATIVE_WORD_OFFSET :: const NATIVE_WORD_OFFSET: u64
@@ -2910,6 +2924,10 @@ ep9_vm::layout::REPS_HEAP :: const REPS_HEAP: u32
 ep9_vm::layout::REPS_INT32 :: const REPS_INT32: u32
 ep9_vm::layout::REPS_NUMBER :: const REPS_NUMBER: u32
 ep9_vm::layout::RESUME_DIRECT :: const RESUME_DIRECT: u32
+ep9_vm::layout::ROOTS_CHARS :: const ROOTS_CHARS: u32
+ep9_vm::layout::ROOTS_ARRAY_PROTOTYPE :: const ROOTS_ARRAY_PROTOTYPE: u32
+ep9_vm::layout::ROOTS_FUSES :: const ROOTS_FUSES: u32
+ep9_vm::layout::ROOTS_TYPEOF :: const ROOTS_TYPEOF: [u32; 12]
 ep9_vm::layout::RT_ACCESS_FRAME :: const RT_ACCESS_FRAME: usize
 ep9_vm::layout::RT_ACCESS_PUSH :: const RT_ACCESS_PUSH: usize
 ep9_vm::layout::RT_ADD :: const RT_ADD: usize
@@ -2937,6 +2955,7 @@ ep9_vm::layout::RT_RUN_T0 :: const RT_RUN_T0: usize
 ep9_vm::layout::RT_SET_KEYED :: const RT_SET_KEYED: usize
 ep9_vm::layout::RT_STACK_OVERFLOW :: const RT_STACK_OVERFLOW: usize
 ep9_vm::layout::RT_STEP1 :: const RT_STEP1: usize
+ep9_vm::layout::RT_STEPS :: const RT_STEPS: usize
 ep9_vm::layout::RT_THROW :: const RT_THROW: usize
 ep9_vm::layout::RT_UNWIND :: const RT_UNWIND: usize
 ep9_vm::layout::RT_UNWIND_FRAME :: const RT_UNWIND_FRAME: usize
@@ -2980,6 +2999,7 @@ ep9_vm::layout::RuntimeTableTail :: field record_call: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field resume_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field run_t0: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field step1: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field steps: &'static [RtFn1; 256]
 ep9_vm::layout::RuntimeTableTail :: field unwind_frame: RtFn0
 ep9_vm::layout::RuntimeTableTail :: impl core::fmt::Debug for RuntimeTableTail
 ep9_vm::layout::RuntimeTableTail :: impl core::marker::Send for RuntimeTableTail (auto)
@@ -2991,6 +3011,7 @@ ep9_vm::layout::SHAPE_COUNTS :: const SHAPE_COUNTS: u32
 ep9_vm::layout::SHAPE_COUNT_MASK :: const SHAPE_COUNT_MASK: u32
 ep9_vm::layout::SHAPE_DESCRIPTORS :: const SHAPE_DESCRIPTORS: u32
 ep9_vm::layout::SHAPE_ELEMENTS_KIND_SHIFT :: const SHAPE_ELEMENTS_KIND_SHIFT: u32
+ep9_vm::layout::SHAPE_EXTENSIBLE_BIT :: const SHAPE_EXTENSIBLE_BIT: u32
 ep9_vm::layout::SHAPE_FLAGS :: const SHAPE_FLAGS: u32
 ep9_vm::layout::SHAPE_FLAG_FROZEN :: const SHAPE_FLAG_FROZEN: i32
 ep9_vm::layout::SHAPE_FLAG_SEALED :: const SHAPE_FLAG_SEALED: i32
@@ -3010,6 +3031,7 @@ ep9_vm::layout::SMI_KIND_MASK :: const SMI_KIND_MASK: i32
 ep9_vm::layout::SMI_SHIFT :: const SMI_SHIFT: u32
 ep9_vm::layout::SMI_STRING_LENGTH :: const SMI_STRING_LENGTH: i32
 ep9_vm::layout::STRING_CELL_LENGTH :: const STRING_CELL_LENGTH: u32
+ep9_vm::layout::STRING_DATA :: const STRING_DATA: u32
 ep9_vm::layout::STUB_CONSTRUCT_RETURN :: const STUB_CONSTRUCT_RETURN: u8
 ep9_vm::layout::STUB_ENTER_NATIVE :: const STUB_ENTER_NATIVE: u8
 ep9_vm::layout::STUB_ENTRIES_LOG2 :: const STUB_ENTRIES_LOG2: u32
@@ -3097,6 +3119,7 @@ ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn code_start(self) -> core
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn loop_polls(self, &ep9_bytecode::decode::Instruction<'_>) -> u32
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn private_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn quiet_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn text_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Sync for FunctionRef<'t> (auto)

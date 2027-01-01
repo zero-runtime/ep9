@@ -1379,3 +1379,16 @@ fn add_case_cold(st: &St<'_>, s: FSlot, bits: u32) {
         add_bits(st, s, bits);
     }
 }
+
+/// The bits that [`record_binary_cold`] records for a `+` of 2 strings, or of a string and a number; 0 for
+/// another pair.
+#[inline(always)]
+pub(crate) fn text_pair_bits(l: u64, r: u64) -> u32 {
+    let string = u32::from(BinaryHint::STRING.bits());
+    match (kinds::is_string(l), kinds::is_string(r)) {
+        (true, true) => string,
+        (true, false) if is_number(r) => string | u32::from(BinaryHint::NUMBER.bits()),
+        (false, true) if is_number(l) => string | u32::from(BinaryHint::NUMBER.bits()),
+        _ => 0,
+    }
+}

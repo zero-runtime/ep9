@@ -2371,9 +2371,78 @@ macro_rules! if_hot {
 }
 pub(crate) use if_hot;
 
-/// `interp::step_op`: one function per hot opcode ([`if_hot`]) with the handler ABI, and the
-/// table of them. A function decodes the instruction at `pc` (one-byte scale), runs the T0 fast
-/// body and gives the step result ([`step_result`]):
+/// The body of a function of [`expand_step_op`], for the instruction `$name` at `$pc` in the live top frame `$fp`:
+/// the T0 fast body and the step result. The tokens `first` run after the decode; they see the names of the second
+/// line and the operands, and may return.
+macro_rules! step_body {
+    ( $name:ident,
+      ($cx:ident, $pc:ident, $fp:ident, $acc:ident, $st:ident),
+      operands: ($($oname:ident : $okind:ident),*),
+      first: { $($first:tt)* } ) => {{
+        // SAFETY: caller contract.
+        let (len, ($($oname,)*)) = unsafe {
+            $crate::interp::dsl::decode!($crate::interp::dsl::S1, $pc; $($oname: $okind),*)
+        };
+        let end = $pc.wrapping_add(len);
+        // SAFETY: caller contract, as in the threaded handlers.
+        let mut $st = unsafe { St::new(&mut *$cx, $pc, $fp, $acc, end) };
+        $($first)*
+        let flow = $crate::interp::ops::$name::fast(&mut $st, $($oname),*);
+        debug_assert!(core::ptr::eq($st.fp, $fp), "a lean step pushes no frame");
+        let $acc = $st.acc;
+        $crate::interp::ops::if_cold!($name {
+            match flow {
+                Flow::Next => {}
+                Flow::Jump(t) => {
+                    return $crate::interp::dsl::step_result($cx, $fp, end, ($fp, t, $acc));
+                }
+                Flow::Record(r) => {
+                    if $crate::profile::adds_bit(&$st, r.slot(), r.bits() as u32) {
+                        // SAFETY: the state of this function.
+                        return unsafe {
+                            $crate::interp::dsl::step_record($cx, $pc, $fp, $acc, r)
+                        };
+                    }
+                }
+                Flow::RecordPair(p) => {
+                    let (l, r) = p.operands();
+                    let old = $crate::profile::nullish_pair_bits(l, r)
+                        .is_some_and(|b| !$crate::profile::adds_bit(&$st, p.slot(), b));
+                    if !old {
+                        const PLACE: u64 =
+                            $crate::interp::dsl::slot_place(ep9_bytecode::Opcode::$name);
+                        // SAFETY: as above; `PLACE` is the slot operand's place.
+                        return unsafe {
+                            $crate::interp::dsl::step_record_pair::<PLACE>(
+                                $cx, $pc, $fp, $acc, l, r,
+                            )
+                        };
+                    }
+                }
+                Flow::JumpRecordCall(..) => unreachable!("a lean step pushes no frame"),
+                Flow::Cold => {
+                    let cold = $crate::interp::match_loop::cold::$name;
+                    // SAFETY: as above; the cold body of this instruction.
+                    return unsafe {
+                        $crate::native::step_cold($cx, $pc, $fp, $acc, cold, len)
+                    };
+                }
+            }
+        } else {
+            if let Done::Jump(t) = flow {
+                return $crate::interp::dsl::step_result($cx, $fp, end, ($fp, t, $acc));
+            }
+        });
+        debug_assert!($acc != 0, "a plain step with accumulator 0");
+        $acc
+    }};
+}
+pub(crate) use step_body;
+
+/// `interp::step_op`: one function per hot opcode ([`if_hot`]) with the ABI of a table entry
+/// ([`crate::layout::RtFn1`]: `Cx`, frame, bytecode offset, accumulator), and the table of them. A
+/// function decodes the instruction at the offset (one-byte scale), runs the T0 fast body and gives the
+/// step result ([`step_result`]):
 ///
 /// ```text
 /// Next          the accumulator
@@ -2385,7 +2454,8 @@ pub(crate) use if_hot;
 ///
 /// A prefix byte is `native::step_wide` or `native::step_extra_wide`. Every other byte of the
 /// table (a call, a cold opcode, no opcode) is `native::step_generic`. The functions are no
-/// `ep9h__` handlers.
+/// `ep9h__` handlers. T1 text calls them through the shared stub of the opcode
+/// (`layout::RT_STEPS`), the step entries 14, 18 and 19 jump to them.
 macro_rules! expand_step_op {
     ( []
       $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
@@ -2393,80 +2463,82 @@ macro_rules! expand_step_op {
          operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
     ) => {
         $( $crate::interp::dsl::if_hot!($name {
-            $crate::interp::dsl::handler! {
+            $crate::native::native_fns! {
                 /// # Safety
-                /// `pc` is the start of this one-byte-scale instruction in the bytecode of the
-                /// live top frame `fp`.
+                /// As [`crate::native::step_at`]; the instruction at `off` is this one at one-byte
+                /// scale.
                 #[inline(never)]
                 #[allow(non_snake_case, unused_mut, unused_variables, unused_unsafe, unreachable_code)]
-                fn $name(cx, pc, fp, acc) {
+                unsafe fn $name(
+                    cx: *mut $crate::layout::NativeCx,
+                    fp: *mut u64,
+                    off: u32,
+                    acc: u64,
+                ) -> u64 {
+                    // SAFETY: caller contract.
+                    let (cx, pc) = match unsafe { $crate::native::step_at(cx, fp, off, Some($code)) } {
+                        Ok(at) => at,
+                        // SAFETY: caller contract; it gives the internal error.
+                        Err(cx) => return unsafe { $crate::native::step_bad(cx, fp, off, acc) },
+                    };
                     // SAFETY: caller contract.
                     unsafe { $crate::interp::dsl::count_step_at($code, pc, fp) };
-                    // SAFETY: caller contract.
-                    let (len, ($($oname,)*)) = unsafe {
-                        $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
-                    };
-                    let end = pc.wrapping_add(len);
-                    // SAFETY: caller contract, as in the threaded handlers.
-                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, end) };
-                    let flow = $crate::interp::ops::$name::fast(&mut st, $($oname),*);
-                    debug_assert!(core::ptr::eq(st.fp, fp), "a lean step pushes no frame");
-                    let acc = st.acc;
-                    $crate::interp::ops::if_cold!($name {
-                        match flow {
-                            Flow::Next => {}
-                            Flow::Jump(t) => {
-                                return $crate::interp::dsl::step_result(cx, fp, end, (fp, t, acc));
-                            }
-                            Flow::Record(r) => {
-                                if $crate::profile::adds_bit(&st, r.slot(), r.bits() as u32) {
-                                    // SAFETY: the state of this function.
-                                    return unsafe {
-                                        $crate::interp::dsl::step_record(cx, pc, fp, acc, r)
-                                    };
+                    $crate::interp::dsl::step_body!($name, (cx, pc, fp, acc, st),
+                        operands: ($($oname: $okind),*),
+                        first: {
+                            $crate::t1_step::if_split!($name {
+                                if $crate::t1_step::split::$name(&st, $($oname),*) {
+                                    // SAFETY: caller contract: the same instruction and the same state.
+                                    return unsafe { apart::$name(cx, pc, fp, acc) };
                                 }
-                            }
-                            Flow::RecordPair(p) => {
-                                let (l, r) = p.operands();
-                                let old = $crate::profile::nullish_pair_bits(l, r)
-                                    .is_some_and(|b| !$crate::profile::adds_bit(&st, p.slot(), b));
-                                if !old {
-                                    const PLACE: u64 =
-                                        $crate::interp::dsl::slot_place(ep9_bytecode::Opcode::$name);
-                                    // SAFETY: as above; `PLACE` is the slot operand's place.
-                                    return unsafe {
-                                        $crate::interp::dsl::step_record_pair::<PLACE>(
-                                            cx, pc, fp, acc, l, r,
-                                        )
-                                    };
-                                }
-                            }
-                            Flow::JumpRecordCall(..) => unreachable!("a lean step pushes no frame"),
-                            Flow::Cold => {
+                                const LEN: usize = $crate::interp::dsl::one_byte_len(ep9_bytecode::Opcode::$name);
                                 let cold = $crate::interp::match_loop::cold::$name;
-                                // SAFETY: as above; the cold body of this instruction.
-                                return unsafe {
-                                    $crate::native::step_cold(cx, pc, fp, acc, cold, len)
-                                };
-                            }
-                        }
-                    } else {
-                        if let Done::Jump(t) = flow {
-                            return $crate::interp::dsl::step_result(cx, fp, end, (fp, t, acc));
-                        }
-                    });
-                    debug_assert!(acc != 0, "a plain step with accumulator 0");
-                    acc
+                                // SAFETY: caller contract; the cold body of this instruction.
+                                return unsafe { $crate::native::step_cold(cx, pc, fp, acc, cold, LEN) };
+                            } else {});
+                            $crate::t1_step::if_front!($name {
+                                let done = $crate::t1_step::front::$name(&mut st, $($oname),*);
+                                if done != 0 {
+                                    return done;
+                                }
+                            } else {});
+                        })
                 }
             }
         } else {}); )*
 
+        /// The step for the operands that `t1_step::split` picks: the short body of `t1_step::front`, then the
+        /// T0 fast body. The step goes there with a jump and gives its other operands (a typed array) to the
+        /// cold body, so these pay for no register that the 2 bodies save.
+        mod apart {
+            use super::*;
+            $( $crate::t1_step::if_split!($name {
+                $crate::interp::dsl::handler! {
+                    /// # Safety
+                    /// `pc` is the start of this one-byte-scale instruction in the bytecode of the live top
+                    /// frame `fp`.
+                    #[inline(never)]
+                    #[allow(non_snake_case, unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+                    pub(super) fn $name(cx, pc, fp, acc) {
+                        $crate::interp::dsl::step_body!($name, (cx, pc, fp, acc, st),
+                            operands: ($($oname: $okind),*),
+                            first: {
+                                let done = $crate::t1_step::front::$name(&mut st, $($oname),*);
+                                if done != 0 {
+                                    return done;
+                                }
+                            })
+                    }
+                }
+            } else {}); )*
+        }
+
         /// The lean step of each first byte of an instruction.
-        pub(crate) static TABLE: [Handler; 256] = {
-            let mut t = [$crate::native::step_generic as Handler; 256];
-            $( $crate::interp::dsl::if_hot!($name { t[$code] = $name as Handler; } else {}); )*
-            t[ep9_bytecode::Opcode::Wide as usize] = $crate::native::step_wide as Handler;
-            t[ep9_bytecode::Opcode::ExtraWide as usize] = $crate::native::step_extra_wide as Handler;
+        pub(crate) static TABLE: [RtFn1; 256] = {
+            let mut t = [$crate::native::step_generic as RtFn1; 256];
+            $( $crate::interp::dsl::if_hot!($name { t[$code] = $name as RtFn1; } else {}); )*
+            t[ep9_bytecode::Opcode::Wide as usize] = $crate::native::step_wide as RtFn1;
+            t[ep9_bytecode::Opcode::ExtraWide as usize] = $crate::native::step_extra_wide as RtFn1;
             t
         };
     };

@@ -4,19 +4,21 @@
 //! ```text
 //! GetKeyedProperty object, slot (the key is the accumulator)
 //!  the key              an int32, else the shared routine for a symbol or an atom
-//!                       (`templates/shared.rs`)
+//!                       (`templates/typed.rs`)
 //!  Cx.budget            at or below the window floor, else miss (in the window T0 records)
-//!  T0 = the object      a cell of kind ARRAY, else miss
+//!  T0 = the object      a cell of kind ARRAY; another cell: the same routine (a string)
 //!  the key              below the length and below the capacity, else miss
 //!  T0 = its elements    not undefined; a cell of kind ELEMENTS, else DOUBLES
 //!  acc = element        the hole: miss
 //!
 //! SetKeyedProperty object, key, slot (the value is the accumulator)
 //!  T0 = the object      a cell of kind ARRAY; another cell: the shared routine for a private name
+//!                       (`templates/typed.rs`)
 //!  IC word 2s (the key half)   its low 32 bits = the ShapeId of the object, else the shared
 //!                       routine for the hole (a site with many shapes, `templates/shared.rs`)
-//!  T1 = the key, then the same bounds and elements tests
-//!  the old element      the hole: miss
+//!  T1 = the key, then the same bounds and elements tests; an element that is not there: the shared routine
+//!                       for it (the same file)
+//!  the old element      the hole: that routine
 //!  the value            an int32 (fits each Values kind, no barrier), else ELEMENTS_VALUE
 //!  element = acc
 //!
@@ -65,19 +67,12 @@ impl Emitter<'_, '_> {
         let entry = self.miss_entry(miss, insn)?;
         let miss = self.new_label();
         let other = match self.hint_word(insn)? {
-            // A key that is no int32: a symbol or an atom. Then the miss block, which the stub
-            // falls into.
+            // Another key or another receiver: a string, a symbol or an atom. Then the
+            // miss block, which the stub falls into.
             Some(value) => {
                 let next = self.label(insn.next_offset())?;
                 let word = Some((R::T3, value));
-                self.near_stub(
-                    insn.offset,
-                    Some(object),
-                    word,
-                    Near::KeyLoad { name: false },
-                    next,
-                    None,
-                )
+                self.near_stub(insn.offset, Some(object), word, Near::KeyAny, next, None)
             }
             None => miss,
         };
@@ -85,15 +80,17 @@ impl Emitter<'_, '_> {
         self.ops
             .is_int32(R::Acc, self.req.layout.values.int32_tag, other)?;
         let doubles = self.doubles(insn, None, miss)?;
-        self.element(Some(object), doubles, miss)
+        self.element(Some(object), doubles, other, miss)
     }
 
     /// acc = element acc (an int32) of the Array in the frame slot `object`, or with none in T0: a
-    /// present element of an elements cell with Values. Raw f64 elements go to `doubles`.
+    /// present element of an elements cell with Values. Raw f64 elements go to `doubles`, another cell
+    /// than an Array to `other` (with T0 = it).
     pub(super) fn element(
         &mut self,
         object: Option<i64>,
         doubles: Label,
+        other: Label,
         miss: Label,
     ) -> Result<(), Refusal> {
         let l = self.req.layout;
@@ -104,7 +101,7 @@ impl Emitter<'_, '_> {
         if let Some(s) = object {
             self.ops.ld_slot(R::T0, s)?;
         }
-        self.array(miss, miss)?;
+        self.array(miss, other)?;
         self.element_cell(R::Acc, miss)?;
         self.ops
             .is_kind(R::T0, h.kind_off, h.kind_elements, doubles)?;
@@ -128,13 +125,24 @@ impl Emitter<'_, '_> {
         let entry = self.miss_entry(miss, insn)?;
         let miss = self.new_label();
         let next = self.label(insn.next_offset())?;
-        let other = match self.hint_word(insn)? {
-            // Another object: a private name. Then the miss block, which the stub falls into.
+        let (other, missing) = match self.hint_word(insn)? {
+            // Another object: a private name; `missing`: an Array with no such element. Then
+            // the miss block, which the stub falls into.
             Some(value) => {
-                let (word, to) = (Some((R::T3, value)), Near::SymbolStore { define: false });
-                self.near_stub(insn.offset, Some(key), word, to, next, None)
+                let (other, missing) = (self.new_label(), self.new_label());
+                self.cold.push(Cold::Near {
+                    label: other,
+                    off: insn.offset,
+                    slot: Some(key),
+                    word: Some((R::T3, value)),
+                    to: Near::StoreAny,
+                    done: next,
+                    miss: None,
+                    again: Some((missing, object)),
+                });
+                (other, missing)
             }
-            None => miss,
+            None => (miss, miss),
         };
         self.miss_at(miss, entry, insn)?;
         self.ops.ld_slot(R::T0, object)?;
@@ -145,7 +153,7 @@ impl Emitter<'_, '_> {
             Some((R::T3, word)),
             Near::ArrayStore,
             next,
-            Some(miss),
+            Some(missing),
         );
         self.ops.ld_ic(R::T1, word)?;
         self.ops
@@ -154,13 +162,13 @@ impl Emitter<'_, '_> {
         self.ops.jcc(Cc::Ne, shapes)?;
         self.ops.ld_slot(R::T1, key)?;
         self.ops.is_int32(R::T1, v.int32_tag, miss)?;
-        self.element_cell(R::T1, miss)?;
-        let doubles = self.doubles(insn, Some(R::T1), miss)?;
+        self.element_cell(R::T1, missing)?;
+        let doubles = self.doubles(insn, Some(R::T1), missing)?;
         self.ops
             .is_kind(R::T0, h.kind_off, h.kind_elements, doubles)?;
         self.ops.ld_elem(R::T2, R::T0, R::T1, self.elements_at())?;
         self.ops.cmp_imm(R::T2, v.hole)?;
-        self.ops.jcc(Cc::Eq, miss)?;
+        self.ops.jcc(Cc::Eq, missing)?;
         let (value, store) = (self.new_label(), self.new_label());
         self.cold.push(Cold::ElementsValue {
             label: value,

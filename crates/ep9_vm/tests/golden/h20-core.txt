@@ -435,6 +435,7 @@ embed (not core): impl Feedback :: pub fn from_name(&str) -> Option<Feedback>
 embed (not core): impl FunctionRef<'_> :: pub fn accessor_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn private_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn quiet_site(self, &ep9_bytecode::Instruction<'_>) -> bool
+embed (not core): impl FunctionRef<'_> :: pub fn text_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl InterruptHandle :: pub fn request(&self, Box<dyn FnOnce() + Send>)
 embed (not core): impl Isolate :: #[doc(hidden)] pub fn debug_stress(&mut self)
 embed (not core): impl Isolate :: pub fn builtin_table(&self) -> Option<&'static BuiltinTable>
@@ -556,6 +557,8 @@ embed (not core): pub const FUNCTION_INFO: usize
 embed (not core): pub const FUSE_ENTRIES: u32
 embed (not core): pub const FUSE_ENTRY_SIZE: u32
 embed (not core): pub const FUSE_INTACT: u32
+embed (not core): pub const FUSE_NO_ELEMENTS: u32
+embed (not core): pub const FUSE_NO_ELEMENTS_INITIAL: u32
 embed (not core): pub const FUSE_SIZE: u32
 embed (not core): pub const HOLE: u32
 embed (not core): pub const HOLE: u64
@@ -565,8 +568,10 @@ embed (not core): pub const INSTANCEOF_CELL: u32
 embed (not core): pub const INSTANCEOF_FIELD: u32
 embed (not core): pub const INSTANCEOF_SHAPE: u32
 embed (not core): pub const KEYED_KINDS_SET_SHIFT: u32
+embed (not core): pub const KEYED_KINDS_SHIFT: u32
 embed (not core): pub const KEYED_NAME_BIT: u32
 embed (not core): pub const KEYED_OBJECT_BIT: u32
+embed (not core): pub const KEYED_OUT_OF_BOUNDS_BIT: u32
 embed (not core): pub const KEYED_SYMBOL_BIT: u32
 embed (not core): pub const KIND_ARRAY: u8
 embed (not core): pub const KIND_BYTE: u32
@@ -612,6 +617,7 @@ embed (not core): pub const SHAPE_COUNTS: u32
 embed (not core): pub const SHAPE_COUNT_MASK: u32
 embed (not core): pub const SHAPE_DESCRIPTORS: u32
 embed (not core): pub const SHAPE_ELEMENTS_KIND_SHIFT: u32
+embed (not core): pub const SHAPE_EXTENSIBLE_BIT: u32
 embed (not core): pub const SHAPE_ID_BYTE: u32
 embed (not core): pub const SHAPE_PROTO: u32
 embed (not core): pub const SLOTS_CAPACITY: u32
@@ -1067,8 +1073,10 @@ embed (not core): pub const RT_POLL_LOOP: usize
 embed (not core): pub const RT_RECORD_CALL: usize
 embed (not core): pub const RT_RUN_T0: usize
 embed (not core): pub const RT_STEP1: usize
+embed (not core): pub const RT_STEPS: usize
 embed (not core): pub const STATS: bool
 embed (not core): pub const STRESS: bool
+embed (not core): pub const STRING_DATA: u32
 embed (not core): pub const fn family_of(ep9_bytecode::Opcode) -> Option<Family>
 abi: impl<'s> Cx<'s> :: pub fn run_script_from_code_units(&mut self, VerifiedUnit, &str, &[u16]) -> JsResult<Local<'s>>
 embed (not core): impl Isolate :: pub fn set_import_hook(&mut self, Option<for<'s> fn(&mut Cx<'s>, &str, &str, &mut Vec<(String, String)>) -> JsResult<()>>)
@@ -1112,6 +1120,7 @@ embed (not core): pub const COMPARE_HINT_NUMBER: u32
 embed (not core): pub const COMPARE_HINT_RECEIVER: u32
 embed (not core): pub const COMPARE_HINT_STRING: u32
 embed (not core): pub const CX_REALM: usize
+embed (not core): pub const CX_ROOTS: usize
 embed (not core): pub const IC_HANDLER_GLOBAL: i32
 embed (not core): pub const PROFILE_WINDOW_FLOOR: i64
 embed (not core): pub const REALM_GLOBAL_LEXICAL: u32
@@ -1196,6 +1205,7 @@ embed (not core): pub fn call_frame_counts() -> [u64; 9]
 embed (not core): pub fn check_snapshot(Snapshot) -> Result<(), String>
 embed (not core): pub fn construct_frame_counts() -> [u64; 4]
 embed (not core): pub const FI_SLOT_FORM: usize
+embed (not core): pub const FOR_IN_BIT: u32
 embed (not core): pub const KIND_OBJECT_LAST: u8
 embed (not core): pub const KIND_POLY_IC: u8
 embed (not core): pub const SLOT_FORM_THREADED: u8
@@ -1213,12 +1223,14 @@ embed (not core): pub const KIND_GENERATOR: u8
 embed (not core): pub const COMPARE_HINT_BOOLEAN: u32
 embed (not core): pub const COMPARE_HINT_OTHER: u32
 embed (not core): pub const COMPARE_HINT_SYMBOL: u32
+embed (not core): pub const CONS_PARTS: [u32; 2]
 embed (not core): pub const KIND_BIGINT: u8
 embed (not core): pub const KIND_BOUND_FUNCTION: u8
 embed (not core): pub const KIND_FUNCTION: u8
 embed (not core): pub const KIND_MODULE: u8
 embed (not core): pub const KIND_PROXY_CALLABLE: u8
 embed (not core): pub const KIND_SYMBOL: u8
+embed (not core): pub const KIND_VALIDITY_CELL: u8
 embed (not core): pub const MODULE_ENVIRONMENT: u32
 embed (not core): pub const MODULE_ENV_CELLS: u32
 abi: #[derive(Clone, Copy, Debug)] pub struct RegExpFast { .. }
@@ -1549,6 +1561,10 @@ embed (not core): pub const CALL_SITE_ARGC_SHIFT: u32
 embed (not core): pub const CALL_SITE_LOW_BITS: u32
 embed (not core): pub const DIRECT_ENTRY: u32
 embed (not core): pub const RESUME_DIRECT: u32
+embed (not core): pub const ROOTS_CHARS: u32
+embed (not core): pub const ROOTS_ARRAY_PROTOTYPE: u32
+embed (not core): pub const ROOTS_FUSES: u32
+embed (not core): pub const ROOTS_TYPEOF: [u32; 12] =
 embed (not core): pub const RT_CALL_SITE: usize
 embed (not core): pub const RT_RESUME_SITE: usize
 embed (not core): pub const SITE_JUMP: u32
@@ -1556,7 +1572,13 @@ abi: impl<'s> Cx<'s> :: pub fn heap_bytes(&mut self) -> (usize, usize)
 abi: impl<'s> Cx<'s> :: pub fn local_tz_changed(&mut self)
 abi: impl<'s> Cx<'s> :: pub fn poll_interrupt_now(&mut self) -> JsResult<()>
 embed (not core): RuntimeTableTail field 14: pub access_frame: RtFn3
+embed (not core): RuntimeTableTail field 15: pub steps: &'static [RtFn1; 256]
 embed (not core): pub const ACCESS_ENTERED: u64
+embed (not core): pub const HEADER_PROTOTYPE: (u32, u32) =
+embed (not core): pub const KEYED_ARRAY_BIT: u32
+embed (not core): pub const KEYED_HOLE_BIT: u32
+embed (not core): pub const KEYED_INDEX_BIT: u32
+embed (not core): pub const KEYED_STRING_BIT: u32
 embed (not core): pub const RT_ACCESS_FRAME: usize
 embed (not core): pub const IC_HANDLER_PROTO_DICT_LOAD: i32
 embed (not core): impl TerminateHandle :: pub fn terminate_promptly(&self)
@@ -1664,6 +1686,7 @@ embed (not core): impl FarJumps :: pub const LEN: usize
 embed (not core): impl FarJumps :: pub const REALMS: usize
 embed (not core): impl FarJumps :: pub const RESUME: usize
 embed (not core): pub const CX_LEAVE_SITE: usize
+embed (not core): pub const CX_PENDING_MESSAGE: usize
 embed (not core): pub const CX_SITE_REALMS: usize
 abi: impl<'s> Cx<'s> :: pub fn own_is_as(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl Into<Local<'s>>, bool) -> bool
 abi: impl<'s> Cx<'s> :: pub fn have_plain_view_members<const N: usize>(&mut self, [Local<'s>; N]) -> bool

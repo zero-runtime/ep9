@@ -655,6 +655,41 @@ pub trait Ops {
     /// registers, so the isolate is the first one. Gives the unwind rows: this text runs with no
     /// record, the text after it with one.
     fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>>;
+    /// The stub of the step of an instruction with the first byte `byte`: the operands of a table call
+    /// ([`Ops::call_rt`]) but for the offset, which the site has set ([`Ops::set_off`]), then the jump to
+    /// that step (the address of the steps is in the `Cx` word `word`). A site calls it with
+    /// [`Ops::near_call`], so the step returns to the site.
+    fn step_stub(&mut self, word: u32, byte: u8) -> OpResult;
+
+    // The characters of a string, `typeof` and for-in (`templates/{typed,for_in}.rs`).
+
+    /// `dst` = the byte at `off` of the cell `r` minus `first`, as 32 bits: a kind below `first` is above
+    /// each kind from `first` on.
+    fn ld_kind(&mut self, dst: R, r: R, off: u32, first: u8) -> OpResult;
+    /// `dst` = the int32 Value of code unit number `key` (an int32 Value, 0 or more) of the size `t` in the
+    /// bytes at `base + at`.
+    fn view_ld(&mut self, t: Raw, dst: R, base: R, key: R, at: u32, tag: u64) -> OpResult;
+    /// Adds 1 to the word in the frame slot `slot`, an int32 Value of 0 or more. On aarch64 it changes T0.
+    fn inc_slot(&mut self, slot: i64) -> OpResult;
+}
+
+/// The size of 1 code unit of a string ([`Ops::view_ld`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Raw {
+    /// 1 byte.
+    U8,
+    /// 2 bytes.
+    U16,
+}
+
+impl Raw {
+    /// The size, as a shift.
+    pub(crate) const fn log2(self) -> u8 {
+        match self {
+            Raw::U8 => 0,
+            Raw::U16 => 1,
+        }
+    }
 }
 
 /// The stub byte at the start of a resume marker ([`Ops::marker`]): a return pc with this byte

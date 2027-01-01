@@ -928,6 +928,31 @@ impl Runtime {
     }
 }
 
+// ---- the root table for T1 text (`layout::CX_ROOTS`) ----
+
+impl Runtime {
+    /// The addresses of the root table and of the "pending message", for the 2 words of `Cx` that T1 text
+    /// reads. Both stay for the life of the isolate: the table is never replaced, and `shared` neither.
+    pub(crate) fn root_addresses(&self) -> [usize; 2] {
+        let roots = self.shared.roots.as_ptr().expose_provenance();
+        [
+            roots,
+            self.shared.pending_message.as_ptr().expose_provenance(),
+        ]
+    }
+}
+
+/// The byte offset of the atom `a` in the root table.
+pub(crate) const fn atom_offset(a: Atom) -> u32 {
+    match SLOT_MAP.atom_slot(a as usize) {
+        Some(slot) => (8 * slot) as u32,
+        None => panic!("each atom has a slot"),
+    }
+}
+
+/// The byte offset of the 256 single-character atoms in the root table (undefined until first use).
+pub(crate) const SINGLE_CHARS_OFFSET: u32 = (8 * SINGLE_CHAR_ROOTS) as u32;
+
 #[cfg(test)]
 mod tests {
     use super::*;

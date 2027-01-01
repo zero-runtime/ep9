@@ -752,6 +752,7 @@ fn construct_throw_pc(caller: *mut u64, ret: *const u8) -> *const u8 {
 pub(crate) mod step_op {
     use super::*;
     use crate::interp::dsl::expand_step_op;
+    use crate::layout::RtFn1;
     ep9_bytecode::for_each_opcode!(expand_step_op[]);
 }
 

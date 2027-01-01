@@ -1701,6 +1701,22 @@ impl ForInCache {
     }
 }
 
+/// The key array that [`for_in_enumerate`] gives for `o` with no walk. Not a GC point.
+#[inline(always)]
+pub(crate) fn for_in_cached(rt: &Runtime, o: u64) -> Option<u64> {
+    if !kind::is_object(o)
+        || kind::cell_kind(o) != kind::OBJECT.get()
+        || object::has_elements_cell(o)
+        || !crate::call::human_fast_paths(rt)
+    {
+        return None;
+    }
+    let s = shape::shape_of(o);
+    let e = rt.for_in_cache.entry(s);
+    let hit = e.shape.get() == s && crate::validity::valid_cell(e.chain.get());
+    hit.then(|| e.keys.get())
+}
+
 /// `ForInEnumerate`: [`for_in_keys`] through the key cache ([`ForInCache`]). GC point.
 pub(crate) fn for_in_enumerate(cx: &mut Cx, o: u64) -> Res<u64> {
     let plain = kind::is_object(o)

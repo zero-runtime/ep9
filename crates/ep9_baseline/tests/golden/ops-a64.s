@@ -802,3 +802,35 @@ ldr x28, [sp, #32]
 ldp x29, x30, [sp], #48
 ldr x16, [x0, #3000]
 br x16
+
+// The characters, for-in and the steps by opcode. A key is an int32 Value: its low half counts.
+// op ld_kind
+ldrb w11, [x10, #5]
+sub w11, w11, #34
+// op ld_kind_first
+ldrb w11, [x10, #5]
+// op view_ld_u8
+ldrb w17, [x9, w0, uxtw]
+orr x0, x17, #0xfffe000000000000
+// op view_ld_u16
+ldrh w17, [x9, w0, uxtw #1]
+orr x0, x17, #0xfffe000000000000
+// op view_ld_at
+add x17, x9, #16
+ldrb w17, [x17, w0, uxtw]
+orr x0, x17, #0xfffe000000000000
+// op inc_slot
+ldr x9, [x26, #32]
+add x9, x9, #1
+str x9, [x26, #32]
+// op inc_slot_far
+ldr x9, [x26, #1600]
+add x9, x9, #1
+str x9, [x26, #1600]
+// op step_stub
+mov x3, x0
+mov x0, x28
+mov x1, x26
+ldr x16, [x28, #2424]
+ldr x16, [x16, #136]
+br x16

@@ -292,6 +292,8 @@ pub struct VmLayout {
     pub access: AccessFacts,
     /// What the direct construct needs besides [`CallFrameFacts`].
     pub construct: ConstructFacts,
+    /// The facts of the steps of T1 text and of the paths that take their place.
+    pub steps: StepFacts,
 }
 
 impl VmLayout {
@@ -759,4 +761,62 @@ pub struct ConstructFacts {
     pub stub: u32,
     /// The kind id of a FUNCTION cell.
     pub kind_function: u8,
+}
+
+/// The facts of the steps by opcode and of the paths that take their place (`ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StepFacts {
+    /// 29, `steps`: the RuntimeTable entry with the address of the 256 steps by the first byte of an
+    /// instruction (VM_LAYOUT, `layout::RT_STEPS`).
+    pub table: u32,
+    /// The `Cx` word with the address of the root table (`layout::CX_ROOTS`).
+    pub roots: u32,
+    /// The `Cx` word with the address of the pending message (`layout::CX_PENDING_MESSAGE`).
+    pub message: u32,
+    /// Root table: the 256 strings of 1 Latin-1 character, or undefined (`layout::ROOTS_CHARS`).
+    pub chars: u32,
+    /// Root table: the result of `typeof` by the bit number of a type in the value half of a TypeOf slot
+    /// (`layout::ROOTS_TYPEOF`).
+    pub type_names: [u32; 12],
+    /// The bit of an index key, and of a string receiver, in the value half of a keyed slot.
+    pub index_bit: u32,
+    /// See `index_bit`.
+    pub string_bit: u32,
+    /// CONS string cell: its 2 parts.
+    pub cons_parts: [u32; 2],
+    /// SEQ string cell: the first code unit.
+    pub string_data: u32,
+    /// The kind id of a validity cell.
+    pub kind_validity: u8,
+    /// The kind id of a shape.
+    pub kind_shape: u8,
+    /// The bit in the value half of a ForIn slot that each `ForInPrepare` records.
+    pub for_in_bit: u32,
+    /// The elements kind of an Array with a Value at each index below its length.
+    pub packed: u32,
+    /// Elements cell: the first key of a key array (`layout::ELEMENTS_DATA`).
+    pub keys_data: u32,
+    /// The bits of an Array receiver and of a hole in the value half of a keyed slot.
+    pub array_bit: u32,
+    /// See `array_bit`.
+    pub hole_bit: u32,
+    /// The bit of an index at or past the length of an Array there.
+    pub past_bit: u32,
+    /// The bit of the elements kind 0 there; the other kinds are above it.
+    pub kinds_shift: u32,
+    /// The bit of the flags word of a shape that an extensible object has.
+    pub extensible_bit: u32,
+    /// The byte of a cell header with the flag of a prototype of another object, and its bit.
+    pub prototype: (u32, u32),
+    /// Root table: the FUSE cell of the realm.
+    pub fuses: u32,
+    /// FUSE cell: the word that has the value `intact` while no prototype has an index key.
+    pub no_elements: u32,
+    /// See `no_elements`.
+    pub intact: u32,
+    /// Root table: the %Array.prototype% of the realm.
+    pub array_prototype: u32,
+    /// FUSE cell: the low byte of the word that has the value `intact` while the initial %Array.prototype% and
+    /// %Object.prototype% have no index key.
+    pub no_elements_initial: u32,
 }

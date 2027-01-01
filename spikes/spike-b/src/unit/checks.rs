@@ -973,6 +973,7 @@ static COUNTING: RuntimeTable = RuntimeTable {
         call_site: c_no_site,
         resume_site: c_no_site,
         access_frame: c_access_frame,
+        steps: &[c_step1; 256],
     },
 };
 

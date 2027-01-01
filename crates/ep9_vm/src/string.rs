@@ -2037,3 +2037,97 @@ pub(crate) fn image_words(c: CellPtr, words: &mut [u64]) {
         *last &= (1 << (end % 8 * 8)) - 1;
     }
 }
+
+// ---- the join of a step of T1 code (`t1_step`) ---------------------------------------------
+//
+// At the file end, so no cited line above moves.
+
+/// [`concat()`] of `a` and `b` with a new cell from the TLAB: no GC point and no call. `None`, with nothing
+/// changed, for the cases that need more: a result that is too long, a short one with a part that is no SEQ
+/// string, and a TLAB with no room.
+#[inline(always)]
+pub(crate) fn concat_in_tlab(rt: &Runtime, a: u64, b: u64) -> Option<u64> {
+    let (la, lb) = (str_len(a), str_len(b));
+    if lb == 0 {
+        return Some(a);
+    }
+    if la == 0 {
+        return Some(b);
+    }
+    // (two u32 lengths: no overflow)
+    let len = la + lb;
+    if len >= MIN_CONS_LENGTH {
+        if len > MAX_STRING_LENGTH {
+            return None;
+        }
+        let two = is_two_byte(a) || is_two_byte(b);
+        let word0 = new_word0(kind::CONS, if two { FLAG_TWO_BYTE } else { 0 });
+        // SAFETY: a CONS cell has this size, whatever its words hold. Its length and hash field are at +8 and
+        // +12. The 2 parts are stored before any GC point, into the newest cell (E2).
+        let c = unsafe { rt.heap.alloc_in_tlab(strf::ROPE_SIZE, word0) }?;
+        // SAFETY: as above.
+        unsafe {
+            c.field::<u32>(strf::LENGTH).write(len as u32);
+            c.field::<u32>(strf::HASH).write(0);
+            c.slot(strf::FIRST).init(crate::runtime::val(a));
+            c.slot(strf::SECOND).init(crate::runtime::val(b));
+        }
+        return Some(c.to_value().to_bits());
+    }
+    let two = match (cell_kind(a), cell_kind(b)) {
+        (1, 1) => false,
+        (1 | 2, 1 | 2) => true,
+        _ => return None,
+    };
+    let k = if two {
+        kind::SEQ_UTF16
+    } else {
+        kind::SEQ_LATIN1
+    };
+    let size = (strf::DATA + (len << u32::from(two))).next_multiple_of(8);
+    // SAFETY: `size` is of a small cell. The size function of the 2 kinds reads the length, which is written
+    // before any GC point. The new cell has room for `len` units of its encoding from +16; `a` and `b` are other
+    // cells, live SEQ strings of `la` and `lb` units, and each is shorter than MIN_CONS_LENGTH.
+    unsafe {
+        let c = rt.heap.alloc_in_tlab(size, new_word0(k, 0))?;
+        c.field::<u32>(strf::LENGTH).write(len as u32);
+        c.field::<u32>(strf::HASH).write(0);
+        core::hint::assert_unchecked(la < MIN_CONS_LENGTH && lb < MIN_CONS_LENGTH);
+        let d = c.field::<u8>(strf::DATA);
+        if two {
+            short_units(a, d.cast(), la);
+            short_units(b, d.cast::<u16>().add(la), lb);
+        } else {
+            json_quote::copy_small(cell(a).field::<u8>(strf::DATA), d, la);
+            json_quote::copy_small(cell(b).field::<u8>(strf::DATA), d.add(la), lb);
+        }
+        Some(c.to_value().to_bits())
+    }
+}
+
+/// Word0 of a new cell of the kind `k`, which has no shape.
+const fn new_word0(k: ep9_heap::KindId, flags: u16) -> u64 {
+    use ep9_value::{ShapeId, Word0};
+    Word0::pack(ShapeId::new(0), ep9_heap::gc_state::WHITE, k.get(), flags)
+}
+
+/// Writes the `n` units of the SEQ string `s` to `d` as UTF-16.
+///
+/// # Safety
+/// `s` is a live SEQ string of `n` units, below [`MIN_CONS_LENGTH`], and `d` has room for them in another
+/// cell.
+#[inline(always)]
+unsafe fn short_units(s: u64, d: *mut u16, n: usize) {
+    const { assert!(2 * MIN_CONS_LENGTH <= 32) };
+    // SAFETY: the caller's bounds.
+    unsafe {
+        let from = cell(s).field::<u8>(strf::DATA);
+        if cell_kind(s) == kind::SEQ_UTF16.get() {
+            json_quote::copy_small(from, d.cast(), 2 * n);
+        } else {
+            for i in 0..n {
+                d.add(i).write(u16::from(*from.add(i)));
+            }
+        }
+    }
+}

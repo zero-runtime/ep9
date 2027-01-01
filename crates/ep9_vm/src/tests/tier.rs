@@ -596,8 +596,11 @@ fn the_cx_words_hold_the_heap_and_the_runtime_table() {
     // SAFETY: the table is `repr(C)` function pointers, one word each.
     let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), n) };
     assert_eq!(&w.rt_inline[..n], words);
-    let (free, last) = w.rt_inline[n..].split_at(layout::RT_INLINE_CAP - 5 - n);
+    let (free, last) = w.rt_inline[n..].split_at(layout::RT_INLINE_CAP - 8 - n);
     assert!(free.iter().all(|&x| x == 0));
+    let (roots, last) = last.split_at(3);
+    let [root_table, message] = iso.rt.root_addresses();
+    assert_eq!(roots, [message, root_table, 0]);
     assert_eq!(last[..2], crate::t1_call::site_words());
     assert_eq!(last[2], 0);
     assert_eq!(last[3..], iso.rt.stub_cache.tables());
@@ -631,6 +634,10 @@ fn the_cx_words_hold_the_far_jumps() {
     want[at(layout::CX_FAR_EXIT)] = 0x1000;
     want[at(layout::CX_LEAVE_SITE)] = 0x1000 + FarJumps::LEAVE;
     want[at(layout::CX_SITE_REALMS)] = crate::t1_call::site_words()[0];
+    [
+        want[at(layout::CX_ROOTS)],
+        want[at(layout::CX_PENDING_MESSAGE)],
+    ] = iso.rt.root_addresses();
     want[at(layout::CX_STUB_LOADS)..].copy_from_slice(&iso.rt.stub_cache.tables());
     let base = IsolateConfig::default()
         .dispatch

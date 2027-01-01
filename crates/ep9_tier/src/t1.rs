@@ -739,6 +739,7 @@ pub(crate) fn layout() -> VmLayout {
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
             offset_slot: (layout::FP_BYTECODE_OFFSET / 8) as i32,
         },
+        steps: crate::steps::facts(),
         construct: ep9_baseline::ConstructFacts {
             slot: layout::CONSTRUCT_FRAME_SLOT,
             stub: layout::CONSTRUCT_FRAME_STUB as u32,
@@ -2478,7 +2479,7 @@ mod tests {
     fn multi_chunk_growth_and_cross_chunk_calls() {
         let _l = lock();
         let count = 24;
-        let src = multi_chunk_script(count, 240);
+        let src = multi_chunk_script(count, 260);
         let cause = usize::from(CAUSE_SPACE);
         for dispatch in [Dispatch::Match, Dispatch::Sibling] {
             let want = {

@@ -673,6 +673,11 @@ pub struct RuntimeTableTail {
     /// offset slot of `fp` has `off`. Above a frame that ends at the end of the VM stack they lie in its
     /// `SITE_ROOM` slots.
     pub access_frame: RtFn3,
+    /// Entry 29, no function: the table of the steps by the first byte of an instruction
+    /// (`interp::step_op::TABLE`). Step `b` is entry 14 `step1` for an instruction that starts with the
+    /// byte `b`, with no test of `off` in a release build. T1 text calls it through the stub of `b` in its
+    /// shared slab, so each opcode has an indirect branch of its own.
+    pub steps: &'static [RtFn1; 256],
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -1071,3 +1076,98 @@ pub const CX_FAR_EXIT: usize = CX_STUB_LOADS - 8;
 pub const CX_LEAVE_SITE: usize = CX_STUB_LOADS - 16;
 /// VM_LAYOUT. `Cx` word: the entry of a site in an isolate with more than 1 realm (`t1_call.rs`).
 pub const CX_SITE_REALMS: usize = CX_STUB_LOADS - 24;
+
+// ---- the steps of T1 text by opcode: entry 29 ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an
+// H13 index (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 29: the address of the table of the steps ([`RuntimeTableTail::steps`]).
+pub const RT_STEPS: usize = offset_of!(RuntimeTable, tail.steps);
+// What the paths in place of a step read: facts that exist already, but for 2 words of `Cx` that held 0
+// before. No version moves.
+/// VM_LAYOUT. `Cx` word: the address of the root table of the isolate.
+pub const CX_ROOTS: usize = CX_RT_INLINE + 8 * crate::tier::ROOTS_WORD;
+/// VM_LAYOUT. `Cx` word: the address of the word that `SetPendingMessage` swaps with the accumulator. The
+/// GC reads it as a root, so a store there needs no barrier.
+pub const CX_PENDING_MESSAGE: usize = CX_RT_INLINE + 8 * crate::tier::MESSAGE_WORD;
+/// VM_LAYOUT. Root table: the byte offset of the 256 strings of 1 Latin-1 character (undefined until the
+/// first use of one).
+pub const ROOTS_CHARS: u32 = crate::runtime::SINGLE_CHARS_OFFSET;
+/// VM_LAYOUT. Root table: the byte offset of the string that `typeof` gives for a value of each type, by the
+/// bit number of the type in the value half of a TypeOf slot (`ep9_facts::TypeSet`, FACT_SCHEMA).
+pub const ROOTS_TYPEOF: [u32; 12] = {
+    use crate::runtime::{Atom, atom_offset};
+    use ep9_facts::TypeSet as T;
+    let names = [
+        (T::INT32, Atom::Number),
+        (T::DOUBLE, Atom::Number),
+        (T::UNDEFINED, Atom::Undefined),
+        (T::NULL, Atom::Object),
+        (T::BOOLEAN, Atom::Boolean),
+        (T::STRING, Atom::String),
+        (T::SYMBOL, Atom::Symbol),
+        (T::BIGINT, Atom::Bigint),
+        (T::PLAIN_OBJECT, Atom::Object),
+        (T::ARRAY, Atom::Object),
+        (T::FUNCTION, Atom::Function),
+        (T::OTHER_OBJECT, Atom::Object),
+    ];
+    let mut out = [0; 12];
+    let mut i = 0;
+    while i < names.len() {
+        assert!(names[i].0.bits() == 1 << i);
+        out[i] = atom_offset(names[i].1);
+        i += 1;
+    }
+    out
+};
+/// FACT_SCHEMA. Keyed slot, value half: the bit of an array index key (`profile::keyed::INDEX`).
+pub const KEYED_INDEX_BIT: u32 = crate::profile::keyed::INDEX.trailing_zeros();
+/// FACT_SCHEMA. Keyed slot, value half: the bit of a string receiver (`profile::keyed::STRING`).
+pub const KEYED_STRING_BIT: u32 = crate::profile::keyed::STRING.trailing_zeros();
+/// FACT_SCHEMA. ForIn slot, value half: the bit that each `ForInPrepare` records (`profile::for_in_bits`).
+pub const FOR_IN_BIT: u32 = ep9_facts::ForInHint::ANY.bits().trailing_zeros();
+/// OBJECT_LAYOUT. Kind id of a validity cell (`kinds::VALIDITY_CELL`).
+pub const KIND_VALIDITY_CELL: u8 = crate::kinds::VALIDITY_CELL.get();
+/// OBJECT_LAYOUT. CONS string cell: its 2 parts (`string::strf::FIRST`, `SECOND`), each a string.
+pub const CONS_PARTS: [u32; 2] = [
+    crate::string::strf::FIRST as u32,
+    crate::string::strf::SECOND as u32,
+];
+/// OBJECT_LAYOUT. SEQ string cell: the first code unit (`string::strf::DATA`).
+pub const STRING_DATA: u32 = crate::string::strf::DATA as u32;
+/// FACT_SCHEMA. Keyed slot, value half: the bit of an Array receiver (`profile::keyed::ARRAY`).
+pub const KEYED_ARRAY_BIT: u32 = crate::profile::keyed::ARRAY.trailing_zeros();
+/// FACT_SCHEMA. Keyed slot, value half: the bit of a hole (`profile::keyed::HOLE`).
+pub const KEYED_HOLE_BIT: u32 = crate::profile::keyed::HOLE.trailing_zeros();
+/// FACT_SCHEMA. Keyed slot, value half: the bit of the elements kind 0 (`elements::KINDS_SET_SHIFT`).
+pub const KEYED_KINDS_SHIFT: u32 = crate::elements::KINDS_SET_SHIFT;
+
+/// FACT_SCHEMA. Keyed slot, value half: the bit of an index at or past `length` (`profile::keyed`).
+pub const KEYED_OUT_OF_BOUNDS_BIT: u32 = crate::profile::keyed::OUT_OF_BOUNDS.trailing_zeros();
+
+/// OBJECT_LAYOUT. The bit of [`SHAPE_FLAGS`] that an extensible object has.
+pub const SHAPE_EXTENSIBLE_BIT: u32 = crate::shape::flag::EXTENSIBLE.trailing_zeros();
+
+/// OBJECT_LAYOUT. The byte of a cell header with the flag of an object that is the prototype of another one,
+/// and the bit in it.
+pub const HEADER_PROTOTYPE: (u32, u32) = {
+    let bit = crate::kinds::FLAG_IS_PROTOTYPE.trailing_zeros();
+    (HEADER_FLAGS + bit / 8, bit % 8)
+};
+/// The header word: the ShapeId (4 bytes), the gc state, the kind, and the flags (2 bytes).
+const HEADER_FLAGS: u32 = 6;
+
+/// VM_LAYOUT. Root table: the FUSE cell of the current realm (`Root::RealmFuses`).
+pub const ROOTS_FUSES: u32 = 8 * crate::runtime::Root::RealmFuses as u32;
+
+/// OBJECT_LAYOUT. FUSE cell: the word of "no prototype has an index key" (`shape::proto_index_keys`), [`FUSE_INTACT`] while it
+/// holds. A load of 8 bytes here stays in the cell, with the entry in its low half.
+pub const FUSE_NO_ELEMENTS: u32 =
+    FUSE_ENTRIES + FUSE_ENTRY_SIZE * crate::fuse::NO_ELEMENTS_PROTOTYPES;
+const _: () = assert!(FUSE_NO_ELEMENTS % 8 == 0 && FUSE_NO_ELEMENTS + 8 <= FUSE_SIZE);
+/// OBJECT_LAYOUT. FUSE cell: the word of "the initial prototypes have no index key" (`fuse::initial_intact`), as
+/// [`FUSE_NO_ELEMENTS`]. Its low byte tells it: a word is [`FUSE_INTACT`] or 0.
+pub const FUSE_NO_ELEMENTS_INITIAL: u32 = crate::fuse::INITIAL_ENTRY;
+const _: () = assert!(FUSE_INTACT < 256 && cfg!(target_endian = "little"));
+/// VM_LAYOUT. Root table: the %Array.prototype% of the current realm (`Root::ArrayPrototype`).
+pub const ROOTS_ARRAY_PROTOTYPE: u32 = 8 * crate::runtime::Root::ArrayPrototype as u32;
