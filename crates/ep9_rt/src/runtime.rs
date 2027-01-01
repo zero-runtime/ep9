@@ -256,6 +256,7 @@ impl Runtime {
             #[cfg(target_os = "linux")]
             trees: Default::default(),
             dns: Default::default(),
+            http: Default::default(),
             zlib: Default::default(),
             units: load::Units::new(opts.load_stats),
             addons: crate::node::addon::State::new(opts.addons, opts.addon_errors),

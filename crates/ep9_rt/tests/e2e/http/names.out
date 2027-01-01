@@ -1,0 +1,202 @@
+http
+  _connectionListener wec connectionListener/1 old
+  METHODS wec object
+  STATUS_CODES wec object
+  IncomingMessage wec IncomingMessage/1 old
+  OutgoingMessage wec OutgoingMessage/1 old
+  createServer wec createServer/2 old
+  validateHeaderName wec validateHeaderName/0 old
+  validateHeaderValue wec validateHeaderValue/0 old
+  get wec get/3 old
+  request wec request/3 old
+  setMaxIdleHTTPParsers wec setMaxIdleHTTPParsers/1
+  setGlobalProxyFromEnv wec setGlobalProxyFromEnv/0 old
+  maxHeaderSize -ecg get/0
+  MessageEvent -ecg get/0
+common
+  _checkInvalidHeaderChar wec checkInvalidHeaderChar/1 old
+  _checkIsHttpToken wec checkIsHttpToken/1 old
+  chunkExpression wec object
+  continueExpression wec object
+  CRLF wec string
+  freeParser wec freeParser/3 old
+  methods wec object
+  parsers wec object
+  kIncomingMessage wec symbol
+  HTTPParser wec HTTPParser/0 old
+  isLenient wec isLenient/0 old
+  calculateLenientFlags wec calculateLenientFlags/2 old
+  prepareError wec prepareError/3 old
+  kSkipPendingData wec symbol
+incoming
+  IncomingMessage wec IncomingMessage/1 old
+  kDetachAbortSignal wec symbol
+  readStart wec readStart/1 old
+  readStop wec readStop/1 old
+outgoing
+  kHighWaterMark wec symbol
+  kUniqueHeaders wec symbol
+  parseUniqueHeadersOption wec parseUniqueHeadersOption/1 old
+  validateHeaderName wec validateHeaderName/0 old
+  validateHeaderValue wec validateHeaderValue/0 old
+  OutgoingMessage wec OutgoingMessage/1 old
+HTTPParser
+  length --c number
+  name --c string
+  prototype w-- object
+  REQUEST wec number
+  RESPONSE wec number
+  kOnMessageBegin wec number
+  kOnHeaders wec number
+  kOnHeadersComplete wec number
+  kOnBody wec number
+  kOnMessageComplete wec number
+  kOnExecute wec number
+  kOnTimeout wec number
+  kLenientNone wec number
+  kLenientHeaders wec number
+  kLenientChunkedLength wec number
+  kLenientKeepAlive wec number
+  kLenientTransferEncoding wec number
+  kLenientVersion wec number
+  kLenientDataAfterClose wec number
+  kLenientOptionalLFAfterCR wec number
+  kLenientOptionalCRLFAfterChunk wec number
+  kLenientOptionalCRBeforeLF wec number
+  kLenientSpacesAfterChunkSize wec number
+  kLenientHeaderValueRelaxed wec number
+  kLenientAll wec number
+HTTPParser.prototype
+  close wec close/0
+  free wec free/0
+  remove wec remove/0
+  execute wec execute/0
+  finish wec finish/0
+  initialize wec initialize/0
+  pause wec pause/0
+  resume wec resume/0
+  consume wec consume/0
+  unconsume wec unconsume/0
+  getCurrentBuffer wec getCurrentBuffer/0
+parsers
+  name wec string
+  max wec number
+  list wec object
+FreeList
+  constructor w-c FreeList/3 old
+  alloc w-c alloc/0
+  free w-c free/1
+IncomingMessage
+  length --c number
+  name --c string
+  prototype w-- object
+IncomingMessage.prototype
+  constructor w-c IncomingMessage/1 old
+  connection ---gs get/0 old
+  headers ---gs get/0 old
+  headersDistinct ---gs get/0 old
+  trailers ---gs get/0 old
+  trailersDistinct ---gs get/0 old
+  signal --cg get/0 old
+  setTimeout wec setTimeout/2 old
+  _read wec _read/0 old
+  _destroy wec _destroy/2 old
+  _addHeaderLines wec _addHeaderLines/2 old
+  _addHeaderLine wec _addHeaderLine/3 old
+  _addHeaderLineDistinct wec _addHeaderLineDistinct/3 old
+  _dumpAndCloseReadable wec _dumpAndCloseReadable/0 old
+  _dump wec _dump/0 old
+  Symbol(kAttachAbortSignal) wec /0 old
+  Symbol(kDetachAbortSignal) wec /0 old
+OutgoingMessage
+  length --c number
+  name --c string
+  prototype w-- object
+OutgoingMessage.prototype
+  constructor w-c OutgoingMessage/1 old
+  _isLenientHeaderValidation wec /0 old
+  errored ---g get/0
+  closed ---g get/0
+  writableFinished ---g get/0
+  writableObjectMode ---g get/0
+  writableLength ---g get/0
+  writableHighWaterMark ---g get/0
+  writableCorked ---g get/0
+  connection ---gs get/0 old
+  socket ---gs get/0 old
+  _renderHeaders wec _renderHeaders/0 old
+  cork wec cork/0 old
+  uncork wec uncork/0 old
+  setTimeout wec setTimeout/2 old
+  destroy wec destroy/1 old
+  _send wec _send/4 old
+  _writeRaw wec _writeRaw/4 old
+  _storeHeader wec _storeHeader/2 old
+  setHeader wec setHeader/2 old
+  setHeaders wec setHeaders/1 old
+  appendHeader wec appendHeader/2 old
+  getHeader wec getHeader/1 old
+  getHeaderNames wec getHeaderNames/0 old
+  getRawHeaderNames wec getRawHeaderNames/0 old
+  getHeaders wec getHeaders/0 old
+  hasHeader wec hasHeader/1 old
+  removeHeader wec removeHeader/1 old
+  _implicitHeader wec _implicitHeader/0 old
+  headersSent -ecg get/0 old
+  writableEnded ---g get/0 old
+  writableNeedDrain ---g get/0 old
+  write wec write/3 old
+  addTrailers wec addTrailers/1 old
+  end wec end/3 old
+  _finish wec _finish/0 old
+  _flush wec _flush/0 old
+  _flushOutput wec _flushOutput/1 old
+  flushHeaders wec flushHeaders/0 old
+  pipe wec pipe/0 old
+  Symbol(nodejs.rejection) wec /2 old
+ACL,BIND,CHECKOUT,CONNECT,COPY,DELETE,GET,HEAD,LINK,LOCK,M-SEARCH,MERGE,MKACTIVITY,MKCALENDAR,MKCOL,MOVE,NOTIFY,OPTIONS,PATCH,POST,PROPFIND,PROPPATCH,PURGE,PUT,QUERY,REBIND,REPORT,SEARCH,SOURCE,SUBSCRIBE,TRACE,UNBIND,UNLINK,UNLOCK,UNSUBSCRIBE 35
+{"100":"Continue","101":"Switching Protocols","102":"Processing","103":"Early Hints","200":"OK","201":"Created","202":"Accepted","203":"Non-Authoritative Information","204":"No Content","205":"Reset Content","206":"Partial Content","207":"Multi-Status","208":"Already Reported","226":"IM Used","300":"Multiple Choices","301":"Moved Permanently","302":"Found","303":"See Other","304":"Not Modified","305":"Use Proxy","307":"Temporary Redirect","308":"Permanent Redirect","400":"Bad Request","401":"Unauthorized","402":"Payment Required","403":"Forbidden","404":"Not Found","405":"Method Not Allowed","406":"Not Acceptable","407":"Proxy Authentication Required","408":"Request Timeout","409":"Conflict","410":"Gone","411":"Length Required","412":"Precondition Failed","413":"Payload Too Large","414":"URI Too Long","415":"Unsupported Media Type","416":"Range Not Satisfiable","417":"Expectation Failed","418":"I'm a Teapot","421":"Misdirected Request","422":"Unprocessable Entity","423":"Locked","424":"Failed Dependency","425":"Too Early","426":"Upgrade Required","428":"Precondition Required","429":"Too Many Requests","431":"Request Header Fields Too Large","451":"Unavailable For Legal Reasons","500":"Internal Server Error","501":"Not Implemented","502":"Bad Gateway","503":"Service Unavailable","504":"Gateway Timeout","505":"HTTP Version Not Supported","506":"Variant Also Negotiates","507":"Insufficient Storage","508":"Loop Detected","509":"Bandwidth Limit Exceeded","510":"Not Extended","511":"Network Authentication Required"}
+16384 true true true true
+REQUEST=1,RESPONSE=2,kOnMessageBegin=0,kOnHeaders=1,kOnHeadersComplete=2,kOnBody=3,kOnMessageComplete=4,kOnExecute=5,kOnTimeout=6,kLenientNone=0,kLenientHeaders=1,kLenientChunkedLength=2,kLenientKeepAlive=4,kLenientTransferEncoding=8,kLenientVersion=16,kLenientDataAfterClose=32,kLenientOptionalLFAfterCR=64,kLenientOptionalCRLFAfterChunk=128,kLenientOptionalCRBeforeLF=256,kLenientSpacesAfterChunkSize=512,kLenientHeaderValueRelaxed=1024,kLenientAll=1023
+/(?:^|\W)chunked(?:$|\W)/i /(?:^|\W)100-continue(?:$|\W)/i "\r\n" false
+0
+1024
+1023
+1023
+0
+0
+1023
+"" false
+"a" true
+"TCN" true
+"ttl" true
+"keep-alive-and-more" true
+"a b" false
+"a:b" false
+"é" false
+"中" false
+"::" false
+"quote\"" false
+5 true
+0 true
+[] false
+{} true
+"xxxxxxxxx " false
+"xxxxxxxxxx " false
+TypeError
+TypeError
+"" false false
+"a" false false
+"tab\t" false false
+"a\u0000" true true
+"\n" true true
+"" true false
+"ÿ" false false
+"Ā" true true
+5 false false
+undefined false false
+null false false
+"eight by eight\u001f" true false
+Parse Error: why now
+x given
+true true

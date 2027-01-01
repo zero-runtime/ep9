@@ -95,6 +95,8 @@ pub(crate) struct Shared {
     pub(crate) dns: crate::node::dns::State,
     /// The codecs of `node:zlib` by the ids that their handles have (`node/zlib/handle.rs`).
     pub(crate) zlib: crate::node::zlib::State,
+    /// The parsers of `node:http` by their numbers (`node/http/parser.rs`).
+    pub(crate) http: crate::node::http::State,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The native addons (`node/addon.rs`).
@@ -304,6 +306,7 @@ impl Shared {
             ("late_main", is_held(&self.late_main)),
             ("proc.title", is_held(&self.proc.title)),
             ("source_maps", self.source_maps.is_held()),
+            ("http", self.http.is_held()),
         ];
         cells
             .into_iter()
