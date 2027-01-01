@@ -238,6 +238,11 @@ pub(crate) static REFUSED_TEXT: AtomicU64 = AtomicU64::new(0);
 /// The text bytes of the largest function that T1 translated, in this process.
 pub(crate) static LARGEST_TEXT: AtomicU64 = AtomicU64::new(0);
 
+/// The loop entries in the published T1 text, in this process.
+pub(crate) static LOOPS: AtomicU64 = AtomicU64::new(0);
+/// The frames of T0 that went on in T1 text at a loop header, in this process.
+pub(crate) static ENTERED: AtomicU64 = AtomicU64::new(0);
+
 /// What the rounds of `crate::end` did in this process.
 #[derive(Debug)]
 pub(crate) struct Rounds {
@@ -296,6 +301,7 @@ impl Rounds {
 /// t1 bytes load=SITES:HIT/MISS/COLD store=.. number=.. context=.. truth=.. step=.. ..
 /// t1 refused_text=BYTES largest=BYTES
 /// t1 ended=N chunks=N rounds=N us=N longest_us=N again=N later=N     the rounds of crate::end
+/// t1 loops=N entered=N     the loop entries in the text, and the frames of T0 that took one
 /// t1 named load=N,.. store=N,.. define=N,..     the 14 states of ep9_vm::tier::named_step_counts
 /// ```
 ///
@@ -318,6 +324,7 @@ pub fn detail_lines() -> Vec<String> {
             get(&LARGEST_TEXT)
         ),
         ROUNDS.line(),
+        format!("t1 loops={} entered={}", get(&LOOPS), get(&ENTERED)),
     ];
     lines.extend(named_text(&ep9_vm::tier::named_step_counts()));
     lines
@@ -520,7 +527,8 @@ mod tests {
         assert_eq!(lines[0].split(' ').count(), 2 + TEXT_CLASSES.len());
         assert!(lines[1].starts_with("t1 refused_text="), "{lines:?}");
         assert!(lines[2].starts_with("t1 ended="), "{lines:?}");
-        assert!(ep9_vm::tier::STATS || lines.len() == 3, "{lines:?}");
+        assert!(lines[3].starts_with("t1 loops="), "{lines:?}");
+        assert!(ep9_vm::tier::STATS || lines.len() == 4, "{lines:?}");
     }
 
     #[test]

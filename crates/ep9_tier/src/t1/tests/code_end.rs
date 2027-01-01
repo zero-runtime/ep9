@@ -101,7 +101,7 @@ fn capped_tier(dispatch: Dispatch, start: TierStart) -> ExecOptions {
     const fn table(on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)) -> TierHooks {
         TierHooks {
             on_hot,
-            on_osr: |_, _, _| 0,
+            on_osr: enter_loop,
             on_invalidate: |_, _| {},
         }
     }
@@ -350,6 +350,40 @@ fn code_with_a_frame_stays() {
             // The 4 functions of a group or more got new code.
             assert!(NO_OPT || again >= 4, "{what}");
         }
+    }
+}
+
+/// A throw leaves the code of `spin`, and its loop comes back into the code at the next poll. Then it runs new
+/// functions until rounds have come. The code of `spin` stays, as its frame names it, and the loop goes on in it;
+/// also after 1 more throw.
+#[test]
+fn code_that_a_loop_came_into_stays() {
+    let _l = lock();
+    let n = 12_000;
+    let mut src = vec![
+        "var fs = []; var r = 0;
+         function spin(n, a, b) {
+             let r = 0;
+             for (let i = 0; i < n; i++) {
+                 try { if (i === 5 || i === 60000) throw i; r = (r ^ i) | 0; } catch (e) { r = (r + e) | 0; }
+                 if (i >= 30000 && i % 8 === 0) r = (r + fs[(i - 30000) / 8](i)) | 0;
+             }
+             return r;
+         } 0;"
+            .to_string(),
+    ];
+    src.extend(functions(0..n));
+    src.push(format!("spin({}, 0, 0);", 30_000 + 8 * n));
+    for &dispatch in DISPATCHES {
+        let entered = ENTERED.load(Ordering::Relaxed);
+        let (saw, [rounds, ended, ..]) = run_capped(dispatch, 8 * CHUNK_LEN, &src);
+        let entered = ENTERED.load(Ordering::Relaxed) - entered;
+        let last = saw.last().expect("a script");
+        let what = format!("{dispatch:?}: rounds={rounds} ended={ended} entered={entered}");
+        assert!(rounds > 0 && ended > 0, "{what}");
+        assert_eq!(with_code(last, 3), (1, 1), "{what}: the code of `spin`");
+        let want = if dispatch == Dispatch::Match { 0 } else { 2 };
+        assert_eq!(entered, want, "{what}");
     }
 }
 

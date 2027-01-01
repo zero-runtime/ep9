@@ -17,6 +17,8 @@
 //!       publish_form (D6: registry, profiler no-op, slot last)                       12 PUBLISH
 //!     held.put_back (on every path after the take)
 //!   Ok: COMPILED + 1     Err(cause): TierCx::refuse(f, cause), REFUSED[cause] + 1
+//! on_osr (form T, both tiers): the T0 frame of a loop polls and its function has code
+//!   enter_loop: the entry for this header, and the frame shows what the text needs -> its address
 //! ```
 //!
 //! The control form (H38 D2; the CALL car). A hook cannot ask the isolate for its dispatch, so
@@ -42,10 +44,10 @@ use std::sync::OnceLock;
 
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts,
-    HeapFacts, IcFacts, LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries,
-    SHARED_ROUTINE_COUNT, StoreFacts, TestControls, Translation, ValueBits, VmLayout,
-    shared_routines, translate, translate_shared,
+    Arch, CallFrameFacts, CallSiteFacts, CompileRequest, ContextNeed, Control, DataReg,
+    GeneratorFacts, HeapFacts, IcFacts, LengthFacts, LoopEntry, ModuleFacts, NumberFacts,
+    ProtoFacts, RtEntries, SHARED_ROUTINE_COUNT, StoreFacts, TestControls, Translation, ValueBits,
+    VmLayout, shared_routines, translate, translate_shared,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_platform::CodeRange;
@@ -56,10 +58,11 @@ use ep9_vm::{Dispatch, Value};
 
 use crate::choose::{RUNS, pays};
 use crate::exec::{
-    CAUSES, COMPILED, LARGEST_TEXT, REFUSED, REFUSED_TEXT, ROUNDS, TEXT, TEXT_BY_CLASS,
+    CAUSES, COMPILED, ENTERED, LARGEST_TEXT, LOOPS, REFUSED, REFUSED_TEXT, ROUNDS, TEXT,
+    TEXT_BY_CLASS,
 };
 use crate::space::{Closed, CodeSpace, UnwindSpec};
-use crate::vm::{Held, publish_form};
+use crate::vm::{Held, LoopPlace, publish_form};
 
 /// The target of the code.
 #[cfg(target_arch = "aarch64")]
@@ -104,7 +107,7 @@ pub(crate) static SAMPLED: TierHooks = TierHooks {
 /// [`SAMPLED`] with form T code.
 pub(crate) static SAMPLED_T: TierHooks = TierHooks {
     on_hot: |cx, f, reason| on_hot_sampled(cx, f, reason, Control::Threaded),
-    on_osr: |_, _, _| 0,
+    on_osr: enter_loop,
     on_invalidate: |_, _| {},
 };
 
@@ -119,7 +122,7 @@ pub(crate) static FORCED: TierHooks = TierHooks {
 /// [`FORCED`] with form T code.
 pub(crate) static FORCED_T: TierHooks = TierHooks {
     on_hot: |cx, f, _| offer(cx, f, Control::Threaded),
-    on_osr: |_, _, _| 0,
+    on_osr: enter_loop,
     on_invalidate: |_, _| {},
 };
 
@@ -171,6 +174,27 @@ fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, co
             tier.note_idle_poll(shared_stubs_if_init(control).map(|s| &s.mem));
         }
     }
+}
+
+/// `TierHooks::on_osr` of form T (H38 D5): the address of the entry for the loop header at `header` in the
+/// code of `f`, whose T0 frame polls there; 0 with no entry, or for a frame that does not show what the text
+/// takes for true. Code of form N has no entry (`ep9_baseline`, `templates/loop_entry.rs`).
+fn enter_loop(cx: &mut TierCx<'_>, f: FunctionRef<'_>, header: u32) -> usize {
+    let Some(start) = f.code_start() else {
+        return 0;
+    };
+    let tier = cx.state().as_deref();
+    let tier = tier.and_then(|s| s.downcast_ref::<crate::vm::IsolateTier>());
+    let Some(LoopPlace { at, needs, .. }) = tier.and_then(|t| t.loop_at(start, header)).cloned()
+    else {
+        return 0;
+    };
+    let context = |c: &ContextNeed| cx.has_context(c.from, c.depth, c.slots);
+    if needs.receiver && !cx.receiver_is_cell() || !needs.contexts.iter().all(context) {
+        return 0;
+    }
+    ENTERED.fetch_add(1, Ordering::Relaxed);
+    at
 }
 
 /// One compile per function: an installed or refused function stays as it is, and a function
@@ -489,6 +513,17 @@ fn place_code(
         stubs: stubs.map(|s| &s.entries),
     };
     let code = finalize_jit(&t.desc, &env).map_err(|_| CAUSE_FINALIZE)?;
+    // The text of each byte stays at its offset, behind the gap of a split object.
+    let (cut, gap) = env.split;
+    let place = |l: &LoopEntry| {
+        let gap = if l.at < cut { 0 } else { gap as isize };
+        LoopPlace {
+            off: l.off,
+            at: (env.at as usize + l.at as usize).wrapping_add_signed(gap),
+            needs: l.needs.clone(),
+        }
+    };
+    let loops: Box<[LoopPlace]> = t.loops.iter().map(place).collect();
     let unwound = reserved
         .write(&code.text)
         .and_then(Closed::register_unwind)
@@ -514,6 +549,8 @@ fn place_code(
     held.count(&published);
     let published = published.map_err(|_| CAUSE_PUBLISH)?;
     TEXT.fetch_add(code.text.len() as u64, Ordering::Relaxed);
+    LOOPS.fetch_add(loops.len() as u64, Ordering::Relaxed);
+    held.set_loops(env.at as usize, loops);
     #[cfg(target_os = "linux")]
     held.note_published(published.range(), cold_range, stubs.map(|s| &s.mem));
     #[cfg(not(target_os = "linux"))]
@@ -2618,6 +2655,7 @@ mod tests {
                 tail_jumps: Vec::new(),
                 unwind: Vec::new(),
                 share: Share::default(),
+                loops: Vec::new(),
             }
         }
 
@@ -2829,8 +2867,10 @@ mod tests {
         assert!(err.contains("child: done"), "{out}\n{err}");
     }
 
-    // The tests of the code that ends (`crate::end`): a child, for the helpers above.
+    // The tests of the code that ends (`crate::end`) and of the needs of a loop entry: children, for the
+    // helpers above.
     mod code_end;
+    mod loop_needs;
 
     #[test]
     fn shared_routines_and_split_code_execute_and_throw_cleanly() {

@@ -23,13 +23,17 @@
 //! - The receiver: the first named access of it goes to T0 for a receiver that is no cell
 //!   ([`Emitter::prove_receiver`]), and T0 runs the rest of that frame. This is a guard that no frame
 //!   takes: the facts are for sloppy code and class constructors only, which get an object
-//!   ([`object_receiver`]). Other strict code can get a number or a boolean. No T0 frame comes back
-//!   into T1, so such a call would run in T0 (a loop: 3 to 4 times the time). There each access keeps
-//!   its test, and a number takes the miss of the access.
+//!   ([`object_receiver`]). Other strict code can get a number or a boolean. There a guard would
+//!   send such a call to T0, up to a poll of its next loop, so each access keeps its test, and a number
+//!   takes the miss of the access.
 //!
-//! **At the start of a frame.** The walk starts with no fact at offset 0, and T1 text is entered there
-//! only (a generator too: its text goes to the resume point by a switch). An entry at a loop head from
-//! a T0 frame has to test the receiver first: T0 proves nothing about it.
+//! **At the start of a frame.** The walk starts with no fact at offset 0. A generator comes in there too:
+//! its text goes to the resume point by a switch.
+//!
+//! **At a loop header, from T0** (`templates/loop_entry.rs`). T0 proves nothing: it reads a receiver and a
+//! context as they come, with no test of the highest slot. So [`Emitter::loop_needs`] gives the facts of the
+//! header with its entry, and the VM tests them on the frame before the jump. With that the entry is one more
+//! way to the header on which they hold. The accumulator is no fact there: a back edge brings none.
 //!
 //! **The jump after a compare** ([`Emitter::moved_jump`]). A `JumpIfTrue` or `JumpIfFalse` that only
 //! the miss of its compare reaches has its plain template in a cold block, and the compare falls
@@ -45,6 +49,7 @@ use ep9_masm::Label;
 use super::{Cold, Emitter};
 use crate::ops::R;
 use crate::request::{CompileRequest, Refusal, flags};
+use crate::translate::{ContextNeed, LoopNeeds};
 
 /// The register operand of the receiver.
 const RECEIVER: i32 = -1;
@@ -489,6 +494,16 @@ impl Block {
         false
     }
 
+    /// The loop headers, by offset, each with what the text takes for true there.
+    fn heads(&self) -> impl Iterator<Item = (u32, Facts)> {
+        self.joins.iter().filter(|j| j.head).map(|j| {
+            let at = self.facts.binary_search_by_key(&j.at, |&(o, _)| o);
+            let mut f = at.map_or_else(|_| Facts::default(), |i| self.facts[i].1);
+            f.receiver &= self.prove;
+            (j.at, f)
+        })
+    }
+
     /// What holds at the start of the instruction at `off`. The questions come in bytecode order.
     fn at(&mut self, off: u32) -> Facts {
         while self.facts.get(self.at).is_some_and(|&(o, _)| o < off) {
@@ -531,6 +546,26 @@ impl Emitter<'_, '_> {
             self.prove_receiver(insn, receiver)?;
         }
         Ok(())
+    }
+
+    /// The loop headers, by offset, each with what a frame of T0 has to show before it goes on there.
+    pub(super) fn loop_needs(&self) -> Vec<(u32, LoopNeeds)> {
+        let needs = |(at, f): (u32, Facts)| {
+            debug_assert!(
+                f.acc.is_none() && !f.int32,
+                "a back edge brings no accumulator"
+            );
+            let known = f.chains.iter().filter(|c| c.slots > 0);
+            let contexts = known.map(|c| ContextNeed {
+                from: (c.from != CURRENT).then_some(c.from),
+                depth: c.depth.unsigned_abs(),
+                slots: c.slots.unsigned_abs(),
+            });
+            let contexts = contexts.collect();
+            let receiver = f.receiver;
+            (at, LoopNeeds { receiver, contexts })
+        };
+        self.block.heads().map(needs).collect()
     }
 
     /// The first named access of the receiver on some way: T0 = the receiver, a cell. For another

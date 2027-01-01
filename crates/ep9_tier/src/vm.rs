@@ -17,9 +17,11 @@
 
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut, Range};
+use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ep9_baseline::LoopNeeds;
 use ep9_platform::CodeRange;
 use ep9_vm::DispatchKind;
 use ep9_vm::tier::{CodeForm, FunctionRef, InstallRefused, Registered, Round, TierCx};
@@ -102,6 +104,17 @@ fn alloc_with_fallback<T>(
     }
 }
 
+/// A loop entry of published code (`ep9_baseline::LoopEntry`) at its address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LoopPlace {
+    /// The bytecode offset of the loop header.
+    pub off: u32,
+    /// The address of the resume marker R.
+    pub at: usize,
+    /// What the frame has to show.
+    pub needs: LoopNeeds,
+}
+
 /// The tier state of one isolate, in its tier slot (`TierCx::state`): the code spaces owning
 /// the isolate's chunks of the process code range (starting with one [`CHUNK_LEN`] chunk and
 /// growing on demand up to [`ISOLATE_CODE_CAP`]), and the counts. It drops with the isolate,
@@ -125,6 +138,8 @@ pub struct IsolateTier {
     counts: Counts,
     /// When the next round may run.
     brake: Brake,
+    /// The loop entries of each code object that has some, by the address of its first byte.
+    loops: HashMap<usize, Box<[LoopPlace]>>,
     /// Linux THP: 2 MiB-aligned bases of code regions written since the last `MADV_COLLAPSE`.
     #[cfg(target_os = "linux")]
     dirty_huge: Vec<usize>,
@@ -161,6 +176,7 @@ impl IsolateTier {
             cap,
             counts: Counts::default(),
             brake: Brake::default(),
+            loops: HashMap::new(),
             #[cfg(target_os = "linux")]
             dirty_huge: Vec::new(),
             #[cfg(target_os = "linux")]
@@ -1059,10 +1075,29 @@ impl IsolateTier {
         let unused = r.unused(&going);
         for (i, span) in spans.into_iter().rev() {
             if unused[span].iter().all(|&u| u) {
+                let gone = self.spaces[i].chunk_range();
+                self.loops.retain(|start, _| !gone.contains(start));
                 release(self.spaces.remove(i));
             }
         }
         ended
+    }
+
+    /// The code object that starts at `start` was published with these loop entries. (The object that was at
+    /// this address before is gone.)
+    pub(crate) fn set_loops(&mut self, start: usize, loops: Box<[LoopPlace]>) {
+        if loops.is_empty() {
+            self.loops.remove(&start);
+        } else {
+            self.loops.insert(start, loops);
+        }
+    }
+
+    /// The entry for the loop header at bytecode offset `header` in the code object that starts at `start`.
+    pub(crate) fn loop_at(&self, start: usize, header: u32) -> Option<&LoopPlace> {
+        let all = self.loops.get(&start)?;
+        let i = all.binary_search_by_key(&header, |l| l.off).ok()?;
+        all.get(i)
     }
 
     /// The counts.

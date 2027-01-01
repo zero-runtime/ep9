@@ -173,6 +173,9 @@ pub struct UnwindSpec {
     /// The CFI of the text after the CIE rules of the host.
     #[cfg(unix)]
     cfi: ep9_platform::unwind::cfi::CfiProgram,
+    /// The most bytes that it takes in the registration of a chunk.
+    #[cfg(unix)]
+    most: usize,
     /// The UNWIND_INFO of the prolog.
     #[cfg(windows)]
     info: Vec<u8>,
@@ -193,7 +196,8 @@ impl UnwindSpec {
     /// unwinder trusts it when it walks or unwinds through the code).
     #[cfg(unix)]
     pub unsafe fn cfi(program: ep9_platform::unwind::cfi::CfiProgram) -> UnwindSpec {
-        UnwindSpec { cfi: program }
+        let most = Registration::most(&program);
+        UnwindSpec { cfi: program, most }
     }
 
     /// The Win64 UNWIND_INFO of the text (`ep9_platform::unwind::win64::UnwindInfoBuilder`):
@@ -681,7 +685,7 @@ impl CodeSpace {
         }
         let bytes = unwind.object_len(text_len)?.checked_add(top_slack)?;
         #[cfg(unix)]
-        let bytes = bytes.max(Registration::chunk_len_for(&unwind.cfi));
+        let bytes = bytes.max(Registration::chunk_len_for(unwind.most));
         #[cfg(windows)]
         let bytes = bytes.max(Registration::chunk_len_for(unwind.most_entries()));
         bytes.checked_next_multiple_of(OBJECT_ALIGN)
@@ -812,8 +816,8 @@ impl CodeSpace {
     ) -> bool {
         #[cfg(unix)]
         return match reg {
-            Some(u) => u.fits(&unwind.cfi),
-            None => Registration::chunk_len_for(&unwind.cfi) <= region_len,
+            Some(u) => u.fits(unwind.most),
+            None => Registration::chunk_len_for(unwind.most) <= region_len,
         };
         #[cfg(windows)]
         return match reg {
@@ -859,7 +863,7 @@ impl CodeSpace {
         }
         let len = unwind.object_len(text_len)?;
         #[cfg(unix)]
-        let len = len.max(Registration::chunk_len_for(&unwind.cfi));
+        let len = len.max(Registration::chunk_len_for(unwind.most));
         #[cfg(windows)]
         let len = len.max(Registration::chunk_len_for(unwind.most_entries()));
         len.checked_next_multiple_of(ep9_platform::page_size())

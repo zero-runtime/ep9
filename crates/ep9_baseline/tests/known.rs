@@ -6,13 +6,14 @@
 //! | `the_facts_and_where_they_end` | for each fact: the sites that are shorter for it, and the sites after each thing that ends it, which are as long as the first one |
 //! | `no_proof_of_the_receiver_in_strict_code` | strict code can get a number, and its accesses keep the test; sloppy code and a class constructor get an object |
 //! | `a_compare_writes_the_boolean_that_a_way_reads` | the compare of a jump writes the accumulator when an instruction on 1 of the 2 ways reads it |
+//! | `a_loop_entry_names_what_the_text_takes_for_true` | the needs of each loop header: the receiver and the contexts that the text behind it no longer tests |
 //! | `a_move_into_the_register_ends_the_fact` | the accumulator is not the value of a register that `Mov` wrote after it |
 
 mod common;
 
 use common::{request, unit};
 use ep9_baseline::request::flags;
-use ep9_baseline::{Arch, CompileRequest, DataReg, translate};
+use ep9_baseline::{Arch, CompileRequest, ContextNeed, Control, DataReg, LoopNeeds, translate};
 use ep9_bytecode::{Instructions, Opcode};
 use ep9_unit::sites::SiteTable;
 
@@ -310,6 +311,76 @@ fn no_proof_of_the_receiver_in_strict_code() {
     ] {
         for src in rows {
             assert_eq!(proven(src, flags), want, "{src} {flags}");
+        }
+    }
+}
+
+/// The entry of a loop names each fact that the walk has at its header: T0 tests none of them.
+#[test]
+fn a_loop_entry_names_what_the_text_takes_for_true() {
+    let context = |from, depth, slots| ContextNeed { from, depth, slots };
+    let needs = |receiver, contexts: &[ContextNeed]| LoopNeeds {
+        receiver,
+        contexts: contexts.to_vec(),
+    };
+    let none = || needs(false, &[]);
+    let rows = [
+        ("while (a) a--;", 0, vec![none()]),
+        // The receiver: an access before the loop, one in the loop only, strict code.
+        ("this.a; while (a) this.b;", 0, vec![needs(true, &[])]),
+        (
+            "while (a) this.b; this.c; while (a) this.d;",
+            0,
+            vec![none(), needs(true, &[])],
+        ),
+        ("this.a; while (a) this.b;", flags::STRICT, vec![none()]),
+        // The current context, with the highest slot of the function; an outer one, by the register that holds it;
+        // the contexts of the functions around this one, some hops out.
+        (
+            "let c = 1, d = 2; a = () => c + d; while (a) d;",
+            0,
+            vec![needs(false, &[context(None, 0, 2)])],
+        ),
+        (
+            "let c = 1, d = 2; { let e = 3; a = () => c + d + e; c; while (a) { d; e; } }",
+            0,
+            vec![needs(false, &[context(None, 0, 1), context(Some(1), 0, 2)])],
+        ),
+        (
+            "let e = 1; a = () => e; x; while (a) y;",
+            0,
+            vec![needs(false, &[context(None, 0, 1), context(Some(0), 0, 2)])],
+        ),
+        (
+            "w; x; while (a) y;",
+            0,
+            vec![needs(false, &[context(None, 0, 1), context(Some(0), 1, 2)])],
+        ),
+        // A body that changes the current context, and a loop behind a handler.
+        (
+            "let c = 1; a = () => c; while (a) { let d = c; a = () => d; }",
+            0,
+            vec![none()],
+        ),
+        (
+            "let c = 1; a = () => c; try { a(); } catch { while (a) c; }",
+            0,
+            vec![none()],
+        ),
+    ];
+    for (body, flags, want) in rows {
+        let u = unit(&format!(
+            "function h(x, y) {{ return function g(w) {{ return function f(a) {{ {body} }}; }}; }}"
+        ));
+        for arch in [Arch::A64, Arch::X64] {
+            let r = CompileRequest {
+                flags,
+                control: Control::Threaded,
+                ..request(&u.functions[3], arch, DataReg::Vector)
+            };
+            let t = translate(&r).expect("translates");
+            let got: Vec<_> = t.loops.iter().map(|l| l.needs.clone()).collect();
+            assert_eq!(got, want, "{body} {flags} {arch:?}");
         }
     }
 }

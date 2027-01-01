@@ -818,8 +818,8 @@ fn tier_runs_functions_of_a_lazy_eval_text() {
 }
 
 /// A hot function gets T1 code whatever form its calls have, also with a caller that polls at its
-/// loop only: the call that takes the last budget unit is a sample of the function. (The entry code
-/// of a script gets no code, so the one compiled function is `F`.)
+/// loop only: the call that takes the last budget unit is a sample of the function. (The loop of the script can
+/// get code too, but a small one: the largest text is that of `F`.)
 #[cfg(all(
     feature = "jit",
     any(
@@ -850,7 +850,9 @@ fn tier_samples_the_callee_of_each_call_form() {
         let o = ep9_guarded(&["--tier=baseline", "--tier-report", "-e", &src]);
         assert_eq!(o.code, Some(0), "{call}: {}", o.stderr);
         assert_eq!(o.stdout, plain.stdout, "{call}");
-        assert_eq!(t1_compiled(&o.stderr), Some(1), "{call}: {}", o.stderr);
+        let largest = o.stderr.split_once("largest=").map(|(_, n)| n);
+        let largest = largest.and_then(|n| n.lines().next()?.parse::<u32>().ok());
+        assert!(largest.is_some_and(|n| n > 10_000), "{call}: {}", o.stderr);
     }
 }
 
