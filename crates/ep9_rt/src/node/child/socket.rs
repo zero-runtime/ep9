@@ -4,12 +4,14 @@
 //! Created lazily on the first spawned child pipe so `require('child_process')` never loads
 //! `node:stream`.
 //!
-//! All hidden per-socket state lives in a single 7-slot JS record stored under private name
+//! All hidden per-socket state lives in a single 8-slot JS record stored under private name
 //! `Cp::PrivSockState` on each `Socket` instance:
-//! `[child_id_or_null, index, reading, on_closed_had_err, on_written_arr, on_shut_or_null, bytes]`.
+//! `[child_id_or_null, index, reading, on_closed_had_err, on_written_arr, on_shut_or_null, bytes, kept]`; `kept` is
+//! what its events run in (`scope::keep`).
 
 use ep9_vm::{Args, Cx, HostTable, JsArray, JsResult, Local};
 
+use super::super::async_hooks::scope;
 use super::super::{buffer, get, shared};
 use super::data::{
     ChildData, Cp, FILE_NET, assign_prop, call_fn, call_method, call_timer, emit_ev,
@@ -27,6 +29,7 @@ const ST_ON_CLOSED: u64 = 3;
 const ST_ON_WRITTEN: u64 = 4;
 const ST_ON_SHUT: u64 = 5;
 const ST_BYTES: u64 = 6;
+const ST_KEPT: u64 = 7;
 
 const HANDLE_KEYS: [&str; 2] = ["fd", "reading"];
 
@@ -125,6 +128,7 @@ fn socket_ctor<'s>(
     assign_prop(cx, this.into(), "connecting", Local::boolean(false))?;
 
     let on_written = cx.new_array();
+    let kept = scope::keep(cx, "PIPEWRAP", this.into())?;
     let st = mk_rec(
         cx,
         &[
@@ -135,6 +139,7 @@ fn socket_ctor<'s>(
             on_written.into(),
             Local::null(),
             Local::number(0.0),
+            kept,
         ],
     );
     let priv_key = key_d(cx, d, Cp::PrivSockState)?;
@@ -329,6 +334,7 @@ fn socket_write<'s>(
             if sync_done {
                 call_fn(cx, cb, Local::undefined(), &[])?;
             } else if let Some(queue) = get_slot(cx, st, ST_ON_WRITTEN).as_array() {
+                let cb = scope::bind(cx, "WRITEWRAP", cb)?;
                 let len = cx.array_length(queue).unwrap_or(0);
                 set_idx(cx, queue.into(), len, cb)?;
             }
@@ -361,7 +367,7 @@ fn socket_final<'s>(
 ) -> JsResult<Local<'s>> {
     let d = ChildData::of(cx, &args)?;
     let st = sock_state(cx, d, this)?;
-    let cb = args.get(0);
+    let cb = scope::bind(cx, "SHUTDOWNWRAP", args.get(0))?;
     set_slot(cx, st, ST_ON_SHUT, cb)?;
     let child = get_slot(cx, st, ST_CHILD);
     let idx = get_slot(cx, st, ST_INDEX).as_int32().unwrap_or(0);
@@ -372,7 +378,7 @@ fn socket_final<'s>(
     }
     let shut_data = mk_rec(cx, &[d.value(), this]);
     let shut_cb = mk_cb(cx, socket_on_shut_imm, "", 0, shut_data.into());
-    call_timer(cx, d, Cp::FnSetImmediate, &[shut_cb])?;
+    scope::quiet(cx, |cx| call_timer(cx, d, Cp::FnSetImmediate, &[shut_cb]))?;
     Ok(Local::undefined())
 }
 
@@ -519,6 +525,26 @@ fn socket_set_timeout<'s>(
 }
 
 // ---- event handlers invoked from `child::turn` / `child::close_turn` ------------------------------
+
+/// Runs `f`, an event of `stream`, in the async context that made it.
+pub(super) fn in_scope<'s>(
+    cx: &mut Cx<'s>,
+    d: ChildData<'s>,
+    stream: Local<'s>,
+    f: impl FnOnce(&mut Cx<'s>) -> JsResult<()>,
+) -> JsResult<()> {
+    let st = sock_state(cx, d, stream)?;
+    let kept = get_slot(cx, st, ST_KEPT);
+    scope::run(cx, kept, f)
+}
+
+/// `stream` has no more events.
+pub(super) fn over<'s>(cx: &mut Cx<'s>, d: ChildData<'s>, stream: Local<'s>) -> JsResult<()> {
+    let st = sock_state(cx, d, stream)?;
+    let kept = get_slot(cx, st, ST_KEPT);
+    scope::over(cx, kept);
+    Ok(())
+}
 
 /// Delivers `Event::Data(i, bytes)` to `stream`.
 #[inline(never)]

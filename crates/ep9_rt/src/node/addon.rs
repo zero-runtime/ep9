@@ -170,12 +170,13 @@ mod with {
     use std::path::Path;
     use std::rc::Rc;
 
-    use ep9_napi::{Host, Job, LoadError, Request};
-    use ep9_vm::Exception;
+    use ep9_napi::{Host, Job, LoadError, Request, Resource};
+    use ep9_vm::{Exception, JsString};
 
     use super::*;
     use crate::keep;
     use crate::module::file_url;
+    use crate::node::async_hooks::scope;
     use crate::node::buffer::buffer_view;
     use crate::node::{last_calls, process, shared, worker};
     use crate::state::Shared;
@@ -252,6 +253,49 @@ mod with {
         ) -> JsResult<Local<'s>> {
             let k = keep::of_global(cx)?;
             buffer_view(cx, k, buffer, offset as u64, length as u64)
+        }
+
+        fn new_resource<'s>(
+            &self,
+            cx: &mut Cx<'s>,
+            kind: Local<'s, JsString>,
+            object: Option<Local<'s, JsObject>>,
+            weak: bool,
+        ) -> JsResult<Option<Resource>> {
+            if !scope::may_be_on() {
+                return Ok(None);
+            }
+            let kind = cx.to_rust_string(kind)?;
+            let shown = object.map_or(Local::undefined(), Local::from);
+            let kept = scope::keep_of(cx, &kind, shown, !weak)?;
+            let object = object.filter(|_| weak);
+            Ok((!kept.is_undefined()).then(|| Resource {
+                kept: cx.new_global(kept),
+                object: object.map(|o| cx.new_weak(o, 0)),
+            }))
+        }
+
+        fn enter<'s>(&self, cx: &mut Cx<'s>, of: Option<Resource>) -> JsResult<Option<Local<'s>>> {
+            let kept = of.and_then(|of| cx.global_value(of.kept));
+            let shown = of
+                .and_then(|of| of.object)
+                .and_then(|weak| cx.weak_value(weak));
+            let none = Local::undefined();
+            scope::open(cx, kept.unwrap_or(none), shown.unwrap_or(none))
+        }
+
+        fn leave<'s>(&self, cx: &mut Cx<'s>, before: Local<'s>, threw: bool) -> JsResult<()> {
+            scope::close(cx, before, threw)
+        }
+
+        fn resource_ended(&self, cx: &mut Cx<'_>, of: Resource) {
+            if let Some(kept) = cx.global_value(of.kept) {
+                scope::over(cx, kept);
+            }
+            cx.drop_global(of.kept);
+            if let Some(weak) = of.object {
+                cx.drop_weak(weak);
+            }
         }
     }
 

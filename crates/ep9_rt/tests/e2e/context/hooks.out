@@ -1,0 +1,711 @@
+== then
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+init 4 P 3 in 2
+after 2 now 2
+before 3 now 3 trig 1
+cb 1 3
+resolve 3
+after 3 now 3
+before 4 now 4 trig 3
+resolve 4
+after 4 now 4
+before 5 now 5 trig 2
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+== ctor
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+after 2 now 2
+before 3 now 3 trig 1
+resolve 3
+after 3 now 3
+before 4 now 4 trig 2
+after 4 now 4
+before 5 now 5 trig 4
+resolve 6
+after 5 now 5
+== pending
+init 1 P 2 in 2
+init 3 P 1 in 2
+init 4 P 1 in 2
+resolve 1
+after 2 now 2
+before 3 now 3 trig 1
+a
+resolve 3
+after 3 now 3
+before 4 now 4 trig 1
+b
+resolve 4
+after 4 now 4
+before 5 now 5 trig 2
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+== reject
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+after 2 now 2
+before 3 now 3 trig 1
+caught
+resolve 3
+after 3 now 3
+before 4 now 4 trig 2
+after 4 now 4
+before 5 now 5 trig 4
+resolve 6
+after 5 now 5
+== await1
+init 1 P 2 in 2
+start
+init 3 P 1 in 2
+resolve 3
+init 4 P 3 in 2
+after 2 now 2
+before 4 now 4 trig 3
+mid 4
+init 5 P 1 in 4
+resolve 5
+init 6 P 5 in 4
+resolve 4
+after 4 now 4
+before 6 now 6 trig 5
+end
+resolve 1
+resolve 6
+after 6 now 6
+before 7 now 7 trig 2
+after 7 now 7
+before 8 now 8 trig 7
+resolve 9
+after 8 now 8
+== awaitp
+init 1 P 2 in 2
+init 3 P 2 in 2
+resolve 3
+init 4 P 3 in 2
+after 2 now 2
+before 4 now 4 trig 3
+mid
+init 5 P 4 in 4
+init 6 Immediate 4
+init 7 P 5 in 4
+resolve 4
+after 4 now 4
+before 8 now 8 trig 2
+after 8 now 8
+before 6 now 6 trig 4
+resolve 5
+after 6 now 6
+before 7 now 7 trig 5
+end 7
+resolve 1
+resolve 7
+after 7 now 7
+before 9 now 9 trig 8
+resolve 10
+after 9 now 9
+== awaitrej
+init 1 P 2 in 2
+init 3 P 2 in 2
+resolve 3
+init 4 P 3 in 2
+after 2 now 2
+before 4 now 4 trig 3
+caught x
+resolve 1
+resolve 4
+after 4 now 4
+before 5 now 5 trig 2
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+== awaitthen
+init 1 P 2 in 2
+init 3 P 1 in 2
+init 4 P 3 in 2
+after 2 now 2
+before 3 now 3 trig 1
+then called 3
+resolve 3
+after 3 now 3
+before 4 now 4 trig 3
+7
+resolve 1
+resolve 4
+after 4 now 4
+before 5 now 5 trig 2
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+== chain
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+init 4 P 3 in 2
+after 2 now 2
+before 3 now 3 trig 1
+init 5 P 3 in 3
+resolve 5
+after 3 now 3
+before 3 now 3 trig 1
+init 6 P 5 in 3
+after 3 now 3
+before 6 now 6 trig 5
+resolve 3
+resolve 6
+after 6 now 6
+before 4 now 4 trig 3
+got 2
+resolve 4
+after 4 now 4
+before 7 now 7 trig 2
+after 7 now 7
+before 8 now 8 trig 7
+resolve 9
+after 8 now 8
+== all
+init 1 P 2 in 2
+resolve 1
+init 3 P 2 in 2
+resolve 3
+init 4 P 2 in 2
+init 5 P 2 in 2
+resolve 5
+init 6 P 5 in 2
+init 7 P 1 in 2
+init 8 P 3 in 2
+init 9 P 4 in 2
+after 2 now 2
+before 6 now 6 trig 5
+resolve 6
+after 6 now 6
+before 7 now 7 trig 1
+resolve 7
+after 7 now 7
+before 8 now 8 trig 3
+resolve 4
+resolve 8
+after 8 now 8
+before 9 now 9 trig 4
+1,2,3
+resolve 9
+after 9 now 9
+before 10 now 10 trig 2
+after 10 now 10
+before 11 now 11 trig 10
+resolve 12
+after 11 now 11
+== race
+init 1 P 2 in 2
+resolve 1
+init 3 P 2 in 2
+init 4 P 2 in 2
+resolve 4
+init 5 P 4 in 2
+init 6 P 1 in 2
+init 7 P 3 in 2
+after 2 now 2
+before 5 now 5 trig 4
+resolve 3
+resolve 5
+after 5 now 5
+before 6 now 6 trig 1
+resolve 6
+after 6 now 6
+before 7 now 7 trig 3
+1
+resolve 7
+after 7 now 7
+before 8 now 8 trig 2
+after 8 now 8
+before 9 now 9 trig 8
+resolve 10
+after 9 now 9
+== any
+init 1 P 2 in 2
+resolve 1
+init 3 P 2 in 2
+init 4 P 1 in 2
+init 5 P 2 in 2
+resolve 5
+init 6 P 5 in 2
+init 7 P 3 in 2
+after 2 now 2
+before 4 now 4 trig 1
+resolve 4
+after 4 now 4
+before 6 now 6 trig 5
+resolve 3
+resolve 6
+after 6 now 6
+before 7 now 7 trig 3
+2
+resolve 7
+after 7 now 7
+before 8 now 8 trig 2
+after 8 now 8
+before 9 now 9 trig 8
+resolve 10
+after 9 now 9
+== allSettled
+init 1 P 2 in 2
+resolve 1
+init 3 P 2 in 2
+init 4 P 1 in 2
+init 5 P 2 in 2
+resolve 5
+init 6 P 5 in 2
+init 7 P 3 in 2
+after 2 now 2
+before 4 now 4 trig 1
+resolve 4
+after 4 now 4
+before 6 now 6 trig 5
+resolve 3
+resolve 6
+after 6 now 6
+before 7 now 7 trig 3
+2
+resolve 7
+after 7 now 7
+before 8 now 8 trig 2
+after 8 now 8
+before 9 now 9 trig 8
+resolve 10
+after 9 now 9
+== finally
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+init 4 P 3 in 2
+after 2 now 2
+before 3 now 3 trig 1
+fin
+init 5 P 3 in 3
+resolve 5
+init 6 P 5 in 3
+after 3 now 3
+before 6 now 6 trig 5
+resolve 6
+after 6 now 6
+before 3 now 3 trig 1
+init 7 P 6 in 3
+after 3 now 3
+before 7 now 7 trig 6
+resolve 3
+resolve 7
+after 7 now 7
+before 4 now 4 trig 3
+1
+resolve 4
+after 4 now 4
+before 8 now 8 trig 2
+after 8 now 8
+before 9 now 9 trig 8
+resolve 10
+after 9 now 9
+== finallythrow
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+init 4 P 3 in 2
+after 2 now 2
+before 3 now 3 trig 1
+resolve 3
+after 3 now 3
+before 4 now 4 trig 3
+c 2
+resolve 4
+after 4 now 4
+before 5 now 5 trig 2
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+== resolvers
+init 1 P 2 in 2
+init 3 P 1 in 2
+resolve 1
+after 2 now 2
+before 3 now 3 trig 1
+1
+resolve 3
+after 3 now 3
+before 4 now 4 trig 2
+after 4 now 4
+before 5 now 5 trig 4
+resolve 6
+after 5 now 5
+== thenable
+init 1 P 2 in 2
+init 3 P 1 in 2
+after 2 now 2
+before 1 now 1 trig 2
+t 1
+resolve 1
+after 1 now 1
+before 3 now 3 trig 1
+1
+resolve 3
+after 3 now 3
+before 4 now 4 trig 2
+after 4 now 4
+before 5 now 5 trig 4
+resolve 6
+after 5 now 5
+== asyncgen
+init 1 P 2 in 2
+init 3 P 2 in 2
+g1
+init 4 P 3 in 2
+resolve 4
+init 5 P 4 in 2
+init 6 P 3 in 2
+after 2 now 2
+before 5 now 5 trig 4
+resolve 3
+resolve 5
+after 5 now 5
+before 6 now 6 trig 3
+x 1
+init 7 P 6 in 6
+g2
+init 8 P 7 in 6
+resolve 8
+init 9 P 8 in 6
+init 10 P 7 in 6
+resolve 6
+after 6 now 6
+before 9 now 9 trig 8
+init 11 P 7 in 9
+resolve 11
+init 12 P 11 in 9
+resolve 9
+after 9 now 9
+before 12 now 12 trig 11
+resolve 7
+resolve 12
+after 12 now 12
+before 10 now 10 trig 7
+x 2
+init 13 P 10 in 10
+resolve 13
+init 14 P 13 in 10
+resolve 10
+after 10 now 10
+before 14 now 14 trig 13
+resolve 1
+resolve 14
+after 14 now 14
+before 15 now 15 trig 2
+after 15 now 15
+before 16 now 16 trig 15
+resolve 17
+after 16 now 16
+== asyncgenret
+init 1 P 2 in 2
+init 3 P 2 in 2
+init 4 P 3 in 2
+resolve 4
+init 5 P 4 in 2
+init 6 P 3 in 2
+after 2 now 2
+before 5 now 5 trig 4
+resolve 3
+resolve 5
+after 5 now 5
+before 6 now 6 trig 3
+init 7 P 6 in 6
+init 8 P 7 in 6
+resolve 8
+init 9 P 8 in 6
+init 10 P 7 in 6
+resolve 6
+after 6 now 6
+before 9 now 9 trig 8
+f
+resolve 7
+resolve 9
+after 9 now 9
+before 10 now 10 trig 7
+{"value":9,"done":true}
+resolve 1
+resolve 10
+after 10 now 10
+before 11 now 11 trig 2
+after 11 now 11
+before 12 now 12 trig 11
+resolve 13
+after 12 now 12
+== forsync
+init 1 P 2 in 2
+init 3 P 2 in 2
+resolve 3
+init 4 P 2 in 2
+init 5 P 2 in 2
+resolve 5
+init 6 P 4 in 2
+after 2 now 2
+before 4 now 4 trig 2
+resolve 4
+after 4 now 4
+before 6 now 6 trig 4
+x 1
+init 7 P 6 in 6
+init 8 P 7 in 6
+resolve 6
+after 6 now 6
+before 7 now 7 trig 6
+resolve 7
+after 7 now 7
+before 8 now 8 trig 7
+x 2
+init 9 P 8 in 8
+init 10 P 8 in 8
+resolve 10
+init 11 P 9 in 8
+resolve 8
+after 8 now 8
+before 9 now 9 trig 8
+resolve 9
+after 9 now 9
+before 11 now 11 trig 9
+resolve 1
+resolve 11
+after 11 now 11
+before 12 now 12 trig 2
+after 12 now 12
+before 13 now 13 trig 12
+resolve 14
+after 13 now 13
+== sub
+init 1 P 2 in 2
+resolve 1
+init 3 P 2 in 2
+after 2 now 2
+before 3 now 3 trig 2
+1
+resolve 3
+after 3 now 3
+before 4 now 4 trig 2
+after 4 now 4
+before 5 now 5 trig 4
+resolve 6
+after 5 now 5
+== nested
+init 1 P 2 in 2
+init 3 P 2 in 2
+init 4 P 2 in 2
+init 5 P 2 in 2
+init 6 P 2 in 2
+resolve 6
+init 7 P 6 in 2
+init 8 P 5 in 2
+init 9 P 4 in 2
+init 10 P 3 in 2
+after 2 now 2
+before 7 now 7 trig 6
+resolve 5
+resolve 7
+after 7 now 7
+before 8 now 8 trig 5
+resolve 4
+resolve 8
+after 8 now 8
+before 9 now 9 trig 4
+resolve 3
+resolve 9
+after 9 now 9
+before 10 now 10 trig 3
+0
+resolve 1
+resolve 10
+after 10 now 10
+before 11 now 11 trig 2
+after 11 now 11
+before 12 now 12 trig 11
+resolve 13
+after 12 now 12
+== tick
+init 1 TickObject 2
+after 2 now 2
+before 1 now 1 trig 2
+tick 1
+init 3 P 1 in 1
+resolve 3
+init 4 P 3 in 1
+after 1 now 1
+before 4 now 4 trig 3
+in
+resolve 4
+after 4 now 4
+before 5 now 5 trig 2
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+== micro
+init 1 Microtask 2
+after 2 now 2
+before 1 now 1 trig 2
+micro 1
+after 1 now 1
+before 3 now 3 trig 2
+after 3 now 3
+before 4 now 4 trig 3
+resolve 5
+after 4 now 4
+== thenundef
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+init 4 P 3 in 2
+after 2 now 2
+before 3 now 3 trig 1
+resolve 3
+after 3 now 3
+before 4 now 4 trig 3
+1
+resolve 4
+after 4 now 4
+before 5 now 5 trig 2
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+== selfres
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+after 2 now 2
+before 3 now 3 trig 1
+TypeError
+resolve 3
+after 3 now 3
+before 4 now 4 trig 2
+after 4 now 4
+before 5 now 5 trig 4
+resolve 6
+after 5 now 5
+== twice
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+after 2 now 2
+before 3 now 3 trig 1
+1
+resolve 3
+after 3 now 3
+before 4 now 4 trig 2
+after 4 now 4
+before 5 now 5 trig 4
+resolve 6
+after 5 now 5
+== respending
+init 1 P 2 in 2
+init 3 P 2 in 2
+init 4 P 3 in 2
+resolve 1
+after 2 now 2
+before 3 now 3 trig 2
+init 5 P 1 in 3
+after 3 now 3
+before 5 now 5 trig 1
+resolve 3
+resolve 5
+after 5 now 5
+before 4 now 4 trig 3
+4
+resolve 4
+after 4 now 4
+before 6 now 6 trig 2
+after 6 now 6
+before 7 now 7 trig 6
+resolve 8
+after 7 now 7
+== fromAsync
+init 1 P 2 in 2
+init 3 P 2 in 2
+init 4 P 2 in 2
+resolve 4
+init 5 P 1 in 2
+after 2 now 2
+before 3 now 3 trig 2
+resolve 3
+after 3 now 3
+init 6 P 0 in 0
+init 7 P 0 in 0
+resolve 7
+before 6 now 6 trig 0
+resolve 6
+after 6 now 6
+init 8 P 0 in 0
+init 9 P 0 in 0
+resolve 9
+before 8 now 8 trig 0
+resolve 8
+after 8 now 8
+resolve 1
+before 5 now 5 trig 1
+1,2
+resolve 5
+after 5 now 5
+before 10 now 10 trig 2
+after 10 now 10
+before 11 now 11 trig 10
+resolve 12
+after 11 now 11
+== enablemid
+on
+resolve 1
+after 1 now 0
+before 2 now 2 trig 1
+next
+resolve 2
+after 2 now 2
+before 3 now 3 trig 4
+after 3 now 3
+before 5 now 5 trig 3
+resolve 6
+after 5 now 5
+== disablemid
+init 1 P 2 in 2
+resolve 1
+init 3 P 1 in 2
+init 4 P 3 in 2
+after 2 now 2
+before 3 now 3 trig 1
+off
+next
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+== old
+resolve 1
+init 2 P 3 in 4
+after 4 now 4
+before 3 now 3 trig 1
+old
+resolve 3
+after 3 now 3
+before 2 now 2 trig 3
+two
+resolve 2
+after 2 now 2
+before 5 now 5 trig 4
+after 5 now 5
+before 6 now 6 trig 5
+resolve 7
+after 6 now 6
+ALL 32 ENDED

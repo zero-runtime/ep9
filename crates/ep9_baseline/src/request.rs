@@ -556,7 +556,7 @@ pub struct GeneratorFacts {
     pub context_off: u32,
     /// GENERATOR cell: its REGS cell, or undefined (`layout::GEN_REGS`).
     pub regs_off: u32,
-    /// GENERATOR cell: how it was resumed (`layout::GEN_RESUME_MODE`, an int32 Value).
+    /// GENERATOR cell: how it was resumed (`layout::GEN_RESUME_MODE`, an int32 Value while its frame runs).
     pub resume_mode_off: u32,
     /// GENERATOR cell: the promise of an async function (`layout::GEN_ASYNC`).
     pub async_off: u32,

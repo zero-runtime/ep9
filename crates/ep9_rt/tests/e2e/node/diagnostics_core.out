@@ -1,0 +1,26 @@
+a 1 { a: 1 }
+b
+c
+child_process process:ChildProcess
+tracing:child_process.spawn:start process:ChildProcess,options:object
+tracing:child_process.spawn:end process:ChildProcess
+-- no such program
+child_process process:ChildProcess
+tracing:child_process.spawn:start process:ChildProcess,options:object
+tracing:child_process.spawn:error process:ChildProcess,error:Error
+ENOENT
+-- worker
+worker_threads worker:Worker
+log ["a",1,{"a":1}]
+info ["b"]
+debug ["c"]
+error ["%s","d"]
+warn []
+start {"id":"fs","own":true,"result":"undefined"}
+end {"id":"fs","own":true,"result":"object"}
+start {"id":"./nope","own":true,"result":"undefined"}
+error {"id":"./nope","own":true,"result":"undefined","error":"MODULE_NOT_FOUND"}
+end {"id":"./nope","own":true,"result":"undefined","error":"MODULE_NOT_FOUND"}
+MODULE_NOT_FOUND
+start {"id":"node:path","own":true,"result":"undefined"}
+end {"id":"node:path","own":true,"result":"object"}

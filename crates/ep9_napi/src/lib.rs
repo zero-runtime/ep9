@@ -40,6 +40,6 @@ mod types;
 mod tests;
 
 pub use seam::{
-    Host, LoadError, Permit, Request, after_turn, drain, end, finish_works, gone, load,
+    Host, LoadError, Permit, Request, Resource, after_turn, drain, end, finish_works, gone, load,
 };
 pub use threads::{Job, again, closed, next_job, run};

@@ -61,6 +61,10 @@ pub(crate) struct Shared {
     pub(crate) serve: crate::serve::State,
     /// The places, numbers and warnings of the timers (`node/timers.rs`).
     pub(crate) timers: crate::node::timers::State,
+    /// The async ids, and how many hooks of `node:async_hooks` are on (`node/async_hooks/scope.rs`).
+    pub(crate) hooks: crate::node::async_hooks::scope::State,
+    /// What Rust knows of `node:diagnostics_channel`.
+    pub(crate) channels: crate::node::diagnostics_channel::State,
     /// The open files of `node:fs` by their numbers (`node/fs/files.rs`).
     pub(crate) files: crate::node::Files,
     /// True once `node:module` is open: the program can have changed a step of `require`

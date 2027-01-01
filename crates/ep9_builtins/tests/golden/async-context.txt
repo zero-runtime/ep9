@@ -1,0 +1,134 @@
+# context
+= each reaction has the context of its then
+var d = defer(); for (const c of [1, 2, 1, undefined, 3]) run(c, () => { d.p.then(() => log('then', ctx())); d.p.then(null, () => 0).then(() => log('second', ctx())); }); run(9, () => d.res()); log('sync', ctx());
+> sync undefined|then 1|then 2|then 1|then undefined|then 3|second 1|second 2|second 1|second undefined|second 3
+= one reaction, settled in another context
+var a = defer(), b = defer(); run(1, () => a.p.then((v) => { log(v, ctx()); return b.p; }).then((v) => log(v, ctx()))); run(2, () => a.res('a')); run(3, () => micro(() => b.res('b')));
+> a 1|b 1
+= a reaction on a settled promise
+var p = run(1, () => Promise.resolve(5)), q = run(1, () => Promise.reject(6)); run(2, () => p.then((v) => log(v, ctx()))); run(3, () => q.catch((v) => log(v, ctx()))); p.then((v) => log(v, ctx())); run(4, () => p.finally(() => log('finally', ctx())));
+> 5 2|6 3|5 undefined|finally 4
+= await of a value, of a settled and of a pending promise
+var d = defer(); async function f(k, p) { log(k, 'start', ctx()); log(k, await 1, ctx()); log(k, await Promise.resolve(2), ctx()); log(k, await p, ctx()); try { await Promise.reject(3); } catch (e) { log(k, 'no', e, ctx()); } return k; } run(1, () => f('a', d.p)); run(2, () => f('b', d.p).then((k) => log(k, 'end', ctx()))); f('c', d.p); run(3, () => { ticks(3); micro(() => micro(() => micro(() => micro(() => d.res('late'))))); });
+> a start 1|b start 2|c start undefined|a 1 1|b 1 2|c 1 undefined|t0|a 2 1|b 2 2|c 2 undefined|t1|t2|a late 1|b late 2|c late undefined|a no 3 1|b no 3 2|c no 3 undefined|b end 2
+= awaits of one promise in many contexts
+for (const [end, w] of [['res', 'v'], ['rej', 'r']]) { let d = defer(); const f = async (k) => { try { log(k, await d.p, ctx()); } catch (e) { log(k, 'no', e, ctx()); } }; const g = async function* (k) { try { log(k, await d.p, ctx()); } catch (e) { log(k, 'no', e, ctx()); } }; for (const c of [1, undefined, 2, 2]) run(c, () => { f('f' + c); g('g' + c).next(); d.p.then(() => log('t' + c, ctx()), () => log('u' + c, ctx())); f('h' + c); f('i' + c); }); run(9, () => d[end](w)); }
+> f1 v 1|g1 v 1|t1 1|h1 v 1|i1 v 1|fundefined v undefined|gundefined v undefined|tundefined undefined|hundefined v undefined|iundefined v undefined|f2 v 2|g2 v 2|t2 2|h2 v 2|i2 v 2|f2 v 2|g2 v 2|t2 2|h2 v 2|i2 v 2|f1 no r 1|g1 no r 1|u1 1|h1 no r 1|i1 no r 1|fundefined no r undefined|gundefined no r undefined|uundefined undefined|hundefined no r undefined|iundefined no r undefined|f2 no r 2|g2 no r 2|u2 2|h2 no r 2|i2 no r 2|f2 no r 2|g2 no r 2|u2 2|h2 no r 2|i2 no r 2
+= a context that a function changes for itself
+async function f() { log(ctx()); enter(5); log(ctx()); await 1; log(ctx()); enter(6); await 1; log(ctx()); } async function g() { await run(1, f); log('after', ctx()); } g().then(() => log('end', ctx())); log('sync', ctx());
+> 1|5|sync undefined|5|6|after undefined|end undefined
+= a thenable's then runs in the context of the resolve
+var t = { then(r) { log('then', ctx()); run(9, () => r(ctx())); } }; run(1, () => show(Promise.resolve(t).then((v) => log(v, ctx())))); run(2, () => { var d = defer(); d.p.then(() => log('got', ctx())); run(3, () => d.res(t)); }); run(4, async () => { await t; log('awaited', ctx()); });
+> then 1|then 3|then 4|9 1|got 2|awaited 4|ok undefined
+= a then that comes to the value later
+var o = {}, d = defer(); run(1, () => Promise.resolve(1).then(() => d.p).then(() => log('end', ctx()))); run(2, () => d.res(o)); o.then = function (r) { log('then', ctx()); r(1); };
+> then 1|end 1
+= the 4 combinators
+run(1, () => { var slow = defer(); var bad = Promise.reject('x'); bad.catch(() => 0); Promise.all([1, run(2, () => Promise.resolve(2)), slow.p]).then((v) => log('all', v, ctx())); Promise.allSettled([bad, slow.p]).then((v) => log('settled', v.length, ctx())); Promise.any([bad, slow.p]).then((v) => log('any', v, ctx())); Promise.race([slow.p, bad]).catch((v) => log('race', v, ctx())); run(3, () => micro(() => slow.res('s'))); });
+> race x 1|all 1,2,s 1|settled 2 1|any s 1
+= finally
+run(1, () => { var d = defer(); d.p.finally(() => { log('f', ctx()); return Promise.resolve(run(5, ctx)); }).then((v) => log(v, ctx())); run(2, () => d.res('v')); Promise.reject('r').finally(() => log('g', ctx())).catch((e) => log(e, ctx())); });
+> f 1|g 1|v 1|r 1
+= an async generator and for await
+async function* g() { try { log('g1', ctx()); yield 1; log('g2', ctx()); await 0; log('g3', ctx()); yield Promise.resolve(2); } finally { log('gf', ctx()); } } async function u() { var i = run(1, g); await run(2, () => i.next()); await run(3, () => i.next()); await run(4, () => i.return()); for await (const v of g()) log(v, ctx()); async function* h() { yield* g(); log('h', ctx()); } for await (const v of run(8, h)) log('star', v, ctx()); for await (const v of [1, Promise.resolve(2)]) log('sync', v, ctx()); } run(7, u);
+> g1 2|g2 3|g3 3|gf 4|g1 7|1 7|g2 7|g3 7|2 7|gf 7|g1 7|star 1 7|g2 7|g3 7|star 2 7|gf 7|h 7|sync 1 7|sync 2 7
+= requests of an async generator that wait
+async function* g() { while (true) { await 0; log('in', ctx()); yield ctx(); } } var i = g(); for (const c of [1, 2, 3]) run(c, () => i.next().then((r) => log('got', r.value, ctx()))); run(4, () => i.return(1).then((r) => log(r.done, ctx())));
+> in 1|got 1 1|in 1|got 1 2|in 1|got 1 3|true 4
+= a throw out of run
+try { run(1, () => { throw 'e'; }); } catch (e) { log(e, ctx()); } run(2, () => { try { run(3, () => { throw 'f'; }); } catch (e) { log(e, ctx()); } }); run(4, async () => { throw 'g'; }).catch((e) => log(e, ctx()));
+> e undefined|f 2|g undefined
+= a function that settles in a job of another context
+var d = defer(), e = defer(); run(1, () => { d.p.then(() => log('d', ctx())); }); run(2, () => { e.p.then((v) => { log('e', ctx()); d.res(v); log('e2', ctx()); }); }); e.res();
+> e 2|e2 2|d 1
+= Promise.try and withResolvers
+run(1, () => { Promise.try(() => ctx()).then((v) => log(v, ctx())); var w = Promise.withResolvers(); w.promise.then((v) => log(v, ctx())); run(2, () => w.resolve(ctx())); });
+> 1 1|2 1
+= Array.fromAsync
+run(1, () => Array.fromAsync([1, Promise.resolve(2)], (v) => { log(v, ctx()); return v; }).then((v) => log(v, ctx())));
+> 1 1|2 1|1,2 1
+= a subclass and a changed then
+class P extends Promise {} run(1, () => { new P((r) => r(1)).then((v) => log(v, ctx())); }); var q = Promise.resolve(2); q.then = function (f, r) { log('own then', ctx()); return then0.call(this, f, r); }; run(2, async () => { log(await q, ctx()); }); run(3, () => Promise.resolve().then(() => q).then((v) => log(v, ctx())));
+> 1 1|2 2|own then 3|2 3
+= many contexts in one queue
+var s = 0, n = 0; for (let i = 0; i < 300; i++) run(i % 7 ? i : undefined, () => { Promise.resolve(i).then((v) => { s = (s * 31 + (ctx() || 0) + v) % 1000003; return Promise.resolve(v); }).then(() => { s = (s * 31 + (ctx() || 0)) % 1000003; }); (async () => { await i; await null; s = (s * 31 + (ctx() || 0)) % 1000003; n++; })(); }); micro(() => micro(() => micro(() => micro(() => micro(() => log(n, s, ctx()))))));
+> 300 935523 undefined
+= a rejection with no handler and its context
+@T run(1, () => { Promise.reject('a'); }); run(2, () => { var d = defer(); d.p.then(() => 0); run(3, () => d.rej('b')); }); run(4, async () => { await 0; throw 'c'; }); run(5, () => { var p = Promise.reject('d'); micro(() => p.catch(() => 0)); });
+> unhandled a 1|unhandled b 2|unhandled c 4
+# hooks
+= new, resolve, then
+new Promise(() => 0); Promise.resolve(1); Promise.reject(2).catch(() => 0); var d = defer(); d.p.then((v) => v); d.res(3);
+> <init 1 ->|<init 2 ->|<settled 2>|<init 3 ->|<settled 3>|<init 4 3>|<init 5 ->|<init 6 5>|<settled 5>|<before 4>|<settled 4>|<after 4>|<before 6>|<settled 6>|<after 6>
+= a chain
+Promise.resolve(1).then((v) => { log('a'); return v; }).then(() => log('b')).then(() => { throw 1; }).catch(() => log('c'));
+> <init 1 ->|<settled 1>|<init 2 1>|<init 3 2>|<init 4 3>|<init 5 4>|<before 2>|a|<settled 2>|<after 2>|<before 3>|b|<settled 3>|<after 3>|<before 4>|<settled 4>|<after 4>|<before 5>|c|<settled 5>|<after 5>
+= a handler that gives a promise
+Promise.resolve(1).then(() => { log('a'); return Promise.resolve(2); }).then(() => log('b'));
+> <init 1 ->|<settled 1>|<init 2 1>|<init 3 2>|<before 2>|a|<init 4 ->|<settled 4>|<after 2>|<before 2>|<init 5 4>|<after 2>|<before 5>|<settled 2>|<settled 5>|<after 5>|<before 3>|b|<settled 3>|<after 3>
+= a pending promise that comes later
+var d = defer(); Promise.resolve(1).then(() => d.p).then(() => log('end')); micro(() => micro(() => d.res(1)));
+> <init 1 ->|<init 2 ->|<settled 2>|<init 3 2>|<init 4 3>|<init 5 ->|<settled 5>|<init 6 5>|<before 3>|<after 3>|<before 6>|<init 7 ->|<settled 7>|<init 8 7>|<settled 6>|<after 6>|<before 3>|<init 9 1>|<after 3>|<before 8>|<settled 1>|<settled 8>|<after 8>|<before 9>|<settled 3>|<settled 9>|<after 9>|<before 4>|end|<settled 4>|<after 4>
+= a thenable
+show(Promise.resolve({ then(r) { log('then'); r(1); } }));
+> <init 1 ->|<init 2 1>|<before 1>|then|<settled 1>|<after 1>|<before 2>|ok 1|<settled 2>|<after 2>
+= await of a value
+(async () => { log('a'); await 1; log('b'); return 2; })();
+> <init 1 ->|a|<init 2 1>|<settled 2>|<init 3 2>|<before 3>|b|<settled 1>|<settled 3>|<after 3>
+= await of a settled promise
+(async () => { log(await Promise.resolve(1)); try { await Promise.reject(2); } catch (e) { log(e); } })();
+> <init 1 ->|<init 2 ->|<settled 2>|<init 3 2>|<before 3>|1|<init 4 ->|<settled 4>|<init 5 4>|<settled 3>|<after 3>|<before 5>|2|<settled 1>|<settled 5>|<after 5>
+= await of a pending promise
+var d = defer(); (async () => { log(await d.p); })(); d.res('v');
+> <init 1 ->|<init 2 ->|<init 3 1>|<settled 1>|<before 3>|v|<settled 2>|<settled 3>|<after 3>
+= await of an async function
+async function f() { await 1; log('f'); return 1; } async function g() { await f(); log('g'); } g();
+> <init 1 ->|<init 2 ->|<init 3 2>|<settled 3>|<init 4 3>|<init 5 2>|<before 4>|f|<settled 2>|<settled 4>|<after 4>|<before 5>|g|<settled 1>|<settled 5>|<after 5>
+= an async function that returns a promise
+async function f() { return Promise.resolve(1); } f().then(() => log('end'));
+> <init 1 ->|<init 2 ->|<settled 2>|<init 3 1>|<before 1>|<init 4 2>|<after 1>|<before 4>|<settled 1>|<settled 4>|<after 4>|<before 3>|end|<settled 3>|<after 3>
+= a throw in an async function
+async function f() { await 1; throw 2; } f().catch((e) => log(e));
+> <init 1 ->|<init 2 1>|<settled 2>|<init 3 2>|<init 4 1>|<before 3>|<settled 1>|<settled 3>|<after 3>|<before 4>|2|<settled 4>|<after 4>
+= finally
+Promise.resolve(1).finally(() => log('f')).then((v) => log(v)); Promise.reject(2).finally(() => log('g')).catch((v) => log(v));
+> <init 1 ->|<settled 1>|<init 2 1>|<init 3 2>|<init 4 ->|<settled 4>|<init 5 4>|<init 6 5>|<before 2>|f|<init 7 ->|<settled 7>|<init 8 7>|<after 2>|<before 5>|g|<init 9 ->|<settled 9>|<init 10 9>|<after 5>|<before 8>|<settled 8>|<after 8>|<before 2>|<init 11 8>|<after 2>|<before 10>|<settled 10>|<after 10>|<before 5>|<init 12 10>|<after 5>|<before 11>|<settled 2>|<settled 11>|<after 11>|<before 12>|<settled 5>|<settled 12>|<after 12>|<before 3>|1|<settled 3>|<after 3>|<before 6>|2|<settled 6>|<after 6>
+= finally of a promise
+Promise.resolve(1).finally(() => Promise.resolve(3)).then((v) => log(v));
+> <init 1 ->|<settled 1>|<init 2 1>|<init 3 2>|<before 2>|<init 4 ->|<settled 4>|<init 5 4>|<after 2>|<before 5>|<settled 5>|<after 5>|<before 2>|<init 6 5>|<after 2>|<before 6>|<settled 2>|<settled 6>|<after 6>|<before 3>|1|<settled 3>|<after 3>
+= all, race
+Promise.all([1, Promise.resolve(2)]).then((v) => log(v)); Promise.race([1, Promise.resolve(2)]).then((v) => log(v));
+> <init 1 ->|<settled 1>|<init 2 ->|<init 3 ->|<settled 3>|<init 4 3>|<init 5 1>|<init 6 2>|<init 7 ->|<settled 7>|<init 8 ->|<init 9 ->|<settled 9>|<init 10 9>|<init 11 7>|<init 12 8>|<before 4>|<settled 4>|<after 4>|<before 5>|<settled 2>|<settled 5>|<after 5>|<before 10>|<settled 8>|<settled 10>|<after 10>|<before 11>|<settled 11>|<after 11>|<before 6>|1,2|<settled 6>|<after 6>|<before 12>|1|<settled 12>|<after 12>
+= allSettled, any
+Promise.allSettled([1, Promise.reject(2)]).then((v) => log(v.length)); Promise.any([Promise.reject(1), 2]).then((v) => log(v));
+> <init 1 ->|<settled 1>|<init 2 ->|<init 3 ->|<settled 3>|<init 4 3>|<init 5 1>|<init 6 2>|<init 7 ->|<settled 7>|<init 8 ->|<init 9 7>|<init 10 ->|<settled 10>|<init 11 10>|<init 12 8>|<before 4>|<settled 4>|<after 4>|<before 5>|<settled 2>|<settled 5>|<after 5>|<before 9>|<settled 9>|<after 9>|<before 11>|<settled 8>|<settled 11>|<after 11>|<before 6>|2|<settled 6>|<after 6>|<before 12>|2|<settled 12>|<after 12>
+= an async generator
+async function* g() { log('a'); yield 1; log('b'); } var i = g(); i.next().then((r) => log(r.value)); i.next().then((r) => log(r.done));
+> <init 1 ->|a|<init 2 1>|<settled 2>|<init 3 2>|<init 4 1>|<init 5 ->|<init 6 5>|<before 3>|<settled 1>|b|<settled 5>|<settled 3>|<after 3>|<before 4>|1|<settled 4>|<after 4>|<before 6>|true|<settled 6>|<after 6>
+= for await over an async generator
+async function* g() { yield 1; yield 2; } (async () => { for await (const v of g()) log(v); })();
+> <init 1 ->|<init 2 ->|<init 3 2>|<settled 3>|<init 4 3>|<init 5 2>|<before 4>|<settled 2>|<settled 4>|<after 4>|<before 5>|1|<init 6 ->|<init 7 6>|<settled 7>|<init 8 7>|<init 9 6>|<settled 5>|<after 5>|<before 8>|<settled 6>|<settled 8>|<after 8>|<before 9>|2|<init 10 ->|<settled 10>|<init 11 10>|<settled 9>|<after 9>|<before 11>|<settled 1>|<settled 11>|<after 11>
+= for await over an array
+(async () => { for await (const v of [1, Promise.resolve(2)]) log(v); })();
+> <init 1 ->|<init 2 ->|<settled 2>|<init 3 ->|<init 4 ->|<settled 4>|<init 5 3>|<before 3>|<settled 3>|<after 3>|<before 5>|1|<init 6 ->|<init 7 6>|<settled 5>|<after 5>|<before 6>|<settled 6>|<after 6>|<before 7>|2|<init 8 ->|<init 9 ->|<settled 9>|<init 10 8>|<settled 7>|<after 7>|<before 8>|<settled 8>|<after 8>|<before 10>|<settled 1>|<settled 10>|<after 10>
+= yield*
+async function* g() { yield 1; } async function* h() { yield* g(); } (async () => { for await (const v of h()) log(v); })();
+> <init 1 ->|<init 2 ->|<init 3 ->|<init 4 3>|<settled 4>|<init 5 4>|<init 6 3>|<init 7 2>|<before 5>|<settled 3>|<settled 5>|<after 5>|<before 6>|<settled 2>|<settled 6>|<after 6>|<before 7>|1|<init 8 ->|<init 9 ->|<settled 9>|<init 10 9>|<init 11 8>|<settled 7>|<after 7>|<before 10>|<settled 8>|<settled 10>|<after 10>|<before 11>|<settled 1>|<settled 11>|<after 11>
+= return of an async generator
+async function* g() { yield 1; } var i = g(); i.return(Promise.resolve(5)).then((r) => log(r.value));
+> <init 1 ->|<settled 1>|<init 2 ->|<init 3 1>|<init 4 2>|<before 3>|<settled 2>|<settled 3>|<after 3>|<before 4>|5|<settled 4>|<after 4>
+= return of an async generator with a value
+async function* g() { yield 1; } var i = g(); i.return(5).then((r) => log(r.value)); var j = g(); j.next().then(() => j.return(6)).then((r) => log(r.value)); var k = g(); k.next(); k.return(7).then((r) => log(r.value));
+> <init 1 ->|<init 2 1>|<settled 2>|<init 3 2>|<init 4 1>|<init 5 ->|<init 6 5>|<settled 6>|<init 7 6>|<init 8 5>|<init 9 8>|<init 10 ->|<init 11 10>|<settled 11>|<init 12 11>|<init 13 ->|<init 14 13>|<before 3>|<settled 1>|<settled 3>|<after 3>|<before 7>|<settled 5>|<settled 7>|<after 7>|<before 12>|<settled 10>|<init 15 13>|<settled 15>|<init 16 15>|<settled 12>|<after 12>|<before 4>|5|<settled 4>|<after 4>|<before 8>|<init 17 ->|<init 18 17>|<settled 18>|<init 19 18>|<after 8>|<before 16>|<settled 13>|<settled 16>|<after 16>|<before 19>|<settled 17>|<settled 19>|<after 19>|<before 8>|<init 20 17>|<after 8>|<before 14>|7|<settled 14>|<after 14>|<before 20>|<settled 8>|<settled 20>|<after 20>|<before 9>|6|<settled 9>|<after 9>
+= on in the middle, off in the middle
+hooks(false); var d = defer(); d.p.then(() => log('old')); Promise.resolve().then(() => { log('on'); hooks(true); Promise.resolve(1).then(() => log('new')); }).then(() => log('next')).then(() => { hooks(false); log('off'); }).then(() => log('last')); micro(() => micro(() => d.res()));
+> on|<init 1 ->|<settled 1>|<init 2 1>|<settled 3>|<after 3>|<before 4>|<init 5 ->|<settled 5>|<init 6 5>|<settled 4>|<after 4>|<before 2>|new|<settled 2>|<after 2>|<before 7>|next|<settled 7>|<after 7>|<before 6>|<settled 8>|<settled 6>|<after 6>|<before 9>|off|old|last
+= a hook that makes a promise
+hooks('inner'); Promise.resolve(1).then(() => log('a'));
+> <init 1 ->|<init 2 ->|<settled 2>|<init 3 2>|<settled 1>|<init 4 1>|<init 5 ->|<settled 5>|<init 6 5>|<before 3>|inner|<settled 3>|<after 3>|<before 6>|inner|<settled 6>|<after 6>|<before 4>|a|<settled 4>|<after 4>
+= a subclass
+class P extends Promise {} new P((r) => r(1)).then((v) => log(v)); P.resolve(2).then((v) => log(v));
+> <init 1 ->|<settled 1>|<init 2 ->|<init 3 ->|<settled 3>|<init 4 ->|<before 2>|1|<settled 2>|<after 2>|<before 4>|2|<settled 4>|<after 4>
+= withResolvers and try
+var w = Promise.withResolvers(); w.promise.then((v) => log(v)); w.resolve(1); Promise.try(() => 2).then((v) => log(v));
+> <init 1 ->|<init 2 1>|<settled 1>|<init 3 ->|<settled 3>|<init 4 3>|<before 2>|1|<settled 2>|<after 2>|<before 4>|2|<settled 4>|<after 4>

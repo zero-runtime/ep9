@@ -53,6 +53,7 @@ use ep9_vm::{
     JsObject, JsResult, JsStr, Local, ObjectClass, PropAttrs, PropertyDescriptor,
 };
 
+use super::async_hooks::scope::{self, Held};
 use super::buffer::check::old_kind;
 use super::errors::{self, Code, validate};
 use super::stdio::{self, WriteStatus};
@@ -601,6 +602,7 @@ fn wrap_ctor<'s>(
         let rt = shared(cx)?;
         stdio::open_stream(&rt, fd)
     };
+    scope::hold(cx, Held::Stream(id), "PIPEWRAP", inst)?;
     let writes = cx.new_collection(Local::null(), ObjectClass::Map);
     let p_id = key_slot(cx, data, D_P_ID)?;
     let p_refed = key_slot(cx, data, D_P_REFED)?;
@@ -778,6 +780,7 @@ fn wrap_write<'s>(
         WriteStatus::Pending(byte_len) => {
             let p_writes = key_slot(cx, data, D_P_WRITES)?;
             let p_qsize = key_slot(cx, data, D_P_QUEUE_SIZE)?;
+            let done = scope::bind(cx, "WRITEWRAP", done)?;
             if let Some(writes) = cx.private_get(this, p_writes) {
                 let entry = cx.new_record(&[Local::number(byte_len as f64), done]);
                 cx.collection_set(
@@ -814,7 +817,8 @@ fn wrap_shutdown<'s>(
     let token = next_token(cx, data)?;
     let p_writes = key_slot(cx, data, D_P_WRITES)?;
     if let Some(writes) = cx.private_get(this, p_writes) {
-        let entry = cx.new_record(&[Local::number(0.0), args.get(0)]);
+        let done = scope::bind(cx, "SHUTDOWNWRAP", args.get(0))?;
+        let entry = cx.new_record(&[Local::number(0.0), done]);
         cx.collection_set(
             writes,
             ObjectClass::Map,
@@ -871,6 +875,7 @@ fn wrap_close<'s>(
     {
         let rt = shared(cx)?;
         stdio::close_stream(&rt, id);
+        scope::let_go(cx, Held::Stream(id));
     }
     let fd_v = get_s(cx, this, "fd")?;
     let fd = fd_v.as_number().unwrap_or(0.0);

@@ -44,6 +44,7 @@ use ep9_os::{FdKind, Gate, Input, Output, TtyMode, TtyModes, Wait};
 use ep9_platform::signal::{BeforeEnd, before_end};
 use ep9_vm::{Args, Cx, JsObject, JsResult, Local};
 
+use super::async_hooks::scope::{self, Held};
 use super::process::chunk_bytes;
 use super::signals::EndWait;
 use super::{buffer, get, shared, uv};
@@ -1005,7 +1006,9 @@ pub(crate) fn deliver<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, e: Event) -> 
         }
     };
     let args = [number(id), Local::int32(kind), value, data];
-    cx.call(f, Local::undefined(), &args)?;
+    scope::run_held(cx, Held::Stream(id), |cx| {
+        cx.call(f, Local::undefined(), &args)
+    })?;
     Ok(())
 }
 

@@ -4,7 +4,7 @@ use std::ffi::CString;
 use std::path::Path;
 use std::rc::Rc;
 
-use ep9_vm::{Cx, JsObject, JsResult, Local, Throw};
+use ep9_vm::{Cx, GlobalId, JsObject, JsResult, JsString, Local, Throw, WeakId};
 
 use crate::call::into_module;
 use crate::env::AddonState;
@@ -24,6 +24,15 @@ impl Permit {
     pub fn host_asked() -> Permit {
         Permit(())
     }
+}
+
+/// What `node:async_hooks` knows of something of an addon that calls back later.
+#[derive(Clone, Copy, Debug)]
+pub struct Resource {
+    /// The context and the ids, a value of the runtime.
+    pub kept: GlobalId,
+    /// The object for `executionAsyncResource()`, if the addon keeps it alive and `kept` does not hold it.
+    pub object: Option<WeakId>,
 }
 
 /// What the addons of a runtime need from it. Its functions run on the thread of the runtime.
@@ -64,6 +73,25 @@ pub trait Host {
         offset: usize,
         length: usize,
     ) -> JsResult<Local<'s>>;
+
+    /// A new resource of the kind `kind` in the context of now; the hooks get `object`, or a new object. With `weak`
+    /// the object can die before the resource. `None`: the program does not use `node:async_hooks`.
+    fn new_resource<'s>(
+        &self,
+        cx: &mut Cx<'s>,
+        kind: Local<'s, JsString>,
+        object: Option<Local<'s, JsObject>>,
+        weak: bool,
+    ) -> JsResult<Option<Resource>>;
+
+    /// The code from here to [`Host::leave`] runs in the context of `of`, or in none. Gives what `leave` puts back.
+    fn enter<'s>(&self, cx: &mut Cx<'s>, of: Option<Resource>) -> JsResult<Option<Local<'s>>>;
+
+    /// `threw`: the `after` hooks do not run, as in node.
+    fn leave<'s>(&self, cx: &mut Cx<'s>, before: Local<'s>, threw: bool) -> JsResult<()>;
+
+    /// `of` calls no more.
+    fn resource_ended(&self, cx: &mut Cx<'_>, of: Resource);
 }
 
 /// Why [`load`] did not load.

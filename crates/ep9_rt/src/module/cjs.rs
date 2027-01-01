@@ -49,8 +49,8 @@ use ep9_bytecode::TsFlags;
 use ep9_bytecode::{Instructions, Opcode, VerifiedUnit};
 use ep9_frontend::{CodegenError, FileKind};
 use ep9_vm::{
-    Args, Cx, ErrorKind, JsArray, JsKey, JsObject, JsResult, JsString, Local, PropertyDescriptor,
-    RequiredModule, Throw,
+    Args, Cx, ErrorKind, HostFn, JsArray, JsKey, JsObject, JsResult, JsString, Local,
+    PropertyDescriptor, RequiredModule, Throw,
 };
 
 use super::class::{self, Atom, Class, Made, Origin};
@@ -61,6 +61,7 @@ use super::{Detected, Format, Loader, ModuleId, ResolveError, builtin, typescrip
 use crate::keep;
 use crate::load::{self, Compile, FileCode, Form, NotCommonJs};
 use crate::node::buffer::MAX_STRING;
+use crate::node::diagnostics_channel;
 use crate::state::{self, Shared};
 
 /// The text before the source of a CommonJS module (one line).
@@ -1023,8 +1024,35 @@ fn again<'s>(
     Ok(Some(cx.get(module, key)?))
 }
 
-/// `require(specifier)`.
+/// `require(specifier)`, told to the channel `module.require` if somebody listens (`wrapModuleLoad`).
 fn require<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if diagnostics_channel::any(&*shared(cx)?) && args.get(0).is_string() {
+        let parts = cx.closure_data(args.callee());
+        let id = args.get(0);
+        let data = Data::of(cx, &args)?;
+        let untraced = (untraced_require as HostFn, parts);
+        let traced = diagnostics_channel::tell_sync(cx, "module.require", untraced, id, |cx| {
+            let class = data.class(cx)?;
+            let module = data.asks(cx, &class)?.module;
+            let file = cx.get(module, "filename")?;
+            let o = cx.new_object_with_proto(Local::null());
+            cx.create_data_property_or_throw(o, "parentFilename", file)?;
+            cx.create_data_property_or_throw(o, "id", id)?;
+            Ok(o.into())
+        })?;
+        if let Some(exports) = traced {
+            return Ok(exports);
+        }
+    }
+    untraced_require(cx, this, args, nt)
+}
+
+fn untraced_require<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

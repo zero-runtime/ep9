@@ -599,7 +599,7 @@ impl Isolate {
     /// after its scope; an embedder that runs JS inside [`Isolate::with_cx`] calls this
     /// afterwards.
     pub fn perform_microtask_checkpoint(&mut self) -> Result<(), Exception> {
-        let r = abi::Cx::new(&mut self.cx).perform_microtask_checkpoint();
+        let r = abi::Cx::new(&mut self.cx).checkpoint_in_own_context();
         match r {
             Ok(()) => Ok(()),
             Err(Throw) => Err(self.exception()),
@@ -651,7 +651,7 @@ impl Isolate {
     pub fn take_unhandled_rejections(&mut self) -> Vec<Exception> {
         let rt: &Runtime = self.cx.rt();
         let reasons = rt.heap.scratch_roots();
-        abi::Cx::new(&mut self.cx).take_unhandled(|_, reason| {
+        abi::Cx::new(&mut self.cx).take_unhandled(|_, reason, _| {
             reasons.push(crate::runtime::val(reason.bits()));
         });
         let mut out = Vec::with_capacity(reasons.len());

@@ -84,10 +84,10 @@ const NUMBERS: [(i32, i32, i32); 61] = [
     (4, 4, 4), // COPYFILE_FICLONE_FORCE
 ];
 
-/// The object `fs.constants`: no prototype, as node's.
-pub(super) fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
-    let o = cx.new_object_with_proto(Local::null());
-    for (name, (mac, linux, windows)) in NAMES.split(' ').zip(NUMBERS) {
+/// The names that this system has, and their numbers.
+fn numbers() -> impl Iterator<Item = (&'static str, i32)> {
+    let here = NAMES.split(' ').zip(NUMBERS);
+    here.map(|(name, (mac, linux, windows))| {
         let n = if cfg!(target_os = "macos") {
             mac
         } else if cfg!(windows) {
@@ -95,10 +95,22 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         } else {
             linux
         };
-        if n != NONE {
-            let row = PropertyDescriptor::data(Local::int32(n), false, true, false);
-            cx.define_property_or_throw(o, name, row)?;
-        }
+        (name, n)
+    })
+    .filter(|&(_, n)| n != NONE)
+}
+
+/// The names of `fs.constants` on this system.
+pub(in crate::node) fn names() -> Vec<&'static str> {
+    numbers().map(|(name, _)| name).collect()
+}
+
+/// The object `fs.constants`: no prototype, as node's.
+pub(in crate::node) fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+    let o = cx.new_object_with_proto(Local::null());
+    for (name, n) in numbers() {
+        let row = PropertyDescriptor::data(Local::int32(n), false, true, false);
+        cx.define_property_or_throw(o, name, row)?;
     }
     Ok(o.into())
 }

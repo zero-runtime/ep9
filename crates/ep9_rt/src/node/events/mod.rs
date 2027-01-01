@@ -20,8 +20,8 @@
 //! | `on.rs` | `on`: the async iterator |
 //! | `errors.rs` | the errors, the checks, the warning of a listener leak |
 //!
-//! Not as in node: `EventEmitterAsyncResource` (ep9 has no `node:async_hooks` yet) and the second part of
-//! the stack of an 'error' event that nobody handles (`Emitted 'error' event at:`).
+//! `EventEmitterAsyncResource` is in `node/async_hooks/emitter.rs`. Not as in node: the second part of the stack of an
+//! 'error' event that nobody handles (`Emitted 'error' event at:`).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -180,7 +180,17 @@ fn statics(t: &mut HostTable) {
     );
 }
 
-/// The one between the 2 accessors.
+/// `EventEmitterAsyncResource`: the class is made at the first read.
+#[cold]
+fn async_resource(t: &mut HostTable) {
+    t.file(FILE);
+    t.getter("EventEmitterAsyncResource", get_async_resource)
+        .enumerable()
+        .named("lazyEventEmitterAsyncResource")
+        .constructs();
+}
+
+/// The one behind it.
 #[cold]
 fn monitor(t: &mut HostTable) {
     items(t, PropAttrs::ALL, &[("errorMonitor", Item::ErrorMonitor)]);
@@ -295,6 +305,7 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         parts,
         ["captureRejections", "setCaptureRejections"],
     )?;
+    cx.define_host_members(class, async_resource, d.value())?;
     cx.define_host_members(class, monitor, d.value())?;
     accessor(
         cx,
@@ -359,6 +370,17 @@ fn set_capture<'s>(
     let key = d.key(cx, Item::Capture)?;
     cx.put(proto, key, v)?;
     Ok(Local::undefined())
+}
+
+fn get_async_resource<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _new_target: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let d = Data::of(cx, &args)?;
+    let k = d.object(cx, Item::Keep)?;
+    super::async_hooks::emitter_class(cx, k)
 }
 
 cold_members! {

@@ -1751,4 +1751,16 @@ abi: impl HostMember :: pub fn short_with_data<F: HostDataForm>(&mut self, u32) 
 abi: pub trait HostDataForm { fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>, Local<'s>) -> Option<Local<'s>> }
 path: ep9_vm::HostDataForm = abi::HostDataForm
 path: ep9_vm::abi::HostDataForm
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PromiseEvent { Init, Before, After, Resolve }
+abi: impl<'s> Cx<'s> :: pub fn async_context(&self) -> Local<'s>
+abi: impl<'s> Cx<'s> :: pub fn fields_of<const N: usize>(&self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, [usize; N]) -> Option<[Local<'s>; N]>
 abi: impl<'s> Cx<'s> :: pub fn second_array_buffer(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn set_fields_of<const N: usize>(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, [(usize, Local<'s>); N]) -> bool
+abi: impl<'s> Cx<'s> :: pub fn set_promise_hook(&mut self, Option<PromiseHook>)
+abi: impl<'s> Cx<'s> :: pub fn swap_async_context(&mut self, impl Into<Local<'s>>) -> Local<'s>
+abi: impl<'s> Cx<'s> :: pub fn take_rejected_with_contexts(&mut self) -> JsResult<Local<'s, JsArray>>
+abi: pub type PromiseHook = for<'s> fn(&mut Cx<'s>, PromiseEvent, Local<'s, JsObject>, Local<'s>)
+path: ep9_vm::PromiseEvent = abi::PromiseEvent
+path: ep9_vm::PromiseHook = abi::PromiseHook
+path: ep9_vm::abi::PromiseEvent
+path: ep9_vm::abi::PromiseHook

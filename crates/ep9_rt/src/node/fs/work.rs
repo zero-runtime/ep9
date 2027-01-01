@@ -627,7 +627,7 @@ pub(super) fn submit_thread<'s>(
     let id = rt.lp.next_id();
     super::front::put_slot(cx, state.into(), 0, Local::int32(id.cast_signed()));
     let entry = cx.new_record(&[step_fn, state.into()]);
-    keep::store(cx, k, id, entry)?;
+    keep::store(cx, k, id, "FSREQCALLBACK", entry)?;
     rt.lp.begin_op(id);
     let job = Job {
         call,

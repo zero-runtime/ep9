@@ -7,7 +7,7 @@
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:649	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:181	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:388	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:391	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:411	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:417	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
 pin	H29-deopt-contract.md	docs/adr/H14-frames-and-dispatch.md:65-66	docs/adr/H14-frames-and-dispatch.md	^\*\*JIT frames \(Spike B, D21 placement \(a\); feature 	0	^\*\*JIT frames, placement \(b\) \(Spike B; 	0
@@ -294,7 +294,7 @@ history	H27-compiler-features.md	.github/scripts/dep-guards.sh:215-277	| 3 Verif
 # spec-int merge: three FIX values equal an older token of the same doc with another line (the H23:34
 # case), so the drift map would read them from that older commit; each is pinned to its line at HEAD.
 pin	H19-strings.md	`:307`	crates/ep9_vm/src/conv.rs	^pub\(crate\) fn type_of\(b: u64\) -> Atom \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:497	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:500	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
 pin	13-execution-modes.md	crates/ep9_vm/Cargo.toml:29	crates/ep9_vm/Cargo.toml	^jit = \["ep9_platform/jit"\]	0
 pin	13-execution-modes.md	crates/ep9_vm/Cargo.toml:32	crates/ep9_vm/Cargo.toml	^become = \[\]$	0
 # M7-P0 CONTRACT10 (MC-P5-FACTTOP): the M6-P5 and spec-int review rows of H16 and H17 cite the
@@ -716,7 +716,7 @@ pin	H14-frames-and-dispatch.md	crates/ep9_vm/src/ic.rs:2955	crates/ep9_vm/src/ic
 # ERROR-STACK (2026-12-27): 3 cites whose new number stood in the same doc line at an older commit too, for another line.
 pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1232	crates/ep9_vm/src/object.rs	pub\(crate\) fn grown_capacity\(cap\: usize	0
 pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1265	crates/ep9_vm/src/object.rs	pub\(crate\) fn array_set_sparse\(rt\: \&Runtime	0
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:247	crates/ep9_vm/src/abi/jobs.rs	                if \!rt\.kept_objects\.is_pending\(\) \{	0
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:291	crates/ep9_vm/src/abi/jobs.rs	                if \!rt\.kept_objects\.is_pending\(\) \{	0
 # BUILTIN-MAP-2B: H17:335 is a review row of an older commit, and the line of wrapper.rs that it names changed. H19:61 names `to_number` by a
 # line number that it had at an older commit too, for another line.
 history	H17-object-layout.md	crates/ep9_vm/src/wrapper.rs:31	Checked at 9b41bc3 (an addendum to row 3 above	146817afd	^    let o = object::new_object_with_fields\(rt, kind::PRIMITIVE_WRAPPER, proto, fixed::WRAPPER\);$
@@ -766,3 +766,5 @@ pin	H37-hint-side-table.md	docs/plan/09-milestones.md:257	docs/plan/09-milestone
 pin	H37-hint-side-table.md	docs/plan/09-milestones.md:253	docs/plan/09-milestones.md	^\| SP-tsrs-win \| M0 wk1; again a	0
 # DOCS-SYNC (2026-12-30): H23:28 and H23:105 updated isolate.rs:88 -> :87 (vm_stack_slots: 1 << 20).
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/isolate.rs:87	crates/ep9_vm/src/isolate.rs	^            vm_stack_slots: 1 << 20,$	0
+# ASYNC-CONTEXT (2026-12-31): the new number stood in the same doc line at an older commit too, for another line.
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:96	crates/ep9_vm/src/abi/mod.rs	^const _\: \(\) \= \{$	0

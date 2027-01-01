@@ -36,7 +36,7 @@ use super::{Cx, IteratorRecord, JsArray, JsObject, JsValue, Local};
 use crate::builtins::{self, IntrinsicId};
 use crate::frame::{HOLE, UNDEFINED};
 use crate::interp::slow::async_gen;
-use crate::jobs::{HostWait, Job, PromiseFields, host_wait, promise};
+use crate::jobs::{HostWait, Job, PromiseFields, host_wait, promise, reaction};
 use crate::object;
 use crate::runtime::Atom;
 use crate::{call, kinds, property, realm};
@@ -122,7 +122,7 @@ impl<'s> Cx<'s> {
     /// `v` itself if it is no promise and has no `then`, or the value of a plain fulfilled promise, which
     /// counts as handled from now on (as [`Cx::await_in_place`]). Not a GC point.
     #[inline(always)]
-    fn awaited_now(&mut self, v: u64) -> Option<u64> {
+    pub(super) fn awaited_now(&mut self, v: u64) -> Option<u64> {
         let rt = self.rt();
         if !call::human_fast_paths(rt) {
             return None;
@@ -149,6 +149,9 @@ impl<'s> Cx<'s> {
         let is = fields.state();
         if is == promise::PENDING {
             // GC point: the entries of the list hang on `p`.
+            if rt.jobs.context() != UNDEFINED {
+                return self.await_host_in_context(p, word, state);
+            }
             let next = fields.newest();
             let w = HostWait::make(rt, word, state.bits(), self.cx.realm, next);
             fields.set(rt, promise::REACTIONS, w.bits());
@@ -163,19 +166,42 @@ impl<'s> Cx<'s> {
         fields.set_handled(rt);
     }
 
-    /// Queues a step. A job in the home realm needs no cell. GC point.
+    /// [`Cx::await_host_promise`] of the pending `p` in a context: a reaction cell, which has a place for it
+    /// (`jobs::reaction::HOST_WAIT`). GC point.
+    #[cold]
+    #[inline(never)]
+    fn await_host_in_context(
+        &mut self,
+        p: Local<'s, JsObject>,
+        word: u64,
+        state: Local<'s, JsArray>,
+    ) {
+        let (a, c) = self.host_step_words(state, word);
+        let cap = [a, c, crate::frame::int32_bits(reaction::HOST_WAIT)];
+        let none = Self::local(UNDEFINED);
+        self.add_reaction(p, none, none, cap);
+    }
+
+    /// The operands `a` and `c` of the job of a step (`jobs::JobKind::Host`): a job in the home realm needs no cell.
+    /// GC point.
     #[inline(always)]
-    fn push_host_step(&mut self, state: Local<'s, JsArray>, v: u64, word: u64, rejected: bool) {
+    fn host_step_words(&mut self, state: Local<'s, JsArray>, word: u64) -> (u64, u64) {
         let (rt, now) = (self.rt(), self.cx.realm);
         let is_home = rt
             .jobs
             .is_home_realm(now, || builtins::is_first_realm(rt, now));
-        self.push_job(if is_home {
-            Job::host(state.bits(), v, word, rejected)
-        } else {
-            let w = HostWait::make(rt, word, state.bits(), now, HostWait::LEFT);
-            Job::host(w.bits(), v, UNDEFINED, rejected)
-        });
+        if is_home {
+            return (state.bits(), word);
+        }
+        let w = HostWait::make(rt, word, state.bits(), now, HostWait::LEFT);
+        (w.bits(), UNDEFINED)
+    }
+
+    /// Queues a step. GC point.
+    #[inline(always)]
+    fn push_host_step(&mut self, state: Local<'s, JsArray>, v: u64, word: u64, rejected: bool) {
+        let (a, c) = self.host_step_words(state, word);
+        self.push_new_job(Job::host(a, v, c, rejected));
     }
 
     /// The job of a step (`jobs::JobKind::Host`). The mark `settling_derived` stands for a host frame while

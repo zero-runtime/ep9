@@ -42,12 +42,16 @@ pub(super) fn chdir(cx: &mut Cx<'_>, dir: &str) -> JsResult<i32> {
     }
 }
 
-/// Writes `text` followed by `\n` directly to stderr, bypassing any stream.
+/// Writes `text` followed by `\n` directly to stderr, bypassing any stream. On Windows each `\n` is `\r\n`: node writes
+/// this text with `fwrite`, and the stderr of the C library is in text mode there.
 pub(super) fn raw_debug_line(cx: &mut Cx<'_>, text: &str) -> JsResult<()> {
-    let mut bytes: Vec<u8> = Vec::with_capacity(text.len() + 1);
-    bytes.extend_from_slice(text.as_bytes());
-    bytes.push(b'\n');
-    shared(cx)?.out.print_err(&bytes);
+    let mut line = String::with_capacity(text.len() + 2);
+    line.push_str(text);
+    line.push('\n');
+    if cfg!(windows) {
+        line = line.replace('\n', "\r\n");
+    }
+    shared(cx)?.out.print_err(line.as_bytes());
     Ok(())
 }
 
@@ -66,6 +70,11 @@ fn add_numbers(t: &mut HostTable, table: &'static str) {
         t.number(name, f64::from(n.parse::<i32>().unwrap_or(0)))
             .attrs(FIXED_ENUM);
     }
+}
+
+/// The names of `dlopen`, `errno` and `priority` in `os.constants`.
+pub(super) fn number_names() -> [impl Iterator<Item = &'static str>; 3] {
+    [uv::DLOPEN, uv::ERRNO, PRIORITY].map(|t| t.split_ascii_whitespace().step_by(2))
 }
 
 fn dlopen_table(t: &mut HostTable) {

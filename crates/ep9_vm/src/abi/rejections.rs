@@ -31,9 +31,25 @@ impl<'s> Cx<'s> {
     /// ```
     pub fn take_rejected_promises(&mut self) -> JsResult<Local<'s, JsArray>> {
         let found = self.scratch_list();
-        self.take_unhandled(|promise, reason| {
+        self.take_unhandled(|promise, reason, _| {
             found.push(promise);
             found.push(reason);
+        });
+        let out = self.new_array();
+        for i in 0..found.len() {
+            self.create_data_property_index_or_throw(out, i as u64, found.get(i))?;
+        }
+        Ok(out)
+    }
+
+    /// [`Cx::take_rejected_promises`] with the async context that each promise was rejected in
+    /// ([`Cx::async_context`]): `[promise, reason, context, ...]`.
+    pub fn take_rejected_with_contexts(&mut self) -> JsResult<Local<'s, JsArray>> {
+        let found = self.scratch_list();
+        self.take_unhandled(|promise, reason, context| {
+            found.push(promise);
+            found.push(reason);
+            found.push(context);
         });
         let out = self.new_array();
         for i in 0..found.len() {

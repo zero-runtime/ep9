@@ -1714,7 +1714,7 @@ fn schedule_step<'s>(
     let rt = shared(cx)?;
     let id = rt.lp.next_id();
     let entry = cx.new_record(&[step_fn, state.into()]);
-    keep::store(cx, k, id, entry)?;
+    keep::store(cx, k, id, "FSREQCALLBACK", entry)?;
     rt.lp.start_op(id);
     Ok(())
 }

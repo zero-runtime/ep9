@@ -1,0 +1,40 @@
+-- 0
+sync
+destroy top
+destroy top
+destroy made in destroy
+destroy made in destroy
+destroy made in destroy
+destroy made in destroy
+-- 1
+in timer
+destroy timer
+destroy timer
+-- 2
+in immediate
+destroy immediate
+destroy immediate
+-- 3
+in callback
+destroy file
+destroy file
+-- 4
+in tick
+destroy tick
+destroy tick
+-- 5
+in job
+destroy job
+destroy job
+-- 6
+destroy cleared Timeout
+destroy cleared Immediate
+-- 7
+destroy ended Timeout
+-- 8
+interval 1
+interval 2
+destroy interval Timeout
+-- 9
+beforeExit
+exit

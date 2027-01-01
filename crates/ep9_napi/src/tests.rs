@@ -4,11 +4,11 @@ use core::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use ep9_vm::{Cx, Isolate, IsolateConfig, JsObject, JsResult, Local};
+use ep9_vm::{Cx, Isolate, IsolateConfig, JsObject, JsResult, JsString, Local};
 
 use crate::env::{AddonState, Env, current, current_env, id_ptr, without_cx};
 use crate::fp;
-use crate::seam::Host;
+use crate::seam::{Host, Resource};
 use crate::threads::{self, NewThreadFn};
 use crate::types::{Data, EnvPtr, Status, VERSION, Value};
 
@@ -42,6 +42,22 @@ impl Host for NoLoop {
     ) -> JsResult<Local<'s>> {
         Ok(b.into())
     }
+    fn new_resource<'s>(
+        &self,
+        _: &mut Cx<'s>,
+        _: Local<'s, JsString>,
+        _: Option<Local<'s, JsObject>>,
+        _: bool,
+    ) -> JsResult<Option<Resource>> {
+        Ok(None)
+    }
+    fn enter<'s>(&self, _: &mut Cx<'s>, _: Option<Resource>) -> JsResult<Option<Local<'s>>> {
+        Ok(None)
+    }
+    fn leave<'s>(&self, _: &mut Cx<'s>, _: Local<'s>, _: bool) -> JsResult<()> {
+        Ok(())
+    }
+    fn resource_ended(&self, _: &mut Cx<'_>, _: Resource) {}
 }
 
 fn state<'a>(cx: &mut Cx<'_>) -> (&'a AddonState, &'static Env) {
@@ -110,6 +126,7 @@ fn a_thread_safe_function_ends_with_its_runtime() {
         .with_cx(|cx| {
             let (_, env) = state(cx);
             let new = NewThreadFn {
+                resource: None,
                 func: None,
                 room: 1,
                 threads: 2,
@@ -142,6 +159,7 @@ fn a_runtime_ends_while_a_thread_calls() {
     iso.with_cx(|cx| {
         let (_, env) = state(cx);
         let new = NewThreadFn {
+            resource: None,
             func: None,
             // (with room for all of them the queue would grow for as long as the end takes)
             room: 64,
@@ -181,7 +199,7 @@ fn a_runtime_that_goes_waits_for_its_work() {
     iso.with_cx(|cx| {
         let (_, env) = state(cx);
         for _ in 0..9 {
-            let work = threads::new_work(env, execute, None, core::ptr::null_mut());
+            let work = threads::new_work(env, execute, None, core::ptr::null_mut(), None);
             let queued = threads::queue_work(env, id_ptr(work.unwrap_or(0)));
             assert!(queued.is_ok());
         }

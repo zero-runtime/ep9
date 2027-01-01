@@ -19,6 +19,9 @@
 //! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: argon2, hash functions, random values; a port of parts of node's, MIT) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop; a port of node's, MIT) | first use |
 //! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
+//! | `node:async_hooks` | Rust (`async_hooks.rs` and its parts, a port of node's, MIT) | first use |
+//! | `node:diagnostics_channel` | Rust (`diagnostics_channel.rs`, a port of node's, MIT) | first use |
+//! | `node:constants`, `node:punycode` | Rust (`constants.rs`, `punycode.rs`: ports of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | Rust host classes (`abort.rs`: a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
 //! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | Rust (`worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs`, `errors/serdes.rs`, `process/worker.rs`: ports of node's, MIT) on `crate::port`, cached as `K.mods["ep9:worker_io" \| "ep9:worker" \| "node:worker_threads"]` | first use |
@@ -58,11 +61,14 @@
 mod abort;
 pub(crate) mod addon;
 mod assert;
+pub(crate) mod async_hooks;
 pub(crate) mod buffer;
 pub(crate) mod child;
 mod console;
 pub(crate) mod console_state;
+mod constants;
 mod crypto;
+pub(crate) mod diagnostics_channel;
 pub(crate) mod dns;
 mod dotenv;
 pub(crate) mod errors;
@@ -80,6 +86,7 @@ pub(crate) mod path;
 mod path_win32;
 mod perf_hooks;
 pub(crate) mod process;
+mod punycode;
 mod querystring;
 mod readline;
 pub(crate) mod signals;
@@ -608,6 +615,10 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:crypto" => CRYPTO,
         "node:child_process" => CHILD_PROCESS,
         "node:string_decoder" => &["StringDecoder"],
+        "node:async_hooks" => async_hooks::EXPORTS,
+        "node:constants" => &constants::NAMES,
+        "node:diagnostics_channel" => diagnostics_channel::EXPORTS,
+        "node:punycode" => punycode::EXPORTS,
         "node:perf_hooks" => &["performance"],
         "node:v8" => &["startupSnapshot"],
         "node:path" | "node:path/posix" | "node:path/win32" => PATH,
@@ -709,6 +720,10 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:crypto" => crypto::make(cx, k)?,
         "node:child_process" => child::make(cx, k)?,
         "node:string_decoder" => string_decoder::make(cx, k)?,
+        "node:async_hooks" => async_hooks::make(cx, k)?,
+        "node:constants" => constants::make(cx)?,
+        "node:diagnostics_channel" => diagnostics_channel::make(cx)?,
+        "node:punycode" => punycode::make(cx, k)?,
         "node:perf_hooks" => perf_hooks::make(cx, k)?,
         "node:v8" => perf_hooks::make_v8(cx)?,
         // Not a module id: the classes AbortController and AbortSignal.
@@ -776,7 +791,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 return Ok(v);
             }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dns, node:dns/promises; of node:http, node:https, node:http2, node:tls and node:zlib only the names)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode; of node:http, node:https, node:http2, node:tls and node:zlib only the names)"
             );
             return Err(throw_code(
                 cx,

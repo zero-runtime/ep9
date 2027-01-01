@@ -965,7 +965,8 @@ fn freeze_all<'s>(cx: &mut Cx<'s>, root: Local<'s, JsObject>) -> JsResult<()> {
     Ok(())
 }
 
-fn freeze_one<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
+/// `Object.freeze(o)`.
+pub(crate) fn freeze_one<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
     if cx.set_own_integrity(o, true)? {
         return Ok(());
     }

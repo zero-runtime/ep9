@@ -47,6 +47,7 @@ use ep9_vm::{
     ObjectClass, PropAttrs, Throw, WellKnownSymbol,
 };
 
+use super::async_hooks::scope::{self, Held};
 use super::errors::{self, Code, validate};
 use super::event_target::data::{Data, Item};
 use super::event_target::{LazyGlobal, MESSAGE_EVENT, fail, js, lazy_names};
@@ -435,6 +436,7 @@ fn new_port<'s>(
     let o = cx.new_private_object(proto, name, key);
     let ports = io.object(cx, Io::Ports)?;
     cx.collection_set(ports, ObjectClass::Map, key, o)?;
+    scope::hold(cx, Held::Handle(id), "MESSAGEPORT", o)?;
     if let Err(t) = io::init(cx, io, o.into()) {
         rt.lp.close_handle(id);
         return Err(t);
@@ -822,17 +824,19 @@ pub(crate) fn deliver<'s>(
     let Some(port) = cx.collection_get(ports, ObjectClass::Map, key)? else {
         return Err(broken(cx));
     };
-    match open(cx, io, m) {
-        Ok((value, ports)) => {
-            io::emit(cx, io, port, (value, ports), false)?;
-            failed.set(false);
+    scope::run_held(cx, Held::Handle(id), |cx| {
+        match open(cx, io, m) {
+            Ok((value, ports)) => {
+                io::emit(cx, io, port, (value, ports), false)?;
+                failed.set(false);
+            }
+            Err(t) => {
+                let e = cx.catch_exception(t)?;
+                io::emit(cx, io, port, (e, Local::undefined()), true)?;
+            }
         }
-        Err(t) => {
-            let e = cx.catch_exception(t)?;
-            io::emit(cx, io, port, (e, Local::undefined()), true)?;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// node's `receiveMessageOnPort` of src/node_messaging.cc: `{ message }` with the next message, undefined if
@@ -885,7 +889,10 @@ pub(crate) fn closed<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> Js
     let port = cx.collection_get(ports, ObjectClass::Map, key)?;
     cx.collection_delete(ports, ObjectClass::Map, key)?;
     if let Some(port) = port {
-        io::closed(cx, io, port)?;
+        scope::run_held(cx, Held::Handle(id), |cx| {
+            scope::let_go(cx, Held::Handle(id));
+            io::closed(cx, io, port)
+        })?;
     }
     Ok(())
 }

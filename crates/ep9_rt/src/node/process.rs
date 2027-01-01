@@ -63,6 +63,7 @@ use super::{addon, dotenv, fs, get, shared, signals, stdio};
 use crate::{keep, state};
 
 pub(crate) use env::clone_form;
+pub(crate) use more::freeze_one;
 pub(crate) use worker::apply as apply_worker;
 
 const FILE: &str = "node:internal/process/per_thread";

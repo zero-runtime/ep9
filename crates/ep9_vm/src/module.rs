@@ -1974,7 +1974,7 @@ fn settle_entry(cx: &mut Cx, m: u64, p: u64) -> Res<u64> {
     let mut acx = abi::Cx::new(cx);
     let pl = Local::<JsObject>::from_bits(p);
     if !js_on_stack || acx.promise_state(pl)? == PromiseState::Pending {
-        acx.perform_microtask_checkpoint()?;
+        acx.checkpoint_in_own_context()?;
     }
     match acx.promise_state(pl)? {
         PromiseState::Fulfilled => Ok(UNDEFINED),

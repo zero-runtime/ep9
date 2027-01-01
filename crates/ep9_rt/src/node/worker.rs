@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use ep9_vm::{Args, Cx, ErrorKind, Isolate, JsObject, JsResult, Local, TerminateHandle};
 
+use super::async_hooks::scope::{self, Held};
 use super::stdio::Outs;
 use super::worker_threads as ports;
 use super::{SharedNumbers, get, shared};
@@ -641,13 +642,14 @@ pub(crate) fn deliver<'s>(
     id: u32,
     work: &Work,
 ) -> JsResult<()> {
-    match work {
+    scope::run_held(cx, Held::Handle(id), |cx| match work {
         Work::One(news) => class::deliver_event(cx, k, id, news),
         Work::End { news, code, failed } => {
             shared(cx)?.lp.close_handle(id);
+            scope::let_go(cx, Held::Handle(id));
             class::deliver_exit(cx, k, id, *code, news, failed.as_deref())
         }
-    }
+    })
 }
 
 // ---- the Rust helpers of worker/class.rs and worker_threads.rs -------------------------------------

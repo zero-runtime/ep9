@@ -1,0 +1,30 @@
+int undefined true int
+pseudoRandomBytes: null 4 in 1 of true pseudoRandomBytes
+randomBytes: null 4 in 0 of true randomBytes
+randomFill of a part: null 4 in 3 of true randomFill of a part
+randomFill: null 4 in 2 of true randomFill
+uncaught of the callback in 4 thrown
+after 0
+after 1
+after 2
+after 3
+after 4
+after 5
+before 0
+before 1
+before 2
+before 3
+before 4
+before 5
+destroy 0
+destroy 1
+destroy 2
+destroy 3
+destroy 4
+destroy 5
+init 0 true
+init 1 true
+init 2 true
+init 3 true
+init 4 true
+init 5 true

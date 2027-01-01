@@ -445,3 +445,85 @@ console.log(text(s) === s, text(''), copy(Buffer.from('bytes')).toString(), Buff
     prints(&[], "roundtrip.cjs", code, want);
     prints(&["--gc-stress=50"], "roundtrip_gc.cjs", code, want);
 }
+
+const CONTEXTS: &str = "\
+const a = require('./contexts.node');
+const { AsyncLocalStorage, createHook, executionAsyncId, triggerAsyncId, executionAsyncResource } = require('node:async_hooks');
+const A = new AsyncLocalStorage(), ids = new Map([[0, '0'], [1, 'main']]), out = [];
+const no = (id) => ids.get(id) ?? '?';
+const say = (...x) => out.push(x.join(' '));
+const now = (what) => say(what, A.getStore(), no(executionAsyncId()), no(triggerAsyncId()), Object.keys(executionAsyncResource()).join());
+createHook({
+  init(id, type, trigger, o) { if (['ADDON', 'WORK', 'THREAD'].includes(type)) { ids.set(id, type); say('init', type, no(trigger), Object.keys(o).join()); } },
+  before(id) { if (ids.has(id)) say('before', no(id)); },
+  after(id) { if (ids.has(id)) say('after', no(id)); },
+  destroy(id) { if (ids.has(id)) say('destroy', no(id)); },
+}).enable();
+const own = { mine: 1 };
+const c = A.run('maker', () => a.init(own));
+A.run('caller', () => {
+  now('here');
+  say(a.make(c, { of: 'this' }, function () { now('make'); queueMicrotask(() => now('job of make')); return this.of; }));
+  now('here again');
+  say(a.scope(c, () => { now('scope'); return 5; }));
+  try { a.make(c, {}, () => { throw new Error('x'); }); } catch (e) { say(e.message); }
+  try { a.scope(c, () => { throw new Error('y'); }); } catch (e) { say(e.message); }
+  now('last');
+  a.destroy(c);
+  a.work(() => { now('work'); process.nextTick(() => now('tick of work')); });
+  setTimeout(() => { let n = 0; a.thread(() => { now('thread'); if (++n === 2) A.exit(() => setTimeout(() => {}, 20)); }); }, 20);
+});
+process.on('exit', () => console.log(out.map((s) => s.trim()).join('\\n')));
+";
+
+/// The hooks and the ids of `node:async_hooks` for an async context, a callback scope, async work and a thread-safe
+/// function are node's. The store of an `AsyncLocalStorage` is the one of the maker in all of them; node 24.22.1 keeps
+/// it for `napi_make_callback` alone, and gives undefined in the lines `scope`, `work` and `thread`.
+#[test]
+fn a_callback_of_an_addon_has_its_async_context() {
+    build("contexts");
+    let want = "\
+init ADDON main mine
+here caller main 0
+before ADDON
+make maker ADDON main mine
+after ADDON
+this
+here again caller main 0
+before ADDON
+scope maker ADDON main mine
+after ADDON
+5
+before ADDON
+x
+before ADDON
+after ADDON
+y
+last caller main 0
+init WORK main
+job of make maker ? ADDON callback
+before WORK
+work caller WORK main
+after WORK
+tick of work caller ? WORK callback,args
+destroy ADDON
+destroy WORK
+init THREAD ?
+before THREAD
+thread caller THREAD ?
+after THREAD
+before THREAD
+thread caller THREAD ?
+after THREAD
+destroy THREAD
+";
+    prints(&[], "contexts.cjs", CONTEXTS, want);
+    #[cfg(feature = "jit")]
+    prints(
+        &["--force-tier=baseline"],
+        "contexts_t1.cjs",
+        CONTEXTS,
+        want,
+    );
+    prints(&["--gc-stress=20"], "contexts_gc.cjs", CONTEXTS, want);
+}

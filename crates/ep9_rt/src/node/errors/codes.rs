@@ -70,6 +70,8 @@ codes! {
     AmbiguousArgument TypeError "ERR_AMBIGUOUS_ARGUMENT" "The \"%s\" argument is ambiguous. %s";
     ArgNotIterable TypeError "ERR_ARG_NOT_ITERABLE" "%s must be iterable";
     Assertion Error "ERR_ASSERTION" "%s";
+    AsyncCallback TypeError "ERR_ASYNC_CALLBACK" "%s must be a function";
+    AsyncType TypeError "ERR_ASYNC_TYPE" "Invalid name for async \"type\": %s";
     BufferOutOfBounds RangeError "ERR_BUFFER_OUT_OF_BOUNDS" "";
     ChildProcessIpcRequired Error "ERR_CHILD_PROCESS_IPC_REQUIRED" "Forked processes must have an IPC channel, missing value 'ipc' in %s";
     ChildProcessStdioMaxbuffer RangeError "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" "%s maxBuffer length exceeded";
@@ -104,6 +106,7 @@ codes! {
     InvalidArgType TypeError "ERR_INVALID_ARG_TYPE" "";
     InvalidArgValue TypeError "ERR_INVALID_ARG_VALUE" "";
     InvalidArgValueRange RangeError "ERR_INVALID_ARG_VALUE" "";
+    InvalidAsyncId RangeError "ERR_INVALID_ASYNC_ID" "Invalid %s value: %s";
     InvalidBufferSize RangeError "ERR_INVALID_BUFFER_SIZE" "Buffer size must be a multiple of %s";
     InvalidCursorPos TypeError "ERR_INVALID_CURSOR_POS" "Cannot set cursor row without setting its column";
     InvalidFd RangeError "ERR_INVALID_FD" "\"fd\" must be a positive integer: %s";

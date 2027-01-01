@@ -772,9 +772,9 @@ fn is_ipv6_u16(s: &[u16]) -> bool {
 
 // ---- warnings & errors ---------------------------------------------------------------------------
 
-/// `src/node_util.cc` `IsInsideNodeModules` with limit 4: whether the nearest JS frame with a
-/// file path (ignoring `node:` and `<...>`) is inside a `node_modules` folder.
-fn is_inside_node_modules(cx: &Cx<'_>) -> bool {
+/// `src/node_util.cc` `IsInsideNodeModules(limit)`: whether the nearest JS frame with a file path
+/// (ignoring `node:` and `<...>`), one of the first `limit`, is inside a `node_modules` folder.
+pub(super) fn is_inside_node_modules(cx: &Cx<'_>, limit: usize) -> bool {
     let folders = [
         "/node_modules/",
         "\\node_modules\\",
@@ -786,7 +786,7 @@ fn is_inside_node_modules(cx: &Cx<'_>) -> bool {
         seen += 1;
         let is_file = !file.starts_with("node:") && !file.starts_with('<');
         inside = is_file && folders.iter().any(|folder| file.contains(folder));
-        !is_file && seen < 4
+        !is_file && seen < limit
     });
     inside
 }
@@ -794,7 +794,7 @@ fn is_inside_node_modules(cx: &Cx<'_>) -> bool {
 #[cold]
 #[inline(never)]
 fn emit_dep0169<'s>(cx: &mut Cx<'s>, lib: UrlLegacyLib<'s>) -> JsResult<()> {
-    if is_inside_node_modules(cx) {
+    if is_inside_node_modules(cx, 4) {
         return Ok(());
     }
     record_set(cx, lib.record, WARNED_PARSE, Local::boolean(true))?;

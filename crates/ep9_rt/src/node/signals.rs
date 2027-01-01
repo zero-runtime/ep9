@@ -36,6 +36,7 @@ use std::time::Duration;
 use ep9_platform::signal::{self, SIGNALS, Watch};
 use ep9_vm::{Args, Cx, ErrorKind, HostTable, JsObject, JsResult, Local, PropAttrs};
 
+use super::async_hooks::scope::{self, Held};
 use super::{shared, uv};
 use crate::keep;
 use crate::loop_::{Loop, Source};
@@ -154,6 +155,11 @@ pub(super) fn lookup(name: &str) -> Option<i32> {
     SIGNALS.iter().find(|&&(n, _)| n == name).map(|&(_, v)| v)
 }
 
+/// The names of `os.constants.signals`.
+pub(super) fn names() -> Vec<&'static str> {
+    SIGNALS.iter().map(|&(name, _)| name).collect()
+}
+
 fn signals_table(t: &mut HostTable) {
     let fixed = PropAttrs {
         writable: false,
@@ -181,7 +187,10 @@ pub(super) fn watch_signal(cx: &mut Cx<'_>, number: i32) -> JsResult<i64> {
         return Ok(0);
     }
     match rt.signals.watch(&rt.lp, number) {
-        Ok(Some(id)) => Ok(i64::from(id)),
+        Ok(Some(id)) => {
+            scope::hold(cx, Held::Handle(id), "SIGNALWRAP", Local::undefined())?;
+            Ok(i64::from(id))
+        }
         Ok(None) => Err(cx.throw_error(ErrorKind::RangeError, "ep9_rt: no number is left")),
         Err(e) => Ok(i64::from(uv::of(&e).1)),
     }
@@ -191,6 +200,7 @@ pub(super) fn watch_signal(cx: &mut Cx<'_>, number: i32) -> JsResult<i64> {
 pub(super) fn unwatch_signal(cx: &mut Cx<'_>, id: u32) -> JsResult<()> {
     let rt = shared(cx)?;
     rt.signals.unwatch(&rt.lp, id);
+    scope::let_go(cx, Held::Handle(id));
     Ok(())
 }
 
@@ -207,7 +217,10 @@ pub(super) fn kill_raw(rt: &crate::state::Shared, pid: i32, sig: i32) -> i32 {
 /// The turn of one signal.
 pub(crate) fn deliver<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
     if let Some(f) = keep::hook(cx, k, "signal")? {
-        cx.call(f, Local::undefined(), &[Local::number(f64::from(id))])?;
+        let id_v = Local::number(f64::from(id));
+        scope::run_held(cx, Held::Handle(id), |cx| {
+            cx.call(f, Local::undefined(), &[id_v])
+        })?;
     }
     Ok(())
 }

@@ -1,0 +1,48 @@
+true EventEmitterAsyncResource 0 [
+  'addAbortListener',
+  'once',
+  'on',
+  'getEventListeners',
+  'getMaxListeners',
+  'listenerCount',
+  'EventEmitter',
+  'usingDomains',
+  'captureRejectionSymbol',
+  'captureRejections',
+  'EventEmitterAsyncResource',
+  'errorMonitor',
+  'defaultMaxListeners',
+  'setMaxListeners',
+  'init'
+] {
+  get: [Function: lazyEventEmitterAsyncResource],
+  set: undefined,
+  enumerable: true,
+  configurable: true
+}
+[ 'length', 'name', 'prototype' ] [
+  'constructor',
+  'emit',
+  'emitDestroy',
+  'asyncId',
+  'triggerAsyncId',
+  'asyncResource'
+] true
+TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (5)
+TypeError undefined Class constructor EventEmitterAsyncResource cannot be invoked without 'new'
+TypeError undefined Cannot read private member #asyncResource from an object whose class did not declare it
+TypeError undefined Cannot read private member #asyncResource from an object whose class did not declare it
+RangeError ERR_INVALID_ASYNC_ID Invalid triggerAsyncId value: -5
+ev true [ 1, 2 ] in true
+true false out
+1 true EventEmitterReferencingAsyncResource true
+EventEmitterReferencingAsyncResource number
+true undefined [ '_events', '_eventsCount', '_maxListeners' ]
+undefined
+init S
+init nn
+init q
+Error undefined bad
+lis out 1

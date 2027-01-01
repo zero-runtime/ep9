@@ -1,0 +1,22 @@
+disabled undefined undefined c
+caught a2 undefined c
+default, disabled undefined undefined c
+before a run, tick a undefined c
+in the run, tick a b c
+behind the run, tick undefined undefined c
+before a throw, tick a2 undefined c
+no run, tick undefined undefined c
+default, tick undefined undefined c4
+before a run, job a undefined c
+in the run, job a b c
+behind the run, job undefined undefined c
+before a throw, job a2 undefined c
+no run, job undefined undefined c
+default, job undefined undefined c4
+error of a microtask m undefined c
+before a run, immediate a undefined c
+in the run, immediate a b c
+behind the run, immediate undefined undefined c
+before a throw, immediate a2 undefined c
+no run, immediate undefined undefined c
+default, immediate undefined undefined c4
