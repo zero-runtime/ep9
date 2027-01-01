@@ -1,0 +1,23 @@
+[package]
+name = "ep9_aot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The step of the AOT build that looks at the whole program (H30: the producer of HINTED facts from the
+# bytecode, and the AOT merge). Normal dependencies stay within {ep9_bytecode, ep9_facts}:
+# .github/scripts/dep-guards.sh check 44. So it knows no VM, no AST and no file system.
+[dependencies]
+ep9_bytecode = { path = "../ep9_bytecode" }
+ep9_facts = { path = "../ep9_facts" }
+
+# The tests compile JS and TS, and run them in T0 to compare the facts. The examples read files.
+[dev-dependencies]
+ep9_builtins = { path = "../ep9_builtins" }
+ep9_frontend = { path = "../ep9_frontend" }
+ep9_vm = { path = "../ep9_vm" }
+
+[lints]
+workspace = true

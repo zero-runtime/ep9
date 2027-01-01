@@ -27,6 +27,7 @@ description = "The ep9 AOT build tool (plan 08 crate table; H27-Q1): `ep9c build
 # writers come on through the `aot` feature below. No build- or dev-dependencies (rt-guards.mjs
 # EP9C_DEPS); build.rs uses std only.
 [dependencies]
+ep9_aot = { path = "../ep9_aot" }
 ep9_baseline = { path = "../ep9_baseline" }
 ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_facts = { path = "../ep9_facts" }

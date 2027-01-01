@@ -1,0 +1,600 @@
+//! One test for each rule that makes a fact, and one for the programs where the rule must stay silent.
+
+mod common;
+
+use common::{module, modules, script};
+use ep9_facts::{
+    Access, BinaryHint, CompareHint, ElementsKind, FunctionRef, IcState, KeyedHint, PropertyFacts,
+    SlotFacts, TypeSet,
+};
+
+const INT: BinaryHint = BinaryHint::INT32;
+const PAST: BinaryHint = BinaryHint::INT32_OVERFLOW;
+const NUMBER: BinaryHint = BinaryHint::NUMBER;
+
+fn property(f: &Option<SlotFacts>) -> &PropertyFacts {
+    match f {
+        Some(SlotFacts::LoadNamed(p) | SlotFacts::StoreNamed(p) | SlotFacts::DefineNamedOwn(p)) => {
+            p
+        }
+        other => panic!("no property record: {other:?}"),
+    }
+}
+
+/// The place (index, room) of the only case.
+fn place(f: &Option<SlotFacts>) -> (u16, u16) {
+    let p = property(f);
+    assert_eq!(p.state, IcState::Monomorphic);
+    match &p.cases[0].access {
+        Access::OwnField { field } => (*field, p.cases[0].receiver.capacity),
+        Access::AddField { field, to } => (*field, to.capacity),
+        other => panic!("no field: {other:?}"),
+    }
+}
+
+fn hint(f: &Option<SlotFacts>) -> BinaryHint {
+    match f {
+        Some(SlotFacts::BinaryOp(h)) => *h,
+        other => panic!("no operator record: {other:?}"),
+    }
+}
+
+/// The functions that a call goes to, by their number.
+fn targets(f: &Option<SlotFacts>) -> Vec<u32> {
+    match f {
+        Some(SlotFacts::Call(c)) => c
+            .callees
+            .targets
+            .iter()
+            .map(|t| match t {
+                FunctionRef::Js { function, .. } => *function,
+                FunctionRef::Builtin(id) => 0x1_0000 + u32::from(*id),
+            })
+            .collect(),
+        other => panic!("no call record: {other:?}"),
+    }
+}
+
+// ---- fields ---------------------------------------------------------------------------------------
+
+#[test]
+fn the_fields_of_a_class_have_a_place_and_a_kind() {
+    let l = module(
+        "class P { constructor(x, y) { this.x = x; this.y = y; } sum() { return this.x + this.y; } }
+         let t = 0; for (let i = 0; i < 9; i++) t = new P(i, 0.5).sum(); print(t);",
+    );
+    assert_eq!(place(&l.stores("P", "x")[0]), (0, 2));
+    assert_eq!(place(&l.stores("P", "y")[0]), (1, 2));
+    let (x, y) = (&l.loads("sum", "x")[0], &l.loads("sum", "y")[0]);
+    assert_eq!((place(x), place(y)), ((0, 2), (1, 2)));
+    assert_eq!(property(x).values, TypeSet::INT32);
+    assert_eq!(property(y).values, TypeSet::DOUBLE);
+    assert_eq!(hint(&l.ops("sum", "Add")[0]), INT | NUMBER);
+    // The first store finds an object with no field, and gives one with `x`.
+    match &property(&l.stores("P", "x")[0]).cases[0] {
+        c if c.receiver.keys.is_empty() => {}
+        c => panic!("the object before the store has {:?}", c.receiver.keys),
+    }
+}
+
+#[test]
+fn a_derived_class_has_the_names_of_its_parent_first_and_the_wide_room() {
+    let l = module(
+        "class A { constructor() { this.a = 1; } }
+         class B extends A { b = 2; constructor() { super(); this.c = 3; } get() { return this.c + this.b + this.a; } }
+         print(new B().get());",
+    );
+    assert_eq!(place(&l.loads("get", "a")[0]), (0, 8));
+    assert_eq!(place(&l.loads("get", "b")[0]), (1, 8));
+    assert_eq!(place(&l.loads("get", "c")[0]), (2, 8));
+}
+
+#[test]
+fn a_name_after_a_line_that_may_not_run_has_no_place() {
+    let l = module(
+        "class A { constructor(k) { this.a = 1; if (k) this.b = 2; this.c = 3; } get() { return this.a + this.c; } }
+         print(new A(1).get() + new A(0).get());",
+    );
+    assert_eq!(place(&l.loads("get", "a")[0]).0, 0);
+    assert_eq!(l.loads("get", "c")[0], None);
+}
+
+#[test]
+fn a_name_has_a_place_where_the_lines_before_it_ran_too() {
+    let l = module(
+        "class P { constructor(x) { this.a = 1; if (x > 1) { this.b = 2; this.c = 3; } this.d = 4; } \
+           get() { return this.a + this.b + this.c + this.d; } }
+         print(new P(1).get());",
+    );
+    // An object that has `c` went through the block, so it has `b` too. `d` comes with and without them.
+    assert_eq!(place(&l.loads("get", "a")[0]), (0, 4));
+    assert_eq!(place(&l.loads("get", "c")[0]), (2, 4));
+    assert_eq!(l.loads("get", "d"), [None]);
+}
+
+#[test]
+fn the_names_that_one_method_adds_come_after_the_constructor() {
+    let l = module(
+        "class P { constructor() { this.a = 1; } start() { this.b = 2; this.c = 3; } \
+           get() { return this.c; } }
+         const p = new P(); p.start(); print(p.get());",
+    );
+    assert_eq!(place(&l.loads("get", "c")[0]).0, 2);
+    // Two methods may run in any order.
+    let l = module(
+        "class P { constructor() { this.a = 1; } one(x) { if (x) this.b = 2; } two() { this.c = 3; } \
+           get() { return this.c; } }
+         const p = new P(); p.one(0); p.two(); print(p.get());",
+    );
+    assert_eq!(l.loads("get", "c"), [None]);
+}
+
+#[test]
+fn classes_of_the_old_style_have_the_names_and_the_room_of_their_parents() {
+    let class = |name: &str, parent: &str, own: &str| {
+        format!(
+            "var {name} = (function (_super) {{ extend({name}, _super); \
+               function {name}(k) {{ _super.call(this, k); {own} }} return {name}; }})({parent});\n"
+        )
+    };
+    let mut text = "function extend(d, b) { function T() { this.constructor = d; } T.prototype = b.prototype; \
+           d.prototype = new T(); }
+         function Base(k) { this.k = k; this.a = 1; this.b = 2; this.c = 3; this.d = 4; this.e = 5; this.f = 6; \
+           this.g = 7; }\n"
+        .to_string();
+    // More classes than a value names.
+    for i in 0..7 {
+        text += &class(&format!("C{i}"), "Base", "");
+    }
+    text += &class("Last", "C6", "this.x = 1; this.y = 2;");
+    text += "function read(o) { return o.y + o.k; } print(read(new Last(1)));";
+    let l = script(&text);
+    assert_eq!(place(&l.loads("read", "y")[0]), (9, 11));
+    assert_eq!(place(&l.loads("read", "k")[0]), (0, 11));
+}
+
+#[test]
+fn a_namespace_in_parts_is_one_object() {
+    let l = script(
+        "var N; (function (N) { N.one = 1; (function (E) { E.a = 1; E.b = 2; })(N.E || (N.E = {})); N.two = 2; }) \
+           (N || (N = {}));
+         (function (N) { N.three = 3; })(N || (N = {}));
+         function read() { return N.three + N.E.b; } print(read());",
+    );
+    // one, E, two, three
+    assert_eq!(place(&l.loads("read", "three")[0]), (3, 4));
+    assert_eq!(place(&l.loads("read", "b")[0]), (1, 4));
+}
+
+#[test]
+fn an_unknown_receiver_is_the_class_that_has_the_field() {
+    let text = "class Cpu { constructor() { this.pc = 0; this.memory = [0]; } } \
+         export function step(cpu) { return cpu.pc + 1; } export function get(o) { return o.length; } \
+         export const cpu = new Cpu();";
+    let l = module(text);
+    assert_eq!(place(&l.loads("step", "pc")[0]), (0, 2));
+    // A built-in object can have it as well.
+    assert_eq!(l.loads("get", "length"), [None]);
+    // Five classes: no guess.
+    let many: String = (0..5)
+        .map(|i| {
+            format!("class C{i} {{ constructor() {{ this.z{i} = 0; this.pc = 0; }} }} new C{i}();")
+        })
+        .collect();
+    let l = module(&(many + "export function step(cpu) { return cpu.pc + 1; } step(new C0());"));
+    assert_eq!(l.loads("step", "pc"), [None]);
+}
+
+/// Rule O6 of `heap.rs`: only code that nothing calls stores `late`, so its value comes from outside.
+#[test]
+fn a_field_with_no_value_in_the_program_may_be_anything() {
+    let l = module(
+        "export function f(o) { return o.late | 0; } function g(o, v) { o.late = v; } print(f({}));",
+    );
+    assert_eq!(hint(&l.ops("f", "BitwiseOrSmi")[0]), INT);
+}
+
+#[test]
+fn a_method_after_one_that_may_not_be_there_has_no_place_in_the_prototype() {
+    let text = |test: &str| {
+        format!(
+            "function P() {{ this.v = 1; }} function setup(k) {{ {test} P.prototype.a = function () {{ return 1; }}; \
+               P.prototype.b = function () {{ return 2; }}; }} setup(0); function use(p) {{ return p.b(); }} print(use(new P()));"
+        )
+    };
+    let depth = |f: &Option<SlotFacts>| match &property(f).cases[0].access {
+        Access::ProtoField { depth, field } => (*depth, *field),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(depth(&module(&text("")).loads("use", "b")[0]), (1, 2));
+    assert_eq!(module(&text("if (k)")).loads("use", "b"), [None]);
+}
+
+#[test]
+fn an_accessor_of_a_literal_has_a_place_and_no_value() {
+    let l = module(
+        "const o = { get a() { return 1; }, b: 2 }; function f(p) { return p.a + p.b; } print(f(o));",
+    );
+    assert_eq!(place(&l.loads("f", "b")[0]).0, 1);
+    let load = &l.loads("f", "a")[0];
+    let access = &property(load).cases[0].access;
+    assert!(
+        matches!(access, Access::Getter { depth: 0, .. }),
+        "{access:?}"
+    );
+}
+
+/// `value` is a field of what `next()` gives and of a property descriptor too.
+#[test]
+fn a_name_that_an_object_of_the_engine_has_names_no_class() {
+    let l = module(
+        "class Box { constructor() { this.value = 1; this.own = 2; } } export const box = new Box(); \
+         export function f(it) { return it.next().value; } export function g(o) { return o.own; }",
+    );
+    assert_eq!(l.loads("f", "value"), [None]);
+    assert_eq!(place(&l.loads("g", "own")[0]), (1, 2));
+}
+
+#[test]
+fn a_copy_of_an_object_has_the_kinds_but_no_places() {
+    let l = module(
+        "const o = { a: 1, b: 2 }; function f(p) { return p.a * 2; } print(f({ ...o, c: 3 }));",
+    );
+    assert_eq!(l.loads("f", "a"), [None]);
+    assert_eq!(hint(&l.ops("f", "MulSmi")[0]), INT);
+}
+
+#[test]
+fn a_helper_that_the_constructor_calls_adds_its_names() {
+    let l = module(
+        "function Base(x) { this.x = x; }
+         function Sub(x) { Base.call(this, x); this.init(); }
+         Sub.prototype.init = function init() { this.y = 1; };
+         Sub.prototype.get = function get() { return this.x + this.y; };
+         print(new Sub(2).get());",
+    );
+    assert_eq!(place(&l.loads("get", "x")[0]).0, 0);
+    assert_eq!(place(&l.loads("get", "y")[0]).0, 1);
+}
+
+#[test]
+fn an_object_literal_has_its_names_in_order() {
+    let l = module(
+        "function f(o) { return o.b; }
+         let t = 0; for (let i = 0; i < 9; i++) t += f({ a: 1, b: i }); print(t);
+         function g(o) { return o.y; } function make() { const o = {}; o.x = 1; o.y = 2; return o; } print(g(make()));",
+    );
+    assert_eq!(place(&l.loads("f", "b")[0]), (1, 2));
+    assert_eq!(place(&l.loads("g", "y")[0]), (1, 4));
+}
+
+#[test]
+fn a_site_with_two_classes_has_two_cases_and_one_with_five_has_none() {
+    let class = |n: u32| format!("class C{n} {{ constructor() {{ this.v = {n}; }} }}\n");
+    let all: String = (0..5).map(class).collect();
+    let l = module(&format!(
+        "{all} function two(o) {{ return o.v; }} function five(o) {{ return o.v; }}
+         print(two(new C0()) + two(new C1()));
+         print(five(new C0()) + five(new C1()) + five(new C2()) + five(new C3()) + five(new C4()));"
+    ));
+    let p = l.loads("two", "v");
+    assert_eq!(
+        (property(&p[0]).state, property(&p[0]).cases.len()),
+        (IcState::Polymorphic, 2)
+    );
+    assert_eq!(l.loads("five", "v")[0], None);
+}
+
+#[test]
+fn a_method_gets_only_the_receivers_that_find_it() {
+    let l = module(
+        "class A { constructor() { this.a = 1; } area() { return this.a; } }
+         class B { constructor() { this.x = 0; this.b = 2; } area() { return this.b; } }
+         const list = [new A(), new B()];
+         let t = 0; for (let i = 0; i < list.length; i++) t += list[i].area(); print(t);",
+    );
+    // The two functions have one name: the first is that of A.
+    assert_eq!(place(&l.loads("area", "a")[0]), (0, 1));
+}
+
+// ---- numbers ----------------------------------------------------------------------------------------
+
+#[test]
+fn a_counter_is_int32_and_a_sum_is_not() {
+    let l = module(
+        "function f(n) { let s = 0; for (let i = 0; i < n; i++) { s += i; } return s; } print(f(9));",
+    );
+    assert_eq!(hint(&l.ops("f", "Inc")[0]), INT);
+    assert_eq!(hint(&l.ops("f", "Add")[0]), INT | NUMBER);
+}
+
+#[test]
+fn a_hash_leaves_int32_in_its_parts() {
+    let l = module(
+        "function h(a) { let x = 0; for (let i = 0; i < a.length; i++) { x = (x * 31 + a[i]) | 0; } return x; }
+         print(h([1, 2, 3]));",
+    );
+    assert_eq!(hint(&l.ops("h", "MulSmi")[0]), INT | PAST);
+    assert_eq!(hint(&l.ops("h", "BitwiseOrSmi")[0]), INT | NUMBER);
+}
+
+#[test]
+fn a_field_that_sums_up_is_wide() {
+    let l = module(
+        "class S { constructor() { this.t = 0; this.n = 0; } add(x) { this.t += x; this.n += 1; } }
+         const s = new S(); for (let i = 0; i < 9; i++) s.add(i); print(s.t);",
+    );
+    assert_eq!(hint(&l.ops("add", "Add")[0]), INT | NUMBER);
+    assert_eq!(hint(&l.ops("add", "AddSmi")[0]), INT);
+}
+
+#[test]
+fn compares_know_their_kinds() {
+    let l = module(
+        "function f(a, b) { return a < b; } function g(a, b) { return a === b; }
+         print(f(1, 2)); print(g('x', 'y'));",
+    );
+    let at = |f: &str, op: &str| match &l.ops(f, op)[0] {
+        Some(SlotFacts::CompareOp(h)) => *h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(at("f", "TestLessThan"), CompareHint::INT32);
+    assert!(at("g", "TestEqualStrict").contains(CompareHint::STRING));
+}
+
+// ---- calls ------------------------------------------------------------------------------------------
+
+#[test]
+fn a_call_knows_its_function_its_built_in_and_the_kinds_it_passes_on() {
+    let l = module(
+        "const twice = (x) => x * 2; function f(a) { return twice(a) + Math.sqrt(a); } print(f(3));",
+    );
+    let call = targets(&l.ops("f", "CallUndefinedReceiver1")[0]);
+    assert_eq!(call, [l.function(0, "twice")]);
+    assert_eq!(
+        targets(&l.ops("f", "CallProperty1")[0]),
+        [0x1_0000 + (8 << 9) + 9]
+    );
+    assert_eq!(hint(&l.ops("twice", "MulSmi")[0]), INT);
+    assert_eq!(hint(&l.ops("f", "Add")[0]), INT | NUMBER);
+}
+
+#[test]
+fn a_replaced_built_in_is_no_built_in() {
+    let l = module("Math.sqrt = (x) => x; function f(a) { return Math.sqrt(a); } print(f(3));");
+    assert_ne!(
+        targets_or_none(&l.ops("f", "CallProperty1")[0]),
+        Some(vec![0x1_0000 + (8 << 9) + 9])
+    );
+}
+
+#[test]
+fn a_store_on_the_prototype_of_a_built_in_is_the_function_of_the_program() {
+    let l = module(
+        "String.prototype.trim = function mine() { return this.length; }; \
+         if (!String.prototype.at) String.prototype.at = function no(i) { return i; }; \
+         Array.prototype.last = function last() { return this[0]; }; \
+         function f(s) { return s.trim(); } function g(s) { return s.at(0); } function h(a) { return a.last(); } \
+         function k(s) { return s.slice(1); } function m(a) { return Array.prototype.slice.call(a, 1); } \
+         f('a'); g('a'); h([1]); k('ab'); m([1]);",
+    );
+    let call = |f: &str, op: &str| targets(&l.ops(f, op)[0]);
+    assert_eq!(call("f", "CallProperty0"), [l.function(0, "mine")]);
+    assert_eq!(call("h", "CallProperty0"), [l.function(0, "last")]);
+    // Not replaced, and a store that this engine does not run.
+    assert_eq!(call("k", "CallProperty1"), [0x1_0000 + 0x0c15]);
+    assert_eq!(call("g", "CallProperty1"), [0x1_0000 + 0x0c07]);
+    assert_eq!(call("m", "CallProperty2"), [0x1_0000 + 0x0400]);
+}
+
+fn targets_or_none(f: &Option<SlotFacts>) -> Option<Vec<u32>> {
+    f.as_ref().map(|_| targets(f))
+}
+
+#[test]
+fn a_callback_gets_the_elements() {
+    let l = module(
+        "const r = [1, 2, 3].map(function cb(x, i) { return x + i; });
+         const s = r.reduce(function add(a, b) { return a + b; }, 0); print(s);",
+    );
+    assert_eq!(hint(&l.ops("cb", "Add")[0]), INT);
+    assert_eq!(hint(&l.ops("add", "Add")[0]), INT | NUMBER);
+}
+
+#[test]
+fn an_exported_function_can_get_anything() {
+    let l = module("export function f(a) { return a + 1; } print(f(1));");
+    assert_eq!(l.ops("f", "AddSmi")[0], None);
+}
+
+#[test]
+fn bit_operations_and_counts_on_unknown_values_are_int32() {
+    let l = module(
+        "export function f(x, y) { x++; return (y & 255) | (y >> 2); } export function g(x, y) { return x * y - x ** y; } \
+         export function h(n) { let t = 0; for (let i = 0; i < n; i++) t++; return t; }",
+    );
+    for op in ["Inc", "BitwiseAndSmi", "ShiftRightSmi"] {
+        assert_eq!(hint(&l.ops("f", op)[0]), INT, "{op}");
+    }
+    assert_eq!(l.ops("g", "Mul"), [None]);
+    assert_eq!(l.ops("g", "Exp"), [None]);
+    let compare = &l.ops("h", "TestLessThan")[0];
+    assert_eq!(compare, &Some(SlotFacts::CompareOp(CompareHint::INT32)));
+}
+
+#[test]
+fn a_function_that_no_line_calls_takes_no_fact_away() {
+    let l = module(
+        "class A { constructor() { this.n = 1; } get() { return this.n + 1; } set(x) { this.n = x; } }
+         print(new A().get());",
+    );
+    // `set` is never called: `n` stays int32. The reads in `set` have the class all the same.
+    assert_eq!(hint(&l.ops("get", "AddSmi")[0]), INT);
+    assert_eq!(place(&l.stores("set", "n")[0]), (0, 1));
+}
+
+/// A bundle: a table of functions, and a key that the step does not know. What the functions make has facts,
+/// and what they store takes no fact away from the lines that the step can follow (rule A4).
+#[test]
+fn code_that_no_line_reaches_has_facts_and_takes_none_away() {
+    let l = module(
+        "const table = { a(m) { m.f = function sum(k) { const p = new P(k); p.n = 2; return p.n + p.x; }; \
+             class P { constructor(x) { this.x = x; this.n = 1; } } }, \
+           b(m) { shared.count = 'text'; m.b = add(0.5); }, \
+           c(m) { m.c = function more() { return shared.count + 1; }; }, d() {}, e() {}, f() {} }; \
+         const shared = { count: 1 }; function add(x) { return shared.count + x; } \
+         export function load(key) { const m = {}; table[key](m); return m; } print(add(1));",
+    );
+    assert_eq!(place(&l.stores("P", "x")[0]), (0, 2));
+    assert_eq!(place(&l.loads("sum", "n")[0]), (1, 2));
+    assert_eq!(property(&l.loads("sum", "n")[0]).values, TypeSet::INT32);
+    assert_eq!(targets(&l.ops("sum", "Construct")[0]), [l.function(0, "P")]);
+    // `add` gets an int32 from the line that the step knows, and a double and a string from the table.
+    assert_eq!(hint(&l.ops("add", "Add")[0]), INT);
+    assert_eq!(property(&l.loads("add", "count")[0]).values, TypeSet::INT32);
+    assert_eq!(hint(&l.ops("more", "AddSmi")[0]), INT);
+}
+
+// ---- arrays -----------------------------------------------------------------------------------------
+
+fn keyed(f: &Option<SlotFacts>) -> (Vec<ElementsKind>, KeyedHint) {
+    match f {
+        Some(SlotFacts::LoadKeyed(k) | SlotFacts::StoreKeyed(k)) => {
+            (k.kinds.kinds().collect(), k.hint)
+        }
+        other => panic!("no keyed record: {other:?}"),
+    }
+}
+
+#[test]
+fn arrays_have_the_kinds_of_what_the_program_stores() {
+    let l = module(
+        "function f(a, i) { return a[i]; } function g(a, i) { return a[i]; } function h(a, i) { return a[i]; }
+         const d = []; d.push(0.5); const m = []; m.push(0); m.push(0.5);
+         print(f([1, 2], 1) + g(d, 0) + h(m, 1));",
+    );
+    let array = KeyedHint::ARRAY;
+    assert_eq!(
+        keyed(&l.ops("f", "GetKeyedProperty")[0]),
+        (vec![ElementsKind::PackedInt32], array)
+    );
+    assert_eq!(
+        keyed(&l.ops("g", "GetKeyedProperty")[0]),
+        (vec![ElementsKind::PackedDouble], array)
+    );
+    // It starts with int32 values and changes at the first other number.
+    let both = vec![ElementsKind::PackedInt32, ElementsKind::PackedDouble];
+    assert_eq!(keyed(&l.ops("h", "GetKeyedProperty")[0]), (both, array));
+}
+
+#[test]
+fn a_store_past_the_end_or_in_a_hole_is_said() {
+    let l = module(
+        "function grow(n) { const a = []; for (let i = 0; i < n; i++) a[i] = i; return a; }
+         function fill(n) { const a = new Array(n); for (let i = 0; i < n; i++) a[i] = i; return a; }
+         print(grow(3).length + fill(3).length);",
+    );
+    let at = |f: &str| keyed(&l.ops(f, "SetKeyedProperty")[0]).1;
+    assert_eq!(at("grow"), KeyedHint::ARRAY | KeyedHint::OUT_OF_BOUNDS);
+    assert_eq!(at("fill"), KeyedHint::ARRAY | KeyedHint::HOLE);
+}
+
+#[test]
+fn a_typed_array_is_no_array() {
+    let l = module(
+        "function f(a, i) { a[i] = a[i] + 1; } f(new Float64Array(4), 1); \
+         function g(a, i) { a[i] = a[i] + 1; } g([1, 2], 1); g(new Uint8Array(4), 1);",
+    );
+    let (load, store) = (
+        &l.ops("f", "GetKeyedProperty")[0],
+        &l.ops("f", "SetKeyedProperty")[0],
+    );
+    assert_eq!(keyed(load), (vec![], KeyedHint::ARRAY | KeyedHint::OBJECT));
+    assert_eq!(keyed(store), (vec![], KeyedHint::OBJECT));
+    assert_eq!(
+        keyed(&l.ops("g", "SetKeyedProperty")[0]).1,
+        KeyedHint::ARRAY | KeyedHint::OBJECT
+    );
+}
+
+#[test]
+fn a_pattern_takes_the_places_of_a_pair_apart() {
+    let l = module(
+        "const m = new Map([['a', 1]]); m.set('b', 2);
+         function f() { let s = 0; for (const [k, v] of m) { s = v + 1; print(k.length + 1); } return s; } print(f());",
+    );
+    for h in l.ops("f", "AddSmi") {
+        assert_eq!(hint(&h), INT);
+    }
+}
+
+// ---- graphs -----------------------------------------------------------------------------------------
+
+#[test]
+fn a_program_of_many_files_is_one_program() {
+    let l = modules(&[
+        (
+            "main",
+            "import { make, twice as two } from 'lib'; import * as all from 'lib'; print(two(make(2).v) + all.twice(1));",
+        ),
+        (
+            "lib",
+            "export { twice } from 'deep'; export class V { constructor(v) { this.v = v; } } export const make = (n) => new V(n);",
+        ),
+        ("deep", "export function twice(x) { return x * 2; }"),
+    ]);
+    assert_eq!(hint(&l.ops_in(2, "twice", "MulSmi")[0]), INT);
+    let p = property(&l.loads_in(0, "", "v")[0]).clone();
+    assert_eq!((p.state, p.values), (IcState::Monomorphic, TypeSet::INT32));
+    // The target is a function of the unit of `deep`.
+    let deep = l.facts.snapshots[2].header().unit_hash;
+    let calls = l.ops_in(0, "", "CallUndefinedReceiver1");
+    let of_deep = |c: &SlotFacts| match c {
+        SlotFacts::Call(c) => {
+            matches!(c.callees.targets[..], [FunctionRef::Js { unit, .. }] if unit == deep)
+        }
+        _ => false,
+    };
+    assert!(calls.iter().flatten().any(of_deep));
+}
+
+#[test]
+fn an_import_from_outside_is_unknown() {
+    let l = modules(&[(
+        "main",
+        "import { n } from 'node:x'; print(n + 1); print(1 + 2 * n);",
+    )]);
+    assert_eq!(l.ops("", "AddSmi")[0], None);
+}
+
+// ---- programs that change under the feet of the step ---------------------------------------------------
+
+#[test]
+fn eval_and_with_lower_the_confidence() {
+    let text = "function f(a) { return a + 1; } print(f(1));";
+    let sure = script(text);
+    let eval = script(&format!("{text} function g(s) {{ eval(s); }} g('1');"));
+    let confidence = |l: &common::Linked| {
+        let s = &l.facts.snapshots[0];
+        s.records_with_meta().map(|r| r.2.confidence).max()
+    };
+    assert_eq!(
+        (confidence(&sure), confidence(&eval)),
+        (Some(120), Some(60))
+    );
+}
+
+#[test]
+fn the_same_program_gives_the_same_bytes_and_records_that_fit_the_unit() {
+    let text = "class A { constructor(x) { this.x = x; } get() { return this.x; } }
+        const list = []; for (let i = 0; i < 9; i++) list.push(new A(i)); print(list.map((a) => a.get()).join());";
+    let (a, b) = (module(text), module(text));
+    let bytes = |l: &common::Linked| ep9_facts::encode_set(&l.facts.snapshots).expect("a set");
+    assert_eq!(bytes(&a), bytes(&b));
+    let back = ep9_facts::decode_set(&bytes(&a)).expect("the file");
+    let (kept, dropped) = back[0]
+        .clone()
+        .validate(&a.units[0])
+        .expect("the facts of this unit");
+    assert!(dropped.is_empty() && !kept.is_empty());
+}

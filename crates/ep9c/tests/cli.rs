@@ -777,3 +777,142 @@ fn a1_rows_that_name_ep9c_have_tests() {
         "rows that name ep9c and the inv_ tests of crates/ep9c/tests"
     );
 }
+
+// ---- link and facts (ep9_aot) ---------------------------------------------------------------------
+
+/// The entry, a file that it imports, and a module that is no file: a program of 2 units.
+const ENTRY: &str = "import { P } from './p.mjs'; import { x } from 'outside';
+let t = 0; for (let i = 0; i < 9; i++) t += new P(i).twice(); print(t, x);\n";
+const PART: &str =
+    "export class P { constructor(v) { this.v = v; } twice() { return this.v * 2; } }\n";
+
+fn linked(dir: &Path, flags: &[&str]) -> (Output, Vec<u8>) {
+    fs::write(dir.join("main.mjs"), ENTRY).unwrap();
+    fs::write(dir.join("p.mjs"), PART).unwrap();
+    let mut args = vec!["link", "main.mjs", "-o", "out.facts"];
+    args.extend(flags);
+    let o = ep9c(&args, dir);
+    let bytes = fs::read(dir.join("out.facts")).unwrap_or_default();
+    (o, bytes)
+}
+
+#[test]
+fn link_writes_the_facts_of_each_unit_and_facts_prints_them() {
+    let dir = fresh_dir("link");
+    let (o, bytes) = linked(&dir, &[]);
+    assert_eq!(code(&o), EXIT_OK, "{}", stderr(&o));
+    assert!(
+        stderr(&o).starts_with("ep9c: link: 2 units, "),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!stderr(&o).contains("stopped"), "{}", stderr(&o));
+    // Two builds give the same bytes.
+    assert_eq!(linked(&dir, &[]).1, bytes);
+    let sets = ep9_facts::decode_set(&bytes).expect("a facts file");
+    // The facts name the units by the hash that a run of the file gives them.
+    let host = HostInfo::current();
+    for (name, text) in [("main.mjs", ENTRY), ("p.mjs", PART)] {
+        let unit = build_unit(name, text, &host);
+        let one = sets
+            .iter()
+            .find(|s| s.header().unit_hash == unit.content_hash());
+        let (facts, dropped) = one
+            .expect("the facts of the file")
+            .clone()
+            .validate(&unit)
+            .unwrap();
+        assert!(
+            !facts.is_empty() && dropped.is_empty(),
+            "{name}: {dropped:?}"
+        );
+    }
+    let text = stdout(&ep9c(&["facts", "out.facts"], &dir));
+    for want in ["source hinted", "own-field 0", "BinaryOp"] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    // The unit file of the entry gives the same facts as its source.
+    let o = ep9c(
+        &["build", "--bytecode", "main.mjs", "-o", "main.ep9u"],
+        &dir,
+    );
+    assert_eq!(code(&o), EXIT_OK, "{}", stderr(&o));
+    let o = ep9c(&["link", "main.ep9u", "-o", "unit.facts"], &dir);
+    assert_eq!(code(&o), EXIT_OK, "{}", stderr(&o));
+    assert_eq!(std::fs::read(dir.join("unit.facts")).unwrap(), bytes);
+    // A step that ran out of time says so.
+    let (late, _) = linked(&dir, &["--budget-ms", "0"]);
+    assert_eq!(code(&late), EXIT_OK);
+    assert!(stderr(&late).contains("(stopped by --budget-ms: another run may give other facts)"));
+}
+
+fn build_unit(name: &str, text: &str, host: &HostInfo) -> ep9_bytecode::VerifiedUnit {
+    ep9c::build::compile_unit(name, text, ep9c::build::FileMode::MODULE, host, true).unwrap()
+}
+
+/// The facts of a run win, and the step fills in the places that the run did not see.
+#[test]
+fn link_joins_the_facts_of_a_run() {
+    use ep9_facts::{BinaryHint, FactHeader, FactSnapshot, FactSource, SlotFacts};
+    let dir = fresh_dir("link-run");
+    let (_, bytes) = linked(&dir, &[]);
+    let alone = ep9_facts::decode_set(&bytes).expect("a facts file");
+    let part = alone.iter().find(|s| {
+        s.records()
+            .any(|(_, f)| matches!(f, SlotFacts::BinaryOp(_)))
+    });
+    let part = part.expect("the facts of p.mjs or main.mjs");
+    let (at, _) = part
+        .records()
+        .find(|(_, f)| matches!(f, SlotFacts::BinaryOp(_)))
+        .unwrap();
+    let seen = SlotFacts::BinaryOp(BinaryHint::INT32 | BinaryHint::NUMBER | BinaryHint::ODDBALL);
+    let mut run = FactSnapshot::new(FactHeader {
+        source: FactSource::Runtime,
+        ..*part.header()
+    });
+    run.insert(at.function, at.slot, seen.clone()).unwrap();
+    fs::write(dir.join("run.facts"), run.encode()).unwrap();
+    let (o, bytes) = linked(&dir, &["--facts", "run.facts"]);
+    assert_eq!(code(&o), EXIT_OK, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("training run: 1 of 1 units"),
+        "{}",
+        stderr(&o)
+    );
+    let both = ep9_facts::decode_set(&bytes).expect("a facts file");
+    let joined = both
+        .iter()
+        .find(|s| s.header().unit_hash == part.header().unit_hash)
+        .unwrap();
+    assert_eq!(joined.get(at.function, at.slot), Some(&seen));
+    assert_eq!(joined.len(), part.len());
+}
+
+#[test]
+fn link_and_facts_have_usage_and_file_errors() {
+    let dir = fresh_dir("link-bad");
+    fs::write(dir.join("a.js"), SMALL).unwrap();
+    fs::write(dir.join("bad.js"), "let = ;").unwrap();
+    for (args, want) in [
+        (&["link"][..], EXIT_USAGE),
+        (&["link", "a.js"][..], EXIT_USAGE),
+        (&["link", "a.js", "a.js", "-o", "x"][..], EXIT_USAGE),
+        (
+            &["link", "a.js", "--budget-ms", "soon", "-o", "x"][..],
+            EXIT_USAGE,
+        ),
+        (&["link", "no.js", "-o", "x"][..], EXIT_USAGE),
+        (&["link", "bad.js", "-o", "x"][..], EXIT_COMPILE),
+        (
+            &["link", "a.js", "--facts", "a.js", "-o", "x"][..],
+            EXIT_USAGE,
+        ),
+        (&["facts"][..], EXIT_USAGE),
+        (&["facts", "a.js"][..], EXIT_USAGE),
+    ] {
+        let o = ep9c(args, &dir);
+        assert_eq!(code(&o), want, "{args:?}: {}", stderr(&o));
+        assert!(!dir.join("x").exists(), "{args:?}");
+    }
+}

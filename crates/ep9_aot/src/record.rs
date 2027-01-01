@@ -1,0 +1,443 @@
+//! The facts: one record for each place where the values say what a run will see.
+//!
+//! | # | Rule |
+//! |---|---|
+//! | F1 | A record is what the feedback of T0 would hold after a run (`facts_export.rs` of `ep9_vm`), so a reader treats a link fact as a run fact. The kinds of a value and the target of a constructor call are more than a run records |
+//! | F2 | No record where a value may be anything: a wrong guess costs exits, a missing one costs only speed |
+//! | F3 | The confidence is [`SURE`]; [`NAMED_ONLY`] for a value that only the name of a property gave |
+
+use std::sync::Arc;
+
+use ep9_bytecode::ABI_VERSION;
+use ep9_facts::{
+    Access, BinaryHint, BindingSet, CallFacts, CheckedShapes, CompareHint, ElementsKind,
+    ElementsKindSet, FactHeader, FactSnapshot, FactSource, FunctionRef, GlobalFacts, IcState,
+    KeySet, KeyedFacts, KeyedHint, LiteralFacts, MAX_CASES, PropertyCase, PropertyFacts,
+    RecordFlags, RecordMeta, SlotFacts, TargetFacts, TypeSet, UnitHash,
+};
+
+use crate::builtins::{NEXT_ARRAY, NEXT_GENERATOR, NEXT_MAP, NEXT_SET, NEXT_STRING};
+use crate::heap::{Found, Heap, Site, Thing};
+use crate::layout::{Layouts, array_kind, fixed_place};
+use crate::program::{Fun, Name, Program, name};
+use crate::value::{
+    ANY, BIGINT, BOOLEAN, FRACTION, INT32, KINDS, MANY, NAMED, NULL, NULLISH, NUMBER, OBJECT,
+    STRING, SYMBOL, UNDEFINED, Val, WIDE,
+};
+
+/// Rule F3.
+pub(crate) const SURE: u8 = 120;
+pub(crate) const NAMED_ONLY: u8 = 60;
+
+/// The records of one program.
+pub(crate) struct Recorder {
+    pub units: Vec<FactSnapshot>,
+    seen: CheckedShapes,
+    pub layouts: Layouts,
+    /// The unit of the function that is walked, and its first function.
+    unit: usize,
+    base: Fun,
+    /// The highest confidence of a record.
+    sure: u8,
+}
+
+/// The kinds of a value for a reader. Empty: not known.
+pub(crate) fn types(h: &Heap, v: Val) -> TypeSet {
+    if v.has(ANY | MANY | OBJECT) {
+        return TypeSet::EMPTY;
+    }
+    let mut t = TypeSet::EMPTY;
+    for (bits, kind) in [
+        (INT32, TypeSet::INT32),
+        (WIDE, TypeSet::INT32 | TypeSet::DOUBLE),
+        (FRACTION, TypeSet::DOUBLE),
+        (UNDEFINED, TypeSet::UNDEFINED),
+        (NULL, TypeSet::NULL),
+        (BOOLEAN, TypeSet::BOOLEAN),
+        (STRING, TypeSet::STRING),
+        (SYMBOL, TypeSet::SYMBOL),
+        (BIGINT, TypeSet::BIGINT),
+    ] {
+        if v.has(bits) {
+            t |= kind;
+        }
+    }
+    for &o in v.objs() {
+        t |= match h.thing(o) {
+            Thing::Func(_) | Thing::Next(_) | Thing::Resolve(_) => TypeSet::FUNCTION,
+            Thing::Builtin(_) => TypeSet::FUNCTION,
+            Thing::Array(_) | Thing::Entry(_) => TypeSet::ARRAY,
+            Thing::Inst(_) | Thing::Literal(_) | Thing::Proto(_) => TypeSet::PLAIN_OBJECT,
+            Thing::Private(..) => TypeSet::SYMBOL,
+            _ => TypeSet::OTHER_OBJECT,
+        };
+    }
+    t
+}
+
+impl Recorder {
+    pub fn new(hashes: Vec<UnitHash>, sure: u8) -> Recorder {
+        let units = hashes
+            .iter()
+            .map(|&unit_hash| {
+                FactSnapshot::new(FactHeader {
+                    bytecode_abi: ABI_VERSION,
+                    unit_hash,
+                    source: FactSource::Hinted,
+                })
+            })
+            .collect();
+        Recorder {
+            units,
+            seen: CheckedShapes::default(),
+            layouts: Layouts::new(hashes),
+            unit: 0,
+            base: 0,
+            sure,
+        }
+    }
+
+    /// The next records are of `f`.
+    pub fn start(&mut self, p: &Program<'_>, f: Fun) {
+        self.unit = p.part_of[f as usize] as usize;
+        self.base = p.parts[self.unit].base;
+    }
+
+    fn put(&mut self, f: Fun, slot: u32, facts: SlotFacts, by: Val) {
+        let confidence = if by.has(NAMED) { NAMED_ONLY } else { self.sure }.min(self.sure);
+        let meta = RecordMeta {
+            flags: RecordFlags::EMPTY,
+            confidence,
+        };
+        // A record that breaks a rule of the format is no fact.
+        let _ =
+            self.units[self.unit].insert_shared(f - self.base, slot, facts, meta, &mut self.seen);
+    }
+
+    pub fn binary(&mut self, f: Fun, slot: u32, hint: BinaryHint, out: Val) {
+        self.put(f, slot, SlotFacts::BinaryOp(hint), out);
+    }
+
+    pub fn compare(&mut self, f: Fun, slot: u32, hint: CompareHint, by: Val) {
+        self.put(f, slot, SlotFacts::CompareOp(hint), by);
+    }
+
+    pub fn type_of(&mut self, h: &Heap, f: Fun, slot: u32, v: Val) {
+        let t = types(h, v);
+        if !t.is_empty() {
+            self.put(f, slot, SlotFacts::TypeOf(t), v);
+        }
+    }
+
+    pub fn load_global(&mut self, h: &Heap, f: Fun, slot: u32, inside: bool, v: Val) {
+        let facts = GlobalFacts {
+            bindings: BindingSet::EMPTY,
+            values: types(h, v),
+        };
+        if facts.values.is_empty() {
+            return;
+        }
+        let facts = if inside {
+            SlotFacts::LoadGlobalInsideTypeof(facts)
+        } else {
+            SlotFacts::LoadGlobal(facts)
+        };
+        self.put(f, slot, facts, v);
+    }
+
+    /// The cases of a property site: one for each shape. `None`: some receiver has no known shape.
+    fn cases(
+        &mut self,
+        object: Val,
+        mut case: impl FnMut(&mut Layouts, u32) -> Option<PropertyCase>,
+    ) -> Option<Vec<PropertyCase>> {
+        let object = object.used();
+        if !object.only_objs() || object.has(ANY) {
+            return None;
+        }
+        let mut out: Vec<PropertyCase> = Vec::new();
+        for &o in object.objs() {
+            let c = case(&mut self.layouts, o)?;
+            if let Some(old) = out.iter().find(|x| x.receiver == c.receiver) {
+                if old.access != c.access {
+                    return None;
+                }
+                continue;
+            }
+            out.push(c);
+        }
+        out.sort();
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn property(cases: Vec<PropertyCase>, values: TypeSet) -> PropertyFacts {
+        PropertyFacts {
+            state: if cases.len() == 1 {
+                IcState::Monomorphic
+            } else {
+                IcState::Polymorphic
+            },
+            cases,
+            values,
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the line and its operands")]
+    pub fn load_named(
+        &mut self,
+        h: &Heap,
+        p: &Program<'_>,
+        at: Site,
+        slot: u32,
+        object: Val,
+        n: Name,
+        v: Val,
+    ) {
+        let cases = self.cases(object, |layouts, o| {
+            let count = layouts.count(h, p, o, n);
+            let receiver = layouts.shape(h, p, o, count)?;
+            let access = if matches!(h.thing(o), Thing::Array(_)) {
+                (n == name::LENGTH).then_some(Access::ArrayLength)?
+            } else if let Some(field) = fixed_place(h, p, o, n) {
+                Access::OwnField { field }
+            } else {
+                // Also a field that a constructor stores on more objects than a value names.
+                match (layouts.layout(h, p, o)?.find(n), h.find(o, n)) {
+                    (Some(i), _) if !h.own_accessor(o, n) => Access::OwnField { field: i as u16 },
+                    (_, Found::Proto { depth, holder, .. }) => Access::ProtoField {
+                        depth,
+                        field: match h.thing(holder) {
+                            Thing::Literal(_) => layouts.layout(h, p, holder)?.find(n)? as u16,
+                            _ => place_in_proto(h, holder, n)?,
+                        },
+                    },
+                    (_, Found::Accessor(depth, a)) => Access::Getter {
+                        depth,
+                        getter: layouts.function(p, a.getter?),
+                    },
+                    _ => return None,
+                }
+            };
+            Some(PropertyCase { receiver, access })
+        });
+        if let Some(cases) = cases {
+            let facts = Self::property(cases, types(h, v));
+            self.put(at.0, slot, SlotFacts::LoadNamed(facts), object);
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the line and its operands")]
+    pub fn store_named(
+        &mut self,
+        h: &Heap,
+        p: &Program<'_>,
+        at: Site,
+        slot: u32,
+        define: bool,
+        object: Val,
+        n: Name,
+        v: Val,
+    ) {
+        let cases = self.cases(object, |layouts, o| {
+            let l = layouts.layout(h, p, o)?;
+            let i = l.find(n).filter(|_| !h.own_accessor(o, n))?;
+            if l.added[i] == Some(at) {
+                // The line that adds the name: the object has the names before it.
+                return Some(PropertyCase {
+                    receiver: layouts.shape(h, p, o, Layouts::before(i)?)?,
+                    access: Access::AddField {
+                        to: layouts.shape(h, p, o, i + 1)?,
+                        field: i as u16,
+                    },
+                });
+            }
+            Some(PropertyCase {
+                receiver: layouts.shape(h, p, o, l.names.len())?,
+                access: Access::OwnField { field: i as u16 },
+            })
+        });
+        if let Some(cases) = cases {
+            let facts = Self::property(cases, types(h, v));
+            let facts = if define {
+                SlotFacts::DefineNamedOwn(facts)
+            } else {
+                SlotFacts::StoreNamed(facts)
+            };
+            self.put(at.0, slot, facts, object);
+        }
+    }
+
+    /// The keyed facts of an index key on arrays. `None`: another receiver or key.
+    ///
+    /// ```text
+    ///  the array gets ..                 the kinds of its places
+    ///  int32 values, then other numbers  int32 and double: the array changes when the first one comes
+    ///  only `a[i] = v`, from `[]`        a store is past the end: the site is generic
+    ///  only `a[i] = v`, `new Array(n)`   a store finds a hole: the site is generic
+    ///
+    ///  a typed array                     the hint `object`, beside `array` for a load: the site is generic
+    /// ```
+    fn keyed(h: &Heap, object: Val, key: Val, v: Val, store: bool) -> Option<KeyedFacts> {
+        let object = object.used();
+        let key = key.used();
+        if !object.only_objs() || object.has(ANY) || !key.has(NUMBER) {
+            return None;
+        }
+        if key.bits & (KINDS | ANY) & !NUMBER != 0 || !key.objs().is_empty() {
+            return None;
+        }
+        let mut kinds = ElementsKindSet::EMPTY;
+        // T0 starts a load as one from an array, so the bit stays beside those of other objects.
+        let mut hint = if store {
+            KeyedHint::EMPTY
+        } else {
+            KeyedHint::ARRAY
+        };
+        for &o in object.objs() {
+            match h.thing(o) {
+                Thing::Array(_) => {
+                    hint |= KeyedHint::ARRAY;
+                    let (kind, items) = (array_kind(h, o), h.items_of(o));
+                    kinds |= ElementsKindSet::of(kind);
+                    if items.ints {
+                        kinds |= ElementsKindSet::of(match kind {
+                            ElementsKind::PackedDouble => ElementsKind::PackedInt32,
+                            ElementsKind::HoleyDouble => ElementsKind::HoleyInt32,
+                            k => k,
+                        });
+                    }
+                    if store && !items.filled {
+                        hint |= if items.holes {
+                            KeyedHint::HOLE
+                        } else {
+                            KeyedHint::OUT_OF_BOUNDS
+                        };
+                    }
+                }
+                Thing::Typed(_) => hint |= KeyedHint::OBJECT,
+                _ => return None,
+            }
+        }
+        Some(KeyedFacts {
+            property: PropertyFacts {
+                state: IcState::Uninitialized,
+                cases: Vec::new(),
+                values: types(h, v),
+            },
+            keys: KeySet::INDEX,
+            hint,
+            kinds,
+        })
+    }
+
+    pub fn load_keyed(&mut self, h: &Heap, f: Fun, slot: u32, object: Val, key: Val, v: Val) {
+        if let Some(facts) = Self::keyed(h, object, key, v, false) {
+            self.put(f, slot, SlotFacts::LoadKeyed(facts), object);
+        }
+    }
+
+    pub fn store_keyed(&mut self, h: &Heap, f: Fun, slot: u32, object: Val, key: Val, v: Val) {
+        if let Some(mut facts) = Self::keyed(h, object, key, v, true) {
+            if facts.hint == KeyedHint::ARRAY {
+                // The state that the fast case of a store to an array writes.
+                facts.property.state = IcState::Monomorphic;
+            }
+            self.put(f, slot, SlotFacts::StoreKeyed(facts), object);
+        }
+    }
+
+    /// The functions that a value can be. `None`: also others.
+    fn targets(&self, h: &Heap, p: &Program<'_>, callee: Val) -> Option<TargetFacts> {
+        let v = callee.without(NULLISH);
+        if !v.only_objs() || v.has(ANY) {
+            return None;
+        }
+        let mut targets = Vec::with_capacity(MAX_CASES);
+        for &o in v.objs() {
+            targets.push(match h.thing(o) {
+                Thing::Func(f) => self.layouts.function(p, f),
+                Thing::Builtin(row) => FunctionRef::Builtin(h.builtin(row).id?),
+                Thing::Next(it) => FunctionRef::Builtin(match h.thing(it) {
+                    Thing::Generator(_) => NEXT_GENERATOR,
+                    Thing::Iterator(of, _) => match h.thing(of) {
+                        Thing::None => NEXT_STRING,
+                        Thing::Map(_) => NEXT_MAP,
+                        Thing::Set(_) => NEXT_SET,
+                        _ => NEXT_ARRAY,
+                    },
+                    _ => return None,
+                }),
+                _ => return None,
+            });
+        }
+        targets.sort();
+        targets.dedup();
+        Some(TargetFacts {
+            state: if targets.len() == 1 {
+                IcState::Monomorphic
+            } else {
+                IcState::Polymorphic
+            },
+            targets,
+        })
+    }
+
+    pub fn call(&mut self, h: &Heap, p: &Program<'_>, f: Fun, slot: u32, callee: Val, out: Val) {
+        if let Some(callees) = self.targets(h, p, callee) {
+            let facts = CallFacts {
+                count: 1,
+                callees,
+                result: types(h, out),
+            };
+            self.put(f, slot, SlotFacts::Call(facts), callee);
+        }
+    }
+
+    pub fn construct(
+        &mut self,
+        h: &Heap,
+        p: &Program<'_>,
+        f: Fun,
+        slot: u32,
+        callee: Val,
+        out: Val,
+    ) {
+        self.call(h, p, f, slot, callee, out);
+    }
+
+    pub fn instance_of(&mut self, h: &Heap, p: &Program<'_>, f: Fun, slot: u32, class: Val) {
+        if let Some(t) = self.targets(h, p, class) {
+            self.put(f, slot, SlotFacts::InstanceOf(t), class);
+        }
+    }
+
+    pub fn array_literal(&mut self, h: &Heap, f: Fun, slot: u32, o: u32) {
+        let facts = LiteralFacts {
+            count: 1,
+            shape: None,
+            elements: Some(array_kind(h, o)),
+        };
+        self.put(f, slot, SlotFacts::Literal(facts), Val::object(o));
+    }
+
+    pub fn object_literal(&mut self, h: &Heap, p: &Program<'_>, f: Fun, slot: u32, o: u32) {
+        let names = h.literals.get(&o).map_or(0, |l| l.0.len());
+        let shape: Option<Arc<_>> = self.layouts.shape(h, p, o, names);
+        let facts = LiteralFacts {
+            count: 1,
+            shape,
+            elements: None,
+        };
+        self.put(f, slot, SlotFacts::Literal(facts), Val::object(o));
+    }
+}
+
+/// The place of a method in its prototype: `constructor` is first, then the methods as the class has them.
+fn place_in_proto(h: &Heap, holder: u32, n: Name) -> Option<u16> {
+    let adds = h.adds.get(&holder)?;
+    let i = adds.iter().position(|a| a.name == n)?;
+    adds[..=i]
+        .iter()
+        .all(|a| a.when.sure)
+        .then_some(1 + i as u16)
+}

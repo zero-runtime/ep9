@@ -12,6 +12,11 @@ const SOURCE: &str = "function f(o) { return o.x + 1; }\nf({x: 1});\n";
 /// Function 0 (the script): slot 0 CreateClosure, slot 1 Call.
 /// Function 1 (`f`): slot 0 LoadNamed, slot 1 BinaryOp.
 fn unit() -> VerifiedUnit {
+    unit_with("x")
+}
+
+/// The same with `o.<name>` in `f`.
+fn unit_with(name: &str) -> VerifiedUnit {
     let opts = UnitOptions {
         code_kind: CodeKind::Script,
         strict: false,
@@ -39,7 +44,7 @@ fn unit() -> VerifiedUnit {
     });
     let s_load = f.feedback_slot(FeedbackSlotKind::LoadNamed);
     let s_add = f.feedback_slot(FeedbackSlotKind::BinaryOp);
-    let k_x = f.string_constant("x");
+    let k_x = f.string_constant(name);
     f.get_named_property(f.parameter(0), k_x, s_load);
     f.add_smi(1, s_add);
     f.return_();
@@ -103,6 +108,31 @@ fn load_x(unit: &CompiledUnit) -> SlotFacts {
         }],
         values: TypeSet::INT32,
     })
+}
+
+/// The code for the length of an array checks the kind of the object only, so the name must be right here.
+#[test]
+fn a_length_is_dropped_at_a_load_of_another_name() {
+    let mut receiver = point();
+    receiver.kind = ObjectKind::Array;
+    let facts = SlotFacts::LoadNamed(PropertyFacts {
+        state: IcState::Monomorphic,
+        cases: vec![PropertyCase {
+            receiver: receiver.into(),
+            access: Access::ArrayLength,
+        }],
+        values: TypeSet::INT32,
+    });
+    let dropped = |name: &str| {
+        let u = unit_with(name);
+        let mut s = FactSnapshot::new(header_for(&u));
+        s.insert(1, 0, facts.clone()).unwrap();
+        let (kept, dropped) = s.validate(&u).unwrap();
+        assert_eq!(kept.len() + dropped.len(), 1);
+        dropped.first().map(|d| d.reason)
+    };
+    assert_eq!(dropped("length"), None);
+    assert_eq!(dropped("push"), Some(DropReason::NotLength));
 }
 
 #[test]

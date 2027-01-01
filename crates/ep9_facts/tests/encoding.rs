@@ -8,6 +8,8 @@
 mod common;
 
 use common::*;
+use std::sync::Arc;
+
 use ep9_bytecode::{FeedbackSlotKind, UnitString};
 use ep9_facts::*;
 
@@ -863,6 +865,43 @@ fn case_rules_hold_in_insert_and_in_decode() {
         FactSnapshot::decode(&five),
         Err(FactError::Invalid("more than 4 cases"))
     );
+}
+
+/// Records that share a shape: each shape is checked once, and a wrong one is refused each time.
+#[test]
+fn insert_shared_has_the_rules_of_insert() {
+    let mut twice = point();
+    push_key(&mut twice, key("x"));
+    let (good, twice) = (Arc::new(point()), Arc::new(twice));
+    let load = |receiver: &Arc<ShapeDesc>, field: u16| {
+        SlotFacts::LoadNamed(PropertyFacts {
+            state: IcState::Monomorphic,
+            cases: vec![PropertyCase {
+                receiver: receiver.clone(),
+                access: Access::OwnField { field },
+            }],
+            values: TypeSet::EMPTY,
+        })
+    };
+    let mut seen = CheckedShapes::default();
+    let mut shared = one_loop(1);
+    let mut single = shared.clone();
+    for (slot, facts) in [
+        load(&good, 0),
+        load(&good, 1),
+        load(&good, 2),
+        load(&twice, 0),
+        load(&twice, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slot = slot as u32 + 10;
+        let a = shared.insert_shared(0, slot, facts.clone(), RecordMeta::default(), &mut seen);
+        assert_eq!(a, single.insert(0, slot, facts), "slot {slot}");
+        assert_eq!(a.is_ok(), slot < 12);
+    }
+    assert_eq!(shared, single);
 }
 
 /// The decoder checks the order of clone sources on their table indices.

@@ -240,6 +240,11 @@ impl Run {
         }
         full.then_some(run)
     }
+
+    /// True if the function has a feedback vector in this run.
+    pub fn ran(&self, function: u32) -> bool {
+        self.functions.contains_key(&function)
+    }
 }
 
 /// Which functions get native code.
@@ -268,7 +273,7 @@ impl Choice {
     ) -> Vec<Option<Facts>> {
         let takes = |(i, f): (usize, &Function)| {
             let id = i as u32;
-            if self == Choice::Gain && run.is_some_and(|r| !r.functions.contains_key(&id)) {
+            if self == Choice::Gain && run.is_some_and(|r| !r.ran(id)) {
                 return None;
             }
             let host = |slot| run.is_some_and(|r| r.hosts.contains(&(id, slot)));

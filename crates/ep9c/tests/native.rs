@@ -35,7 +35,7 @@ use ep9_unit::functions::TEXT_PIECE;
 use ep9_unit::{CodegenOptions, HostInfo};
 use ep9_vm::abi::export_facts;
 use ep9_vm::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig};
-use ep9c::build::{Goal, unit_bytes, unit_bytes_with};
+use ep9c::build::{FileMode, unit_bytes, unit_bytes_with};
 use ep9c::choice::{BYTECODE_MAX, CANDIDATES_MAX, Choice, facts as facts_of};
 use ep9c::native::{Native, Request, native_part};
 
@@ -269,7 +269,7 @@ fn count(counts: &[(&'static str, u64)], name: &str) -> u64 {
 }
 
 fn compiled(text: &str) -> VerifiedUnit {
-    let bytes = unit_bytes("unit.js", text, Goal::Script, false, &HostInfo::current()).unwrap();
+    let bytes = unit_bytes("unit.js", text, FileMode::SCRIPT, &HostInfo::current()).unwrap();
     match bunit::open(&bytes, &HostInfo::current()) {
         Opened::Load(unit) => unit,
         o => panic!("want load, got {}", o.outcome_name()),
@@ -292,7 +292,7 @@ fn native(unit: &VerifiedUnit) -> Native {
 
 fn baseline(text: &str) -> Vec<u8> {
     let (host, all) = (HostInfo::current(), request(Choice::All));
-    unit_bytes_with("unit.js", text, Goal::Script, false, &host, Some(&all))
+    unit_bytes_with("unit.js", text, FileMode::SCRIPT, &host, Some(&all))
         .unwrap()
         .0
 }
@@ -530,7 +530,7 @@ fn the_facts_of_a_run_name_the_functions() {
     };
     let host = HostInfo::current();
     let (bytes, counts) =
-        unit_bytes_with("unit.js", &text, Goal::Script, false, &host, Some(&asked)).unwrap();
+        unit_bytes_with("unit.js", &text, FileMode::SCRIPT, &host, Some(&asked)).unwrap();
     assert_eq!((counts.native, counts.run), (1, true));
     let (got, counts) = run_file(&bytes, FIRST);
     assert_eq!((got, count(&counts, "installed")), (want, 1), "{counts:?}");
@@ -540,14 +540,7 @@ fn the_facts_of_a_run_name_the_functions() {
 fn a_rebuild_gives_the_same_bytes() {
     let a = baseline(PROGRAM);
     assert!(a == baseline(PROGRAM));
-    let plain = unit_bytes(
-        "unit.js",
-        PROGRAM,
-        Goal::Script,
-        false,
-        &HostInfo::current(),
-    )
-    .unwrap();
+    let plain = unit_bytes("unit.js", PROGRAM, FileMode::SCRIPT, &HostInfo::current()).unwrap();
     assert!(a.len() > plain.len());
 }
 
@@ -690,7 +683,7 @@ fn in_form(text: &str, threaded: bool) -> Vec<u8> {
         ..request(Choice::All)
     };
     let host = HostInfo::current();
-    unit_bytes_with("unit.js", text, Goal::Script, false, &host, Some(&all))
+    unit_bytes_with("unit.js", text, FileMode::SCRIPT, &host, Some(&all))
         .unwrap()
         .0
 }
@@ -784,8 +777,7 @@ fn native_code_writes_the_facts_of_the_bytecode() {
         let (bytes, _) = unit_bytes_with(
             "unit.js",
             PROGRAM,
-            Goal::Script,
-            false,
+            FileMode::SCRIPT,
             &HostInfo::current(),
             Some(&all),
         )

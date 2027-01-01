@@ -5,11 +5,14 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
+use ep9_aot::LinkOptions;
 use ep9_facts::FactSnapshot;
 use ep9_unit::{CodegenOptions, HostInfo};
-use ep9c::build::{self, Goal};
+use ep9c::build::{self, FileModes, Goal};
 use ep9c::choice::Choice;
+use ep9c::link;
 use ep9c::native::Request;
 use ep9c::{EXIT_COMPILE, EXIT_OK, EXIT_USAGE};
 
@@ -17,6 +20,9 @@ const USAGE: &str = "\
 usage: ep9c build --bytecode <file> [--module | --script] [--strict] -o <out.ep9u>
        ep9c build --bytecode <file>... [--module | --script] [--strict] --out-dir <dir>
        ep9c build --baseline ... [--facts <file>]... [--report]
+       ep9c link <entry> [--module | --script] [--strict] [--facts <file>]...
+                         [--budget-ms <n>] -o <out.facts>
+       ep9c facts <file.facts>
        ep9c inspect <unit.ep9u>
        ep9c --help
 
@@ -28,6 +34,11 @@ build    one bytecode unit per file: the bytecode and the source text, for this 
          prints the sizes of each unit to stderr.
          --facts <file>: what a run did (ep9 run --facts-out <file> <program>: all files of the
          program). Only functions of that run get native code. An input takes the facts of its text.
+link     the facts of the program that starts at the file, from its bytecode: kinds, places of
+         fields and call targets. A module that is no file beside the others is outside of the
+         program. --facts: joined with a training run, which is right where it saw something. The
+         step stops after --budget-ms (5000) with what it has.
+facts    the text of a facts file.
 inspect  the outcome of the unit on this host (load, native-n/a, bytecode, source or
          load-error), then its header, versions, sections and function count.
 
@@ -44,8 +55,7 @@ enum Out {
 #[derive(Debug)]
 struct Build {
     files: Vec<PathBuf>,
-    goal: Option<Goal>,
-    strict: bool,
+    modes: FileModes,
     /// `--baseline`: units with native code.
     native: bool,
     report: bool,
@@ -58,6 +68,8 @@ struct Build {
 enum Command {
     Help,
     Build(Build),
+    Link(link::Request, Vec<PathBuf>, PathBuf),
+    Facts(PathBuf),
     Inspect(PathBuf),
 }
 
@@ -66,6 +78,11 @@ fn parse(args: &[String]) -> Result<Command, String> {
         None => Err("no command".into()),
         Some("-h" | "--help") if args.len() == 1 => Ok(Command::Help),
         Some("build") => parse_build(&args[1..]).map(Command::Build),
+        Some("link") => parse_link(&args[1..]),
+        Some("facts") => match &args[1..] {
+            [file] if !file.starts_with('-') => Ok(Command::Facts(PathBuf::from(file))),
+            _ => Err("facts takes one facts file".into()),
+        },
         Some("inspect") => match &args[1..] {
             [unit] if !unit.starts_with('-') => Ok(Command::Inspect(PathBuf::from(unit))),
             _ => Err("inspect takes one unit file".into()),
@@ -74,11 +91,46 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
+fn parse_link(args: &[String]) -> Result<Command, String> {
+    let (mut entry, mut modes) = (None, FileModes::default());
+    let (mut profile, mut out) = (Vec::new(), None);
+    let mut options = LinkOptions::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |what: &str| {
+            let v = it.next().filter(|v| !v.is_empty());
+            v.ok_or_else(|| format!("{a} needs {what}"))
+        };
+        match a.as_str() {
+            "--module" => modes.goal = Some(Goal::Module),
+            "--script" => modes.goal = Some(Goal::Script),
+            "--strict" => modes.strict = true,
+            "--facts" => profile.push(PathBuf::from(value("a facts file")?)),
+            "--budget-ms" => {
+                let ms = value("a number")?.parse();
+                let ms = ms.map_err(|_| "--budget-ms needs a number".to_string())?;
+                options.budget = Duration::from_millis(ms);
+            }
+            "-o" => out = Some(PathBuf::from(value("a file")?)),
+            s if s.starts_with('-') => return Err(format!("unknown option {s:?}")),
+            s if entry.is_none() => entry = Some(PathBuf::from(s)),
+            _ => return Err("link takes one entry file".into()),
+        }
+    }
+    let request = link::Request {
+        entry: entry.ok_or("link: no entry file")?,
+        modes,
+        profile: Vec::new(),
+        options,
+    };
+    let out = out.ok_or("link: give -o <out.facts>")?;
+    Ok(Command::Link(request, profile, out))
+}
+
 fn parse_build(args: &[String]) -> Result<Build, String> {
     let (mut bytecode, mut native, mut report) = (false, false, false);
     let (mut files, mut facts) = (Vec::new(), Vec::new());
-    let mut goal = None;
-    let mut strict = false;
+    let mut modes = FileModes::default();
     let mut out: Option<Out> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -99,12 +151,12 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
                 } else {
                     Goal::Script
                 };
-                if goal.is_some_and(|old| old != g) {
+                if modes.goal.is_some_and(|old| old != g) {
                     return Err("--module and --script exclude each other".into());
                 }
-                goal = Some(g);
+                modes.goal = Some(g);
             }
-            "--strict" => strict = true,
+            "--strict" => modes.strict = true,
             "-o" | "--out-dir" => {
                 if out.is_some() {
                     return Err("give one -o or one --out-dir".into());
@@ -137,8 +189,7 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
     }
     Ok(Build {
         files,
-        goal,
-        strict,
+        modes,
         native,
         report,
         facts,
@@ -210,10 +261,7 @@ fn run_build(b: &Build) -> u8 {
     }
     let facts = match read_facts(&b.facts) {
         Ok(f) => f,
-        Err(msg) => {
-            eprintln!("ep9c: {msg}");
-            return EXIT_USAGE;
-        }
+        Err(f) => return failed(f),
     };
     let host = HostInfo::current();
     let mut status = EXIT_OK;
@@ -227,12 +275,10 @@ fn run_build(b: &Build) -> u8 {
 }
 
 /// The facts of runs in `files`.
-fn read_facts(files: &[PathBuf]) -> Result<Vec<FactSnapshot>, String> {
+fn read_facts(files: &[PathBuf]) -> Result<Vec<FactSnapshot>, build::Failure> {
     let mut facts = Vec::new();
     for f in files {
-        let bytes = std::fs::read(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
-        let set = ep9_facts::decode_set(&bytes);
-        facts.extend(set.map_err(|e| format!("{}: no facts of a run: {e}", f.display()))?);
+        facts.extend(link::read_facts(f)?);
     }
     Ok(facts)
 }
@@ -241,21 +287,20 @@ fn build_one(
     file: &Path,
     out: &Path,
     b: &Build,
-    facts: &[FactSnapshot],
+    runs: &[FactSnapshot],
     host: &HostInfo,
 ) -> Result<(), build::Failure> {
     let text = build::read_text(file)?;
-    let goal = b.goal.unwrap_or_else(|| Goal::of(file));
     let options = CodegenOptions::current();
     let request = Request {
         options,
         choice: Choice::Gain,
-        facts,
+        facts: runs,
     };
     let native = b.native.then_some(&request);
     let name = file.display().to_string();
-    let (bytes, n) = build::unit_bytes_with(&name, &text, goal, b.strict, host, native)?;
-    if !facts.is_empty() && !n.run {
+    let (bytes, n) = build::unit_bytes_with(&name, &text, b.modes.of(file), host, native)?;
+    if !runs.is_empty() && !n.run {
         eprintln!(
             "ep9c: warning: {name}: --facts not used: no file is of this text and goal, or its run had few \
              records (an ep9 built without a JIT)"
@@ -275,6 +320,31 @@ fn build_one(
         );
     }
     build::write_file(out, &bytes)
+}
+
+fn run_link(mut r: link::Request, facts: &[PathBuf], out: &Path) -> u8 {
+    r.profile = match read_facts(facts) {
+        Ok(f) => f,
+        Err(f) => return failed(f),
+    };
+    let done = link::program(&r, &HostInfo::current()).and_then(|l| {
+        build::write_file(out, &link::bytes(&l.facts)?)?;
+        eprintln!("{}", l.line);
+        Ok(())
+    });
+    done.map_or_else(failed, |()| EXIT_OK)
+}
+
+fn run_facts(file: &Path) -> u8 {
+    link::text(file).map_or_else(failed, |text| {
+        print!("{text}");
+        EXIT_OK
+    })
+}
+
+fn failed(f: build::Failure) -> u8 {
+    eprintln!("{f}");
+    f.exit_code()
 }
 
 fn run_inspect(unit: &Path) -> u8 {
@@ -315,6 +385,8 @@ fn main() -> ExitCode {
             EXIT_OK
         }
         Ok(Command::Build(b)) => run_build(&b),
+        Ok(Command::Link(r, facts, out)) => run_link(r, &facts, &out),
+        Ok(Command::Facts(file)) => run_facts(&file),
         Ok(Command::Inspect(unit)) => run_inspect(&unit),
         Err(msg) => usage_error(&msg),
     };
