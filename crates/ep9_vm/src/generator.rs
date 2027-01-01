@@ -843,10 +843,7 @@ fn ag_await_return(cx: &mut Cx, g: u64) -> Res<bool> {
     let c = promise_constructor(cx, "async generators")?;
     let mut acx = HostCx::new(cx);
     // 5. Let promiseCompletion be Completion(PromiseResolve(%Promise%, completion.[[Value]])).
-    let promise = match acx.promise_resolve(
-        Local::<crate::abi::JsObject>::from_bits(c),
-        Local::<crate::abi::JsValue>::from_bits(value),
-    ) {
+    let promise = match acx.promise_to_return(c, value, ag_first_promise(g)) {
         Ok(p) => p,
         Err(t) => {
             // 6. An abrupt completion: complete the step with it.
@@ -866,7 +863,8 @@ fn ag_await_return(cx: &mut Cx, g: u64) -> Res<bool> {
     let data = Local::<crate::abi::JsValue>::from_bits(g);
     let on_fulfilled = acx.new_builtin_closure(await_return_fulfilled, "", 1, data);
     let on_rejected = acx.new_builtin_closure(await_return_rejected, "", 1, data);
-    acx.perform_promise_then(promise, on_fulfilled, on_rejected, None);
+    let capability = acx.await_capability(promise);
+    acx.perform_promise_then(promise, on_fulfilled, on_rejected, capability);
     Ok(true)
 }
 

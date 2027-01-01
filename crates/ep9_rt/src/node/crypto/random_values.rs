@@ -10,8 +10,7 @@ use super::calls;
 use super::checks::{self, old_kind};
 use super::data::Data;
 use super::{BytesAt, Item, PIECE, random};
-use crate::keep;
-use crate::node::{buffer, get, process::is_view, throw_code, timers::set_immediate};
+use crate::node::{buffer, get, process::is_view, throw_code, timers::answer_later};
 use crate::web::buffer_source;
 
 pub(super) const FILE: &str = "node:internal/crypto/random";
@@ -56,11 +55,7 @@ fn later<'s>(
     a: Local<'s>,
     b: Local<'s>,
 ) -> JsResult<()> {
-    // (a function of its own: a program can replace the one of node:timers, and node has a job of its own here)
-    let record = keep::timers(cx, k)?;
-    let f = calls::closure(cx, set_immediate, "", 1, record);
-    calls::call(cx, f, Local::undefined(), &[callback, a, b])?;
-    Ok(())
+    answer_later(cx, k, "RANDOMBYTESREQUEST", callback, &[a, b])
 }
 
 // ---- randomBytes, randomFill ----------------------------------------------------------------------

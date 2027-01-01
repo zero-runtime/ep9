@@ -12,6 +12,7 @@ EventEmitter wec true
 usingDomains wec false
 captureRejectionSymbol wec Symbol(nodejs.rejection)
 captureRejections -e- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+EventEmitterAsyncResource -ec get function "lazyEventEmitterAsyncResource" 0 [length,name,prototype] set undefined
 errorMonitor wec Symbol(events.errorMonitor)
 defaultMaxListeners -e- get function "get" 0 [length,name,prototype] set function "set" 1 [length,name,prototype]
 kMaxEventTargetListeners --- Symbol(events.maxEventTargetListeners)
@@ -19,7 +20,7 @@ kMaxEventTargetListenersWarned --- Symbol(events.maxEventTargetListenersWarned)
 setMaxListeners wec function "" 0 [length,name,prototype]
 init wec function "" 1 [length,name,prototype]
 -- EventEmitter.prototype
-constructor w-c function "EventEmitter" 1 [length,name,prototype,addAbortListener,once,on,getEventListeners,getMaxListeners,listenerCount,EventEmitter,usingDomains,captureRejectionSymbol,captureRejections,errorMonitor,defaultMaxListeners,kMaxEventTargetListeners,kMaxEventTargetListenersWarned,setMaxListeners,init]
+constructor w-c function "EventEmitter" 1 [length,name,prototype,addAbortListener,once,on,getEventListeners,getMaxListeners,listenerCount,EventEmitter,usingDomains,captureRejectionSymbol,captureRejections,EventEmitterAsyncResource,errorMonitor,defaultMaxListeners,kMaxEventTargetListeners,kMaxEventTargetListenersWarned,setMaxListeners,init]
 _events wec undefined
 _eventsCount wec 0
 _maxListeners wec undefined

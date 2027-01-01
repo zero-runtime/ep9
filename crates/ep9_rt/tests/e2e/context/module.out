@@ -1,0 +1,10 @@
+top undefined 0,0 {}
+after await top 0,0
+late undefined
+late 2 module
+after import top
+f undefined
+g undefined
+second import again
+timer top id,0
+exit undefined 0,0

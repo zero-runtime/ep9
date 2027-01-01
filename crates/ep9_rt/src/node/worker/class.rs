@@ -30,11 +30,12 @@ use ep9_vm::{
     WellKnownSymbol,
 };
 
+use super::super::async_hooks::scope::{self, Held};
 use super::super::errors::{self, Code, Text, Word, validate};
 use super::super::event_target::data::{Data, Item};
 use super::super::event_target::{fail, js};
 use super::super::worker_threads as ports;
-use super::super::{get, perf_hooks};
+use super::super::{diagnostics_channel, get, perf_hooks};
 use super::{News, Pair, StartConfig, StartKind};
 use crate::clone;
 use crate::flow::{self, Flow, FlowState, Got, Next};
@@ -807,6 +808,7 @@ fn new_worker_class<'s>(
     }
 
     let handle_obj = make_handle_obj(cx, wk, handle_id, thread_id, &name, limits)?;
+    scope::hold(cx, Held::Handle(handle_id), "WORKER", handle_obj)?;
     let handle_key = wk.key(cx, Wk::Handle)?;
     cx.put(this, handle_key, handle_obj)?;
 
@@ -929,6 +931,7 @@ fn new_worker_class<'s>(
     if let Err(t) = started {
         let _ = super::abort_worker(cx, handle_id);
         let err = cx.catch_exception(t)?;
+        scope::let_go(cx, Held::Handle(handle_id));
         let live = ensure_live(cx, wk)?;
         if cx.collection_delete(live, ObjectClass::Map, Local::number(f64::from(handle_id)))? {
             let count = wk.item(cx, Wk::LiveCount).as_int32().unwrap_or(1);
@@ -946,6 +949,11 @@ fn new_worker_class<'s>(
     let emit_data = cx.new_record(&[process, this]);
     let emit_cb = cx.new_builtin_closure(emit_process_worker, "", 0, emit_data);
     call_method(cx, process, "nextTick", &[emit_cb.into()])?;
+    diagnostics_channel::tell(cx, "worker_threads", |cx| {
+        let o = cx.new_object();
+        cx.create_data_property_or_throw(o, "worker", this)?;
+        Ok(o.into())
+    })?;
     Ok(this)
 }
 

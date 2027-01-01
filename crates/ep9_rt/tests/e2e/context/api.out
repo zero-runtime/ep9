@@ -1,0 +1,95 @@
+TypeError undefined Cannot destructure property 'init' of 'undefined' as it is undefined.
+TypeError undefined Cannot destructure property 'init' of 'object null' as it is null.
+AsyncHook
+TypeError ERR_ASYNC_CALLBACK hook.init must be a function
+TypeError ERR_ASYNC_CALLBACK hook.before must be a function
+TypeError ERR_INVALID_ARG_TYPE The "trackPromises" argument must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The argument 'trackPromises' must not be false when promiseResolve is enabled. Received false
+TypeError undefined Cannot destructure property 'init' of 'undefined' as it is undefined.
+TypeError ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received undefined
+TypeError undefined Cannot read properties of null (reading 'triggerAsyncId')
+RangeError ERR_INVALID_ASYNC_ID Invalid triggerAsyncId value: q
+RangeError ERR_INVALID_ASYNC_ID Invalid triggerAsyncId value: 1.5
+RangeError ERR_INVALID_ASYNC_ID Invalid triggerAsyncId value: -2
+TypeError undefined Class constructor AsyncResource cannot be invoked without 'new'
+AsyncResource
+TypeError ERR_ASYNC_TYPE Invalid name for async "type": 
+TypeError undefined Cannot read private member #defaultValue from an object whose class did not declare it
+TypeError undefined Cannot read private member #defaultValue from an object whose class did not declare it
+TypeError undefined Function.prototype.apply was called on undefined, which is a undefined and not a function
+TypeError undefined Function.prototype.apply was called on 5, which is a number and not a function
+TypeError undefined Function.prototype.apply was called on undefined, which is a undefined and not a function
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+undefined
+TypeError undefined Cannot read private member #defaultValue from an object whose class did not declare it
+undefined
+TypeError undefined Cannot convert a Symbol value to a string
+7
+TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (3)
+TypeError undefined Class constructor AsyncLocalStorage cannot be invoked without 'new'
+TypeError undefined Function.prototype.apply was called on 3, which is a number and not a function
+undefined
+TypeError undefined Cannot read private member #name from an object whose class did not declare it
+undefined
+TypeError ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (5)
+TypeError undefined Cannot read properties of undefined (reading 'name')
+TypeError undefined Function.prototype.apply was called on undefined, which is a undefined and not a function
+TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined
+TypeError undefined Cannot read properties of undefined (reading 'Symbol(async_id_symbol)')
+Object
+TypeError undefined Cannot read properties of undefined (reading 'Symbol(destroyed)')
+undefined
+TypeError undefined Cannot read properties of undefined (reading 'Symbol(async_id_symbol)')
+TypeError undefined Cannot read properties of undefined (reading 'getStore')
+4,9,9,[Symbol.dispose],RunScope,2
+TypeError undefined Cannot read properties of undefined (reading 'getStore')
+TypeError undefined Cannot read private member #disposed from an object whose class did not declare it
+true,false,,1,2
+false,false,3,1,2
+2,bound,length,name,prototype,asyncResource,asyncResource
+8,1,2
+8,1,2
+2,bound runInAsyncScope,length,name,asyncResource,false,true
+bound
+AsyncResource
+4
+1
+1,2,3
+TypeError undefined cb is not a function
+1,bound
+AsyncResource
+nm|def||1||def
+5
+def
+77
+same,1,42
+k,k,Symbol(context_frame),Symbol(async_id_symbol),Symbol(trigger_async_id_symbol),1,true,1,true
+constructor,runInAsyncScope,emitDestroy,asyncId,triggerAsyncId,bind
+constructor,enable,disable
+AsyncLocalStorage,function,0,AsyncLocalStorage,createHook,function,1,createHook,executionAsyncId,function,0,executionAsyncId,triggerAsyncId,function,0,triggerAsyncId,executionAsyncResource,function,0,executionAsyncResource,asyncWrapProviders,object,,,AsyncResource,function,1,AsyncResource
+AsyncLocalStorage static length false false true number false undefined
+AsyncLocalStorage static name false false true string false undefined
+AsyncLocalStorage static prototype false false false object false undefined
+AsyncLocalStorage static bind false true true function bind 1 undefined
+AsyncLocalStorage static snapshot false true true function snapshot 0 undefined
+AsyncLocalStorage prototype constructor false true true function AsyncLocalStorage 0 undefined
+AsyncLocalStorage prototype name false undefined true undefined false function
+AsyncLocalStorage prototype disable false true true function disable 0 undefined
+AsyncLocalStorage prototype enterWith false true true function enterWith 1 undefined
+AsyncLocalStorage prototype run false true true function run 2 undefined
+AsyncLocalStorage prototype exit false true true function exit 1 undefined
+AsyncLocalStorage prototype getStore false true true function getStore 0 undefined
+AsyncLocalStorage prototype withScope false true true function withScope 1 undefined
+AsyncResource static length false false true number false undefined
+AsyncResource static name false false true string false undefined
+AsyncResource static prototype false false false object false undefined
+AsyncResource static bind false true true function bind 3 undefined
+AsyncResource prototype constructor false true true function AsyncResource 1 undefined
+AsyncResource prototype runInAsyncScope false true true function runInAsyncScope 2 undefined
+AsyncResource prototype emitDestroy false true true function emitDestroy 0 undefined
+AsyncResource prototype asyncId false true true function asyncId 0 undefined
+AsyncResource prototype triggerAsyncId false true true function triggerAsyncId 0 undefined
+AsyncResource prototype bind false true true function bind 2 undefined

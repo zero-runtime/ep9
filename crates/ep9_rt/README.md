@@ -663,8 +663,7 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
   the next one starts. As in node, an error that an `uncaughtException` listener takes queues an empty immediate, and
   after an immediate the next one runs before the ticks and jobs. Not as in node: after a timer they run first, and a
   `refresh()` in them counts for the next timer; a Timeout shows one `TimersList` for all lists, an
-  Immediate does not show the next one, `Symbol(triggerId)` is 1 (no async hooks), and a setter for a
-  field on a prototype does not run when a timer is made.
+  Immediate does not show the next one, and a setter for a field on a prototype does not run when a timer is made.
 - Not yet: the event `rejectionHandled` (the VM tells no late
   handler), the `Console` class, the `MODULE_TYPELESS_PACKAGE_JSON` warning.
 
@@ -854,6 +853,46 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:http`, `node:https`, `node:http2`, `node:tls`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
 
+## node:async_hooks, node:diagnostics_channel, node:constants, node:punycode
+
+```text
+ engine (ep9_vm)      the context: one value. `then`, `await` and a job take it with them, and it is back when they run
+      ▲                                                   (`jobs.rs`, ASYNC-CONTEXT; the promise hook: `abi/promise_hooks.rs`)
+ scope.rs             for each other source of callbacks: { context, id, id of the maker, resource }
+      ▲               keep ─► run ─► over      hold ─► run_held ─► let_go      bind
+ timers.rs, keep.rs (files, ticks), turn.rs, child/, worker_threads.rs, stream/, addon.rs
+```
+
+| Module | Files | What is here |
+|---|---|---|
+| `node:async_hooks` | `async_hooks.rs`, `async_hooks/` (Rust only): `scope.rs` (ids and contexts), `storage.rs` (`AsyncLocalStorage`), `resource.rs` (`AsyncResource`), `hooks.rs` (`createHook`), `emitter.rs` | all |
+| `node:diagnostics_channel` | `diagnostics_channel.rs` (Rust only) | all; the channels of ep9 itself below |
+| `node:constants`, `node:punycode` | `constants.rs`, `punycode.rs` (Rust only) | all |
+
+- A program that never loads `node:async_hooks` has no context: each source tests one flag of the thread, the engine one
+  bit that its loop tested before. No cell of the engine is larger.
+- A context is a Map from each `AsyncLocalStorage` to its store, copied at each change: `AsyncContextFrame` of node.
+- The modules tell `child_process`, `tracing:child_process.spawn:*`, `worker_threads`, `console.log`, `info`, `debug`,
+  `warn`, `error` and `tracing:module.require:*`. Not told: `tracing:module.import:*`, `process.execve`, the channels of
+  web locks, and those of the modules that are not there (`http.*`, `net.*`, `udp.*`, `http2.*`).
+- Not as in node:
+  - The ids at the start are one lower. A worker makes fewer `MESSAGEPORT` resources.
+  - `executionAsyncResource()` in a tick or in a callback of `node:fs` is an empty object while no `init` hook is on.
+  - The hooks see no resource for a timer of `timers/promises`. The resource that `init` gets for a request of `node:fs`,
+    a signal, a worker and the end of a pipe is a plain object; the one of a pipe of a child is its stream.
+    The one of `crypto.randomBytes`, `randomFill` and `randomInt` is an Immediate (their type is node's
+    `RANDOMBYTESREQUEST`), and the callback of `randomInt` runs in it, where node has a tick behind it.
+  - `destroy` for a resource that the collector took comes after the job queue is empty.
+  - Promises of node's own JS are not there: `import()` and the async functions of the library make fewer.
+  - `console.assert`, `count`, `group`, `table` and `trace` do not tell the channel of `log`, `warn` or `error`.
+  - An error in a hook ends the program, as in node. In a hook for promises it does so at the next call or loop of the
+    code, not in the middle of a statement.
+  - After a `run`, a callback of `queueMicrotask` that was made with no store, calls `enterWith` and throws: the listener of
+    `uncaughtException` sees the store of the callback. In node it sees undefined.
+  - `v8.promiseHooks` is not there.
+- Tests: `tests/e2e/context/` and `tests/e2e/node/{diagnostics_channel,diagnostics_core,punycode}.js` against node;
+  `crates/ep9_builtins/tests/async_context.rs` for the engine alone; `crates/ep9_cli/tests/addons.rs` for addons.
+
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 
 - `node:util`, `node:util/types` and `node:sys` (DEP0025) are made at their first use (no cost
@@ -910,8 +949,8 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   - the function that `once` adds, as a copy of a model (`Cx::new_closure_like`).
 - A library function has the text `function on() { [native code] }`. The stack of an error has the line of the called
   function (`at EventEmitter.on (node:events)`), not the lines of node's helpers (`checkListener`, `_addListener`).
-- Not there: `EventEmitterAsyncResource` (no `node:async_hooks` yet); the second part of the stack of an 'error' event
-  that nobody handles (`Emitted 'error' event at:`).
+- `EventEmitterAsyncResource` is in `async_hooks/emitter.rs`; a getter makes it, as in node.
+- Not there: the second part of the stack of an 'error' event that nobody handles (`Emitted 'error' event at:`).
 - Tests: `tests/e2e/node/events_*.js` (against node, also with collections): `ways_out` (each way out of a short form),
   `order` (the order of all reads, puts and traps of 122 operations), `replaced` (which replaced builtins are called),
   `apply`, `statics`, `members`, `own_lists` (lists that a program made, long lists, many names), `given` (the functions
@@ -1010,7 +1049,9 @@ What does not work, or is not as in node:
 - An addon that uses V8, nan or libuv is refused: `ERR_DLOPEN_FAILED`, which a program can catch. The text says that the
   addon needs a version for Node-API, or `Module did not self-register`, or names the function that the system does not
   find (`uv_*`). `napi_get_uv_event_loop` gives `napi_generic_failure`.
-- There is no `node:async_hooks`, so no hook sees the async work of an addon.
+- `napi_async_init`, async work and thread-safe functions are resources of `node:async_hooks`, with node's ids and
+  hooks. Their callbacks run in the context of their maker. node 24.22.1 keeps it for `napi_make_callback` alone: in a
+  callback scope, at the end of async work and in a thread-safe function `getStore()` is undefined there.
 - The finalizers of an addon run after the garbage collection, in a turn of their own. Those of the experimental API
   version run right behind it.
 - `node_api_create_external_string_*` copies the text (`*copied` is false, the finalizer runs later).

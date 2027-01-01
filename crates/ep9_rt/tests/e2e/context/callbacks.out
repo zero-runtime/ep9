@@ -1,0 +1,90 @@
+-- timers undefined/b0
+main undefined/b0
+timeout timers/b0
+interval timers/b0
+interval timers/b0
+interval timers/b0
+immediate timers/b0
+refresh made/b0
+refresh made/b0
+  end undefined/b0
+-- timers_promises undefined/b0
+tp timeout timers_promises/b0
+tp immediate timers_promises/b0
+tp interval timers_promises/b0
+tp interval timers_promises/b0
+wait timers_promises/b0
+promisified timers_promises/b0
+  end undefined/b0
+-- ticks undefined/b0
+tick 5 ticks/b0
+second tick ticks/b0
+tick in tick t/b0
+microtask ticks/b0
+  end undefined/b0
+-- fs_cb undefined/b0
+readFile fs_cb/b0
+stat ENOENT fs_cb/b0
+readdir fs_cb/b0
+writeFile fs_cb/b0
+unlink fs_cb/b0
+open fs_cb/b0
+read fs_cb/b0
+close fs_cb/b0
+realpath fs_cb/b0
+exists fs_cb/b0
+  end undefined/b0
+-- fs_promises undefined/b0
+fsp readFile fs_promises/b0
+fsp open fs_promises/b0
+h read fs_promises/b0
+h close fs_promises/b0
+fsp catch fs_promises/b0
+opendir fs_promises/b0
+  end undefined/b0
+-- streams undefined/b0
+open streams/b0
+data streams/b0
+end streams/b0
+close streams/b0
+transform streams/b0
+write streams/b0
+transform streams/b0
+write streams/b0
+final streams/b0
+pipeline streams/b0
+write cb writer/b0
+end cb writer/b0
+finished streams/b0
+readable it streams/b0
+readable it streams/b0
+  end undefined/b0
+-- events undefined/b0
+on x emitter/b0
+once events/b0
+et d/b0
+abort aborter/b0
+signal timeout events/b0
+  end undefined/b0
+-- resource undefined/b0
+in scope res/b0
+bound fn bound/b0
+snapshot snap/b0
+snapshot 2 snap/b0
+als bind 1 albind/b0
+ret 3 resource/b0
+  end undefined/b0
+-- ports undefined/b0
+port on ports/b0
+port close ports/b0
+online ports/b0
+worker message ports/b0
+worker exit ports/b0
+  end undefined/b0
+-- structured undefined/b0
+clone structured/b0
+onmessage structured/b0
+  end undefined/b0
+f1 top/b0
+last undefined/b0
+exit undefined/b0

@@ -33,7 +33,7 @@
 )]
 
 mod checks;
-mod constants;
+pub(super) mod constants;
 mod copy;
 mod cp;
 mod dir;

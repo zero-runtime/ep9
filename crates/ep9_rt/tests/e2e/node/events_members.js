@@ -4,8 +4,7 @@
 
 const EventEmitter = require('events');
 
-// (ep9 has no node:async_hooks yet)
-const names = (o) => Reflect.ownKeys(o).filter((k) => k !== 'EventEmitterAsyncResource');
+const names = (o) => Reflect.ownKeys(o);
 
 function describe(v) {
   if (typeof v !== 'function') return typeof v === 'object' ? 'object' : String(v);

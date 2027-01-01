@@ -19,6 +19,7 @@ use super::utils::{
     is_writable_finished_opt, is_writable_node_stream, is_writable_stream, is_writable_val,
     will_emit_close_opt,
 };
+use crate::node::async_hooks::scope;
 use crate::node::errors::{Code, validate};
 use crate::node::events::{direct_add_listener_if_quiet, direct_remove_listener_if_quiet};
 
@@ -861,6 +862,8 @@ fn attach_eos_listeners<'s>(
     cleanup_on_mutate: bool,
     plain: &mut Option<PlainStream<'s>>,
 ) -> JsResult<Local<'s>> {
+    // (the callback sees the async context of this call, and not the one of the event)
+    let callback = scope::bind(cx, "STREAM_END_OF_STREAM", callback)?;
     let nop = d.item(cx, StreamItem::NopFn);
     let u = Local::undefined();
     let legacy_writable = !abortable_req && writable && !has_w_state;
@@ -1133,6 +1136,7 @@ pub(super) fn eos_call<'s>(
     }
 
     if immediate_result.is_some() {
+        let callback = scope::bind(cx, "STREAM_END_OF_STREAM", callback)?;
         let imm = immediate_result.unwrap_or(Local::null());
         let nop = d.item(cx, StreamItem::NopFn);
         let opt_err = read_key(cx, d, options, StreamItem::KeyError)?;
@@ -1157,6 +1161,7 @@ pub(super) fn eos_call<'s>(
     if !sig.is_undefined_or_null() && truthy_name(cx, sig, "aborted")? {
         let reason = read_name(cx, sig, "reason")?;
         let abort_err = new_abort_error(cx, d, Some(reason))?;
+        let callback = scope::bind(cx, "STREAM_END_OF_STREAM", callback)?;
         let imm_state = cx.new_record(&[
             d.value(),
             stream,
@@ -1556,6 +1561,7 @@ fn eos_web<'s>(
     options: Local<'s>,
     callback: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    let callback = scope::bind(cx, "STREAM_END_OF_STREAM", callback)?;
     let wrapped = once_wrap(cx, callback);
     let signal = read_name(cx, options, "signal")?;
     // [d, stream, cb, isAborted, signal]

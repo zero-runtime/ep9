@@ -16,6 +16,7 @@
 //!                                              ([`Derived`])
 //!                                              resuming_await: a mark, no root ([`js_on_stack`])
 //!                                              closure slots: (address, length) -> FunctionInfo
+//!                                              context, direct, attention: ASYNC-CONTEXT below
 //!   agent:    the waiter-list agent (`ep9_platform::waiters::Agent`: inbox, [[CanBlock]])
 //!   closures: one FunctionInfo per (behaviour, name, length), boxed, never freed
 //!   tracker:  IsolateConfig::promise_rejection_tracker
@@ -31,7 +32,7 @@
 //! a reaction   an ELEMENTS list of [`reaction::COUNT`] (one cell; JS never sees one)
 //! an entry     what stands in a reaction list: a derived promise, a reaction, or an async function
 //!              or async generator object that waits in an `await` ([`Entry`]); a wait of a host
-//!              flow ([`HostWait`])
+//!              flow ([`HostWait`]); a reaction that was made in an async context ([`Rare`])
 //! a job        4 words of the queue, no cell ([`Job`])
 //! ```
 //!
@@ -42,22 +43,46 @@
 //!
 //! A reaction holds both halves of one `then` (§27.2.5.4.1 PerformPromiseThen appends a
 //! fulfill and a reject reaction together, so one list of pairs keeps both lists' order).
+//!
+//! ASYNC-CONTEXT. One value of the isolate ([`JobState::context`]; undefined: none) goes with each reaction
+//! and each job from the place that makes it to the place that runs it (V8: the
+//! ContinuationPreservedEmbedderData). `node:async_hooks` keeps the stores of a program there.
+//!
+//! ```text
+//!   no context (the usual world)      the forms above, and no test more: `direct` stands in place of the switch
+//!                                     of the fast paths, `attention` in place of the count of the async waiters
+//!   context c, await p                the same entry with the same NEXT; c is in `genf::RESUME_MODE` of the object,
+//!                                     which is free while it waits ([`Waiting::context`]: a cell there says it)
+//!   context c, p.then(f)              the same entry, alone in the list of p: its NEXT is the mark [`IN_CONTEXT`],
+//!                                     and c is in its RESULT, which is free while it is pending
+//!   behind another entry of p         `then`, and an object that a program can hold: a reaction cell with one
+//!                                     field more, c ([`reaction::CONTEXT`])
+//!   its job, and each job made in c   two places of the queue: [Context c] [the job]
+//!   the job loop                      [Context c] is a rare kind: c is set until a job comes with no context
+//!
+//!   the list of p ──> newer entries ──> d, in c     d.NEXT = the mark, never a cell: a loop that knows nothing of
+//!                                                   contexts takes d, makes its job, and finds the mark
+//!                                                   where the next entry would be (`Cx::trigger_rest`)
+//! ```
+
+mod ring;
 
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::hash::{BuildHasherDefault, Hasher};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use ep9_bytecode::same_text;
 use ep9_heap::{CellPtr, Heap, RootPass, Tracer};
 
-use crate::abi::{HostFn, HostStep, ObjectClass, PromiseRejectionTracker};
+use crate::abi::{HostFn, HostStep, ObjectClass, PromiseHook, PromiseRejectionTracker};
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::frame::{NULL, UNDEFINED, int32_bits};
 use crate::kinds::{self as kind, cell_kind};
 use crate::runtime::{Atom, Runtime, val};
 use crate::unit::FunctionInfo;
 use crate::{object, shape};
+use ring::Ring;
 
 /// The internal slots of a Promise object (§27.2.6 table 89).
 ///
@@ -486,6 +511,31 @@ impl Derived {
         object::wr(&rt.heap, self.slots, off, next);
         self.set_role(promise::WAIT);
     }
+
+    /// [`Derived::wait`] in the context `context`, as the only entry of the list.
+    pub fn wait_in_context(self, rt: &Runtime, context: u64) {
+        self.wait(rt, IN_CONTEXT);
+        self.hold_context(rt, context);
+    }
+
+    /// [`Derived::alloc`] in the role WAIT, as the only entry of a list, in the context `context`. GC point.
+    pub fn alloc_in_context(
+        rt: &Runtime,
+        s: u64,
+        context: u64,
+        handler: u64,
+        argument: u64,
+    ) -> u64 {
+        let d = Derived::alloc(rt, s, promise::WAIT, IN_CONTEXT, handler, argument);
+        Derived::of_own_job(d).hold_context(rt, context);
+        d
+    }
+
+    /// [`take_context`] gives it back.
+    fn hold_context(self, rt: &Runtime, context: u64) {
+        let off = object::elems::DATA + 8 * promise::RESULT;
+        object::wr(&rt.heap, self.slots, off, context);
+    }
 }
 
 /// An entry of the reaction list of a promise: 3 forms, each with a NEXT.
@@ -509,9 +559,72 @@ pub(crate) enum Entry {
     Derived(Derived),
     /// An async function object or an async generator object.
     Await(Waiting),
-    /// A list that is no reaction: a wait of a host flow (`Cx::await_host`), or forged. [`HostWait::of`]
-    /// tests it, away from the loops that settle a promise of the program.
-    Host(u64),
+    /// An object that waits in a context, or another list: a wait of a host flow (`Cx::await_host`), a reaction
+    /// with a context, or forged. [`Rare::of`] tests it, away from the loops that settle a promise of the program.
+    Rare(u64),
+}
+
+/// The NEXT of a derived promise that was made in a context and is the oldest entry of its list (ASYNC-CONTEXT): it
+/// holds the context itself ([`take_context`]). The Value `false`.
+pub(crate) const IN_CONTEXT: u64 = crate::frame::FALSE;
+
+/// The context in the derived promise `d` that had the NEXT [`IN_CONTEXT`]. It goes out of there. Panics in every
+/// build if there is none. Not a GC point.
+pub(crate) fn take_context(d: u64) -> u64 {
+    let Some(d) = Derived::of(d) else {
+        forged_reaction()
+    };
+    let context = d.get(promise::RESULT);
+    d.set_plain(promise::RESULT, UNDEFINED);
+    if !kind::is_cell_bits(context) {
+        forged_reaction();
+    }
+    context
+}
+
+/// An [`Entry::Rare`].
+#[derive(Clone, Copy)]
+pub(crate) enum Rare {
+    /// An object that waits in a context ([`Waiting::context`]).
+    Await(Waiting),
+    Host(HostWait),
+    /// A reaction cell of [`reaction::COUNT_IN_CONTEXT`] fields.
+    Context(Reaction),
+    /// [`IN_CONTEXT`]: no entry, but a word on the one before it.
+    Mark,
+}
+
+impl Rare {
+    /// The object, the ELEMENTS list or the mark `v`. Panics in every build for a list that is no entry.
+    #[cold]
+    #[inline(never)]
+    pub fn of(v: u64) -> Rare {
+        if v == IN_CONTEXT {
+            return Rare::Mark;
+        }
+        if let Some(g) = Waiting::of(v) {
+            return Rare::Await(g);
+        }
+        let r = Reaction(v);
+        if object::list_len(v) == reaction::COUNT_IN_CONTEXT
+            && r.get(reaction::KIND) == int32_bits(reaction::PENDING)
+            && kind::is_cell_bits(r.context())
+        {
+            return Rare::Context(r);
+        }
+        Rare::Host(HostWait::of(v))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn next(v: u64) -> u64 {
+        match Rare::of(v) {
+            Rare::Await(g) => g.next(),
+            Rare::Host(w) => w.get(host_wait::NEXT),
+            Rare::Context(r) => r.get(reaction::NEXT),
+            Rare::Mark => UNDEFINED,
+        }
+    }
 }
 
 /// An async function or async generator object that stands in a reaction list ([`Entry::Await`]).
@@ -557,6 +670,40 @@ impl Waiting {
         true
     }
 
+    /// [`Waiting::start`] in the context `context` (ASYNC-CONTEXT). Nothing reads the resume mode before the resume
+    /// writes it.
+    pub fn start_in_context(rt: &Runtime, g: u64, next: u64, context: u64) -> bool {
+        let starts = Waiting::start(rt, g, next);
+        if starts {
+            object::gen_set(rt, g, object::genf::RESUME_MODE, context);
+        }
+        starts
+    }
+
+    /// The context that it waits in, a cell; `None`: it waits in none, and the place holds the int32 of the last resume.
+    #[inline(always)]
+    fn context(self) -> Option<u64> {
+        let word = object::gen_get(self.object, object::genf::RESUME_MODE);
+        kind::is_cell_bits(word).then_some(word)
+    }
+
+    /// `v` if it is an object that waits in a context, with no entry before it. Any Value. Not a GC point.
+    #[inline(always)]
+    pub fn alone_in_context(v: u64) -> Option<Waiting> {
+        Waiting::of(v).filter(|g| g.context().is_some() && g.next() == UNDEFINED)
+    }
+
+    /// The job of an object that waits in a context ([`Rare::Await`]) and the context, which goes out of the object. The
+    /// caller has read its NEXT. Not a GC point.
+    pub fn into_job_and_context(self, rt: &Runtime, reject: bool, v: u64) -> (Job, u64) {
+        let Some(context) = self.context() else {
+            forged_reaction()
+        };
+        let mode = int32_bits(object::genf::RESUME_NEXT);
+        object::init(object::cell(self.object), object::genf::RESUME_MODE, mode);
+        (Entry::Await(self).into_job(rt, reject, v), context)
+    }
+
     #[inline(always)]
     fn next(self) -> u64 {
         match object::rd(self.regs, Waiting::NEXT) {
@@ -571,9 +718,9 @@ impl Entry {
     /// entry), or `None` for undefined. An embedder can write the slots of a promise
     /// (`Cx::set_slot`), so every value that is no pending reaction ([`reaction::PENDING`]), no
     /// object that waits ([`Waiting`]) and no derived promise in the role WAIT panics in every build:
-    /// a field of an entry is then always inside its cell. Any other list comes back as
-    /// [`Entry::Host`], and each use of it makes the same test. Not a GC point.
-    #[inline]
+    /// a field of an entry is then always inside its cell. An object that waits in a context, any other list and
+    /// [`IN_CONTEXT`] come back as [`Entry::Rare`], and each use of it makes the same test. Not a GC point.
+    #[inline(always)]
     pub fn from_field(v: u64) -> Option<Entry> {
         if v == UNDEFINED {
             return None;
@@ -582,7 +729,7 @@ impl Entry {
             if object::list_len(v) != reaction::COUNT
                 || Reaction(v).get(reaction::KIND) != int32_bits(reaction::PENDING)
             {
-                return Some(Entry::Host(v));
+                return Some(Entry::Rare(v));
             }
             return Some(Entry::Cell(Reaction(v)));
         }
@@ -590,10 +737,20 @@ impl Entry {
             Some(d) if d.role() == promise::WAIT => Some(Entry::Derived(d)),
             Some(_) => forged_reaction(),
             None => match Waiting::of(v) {
-                Some(g) => Some(Entry::Await(g)),
-                None => forged_reaction(),
+                Some(g) if g.context().is_none() => Some(Entry::Await(g)),
+                _ => Some(Entry::rare(v)),
             },
         }
+    }
+
+    /// The rare values of [`Entry::from_field`] that are no list. By itself: the loops keep the short tests in line.
+    #[cold]
+    #[inline(never)]
+    fn rare(v: u64) -> Entry {
+        if v != IN_CONTEXT && Waiting::of(v).is_none() {
+            forged_reaction();
+        }
+        Entry::Rare(v)
     }
 
     #[inline(always)]
@@ -602,7 +759,10 @@ impl Entry {
             Entry::Cell(c) => c.0,
             Entry::Derived(d) => d.promise,
             Entry::Await(g) => g.object,
-            Entry::Host(v) => HostWait::of(v).0,
+            Entry::Rare(v) => {
+                Rare::of(v);
+                v
+            }
         }
     }
 
@@ -612,16 +772,16 @@ impl Entry {
             Entry::Cell(c) => c.get(reaction::NEXT),
             Entry::Derived(d) => d.get(promise::NEXT),
             Entry::Await(g) => g.next(),
-            Entry::Host(v) => HostWait::of(v).get(host_wait::NEXT),
+            Entry::Rare(v) => Rare::next(v),
         }
     }
 
     /// Takes this entry out of the list that settles (the caller has read its NEXT) and gives the
     /// job of its Fulfill half, or of its Reject half with `reject`, with the value or reason `v`.
     /// The entry keeps no neighbour: it can be an old dead cell soon, and a minor GC keeps what an
-    /// old cell that it remembers holds. A wait of a host flow has [`HostWait::into_job`]: its callers
-    /// take it out before. In line in the loop over a list and where one promise is fulfilled
-    /// ([`Entry::into_job`] is a call). Not a GC point.
+    /// old cell that it remembers holds. The rare entries have [`HostWait::into_job`],
+    /// [`Waiting::into_job_and_context`] and [`Reaction::into_job`]: the callers take them out before. In line in the
+    /// loop over a list and where one promise is fulfilled ([`Entry::into_job`] is a call). Not a GC point.
     #[inline(always)]
     pub fn job_in_place(self, rt: &Runtime, reject: bool, v: u64) -> Job {
         match self {
@@ -637,19 +797,8 @@ impl Entry {
                     ..Job::new(JobKind::Await, g.object, v, UNDEFINED)
                 }
             }
-            Entry::Cell(r) => {
-                r.set_plain(reaction::NEXT, UNDEFINED);
-                r.set_plain(reaction::KIND, int32_bits(reaction::LEFT));
-                let cap =
-                    [reaction::PROMISE, reaction::RESOLVE, reaction::REJECT].map(|i| r.get(i));
-                let handler = r.get(if reject {
-                    reaction::ON_REJECTED
-                } else {
-                    reaction::ON_FULFILLED
-                });
-                Job::of_reaction(cap, handler, reject, v, || r.0)
-            }
-            Entry::Host(_) => forged_reaction(),
+            Entry::Cell(r) => r.into_job(reject, v),
+            Entry::Rare(_) => forged_reaction(),
         }
     }
 
@@ -706,6 +855,9 @@ pub(crate) mod reaction {
     /// (`Cx::sync_step`): PROMISE is the promise of the step, RESOLVE its `done` (a boolean), and both
     /// handler slots hold the sync iterator that a rejection closes, or undefined.
     pub const SYNC_STEP: i32 = 3;
+    /// The value of [`REJECT`] in the reaction of a wait of a host flow (`Cx::await_host`) that was made in a
+    /// context: PROMISE and RESOLVE are the operands `a` and `c` of its job ([`super::JobKind::Host`]).
+    pub const HOST_WAIT: i32 = 4;
     /// The next entry of the list of the promise (undefined: last).
     pub const NEXT: usize = 4;
     /// `[[Handler]]` of the Fulfill reaction (undefined: empty).
@@ -713,6 +865,9 @@ pub(crate) mod reaction {
     /// `[[Handler]]` of the Reject reaction (undefined: empty).
     pub const ON_REJECTED: usize = 6;
     pub const COUNT: usize = 7;
+    /// The context of the reaction, a cell: only in a list of [`COUNT_IN_CONTEXT`] fields.
+    pub const CONTEXT: usize = 7;
+    pub const COUNT_IN_CONTEXT: usize = 8;
 }
 
 /// A reaction cell: an ELEMENTS list with the fields of [`reaction`].
@@ -740,10 +895,61 @@ impl Reaction {
         Reaction(object::new_list_of(rt, fields))
     }
 
+    /// [`Reaction::make`] of a reaction that stands in a list, with the context `context`. GC point.
+    pub fn make_in_context(
+        rt: &Runtime,
+        context: u64,
+        capability: [u64; 3],
+        next: u64,
+        handlers: [u64; 2],
+    ) -> Self {
+        let [promise, resolve, reject] = capability;
+        let [f, r] = handlers;
+        let kind = int32_bits(reaction::PENDING);
+        let fields: [u64; reaction::COUNT_IN_CONTEXT] =
+            [kind, promise, resolve, reject, next, f, r, context];
+        Reaction(object::new_list_of(rt, fields))
+    }
+
     /// The reaction of a job ([`JobKind::Cell`]).
     pub fn of_job(cell: u64) -> Reaction {
-        debug_assert!(object::list_len(cell) == reaction::COUNT);
+        debug_assert!(object::list_len(cell) >= reaction::COUNT);
         Reaction(cell)
+    }
+
+    /// The job of one half of this reaction, which leaves its list ([`Entry::job_in_place`]). Not a GC
+    /// point.
+    #[inline(always)]
+    pub fn into_job(self, reject: bool, v: u64) -> Job {
+        self.set_plain(reaction::NEXT, UNDEFINED);
+        self.set_plain(reaction::KIND, int32_bits(reaction::LEFT));
+        let cap = [reaction::PROMISE, reaction::RESOLVE, reaction::REJECT].map(|i| self.get(i));
+        let handler = self.get(if reject {
+            reaction::ON_REJECTED
+        } else {
+            reaction::ON_FULFILLED
+        });
+        Job::of_reaction(cap, handler, reject, v, || self.0)
+    }
+
+    /// The context of a reaction that was made in one ([`Rare::Context`]).
+    pub fn context(self) -> u64 {
+        object::rd(
+            object::cell(self.0),
+            object::elems::DATA + 8 * reaction::CONTEXT,
+        )
+    }
+
+    /// [`Reaction::into_job`] of a reaction with a context: also a wait of a host flow. Not a GC point.
+    #[inline(never)]
+    pub fn into_job_of_context(self, reject: bool, v: u64) -> Job {
+        if self.get(reaction::REJECT) != int32_bits(reaction::HOST_WAIT) {
+            return self.into_job(reject, v);
+        }
+        self.set_plain(reaction::NEXT, UNDEFINED);
+        self.set_plain(reaction::KIND, int32_bits(reaction::LEFT));
+        let (state, step) = (self.get(reaction::PROMISE), self.get(reaction::RESOLVE));
+        Job::host(state, v, step, reject)
     }
 
     pub fn bits(self) -> u64 {
@@ -863,7 +1069,7 @@ pub(crate) fn sole_reaction(rt: &Runtime, p: u64) -> Option<Waiter> {
         return None;
     }
     let entry = Entry::from_field(fields.newest())?;
-    if entry.next() != UNDEFINED {
+    if entry.next() != UNDEFINED && entry.next() != IN_CONTEXT {
         return None;
     }
     let is_promise = |v: u64| PromiseFields::find(v).is_some();
@@ -873,9 +1079,21 @@ pub(crate) fn sole_reaction(rt: &Runtime, p: u64) -> Option<Waiter> {
             return Some(Waiter::Promise(next.unwrap_or(d.promise)));
         }
         Entry::Await(g) => return Some(Waiter::Await(g.object)),
-        Entry::Host(v) => return Some(Waiter::Host(HostWait::of(v).get(host_wait::STATE))),
+        Entry::Rare(v) => match Rare::of(v) {
+            Rare::Await(g) => return Some(Waiter::Await(g.object)),
+            Rare::Host(w) => return Some(Waiter::Host(w.get(host_wait::STATE))),
+            Rare::Context(r) => r,
+            Rare::Mark => return None,
+        },
         Entry::Cell(r) => r,
     };
+    if r.get(reaction::REJECT) == int32_bits(reaction::HOST_WAIT) {
+        let state = r.get(reaction::PROMISE);
+        return Some(Waiter::Host(match kind::is_array(state) {
+            true => state,
+            false => HostWait::of_job(state).get(host_wait::STATE),
+        }));
+    }
     let handler = r.get(reaction::ON_FULFILLED);
     if r.get(reaction::REJECT) == int32_bits(reaction::ELEMENT) {
         // (`any` keeps the reasons, the others the values)
@@ -928,6 +1146,7 @@ fn forged_reaction() -> ! {
 ///   Callback         the callback, its argument                an embedder's job (`Cx::enqueue_job`)
 ///   Host             a state, v, the place of the step         a step of a host flow (`Cx::await_host`)
 ///     another realm  a wait ([`HostWait`]), v, undefined
+///   Context          a context, -, -                           the context of the job behind it
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -946,6 +1165,8 @@ pub(crate) enum JobKind {
     Finally,
     Callback,
     Host,
+    /// No job: the context of the next one (ASYNC-CONTEXT).
+    Context,
 }
 
 /// A queued job (HostEnqueuePromiseJob, §9.5.5): its kind and 3 operands, in the queue itself
@@ -987,6 +1208,20 @@ impl Job {
             b,
             c,
         }
+    }
+
+    /// The Job of NewPromiseResolveThenableJob(`promise`, `thenable`, `then`) (§27.2.2.2).
+    #[inline(always)]
+    pub fn thenable(promise: u64, thenable: u64, then: u64, own: bool) -> Job {
+        Job {
+            own,
+            ..Job::new(JobKind::Thenable, promise, thenable, then)
+        }
+    }
+
+    /// The place before a job that runs in the context `context`.
+    pub fn context(context: u64) -> Job {
+        Job::new(JobKind::Context, context, UNDEFINED, UNDEFINED)
     }
 
     /// Resolves the promise `p` with `v` in the realm `home`, or rejects it with `reject`.
@@ -1037,6 +1272,9 @@ impl Job {
             )
         } else if promise == UNDEFINED && crate::generator::await_object(handler).is_some() {
             Job::new(JobKind::Await, handler, v, UNDEFINED)
+        } else if resolve == UNDEFINED && crate::generator::await_object(handler).is_some() {
+            // (`Cx::await_hooked`)
+            Job::new(JobKind::Await, handler, v, promise)
         } else if handler == UNDEFINED && crate::realm::is_realm(resolve) {
             Job::new(JobKind::Settle, promise, v, resolve)
         } else {
@@ -1059,7 +1297,7 @@ impl Job {
 ///           `- a minor GC skips these     `- and visits these, which are `seen` then
 /// ```
 struct JobQueue {
-    ring: UnsafeCell<VecDeque<Job>>,
+    ring: UnsafeCell<Ring>,
     /// The bytes of the ring that the heap counts.
     counted: Cell<usize>,
 }
@@ -1089,7 +1327,7 @@ impl JobQueue {
     /// jobs is read from the memory; the hints take about a third of the time of doxbee-promise away
     /// there. On the x64 and arm64 servers that were measured they give nothing or cost up to 2%.
     #[inline]
-    fn look_ahead(q: &VecDeque<Job>) {
+    fn look_ahead(q: &Ring) {
         use ep9_platform::prefetch::prefetch_line;
         // `v` is any Value: only a cell has lines to load.
         let cell = |v: u64, before: usize, after: usize| {
@@ -1123,19 +1361,19 @@ impl JobQueue {
 
     const fn new() -> JobQueue {
         JobQueue {
-            ring: UnsafeCell::new(VecDeque::new()),
+            ring: UnsafeCell::new(Ring::new()),
             counted: Cell::new(0),
         }
     }
 
     #[inline(always)]
-    fn jobs(&self) -> &VecDeque<Job> {
+    fn jobs(&self) -> &Ring {
         // SAFETY: one thread (`UnsafeCell` is not Sync), and `with` ends before any other use.
         unsafe { &*self.ring.get() }
     }
 
     #[inline(always)]
-    fn with<R>(&self, f: impl FnOnce(&mut VecDeque<Job>) -> R) -> R {
+    fn with<R>(&self, f: impl FnOnce(&mut Ring) -> R) -> R {
         // SAFETY: as in `jobs`; `f` is a closure of this file that only moves or visits jobs.
         f(unsafe { &mut *self.ring.get() })
     }
@@ -1154,14 +1392,14 @@ impl JobQueue {
             panic!("ep9: heap limit reached");
         }
         self.counted.set(self.counted.get() + bytes);
-        self.with(|q| q.reserve_exact(places + bytes / SIZE - q.len()));
+        self.with(|q| q.grow(bytes / SIZE));
     }
 
     /// Gives the memory of a long ring back, if it is empty. Not a GC point.
     #[cold]
     #[inline(never)]
     fn shrink(&self, heap: &Heap) {
-        self.with(|q| q.shrink_to(Self::KEEP));
+        self.with(|q| q.shrink(Self::KEEP));
         let keep = (self.jobs().capacity() * size_of::<Job>()).min(self.counted.get());
         heap.release_outside(self.counted.replace(keep) - keep);
     }
@@ -1385,7 +1623,10 @@ impl PromiseCache {
         }
         let s = shape::initial_shape(rt, proto, kind::SLOT_OBJECT, 0);
         if proto == builtins::intrinsic(rt, IntrinsicId::PromisePrototype) {
-            self.first_shape.set(s);
+            // (with a promise hook each promise takes the way of the first one)
+            if !rt.jobs.is_hooked() {
+                self.first_shape.set(s);
+            }
             self.plain.set(s);
         }
         s
@@ -1608,6 +1849,9 @@ pub(crate) mod rejected {
     /// The next entry (undefined: last).
     pub const NEXT: usize = 2;
     pub const COUNT: usize = 3;
+    /// ASYNC-CONTEXT: only in the entry of a promise that was rejected in a context.
+    pub const CONTEXT: usize = 3;
+    pub const COUNT_IN_CONTEXT: usize = 4;
 }
 
 /// An async waiter of `Atomics.waitAsync` (TypedArray TA-4; `abi/typed.rs`): the promise of
@@ -1677,6 +1921,20 @@ struct JobRoots {
     /// The FunctionInfos of the functions of a capability by [`Resolver`]
     /// ([`JobState::resolver_info`]); null before their first use. No root.
     resolvers: [Cell<*const FunctionInfo>; 3],
+    /// The context of the code that runs now, a cell (undefined: none). A root.
+    context: Cell<u64>,
+    /// The promise of the job that set the promise hook ([`JobState::take_hooking_promise`]), or undefined. A root.
+    hooking: Cell<u64>,
+}
+
+/// The bits of [`JobState::attention`].
+pub(crate) mod attention {
+    /// The context is not undefined.
+    pub const CONTEXT: u32 = 1;
+    /// A waiter of `Atomics.waitAsync` was made (`Cx::atomics_wait_async`).
+    pub const WAITERS: u32 = 1 << 1;
+    /// There is a promise hook (`abi/promise_hooks.rs`).
+    pub const HOOK: u32 = 1 << 2;
 }
 
 /// The number of closure slots (a power of 2). Each one is 24 bytes.
@@ -1715,6 +1973,8 @@ impl JobRoots {
         t.visit_bits(self.resolve_key.get());
         t.visit_bits(self.home_realm.get());
         t.visit_bits(self.running.get());
+        t.visit_bits(self.context.get());
+        t.visit_bits(self.hooking.get());
         for c in self.promise_cache.roots() {
             t.visit_bits(c.get());
         }
@@ -1737,21 +1997,21 @@ impl JobRoots {
 /// a job never changes in the queue, so its cells were marked then and are old ([`RootPass::Minor`]).
 /// They stand before all the others: a push adds at the end, and `JobState::reverse_last` makes the
 /// jobs that it moves new again.
-fn trace_jobs(q: &mut VecDeque<Job>, t: &mut Tracer<'_>) {
+fn trace_jobs(q: &mut Ring, t: &mut Tracer<'_>) {
     let pass = t.root_pass();
     let old = if pass == RootPass::Minor {
-        q.partition_point(|j| j.seen)
+        q.first_new()
     } else {
         0
     };
     if t.checks_roots() {
-        for j in q.range(..old) {
+        for j in (0..old).filter_map(|i| q.get(i)) {
             for v in [j.a, j.b, j.c] {
                 t.check_old_bits(v);
             }
         }
     }
-    for j in q.range_mut(old..) {
+    for j in q.rest_mut(old).into_iter().flatten() {
         t.visit_bits(j.a);
         t.visit_bits(j.b);
         t.visit_bits(j.c);
@@ -1817,6 +2077,16 @@ pub(crate) struct JobState {
     steps: HostSteps,
     /// The embedder's HostPromiseRejectionTracker hook.
     tracker: Cell<Option<PromiseRejectionTracker>>,
+    /// The embedder's promise hook (`abi/promise_hooks.rs`).
+    hook: Cell<Option<PromiseHook>>,
+    /// The hook heard that the promise of the job that set it is settled ([`JobState::take_hooking_promise`]).
+    heard: Cell<bool>,
+    /// [`JobState::is_direct`].
+    direct: Cell<bool>,
+    /// [`JobState::direct_realm`]: undefined, or the home realm, which is a root.
+    direct_realm: Cell<u64>,
+    /// Bits of [`attention`]: why the job loop has something to do after a job.
+    attention: Cell<u32>,
     /// The isolate's agent of the process waiter list (TypedArray TA-4): its async waiters (ids
     /// and deadlines), its inbox and `[[CanBlock]]`. Rust values only; its drop removes the
     /// isolate's async waiters from the list.
@@ -1846,6 +2116,8 @@ impl JobState {
             running: Cell::new(UNDEFINED),
             closure_slots: [const { Cell::new(ClosureSlot::EMPTY) }; CLOSURE_SLOTS],
             resolvers: [const { Cell::new(core::ptr::null()) }; 3],
+            context: Cell::new(UNDEFINED),
+            hooking: Cell::new(UNDEFINED),
         });
         let source = Rc::clone(&roots);
         heap.add_root_source(move |t| source.trace(t));
@@ -1854,8 +2126,96 @@ impl JobState {
             closures: RefCell::default(),
             steps: HostSteps::default(),
             tracker: Cell::new(None),
+            hook: Cell::new(None),
+            heard: Cell::new(false),
+            direct: Cell::new(true),
+            direct_realm: Cell::new(UNDEFINED),
+            attention: Cell::new(0),
             agent: ep9_platform::waiters::Agent::new(),
         }
+    }
+
+    /// The context of the code that runs now (ASYNC-CONTEXT), or undefined.
+    #[inline(always)]
+    pub fn context(&self) -> u64 {
+        self.roots.context.get()
+    }
+
+    /// Makes `v` the context: a cell, or undefined for none. Gives the one before. Not a GC point.
+    #[inline]
+    pub fn set_context(&self, rt: &Runtime, v: u64) -> u64 {
+        debug_assert!(v == UNDEFINED || kind::is_cell_bits(v));
+        let old = self.roots.context.replace(v);
+        if (old == UNDEFINED) != (v == UNDEFINED) {
+            self.note(attention::CONTEXT, v != UNDEFINED);
+            self.renew_direct(rt);
+        }
+        old
+    }
+
+    /// True if the fast paths are on ([`crate::call::human_fast_paths`]) and there is no context and no promise
+    /// hook: a reaction and a job that is made now needs no place for one. The short ways of `then`, `await` and their jobs test it.
+    #[inline(always)]
+    pub fn is_direct(&self) -> bool {
+        self.direct.get()
+    }
+
+    /// Finds [`JobState::is_direct`] again, after a change of what it says.
+    pub fn renew_direct(&self, rt: &Runtime) {
+        let direct =
+            self.context() == UNDEFINED && !self.is_hooked() && crate::call::human_fast_paths(rt);
+        self.direct.set(direct);
+        self.renew_direct_realm();
+    }
+
+    /// Bits of [`attention`], or 0: then the job loop goes on with the next job.
+    #[inline(always)]
+    pub fn attention(&self) -> u32 {
+        self.attention.get()
+    }
+
+    /// True if there is a promise hook (`abi/promise_hooks.rs`): then no promise may be left out.
+    #[inline(always)]
+    pub fn is_hooked(&self) -> bool {
+        self.attention() & attention::HOOK != 0
+    }
+
+    pub fn promise_hook(&self) -> Option<PromiseHook> {
+        self.hook.get()
+    }
+
+    /// `Cx::set_promise_hook`. Not a GC point.
+    pub fn set_promise_hook(&self, rt: &Runtime, hook: Option<PromiseHook>) {
+        self.hook.set(hook);
+        if hook.is_some() == self.is_hooked() {
+            return;
+        }
+        self.note(attention::HOOK, hook.is_some());
+        self.renew_direct(rt);
+        self.roots.promise_cache.first_shape.set(UNDEFINED);
+        let runs = hook.is_some() && !self.is_resuming_await();
+        self.roots
+            .hooking
+            .set(if runs { self.running() } else { UNDEFINED });
+    }
+
+    /// The promise that the job settles which set the hook, or anything else for none, and whether the hook heard that it
+    /// is settled. Once.
+    pub fn take_hooking_promise(&self) -> (u64, bool) {
+        (self.roots.hooking.replace(UNDEFINED), self.heard.take())
+    }
+
+    /// The hook hears that `p` is about to be settled.
+    pub fn hears_of(&self, p: u64) {
+        if self.roots.hooking.get() == p {
+            self.heard.set(true);
+        }
+    }
+
+    /// Sets a bit of [`attention`], or takes it away.
+    pub fn note(&self, bit: u32, on: bool) {
+        let others = self.attention.get() & !bit;
+        self.attention.set(others | if on { bit } else { 0 });
     }
 
     /// The first record of the async-waiter chain ([`async_waiter`]), or undefined.
@@ -1864,6 +2224,7 @@ impl JobState {
     }
 
     pub fn set_async_waiters(&self, v: u64) {
+        self.note(attention::WAITERS, v != UNDEFINED);
         self.roots.async_waiters.set(v);
     }
 
@@ -1961,8 +2322,22 @@ impl JobState {
         let home = &self.roots.home_realm;
         if home.get() == UNDEFINED && is_first() {
             home.set(realm);
+            self.renew_direct_realm();
         }
         home.get() == realm
+    }
+
+    /// [`JobState::home_realm`] while [`JobState::is_direct`] is true, else undefined, which is no realm: one test
+    /// for the two.
+    #[inline(always)]
+    pub fn direct_realm(&self) -> u64 {
+        self.direct_realm.get()
+    }
+
+    fn renew_direct_realm(&self) {
+        let home = self.home_realm();
+        let realm = if self.is_direct() { home } else { UNDEFINED };
+        self.direct_realm.set(realm);
     }
 
     /// The isolate's waiter-list agent.
@@ -1970,15 +2345,30 @@ impl JobState {
         &self.agent
     }
 
+    /// True if the first job of the queue has a context: a [`JobKind::Context`].
+    #[inline]
+    pub fn context_comes(&self) -> bool {
+        let q = self.roots.queue.jobs();
+        q.get(0).is_some_and(|j| j.kind == JobKind::Context)
+    }
+
+    /// What the last job works on (its operand `a`), or undefined for an empty queue.
+    pub fn queue_tail(&self) -> u64 {
+        let q = self.roots.queue.jobs();
+        let last = q.len().checked_sub(1).and_then(|i| q.get(i));
+        last.map_or(UNDEFINED, |j| j.a)
+    }
+
     /// What the first job works on (its operand `a`), or undefined for an empty queue.
     pub fn queue_head(&self) -> u64 {
-        self.roots.queue.jobs().front().map_or(UNDEFINED, |j| j.a)
+        self.roots.queue.jobs().get(0).map_or(UNDEFINED, |j| j.a)
     }
 
     /// The queued jobs, first to last.
     #[cfg(test)]
     pub fn queued(&self) -> Vec<Job> {
-        self.roots.queue.jobs().iter().copied().collect()
+        let q = self.roots.queue.jobs();
+        (0..q.len()).filter_map(|i| q.get(i).copied()).collect()
     }
 
     /// The places of the queue's ring.
@@ -2020,7 +2410,7 @@ impl JobState {
             // SAFETY: a full ring got a free place from `grow`, which ends the program if it
             // cannot.
             unsafe { core::hint::assert_unchecked(q.len() < q.capacity()) };
-            q.push_back(j);
+            q.push(j);
         });
     }
 
@@ -2030,14 +2420,12 @@ impl JobState {
     #[inline(never)]
     pub fn reverse_last(&self, n: usize) {
         self.roots.queue.with(|q| {
-            let (mut i, mut k) = (q.len() - n, q.len());
-            while i + 1 < k {
-                k -= 1;
-                q.swap(i, k);
-                i += 1;
-            }
             let first = q.len() - n;
-            q.range_mut(first..).for_each(|j| j.seen = false);
+            for i in 0..n / 2 {
+                q.swap(first + i, first + n - 1 - i);
+            }
+            let moved = q.rest_mut(first).into_iter().flatten();
+            moved.for_each(|j| j.seen = false);
         });
     }
 
@@ -2046,7 +2434,7 @@ impl JobState {
     #[inline]
     pub fn pop(&self) -> Option<Job> {
         self.roots.queue.with(|q| {
-            let j = q.pop_front();
+            let j = q.pop();
             if cfg!(target_vendor = "apple") && q.len() >= JobQueue::COLD {
                 JobQueue::look_ahead(q);
             }
@@ -2057,7 +2445,7 @@ impl JobState {
     /// Drops every queued job (a termination: no job runs after it, as V8 drops its
     /// microtask queue then). Not a GC point.
     pub fn clear_queue(&self) {
-        self.roots.queue.with(VecDeque::clear);
+        self.roots.queue.with(Ring::clear);
     }
 
     /// Gives the memory of a long queue back, if the queue is empty now. Not a GC point.
@@ -2411,6 +2799,8 @@ impl JobState {
             running,
             closure_slots: _,
             resolvers: _,
+            context,
+            hooking,
         } = &*self.roots;
         let words = [
             rejected_head,
@@ -2423,6 +2813,9 @@ impl JobState {
             generator_shape,
             record_shape,
             running,
+            context,
+            &self.direct_realm,
+            hooking,
         ];
         let words = words.into_iter().chain(kept_shapes).chain(statuses);
         words
@@ -2432,6 +2825,7 @@ impl JobState {
             && queue.with(|q| q.is_empty())
             && !settling_derived.get()
             && !resuming_await.get()
+            && self.attention.get() == 0
             && self.closures.borrow().is_empty()
             && self.steps.is_new()
     }

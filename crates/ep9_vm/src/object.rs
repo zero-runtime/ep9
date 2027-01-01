@@ -140,7 +140,7 @@ pub(crate) mod genf {
     pub const CONTEXT: usize = 56;
     /// The saved parameters and registers: an ELEMENTS cell (never a Rust buffer, plan rule 8).
     pub const REGS: usize = 64;
-    /// How the frame resumes: next, return or throw (int32).
+    /// How the frame resumes: next, return or throw (int32). The context of an `await` that waits in one (`jobs.rs`).
     pub const RESUME_MODE: usize = 72;
     /// Async functions and async generators: the promise or the request queue.
     pub const ASYNC: usize = 80;

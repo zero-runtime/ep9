@@ -44,11 +44,11 @@
 //!   program can put another object in the place of a first one, a place that was not given out is none.
 //! - A Proxy of a timer, or an object that inherits from one, works as the timer (`Obj::owner`): in node
 //!   all is in properties, which such an object passes on.
-//! - The number of a timer (`+timeout`, node's async id) counts up from 2 and is not the place.
+//! - The number of a timer (`+timeout`) is its async id (`async_hooks/scope.rs`) and is not the place.
 //!   `clearTimeout(number)` finds only a timer whose number was read, as in node.
 //!
 //! Not as in node: a Timeout shows one TimersList for all lists (`_idlePrev`, `_idleNext`), an Immediate
-//! does not show the next one, there are no async hooks (`Symbol(triggerId)` is 1), a setter for a field on
+//! does not show the next one, a setter for a field on
 //! a prototype does not run when an object is made, the ticks and jobs of a timer that threw run before the
 //! next timer, and a `refresh()` of the next due timer in a tick or a job counts (node took it already).
 #![deny(
@@ -67,6 +67,8 @@ use ep9_vm::{
     WellKnownSymbol,
 };
 
+use super::async_hooks::run_destroyed;
+use super::async_hooks::scope::{self, KeptScope};
 use super::{arg_type_error, get, inspect, shared};
 use crate::keep;
 use crate::loop_::SLOT;
@@ -88,6 +90,8 @@ mod tf {
     pub(super) const REFED: usize = 8;
     pub(super) const HAS_PRIMITIVE: usize = 9;
     pub(super) const ASYNC_ID: usize = 10;
+    pub(super) const TRIGGER_ID: usize = 11;
+    pub(super) const FRAME: usize = 12;
 }
 
 /// The fields of an Immediate, in node's order; then `#place`.
@@ -96,6 +100,9 @@ mod im {
     pub(super) const ARGV: usize = 3;
     pub(super) const DESTROYED: usize = 4;
     pub(super) const REFED: usize = 5;
+    pub(super) const ASYNC_ID: usize = 6;
+    pub(super) const TRIGGER_ID: usize = 7;
+    pub(super) const FRAME: usize = 8;
 }
 
 /// The parts of the record `R`; the keep table is the last one.
@@ -113,8 +120,6 @@ pub(crate) struct State {
     /// Per-place tag for F1 `node:timers/promises` entries (`0` = normal JS timer/immediate,
     /// `1` = promise resolving to `undefined`, `2` = `[promise, val(, place)]` entry).
     promise_kind: RefCell<Vec<u8>>,
-    /// The last number of a timer or an immediate.
-    number: Cell<u64>,
     /// The timers whose number was read (node's `knownTimersById`): the number that was read, the place
     /// of the timer (`None`: it did not run at that time) and its number now, as `refresh()` can give
     /// it another one (0: `clearTimeout` got the number of a timer that did not run).
@@ -134,8 +139,6 @@ impl Default for State {
             free: RefCell::default(),
             places: Cell::new(0),
             promise_kind: RefCell::default(),
-            // (node's first timer has the number 2)
-            number: Cell::new(1),
             known: RefCell::default(),
             warned_negative: Cell::new(false),
             warned_nan: Cell::new(false),
@@ -191,12 +194,6 @@ impl State {
             self.promise_kind.borrow_mut().clear();
         }
         all
-    }
-
-    fn next_number(&self) -> Local<'static> {
-        let n = self.number.get() + 1;
-        self.number.set(n);
-        Local::number(n as f64)
     }
 }
 
@@ -363,6 +360,19 @@ impl<'s> Obj<'s> {
         cx.get(self.o, k)
     }
 
+    /// The fields `at`, in this order.
+    #[inline(always)]
+    fn all<const N: usize>(&self, cx: &mut Cx<'s>, at: [usize; N]) -> JsResult<[Local<'s>; N]> {
+        if let Some(all) = cx.fields_of(self.o, self.like, at) {
+            return Ok(all);
+        }
+        let mut all = [Local::undefined(); N];
+        for (v, i) in all.iter_mut().zip(at) {
+            *v = self.get(cx, i)?;
+        }
+        Ok(all)
+    }
+
     /// `o[field i]`, ToBoolean.
     #[inline]
     fn is(&self, cx: &mut Cx<'s>, i: usize) -> JsResult<bool> {
@@ -377,6 +387,21 @@ impl<'s> Obj<'s> {
         if !cx.set_field_of(self.o, self.like, i, v) {
             let k = self.key(cx, i)?;
             cx.set(self.o, k, v, true)?;
+        }
+        Ok(())
+    }
+
+    /// [`Obj::set`] of each of `at`, in this order.
+    #[inline]
+    fn set_all<const N: usize>(
+        &self,
+        cx: &mut Cx<'s>,
+        at: [(usize, Local<'s>); N],
+    ) -> JsResult<()> {
+        if !cx.set_fields_of(self.o, self.like, at) {
+            for (i, v) in at {
+                self.set(cx, i, v)?;
+            }
         }
         Ok(())
     }
@@ -953,6 +978,7 @@ fn new_timeout<'s>(
     n: &New<'s>,
 ) -> JsResult<Local<'s, JsObject>> {
     let after = Local::number(n.after);
+    let ids = rt.hooks.next();
     let values = [
         after,
         n.list,
@@ -964,15 +990,16 @@ fn new_timeout<'s>(
         Local::boolean(false),
         n.refed,
         Local::boolean(false),
-        rt.timers.next_number(),
-        Local::int32(1),
-        Local::undefined(),
+        Local::number(ids.id),
+        Local::number(ids.trigger),
+        cx.async_context(),
         Local::int32(n.place),
     ];
-    match cx.new_object_from(rec.timeout, &values) {
-        Some(o) => Ok(o),
-        None => broken(cx, "the first Timeout was changed"),
-    }
+    let Some(o) = cx.new_object_from(rec.timeout, &values) else {
+        return broken(cx, "the first Timeout was changed");
+    };
+    scope::made(cx, rt, ids, "Timeout", o.into())?;
+    Ok(o)
 }
 
 /// `setTimeout` and `setInterval`.
@@ -1148,8 +1175,8 @@ fn forget_number<'s>(cx: &mut Cx<'s>, rt: &Shared, t: &Obj<'s>) -> JsResult<()> 
 
 /// node's `cleanTimer`.
 fn clean<'s>(cx: &mut Cx<'s>, t: &Obj<'s>) -> JsResult<()> {
-    t.set(cx, tf::ON_TIMEOUT, Local::undefined())?;
-    t.set(cx, tf::TIMER_ARGS, Local::undefined())
+    let none = Local::undefined();
+    t.set_all(cx, [(tf::ON_TIMEOUT, none), (tf::TIMER_ARGS, none)])
 }
 
 /// `clearTimeout(o)` for an object: nothing if its `_onTimeout` is falsy.
@@ -1171,6 +1198,8 @@ fn unenroll<'s>(cx: &mut Cx<'s>, rec: &Rec<'s>, t: &Obj<'s>) -> JsResult<()> {
     t.set(cx, tf::DESTROYED, Local::boolean(true))?;
     let rt = shared(cx)?;
     forget_number(cx, &rt, t)?;
+    let id = t.get(cx, tf::ASYNC_ID)?.as_number().unwrap_or(0.0);
+    scope::gone(cx, &rt, id);
     rec.drop_place(cx, &rt, t)?;
     if in_list {
         t.set(cx, tf::IDLE_NEXT, Local::null())?;
@@ -1305,8 +1334,12 @@ fn refresh<'s>(
     let mut number = read;
     if t.is(cx, tf::DESTROYED)? || !cx.to_boolean(read) {
         t.set(cx, tf::DESTROYED, Local::boolean(false))?;
-        number = rt.timers.next_number();
+        let ids = rt.hooks.next();
+        number = Local::number(ids.id);
         t.set(cx, tf::ASYNC_ID, number)?;
+        t.set(cx, tf::TRIGGER_ID, Local::number(ids.trigger))?;
+        t.set(cx, tf::FRAME, cx.async_context())?;
+        scope::made(cx, &rt, ids, "Timeout", t.o.into())?;
     }
     // A number that was read while the timer did not run names it still.
     if place.is_some()
@@ -1487,12 +1520,20 @@ fn run_steps<'s>(cx: &mut Cx<'s>, rt: &Shared, rec: &Rec<'s>, t: &Obj<'s>) -> Js
             t.set(cx, tf::DESTROYED, Local::boolean(true))?;
             clean(cx, t)?;
             forget_number(cx, rt, t)?;
+            let id = t.get(cx, tf::ASYNC_ID)?.as_number().unwrap_or(0.0);
+            scope::gone(cx, rt, id);
         }
         return Ok(());
     }
     let args = t.get(cx, tf::TIMER_ARGS)?;
-    let called = call_with(cx, f, t.o, args, "timer._onTimeout");
-    finally(cx, called, |cx| after_timer(cx, rt, rec, t, start))
+    let kept = t.all(cx, [tf::FRAME, tf::ASYNC_ID, tf::TRIGGER_ID])?;
+    let [frame, id, trigger] = kept;
+    let kept = KeptScope::new(frame, id, trigger, t.o.into());
+    let id = kept.ids.id;
+    scope::run_kept(cx, rt, &kept, |cx| {
+        let called = call_with(cx, f, t.o, args, "timer._onTimeout");
+        finally(cx, called, |cx| after_timer(cx, rt, rec, t, start, id))
+    })
 }
 
 /// The callback of `t` ended: an interval waits again, `repeat` ms after `start`; a timer that the
@@ -1503,6 +1544,7 @@ fn after_timer<'s>(
     rec: &Rec<'s>,
     t: &Obj<'s>,
     start: u64,
+    id: f64,
 ) -> JsResult<()> {
     let repeat = t.get(cx, tf::REPEAT)?;
     if cx.to_boolean(repeat) && t.get(cx, tf::IDLE_TIMEOUT)?.as_number() != Some(-1.0) {
@@ -1522,20 +1564,23 @@ fn after_timer<'s>(
         return clean(cx, t);
     }
     t.set(cx, tf::DESTROYED, Local::boolean(true))?;
+    scope::gone(cx, rt, id);
     forget_number(cx, rt, t)
 }
 
 // ---- Immediate ----------------------------------------------------------------------------------
 
-/// `new Immediate(callback, args)`: it waits for the CHECK phase.
+/// `new Immediate(callback, args)`: it waits for the CHECK phase. `kind`: the name that an `init` hook gets.
 fn new_immediate<'s>(
     cx: &mut Cx<'s>,
     rec: &Rec<'s>,
+    kind: &str,
     callback: Local<'s>,
     args: Local<'s>,
 ) -> JsResult<Local<'s, JsObject>> {
     let rt = shared(cx)?;
     let place = rt.timers.take_place();
+    let ids = rt.hooks.next();
     let values = [
         Local::null(),
         Local::null(),
@@ -1543,13 +1588,15 @@ fn new_immediate<'s>(
         args,
         Local::boolean(false),
         Local::boolean(true),
-        rt.timers.next_number(),
-        Local::int32(1),
-        Local::undefined(),
+        Local::number(ids.id),
+        Local::number(ids.trigger),
+        cx.async_context(),
         Local::int32(place as i32),
     ];
     let made = match cx.new_object_from(rec.immediate, &values) {
-        Some(o) => rec.hold(cx, place, o).map(|()| o),
+        Some(o) => scope::made(cx, &rt, ids, kind, o.into())
+            .and_then(|()| rec.hold(cx, place, o))
+            .map(|()| o),
         None => broken(cx, "the first Immediate was changed"),
     };
     match made {
@@ -1572,7 +1619,23 @@ pub(crate) fn set_immediate<'s>(
     }
     let list = rest(cx, &args, 1)?;
     let rec = Rec::of_callee(cx, &args)?;
-    Ok(new_immediate(cx, &rec, callback, list)?.into())
+    Ok(new_immediate(cx, &rec, "Immediate", callback, list)?.into())
+}
+
+/// The answer of a request that ep9 has at once and node later: `callback(...answer)` in the CHECK phase. A hook hears
+/// of a request with node's name `kind`, not of an immediate.
+pub(crate) fn answer_later<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    kind: &str,
+    callback: Local<'s>,
+    answer: &[Local<'s>],
+) -> JsResult<()> {
+    let record = keep::timers(cx, k)?;
+    let rec = Rec::read(cx, record)?;
+    let list = cx.create_array_from_list(answer)?;
+    new_immediate(cx, &rec, kind, callback, list.into())?;
+    Ok(())
 }
 
 /// `new immediate.constructor(callback, args)`.
@@ -1583,14 +1646,14 @@ fn new_immediate_class<'s>(
     new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let rec = class_record(cx, &args, "Immediate")?;
-    let o = new_immediate(cx, &rec, args.get(0), args.get(1))?;
+    let o = new_immediate(cx, &rec, "Immediate", args.get(0), args.get(1))?;
     of_class(cx, o, args.callee().into(), new_target)
 }
 
 /// node's `cleanImmediate`.
 fn clean_immediate<'s>(cx: &mut Cx<'s>, i: &Obj<'s>) -> JsResult<()> {
-    i.set(cx, im::ON_IMMEDIATE, Local::undefined())?;
-    i.set(cx, im::ARGV, Local::undefined())
+    let none = Local::undefined();
+    i.set_all(cx, [(im::ON_IMMEDIATE, none), (im::ARGV, none)])
 }
 
 /// `clearImmediate(o)` for an object.
@@ -1599,9 +1662,14 @@ fn stop_immediate<'s>(cx: &mut Cx<'s>, rec: &Rec<'s>, o: Local<'s, JsObject>) ->
     if !i.is(cx, im::ON_IMMEDIATE)? || i.is(cx, im::DESTROYED)? {
         return Ok(());
     }
-    i.set(cx, im::DESTROYED, Local::boolean(true))?;
-    i.set(cx, im::REFED, Local::null())?;
+    let over = [
+        (im::DESTROYED, Local::boolean(true)),
+        (im::REFED, Local::null()),
+    ];
+    i.set_all(cx, over)?;
     let rt = shared(cx)?;
+    let id = i.get(cx, im::ASYNC_ID)?.as_number().unwrap_or(0.0);
+    scope::gone(cx, &rt, id);
     rec.drop_place(cx, &rt, &i)?;
     clean_immediate(cx, &i)
 }
@@ -1685,6 +1753,10 @@ fn immediate_has_ref<'s>(
 }
 
 /// The immediate `id` runs (the first part of its turn): node's `processImmediate` for one of them.
+///
+/// Never in line: in the frame of the loop its context would stay for the conservative scan until the next
+/// immediate runs.
+#[inline(never)]
 pub(crate) fn run_immediate<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
     let rt = shared(cx)?;
     let place = id & !SLOT;
@@ -1700,18 +1772,34 @@ pub(crate) fn run_immediate<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32
     };
     let i = rec.as_immediate(o);
     rec.drop_place(cx, &rt, &i)?;
-    i.set(cx, im::DESTROYED, Local::boolean(true))?;
-    i.set(cx, im::REFED, Local::null())?;
-    let args = i.get(cx, im::ARGV)?;
-    let f = i.get(cx, im::ON_IMMEDIATE)?;
+    let over = [
+        (im::DESTROYED, Local::boolean(true)),
+        (im::REFED, Local::null()),
+    ];
+    i.set_all(cx, over)?;
+    let fields = [
+        im::ARGV,
+        im::ON_IMMEDIATE,
+        im::FRAME,
+        im::ASYNC_ID,
+        im::TRIGGER_ID,
+    ];
+    let [args, f, frame, id, trigger] = i.all(cx, fields)?;
     // (node: `if (!argv)`)
     let args = if cx.to_boolean(args) {
         args
     } else {
         Local::undefined()
     };
-    let called = call_with(cx, f, o, args, "immediate._onImmediate");
-    finally(cx, called, |cx| clean_immediate(cx, &i))
+    let kept = KeptScope::new(frame, id, trigger, o.into());
+    let id = kept.ids.id;
+    // (node's own immediates come before those of the program)
+    run_destroyed(cx, &rt)?;
+    scope::run_kept(cx, &rt, &kept, |cx| {
+        let called = call_with(cx, f, o, args, "immediate._onImmediate");
+        scope::gone(cx, &rt, id);
+        finally(cx, called, |cx| clean_immediate(cx, &i))
+    })
 }
 
 #[cfg(test)]

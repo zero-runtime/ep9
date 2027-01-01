@@ -234,12 +234,18 @@ impl<'s> Cx<'s> {
             }
             let plain = !kinds::is_object(v)
                 || q.is_none() && self.has_no_then(v) && !self.is_promise(next);
-            if plain && self.finally_is_plain(p) {
+            // One test for the switch of the fast paths, the promise hook and the context (`JobState::is_direct`).
+            let direct = rt.jobs.is_direct();
+            let holds = direct && cache.species_path_holds(p.bits()) && cache.then_holds();
+            if plain && (holds || self.finally_is_plain(p)) {
                 // d-n. Promise.resolve gives a new promise that is fulfilled with `next`, and its
                 // built-in `then` queues the job.
                 call::fast_hit!(31);
                 if let Some(record) = record {
                     record.count(1);
+                }
+                if !direct {
+                    self.push_context();
                 }
                 self.push_job(Job::new(JobKind::Element, targets[0], v, at));
             } else {

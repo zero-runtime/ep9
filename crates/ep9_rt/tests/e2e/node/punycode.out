@@ -1,0 +1,52 @@
+[
+  'version true true true string',
+  'ucs2 true true true object',
+  'decode true true true decode 1 object',
+  'encode true true true encode 1 object',
+  'toASCII true true true toASCII 1 object',
+  'toUnicode true true true toUnicode 1 object'
+] [
+  'decode true true true ucs2decode 1 object',
+  'encode true true true ucs2encode 1 undefined'
+] 2.1.0
+"maana-pta"
+"-x-ca57232c"
+"8c9b"
+"--"
+""
+TypeError: Cannot read properties of undefined (reading 'length')
+TypeError: Cannot read properties of null (reading 'length')
+""
+"mañana"
+RangeError: Invalid input
+"x"
+RangeError: Overflow: input needs wider integers to process
+RangeError: Invalid input
+RangeError: Invalid input
+""
+TypeError: Cannot read properties of undefined (reading 'length')
+"xn--maana-pta.com"
+"джумла@xn--p-8sbkgc5ag7bhce.xn--ba-lmcq"
+"a.b.c.d"
+"a@b"
+TypeError: domain.split is not a function
+"mañana.com"
+"джумла@джpумлатест.bрфa"
+TypeError: Cannot read properties of undefined (reading 'split')
+[97,55296,98,128169,56320]
+"a💩"
+RangeError: Invalid code point 1114112
+TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+RangeError: Invalid code point 1.5
+false true
+true true 0 2 0
+true true
+[
+  'decode',
+  'default',
+  'encode',
+  'toASCII',
+  'toUnicode',
+  'ucs2',
+  'version'
+]

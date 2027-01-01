@@ -18,6 +18,7 @@ use ep9_vm::{
     Args, Cx, HostKey, HostTable, JsArray, JsObject, JsResult, Local, ObjectClass, PropAttrs,
 };
 
+use super::super::async_hooks::scope;
 use super::super::{get, path as node_path, timers};
 use super::checks;
 use super::error::uv_of;
@@ -50,7 +51,7 @@ const W_EE_CTOR: u64 = 13;
 const W_SLOTS: usize = 14;
 
 // ---- PollState private record slots --------------------------------------------------------------
-// Layout: [wdata, watcher, path, interval, bigint, open, refed, state, timer, start_ms, last_buf]
+// Layout: [wdata, watcher, path, interval, bigint, open, refed, state, timer, start_ms, last_buf, kept]
 
 const PS_WATCHER: u64 = 1;
 const PS_PATH: u64 = 2;
@@ -62,6 +63,7 @@ const PS_STATE: u64 = 7; // 0 = no stat yet, 1 = last ok, < 0 = last errno
 const PS_TIMER: u64 = 8;
 const PS_START_MS: u64 = 9;
 const PS_LAST_BUF: u64 = 10; // 144-byte ArrayBuffer holding [i64; 18] LE
+const PS_KEPT: u64 = 11; // what the listeners get back (`scope::keep`)
 
 const fn sym_item(slot: u64) -> HostKey {
     HostKey::Item(slot as u32)
@@ -287,6 +289,7 @@ fn make_poll<'s>(
         Local::undefined(),   // timer
         Local::number(0.0),   // start_ms
         Local::undefined(),   // last_buf (allocated lazily on first stat success)
+        Local::undefined(),   // kept
     ]);
     let [poll_proto, poll_key_v, poll_like] = slots(cx, wdata, W_POLL_PROTO)?;
     let Some(poll_key) = cx.as_key(poll_key_v) else {
@@ -301,6 +304,8 @@ fn make_poll<'s>(
     } else {
         return Err(cx.throw_type_error("ep9_rt: Poll missing prototype"));
     };
+    let kept = scope::keep(cx, "STATWATCHER", handle.into())?;
+    front::put_slot(cx, pstate.into(), PS_KEPT, kept);
     schedule_poll_stat(cx, wdata, pstate)?;
     Ok(handle)
 }
@@ -321,15 +326,17 @@ fn schedule_poll_stat<'s>(
     let raw_os = checks::given_path(cx, front_rec, path_js, "filename")?.name(cx)?;
     let ap = AsyncPath::capture(cx, raw_os)?;
     let op = PendingOp::WatchStat(Box::new(WatchStatOp { path: ap }));
-    promises::schedule_op_extra(
-        cx,
-        front_rec,
-        Local::undefined(),
-        Local::undefined(),
-        Local::undefined(),
-        &[wdata, pstate.into()],
-        op,
-    )
+    scope::quiet(cx, |cx| {
+        promises::schedule_op_extra(
+            cx,
+            front_rec,
+            Local::undefined(),
+            Local::undefined(),
+            Local::undefined(),
+            &[wdata, pstate.into()],
+            op,
+        )
+    })
 }
 
 pub(super) struct WatchStatOp {
@@ -420,11 +427,10 @@ fn step_watch_stat_inner<'s>(
         let set_to = cx.new_builtin_closure(timers::set_timeout, "setTimeout", 2, timer_rec);
         let wake_data = cx.new_record(&[wdata, pstate_v]);
         let wake = cx.new_builtin_closure(poll_timer_wake, "", 0, wake_data);
-        let timer = cx.call(
-            set_to,
-            Local::undefined(),
-            &[wake.into(), Local::number(wait)],
-        )?;
+        let timer = scope::quiet(cx, |cx| {
+            let args = [wake.into(), Local::number(wait)];
+            cx.call(set_to, Local::undefined(), &args)
+        })?;
         front::put_slot(cx, pstate_v, PS_TIMER, timer);
         let [refed_v] = slots(cx, pstate_v, PS_REFED)?;
         if refed_v.as_bool() != Some(true) {
@@ -479,7 +485,10 @@ fn emit_poll_change<'s>(
     let prev_stats = stats::of_numbers(cx, sr, before, bigint)?;
     let emit_fn = cx.get_v(watcher, "emit")?;
     let ev = cx.key("change").value();
-    cx.call(emit_fn, watcher, &[ev, curr_stats, prev_stats])?;
+    let [kept] = slots(cx, pstate, PS_KEPT)?;
+    scope::run(cx, kept, |cx| {
+        cx.call(emit_fn, watcher, &[ev, curr_stats, prev_stats])
+    })?;
     Ok(())
 }
 
@@ -530,6 +539,9 @@ fn poll_close<'s>(
     let wdata = cx.closure_data(args.callee());
     if let Some(pstate) = get_poll_state(cx, wdata, this)? {
         front::put_slot(cx, pstate.into(), PS_OPEN, Local::boolean(false));
+        let [kept] = slots(cx, pstate, PS_KEPT)?;
+        front::put_slot(cx, pstate.into(), PS_KEPT, Local::undefined());
+        scope::over(cx, kept);
         let [timer] = slots(cx, pstate, PS_TIMER)?;
         if !timer.is_undefined() {
             front::put_slot(cx, pstate.into(), PS_TIMER, Local::undefined());

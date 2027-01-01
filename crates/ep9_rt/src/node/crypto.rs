@@ -50,7 +50,7 @@
 mod argon2;
 pub(super) mod calls;
 pub(super) mod checks;
-mod constants;
+pub(super) mod constants;
 pub(super) mod data;
 mod digest;
 mod hash;

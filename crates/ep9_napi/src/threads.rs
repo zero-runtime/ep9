@@ -19,12 +19,13 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
-use ep9_vm::{Cx, GlobalId, JsResult, Local};
+use ep9_vm::{Cx, GlobalId, JsResult, Local, Throw};
 
 use crate::call::{guarded, into_module};
 use crate::env::{AddonState, Env, need_id, ptr_id};
 use crate::fail::{Fail, Res};
 use crate::refs;
+use crate::seam::Resource;
 use crate::slab::{Kind, Slab, SlabId};
 use crate::types::{CallJs, Complete, Data, EnvPtr, Execute, Finalize, Id, Status};
 
@@ -172,6 +173,7 @@ struct Side {
     f: Arc<ThreadFn>,
     env: &'static Env,
     func: Option<GlobalId>,
+    resource: Option<Resource>,
     call: Option<CallJs>,
     finalizer: Option<Finalize>,
     finalize_data: Data,
@@ -182,6 +184,7 @@ struct Side {
 /// What `napi_create_threadsafe_function` gets.
 pub(crate) struct NewThreadFn<'s> {
     pub(crate) func: Option<Local<'s>>,
+    pub(crate) resource: Option<Resource>,
     pub(crate) room: usize,
     pub(crate) threads: usize,
     pub(crate) finalizer: Option<Finalize>,
@@ -242,6 +245,7 @@ pub(crate) fn new_function<'s>(
         f,
         env,
         func: n.func.map(|v| cx.new_global(v)),
+        resource: n.resource,
         call: n.call,
         finalizer: n.finalizer,
         finalize_data: n.finalize_data,
@@ -273,6 +277,7 @@ struct Work {
     execute: Execute,
     complete: Option<Complete>,
     data: Data,
+    resource: Option<Resource>,
     /// The pool has it, or its end is on the way.
     queued: bool,
     /// The addon deleted it while the pool had it.
@@ -351,12 +356,14 @@ pub(crate) fn new_work(
     execute: Execute,
     complete: Option<Complete>,
     data: Data,
+    resource: Option<Resource>,
 ) -> Res<SlabId> {
     let work = Work {
         env,
         execute,
         complete,
         data,
+        resource,
         queued: false,
         deleted: false,
     };
@@ -443,16 +450,42 @@ pub(crate) fn cancel_work(env: &Env, id: Id) -> Res {
 }
 
 /// node frees a work at once, also one that the pool has; here such a one ends after its `complete`.
-pub(crate) fn delete_work(env: &Env, id: Id) -> Res {
-    let id = need_id(id)?;
-    let mut works = env.st().threads.works.borrow_mut();
+pub(crate) fn delete_work(cx: &mut Cx<'_>, env: &Env, id: Id) -> Res {
+    let (id, st) = (need_id(id)?, env.st());
+    let mut works = st.threads.works.borrow_mut();
     let work = works.get_mut(id).ok_or(Fail::ARG)?;
     if work.queued {
         work.deleted = true;
-    } else {
-        works.remove(id);
+        return Ok(());
     }
+    let resource = work.resource;
+    works.remove(id);
+    drop(works);
+    end_resource(cx, st, resource);
     Ok(())
+}
+
+// ---- the resources of node:async_hooks ----------------------------------------------------------
+
+/// Runs `f` in the context of `of` (node: `CallbackScope`). The exception of `f` stays as it is.
+pub(crate) fn in_resource<'s, T, E: From<Throw>>(
+    cx: &mut Cx<'s>,
+    st: &AddonState,
+    of: Option<Resource>,
+    f: impl FnOnce(&mut Cx<'s>) -> Result<T, E>,
+) -> Result<T, E> {
+    let before = st.host.enter(cx, of)?;
+    let out = f(cx);
+    if let Some(before) = before {
+        st.host.leave(cx, before, out.is_err())?;
+    }
+    out
+}
+
+fn end_resource(cx: &mut Cx<'_>, st: &AddonState, of: Option<Resource>) {
+    if let Some(of) = of {
+        st.host.resource_ended(cx, of);
+    }
 }
 
 // ---- the turns of the runtime -------------------------------------------------------------------
@@ -535,7 +568,15 @@ pub fn run(cx: &mut Cx<'_>, job: Job) -> JsResult<()> {
     }
 }
 
-fn call<'s>(cx: &mut Cx<'s>, st: &AddonState, handle: u32, data: Data) -> JsResult<()> {
+fn call(cx: &mut Cx<'_>, st: &AddonState, handle: u32, data: Data) -> JsResult<()> {
+    let of = {
+        let functions = st.threads.functions.borrow();
+        functions.get(&handle).and_then(|s| s.resource)
+    };
+    in_resource(cx, st, of, |cx| call_in(cx, st, handle, data))
+}
+
+fn call_in<'s>(cx: &mut Cx<'s>, st: &AddonState, handle: u32, data: Data) -> JsResult<()> {
     let (env, call_js, func, context) = {
         let functions = st.threads.functions.borrow();
         let Some(s) = functions.get(&handle) else {
@@ -599,16 +640,15 @@ fn end_function(cx: &mut Cx<'_>, st: &AddonState, handle: u32) -> JsResult<()> {
         }
     }
     let ended = match side.finalizer {
-        Some(f) => {
-            let thrown = refs::finalizer_in(cx, side.env, f, side.finalize_data, context);
-            match thrown {
-                Ok(Some(e)) => report(cx, side.env, e),
-                Ok(None) => Ok(()),
-                Err(t) => Err(t),
+        Some(f) => in_resource(cx, st, side.resource, |cx| {
+            match refs::finalizer_in(cx, side.env, f, side.finalize_data, context)? {
+                Some(e) => report(cx, side.env, e),
+                None => Ok(()),
             }
-        }
+        }),
         None => Ok(()),
     };
+    end_resource(cx, st, side.resource);
     if let Some(g) = side.func {
         cx.drop_global(g);
     }
@@ -632,32 +672,38 @@ fn complete(cx: &mut Cx<'_>, st: &AddonState, id: SlabId, status: Status) -> JsR
     let threads = &st.threads;
     threads.away.set(threads.away.get().saturating_sub(1));
     st.host.release();
-    let (env, f, data) = {
+    let (env, f, data, resource) = {
         let mut works = threads.works.borrow_mut();
         let Some(w) = works.get_mut(id) else {
             return Ok(());
         };
         // `complete` can queue it again, and mostly deletes it.
         w.queued = false;
-        (w.env, w.complete, w.data)
+        (w.env, w.complete, w.data, w.resource)
     };
-    let mut thrown = Ok(None);
+    let mut ended = Ok(());
     if let Some(f) = f {
-        let top = st.handle_top(cx);
-        // SAFETY: the function pointer that the addon gave with its data, on the thread of the env.
-        let done = into_module(cx, env, |env| unsafe { f(env, status, data) });
-        thrown = done.map(|((), thrown)| thrown);
-        st.handle_cut(cx, top);
+        ended = in_resource(cx, st, resource, |cx| {
+            let top = st.handle_top(cx);
+            // SAFETY: the function pointer that the addon gave with its data, on the thread of the env.
+            let done = into_module(cx, env, |env| unsafe { f(env, status, data) });
+            st.handle_cut(cx, top);
+            match done?.1 {
+                Some(e) => st.host.uncaught(cx, e),
+                None => Ok(()),
+            }
+        });
     }
     let mut works = threads.works.borrow_mut();
-    if works.get(id).is_some_and(|w| w.deleted && !w.queued) {
+    let gone = works.get(id).is_some_and(|w| w.deleted && !w.queued);
+    if gone {
         works.remove(id);
     }
     drop(works);
-    match thrown? {
-        Some(e) => env.st().host.uncaught(cx, e),
-        None => Ok(()),
+    if gone {
+        end_resource(cx, st, resource);
     }
+    ended
 }
 
 // ---- the end of the runtime ---------------------------------------------------------------------

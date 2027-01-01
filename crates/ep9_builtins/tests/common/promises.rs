@@ -206,7 +206,7 @@ function use(tag, p) { ticks(7); (async function () { log(tag, 'await', await p)
 ";
 
 /// The text of the script `src` of a case ([`WARM`]).
-fn text_of(src: &str) -> String {
+pub fn text_of(src: &str) -> String {
     let (head, rest) = match (src.strip_prefix("@W"), src.strip_prefix("@V")) {
         (Some(rest), _) => ([WARM, USE].concat(), rest),
         (_, Some(rest)) => (WARM.to_string(), rest),
@@ -247,7 +247,7 @@ pub fn run_with(
 /// <hits>` (the 6 counts of [`COUNTED`]), the script, and `> ` with node's lines, joined by `|`.
 /// A plain element of `Promise.all`, `allSettled`, `any` and `race` counts in the last one alone. A
 /// `then` counts when it makes its promise with no capability.
-const CASES: &str = include_str!("../golden/promise-set.txt");
+pub const CASES: &str = include_str!("../golden/promise-set.txt");
 
 /// Runs each case of `group` on, off and under GC stress, and checks the lines (node's) and the
 /// hits: a guard that takes a fast path more or less often than the case says is wrong, and with

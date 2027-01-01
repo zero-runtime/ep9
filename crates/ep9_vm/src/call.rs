@@ -2162,6 +2162,8 @@ pub(crate) fn set_human_fast_paths(rt: &Runtime, on: bool) {
         off.push(rt.id);
     }
     ANY_OFF.store(!off.is_empty(), std::sync::atomic::Ordering::Relaxed);
+    drop(off);
+    rt.jobs.renew_direct(rt);
 }
 
 /// The FASTDIFF hit counters (route P0-FASTHITS; feature `fastdiff-hits`, which only the

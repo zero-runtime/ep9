@@ -1312,7 +1312,7 @@ fn argon2<'s>(
     let token = next_token();
     let done = done_fn(cx, data)?;
     let entry = cx.new_record(&[done, Local::number(token as f64), callback]);
-    keep::store(cx, k, op_id, entry)?;
+    keep::store(cx, k, op_id, "ARGON2REQUEST", entry)?;
 
     let outcome: OutcomeSlot = Arc::new(Mutex::new(None));
     let cancelled = Arc::new(AtomicBool::new(false));

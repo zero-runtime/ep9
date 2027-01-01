@@ -178,6 +178,9 @@ pub(crate) fn async_generator_await(cx: &mut Cx, g: u64, value: u64) -> Res<u64>
     let g = running_generator(cx, g, "AsyncGeneratorAwait")?;
     let c = promise_constructor(cx)?;
     let mut acx = abi::Cx::new(cx);
+    if acx.await_hooked(g, value, generator::ag_first_promise(g))? {
+        return Ok(UNDEFINED);
+    }
     // 2. Let promise be ? PromiseResolve(%Promise%, value).
     let promise = acx.promise_resolve(
         Local::<JsObject>::from_bits(c),

@@ -934,6 +934,29 @@ impl Store {
         unsafe { move_block(self.cell, at(from + lo), at(to + lo), n, simd) };
     }
 
+    /// Copies `n` Values of another ELEMENTS cell `src`, from its element `from` on, to the elements from `to`
+    /// on. Both ranges are inside the capacities. The barrier is that of [`Store::move_words`]: the words go
+    /// through `wr` for as long as this cell would fire. Not a GC point.
+    fn copy_words(&self, rt: &Runtime, to: u32, src: CellPtr, from: u32, n: u32) {
+        let at = |i: usize| elems::DATA + 8 * i;
+        let (to, from, n) = (to as usize, from as usize, n as usize);
+        assert!(!self.doubles && src != self.cell && to + n <= self.capacity() as usize);
+        assert!(from + n <= object::rd_i32(src, elems::CAPACITY) as usize);
+        let threshold = rt.heap.barrier().threshold();
+        let bulk = threshold < ep9_heap::threshold::MARKING;
+        // SAFETY: `cell` is live (crate invariant).
+        let header = unsafe { self.cell.header() };
+        let mut done = 0;
+        while done < n && (!bulk || header.gc_state() <= threshold) {
+            let v = object::rd(src, at(from + done));
+            object::wr(&rt.heap, self.cell, at(to + done), v);
+            done += 1;
+        }
+        // SAFETY: both ranges are inside live cells that are not the same (asserted above). No store of these
+        // words would fire (the loop above), and no marker runs next to this thread (`bulk`).
+        unsafe { copy_block((src, at(from + done)), (self.cell, at(to + done)), n - done) };
+    }
+
     /// Writes a hole into the elements `from..to`, inside the capacity. A hole is no cell: no
     /// barrier (E1). Not a GC point.
     #[inline(always)]
@@ -1661,15 +1684,13 @@ fn put_run(rt: &Runtime, a: u64, to: u32, src: &Store, from: u32, n: u32, room: 
         }
     } else if doubles {
         put_doubles(old.cell, at(to), src.words(from, n), src.doubles);
-    } else {
+    } else if src.doubles {
         for (i, w) in src.words(from, n).iter().enumerate() {
-            let v = if src.doubles {
-                object::double_value(w.bits())
-            } else {
-                w.bits()
-            };
+            let v = object::double_value(w.bits());
             object::wr(&rt.heap, old.cell, at(to) + 8 * i, v);
         }
+    } else {
+        old.copy_words(rt, to, src.cell, from, n);
     }
     if end > object::array_len(a) {
         object::set_array_len(rt, a, end);
@@ -3045,5 +3066,64 @@ mod tests {
         assert_eq!(text_place(words, atom_b, false, false), Some(0));
         let atom_miss = crate::atoms::intern_latin1(rt, b"prefix_0_middle_CCCC_suffix_0");
         assert_eq!(text_place(words, atom_miss, false, false), None);
+    }
+
+    /// A copy into the store that an old Array has already: the first word that is a young cell goes through
+    /// the barrier, the rest go in one block, and the young collection finds them all. For a cell on a page and
+    /// for a large one.
+    #[test]
+    fn a_copy_into_an_old_store_keeps_young_elements() {
+        /// The young strings die with this frame, but for the copies.
+        #[inline(never)]
+        fn copy_young(cx: &mut Cx<'_>, rt: &Runtime, a: u64, n: u32) {
+            let src = object::new_array(rt, n as usize);
+            for i in 0..n {
+                let v = match i % 3 {
+                    0 => int32_bits(i as i32),
+                    _ => string::new_string_latin1(rt, format!("young_{i}").as_bytes()),
+                };
+                assert!(object::array_set(rt, src, i, v));
+            }
+            let [a, src] = [a, src].map(Local::<'_, JsObject>::from_bits);
+            let n = u64::from(n);
+            assert_eq!(cx.dense_copy(a, 2, src, 0, n, 0).unwrap(), n);
+        }
+        for n in [5, 200, 4_000] {
+            let mut c = config(Dispatch::DEFAULT, false);
+            c.heap.generational = true;
+            c.heap.verify_after_gc = true;
+            let mut iso = isolate(c);
+            let iso: &mut Isolate = &mut iso;
+            let mut cx = Cx::new(&mut iso.cx);
+            let rt: &Runtime = &iso.rt;
+            let a = object::new_array(rt, n as usize + 2);
+            for i in 0..n + 2 {
+                let v = string::new_string_latin1(rt, format!("old_{i}").as_bytes());
+                assert!(object::array_set(rt, a, i, v));
+            }
+            rt.heap.collect();
+            let cell = Store::of(a).unwrap().cell;
+            copy_young(&mut cx, rt, a, n);
+            assert_eq!(Store::of(a).unwrap().cell, cell, "the store has the room");
+            for full in [false, true] {
+                if full {
+                    rt.heap.collect();
+                } else {
+                    rt.heap.collect_minor();
+                }
+                let is = |i: u32, want: &str| {
+                    let v = object::array_get(a, i).expect("an element");
+                    assert!(string::is_latin1_text(v, want.as_bytes()), "{i} of {n}");
+                };
+                is(1, "old_1");
+                for i in 0..n {
+                    if i % 3 == 0 {
+                        assert_eq!(object::array_get(a, i + 2), Some(int32_bits(i as i32)));
+                    } else {
+                        is(i + 2, &format!("young_{i}"));
+                    }
+                }
+            }
+        }
     }
 }

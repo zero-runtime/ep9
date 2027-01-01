@@ -58,6 +58,8 @@ use crate::loop_::{SLOT, Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
 use crate::net::sock::Pass;
+use crate::node::async_hooks;
+use crate::node::async_hooks::scope::{self, Held};
 use crate::node::{addon, last_calls, net, process, timers, worker, worker_threads};
 use crate::serve;
 use crate::state::ExitState;
@@ -113,7 +115,7 @@ fn guard<'s>(
     match process::fatal(cx, k, e, "uncaughtException") {
         Ok(true) => {
             after_caught();
-            Ok(())
+            scope::after_caught(cx)
         }
         Ok(false) => {
             last_calls(cx, k)?;
@@ -167,6 +169,9 @@ fn drain<'s>(
         Ticks::Pushed => maybe.get(),
         Ticks::Jobs => false,
     };
+    if scope::may_be_on() {
+        state::with_current(|rt| scope::clean(cx, rt));
+    }
     // The error that ends this worker.
     let mut last: Option<Local<'s>> = None;
     loop {
@@ -661,16 +666,19 @@ impl<'a> VmHost<'a> {
                 crate::node::get(cx, k, "node:process")?;
             }
             made.set(true);
-            let list = cx.take_rejected_promises()?;
+            let list = cx.take_rejected_with_contexts()?;
             let len = cx.get(list, "length")?.as_number().unwrap_or(0.0) as u64;
             for main in [true, false] {
-                for i in (0..len).step_by(2) {
+                for i in (0..len).step_by(3) {
                     let (p, reason) = (cx.get_index(list, i)?, cx.get_index(list, i + 1)?);
+                    let context = cx.get_index(list, i + 2)?;
                     // (a listener can give a later promise of the list a handler: it comes all the
                     // same, as in node)
                     if keep::is_main(cx, k, p)? != main {
                         continue;
                     }
+                    // (a listener sees the async context of the rejection)
+                    cx.swap_async_context(context);
                     let error = match main {
                         true => Some(reason),
                         false => match process::rejected(cx, k, reason, p) {
@@ -777,24 +785,32 @@ impl<'a> VmHost<'a> {
     pub(crate) fn run_entry(&mut self, job: EntryJob) -> Turn {
         match job {
             EntryJob::Script { unit, file } => self.entry_body(|cx, _| {
+                state::with_current(|rt| rt.hooks.enter_main());
                 cx.run_script(unit, &file)?;
+                scope::leave_main();
                 Ok(())
             }),
             EntryJob::Eval { unit, id, cwd } => {
                 let worker = self.shared.workers.is_worker();
                 self.turn(|cx, k| {
+                    state::with_current(|rt| rt.hooks.enter_main());
                     cjs::install_eval(cx, k, id, &cwd)?;
                     if worker {
                         worker::name_eval(cx, &cwd)?;
                     }
                     let name = if worker { worker::EVAL_NAME } else { EVAL_NAME };
                     let r = cx.run_script(unit, name);
-                    worker::entry_ran(cx, k, r.map(|_| ()))
+                    worker::entry_ran(cx, k, r.map(|_| ()))?;
+                    scope::leave_main();
+                    Ok(())
                 })
             }
             EntryJob::Cjs { id, unit } => self.turn(|cx, k| {
+                state::with_current(|rt| rt.hooks.enter_main());
                 let r = cjs::run_main(cx, k, id, unit);
-                worker::entry_ran(cx, k, r)
+                worker::entry_ran(cx, k, r)?;
+                scope::leave_main();
+                Ok(())
             }),
             EntryJob::Module { boot } => self.turn(|cx, k| {
                 let f = cx.run_script(boot, BOOT_NAME)?;
@@ -831,6 +847,10 @@ impl TurnHost for VmHost<'_> {
             }
             Task::Timer(id) => self.turn(|cx, k| timers::run_timer(cx, k, id)),
             Task::Immediate(id) if id & SLOT == 0 => {
+                if self.shared.hooks.counts.takes(id) {
+                    let shared = Rc::clone(&self.shared);
+                    return self.turn(|cx, _| async_hooks::run_destroyed(cx, &shared));
+                }
                 if addon::drains(&self.shared.addons, id) {
                     return self.turn(|cx, _| addon::drain(cx));
                 }
@@ -884,7 +904,11 @@ impl TurnHost for VmHost<'_> {
                         end => return end,
                     }
                 }
-                self.turn(|cx, k| crate::node::child::end_turn(cx, k, &shared, id))
+                self.turn(|cx, k| {
+                    scope::run_held(cx, Held::Handle(id), |cx| {
+                        crate::node::child::end_turn(cx, k, &shared, id)
+                    })
+                })
             }
             // (node calls nothing at the end of the handle of a signal)
             Task::Close(id) if self.shared.signals.closed(id) => Turn::Continue,

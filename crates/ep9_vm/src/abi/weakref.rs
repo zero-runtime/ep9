@@ -257,6 +257,8 @@ impl<'s> Cx<'s> {
                 }
             }
             link = weakref::next_link(rt, link);
+            // (a callback can leave an async context behind: the callbacks of the next registry and the jobs start with none)
+            rt.jobs.set_context(rt, UNDEFINED);
         }
         Ok(())
     }

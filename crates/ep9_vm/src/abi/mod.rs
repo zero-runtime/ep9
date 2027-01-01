@@ -40,12 +40,14 @@
 //! FinalizationRegistry, M4-P4 WEAKREF). `Cx::math_random` (Math.random over the isolate's
 //! xorshift128+ state, V9-D16) is in this file.
 
+mod async_context;
 mod bigint;
 mod collections;
 mod index;
 pub(crate) mod iter;
 mod jobs;
 mod local;
+mod promise_hooks;
 mod realm;
 mod regexp;
 mod script;
@@ -66,6 +68,7 @@ pub use self::jobs::{
 pub use self::local::{
     Downcast, FlatStr, JsArray, JsFunction, JsKey, JsObject, JsString, JsSymbol, JsValue, Local,
 };
+pub use self::promise_hooks::{PromiseEvent, PromiseHook};
 use self::ready::Name;
 pub use self::regexp::MatchRecord;
 pub use self::stack::{StackFrame, StackHooks};

@@ -1056,7 +1056,7 @@ pub const GEN_CONTEXT: u32 = crate::object::genf::CONTEXT as u32;
 /// OBJECT_LAYOUT. GENERATOR cell: its REGS cell, or undefined (`object::genf::REGS`): an ELEMENTS cell
 /// with the input at [`ELEMENTS_DATA`], then the parameters, then the registers.
 pub const GEN_REGS: u32 = crate::object::genf::REGS as u32;
-/// OBJECT_LAYOUT. GENERATOR cell: how it was resumed (`object::genf::RESUME_MODE`, an int32 Value).
+/// OBJECT_LAYOUT. GENERATOR cell: how it was resumed (`genf::RESUME_MODE`; an int32 Value while its frame runs).
 pub const GEN_RESUME_MODE: u32 = crate::object::genf::RESUME_MODE as u32;
 /// OBJECT_LAYOUT. GENERATOR cell: the promise of an async function (`object::genf::ASYNC`).
 pub const GEN_ASYNC: u32 = crate::object::genf::ASYNC as u32;

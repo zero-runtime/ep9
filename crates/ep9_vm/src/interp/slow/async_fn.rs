@@ -255,6 +255,9 @@ pub(crate) fn async_function_await(cx: &mut Cx, object: u64, value: u64) -> Res<
     let g = async_object(cx, object, "AsyncFunctionAwait")?;
     let c = promise_constructor(cx)?;
     let mut acx = abi::Cx::new(cx);
+    if acx.await_hooked(g, value, object::gen_get(g, genf::ASYNC))? {
+        return Ok(UNDEFINED);
+    }
     // 2. Let promise be ? PromiseResolve(%Promise%, value).
     let promise = acx.promise_resolve(
         Local::<JsObject>::from_bits(c),

@@ -244,6 +244,8 @@ impl Runtime {
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
             timers: crate::node::timers::State::default(),
+            hooks: Default::default(),
+            channels: Default::default(),
             files,
             dirs: crate::node::Dirs::default(),
             stdio,
@@ -368,6 +370,16 @@ impl Runtime {
             self.run_loop(RunMode::Default);
             if let Some(s) = self.status {
                 return s;
+            }
+            if self.shared.hooks.counts.waits() {
+                // node: `EmitProcessBeforeExit` calls the `destroy` hooks first
+                let shared = Rc::clone(&self.shared);
+                let t = VmHost::new(&mut self.isolate, Rc::clone(&self.shared))
+                    .turn(|cx, _| crate::node::async_hooks::run_destroyed(cx, &shared));
+                if let crate::loop_::Turn::Exit(s) = t {
+                    self.status = Some(s);
+                    return s;
+                }
             }
             let code = self.shared.exit.exit_code.get().unwrap_or(0);
             let t = VmHost::new(&mut self.isolate, Rc::clone(&self.shared))

@@ -1,0 +1,136 @@
+channel function channel 1 true true true
+hasSubscribers function hasSubscribers 1 true true true
+subscribe function subscribe 2 true true true
+tracingChannel function tracingChannel 1 true true true
+unsubscribe function unsubscribe 2 true true true
+Channel function Channel 1 true true true
+length number   false false true
+name string  7 false false true
+prototype object   false false false
+constructor function Channel 1 true false true
+subscribe function subscribe 1 true false true
+unsubscribe function unsubscribe 0 true false true
+bindStore function bindStore 2 true false true
+unbindStore function unbindStore 0 true false true
+hasSubscribers function get hasSubscribers   false true
+publish function publish 0 true false true
+runStores function runStores 3 true false true
+Channel {
+  _subscribers: undefined,
+  _stores: undefined,
+  name: 'a',
+  _index: undefined
+} true true false false
+constructor function ActiveChannel 0 true false true
+subscribe function subscribe 1 true false true
+unsubscribe function unsubscribe 1 true false true
+bindStore function bindStore 2 true false true
+unbindStore function unbindStore 1 true false true
+hasSubscribers function get hasSubscribers   false true
+publish function publish 1 true false true
+runStores function runStores 3 true false true ActiveChannel [ [Function: s1] ] 0 true true
+s1 { x: 1 } a
+s2 { x: 1 } a
+s1 { x: 1 } a
+s1 2 a
+s1 2 a
+true true false false undefined undefined undefined
+TypeError ERR_INVALID_ARG_TYPE The "channel" argument must be one of type string or symbol. Received undefined TypeError ERR_INVALID_ARG_TYPE The "channel" argument must be one of type string or symbol. Received null TypeError ERR_INVALID_ARG_TYPE The "channel" argument must be one of type string or symbol. Received type number (5) TypeError ERR_INVALID_ARG_TYPE The "subscription" argument must be of type function. Received type number (1) TypeError ERR_INVALID_ARG_TYPE The "subscription" argument must be of type function. Received undefined TypeError undefined Class constructor Channel cannot be invoked without 'new' TypeError ERR_INVALID_ARG_TYPE The "nameOrChannels" argument must be of type string or an instance of TracingChannel or Object. Received undefined TypeError ERR_INVALID_ARG_TYPE The "nameOrChannels" argument must be of type string or an instance of TracingChannel or Object. Received type number (5) TypeError undefined Cannot convert undefined or null to object TypeError ERR_INVALID_ARG_TYPE The "nameOrChannels.start" property must be an instance of Channel. Received an instance of Object
+y Symbol(s)
+run2 { q: 1 }
+run { again: { q: 1 } }
+m { q: 1 }
+in [String: 'th'] [ 1, 2, 3 ]
+ran { again: { q: 1 } }
+7
+run2 { q: 1 }
+run { again: { q: 1 } }
+m { q: 1 }
+TypeError undefined Function.prototype.apply was called on 5, which is a number and not a function
+ActiveChannel {
+  _subscribers: [ [Function (anonymous)] ],
+  _stores: SafeMap(2) [Map] {
+    { run: [Function: run] } => [Function (anonymous)],
+    { run: [Function: run] } => undefined
+  },
+  name: 'a',
+  _index: undefined
+} SafeMap(2) [Map] {
+  { run: [Function: run] } => [Function (anonymous)],
+  { run: [Function: run] } => undefined
+} [class SafeMap extends Map] length number   false false false
+name string  7 false false false
+prototype object   false false false
+groupBy function groupBy 2 false false false constructor function SafeMap 0 false false false
+get function get 1 false false false
+set function set 2 false false false
+has function has 1 false false false
+delete function delete 1 false false false
+clear function clear 0 false false false
+entries function entries 0 false false false
+forEach function forEach 1 false false false
+keys function keys 0 false false false
+size function get size   false false
+values function values 0 false false false
+false null true true true true Map SafeMap(1) [Map] { 1 => 2 } TypeError undefined Class constructor SafeMap cannot be invoked without 'new'
+true false true
+1 Symbol(s)
+[ true, [ 4 ] ]
+start object tracing:t:start  false false false
+end object tracing:t:end  false false false
+asyncStart object tracing:t:asyncStart  false false false
+asyncEnd object tracing:t:asyncEnd  false false false
+error object tracing:t:error  false false false TracingChannel {} false
+constructor function TracingChannel 1 true false true
+hasSubscribers function get hasSubscribers   false true
+subscribe function subscribe 1 true false true
+unsubscribe function unsubscribe 1 true false true
+traceSync function traceSync 1 true false true
+tracePromise function tracePromise 1 true false true
+traceCallback function traceCallback 1 true false true
+[ 1, 2 ]
+true
+start { c: 1 }
+end { c: 1, result: [ [String: 'me'], [ 1, 2 ] ] }
+[ [String: 'me'], [ 1, 2 ] ]
+start { c: 2 }
+error { c: 2, error: 'RangeError: no' }
+end { c: 2, error: 'RangeError: no' }
+RangeError undefined no
+start { c: 3 }
+f [String: 'me'] 9
+end { c: 3 }
+start {}
+end {}
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5) TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+start { c: 4 }
+end { c: 4 }
+start { c: 5 }
+end { c: 5 }
+start { c: 6 }
+end { c: 6 }
+asyncStart { c: 4, result: 6 }
+asyncEnd { c: 4, result: 6 }
+error { c: 5, error: '9' }
+asyncStart { c: 5, error: '9' }
+asyncEnd { c: 5, error: '9' }
+asyncStart { c: 6, result: 8 }
+asyncEnd { c: 6, result: 8 }
+got 6
+8
+rej 9
+asyncStart { c: 3, result: 'res' }
+cb null res
+asyncEnd { c: 3, result: 'res' }
+error { error: 'bad' }
+asyncStart { error: 'bad' }
+cb bad res
+asyncEnd { error: 'bad' }
+true false false
+m 1
+after
+m 1
+r
+unc sub
+unc tr
+unc sub

@@ -12,8 +12,9 @@ use ep9_vm::{
     PropAttrs, ReadSite, WellKnownSymbol,
 };
 
+use super::super::async_hooks::scope::{self, Held};
 use super::super::errors::{self, Code, validate};
-use super::super::{events, fs, inspect, process, shared, uv};
+use super::super::{diagnostics_channel, events, fs, inspect, process, shared, uv};
 use super::api::{OptsSnapRef, convert_to_valid_signal, materialize_snapshot};
 use super::data::{
     ChildData, Cp, FILE_INTERNAL, assign_prop, assign_props, call_fn, call_method, call_method_key,
@@ -165,6 +166,9 @@ fn process_spawn_core<'s>(
         }
     };
     drop(rt);
+    if id != 0 {
+        scope::hold(cx, Held::Handle(id), "PROCESSWRAP", proc_obj)?;
+    }
 
     let streams = cx.new_array();
     let open = i32::from(result.is_ok());
@@ -1003,6 +1007,7 @@ fn cp_ctor<'s>(
     if new_target.is_same_bits(&d.item(cx, Cp::ChildProcessClass))
         && let Some(child) = try_fast_new_child_process(cx, d)?
     {
+        tell(cx, "child_process", child.into(), None)?;
         return Ok(child.into());
     }
     let target: Local<'s> = match new_target.as_object() {
@@ -1012,6 +1017,7 @@ fn cp_ctor<'s>(
         None => this,
     };
     init_child_process(cx, d, target)?;
+    tell(cx, "child_process", target, None)?;
     Ok(if new_target.is_object() {
         target
     } else {
@@ -1066,13 +1072,36 @@ pub(super) fn new_child_process<'s>(
     d: ChildData<'s>,
 ) -> JsResult<Local<'s, JsObject>> {
     if let Some(child) = try_fast_new_child_process(cx, d)? {
+        tell(cx, "child_process", child.into(), None)?;
         return Ok(child);
     }
     let cp_class = d.object(cx, Cp::ChildProcessClass)?;
     let obj = cx.ordinary_create_from_constructor(cp_class, IntrinsicId::ObjectPrototype)?;
     init_child_process(cx, d, obj.into())?;
+    tell(cx, "child_process", obj.into(), None)?;
     Ok(obj)
 }
+
+/// `channel(name).publish({ process, [key]: value })`, if somebody listens.
+fn tell<'s>(
+    cx: &mut Cx<'s>,
+    name: &str,
+    process: Local<'s>,
+    more: Option<(&str, Local<'s>)>,
+) -> JsResult<()> {
+    diagnostics_channel::tell(cx, name, |cx| {
+        let o = cx.new_object();
+        cx.create_data_property_or_throw(o, "process", process)?;
+        if let Some((key, v)) = more {
+            cx.create_data_property_or_throw(o, key, v)?;
+        }
+        Ok(o.into())
+    })
+}
+
+const SPAWN_START: &str = "tracing:child_process.spawn:start";
+const SPAWN_END: &str = "tracing:child_process.spawn:end";
+const SPAWN_ERROR: &str = "tracing:child_process.spawn:error";
 
 /// Decodes either a negative libuv errno number or an internal `[code, errno]` pair.
 #[cold]
@@ -1307,6 +1336,7 @@ fn cp_spawn<'s>(
     }
 
     let (slots, stdio_len) = slots_of(cx, &parsed)?;
+    tell(cx, SPAWN_START, this, Some(("options", options)))?;
     let handle = get_prop(cx, this, "_handle")?;
 
     // Resolve `handle.spawn` ONCE: native fast path when unmodified, else invoke the resolved fn.
@@ -1438,6 +1468,23 @@ pub(super) fn cp_spawn_direct<'s>(
     assign_prop(cx, child.into(), "spawnargs", args_js.into())?;
 
     let (slots, stdio_len) = slots_of(cx, &parsed)?;
+    if diagnostics_channel::any(&*shared(cx)?) {
+        let opts = materialize_spawn_options(
+            cx,
+            d,
+            snapshot,
+            Some(&parsed),
+            &file_str,
+            args_js.into(),
+            cwd.as_deref(),
+            &env_pairs,
+            detached,
+            hide,
+            verbatim,
+        )?;
+        let opts = Some(("options", opts.into()));
+        tell(cx, SPAWN_START, child.into(), opts)?;
+    }
     // Read `_handle` and resolve `_handle.spawn` ONCE AFTER observable setup steps (stdio getters /
     // property setters may have replaced `_handle` or `_handle.spawn`).
     let handle = get_prop(cx, child.into(), "_handle")?;
@@ -1497,6 +1544,7 @@ fn finish_cp_spawn<'s>(
 ) -> JsResult<Local<'s>> {
     let ret_code = match &err_pair {
         None => {
+            tell(cx, SPAWN_END, this, None)?;
             let f = shared_fn(cx, d, Cp::FnOnSpawnNt, "onSpawnNT", 1, on_spawn_nt)?;
             next_tick(cx, d, f, &[this])?;
             0
@@ -1507,6 +1555,10 @@ fn finish_cp_spawn<'s>(
                 "EACCES" | "EAGAIN" | "EMFILE" | "ENFILE" | "ENOENT"
             ) =>
         {
+            if diagnostics_channel::any(&*shared(cx)?) {
+                let e = make_errno_exception(cx, code, *errno, "spawn")?;
+                tell(cx, SPAWN_ERROR, this, Some(("error", e.into())))?;
+            }
             let pair = make_uv_pair(cx, code, *errno)?;
             let f = shared_fn(cx, d, Cp::FnOnErrorNt, "onErrorNT", 2, on_error_nt)?;
             next_tick(cx, d, f, &[this, pair])?;
@@ -1518,6 +1570,7 @@ fn finish_cp_spawn<'s>(
         Some((code, errno)) => {
             assign_prop(cx, this, "_handle", Local::null())?;
             let ex = make_errno_exception(cx, code, *errno, "spawn")?;
+            tell(cx, SPAWN_ERROR, this, Some(("error", ex.into())))?;
             return Err(cx.throw(ex));
         }
     };
@@ -1745,6 +1798,8 @@ fn mark_done<'s>(
     set_slot(cx, entry, ENTRY_OPEN, Local::int32(open))?;
     if open == 0 {
         cx.collection_delete(map, ObjectClass::Map, id_val)?;
+        let id = id_val.as_number().unwrap_or(0.0);
+        scope::let_go(cx, Held::Handle(id as u32));
     }
     Ok(())
 }
@@ -1813,7 +1868,8 @@ pub(super) fn dispatch_stream_closed<'s>(
     };
     mark_done(cx, map, entry, id_val)?;
     if let Some(stream) = entry_stream(cx, entry, stream_i)? {
-        socket::on_closed(cx, d, stream)?;
+        socket::in_scope(cx, d, stream, |cx| socket::on_closed(cx, d, stream))?;
+        socket::over(cx, d, stream)?;
     }
     Ok(())
 }

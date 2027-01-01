@@ -815,6 +815,19 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           crates/ep9_rt/src/node/dns.rs (node:dns in Rust), from lib/dns.js
           and lib/internal/dns/{utils,promises}.js. The programs of
           crates/ep9_rt/tests/e2e/net are ep9's own.
+          Read from the sources at tag v24.22.1 (ce7aaf1c), in Rust:
+          crates/ep9_rt/src/node/async_hooks.rs and async_hooks/ (scope.rs,
+          storage.rs, resource.rs, hooks.rs, emitter.rs: node:async_hooks,
+          from lib/async_hooks.js, lib/internal/async_hooks.js,
+          lib/internal/async_context_frame.js,
+          lib/internal/async_local_storage/async_context_frame.js,
+          lib/internal/async_local_storage/run_scope.js,
+          src/env.cc, src/async_wrap.cc and src/api/callback.cc, and the class
+          EventEmitterAsyncResource of lib/events.js);
+          crates/ep9_rt/src/node/diagnostics_channel.rs (lib/diagnostics_channel.js);
+          crates/ep9_rt/src/node/constants.rs (lib/constants.js); and
+          crates/ep9_rt/src/node/punycode.rs (lib/punycode.js, which is
+          Punycode.js, below).
 Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
           buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, net/*.rs, dns.rs, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
@@ -978,6 +991,39 @@ THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
 OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
  ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+----------------------------------------------------------------------
+
+Punycode.js (MIT)
+-----------------
+
+Project:  Punycode.js, the mathiasbynens/punycode.js repository on GitHub
+Ported:   crates/ep9_rt/src/node/punycode.rs (node:punycode in Rust), from node's
+          lib/punycode.js (v24.22.1), which is Punycode.js 2.1.0. No recorded
+          source commit of Punycode.js: ep9 read node's file.
+Copyright: "Copyright Mathias Bynens <https://mathiasbynens.be/>" (kept at the top
+          of the file)
+
+----------------------------------------------------------------------
+Copyright Mathias Bynens <https://mathiasbynens.be/>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------
 
 ada-url (MIT)

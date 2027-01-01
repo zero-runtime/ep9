@@ -711,6 +711,15 @@ pub(super) fn copy_via_thread<'s>(
     }
 }
 
+/// Node's name of the request of an operation, by the target in its state: a callback or a promise.
+fn kind_of<'s>(cx: &Cx<'s>, state: Local<'s, JsArray>) -> &'static str {
+    let target = cx.dense_element(state, S_TARGET);
+    match target.is_some_and(|f| f.is_callable()) {
+        true => "FSREQCALLBACK",
+        false => "FSREQPROMISE",
+    }
+}
+
 /// Schedules a [`PendingOp`] with optional extra JS values kept in `S_EXTRA0..S_EXTRA3`.
 /// Uses compact 2-slot (callback) / 4-slot (promise) / `4 + n`-slot records.
 #[inline(never)]
@@ -752,7 +761,7 @@ pub(super) fn schedule_op_extra<'s>(
         cx.new_record(items.get(..4 + n).unwrap_or(&items))
     };
     let entry = cx.new_record(&[step_fn, state.into()]);
-    keep::store(cx, k, id, entry)?;
+    keep::store(cx, k, id, kind_of(cx, state), entry)?;
     rt.files.works.ops.borrow_mut().insert(id, op);
     rt.lp.start_op(id);
     Ok(())
@@ -772,7 +781,7 @@ fn continue_poll<'s>(
     let id = rt.lp.next_id();
     front::put_slot(cx, state.into(), S_ID, Local::int32(id.cast_signed()));
     let entry = cx.new_record(&[step_fn, state.into()]);
-    keep::store(cx, k, id, entry)?;
+    keep::store(cx, k, id, kind_of(cx, state), entry)?;
     rt.files.works.ops.borrow_mut().insert(id, op);
     rt.lp.start_op(id);
     Ok(())
@@ -3690,7 +3699,7 @@ fn step_rimraf<'s>(
                         Local::int32(new_id.cast_signed()),
                     );
                     let entry = cx.new_record(&[step_fn, sc.state.into()]);
-                    keep::store(cx, k, new_id, entry)?;
+                    keep::store(cx, k, new_id, kind_of(cx, sc.state), entry)?;
                     works.ops.borrow_mut().insert(new_id, PendingOp::Rimraf(op));
                     works.waiting_removals.borrow_mut().push_back(new_id);
                     return Ok(StepOutcome::Pending);
@@ -3788,7 +3797,7 @@ fn schedule_rimraf_retry<'s>(
     let new_id = rt.lp.next_id();
     front::put_slot(cx, state.into(), S_ID, Local::int32(new_id.cast_signed()));
     let entry = cx.new_record(&[step_fn, state.into()]);
-    keep::store(cx, k, new_id, entry)?;
+    keep::store(cx, k, new_id, kind_of(cx, state), entry)?;
     rt.files
         .works
         .ops

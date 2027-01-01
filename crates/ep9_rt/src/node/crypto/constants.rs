@@ -34,8 +34,15 @@ const CIPHERS: &str = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_A
      DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:\
      DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA";
 
+/// The names of `crypto.constants` with a value of their own (all but the accessor `defaultCipherList`).
+pub(in crate::node) fn names() -> impl Iterator<Item = &'static str> {
+    let [first, last] = CONSTANTS.map(numbers);
+    let first = first.map(|c| c.0).chain(["defaultCoreCipherList"]);
+    first.chain(last.map(|c| c.0))
+}
+
 /// A new object `crypto.constants`.
-pub(super) fn object<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+pub(in crate::node) fn object<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let o = cx.new_object_with_proto(Local::null());
     let ciphers = calls::text(cx, CIPHERS)?;
     let [first, last] = CONSTANTS;

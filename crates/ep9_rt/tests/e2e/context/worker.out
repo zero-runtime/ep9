@@ -1,0 +1,6 @@
+message from main  0 true main
+message await worker 0 main
+message timer worker main
+error end main
+exit 1 main true
+terminated 1 second

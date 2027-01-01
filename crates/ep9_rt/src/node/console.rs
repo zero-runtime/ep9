@@ -20,7 +20,7 @@ use ep9_vm::{
 };
 
 use super::inspect::{self, Options, bigint_text, has_builtin_to_string, number_text};
-use super::{console_state, object_of, shared};
+use super::{console_state, diagnostics_channel, object_of, shared};
 
 /// Cached `K.mods["ep9:inspect"]` record and pre-interned `"defaults"`, `"colors"`, and
 /// `"numericSeparator"` keys so hot `util.format` calls avoid `K.mods` lookups and key interning
@@ -66,13 +66,25 @@ const FAST_JSON_STR_CAP: usize = 1_000_000;
 /// Max own enumerable fields handled by the direct `%j` fast path.
 const FAST_JSON_FIELDS: usize = 16;
 
-/// The closure data of a method: 1 for stdout, 2 for stderr.
+/// The methods that [`log`] runs. Their channels have the names of the first five: `console.log` ..
+const LOGS: usize = 6;
+const CHANNELS: [&str; LOGS - 1] = [
+    "console.log",
+    "console.info",
+    "console.debug",
+    "console.error",
+    "console.warn",
+];
+/// The closure data of a method is its stream and, above this bit, its place in the table.
+const AT: i32 = 2;
+
+/// The streams: 1 for stdout, 2 for stderr.
 pub(super) const STDOUT: i32 = 1;
 pub(super) const STDERR: i32 = 2;
 
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, _k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
     let c = cx.new_object();
-    let table: [(&str, i32); 6] = [
+    let table: [(&str, i32); LOGS] = [
         ("log", STDOUT),
         ("info", STDOUT),
         ("debug", STDOUT),
@@ -80,8 +92,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, _k: Local<'s, JsObject>) -> JsResult<Loc
         ("warn", STDERR),
         ("dirxml", STDOUT),
     ];
-    for (name, fd) in table {
-        let f = cx.new_builtin_closure(log, name, 0, Local::int32(fd));
+    for (i, (name, fd)) in (0..).zip(table) {
+        let f = cx.new_builtin_closure(log, name, 0, Local::int32(fd | i << AT));
         cx.create_data_property_or_throw(c, name, f)?;
     }
     let more: [(&str, u32, HostFn); 2] = [("dir", 0, dir), ("assert", 0, assert)];
@@ -145,7 +157,19 @@ fn log<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let fd = cx.closure_data(args.callee()).as_int32().unwrap_or(STDOUT);
+    let data = cx.closure_data(args.callee()).as_int32().unwrap_or(STDOUT);
+    let fd = data & ((1 << AT) - 1);
+    if diagnostics_channel::any(&*shared(cx)?)
+        && let Some(name) = CHANNELS.get((data >> AT) as usize)
+    {
+        diagnostics_channel::tell(cx, name, |cx| {
+            let list = cx.new_array();
+            for (i, v) in (0..).zip(args.rest(0).iter()) {
+                cx.create_data_property_index_or_throw(list, i, v)?;
+            }
+            Ok(list.into())
+        })?;
+    }
     // (the text of values that are no objects runs no JS code)
     let quiet = (0..args.len()).all(|i| !args.get(i).is_object());
     let opts = colored(cx, fd, &args, 0, quiet)?;

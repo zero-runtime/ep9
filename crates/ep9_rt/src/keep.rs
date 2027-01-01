@@ -56,6 +56,9 @@ use ep9_vm::{
     PromiseState, PropertyDescriptor, WellKnownSymbol,
 };
 
+use crate::node::async_hooks::scope::{self, KeptScope};
+use crate::node::shared;
+
 /// The `Symbol.for` key of `K`.
 const KEY: &str = "ep9.rt";
 
@@ -231,13 +234,16 @@ fn length<'s>(cx: &mut Cx<'s>, a: Local<'s, JsArray>) -> JsResult<u64> {
     }
 }
 
-/// `K.cb[id] = entry` (a new step of a file operation).
+/// `K.cb[id] = entry` (a new step of a file operation), with the async context of now. `kind`: node's name of the
+/// resource.
 pub(crate) fn store<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     id: u32,
+    kind: &str,
     entry: Local<'s, JsArray>,
 ) -> JsResult<()> {
+    let entry = scope::wrap(cx, kind, entry)?;
     let cb = cb_table(cx, k)?;
     cx.set_index(cb, u64::from(id), entry, true)?;
     Ok(())
@@ -255,14 +261,23 @@ pub(crate) fn call<'s>(
     if release {
         cx.delete_index(cb, u64::from(id), false)?;
     }
-    call_entry(cx, entry, &format!("K.cb[{id}]"))
+    call_entry(cx, entry, "a K.cb entry")
 }
 
 /// Calls `K.cb[id]`, the entry `[step]` or `[step, id]` of a call of `node:fs`, as `step(id, true)`. The entry
 /// stays (`node/fs/work.rs`, `last_calls`).
 pub(crate) fn call_early<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
     let cb = cb_table(cx, k)?;
-    let Some(entry) = cx.get_index(cb, u64::from(id))?.as_array() else {
+    let entry = cx.get_index(cb, u64::from(id))?;
+    if let Some((kept, entry)) = scope::unwrap(cx, entry) {
+        let rt = shared(cx)?;
+        return scope::run_kept(cx, &rt, &kept, |cx| call_early_step(cx, entry));
+    }
+    call_early_step(cx, entry)
+}
+
+fn call_early_step<'s>(cx: &mut Cx<'s>, entry: Local<'s>) -> JsResult<()> {
+    let Some(entry) = entry.as_array() else {
         return Ok(());
     };
     let step = cx.get_index(entry, 0)?;
@@ -275,9 +290,34 @@ pub(crate) fn call_early<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -
     Ok(())
 }
 
-/// Calls the entry `[fn, ...args]` with `this` undefined. Its items go to a scratch list first
-/// (reading them can run JS: a getter), then to the arguments of the call (no JS between).
+/// Calls the entry `[fn, ...args]` with `this` undefined, in the async context that it was made in
+/// (`node/async_hooks/scope.rs`: the entry is in a record then, whose first item is no function). Its items go to a
+/// scratch list first (reading them can run JS: a getter), then to the arguments of the call (no JS between).
+#[inline]
 fn call_entry<'s>(cx: &mut Cx<'s>, entry: Local<'s>, what: &str) -> JsResult<()> {
+    match scope::unwrap(cx, entry) {
+        None => call_plain(cx, entry, what),
+        Some(kept) => call_kept(cx, entry, kept, what),
+    }
+}
+
+/// [`call_entry`] of a record of `scope::wrap`.
+#[inline(never)]
+fn call_kept<'s>(
+    cx: &mut Cx<'s>,
+    entry: Local<'s>,
+    (kept, own): (KeptScope<'s>, Local<'s>),
+    what: &str,
+) -> JsResult<()> {
+    let rt = shared(cx)?;
+    scope::run_kept(cx, &rt, &kept, |cx| {
+        let called = call_plain(cx, own, what);
+        scope::over(cx, entry);
+        called
+    })
+}
+
+fn call_plain<'s>(cx: &mut Cx<'s>, entry: Local<'s>, what: &str) -> JsResult<()> {
     let Some(arr) = entry.as_array() else {
         return type_error(cx, &format!("{what} is not an array [fn, ...args]"));
     };
@@ -339,6 +379,10 @@ pub(crate) fn run_ticks<'s>(
             let e = cx.catch_exception(t)?;
             requeue(cx, k, &batch, i + 1)?;
             return Err(cx.throw(e));
+        }
+        if !cx.async_context().is_undefined() {
+            // (`enterWith` in a tick that was made in no context)
+            cx.swap_async_context(Local::undefined());
         }
     }
     Ok(true)
@@ -584,6 +628,7 @@ pub(crate) fn push_tick<'s>(
     entry: Local<'s, JsArray>,
     maybe: &Cell<bool>,
 ) -> JsResult<()> {
+    let entry = scope::wrap(cx, "TickObject", entry)?;
     maybe.set(true);
     let list = ticks(cx, k)?;
     let n = length(cx, list)?;

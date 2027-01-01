@@ -8,9 +8,10 @@
 use super::jobs::{PROMISE_TABLE, below_a_pad, cell_alive, collect};
 use super::{config, isolate, on_big_stack, take_output};
 use crate::abi::PromiseState;
-use crate::frame::{UNDEFINED, int32_bits};
-use crate::jobs::{JobKind, PromiseObject, promise, reaction};
+use crate::frame::{NULL, UNDEFINED, int32_bits};
+use crate::jobs::{IN_CONTEXT, JobKind, PromiseObject, promise, reaction};
 use crate::kinds::{self, cell_kind};
+use crate::object::genf;
 use crate::{
     Args, Cx, Dispatch, IntrinsicId, Isolate, IsolateConfig, JsObject, JsResult, Local,
     ObjectClass, PropertyDescriptor,
@@ -174,6 +175,141 @@ fn a_derived_promise_stands_in_each_list_itself() {
             Ok(())
         })
         .unwrap();
+    });
+}
+
+/// In a context c (`jobs::IN_CONTEXT`): the first entry of a list holds c itself, with the mark behind it, and the ones after
+/// it are cells with one field more. Each job has c in front of it. The result of a pending promise stays undefined.
+#[test]
+fn an_entry_holds_its_context() {
+    each(|iso, label| {
+        iso.with_cx(|cx| {
+            let print = global(cx, "print")?;
+            let (p, a, b) = (pending(cx), cx.new_object(), cx.new_object());
+            cx.swap_async_context(a);
+            let d = cx.perform_promise_then_derived(p, print, Local::undefined());
+            assert_eq!(slot(cx, p, promise::REACTIONS), d.bits(), "{label}");
+            assert_eq!(slot(cx, d, promise::NEXT), IN_CONTEXT, "{label}");
+            assert_eq!(slot(cx, d, promise::RESULT), a.bits(), "{label}");
+            assert!(cx.promise_result(d)?.is_undefined(), "{label}: pending");
+            cx.swap_async_context(b);
+            let e = cx.perform_promise_then_derived(p, print, Local::undefined());
+            let cell = slot(cx, p, promise::REACTIONS);
+            assert_eq!(cell_kind(cell), kinds::ELEMENTS.get(), "{label}: a cell");
+            assert_eq!(crate::object::list_len(cell), reaction::COUNT_IN_CONTEXT);
+            assert_eq!(crate::object::list_get(cell, reaction::CONTEXT), b.bits());
+            assert_eq!(slot(cx, e, promise::RESULT), UNDEFINED, "{label}");
+            cx.swap_async_context(Local::undefined());
+            let f = cx.perform_promise_then_derived(p, print, Local::undefined());
+            assert_eq!(slot(cx, p, promise::REACTIONS), f.bits(), "{label}: none");
+            cx.fulfill_promise(p, Local::int32(3));
+            let jobs = [
+                (JobKind::Context, a.bits(), false, false),
+                (JobKind::Reaction, d.bits(), false, true),
+                (JobKind::Context, b.bits(), false, false),
+                (JobKind::Cell, cell, false, false),
+                (JobKind::Reaction, f.bits(), false, true),
+            ];
+            assert_eq!(queued(cx), jobs, "{label}");
+            assert_free(cx, d, label);
+            assert_eq!(slot(cx, d, promise::RESULT), UNDEFINED, "{label}");
+            cx.perform_microtask_checkpoint()?;
+            assert!(cx.async_context().is_undefined(), "{label}");
+            assert_eq!(take_output(), ["3", "3", "3"], "{label}");
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+/// In a context an object that waits in an `await` stands in the list with the link that it has without one: null, or the
+/// entry before it (H14, "Generators"). The context is in the place of the resume mode until the job is made. An object
+/// that a program can hold gets a cell behind another entry, as without a context.
+#[test]
+fn an_object_that_waits_holds_its_context() {
+    each(|iso, label| {
+        for reject in [false, true] {
+            iso.with_cx(|cx| {
+                let waiting = |cx: &mut Cx<'_>, mode| {
+                    let proto = cx.intrinsic(IntrinsicId::ObjectPrototype).bits();
+                    let none = UNDEFINED;
+                    let rt = cx.inner().rt();
+                    crate::object::new_generator(rt, proto, none, none, none, mode, 1)
+                };
+                let link = |g| crate::object::gen_regs(g).unwrap().get(genf::REGS_INPUT);
+                let mode = |g| crate::object::gen_get(g, genf::RESUME_MODE);
+                let (p, a, b) = (pending(cx), cx.new_object(), cx.new_object());
+                let [f, h, i] = [(); 3].map(|()| waiting(cx, genf::MODE_ASYNC_FUNCTION));
+                let g = waiting(cx, genf::MODE_ASYNC_GENERATOR);
+                cx.swap_async_context(a);
+                cx.perform_await(p, f);
+                assert_eq!(slot(cx, p, promise::REACTIONS), f, "{label}");
+                assert_eq!([link(f), mode(f)], [NULL, a.bits()], "{label}: alone");
+                cx.swap_async_context(b);
+                cx.perform_await(p, h);
+                assert_eq!(slot(cx, p, promise::REACTIONS), h, "{label}");
+                assert_eq!([link(h), mode(h)], [f, b.bits()], "{label}: behind");
+                cx.perform_await(p, g);
+                let cell = slot(cx, p, promise::REACTIONS);
+                assert_eq!(cell_kind(cell), kinds::ELEMENTS.get(), "{label}: a cell");
+                assert_eq!(crate::object::list_get(cell, reaction::NEXT), h, "{label}");
+                assert_eq!(crate::object::list_get(cell, reaction::CONTEXT), b.bits());
+                cx.swap_async_context(Local::undefined());
+                cx.perform_await(p, i);
+                let next = int32_bits(genf::RESUME_NEXT);
+                assert_eq!([link(i), mode(i)], [cell, next], "{label}: no context");
+                let q = pending(cx);
+                cx.swap_async_context(a);
+                let k = waiting(cx, genf::MODE_ASYNC_GENERATOR);
+                cx.perform_await(q, k);
+                assert_eq!([link(k), mode(k)], [NULL, a.bits()], "{label}: the first");
+                cx.swap_async_context(Local::undefined());
+                for p in [p, q] {
+                    match reject {
+                        false => cx.fulfill_promise(p, Local::int32(3)),
+                        true => cx.reject_promise(p, Local::int32(3)),
+                    }
+                }
+                let jobs = [
+                    (JobKind::Context, a.bits(), false, false),
+                    (JobKind::Await, f, reject, false),
+                    (JobKind::Context, b.bits(), false, false),
+                    (JobKind::Await, h, reject, false),
+                    (JobKind::Context, b.bits(), false, false),
+                    (JobKind::Await, g, reject, false),
+                    (JobKind::Await, i, reject, false),
+                    (JobKind::Context, a.bits(), false, false),
+                    (JobKind::Await, k, reject, false),
+                ];
+                assert_eq!(queued(cx), jobs, "{label} {reject}");
+                for g in [f, h, i, g, k] {
+                    assert_eq!([link(g), mode(g)], [UNDEFINED, next], "{label}: free");
+                }
+                // (the objects have no code to run)
+                let rt = cx.inner().rt();
+                while rt.jobs.pop().is_some() {}
+                Ok(())
+            })
+            .unwrap();
+        }
+    });
+}
+
+/// The mark in a list with no context in front of it: a value that the VM did not store.
+#[test]
+#[should_panic(expected = "the VM did not store")]
+fn a_forged_mark_panics() {
+    let mut iso = new_isolate(false, true);
+    let _ = iso.with_cx(|cx| {
+        let p = pending(cx);
+        cx.set_slot(
+            p,
+            ObjectClass::Promise,
+            promise::REACTIONS,
+            Local::boolean(false),
+        )?;
+        cx.fulfill_promise(p, Local::int32(1));
+        Ok(())
     });
 }
 

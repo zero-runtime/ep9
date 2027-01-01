@@ -60,7 +60,7 @@ fn queue_microtask<'s>(
     if !f.is_callable() {
         return Err(timers::not_a_function(cx, f));
     }
-    cx.enqueue_job(f, Local::undefined())?;
+    crate::node::async_hooks::queue_microtask(cx, f)?;
     Ok(Local::undefined())
 }
 

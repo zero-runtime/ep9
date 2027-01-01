@@ -26,7 +26,7 @@ use ep9_vm::{Args, Cx, GlobalId, JsFunction, JsKey, JsObject, Local, Throw};
 use crate::call::{CallInfo, FnTable};
 use crate::fail::{Fail, Res};
 use crate::refs::Reference;
-use crate::seam::Host;
+use crate::seam::{Host, Resource};
 use crate::slab::{Kind, Slab, SlabId};
 use crate::types::{EnvPtr, ErrorInfo, Id, Out, Status, Value};
 
@@ -88,9 +88,10 @@ pub(crate) struct AddonState {
     pub(crate) brands: Cell<i32>,
     pub(crate) life: crate::life::Life,
     pub(crate) threads: crate::threads::Threads,
-    /// Async contexts and open callback scopes: only their ids say something.
-    pub(crate) contexts: RefCell<Slab<()>>,
-    pub(crate) callback_scopes: RefCell<Slab<()>>,
+    /// Async contexts: what the runtime knows of each.
+    pub(crate) contexts: RefCell<Slab<Option<Resource>>>,
+    /// Open callback scopes: what each one puts back at its end.
+    pub(crate) callback_scopes: RefCell<Slab<Option<GlobalId>>>,
 }
 
 /// Packed 8-byte open handle scope: everything from `top` on ends with it.

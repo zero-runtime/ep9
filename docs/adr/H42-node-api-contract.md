@@ -78,14 +78,14 @@
 
 - **Gains.** The native library of Rolldown runs unchanged; an empty native call takes 0.88x of the time of `node --jitless` on arm64 and 1.07x to 1.17x on x64 (numbers in the PR).
 - **Costs.** 162 exported names in the program (161 functions, and `node_module_register`, which refuses an addon for V8); +0.07% (`-e`) and +0.03% (`run -e`) instructions at the start, +0.7% program size.
-- **Follow-ups.** The loop of libuv and `node:async_hooks` are not there; addons that need them do not work.
+- **Follow-ups.** The loop of libuv is not there; addons that need it do not work.
 
 ## Open questions
 
 | ID | Question | Needed by | Proposed default |
 |---|---|---|---|
 | H42-Q1 | `uv_*` functions for addons | M6 exit | none: list the packages that need them first |
-| H42-Q2 | Async hooks for the async contexts of an addon | with `node:async_hooks` | node's calls at the places marked in `abi/threads.rs` |
+| H42-Q2 | Async hooks for the async contexts of an addon | with `node:async_hooks` | node's calls at the places marked in `abi/threads.rs` **Filled 2026-12-31 (lane async-context):** `napi_async_init`, `napi_make_callback`, callback scopes, async work and thread-safe functions have an id, call the hooks as node does and run in the async context of their maker (`ep9_napi::Resource`, `Host::{new_resource, enter, leave, resource_ended}`). One difference: for an async work or a thread-safe function node 24.22.1 gives undefined for an `AsyncLocalStorage`; ep9 gives the store of the maker |
 | H42-Q3 | Addons in `ep9rt` and in AOT programs | after v1 | no |
 | H42-Q4 | Windows on arm64, musl | outside D2 | no |
 
@@ -101,3 +101,4 @@
 | 2026-12-27 | draft | Written from the plan and the code of the lane NODE-API | Runtime |
 | 2026-12-28 | draft | After the second readers: rule 2 (the number of a call), rule 6 (async work at the end), two rows of Rules; the number H42 | Runtime |
 | 2026-12-30 | draft | Filed in `docs/adr/` (DOCS-SYNC, M6-ORCH-3642) after PRs #341 (`node-api`) and #362 (`napi-fast`, cached `HandleBlock` direct handle-stack methods in `crates/ep9_vm/src/abi/handles.rs`) merged | DOCS-SYNC records builder (M6-ORCH-3642) |
+| 2026-12-31 | draft | ASYNC-CONTEXT: H42-Q2 is filled, and the Follow-ups name only the loop of libuv (H42:81, H42:88) | the builder of the async-context lane, its reviewer and two agents that repaired it (Claude, 4 agents); notes and row text by the last one (Claude, Opus) |

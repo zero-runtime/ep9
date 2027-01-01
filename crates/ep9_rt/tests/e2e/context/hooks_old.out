@@ -1,0 +1,18 @@
+now 1
+resolve 2 now 1
+before 3 trigger 0
+old
+resolve 3 now 3
+after 3 3
+before 4 trigger 0
+two
+resolve 4 now 4
+after 4 4
+before 5 trigger 1
+on 0 0
+resolve 6 now 0
+after 6 0
+before 7 trigger 0
+next
+resolve 7 now 7
+after 7 7

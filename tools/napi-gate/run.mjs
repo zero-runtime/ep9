@@ -213,7 +213,12 @@ function flagsOf(file) {
 // Tests that print the order in which their threads ran.
 const STATUS_ONLY = new Set(['node-api/test_uv_threadpool_size/test', 'node-api/test_uv_threadpool_size/node-options']);
 
+// Tests that make a million objects, so that the GC of V8 runs: at every 200th one the GC mode ran into the time limit.
+const MANY_OBJECTS = new Set(['node-api/test_async_context/test-gcable', 'node-api/test_async_context/test-gcable-callback']);
+
 const MODES = { T0: [], T1: ['--tier=baseline'], GC: [`--gc-stress=${o.stress}`] };
+const flagsOfMode = (mode, name) =>
+  mode === 'GC' && MANY_OBJECTS.has(name) ? [`--gc-stress=${25 * o.stress}`] : MODES[mode];
 const modes = o.mode.split(',');
 const rows = await each(tests, Number(o.jobs), async (name) => {
   // (test/common/tmpdir.js: each test has a folder of its own)
@@ -226,8 +231,9 @@ const rows = await each(tests, Number(o.jobs), async (name) => {
   const results = [];
   for (const mode of modes) {
     const mine = flags.filter((flag) => !FOREIGN.test(flag));
-    const r = await run(ep9, ['run', ...MODES[mode], ...mine, file],
-      { env: { ...own, NAPI_GATE_FLAGS: MODES[mode].join(' ') }, cwd });
+    const inMode = flagsOfMode(mode, name);
+    const r = await run(ep9, ['run', ...inMode, ...mine, file],
+      { env: { ...own, NAPI_GATE_FLAGS: inMode.join(' ') }, cwd });
     const same = r.status === node.status && (STATUS_ONLY.has(name) || r.stdout === node.stdout);
     results.push({ mode, ok: same, r });
   }

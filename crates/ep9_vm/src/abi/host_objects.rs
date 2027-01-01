@@ -192,6 +192,49 @@ impl<'s> Cx<'s> {
         (v != HOLE).then(|| Self::local(v))
     }
 
+    /// [`Cx::field_of`] of the fields `at`, with one test of the shape. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (proto, x, y) = (cx.new_object(), cx.key("x"), cx.key("y"));
+    ///     let like = cx.new_template(proto, &[(x, Local::int32(1)), (y, Local::null())]);
+    ///     let [y, x] = cx.fields_of(like, like, [1, 0]).unwrap();
+    ///     assert!(y.is_null() && x.as_int32() == Some(1));
+    ///     assert!(cx.fields_of(proto, like, [0]).is_none() && cx.fields_of(like, like, [2]).is_none());
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    // (in line always: the values stay in registers)
+    #[inline(always)]
+    pub fn fields_of<const N: usize>(
+        &self,
+        o: impl Into<Local<'s>>,
+        like: impl Into<Local<'s, JsObject>>,
+        at: [usize; N],
+    ) -> Option<[Local<'s>; N]> {
+        let o = o.into().bits();
+        let s = form_of(like.into().bits())?;
+        if !kinds::is_object(o) || shape::shape_of(o) != s {
+            return None;
+        }
+        let mut values = [Self::local(HOLE); N];
+        // (`at.map` is a call that writes the values into memory)
+        for (value, &i) in values.iter_mut().zip(&at) {
+            if i >= shape::count(s) || shape::details_at(s, i).attrs() & attr::ACCESSOR != 0 {
+                return None;
+            }
+            let v = props::field_get(o, s, i);
+            if v == HOLE {
+                return None;
+            }
+            *value = Self::local(v);
+        }
+        Some(values)
+    }
+
     /// The value of the own data property `key` of `o` (any value), if `o` is an ordinary object with a fast
     /// shape and `key` is its field `i`; `None` says nothing (module docs). Not a GC point.
     ///
@@ -248,6 +291,48 @@ impl<'s> Cx<'s> {
             return false;
         };
         props::field_set(self.rt(), o, s, i, v);
+        true
+    }
+
+    /// [`Cx::set_field_of`] of the fields `at`, with one test of the shape: all of them, or none. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (proto, x, y) = (cx.new_object(), cx.key("x"), cx.key("y"));
+    ///     let (one, null) = (Local::int32(1), Local::null());
+    ///     let o = cx.new_template(proto, &[(x, null), (y, null)]);
+    ///     let itself: Local<'_> = o.into();
+    ///     assert!(cx.set_fields_of(o, o, [(1, one), (0, itself)]));
+    ///     assert!(!cx.set_fields_of(o, o, [(0, null), (2, null)]) && !cx.set_fields_of(proto, o, [(0, null)]));
+    ///     let [x, y] = cx.fields_of(o, o, [0, 1]).unwrap();
+    ///     assert!(x.is_same_bits(&itself) && y.as_int32() == Some(1));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn set_fields_of<const N: usize>(
+        &mut self,
+        o: impl Into<Local<'s>>,
+        like: impl Into<Local<'s, JsObject>>,
+        at: [(usize, Local<'s>); N],
+    ) -> bool {
+        let o = o.into().bits();
+        let Some(s) = form_of(like.into().bits()) else {
+            return false;
+        };
+        let plain = |i| {
+            let attrs = |i| shape::details_at(s, i).attrs();
+            i < shape::count(s) && attrs(i) & (attr::ACCESSOR | attr::WRITABLE) == attr::WRITABLE
+        };
+        if !kinds::is_object(o) || shape::shape_of(o) != s || !at.iter().all(|&(i, _)| plain(i)) {
+            return false;
+        }
+        for (i, v) in at {
+            props::field_set(self.rt(), o, s, i, v.bits());
+        }
         true
     }
 

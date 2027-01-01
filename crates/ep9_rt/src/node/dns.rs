@@ -1040,7 +1040,7 @@ fn start<'s>(
     let kept: Local<'s, JsArray> = cx.new_record(&[Local::number(f64::from(id)), req]);
     let finish = d.item(cx, It::Finish);
     let entry = cx.new_record(&[finish, kept.into()]);
-    keep::store(cx, k, id, entry)?;
+    keep::store(cx, k, id, kind, entry)?;
     let place = Place::default();
     rt.dns
         .waiting

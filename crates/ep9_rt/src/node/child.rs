@@ -242,13 +242,13 @@ pub(crate) fn turn<'s>(
             if let Some(stream) = entry_stream(cx, entry, i)? {
                 let len = bytes.len();
                 let buf = buffer::new_buffer(cx, k, &bytes)?;
-                socket::on_data(cx, d, stream, buf, len)?;
+                socket::in_scope(cx, d, stream, |cx| socket::on_data(cx, d, stream, buf, len))?;
             }
         }
         Event::Closed(i, res) => {
             if let Some(stream) = entry_stream(cx, entry, i)? {
                 let err = res.err().map(|e| uv_of(&e));
-                socket::on_end(cx, d, stream, err)?;
+                socket::in_scope(cx, d, stream, |cx| socket::on_end(cx, d, stream, err))?;
             }
         }
         Event::Written(res, _) => {

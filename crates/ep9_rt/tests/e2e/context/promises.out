@@ -1,0 +1,121 @@
+-- then_in undefined/b0
+main undefined/b0
+then then_in/b0
+  end undefined/b0
+-- catch_ undefined/b0
+catch catch_/b0
+  end undefined/b0
+-- finally_ undefined/b0
+finally finally_/b0
+finally rej finally_/b0
+after finally finally_/b0
+  end undefined/b0
+-- other_ctx_settle undefined/b0
+settle settler/b0
+reaction of maker other_ctx_settle/b0
+await of maker other_ctx_settle/b0
+  end undefined/b0
+-- added_after undefined/b0
+added adder/b0
+awaited added_after/b0
+  end undefined/b0
+-- all undefined/b0
+thenable in all all/b0
+all all/b0
+race all/b0
+any all/b0
+allSettled all/b0
+  end undefined/b0
+-- thenable undefined/b0
+then of thenable thenable/b0
+await thenable 7 thenable/b0
+then of thenable thenable/b0
+then of resolved thenable/b0
+  end undefined/b0
+-- asyncgen undefined/b0
+gen 1 first/b0
+gen 2 second/b0
+gen 3 second/b0
+gen finally third/b0
+done asyncgen/b0
+gen 1 asyncgen/b0
+for await 1 asyncgen/b0
+gen 2 asyncgen/b0
+gen 3 asyncgen/b0
+for await 2 asyncgen/b0
+gen finally asyncgen/b0
+gen 1 asyncgen/b0
+star 1 asyncgen/b0
+gen 2 asyncgen/b0
+gen 3 asyncgen/b0
+star 2 asyncgen/b0
+gen finally asyncgen/b0
+after yield* asyncgen/b0
+  end undefined/b0
+-- forawait_sync undefined/b0
+sync it forawait_sync/b0
+sync it forawait_sync/b0
+sync it forawait_sync/b0
+  end undefined/b0
+-- enter_in_async undefined/b0
+f0 enter_in_async/b0
+f1 entered/b0
+caller after call entered/b0
+f2 entered/b0
+f3 entered/b0
+caller after await entered/b0
+  end undefined/b0
+-- enter_after_await undefined/b0
+g late/b0
+caller enter_after_await/b0
+  end undefined/b0
+-- nested undefined/b0
+n1 1/b0
+n2 1/2
+n3 1/2
+exit undefined/2
+exit 2 undefined/2
+n4 1/2
+n5 1/b0
+n6 nested/b0
+  end undefined/b0
+-- throws undefined/b0
+caught throws/b0
+caught async throws/b0
+  end undefined/b0
+-- cb_ify undefined/b0
+callbackify cb_ify/b0
+  end undefined/b0
+-- fromAsync undefined/b0
+fromAsync map fromAsync/b0
+fromAsync map fromAsync/b0
+fromAsync fromAsync/b0
+  end undefined/b0
+-- withResolvers undefined/b0
+withResolvers withResolvers/b0
+try withResolvers/b0
+  end undefined/b0
+-- iterator_helpers undefined/b0
+g h/b0
+g2 iterator_helpers/b0
+  end undefined/b0
+-- disable undefined/b0
+disabled undefined
+held undefined
+later undefined
+again 4
+out undefined
+  end undefined/b0
+-- scope_ undefined/b0
+scope scoped/b0
+scope after await scoped/b0
+after scope scope_/b0
+  end undefined/b0
+-- sameval undefined/b0
+same sameval/b0
+same o [object Object]/b0
+nan NaN/b0
+  end undefined/b0
+f1 top/b0
+last undefined/b0
+exit undefined/b0
