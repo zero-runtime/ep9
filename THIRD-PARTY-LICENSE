@@ -780,8 +780,7 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           Readable.from of lib/internal/streams, and node:stream/promises; the
           pipeline is by Mathias Buus).
           In Rust, read the same way: crates/ep9_rt/src/node/net_names.rs (the
-          names and the constants of node:http, https, http2, net, tls, dns
-          and zlib, and net.isIP of lib/internal/net.js);
+          names and the constants of node:http, https, http2 and tls);
           crates/ep9_rt/src/node/crypto.rs and the files of
           crates/ep9_rt/src/node/crypto/ (node:crypto: argon2.rs of
           lib/internal/crypto/argon2.js, the class Hash of
@@ -818,6 +817,10 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           crates/ep9_rt/src/node/dns.rs (node:dns in Rust), from lib/dns.js
           and lib/internal/dns/{utils,promises}.js. The programs of
           crates/ep9_rt/tests/e2e/net are ep9's own.
+          Read in the same source tree: crates/ep9_rt/src/node/zlib/
+          (node:zlib in Rust) and crates/ep9_zlib/src/ (the rules of its
+          codecs: several members, the end of the data, the errors), from
+          lib/zlib.js, src/node_zlib.cc and src/node_zlib.h.
           Read from the sources at tag v24.22.1 (ce7aaf1c), in Rust:
           crates/ep9_rt/src/node/async_hooks.rs and async_hooks/ (scope.rs,
           storage.rs, resource.rs, hooks.rs, emitter.rs: node:async_hooks,
@@ -832,7 +835,7 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           crates/ep9_rt/src/node/punycode.rs (lib/punycode.js, which is
           Punycode.js, below).
 Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
-          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, net/*.rs, dns.rs, lib/url.js,
+          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, net/*.rs, dns.rs, zlib/*.rs, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each

@@ -42,3 +42,24 @@ multiple-versions = "warn"
 [[licenses.exceptions]]
 allow = ["Zlib"]
 crate = "foldhash"
+
+# The codecs of node:zlib (crates/ep9_zlib).
+[[licenses.exceptions]]
+allow = ["Zlib"]
+crate = "zlib-rs"
+
+[[licenses.exceptions]]
+allow = ["BSD-3-Clause"]
+crate = "brotli"
+
+[[licenses.exceptions]]
+allow = ["BSD-3-Clause"]
+crate = "brotli-decompressor"
+
+[[licenses.exceptions]]
+allow = ["BSD-3-Clause"]
+crate = "alloc-no-stdlib"
+
+[[licenses.exceptions]]
+allow = ["BSD-3-Clause"]
+crate = "alloc-stdlib"

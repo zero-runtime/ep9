@@ -44,8 +44,9 @@
 //! | `node:querystring` | Rust (`querystring.rs`, a port of node's, MIT) | first use |
 //! | `node:timers/promises`, `node:stream/promises` | Rust (`timers_promises.rs`, `stream/pipeline.rs`: `HostTable`, F1 answers, F2 `crate::flow`) + lazy strict-TS `lib/timers_interval.ts` (`setInterval`) & `lib/stream_from.ts` (`fromReadable`) (R2): ports of node's, MIT | first use |
 //! | `node:net` | Rust (`net/`: a port of node's `lib/net.js` and its internal files, MIT, on the sockets of `crate::net`) | first use |
-//! | `node:dns`, `node:dns/promises` | Rust (`dns.rs`, `dns/pool.rs`: a port of parts of node's, MIT): `lookup`, `lookupService`, the order and the constants; `Resolver`, `resolve*`, `reverse`, `getServers`, `setServers` are names that throw | first use |
-//! | `node:http`, `node:https`, `node:http2`, `node:tls`, `node:zlib` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
+//! | `node:dns`, `node:dns/promises` | Rust (`dns.rs`, on the threads of `pool.rs`: a port of parts of node's, MIT): `lookup`, `lookupService`, the order and the constants; `Resolver`, `resolve*`, `reverse`, `getServers`, `setServers` are names that throw | first use |
+//! | `node:zlib` | Rust (`zlib/`: a port of node's `lib/zlib.js` and `src/node_zlib.cc`, MIT, on the codecs of `ep9_zlib` and the threads of `pool.rs`) | first use |
+//! | `node:http`, `node:https`, `node:http2`, `node:tls` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
@@ -85,6 +86,7 @@ mod os;
 pub(crate) mod path;
 mod path_win32;
 mod perf_hooks;
+mod pool;
 pub(crate) mod process;
 mod punycode;
 mod querystring;
@@ -105,6 +107,7 @@ mod uv;
 pub(crate) mod vm;
 pub(crate) mod worker;
 pub(crate) mod worker_threads;
+pub(crate) mod zlib;
 
 /// The children that run beside the program (`Shared::children`).
 pub(crate) use child::Children;
@@ -643,6 +646,7 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:timers/promises" => &["setTimeout", "setImmediate", "setInterval", "scheduler"],
         "node:stream/promises" => &["finished", "pipeline"],
         "node:worker_threads" => worker_threads::EXPORTS,
+        "node:zlib" => zlib::NAMES,
         _ => return net_names::names(name),
     })
 }
@@ -774,6 +778,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
             cx.get_v(stream, "promises")?
         }
         "node:worker_threads" => worker_threads::make(cx, k)?,
+        "node:zlib" => zlib::make(cx, k)?,
         // Not a module id: the classes of the message ports.
         worker_threads::RECORD => worker_threads::make_io(cx, k)?,
         // Not module ids: the class Worker, and the form of an uncaught error of a worker.
@@ -793,7 +798,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 return Ok(v);
             }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode; of node:http, node:https, node:http2, node:tls and node:zlib only the names)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib; of node:http, node:https, node:http2 and node:tls only the names)"
             );
             return Err(throw_code(
                 cx,

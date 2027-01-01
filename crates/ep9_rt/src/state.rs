@@ -91,6 +91,8 @@ pub(crate) struct Shared {
     pub(crate) trees: crate::node::Trees,
     /// The questions of `node:dns` whose answers did not come yet (`node/dns.rs`).
     pub(crate) dns: crate::node::dns::State,
+    /// The codecs of `node:zlib` by the ids that their handles have (`node/zlib/handle.rs`).
+    pub(crate) zlib: crate::node::zlib::State,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The native addons (`node/addon.rs`).

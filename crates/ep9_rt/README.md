@@ -724,7 +724,7 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:child_process` | `child.rs`, `child/` (Rust only) | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` (Rust only) | all |
 | `node:net` | `net/` (Rust only), `src/net/sock.rs`; its section below | all but the transfer of a socket to a worker, sockets of `cluster`, and what is named below |
-| `node:dns`, `node:dns/promises` | `dns.rs`, `dns/pool.rs` (Rust only) | `lookup`, `lookupService`, the default order, the constants. `Resolver`, `resolve*`, `reverse`, `getServers` and `setServers` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` |
+| `node:dns`, `node:dns/promises` | `dns.rs`, on the threads of `pool.rs` (Rust only) | `lookup`, `lookupService`, the default order, the constants. `Resolver`, `resolve*`, `reverse`, `getServers` and `setServers` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` |
 | `node:readline` | `readline.rs` (Rust only) | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` (Rust only) | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
 | `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` (Rust only) | the ports and the Worker (their sections below) |
@@ -863,7 +863,8 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | `node:url` | `url_legacy.rs` (the older functions, `Url` and `fileURLToPathBuffer`, in Rust), `web/url/node_url.rs` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part (`Function.prototype.toString` shows `[native code]` and host frames have no line number) |
 | `node:timers/promises` | `timers_promises.rs` (Rust), lazy strict-TS `lib/timers_interval.ts` | all (`setTimeout`, `setImmediate`, and `scheduler.{wait,yield}` are Rust F1 answer promises on `HostTable`; `setInterval` stays `async function*` in lazy strict-TS, R2). `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
-| `node:http`, `node:https`, `node:http2`, `node:tls`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
+| `node:zlib` | `zlib/` (Rust only) on the crate `ep9_zlib`, and the threads of `pool.rs` | everything of node 24: the 11 classes and their `create` functions, the 22 functions that take all data at once, `crc32`, `codes`, `constants`. The section "node:zlib" below has the differences |
+| `node:http`, `node:https`, `node:http2`, `node:tls` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
 
 ## node:async_hooks, node:diagnostics_channel, node:constants, node:punycode
 
@@ -1375,7 +1376,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 ```text
  Socket, Server (node/net/)  ─►  TCP, Pipe: socket._handle (handle.rs)  ─►  net/sock.rs: descriptors and bytes
                                           ▲  one turn for each event: Task::Net(id), Task::NetClosed(id)
- dns.lookup (node/dns.rs)    ─►  a thread of dns/pool.rs: getaddrinfo   ─►  Task::Completion
+ dns.lookup (node/dns.rs)    ─►  a thread of node/pool.rs: getaddrinfo  ─►  Task::Completion
 ```
 
 - The sockets are at the same reactor as those of `Ep9.serve` (above): the first `listen` or `connect` makes the
@@ -1397,6 +1398,9 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   its sockets; a socket cannot go to another thread. The file of a local listener goes at its close, at the end of a
   worker and at the own end of the program; after `process.exit()` or an uncaught error of the program it stays (node).
 - `getaddrinfo` runs in at most 4 threads, which end after 1 second with no work.
+  its sockets; a socket cannot go to another thread.
+- `getaddrinfo` runs in 2 threads of `node/pool.rs`, which end after 1 second with no work: libuv also lets 2 questions
+  wait at a time. The 4 threads of `node:zlib` are others, so a name server with no answer stops no packer.
 - Differences from node: a buffer that the program changes while less than 64 KiB of its write wait (node sends
   the new bytes, here the old ones go out); the rules of a `BlockList` are shown in the order of their insertion; no channels of
   `node:diagnostics_channel` and no entries of `node:perf_hooks` for `net` and `dns`; a `BlockList` and a
@@ -1404,6 +1408,41 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   that the system picks). Two sockets of one program that have events in the same POLL can come in another order.
 - Tests: `tests/e2e/net/` (each program gives the bytes of node), the unit tests of `net/sock.rs`, `node/net/` and
   `node/dns.rs`.
+
+## node:zlib
+
+```text
+ new Gzip(), createGzip()      zlib/stream.rs    a Transform; its _handle (zlib/handle.rs) has a number ─► a codec of ep9_zlib
+   write(chunk, callback)      the next output is there already? ─► the callback in the next turn
+                               else a thread of node/pool.rs ─► Task::Completion ─► push, callback
+ gzip(data, callback)          zlib/oneshot.rs   no stream: a thread takes all bytes to the end ─► Task::Completion
+ gzipSync(data)                                  no stream: here, in the call
+                               (options with `info`, a getter, a name that zlib does not know: node's way, with a stream)
+```
+
+- The codecs are in Rust, with no C code and no build script: `zlib-rs` for deflate, gzip and zlib, `brotli` and
+  `brotli-decompressor`, `structured-zstd`. `ep9_zlib` gives them one form and the errors of node. The packed bytes are not
+  those of node; each program that unpacks reads them.
+- A codec that packs zstd stays on the thread where it began (the crate does not let it move): its stream has a seat there.
+- A thread works ahead: after the output that JS asked for it fills the next ones of the same chunk, at most 128 KiB, so
+  a large answer needs one turn of the loop and not one for each 16 KiB. JS sees the same outputs in the same order,
+  also if it changes `_chunkSize` or calls `_handle.writeSync` in between: what waits goes out first (`Early`).
+- The events of a stream and its callbacks run in the async context that made it: its `_handle` is the resource `ZLIB`.
+- A new stream is made in one step from a template (`stream/duplex.rs`, `new_below`) if the program changed nothing that
+  the constructors use and the options have no getter; else by the steps of node. `zlib_create.js` tests each way out.
+- The memory of a codec is not in the heap of the VM: it is freed at `close()` and at the end of the stream. For a handle
+  that nobody closed: at the next look for dead ones, which a new codec makes once there are 64, and each time that
+  their count has doubled.
+- Differences from node: some kinds of broken brotli and zstd data give another error number of the same class (a block
+  switch where there is one block type; `corruption_detected` for `dstSize_tooSmall`); broken literals of zstd that
+  node unpacks to wrong bytes are an error; `params()` changes the level, and the strategy is the default one from then
+  on; the brotli parameters `NPOSTFIX` and `NDIRECT` change nothing; for a call with no stream the resource `ZLIB` of
+  `node:async_hooks` is a plain object, and functions that a program puts on the prototypes of the streams do not see
+  the call; a chunk that the program changes while it is at work gives the old bytes (in node either ones); the classes
+  between `Gzip` and `Transform` (`Zlib`, `ZlibBase`) cannot be made alone; a write to a handle that is closed or at
+  work throws (node ends the process).
+- Tests: `tests/e2e/node/zlib_*.js` (each program gives the bytes of node), `crates/ep9_zlib/tests/codecs.rs`, the unit
+  tests of `node/pool.rs` and `node/zlib/`.
 
 ## The HTTP server (MVP item W4-4)
 

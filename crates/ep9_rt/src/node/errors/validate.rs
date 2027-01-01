@@ -117,6 +117,36 @@ pub(crate) fn number<'s>(
     Err(name.is_not_in(cx, &range, v))
 }
 
+/// `validateFiniteNumber`: `None` for undefined and NaN, for which the caller has a value.
+pub(crate) fn finite<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    name: Name<'_, 's>,
+) -> JsResult<Option<f64>> {
+    match v.as_number() {
+        Some(n) if n.is_finite() => Ok(Some(n)),
+        Some(n) if n.is_nan() => Ok(None),
+        Some(_) => Err(name.is_not_in(cx, "a finite number", v)),
+        None if v.is_undefined() => Ok(None),
+        None => Err(name.is_no(cx, &["number"], v)),
+    }
+}
+
+/// `checkRangesOrGetDefault`: `None` for undefined and NaN.
+pub(crate) fn range<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    name: Name<'_, 's>,
+    (lower, upper): (f64, f64),
+) -> JsResult<Option<f64>> {
+    let n = finite(cx, v, name)?;
+    if n.is_some_and(|n| n < lower || n > upper) {
+        let range = format!(">= {} and <= {}", digits(cx, lower)?, digits(cx, upper)?);
+        return Err(name.is_not_in(cx, &range, v));
+    }
+    Ok(n)
+}
+
 /// The limits of `validateInteger`: the safe integers.
 const SAFE: (f64, f64) = (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0);
 /// Those of `validateInt32`.

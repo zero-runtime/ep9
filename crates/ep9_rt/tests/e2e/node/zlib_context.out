@@ -1,0 +1,18 @@
+Inflate close=make data=make end=make ended=make finish=make flush=make write=make 1 Zlib true
+Inflate error make
+Deflate callback call
+Inflate callback with an error call
+Gunzip close=make data=make end=make ended=make finish=make flush=make write=make 1 Zlib true
+Gunzip error make
+Gzip callback call
+Gunzip callback with an error call
+BrotliDecompress close=make data=make end=make ended=make finish=make flush=make write=make 1 BrotliDecoder true
+BrotliDecompress error make
+BrotliCompress callback call
+BrotliDecompress callback with an error call
+ZstdDecompress close=make data=make end=make ended=make finish=make flush=make write=make 1 ZstdDecompress true
+ZstdDecompress error make
+ZstdCompress callback call
+ZstdDecompress callback with an error call
+params make
+close close

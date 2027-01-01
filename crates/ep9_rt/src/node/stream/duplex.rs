@@ -13,7 +13,8 @@
 //!   `WStateLike` shapes.
 
 use ep9_vm::{
-    Args, Cx, HostForm, HostTable, IntrinsicId, JsFunction, JsObject, JsResult, Local, PropAttrs,
+    Args, Cx, HostForm, HostTable, IntrinsicId, JsFunction, JsKey, JsObject, JsResult, Local,
+    PropAttrs,
 };
 
 use super::data::{
@@ -713,15 +714,130 @@ fn parse_fast_duplex_opts<'s>(
     Ok(Some(opts))
 }
 
-/// Shared fast single-template constructor for direct `new Duplex` / `new Transform` /
-/// `new PassThrough`. Returns `Ok(None)` to fall back to the exact step-by-step path.
-#[inline(never)]
+/// A class of another module of node below `Transform` (those of `node:zlib`).
+pub(in crate::node) struct Below<'s> {
+    pub(in crate::node) class: Local<'s>,
+    /// `class.prototype`, as the module made it.
+    pub(in crate::node) proto: Local<'s>,
+    /// The template of its objects: the fields of [`below_fields`] from the place `first` on, and its own ones.
+    pub(in crate::node) like: Local<'s, JsObject>,
+    pub(in crate::node) first: usize,
+}
+
+/// What the constructor of `Transform` puts on an object of a class below it, in this order; `_eventsCount` follows.
+const BELOW: [StreamItem; 8] = [
+    StreamItem::KeyEvents,
+    StreamItem::KeyReadableState,
+    StreamItem::KeyWritableState,
+    StreamItem::KeyAllowHalfOpen,
+    StreamItem::KShapeMode,
+    StreamItem::KeyMaxListeners,
+    StreamItem::KCapture,
+    StreamItem::KCallback,
+];
+pub(in crate::node) const BELOW_FIELDS: usize = BELOW.len() + 1;
+
+/// The keys of [`BELOW`], for a [`Below::like`]. `None`: this module has no key of its own for the shape so far.
+pub(in crate::node) fn below_fields<'s>(
+    cx: &mut Cx<'s>,
+    transform: Local<'s, JsFunction>,
+) -> JsResult<Option<[Local<'s, JsKey>; BELOW_FIELDS]>> {
+    let d = StreamData::from_local(cx, cx.closure_data(transform))?;
+    if !d.item(cx, StreamItem::KShapeMode).is_symbol() {
+        return Ok(None);
+    }
+    let mut keys = [cx.key("_eventsCount"); BELOW_FIELDS];
+    for (key, item) in keys.iter_mut().zip(BELOW) {
+        *key = d.key_here(cx, item)?;
+    }
+    Ok(Some(keys))
+}
+
+/// Whether nothing between the class of `like` and `Transform` changes what the constructors do: no own property that
+/// the steps of `Transform` read, and no property at all with the name of another field of `like`. The answer holds as
+/// long as `cx.prototype_changes()` does.
+#[cold]
+pub(in crate::node) fn is_free_below<'s>(
+    cx: &mut Cx<'s>,
+    transform: Local<'s, JsFunction>,
+    like: Local<'s, JsObject>,
+) -> JsResult<bool> {
+    let d = StreamData::from_local(cx, cx.closure_data(transform))?;
+    let above = d.item(cx, StreamItem::TransformProto);
+    let mut proto = cx.get_prototype_of(like)?;
+    let mut steps = [cx.key("_eventsCount"); BELOW_FIELDS + 3];
+    let items = [
+        StreamItem::KeyOn,
+        StreamItem::KeyUnderConstruct,
+        StreamItem::KeyObjectMode,
+    ];
+    for (step, item) in steps.iter_mut().zip(items.into_iter().chain(BELOW)) {
+        *step = d.key_here(cx, item)?;
+    }
+    for i in 0.. {
+        let Some(key) = cx.field_key(like, i) else {
+            break;
+        };
+        let is_step = steps.iter().any(|step| step.is_same_bits(&key));
+        let is_free = proto
+            .as_object()
+            .is_some_and(|o| cx.reads_undefined(o, key));
+        if !is_step && !is_free {
+            return Ok(false);
+        }
+    }
+    for _ in 0..8 {
+        if proto.is_same_bits(&above) {
+            return Ok(true);
+        }
+        let Some(o) = proto.as_object() else {
+            break;
+        };
+        for key in steps {
+            if cx.get_own_property(o, key)?.is_some() {
+                return Ok(false);
+            }
+        }
+        proto = cx.get_prototype_of(o)?;
+    }
+    Ok(false)
+}
+
+/// `new class(options)` for a class below `Transform`, in one step: `values` are the fields of its template, with room
+/// for the ones of [`below_fields`]. `None`: something is not as node made it, and nothing happened.
+pub(in crate::node) fn new_below<'s>(
+    cx: &mut Cx<'s>,
+    transform: Local<'s, JsFunction>,
+    options: Local<'s>,
+    below: &Below<'s>,
+    values: &mut [Local<'s>],
+) -> JsResult<Option<Local<'s>>> {
+    let d = StreamData::from_local(cx, cx.closure_data(transform))?;
+    let below = Some((below, values));
+    fast_new_duplex::<true>(cx, d, options, DuplexKind::Transform, below)
+}
+
 fn try_fast_new_duplex_kind<'s>(
     cx: &mut Cx<'s>,
     d: StreamData<'s>,
     options: Local<'s>,
     kind: DuplexKind,
 ) -> JsResult<Option<Local<'s>>> {
+    fast_new_duplex::<false>(cx, d, options, kind, None)
+}
+
+/// Shared fast single-template constructor for direct `new Duplex` / `new Transform` /
+/// `new PassThrough`, and with `BELOW` for a class [`Below`]. Returns `Ok(None)` to fall back to the exact step-by-step path.
+#[inline(never)]
+fn fast_new_duplex<'s, const BELOW: bool>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    options: Local<'s>,
+    kind: DuplexKind,
+    below: Option<(&Below<'s>, &mut [Local<'s>])>,
+) -> JsResult<Option<Local<'s>>> {
+    // (so the form for the 3 classes of this file has no step for the other ones)
+    let below = below.filter(|_| BELOW);
     if !is_d_inst_proto_safe(cx, d) {
         return Ok(None);
     }
@@ -742,8 +858,10 @@ fn try_fast_new_duplex_kind<'s>(
             StreamItem::PTInstLike,
         ),
     };
-    let class = d.item(cx, class_item);
-    let expected_proto = d.item(cx, proto_item);
+    let (class, expected_proto) = match &below {
+        Some((below, _)) => (below.class, below.proto),
+        None => (d.item(cx, class_item), d.item(cx, proto_item)),
+    };
     let Some(expected_proto_obj) = expected_proto.as_object() else {
         return Ok(None);
     };
@@ -754,7 +872,11 @@ fn try_fast_new_duplex_kind<'s>(
     {
         return Ok(None);
     }
-    let inst_like = match d.item(cx, like_item).as_object() {
+    let of_kind = match &below {
+        Some((below, _)) => Some(below.like),
+        None => d.item(cx, like_item).as_object(),
+    };
+    let inst_like = match of_kind {
         Some(l) => l,
         None => match ensure_d_inst_like(cx, d, kind, expected_proto_obj, like_item)? {
             Some(l) => l,
@@ -770,7 +892,7 @@ fn try_fast_new_duplex_kind<'s>(
         && !cx
             .own_prop(duplex_class, proto_key)
             .is_some_and(|p| p.is_same_bits(&d.item(cx, StreamItem::DuplexProto))))
-        || (kind == DuplexKind::PassThrough
+        || ((kind == DuplexKind::PassThrough || below.is_some())
             && (!cx
                 .own_prop(d.item(cx, StreamItem::TransformClass), proto_key)
                 .is_some_and(|p| p.is_same_bits(&d.item(cx, StreamItem::TransformProto)))
@@ -845,6 +967,10 @@ fn try_fast_new_duplex_kind<'s>(
             return Ok(None);
         };
         if !is_plain_fn_call(cx, d, ee_on)? {
+            return Ok(None);
+        }
+        // (another `on` would see an object with fields that are not there yet)
+        if below.is_some() && !crate::node::events::is_first_on(cx, ee_on) {
             return Ok(None);
         }
         Some(ee_on)
@@ -924,33 +1050,30 @@ fn try_fast_new_duplex_kind<'s>(
         return Ok(None);
     };
 
-    let inst = if kind == DuplexKind::Duplex {
-        cx.new_object_from(
-            inst_like,
-            &[
-                events.into(),
-                rs.into(),
-                u,
-                Local::boolean(parsed.allow_half_open),
-                Local::boolean(true),
-                u,
-                capture,
-            ],
-        )
-    } else {
-        cx.new_object_from(
-            inst_like,
-            &[
-                events.into(),
-                rs.into(),
-                u,
-                Local::boolean(parsed.allow_half_open),
-                Local::boolean(true),
-                u,
-                capture,
-                Local::null(),
-            ],
-        )
+    let fields = [
+        events.into(),
+        rs.into(),
+        u,
+        Local::boolean(parsed.allow_half_open),
+        Local::boolean(true),
+        u,
+        capture,
+        Local::null(),
+        zero,
+    ];
+    let mut first = 0;
+    let inst = match (below, kind) {
+        (Some((below, values)), _) => {
+            first = below.first;
+            for (to, from) in values.iter_mut().skip(first).zip(fields) {
+                *to = from;
+            }
+            cx.new_object_from(inst_like, values)
+        }
+        (None, DuplexKind::Duplex) => {
+            cx.new_object_from(inst_like, fields.first_chunk::<7>().map_or(&[], |f| f))
+        }
+        (None, _) => cx.new_object_from(inst_like, fields.first_chunk::<8>().map_or(&[], |f| f)),
     };
     let Some(inst) = inst else {
         return Ok(None);
@@ -973,7 +1096,7 @@ fn try_fast_new_duplex_kind<'s>(
     ) else {
         return Ok(None);
     };
-    if !cx.set_field_of(inst, inst_like, 2, ws) {
+    if !cx.set_field_of(inst, inst_like, first + 2, ws) {
         return Ok(None);
     }
     if let Some(ee_on) = call_ee_on {
