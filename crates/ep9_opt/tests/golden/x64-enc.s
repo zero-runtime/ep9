@@ -98,3 +98,23 @@ movss dword ptr [r9 + 4*r11], xmm15
 movsd xmm3, qword ptr [rdx + 8*r11]
 cvtsd2si eax, xmm15
 cvtsd2si r9d, xmm1
+mul r10
+div r11
+movupd xmm0, xmmword ptr [rax + 8*rcx]
+movupd xmm8, xmmword ptr [r9 + 8*r11 + 16]
+movupd xmmword ptr [r9 + 8*r11 + 16], xmm8
+movapd xmm14, xmm0
+mulpd xmm14, xmm12
+addpd xmm14, xmm12
+subpd xmm14, xmm12
+unpcklpd xmm14, xmm14
+cmpunordpd xmm14, xmm0
+movmskpd r11d, xmm14
+movdqu xmm14, xmmword ptr [rax]
+pxor xmm14, xmm15
+psadbw xmm14, xmm15
+paddq xmm14, xmm15
+pshufd xmm14, xmm15, 78
+psrldq xmm14, 8
+movd r11d, xmm14
+movq r11, xmm14

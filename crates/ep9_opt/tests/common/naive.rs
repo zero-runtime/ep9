@@ -15,6 +15,7 @@ pub fn allocate(g: &Graph, machine: &'static Machine) -> Allocation {
             nodes: vec![NodeAlloc::default(); g.nodes.len()],
             at_start: vec![Vec::new(); g.blocks.len()],
             at_end: vec![Vec::new(); g.blocks.len()],
+            entry_regs: vec![Vec::new(); g.blocks.len()],
             spills: g.nodes.len() as u32,
         },
     };

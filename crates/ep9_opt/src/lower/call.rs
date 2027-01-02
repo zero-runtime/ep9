@@ -70,7 +70,22 @@ impl<M: Mach> Lower<'_, M> {
     pub(super) fn check_target(&mut self, n: NodeId, function: u32) -> Result<(), Refusal> {
         let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
         let temps = self.temps(n)?;
-        self.target(a, self.is_cell(n), temps, function, false, exit)?;
+        let cell = self.is_cell(n);
+        if self.distance(function)? == 0 {
+            let slow = self.m.new_label();
+            let back = self.m.new_label();
+            self.m.load64(temps.0, Place::Frame(self.l.frame.callee))?;
+            self.m.br_eq64(a, Src64::Reg(temps.0), false, slow)?;
+            self.m.bind(back)?;
+            self.cold.push(super::Cold::SelfTarget {
+                label: slow,
+                back,
+                n,
+                cell,
+            });
+        } else {
+            self.target(a, cell, temps, function, false, exit)?;
+        }
         Ok(self.m.mov(dst, a)?)
     }
 
@@ -168,6 +183,8 @@ impl<M: Mach> Lower<'_, M> {
         let int = |v: u32| self.l.values.int32(v as i32);
         let undefined = self.l.values.undefined;
         self.m.load64(c, Place::Frame(f.slot(site.callee)))?;
+        let mut self_call = false;
+        let inline = self.g.frame_of(n).and_then(|s| s.inline);
         match d.who {
             Who::Cell(cell) => {
                 self.m.heap_const(t, cell)?;
@@ -175,15 +192,23 @@ impl<M: Mach> Lower<'_, M> {
                 self.m.load64(info, near(c, o.function_info)?)?;
             }
             Who::Function(function) => {
-                let inline = self.g.frame_of(n).and_then(|s| s.inline);
                 let own = inline.map_or(self.req.function, |i| self.g.inlines[i as usize].function);
-                self.m.check_cell(c, slow)?;
-                let kind = near(c, o.kind)?;
-                self.m.br_byte(kind, o.function_kind, false, slow)?;
-                self.m.load64(info, near(c, o.function_info)?)?;
-                self.m.load64(t, Place::Frame(f.function_info))?;
-                self.m.add_signed(t, self.between(own, function)?)?;
-                self.m.br_eq64(info, Src64::Reg(t), false, slow)?;
+                if own == function {
+                    // Self-recursive direct call fast path: `c == fp[callee]` proves function kind
+                    // and FunctionInfo in 2 instructions; any other closure falls back to `slow`.
+                    self_call = true;
+                    self.m.load64(t, Place::Frame(f.callee))?;
+                    self.m.br_eq64(c, Src64::Reg(t), false, slow)?;
+                    self.m.load64(info, Place::Frame(f.function_info))?;
+                } else {
+                    self.m.check_cell(c, slow)?;
+                    let kind = near(c, o.kind)?;
+                    self.m.br_byte(kind, o.function_kind, false, slow)?;
+                    self.m.load64(info, near(c, o.function_info)?)?;
+                    self.m.load64(t, Place::Frame(f.function_info))?;
+                    self.m.add_signed(t, self.between(own, function)?)?;
+                    self.m.br_eq64(info, Src64::Reg(t), false, slow)?;
+                }
             }
         }
         let above = registers + argc.max(d.params) + 1 + f.header_words;
@@ -194,9 +219,14 @@ impl<M: Mach> Lower<'_, M> {
             let to = word(f.receiver - 8 * (k as i32 + 1));
             self.m.copy(to, Place::Frame(f.slot(a)))?;
         }
+        let undef_stores =
+            usize::from(argc < d.params) + usize::from(!d.global && site.this.is_none());
+        if undef_stores > 0 {
+            self.m.imm64(t, undefined)?;
+        }
         for k in argc..d.params {
             let to = word(f.receiver - 8 * (k as i32 + 1));
-            self.m.store_imm(undefined, to)?;
+            self.m.store64(t, to)?;
         }
         match site.this {
             _ if d.global => {
@@ -204,13 +234,23 @@ impl<M: Mach> Lower<'_, M> {
                 self.m.copy(word(f.receiver), Place::Cx(global))?;
             }
             Some(r) => self.m.copy(word(f.receiver), Place::Frame(f.slot(r)))?,
-            None => self.m.store_imm(undefined, word(f.receiver))?,
+            None => self.m.store64(t, word(f.receiver))?,
         }
         self.m.store64(c, word(f.callee))?;
         self.m.store_imm(int(argc), word(f.argc))?;
         self.m.store64(info, word(f.function_info))?;
-        self.m.store_imm(undefined, word(f.new_target))?;
-        self.m.load64(t, near(c, o.function_context)?)?;
+        if undef_stores > 0 {
+            self.m.store64(t, word(f.new_target))?;
+        } else {
+            self.m.store_imm(undefined, word(f.new_target))?;
+        }
+        // Only reuse `fp[context]` when no `PushContext`/`PopContext` could have changed it
+        // (`inline` frames forbid PushContext/PopContext in `build/leaf.rs`; outermost frames need `fixed_ctx`).
+        if self_call && (inline.is_some() || self.fixed_ctx) {
+            self.m.load64(t, Place::Frame(f.context))?;
+        } else {
+            self.m.load64(t, near(c, o.function_context)?)?;
+        }
         self.m.store64(t, word(f.context))?;
         self.m.store_imm(int(0), word(f.bytecode_offset))?;
         let off = self.off(n);

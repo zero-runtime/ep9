@@ -18,7 +18,7 @@
 
 use crate::ir::analysis::Analysis;
 use crate::ir::range::{Range, Ranges, sees_zero};
-use crate::ir::{Graph, Int32Op, NodeId, Op};
+use crate::ir::{BlockId, Graph, Int32Op, NodeId, Op, ViewType};
 use crate::pass::forms::Subst;
 use crate::pass::low;
 
@@ -82,6 +82,8 @@ pub fn run(g: &mut Graph) {
     }
     gone.apply(g);
     let mut changed = !new.is_empty() || !low.is_empty();
+    changed |= rewrite_slices(g, &a, &ranges);
+    changed |= rewrite_mods(g, &a, &ranges);
     if !zeros.is_empty() {
         // Without the states of the checks that are gone.
         let sees = sees_zero(g);
@@ -97,6 +99,7 @@ pub fn run(g: &mut Graph) {
     }
     if changed {
         g.claims = claims;
+        g.settle();
     }
 }
 
@@ -236,4 +239,267 @@ fn wider(have: Range, all: Range) -> Range {
     };
     let hi = if all.hi <= have.hi { have.hi } else { i32::MAX };
     Range::new(lo, hi)
+}
+
+/// Rewrites `LoadView`/`StoreView` on `(data, CheckIndex(base + iv, len))` into `(ViewSlice(data, base), iv, inside=true)`
+/// whenever a dominating `CheckSlice(base, limit, len)` proves the whole slice is in-bounds.
+fn rewrite_slices(g: &mut Graph, a: &Analysis, ranges: &Ranges<'_>) -> bool {
+    struct Plan {
+        op_node: NodeId,
+        new_op: Op,
+        chk: NodeId,
+        idx: NodeId,
+        data: NodeId,
+        base: NodeId,
+        iv: NodeId,
+        ty: ViewType,
+        place_block: BlockId,
+    }
+    let mut plans = Vec::new();
+    for n in g.order() {
+        let node = g.node(n);
+        let (ty, new_op) = match node.op {
+            Op::LoadView { ty, inside: false } => (ty, Op::LoadView { ty, inside: true }),
+            Op::StoreView { ty, inside: false } => (ty, Op::StoreView { ty, inside: true }),
+            _ => continue,
+        };
+        let (Some(&data), Some(&chk)) = (node.ins.first(), node.ins.get(1)) else {
+            continue;
+        };
+        if g.node(data).op != Op::ViewData || g.node(chk).op != Op::CheckIndex {
+            continue;
+        }
+        let Some(&view) = g.node(data).ins.first() else {
+            continue;
+        };
+        let Some(&idx) = g.node(chk).ins.first() else {
+            continue;
+        };
+        let Op::Int32(Int32Op::Add | Int32Op::AddIn) = g.node(idx).op else {
+            continue;
+        };
+        let [x, y] = g.node(idx).ins[..] else {
+            continue;
+        };
+        for (base, iv) in [(x, y), (y, x)] {
+            if let Some(slice_guard) = ranges.matching_slice(g, base, iv, view, n) {
+                let db = g.node(data).block;
+                let sb = g.node(slice_guard).block;
+                let place_block = if a.dominates(db, sb) {
+                    sb
+                } else if a.dominates(sb, db) {
+                    db
+                } else {
+                    continue;
+                };
+                plans.push(Plan {
+                    op_node: n,
+                    new_op,
+                    chk,
+                    idx,
+                    data,
+                    base,
+                    iv,
+                    ty,
+                    place_block,
+                });
+                break;
+            }
+        }
+    }
+    if plans.is_empty() {
+        return false;
+    }
+    let mut slices: Vec<(BlockId, NodeId, NodeId, ViewType, NodeId)> = Vec::new();
+    let mut dead_chks: Vec<(NodeId, NodeId)> = Vec::new();
+    for p in plans {
+        let slice = match slices.iter().find(|&&(b, d, base, t, _)| {
+            b == p.place_block && d == p.data && base == p.base && t == p.ty
+        }) {
+            Some(&(_, _, _, _, s)) => s,
+            None => {
+                let bc = g.block(p.place_block).bc;
+                let s = g.push(
+                    p.place_block,
+                    bc,
+                    Op::ViewSlice { ty: p.ty },
+                    &[p.data, p.base],
+                );
+                // Place `ViewSlice` right after its inputs in `place_block` (or after phis if both
+                // inputs live in strictly dominating blocks) so it precedes every user in `place_block`.
+                let pos = {
+                    let existing = &g.blocks[p.place_block.index()].nodes;
+                    let prefix = &existing[..existing.len() - 1];
+                    let after_phis = prefix
+                        .iter()
+                        .take_while(|&&m| g.node(m).op == Op::Phi)
+                        .count();
+                    let after_ins = [p.data, p.base]
+                        .into_iter()
+                        .filter_map(|inp| prefix.iter().position(|&m| m == inp).map(|idx| idx + 1))
+                        .max()
+                        .unwrap_or(after_phis);
+                    after_ins.max(after_phis)
+                };
+                let nodes = &mut g.blocks[p.place_block.index()].nodes;
+                nodes.pop();
+                nodes.insert(pos, s);
+                slices.push((p.place_block, p.data, p.base, p.ty, s));
+                s
+            }
+        };
+        let mut ins = g.node(p.op_node).ins.to_vec();
+        ins[0] = slice;
+        ins[1] = p.iv;
+        g.set_ins(p.op_node, &ins);
+        g.node_mut(p.op_node).op = p.new_op;
+        if !dead_chks.iter().any(|&(c, _)| c == p.chk) {
+            dead_chks.push((p.chk, p.idx));
+        }
+    }
+    // Only delete a `CheckIndex(idx, len)` guard when BOTH `chk` has zero remaining uses AND
+    // `idx` has zero uses outside `dead_chks`; otherwise earlier `range` / later `rewrite_mods`
+    // passes may rely on Rule R8 (`below_index`) from `chk` for `idx`.
+    let mut unused_chks: Vec<(NodeId, NodeId)> = Vec::new();
+    for &(chk, idx) in &dead_chks {
+        let chk_used = g
+            .order()
+            .filter(|&n| n != chk)
+            .any(|n| g.uses(n).any(|v| v == chk))
+            || g.block_ids()
+                .filter_map(|b| g.block(b).entry)
+                .any(|f| g.frame(f).words().any(|v| v == chk));
+        if !chk_used {
+            unused_chks.push((chk, idx));
+        }
+    }
+    let mut dead_idxs: Vec<NodeId> = Vec::new();
+    for &(chk, idx) in &unused_chks {
+        let idx_used_elsewhere = g
+            .order()
+            .filter(|&n| n != idx && !unused_chks.iter().any(|&(c, _)| c == n))
+            .any(|n| g.uses(n).any(|v| v == idx))
+            || g.block_ids()
+                .filter_map(|b| g.block(b).entry)
+                .any(|f| g.frame(f).words().any(|v| v == idx));
+        if !idx_used_elsewhere {
+            let b = g.node(chk).block;
+            g.blocks[b.index()].nodes.retain(|&m| m != chk);
+            g.node_mut(chk).live = false;
+            if !dead_idxs.contains(&idx) {
+                dead_idxs.push(idx);
+            }
+        }
+    }
+    // Remove proven-non-overflowing `base + iv` Add guards that now have zero remaining uses.
+    for idx in dead_idxs {
+        let used = g
+            .order()
+            .filter(|&n| n != idx)
+            .any(|n| g.uses(n).any(|v| v == idx))
+            || g.block_ids()
+                .filter_map(|b| g.block(b).entry)
+                .any(|f| g.frame(f).words().any(|v| v == idx));
+        if !used {
+            let b = g.node(idx).block;
+            g.blocks[b.index()].nodes.retain(|&m| m != idx);
+            g.node_mut(idx).live = false;
+        }
+    }
+    true
+}
+
+/// Replaces power-of-2 `Int32(ModIn)(j, 2^p)` with `Int32(And)(j, 2^p - 1)`, and loop-invariant
+/// positive `Int32(ModIn)(j, u)` inside a call-free loop with preheader `DivMagic(u)` + `ModMagic(j, u, m)`.
+fn rewrite_mods(g: &mut Graph, a: &Analysis, ranges: &Ranges<'_>) -> bool {
+    let mut pow2: Vec<(NodeId, NodeId, i32)> = Vec::new();
+    let mut plans: Vec<(NodeId, NodeId, NodeId, BlockId)> = Vec::new();
+    for n in g.order() {
+        let node = g.node(n);
+        let (Op::Int32(Int32Op::ModIn), &[j, u]) = (node.op, &node.ins[..]) else {
+            continue;
+        };
+        if ranges.input(g, j, n).lo < 0 || ranges.input(g, u, n).lo < 1 {
+            continue;
+        }
+        if let Op::ConstInt32(k) = g.node(u).op
+            && k > 0
+            && (k & (k - 1)) == 0
+        {
+            pow2.push((n, j, k - 1));
+            continue;
+        }
+        // Find the innermost call-free loop containing `n` where `u` is loop-invariant and proven >= 1 at preheader end.
+        // `DivMagic` has no JS home, so it must not live across a `CallAny` site (Rule K11).
+        let mut best: Option<(u32, BlockId)> = None;
+        for l in &a.loops {
+            if !l.blocks.contains(&node.block) {
+                continue;
+            }
+            let Some(pre) = l.preheader else {
+                continue;
+            };
+            if l.blocks.contains(&g.node(u).block) {
+                continue;
+            }
+            let has_call = l.blocks.iter().any(|&b| {
+                g.block(b)
+                    .nodes
+                    .iter()
+                    .any(|&m| g.node(m).op == Op::CallAny || g.site(m).is_some())
+            });
+            if has_call {
+                continue;
+            }
+            // Verify `u >= 1` holds at the end of `pre` (so `DivMagic(u)` placed at the end of `pre` passes V12).
+            let ok_at_pre = ranges.at(g, u, pre).lo >= 1
+                || g.block(pre).nodes.iter().any(|&m| {
+                    let b = g.node(m);
+                    b.op == Op::CheckBound
+                        && b.ins.get(1) == Some(&u)
+                        && b.ins
+                            .first()
+                            .is_some_and(|&c| matches!(g.node(c).op, Op::ConstInt32(k) if k >= 1))
+                });
+            if ok_at_pre && best.is_none_or(|(d, _)| l.depth > d) {
+                best = Some((l.depth, pre));
+            }
+        }
+        if let Some((_, pre)) = best {
+            plans.push((n, j, u, pre));
+        }
+    }
+    if pow2.is_empty() && plans.is_empty() {
+        return false;
+    }
+    for (n, j, mask) in pow2 {
+        let (b, bc) = (g.node(n).block, g.node(n).bc);
+        let c = g.push(b, bc, Op::ConstInt32(mask), &[]);
+        // Place the constant immediately before `n` in block `b`.
+        let nodes = &mut g.blocks[b.index()].nodes;
+        nodes.pop();
+        if let Some(pos) = nodes.iter().position(|&m| m == n) {
+            nodes.insert(pos, c);
+        } else {
+            nodes.push(c);
+        }
+        g.node_mut(n).op = Op::Int32(Int32Op::And);
+        g.set_ins(n, &[j, c]);
+    }
+    let mut magics: Vec<(BlockId, NodeId, NodeId)> = Vec::new();
+    for (n, j, u, pre) in plans {
+        let m = match magics.iter().find(|&&(b, u0, _)| b == pre && u0 == u) {
+            Some(&(_, _, m)) => m,
+            None => {
+                let bc = g.block(pre).bc;
+                let m = g.push(pre, bc, Op::DivMagic, &[u]);
+                g.place_at_end(m, pre);
+                magics.push((pre, u, m));
+                m
+            }
+        };
+        g.node_mut(n).op = Op::ModMagic;
+        g.set_ins(n, &[j, u, m]);
+    }
+    true
 }

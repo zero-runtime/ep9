@@ -28,8 +28,8 @@ use ep9_masm::{Arch, Assembler, CodeDesc, Form, Label, Target};
 
 use super::enc_x64 as n;
 use super::{
-    Bits, Fp, Gp, Index, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room, RtArg, Src,
-    Src64, This, ValueBits, bool_base,
+    Bits, ExitLoc, Fp, Gp, Index, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room,
+    RtArg, SimdF64, Src, Src64, This, U8Reduce, ValueBits, bool_base,
 };
 use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr, ViewType};
 use crate::product::{UnwindReg, UnwindRow};
@@ -88,13 +88,13 @@ fn needs(op: &Op) -> Needs {
             fixed: Some((1, RCX)),
             ..Needs::NONE
         },
-        Op::Int32(Int32Op::Div) => Needs {
+        Op::Int32(Int32Op::Div) | Op::DivMagic => Needs {
             fixed: Some((0, RAX)),
             clobbers: &[RAX, RDX],
             out: Out::Fixed(RAX),
             ..Needs::NONE
         },
-        Op::Int32(Int32Op::Mod | Int32Op::ModIn) => Needs {
+        Op::Int32(Int32Op::Mod | Int32Op::ModIn) | Op::ModMagic => Needs {
             fixed: Some((0, RAX)),
             clobbers: &[RAX, RDX],
             out: Out::Fixed(RDX),
@@ -115,7 +115,12 @@ fn needs(op: &Op) -> Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
-        Op::InitField { .. } | Op::CheckKnown(_) => Needs {
+        Op::InitField { .. }
+        | Op::CheckKnown(_)
+        | Op::CheckSlice
+        | Op::ChunkEnd
+        | Op::ChunkBudget
+        | Op::ChunkStore => Needs {
             gp_temps: 1,
             ..Needs::NONE
         },
@@ -1263,6 +1268,43 @@ impl Mach for X64 {
         self.op(n::cvtsi2sd_r64(dst, G11))
     }
 
+    fn view_slice(&mut self, dst: Gp, data: Gp, base: Gp, shift: u8) -> MachResult {
+        self.op(n::movsxd(G11, base))?;
+        let word = MemX {
+            base: x(data)?,
+            index: R11,
+            shift,
+            disp: 0,
+        };
+        self.put_r(e::lea_x(x(dst)?, word))
+    }
+
+    fn div_magic(&mut self, dst: Gp, u: Gp) -> MachResult {
+        // `u` is in RAX (fixed), `dst` is RAX, RDX is clobbered.
+        debug_assert_eq!(dst, RAX);
+        debug_assert_eq!(u, RAX);
+        self.put(e::mov_r32(R11, e::RAX));
+        self.imm(RAX, (1u64 << 62) - 1)?;
+        self.put(e::add(e::RAX, R11));
+        self.op(n::xor_r32(RDX, RDX))?;
+        self.op(n::div_r64(G11))
+    }
+
+    fn mod_magic(&mut self, dst: Gp, j: Gp, u: Gp, m: Gp) -> MachResult {
+        // `j` is in RAX (fixed), `dst` is RDX, `u` and `m` are neither RAX nor RDX.
+        debug_assert_eq!(dst, RDX);
+        debug_assert_eq!(j, RAX);
+        // Save zero-extended `j` in R11, shift RAX = j << 2, multiply by m -> RDX = q.
+        self.put(e::mov_r32(R11, e::RAX));
+        self.put(e::mov_r32(e::RAX, R11));
+        self.put_r(e::shl_ri(e::RAX, 2))?;
+        self.op(n::mul_r64(m))?;
+        self.put(e::imul_r32(e::RDX, x(u)?));
+        self.put(e::sub_r32(R11, e::RDX));
+        self.put(e::mov_r32(e::RDX, R11));
+        Ok(())
+    }
+
     fn clamp_to_uint8(&mut self, dst: Gp, src: Fp) -> MachResult {
         self.fcopy(X15, src)?;
         // The second input for a NaN.
@@ -1758,6 +1800,648 @@ impl Mach for X64 {
         self.mov(dst, src)?;
         self.put(e::sub_ri(x(dst)?, 1));
         self.j(Flag::Le, poll)
+    }
+
+    fn chunk_end(&mut self, dst: Gp, i: Gp, limit: Gp, budget: Gp, temp: Option<Gp>) -> MachResult {
+        let t = temp.ok_or(MachError::Range)?;
+        let clamped = self.new_label();
+        self.op(n::movsxd(t, limit))?;
+        self.op(n::movsxd(G11, i))?;
+        self.put(e::sub(x(t)?, R11));
+        self.put(e::cmp_ri(x(t)?, 4096));
+        self.j(Flag::Le, clamped)?;
+        self.imm32(t, 4096)?;
+        self.bind(clamped)?;
+        self.imm32(G11, 1)?;
+        self.put(e::cmp_ri(x(budget)?, 0));
+        self.op(n::cmovcc(Flag::G, G11, budget))?;
+        self.put(e::cmp(x(t)?, R11));
+        self.op(n::cmovcc(Flag::G, t, G11))?;
+        self.mov32(dst, i)?;
+        self.put(e::add_r32(x(dst)?, x(t)?));
+        Ok(())
+    }
+
+    fn chunk_budget(
+        &mut self,
+        dst: Gp,
+        i: Gp,
+        end: Gp,
+        budget: Gp,
+        temp: Option<Gp>,
+    ) -> MachResult {
+        let t = temp.ok_or(MachError::Range)?;
+        self.op(n::movsxd(G11, end))?;
+        self.op(n::movsxd(t, i))?;
+        self.put(e::sub(R11, x(t)?));
+        self.mov(dst, budget)?;
+        self.put(e::sub(x(dst)?, R11));
+        Ok(())
+    }
+
+    fn chunk_poll(&mut self, dst: Gp, src: Gp, poll: Label) -> MachResult {
+        self.mov(dst, src)?;
+        self.put(e::cmp_ri(x(dst)?, 0));
+        self.j(Flag::Le, poll)
+    }
+
+    fn chunk_base(&mut self, dst: Gp, i: Gp, budget: Gp) -> MachResult {
+        self.op(n::movsxd(G11, i))?;
+        self.mov(dst, budget)?;
+        self.put(e::add(x(dst)?, R11));
+        Ok(())
+    }
+
+    fn chunk_store(&mut self, base: Gp, i: Gp, budget: u32, temp: Option<Gp>) -> MachResult {
+        let t = temp.ok_or(MachError::Range)?;
+        self.op(n::movsxd(G11, i))?;
+        self.mov(t, base)?;
+        self.put(e::sub(x(t)?, R11));
+        self.store64(t, Place::Cx(budget))
+    }
+
+    fn exit_chunk_store(&mut self, base: ExitLoc, iv: ExitLoc, budget: u32) -> MachResult {
+        // Preserve RAX across the cold stub using scratch XMM15 so deopt dump sees every GP intact.
+        self.put(e::movq_xr(d(X15)?, e::RAX));
+        match base {
+            ExitLoc::Reg(r) => self.mov(RAX, r)?,
+            ExitLoc::Spill(k) => self.load64(RAX, Place::Spill(k))?,
+            ExitLoc::Frame(off) => self.load64(RAX, Place::Frame(off))?,
+        }
+        match iv {
+            ExitLoc::Reg(r) => {
+                if r == RAX {
+                    self.put(e::movq_rx(R11, d(X15)?));
+                    self.op(n::movsxd(G11, G11))?;
+                } else {
+                    self.op(n::movsxd(G11, r))?;
+                }
+            }
+            ExitLoc::Spill(k) => {
+                self.load32(G11, Place::Spill(k))?;
+                self.op(n::movsxd(G11, G11))?;
+            }
+            ExitLoc::Frame(off) => {
+                self.load32(G11, Place::Frame(off))?;
+                self.op(n::movsxd(G11, G11))?;
+            }
+        }
+        self.put(e::sub(e::RAX, R11));
+        self.store64(RAX, Place::Cx(budget))?;
+        self.put(e::movq_rx(e::RAX, d(X15)?));
+        Ok(())
+    }
+
+    fn simd_f64(
+        &mut self,
+        plan: SimdF64,
+        iv: Gp,
+        end: Gp,
+        free_gp: &[Gp],
+        free_fp: &[Fp],
+        scalar: Label,
+    ) -> MachResult {
+        let (&[r_lim, ..], &[v0, v1, v_scale, ..]) = (free_gp, free_fp) else {
+            return Ok(());
+        };
+        let check_alias = |this: &mut Self, dst: Gp, src: Gp| -> MachResult {
+            if dst == src {
+                return Ok(());
+            }
+            let ok = this.new_label();
+            this.put(e::cmp(x(dst)?, x(src)?));
+            this.j(Flag::E, ok)?;
+            this.mov(G11, dst)?;
+            this.put(e::sub(R11, x(src)?));
+            this.put(e::add_ri(R11, 31));
+            this.put(e::cmp_ri(R11, 63));
+            this.j(Flag::B, scalar)?;
+            this.bind(ok)
+        };
+        match plan {
+            SimdF64::MulDstAddSrc { dst, src, .. }
+            | SimdF64::AddDstMulSrc { dst, src, .. }
+            | SimdF64::Scale { dst, src, .. } => check_alias(self, dst, src)?,
+            SimdF64::Binary { dst, a, b, .. } => {
+                check_alias(self, dst, a)?;
+                check_alias(self, dst, b)?;
+            }
+        }
+        // Require at least 4 elements remaining.
+        self.op(n::movsxd(r_lim, end))?;
+        self.op(n::movsxd(G11, iv))?;
+        self.put(e::sub(x(r_lim)?, R11));
+        self.put(e::cmp_ri(x(r_lim)?, 4));
+        self.j(Flag::L, scalar)?;
+        self.put(e::mov_r32(x(iv)?, x(iv)?));
+        self.put(e::mov_r32(x(r_lim)?, x(end)?));
+        self.op(n::sub_r32_ri(r_lim, 4))?;
+        match plan {
+            SimdF64::MulDstAddSrc { scale, .. }
+            | SimdF64::AddDstMulSrc { scale, .. }
+            | SimdF64::Scale { scale, .. } => {
+                self.op(n::movapd(v_scale, scale))?;
+                self.op(n::unpcklpd(v_scale, v_scale))?;
+            }
+            SimdF64::Binary { .. } => {}
+        }
+        let loop_top = self.new_label();
+        self.bind(loop_top)?;
+        let dst = match plan {
+            SimdF64::MulDstAddSrc {
+                dst,
+                src,
+                sub,
+                dst_first,
+                ..
+            } => {
+                self.op(n::movupd_load(v0, n::Place::Index(dst, iv, 0)))?;
+                self.op(n::movupd_load(v1, n::Place::Index(dst, iv, 16)))?;
+                self.op(n::mulpd(v0, v_scale))?;
+                self.op(n::mulpd(v1, v_scale))?;
+                self.op(n::movupd_load(X14, n::Place::Index(src, iv, 0)))?;
+                self.op(n::movupd_load(X15, n::Place::Index(src, iv, 16)))?;
+                if !sub {
+                    self.op(n::addpd(v0, X14))?;
+                    self.op(n::addpd(v1, X15))?;
+                } else if dst_first {
+                    self.op(n::subpd(v0, X14))?;
+                    self.op(n::subpd(v1, X15))?;
+                } else {
+                    self.op(n::subpd(X14, v0))?;
+                    self.op(n::subpd(X15, v1))?;
+                    self.op(n::movapd(v0, X14))?;
+                    self.op(n::movapd(v1, X15))?;
+                }
+                dst
+            }
+            SimdF64::AddDstMulSrc {
+                dst,
+                src,
+                sub,
+                dst_first,
+                ..
+            } => {
+                self.op(n::movupd_load(v0, n::Place::Index(src, iv, 0)))?;
+                self.op(n::movupd_load(v1, n::Place::Index(src, iv, 16)))?;
+                self.op(n::mulpd(v0, v_scale))?;
+                self.op(n::mulpd(v1, v_scale))?;
+                self.op(n::movupd_load(X14, n::Place::Index(dst, iv, 0)))?;
+                self.op(n::movupd_load(X15, n::Place::Index(dst, iv, 16)))?;
+                if !sub {
+                    self.op(n::addpd(v0, X14))?;
+                    self.op(n::addpd(v1, X15))?;
+                } else if dst_first {
+                    self.op(n::subpd(X14, v0))?;
+                    self.op(n::subpd(X15, v1))?;
+                    self.op(n::movapd(v0, X14))?;
+                    self.op(n::movapd(v1, X15))?;
+                } else {
+                    self.op(n::subpd(v0, X14))?;
+                    self.op(n::subpd(v1, X15))?;
+                }
+                dst
+            }
+            SimdF64::Binary { dst, a, b, op } => {
+                self.op(n::movupd_load(v0, n::Place::Index(a, iv, 0)))?;
+                self.op(n::movupd_load(v1, n::Place::Index(a, iv, 16)))?;
+                self.op(n::movupd_load(X14, n::Place::Index(b, iv, 0)))?;
+                self.op(n::movupd_load(X15, n::Place::Index(b, iv, 16)))?;
+                match op {
+                    FloatOp::Add => {
+                        self.op(n::addpd(v0, X14))?;
+                        self.op(n::addpd(v1, X15))?;
+                    }
+                    FloatOp::Sub => {
+                        self.op(n::subpd(v0, X14))?;
+                        self.op(n::subpd(v1, X15))?;
+                    }
+                    FloatOp::Mul => {
+                        self.op(n::mulpd(v0, X14))?;
+                        self.op(n::mulpd(v1, X15))?;
+                    }
+                    _ => return Err(MachError::Range),
+                }
+                dst
+            }
+            SimdF64::Scale {
+                dst,
+                src,
+                op,
+                src_first,
+                ..
+            } => {
+                if op == FloatOp::Sub && !src_first {
+                    self.op(n::movapd(v0, v_scale))?;
+                    self.op(n::movapd(v1, v_scale))?;
+                    self.op(n::movupd_load(X14, n::Place::Index(src, iv, 0)))?;
+                    self.op(n::movupd_load(X15, n::Place::Index(src, iv, 16)))?;
+                    self.op(n::subpd(v0, X14))?;
+                    self.op(n::subpd(v1, X15))?;
+                } else {
+                    self.op(n::movupd_load(v0, n::Place::Index(src, iv, 0)))?;
+                    self.op(n::movupd_load(v1, n::Place::Index(src, iv, 16)))?;
+                    match op {
+                        FloatOp::Add => {
+                            self.op(n::addpd(v0, v_scale))?;
+                            self.op(n::addpd(v1, v_scale))?;
+                        }
+                        FloatOp::Sub => {
+                            self.op(n::subpd(v0, v_scale))?;
+                            self.op(n::subpd(v1, v_scale))?;
+                        }
+                        FloatOp::Mul => {
+                            self.op(n::mulpd(v0, v_scale))?;
+                            self.op(n::mulpd(v1, v_scale))?;
+                        }
+                        _ => return Err(MachError::Range),
+                    }
+                }
+                dst
+            }
+        };
+        // Canonical NaN safety: fall back to scalar before storing if any of the 4 lanes is NaN.
+        self.op(n::movapd(X14, v0))?;
+        self.op(n::cmpunordpd(X14, v0))?;
+        self.op(n::movapd(X15, v1))?;
+        self.op(n::cmpunordpd(X15, v1))?;
+        self.op(n::orpd(X14, X15))?;
+        self.op(n::movmskpd(G11, X14))?;
+        self.put(e::cmp_r32_ri(R11, 0));
+        self.j(Flag::Ne, scalar)?;
+        self.op(n::movupd_store(n::Place::Index(dst, iv, 0), v0))?;
+        self.op(n::movupd_store(n::Place::Index(dst, iv, 16), v1))?;
+        self.put(e::add_r32_ri(x(iv)?, 4));
+        self.put(e::cmp_r32(x(iv)?, x(r_lim)?));
+        self.j(Flag::Le, loop_top)
+    }
+
+    fn simd_u8_reduce(
+        &mut self,
+        kind: U8Reduce,
+        data: Gp,
+        iv: Gp,
+        end: Gp,
+        acc: Bits,
+        free_gp: &[Gp],
+        free_fp: &[Fp],
+        scalar: Label,
+    ) -> MachResult {
+        let &[r_ptr, r_lim, ..] = free_gp else {
+            return Ok(());
+        };
+        if matches!(kind, U8Reduce::Sum { .. }) && free_fp.is_empty() {
+            return Ok(());
+        }
+        // Require at least 16 bytes remaining.
+        self.op(n::movsxd(r_lim, end))?;
+        self.op(n::movsxd(G11, iv))?;
+        self.put(e::sub(x(r_lim)?, R11));
+        self.put(e::cmp_ri(x(r_lim)?, 16));
+        self.j(Flag::L, scalar)?;
+        // If summing into a checked Int32 accumulator, ensure a 4096-byte chunk (<= 1,044,480) cannot overflow i32.
+        if let (U8Reduce::Sum { checked: true }, Bits::Gp(acc_gp)) = (kind, acc) {
+            self.put(e::cmp_r32_ri(x(acc_gp)?, i32::MAX - 4096 * 255));
+            self.j(Flag::G, scalar)?;
+        }
+        // If summing into a Float64 accumulator, require exact safe-int53 (`|acc| <= 2^52`, not -0.0).
+        if let (U8Reduce::Sum { .. }, Bits::Fp(acc_fp)) = (kind, acc) {
+            self.put(e::movq_rx(R11, d(acc_fp)?));
+            self.imm(r_ptr, 1u64 << 63)?;
+            self.put(e::cmp(R11, x(r_ptr)?));
+            self.j(Flag::E, scalar)?;
+            self.op(n::cvttsd2si_r64(r_ptr, acc_fp))?;
+            self.op(n::cvtsi2sd_r64(X14, r_ptr))?;
+            self.put(e::ucomisd(d(X14)?, d(acc_fp)?));
+            self.j(Flag::P, scalar)?;
+            self.j(Flag::Ne, scalar)?;
+            self.imm(G11, 1u64 << 52)?;
+            self.put(e::add(x(r_ptr)?, R11));
+            self.imm(G11, 1u64 << 53)?;
+            self.put(e::cmp(x(r_ptr)?, R11));
+            self.j(Flag::A, scalar)?;
+        }
+        self.put(e::mov_r32(x(iv)?, x(iv)?));
+        self.mov(r_ptr, data)?;
+        self.put(e::add(x(r_ptr)?, x(iv)?));
+        self.put(e::mov_r32(x(r_lim)?, x(end)?));
+        self.op(n::sub_r32_ri(r_lim, 16))?;
+        self.op(n::pxor(X14, X14))?;
+        let loop_top = self.new_label();
+        match kind {
+            U8Reduce::Xor => {
+                let Bits::Gp(acc_gp) = acc else {
+                    return Err(MachError::Range);
+                };
+                self.bind(loop_top)?;
+                self.op(n::movdqu_load(X15, n::Place::Base(r_ptr, 0)))?;
+                self.op(n::pxor(X14, X15))?;
+                self.put(e::add_ri(x(r_ptr)?, 16));
+                self.put(e::add_r32_ri(x(iv)?, 16));
+                self.put(e::cmp_r32(x(iv)?, x(r_lim)?));
+                self.j(Flag::Le, loop_top)?;
+                for shift in [8u8, 4, 2, 1] {
+                    self.op(n::movapd(X15, X14))?;
+                    self.op(n::psrldq(X15, shift))?;
+                    self.op(n::pxor(X14, X15))?;
+                }
+                self.op(n::movd_to_gp(G11, X14))?;
+                self.put(e::and_r32_ri(R11, 0xff));
+                self.op(n::xor_r32(acc_gp, G11))
+            }
+            U8Reduce::Sum { .. } => {
+                let v_zero = free_fp[0];
+                self.op(n::pxor(v_zero, v_zero))?;
+                self.bind(loop_top)?;
+                self.op(n::movdqu_load(X15, n::Place::Base(r_ptr, 0)))?;
+                self.op(n::psadbw(X15, v_zero))?;
+                self.op(n::paddq(X14, X15))?;
+                self.put(e::add_ri(x(r_ptr)?, 16));
+                self.put(e::add_r32_ri(x(iv)?, 16));
+                self.put(e::cmp_r32(x(iv)?, x(r_lim)?));
+                self.j(Flag::Le, loop_top)?;
+                self.op(n::pshufd(X15, X14, 0x4e))?;
+                self.op(n::paddq(X14, X15))?;
+                self.op(n::movq_to_gp(G11, X14))?;
+                match acc {
+                    Bits::Gp(acc_gp) => {
+                        self.put(e::add_r32(x(acc_gp)?, R11));
+                        Ok(())
+                    }
+                    Bits::Fp(acc_fp) => {
+                        self.op(n::cvttsd2si_r64(r_ptr, acc_fp))?;
+                        self.put(e::add(x(r_ptr)?, R11));
+                        self.op(n::cvtsi2sd_r64(acc_fp, r_ptr))
+                    }
+                    Bits::At(_) => Err(MachError::Range),
+                }
+            }
+        }
+    }
+
+    fn int53_iv_sum(
+        &mut self,
+        iv: Gp,
+        end: Gp,
+        acc: Fp,
+        sub: bool,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult {
+        let &[r_acc, r_i, r_lim, ..] = free_gp else {
+            return Ok(());
+        };
+        // Require >= 4 iterations remaining.
+        self.op(n::movsxd(r_lim, end))?;
+        self.op(n::movsxd(r_i, iv))?;
+        self.mov(G11, r_lim)?;
+        self.put(e::sub(R11, x(r_i)?));
+        self.put(e::cmp_ri(R11, 4));
+        self.j(Flag::L, scalar)?;
+        // Safe-Int53 pre-check on `acc`: exact integer, not -0.0, |acc| <= 2^52.
+        self.put(e::movq_rx(R11, d(acc)?));
+        self.imm(r_acc, 1u64 << 63)?;
+        self.put(e::cmp(R11, x(r_acc)?));
+        self.j(Flag::E, scalar)?;
+        self.op(n::cvttsd2si_r64(r_acc, acc))?;
+        self.op(n::cvtsi2sd_r64(X14, r_acc))?;
+        self.put(e::ucomisd(d(X14)?, d(acc)?));
+        self.j(Flag::P, scalar)?;
+        self.j(Flag::Ne, scalar)?;
+        self.mov(G11, r_acc)?;
+        self.imm(r_lim, 1u64 << 52)?;
+        self.put(e::add(R11, x(r_lim)?));
+        self.imm(r_lim, 1u64 << 53)?;
+        self.put(e::cmp(R11, x(r_lim)?));
+        self.j(Flag::A, scalar)?;
+        // 4x unrolled integer sum: sum_{k=0..3} (i + k) = 4*i + 6.
+        self.op(n::movsxd(r_lim, end))?;
+        self.put(e::sub_ri(x(r_lim)?, 4));
+        let loop_top = self.new_label();
+        self.bind(loop_top)?;
+        self.mov(G11, r_i)?;
+        self.put_r(e::shl_ri(R11, 2))?;
+        self.put(e::add_ri(R11, 6));
+        if sub {
+            self.put(e::sub(x(r_acc)?, R11));
+        } else {
+            self.put(e::add(x(r_acc)?, R11));
+        }
+        self.put(e::add_ri(x(r_i)?, 4));
+        self.put(e::cmp(x(r_i)?, x(r_lim)?));
+        self.j(Flag::Le, loop_top)?;
+        self.put(e::mov_r32(x(iv)?, x(r_i)?));
+        self.op(n::cvtsi2sd_r64(acc, r_acc))
+    }
+
+    fn int53_mod_sum(
+        &mut self,
+        iv: Gp,
+        end: Gp,
+        u: Gp,
+        acc: Fp,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult {
+        let &[r_acc, r_rem, ..] = free_gp else {
+            return Ok(());
+        };
+        // Require >= 1 iteration remaining (`iv < end`).
+        self.put(e::cmp_r32(x(iv)?, x(end)?));
+        self.j(Flag::Ge, scalar)?;
+        // Safe-Int53 pre-check on `acc`: exact integer, not -0.0, |acc| <= 2^52.
+        self.put(e::movq_rx(R11, d(acc)?));
+        self.imm(r_acc, 1u64 << 63)?;
+        self.put(e::cmp(R11, x(r_acc)?));
+        self.j(Flag::E, scalar)?;
+        self.op(n::cvttsd2si_r64(r_acc, acc))?;
+        self.op(n::cvtsi2sd_r64(X14, r_acc))?;
+        self.put(e::ucomisd(d(X14)?, d(acc)?));
+        self.j(Flag::P, scalar)?;
+        self.j(Flag::Ne, scalar)?;
+        self.mov(G11, r_acc)?;
+        self.imm(r_rem, 1u64 << 52)?;
+        self.put(e::add(R11, x(r_rem)?));
+        self.imm(r_rem, 1u64 << 53)?;
+        self.put(e::cmp(R11, x(r_rem)?));
+        self.j(Flag::A, scalar)?;
+        // Compute initial `r_rem = iv % u` (iv >= 0, u >= 1). Save RAX/RDX in X15/X14 if live.
+        let save_rax = !free_gp.contains(&RAX) || r_acc == RAX;
+        let save_rdx = !free_gp.contains(&RDX) || r_acc == RDX;
+        if save_rax {
+            self.put(e::movq_xr(d(X15)?, e::RAX));
+        }
+        if save_rdx {
+            self.put(e::movq_xr(d(X14)?, e::RDX));
+        }
+        self.put(e::mov_r32(R11, x(u)?));
+        if iv != RAX {
+            self.put(e::mov_r32(e::RAX, x(iv)?));
+        }
+        self.op(n::xor_r32(RDX, RDX))?;
+        self.op(n::idiv_r32(G11))?;
+        if r_rem != RDX {
+            self.put(e::mov_r32(x(r_rem)?, e::RDX));
+        }
+        if save_rdx && r_rem != RDX {
+            self.put(e::movq_rx(e::RDX, d(X14)?));
+        }
+        if save_rax {
+            self.put(e::movq_rx(e::RAX, d(X15)?));
+        }
+        let loop_top = self.new_label();
+        let fast4 = self.new_label();
+        let slow_one = self.new_label();
+        let done = self.new_label();
+        self.bind(loop_top)?;
+        self.put(e::mov_r32(R11, x(u)?));
+        self.put(e::sub_r32(R11, x(r_rem)?));
+        self.put(e::cmp_r32_ri(R11, 4));
+        self.j(Flag::L, slow_one)?;
+        self.put(e::mov_r32(R11, x(end)?));
+        self.put(e::sub_r32(R11, x(iv)?));
+        self.put(e::cmp_r32_ri(R11, 4));
+        self.j(Flag::L, slow_one)?;
+        self.bind(fast4)?;
+        self.mov(G11, r_rem)?;
+        self.put_r(e::shl_ri(R11, 2))?;
+        self.put(e::add_ri(R11, 6));
+        self.put(e::add(x(r_acc)?, R11));
+        self.put(e::add_r32_ri(x(r_rem)?, 4));
+        self.put(e::add_r32_ri(x(iv)?, 4));
+        self.put(e::mov_r32(R11, x(u)?));
+        self.put(e::sub_r32(R11, x(r_rem)?));
+        self.put(e::cmp_r32_ri(R11, 4));
+        self.j(Flag::L, done)?;
+        self.put(e::mov_r32(R11, x(end)?));
+        self.put(e::sub_r32(R11, x(iv)?));
+        self.put(e::cmp_r32_ri(R11, 4));
+        self.j(Flag::Ge, fast4)?;
+        self.bind(done)?;
+        self.op(n::xor_r32(G11, G11))?;
+        self.put(e::cmp_r32(x(r_rem)?, x(u)?));
+        self.op(n::cmovcc(Flag::E, r_rem, G11))?;
+        self.put(e::cmp_r32(x(iv)?, x(end)?));
+        self.j(Flag::L, loop_top)?;
+        let finish = self.new_label();
+        self.jmp(finish)?;
+        self.bind(slow_one)?;
+        self.put(e::add(x(r_acc)?, x(r_rem)?));
+        self.put(e::add_r32_ri(x(r_rem)?, 1));
+        self.op(n::xor_r32(G11, G11))?;
+        self.put(e::cmp_r32(x(r_rem)?, x(u)?));
+        self.op(n::cmovcc(Flag::E, r_rem, G11))?;
+        self.put(e::add_r32_ri(x(iv)?, 1));
+        self.put(e::cmp_r32(x(iv)?, x(end)?));
+        self.j(Flag::L, loop_top)?;
+        self.bind(finish)?;
+        self.op(n::cvtsi2sd_r64(acc, r_acc))
+    }
+
+    fn int32_elem_mod_sum(
+        &mut self,
+        cell: Gp,
+        idx: Gp,
+        iv: Gp,
+        end: Gp,
+        u: Gp,
+        checked: bool,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult {
+        let &[r_acc, r_rem, ..] = free_gp else {
+            return Ok(());
+        };
+        // Require >= 1 iteration remaining (`iv < end`).
+        self.put(e::cmp_r32(x(iv)?, x(end)?));
+        self.j(Flag::Ge, scalar)?;
+        // Load unboxed i32 payload from `[cell + 8*idx]` (idx proven >= 0).
+        self.put(e::mov_r32(R11, x(idx)?));
+        self.op(n::mov_load32(r_acc, n::Place::Index(cell, G11, 0)))?;
+        if checked {
+            // Chunk has <= 4096 iters and each `j % u < u`, so added sum < (u << 12).
+            self.op(n::movsxd(r_rem, u))?;
+            self.put_r(e::shl_ri(x(r_rem)?, 12))?;
+            self.op(n::movsxd(G11, r_acc))?;
+            self.put(e::add(x(r_rem)?, R11));
+            self.imm(G11, i32::MAX as u64)?;
+            self.put(e::cmp(x(r_rem)?, R11));
+            self.j(Flag::G, scalar)?;
+        }
+        // Compute initial `r_rem = iv % u` (iv >= 0, u >= 1). Save RAX/RDX in X15/X14 if live.
+        let save_rax = !free_gp.contains(&RAX) || r_acc == RAX;
+        let save_rdx = !free_gp.contains(&RDX) || r_acc == RDX;
+        if save_rax {
+            self.put(e::movq_xr(d(X15)?, e::RAX));
+        }
+        if save_rdx {
+            self.put(e::movq_xr(d(X14)?, e::RDX));
+        }
+        self.put(e::mov_r32(R11, x(u)?));
+        if iv != RAX {
+            self.put(e::mov_r32(e::RAX, x(iv)?));
+        }
+        self.op(n::xor_r32(RDX, RDX))?;
+        self.op(n::idiv_r32(G11))?;
+        if r_rem != RDX {
+            self.put(e::mov_r32(x(r_rem)?, e::RDX));
+        }
+        if save_rdx && r_rem != RDX {
+            self.put(e::movq_rx(e::RDX, d(X14)?));
+        }
+        if save_rax {
+            self.put(e::movq_rx(e::RAX, d(X15)?));
+        }
+        let loop_top = self.new_label();
+        let fast4 = self.new_label();
+        let slow_one = self.new_label();
+        let done = self.new_label();
+        let finish = self.new_label();
+        self.bind(loop_top)?;
+        self.put(e::mov_r32(R11, x(u)?));
+        self.put(e::sub_r32(R11, x(r_rem)?));
+        self.put(e::cmp_r32_ri(R11, 4));
+        self.j(Flag::L, slow_one)?;
+        self.put(e::mov_r32(R11, x(end)?));
+        self.put(e::sub_r32(R11, x(iv)?));
+        self.put(e::cmp_r32_ri(R11, 4));
+        self.j(Flag::L, slow_one)?;
+        self.bind(fast4)?;
+        self.put(e::mov_r32(R11, x(r_rem)?));
+        self.put_r(e::shl_r32_ri(R11, 2))?;
+        self.put(e::add_r32_ri(R11, 6));
+        self.put(e::add_r32(x(r_acc)?, R11));
+        self.put(e::add_r32_ri(x(r_rem)?, 4));
+        self.put(e::add_r32_ri(x(iv)?, 4));
+        self.put(e::mov_r32(R11, x(u)?));
+        self.put(e::sub_r32(R11, x(r_rem)?));
+        self.put(e::cmp_r32_ri(R11, 4));
+        self.j(Flag::L, done)?;
+        self.put(e::mov_r32(R11, x(end)?));
+        self.put(e::sub_r32(R11, x(iv)?));
+        self.put(e::cmp_r32_ri(R11, 4));
+        self.j(Flag::Ge, fast4)?;
+        self.bind(done)?;
+        self.op(n::xor_r32(G11, G11))?;
+        self.put(e::cmp_r32(x(r_rem)?, x(u)?));
+        self.op(n::cmovcc(Flag::E, r_rem, G11))?;
+        self.put(e::cmp_r32(x(iv)?, x(end)?));
+        self.j(Flag::L, loop_top)?;
+        self.jmp(finish)?;
+        self.bind(slow_one)?;
+        self.put(e::add_r32(x(r_acc)?, x(r_rem)?));
+        self.put(e::add_r32_ri(x(r_rem)?, 1));
+        self.op(n::xor_r32(G11, G11))?;
+        self.put(e::cmp_r32(x(r_rem)?, x(u)?));
+        self.op(n::cmovcc(Flag::E, r_rem, G11))?;
+        self.put(e::add_r32_ri(x(iv)?, 1));
+        self.put(e::cmp_r32(x(iv)?, x(end)?));
+        self.j(Flag::L, loop_top)?;
+        self.bind(finish)?;
+        // Box `r_acc` and store once back to `[cell + 8*idx]`.
+        self.box_int32(r_acc, r_acc)?;
+        self.put(e::mov_r32(R11, x(idx)?));
+        self.op(n::mov_store(n::Place::Index(cell, G11, 0), r_acc))
     }
 
     fn barrier(

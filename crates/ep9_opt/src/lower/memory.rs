@@ -419,6 +419,16 @@ impl<M: Mach> Lower<'_, M> {
         Ok(())
     }
 
+    pub(super) fn store_packed_double(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let to = self.known_cell(n, 3, 0)?;
+        let value = self.fp(n, 2)?;
+        let back = self.m.new_label();
+        let nan = self.arm(Arm::Nan { to, back });
+        self.m.br_nan(value, nan)?;
+        self.m.fstore(value, to)?;
+        Ok(self.m.bind(back)?)
+    }
+
     pub(super) fn store_element(&mut self, n: NodeId) -> Result<(), Refusal> {
         let done = self.m.new_label();
         let Some(kinds) = self.g.known_elements(n) else {
@@ -746,11 +756,24 @@ impl<M: Mach> Lower<'_, M> {
         let state = g.frame_of(n).ok_or(Refusal::Emit)?;
         // Rule B2 of `pass/poll.rs`.
         if state.budget.is_some() {
+            let places = &self.alloc(n).state;
             let to = Place::Cx(self.l.cx.budget);
-            match self.alloc(n).state.last() {
-                Some(&Loc::Gp(r)) => self.m.store64(r, to)?,
-                Some(&Loc::Spill(k)) => self.m.copy(to, Place::Spill(k))?,
-                _ => return Err(Refusal::Emit),
+            if state.budget_iv.is_some() && places.len() >= 2 {
+                let to_exit = |loc: Loc| match loc {
+                    Loc::Gp(r) => Ok(crate::mach::ExitLoc::Reg(r)),
+                    Loc::Spill(k) => Ok(crate::mach::ExitLoc::Spill(k)),
+                    Loc::Home(r) => Ok(crate::mach::ExitLoc::Frame(self.l.frame.slot(r))),
+                    _ => Err(Refusal::Emit),
+                };
+                let base = to_exit(places[places.len() - 2])?;
+                let iv = to_exit(places[places.len() - 1])?;
+                self.m.exit_chunk_store(base, iv, self.l.cx.budget)?;
+            } else {
+                match places.last() {
+                    Some(&Loc::Gp(r)) => self.m.store64(r, to)?,
+                    Some(&Loc::Spill(k)) => self.m.copy(to, Place::Spill(k))?,
+                    _ => return Err(Refusal::Emit),
+                }
             }
         }
         let arg = match state.acc {
@@ -858,21 +881,63 @@ impl<M: Mach> Lower<'_, M> {
         let exit = self.exit(n)?;
         let c = self.l.context;
         let mut at = self.gp(n, 0)?;
-        for step in 0..=depth {
-            self.m.check_cell(at, exit)?;
-            let kind = near(at, self.l.object.kind)?;
-            self.m.br_byte(kind, c.kind, false, exit)?;
-            if step < depth {
-                self.m.load64(next, near(at, c.previous)?)?;
-                at = next;
+        let ctx_node = self.g.node(n).ins[0];
+        let cur_block = self.g.node(n).block;
+        let already_ok = depth == 0 && self.ctx_already_checked(cur_block, ctx_node, index);
+        if !already_ok {
+            for step in 0..=depth {
+                self.m.check_cell(at, exit)?;
+                let kind = near(at, self.l.object.kind)?;
+                self.m.br_byte(kind, c.kind, false, exit)?;
+                if step < depth {
+                    self.m.load64(next, near(at, c.previous)?)?;
+                    at = next;
+                }
+            }
+            self.m.load32(t, near(at, c.length)?)?;
+            let limit = i32::try_from(index).map_err(|_| Refusal::Emit)?;
+            // To the exit if the index is not below the length.
+            self.m
+                .br_int32(NOT_BELOW.swap(), t, Src::Imm(limit), exit)?;
+            if depth == 0 {
+                self.ctx_checked.push((cur_block, ctx_node, index));
             }
         }
-        self.m.load32(t, near(at, c.length)?)?;
-        let limit = i32::try_from(index).map_err(|_| Refusal::Emit)?;
-        // To the exit if the index is not below the length.
-        self.m
-            .br_int32(NOT_BELOW.swap(), t, Src::Imm(limit), exit)?;
         let slot = index.checked_mul(8).and_then(|o| o.checked_add(c.slots));
         Ok((at, near(at, slot.ok_or(Refusal::Emit)?)?))
+    }
+
+    /// True if a dominating depth-0 context check already proved `ctx_node` is a Context cell
+    /// whose immutable length is above `index`.
+    fn ctx_already_checked(
+        &self,
+        cur_block: crate::ir::BlockId,
+        ctx_node: NodeId,
+        index: u32,
+    ) -> bool {
+        let op = self.g.node(ctx_node).op;
+        let g = self.g;
+        let same_ctx = |prev: NodeId| -> bool {
+            if prev == ctx_node {
+                return true;
+            }
+            match (g.node(prev).op, op) {
+                (
+                    Op::FrameWord(crate::ir::FrameWord::Context),
+                    Op::FrameWord(crate::ir::FrameWord::Context),
+                ) => self.fixed_ctx,
+                (Op::ContextOf(a), Op::ContextOf(b)) => a == b,
+                (Op::FunctionContext, Op::FunctionContext) => g
+                    .node(prev)
+                    .ins
+                    .first()
+                    .zip(g.node(ctx_node).ins.first())
+                    .is_some_and(|(&a, &b)| g.js(a) == g.js(b)),
+                _ => false,
+            }
+        };
+        self.ctx_checked.iter().any(|&(b, prev, prev_i)| {
+            prev_i >= index && self.passed.analysis.dominates(b, cur_block) && same_ctx(prev)
+        })
     }
 }

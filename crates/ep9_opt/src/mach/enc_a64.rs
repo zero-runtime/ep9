@@ -369,3 +369,107 @@ pub fn fcvtns_w(rd: Gp, fnn: Fp) -> Word {
 pub fn ucvtf_dw(fd: Fp, rn: Gp) -> Word {
     Ok(0x1e63_0000 | g(rn)? << 5 | f(fd)?)
 }
+
+/// `udiv xd, xn, xm`.
+pub fn udiv(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x9ac0_0800, rd, rn, rm)
+}
+
+/// `umulh xd, xn, xm`: high 64 bits of unsigned 64x64 product.
+pub fn umulh(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x9bc0_7c00, rd, rn, rm)
+}
+
+/// `add xd, xn, wm, sxtw #shift`: shift in 0..=3.
+pub fn add_sxtw(rd: Gp, rn: Gp, rm: Gp, shift: u8) -> Word {
+    if shift > 3 {
+        return Err(Range);
+    }
+    Ok(0x8b20_c000 | g(rm)? << 16 | u32::from(shift) << 10 | base(rn)? << 5 | g(rd)?)
+}
+
+/// `ldr qt, [xn, #offset]`: `offset` is a multiple of 16, up to 65520.
+pub fn ldr_q(vt: Fp, rn: Gp, offset: u32) -> Word {
+    if offset % 16 != 0 || offset > 65520 {
+        return Err(Range);
+    }
+    Ok(0x3dc0_0000 | (offset / 16) << 10 | base(rn)? << 5 | f(vt)?)
+}
+
+/// `fmul vd.2d, vn.2d, vm.2d`.
+pub fn fmul_2d(vd: Fp, vn: Fp, vm: Fp) -> Word {
+    Ok(0x6e60_dc00 | f(vm)? << 16 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `fadd vd.2d, vn.2d, vm.2d`.
+pub fn fadd_2d(vd: Fp, vn: Fp, vm: Fp) -> Word {
+    Ok(0x4e60_d400 | f(vm)? << 16 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `fsub vd.2d, vn.2d, vm.2d`.
+pub fn fsub_2d(vd: Fp, vn: Fp, vm: Fp) -> Word {
+    Ok(0x4ee0_d400 | f(vm)? << 16 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `dup vd.2d, vn.d[0]`.
+pub fn dup_2d_v(vd: Fp, vn: Fp) -> Word {
+    Ok(0x4e08_0400 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `fcmeq vd.2d, vn.2d, vm.2d`.
+pub fn fcmeq_2d(vd: Fp, vn: Fp, vm: Fp) -> Word {
+    Ok(0x4e60_e400 | f(vm)? << 16 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `and vd.16b, vn.16b, vm.16b`.
+pub fn and_16b(vd: Fp, vn: Fp, vm: Fp) -> Word {
+    Ok(0x4e20_1c00 | f(vm)? << 16 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `eor vd.16b, vn.16b, vm.16b`.
+pub fn eor_16b(vd: Fp, vn: Fp, vm: Fp) -> Word {
+    Ok(0x6e20_1c00 | f(vm)? << 16 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `ext vd.16b, vn.16b, vm.16b, #imm4`.
+pub fn ext_16b(vd: Fp, vn: Fp, vm: Fp, imm4: u8) -> Word {
+    if imm4 > 15 {
+        return Err(Range);
+    }
+    Ok(0x6e00_0000 | f(vm)? << 16 | u32::from(imm4) << 11 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `uaddlp vd.8h, vn.16b`.
+pub fn uaddlp_8h(vd: Fp, vn: Fp) -> Word {
+    Ok(0x6e20_2800 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `uadalp vd.4s, vn.8h`.
+pub fn uadalp_4s(vd: Fp, vn: Fp) -> Word {
+    Ok(0x6e60_6800 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `uaddlv dd, vn.4s`.
+pub fn uaddlv_4s(vd: Fp, vn: Fp) -> Word {
+    Ok(0x6eb0_3800 | f(vn)? << 5 | f(vd)?)
+}
+
+/// `fmov xd, dn`.
+pub fn fmov_xd(rd: Gp, fn_: Fp) -> Word {
+    Ok(0x9e66_0000 | f(fn_)? << 5 | g(rd)?)
+}
+
+/// `mov xd, vn.d[1]` (`umov`).
+pub fn umov_d1(rd: Gp, vn: Fp) -> Word {
+    Ok(0x4e18_3c00 | f(vn)? << 5 | g(rd)?)
+}
+
+/// `umov wd, vn.b[0]`.
+pub fn umov_b0(rd: Gp, vn: Fp) -> Word {
+    Ok(0x0e01_3c00 | f(vn)? << 5 | g(rd)?)
+}
+
+/// `scvtf dd, xn`.
+pub fn scvtf_dx(fd: Fp, rn: Gp) -> Word {
+    Ok(0x9e62_0000 | g(rn)? << 5 | f(fd)?)
+}

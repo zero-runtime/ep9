@@ -311,6 +311,7 @@ fn a_poll_keeps_what_it_saves() {
         ],
         at_start: vec![Vec::new()],
         at_end: vec![Vec::new()],
+        entry_regs: vec![Vec::new()],
         spills: 1,
     };
     let gone = Wrong::Value {

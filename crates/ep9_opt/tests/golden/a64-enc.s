@@ -74,3 +74,22 @@ fcvtns w0, d1
 fcvtns w15, d23
 ucvtf d0, w1
 ucvtf d23, w15
+udiv x0, x16, x17
+umulh x16, x16, x9
+add x0, x1, w2, sxtw #3
+ldr q31, [x16, #16]
+fmul v30.2d, v30.2d, v0.2d
+fadd v30.2d, v30.2d, v31.2d
+fsub v30.2d, v30.2d, v31.2d
+dup v30.2d, v0.d[0]
+fcmeq v30.2d, v2.2d, v2.2d
+and v30.16b, v30.16b, v31.16b
+eor v30.16b, v30.16b, v31.16b
+ext v31.16b, v30.16b, v30.16b, #8
+uaddlp v31.8h, v31.16b
+uadalp v30.4s, v31.8h
+uaddlv d30, v30.4s
+fmov x16, d30
+mov x17, v30.d[1]
+umov w16, v30.b[0]
+scvtf d30, x16

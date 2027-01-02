@@ -1300,6 +1300,36 @@ pub enum Op {
         /// As [`Op::LoadView`].
         inside: bool,
     },
+    /// Preheader bound guard on `limit, length`: leaves if signed `limit > length`.
+    CheckBound,
+    /// Preheader slice guard on `base, limit, length`: if `limit > 0`, leaves unless `0 <= base` and
+    /// `base + limit <= length`.
+    CheckSlice,
+    /// Preheader row pointer `data + (base << ty.shift())` for a typed array slice.
+    ViewSlice {
+        /// The element type.
+        ty: ViewType,
+    },
+    /// Preheader 64-bit unsigned reciprocal `ceil(2^62 / u)` for a proven positive int32 `u >= 1`.
+    DivMagic,
+    /// Exact remainder `j % u` for proven `j >= 0`, `u >= 1`, using `m = DivMagic(u)`.
+    ModMagic,
+    /// Unchecked store of a `Float64` into a proven in-bounds `PackedDouble` elements cell (`arr, idx, val, cell`).
+    /// Never leaves and never calls out (handles NaN canonicalization inline).
+    StorePackedDouble,
+    /// Strip-mined loop chunk end `i + min(limit - i, max(budget, 1), 4096)` on `i, limit, budget`.
+    ChunkEnd,
+    /// Remaining budget after a chunk: `budget - (end - i)` on `i, end, budget`.
+    ChunkBudget,
+    /// Strip-mined loop poll at chunk exit on `budget`: polls if `budget <= 0` without decrementing.
+    ChunkPoll {
+        /// The feedback slot of the loop.
+        slot: u32,
+    },
+    /// Base budget `budget + i` for early exits of a strip-mined loop (`i, budget`).
+    ChunkBase,
+    /// Stores exact remaining budget `base - i` to `Cx.budget` on an early exit (`base, i`).
+    ChunkStore,
 
     // ---- safepoints ----
     /// The instruction in T0. The input is the accumulator, if it is live into the instruction (with
@@ -1434,7 +1464,9 @@ impl Op {
             | Op::ClampToUint8
             | Op::ViewLength
             | Op::ViewData
+            | Op::DivMagic
             | Op::BudgetPoll { .. }
+            | Op::ChunkPoll { .. }
             | Op::BudgetStore
             | Op::Branch
             | Op::Return => (1, 1),
@@ -1450,8 +1482,18 @@ impl Op {
             | Op::CodeUnit
             | Op::AddField { .. }
             | Op::CheckIndex
-            | Op::LoadView { .. } => (2, 2),
-            Op::StoreView { .. } | Op::GrowElement { .. } => (3, 3),
+            | Op::CheckBound
+            | Op::ViewSlice { .. }
+            | Op::LoadView { .. }
+            | Op::ChunkBase
+            | Op::ChunkStore => (2, 2),
+            Op::StoreView { .. }
+            | Op::GrowElement { .. }
+            | Op::CheckSlice
+            | Op::ModMagic
+            | Op::ChunkEnd
+            | Op::ChunkBudget => (3, 3),
+            Op::StorePackedDouble => (4, 4),
             Op::LoadElement { .. } => (2, 3),
             Op::StoreElement { .. } => (3, 4),
             Op::Step { .. } | Op::StepBranch { .. } | Op::LeaveT0 => (0, 1),
@@ -1477,9 +1519,19 @@ impl Op {
             | Op::Int32ToFloat64
             | Op::CompareInt32(_)
             | Op::CheckIndex
+            | Op::CheckBound
+            | Op::CheckSlice
+            | Op::DivMagic
             | Op::CheckUint32
             | Op::Uint32ToFloat64
             | Op::BoxInt32 => Takes::Is(Repr::Int32),
+            Op::ViewSlice { .. } if i == 1 => Takes::Is(Repr::Int32),
+            Op::ModMagic if i < 2 => Takes::Is(Repr::Int32),
+            Op::ChunkEnd | Op::ChunkBudget if i < 2 => Takes::Is(Repr::Int32),
+            Op::ChunkBase if i == 0 => Takes::Is(Repr::Int32),
+            Op::ChunkStore if i == 1 => Takes::Is(Repr::Int32),
+            Op::StorePackedDouble if i == 1 => Takes::Is(Repr::Int32),
+            Op::StorePackedDouble if i == 2 => Takes::Is(Repr::Float64),
             Op::LoadView { .. } | Op::StoreView { .. } if i == 1 => Takes::Is(Repr::Int32),
             Op::StoreView { ty, .. } if i == 2 => Takes::Is(ty.repr()),
             Op::BoolNot | Op::BoxBool | Op::Branch => Takes::Is(Repr::Bool),
@@ -1547,8 +1599,13 @@ impl Op {
             | Op::CheckGrows
             | Op::CheckGetter { .. }
             | Op::ViewData
+            | Op::ViewSlice { .. }
+            | Op::DivMagic
             | Op::BudgetLoad
             | Op::BudgetPoll { .. }
+            | Op::ChunkBudget
+            | Op::ChunkPoll { .. }
+            | Op::ChunkBase
             | Op::Step { .. }
             | Op::CallAny => Repr::Tagged,
             Op::LoadView { ty, .. } => ty.repr(),
@@ -1565,7 +1622,9 @@ impl Op {
             | Op::ViewLength
             | Op::ArrayLength
             | Op::StringLength
-            | Op::CodeUnit => Repr::Int32,
+            | Op::CodeUnit
+            | Op::ModMagic
+            | Op::ChunkEnd => Repr::Int32,
             Op::ConstFloat64(_)
             | Op::CheckNumber
             | Op::Float64(_)
@@ -1596,6 +1655,10 @@ impl Op {
             | Op::AddField { .. }
             | Op::GrowElement { .. }
             | Op::StoreView { .. }
+            | Op::CheckBound
+            | Op::CheckSlice
+            | Op::StorePackedDouble
+            | Op::ChunkStore
             | Op::StepBranch { .. }
             | Op::Poll { .. }
             | Op::BudgetStore
@@ -1686,9 +1749,16 @@ impl Op {
             Op::CheckArray { .. } | Op::CheckGrows => first.intersect(Ty::ARRAY),
             Op::CheckView(_) => first.intersect(Ty::OBJECT),
             Op::CheckGetter { .. } => first.intersect(Ty::RECEIVER),
-            Op::Elements { .. } | Op::ViewData | Op::BudgetLoad | Op::BudgetPoll { .. } => {
-                Ty::OTHER
-            }
+            Op::Elements { .. }
+            | Op::ViewData
+            | Op::ViewSlice { .. }
+            | Op::DivMagic
+            | Op::BudgetLoad
+            | Op::BudgetPoll { .. }
+            | Op::ChunkBudget
+            | Op::ChunkPoll { .. }
+            | Op::ChunkBase => Ty::OTHER,
+            Op::ModMagic | Op::ChunkEnd => Ty::INT32,
             Op::LoadElement { stores, .. } => {
                 if repr as u8 == Repr::Int32 as u8 {
                     Ty::INT32
@@ -1710,6 +1780,10 @@ impl Op {
             | Op::AddField { .. }
             | Op::GrowElement { .. }
             | Op::StoreView { .. }
+            | Op::CheckBound
+            | Op::CheckSlice
+            | Op::StorePackedDouble
+            | Op::ChunkStore
             | Op::StepBranch { .. }
             | Op::Poll { .. }
             | Op::BudgetStore
@@ -1799,6 +1873,8 @@ impl Op {
             | Op::CodeUnit
             | Op::CheckView(_)
             | Op::CheckIndex
+            | Op::CheckBound
+            | Op::CheckSlice
             | Op::CheckUint32
             | Op::CheckGetter { .. }
             | Op::CheckGrows
@@ -1816,6 +1892,7 @@ impl Op {
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Safepoint::Hot,
             Op::Poll { .. }
             | Op::BudgetPoll { .. }
+            | Op::ChunkPoll { .. }
             | Op::StoreElement { .. }
             | Op::GrowElement { .. }
             | Op::StoreField { barrier: true, .. }
@@ -1868,7 +1945,7 @@ impl Op {
             Op::LoadCases(_) => Mem::SHAPE.union(Mem::FIELD).union(Mem::CHAIN),
             Op::StoreCases { .. } => Mem::SHAPE,
             Op::CheckGetter { .. } => Mem::SHAPE.union(Mem::CHAIN),
-            Op::ViewLength | Op::ViewData => Mem::VIEW,
+            Op::ViewLength | Op::ViewData | Op::ViewSlice { .. } => Mem::VIEW,
             Op::LoadView { .. } => Mem::BYTES,
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
             _ => Mem::NONE,
@@ -1898,6 +1975,7 @@ impl Op {
             Op::StoreContextSlot { .. } => Mem::CONTEXT,
             Op::AddField { .. } => Mem::FIELD.union(Mem::SHAPE),
             Op::StoreView { .. } => Mem::BYTES,
+            Op::StorePackedDouble => Mem::ELEMENT,
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
             _ => Mem::NONE,
         }
@@ -1917,7 +1995,11 @@ impl Op {
             && !self.is_terminator()
             && !matches!(
                 self,
-                Op::Poll { .. } | Op::BudgetPoll { .. } | Op::BudgetStore
+                Op::Poll { .. }
+                    | Op::BudgetPoll { .. }
+                    | Op::BudgetStore
+                    | Op::ChunkPoll { .. }
+                    | Op::ChunkStore
             )
     }
 
@@ -2014,6 +2096,17 @@ impl Op {
             Op::ClampToUint8 => "ClampToUint8",
             Op::ViewLength => "ViewLength",
             Op::ViewData => "ViewData",
+            Op::ViewSlice { .. } => "ViewSlice",
+            Op::CheckBound => "CheckBound",
+            Op::CheckSlice => "CheckSlice",
+            Op::DivMagic => "DivMagic",
+            Op::ModMagic => "ModMagic",
+            Op::StorePackedDouble => "StorePackedDouble",
+            Op::ChunkEnd => "ChunkEnd",
+            Op::ChunkBudget => "ChunkBudget",
+            Op::ChunkPoll { .. } => "ChunkPoll",
+            Op::ChunkBase => "ChunkBase",
+            Op::ChunkStore => "ChunkStore",
             Op::LoadView { .. } => "LoadView",
             Op::StoreView { .. } => "StoreView",
             Op::Int32(_) => "Int32",
@@ -2138,6 +2231,7 @@ impl fmt::Display for OpText {
             }
             Op::CheckView(ty) => write!(f, "{name}({})", ty.map_or("any", ViewType::name)),
             Op::CheckGetter { cell, getter } => write!(f, "{name}({cell}, {getter:#x})"),
+            Op::ViewSlice { ty } => write!(f, "{name}({})", ty.name()),
             Op::LoadView { ty, inside } | Op::StoreView { ty, inside } => {
                 let inside = if inside { ", inside" } else { "" };
                 write!(f, "{name}({}{inside})", ty.name())
@@ -2173,7 +2267,9 @@ impl fmt::Display for OpText {
                 f.write_str(")")
             }
             Op::StepBranch { entry } => write!(f, "{name}({})", entry.name()),
-            Op::Poll { slot } | Op::BudgetPoll { slot } => write!(f, "{name}(slot {slot})"),
+            Op::Poll { slot } | Op::BudgetPoll { slot } | Op::ChunkPoll { slot } => {
+                write!(f, "{name}(slot {slot})")
+            }
             _ => f.write_str(name),
         }
     }

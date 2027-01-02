@@ -26,8 +26,8 @@ use ep9_masm::{Arch, Assembler, CodeDesc, Form, Label, Target};
 
 use super::enc_a64 as n;
 use super::{
-    Bits, Fp, Gp, Index, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room, RtArg, Src,
-    Src64, This, ValueBits, bool_base, halves,
+    Bits, ExitLoc, Fp, Gp, Index, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room,
+    RtArg, SimdF64, Src, Src64, This, U8Reduce, ValueBits, bool_base, halves,
 };
 use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr, ViewType};
 use crate::product::{UnwindReg, UnwindRow};
@@ -110,7 +110,7 @@ fn needs(op: &Op) -> Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
-        Op::InitField { .. } | Op::CheckKnown(_) => Needs {
+        Op::InitField { .. } | Op::CheckKnown(_) | Op::CheckSlice => Needs {
             gp_temps: 1,
             ..Needs::NONE
         },
@@ -1275,6 +1275,26 @@ impl Mach for A64 {
         self.view_store(ty, Bits::Fp(F30), data, index)
     }
 
+    fn view_slice(&mut self, dst: Gp, data: Gp, base: Gp, shift: u8) -> MachResult {
+        self.put(n::add_sxtw(dst, data, base, shift))
+    }
+
+    fn div_magic(&mut self, dst: Gp, u: Gp) -> MachResult {
+        // `m = ((1u64 << 62) + (u as u64) - 1) / (u as u64)` for proven `u >= 1`.
+        self.put(n::mov_w(G17, u))?;
+        self.imm64(G16, (1u64 << 62) - 1)?;
+        self.put(e::add(X16, X16, X17, Shift::NONE))?;
+        self.put(n::udiv(dst, G16, G17))
+    }
+
+    fn mod_magic(&mut self, dst: Gp, j: Gp, u: Gp, m: Gp) -> MachResult {
+        // `q = umulh((j as u64) << 2, m)`; `dst = j - q * u`.
+        self.put(n::mov_w(G16, j))?;
+        self.put(e::lsl_imm(X16, X16, 2))?;
+        self.put(n::umulh(G16, G16, m))?;
+        self.put(n::msub_w(dst, G16, u, j))
+    }
+
     // ---- checks ----
 
     fn check_int32(&mut self, dst: Gp, src: Gp, leave: Label) -> MachResult {
@@ -1621,6 +1641,580 @@ impl Mach for A64 {
     fn count_down(&mut self, dst: Gp, src: Gp, poll: Label) -> MachResult {
         self.put(e::subs_imm(x(dst)?, x(src)?, 1, false))?;
         self.b(Flag::Le, poll)
+    }
+
+    fn chunk_end(
+        &mut self,
+        dst: Gp,
+        i: Gp,
+        limit: Gp,
+        budget: Gp,
+        _temp: Option<Gp>,
+    ) -> MachResult {
+        let clamped = self.new_label();
+        self.put(n::sxtw(G16, limit))?;
+        self.put(n::sxtw(G17, i))?;
+        self.put(e::sub(X16, X16, X17, Shift::NONE))?;
+        // Clamp rem <= 4096 (H23 bounded stretch).
+        self.put(e::movz(X17, 4096, 0))?;
+        self.put(e::cmp(X16, X17, Shift::NONE))?;
+        self.b(Flag::Le, clamped)?;
+        self.put(e::mov(X16, X17))?;
+        self.bind(clamped)?;
+        // x17 = if budget > 0 { budget } else { 1 }
+        self.put(e::movz(X17, 1, 0))?;
+        self.put(e::cmp_imm(x(budget)?, 0, false))?;
+        self.put(n::csel(G17, budget, G17, Flag::Gt))?;
+        // x16 = min(x16, x17)
+        self.put(e::cmp(X16, X17, Shift::NONE))?;
+        self.put(n::csel(G16, G16, G17, Flag::Le))?;
+        self.put(e::add_w(x(dst)?, x(i)?, X16))
+    }
+
+    fn chunk_budget(
+        &mut self,
+        dst: Gp,
+        i: Gp,
+        end: Gp,
+        budget: Gp,
+        _temp: Option<Gp>,
+    ) -> MachResult {
+        self.put(n::sxtw(G16, end))?;
+        self.put(n::sxtw(G17, i))?;
+        self.put(e::sub(X16, X16, X17, Shift::NONE))?;
+        self.put(e::sub(x(dst)?, x(budget)?, X16, Shift::NONE))
+    }
+
+    fn chunk_poll(&mut self, dst: Gp, src: Gp, poll: Label) -> MachResult {
+        self.mov(dst, src)?;
+        self.put(e::cmp_imm(x(dst)?, 0, false))?;
+        self.b(Flag::Le, poll)
+    }
+
+    fn chunk_base(&mut self, dst: Gp, i: Gp, budget: Gp) -> MachResult {
+        self.put(n::sxtw(G16, i))?;
+        self.put(e::add(x(dst)?, x(budget)?, X16, Shift::NONE))
+    }
+
+    fn chunk_store(&mut self, base: Gp, i: Gp, budget: u32, _temp: Option<Gp>) -> MachResult {
+        self.put(n::sxtw(G16, i))?;
+        self.put(e::sub(X16, x(base)?, X16, Shift::NONE))?;
+        self.store64(G16, Place::Cx(budget))
+    }
+
+    fn exit_chunk_store(&mut self, base: ExitLoc, iv: ExitLoc, budget: u32) -> MachResult {
+        match base {
+            ExitLoc::Reg(r) => self.mov(G16, r)?,
+            ExitLoc::Spill(k) => self.load64(G16, Place::Spill(k))?,
+            ExitLoc::Frame(off) => self.load64(G16, Place::Frame(off))?,
+        }
+        match iv {
+            ExitLoc::Reg(r) => self.put(n::sxtw(G17, r))?,
+            ExitLoc::Spill(k) => {
+                self.load32(G17, Place::Spill(k))?;
+                self.put(n::sxtw(G17, G17))?;
+            }
+            ExitLoc::Frame(off) => {
+                self.load32(G17, Place::Frame(off))?;
+                self.put(n::sxtw(G17, G17))?;
+            }
+        }
+        self.put(e::sub(X16, X16, X17, Shift::NONE))?;
+        self.store64(G16, Place::Cx(budget))
+    }
+
+    fn simd_f64(
+        &mut self,
+        plan: SimdF64,
+        iv: Gp,
+        end: Gp,
+        free_gp: &[Gp],
+        free_fp: &[Fp],
+        scalar: Label,
+    ) -> MachResult {
+        let need_gp = match plan {
+            SimdF64::Binary { a, b, dst, .. } if a != dst && b != dst && a != b => 4,
+            _ => 3,
+        };
+        if free_gp.len() < need_gp || free_fp.len() < 3 {
+            return Ok(());
+        }
+        let (r_lim, p_dst, p_src) = (free_gp[0], free_gp[1], free_gp[2]);
+        let (v0, v1, v_scale) = (free_fp[0], free_fp[1], free_fp[2]);
+        let check_alias = |this: &mut Self, dst: Gp, src: Gp| -> MachResult {
+            if dst == src {
+                return Ok(());
+            }
+            let ok = this.new_label();
+            this.put(e::cmp(x(dst)?, x(src)?, Shift::NONE))?;
+            this.b(Flag::Eq, ok)?;
+            this.put(e::sub(X16, x(dst)?, x(src)?, Shift::NONE))?;
+            this.put(e::add_imm(X16, X16, 31, false))?;
+            this.put(e::cmp_imm(X16, 63, false))?;
+            this.b(Flag::Lo, scalar)?;
+            this.bind(ok)
+        };
+        match plan {
+            SimdF64::MulDstAddSrc { dst, src, .. }
+            | SimdF64::AddDstMulSrc { dst, src, .. }
+            | SimdF64::Scale { dst, src, .. } => check_alias(self, dst, src)?,
+            SimdF64::Binary { dst, a, b, .. } => {
+                check_alias(self, dst, a)?;
+                check_alias(self, dst, b)?;
+            }
+        }
+        // Require >= 4 elements remaining.
+        self.put(n::sxtw(G16, end))?;
+        self.put(n::sxtw(G17, iv))?;
+        self.put(e::sub(X16, X16, X17, Shift::NONE))?;
+        self.put(e::cmp_imm(X16, 4, false))?;
+        self.b(Flag::Lt, scalar)?;
+        self.put(n::mov_w(iv, iv))?;
+        self.put(e::sub_w_imm(x(r_lim)?, x(end)?, 4, false))?;
+        let sh3 = Shift::Lsl(3);
+        let (dst_reg, src_a, src_b) = match plan {
+            SimdF64::MulDstAddSrc {
+                dst, src, scale, ..
+            }
+            | SimdF64::AddDstMulSrc {
+                dst, src, scale, ..
+            }
+            | SimdF64::Scale {
+                dst, src, scale, ..
+            } => {
+                self.put(n::dup_2d_v(v_scale, scale))?;
+                self.put(e::add(x(p_dst)?, x(dst)?, x(iv)?, sh3))?;
+                let ps = if src == dst {
+                    p_dst
+                } else {
+                    self.put(e::add(x(p_src)?, x(src)?, x(iv)?, sh3))?;
+                    p_src
+                };
+                (p_dst, ps, None)
+            }
+            SimdF64::Binary { dst, a, b, .. } => {
+                self.put(e::add(x(p_dst)?, x(dst)?, x(iv)?, sh3))?;
+                let pa = if a == dst {
+                    p_dst
+                } else {
+                    self.put(e::add(x(p_src)?, x(a)?, x(iv)?, sh3))?;
+                    p_src
+                };
+                let pb = if b == dst {
+                    p_dst
+                } else if b == a {
+                    pa
+                } else {
+                    let p_b = if pa == p_src { free_gp[3] } else { p_src };
+                    self.put(e::add(x(p_b)?, x(b)?, x(iv)?, sh3))?;
+                    p_b
+                };
+                (p_dst, pa, Some(pb))
+            }
+        };
+        let loop_top = self.new_label();
+        self.bind(loop_top)?;
+        match plan {
+            SimdF64::MulDstAddSrc { sub, dst_first, .. } => {
+                self.put(n::ldr_q(v0, dst_reg, 0))?;
+                self.put(n::ldr_q(v1, dst_reg, 16))?;
+                self.put(n::fmul_2d(v0, v0, v_scale))?;
+                self.put(n::fmul_2d(v1, v1, v_scale))?;
+                self.put(n::ldr_q(F30, src_a, 0))?;
+                self.put(n::ldr_q(F31, src_a, 16))?;
+                if !sub {
+                    self.put(n::fadd_2d(v0, v0, F30))?;
+                    self.put(n::fadd_2d(v1, v1, F31))?;
+                } else if dst_first {
+                    self.put(n::fsub_2d(v0, v0, F30))?;
+                    self.put(n::fsub_2d(v1, v1, F31))?;
+                } else {
+                    self.put(n::fsub_2d(v0, F30, v0))?;
+                    self.put(n::fsub_2d(v1, F31, v1))?;
+                }
+            }
+            SimdF64::AddDstMulSrc { sub, dst_first, .. } => {
+                self.put(n::ldr_q(v0, src_a, 0))?;
+                self.put(n::ldr_q(v1, src_a, 16))?;
+                self.put(n::fmul_2d(v0, v0, v_scale))?;
+                self.put(n::fmul_2d(v1, v1, v_scale))?;
+                self.put(n::ldr_q(F30, dst_reg, 0))?;
+                self.put(n::ldr_q(F31, dst_reg, 16))?;
+                if !sub {
+                    self.put(n::fadd_2d(v0, F30, v0))?;
+                    self.put(n::fadd_2d(v1, F31, v1))?;
+                } else if dst_first {
+                    self.put(n::fsub_2d(v0, F30, v0))?;
+                    self.put(n::fsub_2d(v1, F31, v1))?;
+                } else {
+                    self.put(n::fsub_2d(v0, v0, F30))?;
+                    self.put(n::fsub_2d(v1, v1, F31))?;
+                }
+            }
+            SimdF64::Binary { op, .. } => {
+                let pb = src_b.ok_or(MachError::Range)?;
+                self.put(n::ldr_q(v0, src_a, 0))?;
+                self.put(n::ldr_q(v1, src_a, 16))?;
+                self.put(n::ldr_q(F30, pb, 0))?;
+                self.put(n::ldr_q(F31, pb, 16))?;
+                match op {
+                    FloatOp::Add => {
+                        self.put(n::fadd_2d(v0, v0, F30))?;
+                        self.put(n::fadd_2d(v1, v1, F31))?;
+                    }
+                    FloatOp::Sub => {
+                        self.put(n::fsub_2d(v0, v0, F30))?;
+                        self.put(n::fsub_2d(v1, v1, F31))?;
+                    }
+                    FloatOp::Mul => {
+                        self.put(n::fmul_2d(v0, v0, F30))?;
+                        self.put(n::fmul_2d(v1, v1, F31))?;
+                    }
+                    _ => return Err(MachError::Range),
+                }
+            }
+            SimdF64::Scale { op, src_first, .. } => {
+                self.put(n::ldr_q(v0, src_a, 0))?;
+                self.put(n::ldr_q(v1, src_a, 16))?;
+                match op {
+                    FloatOp::Add => {
+                        self.put(n::fadd_2d(v0, v0, v_scale))?;
+                        self.put(n::fadd_2d(v1, v1, v_scale))?;
+                    }
+                    FloatOp::Sub if src_first => {
+                        self.put(n::fsub_2d(v0, v0, v_scale))?;
+                        self.put(n::fsub_2d(v1, v1, v_scale))?;
+                    }
+                    FloatOp::Sub => {
+                        self.put(n::fsub_2d(v0, v_scale, v0))?;
+                        self.put(n::fsub_2d(v1, v_scale, v1))?;
+                    }
+                    FloatOp::Mul => {
+                        self.put(n::fmul_2d(v0, v0, v_scale))?;
+                        self.put(n::fmul_2d(v1, v1, v_scale))?;
+                    }
+                    _ => return Err(MachError::Range),
+                }
+            }
+        }
+        // Canonical NaN check across all 4 lanes before storing.
+        self.put(n::fcmeq_2d(F30, v0, v0))?;
+        self.put(n::fcmeq_2d(F31, v1, v1))?;
+        self.put(n::and_16b(F30, F30, F31))?;
+        self.put(n::fmov_xd(G16, F30))?;
+        self.put(n::umov_d1(G17, F30))?;
+        self.put(e::and(X16, X16, X17, Shift::NONE))?;
+        self.put(e::cmp_imm(X16, 0, false))?;
+        self.b(Flag::Eq, scalar)?;
+        self.put(n::str_q(v0, dst_reg, 0))?;
+        self.put(n::str_q(v1, dst_reg, 16))?;
+        self.put(e::add_imm(x(dst_reg)?, x(dst_reg)?, 32, false))?;
+        if src_a != dst_reg {
+            self.put(e::add_imm(x(src_a)?, x(src_a)?, 32, false))?;
+        }
+        if let Some(pb) = src_b
+            && pb != dst_reg
+            && pb != src_a
+        {
+            self.put(e::add_imm(x(pb)?, x(pb)?, 32, false))?;
+        }
+        self.put(e::add_w_imm(x(iv)?, x(iv)?, 4, false))?;
+        self.put(e::cmp_w(x(iv)?, x(r_lim)?))?;
+        self.b(Flag::Le, loop_top)
+    }
+
+    fn simd_u8_reduce(
+        &mut self,
+        kind: U8Reduce,
+        data: Gp,
+        iv: Gp,
+        end: Gp,
+        acc: Bits,
+        free_gp: &[Gp],
+        _free_fp: &[Fp],
+        scalar: Label,
+    ) -> MachResult {
+        let &[p_cur, r_lim, ..] = free_gp else {
+            return Ok(());
+        };
+        // Require >= 16 bytes remaining.
+        self.put(n::sxtw(G16, end))?;
+        self.put(n::sxtw(G17, iv))?;
+        self.put(e::sub(X16, X16, X17, Shift::NONE))?;
+        self.put(e::cmp_imm(X16, 16, false))?;
+        self.b(Flag::Lt, scalar)?;
+        if let (U8Reduce::Sum { checked: true }, Bits::Gp(acc_gp)) = (kind, acc) {
+            self.imm32(G16, i32::MAX - 4096 * 255)?;
+            self.put(e::cmp_w(x(acc_gp)?, X16))?;
+            self.b(Flag::Gt, scalar)?;
+        }
+        if let (U8Reduce::Sum { .. }, Bits::Fp(acc_fp)) = (kind, acc) {
+            self.put(n::fmov_xd(G16, acc_fp))?;
+            self.put(e::movz(X17, 0x8000, 48))?;
+            self.put(e::cmp(X16, X17, Shift::NONE))?;
+            self.b(Flag::Eq, scalar)?;
+            self.put(n::fcvtzs_x(G16, acc_fp))?;
+            self.put(n::scvtf_dx(F30, G16))?;
+            self.fcmp(F30, acc_fp)?;
+            self.b(Flag::Ne, scalar)?;
+            self.put(e::movz(X17, 0x0010, 48))?; // 1 << 52
+            self.put(e::add(X16, X16, X17, Shift::NONE))?;
+            self.put(e::movz(X17, 0x0020, 48))?; // 1 << 53
+            self.put(e::cmp(X16, X17, Shift::NONE))?;
+            self.b(Flag::Hi, scalar)?;
+        }
+        self.put(n::mov_w(iv, iv))?;
+        self.put(e::add(x(p_cur)?, x(data)?, x(iv)?, Shift::NONE))?;
+        self.put(e::sub_w_imm(x(r_lim)?, x(end)?, 16, false))?;
+        self.put(n::eor_16b(F30, F30, F30))?;
+        let loop_top = self.new_label();
+        match kind {
+            U8Reduce::Xor => {
+                let Bits::Gp(acc_gp) = acc else {
+                    return Err(MachError::Range);
+                };
+                self.bind(loop_top)?;
+                self.put(n::ldr_q(F31, p_cur, 0))?;
+                self.put(n::eor_16b(F30, F30, F31))?;
+                self.put(e::add_imm(x(p_cur)?, x(p_cur)?, 16, false))?;
+                self.put(e::add_w_imm(x(iv)?, x(iv)?, 16, false))?;
+                self.put(e::cmp_w(x(iv)?, x(r_lim)?))?;
+                self.b(Flag::Le, loop_top)?;
+                for shift in [8u8, 4, 2, 1] {
+                    self.put(n::ext_16b(F31, F30, F30, shift))?;
+                    self.put(n::eor_16b(F30, F30, F31))?;
+                }
+                self.put(n::umov_b0(G16, F30))?;
+                self.put(n::eor_w(acc_gp, acc_gp, G16))
+            }
+            U8Reduce::Sum { .. } => {
+                self.bind(loop_top)?;
+                self.put(n::ldr_q(F31, p_cur, 0))?;
+                self.put(n::uaddlp_8h(F31, F31))?;
+                self.put(n::uadalp_4s(F30, F31))?;
+                self.put(e::add_imm(x(p_cur)?, x(p_cur)?, 16, false))?;
+                self.put(e::add_w_imm(x(iv)?, x(iv)?, 16, false))?;
+                self.put(e::cmp_w(x(iv)?, x(r_lim)?))?;
+                self.b(Flag::Le, loop_top)?;
+                self.put(n::uaddlv_4s(F30, F30))?;
+                self.put(n::fmov_xd(G16, F30))?;
+                match acc {
+                    Bits::Gp(acc_gp) => self.put(e::add_w(x(acc_gp)?, x(acc_gp)?, X16)),
+                    Bits::Fp(acc_fp) => {
+                        self.put(n::fcvtzs_x(G17, acc_fp))?;
+                        self.put(e::add(X17, X17, X16, Shift::NONE))?;
+                        self.put(n::scvtf_dx(acc_fp, G17))
+                    }
+                    Bits::At(_) => Err(MachError::Range),
+                }
+            }
+        }
+    }
+
+    fn int53_iv_sum(
+        &mut self,
+        iv: Gp,
+        end: Gp,
+        acc: Fp,
+        sub: bool,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult {
+        let &[r_acc, r_i, r_lim, ..] = free_gp else {
+            return Ok(());
+        };
+        // Require >= 4 iterations remaining.
+        self.put(n::sxtw(r_lim, end))?;
+        self.put(n::sxtw(r_i, iv))?;
+        self.put(e::sub(X16, x(r_lim)?, x(r_i)?, Shift::NONE))?;
+        self.put(e::cmp_imm(X16, 4, false))?;
+        self.b(Flag::Lt, scalar)?;
+        // Safe-Int53 pre-check on `acc`: exact integer, not -0.0, |acc| <= 2^52.
+        self.put(n::fmov_xd(G16, acc))?;
+        self.put(e::movz(X17, 0x8000, 48))?;
+        self.put(e::cmp(X16, X17, Shift::NONE))?;
+        self.b(Flag::Eq, scalar)?;
+        self.put(n::fcvtzs_x(r_acc, acc))?;
+        self.put(n::scvtf_dx(F30, r_acc))?;
+        self.fcmp(F30, acc)?;
+        self.b(Flag::Ne, scalar)?;
+        self.put(e::movz(X17, 0x0010, 48))?; // 1 << 52
+        self.put(e::add(X16, x(r_acc)?, X17, Shift::NONE))?;
+        self.put(e::movz(X17, 0x0020, 48))?; // 1 << 53
+        self.put(e::cmp(X16, X17, Shift::NONE))?;
+        self.b(Flag::Hi, scalar)?;
+        // 4x unrolled integer sum: sum_{k=0..3} (i + k) = 4*i + 6.
+        self.put(e::sub_imm(x(r_lim)?, x(r_lim)?, 4, false))?;
+        let loop_top = self.new_label();
+        self.bind(loop_top)?;
+        self.put(e::lsl_imm(X16, x(r_i)?, 2))?;
+        self.put(e::add_imm(X16, X16, 6, false))?;
+        if sub {
+            self.put(e::sub(x(r_acc)?, x(r_acc)?, X16, Shift::NONE))?;
+        } else {
+            self.put(e::add(x(r_acc)?, x(r_acc)?, X16, Shift::NONE))?;
+        }
+        self.put(e::add_imm(x(r_i)?, x(r_i)?, 4, false))?;
+        self.put(e::cmp(x(r_i)?, x(r_lim)?, Shift::NONE))?;
+        self.b(Flag::Le, loop_top)?;
+        self.put(n::mov_w(iv, r_i))?;
+        self.put(n::scvtf_dx(acc, r_acc))
+    }
+
+    fn int53_mod_sum(
+        &mut self,
+        iv: Gp,
+        end: Gp,
+        u: Gp,
+        acc: Fp,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult {
+        let &[r_acc, r_rem, ..] = free_gp else {
+            return Ok(());
+        };
+        // Require >= 1 iteration remaining (`iv < end`).
+        self.put(e::cmp_w(x(iv)?, x(end)?))?;
+        self.b(Flag::Ge, scalar)?;
+        // Safe-Int53 pre-check on `acc`: exact integer, not -0.0, |acc| <= 2^52.
+        self.put(n::fmov_xd(G16, acc))?;
+        self.put(e::movz(X17, 0x8000, 48))?;
+        self.put(e::cmp(X16, X17, Shift::NONE))?;
+        self.b(Flag::Eq, scalar)?;
+        self.put(n::fcvtzs_x(r_acc, acc))?;
+        self.put(n::scvtf_dx(F30, r_acc))?;
+        self.fcmp(F30, acc)?;
+        self.b(Flag::Ne, scalar)?;
+        self.put(e::movz(X17, 0x0010, 48))?; // 1 << 52
+        self.put(e::add(X16, x(r_acc)?, X17, Shift::NONE))?;
+        self.put(e::movz(X17, 0x0020, 48))?; // 1 << 53
+        self.put(e::cmp(X16, X17, Shift::NONE))?;
+        self.b(Flag::Hi, scalar)?;
+        // Initial `r_rem = iv % u` (iv >= 0, u >= 1).
+        self.put(n::mov_w(G16, iv))?;
+        self.put(n::mov_w(G17, u))?;
+        self.put(n::udiv(G16, G16, G17))?;
+        self.put(n::msub_w(r_rem, G16, u, iv))?;
+        self.put(e::movz(X16, 0, 0))?;
+        let loop_top = self.new_label();
+        let fast4 = self.new_label();
+        let slow_one = self.new_label();
+        let done = self.new_label();
+        let finish = self.new_label();
+        self.bind(loop_top)?;
+        self.put(e::sub_w(X17, x(u)?, x(r_rem)?))?;
+        self.put(e::cmp_w_imm(X17, 4, false))?;
+        self.b(Flag::Lt, slow_one)?;
+        self.put(e::sub_w(X17, x(end)?, x(iv)?))?;
+        self.put(e::cmp_w_imm(X17, 4, false))?;
+        self.b(Flag::Lt, slow_one)?;
+        self.bind(fast4)?;
+        self.put(e::lsl_imm(X17, x(r_rem)?, 2))?;
+        self.put(e::add_imm(X17, X17, 6, false))?;
+        self.put(e::add(x(r_acc)?, x(r_acc)?, X17, Shift::NONE))?;
+        self.put(e::add_w_imm(x(r_rem)?, x(r_rem)?, 4, false))?;
+        self.put(e::add_w_imm(x(iv)?, x(iv)?, 4, false))?;
+        self.put(e::sub_w(X17, x(u)?, x(r_rem)?))?;
+        self.put(e::cmp_w_imm(X17, 4, false))?;
+        self.b(Flag::Lt, done)?;
+        self.put(e::sub_w(X17, x(end)?, x(iv)?))?;
+        self.put(e::cmp_w_imm(X17, 4, false))?;
+        self.b(Flag::Ge, fast4)?;
+        self.bind(done)?;
+        self.put(e::cmp_w(x(r_rem)?, x(u)?))?;
+        self.put(n::csel(r_rem, G16, r_rem, Flag::Eq))?;
+        self.put(e::cmp_w(x(iv)?, x(end)?))?;
+        self.b(Flag::Lt, loop_top)?;
+        self.jmp(finish)?;
+        self.bind(slow_one)?;
+        self.put(e::add(x(r_acc)?, x(r_acc)?, x(r_rem)?, Shift::NONE))?;
+        self.put(e::add_w_imm(x(r_rem)?, x(r_rem)?, 1, false))?;
+        self.put(e::cmp_w(x(r_rem)?, x(u)?))?;
+        self.put(n::csel(r_rem, G16, r_rem, Flag::Eq))?;
+        self.put(e::add_w_imm(x(iv)?, x(iv)?, 1, false))?;
+        self.put(e::cmp_w(x(iv)?, x(end)?))?;
+        self.b(Flag::Lt, loop_top)?;
+        self.bind(finish)?;
+        self.put(n::scvtf_dx(acc, r_acc))
+    }
+
+    fn int32_elem_mod_sum(
+        &mut self,
+        cell: Gp,
+        idx: Gp,
+        iv: Gp,
+        end: Gp,
+        u: Gp,
+        checked: bool,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult {
+        let &[r_acc, r_rem, ..] = free_gp else {
+            return Ok(());
+        };
+        // Require >= 1 iteration remaining (`iv < end`).
+        self.put(e::cmp_w(x(iv)?, x(end)?))?;
+        self.b(Flag::Ge, scalar)?;
+        // Load boxed Int32 Value from `[cell + w_idx, uxtw #3]` (low 32 bits = i32 payload).
+        self.put(n::ldr_uxtw(r_acc, cell, idx))?;
+        if checked {
+            // Chunk has <= 4096 iters and each `j % u < u`, so added sum < (u << 12).
+            self.put(n::sxtw(G16, u))?;
+            self.put(e::lsl_imm(X16, X16, 12))?;
+            self.put(n::sxtw(G17, r_acc))?;
+            self.put(e::add(X16, X16, X17, Shift::NONE))?;
+            self.imm64(G17, i32::MAX as u64)?;
+            self.put(e::cmp(X16, X17, Shift::NONE))?;
+            self.b(Flag::Gt, scalar)?;
+        }
+        // Initial `r_rem = iv % u` (iv >= 0, u >= 1).
+        self.put(n::mov_w(G16, iv))?;
+        self.put(n::mov_w(G17, u))?;
+        self.put(n::udiv(G16, G16, G17))?;
+        self.put(n::msub_w(r_rem, G16, u, iv))?;
+        self.put(e::movz(X16, 0, 0))?;
+        let loop_top = self.new_label();
+        let fast4 = self.new_label();
+        let slow_one = self.new_label();
+        let done = self.new_label();
+        let finish = self.new_label();
+        self.bind(loop_top)?;
+        self.put(e::sub_w(X17, x(u)?, x(r_rem)?))?;
+        self.put(e::cmp_w_imm(X17, 4, false))?;
+        self.b(Flag::Lt, slow_one)?;
+        self.put(e::sub_w(X17, x(end)?, x(iv)?))?;
+        self.put(e::cmp_w_imm(X17, 4, false))?;
+        self.b(Flag::Lt, slow_one)?;
+        self.bind(fast4)?;
+        self.put(e::lsl_w_imm(X17, x(r_rem)?, 2))?;
+        self.put(e::add_w_imm(X17, X17, 6, false))?;
+        self.put(e::add_w(x(r_acc)?, x(r_acc)?, X17))?;
+        self.put(e::add_w_imm(x(r_rem)?, x(r_rem)?, 4, false))?;
+        self.put(e::add_w_imm(x(iv)?, x(iv)?, 4, false))?;
+        self.put(e::sub_w(X17, x(u)?, x(r_rem)?))?;
+        self.put(e::cmp_w_imm(X17, 4, false))?;
+        self.b(Flag::Lt, done)?;
+        self.put(e::sub_w(X17, x(end)?, x(iv)?))?;
+        self.put(e::cmp_w_imm(X17, 4, false))?;
+        self.b(Flag::Ge, fast4)?;
+        self.bind(done)?;
+        self.put(e::cmp_w(x(r_rem)?, x(u)?))?;
+        self.put(n::csel(r_rem, G16, r_rem, Flag::Eq))?;
+        self.put(e::cmp_w(x(iv)?, x(end)?))?;
+        self.b(Flag::Lt, loop_top)?;
+        self.jmp(finish)?;
+        self.bind(slow_one)?;
+        self.put(e::add_w(x(r_acc)?, x(r_acc)?, x(r_rem)?))?;
+        self.put(e::add_w_imm(x(r_rem)?, x(r_rem)?, 1, false))?;
+        self.put(e::cmp_w(x(r_rem)?, x(u)?))?;
+        self.put(n::csel(r_rem, G16, r_rem, Flag::Eq))?;
+        self.put(e::add_w_imm(x(iv)?, x(iv)?, 1, false))?;
+        self.put(e::cmp_w(x(iv)?, x(end)?))?;
+        self.b(Flag::Lt, loop_top)?;
+        self.bind(finish)?;
+        // Box `r_acc` and store once back to `[cell + w_idx, uxtw #3]`.
+        self.box_int32(r_acc, r_acc)?;
+        self.put(n::str_uxtw(r_acc, cell, idx))
     }
 
     fn barrier(

@@ -609,8 +609,18 @@ impl Machine<'_, '_> {
 
     /// The typed array at the address of the view op `n`, and the index, which must be inside.
     fn view_element(&mut self, n: NodeId, ty: ViewType) -> Result<(u64, i32), Error> {
-        // The value of a `ViewData` is the view itself.
-        let (v, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
+        let data = *self.g.node(n).ins.first().ok_or(Error::Value(n, n))?;
+        let (v, i) = match self.g.node(data).op {
+            Op::ViewSlice { .. } => {
+                let v = self.tagged(data, 0)?;
+                let base = self.int32(data, 1)?;
+                let idx = self.int32(n, 1)?;
+                let sum = i64::from(base) + i64::from(idx);
+                let sum = i32::try_from(sum).map_err(|_| Error::Range(n))?;
+                (v, sum)
+            }
+            _ => (self.tagged(n, 0)?, self.int32(n, 1)?),
+        };
         let info = self.host.view(v).ok_or(Error::Host(n))?;
         match info {
             Some(x) if x.ty == Some(ty) && (0..x.length).contains(&i) => Ok((v, i)),
@@ -946,6 +956,37 @@ impl Machine<'_, '_> {
                 Word::Int32(info.ok_or(Error::Host(n))?.length)
             }
             Op::ViewData => Word::Tagged(self.tagged(n, 0)?),
+            Op::ViewSlice { .. } => Word::Tagged(self.tagged(n, 0)?),
+            Op::CheckBound => {
+                let (limit, length) = (self.int32(n, 0)?, self.int32(n, 1)?);
+                if limit > length {
+                    return self.leave(n);
+                }
+                return Ok(Flow::Next);
+            }
+            Op::CheckSlice => {
+                let (base, limit, length) =
+                    (self.int32(n, 0)?, self.int32(n, 1)?, self.int32(n, 2)?);
+                if limit > 0 && (base < 0 || base > length || limit > length - base) {
+                    return self.leave(n);
+                }
+                return Ok(Flow::Next);
+            }
+            Op::DivMagic => {
+                let u = self.int32(n, 0)?;
+                if u <= 0 {
+                    return Err(Error::Range(n));
+                }
+                let u = u as u64;
+                Word::Tagged((1u64 << 62).div_ceil(u))
+            }
+            Op::ModMagic => {
+                let (j, u) = (self.int32(n, 0)?, self.int32(n, 1)?);
+                if j < 0 || u <= 0 {
+                    return Err(Error::Range(n));
+                }
+                Word::Int32(j % u)
+            }
             Op::LoadView { ty, .. } => {
                 let (v, i) = self.view_element(n, ty)?;
                 let bits = self.host.view_get(v, i).ok_or(Error::Host(n))?;
@@ -1286,14 +1327,61 @@ impl Machine<'_, '_> {
                     None => Err(Error::Host(n)),
                 };
             }
-            // The host has the budget: these 3 carry a word that nothing reads.
-            Op::BudgetLoad => Word::Tagged(0),
-            Op::BudgetStore => return Ok(Flow::Next),
+            // The host has the budget: carry a realistic 10,000-unit budget so ChunkEnd takes full chunks.
+            Op::BudgetLoad => Word::Tagged(10_000),
+            Op::BudgetStore | Op::ChunkStore => return Ok(Flow::Next),
             Op::BudgetPoll { .. } => match self.host.poll(node.bc) {
-                Some(true) => Word::Tagged(0),
+                Some(true) => Word::Tagged(10_000),
                 Some(false) => return Ok(Flow::End(End::Gone)),
                 None => return Err(Error::Host(n)),
             },
+            Op::ChunkPoll { .. } => {
+                let b = self.tagged(n, 0)? as i64;
+                if b > 0 {
+                    Word::Tagged(b as u64)
+                } else {
+                    match self.host.poll(node.bc) {
+                        Some(true) => Word::Tagged(10_000),
+                        Some(false) => return Ok(Flow::End(End::Gone)),
+                        None => return Err(Error::Host(n)),
+                    }
+                }
+            }
+            Op::ChunkEnd => {
+                let (i, limit, b) = (
+                    self.int32(n, 0)?,
+                    self.int32(n, 1)?,
+                    self.tagged(n, 2)? as i64,
+                );
+                let rem = i64::from(limit) - i64::from(i);
+                let take = if rem <= 0 {
+                    0
+                } else if b <= 0 {
+                    1
+                } else {
+                    rem.min(b).min(4096)
+                };
+                Word::Int32((i64::from(i) + take) as i32)
+            }
+            Op::ChunkBudget => {
+                let (i, end, b) = (
+                    self.int32(n, 0)?,
+                    self.int32(n, 1)?,
+                    self.tagged(n, 2)? as i64,
+                );
+                Word::Tagged((b - (i64::from(end) - i64::from(i))) as u64)
+            }
+            Op::ChunkBase => {
+                let (i, b) = (self.int32(n, 0)?, self.tagged(n, 1)? as i64);
+                Word::Tagged(b.wrapping_add(i64::from(i)) as u64)
+            }
+            Op::StorePackedDouble => {
+                let (a, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
+                self.is_inside(n, true, a, i)?;
+                let v = Word::Float64(self.float64(n, 2)?).boxed(&values);
+                let did = self.host.store(a, i, v).ok_or(Error::Host(n))?;
+                return self.stored(n, did);
+            }
             Op::Jump => return Ok(Flow::To(0)),
             Op::Branch => return Ok(Flow::To(usize::from(!self.boolean(n, 0)?))),
             Op::Return => return Ok(Flow::End(End::Return(self.tagged(n, 0)?))),

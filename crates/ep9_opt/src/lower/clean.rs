@@ -42,7 +42,12 @@ pub fn clean(g: &Graph) -> Vec<bool> {
                 }
                 true
             }
-            Op::ConstInt32(_) | Op::ArrayLength | Op::ViewLength | Op::LoadView { .. } => true,
+            Op::ConstInt32(_)
+            | Op::ArrayLength
+            | Op::ViewLength
+            | Op::LoadView { .. }
+            | Op::ModMagic
+            | Op::ChunkEnd => true,
             _ => false,
         };
     }
