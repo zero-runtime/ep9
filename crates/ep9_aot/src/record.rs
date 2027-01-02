@@ -16,9 +16,12 @@ use ep9_facts::{
     RecordFlags, RecordMeta, SlotFacts, TargetFacts, TypeSet, UnitHash, ViewSet,
 };
 
-use crate::builtins::{NEXT_ARRAY, NEXT_GENERATOR, NEXT_MAP, NEXT_SET, NEXT_STRING, VIEW_LENGTH};
+use crate::builtins::{
+    MAP_SIZE, NEXT_ARRAY, NEXT_GENERATOR, NEXT_MAP, NEXT_SET, NEXT_STRING, Owner, SET_SIZE,
+    VIEW_LENGTH,
+};
 use crate::heap::{Found, Heap, Site, Thing};
-use crate::layout::{Layouts, array_kind, fixed_place};
+use crate::layout::{Layouts, array, array_kind, fixed_place, string_shape};
 use crate::program::{Fun, Name, Program, name};
 use crate::value::{
     ANY, BIGINT, BOOLEAN, FRACTION, INT32, KINDS, MANY, NAMED, NULL, NULLISH, NUMBER, OBJECT,
@@ -129,13 +132,22 @@ impl Recorder {
         }
     }
 
-    pub fn load_global(&mut self, h: &Heap, f: Fun, slot: u32, inside: bool, v: Val) {
+    pub fn load_global(&mut self, h: &Heap, f: Fun, slot: u32, n: Name, inside: bool, v: Val) {
+        let (bindings, place) = if let Some(place) = h.lexical_global(n) {
+            (BindingSet::LEXICAL, place)
+        } else if h.has_global(n).is_none()
+            && let Some(place) = h.builtin_global_place(n)
+        {
+            (BindingSet::DATA, place)
+        } else {
+            (BindingSet::EMPTY, FieldPlace::Unknown)
+        };
         let facts = GlobalFacts {
-            bindings: BindingSet::EMPTY,
-            place: FieldPlace::Unknown,
+            bindings,
+            place,
             values: types(h, v),
         };
-        if facts.values.is_empty() {
+        if facts.values.is_empty() && facts.bindings.is_empty() {
             return;
         }
         let facts = if inside {
@@ -146,29 +158,52 @@ impl Recorder {
         self.put(f, slot, facts, v);
     }
 
-    /// The cases of a property site: one for each shape. `None`: some receiver has no known shape.
-    fn cases(
+    /// The cases of a property site: one or more per object. `None`: some receiver has no known shape,
+    /// two cases disagree on one shape, or there are more than [`MAX_CASES`].
+    fn cases_many(
         &mut self,
         object: Val,
-        mut case: impl FnMut(&mut Layouts, u32) -> Option<PropertyCase>,
+        mut emit: impl FnMut(&mut Layouts, u32, &mut Vec<PropertyCase>) -> Option<()>,
     ) -> Option<Vec<PropertyCase>> {
         let object = object.used();
         if !object.only_objs() || object.has(ANY) {
             return None;
         }
         let mut out: Vec<PropertyCase> = Vec::new();
+        let mut one: Vec<PropertyCase> = Vec::new();
         for &o in object.objs() {
-            let c = case(&mut self.layouts, o)?;
-            if let Some(old) = out.iter().find(|x| x.receiver == c.receiver) {
-                if old.access != c.access {
+            one.clear();
+            emit(&mut self.layouts, o, &mut one)?;
+            if one.is_empty() {
+                return None;
+            }
+            for c in one.drain(..) {
+                if let Some(old) = out.iter().find(|x| x.receiver == c.receiver) {
+                    if old.access != c.access {
+                        return None;
+                    }
+                    continue;
+                }
+                if out.len() == MAX_CASES {
                     return None;
                 }
-                continue;
+                out.push(c);
             }
-            out.push(c);
         }
         out.sort();
         (!out.is_empty()).then_some(out)
+    }
+
+    /// The cases of a property site: one for each shape. `None`: some receiver has no known shape.
+    fn cases(
+        &mut self,
+        object: Val,
+        mut case: impl FnMut(&mut Layouts, u32) -> Option<PropertyCase>,
+    ) -> Option<Vec<PropertyCase>> {
+        self.cases_many(object, |layouts, o, out| {
+            out.push(case(layouts, o)?);
+            Some(())
+        })
     }
 
     fn property(cases: Vec<PropertyCase>, values: TypeSet) -> PropertyFacts {
@@ -194,56 +229,233 @@ impl Recorder {
         n: Name,
         v: Val,
     ) {
-        // Each type of a typed array has a shape of its own, and no description says which.
-        let mut arrays = object
-            .objs()
-            .iter()
-            .filter(|&&o| matches!(h.thing(o), Thing::Typed(..)));
-        if arrays.nth(1).is_some() {
+        let used = object.used();
+        if used.objs().is_empty() && used.bits & (KINDS | ANY) == STRING {
+            let access = if n == name::LENGTH {
+                Some(Access::StringLength)
+            } else if h.is_maybe_replaced(Owner::Str, n) || h.is_proto_mutated(Owner::Str) {
+                None
+            } else if let Some(row) = h.row(Owner::Str, n) {
+                let b = h.builtin(row);
+                b.at.map(|(field, place)| Access::ProtoField {
+                    depth: 1,
+                    field,
+                    place,
+                    holds: b.id.map(FunctionRef::Builtin),
+                })
+            } else if !h.is_proto_mutated(Owner::ObjectProto)
+                && !h.is_maybe_replaced(Owner::ObjectProto, n)
+                && let Some(row) = h.row(Owner::ObjectProto, n)
+            {
+                let b = h.builtin(row);
+                b.at.map(|(field, place)| Access::ProtoField {
+                    depth: 2,
+                    field,
+                    place,
+                    holds: b.id.map(FunctionRef::Builtin),
+                })
+            } else {
+                None
+            };
+            if let Some(access) = access {
+                let case = PropertyCase {
+                    receiver: Arc::new(string_shape()),
+                    access,
+                };
+                let facts = Self::property(vec![case], types(h, v));
+                self.put(at.0, slot, SlotFacts::LoadNamed(facts), object);
+            }
             return;
         }
-        let cases = self.cases(object, |layouts, o| {
+        // Two typed arrays whose view types are both unknown (`ViewSet::MANY`) share one shape description.
+        let mut unknown_views = object
+            .objs()
+            .iter()
+            .filter(|&&o| matches!(h.thing(o), Thing::Typed(_, _, ViewSet::MANY)));
+        if unknown_views.nth(1).is_some() {
+            return;
+        }
+        let cases = self.cases_many(object, |layouts, o, out| {
+            if matches!(h.thing(o), Thing::Array(_)) {
+                let kind = array_kind(h, o);
+                let items = h.items_of(o);
+                let access = if n == name::LENGTH {
+                    Access::ArrayLength
+                } else if h.own(o, n).is_none()
+                    && !h.own_accessor(o, n)
+                    && let Found::Builtin(depth, row) = h.find(o, n)
+                    && depth > 0
+                    && !h.is_proto_mutated(h.builtin(row).owner)
+                    && !h.is_maybe_replaced(Owner::Arr, n)
+                    && !h.is_maybe_replaced(h.builtin(row).owner, n)
+                    && let Some((field, place)) = h.builtin(row).at
+                {
+                    Access::ProtoField {
+                        depth,
+                        field,
+                        place,
+                        holds: h.builtin(row).id.map(FunctionRef::Builtin),
+                    }
+                } else {
+                    return None;
+                };
+                // An array that starts empty or receives int32s first is born int32 before transitioning.
+                let init_kind = match kind {
+                    ElementsKind::PackedDouble | ElementsKind::PackedElements => {
+                        ElementsKind::PackedInt32
+                    }
+                    ElementsKind::HoleyDouble | ElementsKind::HoleyElements => {
+                        ElementsKind::HoleyInt32
+                    }
+                    k => k,
+                };
+                if init_kind != kind && (items.ints || items.empty) {
+                    out.push(PropertyCase {
+                        receiver: Arc::new(array(init_kind)),
+                        access: access.clone(),
+                    });
+                }
+                out.push(PropertyCase {
+                    receiver: Arc::new(array(kind)),
+                    access,
+                });
+                return Some(());
+            }
             let count = layouts.count(h, p, o, n);
             let receiver = layouts.shape(h, p, o, count)?;
-            let access = if matches!(h.thing(o), Thing::Array(_)) {
-                (n == name::LENGTH).then_some(Access::ArrayLength)?
-            } else if matches!(h.thing(o), Thing::Typed(..)) {
-                // The getter of `%TypedArray%.prototype`, two steps up.
-                (n == name::LENGTH).then_some(Access::Getter {
-                    depth: 2,
-                    getter: FunctionRef::Builtin(VIEW_LENGTH),
-                })?
-            } else if let Some(field) = fixed_place(h, p, o, n) {
-                Access::OwnField { field }
-            } else {
-                // Also a field that a constructor stores on more objects than a value names.
-                match (layouts.layout(h, p, o)?.find(n), h.find(o, n)) {
-                    (Some(i), _) if !h.own_accessor(o, n) => Access::OwnField { field: i as u16 },
-                    (
-                        _,
-                        Found::Proto {
+            let access = match h.thing(o) {
+                Thing::Typed(..) if n == name::LENGTH && !h.is_maybe_replaced(Owner::Typed, n) => {
+                    Access::Getter {
+                        depth: 2,
+                        getter: FunctionRef::Builtin(VIEW_LENGTH),
+                    }
+                }
+                Thing::Map(_)
+                    if n == name::SIZE
+                        && !h.is_maybe_replaced(Owner::Map, n)
+                        && !h.is_getter_deleted(Owner::Map, n) =>
+                {
+                    Access::Getter {
+                        depth: 1,
+                        getter: FunctionRef::Builtin(MAP_SIZE),
+                    }
+                }
+                Thing::Set(_)
+                    if n == name::SIZE
+                        && !h.is_maybe_replaced(Owner::Set, n)
+                        && !h.is_getter_deleted(Owner::Set, n) =>
+                {
+                    Access::Getter {
+                        depth: 1,
+                        getter: FunctionRef::Builtin(SET_SIZE),
+                    }
+                }
+                Thing::Iterator(of, _)
+                    if n == name::NEXT
+                        && !h.is_maybe_replaced(Owner::Iterator, n)
+                        && !h.is_proto_mutated(Owner::Iterator) =>
+                {
+                    let next = match h.thing(of) {
+                        Thing::None => NEXT_STRING,
+                        Thing::Map(_) => NEXT_MAP,
+                        Thing::Set(_) => NEXT_SET,
+                        _ => NEXT_ARRAY,
+                    };
+                    Access::ProtoField {
+                        depth: 1,
+                        field: 0,
+                        place: FieldPlace::Inside(3),
+                        holds: Some(FunctionRef::Builtin(next)),
+                    }
+                }
+                Thing::Iterator(..)
+                    if n == name::RETURN
+                        && h.find(o, n) == Found::Unknown
+                        && h.loose(n).is_none() =>
+                {
+                    Access::Missing { depth: 3 }
+                }
+                _ if fixed_place(h, p, o, n).is_some() => Access::OwnField {
+                    field: fixed_place(h, p, o, n)?,
+                },
+                Thing::Map(_)
+                | Thing::Set(_)
+                | Thing::Promise(_)
+                | Thing::RegExp
+                | Thing::Typed(..) => match h.find(o, n) {
+                    Found::Builtin(depth, row) if depth > 0 => {
+                        let b = h.builtin(row);
+                        let recv_owner = match h.thing(o) {
+                            Thing::Map(_) => Owner::Map,
+                            Thing::Set(_) => Owner::Set,
+                            Thing::Promise(_) => Owner::Promise,
+                            Thing::RegExp => Owner::RegExp,
+                            Thing::Typed(..) => Owner::Typed,
+                            _ => b.owner,
+                        };
+                        if h.is_proto_mutated(b.owner)
+                            || h.is_maybe_replaced(recv_owner, n)
+                            || h.is_maybe_replaced(b.owner, n)
+                        {
+                            return None;
+                        }
+                        let (field, place) = b.at?;
+                        Access::ProtoField {
                             depth,
-                            holder,
-                            cell,
-                        },
-                    ) => Access::ProtoField {
-                        depth,
-                        field: match h.thing(holder) {
-                            Thing::Literal(_) => layouts.layout(h, p, holder)?.find(n)? as u16,
-                            _ => place_in_proto(h, holder, n)?,
-                        },
-                        // The step knows no cell of the VM.
-                        place: FieldPlace::Unknown,
-                        holds: one_function(h, p, layouts, h.read(cell)),
-                    },
-                    (_, Found::Accessor(depth, a)) => Access::Getter {
-                        depth,
-                        getter: layouts.function(p, a.getter?),
-                    },
+                            field,
+                            place,
+                            holds: b.id.map(FunctionRef::Builtin),
+                        }
+                    }
                     _ => return None,
+                },
+                _ => {
+                    let layout = layouts.layout(h, p, o)?;
+                    // Also a field that a constructor stores on more objects than a value names.
+                    match (layout.find(n), h.find(o, n)) {
+                        (Some(i), _) if !h.own_accessor(o, n) => {
+                            Access::OwnField { field: i as u16 }
+                        }
+                        (
+                            _,
+                            Found::Proto {
+                                depth,
+                                holder,
+                                cell,
+                            },
+                        ) => Access::ProtoField {
+                            depth,
+                            field: match h.thing(holder) {
+                                Thing::Literal(_) => layouts.layout(h, p, holder)?.find(n)? as u16,
+                                _ => place_in_proto(h, holder, n)?,
+                            },
+                            // The step knows no cell of the VM.
+                            place: FieldPlace::Unknown,
+                            holds: one_function(h, p, layouts, h.read(cell)),
+                        },
+                        (_, Found::Accessor(depth, a)) => Access::Getter {
+                            depth,
+                            getter: layouts.function(p, a.getter?),
+                        },
+                        (None, Found::Builtin(depth, row)) if depth > 0 && layout.is_complete() => {
+                            let b = h.builtin(row);
+                            if h.is_proto_mutated(b.owner) || h.is_maybe_replaced(b.owner, n) {
+                                return None;
+                            }
+                            let (field, place) = b.at?;
+                            Access::ProtoField {
+                                depth,
+                                field,
+                                place,
+                                holds: b.id.map(FunctionRef::Builtin),
+                            }
+                        }
+                        _ => return None,
+                    }
                 }
             };
-            Some(PropertyCase { receiver, access })
+            out.push(PropertyCase { receiver, access });
+            Some(())
         });
         if let Some(cases) = cases {
             let facts = Self::property(cases, types(h, v));
@@ -276,8 +488,13 @@ impl Recorder {
                     },
                 });
             }
+            let count = if define && i < l.sure {
+                l.sure
+            } else {
+                l.names.len()
+            };
             Some(PropertyCase {
-                receiver: layouts.shape(h, p, o, l.names.len())?,
+                receiver: layouts.shape(h, p, o, count)?,
                 access: Access::OwnField { field: i as u16 },
             })
         });
@@ -345,7 +562,7 @@ impl Recorder {
                         };
                     }
                 }
-                Thing::Typed(_, ty) => {
+                Thing::Typed(_, _, ty) => {
                     hint |= KeyedHint::OBJECT;
                     // A run keeps one type.
                     views = match views.is_empty() || views == ty {

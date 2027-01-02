@@ -15,16 +15,17 @@ use ep9_facts::{BinaryHint, CompareHint};
 
 use crate::value::{
     ANY, BIGINT, BOOLEAN, CONSTANT, CUT, FRACTION, FULL, GROWS, HOT, INT, INT32, KINDS, LOOP,
-    NAMED, NULLISH, NUMBER, STRING, SUM, VARIES, Val, WIDE,
+    NAMED, NEG, NULLISH, NUMBER, STRING, SUM, VARIES, Val, WIDE,
 };
 
-/// A constant at or above this is not small.
-const SMALL: u32 = 1 << 24;
+/// A constant at or above this is not small (`2^28 = 268_435_456`, so sums of several small numbers stay in int32).
+const SMALL: u32 = 1 << 28;
 
 /// An operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operator {
-    Sum,
+    Add,
+    Sub,
     Product,
     Quotient,
     Remainder,
@@ -43,8 +44,10 @@ impl Operator {
     pub fn of(op: Opcode) -> Option<(Operator, bool)> {
         use Opcode as O;
         Some(match op {
-            O::Add | O::Sub => (Operator::Sum, false),
-            O::AddSmi | O::SubSmi => (Operator::Sum, true),
+            O::Add => (Operator::Add, false),
+            O::Sub => (Operator::Sub, false),
+            O::AddSmi => (Operator::Add, true),
+            O::SubSmi => (Operator::Sub, true),
             O::Mul => (Operator::Product, false),
             O::MulSmi => (Operator::Product, true),
             O::Div => (Operator::Quotient, false),
@@ -84,18 +87,25 @@ impl Operator {
 pub(crate) fn constant(v: i32) -> Val {
     match u32::try_from(v) {
         Ok(k) if k < SMALL => Val::constant(INT, k),
-        _ if v.unsigned_abs() < SMALL => Val::of(INT),
-        _ => Val::of(FULL),
+        Ok(_) => Val::of(FULL),
+        Err(_) if v.unsigned_abs() < SMALL => Val::of(INT | NEG),
+        Err(_) => Val::of(FULL | NEG),
     }
 }
 
 /// The kinds of a Number constant.
 pub(crate) fn number(v: f64) -> Val {
     if v.fract() != 0.0 || !v.is_finite() || (v == 0.0 && v.is_sign_negative()) {
-        return Val::of(FRACTION);
+        let neg = if v.is_sign_negative() || v.is_nan() {
+            NEG
+        } else {
+            0
+        };
+        return Val::of(FRACTION | neg);
     }
     match v as i64 {
         i if i64::from(i as i32) == i => constant(i as i32),
+        i if i < 0 => Val::of(WIDE | NEG),
         _ => Val::of(WIDE),
     }
 }
@@ -113,13 +123,26 @@ pub(crate) fn binary(
     r: Val,
     k: Option<i32>,
 ) -> (Val, Option<BinaryHint>) {
+    binary_with(op, plus, l, r, k, false)
+}
+
+/// Like [`binary`], with `exact_half` true when `op == Operator::Quotient`, `k == Some(2)`, and `l` is a
+/// provably even small integer (e.g. `x * (x + 1)`).
+pub(crate) fn binary_with(
+    op: Operator,
+    plus: bool,
+    l: Val,
+    r: Val,
+    k: Option<i32>,
+    exact_half: bool,
+) -> (Val, Option<BinaryHint>) {
     if l.is_none() || r.is_none() {
         return (Val::NONE, None);
     }
     let (l, r) = (l.used(), r.used());
     let marks = (l.bits | r.bits) & NAMED;
     if only(l, NUMBER) && only(r, NUMBER) {
-        let bits = result(op, l.bits, r.bits, k);
+        let bits = result(op, l.bits, r.bits, k, exact_half);
         let ints = (l.bits | r.bits) & NUMBER & !INT32 == 0;
         let hint = match (ints, bits & (WIDE | FRACTION) != 0) {
             (true, false) => BinaryHint::INT32,
@@ -127,7 +150,7 @@ pub(crate) fn binary(
             (false, _) => BinaryHint::INT32 | BinaryHint::NUMBER,
         };
         let mut v = Val::of(bits | marks);
-        if matches!(op, Operator::Sum | Operator::Product) {
+        if matches!(op, Operator::Add | Operator::Sub | Operator::Product) {
             // Rule V6: the value of a cell and another number.
             let cell = |v: Val| if v.from & CONSTANT == 0 { v.from } else { 0 };
             v.from = if cell(l) != 0 { cell(l) } else { cell(r) };
@@ -163,7 +186,7 @@ pub(crate) fn binary(
     let oddball = NUMBER | BOOLEAN | NULLISH;
     if only(l, oddball) && only(r, oddball) {
         let number = |v: Val| if v.has(NUMBER) { v.bits } else { INT };
-        let bits = result(op, number(l), number(r), k);
+        let bits = result(op, number(l), number(r), k, false);
         return (
             Val::of(bits | marks),
             Some(BinaryHint::INT32 | BinaryHint::ODDBALL),
@@ -181,14 +204,16 @@ pub(crate) fn binary(
         if v.has(NUMBER) && !v.has(ANY) {
             v.bits
         } else {
-            FRACTION
+            FRACTION | NEG
         }
     };
-    let bits = result(op, number(l), number(r), k);
+    let bits = result(op, number(l), number(r), k, false);
     // Rule N7.
     let open = |v: Val| only(v, INT32) || unknown(v);
-    let guess = !matches!(op, Operator::Sum | Operator::Product | Operator::Quotient)
-        && op != Operator::Power
+    let guess = !matches!(
+        op,
+        Operator::Add | Operator::Sub | Operator::Product | Operator::Quotient
+    ) && op != Operator::Power
         && op != Operator::Remainder
         && open(l)
         && open(r);
@@ -205,14 +230,14 @@ fn unknown(v: Val) -> bool {
 }
 
 /// The number bits of the result of an operator on numbers (rules N2 and N4).
-fn result(op: Operator, l: u32, r: u32, k: Option<i32>) -> u32 {
+fn result(op: Operator, l: u32, r: u32, k: Option<i32>, exact_half: bool) -> u32 {
     let all = l | r;
     let fraction = all & FRACTION != 0;
     let past = |bits: u32| bits & (FULL | WIDE) != 0 || bits & HOT != 0 && bits & GROWS != 0;
     let wide = past(all);
     let small = |k: i32| k.unsigned_abs() < SMALL;
     let kind = match op {
-        Operator::Sum | Operator::Product => {
+        Operator::Add | Operator::Sub | Operator::Product => {
             // `0 * -1` is -0, which is no int32.
             if fraction || op == Operator::Product && k.is_some_and(|k| k < 0) {
                 FRACTION
@@ -222,7 +247,13 @@ fn result(op: Operator, l: u32, r: u32, k: Option<i32>) -> u32 {
                 INT
             }
         }
-        Operator::Quotient => FRACTION,
+        Operator::Quotient => {
+            if exact_half && k == Some(2) && l & (FULL | WIDE | FRACTION) == 0 {
+                INT
+            } else {
+                FRACTION
+            }
+        }
         Operator::Power => {
             if fraction {
                 FRACTION
@@ -231,7 +262,8 @@ fn result(op: Operator, l: u32, r: u32, k: Option<i32>) -> u32 {
             }
         }
         Operator::Remainder => {
-            if fraction {
+            // A negative dividend can yield `-0` (`(-2k) % 2 === -0`), and `% 0` yields `NaN`.
+            if fraction || l & NEG != 0 || k == Some(0) {
                 FRACTION
             } else if k.map_or(!past(r), small) {
                 INT
@@ -275,8 +307,59 @@ fn result(op: Operator, l: u32, r: u32, k: Option<i32>) -> u32 {
             _ => INT,
         },
     };
-    let mut bits = kind | all & VARIES;
-    if matches!(op, Operator::Sum | Operator::Product) {
+    let neg = match op {
+        Operator::Add | Operator::Quotient => all & NEG,
+        Operator::Sub => NEG,
+        Operator::Product => {
+            if all & NEG != 0 || k.is_some_and(|k| k < 0) {
+                NEG
+            } else {
+                0
+            }
+        }
+        Operator::Remainder => l & NEG,
+        Operator::Power => {
+            if l & NEG != 0 || fraction {
+                NEG
+            } else {
+                0
+            }
+        }
+        Operator::Or | Operator::Xor => {
+            if wide || fraction || all & NEG != 0 {
+                NEG
+            } else {
+                0
+            }
+        }
+        Operator::And => {
+            if k.is_some_and(|k| k >= 0)
+                || (!past(l) && l & (FRACTION | NEG) == 0)
+                || (!past(r) && r & (FRACTION | NEG) == 0)
+            {
+                0
+            } else {
+                NEG
+            }
+        }
+        Operator::Left => {
+            if k == Some(0) && !wide && !fraction && l & NEG == 0 {
+                0
+            } else {
+                NEG
+            }
+        }
+        Operator::Right => {
+            if l & (NEG | WIDE | FRACTION) != 0 {
+                NEG
+            } else {
+                0
+            }
+        }
+        Operator::RightUnsigned => 0,
+    };
+    let mut bits = kind | neg | all & VARIES;
+    if matches!(op, Operator::Add | Operator::Sub | Operator::Product) {
         bits |= all & (LOOP | GROWS | SUM | HOT);
         let changes = l & LOOP != 0 && r & VARIES != 0 || r & LOOP != 0 && l & VARIES != 0;
         let times = op == Operator::Product && all & LOOP != 0 && k != Some(1);
@@ -306,6 +389,9 @@ pub(crate) fn unary(op: Opcode, v: Val) -> (Val, Option<BinaryHint>) {
         } else {
             BinaryHint::INT32 | BinaryHint::NUMBER
         };
+        if op == Opcode::Negate {
+            v = v.with(NEG);
+        }
         return (v, Some(hint));
     }
     if only(v, BIGINT) {
@@ -313,20 +399,25 @@ pub(crate) fn unary(op: Opcode, v: Val) -> (Val, Option<BinaryHint>) {
     }
     if only(v, STRING) {
         return (
-            Val::of(FRACTION | INT | VARIES | marks),
+            Val::of(FRACTION | INT | NEG | VARIES | marks),
             Some(BinaryHint::INT32 | BinaryHint::STRING),
         );
     }
     if only(v, NUMBER | BOOLEAN | NULLISH) {
+        let neg = if op == Opcode::Negate {
+            NEG
+        } else {
+            v.bits & NEG
+        };
         return (
-            Val::of(v.bits & NUMBER | INT | VARIES | marks),
+            Val::of(v.bits & NUMBER | INT | neg | VARIES | marks),
             Some(BinaryHint::INT32 | BinaryHint::ODDBALL),
         );
     }
     if v.has(BIGINT) {
         return (Val::of(BIGINT), None);
     }
-    let out = Val::of(v.bits & NUMBER | FRACTION | VARIES);
+    let out = Val::of(v.bits & NUMBER | FRACTION | NEG | VARIES);
     if unknown(v) && matches!(op, Opcode::Inc | Opcode::Dec) {
         return (out.with(NAMED), Some(BinaryHint::INT32));
     }
@@ -392,11 +483,11 @@ mod tests {
     fn a_counter_stays_small_and_a_sum_over_a_loop_does_not() {
         let i = INT | LOOP | VARIES;
         // i + 1
-        let (next, hint) = bin(Operator::Sum, i, INT, Some(1));
+        let (next, hint) = bin(Operator::Add, i, INT, Some(1));
         assert_eq!(hint, Some(BinaryHint::INT32));
         assert!(!at_head(Val::of(next)).has(WIDE));
         // sum + i
-        let (next, _) = bin(Operator::Sum, i, INT | VARIES, None);
+        let (next, _) = bin(Operator::Add, i, INT | VARIES, None);
         assert!(at_head(Val::of(next)).has(WIDE));
         // h * 31
         let (next, _) = bin(Operator::Product, i, INT, Some(31));
@@ -414,11 +505,21 @@ mod tests {
     }
 
     #[test]
+    fn a_remainder_of_a_negative_number_may_be_minus_zero() {
+        let (v, hint) = bin(Operator::Remainder, INT | NEG | VARIES, INT, Some(2));
+        assert_eq!(v & NUMBER, FRACTION);
+        assert_eq!(hint, Some(BinaryHint::INT32 | OVERFLOW));
+        // Non-negative dividend stays int32.
+        let (v, hint) = bin(Operator::Remainder, INT | VARIES, INT, Some(2));
+        assert_eq!((v & NUMBER, hint), (INT, Some(BinaryHint::INT32)));
+    }
+
+    #[test]
     fn a_hash_leaves_int32_in_its_parts_and_a_counter_does_not() {
         let i = INT | LOOP | VARIES;
         // The first pass knows only that the loop writes h: (h * 31 + x) | 0.
         let (h, _) = bin(Operator::Product, i, INT, Some(31));
-        let (h, _) = bin(Operator::Sum, h, INT | VARIES, None);
+        let (h, _) = bin(Operator::Add, h, INT | VARIES, None);
         let (h, _) = bin(Operator::Or, h, INT, Some(0));
         let head = at_head(Val::of(h)).with(LOOP);
         assert!(head.has(HOT) && !head.has(FULL | WIDE));
@@ -426,7 +527,7 @@ mod tests {
         let (h, _) = bin(Operator::Product, head.bits, INT, Some(31));
         assert_eq!(bin(Operator::Or, h, INT, Some(0)).0 & NUMBER, FULL);
         // i++: (i * n) | 0 is small.
-        let next = bin(Operator::Sum, i, INT, Some(1)).0;
+        let next = bin(Operator::Add, i, INT, Some(1)).0;
         assert!(!at_head(Val::of(next)).has(HOT));
     }
 
@@ -434,13 +535,16 @@ mod tests {
     fn a_bit_operation_ends_a_chain_that_grows() {
         let h = WIDE | VARIES;
         let (h, hint) = bin(Operator::Or, h, INT, Some(0));
-        assert_eq!(h, FULL | VARIES);
+        assert_eq!(h & (NUMBER | VARIES), FULL | VARIES);
         assert_eq!(hint, Some(BinaryHint::INT32 | BinaryHint::NUMBER));
         // (h * 31): two int32 operands with a result that may be past int32.
         let (_, hint) = bin(Operator::Product, h, INT, Some(31));
         assert_eq!(hint, Some(BinaryHint::INT32 | OVERFLOW));
         assert_eq!(bin(Operator::And, h, INT, Some(255)).0, INT | VARIES);
-        assert_eq!(bin(Operator::Right, h, INT, Some(8)).0, INT | VARIES);
+        assert_eq!(
+            bin(Operator::Right, h, INT, Some(8)).0 & (NUMBER | VARIES),
+            INT | VARIES
+        );
         assert_eq!(bin(Operator::And, h, FULL, Some(i32::MAX)).0, FULL | VARIES);
     }
 
@@ -448,11 +552,20 @@ mod tests {
     fn a_quotient_of_ints_has_the_overflow_bit() {
         let (v, hint) = bin(Operator::Quotient, INT, INT, Some(2));
         assert_eq!((v, hint), (FRACTION, Some(BinaryHint::INT32 | OVERFLOW)));
+        let (v, hint) = binary_with(
+            Operator::Quotient,
+            false,
+            Val::of(INT),
+            Val::of(INT),
+            Some(2),
+            true,
+        );
+        assert_eq!((v.bits, hint), (INT, Some(BinaryHint::INT32)));
     }
 
     #[test]
     fn plus_with_a_string_is_a_string_and_an_unknown_side_gives_no_hint() {
-        let plus = |l, r| binary(Operator::Sum, true, Val::of(l), Val::of(r), None);
+        let plus = |l, r| binary(Operator::Add, true, Val::of(l), Val::of(r), None);
         assert_eq!(plus(STRING, INT).0.bits, STRING);
         assert!(plus(STRING, ANY).1.is_some());
         assert_eq!(plus(ANY, INT).1, None);
@@ -465,10 +578,11 @@ mod tests {
     fn a_number_constant_has_its_range() {
         assert_eq!(number(5.0).index(), Some(5));
         assert_eq!(number(0.5), Val::of(FRACTION));
-        assert_eq!(number(-0.0), Val::of(FRACTION));
+        assert_eq!(number(-0.0), Val::of(FRACTION | NEG));
         assert_eq!(number(3e9), Val::of(WIDE));
-        assert_eq!(number(f64::NAN), Val::of(FRACTION));
+        assert_eq!(number(f64::NAN), Val::of(FRACTION | NEG));
         assert_eq!(number(1103515245.0), Val::of(FULL));
+        assert_eq!(number(100_000_000.0).index(), Some(100_000_000));
     }
 
     #[test]

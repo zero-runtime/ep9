@@ -234,16 +234,13 @@ impl Run {
                     | SlotFacts::LoadKeyed(_)
                     | SlotFacts::StoreKeyed(_)
             );
-            if let Some(weight) = known_weight(slot) {
+            if let Some(weight) = site_weight(slot) {
                 run.weights.insert((key.function, key.slot), weight);
             }
             let SlotFacts::Call(call) = slot else {
                 continue;
             };
             let targets = &call.callees.targets;
-            if !targets.is_empty() && targets.iter().all(|f| matches!(f, FunctionRef::Builtin(_))) {
-                run.weights.insert((key.function, key.slot), HOST);
-            }
             // Of a site with 2 callees nobody knows which one ran more often.
             for f in targets {
                 if let FunctionRef::Js { unit: u, function } = f
@@ -266,6 +263,32 @@ impl Run {
     pub fn ran(&self, function: u32) -> bool {
         self.functions.contains_key(&function)
     }
+}
+
+/// The weight of a site whose facts name a case that the text has no path for (BigInts, typed arrays, or calls
+/// of built-in functions).
+fn site_weight(facts: &SlotFacts) -> Option<i64> {
+    if let Some(weight) = known_weight(facts) {
+        return Some(weight);
+    }
+    if let SlotFacts::Call(call) = facts {
+        let targets = &call.callees.targets;
+        if !targets.is_empty() && targets.iter().all(|f| matches!(f, FunctionRef::Builtin(_))) {
+            return Some(HOST);
+        }
+    }
+    None
+}
+
+/// The site weights from `facts`, also when no training run made them (whole-program link facts).
+pub fn weights(facts: &FactSnapshot) -> BTreeMap<(u32, u32), i64> {
+    let mut out = BTreeMap::new();
+    for (key, slot) in facts.records() {
+        if let Some(weight) = site_weight(slot) {
+            out.insert((key.function, key.slot), weight);
+        }
+    }
+    out
 }
 
 /// The weight of a site whose facts name a case that the text has no path for.
@@ -304,12 +327,26 @@ impl Choice {
         options: &CodegenOptions,
         run: Option<&Run>,
     ) -> Vec<Option<Facts>> {
+        self.pick_with(functions, options, run, None)
+    }
+
+    /// [`Choice::pick`] with extra per-site weights (from link facts when there is no training run).
+    pub fn pick_with(
+        self,
+        functions: &[Function],
+        options: &CodegenOptions,
+        run: Option<&Run>,
+        extra: Option<&BTreeMap<(u32, u32), i64>>,
+    ) -> Vec<Option<Facts>> {
         let takes = |(i, f): (usize, &Function)| {
             let id = i as u32;
             if self == Choice::Gain && run.is_some_and(|r| !r.ran(id)) {
                 return None;
             }
-            let known = |slot| run.and_then(|r| r.weights.get(&(id, slot)).copied());
+            let known = |slot| {
+                run.and_then(|r| r.weights.get(&(id, slot)).copied())
+                    .or_else(|| extra.and_then(|w| w.get(&(id, slot)).copied()))
+            };
             let facts = facts_with(f, options, known);
             self.takes(facts, i == 0).then_some(facts)
         };

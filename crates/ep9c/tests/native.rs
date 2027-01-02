@@ -655,6 +655,110 @@ fn a_run_says_which_sites_have_no_path() {
 }
 
 #[test]
+fn link_facts_also_name_sites_that_have_no_path() {
+    let text = "function mul(a, b) { let s = a; for (let i = 0; i < 20; i++) { s = a * b; } return s; }\n\
+                function mul1(a, b) { let s = a; for (let i = 0; i < 20; i++) { s = a * b; } return s; }\n\
+                for (let k = 0; k < 9; k++) { mul(3, k); mul1(3n, 2n); }\n";
+    let unit = compiled(text);
+    let linked = ep9_aot::link(
+        &[ep9_aot::LinkUnit {
+            unit: &unit,
+            imports: Vec::new(),
+        }],
+        0,
+        &ep9_aot::LinkOptions::default(),
+    );
+    let asked = Request {
+        facts: &linked.snapshots,
+        ..request(Choice::Gain)
+    };
+    let n = native_part(&unit, &asked);
+    assert!(!n.counts.run, "link facts are not a training run");
+    let picked: Vec<u32> = n
+        .functions
+        .iter()
+        .map(|e| e.function)
+        .filter(|&f| f != 0)
+        .collect();
+    assert_eq!(picked, [1]);
+}
+
+#[test]
+fn ics_only_facts_prefer_opt_link_weights_and_are_ignored_without_opt() {
+    let text = "function mul(a, b) { let s = a; for (let i = 0; i < 20; i++) { s = a * b; } return s; }\n\
+                function mul1(a, b) { let s = a; for (let i = 0; i < 20; i++) { s = a * b; } return s; }\n\
+                for (let k = 0; k < 9; k++) { mul(3, k); mul1(3n, 2n); }\n";
+    let unit = compiled(text);
+    let mode = Mode {
+        dispatch: Dispatch::Match,
+        threshold: 8,
+        feedback: Feedback::ICS_ONLY,
+        ..FIRST
+    };
+    let ics = std::thread::scope(|s| {
+        on_a_thread(s, || {
+            run_here(compiled(text), mode);
+            FACTS.take()
+        })
+    });
+    let ics = [FactSnapshot::decode(&ics).unwrap()];
+    let linked = ep9_aot::link(
+        &[ep9_aot::LinkUnit {
+            unit: &unit,
+            imports: Vec::new(),
+        }],
+        0,
+        &ep9_aot::LinkOptions::default(),
+    );
+    let merged = [ep9_aot::merge::merge(&ep9_aot::merge::Merge {
+        profile: Some(&ics[0]),
+        link: Some(&linked.snapshots[0]),
+        hints: None,
+        ran: false,
+    })
+    .unwrap()];
+
+    // Without `--opt`, rejected ICS_ONLY facts are not used for site weights.
+    let base = native_part(
+        &unit,
+        &Request {
+            facts: &ics,
+            ..request(Choice::Gain)
+        },
+    );
+    assert!(base.counts.known && !base.counts.run);
+    let base_picked: Vec<u32> = base
+        .functions
+        .iter()
+        .map(|e| e.function)
+        .filter(|&f| f != 0)
+        .collect();
+    assert_eq!(base_picked, [1, 2]);
+
+    // With `--opt`, merged link weights are used even when `request.facts` is ICS_ONLY.
+    let opt = native_part(
+        &unit,
+        &Request {
+            facts: &ics,
+            opt: Some(Optimize {
+                facts: &merged,
+                take: Take::Worth,
+                explain: false,
+            }),
+            ..request(Choice::Gain)
+        },
+    );
+    assert!(opt.counts.known && !opt.counts.run);
+    let opt_picked: Vec<u32> = opt
+        .functions
+        .iter()
+        .map(|e| e.function)
+        .filter(|&f| f != 0)
+        .collect();
+    assert_eq!(opt_picked, [1]);
+}
+
+#[test]
 fn a_rebuild_gives_the_same_bytes() {
     let a = baseline(PROGRAM);
     assert!(a == baseline(PROGRAM));

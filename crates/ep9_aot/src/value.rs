@@ -66,6 +66,9 @@ pub(crate) const CUT: u32 = 1 << 19;
 /// The value is the `this` of the function at hand (rule V8).
 pub(crate) const SELF: u32 = 1 << 20;
 
+/// The number may be negative (or `-0`). Kept in cells and across loops, as the other range bits.
+pub(crate) const NEG: u32 = 1 << 21;
+
 /// In [`Val::from`]: the rest is a constant of the text (rule V7).
 pub(crate) const CONSTANT: u32 = 1 << 31;
 

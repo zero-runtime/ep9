@@ -16,16 +16,101 @@
 //! | O6 | A read of a name that the program stores somewhere, but with no value so far, gives no value: the line that stores it comes in a later round. When nothing changes any more, [`Heap::settled`] is set, and such a read gives [`ANY`] |
 //! | O7 | A read of a name on an object that the step does not know ([`Heap::holders`]): the object is one of those that have a field of that name, if they are at most as many as a value names. Not for a name that an object of the engine has as well: `length` and `get` of a built-in object, `value` of a step of an iterator, `writable` of a descriptor ([`OF_ENGINE`]) |
 
-use ep9_bytecode::{Constant, Instructions, Opcode, ScopeKind};
-use ep9_facts::ViewSet;
+use ep9_bytecode::{Constant, Instructions, Opcode, ScopeKind, VariableMode};
+use ep9_facts::{FieldPlace, ViewSet};
 
-use crate::builtins::{BUILTINS, Builtin, NUMBERS, Owner};
+use crate::builtins::{BUILTINS, Builtin, GLOBAL_PLACES, NUMBERS, Owner};
 use crate::map::Map;
 use crate::program::{Fun, Name, Program, name};
 use crate::value::{
-    ANY, BIGINT, BOOLEAN, CONSTANT, CUT, FRACTION, FULL, GROWS, HOT, INT, LOOP, MANY, NAMED,
+    ANY, BIGINT, BOOLEAN, CONSTANT, CUT, FRACTION, FULL, GROWS, HOT, INT, LOOP, MANY, NAMED, NEG,
     NUMBER, OBJECT, Obj, SELF, STRING, SUM, VARIES, Val, WIDE,
 };
+
+/// A monotone upper bound on a non-negative integer value.
+/// `0`: unseen (`NONE`); `1..=u32::MAX-1`: at most `v - 1`; `u32::MAX`: unbounded (`ANY`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Bound(u32);
+
+/// Largest safe upper bound for bounded loop sums (`i32::MAX / 4`, leaving wide headroom).
+pub(crate) const BOUND_SAFE: u32 = (i32::MAX / 4) as u32;
+
+impl Bound {
+    pub const NONE: Bound = Bound(0);
+    pub const ANY: Bound = Bound(u32::MAX);
+
+    pub const fn of(n: u32) -> Bound {
+        if n >= u32::MAX - 1 {
+            Bound::ANY
+        } else {
+            Bound(n + 1)
+        }
+    }
+
+    pub const fn get(self) -> Option<u32> {
+        if self.0 == 0 || self.0 == u32::MAX {
+            None
+        } else {
+            Some(self.0 - 1)
+        }
+    }
+
+    pub const fn join(self, other: Bound) -> Bound {
+        if self.0 >= other.0 { self } else { other }
+    }
+
+    pub const fn add(self, other: Bound) -> Bound {
+        match (self.get(), other.get()) {
+            (Some(a), Some(b)) => match a.checked_add(b) {
+                Some(s) if s < u32::MAX - 1 => Bound::of(s),
+                _ => Bound::ANY,
+            },
+            _ if self.0 == 0 || other.0 == 0 => Bound::NONE,
+            _ => Bound::ANY,
+        }
+    }
+
+    pub const fn mul(self, other: Bound) -> Bound {
+        match (self.get(), other.get()) {
+            (Some(a), Some(b)) => match a.checked_mul(b) {
+                Some(p) if p < u32::MAX - 1 => Bound::of(p),
+                _ => Bound::ANY,
+            },
+            _ if self.0 == 0 || other.0 == 0 => Bound::NONE,
+            _ => Bound::ANY,
+        }
+    }
+}
+
+/// Number of distinct rounds a heap bound may strictly grow before widening to [`Bound::ANY`].
+const BOUND_WIDEN: u8 = 3;
+
+/// A monotone [`Bound`] with cross-round widening so cyclic heap counters converge quickly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BoundTrack {
+    bound: Bound,
+    round: u16,
+    bumps: u8,
+}
+
+impl BoundTrack {
+    fn join(&mut self, other: Bound, round: u16) -> bool {
+        let mut next = self.bound.join(other);
+        if next == self.bound {
+            return false;
+        }
+        if self.bound != Bound::NONE && next != Bound::ANY && self.round != round {
+            if self.bumps >= BOUND_WIDEN {
+                next = Bound::ANY;
+            } else {
+                self.bumps += 1;
+            }
+        }
+        self.round = round;
+        self.bound = next;
+        true
+    }
+}
 
 /// The index of a value.
 pub(crate) type Cell = u32;
@@ -59,8 +144,9 @@ pub(crate) enum Thing {
     Map(Site),
     /// `Set`, `WeakSet`.
     Set(Site),
-    /// A typed array, by the kinds of its elements and the type of them.
-    Typed(u32, ViewSet),
+    /// A typed array: allocation `Site` when numeric-length `Uint32Array(n)` (tracked `ELEMENT` cell),
+    /// default element kinds, and view type.
+    Typed(Option<Site>, u32, ViewSet),
     Promise(Site),
     /// The generator object of a function.
     Generator(Fun),
@@ -116,8 +202,9 @@ const OWNERS: usize = 256;
 const BELOW: usize = 64;
 
 /// The built-in prototypes whose names say nothing of an object (rule O7).
-const SHARED: [Owner; 10] = [
+const SHARED: [Owner; 11] = [
     Owner::Object,
+    Owner::ObjectProto,
     Owner::Function,
     Owner::Str,
     Owner::Num,
@@ -149,6 +236,9 @@ pub(crate) struct Items {
     pub filled: bool,
     /// Some line gives it an int32, so it starts as an array of int32 values.
     pub ints: bool,
+    /// It is created empty (`[]`, `new Array()`, `new Array(n)`), so it is born as an int32 array
+    /// before its first non-int32 element transitions it.
+    pub empty: bool,
 }
 
 /// What the program does with one name on objects that the step does not know.
@@ -184,7 +274,8 @@ pub(crate) enum Found {
         cell: Cell,
     },
     Accessor(u8, Accessor),
-    Builtin(u16),
+    /// A built-in member: `depth` prototypes up (`0` = own member), row in [`BUILTINS`].
+    Builtin(u8, u16),
     Unknown,
 }
 
@@ -256,15 +347,39 @@ pub(crate) struct Heap {
     pub things: Vec<Thing>,
     index: Map<Thing, Obj>,
     cells: Vec<Val>,
+    /// Upper bound on non-negative integer values stored in each cell (widens across rounds).
+    cell_bounds: Vec<BoundTrack>,
+    /// Initial (non-self-update) upper bound on each cell, for bounded loop accumulations.
+    init_bounds: Vec<BoundTrack>,
+    /// Bounded self-update contributions per cell: `cell -> [(site, max_delta_total)]`.
+    self_adds: Map<Cell, Vec<(Site, u32)>>,
+    /// Upper bound on the length of an array / typed array object (widens across rounds).
+    len_bounds: Map<Obj, BoundTrack>,
     fields: Map<(Obj, Name), Cell>,
     /// By object, in the order of the walk.
     pub adds: Map<Obj, Vec<Add>>,
     accessors: Map<(Obj, Name), Accessor>,
     named: Vec<Named>,
     globals: Map<Name, Cell>,
+    /// Rule B4 of `builtins.rs`: initial-realm `globalThis` property places.
+    global_places: Map<Name, FieldPlace>,
+    /// True if a `delete` on `globalThis` may have shifted/dictionarized core built-in slots.
+    global_mutated: bool,
+    /// Single-script lexical global slots (`Root::Lexical`, `capacity = 8`).
+    lexical_globals: Map<Name, FieldPlace>,
     rows: Map<(Owner, Name), u16>,
-    /// The rows that the program replaces (rule O5).
+    /// The rows (or shadowed prototype properties) that the program unconditionally replaces (rule O5).
     gone: Map<(Owner, Name), ()>,
+    /// Prototype properties conditionally assigned (suppress static `FieldPlace` while joining both
+    /// inherited and assigned values).
+    maybe_gone: Map<(Owner, Name), ()>,
+    /// Built-in prototypes whose shape was mutated by `delete` (suppresses static `FieldPlace` hints
+    /// without hiding modeled writes of methods that may still run).
+    mutated_protos: Map<Owner, ()>,
+    /// Built-in getters (`Map.size`, `Set.size`) that a `delete` may have removed.
+    deleted_getters: Map<(Owner, Name), ()>,
+    /// Built-in namespace/constructor objects mutated by `delete` (suppresses `fixed_place`).
+    mutated_builtins: Map<Obj, ()>,
     numbers: Map<(Owner, Name), u32>,
     pub functions: Vec<Info>,
     items: Map<Obj, Items>,
@@ -272,6 +387,8 @@ pub(crate) struct Heap {
     owners: Map<Name, Vec<Fun>>,
     /// The boilerplate of an object literal: its names, and true if a name follows that is not known.
     pub literals: Map<Obj, (Vec<Name>, bool)>,
+    /// Monotonic round counter used for cross-round bound widening.
+    pub round: u16,
     pub changed: bool,
     /// The rounds are over: nothing changes any more, and the lines only read.
     pub frozen: bool,
@@ -290,18 +407,30 @@ impl Heap {
             things: vec![Thing::None],
             index: Map::default(),
             cells: vec![Val::NONE],
+            cell_bounds: vec![BoundTrack::default()],
+            init_bounds: vec![BoundTrack::default()],
+            self_adds: Map::default(),
+            len_bounds: Map::default(),
             fields: Map::default(),
             adds: Map::default(),
             accessors: Map::default(),
             named: Vec::new(),
             globals: Map::default(),
+            global_places: Map::default(),
+            global_mutated: false,
+            lexical_globals: Map::default(),
             rows: Map::default(),
             gone: Map::default(),
+            maybe_gone: Map::default(),
+            mutated_protos: Map::default(),
+            deleted_getters: Map::default(),
+            mutated_builtins: Map::default(),
             numbers: Map::default(),
             functions: Vec::new(),
             items: Map::default(),
             owners: Map::default(),
             literals: Map::default(),
+            round: 0,
             changed: false,
             frozen: false,
             settled: false,
@@ -314,6 +443,10 @@ impl Heap {
     pub fn cells(&mut self, n: u32) -> Cell {
         let first = self.cells.len() as Cell;
         self.cells.resize(self.cells.len() + n as usize, Val::NONE);
+        self.cell_bounds
+            .resize(self.cell_bounds.len() + n as usize, BoundTrack::default());
+        self.init_bounds
+            .resize(self.init_bounds.len() + n as usize, BoundTrack::default());
         first
     }
 
@@ -338,6 +471,39 @@ impl Heap {
         for &(owner, text, kind) in NUMBERS {
             if let Some(&n) = by_text.get(&ep9_bytecode::UnitString::new(text)) {
                 self.numbers.insert((owner, n), kind);
+            }
+        }
+        for &(text, place) in GLOBAL_PLACES {
+            if let Some(&n) = by_text.get(&ep9_bytecode::UnitString::new(text)) {
+                self.global_places.insert(n, place);
+            }
+        }
+        if p.parts.len() == 1
+            && !p.dynamic()
+            && let Some(scope) = p.parts[0]
+                .unit
+                .scopes
+                .iter()
+                .find(|s| s.kind == ScopeKind::Script)
+        {
+            let mut idx = 0u16;
+            for slot in scope.slots.iter() {
+                if matches!(
+                    slot.mode,
+                    VariableMode::Let | VariableMode::Const | VariableMode::Class
+                ) {
+                    if idx >= u16::MAX - 2 {
+                        break;
+                    }
+                    let place = if idx < 8 {
+                        FieldPlace::Inside(3 + idx)
+                    } else {
+                        FieldPlace::Outside(2 + (idx - 8))
+                    };
+                    let n = p.parts[0].names[slot.name.index()];
+                    self.lexical_globals.insert(n, place);
+                    idx += 1;
+                }
             }
         }
         for part in &p.parts {
@@ -438,7 +604,12 @@ impl Heap {
 
     /// Joins `v` into a cell (rules O2 and V6).
     pub fn write(&mut self, c: Cell, v: Val) {
-        if self.frozen {
+        self.write_bounded(c, v, Bound::ANY);
+    }
+
+    /// Joins `v` and its non-negative upper bound `b` into a cell.
+    pub fn write_bounded(&mut self, c: Cell, v: Val, b: Bound) {
+        if self.frozen || v.is_none() {
             return;
         }
         if self.kept.get(c as usize) == Some(&true) {
@@ -452,6 +623,115 @@ impl Heap {
         if new != old {
             self.cells[c as usize] = new;
             self.changed = true;
+        }
+        let b = if grows
+            || b == Bound::NONE
+            || v.has(NEG | FRACTION | WIDE | FULL | ANY)
+            || !v.has(NUMBER)
+        {
+            Bound::ANY
+        } else {
+            b
+        };
+        if self.cell_bounds[c as usize].join(b, self.round) {
+            self.changed = true;
+        }
+        if !grows && self.init_bounds[c as usize].join(b, self.round) {
+            self.changed = true;
+        }
+    }
+
+    /// Records a bounded self-accumulation on cell `c` at `site` (`c += delta` at most `total` across
+    /// the lifetime of a local array). Returns `true` if `init_bounds[c] + sum(self_adds) <= BOUND_SAFE`,
+    /// in which case `c` is updated with `v` (without touching `init_bounds[c]`) and stays `INT`.
+    pub fn write_self_add(&mut self, c: Cell, site: Site, total: u32, v: Val) -> bool {
+        if self.cell_bounds[c as usize].bound == Bound::ANY {
+            return false;
+        }
+        if self.frozen || self.kept.get(c as usize) == Some(&true) {
+            return self.init_bounds[c as usize]
+                .bound
+                .get()
+                .is_some_and(|init| self.self_add_total(c, init, Some((site, total))).is_some());
+        }
+        let Some(init) = self.init_bounds[c as usize].bound.get() else {
+            return false;
+        };
+        let Some(sum) = self.self_add_total(c, init, Some((site, total))) else {
+            return false;
+        };
+        let v = stored(v);
+        let old = self.cells[c as usize];
+        let new = old.join(v);
+        if new != old {
+            self.cells[c as usize] = new;
+            self.changed = true;
+        }
+        let sites = self.self_adds.entry(c).or_default();
+        if let Some((_, amt)) = sites.iter_mut().find(|(s, _)| *s == site) {
+            if total > *amt {
+                *amt = total;
+                self.changed = true;
+            }
+        } else {
+            sites.push((site, total));
+            self.changed = true;
+        }
+        if self.cell_bounds[c as usize].join(Bound::of(sum), self.round) {
+            self.changed = true;
+        }
+        self.cell_bounds[c as usize].bound != Bound::ANY
+    }
+
+    fn self_add_total(&self, c: Cell, init: u32, extra: Option<(Site, u32)>) -> Option<u32> {
+        let mut sum = u64::from(init);
+        let mut seen_extra = false;
+        if let Some(sites) = self.self_adds.get(&c) {
+            for &(site, amt) in sites {
+                let v = match extra {
+                    Some((s, a)) if s == site => {
+                        seen_extra = true;
+                        amt.max(a)
+                    }
+                    _ => amt,
+                };
+                sum = sum.saturating_add(u64::from(v));
+            }
+        }
+        if let Some((_, a)) = extra
+            && !seen_extra
+        {
+            sum = sum.saturating_add(u64::from(a));
+        }
+        (sum <= u64::from(BOUND_SAFE)).then_some(sum as u32)
+    }
+
+    pub fn read_bound(&self, c: Cell) -> Bound {
+        self.cell_bounds[c as usize].bound
+    }
+
+    pub fn note_len_bound(&mut self, o: Obj, b: Bound) {
+        if self.frozen {
+            return;
+        }
+        let entry = self.len_bounds.entry(o).or_default();
+        if entry.join(b, self.round) {
+            self.changed = true;
+        }
+    }
+
+    pub fn len_bound(&self, o: Obj) -> Bound {
+        self.len_bounds
+            .get(&o)
+            .map_or(Bound::ANY, |track| track.bound)
+    }
+
+    /// Reads an element of a typed array, using the tracked `ELEMENT` cell for counted `Uint32Array(n)`.
+    pub fn typed_element(&mut self, o: Obj, site: Option<Site>, bits: u32) -> Val {
+        if site.is_some() {
+            self.element(o, name::ELEMENT)
+        } else {
+            Val::of(bits | VARIES)
         }
     }
 
@@ -566,7 +846,7 @@ impl Heap {
 
     /// The row of a built-in function (rule O5).
     pub fn row(&self, owner: Owner, n: Name) -> Option<u16> {
-        if self.gone.contains_key(&(owner, n)) {
+        if self.is_replaced(owner, n) {
             return None;
         }
         self.rows.get(&(owner, n)).copied()
@@ -589,6 +869,8 @@ impl Heap {
             return None;
         }
         Some(match b.name {
+            "Object" => Owner::ObjectProto,
+            "Function" => Owner::Function,
             "String" => Owner::Str,
             "Number" => Owner::Num,
             "BigInt" => Owner::Big,
@@ -600,6 +882,81 @@ impl Heap {
             name if Heap::typed(name).is_some() => Owner::Typed,
             _ => return None,
         })
+    }
+
+    pub fn builtin_global_place(&self, n: Name) -> Option<FieldPlace> {
+        (!self.global_mutated)
+            .then(|| self.global_places.get(&n).copied())
+            .flatten()
+    }
+
+    pub fn lexical_global(&self, n: Name) -> Option<FieldPlace> {
+        self.lexical_globals.get(&n).copied()
+    }
+
+    pub fn is_replaced(&self, owner: Owner, n: Name) -> bool {
+        self.gone.contains_key(&(owner, n))
+    }
+
+    pub fn is_maybe_replaced(&self, owner: Owner, n: Name) -> bool {
+        self.gone.contains_key(&(owner, n)) || self.maybe_gone.contains_key(&(owner, n))
+    }
+
+    pub fn is_proto_mutated(&self, owner: Owner) -> bool {
+        self.mutated_protos.contains_key(&owner)
+    }
+
+    pub fn is_getter_deleted(&self, owner: Owner, n: Name) -> bool {
+        self.deleted_getters.contains_key(&(owner, n))
+    }
+
+    pub fn is_builtin_mutated(&self, o: Obj) -> bool {
+        self.mutated_builtins.contains_key(&o)
+    }
+
+    /// Notes a `delete` on `o` (key `n` when statically known), suppressing static built-in places
+    /// whose shape or offsets may have changed without hiding modeled writes of mutating methods.
+    pub fn delete(&mut self, o: Obj, n: Option<Name>) {
+        if self.frozen {
+            return;
+        }
+        match self.thing(o) {
+            Thing::Global => {
+                if n.is_none_or(|n| self.global_places.contains_key(&n)) && !self.global_mutated {
+                    self.global_mutated = true;
+                    self.changed = true;
+                }
+            }
+            Thing::Native(row) => {
+                if let Some(owner) = self.instances(row) {
+                    if self.mutated_protos.insert(owner, ()).is_none() {
+                        self.changed = true;
+                    }
+                    // Deleting own `size` on `Map.prototype` / `Set.prototype` (or any dynamic key)
+                    // widens `m.size` / `s.size` to `ANY` and suppresses the `Access::Getter` hint,
+                    // while keeping `BUILTINS` method rows intact so conditional or late `delete`
+                    // never hides modeled writes (e.g. `a.push`, `u.fill`, `m.set`).
+                    if matches!(owner, Owner::Map | Owner::Set)
+                        && (n.is_none() || n == Some(name::SIZE))
+                        && self
+                            .deleted_getters
+                            .insert((owner, name::SIZE), ())
+                            .is_none()
+                    {
+                        self.changed = true;
+                    }
+                }
+            }
+            Thing::Builtin(_) => {
+                if self.mutated_builtins.insert(o, ()).is_none() {
+                    self.changed = true;
+                }
+            }
+            Thing::Array(_) => {
+                self.items(o, |a| a.holes = true);
+            }
+            _ => {}
+        }
     }
 
     pub fn global(&mut self, n: Name) -> Cell {
@@ -624,11 +981,17 @@ impl Heap {
         if self.frozen {
             return;
         }
-        if matches!(self.thing(o), Thing::Native(_))
-            && let Some(row) = self.replaces(o, n)
-            && self.gone.insert(row, ()).is_none()
+        if let Thing::Native(row) = self.thing(o)
+            && let Some(owner) = self.instances(row)
         {
-            self.changed = true;
+            let map = if when.sure {
+                &mut self.gone
+            } else {
+                &mut self.maybe_gone
+            };
+            if map.insert((owner, n), ()).is_none() {
+                self.changed = true;
+            }
         }
         if let Some(a) = self.accessor(o, n) {
             if let Some(s) = a.setter {
@@ -747,7 +1110,7 @@ impl Heap {
             Thing::Proto(f) => {
                 let info = self.info(f);
                 if !info.has_heritage {
-                    return Err(Some(Owner::Object));
+                    return Err(Some(Owner::ObjectProto));
                 }
                 match of(info.heritage) {
                     Ok(h) => match self.thing(h) {
@@ -765,7 +1128,7 @@ impl Heap {
                     _ => Err(Some(Owner::Function)),
                 }
             }
-            Thing::Literal(_) => Err(Some(Owner::Object)),
+            Thing::Literal(_) => Err(Some(Owner::ObjectProto)),
             Thing::Array(_) | Thing::Entry(_) => Err(Some(Owner::Arr)),
             Thing::Map(_) => Err(Some(Owner::Map)),
             Thing::Set(_) => Err(Some(Owner::Set)),
@@ -860,7 +1223,7 @@ impl Heap {
             }
             return Err(None);
         }
-        self.known(Thing::Proto(f)).ok_or(Some(Owner::Object))
+        self.known(Thing::Proto(f)).ok_or(Some(Owner::ObjectProto))
     }
 
     /// Where a read of `n` on `o` ends.
@@ -884,10 +1247,47 @@ impl Heap {
             match self.proto(at) {
                 Ok(p) => at = p,
                 Err(owner) => {
-                    return match owner.and_then(|w| self.row(w, n)) {
-                        Some(row) => Found::Builtin(row),
-                        None => Found::Unknown,
+                    let thing = self.thing(at);
+                    let member_depth = match thing {
+                        Thing::Builtin(row) if self.builtin(row).members.is_some() => depth,
+                        Thing::Native(_) => depth,
+                        Thing::Typed(..) | Thing::Inst(_) => depth.saturating_add(2),
+                        Thing::Proto(f) if self.info(f).has_heritage => depth.saturating_add(2),
+                        _ => depth.saturating_add(1),
                     };
+                    if let Some(row) = owner.and_then(|w| self.row(w, n)) {
+                        return Found::Builtin(member_depth, row);
+                    }
+                    if owner.is_some_and(|w| self.is_replaced(w, n)) {
+                        return Found::Unknown;
+                    }
+                    if let Thing::Builtin(b_row) = thing
+                        && self.builtin(b_row).members.is_some()
+                        && self.builtin(b_row).id.is_some()
+                        && let Some(row) = self.row(Owner::Function, n)
+                    {
+                        return Found::Builtin(depth.saturating_add(1), row);
+                    }
+                    if owner.is_some()
+                        && owner != Some(Owner::ObjectProto)
+                        && !matches!(thing, Thing::Native(_))
+                        && let Some(row) = self.row(Owner::ObjectProto, n)
+                    {
+                        let obj_depth = match thing {
+                            Thing::Builtin(b_row) if self.builtin(b_row).members.is_some() => {
+                                if self.builtin(b_row).id.is_some() {
+                                    depth.saturating_add(2)
+                                } else {
+                                    depth.saturating_add(1)
+                                }
+                            }
+                            Thing::Typed(..) | Thing::Iterator(..) => depth.saturating_add(3),
+                            Thing::Generator(_) => depth.saturating_add(4),
+                            _ => depth.saturating_add(2),
+                        };
+                        return Found::Builtin(obj_depth, row);
+                    }
+                    return Found::Unknown;
                 }
             }
         }
@@ -898,8 +1298,31 @@ impl Heap {
     pub fn load(&mut self, o: Obj, n: Name) -> Val {
         match (self.thing(o), n) {
             (Thing::Array(_), name::LENGTH) => return Val::of(INT | VARIES),
-            (Thing::Typed(..), name::LENGTH) => return Val::of(INT | VARIES),
-            (Thing::Map(_) | Thing::Set(_), name::SIZE) => return Val::of(INT | VARIES),
+            (Thing::Typed(..), name::LENGTH) => {
+                return Val::of(if self.is_replaced(Owner::Typed, n) {
+                    ANY
+                } else {
+                    INT | VARIES
+                });
+            }
+            (Thing::Map(_), name::SIZE) => {
+                return Val::of(
+                    if self.is_replaced(Owner::Map, n) || self.is_getter_deleted(Owner::Map, n) {
+                        ANY
+                    } else {
+                        INT | VARIES
+                    },
+                );
+            }
+            (Thing::Set(_), name::SIZE) => {
+                return Val::of(
+                    if self.is_replaced(Owner::Set, n) || self.is_getter_deleted(Owner::Set, n) {
+                        ANY
+                    } else {
+                        INT | VARIES
+                    },
+                );
+            }
             (Thing::Func(_), name::LENGTH) => return Val::of(INT),
             (Thing::Func(f), name::PROTOTYPE) if self.own(o, n).is_none() => {
                 return self.val(Thing::Proto(f));
@@ -935,7 +1358,18 @@ impl Heap {
                 None => Val::of(crate::value::UNDEFINED),
             },
             // `f.call` is the built-in one, also if the program has a field `call` on some object.
-            Found::Builtin(row) => return self.val(Thing::Builtin(row)),
+            // If an intermediate prototype conditionally shadowed `n`, join both targets.
+            Found::Builtin(_, row) => {
+                let b = self.val(Thing::Builtin(row));
+                let owner = match self.proto(o) {
+                    Err(Some(w)) => Some(w),
+                    _ => None,
+                };
+                if owner.is_some_and(|w| self.maybe_gone.contains_key(&(w, n))) {
+                    return b.join(self.guess(n));
+                }
+                return b;
+            }
             Found::Unknown => return self.guess(n),
         };
         by_name(v.join(self.named[n as usize].loose), n)
@@ -977,7 +1411,7 @@ impl Heap {
                 (_, Over::Entries) => self.val(Thing::Entry(o)),
                 (Thing::Entry(m), Over::Values) => self.pair(m, k),
                 (Thing::Array(_), Over::Values) => self.place(o, k),
-                (Thing::Typed(bits, _), Over::Values) => Val::of(bits | VARIES),
+                (Thing::Typed(site, bits, _), Over::Values) => self.typed_element(o, site, bits),
                 (Thing::Set(_) | Thing::Map(_), _) => self.element(o, name::ELEMENT),
                 // No object: the characters of a string.
                 (Thing::None, _) => Val::of(STRING),
@@ -995,7 +1429,7 @@ impl Heap {
             _ => Val::of(INT | VARIES),
         };
         let value = match self.thing(m) {
-            Thing::Typed(bits, _) => Val::of(bits | VARIES),
+            Thing::Typed(site, bits, _) => self.typed_element(m, site, bits),
             _ => self.element(m, name::ELEMENT),
         };
         match k {
@@ -1040,31 +1474,36 @@ impl Heap {
 
     /// Stores an element at a constant index, or at any one.
     pub fn store_element(&mut self, o: Obj, k: Option<u32>, v: Val) {
+        self.store_element_bounded(o, k, v, Bound::ANY);
+    }
+
+    /// Stores an element with a non-negative upper bound `b`.
+    pub fn store_element_bounded(&mut self, o: Obj, k: Option<u32>, v: Val, b: Bound) {
         let place = k.and_then(|k| name::PLACES.get(k as usize).copied());
         let c = self.field(o, place.unwrap_or(name::KEY));
-        self.write(c, v);
+        self.write_bounded(c, v, b);
         let c = self.field(o, name::ELEMENT);
-        self.write(c, v);
+        self.write_bounded(c, v, b);
     }
 
     /// The elements of a typed array with this constructor.
     pub fn typed(name: &str) -> Option<Thing> {
         let (kinds, ty) = match name {
-            "Float64Array" => (FRACTION, ViewSet::FLOAT64),
-            "Float32Array" => (FRACTION, ViewSet::FLOAT32),
-            "Float16Array" => (FRACTION, ViewSet::FLOAT16),
-            "Int32Array" => (FULL, ViewSet::INT32),
+            "Float64Array" => (FRACTION | NEG, ViewSet::FLOAT64),
+            "Float32Array" => (FRACTION | NEG, ViewSet::FLOAT32),
+            "Float16Array" => (FRACTION | NEG, ViewSet::FLOAT16),
+            "Int32Array" => (FULL | NEG, ViewSet::INT32),
             "Uint32Array" => (WIDE, ViewSet::UINT32),
-            "Int16Array" => (INT, ViewSet::INT16),
+            "Int16Array" => (INT | NEG, ViewSet::INT16),
             "Uint16Array" => (INT, ViewSet::UINT16),
-            "Int8Array" => (INT, ViewSet::INT8),
+            "Int8Array" => (INT | NEG, ViewSet::INT8),
             "Uint8Array" => (INT, ViewSet::UINT8),
             "Uint8ClampedArray" => (INT, ViewSet::UINT8_CLAMPED),
             // As a run says it.
             "BigInt64Array" | "BigUint64Array" => (BIGINT, ViewSet::MANY),
             _ => return None,
         };
-        Some(Thing::Typed(kinds, ty))
+        Some(Thing::Typed(None, kinds, ty))
     }
 
     pub fn builtin(&self, row: u16) -> &'static Builtin {

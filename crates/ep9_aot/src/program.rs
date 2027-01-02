@@ -46,10 +46,11 @@ pub(crate) mod name {
     /// `Symbol.iterator`.
     pub const ITERATOR: Name = 13;
     pub const GLOBAL_THIS: Name = 14;
+    pub const RETURN: Name = 15;
 }
 
 /// The texts of [`name`]. Those that start with a zero byte are no property names of a program.
-const FIXED: [&str; 15] = [
+const FIXED: [&str; 16] = [
     "\0element",
     "\0key",
     "\u{0}0",
@@ -65,6 +66,7 @@ const FIXED: [&str; 15] = [
     "size",
     "\0iterator",
     "globalThis",
+    "return",
 ];
 
 /// The cell of a module binding (`LdaModuleVariable`).

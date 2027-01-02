@@ -24,16 +24,19 @@ use ep9_bytecode::{
 
 use crate::builtins::{Does, Gives, Owner};
 use crate::heap::{
-    Accessor, Event, Found, Heap, Over, RETURN, SENT, Site, TARGET, THIS, Thing, When, YIELD,
+    Accessor, BOUND_SAFE, Bound, Event, Found, Heap, Over, RETURN, SENT, Site, TARGET, THIS, Thing,
+    When, YIELD,
 };
 use crate::map::Map;
-use crate::number::{Operator, at_head, binary, compare, constant, number, unary};
+use crate::number::{Operator, at_head, binary, binary_with, compare, constant, number, unary};
 use crate::program::{Binding, Fun, Name, Part, Program, name};
 use crate::record::Recorder;
 use crate::value::{
-    ANY, BIGINT, BOOLEAN, CONSTANT, FRACTION, INT, INT32, KINDS, LOOP, MANY, NAMED, NULL, NULLISH,
-    NUMBER, OBJECT, Obj, SELF, STRING, SUM, SYMBOL, UNDEFINED, VARIES, Val, WIDE,
+    ANY, BIGINT, BOOLEAN, CONSTANT, FRACTION, FULL, GROWS, HOT, INT, INT32, KINDS, LOOP, MANY,
+    NAMED, NEG, NULL, NULLISH, NUMBER, OBJECT, Obj, SELF, STRING, SUM, SYMBOL, UNDEFINED, VARIES,
+    Val, WIDE,
 };
+use ep9_facts::ViewSet;
 
 /// Rule W4.
 const WORK: usize = 64;
@@ -52,8 +55,65 @@ const ASYNC: u32 = u32::MAX - 2;
 /// With the index of a constant: the literal that it is.
 const INNER: u32 = 1 << 31;
 
-/// What each back edge had: by function and offset of the loop, the registers that the loop writes.
-pub(crate) type Loops = Map<(Fun, u32), Vec<(u32, Val)>>;
+/// What each back edge had: by function and offset of the loop, the registers that the loop writes,
+/// with a widening counter so unbounded loop bounds converge in at most 3 rounds.
+pub(crate) type Loops = Map<(Fun, u32), Vec<(u32, Val, Bound, u8)>>;
+
+/// Local symbolic integer expression for parity (`x * (x ± 1)` -> `Even`, cleared at merges).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Expr {
+    #[default]
+    None,
+    Even,
+    Add(u32, i32),
+    Sum(u32, u32, i32),
+}
+
+fn offset_expr(e: Expr, delta: i32) -> Expr {
+    match e {
+        Expr::Add(a, c) => c.checked_add(delta).map_or(Expr::None, |n| Expr::Add(a, n)),
+        Expr::Sum(a, b, c) => c
+            .checked_add(delta)
+            .map_or(Expr::None, |n| Expr::Sum(a, b, n)),
+        Expr::Even if delta & 1 == 0 => Expr::Even,
+        _ => Expr::None,
+    }
+}
+
+fn consecutive(l: Expr, r: Expr) -> bool {
+    match (l, r) {
+        (Expr::Add(a1, c1), Expr::Add(a2, c2)) => {
+            a1 == a2 && c1.checked_sub(c2).is_some_and(|d| d == 1 || d == -1)
+        }
+        (Expr::Sum(a1, b1, c1), Expr::Sum(a2, b2, c2)) => {
+            a1 == a2 && b1 == b2 && c1.checked_sub(c2).is_some_and(|d| d == 1 || d == -1)
+        }
+        _ => false,
+    }
+}
+
+/// Tracks `a[idx] + delta` on a local array's element cell for sound bounded loop accumulations.
+#[derive(Clone, Copy, Debug)]
+struct SelfDelta {
+    cell: u32,
+    key_reg: Option<(u32, u32)>,
+    added: Bound,
+    tight: bool,
+}
+
+/// An enclosing loop while walking a function.
+struct OpenLoop {
+    head: u32,
+    end: u32,
+    proven_counter: Option<u32>,
+    log_start: u32,
+    ver_start: u32,
+    tested: bool,
+    counter: Option<u32>,
+    counter_ver: u32,
+    bound: Bound,
+    pre_bounds: Vec<(u32, Bound)>,
+}
 
 /// A jump to a label: the registers as they were between two places of the log.
 #[derive(Clone, Copy)]
@@ -61,6 +121,7 @@ struct Pred {
     lo: u32,
     hi: u32,
     acc: Val,
+    acc_bound: Bound,
     context: Obj,
 }
 
@@ -68,12 +129,21 @@ struct Pred {
 #[derive(Default)]
 pub(crate) struct Room {
     regs: Vec<Val>,
-    log: Vec<(u32, Val)>,
+    bounds: Vec<Bound>,
+    tight: Vec<bool>,
+    exprs: Vec<Expr>,
+    ver: Vec<u32>,
+    origin: Vec<Option<(u32, u32)>>,
+    deltas: Vec<Option<SelfDelta>>,
+    next_id: u32,
+    log: Vec<(u32, Val, Bound)>,
     /// By register, for one label: the mark of the label, the end of the life of `value`, and the join.
     seen: Vec<u32>,
     end: Vec<u32>,
     value: Vec<Val>,
     join: Vec<Val>,
+    b_value: Vec<Bound>,
+    b_join: Vec<Bound>,
     touched: Vec<u32>,
     label: u32,
 }
@@ -82,6 +152,7 @@ pub(crate) struct Room {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Args {
     list: Vec<Val>,
+    bounds: Vec<Bound>,
     /// What a spread argument gives after them.
     rest: Option<Val>,
 }
@@ -90,6 +161,15 @@ impl Args {
     fn of(list: &[Val]) -> Args {
         Args {
             list: list.to_vec(),
+            bounds: Vec::new(),
+            rest: None,
+        }
+    }
+
+    fn with_bounds(list: Vec<Val>, bounds: Vec<Bound>) -> Args {
+        Args {
+            list,
+            bounds,
             rest: None,
         }
     }
@@ -102,10 +182,28 @@ impl Args {
         }
     }
 
+    fn bound(&self, i: usize) -> Bound {
+        if i < self.list.len() {
+            self.bounds.get(i).copied().unwrap_or(Bound::ANY)
+        } else {
+            Bound::ANY
+        }
+    }
+
     /// Every argument.
     fn all(&self) -> Val {
         let first = self.rest.unwrap_or(Val::NONE);
         self.list.iter().fold(first, |a, &b| a.join(b))
+    }
+
+    fn all_bound(&self) -> Bound {
+        if self.rest.is_some() {
+            return Bound::ANY;
+        }
+        self.list
+            .iter()
+            .enumerate()
+            .fold(Bound::NONE, |a, (i, _)| a.join(self.bound(i)))
     }
 
     fn is_empty(&self) -> bool {
@@ -113,17 +211,218 @@ impl Args {
     }
 }
 
-/// The offsets of the loops of each function, ascending.
-pub(crate) fn loop_heads(f: &Function) -> Vec<u32> {
-    let mut out = Vec::new();
-    for insn in Instructions::new(&f.bytecode).map_while(Result::ok) {
-        if insn.opcode == Opcode::JumpLoop {
-            out.extend(insn.jump_target());
+/// One loop of a function: header offset, offset past its last `JumpLoop`, and a register index
+/// proven to advance strictly (`+= k`, `k > 0`) on every back-edge without being overwritten elsewhere.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoopInfo {
+    pub head: u32,
+    pub end: u32,
+    pub counter: Option<u32>,
+}
+
+/// Whether `insn` writes register `target`.
+fn writes_reg(insn: &Instruction<'_>, target: i32) -> bool {
+    let t = i64::from(target);
+    for i in 0..insn.operand_count() {
+        let (first, count) = match insn.operand_kind(i) {
+            OperandKind::RegOut | OperandKind::RegInOut => (insn.signed(i), 1i64),
+            OperandKind::RegOutPair => (insn.signed(i), 2i64),
+            OperandKind::RegOutTriple => (insn.signed(i), 3i64),
+            OperandKind::RegOutList => (insn.signed(i), i64::from(insn.unsigned(i + 1))),
+            _ => continue,
+        };
+        let f = i64::from(first);
+        if t >= f && t < f + count {
+            return true;
         }
     }
-    out.sort_unstable();
-    out.dedup();
-    out
+    false
+}
+
+/// The loops of a function, ascending by header offset.
+pub(crate) fn loop_heads(f: &Function) -> Vec<LoopInfo> {
+    struct Cand {
+        head: u32,
+        end: u32,
+        back_off: u32,
+        ldar_off: u32,
+        star_off: u32,
+        reg: Option<i32>,
+    }
+    struct RawBack {
+        head: u32,
+        back: u32,
+        end: u32,
+        step: Option<(u32, u32, i32)>,
+    }
+    // Sliding window of the last 3 instructions: `(offset, opcode, signed0)`.
+    let mut prev: [(u32, Option<Opcode>, i32); 3] = [(0, None, 0); 3];
+    let mut has_mapped_args = false;
+    let mut raw: Vec<RawBack> = Vec::new();
+    for insn in Instructions::new(&f.bytecode).map_while(Result::ok) {
+        let op = insn.opcode;
+        if op == Opcode::CreateMappedArguments {
+            has_mapped_args = true;
+        }
+        if op == Opcode::JumpLoop
+            && let Some(head) = insn.jump_target()
+        {
+            let step = match (prev[0], prev[1], prev[2]) {
+                (
+                    (ldar_off, Some(Opcode::Ldar), r),
+                    (_, Some(Opcode::Inc), _),
+                    (star_off, Some(Opcode::Star), r2),
+                ) if r == r2 => Some((ldar_off, star_off, r)),
+                (
+                    (ldar_off, Some(Opcode::Ldar), r),
+                    (_, Some(Opcode::AddSmi), k),
+                    (star_off, Some(Opcode::Star), r2),
+                ) if r == r2 && k > 0 => Some((ldar_off, star_off, r)),
+                _ => None,
+            };
+            raw.push(RawBack {
+                head,
+                back: insn.offset,
+                end: insn.next_offset(),
+                step,
+            });
+        }
+        let s0 = match op {
+            Opcode::Ldar | Opcode::Star | Opcode::AddSmi => insn.signed(0),
+            _ => 0,
+        };
+        prev = [prev[1], prev[2], (insn.offset, Some(op), s0)];
+    }
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.sort_unstable_by_key(|r| (r.head, r.back));
+    let mut cands: Vec<Cand> = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        let head = raw[i].head;
+        let mut end = raw[i].end;
+        let mut j = i + 1;
+        while j < raw.len() && raw[j].head == head {
+            end = end.max(raw[j].end);
+            j += 1;
+        }
+        // Only a single-back-edge loop with a trailing `Ldar r; Inc/AddSmi(+k); Star r; JumpLoop`
+        // qualifies; multiple back-edges, generators/async, or other patterns stay `reg: None`.
+        let suspends = f.flags.contains(ep9_bytecode::FunctionFlags::GENERATOR)
+            || f.flags.contains(ep9_bytecode::FunctionFlags::ASYNC);
+        let (back_off, ldar_off, star_off, reg) = if j == i + 1
+            && !suspends
+            && let Some((ldar_off, star_off, r)) = raw[i].step
+            && ldar_off >= head
+            && (r >= 0 || !has_mapped_args)
+        {
+            (raw[i].back, ldar_off, star_off, Some(r))
+        } else {
+            (raw[i].back, 0, 0, None)
+        };
+        cands.push(Cand {
+            head,
+            end,
+            back_off,
+            ldar_off,
+            star_off,
+            reg,
+        });
+        i = j;
+    }
+    if cands.iter().any(|c| c.reg.is_some()) {
+        if !f.handlers.is_empty() {
+            let mut targets: Vec<u32> = f.handlers.iter().map(|h| h.target).collect();
+            targets.sort_unstable();
+            targets.dedup();
+            for c in &mut cands {
+                if c.reg.is_some() {
+                    let at = targets.partition_point(|&t| t <= c.ldar_off);
+                    if targets.get(at).is_some_and(|&t| t <= c.back_off) {
+                        c.reg = None;
+                    }
+                }
+            }
+        }
+        let mut next = 0usize;
+        let mut active: Vec<usize> = Vec::new();
+        let mut budget = 65_536usize.saturating_add(WORK.saturating_mul(f.bytecode.len()));
+        'scan: for insn in Instructions::new(&f.bytecode).map_while(Result::ok) {
+            let off = insn.offset;
+            while next < cands.len() && cands[next].head <= off {
+                if cands[next].reg.is_some() {
+                    if active.len() >= 16 {
+                        cands[next].reg = None;
+                    } else {
+                        active.push(next);
+                    }
+                }
+                next += 1;
+            }
+            active.retain(|&idx| cands[idx].reg.is_some() && off < cands[idx].back_off);
+            if active.is_empty() {
+                continue;
+            }
+            if active.len() > budget {
+                for &idx in &active {
+                    cands[idx].reg = None;
+                }
+                for c in &mut cands[next..] {
+                    c.reg = None;
+                }
+                break 'scan;
+            }
+            budget -= active.len();
+            let target = insn.jump_target();
+            let switch_table = if insn.opcode == Opcode::SwitchOnSmi {
+                match &f.constants[insn.unsigned(0) as usize] {
+                    Constant::JumpTable(t) => Some(t.as_ref()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            for &idx in &active {
+                let c = &mut cands[idx];
+                let Some(r) = c.reg else { continue };
+                if off != c.star_off && writes_reg(&insn, r) {
+                    c.reg = None;
+                    continue;
+                }
+                if let Some(t) = target
+                    && t > c.ldar_off
+                    && t <= c.back_off
+                {
+                    c.reg = None;
+                    continue;
+                }
+                if let Some(t) = switch_table
+                    && t.iter().any(|&d| {
+                        let dst = off.wrapping_add(d);
+                        dst > c.ldar_off && dst <= c.back_off
+                    })
+                {
+                    c.reg = None;
+                }
+            }
+        }
+    }
+    let reg_idx = |r: i32| {
+        if r >= 0 {
+            1 + f.parameter_count + r as u32
+        } else {
+            (-1 - r) as u32
+        }
+    };
+    cands
+        .into_iter()
+        .map(|c| LoopInfo {
+            head: c.head,
+            end: c.end,
+            counter: c.reg.map(reg_idx),
+        })
+        .collect()
 }
 
 /// See the module docs.
@@ -137,14 +436,20 @@ pub(crate) struct Walk<'p, 'a> {
     part: &'p Part<'a>,
     code: &'a Function,
     acc: Val,
+    acc_bound: Bound,
+    acc_tight: bool,
+    acc_expr: Expr,
+    acc_reg: Option<(u32, u32)>,
+    acc_delta: Option<SelfDelta>,
+    cmp_bound: Option<(u32, Bound, Bound)>,
     context: Obj,
     live: bool,
     preds: Map<u32, Vec<Pred>>,
     /// The end of the farthest jump so far, and true after a `return` in the middle.
     far: u32,
     returned: bool,
-    /// The open loops: offset, place in the log.
-    open: Vec<(u32, u32)>,
+    /// The open loops.
+    open: Vec<OpenLoop>,
     /// The iterators: register, open loops, steps that a pattern took.
     steps: Vec<(u32, usize, u8)>,
     /// The accumulator has a new iterator.
@@ -169,7 +474,7 @@ pub(crate) fn walk(
     h: &mut Heap,
     loops: &mut Loops,
     room: &mut Room,
-    heads: &[u32],
+    heads: &[LoopInfo],
     f: Fun,
     record: Option<&mut Recorder>,
 ) {
@@ -190,6 +495,12 @@ pub(crate) fn walk(
         part,
         code,
         acc: Val::of(UNDEFINED),
+        acc_bound: Bound::ANY,
+        acc_tight: false,
+        acc_expr: Expr::None,
+        acc_reg: None,
+        acc_delta: None,
+        cmp_bound: None,
         context,
         live: true,
         preds: Map::default(),
@@ -224,20 +535,39 @@ impl<'a> Walk<'_, 'a> {
         let room = &mut *self.room;
         room.regs.clear();
         room.regs.resize(count, Val::NONE);
+        room.bounds.clear();
+        room.bounds.resize(count, Bound::NONE);
+        room.tight.clear();
+        room.tight.resize(count, false);
+        room.exprs.clear();
+        room.exprs.resize(count, Expr::None);
+        room.ver.clear();
+        room.ver.extend(1..=(count as u32));
+        room.origin.clear();
+        room.origin.resize(count, None);
+        room.deltas.clear();
+        room.deltas.resize(count, None);
+        room.next_id = count as u32 + 1;
         room.log.clear();
         room.seen.clear();
         room.seen.resize(count, 0);
         room.end.resize(count.max(room.end.len()), 0);
         room.value.resize(count.max(room.value.len()), Val::NONE);
         room.join.resize(count.max(room.join.len()), Val::NONE);
+        room.b_value
+            .resize(count.max(room.b_value.len()), Bound::NONE);
+        room.b_join
+            .resize(count.max(room.b_join.len()), Bound::NONE);
         room.label = 0;
         let info = self.h.info(self.f);
         let (base, reached, home) = (info.base, info.reached, info.home);
         if reached {
             self.room.regs[0] = self.h.read(base + THIS);
+            self.room.bounds[0] = Bound::ANY;
             for i in 0..params {
                 let c = self.h.param(self.f, i);
                 self.room.regs[1 + i as usize] = c.map_or(Val::NONE, |c| self.h.read(c));
+                self.room.bounds[1 + i as usize] = c.map_or(Bound::NONE, |c| self.h.read_bound(c));
             }
         } else {
             // No line of the program calls it: the values are not known, but a method has its class.
@@ -248,15 +578,17 @@ impl<'a> Walk<'_, 'a> {
                 _ => None,
             };
             self.room.regs[0] = this.unwrap_or(Val::of(ANY));
+            self.room.bounds[0] = Bound::ANY;
             for i in 0..params {
                 self.room.regs[1 + i as usize] = Val::of(ANY);
+                self.room.bounds[1 + i as usize] = Bound::ANY;
             }
         }
         self.room.regs[0].bits |= SELF;
         self.this = self.room.regs[0];
     }
 
-    fn run(&mut self, heads: &[u32]) {
+    fn run(&mut self, heads: &[LoopInfo]) {
         let limit = 65_536 + WORK * self.code.bytecode.len();
         let mut heads = heads.iter().copied().peekable();
         let code: &'a Function = self.code;
@@ -287,6 +619,7 @@ impl<'a> Walk<'_, 'a> {
                     lo: starts[i],
                     hi: now,
                     acc: Val::of(ANY),
+                    acc_bound: Bound::ANY,
                     context: context.unwrap_or(self.context),
                 };
                 self.preds.entry(h.target).or_default().push(pred);
@@ -294,9 +627,8 @@ impl<'a> Walk<'_, 'a> {
             if let Some(preds) = self.preds.remove(&self.at) {
                 self.label(&preds);
             }
-            if heads.peek() == Some(&self.at) {
-                heads.next();
-                self.head();
+            if let Some(info) = heads.next_if(|l| l.head == self.at) {
+                self.head(info);
             }
             self.line(&insn);
         }
@@ -316,19 +648,71 @@ impl<'a> Walk<'_, 'a> {
         self.room.regs[self.index(r)]
     }
 
-    fn set(&mut self, r: i32, v: Val) {
-        let i = self.index(r);
-        self.set_index(i, v);
+    fn reg_bound(&self, r: i32) -> Bound {
+        self.room.bounds[self.index(r)]
     }
 
-    fn set_index(&mut self, i: usize, v: Val) {
-        let old = self.room.regs[i];
-        if self.flat {
-            self.room.regs[i] = old.join(v);
-            return;
+    fn reg_tight(&self, r: i32) -> bool {
+        self.room.tight[self.index(r)]
+    }
+
+    fn expr_of_reg(&self, r: i32) -> Expr {
+        let i = self.index(r);
+        match self.room.exprs[i] {
+            Expr::None => Expr::Add(self.room.ver[i], 0),
+            e => e,
         }
-        self.room.log.push((i as u32, old));
-        self.room.regs[i] = v;
+    }
+
+    fn origin_of(&self, i: usize) -> u32 {
+        if let Some((orig, ver)) = self.room.origin[i]
+            && self.room.ver[orig as usize] == ver
+        {
+            orig
+        } else {
+            i as u32
+        }
+    }
+
+    fn origin_pair(&self, i: usize) -> (u32, u32) {
+        let orig = self.origin_of(i);
+        (orig, self.room.ver[orig as usize])
+    }
+
+    fn set(&mut self, r: i32, v: Val) {
+        let i = self.index(r);
+        self.set_index_with(i, v, Bound::ANY, false, Expr::None, None, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_full(
+        &mut self,
+        r: i32,
+        v: Val,
+        bound: Bound,
+        tight: bool,
+        expr: Expr,
+        origin: Option<(u32, u32)>,
+        delta: Option<SelfDelta>,
+    ) {
+        let i = self.index(r);
+        self.set_index_with(i, v, bound, tight, expr, origin, delta);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_index_with(
+        &mut self,
+        i: usize,
+        v: Val,
+        bound: Bound,
+        tight: bool,
+        expr: Expr,
+        origin: Option<(u32, u32)>,
+        delta: Option<SelfDelta>,
+    ) {
+        set_room_with(
+            self.room, self.flat, i, v, bound, tight, expr, origin, delta,
+        );
     }
 
     fn jump(&mut self, target: u32) {
@@ -338,16 +722,26 @@ impl<'a> Walk<'_, 'a> {
             lo: now,
             hi: now,
             acc: self.acc,
+            acc_bound: self.acc_bound,
             context: self.context,
         });
     }
 
     /// Rule W1.
     fn label(&mut self, preds: &[Pred]) {
+        self.acc_tight = false;
+        self.acc_expr = Expr::None;
+        self.acc_reg = None;
+        self.acc_delta = None;
+        self.cmp_bound = None;
         if self.live {
             self.acc = preds.iter().fold(self.acc, |a, p| a.join(p.acc));
+            self.acc_bound = preds
+                .iter()
+                .fold(self.acc_bound, |a, p| a.join(p.acc_bound));
         } else {
             self.acc = preds.iter().fold(Val::NONE, |a, p| a.join(p.acc));
+            self.acc_bound = preds.iter().fold(Bound::NONE, |a, p| a.join(p.acc_bound));
             self.context = preds[0].context;
         }
         let live = core::mem::replace(&mut self.live, true);
@@ -379,55 +773,87 @@ impl<'a> Walk<'_, 'a> {
         room.label += 1;
         room.touched.clear();
         for at in (first..now).rev() {
-            let (r, old) = room.log[at as usize];
+            let (r, old, old_b) = room.log[at as usize];
             let i = r as usize;
             if room.seen[i] != room.label {
                 room.seen[i] = room.label;
                 room.end[i] = now;
                 room.value[i] = room.regs[i];
                 room.join[i] = Val::NONE;
+                room.b_value[i] = room.bounds[i];
+                room.b_join[i] = Bound::NONE;
                 room.touched.push(r);
             }
             if held(at + 1, room.end[i]) {
                 room.join[i] = room.join[i].join(room.value[i]);
+                room.b_join[i] = room.b_join[i].join(room.b_value[i]);
             }
             room.end[i] = at;
             room.value[i] = old;
+            room.b_value[i] = old_b;
         }
         for t in 0..room.touched.len() {
             let r = room.touched[t];
             let i = r as usize;
             if held(first, room.end[i]) {
                 room.join[i] = room.join[i].join(room.value[i]);
+                room.b_join[i] = room.b_join[i].join(room.b_value[i]);
             }
-            if room.join[i] != room.regs[i] {
-                room.log.push((r, room.regs[i]));
+            room.tight[i] = false;
+            room.exprs[i] = Expr::None;
+            room.origin[i] = None;
+            room.deltas[i] = None;
+            room.ver[i] = room.next_id;
+            room.next_id = room.next_id.wrapping_add(1);
+            if room.join[i] != room.regs[i] || room.b_join[i] != room.bounds[i] {
+                room.log.push((r, room.regs[i], room.bounds[i]));
                 room.regs[i] = room.join[i];
+                room.bounds[i] = room.b_join[i];
             }
         }
     }
 
     /// The head of a loop (rule W2).
-    fn head(&mut self) {
+    fn head(&mut self, info: LoopInfo) {
+        self.acc_tight = false;
+        self.acc_expr = Expr::None;
+        self.acc_reg = None;
+        self.acc_delta = None;
+        self.cmp_bound = None;
+        let mut pre_bounds = Vec::new();
         if let Some(vals) = self.loops.get(&(self.f, self.at)) {
-            for (r, v) in vals.clone() {
+            pre_bounds.reserve(vals.len());
+            for &(r, v, b, _) in vals {
                 let i = r as usize;
+                pre_bounds.push((r, self.room.bounds[i]));
                 let mut v = self.room.regs[i].join(v);
                 if v.has(NUMBER) {
                     v = v.with(LOOP | VARIES);
                 }
-                self.set_index(i, v);
+                let b = self.room.bounds[i].join(b);
+                set_room_with(self.room, self.flat, i, v, b, false, Expr::None, None, None);
             }
         }
-        self.open.push((self.at, self.room.log.len() as u32));
+        self.open.push(OpenLoop {
+            head: self.at,
+            end: info.end,
+            proven_counter: info.counter,
+            log_start: self.room.log.len() as u32,
+            ver_start: self.room.next_id,
+            tested: false,
+            counter: None,
+            counter_ver: 0,
+            bound: Bound::NONE,
+            pre_bounds,
+        });
     }
 
     /// The back edge to `target`.
     fn back(&mut self, target: u32) {
-        let Some(at) = self.open.iter().rposition(|o| o.0 == target) else {
+        let Some(at) = self.open.iter().rposition(|o| o.head == target) else {
             return;
         };
-        let start = self.open[at].1 as usize;
+        let start = self.open[at].log_start as usize;
         self.open.truncate(at);
         self.steps.retain(|s| s.1 <= at);
         if self.h.frozen {
@@ -440,24 +866,40 @@ impl<'a> Walk<'_, 'a> {
         let first = !self.loops.contains_key(&(self.f, target));
         let vals = self.loops.entry((self.f, target)).or_default();
         let known = vals.len();
-        for (k, (r, _)) in vals.iter().enumerate() {
+        for (k, (r, _, _, _)) in vals.iter().enumerate() {
             room.seen[*r as usize] = room.label;
             room.end[*r as usize] = k as u32;
         }
-        for &(r, _) in room.log.get(start..).unwrap_or_default() {
+        for &(r, _, _) in room.log.get(start..).unwrap_or_default() {
             let i = r as usize;
             if room.seen[i] != room.label {
                 room.seen[i] = room.label;
                 room.end[i] = vals.len() as u32;
-                vals.push((r, Val::NONE));
+                vals.push((r, Val::NONE, Bound::NONE, 0));
             }
         }
-        for (k, (r, v)) in vals.iter_mut().enumerate() {
+        for (k, (r, v, b, bumps)) in vals.iter_mut().enumerate() {
             let end = room.regs[*r as usize];
             let end = if first { end.with(LOOP) } else { end };
             let new = v.join(at_head(end));
-            if new != *v || k >= known {
+            let end_b = if end.without(LOOP).is_none() {
+                Bound::NONE
+            } else if new.has(WIDE | FULL | FRACTION | NEG | ANY) {
+                Bound::ANY
+            } else {
+                room.bounds[*r as usize]
+            };
+            let mut new_b = b.join(end_b);
+            if new_b != *b && *b != Bound::NONE {
+                if *bumps >= 2 {
+                    new_b = Bound::ANY;
+                } else {
+                    *bumps += 1;
+                }
+            }
+            if new != *v || new_b != *b || k >= known {
                 *v = new;
+                *b = new_b;
                 self.h.changed = true;
             }
         }
@@ -577,6 +1019,13 @@ impl<'a> Walk<'_, 'a> {
             .collect()
     }
 
+    fn list_bounds(&self, insn: &Instruction<'_>, i: usize) -> Vec<Bound> {
+        let first = insn.register(i).to_operand();
+        (0..insn.unsigned(i + 1) as i32)
+            .map(|k| self.reg_bound(first + k))
+            .collect()
+    }
+
     /// The cell of a context slot.
     fn slot(&self, context: Obj, slot: u32, depth: u32) -> Option<u32> {
         let Thing::Context(u, s) = self.h.thing(context) else {
@@ -590,15 +1039,17 @@ impl<'a> Walk<'_, 'a> {
         (slot < scope.count).then_some(scope.cells + slot)
     }
 
-    fn read_slot(&self, context: Obj, slot: u32, depth: u32) -> Val {
+    fn read_slot(&self, context: Obj, slot: u32, depth: u32) -> (Val, Bound) {
         self.slot(context, slot, depth)
-            .map_or(Val::of(ANY), |c| self.h.read(c))
+            .map_or((Val::of(ANY), Bound::ANY), |c| {
+                (self.h.read(c), self.h.read_bound(c))
+            })
     }
 
-    fn write_slot(&mut self, context: Obj, slot: u32, depth: u32) {
+    fn write_slot(&mut self, context: Obj, slot: u32, depth: u32, bound: Bound) {
         if let Some(c) = self.slot(context, slot, depth) {
             let v = self.acc;
-            self.h.write(c, v);
+            self.h.write_bounded(c, v, bound);
         }
     }
 
@@ -634,27 +1085,92 @@ impl<'a> Walk<'_, 'a> {
         use Opcode as O;
         let op = insn.opcode;
         let slot = |i: usize| insn.unsigned(i);
+        let prev_bound = core::mem::replace(&mut self.acc_bound, Bound::ANY);
+        let prev_tight = core::mem::take(&mut self.acc_tight);
+        let prev_expr = core::mem::take(&mut self.acc_expr);
+        let prev_reg = self.acc_reg.take();
+        let prev_delta = self.acc_delta.take();
+        let prev_cmp = self.cmp_bound.take();
         match op {
-            O::LdaZero => self.acc = constant(0),
-            O::LdaSmi => self.acc = constant(insn.signed(0)),
+            O::LdaZero => {
+                self.acc = constant(0);
+                self.acc_bound = Bound::of(0);
+                self.acc_expr = Expr::Even;
+            }
+            O::LdaSmi => {
+                let k = insn.signed(0);
+                self.acc = constant(k);
+                self.acc_bound = u32::try_from(k).map_or(Bound::ANY, Bound::of);
+                if k & 1 == 0 {
+                    self.acc_expr = Expr::Even;
+                }
+            }
             O::LdaUndefined => self.acc = Val::of(UNDEFINED),
             O::LdaNull => self.acc = Val::of(NULL),
-            O::LdaTheHole => self.acc = Val::NONE,
+            O::LdaTheHole => {
+                self.acc = Val::NONE;
+                self.acc_bound = Bound::NONE;
+            }
             O::LdaTrue | O::LdaFalse => self.acc = Val::of(BOOLEAN),
-            O::LdaConstant => self.acc = self.value(insn.unsigned(0)),
-            O::Ldar => self.acc = self.reg(insn.signed(0)),
+            O::LdaConstant => {
+                let idx = insn.unsigned(0);
+                if let Constant::Number(n) = self.constant(idx) {
+                    let x = n.value();
+                    if x >= 0.0 && x.fract() == 0.0 && x < (u32::MAX - 1) as f64 {
+                        let k = x as u32;
+                        self.acc_bound = Bound::of(k);
+                        if k & 1 == 0 {
+                            self.acc_expr = Expr::Even;
+                        }
+                    }
+                }
+                self.acc = self.value(idx);
+            }
+            O::Ldar => {
+                let r = insn.signed(0);
+                let idx = self.index(r);
+                self.acc = self.reg(r);
+                self.acc_bound = self.reg_bound(r);
+                self.acc_tight = self.reg_tight(r);
+                self.acc_expr = self.expr_of_reg(r);
+                self.acc_reg = Some(self.origin_pair(idx));
+                self.acc_delta = self.room.deltas[idx];
+            }
             O::Star => {
                 let v = self.acc;
-                self.set(insn.signed(0), v);
+                let dst = insn.signed(0);
+                self.set_full(
+                    dst, v, prev_bound, prev_tight, prev_expr, prev_reg, prev_delta,
+                );
+                let dst_idx = self.index(dst);
+                self.acc_bound = prev_bound;
+                self.acc_tight = prev_tight;
+                self.acc_expr = prev_expr;
+                self.acc_reg = Some(self.origin_pair(dst_idx));
+                self.acc_delta = prev_delta;
                 if core::mem::take(&mut self.fresh) {
-                    let r = self.index(insn.signed(0)) as u32;
+                    let r = dst_idx as u32;
                     self.steps.retain(|s| s.0 != r);
                     self.steps.push((r, self.open.len(), 0));
                 }
             }
             O::Mov => {
-                let v = self.reg(insn.signed(0));
-                self.set(insn.signed(1), v);
+                let r0 = insn.signed(0);
+                let src = self.index(r0);
+                let (v, b, t, e, orig, delta) = (
+                    self.reg(r0),
+                    self.reg_bound(r0),
+                    self.reg_tight(r0),
+                    self.expr_of_reg(r0),
+                    Some(self.origin_pair(src)),
+                    self.room.deltas[src],
+                );
+                self.set_full(insn.signed(1), v, b, t, e, orig, delta);
+                self.acc_bound = prev_bound;
+                self.acc_tight = prev_tight;
+                self.acc_expr = prev_expr;
+                self.acc_reg = prev_reg;
+                self.acc_delta = prev_delta;
             }
             O::LdaCurrentFunction => self.acc = self.h.val(Thing::Func(self.f)),
             O::LdaNewTarget => {
@@ -671,6 +1187,7 @@ impl<'a> Walk<'_, 'a> {
                         self.h,
                         self.f,
                         slot(1),
+                        n,
                         op == O::LdaGlobalInsideTypeof,
                         self.acc,
                     );
@@ -679,7 +1196,7 @@ impl<'a> Walk<'_, 'a> {
             O::StaGlobal => {
                 let c = self.h.global(self.name(insn.unsigned(0)));
                 let v = self.acc;
-                self.h.write(c, v);
+                self.h.write_bounded(c, v, prev_bound);
             }
             O::PushContext => {
                 let old = Val::object(self.context);
@@ -702,19 +1219,21 @@ impl<'a> Walk<'_, 'a> {
                     .first()
                     .copied()
                     .unwrap_or(0);
-                self.acc = self.read_slot(c, insn.unsigned(1), insn.unsigned(2));
+                let (v, b) = self.read_slot(c, insn.unsigned(1), insn.unsigned(2));
+                self.acc = v;
+                self.acc_bound = b;
                 if op == O::LdaContextSlotStar {
-                    let v = self.acc;
-                    self.set(insn.signed(3), v);
+                    self.set_full(insn.signed(3), v, b, false, Expr::None, None, None);
                 }
             }
             O::LdaCurrentContextSlot
             | O::LdaImmutableCurrentContextSlot
             | O::LdaCurrentContextSlotStar => {
-                self.acc = self.read_slot(self.context, insn.unsigned(0), 0);
+                let (v, b) = self.read_slot(self.context, insn.unsigned(0), 0);
+                self.acc = v;
+                self.acc_bound = b;
                 if op == O::LdaCurrentContextSlotStar {
-                    let v = self.acc;
-                    self.set(insn.signed(1), v);
+                    self.set_full(insn.signed(1), v, b, false, Expr::None, None, None);
                 }
             }
             O::StaContextSlot => {
@@ -724,20 +1243,26 @@ impl<'a> Walk<'_, 'a> {
                     .first()
                     .copied()
                     .unwrap_or(0);
-                self.write_slot(c, insn.unsigned(1), insn.unsigned(2));
+                self.write_slot(c, insn.unsigned(1), insn.unsigned(2), prev_bound);
+                self.acc_bound = prev_bound;
             }
-            O::StaCurrentContextSlot => self.write_slot(self.context, insn.unsigned(0), 0),
-            O::LdaModuleVariable => {
-                self.acc = match self.binding(insn.signed(0)) {
-                    Ok(c) => self.h.read(c),
-                    Err(v) => v,
-                };
+            O::StaCurrentContextSlot => {
+                self.write_slot(self.context, insn.unsigned(0), 0, prev_bound);
+                self.acc_bound = prev_bound;
             }
+            O::LdaModuleVariable => match self.binding(insn.signed(0)) {
+                Ok(c) => {
+                    self.acc = self.h.read(c);
+                    self.acc_bound = self.h.read_bound(c);
+                }
+                Err(v) => self.acc = v,
+            },
             O::StaModuleVariable => {
                 if let Ok(c) = self.binding(insn.signed(0)) {
                     let v = self.acc;
-                    self.h.write(c, v);
+                    self.h.write_bounded(c, v, prev_bound);
                 }
+                self.acc_bound = prev_bound;
             }
 
             // Properties.
@@ -745,6 +1270,16 @@ impl<'a> Walk<'_, 'a> {
                 let n = self.name(insn.unsigned(1));
                 let object = self.holder(self.reg(insn.signed(0)), n);
                 self.acc = self.load(object, n);
+                let recv = object.used().without(NULLISH);
+                if n == name::LENGTH && recv.only_objs() && !recv.has(ANY) {
+                    let mut lb = Bound::NONE;
+                    for &o in recv.objs() {
+                        lb = lb.join(self.h.len_bound(o));
+                    }
+                    if lb != Bound::NONE {
+                        self.acc_bound = lb;
+                    }
+                }
                 if let Some(r) = &mut self.record {
                     r.load_named(
                         self.h,
@@ -757,8 +1292,8 @@ impl<'a> Walk<'_, 'a> {
                     );
                 }
                 if op == O::GetNamedPropertyStar {
-                    let v = self.acc;
-                    self.set(insn.signed(3), v);
+                    let (v, b) = (self.acc, self.acc_bound);
+                    self.set_full(insn.signed(3), v, b, false, Expr::None, None, None);
                 }
             }
             O::GetNamedPropertyFromSuper => {
@@ -788,27 +1323,28 @@ impl<'a> Walk<'_, 'a> {
             }
             O::GetKeyedProperty => {
                 let (object, key) = (self.reg(insn.signed(0)), self.acc);
-                self.acc = self.load_keyed(object, key);
+                self.acc = self.load_keyed(object, key, prev_reg);
                 if let Some(r) = &mut self.record {
                     r.load_keyed(self.h, self.f, slot(1), object, key, self.acc);
                 }
             }
             O::SetKeyedProperty => {
                 let (object, key) = (self.reg(insn.signed(0)), self.reg(insn.signed(1)));
-                self.store_keyed(object, key);
+                let key_reg = Some(self.origin_pair(self.index(insn.signed(1))));
+                self.store_keyed(object, key, key_reg, prev_bound, prev_delta);
                 if let Some(r) = &mut self.record {
                     r.store_keyed(self.h, self.f, slot(2), object, key, self.acc);
                 }
             }
             O::DefineKeyedOwnProperty | O::DefineKeyedOwnPropertyInLiteral => {
                 let (object, key) = (self.reg(insn.signed(0)), self.reg(insn.signed(1)));
-                self.store_keyed(object, key);
+                self.store_keyed(object, key, None, prev_bound, None);
             }
             O::StaInArrayLiteral => {
                 let (object, key) = (self.reg(insn.signed(0)), self.reg(insn.signed(1)));
                 let v = self.acc;
                 for &o in object.objs() {
-                    self.h.store_element(o, key.index(), v);
+                    self.h.store_element_bounded(o, key.index(), v, prev_bound);
                     self.h.items(o, |a| a.filled = true);
                 }
             }
@@ -821,13 +1357,24 @@ impl<'a> Walk<'_, 'a> {
                 } else {
                     unary(op, self.acc).0
                 };
-                let (out, hint) = binary(Operator::Sum, false, v, one, Some(1));
+                let arith = if op == O::Inc {
+                    Operator::Add
+                } else {
+                    Operator::Sub
+                };
+                let (out, hint) = binary(arith, false, v, one, Some(1));
                 let hint = if v == self.acc {
                     hint
                 } else {
                     unary(op, self.acc).1
                 };
                 self.acc = out;
+                if op == O::Inc {
+                    self.acc_bound = prev_bound.add(Bound::of(1));
+                    self.acc_expr = offset_expr(prev_expr, 1);
+                } else {
+                    self.acc_expr = offset_expr(prev_expr, -1);
+                }
                 self.hint(slot(0), hint);
             }
             O::Negate | O::BitwiseNot | O::ToNumber | O::ToNumeric => {
@@ -845,7 +1392,26 @@ impl<'a> Walk<'_, 'a> {
             | O::TestGreaterThan
             | O::TestLessThanOrEqual
             | O::TestGreaterThanOrEqual => {
-                let l = self.reg(insn.signed(0));
+                let raw_idx = self.index(insn.signed(0));
+                let r_idx = self.origin_of(raw_idx);
+                let l = self.room.regs[raw_idx];
+                if matches!(op, O::TestLessThan | O::TestLessThanOrEqual)
+                    && !l.has(NEG | HOT | FULL | WIDE | FRACTION | ANY)
+                    && l.has(INT)
+                    && let Some(lim) = prev_bound.get()
+                {
+                    let max_iters = if op == O::TestLessThan {
+                        lim
+                    } else {
+                        lim.saturating_add(1)
+                    };
+                    let max_i = if op == O::TestLessThan {
+                        lim.saturating_sub(1)
+                    } else {
+                        lim
+                    };
+                    self.cmp_bound = Some((r_idx, Bound::of(max_i), Bound::of(max_iters)));
+                }
                 if let Some(r) = &mut self.record
                     && let Some(hint) = compare(l, self.acc)
                 {
@@ -865,10 +1431,16 @@ impl<'a> Walk<'_, 'a> {
                 }
                 self.acc = Val::of(STRING);
             }
+            O::DeletePropertyStrict | O::DeletePropertySloppy => {
+                let object = self.reg(insn.signed(0));
+                let key = self.key(self.acc);
+                for &o in object.objs() {
+                    self.h.delete(o, key);
+                }
+                self.acc = Val::of(BOOLEAN);
+            }
             O::ToBooleanLogicalNot
             | O::LogicalNot
-            | O::DeletePropertyStrict
-            | O::DeletePropertySloppy
             | O::TestReferenceEqual
             | O::TestIn
             | O::TestUndetectable
@@ -887,12 +1459,14 @@ impl<'a> Walk<'_, 'a> {
             O::CallAnyReceiver | O::CallProperty | O::CallWithSpread => {
                 let callee = self.reg(insn.signed(0));
                 let mut list = self.list(insn, 1);
+                let mut bounds = self.list_bounds(insn, 1);
                 let this = if list.is_empty() {
                     Val::of(UNDEFINED)
                 } else {
+                    bounds.remove(0);
                     list.remove(0)
                 };
-                let args = self.spread(list, op == O::CallWithSpread);
+                let args = self.spread(list, bounds, op == O::CallWithSpread);
                 self.call_line(callee, this, &args, slot(3));
             }
             O::CallProperty0 | O::CallProperty1 | O::CallProperty2 => {
@@ -900,8 +1474,17 @@ impl<'a> Walk<'_, 'a> {
                 let this = self.reg(insn.signed(1));
                 let args = match op {
                     O::CallProperty0 => Args::default(),
-                    O::CallProperty1 => Args::of(&[self.reg(insn.signed(2))]),
-                    _ => Args::of(&[self.reg(insn.signed(2)), self.reg(insn.signed(3))]),
+                    O::CallProperty1 => Args::with_bounds(
+                        vec![self.reg(insn.signed(2))],
+                        vec![self.reg_bound(insn.signed(2))],
+                    ),
+                    _ => Args::with_bounds(
+                        vec![self.reg(insn.signed(2)), self.reg(insn.signed(3))],
+                        vec![
+                            self.reg_bound(insn.signed(2)),
+                            self.reg_bound(insn.signed(3)),
+                        ],
+                    ),
                 };
                 let slot = slot(insn.operand_count() - 1);
                 if op == O::CallProperty0 && self.next_step(callee, insn.signed(1)) {
@@ -913,7 +1496,7 @@ impl<'a> Walk<'_, 'a> {
                 self.call_line(callee, this, &args, slot);
             }
             O::CallUndefinedReceiver => {
-                let args = Args::of(&self.list(insn, 1));
+                let args = Args::with_bounds(self.list(insn, 1), self.list_bounds(insn, 1));
                 let callee = self.reg(insn.signed(0));
                 self.call_line(callee, Val::of(UNDEFINED), &args, slot(3));
             }
@@ -921,8 +1504,17 @@ impl<'a> Walk<'_, 'a> {
                 let callee = self.reg(insn.signed(0));
                 let args = match op {
                     O::CallUndefinedReceiver0 => Args::default(),
-                    O::CallUndefinedReceiver1 => Args::of(&[self.reg(insn.signed(1))]),
-                    _ => Args::of(&[self.reg(insn.signed(1)), self.reg(insn.signed(2))]),
+                    O::CallUndefinedReceiver1 => Args::with_bounds(
+                        vec![self.reg(insn.signed(1))],
+                        vec![self.reg_bound(insn.signed(1))],
+                    ),
+                    _ => Args::with_bounds(
+                        vec![self.reg(insn.signed(1)), self.reg(insn.signed(2))],
+                        vec![
+                            self.reg_bound(insn.signed(1)),
+                            self.reg_bound(insn.signed(2)),
+                        ],
+                    ),
                 };
                 let slot = slot(insn.operand_count() - 1);
                 self.call_line(callee, Val::of(UNDEFINED), &args, slot);
@@ -930,7 +1522,11 @@ impl<'a> Walk<'_, 'a> {
             O::Construct | O::ConstructWithSpread => {
                 let callee = self.reg(insn.signed(0));
                 let target = self.acc;
-                let args = self.spread(self.list(insn, 1), op == O::ConstructWithSpread);
+                let args = self.spread(
+                    self.list(insn, 1),
+                    self.list_bounds(insn, 1),
+                    op == O::ConstructWithSpread,
+                );
                 self.acc = self.construct(callee, target, &args);
                 if let Some(r) = &mut self.record {
                     r.construct(self.h, self.p, self.f, slot(3), callee, self.acc);
@@ -961,7 +1557,7 @@ impl<'a> Walk<'_, 'a> {
             }
             O::CreateEmptyArrayLiteral => {
                 let o = self.h.obj(Thing::Array(self.site()));
-                self.h.items(o, |_| {});
+                self.h.items(o, |a| a.empty = true);
                 self.acc = Val::object(o);
                 if let Some(r) = &mut self.record {
                     r.array_literal(self.h, self.f, slot(0), o);
@@ -1024,6 +1620,11 @@ impl<'a> Walk<'_, 'a> {
                 self.live = false;
             }
             O::Jump => {
+                self.acc_bound = prev_bound;
+                self.acc_tight = prev_tight;
+                self.acc_expr = prev_expr;
+                self.acc_reg = prev_reg;
+                self.acc_delta = prev_delta;
                 self.jump_of(insn);
                 self.live = false;
             }
@@ -1037,8 +1638,59 @@ impl<'a> Walk<'_, 'a> {
             | O::JumpIfNotUndefined
             | O::JumpIfUndefinedOrNull
             | O::JumpIfJSReceiver
-            | O::JumpIfForInDone => self.branch(insn),
+            | O::JumpIfForInDone => {
+                self.acc_bound = prev_bound;
+                self.acc_tight = prev_tight;
+                self.acc_expr = prev_expr;
+                self.acc_reg = prev_reg;
+                self.acc_delta = prev_delta;
+                self.branch(insn);
+                if op == O::JumpIfFalse
+                    && let Some((r_idx, max_i, max_iters)) = prev_cmp
+                {
+                    let i = r_idx as usize;
+                    let target = insn.jump_target();
+                    let is_loop_test = if let Some(lp) = self.open.last_mut()
+                        && !lp.tested
+                        && lp.bound == Bound::NONE
+                        && lp.proven_counter == Some(r_idx)
+                        && target.is_some_and(|t| t >= lp.end)
+                    {
+                        lp.counter = Some(r_idx);
+                        lp.counter_ver = self.room.ver[i];
+                        lp.bound = max_iters;
+                        true
+                    } else {
+                        false
+                    };
+                    if !self.flat {
+                        let cur = self.room.bounds[i];
+                        let next = if is_loop_test {
+                            max_i
+                        } else {
+                            match (cur.get(), max_i.get()) {
+                                (Some(a), Some(b)) => Bound::of(a.min(b)),
+                                (None, Some(_)) => max_i,
+                                _ => cur,
+                            }
+                        };
+                        if next != cur {
+                            self.room
+                                .log
+                                .push((r_idx, self.room.regs[i], self.room.bounds[i]));
+                            self.room.bounds[i] = next;
+                        }
+                    }
+                }
+                if let Some(lp) = self.open.last_mut() {
+                    lp.tested = true;
+                }
+            }
             O::SwitchOnSmi => {
+                self.acc_bound = prev_bound;
+                if let Some(lp) = self.open.last_mut() {
+                    lp.tested = true;
+                }
                 if let Constant::JumpTable(t) = self.constant(insn.unsigned(0)) {
                     for &d in t.iter() {
                         self.jump(insn.offset + d);
@@ -1063,7 +1715,7 @@ impl<'a> Walk<'_, 'a> {
             O::Return => {
                 let c = self.h.info(self.f).base + RETURN;
                 let v = self.acc;
-                self.h.write(c, v);
+                self.h.write_bounded(c, v, prev_bound);
                 if v.has(SUM) && self.h.param(self.f, 0) == Some(v.from) && !self.h.frozen {
                     self.h.info_mut(self.f).sums = true;
                 }
@@ -1082,20 +1734,225 @@ impl<'a> Walk<'_, 'a> {
             O::SwitchOnGeneratorState => {}
             O::SuspendGenerator => {}
             O::ResumeGenerator => self.acc = core::mem::replace(&mut self.awaited, Val::of(ANY)),
-            _ => self.other(insn),
+            _ => {
+                if !insn.opcode.info().acc.writes() {
+                    self.acc_bound = prev_bound;
+                    self.acc_tight = prev_tight;
+                    self.acc_expr = prev_expr;
+                    self.acc_reg = prev_reg;
+                    self.acc_delta = prev_delta;
+                }
+                self.other(insn);
+            }
         }
         if let Some((o, imm)) = Operator::of(op) {
-            let (l, r, k) = if imm {
-                let k = insn.signed(0);
-                (self.acc, constant(k), Some(k))
-            } else {
-                (self.reg(insn.signed(0)), self.acc, None)
-            };
+            let live_acc_reg = prev_reg
+                .filter(|&(orig, ver)| self.room.ver[orig as usize] == ver)
+                .map(|(orig, _)| orig);
+            let (l, r, k, l_bound, r_bound, l_tight, r_tight, l_expr, r_expr, l_reg, l_delta) =
+                if imm {
+                    let k = insn.signed(0);
+                    let kb = u32::try_from(k).map_or(Bound::ANY, Bound::of);
+                    let ke = if k & 1 == 0 { Expr::Even } else { Expr::None };
+                    (
+                        self.acc,
+                        constant(k),
+                        Some(k),
+                        prev_bound,
+                        kb,
+                        prev_tight,
+                        false,
+                        prev_expr,
+                        ke,
+                        live_acc_reg,
+                        prev_delta,
+                    )
+                } else {
+                    let lr = insn.signed(0);
+                    let lr_raw = self.index(lr);
+                    let lr_idx = Some(self.origin_of(lr_raw));
+                    (
+                        self.reg(lr),
+                        self.acc,
+                        None,
+                        self.reg_bound(lr),
+                        prev_bound,
+                        self.reg_tight(lr),
+                        prev_tight,
+                        self.expr_of_reg(lr),
+                        prev_expr,
+                        lr_idx,
+                        self.room.deltas[lr_raw],
+                    )
+                };
             let k = k.or_else(|| r.index().map(|k| k as i32));
-            let (v, hint) = binary(o, matches!(op, O::Add | O::AddSmi), l, r, k);
+            let exact_half = o == Operator::Quotient
+                && k == Some(2)
+                && l_expr == Expr::Even
+                && !l.has(NEG | FULL | WIDE | FRACTION | ANY);
+            let (mut v, hint) =
+                binary_with(o, matches!(op, O::Add | O::AddSmi), l, r, k, exact_half);
+            let mut out_bound = Bound::ANY;
+            let mut out_tight = false;
+            if v.has(NUMBER) && !v.has(NEG | FRACTION | WIDE | FULL | ANY) {
+                match o {
+                    Operator::Add => {
+                        out_bound = l_bound.add(r_bound);
+                        // Bounded register loop sum (`sum += data[i]`): do not mark `GROWS` when
+                        // pre_bound + total_iters * tight_step <= BOUND_SAFE and the register is
+                        // accumulated at most once per loop iteration.
+                        if !imm
+                            && v.has(GROWS)
+                            && !l.has(HOT | FULL | WIDE | FRACTION | NEG | ANY)
+                            && !r.has(FULL | WIDE | FRACTION | NEG | ANY)
+                        {
+                            let candidate = if l.has(LOOP) && r_tight {
+                                l_reg.map(|idx| (idx, r_bound))
+                            } else if r.has(LOOP) && l_tight {
+                                live_acc_reg.map(|idx| (idx, l_bound))
+                            } else {
+                                None
+                            };
+                            if let Some((acc_idx, step_b)) = candidate
+                                && let Some(max_val) = self.bounded_reg_sum(acc_idx, step_b)
+                            {
+                                v = v.without(GROWS);
+                                out_bound = Bound::of(max_val);
+                            }
+                        }
+                        if let Some(d) = l_delta
+                            && !r.has(NEG | FRACTION | WIDE | FULL | ANY)
+                        {
+                            self.acc_delta = Some(SelfDelta {
+                                cell: d.cell,
+                                key_reg: d.key_reg,
+                                added: d.added.add(r_bound),
+                                tight: d.tight && r_tight,
+                            });
+                        } else if !imm
+                            && let Some(d) = prev_delta
+                            && !l.has(NEG | FRACTION | WIDE | FULL | ANY)
+                        {
+                            self.acc_delta = Some(SelfDelta {
+                                cell: d.cell,
+                                key_reg: d.key_reg,
+                                added: d.added.add(l_bound),
+                                tight: d.tight && l_tight,
+                            });
+                        }
+                    }
+                    Operator::Product => out_bound = l_bound.mul(r_bound),
+                    Operator::And => {
+                        if let Some(m) = k.filter(|&m| m >= 0) {
+                            out_bound = Bound::of(m as u32);
+                            out_tight = true;
+                        }
+                    }
+                    Operator::Remainder => {
+                        if !l.has(NEG | FRACTION | WIDE | FULL | ANY)
+                            && !r.has(NEG | FRACTION | WIDE | FULL | ANY)
+                            && let Some(m) = r_bound.get()
+                            && m > 0
+                        {
+                            out_bound = Bound::of(m - 1);
+                            out_tight = true;
+                        }
+                    }
+                    Operator::Right | Operator::RightUnsigned => {
+                        if !l.has(NEG | FRACTION | WIDE | FULL | ANY)
+                            && let Some(s) = k.filter(|&s| (0..=31).contains(&s))
+                        {
+                            out_bound = l_bound.get().map_or(Bound::ANY, |b| Bound::of(b >> s));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if v.has(NUMBER) && !v.has(WIDE | FRACTION | ANY) {
+                self.acc_expr = match o {
+                    Operator::Add => {
+                        if let Some(c) = k {
+                            offset_expr(l_expr, c)
+                        } else if l_expr == Expr::Even && r_expr == Expr::Even {
+                            Expr::Even
+                        } else if let (Expr::Add(a, c1), Expr::Add(b, c2)) = (l_expr, r_expr) {
+                            c1.checked_add(c2)
+                                .map_or(Expr::None, |c| Expr::Sum(a.min(b), a.max(b), c))
+                        } else {
+                            Expr::None
+                        }
+                    }
+                    Operator::Sub => {
+                        if let Some(c) = k {
+                            c.checked_neg()
+                                .map_or(Expr::None, |nc| offset_expr(l_expr, nc))
+                        } else if l_expr == Expr::Even && r_expr == Expr::Even {
+                            Expr::Even
+                        } else {
+                            Expr::None
+                        }
+                    }
+                    Operator::Product => {
+                        if !l.has(WIDE | FRACTION | ANY)
+                            && !r.has(WIDE | FRACTION | ANY)
+                            && (l_expr == Expr::Even
+                                || r_expr == Expr::Even
+                                || consecutive(l_expr, r_expr))
+                        {
+                            Expr::Even
+                        } else {
+                            Expr::None
+                        }
+                    }
+                    Operator::Left if k.is_some_and(|s| (1..=31).contains(&s)) => Expr::Even,
+                    Operator::And if k.is_some_and(|m| m & 1 == 0) => Expr::Even,
+                    _ => Expr::None,
+                };
+            }
             self.acc = v;
+            self.acc_bound = out_bound;
+            self.acc_tight = out_tight;
             self.hint(slot(1), hint);
         }
+    }
+
+    /// Sound upper bound for a local register accumulated in counted loop(s) by a tight step.
+    fn bounded_reg_sum(&self, reg_idx: u32, step: Bound) -> Option<u32> {
+        if self.flat {
+            return None;
+        }
+        let step = step.get()?;
+        let top = self.open.last()?;
+        // Ensure `reg_idx` has not already been modified earlier in this loop body.
+        if self.room.ver[reg_idx as usize] >= top.ver_start {
+            return None;
+        }
+        let pre = top
+            .pre_bounds
+            .iter()
+            .find(|&&(r, _)| r == reg_idx)?
+            .1
+            .get()?;
+        let mut iters = 1u64;
+        for lp in &self.open {
+            let b = lp.bound.get()?;
+            iters = iters.checked_mul(u64::from(b))?;
+            if iters > u64::from(BOUND_SAFE) {
+                return None;
+            }
+        }
+        let total = u64::from(pre).checked_add(iters.checked_mul(u64::from(step))?)?;
+        if total > u64::from(BOUND_SAFE) {
+            return None;
+        }
+        let total = total as u32;
+        if self.room.bounds[reg_idx as usize]
+            .get()
+            .is_none_or(|cur| cur > total)
+        {
+            return None;
+        }
+        Some(total)
     }
 
     /// A line with no rule: its results are not known.
@@ -1179,6 +2036,13 @@ impl<'a> Walk<'_, 'a> {
                 Thing::Namespace(u) => self.export(u, n),
                 Thing::Global => self.load_global(n),
                 Thing::Builtin(row) if self.h.builtin(row).name == "Symbol" => self.symbol(n),
+                Thing::Typed(Some(_), _, ViewSet::UINT32)
+                    if *self.p.texts[n as usize] == ep9_bytecode::UnitString::new("buffer") =>
+                {
+                    let c = self.h.field(o, name::ELEMENT);
+                    self.h.write(c, Val::of(WIDE));
+                    self.h.load(o, n)
+                }
                 _ => self.h.load(o, n),
             };
             out = out.join(v);
@@ -1316,40 +2180,88 @@ impl<'a> Walk<'_, 'a> {
     }
 
     /// `object[key]`.
-    fn load_keyed(&mut self, object: Val, key: Val) -> Val {
+    fn load_keyed(&mut self, object: Val, key: Val, key_reg: Option<(u32, u32)>) -> Val {
         if let Some(n) = self.key(key) {
             return self.load(object, n);
         }
         let k = key.index().map_or(255, |k| k.min(255) as u8);
         let mut out = Val::NONE;
+        let mut bound = Bound::NONE;
+        let recv = object.used().without(NULLISH);
+        let mut all_tight = !recv.objs().is_empty() && !recv.has(KINDS | ANY);
         for &o in object.objs() {
-            let v = match self.h.thing(o) {
-                Thing::Array(_) => self.h.place(o, k),
-                Thing::Typed(bits, _) => Val::of(bits | VARIES),
-                Thing::Entry(m) => self.h.pair(m, k),
+            let (v, b, tight) = match self.h.thing(o) {
+                Thing::Array(_) => {
+                    let v = self.h.place(o, k);
+                    let b = self
+                        .h
+                        .own(o, name::ELEMENT)
+                        .map_or(Bound::ANY, |c| self.h.read_bound(c));
+                    (v, b, false)
+                }
+                Thing::Typed(site, bits, ty) => {
+                    let v = self.h.typed_element(o, site, bits);
+                    let (b, tight) = match ty {
+                        ViewSet::UINT8 | ViewSet::UINT8_CLAMPED => (Bound::of(255), true),
+                        ViewSet::UINT16 => (Bound::of(65535), true),
+                        _ => (Bound::ANY, false),
+                    };
+                    (v, b, tight)
+                }
+                Thing::Entry(m) => (self.h.pair(m, k), Bound::ANY, false),
                 Thing::Literal(_) | Thing::Inst(_) | Thing::Func(_) | Thing::Proto(_) => {
                     let v = self.h.element(o, name::ELEMENT);
-                    if v.is_none() {
+                    let v = if v.is_none() {
                         Val::of(ANY)
                     } else {
                         v.with(UNDEFINED)
-                    }
+                    };
+                    (v, Bound::ANY, false)
                 }
-                _ => Val::of(ANY),
+                _ => (Val::of(ANY), Bound::ANY, false),
             };
             out = out.join(v);
+            bound = bound.join(b);
+            all_tight &= tight;
         }
         if object.has(STRING) {
             out = out.join(Val::of(if key.has(NUMBER) { STRING } else { ANY }));
+            bound = Bound::ANY;
+            all_tight = false;
         }
         if object.has(ANY | OBJECT | MANY | NUMBER | BIGINT | SYMBOL) {
             out = out.join(Val::of(ANY));
+            bound = Bound::ANY;
+            all_tight = false;
+        }
+        if bound != Bound::NONE {
+            self.acc_bound = bound;
+        }
+        self.acc_tight = all_tight;
+        if let ([o], false) = (object.objs(), object.has(KINDS | ANY))
+            && let Thing::Array((home, _)) = self.h.thing(*o)
+            && home == self.f
+            && let Some(c) = self.h.own(*o, name::ELEMENT)
+        {
+            self.acc_delta = Some(SelfDelta {
+                cell: c,
+                key_reg,
+                added: Bound::of(0),
+                tight: true,
+            });
         }
         out
     }
 
     /// `object[key] = acc`.
-    fn store_keyed(&mut self, object: Val, key: Val) {
+    fn store_keyed(
+        &mut self,
+        object: Val,
+        key: Val,
+        key_reg: Option<(u32, u32)>,
+        bound: Bound,
+        delta: Option<SelfDelta>,
+    ) {
         if let Some(n) = self.key(key) {
             self.store(object, n);
             return;
@@ -1357,13 +2269,61 @@ impl<'a> Walk<'_, 'a> {
         let v = self.acc;
         for &o in object.objs() {
             match self.h.thing(o) {
+                Thing::Typed(Some(_), _, ViewSet::UINT32) => {
+                    let c = self.h.field(o, name::ELEMENT);
+                    self.h.write_bounded(c, uint32_elem(v), bound);
+                }
                 Thing::Typed(..) => {}
+                Thing::Array((home, _))
+                    if home == self.f
+                        && v.has(NUMBER)
+                        && !v.has(NEG | FRACTION | WIDE | FULL | ANY)
+                        && let Some(d) = delta
+                        && d.key_reg.is_some()
+                        && d.key_reg == key_reg
+                        && self.h.own(o, name::ELEMENT) == Some(d.cell)
+                        && let Some(total) = self.bounded_elem_add(d)
+                        && self
+                            .h
+                            .write_self_add(d.cell, self.site(), total, v.without(SUM)) =>
+                {
+                    let clean = v.without(SUM);
+                    let kc = self.h.field(o, name::KEY);
+                    self.h.write(kc, clean);
+                    self.small(o, clean);
+                }
                 _ => {
-                    self.h.store_element(o, key.index(), v);
+                    self.h.store_element_bounded(o, key.index(), v, bound);
                     self.small(o, v);
                 }
             }
         }
+    }
+
+    /// Sound upper bound on the total increment added to one element `a[key_reg]` of a local array
+    /// across enclosing counted loops whose counter is not `key_reg`.
+    fn bounded_elem_add(&self, d: SelfDelta) -> Option<u32> {
+        let added = d.added.get()?;
+        let key_idx = d.key_reg.map(|(r, _)| r);
+        let mut iters = 1u64;
+        for lp in &self.open {
+            if lp.counter == key_idx
+                && let Some(k) = key_idx
+                && self.room.ver[k as usize] == lp.counter_ver
+            {
+                continue;
+            }
+            let b = lp.bound.get()?;
+            iters = iters.checked_mul(u64::from(b))?;
+            if iters > u64::from(BOUND_SAFE) {
+                return None;
+            }
+        }
+        if iters > 1 && !d.tight {
+            return None;
+        }
+        let total = iters.checked_mul(u64::from(added))?;
+        (total <= u64::from(BOUND_SAFE)).then_some(total as u32)
     }
 
     /// The values that an iteration over `v` gives.
@@ -1415,15 +2375,23 @@ impl<'a> Walk<'_, 'a> {
     // ---- calls ----------------------------------------------------------------------------------
 
     /// The arguments of a call whose last one may be spread.
-    fn spread(&mut self, mut list: Vec<Val>, spread: bool) -> Args {
+    fn spread(&mut self, mut list: Vec<Val>, mut bounds: Vec<Bound>, spread: bool) -> Args {
         if !spread {
-            return Args { list, rest: None };
+            return Args {
+                list,
+                bounds,
+                rest: None,
+            };
         }
         let last = list.pop().unwrap_or_default();
+        bounds.pop();
         if let ([o], false) = (last.objs(), last.has(KINDS | ANY)) {
             for p in name::PLACES {
                 match self.h.own(*o, p) {
-                    Some(c) => list.push(self.h.read(c)),
+                    Some(c) => {
+                        list.push(self.h.read(c));
+                        bounds.push(self.h.read_bound(c));
+                    }
                     None => break,
                 }
             }
@@ -1431,6 +2399,7 @@ impl<'a> Walk<'_, 'a> {
         let rest = self.elements(last);
         Args {
             list,
+            bounds,
             rest: (!rest.is_none()).then_some(rest),
         }
     }
@@ -1507,7 +2476,8 @@ impl<'a> Walk<'_, 'a> {
         let params = self.h.info(f).params;
         for i in 0..params {
             if let Some(c) = self.h.param(f, i) {
-                self.h.write(c, args.get(i as usize));
+                self.h
+                    .write_bounded(c, args.get(i as usize), args.bound(i as usize));
             }
         }
         if let Some(rest) = self.h.known(Thing::Array((f, REST))) {
@@ -1577,8 +2547,13 @@ impl<'a> Walk<'_, 'a> {
     /// Rule W6.
     fn escape(&mut self, args: &Args) {
         for &o in args.all().objs() {
-            if let Thing::Func(f) = self.h.thing(o) {
-                escape(self.h, f);
+            match self.h.thing(o) {
+                Thing::Func(f) => escape(self.h, f),
+                Thing::Typed(Some(_), _, ViewSet::UINT32) => {
+                    let c = self.h.field(o, name::ELEMENT);
+                    self.h.write(c, Val::of(WIDE));
+                }
+                _ => {}
             }
         }
     }
@@ -1666,13 +2641,34 @@ impl<'a> Walk<'_, 'a> {
             return Val::of(ANY);
         }
         if let Some(array) = Heap::typed(b.name) {
-            return self.h.val(array);
+            let numeric_len = args.list.len() == 1
+                && args.rest.is_none()
+                && args.get(0).has(NUMBER)
+                && !args.get(0).has(ANY | (KINDS & !NUMBER))
+                && args.get(0).objs().is_empty();
+            let o = if b.name == "Uint32Array" && numeric_len {
+                let o = self.h.obj(Thing::Typed(Some(site), WIDE, ViewSet::UINT32));
+                let c = self.h.field(o, name::ELEMENT);
+                self.h.write_bounded(c, Val::of(INT), Bound::of(0));
+                o
+            } else {
+                self.h.obj(array)
+            };
+            if numeric_len {
+                self.h.note_len_bound(o, args.bound(0));
+            }
+            return Val::object(o);
         }
         match b.name {
             "Array" => {
                 let o = self.h.obj(Thing::Array(site));
                 if args.list.len() == 1 && args.rest.is_none() {
-                    self.h.items(o, |a| a.holes = true);
+                    self.h.items(o, |a| {
+                        a.holes = true;
+                        a.empty = true;
+                    });
+                } else if args.is_empty() {
+                    self.h.items(o, |a| a.empty = true);
                 } else {
                     for (i, &v) in args.list.iter().enumerate() {
                         self.h.store_element(o, Some(i as u32), v);
@@ -1753,7 +2749,7 @@ impl<'a> Walk<'_, 'a> {
         let mut out = Val::NONE;
         for &o in this.objs() {
             let v = match self.h.thing(o) {
-                Thing::Typed(bits, _) => Val::of(bits | VARIES),
+                Thing::Typed(site, bits, _) => self.h.typed_element(o, site, bits),
                 Thing::Array(_) | Thing::Map(_) | Thing::Set(_) => self.h.element(o, name::ELEMENT),
                 Thing::Entry(m) => self.h.pair(m, 255),
                 _ => Val::of(ANY),
@@ -1782,28 +2778,70 @@ impl<'a> Walk<'_, 'a> {
         let site = self.site();
         let mut from_call = Val::NONE;
         match b.does {
-            Does::Nothing => {}
+            Does::Nothing => {
+                if b.owner == Owner::Typed && b.name == "set" {
+                    let src = args.get(0).used();
+                    let mut v = if !src.only_objs() || src.has(ANY) {
+                        Val::of(WIDE)
+                    } else {
+                        Val::NONE
+                    };
+                    for &s in src.objs() {
+                        let elem = match self.h.thing(s) {
+                            Thing::Array(_) if !self.h.items_of(s).holes => {
+                                self.h.element(s, name::ELEMENT)
+                            }
+                            Thing::Typed(site, bits, _) => self.h.typed_element(s, site, bits),
+                            // Holey arrays and array-like objects may read prototype/exotic values.
+                            _ => Val::of(WIDE),
+                        };
+                        v = v.join(elem);
+                    }
+                    let w = uint32_elem(v);
+                    for &o in this.objs() {
+                        if matches!(self.h.thing(o), Thing::Typed(Some(_), _, ViewSet::UINT32)) {
+                            let c = self.h.field(o, name::ELEMENT);
+                            self.h.write(c, w);
+                        }
+                    }
+                }
+            }
             Does::Adds | Does::AddsFrom(_) => {
                 let skip = match b.does {
                     Does::AddsFrom(n) => usize::from(n),
                     _ => 0,
                 };
                 // `fill(value, start, end)` stores its first argument only.
-                let list = if b.name == "fill" {
-                    args.list.get(..1).unwrap_or_default()
+                let (list, bounds) = if b.name == "fill" {
+                    (
+                        args.list.get(..1).unwrap_or_default(),
+                        args.bounds.get(..1).unwrap_or_default(),
+                    )
                 } else {
-                    args.list.get(skip..).unwrap_or_default()
+                    (
+                        args.list.get(skip..).unwrap_or_default(),
+                        args.bounds.get(skip..).unwrap_or_default(),
+                    )
                 };
-                let v = Args {
+                let sub = Args {
                     list: list.to_vec(),
+                    bounds: bounds.to_vec(),
                     rest: args.rest,
-                }
-                .all();
+                };
+                let v = sub.all();
+                let vb = sub.all_bound();
                 for &o in this.objs() {
-                    if !matches!(self.h.thing(o), Thing::Typed(..)) {
-                        self.h.store_element(o, None, v);
-                        self.h.items(o, |a| a.filled = true);
-                        self.small(o, v);
+                    match self.h.thing(o) {
+                        Thing::Typed(Some(_), _, ViewSet::UINT32) => {
+                            let c = self.h.field(o, name::ELEMENT);
+                            self.h.write_bounded(c, uint32_elem(v), vb);
+                        }
+                        Thing::Typed(..) => {}
+                        _ => {
+                            self.h.store_element_bounded(o, None, v, vb);
+                            self.h.items(o, |a| a.filled = true);
+                            self.small(o, v);
+                        }
                     }
                 }
             }
@@ -1842,7 +2880,7 @@ impl<'a> Walk<'_, 'a> {
                     } else {
                         vec![e, key, this]
                     };
-                    from_call = self.call(f, Val::of(UNDEFINED), &Args { list, rest: None });
+                    from_call = self.call(f, Val::of(UNDEFINED), &Args::of(&list));
                 }
             }
             Does::Then => {
@@ -1854,6 +2892,7 @@ impl<'a> Walk<'_, 'a> {
                 let rest = if b.does == Does::Calls {
                     Args {
                         list: args.list.get(1..).unwrap_or_default().to_vec(),
+                        bounds: args.bounds.get(1..).unwrap_or_default().to_vec(),
                         rest: args.rest,
                     }
                 } else {
@@ -1861,7 +2900,7 @@ impl<'a> Walk<'_, 'a> {
                     if list.has(UNDEFINED | NULL) && list.objs().is_empty() {
                         Args::default()
                     } else {
-                        self.spread(vec![list], true)
+                        self.spread(vec![list], Vec::new(), true)
                     }
                 };
                 return self.call(this, args.get(0), &rest);
@@ -1877,16 +2916,28 @@ impl<'a> Walk<'_, 'a> {
             }
             Gives::Whole => {
                 let v = args.get(0).used();
+                let neg = if v.has(NEG | ANY) || !v.has(NUMBER) {
+                    NEG
+                } else {
+                    0
+                };
                 if v.has(FRACTION | WIDE) || !v.has(NUMBER) {
                     // A whole number: most are indices and counts.
-                    Val::of(INT | VARIES)
+                    Val::of(INT | VARIES | neg)
                 } else {
-                    Val::of(v.bits & NUMBER | VARIES)
+                    Val::of(v.bits & (NUMBER | NEG) | VARIES | neg)
                 }
             }
             Gives::Same => {
+                // `Math.abs`: result is non-negative (or NaN, still FRACTION); `abs(i32::MIN)` leaves int32.
                 let v = args.get(0).used();
-                Val::of(numbers(v) | VARIES)
+                let n = numbers(v);
+                let bits = if n & (FULL | NEG) == (FULL | NEG) {
+                    (n & !NEG) | WIDE
+                } else {
+                    n & !NEG
+                };
+                Val::of(bits | VARIES)
             }
             Gives::OneOf => {
                 let v = args.all().used();
@@ -2179,14 +3230,55 @@ impl<'a> Walk<'_, 'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn set_room_with(
+    room: &mut Room,
+    flat: bool,
+    i: usize,
+    v: Val,
+    bound: Bound,
+    tight: bool,
+    expr: Expr,
+    origin: Option<(u32, u32)>,
+    delta: Option<SelfDelta>,
+) {
+    let old = room.regs[i];
+    let old_b = room.bounds[i];
+    room.tight[i] = tight;
+    room.exprs[i] = expr;
+    room.origin[i] = origin.filter(|&(o, ver)| o as usize != i && room.ver[o as usize] == ver);
+    room.deltas[i] = delta;
+    room.ver[i] = room.next_id;
+    room.next_id = room.next_id.wrapping_add(1);
+    if flat {
+        room.regs[i] = old.join(v);
+        room.bounds[i] = old_b.join(bound);
+        return;
+    }
+    room.log.push((i as u32, old, old_b));
+    room.regs[i] = v;
+    room.bounds[i] = bound;
+}
+
+/// Element value written into a tracked `Uint32Array(n)`: preserves `v` (including `SUM` and cell
+/// provenance so repeated self-accumulations widen) only when every possible input is a non-negative
+/// small integer, otherwise widens to `WIDE`.
+fn uint32_elem(v: Val) -> Val {
+    if v.objs().is_empty() && v.has(INT) && !v.has((KINDS & !INT) | ANY | NEG) {
+        v
+    } else {
+        Val::of(WIDE)
+    }
+}
+
 /// The number kinds of the result of a function that gives one of its arguments back.
 fn numbers(v: Val) -> u32 {
     let unknown = if v.has(ANY) || !v.has(NUMBER) {
-        FRACTION
+        FRACTION | NEG
     } else {
         0
     };
-    v.bits & NUMBER | unknown
+    v.bits & (NUMBER | NEG) | unknown
 }
 
 /// `target` is the `new.target` of this function: the line is `super()`.

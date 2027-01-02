@@ -23,10 +23,13 @@ use std::sync::Arc;
 use ep9_bytecode::{Constant, Instructions, Opcode, OperandKind, Register, RuntimeId, UnitString};
 use ep9_facts::{
     ElementsKind, FieldHint, FieldRep, FunctionRef, KeyRef, ObjectKind, PropAttrs, ProtoRef,
-    ShapeDesc, ShapeFlags, UnitHash, WellKnownSymbol,
+    ShapeDesc, ShapeFlags, UnitHash, ViewSet, WellKnownSymbol,
 };
 
-use crate::builtins::{MATH, Owner};
+use crate::builtins::{
+    ARRAY_FN_KEYS, BIGINT_KEYS, DATE_FN_KEYS, JSON_KEYS, MATH, NUMBER_FN_KEYS, OBJECT_FN_KEYS,
+    Owner, PROMISE_FN_KEYS, REFLECT_KEYS, STRING_FN_KEYS,
+};
 use crate::heap::{Add, Event, Heap, Site, Thing, When};
 use crate::map::Map;
 use crate::program::{Fun, Name, Program, name};
@@ -93,6 +96,11 @@ impl Layout {
     pub fn find(&self, n: Name) -> Option<usize> {
         self.place.get(&n).copied().filter(|&i| self.placed[i])
     }
+
+    /// True if all own fields of this object are accounted for (no unknown spread or unplaced tail).
+    pub fn is_complete(&self) -> bool {
+        self.until == u32::MAX && self.sure == self.names.len()
+    }
 }
 
 /// The layouts and shapes of a program, made once each.
@@ -153,9 +161,14 @@ impl Layouts {
         }
         let s = match h.thing(o) {
             Thing::Array(_) => Some(array(array_kind(h, o))),
-            Thing::Typed(..) => Some(typed_array()),
+            Thing::Typed(_, _, ty) => Some(typed_array(ty)),
+            Thing::Map(_) => Some(intrinsic_object(53, ObjectKind::Other)),
+            Thing::Set(_) => Some(intrinsic_object(55, ObjectKind::Other)),
+            Thing::Promise(_) => Some(intrinsic_object(40, ObjectKind::Other)),
+            Thing::RegExp => Some(regexp()),
+            Thing::Iterator(of, _) => iterator_shape(h, of),
             Thing::Step(..) => Some(step(p)),
-            Thing::Builtin(row) if h.builtin(row).members == Some(Owner::Math) => Some(math()),
+            Thing::Builtin(row) => builtin_shape(h.builtin(row).members),
             _ => self
                 .layout(h, p, o)
                 .map(|l| self.describe(h, p, o, &l, count.min(l.names.len()))),
@@ -215,7 +228,7 @@ fn rep(v: Val) -> FieldRep {
 }
 
 /// The shape of an array.
-fn array(kind: ElementsKind) -> ShapeDesc {
+pub(crate) fn array(kind: ElementsKind) -> ShapeDesc {
     ShapeDesc {
         proto: ProtoRef::Intrinsic(2),
         kind: ObjectKind::Array,
@@ -227,10 +240,36 @@ fn array(kind: ElementsKind) -> ShapeDesc {
     }
 }
 
-/// The shape of a typed array: nothing names its prototype and its elements.
-fn typed_array() -> ShapeDesc {
+/// The shape of a primitive string receiver (`%String.prototype%`, intrinsic #3).
+pub(crate) fn string_shape() -> ShapeDesc {
     ShapeDesc {
-        proto: ProtoRef::Unknown,
+        proto: ProtoRef::Intrinsic(3),
+        kind: ObjectKind::String,
+        elements: None,
+        flags: ShapeFlags::EMPTY,
+        capacity: 0,
+        keys: Vec::new(),
+        fields: Vec::new(),
+    }
+}
+
+/// The shape of a typed array, with its specific view prototype intrinsic id when known.
+fn typed_array(ty: ViewSet) -> ShapeDesc {
+    let proto = match ty {
+        ViewSet::INT8 => ProtoRef::Intrinsic(132),
+        ViewSet::UINT8 => ProtoRef::Intrinsic(134),
+        ViewSet::UINT8_CLAMPED => ProtoRef::Intrinsic(136),
+        ViewSet::INT16 => ProtoRef::Intrinsic(138),
+        ViewSet::UINT16 => ProtoRef::Intrinsic(140),
+        ViewSet::INT32 => ProtoRef::Intrinsic(142),
+        ViewSet::UINT32 => ProtoRef::Intrinsic(144),
+        ViewSet::FLOAT16 => ProtoRef::Intrinsic(150),
+        ViewSet::FLOAT32 => ProtoRef::Intrinsic(152),
+        ViewSet::FLOAT64 => ProtoRef::Intrinsic(154),
+        _ => ProtoRef::Unknown,
+    };
+    ShapeDesc {
+        proto,
         kind: ObjectKind::TypedArray,
         elements: None,
         flags: ShapeFlags::EXTENSIBLE,
@@ -238,6 +277,51 @@ fn typed_array() -> ShapeDesc {
         keys: Vec::new(),
         fields: Vec::new(),
     }
+}
+
+/// An extensible built-in instance with 0 in-object properties (`Map`, `Set`, `Promise`, iterators).
+fn intrinsic_object(proto: u32, kind: ObjectKind) -> ShapeDesc {
+    ShapeDesc {
+        proto: ProtoRef::Intrinsic(proto),
+        kind,
+        elements: Some(ElementsKind::PackedInt32),
+        flags: ShapeFlags::EXTENSIBLE,
+        capacity: 0,
+        keys: Vec::new(),
+        fields: Vec::new(),
+    }
+}
+
+/// `RegExp` instance (`%RegExp.prototype%`, intrinsic #66, 1 in-object field `lastIndex`).
+fn regexp() -> ShapeDesc {
+    ShapeDesc {
+        proto: ProtoRef::Intrinsic(66),
+        kind: ObjectKind::Other,
+        elements: Some(ElementsKind::PackedInt32),
+        flags: ShapeFlags::EXTENSIBLE,
+        capacity: 1,
+        keys: vec![(
+            KeyRef::String(UnitString::new("lastIndex")),
+            PropAttrs::WRITABLE,
+        )],
+        fields: vec![FieldHint {
+            rep: FieldRep::Int32,
+            constant: true,
+        }],
+    }
+}
+
+/// Built-in iterator shape by iterated container (`Array`, `String`, `Map`, `Set`).
+fn iterator_shape(h: &Heap, of: Obj) -> Option<ShapeDesc> {
+    Some(match h.thing(of) {
+        Thing::Array(_) | Thing::Typed(..) | Thing::Entry(_) => {
+            intrinsic_object(13, ObjectKind::Iterator)
+        }
+        Thing::None => intrinsic_object(32, ObjectKind::Iterator),
+        Thing::Map(_) => intrinsic_object(60, ObjectKind::Other),
+        Thing::Set(_) => intrinsic_object(61, ObjectKind::Other),
+        _ => return None,
+    })
 }
 
 fn shape_of(capacity: u16, keys: Vec<(KeyRef, PropAttrs)>) -> ShapeDesc {
@@ -281,16 +365,103 @@ fn math() -> ShapeDesc {
     shape_of(EMPTY as u16, keys)
 }
 
-/// The place of the field `n` in the shapes of [`step`] and [`math`].
+/// Ordinary built-in namespace (`JSON`, `Reflect`).
+fn namespace(names: &[&str]) -> ShapeDesc {
+    let function = PropAttrs::WRITABLE | PropAttrs::CONFIGURABLE;
+    let mut keys: Vec<(KeyRef, PropAttrs)> = names
+        .iter()
+        .map(|&n| (KeyRef::String(UnitString::new(n)), function))
+        .collect();
+    keys.push((
+        KeyRef::WellKnownSymbol(WellKnownSymbol::ToStringTag),
+        PropAttrs::CONFIGURABLE,
+    ));
+    shape_of(EMPTY as u16, keys)
+}
+
+/// Built-in constructor function (`BigInt`, `Array`, `String`, `Date`, `Object`, `Promise`, `Number`).
+fn builtin_ctor(names: &[&str], species: bool, const_from: Option<usize>) -> ShapeDesc {
+    let function = PropAttrs::WRITABLE | PropAttrs::CONFIGURABLE;
+    let mut keys: Vec<(KeyRef, PropAttrs)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| {
+            let attrs = match i {
+                0 | 1 => PropAttrs::CONFIGURABLE,
+                2 => PropAttrs::EMPTY,
+                _ if const_from.is_some_and(|c| i >= c) => PropAttrs::EMPTY,
+                _ => function,
+            };
+            (KeyRef::String(UnitString::new(n)), attrs)
+        })
+        .collect();
+    if species {
+        keys.push((
+            KeyRef::WellKnownSymbol(WellKnownSymbol::Species),
+            PropAttrs::CONFIGURABLE | PropAttrs::ACCESSOR,
+        ));
+    }
+    let field = FieldHint {
+        rep: FieldRep::Any,
+        constant: false,
+    };
+    ShapeDesc {
+        proto: ProtoRef::Intrinsic(1),
+        kind: ObjectKind::Function,
+        elements: Some(ElementsKind::PackedInt32),
+        flags: ShapeFlags::EXTENSIBLE,
+        capacity: 2,
+        fields: vec![field; keys.len()],
+        keys,
+    }
+}
+
+fn builtin_shape(members: Option<Owner>) -> Option<ShapeDesc> {
+    Some(match members? {
+        Owner::Math => math(),
+        Owner::Json => namespace(JSON_KEYS),
+        Owner::Reflect => namespace(REFLECT_KEYS),
+        Owner::BigIntFn => builtin_ctor(BIGINT_KEYS, false, None),
+        Owner::ArrayFn => builtin_ctor(ARRAY_FN_KEYS, true, None),
+        Owner::StringFn => builtin_ctor(STRING_FN_KEYS, false, None),
+        Owner::DateFn => builtin_ctor(DATE_FN_KEYS, false, None),
+        Owner::NumberFn => builtin_ctor(NUMBER_FN_KEYS, false, Some(9)),
+        Owner::Object => builtin_ctor(OBJECT_FN_KEYS, false, None),
+        Owner::PromiseFn => builtin_ctor(PROMISE_FN_KEYS, true, None),
+        _ => return None,
+    })
+}
+
+/// The key list and first valid own-field index for a built-in namespace or constructor.
+fn builtin_keys(members: Owner) -> Option<(&'static [&'static str], usize)> {
+    Some(match members {
+        Owner::Math => (MATH, 0),
+        Owner::Json => (JSON_KEYS, 0),
+        Owner::Reflect => (REFLECT_KEYS, 0),
+        Owner::BigIntFn => (BIGINT_KEYS, 3),
+        Owner::ArrayFn => (ARRAY_FN_KEYS, 3),
+        Owner::StringFn => (STRING_FN_KEYS, 3),
+        Owner::DateFn => (DATE_FN_KEYS, 3),
+        Owner::NumberFn => (NUMBER_FN_KEYS, 3),
+        Owner::Object => (OBJECT_FN_KEYS, 3),
+        Owner::PromiseFn => (PROMISE_FN_KEYS, 3),
+        _ => return None,
+    })
+}
+
+/// The place of the field `n` in the fixed shapes of [`step`] and built-in namespaces/constructors.
 pub(crate) fn fixed_place(h: &Heap, p: &Program<'_>, o: Obj, n: Name) -> Option<u16> {
     match (h.thing(o), n) {
         (Thing::Step(..), name::VALUE) => Some(0),
         (Thing::Step(..), name::DONE) => Some(1),
-        (Thing::Builtin(row), _) if h.builtin(row).members == Some(Owner::Math) => {
+        (Thing::Builtin(row), _) => {
+            if h.is_builtin_mutated(o) || h.adds.contains_key(&o) || h.own(o, n).is_some() {
+                return None;
+            }
+            let (keys, min_index) = builtin_keys(h.builtin(row).members?)?;
             let text = p.texts[n as usize];
-            MATH.iter()
-                .position(|m| UnitString::new(m) == *text)
-                .map(|i| i as u16)
+            let i = keys.iter().position(|m| UnitString::new(m) == *text)?;
+            (i >= min_index).then_some(i as u16)
         }
         _ => None,
     }
