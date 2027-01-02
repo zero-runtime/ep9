@@ -25,7 +25,7 @@ use ep9_baseline::{
     Arch, CompileRequest, Control, DataReg, SiteTexts, TestControls, Translation, translate_shared,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
-use ep9_facts::FactSnapshot;
+use ep9_facts::{FactSnapshot, FactSource};
 use ep9_masm::{UnitEnv, finalize_unit};
 use ep9_unit::functions::{
     Entry, LoopContext, LoopEntry, NO_META, TEXT_PIECE, Variant, VariantKind, lowering, tag,
@@ -194,6 +194,20 @@ pub fn native_part(unit: &VerifiedUnit, request: &Request<'_>) -> Native {
     } = request;
     let of_a_run = facts_for(unit, request.facts);
     let run = of_a_run.as_ref().and_then(Run::new);
+    let opt_facts = request.opt.and_then(|o| facts_for(unit, o.facts));
+    let extra = run
+        .is_none()
+        .then(|| {
+            opt_facts
+                .as_ref()
+                .or_else(|| {
+                    of_a_run
+                        .as_ref()
+                        .filter(|f| f.header().source == FactSource::Hinted)
+                })
+                .map(crate::choice::weights)
+        })
+        .flatten();
     let facts = facts_of(options);
     let digests = Cx::unit_function_digests(unit);
     let mut out = Native::default();
@@ -201,10 +215,13 @@ pub fn native_part(unit: &VerifiedUnit, request: &Request<'_>) -> Native {
     out.counts.functions = unit.functions.len();
     out.counts.known = of_a_run.is_some();
     out.counts.run = run.is_some();
-    let mut picked = choice.pick(&unit.functions, options, run.as_ref());
-    let optimized = request.opt.map_or_else(Vec::new, |o| {
-        optimize(unit, &o, options, run.as_ref(), &mut out.counts.opt)
-    });
+    let mut picked = choice.pick_with(&unit.functions, options, run.as_ref(), extra.as_ref());
+    let optimized = match (request.opt, opt_facts.as_ref()) {
+        (Some(o), Some(facts)) => {
+            optimize(unit, &o, facts, options, run.as_ref(), &mut out.counts.opt)
+        }
+        _ => Vec::new(),
+    };
     for (i, _) in &optimized {
         // The second path of optimized code: a loop that left it goes on in this one.
         picked[*i].get_or_insert_with(|| crate::choice::facts(&unit.functions[*i], options));
@@ -279,15 +296,13 @@ pub fn native_part(unit: &VerifiedUnit, request: &Request<'_>) -> Native {
 fn optimize(
     unit: &VerifiedUnit,
     request: &Optimize<'_>,
+    facts: &FactSnapshot,
     options: &CodegenOptions,
     run: Option<&Run>,
     counts: &mut OptCounts,
 ) -> Vec<(usize, opt::One)> {
-    let Some(facts) = facts_for(unit, request.facts) else {
-        return Vec::new();
-    };
     counts.facts = true;
-    let optimizer = Optimizer::new(unit, &facts, options, request.take);
+    let optimizer = Optimizer::new(unit, facts, options, request.take);
     let mut out = Vec::new();
     let mut with_facts: Vec<u32> = facts.records().map(|(k, _)| k.function).collect();
     with_facts.dedup();

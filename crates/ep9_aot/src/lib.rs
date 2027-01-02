@@ -109,9 +109,7 @@ pub fn link(units: &[LinkUnit<'_>], entry: usize, options: &LinkOptions) -> Link
     let p = Program::new(units, entry, &fixed, &mut |n| h.cells(n));
     h.start(&p);
     let mut step = Step {
-        heads: (0..p.functions())
-            .map(|f| walk::loop_heads(p.function(f)))
-            .collect(),
+        heads: vec![None; p.functions() as usize],
         done: vec![false; p.functions() as usize],
         p: &p,
         h,
@@ -159,8 +157,8 @@ struct Step<'p, 'a> {
     h: Heap,
     loops: walk::Loops,
     room: walk::Room,
-    /// By function: its loops ([`walk::loop_heads`]).
-    heads: Vec<Vec<u32>>,
+    /// By function: its loops ([`walk::loop_heads`]), computed lazily on first walk.
+    heads: Vec<Option<Vec<walk::LoopInfo>>>,
     /// By function: it has its records.
     done: Vec<bool>,
     /// Rule A3.
@@ -172,7 +170,8 @@ struct Step<'p, 'a> {
 impl Step<'_, '_> {
     fn walk(&mut self, f: Fun, record: Option<&mut Recorder>) {
         let (loops, room) = (&mut self.loops, &mut self.room);
-        let heads = &self.heads[f as usize];
+        let heads =
+            self.heads[f as usize].get_or_insert_with(|| walk::loop_heads(self.p.function(f)));
         walk::walk(self.p, &mut self.h, loops, room, heads, f, record);
     }
 
@@ -185,6 +184,7 @@ impl Step<'_, '_> {
             if self.late || rest && self.done.iter().all(|&d| d) {
                 return !self.late;
             }
+            self.h.round = self.h.round.wrapping_add(1);
             self.h.changed = false;
             for i in 0..count {
                 // Rule A5.

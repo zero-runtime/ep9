@@ -648,6 +648,381 @@ fn eval_and_with_lower_the_confidence() {
 }
 
 #[test]
+fn a_remainder_of_a_negative_number_has_the_overflow_bit_and_a_non_negative_one_does_not() {
+    let l = module(
+        "function neg(x, z) { return (Math.floor(x) + Math.floor(z)) % 2 !== 0; }
+         function pos(n, u) { let t = 0; for (let j = 0; j < n; j++) t = j % u; return t; }
+         print(neg(-1.5, 0.5), pos(20, 7));",
+    );
+    assert_eq!(hint(&l.ops("neg", "ModSmi")[0]), INT | PAST);
+    assert_eq!(
+        l.ops("neg", "TestEqualStrict")[0],
+        Some(SlotFacts::CompareOp(
+            CompareHint::INT32 | CompareHint::NUMBER
+        ))
+    );
+    assert_eq!(hint(&l.ops("pos", "Mod")[0]), INT);
+}
+
+#[test]
+fn an_even_product_divided_by_two_stays_int32() {
+    let l = module(
+        "function tri(i, j) { return 1 / (((i + j) * (i + j + 1)) / 2 + i + 1); }
+         let s = 0; for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) s += tri(i, j); print(s);",
+    );
+    let divs = l.ops("tri", "Div");
+    assert_eq!(divs.len(), 2);
+    assert_eq!(hint(&l.ops("tri", "DivSmi")[0]), INT);
+    assert_eq!(hint(&divs[0]), INT);
+    assert_eq!(hint(&divs[1]), INT | PAST);
+}
+
+#[test]
+fn a_counted_uint32_array_and_bounded_byte_sum_stay_int32() {
+    let l = module(
+        "const SIZE = 32768;
+         function makeData(seed) { const d = new Uint8Array(SIZE); for (let i = 0; i < SIZE; i++) d[i] = (i + seed) & 255; return d; }
+         function sumBytes(data) { let s = 0; for (let i = 0; i < data.length; i++) s += data[i]; return s; }
+         function countBytes(data, counts) { for (let i = 0; i < data.length; i++) counts[data[i]]++; }
+         function runSum(data) { let s = 0; for (let r = 0; r < 4000; r++) s += sumBytes(data); return s; }
+         function wideU32() { const c = new Uint32Array(4); c[0] = -1; return c[0] + 1; }
+         const d = makeData(1), c = new Uint32Array(256);
+         countBytes(d, c); print(runSum(d) + wideU32());",
+    );
+    assert!(l.facts.report.complete);
+    assert_eq!(hint(&l.ops("sumBytes", "Add")[0]), INT);
+    assert_eq!(hint(&l.ops("countBytes", "Inc")[0]), INT);
+    assert_eq!(hint(&l.ops("runSum", "Add")[0]), INT | NUMBER);
+    assert_eq!(hint(&l.ops("wideU32", "AddSmi")[0]), INT | NUMBER);
+}
+
+#[test]
+fn a_right_shift_of_a_non_negative_full_int32_stays_non_negative() {
+    let l = module(
+        "function next(x) { return (Math.imul(x, 1103515245) + 12345) & 0x7fffffff; }
+         function fill(n) { const out = []; let x = 19; for (let i = 0; i < n; i++) { x = next(x); out.push((x >> 8) % 50000); } return out; }
+         function use(a) { return a[0]; }
+         print(use(fill(100)));",
+    );
+    assert!(l.facts.report.complete);
+    assert_eq!(hint(&l.ops("fill", "ModSmi")[0]), INT);
+    assert_eq!(
+        keyed(&l.ops("use", "GetKeyedProperty")[0]).0,
+        vec![ElementsKind::PackedInt32]
+    );
+}
+
+#[test]
+fn a_bounded_nested_array_accumulation_stays_packed_int32() {
+    let l = module(
+        "const OUTER = 1000, INNER = 100000;
+         function good(u) {
+           const a = []; for (let i = 0; i < OUTER; i++) a.push(0);
+           for (let i = 0; i < OUTER; i++) {
+             for (let j = 0; j < INNER; j++) a[i] = a[i] + (j % u);
+             a[i] = a[i] + i;
+           }
+           let sum = 0; for (let i = 0; i < OUTER; i++) sum += a[i]; return sum;
+         }
+         function overflows(u) {
+           const a = []; for (let i = 0; i < OUTER; i++) a.push(0);
+           for (let i = 0; i < OUTER; i++) {
+             for (let j = 0; j < INNER; j++) a[0] = a[0] + (j % u);
+           }
+           return a[0];
+         }
+         for (let r = 0; r < 5; r++) print(good(40 + r) + overflows(40 + r));",
+    );
+    assert!(l.facts.report.complete);
+    assert_eq!(
+        keyed(&l.ops("good", "GetKeyedProperty")[0]).0,
+        vec![ElementsKind::PackedInt32]
+    );
+    // Final sum over 1000 elements (~2B+) must still widen to NUMBER.
+    let adds = l.ops("good", "Add");
+    assert_eq!(adds.len(), 3);
+    assert_eq!(hint(&adds[2]), INT | NUMBER);
+    // Same slot `a[0]` updated OUTER * INNER = 10^8 times must widen to PackedDouble.
+    assert!(
+        keyed(&l.ops("overflows", "GetKeyedProperty")[0])
+            .0
+            .contains(&ElementsKind::PackedDouble)
+    );
+}
+
+#[test]
+fn an_empty_array_that_transitions_has_both_shapes_on_loads() {
+    let l = module(
+        "function len(v) { return v.length; }
+         function build(n) { const a = []; for (let i = 0; i < n; i++) a.push({ x: i }); return a; }
+         const u = []; u.push(1); u[0] = 0.5;
+         print(len(u) + build(5).length);",
+    );
+    let len_loads = l.loads("len", "length");
+    let len_cases = &property(&len_loads[0]).cases;
+    assert_eq!(len_cases.len(), 2);
+    assert_eq!(
+        len_cases[0].receiver.elements,
+        Some(ElementsKind::PackedInt32)
+    );
+    assert_eq!(
+        len_cases[1].receiver.elements,
+        Some(ElementsKind::PackedDouble)
+    );
+    let push_loads = l.loads("build", "push");
+    let push_cases = &property(&push_loads[0]).cases;
+    assert_eq!(push_cases.len(), 2);
+    assert_eq!(
+        push_cases[0].receiver.elements,
+        Some(ElementsKind::PackedInt32)
+    );
+    assert_eq!(
+        push_cases[1].receiver.elements,
+        Some(ElementsKind::PackedElements)
+    );
+}
+
+#[test]
+fn cyclic_heap_bounds_widen_and_converge_before_round_cap() {
+    let cases = [
+        (
+            "closure counter",
+            "function make() { let c = 0; return () => ++c; }
+             const next = make(); print(next() + next());",
+        ),
+        (
+            "module counter",
+            "let id = 0; function next() { return ++id; }
+             print(next() + next());",
+        ),
+        (
+            "recursive depth",
+            "function walk(n, d) { return n > 0 ? walk(n - 1, d + 1) : d; }
+             print(walk(10, 0));",
+        ),
+        (
+            "array counter",
+            "const a = []; a.push(0);
+             function bump() { a[0]++; return a[0]; }
+             print(bump());",
+        ),
+        (
+            "self-referential self_add",
+            "function f() {
+               const a = []; a.push(2);
+               const k = 0;
+               for (let i = 0; i < 2; i++) a[k] = a[k] + (i % a[k]);
+               return a[0];
+             }
+             print(f());",
+        ),
+        (
+            "length feedback",
+            "function grow(a) { return a.length < 4 ? grow(new Uint8Array(a.length + 1)) : a.length; }
+             print(grow(new Uint8Array(1)));",
+        ),
+    ];
+    for (name, js) in cases {
+        let l = module(js);
+        assert!(
+            l.facts.report.complete,
+            "{name}: failed to converge ({:?})",
+            l.facts.report
+        );
+        assert!(
+            l.facts.report.rounds < ep9_aot::ROUNDS,
+            "{name}: took {} rounds (cap {})",
+            l.facts.report.rounds,
+            ep9_aot::ROUNDS
+        );
+    }
+}
+
+#[test]
+fn uint32_array_fill_set_buffer_and_escape_widen_elements() {
+    let l = module(
+        "function byFill() { const a = new Uint32Array(4); a.fill(-1); return a[0] + 1; }
+         function bySet() { const a = new Uint32Array(4); a.set([0xffffffff]); return a[0] + 1; }
+         function bySetArrayLike() {
+           const a = new Uint32Array(4);
+           const src = { length: 1, 0: 0xffffffff, [Symbol.iterator]() { return [1][Symbol.iterator](); } };
+           a.set(src);
+           return a[0] + 1;
+         }
+         function bySetHoley() {
+           Array.prototype[1] = 0xffffffff;
+           const a = new Uint32Array(2);
+           a.set([0, ,]);
+           return a[1] + 1;
+         }
+         function bySetDeletedElem() {
+           Array.prototype[1] = 0xffffffff;
+           const src = [1, 2];
+           delete src[1];
+           const a = new Uint32Array(2);
+           a.set(src);
+           return a[1] + 1;
+         }
+         function bySetMixedString() {
+           const a = new Uint32Array(2);
+           a.set([1, '4294967295']);
+           return a[1] + 1;
+         }
+         function byFillMixed(v) {
+           const a = new Uint32Array(1);
+           a.fill(v);
+           return a[0] + 1;
+         }
+         function byConditionalGlobalDelete(flag) {
+           if (flag) delete globalThis.Array;
+           const a = [1];
+           Array.prototype.push.call(a, 0xffffffff);
+           return a[1] + 1;
+         }
+         function byBuf() { const a = new Uint32Array(4); new Uint8Array(a.buffer)[3] = 255; return a[0] + 1; }
+         function byEscape(ext) { const a = new Uint32Array(4); ext(a); return a[0] + 1; }
+         function byFillAfterUnrelatedDelete() {
+           delete Uint32Array.prototype.join;
+           const a = new Uint32Array(4);
+           a.fill(-1);
+           return a[0] + 1;
+         }
+         function byFillAfterInheritedDelete() {
+           delete Uint32Array.prototype.fill;
+           const a = new Uint32Array(4);
+           a.fill(-1);
+           return a[0] + 1;
+         }
+         function arrPushAfterUnrelatedDelete(flag) {
+           delete Array.prototype.join;
+           if (flag) delete Array.prototype.push;
+           const a = [1, 2];
+           a.push('hello');
+           return a[0];
+         }
+         function bySelfAccum(step) {
+           const a = new Uint32Array(1);
+           for (let i = 0; i < 20; i++) a[0] = a[0] + step;
+           return a[0] + 1;
+         }
+         function byCondMapToString(flag) {
+           if (flag) Map.prototype.toString = function () { return 7; };
+           return new Map().toString() + 1;
+         }
+         print(
+           byFill() + bySet() + bySetArrayLike() + bySetHoley() + bySetDeletedElem()
+             + bySetMixedString() + byFillMixed(1) + byFillMixed('4294967295')
+             + bySelfAccum(150000000)
+             + byConditionalGlobalDelete(false)
+             + byBuf() + byEscape(globalThis.unknownHost)
+             + byFillAfterUnrelatedDelete() + byFillAfterInheritedDelete(),
+           arrPushAfterUnrelatedDelete(false),
+           byCondMapToString(false),
+           byCondMapToString(true),
+         );",
+    );
+    assert!(l.facts.report.complete);
+    for fname in [
+        "byFill",
+        "bySet",
+        "bySetArrayLike",
+        "bySetHoley",
+        "bySetDeletedElem",
+        "bySetMixedString",
+        "byFillMixed",
+        "bySelfAccum",
+        "byConditionalGlobalDelete",
+        "byBuf",
+        "byEscape",
+        "byFillAfterUnrelatedDelete",
+        "byFillAfterInheritedDelete",
+    ] {
+        assert_eq!(
+            hint(&l.ops(fname, "AddSmi")[0]),
+            INT | NUMBER,
+            "{fname}: Uint32Array element must widen to NUMBER"
+        );
+    }
+    assert_ne!(
+        l.ops("byCondMapToString", "AddSmi")[0],
+        Some(SlotFacts::BinaryOp(INT)),
+        "conditional Map.prototype.toString override must not narrow to INT32-only"
+    );
+    assert_eq!(
+        keyed(&l.ops("arrPushAfterUnrelatedDelete", "GetKeyedProperty")[0]).0,
+        vec![ElementsKind::PackedElements]
+    );
+    assert!(
+        l.loads("arrPushAfterUnrelatedDelete", "push")[0].is_none(),
+        "deleted Array.prototype.join must suppress static ProtoField on a.push"
+    );
+}
+
+#[test]
+fn hostile_numeric_edge_cases_do_not_narrow_to_int32() {
+    let l = module(
+        "function modZero(x) { return x % 0; }
+         function negHalf(x) { return (x * (x + 1)) / 2; }
+         function absFull(x) { return Math.abs(x | 0) + 1; }
+         function unboundedWhile(data, cond) {
+           let s = 0, i = 0;
+           while (cond()) {
+             if (i < 10) s += data[i];
+             i = (i + 1) & 7;
+           }
+           return s;
+         }
+         function doubleAdd(data) {
+           let s = 0;
+           for (let i = 0; i < data.length; i++) {
+             s += data[i];
+             s += 100000000;
+           }
+           return s;
+         }
+         function innerBranchLoop(gate, u, n) {
+           const a = []; a.push(0);
+           let j = 0;
+           for (;;) {
+             if (gate < 1) a[0] = a[0] + (u & 4095);
+             if (++j === n) break;
+           }
+           return a[0];
+         }
+         function conditionalInc(data, cond) {
+           let s = 0;
+           for (let i = 0; i < data.length; ) {
+             s += data[i];
+             if (cond()) i++;
+           }
+           return s;
+         }
+         const d = new Uint8Array(16);
+         print(
+           modZero(5),
+           negHalf(-1),
+           absFull(-2147483648),
+           unboundedWhile(d, () => false),
+           doubleAdd(d),
+           innerBranchLoop(0, 4095, 600000),
+           conditionalInc(d, () => true),
+         );",
+    );
+    assert!(l.facts.report.complete);
+    assert_eq!(hint(&l.ops("modZero", "ModSmi")[0]), INT | PAST);
+    assert_eq!(hint(&l.ops("negHalf", "DivSmi")[0]), INT | PAST);
+    assert_eq!(hint(&l.ops("absFull", "AddSmi")[0]), INT | NUMBER);
+    assert_eq!(hint(&l.ops("unboundedWhile", "Add")[0]), INT | NUMBER);
+    assert_eq!(hint(&l.ops("doubleAdd", "Add")[0]), INT | NUMBER);
+    assert!(
+        keyed(&l.ops("innerBranchLoop", "GetKeyedProperty")[0])
+            .0
+            .contains(&ElementsKind::PackedDouble)
+    );
+    assert_eq!(hint(&l.ops("conditionalInc", "Add")[0]), INT | NUMBER);
+}
+
+#[test]
 fn the_same_program_gives_the_same_bytes_and_records_that_fit_the_unit() {
     let text = "class A { constructor(x) { this.x = x; } get() { return this.x; } }
         const list = []; for (let i = 0; i < 9; i++) list.push(new A(i)); print(list.map((a) => a.get()).join());";

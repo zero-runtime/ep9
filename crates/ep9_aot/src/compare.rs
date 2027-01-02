@@ -187,6 +187,8 @@ fn spots(p: &PropertyFacts) -> Vec<(u8, u16, u16)> {
             Access::ArrayLength => (3, 0, 0),
             Access::Getter { depth, .. } => (4, 0, u16::from(*depth)),
             Access::Setter { depth, .. } => (5, 0, u16::from(*depth)),
+            Access::StringLength => (6, 0, 0),
+            Access::Missing { depth } => (7, 0, u16::from(*depth)),
             _ => (9, 0, 0),
         })
         .collect();

@@ -14,8 +14,6 @@ t2 hono NO-NATIVE no function gets optimized code
 opt-facts generators NO-NATIVE no function gets optimized code
 opt-facts evals NO-NATIVE no function gets optimized code
 opt-facts proxy NO-NATIVE no function gets optimized code
-opt-link mapset NO-NATIVE no function gets optimized code
-opt-link objects NO-NATIVE no function gets optimized code
 opt-link generators NO-NATIVE no function gets optimized code
 opt-link classes NO-NATIVE no function gets optimized code
 opt-link evals NO-NATIVE no function gets optimized code

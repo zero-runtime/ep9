@@ -161,3 +161,51 @@ fn a_cell_with_a_high_number_makes_no_cells() {
     let (facts, _) = run(&unit, Duration::from_secs(600));
     assert!(facts.report.cells < 1000, "{:?}", facts.report);
 }
+
+/// Many local bounded array accumulations and many loops stay linear without quadratic blowup.
+#[test]
+fn many_self_adds_and_loops_scale_linearly() {
+    let mut s = String::from("const N = 100;\n");
+    for i in 0..400 {
+        let _ = writeln!(
+            s,
+            "function f{i}(u) {{ const a = []; for (let k = 0; k < N; k++) a.push(0); \
+             for (let k = 0; k < N; k++) {{ for (let j = 0; j < 20; j++) a[k] = a[k] + (j % u); }} \
+             return a[0]; }} f{i}(7);"
+        );
+    }
+    let facts = in_time("self_adds", s);
+    assert!(facts.report.complete, "{:?}", facts.report);
+}
+
+/// Many sequential counted loops and disjoint exception handlers in one function stay O((L + H) log H).
+#[test]
+fn many_loops_and_handlers_in_one_function_scale_linearly() {
+    let mut s = String::from("function f(g) { let t = 0;\n");
+    for _ in 0..4000 {
+        s += "for (let i = 0; i < 2; i++) t += i; try { g(); } catch (e) {}\n";
+    }
+    s += "return t; } f(() => {});";
+    let facts = in_time("loops_and_handlers", s);
+    assert!(facts.report.complete, "{:?}", facts.report);
+}
+
+/// Deeply nested counted loops stay bounded in `loop_heads` without exhausting the link budget.
+#[test]
+fn deeply_nested_loops_stay_within_budget() {
+    let depth = 80;
+    let mut s = String::from("function deep() { let t = 0;\n");
+    for d in 0..depth {
+        let _ = writeln!(s, "for (let i{d} = 0; i{d} < 2; i{d}++) {{");
+    }
+    for _ in 0..500 {
+        s += "t = (t + 1) | 0;\n";
+    }
+    for _ in 0..depth {
+        s += "}\n";
+    }
+    s += "return t; }\nfunction main() { let x = 0; for (let i = 0; i < 10; i++) x += i; return x; }\nmain();";
+    let unit = ep9_frontend::compile_script(&s, ep9_frontend::Strictness::Sloppy).expect("script");
+    let (facts, _) = run(&unit, Duration::from_secs(5));
+    assert!(!facts.report.late, "{:?}", facts.report);
+}
