@@ -290,7 +290,7 @@ impl Output {
             if self.room.is_socket() {
                 // (a part as large as its buffer: this returns when the reader has taken what was in it)
                 self.room.forget();
-                let part = bytes.get(..room::SOCKET).unwrap_or(bytes);
+                let part = bytes.get(..self.room.size()).unwrap_or(bytes);
                 match none_if_full(write_once(fd, part))? {
                     0 => {}
                     n => return Ok(n),
@@ -326,8 +326,8 @@ mod room {
 
     /// The buffer of a pipe once writes made it grow (it has 16 KiB at first).
     const PIPE: usize = 1 << 16;
-    /// The buffer of a local socket.
-    pub(super) const SOCKET: usize = 1 << 13;
+    /// The smallest buffer of a local socket.
+    const SOCKET: usize = 1 << 13;
 
     #[derive(Default)]
     pub(super) struct Room {
@@ -342,8 +342,8 @@ mod room {
         #[default]
         Unknown,
         Pipe,
-        /// `poll` says that it is ready if so many bytes have room.
-        Socket(usize),
+        /// `poll` says that it is ready if so many bytes have room, and the size of its buffer.
+        Socket(usize, usize),
     }
 
     impl Room {
@@ -357,7 +357,15 @@ mod room {
         }
 
         pub(super) fn is_socket(&self) -> bool {
-            matches!(self.kind, Kind::Socket(_))
+            matches!(self.kind, Kind::Socket(..))
+        }
+
+        /// The buffer of the socket.
+        pub(super) fn size(&self) -> usize {
+            match self.kind {
+                Kind::Socket(_, size) => size,
+                _ => SOCKET,
+            }
         }
 
         /// The bytes that have room, if `size` are to be written; 0: it is full. A chunk that is larger than
@@ -370,13 +378,20 @@ mod room {
                 self.kind = match stat(fd)?.st_mode & libc::S_IFMT {
                     libc::S_IFIFO => Kind::Pipe,
                     // (another file: PIPE_BUF, what `poll` promises for a pipe)
-                    _ => Kind::Socket(low_water(fd).unwrap_or(libc::PIPE_BUF)),
+                    _ => Kind::Socket(
+                        option(fd, libc::SO_SNDLOWAT).unwrap_or(libc::PIPE_BUF),
+                        option(fd, libc::SO_SNDBUF).unwrap_or(0).max(SOCKET),
+                    ),
                 };
             }
             self.left = match self.kind {
                 // The size of a pipe is the count of the bytes in it.
                 Kind::Pipe => PIPE.saturating_sub(stat(fd)?.st_size.try_into().unwrap_or(0)),
-                Kind::Socket(low) if size <= SOCKET && wait_for(fd, libc::POLLOUT, 0) => low,
+                Kind::Socket(low, _)
+                    if size <= low.max(SOCKET) && wait_for(fd, libc::POLLOUT, 0) =>
+                {
+                    low
+                }
                 _ => 0,
             };
             Ok(self.left)
@@ -391,13 +406,13 @@ mod room {
         Ok(s)
     }
 
-    fn low_water(fd: i32) -> Option<usize> {
+    fn option(fd: i32, name: c_int) -> Option<usize> {
         let mut value: c_int = 0;
         let mut len = size_of::<c_int>() as libc::socklen_t;
         // SAFETY: `value` and `len` live for the call, and `len` is the size of `value`.
         let r = unsafe {
             let to = (&raw mut value).cast();
-            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDLOWAT, to, &raw mut len)
+            libc::getsockopt(fd, libc::SOL_SOCKET, name, to, &raw mut len)
         };
         usize::try_from(value).ok().filter(|n| r == 0 && *n > 0)
     }

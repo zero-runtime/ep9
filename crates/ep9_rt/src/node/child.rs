@@ -1,25 +1,33 @@
-//! `node:child_process`: Rust `HostTable` port of Node.js v24.22.1 `lib/child_process.js`,
-//! `lib/internal/child_process.js`, and child pipe `Socket` (`lib/net.js`) (MIT:
-//! `THIRD-PARTY-LICENSE`, "Node.js") with zero embedded JS.
+//! `node:child_process`: a port of Node.js v24.22.1 `lib/child_process.js`, `lib/internal/child_process.js` and
+//! `lib/internal/socket_list.js` (MIT: `THIRD-PARTY-LICENSE`, "Node.js") to Rust host classes, with no embedded JS.
 //!
 //! ```text
 //!  require('child_process') ─► make(): ChildData record + ChildProcess(HostTable) + exports(HostTable)
-//!                              (Process, Socket, node:stream, node:buffer, node:process are lazy)
+//!                              (Process, node:net, node:buffer, node:process are lazy)
 //!  spawnSync, execSync, execFileSync ─► api.rs ─► run.rs (direct Rust Options, cached templates)
-//!  spawn, exec, execFile             ─► api.rs ─► process_handle.rs + socket.rs ─► watch.rs
-//!     Task::Wake(id)  ─► [`turn`]       ─► socket::{on_data, on_end, on_written, on_shut}
+//!  spawn, exec, execFile, fork       ─► api.rs ─► process_handle.rs ─► watch.rs (the child), and for each pipe
+//!                                                 a net.Socket on a Pipe (node/net/child.rs, crate::net::child)
 //!     Task::End(id)   ─► [`end_turn`]   ─► process_handle::dispatch_ended ─► handle.onexit
-//!     Task::Close(id) ─► [`close_turn`] ─► process_handle::dispatch_stream_closed / socket::on_written
+//!     Task::Close(id) ─► [`close_turn`]
+//!  stdio 'ipc'                       ─► channel.rs: send, 'message', disconnect, the sockets that go over it
+//!  _forkChild (NODE_CHANNEL_FD)      ─► channel.rs: process.send and the rest in the child
 //! ```
 //!
-//! | Not here | What a call does |
+//! | File | What |
 //! |---|---|
-//! | `fork`, `stdio: 'ipc'`, `process.send` | throws `ERR_METHOD_NOT_IMPLEMENTED` naming it |
-//! | a stream or a pipe for the descriptors from 3 on | throws `ERR_METHOD_NOT_IMPLEMENTED` naming it |
-//! | a socket or a pipe object of this process as a stream of the child | throws `ERR_METHOD_NOT_IMPLEMENTED` / `ERR_INVALID_ARG_VALUE` |
+//! | `api.rs` | the functions of the module |
+//! | `process_handle.rs` | `ChildProcess`, `Process`, `stdio` |
+//! | `channel.rs` | the channel; `socket_list.rs`: who has how many connections of a server |
+//! | `run.rs`, `windows.rs` | a program, its arguments and its environment; `spawnSync` |
+//! | `watch.rs` | the children that run |
+//! | `data.rs` | the record of the module |
 //!
-//! Gaps to node: on Windows the first argument (`argv0`) is the path of the program, and a child that
-//! is not detached does not end with this process (node puts it into a job object).
+//! Each child gets the variable `EP9_AS_NODE=1` (`cli::CHILD_ENV`): an ep9 that has it reads the command line of node.
+//! `process.env` does not show it.
+//!
+//! Gaps to node: on Windows a child that is not detached does not end with this process (node puts it into a job
+//! object), a stream of this process cannot be a stream of the child there, and ep9 as the child of node gets no
+//! channel there.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -29,10 +37,11 @@
 )]
 
 mod api;
+pub(super) mod channel;
 mod data;
 mod process_handle;
 mod run;
-mod socket;
+mod socket_list;
 mod watch;
 #[cfg(any(windows, test))]
 mod windows;
@@ -43,23 +52,24 @@ use ep9_platform::signal::SIGNALS;
 use ep9_vm::{Cx, JsObject, JsResult, Local};
 
 use self::data::{ChildData, Cp, put_d};
-use self::process_handle::{
-    child_process_table, dispatch_ended, dispatch_stream_closed, entry_stream, lookup_child,
-    make_uv_pair,
-};
+use self::process_handle::{child_process_table, dispatch_ended, make_uv_pair};
 use self::run::End;
-use self::watch::{Closing, ERROR_OPERATION_ABORTED, Event};
-use super::{buffer, fs, get, timers};
+use super::async_hooks::scope::{self, Held};
+use super::{fs, get, timers};
 use crate::keep;
 use crate::state::Shared;
 
+pub(super) use data::spread;
 pub(crate) use watch::Children;
+
+/// Windows: the system stopped a call because its handle closes.
+const ERROR_OPERATION_ABORTED: i32 = 995;
 
 /// The `K.mods` key of `ChildData` (the internal record array used by event-loop turns).
 const DISPATCH: &str = "ep9:child_process";
 
 /// Makes `node:child_process` (`HostTable`, zero embedded JS).
-/// Defers `Process`, `Socket` (`node:stream`), `node:buffer`, `node:process`, and templates until
+/// Defers `Process`, `node:net`, `node:buffer`, `node:process`, and templates until
 /// first use so `require('child_process')` stays well under the 80 us first-use gate.
 #[cold]
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
@@ -221,49 +231,18 @@ fn child_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Option<Ch
     Ok(ChildData::from(v))
 }
 
-/// The turn of an event of the child `id` ([`Children::events`]).
-pub(crate) fn turn<'s>(
+/// The channel `fd` to the parent of this process: `process.send` and the rest.
+pub(super) fn channel_to_parent<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
-    rt: &Shared,
-    id: u32,
+    fd: i32,
+    advanced: bool,
 ) -> JsResult<()> {
-    let Some(event) = rt.children.next(&rt.lp, id) else {
-        return Ok(());
-    };
-    let Some(d) = child_data(cx, k)? else {
-        return Ok(());
-    };
-    let Some((_, entry, _)) = lookup_child(cx, d, id)? else {
-        return Ok(());
-    };
-    match event {
-        Event::Data(i, bytes) => {
-            if let Some(stream) = entry_stream(cx, entry, i)? {
-                let len = bytes.len();
-                let buf = buffer::new_buffer(cx, k, &bytes)?;
-                socket::in_scope(cx, d, stream, |cx| socket::on_data(cx, d, stream, buf, len))?;
-            }
-        }
-        Event::Closed(i, res) => {
-            if let Some(stream) = entry_stream(cx, entry, i)? {
-                let err = res.err().map(|e| uv_of(&e));
-                socket::in_scope(cx, d, stream, |cx| socket::on_end(cx, d, stream, err))?;
-            }
-        }
-        Event::Written(res, _) => {
-            if let Some(stream) = entry_stream(cx, entry, 0)? {
-                let err = res.err().map(|e| uv_of(&e));
-                socket::on_written(cx, d, stream, err)?;
-            }
-        }
-        Event::Shut => {
-            if let Some(stream) = entry_stream(cx, entry, 0)? {
-                socket::on_shut(cx, d, stream)?;
-            }
-        }
+    get(cx, k, "node:child_process")?;
+    match child_data(cx, k)? {
+        Some(d) => channel::to_parent(cx, d, fd, advanced),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The turn of the end of the child `id`.
@@ -273,10 +252,11 @@ pub(crate) fn end_turn<'s>(
     rt: &Shared,
     id: u32,
 ) -> JsResult<()> {
+    let end = rt.children.take_end(&rt.lp, id);
     let Some(d) = child_data(cx, k)? else {
         return Ok(());
     };
-    let (a, b) = match rt.children.take_end(&rt.lp, id) {
+    let (a, b) = match end {
         Ok(End::Code(code)) => (Local::number(code as f64), data::js_str(cx, "")?),
         Ok(End::Signal(sig)) => (Local::null(), data::js_str(cx, signal_name(sig))?),
         Err(e) => {
@@ -287,30 +267,10 @@ pub(crate) fn end_turn<'s>(
     dispatch_ended(cx, d, id, a, b)
 }
 
-/// The turn of a handle that closed: a stream of a child, or a write to its stdin, may have it.
-pub(crate) fn close_turn<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-    rt: &Shared,
-    handle: u32,
-) -> JsResult<()> {
-    let Some((id, what)) = rt.children.closed(handle) else {
-        return Ok(());
-    };
-    let Some(d) = child_data(cx, k)? else {
-        return Ok(());
-    };
-    match what {
-        Closing::Stream(i) => dispatch_stream_closed(cx, d, id, i),
-        Closing::Write => {
-            if let Some((_, entry, _)) = lookup_child(cx, d, id)?
-                && let Some(stream) = entry_stream(cx, entry, 0)?
-            {
-                socket::on_written(cx, d, stream, Some(system_code("ECANCELED")))?;
-            }
-            Ok(())
-        }
-    }
+/// The turn of the handle `id` of a child that closed: nobody asks for its `Process` by it again.
+pub(crate) fn close_turn(cx: &mut Cx<'_>, id: u32) -> JsResult<()> {
+    scope::let_go(cx, Held::Handle(id));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -392,6 +352,7 @@ require('node:buffer');
 require('node:string_decoder');
 require('node:stream');
 require('node:timers');
+require('node:net');
 const { promisify } = require('node:util');
 {
   const warmAc = new AbortController();

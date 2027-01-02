@@ -677,6 +677,11 @@ pub(super) fn on_end<'s>(
         }
         return Ok(());
     }
+    end_of(cx, n, handle, status)
+}
+
+/// The end or the error of a handle whose `onread` is the one of this module.
+fn end_of<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>, status: i32) -> JsResult<()> {
     let socket = owner_of(cx, n, handle)?;
     update_timer(cx, socket)?;
     if status != super::EOF {
@@ -699,7 +704,7 @@ fn on_stream_read<'s>(
 ) -> JsResult<Local<'s>> {
     let n = N::of(cx, &args)?;
     if !cx.is_array_buffer(args.get(0)) {
-        on_end(cx, n, this, super::EOF)?;
+        end_of(cx, n, this, super::EOF)?;
         return Ok(Local::undefined());
     }
     let mut bytes = Vec::new();

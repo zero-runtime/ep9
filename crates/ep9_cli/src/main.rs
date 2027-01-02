@@ -45,7 +45,20 @@ fn unicode(argument: OsString) -> String {
 }
 
 fn main() -> ExitCode {
-    let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut argv = std::env::args_os();
+    let program = argv.next();
+    let argv: Vec<OsString> = argv.collect();
+    // node's command line: a program of `ep9 run` started this process, or its name is `node`. Every other
+    // `ep9 <file>` is the shell of the engine, which test262 and the tools need.
+    if ep9_rt::cli::is_node(program.as_deref()) {
+        ep9_platform::raise_open_file_limit();
+        let program = program.unwrap_or_else(|| "node".into());
+        let argv: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        return runtime::main_as_node(&program.to_string_lossy(), &argv);
+    }
     // First, because an argument of the checker can be a file name that is no Unicode text.
     if let Some(rest) = check::arguments(&argv) {
         return check::main(rest);

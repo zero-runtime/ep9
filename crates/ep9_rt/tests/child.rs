@@ -323,7 +323,8 @@ fn a_destroyed_stdin_does_not_hold_the_program() {
     assert!(start.elapsed() < Duration::from_secs(45));
 }
 
-/// The names of the environment come in the order of the object; an index comes first there.
+/// The names of the environment come in the order of the object; an index comes first there. The last one tells an ep9
+/// that it has node's command line (`src/cli/node.rs`).
 #[cfg(unix)]
 #[test]
 fn the_order_of_the_environment() {
@@ -331,7 +332,93 @@ fn the_order_of_the_environment() {
         "const env = { Z: 1, A: 2, m: 'x=y', 7: 'seven', E: '', N: undefined, B: 'b' };\n\
          console.log(require('child_process').spawnSync('/usr/bin/env', { env }).stdout.toString());",
     );
-    assert_eq!(out, "7=seven\nZ=1\nA=2\nm=x=y\nE=\nB=b\n\n");
+    assert_eq!(out, "7=seven\nZ=1\nA=2\nm=x=y\nE=\nB=b\nEP9_AS_NODE=1\n\n");
+}
+
+/// Failed `spawn()` (e.g. ENOTDIR) must not leak stdio pipe FDs or active resources.
+#[cfg(unix)]
+#[test]
+fn failed_spawn_does_not_leak_fds_or_handles() {
+    let out = output(
+        "const cp = require('node:child_process'), fs = require('node:fs');\n\
+         const fds = () => fs.readdirSync('/dev/fd').length;\n\
+         try { cp.spawn(process.execPath, [], { cwd: '/dev/null/not-a-dir' }); } catch {}\n\
+         const f0 = fds(), a0 = process.getActiveResourcesInfo().length;\n\
+         for (let i = 0; i < 20; i++) {\n\
+           try { cp.spawn(process.execPath, [], { cwd: '/dev/null/not-a-dir' }); } catch {}\n\
+         }\n\
+         console.log(fds() - f0, process.getActiveResourcesInfo().length - a0);",
+    );
+    assert_eq!(out, "0 0\n");
+}
+
+/// Passing a net.Socket with `fd === -1` as stdio throws EINVAL and leaks 0 FDs.
+#[cfg(unix)]
+#[test]
+fn stdio_wrap_negative_fd_does_not_leak() {
+    let out = output(
+        "const cp = require('node:child_process'), net = require('node:net'), fs = require('node:fs');\n\
+         const fds = () => fs.readdirSync('/dev/fd').length;\n\
+         const w = new net.Socket(); w.connect(1, '127.0.0.1'); w.on('error', () => {}); w.destroy();\n\
+         w.on('close', () => setTimeout(() => {\n\
+           const f0 = fds();\n\
+           let codes = [], closed = 0;\n\
+           for (let i = 0; i < 10; i++) {\n\
+             const s = new net.Socket(); s.connect(1, '127.0.0.1'); s.on('error', () => {});\n\
+             try { cp.spawn(process.execPath, ['-e', '0'], { stdio: ['ignore', 'ignore', 'ignore', s] }); codes.push('SPAWNED'); }\n\
+             catch (e) { codes.push(e.code); }\n\
+             s.on('close', () => {\n\
+               if (++closed === 10) setTimeout(() => console.log(codes.every((c) => c === 'EINVAL'), fds() - f0), 50);\n\
+             });\n\
+             s.destroy();\n\
+           }\n\
+         }, 50));",
+    );
+    assert_eq!(out, "true 0\n");
+}
+
+/// After a SyntaxError on a multi-line JSON IPC chunk, subsequent valid JSON lines are parsed cleanly
+/// instead of desynchronizing, and unclaimed SCM_RIGHTS handles are closed when the channel ends.
+#[cfg(unix)]
+#[test]
+fn ipc_recovers_after_multiline_syntax_error_and_closes_unclaimed_handles() {
+    let out = output(
+        "const cp = require('node:child_process'), net = require('node:net'), fs = require('node:fs');\n\
+         const errs = [], msgs = [];\n\
+         process.on('uncaughtException', (e) => errs.push(e.name));\n\
+         const c = cp.spawn(process.execPath, ['-e', `\n\
+           const fs = require('node:fs');\n\
+           fs.writeSync(3, 'bad\\\\n{\"ok\":1}\\\\n');\n\
+           setTimeout(() => { process.send({ ok: 2 }); setTimeout(() => process.exit(0), 30); }, 30);\n\
+         `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });\n\
+         c.on('message', (m) => msgs.push(m));\n\
+         c.on('close', () => {\n\
+           console.log('desync', errs.join(','), JSON.stringify(msgs));\n\
+           const fds = () => fs.readdirSync('/dev/fd').length;\n\
+           let cli;\n\
+           const srv = net.createServer((sock) => {\n\
+             const f0 = fds();\n\
+             const k = cp.spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });\n\
+             k.on('error', () => {});\n\
+             k.on('close', () => setTimeout(() => {\n\
+               const ok = fds() - f0 <= 0;\n\
+               sock.destroy();\n\
+               if (cli) cli.destroy();\n\
+               srv.close();\n\
+               console.log('mid_die', ok);\n\
+             }, 60));\n\
+             setTimeout(() => { try { k.send('h', sock, { keepOpen: false }, () => {}); } catch {} }, 10);\n\
+           });\n\
+           srv.listen(0, '127.0.0.1', () => {\n\
+             cli = net.connect(srv.address().port, '127.0.0.1');\n\
+             cli.on('error', () => {});\n\
+           });\n\
+         });",
+    );
+    assert_eq!(
+        out,
+        "desync SyntaxError [{\"ok\":1},{\"ok\":2}]\nmid_die true\n"
+    );
 }
 
 /// Windows: a second signal finds no process, as in node (a child is a process until its end was seen on

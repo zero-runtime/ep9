@@ -821,15 +821,29 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           SourceMap.js with node's changes, in Rust; it keeps V8's header). The programs
           of crates/ep9_rt/tests/e2e/module are ep9's own.
           For the tools that start programs, read the same way:
-          crates/ep9_rt/src/node/child.rs and child/ (api.rs, data.rs,
-          process_handle.rs, socket.rs, in Rust: node:child_process, from
-          node's lib/child_process.js, lib/internal/child_process.js and
-          lib/net.js);
+          crates/ep9_rt/src/node/child.rs and child/ (api.rs, channel.rs,
+          data.rs, process_handle.rs, socket_list.rs, in Rust:
+          node:child_process, from node's lib/child_process.js,
+          lib/internal/child_process.js,
+          lib/internal/child_process/serialization.js and
+          lib/internal/socket_list.js);
+          crates/ep9_rt/src/node/cluster/ (node:cluster in Rust), from
+          lib/cluster.js and lib/internal/cluster/*.js;
+          crates/ep9_rt/src/cli/node.rs and cli/flags.rs (the options of the
+          command line, in Rust), from src/node_options-inl.h,
+          src/node_options.cc and src/node_options.h;
+          crates/ep9_rt/src/node/line.rs, runtime/line.rs and
+          process/execve.rs, from lib/internal/process/pre_execution.js,
+          lib/internal/process/execution.js,
+          lib/internal/process/per_thread.js and src/node_errors.cc;
           crates/ep9_rt/src/node/string_decoder.rs (node:string_decoder in Rust,
           also of src/string_decoder.cc); and the parser of
           src/node_dotenv.cc in Rust (crates/ep9_rt/src/node/dotenv.rs).
-          crates/ep9_rt/src/node/child/windows.rs follows the rules of
-          libuv's src/win/process.c (libuv, below).
+          crates/ep9_rt/src/node/child/windows.rs,
+          crates/ep9_platform/src/child/windows.rs and
+          crates/ep9_rt/src/net/frame.rs follow the rules of libuv's
+          src/win/process.c, src/win/process-stdio.c and src/win/pipe.c
+          (libuv, below).
           For the network, read in the source tree of v24.22.1 (tag v24.22.1,
           ce7aaf1c): crates/ep9_rt/src/node/net/ (node:net in Rust), from
           lib/net.js, lib/internal/net.js, lib/internal/blocklist.js,

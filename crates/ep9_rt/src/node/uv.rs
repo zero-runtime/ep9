@@ -81,8 +81,10 @@ fn code_of_windows(e: &Error) -> &'static str {
         (Some(8 | 14), _) => "ENOMEM",
         // ERROR_INVALID_PARAMETER, ERROR_INSUFFICIENT_BUFFER
         (Some(87 | 122), _) | (None, ErrorKind::InvalidInput) => "EINVAL",
-        // ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED
-        (Some(109 | 232 | 233), _) => "EPIPE",
+        // ERROR_BROKEN_PIPE: a write finds the other end gone while it runs
+        (Some(109), _) => "EOF",
+        // ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED
+        (Some(232 | 233), _) => "EPIPE",
         // ERROR_DISK_FULL
         (Some(112), _) => "ENOSPC",
         // (`signal::kill` and the priority: no such process)

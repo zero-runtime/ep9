@@ -10,6 +10,7 @@
 //!  write_now(socket, parts)              what the system takes now
 //!  lookup, name_of                       getaddrinfo, getnameinfo: on a thread of their own
 //!  udp::*                                the sockets of datagrams
+//!  give                                  a socket goes to another process
 //! ```
 //!
 //! The steps and their errors are those of libuv 1.52.1 (`uv__tcp_bind`, `uv__tcp_connect`, `uv_pipe_bind2`,
@@ -24,6 +25,8 @@ mod sys;
 #[path = "socket/windows.rs"]
 mod sys;
 
+#[path = "socket/give.rs"]
+pub mod give;
 pub mod udp;
 
 use std::io::{self, IoSlice};
@@ -31,7 +34,8 @@ use std::net::{IpAddr, SocketAddr};
 
 #[cfg(unix)]
 pub use sys::{
-    adopt, bind_path, connect_path, interface_index, interface_name, set_path_mode, unix,
+    adopt, bind_path, connect_path, interface_index, interface_name, set_path_mode, stop_blocking,
+    unix,
 };
 
 #[cfg(windows)]

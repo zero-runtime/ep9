@@ -1,0 +1,5 @@
+T6.1a {"ok":false,"name":"TypeError","code":"ERR_INVALID_ARG_VALUE"}
+T6.1b_sync {"ok":false,"name":"TypeError","code":"ERR_INVALID_HANDLE_TYPE"}
+T6.1b_msgs []
+T6.1c_sync {"ok":true,"v":"called"}
+T6.1c_res {"cbRes":"ok","msgs":[],"uncaught":["ERR_INVALID_HANDLE_TYPE"]}

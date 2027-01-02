@@ -757,13 +757,14 @@ fn load<'s>(
     rt.loader.borrow_mut().ends(id);
     if let Err(t) = r {
         // node drops a module that threw from the cache, so a later require runs it again.
+        let at = cx.thrown_at();
         let e = cx.catch_exception(t)?;
         keep::cjs_delete(cx, k, &name)?;
         rt.loader.borrow_mut().ran.remove(&id);
         if let Some((asks, class)) = asks {
             class::drop_child(cx, class, asks.module, module)?;
         }
-        return Err(cx.throw(e));
+        return Err(cx.throw_again(e, at));
     }
     let key = class.atom(cx, Atom::Exports)?;
     Ok((cx.get(module, key)?, false))
@@ -1633,9 +1634,10 @@ pub(crate) fn make_late_main<'s>(
 
 /// Turn 0 threw `t`: the entry is in no cache then, as in node.
 fn main_threw<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str, t: Throw) -> JsResult<()> {
+    let at = cx.thrown_at();
     let e = cx.catch_exception(t)?;
     keep::cjs_delete(cx, k, name)?;
-    Err(cx.throw(e))
+    Err(cx.throw_again(e, at))
 }
 
 /// The code of `module` came to its end.
@@ -1699,6 +1701,10 @@ pub(crate) fn run_main<'s>(
     let Some((name, Some(path), format)) = node else {
         return Err(cx.throw_type_error("ep9_rt: the entry has no module"));
     };
+    // (`-r` of the same file: the loader has it, and it does not run again)
+    if !rt.node.list("--require").is_empty() && keep::cjs_get(cx, k, name.as_str())?.is_some() {
+        return Ok(());
+    }
     // (The client of `--inspect` reads `module` and `require` in a frame of any entry; a source map belongs to a module
     // object.)
     let is_seen = rt.inspect.get().is_some() || rt.source_maps.is_on();
@@ -1735,6 +1741,20 @@ pub(crate) fn run_main<'s>(
     }
 }
 
+/// A `require` that starts from the folder `cwd` (node's parent of the modules of `-r`).
+pub(crate) fn require_from<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    cwd: &Path,
+) -> JsResult<Local<'s>> {
+    let class = class::of(cx, k)?;
+    let file = cwd.join(EVAL_FILE).display().to_string();
+    let (own, format) = (Some(super::PRELOAD_NAME), Format::Script);
+    let made = class::new_module(cx, &class, own, &file, &Origin::Eval, format, false)?;
+    let id = shared(cx)?.loader.borrow_mut().preload_node();
+    Ok(make_require(cx, k, &class, id, made.module, made.folders.into())?.into())
+}
+
 /// node's names of `-e` code (`EntryKind::Auto`): `require` (from the cwd), `module`, `exports`,
 /// `__filename` (`[eval]`) and `__dirname` (`.`) as writable, enumerable, configurable
 /// properties of the global object. `id` is the graph node of `[eval]`.
@@ -1743,15 +1763,16 @@ pub(crate) fn install_eval<'s>(
     k: Local<'s, JsObject>,
     id: ModuleId,
     cwd: &Path,
+    shown: &str,
 ) -> JsResult<()> {
-    let filename = cwd.join(EVAL_FILE).display().to_string();
+    let filename = cwd.join(shown).display().to_string();
     let class = class::of(cx, k)?;
-    let (own, format) = (Some(EVAL_FILE), Format::Script);
+    let (own, format) = (Some(shown), Format::Script);
     let made = class::new_module(cx, &class, own, &filename, &Origin::Eval, format, false)?;
     let module = made.module;
     let req = make_require(cx, k, &class, id, module, made.folders.into())?;
     let exports = cx.get(module, "exports")?;
-    let file = cx.new_string(EVAL_FILE)?;
+    let file = cx.new_string(shown)?;
     let dir = cx.new_string(".")?;
     let g = cx.global();
     for (name, v) in [

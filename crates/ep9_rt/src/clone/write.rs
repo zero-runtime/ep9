@@ -69,6 +69,8 @@ pub(crate) struct Writer<'s> {
     /// A JS array of the DOMExceptions met (made at the first one), and their count.
     hosts: Option<Local<'s, JsObject>>,
     host_count: u64,
+    /// The value goes to another process (`channel.rs`).
+    channel: bool,
 }
 
 impl<'s> Writer<'s> {
@@ -91,6 +93,37 @@ impl<'s> Writer<'s> {
             dom_data: None,
             hosts: None,
             host_count: 0,
+            channel: false,
+        }
+    }
+
+    /// The writer of a message to another process; its first 4 bytes are free.
+    pub(super) fn for_channel(k: Local<'s, JsObject>) -> Writer<'s> {
+        let mut w = Writer::new(k);
+        w.channel = true;
+        w.out.extend([0; 4]);
+        w
+    }
+
+    /// The tag of a host object, its kind, and the numbers and bytes of it.
+    pub(super) fn host(&mut self, kind: u64) {
+        self.out.push(b'\\');
+        self.varint(kind);
+    }
+
+    pub(super) fn number_of(&mut self, n: u64) {
+        self.varint(n);
+    }
+
+    pub(super) fn raw(&mut self, bytes: &[u8]) {
+        self.out.extend_from_slice(bytes);
+    }
+
+    /// The error of a value that cannot be cloned.
+    fn refuse(&mut self, cx: &mut Cx<'s>, text: &str) -> Throw {
+        match self.channel {
+            true => cx.throw_error(ep9_vm::ErrorKind::Error, text),
+            false => data_clone_error(cx, self.k, text),
         }
     }
 
@@ -282,7 +315,7 @@ impl<'s> Writer<'s> {
 
     fn cannot_clone(&mut self, cx: &mut Cx<'s>, v: Local<'s>) -> Throw {
         match describe(cx, v) {
-            Ok(d) => data_clone_error(cx, self.k, &cannot_clone(&d)),
+            Ok(d) => self.refuse(cx, &cannot_clone(&d)),
             Err(t) => t,
         }
     }
@@ -304,7 +337,8 @@ impl<'s> Writer<'s> {
     fn receiver(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
         let element = cx.typed_array_element(o);
         let data_view = cx.is_data_view(o);
-        if (element.is_some() || data_view) && self.id_of(cx, o)?.is_none() {
+        let has_buffer = (element.is_some() || data_view) && !self.channel;
+        if has_buffer && self.id_of(cx, o)?.is_none() {
             // A view's buffer goes first, before the view gets its id.
             let buffer = if element.is_some() {
                 cx.typed_array_buffer(o)?
@@ -355,6 +389,9 @@ impl<'s> Writer<'s> {
         if cx.is_array_buffer(o) || cx.is_shared_array_buffer(o) {
             return self.array_buffer(cx, o);
         }
+        if self.channel && (element.is_some() || data_view) {
+            return self.channel_view(cx, self.k, o, element);
+        }
         if let Some(e) = element {
             return self.view(cx, o, Some(e));
         }
@@ -393,7 +430,7 @@ impl<'s> Writer<'s> {
             return Ok(());
         }
         if cx.is_error(o) {
-            if self.is_dom_exception(cx, o)? {
+            if !self.channel && self.is_dom_exception(cx, o)? {
                 return self.dom_exception(cx, o);
             }
             return self.error(cx, o);
@@ -412,8 +449,15 @@ impl<'s> Writer<'s> {
         let brands = Brands::read(cx, self.k, self.brands)?;
         self.brands = Some(brands);
         if let Some(id) = brands.port(cx, o) {
-            self.port(cx, o, id)?;
+            match self.channel {
+                true => self.channel_other(cx, o)?,
+                false => self.port(cx, o, id)?,
+            }
             return Ok(true);
+        }
+        // (the marks are for the messages between threads)
+        if self.channel {
+            return Ok(false);
         }
         if private && let Some(key) = native::shared_key(cx, o.into())? {
             if matches!(key, SharedKey::Cert(_)) && brands.is_uncloneable(cx, o)? {
@@ -532,6 +576,9 @@ impl<'s> Writer<'s> {
     /// `WriteJSArrayBuffer`.
     fn array_buffer(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
         if cx.is_shared_array_buffer(o) {
+            if self.channel {
+                return Err(self.cannot_clone(cx, o.into()));
+            }
             let block = cx.shared_array_buffer_block(o)?;
             self.out.push(b'u');
             self.varint(self.sabs.len() as u64);
@@ -546,7 +593,7 @@ impl<'s> Writer<'s> {
             return Ok(());
         }
         if cx.is_detached_buffer(o) {
-            return Err(data_clone_error(cx, self.k, DETACHED));
+            return Err(self.refuse(cx, DETACHED));
         }
         let len = cx.array_buffer_byte_length(o)?;
         let max = cx.array_buffer_max_byte_length(o)?;

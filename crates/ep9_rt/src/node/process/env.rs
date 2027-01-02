@@ -9,6 +9,7 @@
 use ep9_vm::PropertyDescriptor;
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsArray, JsObject, JsResult, JsStr, JsString, Local};
 
+use super::super::child::channel::{CHANNEL_FD, CHANNEL_MODE};
 use super::super::{shared, sys, throw_code};
 use super::{ENV_PROXY, ENV_TARGET, FORCED, set_slot};
 use crate::keep;
@@ -101,6 +102,9 @@ pub(super) fn make<'s>(
     Ok(proxy)
 }
 
+/// What a parent tells this process with the environment.
+const OURS: [&str; 3] = [crate::cli::CHILD_ENV, CHANNEL_FD, CHANNEL_MODE];
+
 /// Builds the plain backing object from the worker's env pairs or `std::env::vars_os()`.
 fn build_target<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let o = cx.new_object();
@@ -112,13 +116,22 @@ fn build_target<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
         }
         return Ok(o);
     }
+    let node = std::sync::Arc::clone(&rt.node);
     drop(rt);
     for (key, val) in std::env::vars_os() {
         let (key, val) = (key.to_string_lossy(), val.to_string_lossy());
-        // (Windows keeps per-drive cwd in names like `=C:`: node does not list them)
-        if !key.starts_with('=') {
+        // (Windows keeps per-drive cwd in names like `=C:`: node does not list them. And how a parent of this
+        // runtime marks its children is nothing for the program.)
+        if !key.starts_with('=') && !OURS.contains(&&*key) {
             let v = cx.new_string(&val)?;
             cx.create_data_property_or_throw(o, &*key, v)?;
+        }
+    }
+    // `--env-file`: what the environment does not have. The last file wins.
+    for (key, val) in &node.env_file {
+        if std::env::var_os(key).is_none() {
+            let v = cx.new_string(val)?;
+            cx.create_data_property_or_throw(o, key.as_str(), v)?;
         }
     }
     Ok(o)

@@ -43,11 +43,10 @@
 //! | `socket.rs` | the class `Socket`: bind, connect, close, the options |
 //! | `send.rs` | `socket.send` |
 //! | `handle.rs` | the classes `UDP` and `SendWrap`, and the events of the reactor |
+//! | `child.rs` | what `node:child_process` and `node:cluster` have of this module |
 //!
 //! All JS values live in one record ([`It`]), the closure data of each function here (H40 rule 4), kept as
 //! `K.mods["ep9:dgram"]`. No borrow of the socket table lives across a call into JS (H40 rule 12).
-//!
-//! Not here: `cluster` (the sockets of a worker process that its parent opens).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -56,6 +55,7 @@
     clippy::unreachable
 )]
 
+pub(super) mod child;
 mod handle;
 mod send;
 mod socket;

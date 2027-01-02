@@ -64,6 +64,7 @@ pub(crate) use reactor::{IoSources, ParkReactor, Reactor, Rt};
 pub(crate) use slots::SLOT;
 use timers::Timers;
 
+use crate::net::child::Near;
 use crate::net::sock::{Pass, SockEvent, SockKind, Wrote};
 use crate::net::{ByteHandler, ListenOptions, Net};
 
@@ -835,6 +836,16 @@ impl Loop {
         waited: bool,
     ) -> Option<Stop> {
         let mut sweep = self.core.borrow_mut().handles.start_sweep(waited);
+        if let Some(s) = &mut sweep {
+            let net = self.net.borrow();
+            #[cfg(windows)]
+            for child in s.ended_children() {
+                net.catch_up_child(child, &mut out);
+            }
+            s.look_again(|child| net.has_streams_of(child));
+        }
+        // The streams of the children that come behind the words of the ports.
+        let mut streams = Vec::new();
         let mut i = 0;
         while i < out.len() {
             if matches!(out.get(i), Some(Task::Io { .. })) {
@@ -859,6 +870,15 @@ impl Loop {
                     c.live_ops.remove(op);
                     c.handles.completion(&mut sweep);
                 }
+                if let (Task::Net(id), Some(s)) = (&task, &mut sweep)
+                    && let Some(child) = self.net.borrow().sock_child(*id)
+                {
+                    s.stream(child);
+                    if s.has_words() {
+                        streams.push(task);
+                        continue;
+                    }
+                }
                 if let Some(s) = self.task(host, task) {
                     return Some(s);
                 }
@@ -866,22 +886,37 @@ impl Loop {
         }
         out.clear();
         self.polled.replace(out);
-        self.run_handles(host, sweep?)
+        self.run_handles(host, sweep?, streams)
     }
 
-    /// The end of POLL: the marked handles of the pass `sweep`.
-    fn run_handles(&self, host: &mut dyn TurnHost, mut sweep: Sweep) -> Option<Stop> {
+    /// The end of POLL: the marked handles of the pass `sweep`, and `streams` between the words and the ends.
+    fn run_handles(
+        &self,
+        host: &mut dyn TurnHost,
+        mut sweep: Sweep,
+        mut streams: Vec<Task>,
+    ) -> Option<Stop> {
         loop {
-            let (id, source) = {
+            let next = {
                 let mut c = self.core.borrow_mut();
-                let next = c.handles.next(&mut sweep)?;
-                c.idle_from = None;
+                let next = c.handles.next(&mut sweep);
+                if next.is_some() {
+                    c.idle_from = None;
+                }
                 next
             };
+            if !matches!(next, Some((_, Source::First | Source::Async))) {
+                for task in streams.drain(..) {
+                    if let Some(s) = self.task(host, task) {
+                        return Some(s);
+                    }
+                }
+            }
+            let (id, source) = next?;
             let task = match source {
                 Source::End => Task::End(id),
                 Source::Signal => Task::Signal(id),
-                Source::First | Source::Async | Source::Pipe => Task::Wake(id),
+                Source::First | Source::Async => Task::Wake(id),
             };
             if let Some(s) = self.task(host, task) {
                 return Some(s);
@@ -1035,6 +1070,14 @@ impl Loop {
     /// A new socket of `node:net`: its id.
     pub(crate) fn sock_new(&self, kind: SockKind) -> u32 {
         self.net.borrow_mut().sock_new(kind)
+    }
+
+    /// A new connection with a child (`net/child.rs`).
+    pub(crate) fn child_ends(&self, channel: bool) -> std::io::Result<(Near, std::fs::File)> {
+        // (Windows: our end is a source of the reactor from its start)
+        #[cfg(windows)]
+        self.reactor.borrow_mut().io_handle()?;
+        crate::net::child::ends(channel)
     }
 
     /// Something of the table of the sockets that needs no runtime of the reactor.

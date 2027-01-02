@@ -932,3 +932,82 @@ fn programs_give_the_same_results_in_t2() {
         files.len()
     );
 }
+
+/// `ep9 run -- <file>` accepts `--`, `spawnSync(process.execPath, ['run'])` runs a script named
+/// `run` instead of re-dispatching the `ep9 run` subcommand, and ep9-only flags (`--tier`,
+/// `--lazy-files`) never leak into `process.execArgv`.
+#[test]
+fn double_dash_script_named_run_and_clean_exec_argv() {
+    let dir = Dir::new(
+        "cli-fixes",
+        &[
+            (
+                "dd.js",
+                "console.log('DOUBLE_DASH_OK', process.argv.slice(2).join(','));\n",
+            ),
+            ("run", "console.log('RAN_FILE_OK');\n"),
+            (
+                "spawn_run.js",
+                "const cp = require('node:child_process');\n\
+                 const r = cp.spawnSync(process.execPath, ['run'], { encoding: 'utf8' });\n\
+                 console.log(r.status, r.stdout.trim());\n",
+            ),
+            (
+                "tier_child.mjs",
+                "import { fork } from 'node:child_process';\n\
+                 import { Worker } from 'node:worker_threads';\n\
+                 if (process.argv[2] === 'child') {\n\
+                   process.send(process.execArgv);\n\
+                   process.exit(0);\n\
+                 }\n\
+                 const c = fork(process.argv[1], ['child']);\n\
+                 const cm = await new Promise((r) => c.once('message', r));\n\
+                 await new Promise((r) => c.once('exit', r));\n\
+                 const w = new Worker('const { parentPort } = require(\"node:worker_threads\"); parentPort.postMessage(process.execArgv);', { eval: true, execArgv: process.execArgv });\n\
+                 const wm = await new Promise((r) => w.once('message', r));\n\
+                 await new Promise((r) => w.once('exit', r));\n\
+                 console.log(JSON.stringify({ parent: process.execArgv, child: cm, worker: wm }));\n",
+            ),
+        ],
+    );
+
+    let o = ep9(&["run", "--", &dir.path("dd.js"), "--extra"]);
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (Some(0), "DOUBLE_DASH_OK --extra\n"),
+        "{}",
+        o.stderr
+    );
+
+    let mut cmd = command(ep9_bin(), &["run", &dir.path("spawn_run.js")], &[]);
+    cmd.current_dir(&dir.0);
+    let o = output(cmd);
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (Some(0), "0 RAN_FILE_OK\n"),
+        "{}",
+        o.stderr
+    );
+
+    let o = ep9_env(
+        &["--lazy-files=force", &dir.path("tier_child.mjs")],
+        &[("EP9_AS_NODE", "1")],
+    );
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (Some(0), "{\"parent\":[],\"child\":[],\"worker\":[]}\n"),
+        "{}",
+        o.stderr
+    );
+
+    #[cfg(feature = "jit")]
+    {
+        let o = ep9(&["run", "--tier=baseline", &dir.path("tier_child.mjs")]);
+        assert_eq!(
+            (o.code, o.stdout.as_str()),
+            (Some(0), "{\"parent\":[],\"child\":[],\"worker\":[]}\n"),
+            "{}",
+            o.stderr
+        );
+    }
+}

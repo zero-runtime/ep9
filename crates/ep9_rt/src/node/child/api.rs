@@ -16,15 +16,15 @@ use ep9_vm::{
 
 use super::super::errors::{self, Code, validate};
 use super::super::{buffer, get, inspect, process, shared, signals};
+use super::channel;
 use super::data::{
     ChildData, Cp, FILE_CP, assign_own_enumerable, assign_prop, assign_props, call_fn, call_method,
     call_method_key, call_timer, concat_strs, copy_array_items, def_fixed, emit_ev,
     get_buffer_ctor, get_idx, get_process, get_prop, get_slot, is_int32, is_str_eq, is_windows,
     join_array, join_js_strings, js_str, keep_of, key_d, make_errno_exception, match_ascii_table,
     mk_cb, mk_rec, new_abort_error, new_max_buffer_error, next_tick, obj_len, object_from_template,
-    on_ev, put_d, put_prop, put_props, set_idx, set_slot, shallow_copy_null_proto,
-    str_contains_nul, strings_to_js_array, throw_arg_type, throw_arg_val, throw_no_nul,
-    throw_not_built, to_str,
+    on_ev, put_d, put_prop, put_props, set_idx, set_slot, shallow_copy_null_proto, spread,
+    str_contains_nul, strings_to_js_array, throw_arg_type, throw_arg_val, throw_no_nul, to_str,
 };
 use super::process_handle::{
     build_run_options, copy_stdio_slots, cp_spawn_direct, js_strings, materialize_spawn_options,
@@ -1115,7 +1115,7 @@ fn spawn_sync_inner<'s>(
     } else {
         js_str(cx, "pipe")?
     };
-    let (parsed, _, _) = parse_valid_stdio(cx, d, stdio_in, true, false)?;
+    let (parsed, _) = parse_valid_stdio(cx, d, stdio_in, true, false)?;
 
     let raw_input = norm.raw.get(OPT_INPUT);
     let encoding = norm.raw.get(OPT_ENCODING);
@@ -1125,7 +1125,7 @@ fn spawn_sync_inner<'s>(
         Vec::new()
     };
 
-    let (slots, stdio_len) = slots_of(cx, &parsed)?;
+    let slots = slots_of(cx, &parsed)?;
     let limits = Limits {
         timeout: (timeout_ms > 0.0)
             .then(|| Duration::try_from_secs_f64(timeout_ms / 1000.0).ok())
@@ -1139,7 +1139,7 @@ fn spawn_sync_inner<'s>(
     // an fd cannot redirect the child's stdio.
     let stdio_res = {
         let rt = shared(cx)?;
-        copy_stdio_slots(&rt, &slots)
+        copy_stdio_slots(&rt, &slots, true)
     };
     let args_vec = js_strings(cx, norm.args_js.into())?;
 
@@ -1160,7 +1160,7 @@ fn spawn_sync_inner<'s>(
             norm.gid,
         ) {
             Err(e) => Err(e),
-            Ok(run_opts) => {
+            Ok((run_opts, _)) => {
                 rt.out.flush();
                 run::run(run_opts, input_bytes, &limits, || {
                     stopped = cx.poll_interrupt_now().err();
@@ -1210,7 +1210,8 @@ fn spawn_sync_inner<'s>(
     let output = cx.new_array();
     set_idx(cx, output.into(), 0, Local::null())?;
     let mut out_vals = [Local::null(); 2];
-    for (idx, (bytes_opt, slot_out)) in ran.output.into_iter().zip(&mut out_vals).enumerate() {
+    let stdio_len = parsed.len();
+    for (idx, bytes_opt) in ran.output.into_iter().enumerate() {
         let v = match bytes_opt {
             Some(bytes) => {
                 if let Some(enc) = direct_enc {
@@ -1226,10 +1227,12 @@ fn spawn_sync_inner<'s>(
             }
             None => Local::null(),
         };
-        *slot_out = v;
+        if let Some(to) = out_vals.get_mut(idx) {
+            *to = v;
+        }
         set_idx(cx, output.into(), (idx + 1) as u64, v)?;
     }
-    for i in 3..stdio_len {
+    for i in slots.len()..stdio_len {
         set_idx(cx, output.into(), i as u64, Local::null())?;
     }
 
@@ -2086,8 +2089,7 @@ fn custom_promise_cb<'s>(
 
 // ---- fork / _forkChild ---------------------------------------------------------------------------
 
-/// `fork(modulePath, args = [], options)`: runs Node's full validation, then delegates to `spawn`
-/// (which refuses the `'ipc'` channel with `ERR_METHOD_NOT_IMPLEMENTED`).
+/// `fork(modulePath, args = [], options)`: runs Node's full validation, then delegates to `spawn`.
 #[cold]
 fn host_fork<'s>(
     cx: &mut Cx<'s>,
@@ -2173,8 +2175,7 @@ fn host_fork<'s>(
     }
 
     let combined = cx.new_array();
-    let ea_obj = cx.to_object(exec_argv)?;
-    let at = copy_array_items(cx, combined, ea_obj, 0)?;
+    let at = spread(cx, combined, exec_argv, "execArgv")?;
     let mp_js = js_str(cx, &module_path)?;
     set_idx(cx, combined.into(), at, mp_js)?;
     let fa_obj = cx.to_object(fork_args_val)?;
@@ -2216,15 +2217,19 @@ fn host_fork<'s>(
     spawn_inner(cx, d, exec_path, combined.into(), opts.into())
 }
 
-/// `_forkChild(fd, serializationMode)`.
+/// `_forkChild(fd, serializationMode)`: the channel to the parent of this process.
 #[cold]
 fn host_fork_child<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
-    _args: Args<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(throw_not_built(cx, "child_process._forkChild()"))
+    let d = ChildData::of(cx, &args)?;
+    let fd = cx.to_int32(args.get(0))?;
+    let advanced = is_str_eq(cx, args.get(1), "advanced")?;
+    channel::to_parent(cx, d, fd, advanced)?;
+    Ok(Local::undefined())
 }
 
 #[cfg(test)]

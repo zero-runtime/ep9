@@ -36,6 +36,9 @@
     clippy::unreachable
 )]
 
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use ep9_tls::TlsEngine;
 use ep9_vm::{Args, Cx, HostFn, HostTable, JsObject, JsResult, JsStr, Local, PropAttrs};
 
@@ -45,7 +48,7 @@ use super::super::timers;
 use super::{
     It, Rec, assign, at, bound, buffer, bytes_of, closure, context, count, duplex, export,
     function, given, identity, is_a, listen, loaded, make_class as class_of, methods, net_of,
-    put_at, server, this_of, tick, warn, wrap,
+    put_at, rt, server, this_of, tick, warn, wrap,
 };
 use crate::net::sock::Setup;
 
@@ -72,6 +75,7 @@ methods! {
     set_key_cert => set_key_cert_steps;
     // listeners
     keylog_listener => keylog_listener_steps;
+    keylog_file => keylog_file_steps;
     session_listener => session_listener_steps;
     on_close => on_close_steps;
     destroy_later => destroy_later_steps;
@@ -499,6 +503,51 @@ fn destroy_ssl_steps<'s>(
 
 // ---- _init --------------------------------------------------------------------------------------------------------------
 
+/// `--tls-keylog=<file>`: each line of 'keylog' goes to the file.
+fn listen_for_file<'s>(cx: &mut Cx<'s>, t: Rec<'s>, this: Local<'s>) -> JsResult<()> {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    let rt = rt(cx)?;
+    let Some(file) = rt.node.text("--tls-keylog").filter(|f| !f.is_empty()) else {
+        return Ok(());
+    };
+    if !TOLD.swap(true, Ordering::Relaxed) {
+        let line = format!(
+            "Using --tls-keylog makes TLS connections insecure by writing secret key material to file {file}"
+        );
+        warn(cx, t, &line, &[])?;
+    }
+    let f = function(cx, t, It::OnKeylogFile, ("", 1), keylog_file)?;
+    listen(cx, this, "on", "keylog", f)
+}
+
+/// The line is in the file before the next step of the handshake. (node appends at a thread of its pool, and lines can
+/// change their order there.)
+fn keylog_file_steps<'s>(
+    cx: &mut Cx<'s>,
+    t: Rec<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    let rt = rt(cx)?;
+    let (Some(file), Some(line)) = (rt.node.text("--tls-keylog"), bytes_of(cx, args.get(0))?)
+    else {
+        return Ok(Local::undefined());
+    };
+    let mut how = std::fs::OpenOptions::new();
+    how.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+    let wrote = how.open(file).and_then(|mut f| f.write_all(&line));
+    if let Err(e) = wrote
+        && !TOLD.swap(true, Ordering::Relaxed)
+    {
+        let line = format!("Failed to write TLS keylog (this warning will not be repeated): {e}");
+        warn(cx, t, &line, &[])?;
+    }
+    Ok(Local::undefined())
+}
+
 fn keylog_listener_steps<'s>(
     cx: &mut Cx<'s>,
     t: Rec<'s>,
@@ -571,6 +620,7 @@ fn init_handle<'s>(
         let name = ("keylogNewListener", 1);
         let f = function(cx, t, It::KeylogNewListener, name, keylog_listener)?;
         listen(cx, this, "on", "newListener", f)?;
+        listen_for_file(cx, t, this)?;
     } else if count(cx, this, "keylog")? > 0.0 {
         wrap::change(cx, t, handle, |s| s.wants_keylog = true)?;
     }

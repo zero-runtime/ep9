@@ -2,7 +2,7 @@
 //! JS value.
 //!
 //! ```text
-//!  Options ─► spawn(): the program (Windows: windows.rs), arguments, environment, folder, stdio
+//!  Options ─► spawn(): the program (Windows: windows.rs), arguments, environment, folder, descriptors
 //!                      ─► ep9_platform::child, which says what the child gets
 //!  run(options, limits)
 //!    what stdin takes at once is written here; then a thread for its rest, one for each output pipe
@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 use ep9_os::pipe::{Bell, PipeReader, PipeWriter};
 use ep9_platform::child::{self, Child, End as PipeEnd, Slot, Started, Watch};
 
+use crate::cli::CHILD_ENV;
+
 #[cfg(windows)]
 use super::windows;
 
@@ -49,7 +51,8 @@ pub(super) struct Options {
     pub(super) search_cwd: String,
     /// `NAME=value`, in the order of the object.
     pub(super) env: Vec<String>,
-    pub(super) stdio: [Slot; 3],
+    /// The descriptors of the child from 0 on.
+    pub(super) stdio: Vec<Slot>,
     pub(super) detached: bool,
     #[cfg_attr(not(windows), expect(dead_code, reason = "a flag of Windows"))]
     pub(super) hide: bool,
@@ -59,9 +62,19 @@ pub(super) struct Options {
     pub(super) gid: Option<u32>,
 }
 
+/// Each child gets [`CHILD_ENV`]: with it a program of ep9 takes node's command line, as the callers of
+/// `process.execPath` write it, also if a shell stands between the two.
+fn mark(env: &mut Vec<String>) {
+    let mark = format!("{CHILD_ENV}=1");
+    if !env.contains(&mark) {
+        env.push(mark);
+    }
+}
+
 /// Starts the child.
 #[cfg(unix)]
-pub(super) fn spawn(o: Options) -> Result<Started> {
+pub(super) fn spawn(mut o: Options) -> Result<Started> {
+    mark(&mut o.env);
     let program = child::Program {
         file: o.file,
         args: o.args,
@@ -76,18 +89,17 @@ pub(super) fn spawn(o: Options) -> Result<Started> {
 
 /// Starts the child.
 #[cfg(windows)]
-pub(super) fn spawn(options: Options) -> Result<Started> {
+pub(super) fn spawn(mut options: Options) -> Result<Started> {
+    mark(&mut options.env);
     if windows::is_batch(&options.file) {
         return Err(Error::from(ErrorKind::InvalidInput));
     }
-    child::prepare();
-    command(options)?.spawn().map(Started::from)
+    let program = program(&options)?;
+    child::start(program, options.stdio)
 }
 
 #[cfg(windows)]
-fn command(o: Options) -> Result<std::process::Command> {
-    use std::os::windows::process::CommandExt as _;
-    use std::process::Stdio;
+fn program(o: &Options) -> Result<child::Program> {
     if o.uid.is_some() || o.gid.is_some() {
         return Err(Error::from(ErrorKind::Unsupported));
     }
@@ -109,38 +121,25 @@ fn command(o: Options) -> Result<std::process::Command> {
         cwd_first: std::env::var_os("NoDefaultCurrentDirectoryInExePath").is_none(),
     };
     let is_file = &mut |p: &str| std::fs::metadata(p).is_ok_and(|m| !m.is_dir());
-    let Some(mut program) = windows::search(&o.file, &places, is_file) else {
+    let Some(file) = windows::search(&o.file, &places, is_file) else {
         return Err(Error::from(ErrorKind::NotFound));
     };
     // (the system takes `x.bat\y\..` for x.bat, so the name of the file that starts counts too)
-    if std::path::absolute(&program).is_ok_and(|p| windows::is_batch(&p.to_string_lossy())) {
+    if std::path::absolute(&file).is_ok_and(|p| windows::is_batch(&p.to_string_lossy())) {
         return Err(Error::from(ErrorKind::InvalidInput));
     }
-    // (std takes a file `x.com.exe` before x.com: a dot at the end stops that, and the system drops it)
-    if !windows::stays(&program) {
-        program.push('.');
-    }
-    let mut c = std::process::Command::new(program);
-    for arg in o.args.iter().skip(1) {
-        if o.verbatim {
-            c.raw_arg(arg);
-        } else {
-            c.raw_arg(windows::quote(arg));
-        }
-    }
-    c.creation_flags(flags(&o));
-    c.env_clear().envs(env);
-    if let Some(cwd) = o.cwd {
-        c.current_dir(cwd);
-    }
-    let [i, out, err] = o.stdio.map(|slot| match slot {
-        Slot::Pipe => Stdio::piped(),
-        Slot::Null => Stdio::null(),
-        Slot::Inherit => Stdio::inherit(),
-        Slot::File(f) => f.into(),
-    });
-    c.stdin(i).stdout(out).stderr(err);
-    Ok(c)
+    let quote = |arg: &String| match o.verbatim {
+        true => arg.clone(),
+        false => windows::quote(arg),
+    };
+    Ok(child::Program {
+        file,
+        line: o.args.iter().map(quote).collect::<Vec<String>>().join(" "),
+        env: env.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        cwd: o.cwd.clone(),
+        flags: flags(o),
+        hide: o.hide,
+    })
 }
 
 #[cfg(windows)]
@@ -216,13 +215,13 @@ pub(super) struct Limits {
 pub(super) struct Ran {
     pub(super) pid: u32,
     pub(super) end: End,
-    /// The bytes of stdout and stderr; `None`: that one is no pipe.
-    pub(super) output: [Option<Vec<u8>>; 2],
+    /// The bytes of the descriptors from 1 on; `None`: that one is no pipe.
+    pub(super) output: Vec<Option<Vec<u8>>>,
     pub(super) trouble: Option<Trouble>,
 }
 
 enum Event {
-    /// Bytes of stdout (0) or stderr (1).
+    /// Bytes of a descriptor: 0 is stdout.
     Data(usize, Vec<u8>),
     /// The bytes before it were too many: the child has its signal, and this pipe is closed.
     Full,
@@ -342,8 +341,8 @@ pub(super) fn run(
         }),
     });
     let (to, events) = channel::<Event>();
-    let [_, out, err] = &ends;
-    let mut output = [out.is_some().then(Vec::new), err.is_some().then(Vec::new)];
+    let pipes = ends.iter().skip(1);
+    let mut output: Vec<Option<Vec<u8>>> = pipes.map(|p| p.is_some().then(Vec::new)).collect();
     let mut pipes = 0;
     let started = start_threads(ends, input, &all, &to, &mut pipes);
     drop(to);
@@ -424,7 +423,7 @@ pub(super) fn run(
 /// The threads of a blocking run; `pipes` counts those that will send [`Event::Closed`] or
 /// [`Event::Full`].
 fn start_threads(
-    [stdin, stdout, stderr]: [Option<PipeEnd>; 3],
+    ends: Vec<Option<PipeEnd>>,
     input: Vec<u8>,
     all: &Arc<Pipes>,
     to: &Sender<Event>,
@@ -437,6 +436,8 @@ fn start_threads(
         let _ = watch.wait();
         let _ = end.send(Event::Ended);
     })?;
+    let mut ends = ends.into_iter();
+    let stdin = ends.next().flatten();
     if let Some(stdin) = stdin.filter(|_| !input.is_empty()) {
         let mut pipe = PipeWriter::new(stdin)?;
         match pipe.start(input) {
@@ -452,7 +453,7 @@ fn start_threads(
             }
         }
     }
-    for (i, pipe) in [stdout, stderr].into_iter().enumerate() {
+    for (i, pipe) in ends.enumerate() {
         let Some(pipe) = pipe else { continue };
         let pipe = PipeReader::new(pipe)?;
         let (all, to) = (Arc::clone(all), to.clone());
@@ -511,7 +512,7 @@ mod tests {
             cwd: None,
             search_cwd: String::new(),
             env: vec!["PATH=/bin:/usr/bin".into()],
-            stdio: [Slot::Null, stdout, Slot::Pipe],
+            stdio: vec![Slot::Null, stdout, Slot::Pipe],
             detached: false,
             hide: false,
             verbatim: false,

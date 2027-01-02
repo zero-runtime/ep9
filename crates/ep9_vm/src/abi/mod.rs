@@ -63,7 +63,7 @@ use ep9_value::{JsResult, Throw};
 
 pub use self::jobs::{
     PromiseCapability, PromiseCombination, PromiseCombinator, PromiseListState,
-    PromiseRejectionOperation, PromiseRejectionTracker, PromiseState,
+    PromiseRejectionOperation, PromiseRejectionTracker, PromiseState, ThrownAt,
 };
 pub use self::local::{
     Downcast, FlatStr, JsArray, JsFunction, JsKey, JsObject, JsString, JsSymbol, JsValue, Local,
@@ -577,6 +577,7 @@ impl<'s> Cx<'s> {
 
     /// Makes `v` the pending exception.
     pub fn throw(&mut self, v: impl Into<Local<'s>>) -> Throw {
+        self.rt().shared.throw_site.take();
         self.rt().throw_value(v.into().bits());
         Throw
     }

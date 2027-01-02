@@ -29,32 +29,15 @@ pub(crate) fn read<'s>(
     moved: Option<Local<'s, JsObject>>,
     ports: Option<Local<'s, JsObject>>,
 ) -> JsResult<Local<'s>> {
-    let mut r = Reader {
-        k,
-        data: &wire.bytes,
-        pos: 0,
-        version: 0,
-        ids: None,
-        next_id: 0,
-        sabs: &wire.sabs,
-        keys: &wire.keys,
-        moved,
-        ports,
-        depth: 0,
-        hosts: None,
-        host_count: 0,
-    };
-    r.header(cx)?;
-    let v = r.object(cx)?;
-    if r.host_count > 0 {
-        r.host_data(cx)?;
-    }
-    Ok(v)
+    let mut r = Reader::new(k, &wire.bytes);
+    (r.sabs, r.keys) = (&wire.sabs, &wire.keys);
+    (r.moved, r.ports) = (moved, ports);
+    r.whole(cx)
 }
 
 /// One deserialization. Lives on the native stack.
-struct Reader<'s, 'b> {
-    k: Local<'s, JsObject>,
+pub(super) struct Reader<'s, 'b> {
+    pub(super) k: Local<'s, JsObject>,
     data: &'b [u8],
     pos: usize,
     version: u32,
@@ -69,9 +52,47 @@ struct Reader<'s, 'b> {
     /// A JS array of the DOMExceptions made (at the first one), and their count.
     hosts: Option<Local<'s, JsObject>>,
     host_count: u64,
+    /// The value came from another process (`channel.rs`).
+    channel: bool,
 }
 
 impl<'s, 'b> Reader<'s, 'b> {
+    fn new(k: Local<'s, JsObject>, data: &'b [u8]) -> Self {
+        Reader {
+            k,
+            data,
+            pos: 0,
+            version: 0,
+            ids: None,
+            next_id: 0,
+            sabs: &[],
+            keys: &[],
+            moved: None,
+            ports: None,
+            depth: 0,
+            hosts: None,
+            host_count: 0,
+            channel: false,
+        }
+    }
+
+    /// The reader of a message of another process.
+    pub(super) fn for_channel(k: Local<'s, JsObject>, data: &'b [u8]) -> Self {
+        let mut r = Reader::new(k, data);
+        r.channel = true;
+        r
+    }
+
+    /// The header and the one value of the bytes.
+    pub(super) fn whole(mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        self.header(cx)?;
+        let v = self.object(cx)?;
+        if self.host_count > 0 {
+            self.host_data(cx)?;
+        }
+        Ok(v)
+    }
+
     fn bad(&mut self, cx: &mut Cx<'s>) -> Throw {
         cx.throw_error(ErrorKind::Error, BAD_DATA)
     }
@@ -90,7 +111,7 @@ impl<'s, 'b> Reader<'s, 'b> {
 
     /// `ReadVarint<uint32_t>`: base-128, least significant first; bits past 32 are dropped
     /// (V8 stops after 5 bytes plus one).
-    fn varint(&mut self, cx: &mut Cx<'s>) -> JsResult<u32> {
+    pub(super) fn varint(&mut self, cx: &mut Cx<'s>) -> JsResult<u32> {
         match self.varint_opt() {
             Some(v) => Ok(v),
             None => Err(self.bad(cx)),
@@ -120,7 +141,7 @@ impl<'s, 'b> Reader<'s, 'b> {
         Ok(((u >> 1) as i32) ^ -((u & 1) as i32))
     }
 
-    fn raw(&mut self, cx: &mut Cx<'s>, len: usize) -> JsResult<&'b [u8]> {
+    pub(super) fn raw(&mut self, cx: &mut Cx<'s>, len: usize) -> JsResult<&'b [u8]> {
         let end = self.pos.checked_add(len);
         match end.and_then(|e| self.data.get(self.pos..e)) {
             Some(s) => {
@@ -190,7 +211,7 @@ impl<'s, 'b> Reader<'s, 'b> {
     // ---- values ------------------------------------------------------------------------------
 
     /// `ReadObject`: a value, then a view on it when it is a buffer and `V` follows.
-    fn object(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+    pub(super) fn object(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         cx.check_native_stack()?;
         if self.depth >= MAX_DEPTH {
             return Err(cx.throw_range_error("Maximum call stack size exceeded"));
@@ -725,6 +746,11 @@ impl<'s, 'b> Reader<'s, 'b> {
     /// index.
     fn host(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let id = self.new_id();
+        if self.channel {
+            let o = self.channel_host(cx)?;
+            self.add(cx, id, o)?;
+            return Ok(o);
+        }
         let kind = self.varint(cx)?;
         if kind == HOST_PORT {
             let port = self.listed(cx, self.ports)?;
@@ -797,7 +823,7 @@ fn hex_of(digits: &[u64]) -> String {
 }
 
 /// The prototype of the TypedArray kind of a Table 71 row.
-fn typed_array_proto(row: usize) -> IntrinsicId {
+pub(super) fn typed_array_proto(row: usize) -> IntrinsicId {
     match row {
         0 => IntrinsicId::Int8ArrayPrototype,
         1 => IntrinsicId::Uint8ArrayPrototype,

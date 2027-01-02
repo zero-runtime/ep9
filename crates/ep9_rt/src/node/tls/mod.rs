@@ -123,7 +123,7 @@ items! {
     // functions that are made once
     SniCallback KeylogNewListener NewListener OnCloseDestroy OnServerSecure OnSocketError OnSocketClose
     CreateContext CreateServer Connect
-    OnSocketKeylog OnConnectSecure OnConnectEnd OnConnection InitRead DestroySsl
+    OnSocketKeylog OnKeylogFile OnConnectSecure OnConnectEnd OnConnection InitRead DestroySsl
     // the lists of certificates, and what was said already
     Bundled Extra System Default Ciphers IsIpWarned IsAllWarned
 }
@@ -517,11 +517,22 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: &str) -> JsR
             for (name, v) in [("CLIENT_RENEG_LIMIT", 3), ("CLIENT_RENEG_WINDOW", 600)] {
                 define(cx, out, name, Local::int32(v))?;
             }
+            let rt = rt(cx)?;
+            let ciphers = rt.node.text("--tls-cipher-list");
             for (name, v) in [
-                ("DEFAULT_CIPHERS", super::crypto::constants::CIPHERS),
+                (
+                    "DEFAULT_CIPHERS",
+                    ciphers.unwrap_or(super::crypto::constants::CIPHERS),
+                ),
                 ("DEFAULT_ECDH_CURVE", "auto"),
-                ("DEFAULT_MIN_VERSION", "TLSv1.2"),
-                ("DEFAULT_MAX_VERSION", "TLSv1.3"),
+                (
+                    "DEFAULT_MIN_VERSION",
+                    version_of_line(&rt, &MIN_FLAGS, "TLSv1.2"),
+                ),
+                (
+                    "DEFAULT_MAX_VERSION",
+                    version_of_line(&rt, &MAX_FLAGS, "TLSv1.3"),
+                ),
             ] {
                 let v = text(cx, v)?;
                 define(cx, out, name, v)?;
@@ -531,6 +542,24 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: &str) -> JsR
     };
     cx.define_host_members(out, table, t.value())?;
     Ok(out.into())
+}
+
+/// The flags of node for the versions; the first one that is set counts.
+const MIN_FLAGS: [(&str, &str); 4] = [
+    ("--tls-min-v1.0", "TLSv1"),
+    ("--tls-min-v1.1", "TLSv1.1"),
+    ("--tls-min-v1.2", "TLSv1.2"),
+    ("--tls-min-v1.3", "TLSv1.3"),
+];
+const MAX_FLAGS: [(&str, &str); 2] = [("--tls-max-v1.3", "TLSv1.3"), ("--tls-max-v1.2", "TLSv1.2")];
+
+fn version_of_line(
+    rt: &Shared,
+    flags: &[(&str, &'static str)],
+    with_none: &'static str,
+) -> &'static str {
+    let set = flags.iter().find(|(flag, _)| rt.node.on(flag));
+    set.map_or(with_none, |(_, version)| version)
 }
 
 /// The record, if a program has loaded the module.

@@ -1,0 +1,31 @@
+in/.././main.js a => 0 "true a\n"
+../main.js => 0 "true \n"
+in/../none.js => 1 "" ! node:internal/modules/cjs/loader /   throw err; /   ^ /  / Error: Cannot find module 'DIR/none.js'
+ => 0 "2 true\n"
+-p  => 0 "not this\nundefined\n"
+-p let a: number = 5; a => 0 "5\n"
+-e import fs from "fs"; const a: string = typeof fs.read; console.log(a) => 0 "function\n"
+--input-type=module-typescript -e const a: number = 6; console.log(a, typeof require) => 0 "6 undefined\n"
+--input-type=commonjs-typescript -e const a: number = 7; console.log(a, typeof require) => 0 "7 function\n"
+ => 0 "8\n"
+--no-strip-types -e let a: number = 5; => 1 "" ! [eval]:1 / let a: number = 5; /      ^ /  / SyntaxError: Unexpected token ':'
+--input-type=commonjs -e let a: number = 5; => 1 "" ! [eval]:1 / let a: number = 5; /      ^ /  / SyntaxError: Unexpected token ':'
+--input-type=module main.js => 0 "true \n"
+--input-type=module DIR/a.mjs => 1 ""
+--disable-proto=other -p 1 => 12 "" ! PROGRAM: invalid mode passed to --disable-proto
+-r ./early.js -p module.isPreloading => 0 "true false\nfalse\n"
+-r ./early.js early.js => 0 "true false\n"
+-p process.connected => 0 "true\n"
+DIR/throws.js => 1 "" ! DIR/throws.js:3 /   throw made; /   ^
+DIR/throws.js => 1 "" ! DIR/throws.js:3 /   throw made; /   ^
+DIR/throws.js => 1 "" ! DIR/throws.js:3 /   throw made; /   ^
+DIR/throws.js => 1 "" ! DIR/throws.js:3 /   throw made; /   ^
+DIR/throws.js => 1 "" ! DIR/throws.js:3 /   throw made; /   ^
+DIR/throws.js => 1 "" ! DIR/throws.js:3 /   throw made; /   ^
+ => 1 "" ! [stdin]:2 / throw new Error("from stdin"); / ^
+TypeError execArgv is not iterable
+TypeError execArgv is not iterable
+TypeError execArgv is not iterable
+run two => 0 "the file run two\n"
+0
+the file run one

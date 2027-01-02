@@ -383,6 +383,16 @@ pub(crate) fn inspect<'s>(cx: &mut Cx<'s>, v: Local<'s>, depth: i32) -> JsResult
     inspect_with(cx, v, &o)
 }
 
+/// The text of an uncaught error: no function of the program makes it (`afterInspector` of `lib/internal/errors.js`).
+pub(crate) fn inspect_fatal<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
+    let mut o = Options::defaults(cx)?;
+    let depth = o.get(DEPTH).as_number().unwrap_or(f64::INFINITY);
+    o.set(DEPTH, Local::number(depth.max(5.0)));
+    o.set(CUSTOM_INSPECT, Local::boolean(false));
+    o.finish();
+    inspect_with(cx, v, &o)
+}
+
 /// [`inspect`] as a `JsString`, preserving any lone surrogates from custom inspect results,
 /// tags, constructor names or symbols.
 pub(crate) fn inspect_js<'s>(

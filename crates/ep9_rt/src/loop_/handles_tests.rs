@@ -174,28 +174,15 @@ fn marks_go_in_the_order_of_the_system() {
 /// was busy: all of them come before the immediate, as in node.
 #[test]
 fn each_kind_of_mark_has_its_place() {
-    use Source::{Async, End, First, Pipe};
+    use Source::{Async, End, First};
     let marks = [
         (
-            &[
-                ("p", Async),
-                ("c", Pipe),
-                ("c", End),
-                ("q", Async),
-                ("w", First),
-            ][..],
-            ["w p q c end-c imm", "p c end-c q w imm"],
+            &[("p", Async), ("c", End), ("q", Async), ("w", First)][..],
+            ["w p q end-c imm", "p end-c q w imm"],
         ),
         (
-            &[
-                ("d", Pipe),
-                ("c", Pipe),
-                ("d", End),
-                ("q", Async),
-                ("c", End),
-                ("p", Async),
-            ],
-            ["d c p q end-c end-d imm", "d c end-d q end-c p imm"],
+            &[("d", End), ("q", Async), ("c", End), ("p", Async)],
+            ["p q end-c end-d imm", "end-d q end-c p imm"],
         ),
         // (the word of a worker that waits comes with its end)
         (
@@ -232,15 +219,15 @@ fn each_kind_of_mark_has_its_place() {
     }
 }
 
-/// The signals of the system: each one is an event, behind the ports and the pipes. One that waits when its
+/// The signals of the system: each one is an event, behind the ports. One that waits when its
 /// handle closes is gone, and a handle with no reference keeps no loop alive.
 #[test]
-fn signals_come_behind_the_pipes() {
-    use Source::{Async, End, Pipe, Signal};
+fn signals_come_behind_the_ports() {
+    use Source::{Async, End, Signal};
     for order in BOTH {
         let mut h = Host::new(order);
         let kit = Rc::clone(&h.kit);
-        kit.open(&["s", "t", "p", "c", "d", "gone"]);
+        kit.open(&["s", "t", "p", "d", "gone"]);
         for (name, source) in [
             ("s", Signal),
             ("d", End),
@@ -248,11 +235,10 @@ fn signals_come_behind_the_pipes() {
             ("s", Signal),
             ("gone", Signal),
             ("p", Async),
-            ("c", Pipe),
         ] {
             kit.send_from(name, source);
         }
-        for name in ["s", "t", "p", "c", "d", "gone"] {
+        for name in ["s", "t", "p", "d", "gone"] {
             kit.lp.set_handle_ref(kit.id(name), false);
         }
         std::thread::sleep(Duration::from_millis(12));
@@ -268,13 +254,13 @@ fn signals_come_behind_the_pipes() {
         });
         h.on("more", |k| k.immediate("last"));
         let listed = match cfg!(target_os = "macos") {
-            true => "p c end-d signal-s signal-t signal-s imm more close-gone signal-t last",
-            false => "p c signal-s end-d signal-t signal-s imm more close-gone signal-t last",
+            true => "p end-d signal-s signal-t signal-s imm more close-gone signal-t last",
+            false => "p signal-s end-d signal-t signal-s imm more close-gone signal-t last",
         };
         let want = pick(
             order,
             listed,
-            "signal-s end-d signal-t signal-s p c imm more close-gone signal-t last",
+            "signal-s end-d signal-t signal-s p imm more close-gone signal-t last",
         );
         assert_eq!(h.run(), want, "{order:?}");
 
@@ -352,60 +338,43 @@ fn a_listener_with_a_signal_closes_after_the_next_poll() {
     }
 }
 
-/// The end of a child that came just now waits for the pass behind the CLOSE of its streams; with nothing of
-/// the child before it, it does not wait.
+/// The end of a child that came just now waits for the next look at its streams, and then for the pass behind their
+/// CLOSE; with no stream it does not wait.
 #[test]
 fn the_end_of_a_child_comes_behind_its_streams() {
     for order in BOTH {
-        let mut h = Host::new(order);
-        let kit = Rc::clone(&h.kit);
-        kit.lp.core.borrow_mut().handles.child_busy = limit(false);
-        kit.open(&["c", "stream", "d", "p"]);
-        kit.send_from("c", Source::Pipe);
-        kit.send_from("d", Source::End);
-        kit.send_from("c", Source::End);
-        kit.send(&["p"]);
-        kit.immediate("imm");
-        h.on("c", |k| k.close(&["stream"]));
-        h.on("imm", |k| k.send(&["p"]));
-        h.on("end-c", |k| k.close(&["c", "d", "p"]));
-        let want = pick(
-            order,
-            "c p end-d imm close-stream p end-c close-p close-d close-c",
-            "c end-d p imm close-stream end-c close-p close-d close-c",
-        );
-        assert_eq!(h.run(), want, "{order:?}");
-
-        // A loop that has waited for the last bytes: the same, however late it wakes.
-        let mut handles = Handles::new(order);
-        let waker = Reactor::waker(&ParkReactor::new());
-        let (id, signal) = handles.open(|| waker).expect("a handle");
-        signal.send_from(Source::Pipe);
-        signal.send_from(Source::End);
-        std::thread::sleep(Duration::from_millis(12));
-        // (Listed: the end of the pipes puts it off once more, and a process that writes on does not)
-        use Source::{End, Pipe};
-        let passes: &[&[Source]] = match order {
-            Order::Listed => &[&[Pipe], &[Pipe], &[Pipe, End]],
-            Order::Sent => &[&[Pipe], &[End, Pipe]],
-        };
-        for (i, want) in passes.iter().enumerate() {
-            assert!(handles.ready());
-            let mut sweep = handles.start_sweep(i == 0).expect("a mark");
-            for source in *want {
-                assert_eq!(
-                    handles.next(&mut sweep),
-                    Some((id, *source)),
-                    "{order:?} {i}"
-                );
+        // (the marks are young, or the loop has waited for them: no clock decides)
+        for old in [false, true] {
+            let mut handles = Handles::new(order);
+            handles.child_busy = limit(old);
+            let waker = || Reactor::waker(&ParkReactor::new());
+            let (c, end_c) = handles.open(waker).expect("a handle");
+            let (d, end_d) = handles.open(waker).expect("a handle");
+            end_c.send_from(Source::End);
+            end_d.send_from(Source::End);
+            // What each pass serves of the streams of `c`, and the ends that come in it. A process that writes on puts
+            // the end off for 2 passes only.
+            let passes: [(u32, &[u32]); 3] = match old {
+                false => [(0, &[d]), (1, &[]), (1, &[c])],
+                true => [(1, &[c, d]), (0, &[]), (0, &[])],
+            };
+            for (i, (streams, want)) in passes.into_iter().enumerate() {
+                let Some(mut sweep) = handles.start_sweep(false) else {
+                    assert!(want.is_empty(), "{order:?} {old} {i}");
+                    continue;
+                };
+                sweep.look_again(|child| child == c);
+                (0..streams).for_each(|_| sweep.stream(c));
+                let mut got = Vec::new();
+                while let Some((id, source)) = handles.next(&mut sweep) {
+                    assert_eq!(source, Source::End);
+                    got.push(id);
+                }
+                handles.end_sweep();
+                assert_eq!(got, want, "{order:?} {old} {i}");
             }
-            assert_eq!(handles.next(&mut sweep), None);
-            handles.end_sweep();
-            if i + 1 < passes.len() {
-                signal.send_from(Pipe);
-            }
+            assert!(!handles.ready());
         }
-        assert!(!handles.ready());
     }
 }
 
@@ -896,6 +865,27 @@ fn random_passes_have_the_order_of_libuv() {
             assert_eq!(h.listed().0, list);
         }
         assert!(served > 2000, "{served}");
+    }
+}
+
+/// A socket that a close callback closes waits for the next CLOSE, on Linux and macOS as all handles do.
+#[test]
+fn a_socket_that_a_close_callback_closes_is_late() {
+    for order in BOTH {
+        let mut h = Handles::new(order);
+        h.close_sock(1);
+        let mut pass = h.start_closes();
+        assert_eq!(h.next_close(&mut pass), Some(Closed::Sock(1)), "{order:?}");
+        h.close_sock(2);
+        assert_eq!(h.next_close(&mut pass), None, "{order:?}");
+        assert!(h.closes() && h.alive());
+        let mut pass = h.start_closes();
+        assert_eq!(h.next_close(&mut pass), Some(Closed::Sock(2)), "{order:?}");
+        assert_eq!(h.next_close(&mut pass), None, "{order:?}");
+        h.close_sock(3);
+        let mut pass = h.start_closes();
+        assert_eq!(h.next_close(&mut pass), Some(Closed::Sock(3)), "{order:?}");
+        assert!(!h.closes());
     }
 }
 

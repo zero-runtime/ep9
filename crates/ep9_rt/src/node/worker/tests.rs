@@ -261,10 +261,10 @@ fn worker_threads_unbuilt_exports_name_themselves() {
     assert_eq!((status, out), (0, want));
 }
 
-/// A file number of the parent names no file in a worker, and never a file that the worker opened itself.
-/// (node: the file of the parent.)
+/// A file number of the parent is good for a write in a worker, as in node, and never names a file that the worker
+/// opened itself. The worker cannot close it. (Windows: the numbers are those of a thread, so it names no file.)
 #[test]
-fn a_file_number_of_another_thread_is_no_file() {
+fn a_file_number_of_another_thread_is_no_file_to_close() {
     let dir = std::env::temp_dir().join(format!("ep9-worker-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder");
     let mut o = options(
@@ -290,6 +290,9 @@ fn a_file_number_of_another_thread_is_no_file() {
     let (status, ()) = in_a_thread(o, |_| ());
     let _ = std::fs::remove_dir_all(&dir);
     let out = String::from_utf8(buf.lock().expect("the output").clone()).expect("text");
-    let want = "false\nEBADF\nEBADF\nparent end worker\ntrue\n";
+    let want = match cfg!(unix) {
+        true => "false\nno error\nEBADF\nparentx end worker\ntrue\n",
+        false => "false\nEBADF\nEBADF\nparent end worker\ntrue\n",
+    };
     assert_eq!((status, out.as_str()), (0, want));
 }

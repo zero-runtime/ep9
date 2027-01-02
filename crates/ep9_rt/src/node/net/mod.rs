@@ -47,6 +47,7 @@
 //! | `server.rs` | the class `Server`, `BoundSocket` |
 //! | `address.rs` | `isIP`, the text of an address, `SocketAddress` |
 //! | `blocklist.rs` | `BlockList` |
+//! | `child.rs` | what `node:child_process` and `node:cluster` have of this module |
 //!
 //! All JS values live in one record ([`N`]), the closure data of each function here (H40 rule 4), kept as
 //! `K.mods["ep9:net"]`. No borrow of the socket table lives across a call into JS (H40 rule 12).
@@ -62,6 +63,7 @@
 
 mod address;
 mod blocklist;
+pub(super) mod child;
 mod connect;
 mod handle;
 mod server;
@@ -619,8 +621,12 @@ fn make_record<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<N<'s>> {
         let name = cx.new_private_name(name);
         n.put(cx, at, name.value())?;
     }
-    n.put(cx, It::AutoSelect, Local::boolean(true))?;
-    n.put(cx, It::AutoTimeout, Local::int32(250))?;
+    let node = std::sync::Arc::clone(&shared(cx)?.node);
+    let on = node.on("--network-family-autoselection");
+    n.put(cx, It::AutoSelect, Local::boolean(on))?;
+    let after = node.whole("--network-family-autoselection-attempt-timeout");
+    let after = after.map_or(250, |ms| ms.clamp(10, i64::from(i32::MAX)) as i32);
+    n.put(cx, It::AutoTimeout, Local::int32(after))?;
     load_streams(cx, n)?;
     handle::make_classes(cx, n)?;
     socket::make_class(cx, n)?;

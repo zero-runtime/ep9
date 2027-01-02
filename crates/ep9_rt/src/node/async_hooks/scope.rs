@@ -415,9 +415,10 @@ pub(crate) fn run_kept<'s, T>(
         }
         Err(t) if depth == 0 => Err(t),
         Err(t) => {
+            let at = cx.thrown_at();
             let e = cx.catch_exception(t)?;
             leave(cx, rt, prior)?;
-            Err(cx.throw(e))
+            Err(cx.throw_again(e, at))
         }
     }
 }

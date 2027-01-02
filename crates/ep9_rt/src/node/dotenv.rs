@@ -101,6 +101,11 @@ fn parse(text: &str) -> BTreeMap<String, String> {
     vars
 }
 
+/// The variables of the text of a file of `--env-file`.
+pub(crate) fn pairs(text: &str) -> Vec<(String, String)> {
+    parse(text).into_iter().collect()
+}
+
 /// `util.parseEnv(content)`.
 pub(super) fn parse_env<'s>(
     cx: &mut Cx<'s>,

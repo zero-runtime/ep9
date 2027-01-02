@@ -187,6 +187,17 @@ impl OpMap {
     }
 }
 
+impl Works {
+    /// How many calls are under way: those with a callback, and those of promises.
+    pub(super) fn requests(&self) -> [usize; 2] {
+        let ops = self.ops.borrow();
+        let all = ops.slots.iter().flatten();
+        let callback = super::promises::Mode::Callback;
+        let callbacks = all.filter(|(_, op)| op.mode() == callback).count();
+        [callbacks, ops.len - callbacks]
+    }
+}
+
 /// The state of all async forms (in [`Files`](files::Files)).
 #[derive(Default)]
 pub(super) struct Works {

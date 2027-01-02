@@ -980,9 +980,10 @@ fn emit_list<'s>(
     match r {
         Ok(()) => count_emitting(cx, d, handler, -1),
         Err(t) => {
+            let at = cx.thrown_at();
             let e = cx.catch_exception(t)?;
             count_emitting(cx, d, handler, -1)?;
-            Err(cx.throw(e))
+            Err(cx.throw_again(e, at))
         }
     }
 }

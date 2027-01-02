@@ -60,6 +60,7 @@ for (const bad of [
   '--test-reporter-destination=stdout', '--test-timeout=-1', '--test-concurrency=-1', '--test-random-seed=-1',
 ]) {
   const { status, stderr } = spawnSync(process.execPath, [...program, '--test', bad, 'x.js'], { cwd: dir, env, encoding: 'utf8' });
-  print(bad, status !== 0, /(\w+Error \[|--\S+ requires|invalid value).*/.exec(stderr)?.[0]);
+  // (an error with no line of a stack has the `{` of its fields behind its message)
+  print(bad, status !== 0, /(\w+Error \[|--\S+ requires|invalid value).*/.exec(stderr)?.[0].replace(/ \{$/, ''));
 }
 fs.rmSync(dir, { recursive: true });

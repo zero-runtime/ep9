@@ -28,9 +28,14 @@
 //! A byte handler runs inside POLL on the JS thread. It reaches its connection only through its
 //! [`ConnCx`]: it must not call a `Loop` method (the loop is borrowed during POLL).
 
+pub(crate) mod child;
 pub(crate) mod dns;
 #[cfg(unix)]
 mod eye;
+#[cfg(any(windows, test))]
+mod frame;
+#[cfg(any(windows, all(test, unix)))]
+mod given;
 pub(crate) mod http;
 pub(crate) mod room;
 pub(crate) mod sock;

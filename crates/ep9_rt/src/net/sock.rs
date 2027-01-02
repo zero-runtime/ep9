@@ -125,6 +125,9 @@ pub(super) enum Stream {
     Client(tokio::net::windows::named_pipe::NamedPipeClient),
     #[cfg(windows)]
     Server(tokio::net::windows::named_pipe::NamedPipeServer),
+    /// The end of a pipe to the parent of this process, or to a child.
+    #[cfg(windows)]
+    Given(super::given::GivenPipe),
 }
 
 /// `$f` of the stream in each kind of a socket; `$file` for a FIFO.
@@ -140,6 +143,8 @@ macro_rules! each {
             Stream::Client($v) => $f,
             #[cfg(windows)]
             Stream::Server($v) => $f,
+            #[cfg(windows)]
+            Stream::Given($file) => $g,
         }
     };
 }
@@ -170,18 +175,15 @@ impl Stream {
     }
 
     /// One read of the system. Pending: nothing is there, and the source of `cx` is woken when there is.
-    fn poll_read(&mut self, cx: &mut Context<'_>, to: &mut [u8]) -> Poll<io::Result<usize>> {
+    pub(super) fn poll_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        to: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
         loop {
             let mut buf = ReadBuf::new(to);
             let r = each!(self, s => Pin::new(s).poll_read(cx, &mut buf), f => {
-                let Poll::Ready(guard) = f.poll_read_ready(cx) else {
-                    return Poll::Pending;
-                };
-                let got = guard?.try_io(|f| io::Read::read(&mut f.get_ref(), buf.initialize_unfilled()));
-                match got {
-                    Err(_) => continue,
-                    Ok(r) => Poll::Ready(r.map(|n| buf.advance(n))),
-                }
+                read_other(f, cx, buf.initialize_unfilled()).map_ok(|n| buf.advance(n))
             });
             match r {
                 Poll::Pending => return Poll::Pending,
@@ -202,6 +204,10 @@ impl Stream {
         match self.os() {
             Some(s) => os::write_now(s, parts),
             None => {
+                #[cfg(windows)]
+                if let Stream::Given(g) = self {
+                    return g.write_now(parts.iter().flat_map(|p| p.iter().copied()).collect());
+                }
                 each!(self, s => s.try_write_vectored(parts), _f => Err(io::ErrorKind::WouldBlock.into()))
             }
         }
@@ -218,15 +224,8 @@ impl Stream {
     /// Writes when the reactor says so. Pending: the source of `cx` is woken when the system takes more.
     fn poll_write(&mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
         loop {
-            let r = each!(self, s => Pin::new(s).poll_write(cx, bytes), f => {
-                let Poll::Ready(guard) = f.poll_write_ready(cx) else {
-                    return Poll::Pending;
-                };
-                match guard?.try_io(|f| io::Write::write(&mut f.get_ref(), bytes)) {
-                    Err(_) => continue,
-                    Ok(r) => Poll::Ready(r),
-                }
-            });
+            let r =
+                each!(self, s => Pin::new(s).poll_write(cx, bytes), f => write_other(f, cx, bytes));
             match r {
                 Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {}
                 r => return r,
@@ -235,9 +234,57 @@ impl Stream {
     }
 }
 
+#[cfg(unix)]
+fn read_other(
+    file: &AsyncFd<std::fs::File>,
+    cx: &mut Context<'_>,
+    to: &mut [u8],
+) -> Poll<io::Result<usize>> {
+    loop {
+        let mut guard = std::task::ready!(file.poll_read_ready(cx))?;
+        if let Ok(r) = guard.try_io(|f| io::Read::read(&mut f.get_ref(), to)) {
+            return Poll::Ready(r);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write_other(
+    file: &AsyncFd<std::fs::File>,
+    cx: &mut Context<'_>,
+    bytes: &[u8],
+) -> Poll<io::Result<usize>> {
+    loop {
+        let mut guard = std::task::ready!(file.poll_write_ready(cx))?;
+        if let Ok(r) = guard.try_io(|f| io::Write::write(&mut f.get_ref(), bytes)) {
+            return Poll::Ready(r);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_other(
+    end: &mut super::given::GivenPipe,
+    cx: &mut Context<'_>,
+    to: &mut [u8],
+) -> Poll<io::Result<usize>> {
+    end.poll_read(cx, to)
+}
+
+#[cfg(windows)]
+fn write_other(
+    end: &mut super::given::GivenPipe,
+    cx: &mut Context<'_>,
+    bytes: &[u8],
+) -> Poll<io::Result<usize>> {
+    end.poll_write(cx, bytes)
+}
+
 /// A listener at the reactor.
-enum Door {
+pub(super) enum Door {
     Tcp(TcpListener),
+    #[cfg(windows)]
+    SharedTcp(SharedDoor),
     #[cfg(unix)]
     Unix(LocalDoor),
     #[cfg(windows)]
@@ -282,7 +329,7 @@ fn accept_local(door: &LocalDoor, cx: &mut Context<'_>) -> Poll<io::Result<UnixS
 
 /// The listener of a named pipe: it always has one end more than it has connections.
 #[cfg(windows)]
-struct PipeDoor {
+pub(super) struct PipeDoor {
     path: std::ffi::OsString,
     /// The end that waits for the next client.
     next: Option<tokio::net::windows::named_pipe::NamedPipeServer>,
@@ -319,10 +366,151 @@ impl PipeDoor {
     }
 }
 
+/// Windows: overlapped `AcceptEx` listener for TCP sockets shared across processes.
+///
+/// WinSock `accept()` can block inside the kernel even with `FIONBIO = 1` when two processes
+/// sharing a `WSADuplicateSocketW` listening socket race on a single connection. Overlapped
+/// `AcceptEx` on a tiny thread cancels cleanly via `Bell` on close.
+#[cfg(windows)]
+#[derive(Default)]
+struct SharedDoorInner {
+    ready: VecDeque<io::Result<Owned>>,
+    waker: Option<std::task::Waker>,
+    closed: bool,
+}
+
+#[cfg(windows)]
+struct SharedDoorState {
+    inner: std::sync::Mutex<SharedDoorInner>,
+    changed: std::sync::Condvar,
+    bell: ep9_os::pipe::Bell,
+}
+
+#[cfg(windows)]
+impl SharedDoorState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, SharedDoorInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(windows)]
+pub(super) struct SharedDoor {
+    listen: Arc<Owned>,
+    local: SocketAddr,
+    shared: Arc<SharedDoorState>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl SharedDoor {
+    pub(super) fn new(fd: Owned) -> io::Result<SharedDoor> {
+        let std_l = std::net::TcpListener::from(fd);
+        let local = std_l.local_addr()?;
+        let listen = Arc::new(Owned::from(std_l));
+        let mut acceptor = os::give::Acceptor::new(Arc::clone(&listen))?;
+        let shared = Arc::new(SharedDoorState {
+            inner: std::sync::Mutex::new(SharedDoorInner::default()),
+            changed: std::sync::Condvar::new(),
+            bell: ep9_os::pipe::Bell::new()?,
+        });
+        let bg = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .stack_size(128 << 10)
+            .spawn(move || {
+                loop {
+                    {
+                        let mut st = bg.lock();
+                        while !st.closed && !st.ready.is_empty() {
+                            st = bg
+                                .changed
+                                .wait(st)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                        if st.closed {
+                            return;
+                        }
+                    }
+                    let got = match acceptor.accept(&bg.bell) {
+                        Ok(None) => return,
+                        Ok(Some(sock)) => Ok(sock),
+                        Err(e) => Err(e),
+                    };
+                    let waker = {
+                        let mut st = bg.lock();
+                        if st.closed {
+                            if let Ok(sock) = got {
+                                let _ = os::reset_on_close(borrow(&sock));
+                            }
+                            return;
+                        }
+                        st.ready.push_back(got);
+                        st.waker.take()
+                    };
+                    if let Some(w) = waker {
+                        w.wake();
+                    }
+                }
+            })?;
+        Ok(SharedDoor {
+            listen,
+            local,
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    pub(super) fn socket(&self) -> Borrowed<'_> {
+        borrow(&self.listen)
+    }
+
+    fn local_addr(&self) -> SocketAddr {
+        self.local
+    }
+
+    fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Stream>> {
+        let mut st = self.shared.lock();
+        if let Some(r) = st.ready.pop_front() {
+            self.shared.changed.notify_all();
+            drop(st);
+            return Poll::Ready(r.and_then(|s| {
+                Ok(Stream::Tcp(TcpStream::from_std(
+                    std::net::TcpStream::from(s),
+                )?))
+            }));
+        }
+        st.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SharedDoor {
+    fn drop(&mut self) {
+        {
+            let mut st = self.shared.lock();
+            st.closed = true;
+            while let Some(r) = st.ready.pop_front() {
+                if let Ok(sock) = r {
+                    let _ = os::reset_on_close(borrow(&sock));
+                }
+            }
+        }
+        self.shared.changed.notify_all();
+        self.shared.bell.ring();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 impl Door {
     fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Stream>> {
         match self {
             Door::Tcp(l) => l.poll_accept(cx).map_ok(|(s, _)| Stream::Tcp(s)),
+            #[cfg(windows)]
+            Door::SharedTcp(d) => d.poll_accept(cx),
             #[cfg(unix)]
             Door::Unix(l) => accept_local(l, cx).map_ok(Stream::Unix),
             #[cfg(windows)]
@@ -331,7 +519,7 @@ impl Door {
     }
 }
 
-enum State {
+pub(super) enum State {
     /// No descriptor yet (libuv makes it with the first bind or connect).
     Fresh,
     /// It has a descriptor, and is not at the reactor.
@@ -352,7 +540,7 @@ enum State {
 
 /// Windows: a client of a named pipe whose ends are all in use tries again and again.
 #[cfg(windows)]
-struct Dial {
+pub(super) struct Dial {
     path: std::ffi::OsString,
     until: std::time::Instant,
     next: Pin<Box<tokio::time::Sleep>>,
@@ -367,13 +555,16 @@ enum Connect {
 }
 
 /// A write that waits.
-struct Out {
-    bytes: OutBytes,
+pub(super) struct Out {
+    pub(super) bytes: OutBytes,
     /// So many of them are out.
-    at: usize,
-    more: More,
+    pub(super) at: usize,
+    pub(super) more: More,
     /// A write of the socket below a TLS connection: it goes out as it is ([`Net::sock_raw`]).
-    is_raw: bool,
+    pub(super) is_raw: bool,
+    /// The descriptor that goes with the first byte ([`Net::sock_give`]).
+    #[cfg(unix)]
+    pub(super) give: Option<Owned>,
 }
 
 /// Does the next [`Out`] belong to the same write? Only the last one tells the program that the write is over.
@@ -387,7 +578,7 @@ pub(crate) enum More {
 }
 
 /// The bytes of an [`Out`].
-enum OutBytes {
+pub(super) enum OutBytes {
     Own(Vec<u8>),
     /// So many bytes in a buffer that the caller keeps: number `view` of its write.
     Held {
@@ -403,12 +594,12 @@ pub(crate) const HOLD: usize = 1 << 16;
 /// A socket of `node:net`.
 pub(super) struct Sock {
     kind: SockKind,
-    state: State,
+    pub(super) state: State,
     pub(super) src: Source,
     connect: Option<Connect>,
     /// A connection that the pass took from the listener.
     waiting: Option<io::Result<Stream>>,
-    out: VecDeque<Out>,
+    pub(super) out: VecDeque<Out>,
     /// The bytes in `out` that wait.
     out_len: usize,
     /// The writes and ends that are over, and the program did not hear of it yet.
@@ -421,7 +612,7 @@ pub(super) struct Sock {
     fed: Fed,
     /// It is or was a listener.
     door: bool,
-    reading: bool,
+    pub(super) reading: bool,
     /// The program reads into a buffer of its own.
     direct: bool,
     /// The program sees it as a reason to go on.
@@ -429,13 +620,20 @@ pub(super) struct Sock {
     /// It counts in [`Net::holding`].
     counted: bool,
     /// The bind found the address in use: the listen or the connect says so.
-    late_error: Option<io::Error>,
+    pub(super) late_error: Option<io::Error>,
+    /// Windows: it came from another process, a listener (true) or a connection.
+    #[cfg(windows)]
+    pub(super) came: Option<bool>,
     no_delay: bool,
     keep_alive: Option<KeepAlive>,
     read: u64,
-    written: u64,
+    pub(super) written: u64,
     /// The engine of a TLS connection: then `out` has plain bytes, and what the system gets are records.
     tls: Option<Box<Tls>>,
+    /// The handle of the child whose stream it is, or 0 (`net/child.rs`).
+    pub(super) child: u32,
+    /// It is the channel between a child and its parent: descriptors come over it.
+    pub(super) channel: Option<Box<super::child::Channel>>,
     /// The file of the local socket that this listener made: its close removes it.
     #[cfg(unix)]
     path: Option<Vec<u8>>,
@@ -516,11 +714,15 @@ impl Sock {
             refed: true,
             counted: false,
             late_error: None,
+            #[cfg(windows)]
+            came: None,
             no_delay: false,
             keep_alive: None,
             read: 0,
             written: 0,
             tls: None,
+            child: 0,
+            channel: None,
             #[cfg(unix)]
             path: None,
             #[cfg(windows)]
@@ -582,7 +784,7 @@ impl Sock {
         asks && self.refed || requests
     }
 
-    fn os(&self) -> Option<Borrowed<'_>> {
+    pub(super) fn os(&self) -> Option<Borrowed<'_>> {
         match &self.state {
             State::Made(s) => Some(borrow(s)),
             State::Stream(s) => s.os(),
@@ -664,6 +866,17 @@ impl Sock {
                 }
                 OutBytes::Own(bytes) => match bytes.get(o.at..).filter(|rest| !rest.is_empty()) {
                     None => Ok(()),
+                    #[cfg(unix)]
+                    Some(rest) if let Some(fd) = &o.give => match s.poll_give(&mut cx, rest, fd) {
+                        Poll::Pending => return None,
+                        Poll::Ready(Ok(n)) => {
+                            o.give = None;
+                            o.at += n;
+                            self.out_len = self.out_len.saturating_sub(n);
+                            continue;
+                        }
+                        Poll::Ready(Err(e)) => Err(e),
+                    },
                     Some(rest) => match s.poll_write(&mut cx, rest) {
                         Poll::Pending => return None,
                         Poll::Ready(Ok(n)) => {
@@ -768,14 +981,14 @@ fn watch(file: std::fs::File) -> io::Result<AsyncFd<std::fs::File>> {
 }
 
 impl Net {
-    fn sock(&mut self, id: u32) -> io::Result<&mut Sock> {
+    pub(super) fn sock(&mut self, id: u32) -> io::Result<&mut Sock> {
         match self.slots.get_mut(index(id)) {
             Some(Slot::Sock(s)) if !matches!(s.state, State::Closed) => Ok(s),
             _ => Err(no_socket()),
         }
     }
 
-    fn sock_ref(&self, id: u32) -> Option<&Sock> {
+    pub(super) fn sock_ref(&self, id: u32) -> Option<&Sock> {
         match self.slots.get(index(id)) {
             Some(Slot::Sock(s)) => Some(s),
             _ => None,
@@ -799,14 +1012,14 @@ impl Net {
     }
 
     /// The next pass looks at the socket `id`.
-    fn look_at(&mut self, id: u32) {
+    pub(super) fn look_at(&mut self, id: u32) {
         if let Some(s) = self.sock_ref(id) {
             s.src.requeue();
         }
         self.recount(id);
     }
 
-    fn put_sock(&mut self, kind: SockKind, state: State) -> u32 {
+    pub(super) fn put_sock(&mut self, kind: SockKind, state: State) -> u32 {
         let list = Arc::clone(self.ready.get_or_insert_with(Arc::default));
         let id = self.alloc();
         if let Some(slot) = self.slots.get_mut(index(id)) {
@@ -822,7 +1035,8 @@ impl Net {
 
     /// The socket `id` gets the descriptor `fd` of the program.
     #[cfg(unix)]
-    pub(crate) fn sock_open(&mut self, id: u32, fd: i32) -> io::Result<()> {
+    /// `had`: the descriptor itself, from a part of the runtime that had it.
+    pub(crate) fn sock_open(&mut self, id: u32, fd: i32, had: Option<Owned>) -> io::Result<()> {
         let s = self.sock(id)?;
         if !matches!(s.state, State::Fresh) {
             return Err(invalid());
@@ -831,6 +1045,7 @@ impl Net {
         let is_fd = |i: &u32| fd >= 0 && self.sock_fd(*i) == fd;
         let ids = 1..=u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
         let fd = match ids.into_iter().find(is_fd) {
+            None if let Some(had) = had => os::adopt(std::os::fd::IntoRawFd::into_raw_fd(had))?,
             // libuv knows only the descriptors that its loop watches, and a bound socket is none of them
             // (`listen({ fd: bound.fd() })`). The descriptor moves, so it is closed one time.
             Some(i) if self.sock_made(i) => self.sock_take(i)?,
@@ -859,7 +1074,7 @@ impl Net {
 
     /// Windows has no descriptors that a program could give.
     #[cfg(windows)]
-    pub(crate) fn sock_open(&mut self, id: u32, _fd: i32) -> io::Result<()> {
+    pub(crate) fn sock_open(&mut self, id: u32, _fd: i32, _had: Option<Owned>) -> io::Result<()> {
         self.sock(id)?;
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -935,11 +1150,18 @@ impl Net {
         }
         let door = match std::mem::replace(&mut s.state, State::Fresh) {
             State::Made(fd) => {
-                if let Err(e) = os::listen(borrow(&fd), backlog) {
+                // (Windows: the process that made the socket listens already)
+                #[cfg(windows)]
+                let listens = s.came == Some(true);
+                #[cfg(unix)]
+                let listens = false;
+                if !listens && let Err(e) = os::listen(borrow(&fd), backlog) {
                     s.state = State::Made(fd);
                     return Err(e);
                 }
                 match s.kind {
+                    #[cfg(windows)]
+                    SockKind::Tcp if listens => Door::SharedTcp(SharedDoor::new(fd)?),
                     SockKind::Tcp => Door::Tcp(TcpListener::from_std(fd.into())?),
                     #[cfg(unix)]
                     SockKind::Pipe => Door::Unix(local_door(fd)?),
@@ -1132,7 +1354,7 @@ impl Net {
     }
 
     /// Makes a stream of a descriptor of the program, for its first read or write.
-    fn as_stream(s: &mut Sock, rt: &Rt) -> io::Result<()> {
+    pub(super) fn as_stream(s: &mut Sock, rt: &Rt) -> io::Result<()> {
         if !matches!(s.state, State::Made(_)) {
             return Ok(());
         }
@@ -1140,6 +1362,9 @@ impl Net {
         let State::Made(fd) = std::mem::replace(&mut s.state, State::Fresh) else {
             return Ok(());
         };
+        // (a child that has the same socket as its stdin or stdout can have changed that)
+        #[cfg(unix)]
+        os::stop_blocking(borrow(&fd))?;
         s.state = State::Stream(match s.kind {
             SockKind::Tcp => Stream::Tcp(TcpStream::from_std(fd.into())?),
             #[cfg(unix)]
@@ -1185,6 +1410,10 @@ impl Net {
         s.direct = direct;
         if !s.reading {
             s.reading = true;
+            #[cfg(windows)]
+            if let State::Stream(Stream::Given(g)) = &s.state {
+                g.start_read();
+            }
             self.look_at(id);
         }
         Ok(())
@@ -1392,16 +1621,26 @@ impl Net {
     }
 
     fn wait_out(&mut self, id: u32, bytes: OutBytes, at: usize, more: More) -> Wrote {
-        if let Ok(s) = self.sock(id) {
-            s.out_len += bytes.len().saturating_sub(at);
-            let is_raw = s.tls.as_ref().is_some_and(|t| t.is_raw_call);
-            let out = Out {
+        let tls = self.sock_ref(id).and_then(|s| s.tls.as_ref());
+        let is_raw = tls.is_some_and(|t| t.is_raw_call);
+        self.push_out(
+            id,
+            Out {
                 bytes,
                 at,
                 more,
                 is_raw,
-            };
-            match is_raw {
+                #[cfg(unix)]
+                give: None,
+            },
+        )
+    }
+
+    /// The write `out` waits for the system.
+    pub(super) fn push_out(&mut self, id: u32, out: Out) -> Wrote {
+        if let Ok(s) = self.sock(id) {
+            s.out_len += out.bytes.len().saturating_sub(out.at);
+            match out.is_raw {
                 // (in front of what the TLS connection has to say)
                 true => s.out.insert(s.raw_count(), out),
                 false => s.out.push_back(out),
@@ -1468,6 +1707,7 @@ impl Net {
         s.out = VecDeque::new();
         s.done = VecDeque::new();
         s.tls = None;
+        s.channel = None;
         self.recount(id);
     }
 
@@ -1599,6 +1839,8 @@ impl Net {
         match &s.state {
             State::Stream(Stream::Tcp(s)) => s.local_addr(),
             State::Door(Door::Tcp(l)) => l.local_addr(),
+            #[cfg(windows)]
+            State::Door(Door::SharedTcp(l)) => Ok(l.local_addr()),
             #[cfg(unix)]
             State::Made(fd) => {
                 use std::os::fd::AsFd as _;
@@ -1618,7 +1860,15 @@ impl Net {
     pub(crate) fn sock_peer(&self, id: u32) -> io::Result<SocketAddr> {
         match &self.sock_ref(id).ok_or_else(no_socket)?.state {
             State::Stream(Stream::Tcp(s)) => s.peer_addr(),
-            State::Made(_) | State::Door(_) => Err(not_connected()),
+            // (one of another process, or that of a descriptor: it can have a peer)
+            State::Made(fd) => {
+                #[cfg(unix)]
+                let fd = std::os::fd::AsFd::as_fd(fd);
+                #[cfg(windows)]
+                let fd = std::os::windows::io::AsSocket::as_socket(fd);
+                std::net::TcpStream::from(fd.try_clone_to_owned()?).peer_addr()
+            }
+            State::Door(_) => Err(not_connected()),
             _ => Err(no_socket()),
         }
     }
@@ -1845,7 +2095,11 @@ impl Net {
                     if t.poll_readable(&mut cx) {
                         return Some(SockEvent::Readable);
                     }
-                } else if let Poll::Ready(r) = t.poll_read(&mut cx, to) {
+                } else if let Poll::Ready(r) = match &mut s.channel {
+                    #[cfg(unix)]
+                    Some(channel) => t.poll_receive(&mut cx, to, channel),
+                    _ => t.poll_read(&mut cx, to),
+                } {
                     let event = Net::after_read(&mut s.reading, &mut s.read, r);
                     if let SockEvent::Read(n) = &event
                         && *n < SCRATCH

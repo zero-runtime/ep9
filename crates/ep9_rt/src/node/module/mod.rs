@@ -1221,7 +1221,9 @@ fn make_cjs_conditions<'s>(cx: &mut Cx<'s>) -> JsResult<(Local<'s, JsArray>, Loc
     } else {
         &["require", "node", "module-sync"]
     };
-    for (i, item) in items.iter().enumerate() {
+    let node = std::sync::Arc::clone(&shared(cx)?.node);
+    let more = node.list("--conditions").iter().map(String::as_str);
+    for (i, item) in items.iter().copied().chain(more).enumerate() {
         let s = js_str(cx, item)?;
         cx.create_data_property_index_or_throw(arr, i as u64, s)?;
         cx.collection_set(set, ObjectClass::Set, s, Local::undefined())?;
@@ -1270,7 +1272,8 @@ fn proto_is_preloading<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let data = Data::of(cx, &args)?;
-    Ok(Local::boolean(has_flag(cx, data, FLAG_IS_PRELOADING)))
+    let is = has_flag(cx, data, FLAG_IS_PRELOADING) || shared(cx)?.preloading.get();
+    Ok(Local::boolean(is))
 }
 
 fn proto_get_parent_steps<'s>(
@@ -1875,6 +1878,24 @@ fn register_hooks_steps<'s>(
 ) -> JsResult<Local<'s>> {
     let data = Data::of(cx, &args)?;
     hooks::register_hooks(cx, data, args.get(0))
+}
+
+/// `Module.runMain(main)`, if the program has put another function there before its entry runs (with `-r`): true.
+pub(crate) fn run_patched_main<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    main: &str,
+) -> JsResult<bool> {
+    let module = super::get(cx, k, "node:module")?;
+    let run = get_prop(cx, module, "runMain")?;
+    let (own, data) = (cx.closure_data(run), get_prop(cx, module, "_load")?);
+    let data = cx.closure_data(data);
+    if !run.is_callable() || own.is_object() && cx.is_strictly_equal(own, data) {
+        return Ok(false);
+    }
+    let main = js_str(cx, main)?;
+    call_js(cx, run, module, &[main.into()])?;
+    Ok(true)
 }
 
 fn run_main_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {

@@ -7,6 +7,7 @@ use ep9_frontend::LazyEval;
 use ep9_heap::HeapConfig;
 use ep9_vm::{Dispatch, ExecOptions, IsolateConfig};
 
+use crate::cli::NodeOptions;
 use crate::inspect::InspectOptions;
 use crate::load::UnitFolder;
 use crate::node::TestOptions;
@@ -73,6 +74,8 @@ pub struct RuntimeOptions {
     pub inspect: Option<InspectOptions>,
     /// The flags of `node:test` (`--test`, `--test-only`, ..).
     pub tests: TestOptions,
+    /// The options of node's command line (`cli/node.rs`). Empty: node with no option.
+    pub node: Arc<NodeOptions>,
 }
 
 impl Default for RuntimeOptions {
@@ -103,6 +106,7 @@ impl Default for RuntimeOptions {
             source_maps: false,
             inspect: None,
             tests: TestOptions::default(),
+            node: Arc::default(),
         }
     }
 }
@@ -144,6 +148,8 @@ pub enum Entry {
     Tests,
     /// Source text, named `[eval]` in locations and stack traces.
     Eval { code: String, kind: EntryKind },
+    /// The text of stdin up to its end, named `[stdin]`, as node's form of `-e` code.
+    Stdin,
 }
 
 /// The goal of `[eval]` source text.
@@ -158,6 +164,8 @@ pub enum EntryKind {
     /// resolves from the cwd. Code that does not compile as CommonJS and compiles as a module
     /// runs as an ES module named `[eval1]` (node's syntax detection, stage 3).
     Auto,
+    /// The same with no syntax detection (`--input-type=commonjs`).
+    CommonJs,
 }
 
 /// Where `print` output and the error reports go.

@@ -11,15 +11,16 @@
 //!                      (the completion port of Windows)
 //!     A handle that the tasks of this POLL open waits for the next one.
 //!  Signal::send_from(..) ─► a mark of another kind ([`Source`]): Order::Listed serves the end of a worker
-//!     before the list, then the pipes of the children (before the list, if their mark is older than all of
-//!     the list), then the ends of the children and the signals of the system: on Linux as they came, on macOS
-//!     the ends first. If a signal (Linux: or an end) waited at the start of the pass, the signals that a callback
-//!     of the pass sends come in it too (libuv reads its pipe of signals last). Order::Sent knows no kinds
+//!     before the list, then the ends of the children and the signals of the system: on Linux as they came, on macOS
+//!     the ends first. The streams of a child are sockets ([`Sweep::streams`]). If a signal (Linux: or an end)
+//!     waited at the start of the pass, the signals that a callback of the pass sends come in it too (libuv reads its
+//!     pipe of signals last). Order::Sent knows no kinds
 //!  the end of a worker, both orders: if the loop was not busy for long ([`Handles::was_busy`]), it comes in a
 //!     pass of its own, behind the messages, the immediates and the handles that close ([`Handles::end_waits`])
 //!  Loop::close_handle(id) ─► CLOSE of this iteration, the last one closed first ─► Task::Close
 //!     Order::Listed    one that a close callback closes: the next iteration
-//!     Order::Sent      the same phase; a handle with a mark closes after the POLL that takes the mark
+//!     Order::Sent      the same phase; a handle with a mark closes after the POLL that takes the mark, and a
+//!                      socket in the next phase
 //!     Both: a listener of a signal closes after the POLL that takes its last signal. So the loop is alive for one
 //!     more POLL, which the signals of the other listeners have too
 //!  alive: a handle with a reference, or one that closes
@@ -44,8 +45,8 @@ use std::time::{Duration, Instant};
 
 use super::Waker;
 
-/// What a mark comes from. In libuv of Linux and macOS all `uv_async_t` of a loop share one descriptor, each
-/// pipe has its own, and the signals (SIGCHLD) wait until all descriptors are served.
+/// What a mark comes from. In libuv of Linux and macOS all `uv_async_t` of a loop share one descriptor, and the
+/// signals (SIGCHLD) wait until all descriptors are served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
     /// uv_async_send: a message port, a word of a worker.
@@ -53,8 +54,6 @@ pub(crate) enum Source {
     /// The end of a worker, and the error before it: in node a callback of the first `uv_async_t` of the loop
     /// behind the one of the thread pool. One mark for each event.
     First,
-    /// A pipe of a child process.
-    Pipe,
     /// A signal of the system that the program listens to: [`super::Task::Signal`]. Each one is an event, so a
     /// handle can have more than one mark of it.
     Signal,
@@ -73,7 +72,7 @@ struct Mark {
 }
 
 /// The end of a child comes in the pass that serves its last bytes only if it is at least so old: the loop
-/// was busy when the child ended. Else the program hears of the end in the next pass, behind the CLOSE of its
+/// was busy when the child ended. Else the program hears of the end in a later pass, behind the CLOSE of its
 /// streams: a loop of node that waits wakes for the pipe before the system sends SIGCHLD.
 const BUSY: Duration = Duration::from_millis(10);
 
@@ -127,7 +126,7 @@ impl Signal {
     /// [`Signal::send`] of a mark of the kind `source`.
     pub(crate) fn send_from(&self, source: Source) {
         let at = match source {
-            Source::Async | Source::Pipe => {
+            Source::Async => {
                 if self.sent.mark.swap(true, Ordering::AcqRel) {
                     return;
                 }
@@ -194,7 +193,7 @@ pub(super) struct Sweep {
     last: u32,
     /// The marks at its start that it serves before the list: [`Order::Sent`] has all of them here.
     before: VecDeque<Mark>,
-    /// Those behind the list: the pipes.
+    /// Those behind the list (macOS: the ends of the children).
     behind: VecDeque<Mark>,
     /// The signals of the system, behind all others ([`Handles::next_signal`]). Linux: also the ends of the children.
     signals: VecDeque<Mark>,
@@ -208,8 +207,45 @@ pub(super) struct Sweep {
     past_list: bool,
     /// It has served a port or an event of a worker.
     served: bool,
-    /// The children whose pipes it has served.
-    pipes: Vec<u32>,
+    /// A port or an event of a worker had a mark at its start.
+    words: bool,
+    /// The children with a stream that it has served, or that it may not have seen.
+    streams: Vec<u32>,
+}
+
+impl Sweep {
+    /// Are there words of ports and workers? The streams of the children come behind them then: the loop was busy,
+    /// and nobody knows which came first. (libuv hears of both by `epoll`, in the order of their coming.)
+    pub(super) fn has_words(&self) -> bool {
+        self.words
+    }
+
+    /// The pass serves a stream of `child`.
+    pub(super) fn stream(&mut self, child: u32) {
+        self.streams.push(child);
+    }
+
+    /// The children whose end is in this pass (Windows: so their pipes can catch up first).
+    #[cfg(windows)]
+    pub(super) fn ended_children(&self) -> Vec<u32> {
+        let all = [&self.before, &self.behind, &self.signals];
+        let mut out = Vec::new();
+        for m in all.into_iter().flatten() {
+            if m.source == Source::End && !out.contains(&m.id) {
+                out.push(m.id);
+            }
+        }
+        out
+    }
+
+    /// The end of a child can be newer than the look of POLL at its streams, and then the bytes before it came unseen.
+    /// So the end of one that `has_streams` waits for the next look.
+    pub(super) fn look_again(&mut self, has_streams: impl Fn(u32) -> bool) {
+        let all = [&self.before, &self.behind, &self.signals];
+        let ends = all.into_iter().flatten();
+        let ends = ends.filter(|m| m.source == Source::End && m.put_off == 0 && has_streams(m.id));
+        self.streams.extend(ends.map(|m| m.id));
+    }
 }
 
 /// Where a pass is ([`Order::Listed`]): two places, 0 before the first handle.
@@ -250,6 +286,11 @@ pub(super) struct Handles {
     refed: usize,
     /// The handles that CLOSE takes, from the end.
     closing: Vec<Closed>,
+    /// The sockets that a CLOSE phase closes ([`Order::Sent`]): they close in the next one. (The completion port of
+    /// Windows gives back the read and the writes of a socket first, so it closes after a POLL.)
+    closing_next: Vec<Closed>,
+    /// A CLOSE phase runs.
+    in_closes: bool,
     /// The handles that close once POLL has taken their mark ([`Order::Sent`]) or their signals.
     late: usize,
     list: List,
@@ -271,6 +312,8 @@ impl Handles {
             last: 0,
             refed: 0,
             closing: Vec::new(),
+            closing_next: Vec::new(),
+            in_closes: false,
             late: 0,
             list: List::default(),
             inbox: None,
@@ -451,7 +494,7 @@ impl Handles {
 
     /// A handle closes.
     pub(super) fn closes(&self) -> bool {
-        !self.closing.is_empty() || self.late > 0
+        !self.closing.is_empty() || !self.closing_next.is_empty() || self.late > 0
     }
 
     /// POLL must not wait: a handle closes or has a mark.
@@ -464,6 +507,8 @@ impl Handles {
 
     /// Starts a CLOSE phase: the handles for [`Handles::next_close`].
     pub(super) fn start_closes(&mut self) -> Vec<Closed> {
+        self.in_closes = true;
+        self.closing.append(&mut self.closing_next);
         match self.order {
             Order::Listed => std::mem::take(&mut self.closing),
             Order::Sent => Vec::new(),
@@ -472,9 +517,13 @@ impl Handles {
 
     /// The next handle of the CLOSE phase `pass`: it is closed now.
     pub(super) fn next_close(&mut self, pass: &mut Vec<Closed>) -> Option<Closed> {
-        let closed = match self.order {
-            Order::Listed => pass.pop()?,
-            Order::Sent => self.closing.pop()?,
+        let next = match self.order {
+            Order::Listed => pass.pop(),
+            Order::Sent => self.closing.pop(),
+        };
+        let Some(closed) = next else {
+            self.in_closes = false;
+            return None;
         };
         if let Closed::Handle(id) = closed
             && let Some(h) = self.open.remove(&id)
@@ -487,7 +536,10 @@ impl Handles {
 
     /// The socket `id` of `node:net` closes: it has its place among the handles that close.
     pub(super) fn close_sock(&mut self, id: u32) {
-        self.closing.push(Closed::Sock(id));
+        match self.order {
+            Order::Sent if self.in_closes => self.closing_next.push(Closed::Sock(id)),
+            _ => self.closing.push(Closed::Sock(id)),
+        }
     }
 
     fn take_inbox(&self) -> Vec<Mark> {
@@ -527,6 +579,7 @@ impl Handles {
             ..Sweep::default()
         };
         if self.order == Order::Sent {
+            s.words = (marks.iter()).any(|m| matches!(m.source, Source::Async | Source::First));
             s.before = VecDeque::from(marks);
             return (!s.before.is_empty()).then_some(s);
         }
@@ -547,8 +600,6 @@ impl Handles {
                     list = true;
                     firsts.push(mark);
                 }
-                Source::Pipe if !list => s.before.push_back(mark),
-                Source::Pipe => s.behind.push_back(mark),
                 Source::Signal => signals.push(mark),
                 Source::End => {
                     // (macOS: libuv hears of the end of a child by an event of the kernel, before it looks at
@@ -560,6 +611,7 @@ impl Handles {
                 }
             }
         }
+        s.words = list;
         s.before.extend(firsts);
         // (one SIGCHLD for all: libuv looks at its children in the order of their creation)
         ends.sort_by_key(|m| m.id);
@@ -727,25 +779,20 @@ impl Handles {
                         0 => !late,
                         n => n < PUT_OFF,
                     };
-                    if put_off && s.pipes.contains(&id) {
+                    if put_off && s.streams.contains(&id) {
                         let put_off = mark.put_off + 1;
                         self.later.push(Mark { put_off, ..mark });
                         continue;
                     }
                 }
-                Source::Async | Source::Pipe if h.closing => {
+                Source::Async if h.closing => {
                     if self.order == Order::Sent {
                         self.late -= 1;
                         self.closing.push(Closed::Handle(id));
                     }
                     continue;
                 }
-                Source::Async | Source::Pipe => {
-                    h.sent.mark.store(false, Ordering::Release);
-                    if source == Source::Pipe {
-                        s.pipes.push(id);
-                    }
-                }
+                Source::Async => h.sent.mark.store(false, Ordering::Release),
             }
             s.served |= matches!(source, Source::Async | Source::First);
             return Some((id, source));

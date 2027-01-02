@@ -81,8 +81,13 @@ struct Numbers {
 #[cfg(any(not(unix), test))]
 impl Default for Numbers {
     fn default() -> Numbers {
+        // (Windows: the parent can have given some)
+        #[cfg(windows)]
+        let given = i32::try_from(ep9_platform::child::given_count()).unwrap_or(0);
+        #[cfg(not(windows))]
+        let given = 0;
         Numbers {
-            next: 3,
+            next: given.max(3),
             closed: BTreeSet::new(),
         }
     }
@@ -176,6 +181,11 @@ impl Drop for Files {
 }
 
 impl Files {
+    /// How many async calls are under way: those with a callback, and those of promises.
+    pub(crate) fn requests(&self) -> [usize; 2] {
+        self.works.requests()
+    }
+
     /// The open files of a runtime that takes its numbers from `numbers`.
     pub(crate) fn new(numbers: SharedNumbers) -> Files {
         Files {
@@ -245,6 +255,8 @@ impl Files {
             drop(old);
             return Ok(());
         }
+        // (one of the parent)
+        let _ = self.get(fd)?;
         let old = self.open.borrow_mut().remove(&fd);
         #[cfg(not(unix))]
         if old.is_some() {
@@ -273,7 +285,39 @@ impl Files {
                 self.open.borrow_mut().insert(fd, Some(Arc::clone(&file)));
                 Ok(file)
             }
-            None => Err(no_file()),
+            None => self.other(fd),
+        }
+    }
+
+    /// The file `fd`, which this module did not open: a descriptor that the parent of the process gave, or one of
+    /// another part of the runtime, for this call only (`socket._handle.fd`).
+    #[cold]
+    fn other(&self, fd: i32) -> Result<Arc<File>> {
+        let Ok(number) = usize::try_from(fd) else {
+            return Err(no_file());
+        };
+        if let Some(file) = ep9_platform::child::given(number) {
+            let file = Arc::new(File::from(file));
+            self.open.borrow_mut().insert(fd, Some(Arc::clone(&file)));
+            return Ok(file);
+        }
+        #[cfg(unix)]
+        return Ok(Arc::new(ep9_os::socket::give::copy_of(fd)?.into()));
+        #[cfg(not(unix))]
+        Err(no_file())
+    }
+
+    /// Another part of the runtime takes the descriptor `fd`: this one does not close it.
+    #[cfg(unix)]
+    pub(in crate::node) fn give_up(&self, fd: i32) -> Option<std::os::fd::OwnedFd> {
+        if fd < 3 {
+            return None;
+        }
+        let file = self.open.borrow_mut().remove(&fd)??;
+        match Arc::try_unwrap(file) {
+            Ok(file) => Some(file.into()),
+            // (a thread reads or writes it now, and closes it)
+            Err(file) => file.try_clone().ok().map(Into::into),
         }
     }
 

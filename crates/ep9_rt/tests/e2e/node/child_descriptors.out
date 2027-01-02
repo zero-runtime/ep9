@@ -1,0 +1,14 @@
+,Socket,,Socket,,Socket true
+["4 ..","3 hello"] back five 0
+0
+"by number\nerror\nby stream\n"
+"by number\nerror\nby stream\n"
+<from the first>
+0
+[null,"one in",null,"three",null] 4 null true
+TypeError ERR_INVALID_SYNC_FORK_INPUT
+TypeError ERR_INVALID_ARG_VALUE
+TypeError ERR_INVALID_ARG_VALUE
+TypeError ERR_INVALID_ARG_VALUE
+started
+TypeError ERR_INVALID_ARG_VALUE

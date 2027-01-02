@@ -417,6 +417,34 @@ impl Net {
         Ok(())
     }
 
+    /// The socket `id` for another process: a copy of its descriptor.
+    #[cfg(unix)]
+    pub(crate) fn udp_gift(&self, id: u32, _pid: u32) -> io::Result<super::child::Gift> {
+        let fd = self.udp_ref(id).ok_or_else(no_socket)?.fd()?;
+        fd.try_clone_to_owned()
+    }
+
+    /// libuv sends only TCP over a pipe of Windows.
+    #[cfg(windows)]
+    pub(crate) fn udp_gift(&self, _id: u32, _pid: u32) -> io::Result<super::child::Gift> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// The new socket `id` gets the descriptor that came from another process.
+    #[cfg(unix)]
+    pub(crate) fn udp_take(&mut self, id: u32, came: super::child::Came) {
+        if let Ok(s) = self.udp(id) {
+            let made: StdUdp = came.into();
+            s.v6 = made.local_addr().is_ok_and(|a| a.is_ipv6());
+            s.connected = made.peer_addr().is_ok();
+            s.state = State::Made(made);
+        }
+    }
+
+    /// (none comes: see [`Net::udp_gift`])
+    #[cfg(windows)]
+    pub(crate) fn udp_take(&mut self, _id: u32, _came: super::child::Came) {}
+
     /// `uv_udp_connect`.
     pub(crate) fn udp_connect(&mut self, id: u32, addr: &SocketAddr) -> io::Result<()> {
         let s = self.udp(id)?;

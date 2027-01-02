@@ -56,6 +56,7 @@ use ep9_vm::{Args, Cx, HostFn, HostTable, JsArray, JsObject, JsResult, JsStr, Lo
 
 use super::super::async_hooks::scope::{self, Held};
 use super::super::buffer::{self, Enc, codec};
+use super::super::child::channel;
 use super::super::uv;
 use super::{It, N, call, child_class, define, errno, read, read_at, rt, socket, text, write};
 use crate::loop_::Rt;
@@ -446,6 +447,11 @@ pub(in crate::node) fn takes_engine<'s>(
         .socks(|net| !net.sock_is_tls(id) && !net.sock_is_program(id)))
 }
 
+/// The object for the socket `id`, which has none yet.
+pub(super) fn made<'s>(cx: &mut Cx<'s>, n: N<'s>, kind: SockKind, id: u32) -> JsResult<Local<'s>> {
+    new_handle(cx, n, (kind, wrap_name(kind)), id)
+}
+
 /// The same for a server: only the name of its async resource is another one.
 pub(super) fn fresh_server<'s>(cx: &mut Cx<'s>, n: N<'s>, kind: SockKind) -> JsResult<Local<'s>> {
     let id = rt(cx)?.lp.sock_new(kind);
@@ -523,7 +529,7 @@ fn number(n: i32) -> Option<u32> {
 }
 
 /// Is `handle` the one below a TLS connection? Its writes go out as they are.
-fn is_below<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> JsResult<bool> {
+pub(super) fn is_below<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> JsResult<bool> {
     let key = n.key(cx, It::PId)?;
     let id = cx.private_get(handle, key).and_then(|v| v.as_int32());
     Ok(id.is_some_and(|id| id <= BELOW))
@@ -1051,7 +1057,12 @@ pub(super) fn is_plain<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> bool
 
 /// Puts `entry` behind the writes of `handle` that wait: one request, or a list of entries. An entry is a request, or
 /// a record `[request, buffer, from, length, buffer, ..]` with the buffers that the write still needs ([`Parts`]).
-fn wait_write<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>, entry: Local<'s>) -> JsResult<()> {
+pub(super) fn wait_write<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    handle: Local<'s>,
+    entry: Local<'s>,
+) -> JsResult<()> {
     let key = n.key(cx, It::PWrites)?;
     let old = cx.private_get(handle, key).unwrap_or(Local::undefined());
     let new = if let Some(list) = old.as_array() {
@@ -1529,7 +1540,13 @@ fn open<'s>(
     let Some(id) = id else {
         return bad();
     };
-    answer(rt(cx)?.lp.socks(|net| net.sock_open(id, fd)))
+    let rt = rt(cx)?;
+    // (a number that `node:fs` knows too: one of the two has the descriptor, else both would close it)
+    #[cfg(unix)]
+    let had = rt.files.give_up(fd);
+    #[cfg(not(unix))]
+    let had = None;
+    answer(rt.lp.socks(|net| net.sock_open(id, fd, had)))
 }
 
 /// The address of a call `(.., host, port)`: EINVAL for a text that is no address.
@@ -1995,6 +2012,9 @@ pub(crate) fn deliver<'s>(
         SockEvent::Read(count) => {
             let key = n.key(cx, It::PParser)?;
             match cx.private_get(handle, key).filter(|v| v.is_object()) {
+                Some(channel) if let Some(record) = channel.as_array() => {
+                    in_socket(cx, &mut |cx| channel::on_bytes(cx, k, record, count))
+                }
                 // (the callbacks of a parser run in its own context, and the socket has none here, as in node)
                 Some(parser) => super::super::http::on_bytes(cx, k, parser, count),
                 None => in_socket(cx, &mut |cx| {
@@ -2003,10 +2023,17 @@ pub(crate) fn deliver<'s>(
             }
         }
         SockEvent::Readable => in_socket(cx, &mut |cx| socket::on_readable(cx, n, k, (handle, id))),
-        SockEvent::Eof => in_socket(cx, &mut |cx| socket::on_end(cx, n, handle, super::EOF)),
-        SockEvent::ReadFailed(e) => {
-            let status = uv::of(&e).1;
-            in_socket(cx, &mut |cx| socket::on_end(cx, n, handle, status))
+        SockEvent::Eof | SockEvent::ReadFailed(_) => {
+            let status = match event {
+                SockEvent::ReadFailed(e) => uv::of(&e).1,
+                _ => super::EOF,
+            };
+            let key = n.key(cx, It::PParser)?;
+            let channel = cx.private_get(handle, key).and_then(|v| v.as_array());
+            in_socket(cx, &mut |cx| match channel {
+                Some(record) => channel::on_end(cx, k, record),
+                None => socket::on_end(cx, n, handle, status),
+            })
         }
         SockEvent::Writable(view) => send_held(cx, n, (handle, id), view),
         SockEvent::Written(r) => {

@@ -1,0 +1,4 @@
+wrap_neg1 THROW:EINVAL
+kill_neg_zero true
+cluster_float64_policy OK
+import_reexec 0 IMP_CNT=1

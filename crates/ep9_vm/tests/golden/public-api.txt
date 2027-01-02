@@ -765,12 +765,15 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn take_rejected_with_contexts(&mut self) -> ep
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn this_bigint_value(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn this_primitive_value(&mut self, impl core::convert::Into<Local<'s>>, PrimitiveType) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::Throw
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_again(&mut self, impl core::convert::Into<Local<'s>>, ThrownAt) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_error(&mut self, ErrorKind, &str) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_incompatible_receiver(&mut self, &str, impl core::convert::Into<Local<'s>>) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_not_callable(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_not_iterable(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_range_error(&mut self, &str) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_type_error(&mut self, &str) -> ep9_value::Throw
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn thrown_at(&self) -> ThrownAt
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn thrown_place(&self, ThrownAt) -> core::option::Option<SourceLocation>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn to_bigint(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn to_boolean(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn to_int32(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<i32>
@@ -2116,6 +2119,13 @@ ep9_vm::TerminateHandle :: impl core::marker::Send for TerminateHandle (auto)
 ep9_vm::TerminateHandle :: impl core::marker::Sync for TerminateHandle (auto)
 ep9_vm::TerminateHandle :: struct TerminateHandle(_)
 ep9_vm::Throw :: pub use ep9_value::Throw
+ep9_vm::ThrownAt :: impl core::clone::Clone for ThrownAt
+ep9_vm::ThrownAt :: impl core::clone::TrivialClone for ThrownAt
+ep9_vm::ThrownAt :: impl core::fmt::Debug for ThrownAt
+ep9_vm::ThrownAt :: impl core::marker::Copy for ThrownAt
+ep9_vm::ThrownAt :: impl core::marker::Send for ThrownAt (auto)
+ep9_vm::ThrownAt :: impl core::marker::Sync for ThrownAt (auto)
+ep9_vm::ThrownAt :: struct ThrownAt(_)
 ep9_vm::ToPrimitiveHint :: enum ToPrimitiveHint
 ep9_vm::ToPrimitiveHint :: impl core::clone::Clone for ToPrimitiveHint
 ep9_vm::ToPrimitiveHint :: impl core::clone::TrivialClone for ToPrimitiveHint
@@ -2273,6 +2283,7 @@ ep9_vm::abi::SharedBlockRef :: struct SharedBlockRef(_)
 ep9_vm::abi::SlotsOf :: struct SlotsOf<'s> { .. }
 ep9_vm::abi::StackFrame :: struct StackFrame<'s> { .. }
 ep9_vm::abi::StackHooks :: struct StackHooks {}
+ep9_vm::abi::ThrownAt :: struct ThrownAt(_)
 ep9_vm::abi::ToPrimitiveHint :: enum ToPrimitiveHint
 ep9_vm::abi::TypedFind :: enum TypedFind
 ep9_vm::abi::UnitCode :: struct UnitCode(_)
@@ -2974,8 +2985,8 @@ ep9_vm::layout::REALM_GLOBAL_LEXICAL :: const REALM_GLOBAL_LEXICAL: u32
 ep9_vm::layout::REPS_HEAP :: const REPS_HEAP: u32
 ep9_vm::layout::REPS_INT32 :: const REPS_INT32: u32
 ep9_vm::layout::REPS_NUMBER :: const REPS_NUMBER: u32
-ep9_vm::layout::ROOTS_CHARS :: const ROOTS_CHARS: u32
 ep9_vm::layout::ROOTS_ARRAY_PROTOTYPE :: const ROOTS_ARRAY_PROTOTYPE: u32
+ep9_vm::layout::ROOTS_CHARS :: const ROOTS_CHARS: u32
 ep9_vm::layout::ROOTS_FUSES :: const ROOTS_FUSES: u32
 ep9_vm::layout::ROOTS_TYPEOF :: const ROOTS_TYPEOF: [u32; 12]
 ep9_vm::layout::RT_ACCESS_FRAME :: const RT_ACCESS_FRAME: usize

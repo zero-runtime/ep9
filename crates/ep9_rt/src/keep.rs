@@ -376,9 +376,10 @@ pub(crate) fn run_ticks<'s>(
     cx.set(list, "length", Local::int32(0), true)?;
     for i in 0..batch.len() {
         if let Err(t) = call_entry(cx, batch.get(i), "a K.ticks entry") {
+            let at = cx.thrown_at();
             let e = cx.catch_exception(t)?;
             requeue(cx, k, &batch, i + 1)?;
-            return Err(cx.throw(e));
+            return Err(cx.throw_again(e, at));
         }
         if !cx.async_context().is_undefined() {
             // (`enterWith` in a tick that was made in no context)

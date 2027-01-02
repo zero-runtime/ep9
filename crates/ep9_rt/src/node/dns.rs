@@ -364,7 +364,11 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: &str) -> JsR
     }
     let d = Data::new::<{ It::Last as usize }>(cx);
     d.put(cx, It::Keep, k)?;
-    let order = cx.key("verbatim").value();
+    let node = std::sync::Arc::clone(&shared(cx)?.node);
+    let order = node.text("--dns-result-order");
+    // (node checks the value when the module loads)
+    let order = order.filter(|o| ORDERS.contains(o)).unwrap_or("verbatim");
+    let order = cx.key(order).value();
     d.put(cx, It::Order, order)?;
     for (i, table) in [
         (It::InfoReq, info_req as HostTableFn),

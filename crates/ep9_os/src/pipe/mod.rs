@@ -49,6 +49,11 @@ impl Bell {
     pub fn ring(&self) {
         self.0.ring();
     }
+
+    #[cfg(windows)]
+    pub(crate) fn raw(&self) -> *mut std::ffi::c_void {
+        self.0.raw()
+    }
 }
 
 /// How long a wait takes at most once the bell has rung.
@@ -61,6 +66,12 @@ pub struct PipeReader(sys::Reader);
 impl PipeReader {
     pub fn new(end: End) -> Result<PipeReader> {
         sys::Reader::new(end).map(PipeReader)
+    }
+
+    /// For a thread that does not have this end.
+    #[cfg(windows)]
+    pub fn probe(&self) -> ReadProbe {
+        ReadProbe(self.0.probe())
     }
 
     /// Reads what is there into `buf`, which is not empty, and waits if nothing is there: the count of
@@ -94,6 +105,20 @@ impl PipeWriter {
     /// the rest is still there.
     pub fn finish(&mut self, bell: &Bell) -> Result<Option<()>> {
         self.0.finish(&bell.0)
+    }
+}
+
+/// Asks about a [`PipeReader`] that another thread has. It does not keep the pipe open.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct ReadProbe(sys::ReadProbe);
+
+#[cfg(windows)]
+impl ReadProbe {
+    /// The pipe has bytes to read or its other end is closed (`PeekNamedPipe`, no wait). False once the
+    /// reader has been dropped.
+    pub fn has_ready(&self) -> bool {
+        self.0.has_ready()
     }
 }
 

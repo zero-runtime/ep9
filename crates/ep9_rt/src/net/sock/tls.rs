@@ -13,7 +13,7 @@
 //! | Order | `plain` and `events` are one queue: an event has the count of the plain bytes before it |
 //! | What is opened is told | Also after the program stopped the reads (as `TLSWrap::ClearOut` of node) |
 //! | Buffers | The connections of a loop share them ([`Pool`]): one that waits has none |
-//! | No descriptor | [`Net::sock_program`]: the program moves the records ([`SockEvent::Wire`], [`Net::sock_give`]) |
+//! | No descriptor | [`Net::sock_program`]: the program moves the records ([`SockEvent::Wire`], [`Net::sock_feed`]) |
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -743,7 +743,7 @@ impl Net {
     }
 
     /// Bytes of the peer for a connection whose records the program moves.
-    pub(crate) fn sock_give(&mut self, id: u32, bytes: &[u8]) {
+    pub(crate) fn sock_feed(&mut self, id: u32, bytes: &[u8]) {
         let Ok(s) = self.sock(id) else {
             return;
         };
@@ -763,7 +763,7 @@ impl Net {
     }
 
     /// The stream of the program has ended, or it failed.
-    pub(crate) fn sock_give_end(&mut self, id: u32, r: io::Result<()>) {
+    pub(crate) fn sock_feed_end(&mut self, id: u32, r: io::Result<()>) {
         if let Ok(s) = self.sock(id)
             && let Some(tls) = &mut s.tls
         {

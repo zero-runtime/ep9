@@ -1,0 +1,25 @@
+true true false _events,_eventsCount,_maxListeners,isWorker,isMaster,isPrimary,Worker,workers,settings,SCHED_NONE,SCHED_RR,schedulingPolicy,setupPrimary,setupMaster,fork,disconnect
+number 1 2 function
+setup args,exec,execArgv,silent
+{"id":1,"class":true,"main":false,"env":false,"state":"online"} true false
+{"id":2,"class":true,"main":false,"env":false,"state":"online"} true false
+1,2
+fork 1, online 1, fork 2, online 2
+true
+listening 1 4 127.0.0.1 number, listening 2 4 127.0.0.1 number
+true
+closed
+1,1
+{"error":"bind EADDRINUSE 127.0.0.1:PORT","code":"EADDRINUSE","syscall":"bind","port":true}
+true 0 true false 1
+true
+true 0 dead
+disconnect 1, disconnect 2, exit 1, exit 2
+ECONNREFUSED
+{"id":3,"class":true,"main":false,"env":false,"state":"online"} true false
+true 0 null
+{"id":4,"class":true,"main":false,"env":false,"state":"online"} true false
+false null SIGTERM
+{"id":5,"class":true,"main":false,"env":false,"state":"online"} true false
+all gone 0
+TypeError cluster.settings.execArgv is not iterable

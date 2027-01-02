@@ -1,0 +1,13 @@
+listening true number true
+true
+child child
+exit 0
+"<hello>end"
+closed, sent null false, true open
+exit 0
+"<hello>end"
+closed, parent closed, sent null false, true open
+exit 0
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+no socket
+exit 0

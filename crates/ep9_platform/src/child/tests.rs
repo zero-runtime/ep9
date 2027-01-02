@@ -27,13 +27,13 @@ fn shell(code: &str) -> Program {
 }
 
 fn run(p: Program) -> Child {
-    let stdio = [Slot::Null, Slot::Inherit, Slot::Inherit];
+    let stdio = vec![Slot::Null, Slot::Inherit, Slot::Inherit];
     start(p, stdio).unwrap().child
 }
 
 /// The output of a program, and its status.
 fn output(p: Program) -> Result<(String, ExitStatus)> {
-    let mut s = start(p, [Slot::Null, Slot::Pipe, Slot::Inherit])?;
+    let mut s = start(p, vec![Slot::Null, Slot::Pipe, Slot::Inherit])?;
     assert!(s.pipes[0].is_none() && s.pipes[2].is_none());
     let mut out = String::new();
     File::from(s.pipes[1].take().unwrap()).read_to_string(&mut out)?;
@@ -216,8 +216,9 @@ fn free_numbers_below_3() {
         kept
     };
     let p = shell("read -r line; echo \"got $line\"; echo error >&2");
-    let mut s = start(p, [Slot::Pipe, Slot::Pipe, Slot::Pipe]).unwrap();
-    let [i, o, e] = s.pipes.map(|p| File::from(p.unwrap()));
+    let mut s = start(p, vec![Slot::Pipe, Slot::Pipe, Slot::Pipe]).unwrap();
+    let mut pipes = s.pipes.drain(..).map(|p| File::from(p.unwrap()));
+    let [i, o, e] = std::array::from_fn(|_| pipes.next().unwrap());
     assert!(i.as_raw_fd() < 3 || o.as_raw_fd() < 3);
     std::io::Write::write_all(&mut { i }, b"text\n").unwrap();
     let all = [o, e].map(|mut f| {
@@ -229,6 +230,56 @@ fn free_numbers_below_3() {
     unsafe { libc::dup2(kept, 1) };
     assert_eq!(all, ["got text\n", "error\n"]);
     assert!(s.child.wait().unwrap().success());
+}
+
+/// The slots from number 3 on: a pipe, a free number, a file, and a descriptor that this process has with the same
+/// number.
+#[test]
+fn more_than_3_descriptors() {
+    if std::env::var_os(ALONE).is_none() {
+        return alone("more_than_3_descriptors", || {
+            // SAFETY: dup2 reads no memory; this process has no use of the number.
+            unsafe { libc::dup2(1, 7) };
+            Ok(())
+        });
+    }
+    let (mut from, to) = std::io::pipe().unwrap();
+    let to = File::from(OwnedFd::from(to));
+    let code = "echo three >&3; echo five >&5; test -e /dev/fd/4 || echo no four >&5; test -e /dev/fd/7 && echo seven >&5";
+    let slots = vec![
+        Slot::Null,
+        Slot::Inherit,
+        Slot::Inherit,
+        Slot::Pipe,
+        Slot::Nothing,
+        Slot::File(to),
+        Slot::Nothing,
+        Slot::Inherit,
+    ];
+    let mut s = start(shell(code), slots).unwrap();
+    let mut three = String::new();
+    let pipe = s.pipes[3].take().unwrap();
+    File::from(pipe).read_to_string(&mut three).unwrap();
+    let mut five = String::new();
+    from.read_to_string(&mut five).unwrap();
+    assert!(s.child.wait().unwrap().success());
+    assert_eq!(
+        (three.as_str(), five.as_str()),
+        ("three\n", "five\nno four\nseven\n")
+    );
+    let e = start(
+        shell(""),
+        vec![
+            Slot::Null,
+            Slot::Null,
+            Slot::Null,
+            Slot::Nothing,
+            Slot::Inherit,
+            Slot::Inherit,
+        ],
+    );
+    let e = e.map(|_| ()).unwrap_err();
+    assert_eq!(e.raw_os_error(), Some(libc::EBADF));
 }
 
 /// The child is the leader of its session.

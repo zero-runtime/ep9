@@ -300,7 +300,7 @@ impl Ahead {
     pub(crate) fn plan(opts: &RuntimeOptions) -> (AheadWork, Option<Receiver<Ahead>>) {
         let mut entry = match &opts.entry {
             Entry::File(path) | Entry::Module(path) => Some(path.clone()),
-            Entry::Script(_) | Entry::Eval { .. } | Entry::Tests => None,
+            Entry::Script(_) | Entry::Eval { .. } | Entry::Stdin | Entry::Tests => None,
         };
         let mut work = AheadWork {
             file: entry.is_some(),

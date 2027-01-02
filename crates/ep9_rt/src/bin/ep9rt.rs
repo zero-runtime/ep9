@@ -8,7 +8,9 @@ use ep9_rt::cli::{self, Front};
 use ep9_vm::ExecOptions;
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut argv = std::env::args_os();
+    let program = argv.next();
+    let argv: Vec<String> = argv.map(|a| a.to_string_lossy().into_owned()).collect();
     let front = Front {
         program: "ep9rt",
         exec: ExecOptions::default(),
@@ -18,5 +20,5 @@ fn main() -> ExitCode {
         extra_usage: "",
         after_run: None,
     };
-    cli::main(&front, &argv)
+    cli::main_as(&front, program.as_deref(), &argv)
 }
