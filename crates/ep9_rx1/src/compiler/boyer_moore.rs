@@ -82,6 +82,13 @@ fn add_range(containment: Lattice, ranges: &[u32], from: u32, to: u32) -> Lattic
 pub struct PositionInfo {
     map: u128,
     w: Lattice,
+    /// Exact unique code unit at this position: `0` = none, `1..=0x10000` = `unit + 1`,
+    /// `u32::MAX` = multiple distinct code units.
+    exact: u32,
+    /// Bitwise complement of the AND of all code units seen here (`0` = all-1s initially).
+    and_inv: u16,
+    /// Bitwise OR of all code units seen here.
+    or_bits: u16,
 }
 
 impl PositionInfo {
@@ -89,6 +96,29 @@ impl PositionInfo {
     #[must_use]
     pub const fn at(&self, i: usize) -> bool {
         self.map >> i & 1 != 0
+    }
+
+    /// The unique exact code unit at this position, if only one code unit can appear here.
+    #[must_use]
+    pub const fn exact_char(&self) -> Option<u32> {
+        if self.exact != 0 && self.exact != u32::MAX {
+            Some(self.exact - 1)
+        } else {
+            None
+        }
+    }
+
+    /// Exact `(value, mask)` bit constraint satisfied by every 16-bit code unit at this position:
+    /// every possible unit `u` satisfies `(u & mask) == value`. `None` when no unit can appear.
+    #[must_use]
+    pub const fn common_mask_value(&self) -> Option<(u32, u32)> {
+        if self.map == 0 {
+            return None;
+        }
+        let and_bits = !self.and_inv;
+        let mask = !(and_bits ^ self.or_bits);
+        let value = and_bits & mask;
+        Some((value as u32, mask as u32))
     }
 
     /// The number of set bits.
@@ -117,6 +147,28 @@ impl PositionInfo {
 
     fn set_interval(&mut self, from: u32, to: u32) {
         self.w = add_range(self.w, WORD_RANGES, from, to);
+        let lo = from as u16;
+        let hi = to as u16;
+        let diff = lo ^ hi;
+        let vary = if diff == 0 {
+            0
+        } else {
+            u16::MAX >> diff.leading_zeros()
+        };
+        let range_and = lo & !vary;
+        let range_or = hi | vary;
+        self.and_inv |= !range_and;
+        self.or_bits |= range_or;
+        if from == to {
+            let tag = from + 1;
+            self.exact = if self.exact == 0 || self.exact == tag {
+                tag
+            } else {
+                u32::MAX
+            };
+        } else {
+            self.exact = u32::MAX;
+        }
         if to - from + 1 >= TABLE_SIZE as u32 {
             self.map = u128::MAX;
             return;
@@ -129,6 +181,9 @@ impl PositionInfo {
     fn set_all(&mut self) {
         self.w = Lattice::Unknown;
         self.map = u128::MAX;
+        self.exact = u32::MAX;
+        self.and_inv = u16::MAX;
+        self.or_bits = u16::MAX;
     }
 }
 
@@ -461,7 +516,8 @@ impl<'a> Program<'a> {
     ) {
         let node = self.node(id);
         match &node.kind {
-            NodeKind::End(_) | NodeKind::UnanchoredAdvance { .. } => {}
+            NodeKind::End(_) => {}
+            NodeKind::UnanchoredAdvance { .. } => bm.set_rest(offset),
             NodeKind::Action(a) => match a.action {
                 Action::BeginPositiveSubmatch { success_node, .. } => {
                     let after = self
@@ -606,6 +662,27 @@ impl<'a> Program<'a> {
         }
         let alt1 = c.alternatives[1];
         alt1.guard.is_none() && self.successor_of_omnivorous_text_node(alt1.node) == Some(id)
+    }
+
+    /// True if `id` is a two-byte Unicode (`/u` or `/v`) implicit search loop whose second
+    /// alternative is an unguarded `UnanchoredAdvance` back to `id`.
+    #[must_use]
+    pub fn is_unicode_search_loop(&self, id: NodeId) -> bool {
+        if self.one_byte() {
+            return false;
+        }
+        let NodeKind::Choice(c) = &self.node(id).kind else {
+            return false;
+        };
+        if !matches!(c.kind, ChoiceKind::Loop(_)) || c.alternatives.len() != 2 {
+            return false;
+        }
+        let alt1 = c.alternatives[1];
+        alt1.guard.is_none()
+            && matches!(
+                self.node(alt1.node).kind,
+                NodeKind::UnanchoredAdvance { on_success } if on_success == id
+            )
     }
 
     /// The lookahead V8's `EmitOptimizedUnanchoredSearch` builds for the search loop `id`:

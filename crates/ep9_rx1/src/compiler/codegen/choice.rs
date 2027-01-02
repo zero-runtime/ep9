@@ -467,7 +467,9 @@ impl<'a> Emitter<'a> {
     /// computed one.
     fn emit_optimized_unanchored_search(&mut self, id: NodeId, trace: &Trace<'_>) -> Option<u32> {
         let program = self.program;
-        if !program.is_implicit_search_loop(id) {
+        let is_plain = program.is_implicit_search_loop(id);
+        let is_unicode = !is_plain && program.is_unicode_search_loop(id);
+        if !is_plain && !is_unicode {
             return None;
         }
         // The entry of a loop: a trivial trace, nothing preloaded.
@@ -480,15 +482,68 @@ impl<'a> Emitter<'a> {
             let mut bm =
                 BoyerMooreLookahead::new(eats_at_least as usize, program.one_byte(), self.arena);
             program.fill_in_bm_info(c.alternatives[0].node, 0, RECURSION_BUDGET, &mut bm, false);
-            self.emit_skip_instructions(&bm);
+            if is_plain {
+                self.emit_skip_instructions(&bm);
+            } else {
+                self.emit_unicode_skip_instructions(&bm);
+            }
         }
         Some(eats_at_least)
+    }
+
+    /// Safe SIMD prefix skip for a UTF-16 Unicode (`/u`/`/v`) implicit search loop.
+    ///
+    /// `UnanchoredAdvance` visits every index except the trail surrogate (`0xDC00..=0xDFFF`) of a
+    /// surrogate pair. If position 0 has a selective `(value, mask)` constraint that cannot match
+    /// any trail surrogate (`((value ^ 0xDC00) & (mask & 0xFC00)) != 0`), then skipping directly to
+    /// the next code unit matching `(u & mask) == value` can never land mid-surrogate-pair and
+    /// skips only positions where alternative 0 cannot match.
+    fn emit_unicode_skip_instructions(&mut self, bm: &BoyerMooreLookahead<'_>) {
+        let Some((val, mask)) = bm.at(0).common_mask_value() else {
+            return;
+        };
+        let excludes_trail_surrogate = ((val ^ 0xdc00) & (mask & 0xfc00)) != 0;
+        let selective = bm.count(0) <= 4
+            && (mask.count_ones() >= 14 || (val >= 0x100 && mask.count_ones() >= 12));
+        if excludes_trail_surrogate && selective {
+            let last = bm.length() as i32 - 1;
+            let cont = self.masm.new_label();
+            self.masm
+                .skip_until_char_and(0, 1, val, mask, last, Some(cont), Some(cont));
+            self.masm.bind(cont);
+        }
     }
 
     /// V8 `BoyerMooreLookahead::EmitSkipInstructions`.
     fn emit_skip_instructions(&mut self, bm: &BoyerMooreLookahead<'_>) {
         let last = bm.length() as i32 - 1;
-        match bm.skip_plan(self.frequencies) {
+        let plan = bm.skip_plan(self.frequencies);
+        if matches!(plan, SkipPlan::Backtrack) {
+            self.masm.backtrack();
+            return;
+        }
+        // On UTF-16, a mod-128 bit-table scan aliases non-ASCII code units with ASCII and runs
+        // scalar when strided (`by > 1`). If any prefix position requires an exact non-Latin-1
+        // code unit (`>= 0x100`), emit an exact 16-bit `SkipUntilChar` (`by = 1`), which unlocks
+        // full SIMD scanning in both T0 (`ep9_rx1`) and T1 (`ep9_rx2`) with zero mod-128 aliases.
+        if !self.program.one_byte()
+            && (0..bm.length()).all(|i| bm.count(i) > 0)
+            && let Some((k, c)) = (0..bm.length())
+                .filter_map(|i| {
+                    bm.at(i)
+                        .exact_char()
+                        .filter(|&c| c >= 0x100)
+                        .map(|c| (i, c))
+                })
+                .min_by_key(|&(i, c)| (self.frequencies.frequency((c & 0x7f) as usize), i))
+        {
+            let cont = self.masm.new_label();
+            self.masm
+                .skip_until_char_and(k as i32, 1, c, 0xffff, last, Some(cont), Some(cont));
+            self.masm.bind(cont);
+            return;
+        }
+        match plan {
             SkipPlan::None => {}
             // No unit can be at a position: this start fails.
             SkipPlan::Backtrack => self.masm.backtrack(),
@@ -498,11 +553,22 @@ impl<'a> Emitter<'a> {
                 mask,
             } => {
                 let cont = self.masm.new_label();
+                let (v, m) = match bm.at(max_lookahead as usize).exact_char() {
+                    Some(exact) => (
+                        exact,
+                        if self.program.one_byte() {
+                            0xff
+                        } else {
+                            0xffff
+                        },
+                    ),
+                    None => (value, mask),
+                };
                 self.masm.skip_until_char_and(
                     max_lookahead as i32,
                     1,
-                    value,
-                    mask,
+                    v,
+                    m,
                     last,
                     Some(cont),
                     Some(cont),

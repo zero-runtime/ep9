@@ -177,64 +177,108 @@ impl Skip {
                 })
             });
         };
-        // The two places with the fewest stop units.
-        let mut best: Vec<(u32, i32, Units)> = (0..=bounds.min(PLACES))
+        // The two places with the fewest stop units (in UTF-16, prefer places that do not
+        // treat every non-Latin-1 code unit as a stop).
+        let mut best: Vec<(u8, u32, i32, Units)> = (0..=bounds.min(PLACES))
             .map(|place| {
                 let stop = stops(code, self.at, (units, cp), place);
-                (stop.count(), place, stop)
+                let above_penalty = u8::from(!code.one_byte && stop.above == Above::All);
+                (above_penalty, stop.count(), place, stop)
             })
-            .filter(|&(count, ..)| count < 256)
+            .filter(|&(penalty, count, ..)| count < 256 || penalty == 0 && !code.one_byte)
             .collect();
-        best.sort_by_key(|&(count, place, _)| (count, place));
-        let set = |&(_, place, stop): &(u32, i32, Units)| (place, stop.to_set());
+        best.sort_by_key(|&(penalty, count, place, _)| (penalty, count, place));
+        let set = |&(_, _, place, stop): &(u8, u32, i32, Units)| (place, stop.to_set());
         let sets = Sets {
             bounds,
             first: set(best.first()?),
-            second: best.get(1).filter(|&&(count, ..)| count < 200).map(set),
+            second: best
+                .get(1)
+                .filter(|&&(penalty, count, ..)| count < 200 || (penalty == 0 && !code.one_byte))
+                .map(set),
         };
         Some(Box::new(sets))
     }
 }
 
-/// A set of units while [`stops`] works: the units below 256, those from 256 on but not in the
-/// page 0x20, and those in the page 0x20 (it has the line separators and most of the spaces). The
-/// last two are all in or all out; "in" is always safe for a stop unit.
+/// Which units from `0x100` up are in a [`Units`] set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Above {
+    /// No unit `>= 0x100`.
+    None,
+    /// Units `c >= 0x100` satisfying `(c & mask) == val` (invariant: `val == val & mask`).
+    Masked { mask: u16, val: u16 },
+    /// All units `>= 0x100`.
+    All,
+}
+
+impl Above {
+    fn and(self, o: Above) -> Above {
+        match (self, o) {
+            (Above::None, _) | (_, Above::None) => Above::None,
+            (Above::All, x) | (x, Above::All) => x,
+            (Above::Masked { mask: m1, val: v1 }, Above::Masked { mask: m2, val: v2 }) => {
+                let common = m1 & m2;
+                if (v1 & common) != (v2 & common) {
+                    Above::None
+                } else {
+                    Above::Masked {
+                        mask: m1 | m2,
+                        val: v1 | v2,
+                    }
+                }
+            }
+        }
+    }
+
+    fn or(self, o: Above) -> Above {
+        match (self, o) {
+            (Above::None, x) | (x, Above::None) => x,
+            (Above::All, _) | (_, Above::All) => Above::All,
+            (Above::Masked { mask: m1, val: v1 }, Above::Masked { mask: m2, val: v2 }) => {
+                let mask = m1 & m2 & !(v1 ^ v2);
+                if mask == 0 {
+                    Above::All
+                } else {
+                    Above::Masked {
+                        mask,
+                        val: v1 & mask,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A set of units while [`stops`] works: the units below 256, and an over-approximation
+/// (`Above`) of those from 256 on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Units {
     low: [u64; 4],
-    above: bool,
-    page_20: bool,
+    above: Above,
 }
-
-/// The first and last units of the part from 256 on that is not in the page 0x20.
-const ABOVE: [(u32, u32); 2] = [(0x100, 0x1FFF), (0x2100, 0xFFFF)];
-const PAGE_20: (u32, u32) = (0x2000, 0x20FF);
 
 impl Units {
     const NONE: Units = Units {
         low: [0; 4],
-        above: false,
-        page_20: false,
+        above: Above::None,
     };
     const ALL: Units = Units {
         low: [u64::MAX; 4],
-        above: true,
-        page_20: true,
+        above: Above::All,
     };
 
     fn and(self, o: Units) -> Units {
         Units {
             low: std::array::from_fn(|i| self.low[i] & o.low[i]),
-            above: self.above && o.above,
-            page_20: self.page_20 && o.page_20,
+            above: self.above.and(o.above),
         }
     }
 
     fn or(self, o: Units) -> Units {
         Units {
             low: std::array::from_fn(|i| self.low[i] | o.low[i]),
-            above: self.above || o.above,
-            page_20: self.page_20 || o.page_20,
+            above: self.above.or(o.above),
         }
     }
 
@@ -254,11 +298,10 @@ impl Units {
         for (bytes, word) in low.as_chunks_mut::<8>().0.iter_mut().zip(self.low) {
             *bytes = word.to_le_bytes();
         }
-        // The page alone is a set of its own; the rest alone is not, so it takes the page too.
-        let (above_mask, above) = match (self.above, self.page_20) {
-            (false, false) => (0, 1),
-            (false, true) => (0xFF00, 0x2000),
-            (true, _) => (0, 0),
+        let (above_mask, above) = match self.above {
+            Above::None => (0, 1),
+            Above::Masked { mask, val } => (mask, val),
+            Above::All => (0, 0),
         };
         UnitSet {
             low,
@@ -284,18 +327,36 @@ impl Split {
     /// The test holds for the units `from..=last`, and only for them.
     fn range(from: u32, last: u32) -> Split {
         let low = Units::low_of(|c| (from..=last).contains(&c));
-        let meets = |(a, b): (u32, u32)| from <= b && a <= last;
-        let holds = |(a, b): (u32, u32)| from <= a && b <= last;
+        let yes_above = if last < 0x100 || from > last {
+            Above::None
+        } else if from == last {
+            Above::Masked {
+                mask: 0xFFFF,
+                val: from as u16,
+            }
+        } else if from >= 0x100 && (from & 0xFF00) == (last & 0xFF00) {
+            let spread = (from ^ last) as u16;
+            let mask = !0u16 << (16 - spread.leading_zeros());
+            Above::Masked {
+                mask,
+                val: (from as u16) & mask,
+            }
+        } else {
+            Above::All
+        };
+        let no_above = if from <= 0x100 && last >= 0xFFFF {
+            Above::None
+        } else {
+            Above::All
+        };
         Split {
             yes: Units {
                 low,
-                above: ABOVE.into_iter().any(meets),
-                page_20: meets(PAGE_20),
+                above: yes_above,
             },
             no: Units {
                 low: low.map(|w| !w),
-                above: !ABOVE.into_iter().all(holds),
-                page_20: !holds(PAGE_20),
+                above: no_above,
             },
         }
     }
@@ -322,18 +383,25 @@ impl Split {
         let alone = (mask & whole) >> (unit as u32 * bits) << (unit as u32 * bits) == mask & whole
             && (mask & whole) >> (unit as u32 * bits) <= u32::MAX >> (32 - bits);
         // A unit from 256 on has a bit that `c` has not.
-        let never_above = m & 0xFF00 == 0xFF00 && c < 256;
+        let yes_above = if m & 0xFF00 == 0xFF00 && c < 256 {
+            Above::None
+        } else if bits == 16 && (m & 0xFFFF) != 0 {
+            Above::Masked {
+                mask: m as u16,
+                val: (c & m) as u16,
+            }
+        } else {
+            Above::All
+        };
         Split {
             yes: Units {
                 low,
-                above: !never_above,
-                page_20: !never_above,
+                above: yes_above,
             },
             no: if alone {
                 Units {
                     low: low.map(|w| !w),
-                    above: true,
-                    page_20: true,
+                    above: Above::All,
                 }
             } else {
                 Units::ALL
@@ -358,22 +426,37 @@ impl Split {
             }
         };
         let low = Units::low_of(has);
-        // From 256 on: in, or not in. Only the page 0x20 has both, for the line terminators.
-        let above = has(0x100);
-        let mixed = matches!(
-            set,
-            StandardCharacterSet::LineTerminator | StandardCharacterSet::NotLineTerminator
-        );
+        let (yes_above, no_above) = match set {
+            StandardCharacterSet::LineTerminator => (
+                Above::Masked {
+                    mask: 0xFFFE,
+                    val: 0x2028,
+                },
+                Above::All,
+            ),
+            StandardCharacterSet::NotLineTerminator => (
+                Above::All,
+                Above::Masked {
+                    mask: 0xFFFE,
+                    val: 0x2028,
+                },
+            ),
+            _ => {
+                if has(0x100) {
+                    (Above::All, Above::None)
+                } else {
+                    (Above::None, Above::All)
+                }
+            }
+        };
         Split {
             yes: Units {
                 low,
-                above,
-                page_20: above || mixed,
+                above: yes_above,
             },
             no: Units {
                 low: low.map(|w| !w),
-                above: !above,
-                page_20: !above || mixed,
+                above: no_above,
             },
         }
     }

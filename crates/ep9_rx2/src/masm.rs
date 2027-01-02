@@ -38,6 +38,8 @@ pub(crate) enum Cond {
     Hi,
     /// Signed below.
     Lt,
+    /// Signed below or equal.
+    Le,
     /// Signed above or equal.
     Ge,
 }
@@ -129,6 +131,35 @@ impl Ask {
     }
 }
 
+/// What the entry and the host stub of a lowered program need.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EntryInfo {
+    /// Direct leaf calling convention: `(subject, pos_len, registers, stack) -> u32`.
+    pub(crate) leaf: bool,
+    /// Uses the backtrack stack.
+    pub(crate) stack: bool,
+    /// Uses `pop_code` (`Backtrack`).
+    pub(crate) pop_code: bool,
+    /// Uses the word class map (`\w` / `\W`).
+    pub(crate) words: bool,
+    /// Reads the loaded unit before any load on entry.
+    pub(crate) entry_unit: bool,
+}
+
+/// The test of an inline SIMD scan loop.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SimdUntil {
+    /// Matches unit `c`.
+    Char(u32),
+    /// Matches `(unit & mask) == c`.
+    CharAnd(u32, u32),
+    /// Matches `unit == a || unit == b`.
+    Chars(u32, u32),
+    /// Matches a unit whose mod-128 bit is set in the 16-byte table (`table`, `bit_mask_lut`).
+    #[cfg(target_arch = "aarch64")]
+    InTable(Label, Label),
+}
+
 /// The text of one object, and where its code ends (the tables come after it).
 #[derive(Debug)]
 pub(crate) struct Text {
@@ -139,6 +170,16 @@ pub(crate) struct Text {
     /// name it: the system finds an epilogue by its instructions.
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) epilogue: usize,
+    /// Uses the direct leaf ABI (no `Call` record).
+    pub(crate) leaf: bool,
+    /// First register that may need `-1` initialization before a run.
+    pub(crate) clear_from: usize,
+    /// Exclusive end of registers that may need `-1` initialization before a run.
+    pub(crate) clear_to: usize,
+    /// Needs `call.unit` populated at entry.
+    pub(crate) entry_unit: bool,
+    /// Uses the backtrack stack.
+    pub(crate) uses_stack: bool,
 }
 
 /// A CPU backend. A `compare_*` function sets the flags for the next [`Masm::jump_if`]; nothing
@@ -151,14 +192,80 @@ pub(crate) trait Masm: Sized {
     fn jump(&mut self, to: Label);
     fn jump_if(&mut self, cond: Cond, to: Label);
 
-    /// The entry of the text. `words`: the code uses the word class map.
-    fn prologue(&mut self, words: bool);
+    /// The entry of the text.
+    fn prologue(&mut self, info: EntryInfo);
     /// Ends the run with this code.
     fn exit(&mut self, code: u32);
     /// The shared parts at the end of the code: the host call and the epilogue.
     fn finish(self) -> Option<(Self, usize)>;
-    /// The object: `tables` after the code, each one at its label.
-    fn into_text(self, epilogue: usize, tables: &[(Label, [u8; 128])]) -> Option<Text>;
+    /// The object: data tables and PC-relative jump tables after the code, each one at its label.
+    #[allow(clippy::too_many_arguments)]
+    fn into_text(
+        self,
+        epilogue: usize,
+        tables: &[(Label, [u8; 128])],
+        raw_tables: &[(Label, [u8; 16])],
+        byte_tables: &[(Label, [u8; 256])],
+        jump_tables: &[(Label, Vec<Label>)],
+        clear: (usize, usize),
+    ) -> Option<Text>;
+
+    /// Multi-way dispatch on `UNIT` using a 256-byte `class_table` (0..k) and a PC-relative
+    /// 32-bit `jump_table` of length `k`. In two-byte mode, `UNIT > 0xff` jumps to `above`.
+    fn switch_unit(&mut self, class_table: Label, jump_table: Label, above: Label);
+
+    /// Whether a 256-byte class + indirect jump table dispatch outperforms conditional branches
+    /// on this backend (indirect jumps incur heavier BTB misprediction on x86-64 tokenizers).
+    fn prefers_switch(&self) -> bool {
+        true
+    }
+
+    /// Tight character-class loop starting at `POSITION`: loads 1 unit at offset 0 (jumping to
+    /// `eof` when `POSITION >= LENGTH`), loops while `table[UNIT] == 0`, and jumps to `leave`
+    /// with `UNIT` loaded when `table[UNIT] != 0`. In two-byte mode, `UNIT > 0xff` stays when
+    /// `above_stays` else jumps to `leave`. If `skip_ask` is `Some`, invokes host skip every
+    /// `skip_mask + 1` ticks; otherwise polls every `TICKS` iterations via `poll_ask`.
+    #[allow(clippy::too_many_arguments)]
+    fn class_loop(
+        &mut self,
+        table: Label,
+        eof: Label,
+        leave: Label,
+        above_stays: bool,
+        skip_ask: Option<u32>,
+        skip_mask: u32,
+        poll_ask: u32,
+    );
+
+    /// Inline exact forward backreference for register pair `(r, r + 1)`. Jumps to `to` on
+    /// mismatch, to `slow` when the host must handle a long span, and falls through on match.
+    /// Must preserve `UNIT`.
+    fn not_back_ref_exact(&mut self, r: u16, to: Label, slow: Label);
+
+    /// Inline SIMD scan before `scalar` for `can_scan(cp, 1, bounds)`. Returns `true` if emitted.
+    #[allow(clippy::too_many_arguments)]
+    fn scan_simd(
+        &mut self,
+        until: SimdUntil,
+        cp: i32,
+        bounds: i32,
+        hit: Label,
+        scalar: Label,
+        poll_ask: u32,
+    ) -> bool;
+
+    /// Tight hoisted strided table scan for `by >= 2 && bounds >= 0`. Returns `true` if emitted.
+    #[allow(clippy::too_many_arguments)]
+    fn scan_strided_table(
+        &mut self,
+        table: Label,
+        cp: i32,
+        by: i32,
+        bounds: i32,
+        hit: Label,
+        miss: Label,
+        poll_ask: u32,
+    ) -> bool;
 
     /// Asks the host; after it the flags are those of a compare of the answer with 0.
     fn call_host(&mut self, ask: u32);

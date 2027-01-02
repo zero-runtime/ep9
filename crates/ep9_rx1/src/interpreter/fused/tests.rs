@@ -442,8 +442,8 @@ fn long_and_short_runs_are_the_same() {
     assert!(matches > 10_000, "{matches} matches");
 }
 
-/// A class loop looks at a unit above ff as at the others: `.` stays at most of them, and only the
-/// page of the line separators leaves it.
+/// A class loop looks at a unit above ff as at the others: `.` stays at most of them, and only
+/// the line separators (`U+2028`, `U+2029`) leave it.
 #[test]
 fn a_dot_loop_stays_in_wide_text() {
     let loop_of = |pattern: &str| {
@@ -455,12 +455,12 @@ fn a_dot_loop_stays_in_wide_text() {
         let of_loop = |step: &&Step<u16>| step.kind == Kind::ClassLoop;
         let step = steps.clone().find(of_loop).expect("a class loop");
         let leaves = |c: u16| c & step.a as u16 == step.b as u16;
-        [0x100, 0x4e2d, 0x2028, 0x2014, 0xffff].map(leaves)
+        [0x100, 0x4e2d, 0x2028, 0x2029, 0x2014, 0xffff].map(leaves)
     };
-    assert_eq!(loop_of("^.+"), [false, false, true, true, false]);
-    assert_eq!(loop_of("^[^a-f]+"), [false; 5]);
-    assert_eq!(loop_of("^\\w+"), [true; 5]);
-    assert_eq!(loop_of("^\\S+"), [true; 5]);
+    assert_eq!(loop_of("^.+"), [false, false, true, true, false, false]);
+    assert_eq!(loop_of("^[^a-f]+"), [false; 6]);
+    assert_eq!(loop_of("^\\w+"), [true; 6]);
+    assert_eq!(loop_of("^\\S+"), [true; 6]);
 }
 
 /// The ways out of a step that have no tick.

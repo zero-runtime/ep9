@@ -462,15 +462,16 @@ mod x86 {
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod neon {
     use core::arch::aarch64::{
-        uint8x16_t, uint16x8_t, vcombine_u64, vcreate_u64, vget_lane_u64, vreinterpret_u64_u8,
-        vreinterpretq_u8_u64, vreinterpretq_u16_u8, vreinterpretq_u16_u64, vshrn_n_u16,
+        uint8x16_t, uint16x8_t, vcombine_u64, vcreate_u64, vdupq_n_u64, vget_lane_u64,
+        vreinterpret_u64_u8, vreinterpretq_u8_u64, vreinterpretq_u16_u8, vreinterpretq_u16_u64,
+        vsetq_lane_u64, vshrn_n_u16,
     };
 
     #[target_feature(enable = "neon")]
     #[inline]
     pub(super) fn load_u8x16(w: &[u8; 16]) -> uint8x16_t {
         let (lo, hi) = super::u8x16_words(w);
-        vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
+        vreinterpretq_u8_u64(vsetq_lane_u64::<1>(hi, vdupq_n_u64(lo)))
     }
 
     #[target_feature(enable = "neon")]
@@ -486,7 +487,7 @@ mod neon {
     #[inline]
     pub(super) fn load_u16x8(w: &[u16; 8]) -> uint16x8_t {
         let (lo, hi) = super::u16x8_words(w);
-        vreinterpretq_u16_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
+        vreinterpretq_u16_u64(vsetq_lane_u64::<1>(hi, vdupq_n_u64(lo)))
     }
 
     #[target_feature(enable = "neon")]

@@ -253,31 +253,43 @@ pub(crate) fn find_pair_u16(hay: &[u16], gap: usize, a: u16, b: u16) -> Option<u
 }
 
 /// First index `i` in `hay` whose unit is in `set`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_in_set_u8(hay: &[u8], set: &UnitSet) -> Option<usize> {
+    if hay.len() < 8 {
+        return scalar_in_set_u8(hay, set);
+    }
     find_in_set_u8_with(pick(), hay, set)
 }
 
 /// First index `i` in `hay` whose unit is in `set`.
-#[inline]
+#[inline(always)]
 pub(crate) fn find_in_set_u16(hay: &[u16], set: &UnitSet) -> Option<usize> {
+    if hay.len() < 4 {
+        return scalar_in_set_u16(hay, set);
+    }
     find_in_set_u16_with(pick(), hay, set)
 }
 
 /// First index `i` where `at_a[i]` is in `a` and `at_b[i]` is in `b` (two views of one length).
-#[inline]
+#[inline(always)]
 pub(crate) fn find_in_sets_u8(at_a: &[u8], at_b: &[u8], a: &UnitSet, b: &UnitSet) -> Option<usize> {
+    if at_a.len().min(at_b.len()) < 8 {
+        return scalar_in_sets_u8(at_a, at_b, a, b);
+    }
     find_in_sets_u8_with(pick(), at_a, at_b, a, b)
 }
 
 /// First index `i` where `at_a[i]` is in `a` and `at_b[i]` is in `b` (two views of one length).
-#[inline]
+#[inline(always)]
 pub(crate) fn find_in_sets_u16(
     at_a: &[u16],
     at_b: &[u16],
     a: &UnitSet,
     b: &UnitSet,
 ) -> Option<usize> {
+    if at_a.len().min(at_b.len()) < 4 {
+        return scalar_in_sets_u16(at_a, at_b, a, b);
+    }
     find_in_sets_u16_with(pick(), at_a, at_b, a, b)
 }
 
@@ -1298,13 +1310,13 @@ mod x86 {
     #[inline]
     fn drive_u8_32_avx2(
         hay: &[u8],
-        mut test: impl FnMut(__m256i) -> u32,
+        mut test: impl FnMut(__m256i) -> __m256i,
         short: impl FnOnce(&[u8]) -> Option<usize>,
     ) -> Option<usize> {
         let n = hay.len();
         if n < 32 {
             if let (Some(lo), Some(hi)) = (hay.first_chunk::<16>(), hay.last_chunk::<16>()) {
-                let m = test(load_u8x16_pair(lo, hi));
+                let m = _mm256_movemask_epi8(test(load_u8x16_pair(lo, hi))) as u32;
                 if m != 0 {
                     let lane = m.trailing_zeros() as usize;
                     return Some(if lane < 16 {
@@ -1317,10 +1329,38 @@ mod x86 {
             }
             return short(hay);
         }
-        let (chunks, rest) = hay.as_chunks::<32>();
+        let (quads, rem) = hay.as_chunks::<128>();
         let mut base = 0usize;
+        for q in quads {
+            let ([c0, c1, c2, c3], []) = q.as_chunks::<32>() else {
+                unreachable!("128 bytes are four 32-byte chunks")
+            };
+            let m0 = test(load_u8x32(c0));
+            let m1 = test(load_u8x32(c1));
+            let m2 = test(load_u8x32(c2));
+            let m3 = test(load_u8x32(c3));
+            let any = _mm256_or_si256(_mm256_or_si256(m0, m1), _mm256_or_si256(m2, m3));
+            if _mm256_movemask_epi8(any) != 0 {
+                let b0 = _mm256_movemask_epi8(m0) as u32;
+                if b0 != 0 {
+                    return Some(base + b0.trailing_zeros() as usize);
+                }
+                let b1 = _mm256_movemask_epi8(m1) as u32;
+                if b1 != 0 {
+                    return Some(base + 32 + b1.trailing_zeros() as usize);
+                }
+                let b2 = _mm256_movemask_epi8(m2) as u32;
+                if b2 != 0 {
+                    return Some(base + 64 + b2.trailing_zeros() as usize);
+                }
+                let b3 = _mm256_movemask_epi8(m3) as u32;
+                return Some(base + 96 + b3.trailing_zeros() as usize);
+            }
+            base += 128;
+        }
+        let (chunks, rest) = rem.as_chunks::<32>();
         for c in chunks {
-            let m = test(load_u8x32(c));
+            let m = _mm256_movemask_epi8(test(load_u8x32(c))) as u32;
             if m != 0 {
                 return Some(base + m.trailing_zeros() as usize);
             }
@@ -1329,7 +1369,7 @@ mod x86 {
         if !rest.is_empty()
             && let Some(last) = hay.last_chunk::<32>()
         {
-            let m = test(load_u8x32(last));
+            let m = _mm256_movemask_epi8(test(load_u8x32(last))) as u32;
             if m != 0 {
                 return Some((n - 32) + m.trailing_zeros() as usize);
             }
@@ -1341,13 +1381,13 @@ mod x86 {
     #[inline]
     fn drive_u16_16_avx2(
         hay: &[u16],
-        mut test: impl FnMut(__m256i) -> u32,
+        mut test: impl FnMut(__m256i) -> __m256i,
         short: impl FnOnce(&[u16]) -> Option<usize>,
     ) -> Option<usize> {
         let n = hay.len();
         if n < 16 {
             if let (Some(lo), Some(hi)) = (hay.first_chunk::<8>(), hay.last_chunk::<8>()) {
-                let m = test(load_u16x8_pair(lo, hi));
+                let m = _mm256_movemask_epi8(test(load_u16x8_pair(lo, hi))) as u32;
                 if m != 0 {
                     let lane = (m.trailing_zeros() >> 1) as usize;
                     return Some(if lane < 8 { lane } else { (n - 8) + (lane - 8) });
@@ -1356,10 +1396,38 @@ mod x86 {
             }
             return short(hay);
         }
-        let (chunks, rest) = hay.as_chunks::<16>();
+        let (quads, rem) = hay.as_chunks::<64>();
         let mut base = 0usize;
+        for q in quads {
+            let ([c0, c1, c2, c3], []) = q.as_chunks::<16>() else {
+                unreachable!("64 u16s are four 16-u16 chunks")
+            };
+            let m0 = test(load_u16x16(c0));
+            let m1 = test(load_u16x16(c1));
+            let m2 = test(load_u16x16(c2));
+            let m3 = test(load_u16x16(c3));
+            let any = _mm256_or_si256(_mm256_or_si256(m0, m1), _mm256_or_si256(m2, m3));
+            if _mm256_movemask_epi8(any) != 0 {
+                let b0 = _mm256_movemask_epi8(m0) as u32;
+                if b0 != 0 {
+                    return Some(base + (b0.trailing_zeros() >> 1) as usize);
+                }
+                let b1 = _mm256_movemask_epi8(m1) as u32;
+                if b1 != 0 {
+                    return Some(base + 16 + (b1.trailing_zeros() >> 1) as usize);
+                }
+                let b2 = _mm256_movemask_epi8(m2) as u32;
+                if b2 != 0 {
+                    return Some(base + 32 + (b2.trailing_zeros() >> 1) as usize);
+                }
+                let b3 = _mm256_movemask_epi8(m3) as u32;
+                return Some(base + 48 + (b3.trailing_zeros() >> 1) as usize);
+            }
+            base += 64;
+        }
+        let (chunks, rest) = rem.as_chunks::<16>();
         for c in chunks {
-            let m = test(load_u16x16(c));
+            let m = _mm256_movemask_epi8(test(load_u16x16(c))) as u32;
             if m != 0 {
                 return Some(base + (m.trailing_zeros() >> 1) as usize);
             }
@@ -1368,7 +1436,7 @@ mod x86 {
         if !rest.is_empty()
             && let Some(last) = hay.last_chunk::<16>()
         {
-            let m = test(load_u16x16(last));
+            let m = _mm256_movemask_epi8(test(load_u16x16(last))) as u32;
             if m != 0 {
                 return Some((n - 16) + (m.trailing_zeros() >> 1) as usize);
             }
@@ -1533,7 +1601,7 @@ mod x86 {
     fn drive_pair_u8_32(
         at_a: &[u8],
         at_b: &[u8],
-        mut test: impl FnMut(__m256i, __m256i) -> u32,
+        mut test: impl FnMut(__m256i, __m256i) -> __m256i,
         short: impl FnOnce(&[u8], &[u8]) -> Option<usize>,
     ) -> Option<usize> {
         let n = at_a.len().min(at_b.len());
@@ -1546,7 +1614,10 @@ mod x86 {
                 at_b.last_chunk::<16>(),
             ) {
                 (Some(alo), Some(ahi), Some(blo), Some(bhi)) => {
-                    let m = test(load_u8x16_pair(alo, ahi), load_u8x16_pair(blo, bhi));
+                    let m = _mm256_movemask_epi8(test(
+                        load_u8x16_pair(alo, ahi),
+                        load_u8x16_pair(blo, bhi),
+                    )) as u32;
                     let lane = m.trailing_zeros() as usize;
                     (m != 0).then_some(if lane < 16 {
                         lane
@@ -1557,14 +1628,41 @@ mod x86 {
                 _ => short(at_a, at_b),
             };
         }
+        let (qa, ra) = at_a.as_chunks::<128>();
+        let (qb, rb) = at_b.as_chunks::<128>();
         let mut base = 0usize;
-        for (a, b) in at_a
-            .as_chunks::<32>()
-            .0
-            .iter()
-            .zip(at_b.as_chunks::<32>().0)
-        {
-            let m = test(load_u8x32(a), load_u8x32(b));
+        for (a, b) in qa.iter().zip(qb) {
+            let ([a0, a1, a2, a3], []) = a.as_chunks::<32>() else {
+                unreachable!("128 bytes are four 32-byte chunks")
+            };
+            let ([b0, b1, b2, b3], []) = b.as_chunks::<32>() else {
+                unreachable!("128 bytes are four 32-byte chunks")
+            };
+            let m0 = test(load_u8x32(a0), load_u8x32(b0));
+            let m1 = test(load_u8x32(a1), load_u8x32(b1));
+            let m2 = test(load_u8x32(a2), load_u8x32(b2));
+            let m3 = test(load_u8x32(a3), load_u8x32(b3));
+            let any = _mm256_or_si256(_mm256_or_si256(m0, m1), _mm256_or_si256(m2, m3));
+            if _mm256_movemask_epi8(any) != 0 {
+                let k0 = _mm256_movemask_epi8(m0) as u32;
+                if k0 != 0 {
+                    return Some(base + k0.trailing_zeros() as usize);
+                }
+                let k1 = _mm256_movemask_epi8(m1) as u32;
+                if k1 != 0 {
+                    return Some(base + 32 + k1.trailing_zeros() as usize);
+                }
+                let k2 = _mm256_movemask_epi8(m2) as u32;
+                if k2 != 0 {
+                    return Some(base + 64 + k2.trailing_zeros() as usize);
+                }
+                let k3 = _mm256_movemask_epi8(m3) as u32;
+                return Some(base + 96 + k3.trailing_zeros() as usize);
+            }
+            base += 128;
+        }
+        for (a, b) in ra.as_chunks::<32>().0.iter().zip(rb.as_chunks::<32>().0) {
+            let m = _mm256_movemask_epi8(test(load_u8x32(a), load_u8x32(b))) as u32;
             if m != 0 {
                 return Some(base + m.trailing_zeros() as usize);
             }
@@ -1573,7 +1671,7 @@ mod x86 {
         if base < n
             && let (Some(a), Some(b)) = (at_a.last_chunk::<32>(), at_b.last_chunk::<32>())
         {
-            let m = test(load_u8x32(a), load_u8x32(b));
+            let m = _mm256_movemask_epi8(test(load_u8x32(a), load_u8x32(b))) as u32;
             if m != 0 {
                 return Some((n - 32) + m.trailing_zeros() as usize);
             }
@@ -1587,7 +1685,7 @@ mod x86 {
     fn drive_pair_u16_16(
         at_a: &[u16],
         at_b: &[u16],
-        mut test: impl FnMut(__m256i, __m256i) -> u32,
+        mut test: impl FnMut(__m256i, __m256i) -> __m256i,
         short: impl FnOnce(&[u16], &[u16]) -> Option<usize>,
     ) -> Option<usize> {
         let n = at_a.len().min(at_b.len());
@@ -1600,21 +1698,51 @@ mod x86 {
                 at_b.last_chunk::<8>(),
             ) {
                 (Some(alo), Some(ahi), Some(blo), Some(bhi)) => {
-                    let m = test(load_u16x8_pair(alo, ahi), load_u16x8_pair(blo, bhi));
+                    let m = _mm256_movemask_epi8(test(
+                        load_u16x8_pair(alo, ahi),
+                        load_u16x8_pair(blo, bhi),
+                    )) as u32;
                     let lane = (m.trailing_zeros() >> 1) as usize;
                     (m != 0).then_some(if lane < 8 { lane } else { (n - 8) + (lane - 8) })
                 }
                 _ => short(at_a, at_b),
             };
         }
+        let (qa, ra) = at_a.as_chunks::<64>();
+        let (qb, rb) = at_b.as_chunks::<64>();
         let mut base = 0usize;
-        for (a, b) in at_a
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .zip(at_b.as_chunks::<16>().0)
-        {
-            let m = test(load_u16x16(a), load_u16x16(b));
+        for (a, b) in qa.iter().zip(qb) {
+            let ([a0, a1, a2, a3], []) = a.as_chunks::<16>() else {
+                unreachable!("64 u16s are four 16-u16 chunks")
+            };
+            let ([b0, b1, b2, b3], []) = b.as_chunks::<16>() else {
+                unreachable!("64 u16s are four 16-u16 chunks")
+            };
+            let m0 = test(load_u16x16(a0), load_u16x16(b0));
+            let m1 = test(load_u16x16(a1), load_u16x16(b1));
+            let m2 = test(load_u16x16(a2), load_u16x16(b2));
+            let m3 = test(load_u16x16(a3), load_u16x16(b3));
+            let any = _mm256_or_si256(_mm256_or_si256(m0, m1), _mm256_or_si256(m2, m3));
+            if _mm256_movemask_epi8(any) != 0 {
+                let k0 = _mm256_movemask_epi8(m0) as u32;
+                if k0 != 0 {
+                    return Some(base + (k0.trailing_zeros() >> 1) as usize);
+                }
+                let k1 = _mm256_movemask_epi8(m1) as u32;
+                if k1 != 0 {
+                    return Some(base + 16 + (k1.trailing_zeros() >> 1) as usize);
+                }
+                let k2 = _mm256_movemask_epi8(m2) as u32;
+                if k2 != 0 {
+                    return Some(base + 32 + (k2.trailing_zeros() >> 1) as usize);
+                }
+                let k3 = _mm256_movemask_epi8(m3) as u32;
+                return Some(base + 48 + (k3.trailing_zeros() >> 1) as usize);
+            }
+            base += 64;
+        }
+        for (a, b) in ra.as_chunks::<16>().0.iter().zip(rb.as_chunks::<16>().0) {
+            let m = _mm256_movemask_epi8(test(load_u16x16(a), load_u16x16(b))) as u32;
             if m != 0 {
                 return Some(base + (m.trailing_zeros() >> 1) as usize);
             }
@@ -1623,7 +1751,7 @@ mod x86 {
         if base < n
             && let (Some(a), Some(b)) = (at_a.last_chunk::<16>(), at_b.last_chunk::<16>())
         {
-            let m = test(load_u16x16(a), load_u16x16(b));
+            let m = _mm256_movemask_epi8(test(load_u16x16(a), load_u16x16(b))) as u32;
             if m != 0 {
                 return Some((n - 16) + (m.trailing_zeros() >> 1) as usize);
             }
@@ -1764,20 +1892,12 @@ mod x86 {
     pub(super) fn in_set_u8_avx2(hay: &[u8], set: &UnitSet) -> Option<usize> {
         let (lo, hi) = set.halves();
         let (lo, hi) = (table_256(lo), table_256(hi));
-        drive_u8_32_avx2(
-            hay,
-            |v| _mm256_movemask_epi8(in_low_256(v, lo, hi)) as u32,
-            |h| in_set_u8_ssse3(h, set),
-        )
+        drive_u8_32_avx2(hay, |v| in_low_256(v, lo, hi), |h| in_set_u8_ssse3(h, set))
     }
 
     #[target_feature(enable = "avx2")]
     pub(super) fn in_set_u16_avx2(hay: &[u16], set: &UnitSet) -> Option<usize> {
-        drive_u16_16_avx2(
-            hay,
-            |v| _mm256_movemask_epi8(in_wide_256(v, set)) as u32,
-            |h| in_set_u16_ssse3(h, set),
-        )
+        drive_u16_16_avx2(hay, |v| in_wide_256(v, set), |h| in_set_u16_ssse3(h, set))
     }
 
     #[target_feature(enable = "avx2")]
@@ -1793,10 +1913,7 @@ mod x86 {
         drive_pair_u8_32(
             at_a,
             at_b,
-            |x, y| {
-                let both = _mm256_and_si256(in_low_256(x, alo, ahi), in_low_256(y, blo, bhi));
-                _mm256_movemask_epi8(both) as u32
-            },
+            |x, y| _mm256_and_si256(in_low_256(x, alo, ahi), in_low_256(y, blo, bhi)),
             |x, y| in_sets_u8_ssse3(x, y, a, b),
         )
     }
@@ -1811,10 +1928,7 @@ mod x86 {
         drive_pair_u16_16(
             at_a,
             at_b,
-            |x, y| {
-                let both = _mm256_and_si256(in_wide_256(x, a), in_wide_256(y, b));
-                _mm256_movemask_epi8(both) as u32
-            },
+            |x, y| _mm256_and_si256(in_wide_256(x, a), in_wide_256(y, b)),
             |x, y| in_sets_u16_ssse3(x, y, a, b),
         )
     }
@@ -1867,12 +1981,7 @@ mod x86 {
         drive_pair_u8_32(
             at_a,
             at_b,
-            |x, y| {
-                _mm256_movemask_epi8(_mm256_and_si256(
-                    _mm256_cmpeq_epi8(x, va),
-                    _mm256_cmpeq_epi8(y, vb),
-                )) as u32
-            },
+            |x, y| _mm256_and_si256(_mm256_cmpeq_epi8(x, va), _mm256_cmpeq_epi8(y, vb)),
             |x, y| pair_u8_sse2(x, y, a, b),
         )
     }
@@ -1883,12 +1992,7 @@ mod x86 {
         drive_pair_u16_16(
             at_a,
             at_b,
-            |x, y| {
-                _mm256_movemask_epi8(_mm256_and_si256(
-                    _mm256_cmpeq_epi16(x, va),
-                    _mm256_cmpeq_epi16(y, vb),
-                )) as u32
-            },
+            |x, y| _mm256_and_si256(_mm256_cmpeq_epi16(x, va), _mm256_cmpeq_epi16(y, vb)),
             |x, y| pair_u16_sse2(x, y, a, b),
         )
     }
@@ -2091,7 +2195,7 @@ mod x86 {
         let needle = _mm256_set1_epi8(ch as i8);
         drive_u8_32_avx2(
             hay,
-            |v| _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, needle)) as u32,
+            |v| _mm256_cmpeq_epi8(v, needle),
             |h| char_u8_sse2(h, ch),
         )
     }
@@ -2101,7 +2205,7 @@ mod x86 {
         let needle = _mm256_set1_epi16(ch as i16);
         drive_u16_16_avx2(
             hay,
-            |v| _mm256_movemask_epi8(_mm256_cmpeq_epi16(v, needle)) as u32,
+            |v| _mm256_cmpeq_epi16(v, needle),
             |h| char_u16_sse2(h, ch),
         )
     }
@@ -2112,7 +2216,7 @@ mod x86 {
         let mask_v = _mm256_set1_epi8(mask as i8);
         drive_u8_32_avx2(
             hay,
-            |v| _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(v, mask_v), needle)) as u32,
+            |v| _mm256_cmpeq_epi8(_mm256_and_si256(v, mask_v), needle),
             |h| char_and_u8_sse2(h, ch, mask),
         )
     }
@@ -2123,9 +2227,7 @@ mod x86 {
         let mask_v = _mm256_set1_epi16(mask as i16);
         drive_u16_16_avx2(
             hay,
-            |v| {
-                _mm256_movemask_epi8(_mm256_cmpeq_epi16(_mm256_and_si256(v, mask_v), needle)) as u32
-            },
+            |v| _mm256_cmpeq_epi16(_mm256_and_si256(v, mask_v), needle),
             |h| char_and_u16_sse2(h, ch, mask),
         )
     }
@@ -2136,12 +2238,7 @@ mod x86 {
         let v2 = _mm256_set1_epi8(c2 as i8);
         drive_u8_32_avx2(
             hay,
-            |v| {
-                _mm256_movemask_epi8(_mm256_or_si256(
-                    _mm256_cmpeq_epi8(v, v1),
-                    _mm256_cmpeq_epi8(v, v2),
-                )) as u32
-            },
+            |v| _mm256_or_si256(_mm256_cmpeq_epi8(v, v1), _mm256_cmpeq_epi8(v, v2)),
             |h| char_or_u8_sse2(h, c1, c2),
         )
     }
@@ -2152,12 +2249,7 @@ mod x86 {
         let v2 = _mm256_set1_epi16(c2 as i16);
         drive_u16_16_avx2(
             hay,
-            |v| {
-                _mm256_movemask_epi8(_mm256_or_si256(
-                    _mm256_cmpeq_epi16(v, v1),
-                    _mm256_cmpeq_epi16(v, v2),
-                )) as u32
-            },
+            |v| _mm256_or_si256(_mm256_cmpeq_epi16(v, v1), _mm256_cmpeq_epi16(v, v2)),
             |h| char_or_u16_sse2(h, c1, c2),
         )
     }
@@ -2174,8 +2266,7 @@ mod x86 {
                 let bit_idx = _mm256_and_si256(v, mask_0f);
                 let lut = _mm256_shuffle_epi8(tbl_v, byte_idx);
                 let bit = _mm256_shuffle_epi8(bit_lut, bit_idx);
-                let hit = _mm256_cmpeq_epi8(_mm256_and_si256(lut, bit), bit);
-                _mm256_movemask_epi8(hit) as u32
+                _mm256_cmpeq_epi8(_mm256_and_si256(lut, bit), bit)
             },
             |h| bit_table_u8_ssse3(h, table),
         )
@@ -2220,7 +2311,7 @@ mod x86 {
                 let lut = _mm256_shuffle_epi8(tbl_v, byte_idx);
                 let bit = _mm256_shuffle_epi8(bit_lut, bit_idx);
                 let not_in = _mm256_cmpeq_epi8(_mm256_and_si256(lut, bit), zero);
-                _mm256_movemask_epi8(_mm256_or_si256(gt, not_in)) as u32
+                _mm256_or_si256(gt, not_in)
             },
             |h| gt_not_bit_u8_ssse3(h, limit, table),
         )
@@ -2284,14 +2375,14 @@ mod neon {
     #[inline]
     fn drive_u8_16(
         hay: &[u8],
-        mut test: impl FnMut(uint8x16_t) -> u64,
+        mut test: impl FnMut(uint8x16_t) -> uint8x16_t,
         scalar: impl FnOnce(&[u8]) -> Option<usize>,
     ) -> Option<usize> {
         let n = hay.len();
         if n < 16 {
             return match (hay.first_chunk::<8>(), hay.last_chunk::<8>()) {
                 (Some(lo), Some(hi)) => {
-                    let m = test(load_u8x8_pair(lo, hi));
+                    let m = nibble_bits(test(load_u8x8_pair(lo, hi)));
                     if m != 0 {
                         let lane = (m.trailing_zeros() >> 2) as usize;
                         Some(if lane < 8 { lane } else { (n - 8) + (lane - 8) })
@@ -2302,10 +2393,38 @@ mod neon {
                 _ => scalar(hay),
             };
         }
-        let (chunks, rest) = hay.as_chunks::<16>();
+        let (quads, rem) = hay.as_chunks::<64>();
         let mut base = 0usize;
+        for q in quads {
+            let ([c0, c1, c2, c3], []) = q.as_chunks::<16>() else {
+                unreachable!("64 bytes are four 16-byte chunks")
+            };
+            let m0 = test(load_u8x16(c0));
+            let m1 = test(load_u8x16(c1));
+            let m2 = test(load_u8x16(c2));
+            let m3 = test(load_u8x16(c3));
+            let any = vorrq_u8(vorrq_u8(m0, m1), vorrq_u8(m2, m3));
+            if nibble_bits(any) != 0 {
+                let b0 = nibble_bits(m0);
+                if b0 != 0 {
+                    return Some(base + (b0.trailing_zeros() >> 2) as usize);
+                }
+                let b1 = nibble_bits(m1);
+                if b1 != 0 {
+                    return Some(base + 16 + (b1.trailing_zeros() >> 2) as usize);
+                }
+                let b2 = nibble_bits(m2);
+                if b2 != 0 {
+                    return Some(base + 32 + (b2.trailing_zeros() >> 2) as usize);
+                }
+                let b3 = nibble_bits(m3);
+                return Some(base + 48 + (b3.trailing_zeros() >> 2) as usize);
+            }
+            base += 64;
+        }
+        let (chunks, rest) = rem.as_chunks::<16>();
         for c in chunks {
-            let m = test(load_u8x16(c));
+            let m = nibble_bits(test(load_u8x16(c)));
             if m != 0 {
                 return Some(base + (m.trailing_zeros() >> 2) as usize);
             }
@@ -2314,7 +2433,7 @@ mod neon {
         if !rest.is_empty()
             && let Some(last) = hay.last_chunk::<16>()
         {
-            let m = test(load_u8x16(last));
+            let m = nibble_bits(test(load_u8x16(last)));
             if m != 0 {
                 return Some((n - 16) + (m.trailing_zeros() >> 2) as usize);
             }
@@ -2326,14 +2445,14 @@ mod neon {
     #[inline]
     fn drive_u16_8(
         hay: &[u16],
-        mut test: impl FnMut(uint16x8_t) -> u64,
+        mut test: impl FnMut(uint16x8_t) -> uint16x8_t,
         scalar: impl FnOnce(&[u16]) -> Option<usize>,
     ) -> Option<usize> {
         let n = hay.len();
         if n < 8 {
             return match (hay.first_chunk::<4>(), hay.last_chunk::<4>()) {
                 (Some(lo), Some(hi)) => {
-                    let m = test(load_u16x4_pair(lo, hi));
+                    let m = u16_lane_bits(test(load_u16x4_pair(lo, hi)));
                     if m != 0 {
                         let lane = (m.trailing_zeros() >> 3) as usize;
                         Some(if lane < 4 { lane } else { (n - 4) + (lane - 4) })
@@ -2344,10 +2463,38 @@ mod neon {
                 _ => scalar(hay),
             };
         }
-        let (chunks, rest) = hay.as_chunks::<8>();
+        let (quads, rem) = hay.as_chunks::<32>();
         let mut base = 0usize;
+        for q in quads {
+            let ([c0, c1, c2, c3], []) = q.as_chunks::<8>() else {
+                unreachable!("32 u16s are four 8-u16 chunks")
+            };
+            let m0 = test(load_u16x8(c0));
+            let m1 = test(load_u16x8(c1));
+            let m2 = test(load_u16x8(c2));
+            let m3 = test(load_u16x8(c3));
+            let any = vorrq_u16(vorrq_u16(m0, m1), vorrq_u16(m2, m3));
+            if u16_lane_bits(any) != 0 {
+                let b0 = u16_lane_bits(m0);
+                if b0 != 0 {
+                    return Some(base + (b0.trailing_zeros() >> 3) as usize);
+                }
+                let b1 = u16_lane_bits(m1);
+                if b1 != 0 {
+                    return Some(base + 8 + (b1.trailing_zeros() >> 3) as usize);
+                }
+                let b2 = u16_lane_bits(m2);
+                if b2 != 0 {
+                    return Some(base + 16 + (b2.trailing_zeros() >> 3) as usize);
+                }
+                let b3 = u16_lane_bits(m3);
+                return Some(base + 24 + (b3.trailing_zeros() >> 3) as usize);
+            }
+            base += 32;
+        }
+        let (chunks, rest) = rem.as_chunks::<8>();
         for c in chunks {
-            let m = test(load_u16x8(c));
+            let m = u16_lane_bits(test(load_u16x8(c)));
             if m != 0 {
                 return Some(base + (m.trailing_zeros() >> 3) as usize);
             }
@@ -2356,7 +2503,7 @@ mod neon {
         if !rest.is_empty()
             && let Some(last) = hay.last_chunk::<8>()
         {
-            let m = test(load_u16x8(last));
+            let m = u16_lane_bits(test(load_u16x8(last)));
             if m != 0 {
                 return Some((n - 8) + (m.trailing_zeros() >> 3) as usize);
             }
@@ -2368,13 +2515,13 @@ mod neon {
     #[inline]
     fn drive_u16_16(
         hay: &[u16],
-        mut test: impl FnMut(uint16x8_t, uint16x8_t) -> u64,
+        mut test: impl FnMut(uint16x8_t, uint16x8_t) -> uint8x16_t,
         scalar: impl FnOnce(&[u16]) -> Option<usize>,
     ) -> Option<usize> {
         let n = hay.len();
         if n < 16 {
             if let (Some(lo), Some(hi)) = (hay.first_chunk::<8>(), hay.last_chunk::<8>()) {
-                let m = test(load_u16x8(lo), load_u16x8(hi));
+                let m = nibble_bits(test(load_u16x8(lo), load_u16x8(hi)));
                 if m != 0 {
                     let lane = (m.trailing_zeros() >> 2) as usize;
                     return Some(if lane < 8 { lane } else { (n - 8) + (lane - 8) });
@@ -2383,7 +2530,7 @@ mod neon {
             }
             if let (Some(lo), Some(hi)) = (hay.first_chunk::<4>(), hay.last_chunk::<4>()) {
                 let v = load_u16x4_pair(lo, hi);
-                let m = test(v, v);
+                let m = nibble_bits(test(v, v));
                 if m != 0 {
                     let lane = (m.trailing_zeros() >> 2) as usize;
                     return Some(if lane < 4 { lane } else { (n - 4) + (lane - 4) });
@@ -2392,13 +2539,30 @@ mod neon {
             }
             return scalar(hay);
         }
-        let (chunks, rest) = hay.as_chunks::<16>();
+        let (pairs, rem) = hay.as_chunks::<32>();
         let mut base = 0usize;
+        for p in pairs {
+            let ([c0, c1, c2, c3], []) = p.as_chunks::<8>() else {
+                unreachable!("32 u16s are four 8-u16 chunks")
+            };
+            let m0 = test(load_u16x8(c0), load_u16x8(c1));
+            let m1 = test(load_u16x8(c2), load_u16x8(c3));
+            if nibble_bits(vorrq_u8(m0, m1)) != 0 {
+                let b0 = nibble_bits(m0);
+                if b0 != 0 {
+                    return Some(base + (b0.trailing_zeros() >> 2) as usize);
+                }
+                let b1 = nibble_bits(m1);
+                return Some(base + 16 + (b1.trailing_zeros() >> 2) as usize);
+            }
+            base += 32;
+        }
+        let (chunks, rest) = rem.as_chunks::<16>();
         for c in chunks {
             let (Some(lo), Some(hi)) = (c.first_chunk::<8>(), c.last_chunk::<8>()) else {
                 continue;
             };
-            let m = test(load_u16x8(lo), load_u16x8(hi));
+            let m = nibble_bits(test(load_u16x8(lo), load_u16x8(hi)));
             if m != 0 {
                 return Some(base + (m.trailing_zeros() >> 2) as usize);
             }
@@ -2408,7 +2572,7 @@ mod neon {
             && let Some(last) = hay.last_chunk::<16>()
             && let (Some(lo), Some(hi)) = (last.first_chunk::<8>(), last.last_chunk::<8>())
         {
-            let m = test(load_u16x8(lo), load_u16x8(hi));
+            let m = nibble_bits(test(load_u16x8(lo), load_u16x8(hi)));
             if m != 0 {
                 return Some((n - 16) + (m.trailing_zeros() >> 2) as usize);
             }
@@ -2422,7 +2586,7 @@ mod neon {
     fn drive_pair_u8_16(
         at_a: &[u8],
         at_b: &[u8],
-        mut test: impl FnMut(uint8x16_t, uint8x16_t) -> u64,
+        mut test: impl FnMut(uint8x16_t, uint8x16_t) -> uint8x16_t,
         short: impl FnOnce(&[u8], &[u8]) -> Option<usize>,
     ) -> Option<usize> {
         let n = at_a.len().min(at_b.len());
@@ -2435,21 +2599,48 @@ mod neon {
                 at_b.last_chunk::<8>(),
             ) {
                 (Some(alo), Some(ahi), Some(blo), Some(bhi)) => {
-                    let m = test(load_u8x8_pair(alo, ahi), load_u8x8_pair(blo, bhi));
+                    let m = nibble_bits(test(load_u8x8_pair(alo, ahi), load_u8x8_pair(blo, bhi)));
                     let lane = (m.trailing_zeros() >> 2) as usize;
                     (m != 0).then_some(if lane < 8 { lane } else { (n - 8) + (lane - 8) })
                 }
                 _ => short(at_a, at_b),
             };
         }
+        let (qa, ra) = at_a.as_chunks::<64>();
+        let (qb, rb) = at_b.as_chunks::<64>();
         let mut base = 0usize;
-        for (a, b) in at_a
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .zip(at_b.as_chunks::<16>().0)
-        {
-            let m = test(load_u8x16(a), load_u8x16(b));
+        for (a, b) in qa.iter().zip(qb) {
+            let ([a0, a1, a2, a3], []) = a.as_chunks::<16>() else {
+                unreachable!("64 bytes are four 16-byte chunks")
+            };
+            let ([b0, b1, b2, b3], []) = b.as_chunks::<16>() else {
+                unreachable!("64 bytes are four 16-byte chunks")
+            };
+            let m0 = test(load_u8x16(a0), load_u8x16(b0));
+            let m1 = test(load_u8x16(a1), load_u8x16(b1));
+            let m2 = test(load_u8x16(a2), load_u8x16(b2));
+            let m3 = test(load_u8x16(a3), load_u8x16(b3));
+            let any = vorrq_u8(vorrq_u8(m0, m1), vorrq_u8(m2, m3));
+            if nibble_bits(any) != 0 {
+                let k0 = nibble_bits(m0);
+                if k0 != 0 {
+                    return Some(base + (k0.trailing_zeros() >> 2) as usize);
+                }
+                let k1 = nibble_bits(m1);
+                if k1 != 0 {
+                    return Some(base + 16 + (k1.trailing_zeros() >> 2) as usize);
+                }
+                let k2 = nibble_bits(m2);
+                if k2 != 0 {
+                    return Some(base + 32 + (k2.trailing_zeros() >> 2) as usize);
+                }
+                let k3 = nibble_bits(m3);
+                return Some(base + 48 + (k3.trailing_zeros() >> 2) as usize);
+            }
+            base += 64;
+        }
+        for (a, b) in ra.as_chunks::<16>().0.iter().zip(rb.as_chunks::<16>().0) {
+            let m = nibble_bits(test(load_u8x16(a), load_u8x16(b)));
             if m != 0 {
                 return Some(base + (m.trailing_zeros() >> 2) as usize);
             }
@@ -2458,7 +2649,7 @@ mod neon {
         if base < n
             && let (Some(a), Some(b)) = (at_a.last_chunk::<16>(), at_b.last_chunk::<16>())
         {
-            let m = test(load_u8x16(a), load_u8x16(b));
+            let m = nibble_bits(test(load_u8x16(a), load_u8x16(b)));
             if m != 0 {
                 return Some((n - 16) + (m.trailing_zeros() >> 2) as usize);
             }
@@ -2472,7 +2663,7 @@ mod neon {
     fn drive_pair_u16_8(
         at_a: &[u16],
         at_b: &[u16],
-        mut test: impl FnMut(uint16x8_t, uint16x8_t) -> u64,
+        mut test: impl FnMut(uint16x8_t, uint16x8_t) -> uint16x8_t,
         short: impl FnOnce(&[u16], &[u16]) -> Option<usize>,
     ) -> Option<usize> {
         let n = at_a.len().min(at_b.len());
@@ -2485,16 +2676,49 @@ mod neon {
                 at_b.last_chunk::<4>(),
             ) {
                 (Some(alo), Some(ahi), Some(blo), Some(bhi)) => {
-                    let m = test(load_u16x4_pair(alo, ahi), load_u16x4_pair(blo, bhi));
+                    let m =
+                        u16_lane_bits(test(load_u16x4_pair(alo, ahi), load_u16x4_pair(blo, bhi)));
                     let lane = (m.trailing_zeros() >> 3) as usize;
                     (m != 0).then_some(if lane < 4 { lane } else { (n - 4) + (lane - 4) })
                 }
                 _ => short(at_a, at_b),
             };
         }
+        let (qa, ra) = at_a.as_chunks::<32>();
+        let (qb, rb) = at_b.as_chunks::<32>();
         let mut base = 0usize;
-        for (a, b) in at_a.as_chunks::<8>().0.iter().zip(at_b.as_chunks::<8>().0) {
-            let m = test(load_u16x8(a), load_u16x8(b));
+        for (a, b) in qa.iter().zip(qb) {
+            let ([a0, a1, a2, a3], []) = a.as_chunks::<8>() else {
+                unreachable!("32 u16s are four 8-u16 chunks")
+            };
+            let ([b0, b1, b2, b3], []) = b.as_chunks::<8>() else {
+                unreachable!("32 u16s are four 8-u16 chunks")
+            };
+            let m0 = test(load_u16x8(a0), load_u16x8(b0));
+            let m1 = test(load_u16x8(a1), load_u16x8(b1));
+            let m2 = test(load_u16x8(a2), load_u16x8(b2));
+            let m3 = test(load_u16x8(a3), load_u16x8(b3));
+            let any = vorrq_u16(vorrq_u16(m0, m1), vorrq_u16(m2, m3));
+            if u16_lane_bits(any) != 0 {
+                let k0 = u16_lane_bits(m0);
+                if k0 != 0 {
+                    return Some(base + (k0.trailing_zeros() >> 3) as usize);
+                }
+                let k1 = u16_lane_bits(m1);
+                if k1 != 0 {
+                    return Some(base + 8 + (k1.trailing_zeros() >> 3) as usize);
+                }
+                let k2 = u16_lane_bits(m2);
+                if k2 != 0 {
+                    return Some(base + 16 + (k2.trailing_zeros() >> 3) as usize);
+                }
+                let k3 = u16_lane_bits(m3);
+                return Some(base + 24 + (k3.trailing_zeros() >> 3) as usize);
+            }
+            base += 32;
+        }
+        for (a, b) in ra.as_chunks::<8>().0.iter().zip(rb.as_chunks::<8>().0) {
+            let m = u16_lane_bits(test(load_u16x8(a), load_u16x8(b)));
             if m != 0 {
                 return Some(base + (m.trailing_zeros() >> 3) as usize);
             }
@@ -2503,7 +2727,7 @@ mod neon {
         if base < n
             && let (Some(a), Some(b)) = (at_a.last_chunk::<8>(), at_b.last_chunk::<8>())
         {
-            let m = test(load_u16x8(a), load_u16x8(b));
+            let m = u16_lane_bits(test(load_u16x8(a), load_u16x8(b)));
             if m != 0 {
                 return Some((n - 8) + (m.trailing_zeros() >> 3) as usize);
             }
@@ -2546,21 +2770,13 @@ mod neon {
     #[target_feature(enable = "neon")]
     pub(super) fn in_set_u8(hay: &[u8], set: &UnitSet) -> Option<usize> {
         let low = low_table(set);
-        drive_u8_16(
-            hay,
-            |v| nibble_bits(in_low(v, low)),
-            |h| scalar_in_set_u8(h, set),
-        )
+        drive_u8_16(hay, |v| in_low(v, low), |h| scalar_in_set_u8(h, set))
     }
 
     #[target_feature(enable = "neon")]
     pub(super) fn in_set_u16(hay: &[u16], set: &UnitSet) -> Option<usize> {
         let low = low_table(set);
-        drive_u16_8(
-            hay,
-            |v| u16_lane_bits(in_wide(v, set, low)),
-            |h| scalar_in_set_u16(h, set),
-        )
+        drive_u16_8(hay, |v| in_wide(v, set, low), |h| scalar_in_set_u16(h, set))
     }
 
     #[target_feature(enable = "neon")]
@@ -2569,7 +2785,7 @@ mod neon {
         drive_pair_u8_16(
             at_a,
             at_b,
-            |x, y| nibble_bits(vandq_u8(in_low(x, la), in_low(y, lb))),
+            |x, y| vandq_u8(in_low(x, la), in_low(y, lb)),
             |x, y| scalar_in_sets_u8(x, y, a, b),
         )
     }
@@ -2585,7 +2801,7 @@ mod neon {
         drive_pair_u16_8(
             at_a,
             at_b,
-            |x, y| u16_lane_bits(vandq_u16(in_wide(x, a, la), in_wide(y, b, lb))),
+            |x, y| vandq_u16(in_wide(x, a, la), in_wide(y, b, lb)),
             |x, y| scalar_in_sets_u16(x, y, a, b),
         )
     }
@@ -2596,7 +2812,7 @@ mod neon {
         drive_pair_u8_16(
             at_a,
             at_b,
-            |x, y| nibble_bits(vandq_u8(vceqq_u8(x, va), vceqq_u8(y, vb))),
+            |x, y| vandq_u8(vceqq_u8(x, va), vceqq_u8(y, vb)),
             |x, y| scalar_pair_u8(x, y, a, b),
         )
     }
@@ -2607,7 +2823,7 @@ mod neon {
         drive_pair_u16_8(
             at_a,
             at_b,
-            |x, y| u16_lane_bits(vandq_u16(vceqq_u16(x, va), vceqq_u16(y, vb))),
+            |x, y| vandq_u16(vceqq_u16(x, va), vceqq_u16(y, vb)),
             |x, y| scalar_pair_u16(x, y, a, b),
         )
     }
@@ -2615,21 +2831,13 @@ mod neon {
     #[target_feature(enable = "neon")]
     pub(super) fn char_u8(hay: &[u8], ch: u8) -> Option<usize> {
         let needle = vdupq_n_u8(ch);
-        drive_u8_16(
-            hay,
-            |v| nibble_bits(vceqq_u8(v, needle)),
-            |h| scalar_char_u8(h, ch),
-        )
+        drive_u8_16(hay, |v| vceqq_u8(v, needle), |h| scalar_char_u8(h, ch))
     }
 
     #[target_feature(enable = "neon")]
     pub(super) fn char_u16(hay: &[u16], ch: u16) -> Option<usize> {
         let needle = vdupq_n_u16(ch);
-        drive_u16_8(
-            hay,
-            |v| u16_lane_bits(vceqq_u16(v, needle)),
-            |h| scalar_char_u16(h, ch),
-        )
+        drive_u16_8(hay, |v| vceqq_u16(v, needle), |h| scalar_char_u16(h, ch))
     }
 
     #[target_feature(enable = "neon")]
@@ -2638,7 +2846,7 @@ mod neon {
         let mask_v = vdupq_n_u8(mask);
         drive_u8_16(
             hay,
-            |v| nibble_bits(vceqq_u8(vandq_u8(v, mask_v), needle)),
+            |v| vceqq_u8(vandq_u8(v, mask_v), needle),
             |h| scalar_char_and_u8(h, ch, mask),
         )
     }
@@ -2649,7 +2857,7 @@ mod neon {
         let mask_v = vdupq_n_u16(mask);
         drive_u16_8(
             hay,
-            |v| u16_lane_bits(vceqq_u16(vandq_u16(v, mask_v), needle)),
+            |v| vceqq_u16(vandq_u16(v, mask_v), needle),
             |h| scalar_char_and_u16(h, ch, mask),
         )
     }
@@ -2660,7 +2868,7 @@ mod neon {
         let v2 = vdupq_n_u8(c2);
         drive_u8_16(
             hay,
-            |v| nibble_bits(vorrq_u8(vceqq_u8(v, v1), vceqq_u8(v, v2))),
+            |v| vorrq_u8(vceqq_u8(v, v1), vceqq_u8(v, v2)),
             |h| scalar_char_or_u8(h, c1, c2),
         )
     }
@@ -2671,7 +2879,7 @@ mod neon {
         let v2 = vdupq_n_u16(c2);
         drive_u16_8(
             hay,
-            |v| u16_lane_bits(vorrq_u16(vceqq_u16(v, v1), vceqq_u16(v, v2))),
+            |v| vorrq_u16(vceqq_u16(v, v1), vceqq_u16(v, v2)),
             |h| scalar_char_or_u16(h, c1, c2),
         )
     }
@@ -2688,7 +2896,7 @@ mod neon {
                 let bit_idx = vandq_u8(v, mask_0f);
                 let lut = vqtbl1q_u8(tbl_v, byte_idx);
                 let bit = vqtbl1q_u8(bit_lut, bit_idx);
-                nibble_bits(vtstq_u8(lut, bit))
+                vtstq_u8(lut, bit)
             },
             |h| scalar_bit_table_u8(h, table),
         )
@@ -2707,7 +2915,7 @@ mod neon {
                 let bit_idx = vandq_u8(p, mask_0f);
                 let lut = vqtbl1q_u8(tbl_v, byte_idx);
                 let bit = vqtbl1q_u8(bit_lut, bit_idx);
-                nibble_bits(vtstq_u8(lut, bit))
+                vtstq_u8(lut, bit)
             },
             |h| scalar_bit_table_u16(h, table),
         )
@@ -2728,7 +2936,7 @@ mod neon {
                 let lut = vqtbl1q_u8(tbl_v, byte_idx);
                 let bit = vqtbl1q_u8(bit_lut, bit_idx);
                 let in_tbl = vtstq_u8(lut, bit);
-                nibble_bits(vornq_u8(gt, in_tbl))
+                vornq_u8(gt, in_tbl)
             },
             |h| scalar_gt_not_bit_u8(h, limit, table),
         )
@@ -2752,7 +2960,7 @@ mod neon {
                 let lut = vqtbl1q_u8(tbl_v, byte_idx);
                 let bit = vqtbl1q_u8(bit_lut, bit_idx);
                 let in_tbl = vtstq_u8(lut, bit);
-                nibble_bits(vornq_u8(gt, in_tbl))
+                vornq_u8(gt, in_tbl)
             },
             |h| scalar_gt_not_bit_u16(h, limit, table),
         )
