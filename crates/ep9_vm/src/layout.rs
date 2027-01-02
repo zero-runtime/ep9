@@ -736,6 +736,13 @@ pub struct RuntimeTableTail {
     /// the kind OBJECT in the low half of the last word. The result is the object, with `undefined` in each
     /// field; it is never 0. It can run a GC and runs no JS.
     pub new_object: RtFn1,
+    /// Entry 35, the functions of numbers for optimized code (H41): `(cx, fp, f, x, y)`, `f` the number of the
+    /// function in the builtin module `math` or [`MATH_MOD`], `x` and `y` the bits of two doubles. The result is
+    /// the bits of a double, with one form of a NaN. It touches neither the heap nor the frame.
+    pub math: RtFn2,
+    /// Entry 36, a code unit of a string for optimized code (H41): `(cx, fp, off, text, index)`, `text` a string and
+    /// `index` an int32 inside it. It makes a rope flat. A GC point that runs no JS.
+    pub code_unit: RtFn2,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -1300,13 +1307,37 @@ pub const OPERATIONS: &[(u16, &str, &str)] = &[
     (8 << 9 | 3, "math", "fround"),
     (8 << 9 | 4, "math", "max"),
     (8 << 9 | 5, "math", "min"),
+    (8 << 9 | 6, "math", "pow"),
     (8 << 9 | 7, "math", "round"),
     (8 << 9 | 8, "math", "sign"),
     (8 << 9 | 9, "math", "sqrt"),
     (8 << 9 | 10, "math", "trunc"),
     (8 << 9 | 11, "math", "clz32"),
+    (8 << 9 | 12, "math", "exp"),
     (8 << 9 | 13, "math", "imul"),
+    (8 << 9 | 14, "math", "log"),
+    (8 << 9 | 16, "math", "acos"),
+    (8 << 9 | 17, "math", "acosh"),
+    (8 << 9 | 18, "math", "asin"),
+    (8 << 9 | 19, "math", "asinh"),
+    (8 << 9 | 20, "math", "atan"),
+    (8 << 9 | 21, "math", "atanh"),
+    (8 << 9 | 22, "math", "atan2"),
+    (8 << 9 | 23, "math", "cbrt"),
+    (8 << 9 | 24, "math", "cos"),
+    (8 << 9 | 25, "math", "cosh"),
+    (8 << 9 | 26, "math", "expm1"),
+    (8 << 9 | 27, "math", "hypot"),
+    (8 << 9 | 28, "math", "log1p"),
+    (8 << 9 | 29, "math", "log10"),
+    (8 << 9 | 30, "math", "log2"),
+    (8 << 9 | 31, "math", "sin"),
+    (8 << 9 | 32, "math", "sinh"),
+    (8 << 9 | 33, "math", "tan"),
+    (8 << 9 | 34, "math", "tanh"),
+    (8 << 9 | 35, "math", "f16round"),
     (4 << 9 | 8, "number", "parseInt"),
+    (6 << 9 | 2, "string", "charCodeAt"),
 ];
 /// The same for `%ArrayIteratorPrototype%.next`, a function of the table of this crate.
 pub const ARRAY_ITERATOR_NEXT: u16 = {
@@ -1319,6 +1350,25 @@ pub const ARRAY_ITERATOR_NEXT: u16 = {
 // (H13-Q3); no version moves (C-18).
 /// VM_LAYOUT. Entry 34: a new object for optimized code `new_object`.
 pub const RT_NEW_OBJECT: usize = offset_of!(RuntimeTable, tail.new_object);
+/// VM_LAYOUT. Entry 35: a function of numbers for optimized code `math`.
+pub const RT_MATH: usize = offset_of!(RuntimeTable, tail.math);
+/// VM_LAYOUT. Entry 36: a code unit of a string for optimized code `code_unit`.
+pub const RT_CODE_UNIT: usize = offset_of!(RuntimeTable, tail.code_unit);
+/// OBJECT_LAYOUT. The kind of a flat string of 16-bit units (`kinds::SEQ_UTF16`). That of 8-bit units is 1 lower.
+pub const KIND_SEQ_UTF16: u8 = crate::kinds::SEQ_UTF16.get();
+/// OBJECT_LAYOUT. The kind of a slice (`kinds::SLICED`).
+pub const KIND_SLICED: u8 = crate::kinds::SLICED.get();
+/// OBJECT_LAYOUT. The kind of a thin string (`kinds::THIN`), the last one with other strings in it.
+pub const KIND_THIN: u8 = crate::kinds::THIN.get();
+/// OBJECT_LAYOUT. The first part of a rope, and the string of a thin string.
+pub const STRING_FIRST: u32 = crate::string::strf::FIRST as u32;
+const _: () = {
+    use crate::{kinds, string::strf};
+    assert!(strf::ACTUAL == strf::FIRST && kinds::SEQ_LATIN1.get() == 1 && KIND_SEQ_UTF16 == 2);
+    assert!(kinds::CONS.get() == 3 && KIND_SLICED == 4 && KIND_THIN == 5);
+};
+/// The number of `%` for [`RuntimeTableTail::math`].
+pub const MATH_MOD: u32 = 0x1ff;
 /// VM_LAYOUT export of a heap value: the binary logarithm of the size of a page, which is at a multiple of it.
 pub const HEAP_PAGE_LOG2: u32 = ep9_heap::layout::PAGE_SIZE.trailing_zeros();
 /// VM_LAYOUT export of a heap value: the offset in a page of the bits of its cells, 1 bit for 8 bytes.

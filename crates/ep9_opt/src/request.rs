@@ -19,7 +19,7 @@ use ep9_bytecode::{Constant, FeedbackSlotKind, Handler};
 use ep9_facts::{FactSnapshot, FactSource};
 use ep9_masm::Arch;
 
-use crate::ir::Ty;
+use crate::ir::{FloatCall, Ty};
 
 /// The control form of the code: the two forms of T1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -255,6 +255,8 @@ pub enum Callee {
     Math(MathFn),
     /// The function `parseInt`, by its `BuiltinId` too.
     ParseInt,
+    /// `String.prototype.charCodeAt`.
+    CharCodeAt,
     /// The function `next` of the iterators of an Array, by its `BuiltinId`.
     ArrayNext,
     /// A JS function: an index of [`CompileRequest::inlinees`].
@@ -263,7 +265,7 @@ pub enum Callee {
     Large(Signature),
 }
 
-/// The functions of `Math` that the graph has nodes for: the closed list of H36.
+/// The functions of `Math` that the graph has nodes for: the closed list of H36, and those that the VM computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MathFn {
     /// `Math.abs`.
@@ -290,10 +292,19 @@ pub enum MathFn {
     Sqrt,
     /// `Math.trunc`.
     Trunc,
+    /// A function that the VM computes.
+    Call(FloatCall),
 }
 
 impl MathFn {
-    /// Every function, with its name in JS.
+    /// The function with the name `name` in JS.
+    pub fn named(name: &str) -> Option<MathFn> {
+        let own = MathFn::ALL.iter().find(|f| f.0 == name).map(|f| f.1);
+        let call = || FloatCall::ALL.iter().find(|f| f.0 == name);
+        own.or_else(|| call().map(|f| MathFn::Call(f.1)))
+    }
+
+    /// Every function that is no call, with its name in JS.
     pub const ALL: [(&'static str, MathFn); 12] = [
         ("abs", MathFn::Abs),
         ("ceil", MathFn::Ceil),
@@ -404,6 +415,14 @@ pub enum LiveAccess {
     },
     /// The `length` of a string.
     StringLength,
+    /// A field of `holder`, a prototype of a string, while the cell `valid` says so. The receiver is a string, and
+    /// [`LiveCase::shape_id`] says nothing.
+    OfString {
+        /// The cell index of the prototype.
+        holder: u32,
+        /// The cell index of the validity cell.
+        valid: u32,
+    },
     /// A binding of the global lexical record; `shape_id` is the shape of the record.
     Lexical,
     /// A data property of the global object; `shape_id` is its shape.
@@ -794,6 +813,10 @@ facts! {
         construct_site: u32 = "layout::RT_CONSTRUCT_SITE",
         /// `(cx, fp, off, ShapeId) -> the cell`: a new ordinary object with `undefined` in each field.
         new_object: u32 = "layout::RT_NEW_OBJECT",
+        /// The runtime table entry of the functions of [`FloatCall`].
+        math: u32 = "layout::RT_MATH",
+        /// The runtime table entry of a code unit of a string.
+        code_unit: u32 = "layout::RT_CODE_UNIT",
     }
 }
 
@@ -871,6 +894,17 @@ facts! {
         iterator_gives: u32 = "layout::ITERATOR_GIVES",
         /// The offset of the length of a string cell (32 bits).
         string_length: u32 = "layout::STRING_CELL_LENGTH",
+        /// The kind byte of a string cell of 16-bit units. The lower one is that of 8-bit units.
+        string_wide: u8 = "layout::KIND_SEQ_UTF16",
+        /// The kind byte of a slice of a string.
+        string_slice: u8 = "layout::KIND_SLICED",
+        /// The last kind byte of a string that has other ones in it: a rope and a thin string begin with the one
+        /// at `string_first`.
+        string_linked: u8 = "layout::KIND_THIN",
+        /// The offset of that string.
+        string_first: u32 = "layout::STRING_FIRST",
+        /// The offset of the units.
+        string_data: u32 = "layout::STRING_DATA",
         /// The kind byte of a BigInt cell.
         bigint: u8 = "layout::KIND_BIGINT",
         /// The offset of the word of a BigInt cell with its digit count and its sign (32 bits). It is 0 for `0n`

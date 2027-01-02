@@ -186,6 +186,12 @@ impl Reader<'_> {
             self.skip(1); // attrs, with the rep/const hint
         }
     }
+    /// A FieldPlace: tag 0 unknown, 1 inside, 2 outside, then a word.
+    fn place(&mut self) {
+        let tag = self.u8();
+        assert!(tag < 3, "place tag {tag}");
+        self.skip(2);
+    }
     fn targets(&mut self) {
         self.skip(1); // state
         for _ in 0..self.len() {
@@ -198,7 +204,15 @@ impl Reader<'_> {
             self.skip(4); // receiver shape
             match self.u8() {
                 0 => self.skip(2),
-                1 => self.skip(1 + 2),
+                1 => {
+                    self.skip(1 + 2);
+                    self.place();
+                    match self.u8() {
+                        0 => {}
+                        1 => self.function(),
+                        t => panic!("holds tag {t}"),
+                    }
+                }
                 2 | 8 => self.skip(1),
                 3 | 4 => {
                     self.skip(1);
@@ -227,7 +241,11 @@ impl Reader<'_> {
                 self.property();
                 self.skip(1 + 1 + 2); // keys, hint, kinds
             }
-            K::LoadGlobal | K::LoadGlobalInsideTypeof | K::StoreGlobal => self.skip(1 + 2),
+            K::LoadGlobal | K::LoadGlobalInsideTypeof | K::StoreGlobal => {
+                self.skip(1);
+                self.place();
+                self.skip(2); // values
+            }
             K::BinaryOp | K::ForIn | K::CreateClosure => self.skip(1),
             K::CompareOp | K::TypeOf => self.skip(2),
             K::InstanceOf => self.targets(),

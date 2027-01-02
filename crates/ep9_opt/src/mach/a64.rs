@@ -105,8 +105,8 @@ fn needs(op: &Op) -> Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
-        // New objects.
-        Op::NewObject { .. } | Op::CheckPrototype { .. } => Needs {
+        // New objects, and units of strings.
+        Op::NewObject { .. } | Op::CheckPrototype { .. } | Op::CodeUnit => Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
@@ -789,6 +789,17 @@ impl Mach for A64 {
         self.put(e::ldrb(x(dst)?, rn, o))
     }
 
+    fn load_unit(&mut self, dst: Gp, p: Place, index: Gp, wide: bool) -> MachResult {
+        let (rn, o) = self.base(p)?;
+        self.put(n::mov_w(G17, index))?;
+        if wide {
+            self.put(e::add(X17, rn, X17, Shift::Lsl(1)))?;
+            return self.put(e::ldrh(x(dst)?, X17, o));
+        }
+        self.put(e::add(X17, rn, X17, Shift::NONE))?;
+        self.put(e::ldrb(x(dst)?, X17, o))
+    }
+
     fn fload(&mut self, dst: Fp, p: Place) -> MachResult {
         if let Place::At(_, o) | Place::Frame(o) = p
             && (-256..0).contains(&o)
@@ -1409,6 +1420,18 @@ impl Mach for A64 {
             RtArg::None => {}
             RtArg::Reg(r) => self.copy_reg(X3, x(r)?)?,
             RtArg::Imm(v) => self.imm(X3, v)?,
+            RtArg::Pair(a, b) => {
+                // The second one may be in the register of the first.
+                self.put(e::mov(X16, x(b)?))?;
+                self.copy_reg(X3, x(a)?)?;
+                self.put(e::mov(X4, X16))?;
+            }
+            RtArg::Doubles(a, b) => {
+                self.put(e::fmov_xd(X3, d(a)?))?;
+                if let Some(b) = b {
+                    self.put(e::fmov_xd(X4, d(b)?))?;
+                }
+            }
         }
         self.put(e::mov(X0, XCX))?;
         self.put(e::mov(X1, XFP))?;

@@ -233,6 +233,10 @@ pub enum RtArg {
     Reg(Gp),
     /// A number.
     Imm(u64),
+    /// Two registers, the second one as the 5th argument.
+    Pair(Gp, Gp),
+    /// The bits of a double, and those of another one as the 5th argument.
+    Doubles(Fp, Option<Fp>),
 }
 
 /// The machine form of a value, for the methods that box and unbox.
@@ -293,7 +297,7 @@ pub struct Room {
 /// |---|---|
 /// | stream | `new` `asm` `finish` `offset` `new_label` `bind` `jmp` `brk` |
 /// | moves | `mov` `fmov` `swap` `fswap` `imm64` `imm32` `fimm` `bits_to_f64` `f64_to_bits` |
-/// | memory | `load64` `store64` `load32` `load8` `fload` `fstore` `store_imm` `store32_imm` `store32` `copy` `load_ic` `untag_native` `load_data` `heap_const` |
+/// | memory | `load64` `store64` `load32` `load8` `load_unit` `fload` `fstore` `store_imm` `store32_imm` `store32` `copy` `load_ic` `untag_native` `load_data` `heap_const` |
 /// | int32 | `int32` `clz32` |
 /// | double | `float64` `fneg` `float_fn` `int32_to_f64` `truncate_f64` `f64_to_int32` |
 /// | checks | `check_int32` `check_number` `check_bool` `check_cell` `truncate_number` |
@@ -358,6 +362,9 @@ pub trait Mach {
     fn load32(&mut self, dst: Gp, p: Place) -> MachResult;
     /// `dst = [p]`, 1 byte; the rest gets 0.
     fn load8(&mut self, dst: Gp, p: Place) -> MachResult;
+    /// `dst` = the unit of 1 byte, or of 2 if `wide`, with the int32 number `index` (not negative) from `p` on; the
+    /// rest gets 0. `p` is a [`Place::At`].
+    fn load_unit(&mut self, dst: Gp, p: Place, index: Gp, wide: bool) -> MachResult;
     /// `dst = [p]`, a double.
     fn fload(&mut self, dst: Fp, p: Place) -> MachResult;
     /// `[p] = src`, a double.

@@ -13,16 +13,19 @@
 //! the form are compared with its source ([`the_numbers_of_the_vm`]); `ep9_tier` gives the bytes to the
 //! reader itself.
 
+use std::collections::BTreeSet;
+
 use ep9_bytecode::Register;
 use ep9_masm::Arch;
 use ep9_opt::ir::{Graph, NodeId, Op, Repr};
 use ep9_opt::mach::machine;
+use ep9_opt::pass::sink::{MOST_FIELDS, MOST_OBJECTS};
 use ep9_opt::{CompileRequest, Product, build, cfg, pass};
 
 use super::V;
 
 /// The form of the VM: name and number.
-const NUMBERS: [(&str, u64); 11] = [
+const NUMBERS: [(&str, u64); 15] = [
     ("RECORD_EXIT", 0),
     ("CLASS_SPECULATION", 0),
     ("REASONS", 6),
@@ -34,6 +37,10 @@ const NUMBERS: [(&str, u64); 11] = [
     ("REPR_INT32", 1),
     ("REPR_BOOL", 2),
     ("REPR_FLOAT64", 3),
+    ("RECORD_OBJECTS", 3),
+    ("LOC_OBJECT", 4),
+    ("MOST_OBJECTS", MOST_OBJECTS as u64),
+    ("MOST_FIELDS", MOST_FIELDS as u64),
 ];
 /// The registers of the general dump.
 const DUMP_REGS: u32 = 31;
@@ -49,6 +56,16 @@ pub enum At {
     Const(u64),
     /// A byte offset from the VM frame pointer.
     Frame(i32),
+    /// A new object of the record.
+    Object(u32),
+}
+
+/// A new object of a record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub shape: u64,
+    /// The byte offset and the value of each field; `target` says nothing.
+    pub fields: Vec<(u32, Value)>,
 }
 
 /// One value of a record; `target` is `None` for the accumulator.
@@ -68,6 +85,7 @@ pub struct Record {
     pub slot: Option<u32>,
     pub reason: u32,
     pub values: Vec<Value>,
+    pub objects: Vec<Made>,
 }
 
 struct Reader<'a> {
@@ -139,7 +157,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Record>, String> {
 fn record(r: &mut Reader<'_>, consts: &[u64], records: u32) -> Result<Record, String> {
     // The kind in the low half, the class in the high half: T2 writes only exits by speculation.
     let header = r.byte()?;
-    if header != 0 {
+    if header != 0 && header != 3 {
         return Err(format!("the header {header:#x}"));
     }
     let (pc, bytecode, counter) = (r.u32()?, r.u32()?, r.u32()?);
@@ -156,11 +174,28 @@ fn record(r: &mut Reader<'_>, consts: &[u64], records: u32) -> Result<Record, St
     }
     let mut values: Vec<Value> = Vec::new();
     for _ in 0..r.u32()? {
-        let v = value(r, consts)?;
+        let v = value(r, consts, true)?;
         if values.iter().any(|w| w.target == v.target) {
             return Err(format!("a second value for {:?}", v.target));
         }
         values.push(v);
+    }
+    let mut objects = Vec::new();
+    for _ in 0..if header == 3 { r.u32()? } else { 0 } {
+        let shape = r.uleb()?;
+        let mut fields = Vec::new();
+        for _ in 0..r.u32()? {
+            fields.push((r.u32()?, value(r, consts, false)?));
+        }
+        objects.push(Made { shape, fields });
+    }
+    let of = |v: &Value| match v.at {
+        At::Object(i) => Some(i as usize),
+        _ => None,
+    };
+    let named: BTreeSet<usize> = values.iter().filter_map(of).collect();
+    if header == 3 && objects.is_empty() || !named.into_iter().eq(0..objects.len()) {
+        return Err("the new objects".into());
     }
     Ok(Record {
         pc,
@@ -169,10 +204,11 @@ fn record(r: &mut Reader<'_>, consts: &[u64], records: u32) -> Result<Record, St
         slot,
         reason,
         values,
+        objects,
     })
 }
 
-fn value(r: &mut Reader<'_>, consts: &[u64]) -> Result<Value, String> {
+fn value(r: &mut Reader<'_>, consts: &[u64], has_target: bool) -> Result<Value, String> {
     let tag = r.byte()?;
     let repr = match tag >> 4 & 7 {
         0 => Repr::Tagged,
@@ -181,7 +217,7 @@ fn value(r: &mut Reader<'_>, consts: &[u64]) -> Result<Value, String> {
         3 => Repr::Float64,
         x => return Err(format!("form {x}")),
     };
-    let target = if tag & 0x80 != 0 {
+    let target = if tag & 0x80 != 0 || !has_target {
         None
     } else {
         Some(Register::from_operand(r.zigzag()?))
@@ -197,6 +233,7 @@ fn value(r: &mut Reader<'_>, consts: &[u64]) -> Result<Value, String> {
             At::Const(*consts.get(i as usize).ok_or(format!("const {i}"))?)
         }
         3 => At::Frame(r.zigzag()?),
+        4 if has_target => At::Object(r.u32()?),
         x => return Err(format!("place {x}")),
     };
     match at {
@@ -211,8 +248,11 @@ pub fn the_numbers_of_the_vm() {
     const SOURCE: &str = include_str!("../../../ep9_vm/src/deopt.rs");
     let has = |text: String| assert!(SOURCE.contains(&text), "no `{text}` in ep9_vm::deopt");
     for (name, number) in NUMBERS {
-        let ty = if name == "REASONS" { "u32" } else { "u8" };
-        has(format!("pub const {name}: {ty} = {number};"));
+        let ty = match name {
+            "REASONS" | "MOST_OBJECTS" | "MOST_FIELDS" => "u32",
+            _ => "u8",
+        };
+        has(format!("const {name}: {ty} = {number};"));
     }
     has(format!("const DUMP_REGS: usize = {DUMP_REGS};"));
     has("pub const ACC: u8 = 0x80;".into());
@@ -270,16 +310,19 @@ pub fn check(req: &CompileRequest<'_>, p: &Product) -> Result<Vec<Record>, Strin
             return bad(&format!("{r} is dead"));
         }
         let missing = passed.sync.unsynced(guard);
-        for r in &live {
-            if named.contains(r) != missing.iter().any(|m| m.0 == *r) {
+        let made = |r: Register| state.objects.iter().any(|o| o.to.contains(&Some(r)));
+        for &r in &live {
+            if named.contains(&r) != (missing.iter().any(|m| m.0 == r) || made(r)) {
                 return bad(&format!("{r} is live, and it is not in one place"));
             }
         }
         if rec.values.iter().any(|v| v.target.is_none()) != cfg.acc_is_live(at) {
             return bad("the accumulator");
         }
-        for v in &rec.values {
+        let fields = rec.objects.iter().flat_map(|o| &o.fields);
+        for v in rec.values.iter().chain(fields.map(|f| &f.1)) {
             let good = match v.at {
+                At::Object(_) => v.repr == Repr::Tagged,
                 At::Dump(n) => {
                     v.repr != Repr::Float64 && machine.gp.iter().any(|r| u32::from(r.0) == n)
                 }

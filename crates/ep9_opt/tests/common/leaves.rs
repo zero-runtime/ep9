@@ -133,6 +133,48 @@ pub const MATH: &[Row] = &[
         ANY2,
         0,
     ),
+    (
+        "function f(x) { return Math.sin(x) + Math.cos(x); }",
+        DOUBLE1,
+        ANY1,
+        0,
+    ),
+    (
+        "function f(x) { return Math.exp(x | 0) + Math.log(x); }",
+        INT1,
+        ANY1,
+        0,
+    ),
+    (
+        "function f(x, y) { return Math.pow(x, y); }",
+        DOUBLE2,
+        ANY2,
+        0,
+    ),
+    (
+        "function f(x, y) { return Math.atan2(x, y) + x; }",
+        INT2,
+        ANY2,
+        0,
+    ),
+    (
+        "function f(x, y) { return x ** y - Math.hypot(x, y); }",
+        DOUBLE2,
+        ANY2,
+        0,
+    ),
+    (
+        "function f(x, y) { return (x % y) * (y % x); }",
+        DOUBLE2,
+        ANY2,
+        0,
+    ),
+    (
+        "function f(x, y) { return x ** 2 + Math.pow(y, 2) + 2 ** x; }",
+        DOUBLE2,
+        ANY2,
+        0,
+    ),
     ("function f(x, y) { return Math.max(x, y); }", INT2, ANY2, 0),
     (
         "function f(x, y) { return Math.max(x, y); }",
@@ -686,6 +728,83 @@ const RECEIVERS: &[&[A]] = &[
     &[Proto, N(1.0)],
 ];
 
+const WORDS: &[&[A]] = &[&[S("abc"), N(3.0)], &[S(""), N(2.0)]];
+const LETTERS: &[&[A]] = &[
+    &[S("a"), N(1.0)],
+    &[S("some more words"), N(2.0)],
+    &[S("caf\u{e9}"), N(3.0)],
+    &[S("2 \u{20ac} or \u{1f600}"), N(4.0)],
+    &[S(""), N(5.0)],
+    &[S("yet another one"), N(6.0)],
+];
+const WORDS_OR: &[&[A]] = &[
+    &[S("t"), N(2.5)],
+    &[S("four"), N(4.0)],
+    &[N(2.0), N(2.0)],
+    &[POINT, N(2.0)],
+    &[L(&[1.0]), N(2.0)],
+    &[B(true), S("s")],
+    &[S("a longer text"), Null],
+];
+
+/// Loads from a string: its length, and the properties of its prototype.
+pub const TEXTS: &[Row] = &[
+    (
+        "function f(s, n) { var t = 0; for (var i = 0; i < n; i++) t = t + s.length; return t; }",
+        WORDS,
+        WORDS_OR,
+        0,
+    ),
+    (
+        "function f(s, n) { var t = 0; for (var i = 0; i < n; i++) t = t + s.k * s.length; return t; }",
+        WORDS,
+        WORDS_OR,
+        0,
+    ),
+    // The value changes, and then the shape.
+    (
+        "function f(s, n) { var t = s.k; poke(); t = t + s.k; if (n > 3) extend(); return t + s.k; }",
+        WORDS,
+        WORDS_OR,
+        3,
+    ),
+    (
+        "function f(s, n) { return s.size(n); } function any_size(k) { 'use strict'; return this.length + k; }",
+        WORDS,
+        WORDS_OR,
+        0,
+    ),
+    // A property that one of its prototypes further up has, and one that none has: a step.
+    (
+        "function f(s, n) { return s.size(n); } function far_size(k) { 'use strict'; return this.length * k; }",
+        WORDS,
+        WORDS_OR,
+        0,
+    ),
+    ("function f(s, n) { return s.none; }", WORDS, WORDS_OR, 1),
+    // Each string, in each form of its cell.
+    (
+        "function f(s, n) { var h = n; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }",
+        LETTERS,
+        WORDS_OR,
+        0,
+    ),
+    (
+        "function f(s, n) { return s.charCodeAt() + s.charCodeAt(n) + n; }",
+        &[&[S("abcd"), N(3.0)], &[S("zyxwvu"), N(1.0)]],
+        &[
+            &[S("abcd"), N(4.0)],
+            &[S("abcd"), N(-1.0)],
+            &[S("abcd"), N(1.5)],
+            &[S("abcd"), S("2")],
+            &[S("a\u{e9}\u{20ac}\u{1f600}"), N(4.0)],
+            &[POINT, N(0.0)],
+            &[N(12.0), N(1.0)],
+        ],
+        0,
+    ),
+];
+
 /// Methods that read `this`: `any_<name>` is one of the first prototype, and `far_<name>` one of the second.
 pub const METHODS: &[Row] = &[
     // Three prototypes: the middle one of the bodies is below one branch and above another. Bodies that load,
@@ -1156,6 +1275,39 @@ const TWO_MORE: &[&[A]] = &[
     &[N(1.0), Null],
     &[POINT, U],
     &[N(f64::NAN), POINT],
+];
+/// Objects that only an exit needs: each program leaves with one in a register, for some arguments.
+pub const SUNK: &[Row] = &[
+    (
+        "function f(a, b) { let p = new P(a, b); let s = p.x * 2 + 1; return s + p.y; } function P(x, y) { this.x = x; this.y = y; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { let p = new P(a, b); let q = p; let s = p.x * 2; return s + q.y * 3; } function P(x, y) { this.x = x; this.y = y; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { let p = new P(a, b); let q = new P(b, 1); let s = p.x * q.x; return s - p.y * q.y; } class P { x; y; constructor(x, y) { this.x = x; this.y = y; } }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { let s = 0; for (let i = 0; i < 5; i++) { let p = new P(i * 0.5, a); let q = new P(p.x + b, i); s = s + q.x * p.y; } return s; } function P(x, y) { this.x = x; this.y = y; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { let p = new P(a, b); let s = p.sum(); return s + p.y * 2; } function P(x, y) { this.x = x; this.y = y; } function P_sum() { return this.x * this.y; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
 ];
 /// `new` of a small constructor. A name that starts with a capital is one; `P_sum` is a method of the objects of
 /// `P`.

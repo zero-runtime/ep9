@@ -19,9 +19,9 @@
 //! | T5 | **`this` is the receiver as it is.** That is what a strict function gets, and what a sloppy one gets if the receiver is an object. So a sloppy body that reads `this` has an object: one that a check above says to be one, or one below a new [`Op::CheckObject`]. A sloppy function makes a new object of a number, a boolean or a string, and takes the global object of its realm for `undefined` and `null`: with such a receiver the call is a call. In a getter and in a setter `this` is the object below the check of its shape |
 //! | T6 | A missing argument is `undefined`; one more is not read |
 //! | T7 | A body that breaks a rule leaves no node: `Builder::attempt` takes all of them out, and the call is a call |
-//! | T8 | A leaf may call leaves: their bodies go into its body, with its offset, its slot and its state. At most [`DEEP`] bodies are in each other, and no function is in itself, so a function that calls itself is no leaf. If the outer body is no leaf, the inner ones go out with it |
+//! | T8 | A leaf may call leaves: their bodies go into its body, with its offset, its slot and its state. At most [`DEEP`] bodies are in each other, and the field initializer of a class does not count, because it is a part of its constructor. No function is in itself, so a function that calls itself is no leaf. If the outer body is no leaf, the inner ones go out with it |
 //! | T9 | The feedback is that of the callee (its facts, its rows, its exited slots); an exit counts at the slot of the call. Two exits there end the whole speculation at the call |
-//! | T10 | All bodies of one function have at most [`MOST_IN_ALL`] instructions together, the first ones of the walk. The bodies that turn out to be no leaf have a bound of the same size, and a callee that is no leaf [`TRIES`] times is not tried again. Each call after a bound stays a call. What the bytecode of a callee says is read once. So the graph, and the time for it, grow by a bound and not with the number of the calls |
+//! | T10 | All bodies of one function have at most [`MOST_IN_ALL`] instructions together, the first ones of the walk. The bodies that turn out to be no leaf have a bound of the same size, and a callee that is no leaf [`TRIES`] times is not tried again. A body that was too deep for a call in it can be one at another call, so that is no such time. Each call after a bound stays a call. What the bytecode of a callee says is read once. So the graph, and the time for it, grow by a bound and not with the number of the calls |
 //! | T12 | **The framed form.** A body that is no leaf can have a frame of its own ([`Inline`]): the place, the header and the registers that the call would make, above the frame of its caller. Then rule T2 does not hold: each instruction of the body has its own state, with the registers of all frames, so an exit goes on in the middle of the body, and a step or a call in the body runs in its frame. The frame is not written before a safepoint or an exit needs it (`pass::sync`, rule S5). A body with a frame has no loop, no handler and no context of its own, does not look at its arguments as a list, and is only for a call of form T; [`MOST_FRAMED`] instructions at most. A leaf is tried first: its exits are smaller |
 //! | T13 | In a body with a frame an exit runs the instruction again, so no check with its state comes after an effect of it. Rule V3 of `ir::verify` can not see that: all nodes of the body have the offset of the call |
 //! | T14 | **A frame has its receiver.** The stack of an error and its call sites name it. So each state in a body with a frame has it, also where the body does not read it any more or never did: the receiver of the call, and the global object for a sloppy function that is called with none. If only the call can make it (a sloppy function and a receiver that is no object), the call is a call |
@@ -47,7 +47,7 @@ use crate::request::{CompileRequest, Control, FunctionFacts, Inlinee, Refusal, T
 /// The most instructions of a leaf.
 pub const MOST: usize = 48;
 /// The most instructions of all bodies of a function, and of all those that turned out to be no leaf.
-pub const MOST_IN_ALL: usize = 600;
+pub const MOST_IN_ALL: usize = 1200;
 /// A callee that was no leaf this often is not tried again. Once is not enough: the values at that one call
 /// can be the reason.
 pub const TRIES: u32 = 2;
@@ -134,6 +134,8 @@ pub(super) struct Work {
     taken: usize,
     /// The instructions of the bodies that turned out to be no leaf.
     lost: usize,
+    /// The body of now has a call that was too deep for a body.
+    deep: bool,
     /// By inlinee: what is known about it.
     known: Vec<Known>,
 }
@@ -236,7 +238,7 @@ impl Receiver {
 /// How the body of inlinee `index` can have `this`, the receiver of the call of `b`; `None` if it is no leaf
 /// here for certain.
 pub(super) fn receiver(b: &mut Builder<'_>, index: u32, this: NodeId) -> Option<Receiver> {
-    let look = can(b, index, false).or_else(|| can(b, index, true))?;
+    let look = can(b, index, false, DEEP).or_else(|| can(b, index, true, DEEP))?;
     let flags = b.req.inlinees.get(index as usize)?.flags;
     if flags & b.req.layout.function.flag_class_constructor != 0 {
         return None;
@@ -268,7 +270,7 @@ pub(super) fn frame_receiver(b: &mut Builder<'_>, index: u32, this: NodeId) -> O
 
 /// What the bytecode of inlinee `index` says; `None` if it is no leaf here for certain, or has no form with a
 /// frame if `framed`. It reads at most [`MOST_FRAMED`] instructions, once.
-fn can(b: &mut Builder<'_>, index: u32, framed: bool) -> Option<Look> {
+fn can(b: &mut Builder<'_>, index: u32, framed: bool, deep: usize) -> Option<Look> {
     if framed && !b.may_have_frames() {
         return None;
     }
@@ -276,10 +278,15 @@ fn can(b: &mut Builder<'_>, index: u32, framed: bool) -> Option<Look> {
     let inside = b.body.as_ref().map_or(&[][..], |body| &body.inside);
     let leaf = all.get(index)?;
     // A function in itself is no leaf by the rule of the depth too. This one keeps the time for it low.
-    if inside.len() == DEEP || inside.contains(&index) {
+    if inside.contains(&index) {
         return None;
     }
+    let too_deep = inside.len() >= deep;
     let work = &mut b.work;
+    if too_deep {
+        work.deep = true;
+        return None;
+    }
     work.known.resize(all.len(), Known::default());
     let known = &mut work.known[index];
     let look = *known
@@ -302,16 +309,21 @@ pub(super) fn plan<'r>(b: &mut Builder<'r>, index: u32, framed: bool) -> Option<
     if leaf.flags & class != 0 {
         return None;
     }
-    plan_of(b, index, framed)
+    plan_of(b, index, framed, DEEP)
 }
 
 /// The plan for a construct of inlinee `index`, which can be a class.
 pub(super) fn plan_new<'r>(b: &mut Builder<'r>, index: u32) -> Option<Plan<'r>> {
-    plan_of(b, index, false)
+    plan_of(b, index, false, DEEP)
 }
 
-fn plan_of<'r>(b: &mut Builder<'r>, index: u32, framed: bool) -> Option<Plan<'r>> {
-    let look = can(b, index, framed)?;
+/// The plan for inlinee `index`, the field initializer of the class whose constructor `b` builds.
+pub(super) fn plan_fields<'r>(b: &mut Builder<'r>, index: u32) -> Option<Plan<'r>> {
+    plan_of(b, index, false, DEEP + 1)
+}
+
+fn plan_of<'r>(b: &mut Builder<'r>, index: u32, framed: bool, deep: usize) -> Option<Plan<'r>> {
+    let look = can(b, index, framed, deep)?;
     let index = index as usize;
     let leaf = b.req.inlinees.get(index)?;
     let req = CompileRequest {
@@ -347,6 +359,16 @@ fn plan_of<'r>(b: &mut Builder<'r>, index: u32, framed: bool) -> Option<Plan<'r>
 }
 
 impl Work {
+    /// Inlinee `index` was no leaf only because a call in it is too deep here. So is the body around it.
+    fn forgive(&mut self, index: usize, framed: bool) {
+        self.deep = true;
+        let known = &mut self.known[index];
+        match framed {
+            true => known.no_frame -= 1,
+            false => known.lost -= 1,
+        }
+    }
+
     /// Inlinee `index` was no leaf.
     fn lose(&mut self, index: usize, length: usize, framed: bool) {
         self.lost += length;
@@ -389,6 +411,7 @@ pub(super) fn build(
     let flow = Flow::new(req, cfg, &mut b.g, Some((block, bc)))?;
     let own = b.g.blocks.len() as u32;
     let taken = b.work.taken;
+    let deep = core::mem::take(&mut b.work.deep);
     let values = b.g.values;
     let sure = matches!(callee, Some((Named::New(..), _))) || b.always();
     let mut body = Builder {
@@ -426,12 +449,16 @@ pub(super) fn build(
     let done = body.walk(state);
     (b.g, b.memo, b.block, b.work) = (body.g, body.memo, body.block, body.work);
     (b.late, b.ints, b.made) = (body.late, body.ints, body.made);
+    let too_deep = core::mem::replace(&mut b.work.deep, deep);
     // Each refusal of the body says the same: it is no leaf.
     let Ok((v, last)) = done else {
         // The bodies in it go out with it.
         b.work.lost += b.work.taken - taken;
         b.work.taken = taken;
         b.work.lose(plan.index, cfg.insns.len(), plan.framed);
+        if too_deep {
+            b.work.forgive(plan.index, plan.framed);
+        }
         return Ok(None);
     };
     // The bodies in it are above its other blocks, and the block below its returns is the last one.

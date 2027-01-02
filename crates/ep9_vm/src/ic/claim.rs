@@ -18,6 +18,7 @@ use super::{
     Chain, adds_past, cacheable_key, chain_cell_seen, exotic_name, field_location, int32_of, smi,
     walk,
 };
+use crate::atoms::Atom;
 use crate::feedback;
 use crate::frame::UNDEFINED;
 use crate::kinds as kind;
@@ -111,6 +112,18 @@ pub(crate) fn proto(rt: &Runtime, s: u64, name: u64, place: i32) -> Option<Chain
         return None;
     }
     let p = shape::proto(s);
+    match walk(rt, p, name) {
+        Chain::Data(holder, at, _) if int32_of(at) == place => Some(chained(rt, p, holder)),
+        _ => None,
+    }
+}
+
+/// The same for a string, which has `length` and its characters itself.
+pub(crate) fn of_string(rt: &Runtime, name: u64, place: i32) -> Option<Chained> {
+    if !cacheable_key(name) || name == rt.atom(Atom::Length) {
+        return None;
+    }
+    let p = rt.root(Root::StringPrototype);
     match walk(rt, p, name) {
         Chain::Data(holder, at, _) if int32_of(at) == place => Some(chained(rt, p, holder)),
         _ => None,

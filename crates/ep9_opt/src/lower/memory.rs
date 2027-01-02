@@ -52,6 +52,8 @@ pub(super) enum Arm {
     Add { n: NodeId, to: u32, back: Label },
     /// The VM makes the new object: there is no room for it.
     New { n: NodeId, shape: u32, back: Label },
+    /// The VM reads the unit of a string whose units are not in its cell.
+    Unit { n: NodeId, back: Label },
 }
 
 /// The kinds whose cells take any Value.
@@ -494,6 +496,10 @@ impl<M: Mach> Lower<'_, M> {
                 self.store_slow(n)?;
                 self.is_added(n, to)?;
                 self.restore(n)?;
+                self.m.jmp(back)?;
+            }
+            Arm::Unit { n, back } => {
+                self.unit_slow(n)?;
                 self.m.jmp(back)?;
             }
             Arm::New { n, shape, back } => {

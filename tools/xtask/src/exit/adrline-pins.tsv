@@ -710,7 +710,7 @@ pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:203	tools/xtask/src/di
 # DEBUGGER (2026-12-25): the last line of the cold arm of JumpLoop changed in place; doc 13:842 still means that arm (pin).
 pin	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:2002-2010	crates/ep9_vm/src/interp/ops.rs	^op\!\(JumpLoop\(st\, target\: Back	0	^    Done\:\:Jump\(slow\:\:after_loop_poll\(st\.cx\, st\.fp\, st\.back\(target\)\)\)$	0
 # DEBUGGER: H29:287 names the attribute over `impl NativeCx` by a line number that it had at an older commit too, for another line.
-pin	H29-deopt-contract.md	crates/ep9_vm/src/native.rs:1535	crates/ep9_vm/src/native.rs	^/// The deopt part of the spike API \(M5\-P1 SPIKEC\-5\)	-1
+pin	H29-deopt-contract.md	crates/ep9_vm/src/native.rs:1660	crates/ep9_vm/src/native.rs	^/// The deopt part of the spike API \(M5\-P1 SPIKEC\-5\)	-1
 # first-mobx (2026-12-27): the diff map gives this cite the line of `entry_fi`, 12 lines on.
 pin	H14-frames-and-dispatch.md	crates/ep9_vm/src/ic.rs:2973	crates/ep9_vm/src/ic.rs	^pub\(crate\) const V\_NL1\: u8 \= 1 << 1;$	0
 # ERROR-STACK (2026-12-27): 3 cites whose new number stood in the same doc line at an older commit too, for another line.
@@ -731,8 +731,8 @@ pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/trace.rs:1011	crates/ep9_
 # MEM-UNITS (2026-12-28): H02:43 got the dated fill note on Kept; facts_export.rs and runtime.rs changed Box<LoadedUnit> to KBox<LoadedUnit>; diff map shifts feedback.rs:180 to 182.
 pin	H37-hint-side-table.md	docs/adr/H02-bytecode-abi.md:43	docs/adr/H02-bytecode-abi.md	^All integers little endian\. Header 168 bytes \(ABI 5; 160 in ABI 1-4\); then 6 sections back to back	0
 pin	13-execution-modes.md	crates/ep9_vm/src/feedback.rs:183	crates/ep9_vm/src/feedback.rs	^        init\(c, slot_offset\(i\) \+ fv::VALUE, int32_bits\(0\)\);$	0
-pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:599-617	crates/ep9_vm/src/facts_export.rs	^    fn target_at\(&mut self, units: &\[KBox<LoadedUnit>\], addr: usize\) -> Option<FunctionRef> \{$	0	^        self\.builtin_infos\(\)\.get\(&addr\)\.copied\(\)$	1
-pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:713-722	crates/ep9_vm/src/facts_export.rs	^    fn instance_of\(&mut self, units: &\[KBox<LoadedUnit>\], v: u64, i: u32\) -> TargetFacts \{$	0	^    /// A Literal slot \(`literal_site\.rs`\):	-2
+pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:597-615	crates/ep9_vm/src/facts_export.rs	^    fn target_at\(&mut self, units: &\[KBox<LoadedUnit>\], addr: usize\) -> Option<FunctionRef> \{$	0	^        self\.builtin_infos\(\)\.get\(&addr\)\.copied\(\)$	1
+pin	13-execution-modes.md	crates/ep9_vm/src/facts_export.rs:711-720	crates/ep9_vm/src/facts_export.rs	^    fn instance_of\(&mut self, units: &\[KBox<LoadedUnit>\], v: u64, i: u32\) -> TargetFacts \{$	0	^    /// A Literal slot \(`literal_site\.rs`\):	-2
 pin	13-execution-modes.md	crates/ep9_vm/src/runtime.rs:258	crates/ep9_vm/src/runtime.rs	^    pub units: RefCell<Vec<KBox<LoadedUnit>>>,$	0
 # ISOLATES-IN-TURN (2026-12-28): H16:659 and H16:661 are historical car 3 MEGA-LEAN review rows whose stub_cache.rs cites must stay pinned at their recorded commits rather than mutating historical rows.
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:125-130	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	c70f2acf	^        heap\.add_weak_source\(move \|_\| \{$

@@ -5,6 +5,7 @@
 //!  o.m                 CheckShapes o {S} ; h = CheckValid ; LoadField h   a field of a prototype
 //!  o.none              CheckShapes o {S} ; CheckValid ; undefined         no object has it
 //!  s.length            CheckString s ; StringLength
+//!  s.m                 CheckString s ; h = CheckValid ; LoadField h       a field of a prototype of strings
 //!  o.x, 2 to 4 shapes  CheckShapes o {S, T} ; LoadField                   one place for all of them
 //!                      LoadCases o                                        different places
 //!
@@ -115,10 +116,20 @@ pub(super) fn agrees(layout: &OptLayout, facts: &PropertyFacts, row: &LiveCase) 
         at.is_some()
             && field::place(layout, shape.kind, capacity, field).is_none_or(|p| Some(p) == at)
     };
+    let string = matches!(
+        row.access,
+        LiveAccess::StringLength | LiveAccess::OfString { .. }
+    );
+    if string != (shape.kind == ObjectKind::String) {
+        return false;
+    }
     match (&case.access, row.access) {
         (Access::OwnField { field }, LiveAccess::Own) => same(shape.capacity, *field),
-        (Access::ProtoField { .. }, LiveAccess::Proto { .. }) => at.is_some(),
+        (Access::ProtoField { .. }, LiveAccess::Proto { .. } | LiveAccess::OfString { .. }) => {
+            at.is_some()
+        }
         (Access::Missing { .. }, LiveAccess::Missing { .. }) => true,
+        (Access::StringLength, LiveAccess::StringLength) => true,
         (Access::AddField { to, field }, LiveAccess::Add { .. }) => {
             let hint = to.fields.get(usize::from(*field));
             let rep = hint.and_then(|h| Fits::of(h.rep));
@@ -144,22 +155,16 @@ pub(super) fn load(
     if let Some(v) = accessor(b, slot, facts, object, None, guard)? {
         return Ok(Some(v));
     }
-    // The fact has no case for a string.
-    let string = |c: &LiveCase| c.access == LiveAccess::StringLength;
-    if let Some([row]) = b.req.live.map(|l| l.of(slot))
-        && facts.cases.is_empty()
-        && string(row)
-    {
-        if b.ty(object).disjoint(Ty::STRING) {
-            return Ok(None);
-        }
-        let v = b.tagged(object);
-        let v = b.check(Op::CheckString, &[v], guard)?;
-        return Ok(Some(b.op(Op::StringLength, &[v])));
-    }
     let Some(rows) = rows(b, slot, facts) else {
         return Ok(None);
     };
+    if facts
+        .cases
+        .iter()
+        .any(|c| c.receiver.kind == ObjectKind::String)
+    {
+        return of_string(b, rows, object, guard);
+    }
     if b.ty(object).disjoint(Ty::RECEIVER) {
         return Ok(None);
     }
@@ -210,6 +215,36 @@ pub(super) fn load(
     let v = b.check(Op::LoadCases(list), &[object], guard)?;
     b.int_field(v, ints);
     Ok(Some(v))
+}
+
+/// The value of the load from a string; `None` for a site that has seen an object too.
+fn of_string(
+    b: &mut Builder<'_>,
+    rows: &[LiveCase],
+    object: NodeId,
+    guard: Guard,
+) -> Result<Option<NodeId>, Refusal> {
+    let [row] = rows else {
+        return Ok(None);
+    };
+    if b.ty(object).disjoint(Ty::STRING) {
+        return Ok(None);
+    }
+    let at = field_of(b.req.layout, row.handler);
+    let field = match (row.access, at) {
+        (LiveAccess::StringLength, _) => None,
+        (LiveAccess::OfString { holder, valid }, Some((at, Fits::Any))) => {
+            Some((holder, valid, at))
+        }
+        _ => return Ok(None),
+    };
+    let v = b.tagged(object);
+    let v = b.check(Op::CheckString, &[v], guard)?;
+    let Some((holder, cell, at)) = field else {
+        return Ok(Some(b.op(Op::StringLength, &[v])));
+    };
+    let holder = b.valid(cell, holder, guard)?;
+    Ok(Some(b.field(holder, at)))
 }
 
 /// True if the field of `case` had int32 values only (rule L9).

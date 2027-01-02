@@ -71,6 +71,8 @@ fn the_table_of_the_ops() {
     ops.extend(Int32Op::ALL.map(Op::Int32));
     ops.extend(FloatOp::ALL.map(Op::Float64));
     ops.extend(FloatFn::ALL.map(Op::Float64Fn));
+    ops.extend(FloatCall::ALL.map(|f| Op::Float64Call(f.1)));
+    ops.push(Op::Float64Call(FloatCall::Mod));
     ops.extend([Op::Float64Neg, Op::Int32ToFloat64]);
     ops.extend(Cond::ALL.map(Op::CompareInt32));
     ops.extend(Cond::ALL.map(Op::CompareFloat64));
@@ -132,6 +134,7 @@ fn the_table_of_the_ops() {
         Op::CheckTag(true),
         Op::CheckTag(false),
         Op::StringLength,
+        Op::CodeUnit,
         Op::LoadCases(CaseList(0)),
         Op::StoreField {
             at: FieldAt::Inside(24),

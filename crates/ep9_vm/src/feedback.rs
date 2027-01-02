@@ -222,6 +222,13 @@ pub(crate) fn value(v: u64, i: u32) -> u64 {
     rd(cell(v), slot_offset(i as usize) + fv::VALUE)
 }
 
+/// The value word of slot `i` of the vector of `fi`; `None` if there is no such slot.
+pub(crate) fn value_at(fi: &FunctionInfo, i: u32) -> Option<u64> {
+    vector(fi)
+        .filter(|&v| i < slot_count(v))
+        .map(|v| value(v, i))
+}
+
 /// Sets slot `i` of the vector `v` to (`key`, `value`), with the barrier.
 pub(crate) fn set_slot(rt: &Runtime, v: u64, i: u32, key: u64, value: u64) {
     debug_assert!(i < slot_count(v));

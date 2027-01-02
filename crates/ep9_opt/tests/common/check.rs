@@ -291,6 +291,8 @@ impl<'a> Trained<'a> {
             good(&g, "after gvn");
             pass::range::run(&mut g);
             good(&g, "after range");
+            pass::sink::run(&mut g);
+            good(&g, "after sink");
             pass::dce::run(&mut g);
             good(&g, "after dce");
             let passed = pass::prepare(&g)?;

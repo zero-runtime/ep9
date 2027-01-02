@@ -190,6 +190,12 @@ byte_enum! {
         /// since TypedArray TA-3. The shape's elements kind of a view (VM kind 7 or 8) has no
         /// name yet (TA-ORCH-14), so a view shape exports its elements kind as none.
         TypedArray = 8 => "typed-array",
+        /// A string, which is no object (FACT_SCHEMA 3): the receiver of a property of
+        /// %String.prototype% and of `length`. It has no keys and no fields.
+        String = 9 => "string",
+        /// An object of another kind, with slots of its own (FACT_SCHEMA 3): a Map, a Promise, a
+        /// generator. A reader knows nothing of the places of its fields.
+        Other = 10 => "other",
     }
 }
 

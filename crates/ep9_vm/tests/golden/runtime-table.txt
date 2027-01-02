@@ -37,4 +37,6 @@
      31     248  placed_site  RtSite
      32     256  access_site  RtSite
      33     264  deopt_code  RtFn2
-    34     272  new_object  RtFn1
+     34     272  new_object  RtFn1
+     35     280  math  RtFn2
+     36     288  code_unit  RtFn2

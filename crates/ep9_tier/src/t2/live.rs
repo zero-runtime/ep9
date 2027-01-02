@@ -88,11 +88,9 @@ impl<'t> Bodies<'t> {
 
     fn callee(&mut self, is: TargetIs<'t>, closure: u32, deep: usize) -> Option<Callee> {
         match is {
-            TargetIs::Builtin("math", name) => {
-                let f = MathFn::ALL.iter().find(|f| f.0 == name)?;
-                Some(Callee::Math(f.1))
-            }
+            TargetIs::Builtin("math", name) => MathFn::named(name).map(Callee::Math),
             TargetIs::Builtin("number", "parseInt") => Some(Callee::ParseInt),
+            TargetIs::Builtin("string", "charCodeAt") => Some(Callee::CharCodeAt),
             TargetIs::Builtin(_, "%ArrayIteratorPrototype%.next") => Some(Callee::ArrayNext),
             TargetIs::Builtin(..) => None,
             TargetIs::Function(f) => self.index(f, closure, deep).map(Callee::Body),
@@ -120,6 +118,7 @@ impl<'t> Bodies<'t> {
                     body: s.index(body, function, deep)?,
                 },
                 A::StringLength => LiveAccess::StringLength,
+                A::OfString { holder, valid } => LiveAccess::OfString { holder, valid },
                 A::Lexical => LiveAccess::Lexical,
                 A::Global { lexical } => LiveAccess::Global { lexical },
             })
@@ -159,8 +158,8 @@ impl<'t> Bodies<'t> {
             };
             let initializer = match n.initializer {
                 None => None,
-                // The body of the constructor is no leaf then.
-                Some((cell, f)) => match self.index(f, cell, deep + 1) {
+                // It is as deep as its constructor (rule T8 of `leaf.rs`), which is no leaf without it.
+                Some((cell, f)) => match self.index(f, cell, deep) {
                     Some(i) => Some((Some(cell), i)),
                     None => continue,
                 },

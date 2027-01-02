@@ -22,6 +22,9 @@ pub fn run(g: &mut Graph) -> usize {
             *v = unboxed(g, *v);
         }
         state.acc = state.acc.map(|v| unboxed(g, v));
+        for (_, v) in state.objects.iter_mut().flat_map(|o| &mut o.fields) {
+            *v = unboxed(g, *v);
+        }
         g.frames[i] = state;
     }
     let mut marked = BitSet::new(g.nodes.len());
@@ -63,6 +66,7 @@ pub fn run(g: &mut Graph) -> usize {
             let mut state = g.frame(entry).clone();
             state.regs.retain(|(_, v)| marked.contains(v.index()));
             state.acc = state.acc.filter(|v| marked.contains(v.index()));
+            state.objects.clear();
             if state != *g.frame(entry) {
                 g.blocks[b].entry = Some(g.add_frame(state));
             }

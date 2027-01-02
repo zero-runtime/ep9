@@ -15,6 +15,7 @@
 //!              Int32(Add Sub Mul Div Mod Shr)                               guard   -
 //!  double      Float64(Add Sub Mul Div Min Max) Float64Neg Int32ToFloat64   -       -
 //!              Float64Fn(Sqrt Abs Floor Ceil Trunc Round Fround Sign)       -       -
+//!              Float64Call(Sin Cos Pow Mod ..): a routine of the VM         -       -
 //!  compare     CompareInt32 CompareFloat64 IsTrue IsFalse IsNullish         -       -
 //!              RefEqual BoolNot Float64ToBool Is Truthy IsTarget
 //!  box         BoxInt32 BoxFloat64 BoxBool                                  -       -
@@ -24,6 +25,7 @@
 //!              StoreField AddField                                          -       reads, writes
 //!              NewObject InitField                                          -       -
 //!              StringLength                                                 -       -
+//!              CodeUnit                                                     yes     cold
 //!  safepoints  Step StepBranch CallAny                                      T0      writes all
 //!              Poll                                                         T0      -
 //!  control     Jump Branch Return LeaveT0                                -       -
@@ -373,6 +375,129 @@ impl FloatFn {
             FloatFn::Round => "Round",
             FloatFn::Fround => "Fround",
             FloatFn::Sign => "Sign",
+        }
+    }
+}
+
+/// A function of doubles that a routine of the VM computes, the one that T0 calls: the entry `math` of the runtime
+/// table. So the result has the same bits. It reads no memory, throws nothing and is no safepoint.
+///
+/// The number of each is that of the function in the builtin module `math`, which never changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u16)]
+pub enum FloatCall {
+    /// `Math.pow`, and `**`.
+    Pow = 6,
+    /// `Math.exp`.
+    Exp = 12,
+    /// `Math.log`.
+    Log = 14,
+    /// `Math.acos`.
+    Acos = 16,
+    /// `Math.acosh`.
+    Acosh = 17,
+    /// `Math.asin`.
+    Asin = 18,
+    /// `Math.asinh`.
+    Asinh = 19,
+    /// `Math.atan`.
+    Atan = 20,
+    /// `Math.atanh`.
+    Atanh = 21,
+    /// `Math.atan2`.
+    Atan2 = 22,
+    /// `Math.cbrt`.
+    Cbrt = 23,
+    /// `Math.cos`.
+    Cos = 24,
+    /// `Math.cosh`.
+    Cosh = 25,
+    /// `Math.expm1`.
+    Expm1 = 26,
+    /// `Math.hypot` of two numbers.
+    Hypot = 27,
+    /// `Math.log1p`.
+    Log1p = 28,
+    /// `Math.log10`.
+    Log10 = 29,
+    /// `Math.log2`.
+    Log2 = 30,
+    /// `Math.sin`.
+    Sin = 31,
+    /// `Math.sinh`.
+    Sinh = 32,
+    /// `Math.tan`.
+    Tan = 33,
+    /// `Math.tanh`.
+    Tanh = 34,
+    /// `Math.f16round`.
+    F16round = 35,
+    /// `%`. It is no builtin.
+    Mod = 0x1ff,
+}
+
+impl FloatCall {
+    /// Every function of `Math`, with its name in JS.
+    pub const ALL: [(&'static str, FloatCall); 23] = [
+        ("pow", FloatCall::Pow),
+        ("exp", FloatCall::Exp),
+        ("log", FloatCall::Log),
+        ("acos", FloatCall::Acos),
+        ("acosh", FloatCall::Acosh),
+        ("asin", FloatCall::Asin),
+        ("asinh", FloatCall::Asinh),
+        ("atan", FloatCall::Atan),
+        ("atanh", FloatCall::Atanh),
+        ("atan2", FloatCall::Atan2),
+        ("cbrt", FloatCall::Cbrt),
+        ("cos", FloatCall::Cos),
+        ("cosh", FloatCall::Cosh),
+        ("expm1", FloatCall::Expm1),
+        ("hypot", FloatCall::Hypot),
+        ("log1p", FloatCall::Log1p),
+        ("log10", FloatCall::Log10),
+        ("log2", FloatCall::Log2),
+        ("sin", FloatCall::Sin),
+        ("sinh", FloatCall::Sinh),
+        ("tan", FloatCall::Tan),
+        ("tanh", FloatCall::Tanh),
+        ("f16round", FloatCall::F16round),
+    ];
+
+    /// True for a function of two numbers.
+    pub const fn two(self) -> bool {
+        use FloatCall as F;
+        matches!(self, F::Pow | F::Atan2 | F::Hypot | F::Mod)
+    }
+
+    /// The name in a printed graph.
+    pub const fn name(self) -> &'static str {
+        use FloatCall as F;
+        match self {
+            F::Pow => "Pow",
+            F::Exp => "Exp",
+            F::Log => "Log",
+            F::Acos => "Acos",
+            F::Acosh => "Acosh",
+            F::Asin => "Asin",
+            F::Asinh => "Asinh",
+            F::Atan => "Atan",
+            F::Atanh => "Atanh",
+            F::Atan2 => "Atan2",
+            F::Cbrt => "Cbrt",
+            F::Cos => "Cos",
+            F::Cosh => "Cosh",
+            F::Expm1 => "Expm1",
+            F::Hypot => "Hypot",
+            F::Log1p => "Log1p",
+            F::Log10 => "Log10",
+            F::Log2 => "Log2",
+            F::Sin => "Sin",
+            F::Sinh => "Sinh",
+            F::Tan => "Tan",
+            F::Tanh => "Tanh",
+            F::F16round => "F16round",
+            F::Mod => "Mod",
         }
     }
 }
@@ -785,6 +910,8 @@ pub enum Op {
     Int32ToFloat64,
     /// A function of a double.
     Float64Fn(FloatFn),
+    /// A function of one or two doubles, by a call of the VM ([`FloatCall`]).
+    Float64Call(FloatCall),
 
     // ---- compare ----
     /// Two int32 values.
@@ -874,6 +1001,9 @@ pub enum Op {
     },
     /// The `length` of a string.
     StringLength,
+    /// The code unit of a string at an int32 index: `[text, index]`, `text` below its [`Op::CheckString`]. It leaves
+    /// for an index outside of the string. The cold part is a call of the VM, which makes a rope flat.
+    CodeUnit,
     /// The property of an object by its shape: one compare for each shape of the cases, in their order.
     /// Leaves when no case has the shape, and when the validity cell of the case is not valid.
     LoadCases(CaseList),
@@ -999,6 +1129,7 @@ impl Op {
             | Op::Exit => (0, 0),
             Op::CallAny => (0, 1),
             Op::Phi => (0, usize::MAX),
+            Op::Float64Call(f) => (if f.two() { 2 } else { 1 }, if f.two() { 2 } else { 1 }),
             Op::CheckInt32
             | Op::CheckNumber
             | Op::CheckBool
@@ -1051,6 +1182,7 @@ impl Op {
             | Op::InitField { .. }
             | Op::StoreCases { .. }
             | Op::StoreContextSlot { .. }
+            | Op::CodeUnit
             | Op::AddField { .. } => (2, 2),
             Op::LoadElement { .. } => (2, 3),
             Op::StoreElement { .. } => (3, 4),
@@ -1067,6 +1199,7 @@ impl Op {
             | Op::Float64(_)
             | Op::Float64Neg
             | Op::Float64Fn(_)
+            | Op::Float64Call(_)
             | Op::CompareFloat64(_)
             | Op::Float64ToBool
             | Op::BoxFloat64 => Takes::Is(Repr::Float64),
@@ -1074,7 +1207,7 @@ impl Op {
                 Takes::Is(Repr::Int32)
             }
             Op::BoolNot | Op::BoxBool | Op::Branch => Takes::Is(Repr::Bool),
-            Op::LoadElement { .. } if i == 1 => Takes::Is(Repr::Int32),
+            Op::LoadElement { .. } | Op::CodeUnit if i == 1 => Takes::Is(Repr::Int32),
             Op::StoreElement { .. } if i == 1 => Takes::Is(Repr::Int32),
             Op::StoreElement { .. } if i == 2 => Takes::Number,
             Op::StoreField { .. }
@@ -1144,12 +1277,14 @@ impl Op {
             | Op::Int32(_)
             | Op::Clz32
             | Op::ArrayLength
-            | Op::StringLength => Repr::Int32,
+            | Op::StringLength
+            | Op::CodeUnit => Repr::Int32,
             Op::ConstFloat64(_)
             | Op::CheckNumber
             | Op::Float64(_)
             | Op::Float64Neg
             | Op::Float64Fn(_)
+            | Op::Float64Call(_)
             | Op::Int32ToFloat64 => Repr::Float64,
             Op::CheckBool
             | Op::CompareInt32(_)
@@ -1209,12 +1344,14 @@ impl Op {
             | Op::Clz32
             | Op::BoxInt32
             | Op::ArrayLength
-            | Op::StringLength => Ty::INT32,
+            | Op::StringLength
+            | Op::CodeUnit => Ty::INT32,
             Op::ConstFloat64(_)
             | Op::CheckNumber
             | Op::Float64(_)
             | Op::Float64Neg
             | Op::Float64Fn(_)
+            | Op::Float64Call(_)
             | Op::Int32ToFloat64
             | Op::BoxFloat64 => Ty::NUMBER,
             Op::CheckBool
@@ -1295,6 +1432,7 @@ impl Op {
             | Op::Float64(_)
             | Op::Float64Neg
             | Op::Float64Fn(_)
+            | Op::Float64Call(_)
             | Op::Int32ToFloat64
             | Op::CompareInt32(_)
             | Op::CompareFloat64(_)
@@ -1310,6 +1448,12 @@ impl Op {
             Op::Int32(o) => o.proven(),
             _ => false,
         }
+    }
+
+    /// True for an op that is no safepoint and calls a function in the machine code. The values that live over it
+    /// leave their registers, as at a [`Safepoint::Cold`].
+    pub const fn calls_out(&self) -> bool {
+        matches!(self, Op::Float64Call(_))
     }
 
     /// True if the node can leave to T0 through an exit stub. Such a node has a
@@ -1341,6 +1485,7 @@ impl Op {
             | Op::LoadCases(_)
             | Op::StoreCases { .. }
             | Op::StoreContextSlot { .. }
+            | Op::CodeUnit
             | Op::Exit => true,
             Op::Int32(o) => !o.proven(),
             _ => false,
@@ -1357,6 +1502,7 @@ impl Op {
             | Op::StoreCases { barrier: true, .. }
             | Op::StoreContextSlot { barrier: true, .. }
             | Op::AddField { .. }
+            | Op::CodeUnit
             | Op::NewObject { .. } => Safepoint::Cold,
             _ => Safepoint::None,
         }
@@ -1506,6 +1652,7 @@ impl Op {
             Op::Clz32 => "Clz32",
             Op::Float64(_) => "Float64",
             Op::Float64Fn(_) => "Float64",
+            Op::Float64Call(_) => "Call",
             Op::Float64Neg => "Float64Neg",
             Op::Int32ToFloat64 => "Int32ToFloat64",
             Op::CompareInt32(_) => "CompareInt32",
@@ -1530,6 +1677,7 @@ impl Op {
             Op::LoadContextSlot { .. } => "LoadContextSlot",
             Op::StoreContextSlot { .. } => "StoreContextSlot",
             Op::StringLength => "StringLength",
+            Op::CodeUnit => "CodeUnit",
             Op::LoadCases(_) => "LoadCases",
             Op::StoreField { .. } => "StoreField",
             Op::StoreCases { .. } => "StoreCases",
@@ -1618,6 +1766,7 @@ impl fmt::Display for OpText {
             Op::Int32(o) => write!(f, "{name}{}", o.name()),
             Op::Float64(o) => write!(f, "{name}{}", o.name()),
             Op::Float64Fn(o) => write!(f, "{name}{}", o.name()),
+            Op::Float64Call(o) => write!(f, "{name}{}", o.name()),
             Op::CheckIs(i) | Op::Is(i) | Op::ContextOf(i) => write!(f, "{name}(h{i})"),
             Op::CheckTarget(i) | Op::IsTarget(i) => write!(f, "{name}(f{i})"),
             Op::CompareInt32(c) | Op::CompareFloat64(c) => write!(f, "{name}{}", c.name()),

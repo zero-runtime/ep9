@@ -2928,11 +2928,15 @@ ep9_vm::layout::KIND_POLY_IC :: const KIND_POLY_IC: u8
 ep9_vm::layout::KIND_PROPS_INDEXED :: const KIND_PROPS_INDEXED: u8
 ep9_vm::layout::KIND_PROXY :: const KIND_PROXY: u8
 ep9_vm::layout::KIND_PROXY_CALLABLE :: const KIND_PROXY_CALLABLE: u8
+ep9_vm::layout::KIND_SEQ_UTF16 :: const KIND_SEQ_UTF16: u8
 ep9_vm::layout::KIND_SHAPE :: const KIND_SHAPE: u8
+ep9_vm::layout::KIND_SLICED :: const KIND_SLICED: u8
 ep9_vm::layout::KIND_SLOTS :: const KIND_SLOTS: u8
 ep9_vm::layout::KIND_STRING_LAST :: const KIND_STRING_LAST: u8
 ep9_vm::layout::KIND_SYMBOL :: const KIND_SYMBOL: u8
+ep9_vm::layout::KIND_THIN :: const KIND_THIN: u8
 ep9_vm::layout::KIND_VALIDITY_CELL :: const KIND_VALIDITY_CELL: u8
+ep9_vm::layout::MATH_MOD :: const MATH_MOD: u32
 ep9_vm::layout::MODULE_ENVIRONMENT :: const MODULE_ENVIRONMENT: u32
 ep9_vm::layout::MODULE_ENV_CELLS :: const MODULE_ENV_CELLS: u32
 ep9_vm::layout::NATIVE_WORD_OFFSET :: const NATIVE_WORD_OFFSET: u64
@@ -2974,6 +2978,7 @@ ep9_vm::layout::RT_CALL_FRAME :: const RT_CALL_FRAME: usize
 ep9_vm::layout::RT_CALL_PUSH :: const RT_CALL_PUSH: usize
 ep9_vm::layout::RT_CALL_SITE :: const RT_CALL_SITE: usize
 ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
+ep9_vm::layout::RT_CODE_UNIT :: const RT_CODE_UNIT: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
 ep9_vm::layout::RT_CONSTRUCT :: const RT_CONSTRUCT: usize
 ep9_vm::layout::RT_CONSTRUCT_FRAME :: const RT_CONSTRUCT_FRAME: usize
@@ -2986,6 +2991,7 @@ ep9_vm::layout::RT_GET_KEYED :: const RT_GET_KEYED: usize
 ep9_vm::layout::RT_INC :: const RT_INC: usize
 ep9_vm::layout::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
 ep9_vm::layout::RT_LOAD_GLOBAL :: const RT_LOAD_GLOBAL: usize
+ep9_vm::layout::RT_MATH :: const RT_MATH: usize
 ep9_vm::layout::RT_NEW_OBJECT :: const RT_NEW_OBJECT: usize
 ep9_vm::layout::RT_PLACED_SITE :: const RT_PLACED_SITE: usize
 ep9_vm::layout::RT_POLL :: const RT_POLL: usize
@@ -3032,12 +3038,14 @@ ep9_vm::layout::RuntimeTableTail :: field access_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field call_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_site: RtSite
+ep9_vm::layout::RuntimeTableTail :: field code_unit: RtFn2
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field deopt_code: RtFn2
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field math: RtFn2
 ep9_vm::layout::RuntimeTableTail :: field new_object: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field placed_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
@@ -3079,6 +3087,7 @@ ep9_vm::layout::SMI_SHIFT :: const SMI_SHIFT: u32
 ep9_vm::layout::SMI_STRING_LENGTH :: const SMI_STRING_LENGTH: i32
 ep9_vm::layout::STRING_CELL_LENGTH :: const STRING_CELL_LENGTH: u32
 ep9_vm::layout::STRING_DATA :: const STRING_DATA: u32
+ep9_vm::layout::STRING_FIRST :: const STRING_FIRST: u32
 ep9_vm::layout::STUB_CONSTRUCT_RETURN :: const STUB_CONSTRUCT_RETURN: u8
 ep9_vm::layout::STUB_ENTER_NATIVE :: const STUB_ENTER_NATIVE: u8
 ep9_vm::layout::STUB_ENTRIES_LOG2 :: const STUB_ENTRIES_LOG2: u32
@@ -3260,6 +3269,7 @@ ep9_vm::tier::LiveAccess :: variant Add { to: u32, valid: core::option::Option<u
 ep9_vm::tier::LiveAccess :: variant Global { lexical: u32 }
 ep9_vm::tier::LiveAccess :: variant Lexical
 ep9_vm::tier::LiveAccess :: variant Missing { valid: u32 }
+ep9_vm::tier::LiveAccess :: variant OfString { holder: u32, valid: u32 }
 ep9_vm::tier::LiveAccess :: variant Own
 ep9_vm::tier::LiveAccess :: variant Proto { holder: u32, valid: u32 }
 ep9_vm::tier::LiveAccess :: variant StringLength

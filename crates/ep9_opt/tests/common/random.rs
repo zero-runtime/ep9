@@ -404,7 +404,13 @@ impl Gen {
                     }
                     2 | 3 => {
                         let f = self.rng.pick(&FloatFn::ALL);
-                        self.op(Op::Float64Fn(f), &[x])
+                        if self.rng.chance(20) {
+                            let (_, f) = self.rng.pick(&FloatCall::ALL);
+                            let args: &[NodeId] = if f.two() { &[x, y] } else { &[x] };
+                            self.op(Op::Float64Call(f), args)
+                        } else {
+                            self.op(Op::Float64Fn(f), &[x])
+                        }
                     }
                     _ => {
                         let op = self.rng.pick(&FloatOp::ALL);

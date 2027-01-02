@@ -6,9 +6,13 @@
 //!  record  u8 0 (an exit by speculation), uleb pc, uleb bytecode, uleb counter, uleb slot + 1,
 //!          uleb reason, uleb inline frames, inline*, uleb n, value*
 //!  inline  uleb call, uleb next (offsets in the caller), uleb argc, uleb params, uleb registers
+//!          [uleb objects, object*] if the record has new objects: its first byte is 3 then
+//!  object  uleb shape * 2 (in a unit: the slot of its link in the FEEDBACK cell * 2 + 1), uleb n,
+//!          (uleb byte offset in the object, u8 place | form << 4, payload)*
 //!  value   u8 place | form << 4 | accumulator << 7, [zigzag uleb register], payload
 //!            place 0 general register: uleb number       1 native stack: uleb byte offset
 //!                  2 constant: uleb index                3 frame slot: zigzag uleb byte offset
+//!                  4 new object: uleb index
 //!            form  0 Tagged  1 Int32  2 Bool  3 Float64
 //! ```
 //!
@@ -19,6 +23,7 @@
 //! | M3 | A value in its home or a constant is a Tagged Value, whatever the form of the node |
 //! | M4 | No cell is in the table: a constant is an immediate Value |
 //! | M6 | An exit in a body with a frame has the inline frames ([`Inline`]), the outermost one first; `bytecode` is an offset of the innermost function. The record then lists each register of the inline frames that is live, also one whose slot has the value: the reader makes the others `undefined`, and the headers. The function of each frame is a value too, in its header word |
+//! | M7 | A register that holds an object of rule F7 of `ir/frame.rs` is always in the record |
 //! | M5 | A double register has no dump word of its own in the form: it is a stack place below 128 |
 
 use ep9_bytecode::Register;
@@ -40,6 +45,17 @@ pub enum At {
     Const(u64),
     /// A byte offset from the VM frame pointer.
     Frame(i32),
+    /// An object of the record.
+    Object(u32),
+}
+
+/// A new object of a record (rule M7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExitObject {
+    /// Its shape, as in [`Op::NewObject`].
+    pub shape: u32,
+    /// The byte offset, the form and the place of each field.
+    pub fields: Vec<(u32, Repr, At)>,
 }
 
 /// One value of a record.
@@ -68,6 +84,8 @@ pub struct ExitRecord {
     pub inline: Vec<Inline>,
     /// The values.
     pub values: Vec<ExitValue>,
+    /// The new objects.
+    pub objects: Vec<ExitObject>,
 }
 
 /// The reason of a check of a type, a range or a kind.
@@ -101,6 +119,26 @@ pub fn record(
         let loc = *places.get(state.regs.len()).ok_or(Refusal::Emit)?;
         values.push(value(g, machine, layout, None, v, loc)?);
     }
+    let mut next = state.regs.len() + usize::from(state.acc.is_some());
+    let mut objects = Vec::with_capacity(state.objects.len());
+    for (i, o) in state.objects.iter().enumerate() {
+        values.extend(o.to.iter().map(|&target| ExitValue {
+            target,
+            repr: Repr::Tagged,
+            at: At::Object(i as u32),
+        }));
+        let mut fields = Vec::with_capacity(o.fields.len());
+        for &(offset, v) in &o.fields {
+            let loc = *places.get(next).ok_or(Refusal::Emit)?;
+            let of = value(g, machine, layout, None, v, loc)?;
+            fields.push((offset, of.repr, of.at));
+            next += 1;
+        }
+        objects.push(ExitObject {
+            shape: o.shape,
+            fields,
+        });
+    }
     Ok(ExitRecord {
         pc,
         bytecode: state.bc,
@@ -116,6 +154,7 @@ pub fn record(
             .map(|&i| g.inlines[i as usize])
             .collect(),
         values,
+        objects,
     })
 }
 
@@ -132,6 +171,7 @@ pub fn lost_record(g: &Graph, n: NodeId, pc: u32) -> Result<ExitRecord, Refusal>
         reason: SHAPE_DIFFERS,
         inline: Vec::new(),
         values: Vec::new(),
+        objects: Vec::new(),
     })
 }
 
@@ -161,8 +201,9 @@ fn value(
     Ok(ExitValue { target, repr, at })
 }
 
-/// The bytes of a table. `Refusal::Emit` for a record that the reader does not take.
-pub fn write(records: &[ExitRecord]) -> Result<Vec<u8>, Refusal> {
+/// The bytes of a table. `links`: the slot of link 0, in the code of a unit. `Refusal::Emit` for a record that the
+/// reader does not take.
+pub fn write(records: &[ExitRecord], links: Option<u32>) -> Result<Vec<u8>, Refusal> {
     let mut consts: Vec<u64> = Vec::new();
     let mut body = Vec::new();
     let mut last = None;
@@ -171,7 +212,7 @@ pub fn write(records: &[ExitRecord]) -> Result<Vec<u8>, Refusal> {
             return Err(Refusal::Emit);
         }
         last = Some(r.pc);
-        body.push(0);
+        body.push(if r.objects.is_empty() { 0 } else { 3 });
         let slot = r.slot.map_or(0, |s| u64::from(s) + 1);
         for field in [
             u64::from(r.pc),
@@ -189,7 +230,7 @@ pub fn write(records: &[ExitRecord]) -> Result<Vec<u8>, Refusal> {
             }
         }
         uleb(&mut body, r.values.len() as u64);
-        for v in &r.values {
+        let mut place = |body: &mut Vec<u8>, v: &ExitValue, has_target: bool| {
             let form = match v.repr {
                 Repr::Tagged => 0,
                 Repr::Int32 => 1,
@@ -198,6 +239,7 @@ pub fn write(records: &[ExitRecord]) -> Result<Vec<u8>, Refusal> {
                 Repr::Raw | Repr::None => return Err(Refusal::Emit),
             };
             let (tag, payload) = match v.at {
+                At::Object(i) if (i as usize) < r.objects.len() && has_target => (4, u64::from(i)),
                 At::Dump(n) if n < 31 => (0, u64::from(n)),
                 At::Stack(o) if o & 7 == 0 => (1, u64::from(o)),
                 At::Const(bits) => {
@@ -210,11 +252,35 @@ pub fn write(records: &[ExitRecord]) -> Result<Vec<u8>, Refusal> {
                 At::Frame(o) if o & 7 == 0 => (3, zigzag(i64::from(o))),
                 _ => return Err(Refusal::Emit),
             };
-            body.push(tag | form << 4 | u8::from(v.target.is_none()) << 7);
+            let acc = has_target && v.target.is_none();
+            body.push(tag | form << 4 | u8::from(acc) << 7);
             if let Some(r) = v.target {
-                uleb(&mut body, zigzag(i64::from(r.to_operand())));
+                uleb(body, zigzag(i64::from(r.to_operand())));
             }
-            uleb(&mut body, payload);
+            uleb(body, payload);
+            Ok(())
+        };
+        for v in &r.values {
+            place(&mut body, v, true)?;
+        }
+        if !r.objects.is_empty() {
+            uleb(&mut body, r.objects.len() as u64);
+        }
+        for o in &r.objects {
+            let shape = u64::from(o.shape);
+            uleb(
+                &mut body,
+                match links {
+                    None => shape << 1,
+                    Some(first) => (u64::from(first) + shape) << 1 | 1,
+                },
+            );
+            uleb(&mut body, o.fields.len() as u64);
+            for &(offset, repr, at) in &o.fields {
+                uleb(&mut body, u64::from(offset));
+                let target = None;
+                place(&mut body, &ExitValue { target, repr, at }, false)?;
+            }
         }
     }
     let mut out = Vec::with_capacity(body.len() + 8 * consts.len() + 8);

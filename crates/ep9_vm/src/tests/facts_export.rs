@@ -25,7 +25,7 @@ use crate::builtins::IntrinsicId;
 use crate::feedback;
 use crate::frame::{NULL, UNDEFINED, int32_bits, int32_of};
 use crate::ic::{self, KEY_STRING, State, hk, smi};
-use crate::ic_ops::{self, Loc, Op, Operation, Ops, Ref, Ty, Val};
+use crate::ic_ops::{self, Class, Loc, Op, Operation, Ops, Ref, Ty, Val};
 use crate::instance_ic::io;
 use crate::kinds;
 use crate::object::{self, attr, obj};
@@ -295,7 +295,7 @@ fn scenario() -> (T, FactSnapshot) {
     }
     assert_eq!(ic::state(t.vector(0).unwrap(), 0), State::Polymorphic(3));
 
-    // f1 `a.length`: an array (its length handler) and a string (KEY_STRING, left out).
+    // f1 `a.length`: an array (its length handler) and a string (KEY_STRING).
     let arr = object::new_array(t.rt(), 0);
     let s = string::new_string(t.rt(), "abc");
     t.call(1, arr, UNDEFINED);
@@ -383,16 +383,27 @@ fn each_handler_becomes_its_fact() {
         want.sort();
         assert_eq!(got, want);
 
-        // f1: the array case only; the string case has no shape description.
+        // f1: the array case and the string case.
         let p = property(&snap, 1);
         assert_eq!(p.state, IcState::Polymorphic);
-        assert_eq!(p.cases.len(), 1, "{:?}", p.cases);
-        assert_eq!(p.cases[0].access, Access::ArrayLength);
-        assert_eq!(p.cases[0].receiver.kind, ObjectKind::Array);
-        assert_eq!(
-            p.cases[0].receiver.proto,
-            ProtoRef::Intrinsic(IntrinsicId::ArrayPrototype as u32)
+        let got: Vec<_> = p
+            .cases
+            .iter()
+            .map(|c| (c.receiver.kind, c.receiver.proto, c.access.clone()))
+            .collect();
+        let of = |p: IntrinsicId| ProtoRef::Intrinsic(p as u32);
+        let array = (
+            ObjectKind::Array,
+            of(IntrinsicId::ArrayPrototype),
+            Access::ArrayLength,
         );
+        let string = (
+            ObjectKind::String,
+            of(IntrinsicId::StringPrototype),
+            Access::StringLength,
+        );
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.contains(&array) && got.contains(&string), "{got:?}");
 
         // f2: megamorphic, no case.
         let p = property(&snap, 2);
@@ -1026,9 +1037,8 @@ fn names(d: &ShapeDesc, field: u16, name: &str) -> bool {
 /// `each_handler_becomes_its_fact` and `tests::ic_ops` (`eval`). A `[Generic]` list allows only Generic
 /// or no case; Generic comes only from a `[Generic]` list or from the accessor and
 /// dictionary-holder kinds GETTER, SETTER and PROTO_DICT_LOAD, which export as Generic until a
-/// typed writer exists (H16 "Declared, no writer"). The exporter leaves out a case whose key
-/// is not a shape (KEY_STRING) and one whose handler is no named-site kind (cell kinds 4-8:
-/// their list is `[Generic]`).
+/// typed writer exists (H16 "Declared, no writer"). The exporter leaves out a case
+/// whose handler is no named-site kind (cell kinds 4-8: their list is `[Generic]`).
 fn check_agree(
     what: &str,
     kind: HandlerKind,
@@ -1044,14 +1054,18 @@ fn check_agree(
     let checks_chain = guards
         .iter()
         .any(|g| matches!(g, Op::GuardProtoValidity(_)));
-    let shape_guard = guards.first() == Some(&Op::GuardShape(Val::Receiver, Ref::CaseKey));
+    let of_string = Op::GuardKind(Val::Receiver, Class::String);
+    let shape_guard = match key == KEY_STRING {
+        true => guards.first() == Some(&of_string),
+        false => guards.first() == Some(&Op::GuardShape(Val::Receiver, Ref::CaseKey)),
+    };
     let accessor_kind = matches!(
         kind,
         HandlerKind::Cell(hk::GETTER | hk::SETTER | hk::PROTO_DICT_LOAD)
     );
     let load = op == Operation::LoadNamed;
     let ok = match access {
-        None => generic || key == KEY_STRING,
+        None => generic,
         Some(Access::Generic) => generic || accessor_kind,
         Some(_) if generic || accessor_kind => false,
         Some(Access::OwnField { field }) => {
@@ -1067,6 +1081,9 @@ fn check_agree(
                 )
         }
         Some(Access::ArrayLength) => load && ops.action() == Op::LoadArrayLength,
+        Some(Access::StringLength) => {
+            load && key == KEY_STRING && ops.action() == Op::LoadStringLength
+        }
         Some(Access::ProtoField { .. }) => {
             load && shape_guard
                 && checks_chain
@@ -1280,7 +1297,10 @@ fn each_handler_kind_has_an_access_that_agrees_with_ops_of() {
                     );
                     controls += 1;
                 }
-                let operands = !matches!(c.access, Access::Generic | Access::ArrayLength);
+                let operands = !matches!(
+                    c.access,
+                    Access::Generic | Access::ArrayLength | Access::StringLength
+                );
                 for bad in changed_lists(list).into_iter().filter(|_| operands) {
                     assert!(
                         operands_agree(rt, o, handler, &c.access, &c.receiver, &bad).is_err(),
@@ -1312,12 +1332,12 @@ fn each_handler_kind_has_an_access_that_agrees_with_ops_of() {
         want.push(HandlerKind::Mega);
         want.sort();
         assert_eq!(seen, want);
-        // The typed cases: 2 own loads, length, prototype field, missing, add, 6 checked
-        // stores and define (13). The controls: 13 changed accesses (the prototype field has
+        // The typed cases: 2 own loads, 2 lengths, prototype field, missing, add, 6 checked
+        // stores and define (14). The controls: 13 changed accesses (the prototype field has
         // 2), 11 lists with a lower Loc and 6 with another store Ty.
         assert_eq!(
             (typed, controls),
-            (13, 30),
+            (14, 30),
             "MC-P3-OPAGREE cases and controls"
         );
         // The place controls (Codex M7-P0 r1 CONTRACT10-1): a `Loc` on another field with the
@@ -1437,7 +1457,7 @@ fn operands_agree(
             Access::AddField { field, .. },
             Some(&Op::AddField(Val::Receiver, Ref::HandlerRef, loc)),
         ) => key_is_x(o, *field) && reads_x(o, *field, loc),
-        (Access::ArrayLength | Access::Generic, Some(_)) => true,
+        (Access::ArrayLength | Access::StringLength | Access::Generic, Some(_)) => true,
         _ => false,
     };
     if ok {
@@ -1572,7 +1592,7 @@ struct NoWriter {
     types: Option<&'static str>,
 }
 
-const NO_WRITER: [NoWriter; 16] = [
+const NO_WRITER: [NoWriter; 15] = [
     NoWriter {
         field: "RecordFlags::RAN",
         named: "`RecordFlags::RAN`",
@@ -1602,14 +1622,6 @@ const NO_WRITER: [NoWriter; 16] = [
         named: "the Access tags getter and setter",
         needles: &["Access::Setter"],
         word: Some("Setter"),
-        source: None,
-        types: None,
-    },
-    NoWriter {
-        field: "Access::StringLength",
-        named: "`Access::StringLength`",
-        needles: &["Access::StringLength"],
-        word: Some("StringLength"),
         source: None,
         types: None,
     },
@@ -1708,7 +1720,7 @@ const NO_WRITER: [NoWriter; 16] = [
 /// exporter's read of the LoadKeyed slot bit 26, which no T0 code sets (H16 "Declared, no
 /// writer"), the definition of that bit, and the representation join, which gives `NONE` only
 /// for two `NONE` inputs.
-const NOT_WRITERS: [(&str, &str); 9] = [
+const NOT_WRITERS: [(&str, &str); 7] = [
     (
         "facts_export.rs",
         "let flags = if ran && bits & crate::profile::keyed::RAN != 0 {",
@@ -1725,9 +1737,6 @@ const NOT_WRITERS: [(&str, &str); 9] = [
     // A snapshot of `export_facts` has none (`assert_no_declared_field`).
     ("facts_export/live.rs", "hk::GETTER => Access::Getter {"),
     ("facts_export/live.rs", "_ => Access::Setter {"),
-    // `LiveAccess`, another type.
-    ("facts_export/live.rs", "StringLength,"),
-    ("facts_export/live.rs", "access: LiveAccess::StringLength,"),
 ];
 
 /// True if `code` has `word` with no identifier character on either side.
@@ -1781,7 +1790,9 @@ fn declared_items(facts: &SlotFacts, flags: ep9_facts::RecordFlags, out: &mut Ve
             | ObjectKind::PrimitiveWrapper
             | ObjectKind::BoundFunction
             | ObjectKind::Arguments
-            | ObjectKind::TypedArray => {}
+            | ObjectKind::TypedArray
+            | ObjectKind::String
+            | ObjectKind::Other => {}
         }
     }
     fn property(p: &PropertyFacts, out: &mut Vec<&'static str>) {
@@ -1795,11 +1806,11 @@ fn declared_items(facts: &SlotFacts, flags: ep9_facts::RecordFlags, out: &mut Ve
                 | Access::ProtoField { .. }
                 | Access::Missing { .. }
                 | Access::ArrayLength
+                | Access::StringLength
                 | Access::Generic => {}
                 Access::AddField { to, .. } => shape(to, out),
                 Access::Getter { .. } => out.push("Access::Getter"),
                 Access::Setter { .. } => out.push("Access::Setter"),
-                Access::StringLength => out.push("Access::StringLength"),
                 Access::Element { .. } => out.push("Access::Element"),
             }
         }

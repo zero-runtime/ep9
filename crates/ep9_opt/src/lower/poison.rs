@@ -108,7 +108,7 @@ fn before(
     };
     if op.safepoint() != Safepoint::None {
         // The slow arm of a store reads its accumulator below the stores.
-        let acc = alloc.nodes[n.index()].state.get(state.regs.len());
+        let acc = (state.acc_place()).and_then(|i| alloc.nodes[n.index()].state.get(i));
         let read = |r: Register| acc == Some(&Loc::Home(r));
         let dead = |x: usize, r: Register| !set.contains(x) && state.get(r).is_none() && !read(r);
         *free = all

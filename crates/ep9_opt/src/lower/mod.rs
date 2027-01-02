@@ -211,13 +211,20 @@ impl<'a, M: Mach> Lower<'a, M> {
             &this.lost,
             text,
         )?;
+        // The VM reads these shapes at an exit.
+        let states = g.order().filter_map(|n| g.frame_of(n));
+        let sunk = states.flat_map(|s| &s.objects).map(|o| o.shape);
+        let links: BTreeSet<u32> = (this.used.iter().copied())
+            .chain(g.counted.iter().copied())
+            .chain(sunk)
+            .collect();
         Ok(Product {
-            deopt: deopt_meta::write(&records)?,
+            deopt: deopt_meta::write(&records, this.links.map(Links::slots))?,
             unwind: this.seams.rows,
             osr: req.osr.zip(this.seams.way_in).into_iter().collect(),
             exits: this.sites.len() as u32,
             spills: alloc.spills + extra,
-            links: this.used.union(&g.counted).copied().collect(),
+            links: links.into_iter().collect(),
             stats: Default::default(),
             desc: this.m.finish()?,
         })
@@ -712,6 +719,18 @@ impl<'a, M: Mach> Lower<'a, M> {
                 let (dst, a) = (self.fout(n)?, self.fp(n, 0)?);
                 self.m.float_fn(f, dst, a)?;
             }
+            Op::Float64Call(f) => {
+                let (dst, acc) = (self.fout(n)?, self.machine.acc);
+                let y = if f.two() { Some(self.fp(n, 1)?) } else { None };
+                let args = RtArg::Doubles(self.fp(n, 0)?, y);
+                self.moves(&self.alloc(n).saves)?;
+                self.m.call_rt(self.l.rt.math, f as u32, args)?;
+                self.poison_registers(n)?;
+                self.m.bits_to_f64(dst, acc)?;
+                for m in &self.alloc(n).saves {
+                    self.move_value(m.value, m.to, m.from)?;
+                }
+            }
             Op::Float64(o) => {
                 let (dst, a, b) = (self.fout(n)?, self.fp(n, 0)?, self.fp(n, 1)?);
                 self.m.float64(o, dst, a, b)?;
@@ -801,6 +820,7 @@ impl<'a, M: Mach> Lower<'a, M> {
                 index,
                 barrier,
             } => self.store_context(n, depth, index, barrier)?,
+            Op::CodeUnit => self.code_unit(n)?,
             Op::StringLength => {
                 let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
                 self.m.load32(dst, near(a, self.l.object.string_length)?)?;
@@ -1098,7 +1118,7 @@ fn extra_slot(g: &Graph, passed: &Passed, alloc: &Allocation) -> bool {
 /// value there.
 fn acc_below(g: &Graph, passed: &Passed, alloc: &Allocation, n: NodeId) -> Option<Register> {
     let state = g.frame_of(n).filter(|s| s.acc.is_some())?;
-    let from = alloc.nodes[n.index()].state.get(state.regs.len());
+    let from = alloc.nodes[n.index()].state.get(state.acc_place()?);
     let Some(&Loc::Home(r)) = from else {
         return None;
     };

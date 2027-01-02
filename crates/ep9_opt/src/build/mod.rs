@@ -174,6 +174,8 @@ pub const fn family(op: Opcode) -> Family {
         | O::Mul
         | O::Div
         | O::Mod
+        | O::Exp
+        | O::ExpSmi
         | O::BitwiseOr
         | O::BitwiseXor
         | O::BitwiseAnd

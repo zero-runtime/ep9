@@ -433,6 +433,20 @@ impl Verifier<'_> {
                 if !sorted || !inside {
                     self.bad(Rule::State, b, Some(n), "registers out of order or range");
                 }
+                if !state.objects.is_empty() {
+                    let quiet = crate::pass::sink::is_quiet(op);
+                    let all = || state.objects.iter().flat_map(|o| &o.to);
+                    let once = |to: &Option<ep9_bytecode::Register>| {
+                        let free = match *to {
+                            Some(r) => state.get(r).is_none(),
+                            None => state.acc.is_none(),
+                        };
+                        free && all().filter(|t| *t == to).count() == 1
+                    };
+                    if !quiet || !all().all(once) || state.objects.iter().any(|o| o.to.is_empty()) {
+                        self.bad(Rule::State, b, Some(n), "an object that no exit can make");
+                    }
+                }
                 if state.inline.is_some_and(|i| i as usize >= g.inlines.len()) {
                     self.bad(Rule::State, b, Some(n), "an inline frame not in its table");
                 }

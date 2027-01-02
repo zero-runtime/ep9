@@ -32,14 +32,14 @@ use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ptr::NonNull;
 
 use ep9_masm::{Arch, CodeDesc, JitEnv, finalize_jit};
-use ep9_opt::ir::Repr;
 use ep9_opt::ir::eval::{Slots, T0};
+use ep9_opt::ir::{FloatCall, Repr};
 use ep9_opt::request::Control;
 use ep9_platform::jit::{OwnedCodeMemory, WxMode};
 use ep9_platform::unwind::native_return_addresses;
 use ep9_platform::va::CodeRange;
 
-use crate::common::reader::At;
+use crate::common::reader::{At, Value};
 use crate::common::{NATIVE_WORD, V};
 use world::{LAYOUT, World};
 
@@ -357,6 +357,17 @@ native! {
         let m = w.mirror.as_mut().expect("the mirror");
         m.new_object(&w.arena, shape as u32)
     }
+    fn rt_code_unit(cx: u64, fp: u64, _off: u64, text: u64, index: u64) -> u64 {
+        let w = world(cx, fp);
+        let m = w.mirror.as_mut().expect("the mirror");
+        u64::from(m.code_unit(&w.arena, text, index as i32))
+    }
+    fn rt_math(_cx: u64, _fp: u64, f: u64, x: u64, y: u64) -> u64 {
+        let all = FloatCall::ALL.iter().map(|f| f.1);
+        let f = all.chain([FloatCall::Mod]).find(|&n| n as u64 == f);
+        let v = crate::common::t0::called(f.expect("a function"), f64::from_bits(x), f64::from_bits(y));
+        (if v.is_nan() { f64::NAN } else { v }).to_bits()
+    }
     fn rt_bad(_cx: u64, _fp: u64) -> u64 {
         panic!("an entry that the code must not call")
     }
@@ -404,6 +415,8 @@ pub fn run(code: &Code, w: &mut World<'_>) -> Ran {
         (l.rt.poll_loop, rt_poll as *const () as u64),
         (l.rt.deopt_code, rt_deopt as *const () as u64),
         (l.rt.new_object, rt_new as *const () as u64),
+        (l.rt.math, rt_math as *const () as u64),
+        (l.rt.code_unit, rt_code_unit as *const () as u64),
     ];
     for i in 0..40 {
         let entry = table.iter().find(|e| e.0 == i);
@@ -584,25 +597,38 @@ impl World<'_> {
         let index = self.records.iter().position(|r| r.pc == pc);
         let index = index.expect("the record of the stub");
         let r = self.records[index].clone();
+        let of = |w: &Self, v: &Value| {
+            let bits = match v.at {
+                At::Dump(n) => read(dump + 8 * u64::from(n)),
+                At::Stack(o) => read(native_fp + u64::from(o)),
+                At::Const(bits) => bits,
+                At::Frame(o) => w.arena.frame(o),
+                At::Object(_) => unreachable!("made below"),
+            };
+            match v.repr {
+                Repr::Tagged => bits,
+                Repr::Int32 => V.int32(bits as i32),
+                Repr::Bool => V.boolean(bits as u32 != 0),
+                _ => V.number(f64::from_bits(bits)),
+            }
+        };
+        let mut made = Vec::new();
+        for o in &r.objects {
+            assert_eq!(o.shape & 1, 0, "no links here");
+            let m = self.mirror.as_mut().expect("the mirror");
+            let new = m.new_object(&self.arena, (o.shape >> 1) as u32);
+            for (at, v) in &o.fields {
+                // SAFETY: a field of the new object of the arena.
+                unsafe { ((new + u64::from(*at)) as *mut u64).write(of(self, v)) };
+            }
+            made.push(new);
+        }
         // Every value first: a write may go to a slot that a later value reads.
-        let values: Vec<u64> = r
-            .values
-            .iter()
-            .map(|v| {
-                let bits = match v.at {
-                    At::Dump(n) => read(dump + 8 * u64::from(n)),
-                    At::Stack(o) => read(native_fp + u64::from(o)),
-                    At::Const(bits) => bits,
-                    At::Frame(o) => self.arena.frame(o),
-                };
-                match v.repr {
-                    Repr::Tagged => bits,
-                    Repr::Int32 => V.int32(bits as i32),
-                    Repr::Bool => V.boolean(bits as u32 != 0),
-                    _ => V.number(f64::from_bits(bits)),
-                }
-            })
-            .collect();
+        let values = r.values.iter().map(|v| match v.at {
+            At::Object(i) => made[i as usize],
+            _ => of(self, v),
+        });
+        let values: Vec<u64> = values.collect();
         let mut acc = None;
         for (v, bits) in r.values.iter().zip(values) {
             match v.target {

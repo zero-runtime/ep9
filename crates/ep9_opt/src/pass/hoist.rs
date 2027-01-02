@@ -165,6 +165,7 @@ impl<'a> Hoist<'a> {
             | Op::Float64(_)
             | Op::Float64Neg
             | Op::Float64Fn(_)
+            | Op::Float64Call(_)
             | Op::Float64ToInt32
             | Op::Clz32
             | Op::Int32ToFloat64

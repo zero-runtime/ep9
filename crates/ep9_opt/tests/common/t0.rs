@@ -26,7 +26,7 @@ use ep9_opt::effects::for_each_read;
 use ep9_opt::ir::eval::{
     Args, ArrayInfo, End, Host, Options, POISON, Slots, Stored, T0 as Did, run,
 };
-use ep9_opt::ir::{FieldAt, FrameWord, Graph, RealmCell};
+use ep9_opt::ir::{FieldAt, FloatCall, FrameWord, Graph, RealmCell};
 use ep9_opt::request::{LiveIds, MathFn};
 
 use super::object::{Hold, How, Live, Object, Shape, Site, Tables};
@@ -86,6 +86,8 @@ pub enum Native {
     /// A function of `Math`.
     Math(MathFn),
     ParseInt,
+    /// `charCodeAt`, a method of the first prototype.
+    CharCodeAt,
 }
 
 const NATIVES: [(&str, Native); 13] = [
@@ -147,11 +149,12 @@ impl Cell {
 }
 
 /// The names of the functions of the world that came later: they have the last cells.
-const MORE: [(&str, Native); 6] = [
+const MORE: [(&str, Native); 7] = [
     ("redefine", Native::Redefine),
     ("retune", Native::Retune),
     ("relink", Native::Relink),
     ("parseInt", Native::ParseInt),
+    ("charCodeAt", Native::CharCodeAt),
     ("reform", Native::Reform),
     ("slow", Native::Slow),
 ];
@@ -314,13 +317,20 @@ impl<'a> T0<'a> {
 
     /// The functions that came later: `Math`, those of the script, and their accessors.
     fn library(&mut self, own: impl Fn(u64, &[(&str, u64)]) -> Cell) {
-        let math = MathFn::ALL.map(|(name, f)| (name, self.add(Cell::Native(Native::Math(f)))));
+        let math: Vec<(&str, u64)> = math_functions()
+            .map(|(name, f)| (name, self.add(Cell::Native(Native::Math(f)))))
+            .collect();
         let math = self.add(own(V.null, &math));
         let global = self.global;
         self.append(global, "Math", math);
         for (name, n) in MORE {
             let v = self.add(Cell::Native(n));
-            self.append(global, name, v);
+            let owner = if n == Native::CharCodeAt {
+                self.protos[0]
+            } else {
+                global
+            };
+            self.append(owner, name, v);
         }
         let mut pairs: BTreeMap<String, [u64; 2]> = BTreeMap::new();
         for (i, f) in self.unit.unit().functions.iter().enumerate() {
@@ -615,10 +625,11 @@ impl<'a> T0<'a> {
     pub fn target(&self, callee: u64) -> Option<FunctionRef> {
         match *self.cell(callee)? {
             Cell::Native(Native::Math(f)) => {
-                let i = MathFn::ALL.iter().position(|x| x.1 == f)?;
+                let i = math_functions().position(|x| x.1 == f)?;
                 Some(FunctionRef::Builtin(0x800 + i as u16))
             }
             Cell::Native(Native::ParseInt) => Some(FunctionRef::Builtin(2)),
+            Cell::Native(Native::CharCodeAt) => Some(FunctionRef::Builtin(3)),
             Cell::Native(_) => Some(FunctionRef::Builtin(1)),
             Cell::Function(function) => Some(FunctionRef::Js {
                 unit: [0; 32],
@@ -758,7 +769,7 @@ impl<'a> T0<'a> {
     /// A call of any value.
     fn call_value(&mut self, callee: u64, this: u64, args: &[u64]) -> Result<u64, u64> {
         let Some(&Cell::Function(i)) = self.cell(callee) else {
-            return self.call_native(callee, args);
+            return self.call_native(callee, this, args);
         };
         let f = &self.unit.unit().functions[i as usize];
         if f.kind == FunctionKind::ClassConstructor {
@@ -916,6 +927,7 @@ impl<'a> T0<'a> {
             O::Mul | O::MulSmi => x * y,
             O::Div | O::DivSmi => x / y,
             O::Mod | O::ModSmi => remainder(x, y),
+            O::Exp | O::ExpSmi => ep9_math::pow_js(x, y),
             O::BitwiseOr | O::BitwiseOrSmi => f64::from(to_int32(x) | to_int32(y)),
             O::BitwiseXor | O::BitwiseXorSmi => f64::from(to_int32(x) ^ to_int32(y)),
             O::BitwiseAnd | O::BitwiseAndSmi => f64::from(to_int32(x) & to_int32(y)),
@@ -989,8 +1001,9 @@ impl<'a> T0<'a> {
             }
             Some(Cell::Object(_)) => self.get(object, name),
             Some(Cell::Text(s)) if name == "length" => {
-                (V.int32(s.len() as i32), Site::StringLength)
+                (V.int32(s.encode_utf16().count() as i32), Site::StringLength)
             }
+            Some(Cell::Text(_)) => self.get_of_text(name),
             None if object == V.undefined || object == V.null => {
                 return Err(self.error("no properties"));
             }
@@ -1176,7 +1189,7 @@ impl<'a> T0<'a> {
         }
     }
 
-    fn call_native(&mut self, callee: u64, args: &[u64]) -> Result<u64, u64> {
+    fn call_native(&mut self, callee: u64, this: u64, args: &[u64]) -> Result<u64, u64> {
         let Some(&Cell::Native(native)) = self.cell(callee) else {
             return Err(self.error("not a function"));
         };
@@ -1185,6 +1198,14 @@ impl<'a> T0<'a> {
             Native::Math(f) => {
                 let args: Vec<f64> = args.iter().map(|&v| self.to_number(v)).collect();
                 Ok(V.number(math(f, &args)))
+            }
+            Native::CharCodeAt => {
+                let index = self.to_number(first);
+                let index = if index.is_nan() { 0.0 } else { index.trunc() };
+                let text = self.to_text(this);
+                let mut units = text.encode_utf16().enumerate();
+                let unit = units.find(|u| u.0 as f64 == index);
+                Ok(V.number(unit.map_or(f64::NAN, |u| f64::from(u.1))))
             }
             Native::ParseInt => {
                 let base = args.get(1).map_or(0.0, |&v| self.to_number(v)) as u32;
@@ -1518,6 +1539,7 @@ impl<'a> T0<'a> {
             | O::Mul
             | O::Div
             | O::Mod
+            | O::Exp
             | O::BitwiseOr
             | O::BitwiseXor
             | O::BitwiseAnd
@@ -1534,6 +1556,7 @@ impl<'a> T0<'a> {
             | O::MulSmi
             | O::DivSmi
             | O::ModSmi
+            | O::ExpSmi
             | O::BitwiseOrSmi
             | O::BitwiseXorSmi
             | O::BitwiseAndSmi
@@ -1764,6 +1787,44 @@ pub fn math(f: MathFn, args: &[f64]) -> f64 {
         MathFn::Sign if x < 0.0 => -1.0,
         MathFn::Sign => x,
         MathFn::Sqrt => x.sqrt(),
+        MathFn::Call(f) => called(f, x, y),
+    }
+}
+
+/// The functions of `Math` with their names.
+fn math_functions() -> impl Iterator<Item = (&'static str, MathFn)> {
+    let called = FloatCall::ALL.map(|(name, f)| (name, MathFn::Call(f)));
+    MathFn::ALL.into_iter().chain(called)
+}
+
+/// The function `f` of the VM, that `ep9_math` has.
+pub fn called(f: FloatCall, x: f64, y: f64) -> f64 {
+    use FloatCall as F;
+    match f {
+        F::Pow => ep9_math::pow_js(x, y),
+        F::Exp => ep9_math::exp(x),
+        F::Log => ep9_math::log(x),
+        F::Acos => ep9_math::acos(x),
+        F::Acosh => ep9_math::acosh(x),
+        F::Asin => ep9_math::asin(x),
+        F::Asinh => ep9_math::asinh(x),
+        F::Atan => ep9_math::atan(x),
+        F::Atanh => ep9_math::atanh(x),
+        F::Atan2 => ep9_math::atan2(x, y),
+        F::Cbrt => ep9_math::cbrt(x),
+        F::Cos => ep9_math::cos(x),
+        F::Cosh => ep9_math::cosh(x),
+        F::Expm1 => ep9_math::expm1(x),
+        F::Hypot => ep9_math::hypot_js(&[x, y]),
+        F::Log1p => ep9_math::log1p(x),
+        F::Log10 => ep9_math::log10(x),
+        F::Log2 => ep9_math::log2(x),
+        F::Sin => ep9_math::sin(x),
+        F::Sinh => ep9_math::sinh(x),
+        F::Tan => ep9_math::tan(x),
+        F::Tanh => ep9_math::tanh(x),
+        F::F16round => ep9_math::f16round(x),
+        F::Mod => remainder(x, y),
     }
 }
 
@@ -1878,7 +1939,7 @@ impl Host for T0<'_> {
 
     fn string_length(&mut self, v: u64) -> Option<Option<i32>> {
         Some(match self.cell(v) {
-            Some(Cell::Text(s)) => Some(s.len() as i32),
+            Some(Cell::Text(s)) => Some(s.encode_utf16().count() as i32),
             _ => None,
         })
     }
@@ -1964,6 +2025,18 @@ impl Host for T0<'_> {
 
     fn context_slot(&mut self, context: u64, depth: u32, index: u32) -> Option<Option<u64>> {
         Some(self.slot_of(context, depth, index).copied())
+    }
+
+    fn code_unit(&mut self, v: u64, index: i32) -> Option<Option<u16>> {
+        let Cell::Text(s) = self.cell(v)? else {
+            return None;
+        };
+        let index = usize::try_from(index).ok();
+        Some(index.and_then(|i| s.encode_utf16().nth(i)))
+    }
+
+    fn math(&mut self, f: FloatCall, x: f64, y: f64) -> Option<f64> {
+        Some(called(f, x, y))
     }
 
     fn set_context_slot(

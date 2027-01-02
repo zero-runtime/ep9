@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use ep9_masm::Arch;
 use ep9_opt::ir::*;
-use ep9_opt::lower::deopt_meta::{At, ExitRecord, ExitValue, record, write};
+use ep9_opt::lower::deopt_meta::{At, ExitObject, ExitRecord, ExitValue, record, write};
 use ep9_opt::mach::{Fp, Gp, machine};
 use ep9_opt::pass::prepare;
 use ep9_opt::regalloc::{Allocation, Loc, NodeAlloc};
@@ -227,9 +227,10 @@ fn the_bytes_of_a_deopt_table() {
                     value(Some(r(2)), Repr::Int32, At::Stack(spill + 8)),
                     value(None, Repr::Tagged, At::Const(V.true_)),
                 ],
+                objects: vec![],
             }
         );
-        let bytes = write(&[rec]).expect("bytes");
+        let bytes = write(&[rec], None).expect("bytes");
         let mut want = vec![1, 1];
         want.extend(V.true_.to_le_bytes());
         // Header, pc 0x140, bytecode 300, counter 0, slot 0 + 1, reason, inline, 4 values.
@@ -252,15 +253,16 @@ fn what_the_deopt_table_refuses() {
         reason: 1,
         inline: vec![],
         values,
+        objects: vec![],
     };
-    assert_eq!(write(&[]), Ok(vec![0, 0]));
+    assert_eq!(write(&[], None), Ok(vec![0, 0]));
     // A frame slot: zigzag of -80 is 159.
     let home = ExitValue {
         target: Some(a(0)),
         repr: Repr::Tagged,
         at: At::Frame(-80),
     };
-    let bytes = write(&[one(8, vec![home]), one(12, vec![])]);
+    let bytes = write(&[one(8, vec![home]), one(12, vec![])], None);
     let want = [
         2, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0x03, 3, 0x9f, 1, 0, 12, 0, 1, 0, 1, 0, 0,
     ];
@@ -271,7 +273,7 @@ fn what_the_deopt_table_refuses() {
             repr,
             at,
         };
-        write(&[one(8, vec![v])])
+        write(&[one(8, vec![v])], None)
     };
     assert_eq!(bad(At::Dump(31), Repr::Tagged), Err(Refusal::Emit));
     assert_eq!(bad(At::Stack(4), Repr::Tagged), Err(Refusal::Emit));
@@ -279,7 +281,32 @@ fn what_the_deopt_table_refuses() {
     assert_eq!(bad(At::Dump(0), Repr::Raw), Err(Refusal::Emit));
     // Two stubs at one place, or out of order.
     let twice = [one(8, vec![]), one(8, vec![])];
-    assert_eq!(write(&twice), Err(Refusal::Emit));
+    assert_eq!(write(&twice, None), Err(Refusal::Emit));
+    // A new object that two registers hold. Its first byte is 3, its shape 7 * 2 in the JIT, and the slot of the
+    // link * 2 + 1 in a unit with 5 slots.
+    let object = ExitObject {
+        shape: 7,
+        fields: vec![
+            (24, Repr::Int32, At::Dump(2)),
+            (32, Repr::Float64, At::Stack(8)),
+        ],
+    };
+    let holds = |target, i| ExitValue {
+        target,
+        repr: Repr::Tagged,
+        at: At::Object(i),
+    };
+    let mut with = one(8, vec![holds(Some(r(1)), 0), holds(None, 0)]);
+    with.objects.push(object);
+    for (links, shape) in [(None, 14), (Some(5), 25)] {
+        let want = [
+            1, 0, 3, 8, 0, 0, 0, 1, 0, 2, 4, 2, 0, 0x84, 0, 1, shape, 2, 24, 0x10, 2, 32, 0x31, 8,
+        ];
+        assert_eq!(write(&[with.clone()], links), Ok(want.to_vec()));
+    }
+    assert_eq!(bad(At::Object(0), Repr::Tagged), Err(Refusal::Emit));
+    with.objects[0].fields[0].2 = At::Object(0);
+    assert_eq!(write(&[with], None), Err(Refusal::Emit));
     // A double register with no word in the dump.
     let m = machine(Arch::A64);
     assert_eq!(m.dump_word(Fp(9)), None);

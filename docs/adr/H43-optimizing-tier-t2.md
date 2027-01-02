@@ -46,7 +46,7 @@
      checks come before its first effect.
    - A function with no loop (80 instructions) can be there with a frame of its own, in form T. An exit goes on in the middle of it, and T0 gets
      each frame (H29:112). No check in it comes after an effect of its instruction.
-   - All such bodies have 600 instructions together and are at most 3 deep.
+   - All such bodies have 1,200 instructions together and are at most 3 deep.
    - Any other known function of bytecode: the text writes its frame and jumps to its code. 2 to 4 functions are a chain of tests.
    - Each other call is a site of T1 text in form T: the callee is a jump away, and nothing but the VM frame lives over it. In form N a call is a
      table call.
@@ -55,8 +55,8 @@
 7. **Roots are strong** from the compile until the memory of the text is given back. A shape that dies gives its id to the next one, so a
    weak key is not enough.
 8. **Off by default.** `--tier=opt` and `--force-tier=opt`. With no flag no line of T2 runs.
-9. **Not in T2 v1:** a compile on another thread, a slow path beside a check, objects that stay out of the heap,
-   `BigInt` as 64 bits.
+9. **Not in T2 v1:** a compile on another thread, a slow path beside a check, objects that stay out of the heap
+   (but for one that only an exit needs: the exit makes it, H29:93), `BigInt` as 64 bits.
 
 ## Rules
 
@@ -96,3 +96,4 @@
 |---|---|---|---|
 | 2027-01-01 | draft | T2-SEAM: written from the code and the record texts of the t2-seam lane (M6-ORCH-3664) | the agent that joined the 5 AOT lanes (Claude, Opus) |
 | 2027-01-01 | draft | OPT-CALLS: Decisions 1, 5 and 9, the diagram, 1 rule and the second reason to reopen, as built (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |
+| 2027-01-01 | draft | OPT-PROPS: the bound of Decision 5, and the objects of exits in Decision 9 (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |

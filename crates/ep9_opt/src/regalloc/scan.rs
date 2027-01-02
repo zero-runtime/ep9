@@ -856,7 +856,7 @@ impl<'a> Scan<'a> {
             }
         }
         let mut saves = Vec::new();
-        if op.safepoint() == Safepoint::Cold {
+        if op.safepoint() == Safepoint::Cold || op.calls_out() {
             for l in self.all_regs() {
                 // The register of the result can have a copy of a value that is in another one too.
                 if let Some(value) = file.get(l).filter(|_| Some(l) != out) {

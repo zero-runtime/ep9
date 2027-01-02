@@ -16,7 +16,7 @@ use common::random::{Plan, Rng};
 use common::reader::read;
 use common::*;
 use ep9_opt::CompileRequest;
-use ep9_opt::ir::eval::{Args, End, NoHost, Options, Slots, run as eval};
+use ep9_opt::ir::eval::{Args, End, Host, Options, Slots, run as eval};
 use ep9_opt::ir::*;
 use ep9_opt::request::*;
 use native::world::{LAYOUT, World};
@@ -106,6 +106,15 @@ fn graph(int: bool, make: impl FnOnce(&mut Make, NodeId, NodeId, FrameId) -> Nod
     m.g
 }
 
+/// The functions of the VM.
+struct Vm;
+
+impl Host for Vm {
+    fn math(&mut self, f: FloatCall, x: f64, y: f64) -> Option<f64> {
+        Some(t0::called(f, x, y))
+    }
+}
+
 /// Runs the graph on each pair in the evaluator and as code; `None` in `want` is an exit.
 fn check(name: &str, g: Graph, pairs: &[(u64, u64)], want: impl Fn(u64, u64) -> Option<u64>) {
     let bad = verify::verify_all(&g);
@@ -131,7 +140,7 @@ fn check(name: &str, g: Graph, pairs: &[(u64, u64)], want: impl Fn(u64, u64) -> 
             receiver,
             params: params.clone(),
         };
-        let end = eval(&plan.g, &args, &mut NoHost, Options::default()).expect("a result");
+        let end = eval(&plan.g, &args, &mut Vm, Options::default()).expect("a result");
         let end = match end {
             End::Return(v) => Some(v),
             End::Exit { .. } => None,
@@ -192,6 +201,44 @@ fn functions_of_one_double() {
             let x = V.as_number(x).expect("a number");
             let (a, b) = (t0::math(*own, &[x]), right(f, x));
             assert_eq!(V.number(a), V.number(b), "{own:?} {x}");
+        }
+    }
+}
+
+/// The functions of the VM: the call, and what lives over it. The third number of the sum is in a register
+/// before the call.
+#[test]
+fn functions_of_the_vm() {
+    let mut rng = Rng(3);
+    let mut ys = values(&mut rng, count() / 4);
+    for f in FloatCall::ALL
+        .map(|f| f.1)
+        .into_iter()
+        .chain([FloatCall::Mod])
+    {
+        let xs = values(&mut rng, count() / 4);
+        ys.rotate_left(1);
+        let pairs: Vec<(u64, u64)> = xs
+            .iter()
+            .zip(&ys)
+            .map(|(&x, &y)| (V.number(x), V.number(y)))
+            .collect();
+        let g = graph(false, |m, x, y, _| {
+            let args: &[NodeId] = if f.two() { &[x, y] } else { &[x] };
+            let sum = m.op(Op::Float64(FloatOp::Add), &[x, y]);
+            let v = m.op(Op::Float64Call(f), args);
+            let v = m.op(Op::Float64(FloatOp::Sub), &[v, sum]);
+            m.op(Op::Float64(FloatOp::Mul), &[v, y])
+        });
+        check(f.name(), g, &pairs, |x, y| {
+            let (x, y) = (V.as_number(x)?, V.as_number(y)?);
+            Some(V.number((t0::called(f, x, y) - (x + y)) * y))
+        });
+        if f == FloatCall::Mod {
+            for (x, y) in xs.iter().zip(&ys) {
+                let (a, b) = (t0::remainder(*x, *y), ep9_math::fmod(*x, *y));
+                assert_eq!(V.number(a), V.number(b), "{x} % {y}");
+            }
         }
     }
 }

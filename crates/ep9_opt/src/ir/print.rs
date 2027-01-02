@@ -60,6 +60,20 @@ impl fmt::Display for Graph {
                 write!(f, "{sep}{r} {v}")?;
                 sep = ", ";
             }
+            for o in &s.objects {
+                for to in &o.to {
+                    match to {
+                        Some(r) => write!(f, "{sep}{r}")?,
+                        None => write!(f, "{sep}acc")?,
+                    }
+                    sep = ", ";
+                }
+                write!(f, " = new {{{}}} (", o.shape)?;
+                for (i, (at, v)) in o.fields.iter().enumerate() {
+                    write!(f, "{}+{at} {v}", if i == 0 { "" } else { ", " })?;
+                }
+                write!(f, ")")?;
+            }
             writeln!(f)?;
         }
         for (bc, _, body) in &self.bodies {

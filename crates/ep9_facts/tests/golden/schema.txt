@@ -78,7 +78,7 @@ kinds (FeedbackSlotKind byte, name, payload):
 enums:
   FactSource u8: 0 runtime, 1 profiled, 2 hinted
   IcState u8: 0 uninitialized, 1 monomorphic, 2 polymorphic, 3 megamorphic
-  ObjectKind u8: 0 ordinary, 1 array, 2 function, 3 error, 4 iterator, 5 primitive-wrapper, 6 bound-function, 7 arguments, 8 typed-array
+  ObjectKind u8: 0 ordinary, 1 array, 2 function, 3 error, 4 iterator, 5 primitive-wrapper, 6 bound-function, 7 arguments, 8 typed-array, 9 string, 10 other
   WellKnownSymbol u8: 0 asyncIterator, 1 hasInstance, 2 isConcatSpreadable, 3 iterator, 4 match, 5 matchAll, 6 replace, 7 search, 8 species, 9 split, 10 toPrimitive, 11 toStringTag, 12 unscopables, 13 dispose, 14 asyncDispose
   ClosureCount u8: 0 none, 1 one, 2 many
 bitsets (reserved bits are 0):

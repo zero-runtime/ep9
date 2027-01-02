@@ -267,7 +267,7 @@ impl Walk<'_> {
         }
 
         match node.op.safepoint() {
-            Safepoint::None => {
+            Safepoint::None if !node.op.calls_out() => {
                 if !a.saves.is_empty() {
                     return Err(Wrong::Shape(n));
                 }
@@ -280,7 +280,7 @@ impl Walk<'_> {
                 let stay = self.g.site(n).is_none();
                 held.retain(|l, _| stay && matches!(l, Loc::Spill(_)));
             }
-            Safepoint::Cold => {
+            Safepoint::None | Safepoint::Cold => {
                 let mut slots = held.clone();
                 self.moves(n, &a.saves, &mut slots, homes)?;
                 for m in &a.saves {

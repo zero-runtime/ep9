@@ -498,11 +498,6 @@ fn rows(rng: &mut Rng, slot: u32, fact: &SlotFacts, live: &mut LiveIds) {
         }
         _ => return,
     };
-    if facts.cases.is_empty() && rng.chance(70) {
-        let zero = super::V.int32(0);
-        live.cases.push(row(rng, 0, zero, LiveAccess::StringLength));
-        return;
-    }
     for (i, case) in facts.cases.iter().enumerate() {
         for _ in 0..rng.pick(&[1, 1, 1, 1, 1, 2, 0]) {
             let good = rng.chance(95);
@@ -515,6 +510,13 @@ fn rows(rng: &mut Rng, slot: u32, fact: &SlotFacts, live: &mut LiveIds) {
                     field(u32::from(*k), capacity(&case.receiver)),
                     LiveAccess::Own,
                 ),
+                Access::StringLength => (0, LiveAccess::StringLength),
+                Access::ProtoField { field: k, .. }
+                    if case.receiver.kind == ObjectKind::String && rng.chance(95) =>
+                {
+                    let (holder, valid) = (cell(rng, live, i), cell(rng, live, i));
+                    (u32::from(*k), LiveAccess::OfString { holder, valid })
+                }
                 Access::ProtoField { field: k, .. } if good => {
                     let (holder, valid) = (cell(rng, live, i), cell(rng, live, i));
                     (u32::from(*k), LiveAccess::Proto { holder, valid })
@@ -960,8 +962,35 @@ fn keyed(rng: &mut Rng, state: IcState) -> KeyedFacts {
     facts
 }
 
+/// A load from a string.
+fn of_string(rng: &mut Rng) -> PropertyCase {
+    PropertyCase {
+        receiver: Arc::new(ShapeDesc {
+            proto: ProtoRef::Unknown,
+            kind: ObjectKind::String,
+            elements: None,
+            flags: ShapeFlags::EMPTY,
+            capacity: 0,
+            keys: Vec::new(),
+            fields: Vec::new(),
+        }),
+        access: match rng.below(4) {
+            0 => Access::Generic,
+            1 => Access::StringLength,
+            _ => Access::ProtoField {
+                depth: 1,
+                field: 2,
+                place: FieldPlace::Unknown,
+                holds: None,
+            },
+        },
+    }
+}
+
 fn named(rng: &mut Rng, store: bool) -> PropertyFacts {
     let count = rng.pick(&[1, 1, 1, 1, 2, 0]);
+    let string = !store && rng.chance(15);
+    let string = string.then(|| of_string(rng));
     let cases = (0..count).map(|i| {
         let array = !store && rng.chance(25);
         let keys = 1 + rng.below(6) as u16;
@@ -1019,6 +1048,13 @@ fn named(rng: &mut Rng, store: bool) -> PropertyFacts {
         }
     });
     let mut cases: Vec<PropertyCase> = cases.collect();
+    if let Some(case) = string {
+        // Most such sites have seen strings only.
+        if rng.chance(80) {
+            cases.clear();
+        }
+        cases.push(case);
+    }
     // The snapshot sorts them, and a row has the index in the sorted list.
     cases.sort();
     cases.dedup_by(|a, b| a.receiver == b.receiver);

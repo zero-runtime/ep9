@@ -469,6 +469,27 @@ impl T0<'_> {
         }
     }
 
+    /// The value of `text.name` from the prototype of strings, which is the one of most objects.
+    pub fn get_of_text(&mut self, name: &str) -> (u64, Site) {
+        let start = self.protos[0];
+        let mut chain = vec![start];
+        chain.extend(self.chain(start));
+        match self.get(start, name) {
+            (v, Site::Own(_) | Site::Proto { .. }) => {
+                let (holder, depth, field) = self.lookup(start, name).expect("the property");
+                let site = Site::Proto {
+                    holder,
+                    field,
+                    depth: depth as u8 + 1,
+                    valid: self.valid(&chain[..=depth]),
+                };
+                (v, site)
+            }
+            // An accessor here would get the string itself.
+            (v, _) => (v, Site::Generic),
+        }
+    }
+
     /// `object.name = value`; `define`: with no look at the prototypes. With the pair of a setter, which the
     /// caller runs.
     pub fn set(
@@ -681,6 +702,7 @@ impl T0<'_> {
             let is = match self.cell(callee) {
                 Some(&Cell::Native(Native::Math(f))) => Some(Callee::Math(f)),
                 Some(&Cell::Native(Native::ParseInt)) => Some(Callee::ParseInt),
+                Some(&Cell::Native(Native::CharCodeAt)) => Some(Callee::CharCodeAt),
                 Some(&Cell::Function(f)) => Some(Callee::Body(out.body(f))),
                 _ => None,
             };
@@ -762,11 +784,42 @@ impl T0<'_> {
                 handler,
                 access,
             };
-            if site == Site::StringLength {
-                out.ids.cases.push(LiveCase {
-                    shape_id: 0,
-                    ..case(0, LiveAccess::StringLength)
-                });
+            // A string.
+            if id == 0 {
+                let mut hold = |h: Hold| out.hold(slot, h);
+                let (access, row) = match site {
+                    Site::StringLength => (Access::StringLength, case(0, LiveAccess::StringLength)),
+                    Site::Proto {
+                        holder,
+                        field,
+                        depth,
+                        valid,
+                    } if ok(valid) => {
+                        let access = Access::ProtoField {
+                            depth,
+                            field: field as u16,
+                            place: FieldPlace::Unknown,
+                            holds: None,
+                        };
+                        let row = LiveAccess::OfString {
+                            holder: hold(Hold::Object(holder)),
+                            valid: hold(Hold::Valid(valid)),
+                        };
+                        (access, case(handler(field, None), row))
+                    }
+                    Site::Generic => (Access::Generic, case(0, LiveAccess::Own)),
+                    _ => continue,
+                };
+                let desc = ShapeDesc {
+                    proto: ProtoRef::Unknown,
+                    kind: ObjectKind::String,
+                    elements: None,
+                    flags: ShapeFlags::EMPTY,
+                    capacity: 0,
+                    keys: Vec::new(),
+                    fields: Vec::new(),
+                };
+                live.push((Arc::new(desc), access, row));
                 continue;
             }
             let shape = self.shape_at(id);

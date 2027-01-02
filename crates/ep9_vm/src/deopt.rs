@@ -25,7 +25,8 @@
 //! ```text
 //!  table   := uleb records, uleb consts, const* (u64 LE: an immediate Value, never a cell),
 //!             record* (sorted by pc, no two at one pc)
-//!  record  := u8 header     bits 0-3 record tag: 0 exit, 1 poll, 2 call (append-only, 16 values)
+//!  record  := u8 header     bits 0-3 record tag: 0 exit, 1 poll, 2 call, 3 exit with new objects
+//!                           (append-only, 16 values)
 //!                           bits 4-7 exit class: 0 speculation, 1 environment, 2 not filled
 //!                           (append-only, 16 values; H29-Q1 fill, C-04; V11-D14)
 //!             uleb pc       offset of the exit stub from the code start
@@ -37,12 +38,18 @@
 //!             uleb inline   inline frames, at most 8, the outermost one first
 //!             frame*
 //!             uleb n, value*
+//!             [uleb objects, object*]    record tag 3 only: an exit with new objects
 //!  frame   := uleb call     the offset of the call in the bytecode of the caller
 //!             uleb next     the offset of the instruction after it
 //!             uleb argc     the arguments of the call, at most params
 //!             uleb params   the places for arguments
 //!             uleb registers
-//!  value   := u8 tag        bits 0-3 location: 0 reg, 1 stack, 2 const-index, 3 VM frame slot
+//!  object  := uleb shape    the ShapeId * 2, or the slot of a link in the FEEDBACK cell * 2 + 1
+//!             uleb n, field*
+//!  field   := uleb at       its byte offset in the object
+//!             u8 tag, payload           as those of a value, with no target
+//!  value   := u8 tag        bits 0-3 location: 0 reg, 1 stack, 2 const-index, 3 VM frame slot,
+//!                           4 new object
 //!                           (append-only, 16 values; 3 is the M5-P1 fill, V10-D30)
 //!                           bits 4-6 repr: 0 Tagged, 1 Int32, 2 Bool, 3 Float64 (4-7 refused)
 //!                           bit 7: the target is the accumulator
@@ -53,7 +60,12 @@
 //!                           const-index: uleb index into the table's consts
 //!                           VM frame slot: ZigZag + uleb byte offset from fp (8n; the
 //!                           receiver, a parameter or a register of the frame)
+//!                           new object: uleb index into the objects of the record
 //! ```
+//!
+//! **New objects.** Code does not make an object that only an exit needs: a program can see it only after
+//! the exit. The record has its shape and the value of each field, and the VM makes it there. Two targets
+//! with one index get one object.
 //!
 //! **Inline frames.** Code that has the body of a callee in its text makes no frame for it. An exit there makes
 //! the frames, each at the place where a call puts it, right above the frame before it:
@@ -88,9 +100,10 @@
 //! (declared)" (H29 Contract): DEOPT_META_VERSION 1 names it since A2 start (M7-P1, V11-D12;
 //! 0 until then); `tests::deopt` pins its bytes. A unit header carries the version (H35).
 //!
-//! **No GC point** (H29-Q7, SCP:127). The rebuild reads every value before it writes one,
-//! boxes ints, booleans and doubles as immediates and allocates nothing on the heap: a
-//! materialize location (an object removed by escape analysis) is not built.
+//! **GC points** (H29-Q7, SCP:127). [`rebuild`] is none: it reads every value before it writes one, boxes ints,
+//! booleans and doubles as immediates and allocates nothing on the heap. The new objects of a record come after
+//! it ([`Resume::objects`], `native.rs`): each one is a GC point, and then the frames are whole, with
+//! `undefined` where an object goes.
 
 use core::cell::RefCell;
 use std::collections::BTreeMap;
@@ -115,8 +128,10 @@ pub(crate) mod form {
     pub const RECORD_POLL: u8 = 1;
     /// Record tag 2: a call return point (a lazy deopt lands there).
     pub const RECORD_CALL: u8 = 2;
+    /// Record tag 3: an eager exit that makes new objects.
+    pub const RECORD_OBJECTS: u8 = 3;
     /// The record tags this reader knows: `0..RECORD_TAGS` (append-only, H29).
-    pub const RECORD_TAGS: u8 = 3;
+    pub const RECORD_TAGS: u8 = 4;
     /// Record header bits 4-7: the exit class (H29-Q1: a 4-bit append-only list).
     pub const CLASS_SHIFT: u32 = 4;
     /// Exit class 0: a speculation exit (a fact the code was compiled from did not hold).
@@ -153,8 +168,10 @@ pub(crate) mod form {
     pub const LOC_CONST: u8 = 2;
     /// Location 3: a VM frame slot, by its byte offset from fp (the M5-P1 fill).
     pub const LOC_FRAME: u8 = 3;
+    /// Location 4: a new object of the record, by its index.
+    pub const LOC_OBJECT: u8 = 4;
     /// The location tags this reader knows: `0..LOC_TAGS` (append-only, H29).
-    pub const LOC_TAGS: u8 = 4;
+    pub const LOC_TAGS: u8 = 5;
     /// Value tag bits 4-6: the repr.
     pub const REPR_SHIFT: u32 = 4;
     pub const REPR_MASK: u8 = 0x70;
@@ -172,10 +189,10 @@ pub(crate) mod form {
 // its field (tag 15, class 15, repr 7, reason u32::MAX), never the next free value: a later
 // append fills that one (w17 O4; README append rule, v11in #6).
 const _: () = assert!(
-    form::RECORD_TAGS == form::RECORD_CALL + 1
+    form::RECORD_TAGS == form::RECORD_OBJECTS + 1
         && form::CLASSES == form::CLASS_NOT_FILLED + 1
         && form::REASONS == form::REASON_MEGAMORPHIC + 1
-        && form::LOC_TAGS == form::LOC_FRAME + 1
+        && form::LOC_TAGS == form::LOC_OBJECT + 1
         && form::REPRS == form::REPR_FLOAT64 + 1
 );
 
@@ -242,6 +259,25 @@ pub(crate) enum Loc {
     Const(u32),
     /// The VM frame slot at this byte offset from fp.
     Frame(i32),
+    /// The new object `i` of the record.
+    Object(u32),
+}
+
+/// Where the shape of a new object is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShapeAt {
+    /// This ShapeId, which the code keeps alive.
+    Id(u32),
+    /// The value word of this slot of the FEEDBACK cell of the function: a link of the code of a unit.
+    Link(u32),
+}
+
+/// A new object of a record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NewObject {
+    pub shape: ShapeAt,
+    /// The byte offset, the form and the place of each field.
+    pub fields: Vec<(u32, Repr, Loc)>,
 }
 
 /// Where a value goes.
@@ -272,6 +308,8 @@ pub(crate) struct Record {
     /// The frames of the bodies that the exit is in, the outermost one first.
     pub inline: Vec<InlineFrame>,
     pub values: Vec<ExitValue>,
+    /// The objects that the exit makes.
+    pub objects: Vec<NewObject>,
 }
 
 /// One inline frame of a record.
@@ -286,6 +324,10 @@ pub(crate) struct InlineFrame {
 
 /// The most inline frames of a record.
 const MOST_INLINE: u32 = 8;
+
+/// The most new objects of a record, and the most fields of all of them.
+pub(crate) const MOST_OBJECTS: u32 = 16;
+pub(crate) const MOST_FIELDS: u32 = 64;
 
 /// The metadata of one code object.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -411,6 +453,7 @@ impl Table {
         }
         for r in &self.records {
             let tag = match r.tag {
+                RecordTag::Exit if !r.objects.is_empty() => form::RECORD_OBJECTS,
                 RecordTag::Exit => form::RECORD_EXIT,
                 RecordTag::Poll => form::RECORD_POLL,
                 RecordTag::Call => form::RECORD_CALL,
@@ -444,33 +487,52 @@ impl Table {
                     uleb(&mut out, u64::from(x));
                 }
             }
-            uleb(&mut out, r.values.len() as u64);
-            for v in &r.values {
-                let (loc, payload) = match v.loc {
+            let place = |out: &mut Vec<u8>, repr: Repr, loc: Loc, target: Option<Target>| {
+                let (loc, payload) = match loc {
                     Loc::Reg(n) => (form::LOC_REG, i64::from(n)),
                     Loc::Stack(o) => (form::LOC_STACK, i64::from(o)),
                     Loc::Const(i) => (form::LOC_CONST, i64::from(i)),
                     Loc::Frame(o) => (form::LOC_FRAME, i64::from(o)),
+                    Loc::Object(i) => (form::LOC_OBJECT, i64::from(i)),
                 };
-                let repr = match v.repr {
+                let repr = match repr {
                     Repr::Tagged => form::REPR_TAGGED,
                     Repr::Int32 => form::REPR_INT32,
                     Repr::Bool => form::REPR_BOOL,
                     Repr::Float64 => form::REPR_FLOAT64,
                 };
-                let acc = if v.target == Target::Acc {
+                let acc = if target == Some(Target::Acc) {
                     form::ACC
                 } else {
                     0
                 };
                 out.push(loc | repr << form::REPR_SHIFT | acc);
-                if let Target::Reg(t) = v.target {
-                    zigzag(&mut out, i64::from(t.to_operand()));
+                if let Some(Target::Reg(t)) = target {
+                    zigzag(out, i64::from(t.to_operand()));
                 }
                 if loc == form::LOC_FRAME {
-                    zigzag(&mut out, payload);
+                    zigzag(out, payload);
                 } else {
-                    uleb(&mut out, payload as u64);
+                    uleb(out, payload as u64);
+                }
+            };
+            uleb(&mut out, r.values.len() as u64);
+            for v in &r.values {
+                place(&mut out, v.repr, v.loc, Some(v.target));
+            }
+            if !r.objects.is_empty() {
+                uleb(&mut out, r.objects.len() as u64);
+            }
+            for o in &r.objects {
+                let shape = match o.shape {
+                    ShapeAt::Id(id) => u64::from(id) << 1,
+                    ShapeAt::Link(at) => u64::from(at) << 1 | 1,
+                };
+                uleb(&mut out, shape);
+                uleb(&mut out, o.fields.len() as u64);
+                for &(at, repr, loc) in &o.fields {
+                    uleb(&mut out, u64::from(at));
+                    place(&mut out, repr, loc, None);
                 }
             }
         }
@@ -479,15 +541,16 @@ impl Table {
 }
 
 /// True for the bits of a cell (no number tag, no immediate tag bit).
-fn is_cell_bits(bits: u64) -> bool {
+pub(crate) fn is_cell_bits(bits: u64) -> bool {
     bits & ep9_value::encoding::NOT_CELL_MASK == 0
 }
 
 /// One record of a table with `records` records and the const list `consts`.
 fn decode_record(r: &mut Reader<'_>, consts: &[u64], records: u32) -> Result<Record, String> {
     let header = r.byte()?;
+    let has_objects = header & form::RECORD_TAG_MASK == form::RECORD_OBJECTS;
     let tag = match header & form::RECORD_TAG_MASK {
-        form::RECORD_EXIT => RecordTag::Exit,
+        form::RECORD_EXIT | form::RECORD_OBJECTS => RecordTag::Exit,
         form::RECORD_POLL => RecordTag::Poll,
         form::RECORD_CALL => RecordTag::Call,
         t => return Err(format!("unknown record tag {t}")),
@@ -544,6 +607,21 @@ fn decode_record(r: &mut Reader<'_>, consts: &[u64], records: u32) -> Result<Rec
         }
         values.push(v);
     }
+    let objects = match has_objects {
+        true => decode_objects(r, consts)?,
+        false => Vec::new(),
+    };
+    let named = |i: u32| values.iter().any(|v| v.loc == Loc::Object(i));
+    if let Some(i) = (0..objects.len() as u32).find(|&i| !named(i)) {
+        return Err(format!("nothing has the new object {i}"));
+    }
+    for v in &values {
+        if let Loc::Object(i) = v.loc
+            && (i as usize >= objects.len() || v.repr != Repr::Tagged)
+        {
+            return Err(format!("new object {i} of {}", objects.len()));
+        }
+    }
     Ok(Record {
         tag,
         class,
@@ -554,22 +632,66 @@ fn decode_record(r: &mut Reader<'_>, consts: &[u64], records: u32) -> Result<Rec
         reason,
         inline,
         values,
+        objects,
     })
+}
+
+/// The new objects of a record: at least one, with [`MOST_FIELDS`] fields at most together.
+fn decode_objects(r: &mut Reader<'_>, consts: &[u64]) -> Result<Vec<NewObject>, String> {
+    let count = r.u32()?;
+    if count == 0 || count > MOST_OBJECTS {
+        return Err(format!("{count} new objects"));
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    let mut all = 0u32;
+    for i in 0..count {
+        let word = r.uleb()?;
+        let shape = u32::try_from(word >> 1).map_err(|_| format!("the shape of object {i}"))?;
+        let n = r.u32()?;
+        all = all.saturating_add(n);
+        if all > MOST_FIELDS {
+            return Err(format!("{all} fields of new objects"));
+        }
+        let mut fields: Vec<(u32, Repr, Loc)> = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let at = r.u32()?;
+            let tag = r.byte()?;
+            let (repr, loc) = decode_place(r, tag, consts)?;
+            let free = fields.iter().all(|f| f.0 != at);
+            let good = at % 8 == 0 && at >= crate::layout::OBJECT_FIELDS && free;
+            if !good || tag & form::ACC != 0 || matches!(loc, Loc::Object(_)) {
+                return Err(format!("a field at {at} of the new object {i}"));
+            }
+            fields.push((at, repr, loc));
+        }
+        let shape = match word & 1 {
+            0 => ShapeAt::Id(shape),
+            _ => ShapeAt::Link(shape),
+        };
+        out.push(NewObject { shape, fields });
+    }
+    Ok(out)
 }
 
 fn decode_value(r: &mut Reader<'_>, consts: &[u64]) -> Result<ExitValue, String> {
     let tag = r.byte()?;
+    let target = if tag & form::ACC != 0 {
+        Target::Acc
+    } else {
+        Target::Reg(Register::from_operand(r.zigzag32()?))
+    };
+    let (repr, loc) = decode_place(r, tag, consts)?;
+    Ok(ExitValue { target, repr, loc })
+}
+
+/// The form and the place that `tag` and the payload after it say.
+fn decode_place(r: &mut Reader<'_>, tag: u8, consts: &[u64]) -> Result<(Repr, Loc), String> {
     let repr = match (tag & form::REPR_MASK) >> form::REPR_SHIFT {
         form::REPR_TAGGED => Repr::Tagged,
         form::REPR_INT32 => Repr::Int32,
         form::REPR_BOOL => Repr::Bool,
         form::REPR_FLOAT64 => Repr::Float64,
         x => return Err(format!("unknown repr {x}")),
-    };
-    let target = if tag & form::ACC != 0 {
-        Target::Acc
-    } else {
-        Target::Reg(Register::from_operand(r.zigzag32()?))
     };
     let word = |o: i64| -> Result<(), String> {
         if o % 8 == 0 {
@@ -603,9 +725,10 @@ fn decode_value(r: &mut Reader<'_>, consts: &[u64]) -> Result<ExitValue, String>
             word(i64::from(o))?;
             Loc::Frame(o)
         }
+        form::LOC_OBJECT => Loc::Object(r.u32()?),
         x => return Err(format!("unknown location tag {x}")),
     };
-    Ok(ExitValue { target, repr, loc })
+    Ok((repr, loc))
 }
 
 // ---- the frame rebuild ----
@@ -714,6 +837,18 @@ pub(crate) struct Resume {
     /// The inline frames, each with the place of its `r0` in words from fp: all their slots are written, but of
     /// the header only the callee.
     pub frames: Vec<(isize, InlineFrame)>,
+    /// The objects that the caller makes now.
+    pub objects: Vec<Pending>,
+}
+
+/// A new object that a slot, which has `undefined` until then, or the accumulator waits for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pending {
+    pub shape: ShapeAt,
+    /// The byte offset and the Value of each field.
+    pub fields: Vec<(u32, u64)>,
+    /// The slots that get it, in words from fp; `None` is the accumulator.
+    pub to: Vec<Option<isize>>,
 }
 
 /// The Value of the machine word `bits` of form `repr` (no allocation: an int32, a boolean
@@ -757,9 +892,9 @@ pub(crate) unsafe fn rebuild(
         frame: shape,
         inline: &rec.inline,
     };
-    let mut writes: Vec<(Option<isize>, u64)> = Vec::with_capacity(rec.values.len());
-    for v in &rec.values {
-        let bits = match v.loc {
+    let read = |repr: Repr, loc: Loc| -> Result<u64, String> {
+        let bits = match loc {
+            Loc::Object(_) => return Ok(Value::UNDEFINED.to_bits()),
             Loc::Reg(n) => exit.regs[n as usize],
             // SAFETY: the caller's contract (a word of the exit's native frame).
             Loc::Stack(o) => unsafe { exit.native_fp.add(o as usize).cast::<u64>().read() },
@@ -771,8 +906,22 @@ pub(crate) unsafe fn rebuild(
                 unsafe { *fp.offset(s) }
             }
         };
-        let boxed = box_value(v.repr, bits)
-            .ok_or_else(|| format!("{:?} holds {bits:#x}, not a Value", v.loc))?;
+        box_value(repr, bits).ok_or_else(|| format!("{loc:?} holds {bits:#x}, not a Value"))
+    };
+    let mut objects = Vec::with_capacity(rec.objects.len());
+    for o in &rec.objects {
+        let fields = o.fields.iter();
+        objects.push(Pending {
+            shape: o.shape,
+            fields: fields
+                .map(|&(at, repr, loc)| Ok((at, read(repr, loc)?)))
+                .collect::<Result<_, String>>()?,
+            to: Vec::new(),
+        });
+    }
+    let mut writes: Vec<(Option<isize>, u64)> = Vec::with_capacity(rec.values.len());
+    for v in &rec.values {
+        let boxed = read(v.repr, v.loc)?;
         let slot = match v.target {
             Target::Acc => None,
             Target::Reg(r) => Some(
@@ -781,6 +930,9 @@ pub(crate) unsafe fn rebuild(
                     .ok_or_else(|| format!("the frame has no register {r}"))?,
             ),
         };
+        if let Loc::Object(i) = v.loc {
+            objects[i as usize].to.push(slot);
+        }
         writes.push((slot, boxed));
     }
     let frames: Vec<(isize, InlineFrame)> = slots.bases().map(|(base, f)| (base, *f)).collect();
@@ -811,6 +963,7 @@ pub(crate) unsafe fn rebuild(
         bytecode: rec.bytecode,
         acc,
         frames,
+        objects,
     })
 }
 

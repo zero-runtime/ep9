@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ep9_bytecode::Register;
 use ep9_facts::ElementsKind;
 use ep9_opt::ir::eval::{Args, ArrayInfo, Host, Slots, Stored, T0};
-use ep9_opt::ir::{FieldAt, FrameWord, Get, Graph, NodeId, Op, RealmCell, Safepoint};
+use ep9_opt::ir::{FieldAt, FloatCall, FrameWord, Get, Graph, NodeId, Op, RealmCell, Safepoint};
 use ep9_opt::request::{Control, ObjectFacts, OptLayout};
 
 use super::Arena;
@@ -699,6 +699,10 @@ fn is_holey(k: ElementsKind) -> bool {
 
 /// The side of `eval`.
 impl Host for World<'_> {
+    fn math(&mut self, f: FloatCall, x: f64, y: f64) -> Option<f64> {
+        Some(common::t0::called(f, x, y))
+    }
+
     fn step(&mut self, bc: u32, acc: Option<u64>, frame: &mut Slots) -> Option<T0> {
         Some(self.t0(bc, acc.unwrap_or(V.undefined), frame))
     }

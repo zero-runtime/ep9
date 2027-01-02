@@ -9,6 +9,7 @@
 //!  a >>> 5                        Int32(Sar) by 5 ; Int32(And) with 0x07ff_ffff
 //!  a >>> 0, bits with overflow    s = Int32(Sar) a, 31 ; double(a) - double(s) * 2^32
 //!  -a                             Int32(Mul) by -1, or Float64Neg
+//!  a ** b, a % b of doubles       Float64Call; a ** 2 is a Float64(Mul)
 //!  ~a                             Int32(Xor) by -1
 //! ```
 //!
@@ -27,7 +28,7 @@ use ep9_bytecode::Opcode;
 use ep9_facts::{BinaryHint, SlotFacts};
 
 use super::{Builder, Done};
-use crate::ir::{FloatOp, Guard, Int32Op, NodeId, Op, Repr, Ty};
+use crate::ir::{FloatCall, FloatOp, Guard, Int32Op, NodeId, Op, Repr, Ty};
 use crate::request::Refusal;
 
 /// What the bits of a site allow.
@@ -48,6 +49,8 @@ enum Operation {
     Both(Int32Op, FloatOp),
     /// `%`.
     Mod,
+    /// `**`.
+    Exp,
     /// A bit operation.
     Bits(Int32Op),
 }
@@ -62,6 +65,7 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         O::Mul | O::MulSmi | O::Negate => Operation::Both(Int32Op::Mul, FloatOp::Mul),
         O::Div | O::DivSmi => Operation::Both(Int32Op::Div, FloatOp::Div),
         O::Mod | O::ModSmi => Operation::Mod,
+        O::Exp | O::ExpSmi => Operation::Exp,
         O::BitwiseOr | O::BitwiseOrSmi => Operation::Bits(Int32Op::Or),
         O::BitwiseXor | O::BitwiseXorSmi | O::BitwiseNot => Operation::Bits(Int32Op::Xor),
         O::BitwiseAnd | O::BitwiseAndSmi => Operation::Bits(Int32Op::And),
@@ -81,6 +85,7 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         | O::Mul
         | O::Div
         | O::Mod
+        | O::Exp
         | O::BitwiseOr
         | O::BitwiseXor
         | O::BitwiseAnd
@@ -124,8 +129,9 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
                 let (l, r) = (b.int32(left, guard)?, b.int32(right, guard)?);
                 Some(b.check(Op::Int32(Int32Op::Mod), &[l, r], guard)?)
             }
-            _ => None,
+            mode => called(b, FloatCall::Mod, left, right, mode)?,
         },
+        Operation::Exp => called(b, FloatCall::Pow, left, right, mode)?,
         Operation::Bits(int) => bits(b, int, left, right, mode)?,
     };
     let Some(v) = result else {
@@ -133,6 +139,32 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
     };
     b.env.acc = Some(v);
     Ok(Done::Typed)
+}
+
+/// The function `f` of the VM on the two numbers.
+fn called(
+    b: &mut Builder<'_>,
+    f: FloatCall,
+    left: NodeId,
+    right: NodeId,
+    mode: Mode,
+) -> Result<Option<NodeId>, Refusal> {
+    let two = match mode {
+        Mode::Int32(guard) | Mode::Number(guard, _) => {
+            Some((b.number(left, guard)?, b.number(right, guard)?))
+        }
+        Mode::Known => b.known_number(left).zip(b.known_number(right)),
+    };
+    Ok(two.map(|(l, r)| function(b, f, l, r)))
+}
+
+/// `f` of the doubles `l` and `r`. The square of `l` is exactly what one product rounds to.
+pub(super) fn function(b: &mut Builder<'_>, f: FloatCall, l: NodeId, r: NodeId) -> NodeId {
+    let two = b.g.const_value(r).and_then(|v| b.g.values.as_number(v)) == Some(2.0);
+    if f == FloatCall::Pow && two {
+        return b.op(Op::Float64(FloatOp::Mul), &[l, l]);
+    }
+    b.op(Op::Float64Call(f), &[l, r])
 }
 
 /// The mode of the site `slot`.
