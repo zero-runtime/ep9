@@ -818,10 +818,12 @@ fn the_windows_text_has_the_same_body() {
     ];
     // Version 1; a prologue of 8 bytes; 5 codes: alloc 40, push rdi, rsi, rbx, rbp.
     assert_eq!(
-        unwind_info()[..14],
+        unwind_info(false)[..14],
         [0x01, 8, 5, 0, 8, 0x42, 4, 0x70, 3, 0x60, 2, 0x30, 1, 0x50]
     );
-    let mut texts = 0;
+    // Leaf Windows form: Version 1; 1-byte prologue (`push rsi`); 1 code: push rsi.
+    assert_eq!(unwind_info(true)[..6], [0x01, 1, 1, 0, 1, 0x60]);
+    let (mut full_texts, mut leaf_texts) = (0, 0);
     for (flags, pattern) in fixtures().into_keys() {
         let regex = regex(&pattern, &flags).expect("a pattern");
         let mut compare = |ops: &Ops| {
@@ -829,26 +831,43 @@ fn the_windows_text_has_the_same_body() {
                 let text = lower(X64::for_system(ops.one_byte, windows), ops);
                 text.expect("a text").0
             });
+            assert_eq!(one.leaf, two.leaf);
             let (a, b) = (&one.desc.text, &two.desc.text);
-            assert_eq!(a[..ENTRY.len()], ENTRY);
-            assert_eq!(b[..UNIX_ENTRY.len()], UNIX_ENTRY);
-            assert_eq!(a[one.epilogue..one.code], EXIT);
-            assert_eq!(
-                b[two.epilogue..two.code][..],
-                [0x48, 0x83, 0xc4, 8, 0x5b, 0x5d, 0xc3]
-            );
-            // The text is one byte shorter before the body and the rel32 fields to the epilogue and
-            // the tables differ, so compare the lengths of the parts.
             assert_eq!(a.len() - one.code, b.len() - two.code, "the tables");
-            let (a, b) = (one.epilogue - ENTRY.len(), two.epilogue - UNIX_ENTRY.len());
-            // The host call moves rcx and edx in place of rdi and esi: the same length.
-            assert_eq!(a, b, "the body");
-            texts += 1;
+            if one.leaf {
+                // Win64 leaf starts with `push rsi` (0x56) and ends with `pop rsi; ret`.
+                assert_eq!(a[0], 0x56);
+                assert_eq!(a[one.epilogue..one.code], [0x5e, 0xc3]);
+                // SysV leaf ends with `ret`.
+                assert_eq!(b[two.epilogue..two.code], [0xc3]);
+                leaf_texts += 1;
+            } else {
+                assert_eq!(a[..ENTRY.len()], ENTRY);
+                assert_eq!(b[..UNIX_ENTRY.len()], UNIX_ENTRY);
+                assert_eq!(a[one.epilogue..one.code], EXIT);
+                assert_eq!(
+                    b[two.epilogue..two.code][..],
+                    [0x48, 0x83, 0xc4, 8, 0x5b, 0x5d, 0xc3]
+                );
+                // The text is one byte shorter before the body and the rel32 fields to the epilogue and
+                // the tables differ, so compare the lengths of the parts.
+                let (a, b) = (one.epilogue - ENTRY.len(), two.epilogue - UNIX_ENTRY.len());
+                // The host call moves rcx and edx in place of rdi and esi: the same length.
+                assert_eq!(a, b, "the body");
+                full_texts += 1;
+            }
         };
         with_ops(&regex, true, &mut compare);
         with_ops(&regex, false, &mut compare);
     }
-    assert!(texts > 400, "{texts} texts");
+    assert!(
+        full_texts + leaf_texts > 400,
+        "{full_texts} + {leaf_texts} texts"
+    );
+    assert!(
+        full_texts > 100 && leaf_texts > 20,
+        "{full_texts} full, {leaf_texts} leaf"
+    );
 }
 
 /// The system unwinder walks through the machine code: a poll sees its caller's caller.
@@ -887,4 +906,244 @@ fn the_unwinder_walks_through_the_code() {
         );
     }
     assert_eq!(traces.len(), 3);
+}
+
+/// Exercises `ClassLoop`, `Switch`, inline exact `NotBackRef` (unset, empty, 1, 2, 16, 32, 33+),
+/// inline SIMD scans across the 65536-unit poll boundary, and hostile backtracking patterns with
+/// poll/time guards on both Latin-1 and UTF-16 subjects.
+#[test]
+fn class_loop_switch_backref_simd_and_hostile_patterns() {
+    let isolate = Isolate::new(true);
+
+    // 1. Multi-branch Switch + ClassLoop (js-tokens / tokenizer style, Latin-1 and UTF-16).
+    let tok_pat = r#"\s+|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|[a-zA-Z_$][\w$]*|\d+|==|!=|<=|>=|[{}()[\];,.:+\-*\/=<>!&|?]"#;
+    let mut tok = Both::new(&units(tok_pat), "y");
+    let src_l1 = b"function f(a, b) { /* c */ const s = \"hi\\n\"; return a == b ? a + 1 : 0; }";
+    let mut pos = 0usize;
+    while pos < src_l1.len() {
+        assert_eq!(
+            tok.check(&isolate, Subject::Latin1(src_l1), pos),
+            Outcome::Match
+        );
+        let (end, regs, _) = tok.exec(Some(&isolate), Subject::Latin1(src_l1), pos, POLLS);
+        assert_eq!(end, Outcome::Match);
+        pos = regs[1] as usize;
+    }
+    let src_u16 = units("const α = \"hi\\n世界\"; /* c */ return α != 0;");
+    pos = 0;
+    while pos < src_u16.len() {
+        let end = tok.check(&isolate, Subject::Utf16(&src_u16), pos);
+        if end == Outcome::Match {
+            let (_, regs, _) = tok.exec(Some(&isolate), Subject::Utf16(&src_u16), pos, POLLS);
+            pos = regs[1] as usize;
+        } else {
+            pos += 1;
+        }
+    }
+
+    // 2. Inline exact forward NotBackRef across unset, empty, 1, 2, 16, 32, 33, 64 units.
+    let backref_pats = [
+        (r#"(['"])(?:(?!\1)[^\\\n\r]|\\(?:\r\n|[^]))*(\1)?"#, "y"),
+        (r"([a-z]*):\1", ""),
+        (r"(?:(x)|y)\1", ""),
+    ];
+    for (pat, fl) in backref_pats {
+        let mut both = Both::new(&units(pat), fl);
+        let mut samples: Vec<String> = vec![
+            "".into(),
+            "y".into(),
+            "xx".into(),
+            "xy".into(),
+            ":".into(),
+            "a:a".into(),
+            "a:b".into(),
+            "ab:ab".into(),
+            "ab:ac".into(),
+            "'hello world'".into(),
+            "\"escape \\\" inside\"".into(),
+            "'unterminated".into(),
+        ];
+        for n in [1, 2, 7, 15, 16, 31, 32, 33, 48, 64] {
+            let s = "a".repeat(n);
+            samples.push(format!("{s}:{s}"));
+            let mut bad = s.clone();
+            bad.pop();
+            bad.push('b');
+            samples.push(format!("{s}:{bad}"));
+        }
+        for s in &samples {
+            let u = units(s);
+            both.check(&isolate, Subject::Latin1(s.as_bytes()), 0);
+            both.check(&isolate, Subject::Utf16(&u), 0);
+        }
+    }
+
+    // 3. Inline SIMD scan crossing 65536-unit poll boundary (Latin-1 and UTF-16).
+    for (pat, fl) in [
+        (r"NEEDLE_\d+", ""),
+        (r"needle_\d+", "i"),
+        (r"ΩMEGA_\d+", "u"),
+    ] {
+        let mut both = Both::new(&units(pat), fl);
+        if pat.is_ascii() {
+            let mut long = vec![b'.'; 70_000];
+            long.extend_from_slice(b"NEEDLE_42");
+            assert_eq!(
+                both.check(&isolate, Subject::Latin1(&long), 0),
+                Outcome::Match
+            );
+            let (end, regs, _) = both.exec(Some(&isolate), Subject::Latin1(&long), 0, POLLS);
+            assert_eq!((end, regs[0], regs[1]), (Outcome::Match, 70_000, 70_009));
+        }
+        let mut long_u16 = vec![0x03b1u16; 70_000];
+        let tail = if pat.contains('Ω') {
+            "ΩMEGA_42"
+        } else {
+            "NEEDLE_42"
+        };
+        long_u16.extend(units(tail));
+        assert_eq!(
+            both.check(&isolate, Subject::Utf16(&long_u16), 0),
+            Outcome::Match
+        );
+        let (end, regs, _) = both.exec(Some(&isolate), Subject::Utf16(&long_u16), 0, POLLS);
+        assert_eq!(end, Outcome::Match);
+        assert_eq!(regs[0], 70_000);
+    }
+
+    // 4. Hostile backtracking patterns: must interrupt cleanly within a tight poll budget and
+    // never hang, OOB, or crash on either Latin-1 or UTF-16.
+    for pat in [r"(a+)+b", r"(a|aa)+b", r"([a-z]+)*$", r"^(a|a?)+b"] {
+        let mut both = Both::new(&units(pat), "");
+        let seat = Exec {
+            isolate: &isolate,
+            native: &both.native,
+        };
+        let mut bad_l1 = [b'a'; 65];
+        bad_l1[64] = b'!';
+        let mut bad_u16 = [u16::from(b'a'); 65];
+        bad_u16[64] = u16::from(b'!');
+        for subject in [Subject::Latin1(&bad_l1), Subject::Utf16(&bad_u16)] {
+            let mut polls = 0u32;
+            let mut regs = Vec::new();
+            let outcome = both.regex.exec_registers_with(
+                subject,
+                0,
+                &mut regs,
+                &mut both.scratch,
+                Some(&seat),
+                &mut || {
+                    polls += 1;
+                    polls >= 4
+                },
+            );
+            assert_eq!(outcome, Outcome::Interrupted, "hostile pattern {pat}");
+            assert!(polls <= 4, "hostile pattern {pat} polled {polls} times");
+        }
+    }
+}
+
+/// Regression tests covering `/i`/`/iu`/`/iv` and lookbehind `NotBackRef`, unclosed self-backref,
+/// surrogate-pair backref, exact tail/boundary SIMD scans (including `Masked3` after an early
+/// false positive), static register-clear ranges on optional/zero-trip/lookaround captures, and
+/// UTF-16 `>= 256` `ClassLoop` & `Switch` transitions.
+#[test]
+fn second_reader_backref_simd_class_loop_and_register_clear() {
+    let isolate = Isolate::new(true);
+
+    // 1. `/i`, `/iu`, `/iv`, lookbehind `NotBackRef`, unclosed self-backref, surrogate pairs,
+    //    and capture length > remaining input.
+    let backref_cases: &[(&str, &str, &[&str])] = &[
+        (r"([a-z]+):\1", "i", &["AbC:aBc", "AbC:ab", "a:A", "ab:a"]),
+        (
+            r"(k)\1",
+            "iu",
+            &["kK", "k\u{212A}", "\u{212A}K", "k\u{212A}x", "kx"],
+        ),
+        (r"(s)\1", "iv", &["sS", "s\u{017F}", "\u{017F}s", "sx"]),
+        (r"(?<=(\w)\1)x", "", &["aax", "abx", "ax", "x", "11x"]),
+        (r"(?<=(\w+)\1)x", "i", &["abABx", "Ababx", "abcABx", "aAx"]),
+        (
+            r"(?<=([a-z]{35})\1)x",
+            "",
+            &[
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax",
+            ],
+        ),
+        (r"(a\1)b", "", &["ab", "aab", "b"]),
+        (r"(\u{1F600})\1", "u", &["😀😀", "😀😁", "😀"]),
+        (r"([a-z]+)\1", "", &["abcdefabc", "a", "aa", "aaaa"]),
+    ];
+    for &(pat, fl, subjects) in backref_cases {
+        let mut both = Both::new(&units(pat), fl);
+        for &s in subjects {
+            let u = units(s);
+            both.check_forms(&isolate, &u, 0..=u.len());
+        }
+    }
+
+    // 2. Exact SIMD tail lengths (0..=66) and Masked3 with early false positive + 70k gap.
+    for (pat, fl, needle) in [
+        (r"Z\d", "", "Z9"),
+        (r"z\d", "i", "Z9"),
+        (r"(?:foo|bar)9", "", "bar9"),
+        (r"agggtaaa|tttaccct|agggtaac", "i", "tttaccct"),
+    ] {
+        let mut both = Both::new(&units(pat), fl);
+        for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
+            let base = "x".repeat(len);
+            let with_hit = format!("{base}{needle}");
+            for s in [&base, &with_hit] {
+                let u = units(s);
+                both.check(&isolate, Subject::Latin1(s.as_bytes()), 0);
+                both.check(&isolate, Subject::Utf16(&u), 0);
+            }
+        }
+    }
+    // Masked3 false positive near start followed by > 65536 non-matching bytes and a final match.
+    {
+        let mut both = Both::new(&units("agggtaaa|tttaccct|cgggtaaa"), "");
+        let mut hay = b"xxagggxxxx".to_vec();
+        hay.resize(70_000, b'z');
+        hay.extend_from_slice(b"tttaccct");
+        assert_eq!(
+            both.check(&isolate, Subject::Latin1(&hay), 0),
+            Outcome::Match
+        );
+        let (end, regs, _) = both.exec(Some(&isolate), Subject::Latin1(&hay), 0, POLLS);
+        assert_eq!((end, regs[0], regs[1]), (Outcome::Match, 70_000, 70_008));
+    }
+
+    // 3. Static register-clear range (`clear_from..clear_to`) across optional groups, zero-trip
+    //    quantifiers, alternations, lookahead/lookbehind, and multi-match `exec_each`.
+    for (pat, fl, sub) in [
+        (r"(a)?b", "g", "ab b ab b"),
+        (r"(a)*b", "g", "aab b ab"),
+        (r"(a)|(b)", "g", "abba"),
+        (r"(?=(a))?b", "g", "b ab b"),
+        (r"(?<=(a)?)b", "g", "ab xb ab"),
+        (r"^(a)?b$", "", "b"),
+        (r"^(a)|(b)$", "", "b"),
+    ] {
+        let mut both = Both::new(&units(pat), fl);
+        let u = units(sub);
+        both.check_forms(&isolate, &u, 0..=u.len());
+    }
+
+    // 4. UTF-16 `>= 256` in `ClassLoop` and `Switch` (negated classes, `.+` with/without `/s`,
+    //    line separators `U+2028`/`U+2029`, and wide characters).
+    for (pat, fl, sub) in [
+        (r"[^a-z]+", "g", "αβγ\u{2028}123abcΩ\u{FFFF}"),
+        (r".+", "g", "αβ\u{2028}γ\u{2029}δ\nε"),
+        (r".+", "gs", "αβ\u{2028}γ\u{2029}δ\nε"),
+        (r"\w+|\s+|[^\w\s]+", "gy", "abc αβ 123\u{2028}Ω"),
+    ] {
+        let mut both = Both::new(&units(pat), fl);
+        let u = units(sub);
+        both.check_forms(&isolate, &u, 0..=u.len());
+    }
+
+    let stats = isolate.stats();
+    assert_eq!((stats.refused, stats.retries), (0, 0), "{stats:?}");
 }

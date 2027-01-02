@@ -69,7 +69,17 @@ pub(crate) struct Code {
     entry: usize,
     /// The register count of the program.
     registers: usize,
+    /// First register that needs `-1` initialization before a run.
+    clear_from: usize,
+    /// Exclusive end of registers that need `-1` initialization before a run.
+    clear_to: usize,
     one_byte: bool,
+    /// Direct leaf calling convention (no `Call` record, no `Host`).
+    leaf: bool,
+    /// Needs `call.unit` populated before entry.
+    entry_unit: bool,
+    /// Uses the backtrack stack.
+    uses_stack: bool,
 }
 
 impl Drop for Code {
@@ -123,7 +133,7 @@ impl Code {
     pub(crate) fn make(ops: &Ops, arena: &Rc<RefCell<Arena>>) -> Result<(Code, usize), NoCode> {
         let (text, checks) = lower(Host64::new(ops.one_byte), ops)?;
         let code = finalize_jit(&text.desc, &Alone).map_err(|_| NoCode::Never)?;
-        let (bytes, unwind_at) = with_unwind_info(code.text);
+        let (bytes, unwind_at) = with_unwind_info(code.text, text.leaf);
         let (block, entry) = {
             let mut arena = arena.borrow_mut();
             let done = arena.install(&bytes);
@@ -138,7 +148,12 @@ impl Code {
             arena: Rc::clone(arena),
             entry,
             registers: ops.registers as usize,
+            clear_from: text.clear_from,
+            clear_to: text.clear_to,
             one_byte: ops.one_byte,
+            leaf: text.leaf,
+            entry_unit: text.entry_unit,
+            uses_stack: text.uses_stack,
         };
         // The stack holds the low half of each place in the code.
         if (entry ^ (entry + bytes.len() - 1)) & HIGH != 0 {
@@ -172,12 +187,23 @@ impl Code {
             Subject::Utf16(s) => (s.as_ptr().cast::<u8>(), false),
         };
         assert_eq!(one_byte, self.one_byte, "the code is for this unit type");
-        if stack.is_empty() {
-            first_stack(stack);
+        if self.leaf {
+            return self.run_leaf(units, length, start, registers, stack, limits, each);
         }
-        // Fewer in a test with a low cap.
-        let entries = stack.len().min(limits.stack_entries);
-        let room = entries.checked_sub(ROOM_ENTRIES)?;
+        let mut room = 0usize;
+        if self.uses_stack {
+            if stack.is_empty() {
+                first_stack(stack);
+            }
+            // Fewer in a test with a low cap.
+            let entries = stack.len().min(limits.stack_entries);
+            room = entries.checked_sub(ROOM_ENTRIES)?;
+        }
+        let entries = if self.uses_stack {
+            stack.len().min(limits.stack_entries)
+        } else {
+            0
+        };
         let mut state = Host {
             ops,
             subject,
@@ -187,7 +213,11 @@ impl Code {
             registers: self.registers,
             poll,
         };
-        let base = state.stack.as_mut_ptr();
+        let base = if self.uses_stack {
+            state.stack.as_mut_ptr()
+        } else {
+            core::ptr::null_mut()
+        };
         let mut call = Call {
             subject: units,
             registers: core::ptr::null_mut(),
@@ -212,15 +242,17 @@ impl Code {
         let mut start = start;
         let end = loop {
             assert!(start <= length, "a start in the subject");
-            // The unit before the start, '\n' at 0 (as the interpreter).
-            call.unit = match subject {
-                Subject::Latin1(s) => u32::from(start.checked_sub(1).map_or(b'\n', |i| s[i])),
-                Subject::Utf16(s) => {
-                    u32::from(start.checked_sub(1).map_or(u16::from(b'\n'), |i| s[i]))
-                }
-            };
+            if self.entry_unit {
+                // The unit before the start, '\n' at 0 (as the interpreter).
+                call.unit = match subject {
+                    Subject::Latin1(s) => u32::from(start.checked_sub(1).map_or(b'\n', |i| s[i])),
+                    Subject::Utf16(s) => {
+                        u32::from(start.checked_sub(1).map_or(u16::from(b'\n'), |i| s[i]))
+                    }
+                };
+            }
             call.position = start as u32;
-            unset(registers, self.registers);
+            prepare_registers(registers, self.registers, self.clear_from, self.clear_to);
             call.registers = registers.as_mut_ptr();
             // SAFETY: what the code reads and writes is alive and long enough until it returns:
             // `length` units of `subject`, `self.registers` registers, the stack up to `entries` (it
@@ -250,19 +282,98 @@ impl Code {
             _ => None,
         }
     }
+
+    /// Runs a direct-leaf compiled program with zero `Call`/`Host` frame setup.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn run_leaf(
+        &self,
+        units: *const u8,
+        length: usize,
+        mut start: usize,
+        registers: &mut Vec<i32>,
+        stack: &mut Vec<i32>,
+        limits: Limits,
+        each: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
+    ) -> Option<Outcome> {
+        let stack_ptr = if self.uses_stack {
+            if stack.is_empty() {
+                first_stack(stack);
+            }
+            if stack.len().min(limits.stack_entries) < ROOM_ENTRIES {
+                return None;
+            }
+            stack.as_mut_ptr()
+        } else {
+            core::ptr::null_mut()
+        };
+        // SAFETY: `entry` is a finalized direct-leaf function with signature
+        // `(subject, pos|(len<<32), registers, stack) -> u32`, registered with matching unwind info.
+        let code: unsafe extern "C" fn(*const u8, u64, *mut i32, *mut i32) -> u32 =
+            unsafe { core::mem::transmute(self.entry as *const ()) };
+        let len_hi = (length as u64) << 32;
+        let end = loop {
+            assert!(start <= length, "a start in the subject");
+            prepare_registers(registers, self.registers, self.clear_from, self.clear_to);
+            // SAFETY: `units` has `length` valid units, `registers` has `self.registers` entries,
+            // and `stack_ptr` has at least `ROOM_ENTRIES` entries when `self.uses_stack` is true.
+            let end = unsafe {
+                code(
+                    units,
+                    (start as u64) | len_hi,
+                    registers.as_mut_ptr(),
+                    stack_ptr,
+                )
+            };
+            debug_assert_ne!(end, FALSE_FACT, "a fact about the position does not hold");
+            if end != MATCH {
+                break end;
+            }
+            let Some(next) = each(registers) else {
+                break end;
+            };
+            start = next;
+        };
+        if stack.capacity() * size_of::<i32>() > KEEP_BYTES {
+            drop_stack(stack);
+        }
+        match end {
+            NO_MATCH => Some(Outcome::NoMatch),
+            MATCH => Some(Outcome::Match),
+            _ => None,
+        }
+    }
 }
 
-/// The registers of a new exec: `count` words with no value.
+/// Ensures `registers` has `count` initialized entries, clearing only `clear_from..clear_to`
+/// to `-1` (registers outside that range are statically proven overwritten before any read or
+/// `Succeed`). Avoids `Vec::extend_from_slice` (`append_elements`) on every exec.
 #[inline(always)]
-fn unset(registers: &mut Vec<i32>, count: usize) {
-    // Most patterns have few registers: a store of a fixed size, with no call.
-    const FEW: usize = 16;
-    registers.clear();
-    if count <= FEW {
-        registers.extend_from_slice(&[-1; FEW]);
-        registers.truncate(count);
+fn prepare_registers(registers: &mut Vec<i32>, count: usize, clear_from: usize, clear_to: usize) {
+    let old = registers.len();
+    if old < count {
+        if registers.capacity() < count {
+            grow_registers(registers, count);
+        } else {
+            // SAFETY: `capacity >= count`, `old < count`, and we initialize all `count - old`
+            // newly exposed `i32` entries to `-1` before setting `len = count`.
+            unsafe {
+                let dst = registers.as_mut_ptr().add(old);
+                core::ptr::write_bytes(dst, 0xff, count - old);
+                registers.set_len(count);
+            }
+        }
+        let end = clear_to.min(old);
+        if clear_from < end {
+            registers[clear_from..end].fill(-1);
+        }
     } else {
-        unset_many(registers, count);
+        if old > count {
+            registers.truncate(count);
+        }
+        if clear_from < clear_to {
+            registers[clear_from..clear_to].fill(-1);
+        }
     }
 }
 
@@ -270,7 +381,7 @@ fn unset(registers: &mut Vec<i32>, count: usize) {
 
 #[cold]
 #[inline(never)]
-fn unset_many(registers: &mut Vec<i32>, count: usize) {
+fn grow_registers(registers: &mut Vec<i32>, count: usize) {
     registers.resize(count, -1);
 }
 
@@ -422,17 +533,18 @@ fn moved(call: &mut Call, position: Option<i32>) -> u32 {
 
 /// The object of this text, and the offset of the unwind data that is part of it on Windows (at the
 /// end, else).
-fn with_unwind_info(text: Vec<u8>) -> (Vec<u8>, usize) {
+fn with_unwind_info(text: Vec<u8>, leaf: bool) -> (Vec<u8>, usize) {
     #[cfg(windows)]
     {
         let mut object = text;
         let at = object.len().next_multiple_of(4);
         object.resize(at, 0xcc);
-        object.extend_from_slice(&crate::x64::unwind_info());
+        object.extend_from_slice(&crate::x64::unwind_info(leaf));
         (object, at)
     }
     #[cfg(not(windows))]
     {
+        let _ = leaf;
         let at = text.len();
         (text, at)
     }
@@ -443,7 +555,7 @@ fn with_unwind_info(text: Vec<u8>) -> (Vec<u8>, usize) {
 fn register(entry: usize, text: &Text, _: usize, _: usize) -> std::io::Result<Registration> {
     use ep9_platform::unwind::cfi::{Cie, EhFrameBuilder};
     let mut section = EhFrameBuilder::new(&Cie::host());
-    section.add_fde(entry, text.code, &cfi(text.epilogue));
+    section.add_fde(entry, text.code, &cfi(text.epilogue, text.leaf));
     // SAFETY: the FDE covers the code of the text at `entry`, which is written and closed, and its
     // rules are those of the prologue and the epilogue of the backend. The text stays as it is
     // until `Code` drops, and that drops the registration first; no exec of it runs then, so no

@@ -11,7 +11,7 @@ use ep9_masm::{Arch, Assembler, Form, Label, Target};
 use ep9_platform::unwind::cfi::{CfiProgram, reg::aarch64 as dwarf};
 
 use crate::frame::{INTERRUPTED, offset};
-use crate::masm::{Cond, Masm, Text};
+use crate::masm::{Cond, EntryInfo, Masm, SimdUntil, Text};
 
 const CALL: Reg = X0;
 const SUBJECT: Reg = X1;
@@ -28,6 +28,7 @@ const PLACE: Reg = X9;
 const ADDRESS: Reg = X10;
 const S1: Reg = X11;
 const S2: Reg = X12;
+const S3: Reg = X13;
 const HIGH: Reg = X14;
 const WORDS: Reg = X15;
 /// The operand and the answer of a host call.
@@ -36,9 +37,67 @@ const HOST: Reg = X17;
 
 const FRAME: i64 = 32;
 
+/// 32-bit `ldp wt1, wt2, [xn, #offset]` (offset must be a multiple of 4 in -256..=252).
+fn ldp_w(rt1: Reg, rt2: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if offset % 4 != 0 || !(-256..=252).contains(&offset) {
+        return Err(EncError::Range);
+    }
+    let imm7 = ((offset / 4) as u32) & 0x7f;
+    Ok(0x2940_0000 | (imm7 << 15) | (rt2.code() << 10) | (rn.code() << 5) | rt1.code())
+}
+
+// Baseline ARMv8-A NEON encoders (verified bit-for-bit against clang/objdump).
+const fn dup_16b(vd: u32, rn: Reg) -> u32 {
+    0x4e01_0c00 | (rn.code() << 5) | vd
+}
+const fn dup_8h(vd: u32, rn: Reg) -> u32 {
+    0x4e02_0c00 | (rn.code() << 5) | vd
+}
+const fn ldr_q(vt: u32, rn: Reg) -> u32 {
+    0x3dc0_0000 | (rn.code() << 5) | vt
+}
+const fn cmeq_16b(vd: u32, vn: u32, vm: u32) -> u32 {
+    0x6e20_8c00 | (vm << 16) | (vn << 5) | vd
+}
+const fn cmeq_8h(vd: u32, vn: u32, vm: u32) -> u32 {
+    0x6e60_8c00 | (vm << 16) | (vn << 5) | vd
+}
+const fn and_16b(vd: u32, vn: u32, vm: u32) -> u32 {
+    0x4e20_1c00 | (vm << 16) | (vn << 5) | vd
+}
+const fn orr_16b(vd: u32, vn: u32, vm: u32) -> u32 {
+    0x4ea0_1c00 | (vm << 16) | (vn << 5) | vd
+}
+const fn shrn_8b(vd: u32, vn: u32) -> u32 {
+    0x0f0c_8400 | (vn << 5) | vd
+}
+const fn fmov_x_d(rd: Reg, vn: u32) -> u32 {
+    0x9e66_0000 | (vn << 5) | rd.code()
+}
+const fn rbit_x(rd: Reg, rn: Reg) -> u32 {
+    0xdac0_0000 | (rn.code() << 5) | rd.code()
+}
+const fn clz_x(rd: Reg, rn: Reg) -> u32 {
+    0xdac0_1000 | (rn.code() << 5) | rd.code()
+}
+const fn tbl_16b(vd: u32, vn: u32, vm: u32) -> u32 {
+    0x4e00_0000 | (vm << 16) | (vn << 5) | vd
+}
+const fn ushr_16b_3(vd: u32, vn: u32) -> u32 {
+    0x6f0d_0400 | (vn << 5) | vd
+}
+const fn cmtst_16b(vd: u32, vn: u32, vm: u32) -> u32 {
+    0x4e20_8c00 | (vm << 16) | (vn << 5) | vd
+}
+/// `ldrsw xt, [xn, xm, lsl #2]`.
+const fn ldrsw_x_lsl2(rt: Reg, rn: Reg, rm: Reg) -> u32 {
+    0xb8a0_7800 | (rm.code() << 16) | (rn.code() << 5) | rt.code()
+}
+
 pub(crate) struct A64 {
     asm: Assembler,
     one_byte: bool,
+    info: EntryInfo,
     /// [`PLACE`] holds the position plus this.
     place: Option<i32>,
     /// [`ADDRESS`] is that of the position.
@@ -50,9 +109,12 @@ pub(crate) struct A64 {
     broken: bool,
 }
 
-/// The CFI of the text: one frame from the prologue to the epilogue, its last code.
-pub(crate) fn cfi(epilogue: usize) -> CfiProgram {
+/// The CFI of the text: one frame from the prologue to the epilogue, or empty for a leaf text.
+pub(crate) fn cfi(epilogue: usize, leaf: bool) -> CfiProgram {
     let mut p = CfiProgram::new();
+    if leaf {
+        return p;
+    }
     // stp x29, x30, [sp, #-32]!
     p.advance_loc(1);
     p.def_cfa_offset(FRAME as u64)
@@ -167,17 +229,25 @@ impl A64 {
         self.put(str_w(rt, base, at));
     }
 
-    /// The state from the record in x0.
-    fn load_state(&mut self) {
+    /// The state from the record in x0, using `ldp` pairs. `with_unit`: load `unit` too.
+    fn load_state(&mut self, with_unit: bool) {
         let pair = PairMode::Offset;
-        self.put(ldr(SUBJECT, CALL, offset!(subject).into()));
-        self.put(ldr(REGISTERS, CALL, offset!(registers).into()));
-        self.put(ldp(STACK, ROOM, CALL, offset!(stack).into(), pair));
-        self.put(ldr_w(POSITION, CALL, offset!(position).into()));
-        self.put(ldr_w(LENGTH, CALL, offset!(length).into()));
-        self.put(ldr_w(UNIT, CALL, offset!(unit).into()));
-        self.put(ldr_w(TICKS, CALL, offset!(ticks).into()));
-        self.put(ldr(HIGH, CALL, offset!(high).into()));
+        self.put(ldp(SUBJECT, REGISTERS, CALL, offset!(subject).into(), pair));
+        if self.info.stack {
+            self.put(ldp(STACK, ROOM, CALL, offset!(stack).into(), pair));
+        }
+        self.put(ldp_w(POSITION, LENGTH, CALL, offset!(position).into()));
+        if with_unit {
+            self.put(ldp_w(UNIT, TICKS, CALL, offset!(unit).into()));
+        } else {
+            self.put(ldr_w(TICKS, CALL, offset!(ticks).into()));
+        }
+        match (self.info.words, self.info.pop_code) {
+            (true, true) => self.put(ldp(WORDS, HIGH, CALL, offset!(words).into(), pair)),
+            (true, false) => self.put(ldr(WORDS, CALL, offset!(words).into())),
+            (false, true) => self.put(ldr(HIGH, CALL, offset!(high).into())),
+            (false, false) => {}
+        }
     }
 
     /// The position moved: the registers that hold something about it are out of date.
@@ -195,6 +265,7 @@ impl A64 {
         A64 {
             asm,
             one_byte,
+            info: EntryInfo::default(),
             place: None,
             address: false,
             start,
@@ -232,24 +303,42 @@ impl Masm for A64 {
             Cond::Ls => a64::Cond::Ls,
             Cond::Hi => a64::Cond::Hi,
             Cond::Lt => a64::Cond::Lt,
+            Cond::Le => a64::Cond::Le,
             Cond::Ge => a64::Cond::Ge,
         };
         self.field(b_cond(cond, 0), Form::A64Branch19, to);
     }
 
-    fn prologue(&mut self, words: bool) {
+    fn prologue(&mut self, info: EntryInfo) {
+        self.info = info;
         self.bind(self.start);
+        if info.leaf {
+            // Args: x0=subject, x1=pos|(len<<32), x2=registers, x3=stack.
+            self.put(mov(REGISTERS, X2));
+            if info.stack {
+                self.put(mov(STACK, X3));
+            }
+            self.put(mov_w(POSITION, X1));
+            self.put(lsr_imm(LENGTH, X1, 32));
+            self.put(mov(SUBJECT, X0));
+            if info.pop_code {
+                self.field(adr(HIGH, 0), Form::A64Adr21, self.start);
+                self.put(and_imm(HIGH, HIGH, !0xffff_ffffu64));
+            }
+            return;
+        }
         self.put(stp(FP, LR, SP, -FRAME, PairMode::Pre));
         self.put(mov(FP, SP));
-        self.load_state();
-        if words {
-            self.put(ldr(WORDS, CALL, offset!(words).into()));
-        }
+        self.load_state(info.entry_unit);
     }
 
     fn exit(&mut self, code: u32) {
         self.constant(CALL, code);
-        self.jump(self.epilogue);
+        if self.info.leaf {
+            self.put(Ok(ret()));
+        } else {
+            self.jump(self.epilogue);
+        }
     }
 
     fn call_host(&mut self, ask: u32) {
@@ -260,10 +349,18 @@ impl Masm for A64 {
     }
 
     fn finish(mut self) -> Option<(A64, usize)> {
+        if self.info.leaf {
+            let epilogue = self.offset();
+            self.bind(self.epilogue);
+            self.put(Ok(ret()));
+            return (!self.broken).then_some((self, epilogue));
+        }
         // The host call: x16 is the operand, x30 the place to go on.
         self.bind(self.host);
         self.put(a64::str(LR, CALL, offset!(resume).into()));
-        self.put(a64::str(STACK, CALL, offset!(stack).into()));
+        if self.info.stack {
+            self.put(a64::str(STACK, CALL, offset!(stack).into()));
+        }
         self.put(str_w(POSITION, CALL, offset!(position).into()));
         self.put(str_w(UNIT, CALL, offset!(unit).into()));
         self.put(str_w(TICKS, CALL, offset!(ticks).into()));
@@ -276,8 +373,7 @@ impl Masm for A64 {
         self.put(cmp_w_imm(ASK, INTERRUPTED, false));
         let end = self.new_label();
         self.jump_if(Cond::Hs, end);
-        self.load_state();
-        self.put(ldr(WORDS, CALL, offset!(words).into()));
+        self.load_state(true);
         self.put(ldr(LR, CALL, offset!(resume).into()));
         self.put(Ok(ret()));
         self.bind(end);
@@ -289,19 +385,399 @@ impl Masm for A64 {
         (!self.broken).then_some((self, epilogue))
     }
 
-    fn into_text(mut self, epilogue: usize, tables: &[(Label, [u8; 128])]) -> Option<Text> {
+    #[allow(clippy::too_many_arguments)]
+    fn into_text(
+        mut self,
+        epilogue: usize,
+        tables: &[(Label, [u8; 128])],
+        raw_tables: &[(Label, [u8; 16])],
+        byte_tables: &[(Label, [u8; 256])],
+        jump_tables: &[(Label, Vec<Label>)],
+        (clear_from, clear_to): (usize, usize),
+    ) -> Option<Text> {
         let code = self.offset();
         for (label, bytes) in tables {
             self.bind(*label);
             self.asm.put(bytes);
         }
+        for (label, bytes) in raw_tables {
+            self.bind(*label);
+            self.asm.put(bytes);
+        }
+        for (label, bytes) in byte_tables {
+            self.bind(*label);
+            self.asm.put(bytes);
+        }
+        for (label, targets) in jump_tables {
+            debug_assert_eq!(self.offset() & 3, 0, "AArch64 tables are 4-byte aligned");
+            self.bind(*label);
+            for _ in targets {
+                self.asm.put(&[0u8; 4]);
+            }
+        }
         let broken = self.broken;
-        let desc = self.asm.finish().ok().filter(|_| !broken)?;
+        let info = self.info;
+        let mut desc = self.asm.finish().ok().filter(|_| !broken)?;
+        for (label, targets) in jump_tables {
+            let base = desc.labels[label.0 as usize]? as i64;
+            for (idx, &target) in targets.iter().enumerate() {
+                let to = desc.labels[target.0 as usize]? as i64;
+                let rel = i32::try_from(to - base).ok()?;
+                let at = base as usize + idx * 4;
+                desc.text[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+            }
+        }
         Some(Text {
             desc,
             code,
             epilogue,
+            leaf: info.leaf,
+            clear_from,
+            clear_to,
+            entry_unit: info.entry_unit,
+            uses_stack: info.stack,
         })
+    }
+
+    fn switch_unit(&mut self, class_table: Label, jump_table: Label, above: Label) {
+        if !self.one_byte {
+            self.compare_constant(UNIT, 0xff);
+            self.jump_if(Cond::Hi, above);
+        }
+        self.field(adr(S1, 0), Form::A64Adr21, class_table);
+        self.put(ldrb_x(S2, S1, UNIT));
+        self.field(adr(S1, 0), Form::A64Adr21, jump_table);
+        self.put(Ok(ldrsw_x_lsl2(S2, S1, S2)));
+        self.put(add(S1, S1, S2, Shift::NONE));
+        self.put(br(S1));
+    }
+
+    fn class_loop(
+        &mut self,
+        table: Label,
+        eof: Label,
+        leave: Label,
+        above_stays: bool,
+        skip_ask: Option<u32>,
+        skip_mask: u32,
+        poll_ask: u32,
+    ) {
+        let inner = self.new_label();
+        let advance = self.new_label();
+        self.moved();
+        self.field(adr(S3, 0), Form::A64Adr21, table);
+        self.bind(inner);
+        self.put(cmp_w(POSITION, LENGTH));
+        self.jump_if(Cond::Hs, eof);
+        if self.one_byte {
+            self.put(ldrb_x(UNIT, SUBJECT, POSITION));
+        } else {
+            self.put(ldrh_x(UNIT, SUBJECT, POSITION));
+            self.put(cmp_w_imm(UNIT, 0xff, false));
+            self.jump_if(Cond::Hi, if above_stays { advance } else { leave });
+        }
+        self.put(ldrb_x(S1, S3, UNIT));
+        self.field(cbnz_w(S1, 0), Form::A64Branch19, leave);
+        self.bind(advance);
+        self.put(add_w_imm(POSITION, POSITION, 1, false));
+        if let Some(skip_ask) = skip_ask {
+            let slow = self.new_label();
+            self.put(subs_w_imm(TICKS, TICKS, 1, false));
+            self.put(tst_w_imm(TICKS, skip_mask));
+            self.jump_if(Cond::Eq, slow);
+            self.jump(inner);
+            self.bind(slow);
+            self.call_host(skip_ask);
+            self.field(adr(S3, 0), Form::A64Adr21, table);
+            self.jump(inner);
+        } else {
+            self.put(subs_w_imm(TICKS, TICKS, 1, false));
+            self.jump_if(Cond::Ne, inner);
+            self.call_host(poll_ask);
+            self.field(adr(S3, 0), Form::A64Adr21, table);
+            self.jump(inner);
+        }
+        self.moved();
+    }
+
+    fn not_back_ref_exact(&mut self, r: u16, to: Label, slow: Label) {
+        let matched = self.new_label();
+        let done_one = self.new_label();
+        let loop_head = self.new_label();
+        self.moved();
+        self.load_register(S1, r);
+        self.field(tbnz(S1, 31, 0), Form::A64Branch14, matched);
+        self.load_register(S2, r + 1);
+        self.put(cmp_w(S2, LENGTH));
+        self.jump_if(Cond::Hi, slow);
+        self.put(subs_w(S2, S2, S1));
+        self.jump_if(Cond::Le, matched);
+        self.put(sub_w(PLACE, LENGTH, POSITION));
+        self.put(cmp_w(PLACE, S2));
+        self.jump_if(Cond::Lo, to);
+        self.put(cmp_w_imm(S2, 32, false));
+        self.jump_if(Cond::Hi, slow);
+        // Fast first unit compare (preserves UNIT).
+        if self.one_byte {
+            self.put(ldrb_x(PLACE, SUBJECT, S1));
+            self.put(ldrb_x(ADDRESS, SUBJECT, POSITION));
+        } else {
+            self.put(ldrh_x(PLACE, SUBJECT, S1));
+            self.put(ldrh_x(ADDRESS, SUBJECT, POSITION));
+        }
+        self.put(cmp_w(PLACE, ADDRESS));
+        self.jump_if(Cond::Ne, to);
+        self.put(cmp_w_imm(S2, 1, false));
+        self.jump_if(Cond::Eq, done_one);
+        // General loop for 2..=32 units: S1 = &subject[from], ADDRESS = &subject[pos], S3 = k.
+        let shift = if self.one_byte { 0 } else { 1 };
+        self.put(add(S1, SUBJECT, S1, Shift::Lsl(shift)));
+        self.put(add(ADDRESS, SUBJECT, POSITION, Shift::Lsl(shift)));
+        self.put(movz(S3, 1, 0));
+        self.bind(loop_head);
+        if self.one_byte {
+            self.put(ldrb_x(PLACE, S1, S3));
+            self.put(ldrb_x(ASK, ADDRESS, S3));
+        } else {
+            self.put(ldrh_x(PLACE, S1, S3));
+            self.put(ldrh_x(ASK, ADDRESS, S3));
+        }
+        self.put(cmp_w(PLACE, ASK));
+        self.jump_if(Cond::Ne, to);
+        self.put(add_w_imm(S3, S3, 1, false));
+        self.put(cmp_w(S3, S2));
+        self.jump_if(Cond::Lo, loop_head);
+        self.bind(done_one);
+        self.put(add_w(POSITION, POSITION, S2));
+        self.bind(matched);
+    }
+
+    fn scan_simd(
+        &mut self,
+        until: SimdUntil,
+        cp: i32,
+        bounds: i32,
+        hit: Label,
+        scalar: Label,
+        poll_ask: u32,
+    ) -> bool {
+        let lanes: u32 = if self.one_byte { 16 } else { 8 };
+        let shift: u32 = if self.one_byte { 0 } else { 1 };
+        let top = self.new_label();
+        let vec_loop = self.new_label();
+        let vec_found = self.new_label();
+        let chunk_done = self.new_label();
+        let no_poll = self.new_label();
+
+        self.bind(top);
+        // turns = length - position - bounds (signed; safe since bounds <= 0x3fff_ffff).
+        self.put(sub_w(S1, LENGTH, POSITION));
+        if bounds != 0 {
+            self.add_constant(S1, S1, -bounds);
+        }
+        // Need >= lanes + 1 turns so at least 1 unit stays for `scalar` (which sets UNIT on miss).
+        self.put(cmp_w_imm(S1, lanes + 1, false));
+        self.jump_if(Cond::Lt, scalar);
+        // vec_turns = min(turns - 1, 65536) & !(lanes - 1).
+        self.put(sub_w_imm(S1, S1, 1, false));
+        self.constant(S2, 65536);
+        self.put(cmp_w(S1, S2));
+        let capped = self.new_label();
+        self.jump_if(Cond::Ls, capped);
+        self.put(mov_w(S1, S2));
+        self.bind(capped);
+        self.put(and_w_imm(S1, S1, !(lanes - 1)));
+        // PLACE (x9) = subject + (position + cp) * unit_bytes; S3 (x13) = vec_turns.
+        self.put(mov_w(S3, S1));
+        if cp == 0 {
+            self.put(add(PLACE, SUBJECT, POSITION, Shift::Lsl(shift)));
+        } else {
+            self.add_constant(S2, POSITION, cp);
+            self.put(add(PLACE, SUBJECT, S2, Shift::Lsl(shift)));
+        }
+        // ADDRESS (x10) = PLACE + vec_turns * unit_bytes (loop end ptr).
+        self.put(add(ADDRESS, PLACE, S3, Shift::Lsl(shift)));
+
+        // Setup NEON needle vectors (v1..v5).
+        match until {
+            SimdUntil::Char(c) => {
+                self.constant(S1, c);
+                self.asm.put32(if self.one_byte {
+                    dup_16b(1, S1)
+                } else {
+                    dup_8h(1, S1)
+                });
+            }
+            SimdUntil::CharAnd(c, mask) => {
+                self.constant(S1, c);
+                self.asm.put32(if self.one_byte {
+                    dup_16b(1, S1)
+                } else {
+                    dup_8h(1, S1)
+                });
+                self.constant(S1, mask);
+                self.asm.put32(if self.one_byte {
+                    dup_16b(2, S1)
+                } else {
+                    dup_8h(2, S1)
+                });
+            }
+            SimdUntil::Chars(a, b) => {
+                self.constant(S1, a);
+                self.asm.put32(if self.one_byte {
+                    dup_16b(1, S1)
+                } else {
+                    dup_8h(1, S1)
+                });
+                self.constant(S1, b);
+                self.asm.put32(if self.one_byte {
+                    dup_16b(2, S1)
+                } else {
+                    dup_8h(2, S1)
+                });
+            }
+            SimdUntil::InTable(tbl, lut) => {
+                self.field(adr(S1, 0), Form::A64Adr21, tbl);
+                self.asm.put32(ldr_q(1, S1));
+                self.field(adr(S1, 0), Form::A64Adr21, lut);
+                self.asm.put32(ldr_q(2, S1));
+                self.put(movz(S1, 0x0f, 0));
+                self.asm.put32(dup_16b(5, S1));
+            }
+        }
+
+        self.bind(vec_loop);
+        self.asm.put32(ldr_q(0, PLACE));
+        match until {
+            SimdUntil::Char(_) => {
+                self.asm.put32(if self.one_byte {
+                    cmeq_16b(0, 0, 1)
+                } else {
+                    cmeq_8h(0, 0, 1)
+                });
+            }
+            SimdUntil::CharAnd(_, _) => {
+                self.asm.put32(and_16b(0, 0, 2));
+                self.asm.put32(if self.one_byte {
+                    cmeq_16b(0, 0, 1)
+                } else {
+                    cmeq_8h(0, 0, 1)
+                });
+            }
+            SimdUntil::Chars(_, _) => {
+                self.asm.put32(if self.one_byte {
+                    cmeq_16b(3, 0, 2)
+                } else {
+                    cmeq_8h(3, 0, 2)
+                });
+                self.asm.put32(if self.one_byte {
+                    cmeq_16b(0, 0, 1)
+                } else {
+                    cmeq_8h(0, 0, 1)
+                });
+                self.asm.put32(orr_16b(0, 0, 3));
+            }
+            SimdUntil::InTable(_, _) => {
+                self.asm.put32(ushr_16b_3(3, 0));
+                self.asm.put32(and_16b(3, 3, 5));
+                self.asm.put32(and_16b(4, 0, 5));
+                self.asm.put32(tbl_16b(3, 1, 3));
+                self.asm.put32(tbl_16b(4, 2, 4));
+                self.asm.put32(cmtst_16b(0, 3, 4));
+            }
+        }
+        self.asm.put32(shrn_8b(0, 0));
+        self.asm.put32(fmov_x_d(S1, 0));
+        self.field(cbnz(S1, 0), Form::A64Branch19, vec_found);
+        self.put(add_imm(PLACE, PLACE, 16, false));
+        self.put(cmp(PLACE, ADDRESS, Shift::NONE));
+        self.jump_if(Cond::Lo, vec_loop);
+
+        // Chunk done with no hit: position += vec_turns (S3).
+        self.bind(chunk_done);
+        self.put(add_w(POSITION, POSITION, S3));
+        self.constant(S2, 65536);
+        self.put(cmp_w(S3, S2));
+        self.jump_if(Cond::Ne, no_poll);
+        // Hit 65536 poll boundary: force poll via host (`ticks == 0`).
+        self.put(mov_w(TICKS, XZR));
+        self.call_host(poll_ask);
+        self.jump(top);
+        self.bind(no_poll);
+        self.jump(scalar);
+
+        // Hit in vector at PLACE: lane = clz(rbit(mask)) >> (2 if u8 else 3).
+        self.bind(vec_found);
+        self.asm.put32(rbit_x(S1, S1));
+        self.asm.put32(clz_x(S1, S1));
+        self.put(lsr_imm(S1, S1, if self.one_byte { 2 } else { 3 }));
+        // Load matching unit directly from PLACE + lane * unit_bytes!
+        if self.one_byte {
+            self.put(ldrb_x(UNIT, PLACE, S1));
+        } else {
+            self.put(ldrh_x(UNIT, PLACE, S1));
+        }
+        // position = (PLACE - SUBJECT) / unit_bytes - cp + lane.
+        self.put(sub(PLACE, PLACE, SUBJECT, Shift::NONE));
+        if !self.one_byte {
+            self.put(lsr_imm(PLACE, PLACE, 1));
+        }
+        if cp != 0 {
+            self.add_constant(PLACE, PLACE, -cp);
+        }
+        self.put(add_w(POSITION, PLACE, S1));
+        self.moved();
+        self.jump(hit);
+        true
+    }
+
+    fn scan_strided_table(
+        &mut self,
+        table: Label,
+        cp: i32,
+        by: i32,
+        bounds: i32,
+        hit: Label,
+        miss: Label,
+        poll_ask: u32,
+    ) -> bool {
+        let head = self.new_label();
+        let do_poll = self.new_label();
+        // Hoist table ptr in S3 (x13) and end_pos = length - bounds in PLACE (x9).
+        self.put(sub_w(PLACE, LENGTH, POSITION));
+        self.add_constant(PLACE, PLACE, -bounds);
+        self.put(cmp_w_imm(PLACE, 0, false));
+        self.jump_if(Cond::Le, miss);
+        self.add_constant(PLACE, LENGTH, -bounds);
+        self.field(adr(S3, 0), Form::A64Adr21, table);
+        self.bind(head);
+        self.put(cmp_w(POSITION, PLACE));
+        self.jump_if(Cond::Hs, miss);
+        // Load 1 unit at position + cp.
+        let load_idx = if cp == 0 {
+            POSITION
+        } else {
+            self.add_constant(S1, POSITION, cp);
+            S1
+        };
+        if self.one_byte {
+            self.put(ldrb_x(UNIT, SUBJECT, load_idx));
+        } else {
+            self.put(ldrh_x(UNIT, SUBJECT, load_idx));
+        }
+        self.put(and_w_imm(S2, UNIT, 127));
+        self.put(ldrb_x(S1, S3, S2));
+        self.field(cbnz_w(S1, 0), Form::A64Branch19, hit);
+        self.add_constant(POSITION, POSITION, by);
+        self.put(subs_w_imm(TICKS, TICKS, 1, false));
+        self.jump_if(Cond::Ne, head);
+        self.bind(do_poll);
+        self.call_host(poll_ask);
+        // Reload hoisted registers after host call.
+        self.add_constant(PLACE, LENGTH, -bounds);
+        self.field(adr(S3, 0), Form::A64Adr21, table);
+        self.jump(head);
+        true
     }
 
     fn tick(&mut self) {
@@ -550,7 +1026,7 @@ impl Masm for A64 {
     }
 
     fn assert_not_empty(&mut self) {
-        if cfg!(debug_assertions) {
+        if cfg!(debug_assertions) && !self.info.leaf {
             let on = self.new_label();
             self.put(ldr(S1, CALL, offset!(stack_base).into()));
             self.put(cmp(STACK, S1, Shift::NONE));
@@ -580,7 +1056,7 @@ mod tests {
                 let label = m.new_label();
                 m.bind(label);
             }),
-            ("prologue", |m| m.prologue(false)),
+            ("prologue", |m| m.prologue(EntryInfo::default())),
         ];
         // The add and the compare; the add and the load.
         let uses: [Use; 2] = [|m| m.compare_place(3), |m| m.load(2, 1)];

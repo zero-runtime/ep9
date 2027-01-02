@@ -29,8 +29,223 @@ use ep9_masm::Label;
 use ep9_rx1::bytecode::StandardCharacterSet as Set;
 use ep9_rx1::interpreter::native::{Op, Ops, Until, can_scan, table_bytes};
 
-use crate::frame::{FALSE_FACT, MATCH, NO_MATCH, RETRY, ROOM_ENTRIES};
-use crate::masm::{Ask, Cond, Masm, Text};
+use crate::frame::{FALSE_FACT, MATCH, NO_MATCH, RETRY, ROOM_ENTRIES, TICKS};
+use crate::masm::{Ask, Cond, EntryInfo, Masm, SimdUntil, Text};
+
+/// Bit mask lookup table for NEON `Until::InTable` SIMD scan.
+#[cfg(target_arch = "aarch64")]
+const BIT_MASK_LUT: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+/// Maximum number of 256-byte tables emitted per program (bounds table footprint).
+const MAX_BYTE_TABLES: usize = 48;
+
+/// Maximum number of unit-test steps walked when folding a `ClassLoop` or `Switch`.
+const MAX_CHAIN_STEPS: usize = 128;
+
+/// 256-bit set of Latin-1 code units (`0..256`).
+type UnitBits = [u64; 4];
+
+const NO_UNITS: UnitBits = [0; 4];
+const ALL_UNITS: UnitBits = [u64::MAX; 4];
+
+fn bits_and(a: UnitBits, b: UnitBits) -> UnitBits {
+    std::array::from_fn(|i| a[i] & b[i])
+}
+
+fn bits_without(a: UnitBits, b: UnitBits) -> UnitBits {
+    std::array::from_fn(|i| a[i] & !b[i])
+}
+
+fn bits_where(f: impl Fn(u32) -> bool) -> UnitBits {
+    let mut out = NO_UNITS;
+    for (i, word) in out.iter_mut().enumerate() {
+        for b in 0..64 {
+            *word |= u64::from(f(i as u32 * 64 + b)) << b;
+        }
+    }
+    out
+}
+
+/// O(1) check whether `op` is a pure single-unit test eligible for [`op_jumps_latin1`].
+#[inline(always)]
+fn is_unit_test(ops: &Ops, op: Op) -> bool {
+    match op {
+        Op::Is(_)
+        | Op::IsNot(_)
+        | Op::IsAfterAnd { .. }
+        | Op::IsNotAfterAnd { .. }
+        | Op::IsNotAfterMinusAnd { .. }
+        | Op::InRange { .. }
+        | Op::NotInRange { .. }
+        | Op::Less(_)
+        | Op::Greater(_) => true,
+        Op::InTable(t) => (t as usize) < ops.tables.len(),
+        Op::NotInClass(set) => match set {
+            Set::Whitespace => ops.one_byte,
+            Set::NotWhitespace => false,
+            _ => true,
+        },
+        _ => false,
+    }
+}
+
+/// Latin-1 units `0..256` for which the single-unit test `op` jumps; `None` if not a pure
+/// single-unit test.
+fn op_jumps_latin1(ops: &Ops, op: Op) -> Option<UnitBits> {
+    let is_word = |c: u32| matches!(c, 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a);
+    Some(match op {
+        Op::Is(c) => bits_where(|x| x == c),
+        Op::IsNot(c) => bits_where(|x| x != c),
+        Op::IsAfterAnd { chars, mask } => bits_where(|x| (x & mask) == chars),
+        Op::IsNotAfterAnd { chars, mask } => bits_where(|x| (x & mask) != chars),
+        Op::IsNotAfterMinusAnd { c, minus, mask } => {
+            bits_where(|x| x.wrapping_sub(u32::from(minus)) & u32::from(mask) != u32::from(c))
+        }
+        Op::InRange { from, last } => {
+            if from > last {
+                NO_UNITS
+            } else {
+                bits_where(|x| (u32::from(from)..=u32::from(last)).contains(&x))
+            }
+        }
+        Op::NotInRange { from, last } => {
+            if from > last {
+                ALL_UNITS
+            } else {
+                bits_where(|x| !(u32::from(from)..=u32::from(last)).contains(&x))
+            }
+        }
+        Op::Less(limit) => bits_where(|x| x < u32::from(limit)),
+        Op::Greater(limit) => bits_where(|x| x > u32::from(limit)),
+        Op::InTable(t) => {
+            let &(lo, hi) = ops.tables.get(t as usize)?;
+            [lo, hi, lo, hi]
+        }
+        Op::NotInClass(set) => match set {
+            Set::Whitespace if ops.one_byte => {
+                bits_where(|c| !matches!(c, 0x20 | 0x09..=0x0d | 0xa0))
+            }
+            Set::Whitespace | Set::NotWhitespace => return None,
+            Set::Word => bits_where(|c| !is_word(c)),
+            Set::NotWord => bits_where(is_word),
+            Set::Digit => bits_where(|c| !(0x30..=0x39).contains(&c)),
+            Set::NotDigit => bits_where(|c| (0x30..=0x39).contains(&c)),
+            Set::LineTerminator => bits_where(|c| !matches!(c, 0x0a | 0x0d)),
+            Set::NotLineTerminator => bits_where(|c| matches!(c, 0x0a | 0x0d)),
+            Set::Everything => NO_UNITS,
+        },
+        _ => return None,
+    })
+}
+
+/// What the single-unit test `op` says for all code units `> 0xff`, if uniform.
+fn op_jumps_above(op: Op) -> Option<bool> {
+    let high = |chars: u32, mask: u32| chars < 256 && (mask & 0xff00) == 0xff00;
+    match op {
+        Op::Is(c) if c < 256 => Some(false),
+        Op::IsNot(c) if c < 256 => Some(true),
+        Op::IsAfterAnd { chars, mask } if high(chars, mask) => Some(false),
+        Op::IsNotAfterAnd { chars, mask } if high(chars, mask) => Some(true),
+        Op::InRange { from, last } if from > last || last < 256 => Some(false),
+        Op::NotInRange { from, last } if from > last || last < 256 => Some(true),
+        Op::Less(limit) if limit <= 256 => Some(false),
+        Op::Greater(limit) if limit < 256 => Some(true),
+        Op::NotInClass(Set::Digit | Set::Word) => Some(true),
+        Op::NotInClass(Set::NotDigit | Set::NotWord | Set::Everything) => Some(false),
+        _ => None,
+    }
+}
+
+/// Result of walking a chain of pure single-unit tests.
+struct UnitChain {
+    /// Distinct exit steps and the Latin-1 units reaching each.
+    ends: Vec<(u32, UnitBits)>,
+    /// Number of unit-test ops walked.
+    tests: usize,
+    /// For two-byte code: the step reached by units `> 0xff` (may still be a test).
+    above: u32,
+}
+
+/// Walks pure single-unit tests starting at `start` (optionally skipping redundant loads at
+/// `loaded_cp` and already-proven `Outside` checks).
+fn walk_unit_chain(ops: &Ops, start: u32, loaded_cp: Option<i16>, hull: Hull) -> Option<UnitChain> {
+    let mut walk: Vec<(u32, UnitBits)> = Vec::with_capacity(16);
+    let mut ends: Vec<(u32, UnitBits)> = Vec::new();
+    walk.push((start, ALL_UNITS));
+    let mut left = MAX_CHAIN_STEPS;
+    let mut tests = 0usize;
+    while let Some((at, units)) = walk.pop() {
+        if units == NO_UNITS {
+            continue;
+        }
+        if left == 0 {
+            return None;
+        }
+        left -= 1;
+        let step = *ops.steps.get(at as usize)?;
+        if let Some(yes) = op_jumps_latin1(ops, step.op) {
+            tests += 1;
+            let fall = at + 1;
+            let next_no = bits_without(units, yes);
+            let next_yes = bits_and(units, yes);
+            if fall > start {
+                walk.push((fall, next_no));
+            } else if next_no != NO_UNITS {
+                match ends.iter_mut().find(|e| e.0 == fall) {
+                    Some(end) => end.1 = std::array::from_fn(|i| end.1[i] | next_no[i]),
+                    None => ends.push((fall, next_no)),
+                }
+            }
+            if step.to > start {
+                walk.push((step.to, next_yes));
+            } else if next_yes != NO_UNITS {
+                match ends.iter_mut().find(|e| e.0 == step.to) {
+                    Some(end) => end.1 = std::array::from_fn(|i| end.1[i] | next_yes[i]),
+                    None => ends.push((step.to, next_yes)),
+                }
+            }
+            continue;
+        }
+        match step.op {
+            Op::GoTo if step.to > start => walk.push((step.to, units)),
+            Op::Load1(p) | Op::LoadUnchecked { units: 1, cp: p }
+                if loaded_cp == Some(p) && at + 1 > start =>
+            {
+                walk.push((at + 1, units));
+            }
+            Op::Outside(p) if hull.has(i32::from(p)) && at + 1 > start => {
+                walk.push((at + 1, units));
+            }
+            _ => match ends.iter_mut().find(|e| e.0 == at) {
+                Some(end) => end.1 = std::array::from_fn(|i| end.1[i] | units[i]),
+                None => ends.push((at, units)),
+            },
+        }
+    }
+    let mut above = start;
+    if !ops.one_byte {
+        for _ in 0..MAX_CHAIN_STEPS {
+            let &step = ops.steps.get(above as usize)?;
+            let next = match step.op {
+                Op::GoTo => step.to,
+                Op::Load1(p) | Op::LoadUnchecked { units: 1, cp: p } if loaded_cp == Some(p) => {
+                    above + 1
+                }
+                Op::Outside(p) if hull.has(i32::from(p)) => above + 1,
+                op => match op_jumps_above(op) {
+                    Some(true) => step.to,
+                    Some(false) => above + 1,
+                    None => break,
+                },
+            };
+            above = next;
+            if above <= start {
+                break;
+            }
+        }
+    }
+    Some(UnitChain { ends, tests, above })
+}
 
 /// The most bytes of code of one object: each branch and each table is in reach
 /// (`ep9_masm::Form::A64Branch19`, `A64Adr21`: 1 MiB, for the code and as many bytes of tables).
@@ -346,17 +561,307 @@ fn facts(ops: &Ops) -> Result<Vec<Option<Fact>>, Refusal> {
     Ok(known)
 }
 
+/// Static analysis of entry needs, register initialization, and direct-leaf eligibility.
+fn analyze_entry(ops: &Ops, known: &[Option<Fact>]) -> (EntryInfo, usize, usize) {
+    let n = ops.steps.len();
+    let reg_count = ops.registers as usize;
+
+    // 1. Forward must-write analysis over registers 0..64 to skip redundant `-1` clears.
+    let mut must: Vec<Option<u64>> = vec![None; n];
+    must[0] = Some(0);
+    let mut work = vec![0usize];
+    let mut read_before_write = 0u64;
+    let mut written_at_succeed = u64::MAX;
+    let mut has_succeed = false;
+
+    let read_reg = |r: u16, m: u64, rbw: &mut u64| {
+        if r < 64 && (m & (1u64 << r)) == 0 {
+            *rbw |= 1u64 << r;
+        }
+    };
+
+    while let Some(i) = work.pop() {
+        let Some(fact) = known[i] else { continue };
+        let Some(m) = must[i] else { continue };
+        let op = ops.steps[i].op;
+        let mut m_out = m;
+        match op {
+            Op::PushRegister(r)
+            | Op::AdvanceRegister { r, .. }
+            | Op::RegisterToPosition(r)
+            | Op::RegisterToStack(r)
+            | Op::RegisterLess { r, .. }
+            | Op::RegisterNotLess { r, .. }
+            | Op::RegisterIsPosition(r) => read_reg(r, m, &mut read_before_write),
+            Op::NotBackRef { r, .. } => {
+                read_reg(r, m, &mut read_before_write);
+                if let Some(r1) = r.checked_add(1) {
+                    read_reg(r1, m, &mut read_before_write);
+                }
+            }
+            Op::SetRegister { r, .. }
+            | Op::PositionToRegister { r, .. }
+            | Op::StackToRegister(r) => {
+                if r < 64 {
+                    m_out |= 1u64 << r;
+                }
+            }
+            Op::ClearRegisters { from, to } => {
+                if from <= to && from < 64 {
+                    let hi = to.min(63);
+                    for r in from..=hi {
+                        m_out |= 1u64 << r;
+                    }
+                }
+            }
+            Op::Succeed => {
+                has_succeed = true;
+                written_at_succeed &= m;
+            }
+            _ => {}
+        }
+        after(ops, i, fact, &mut |to, _| {
+            let to = to as usize;
+            if known.get(to).is_none_or(Option::is_none) {
+                return;
+            }
+            let next_m = if op == Op::PushBacktrack && to == ops.steps[i].to as usize {
+                m
+            } else {
+                m_out
+            };
+            let changed = match must[to] {
+                None => {
+                    must[to] = Some(next_m);
+                    true
+                }
+                Some(old) => {
+                    let inter = old & next_m;
+                    if inter != old {
+                        must[to] = Some(inter);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if changed {
+                work.push(to);
+            }
+        });
+    }
+
+    let skip_clear = if has_succeed {
+        written_at_succeed & !read_before_write
+    } else {
+        0
+    };
+    let mut clear_from = 0usize;
+    while clear_from < reg_count && clear_from < 64 && (skip_clear & (1u64 << clear_from)) != 0 {
+        clear_from += 1;
+    }
+    let mut clear_to = reg_count;
+    while clear_to > clear_from && clear_to <= 64 && (skip_clear & (1u64 << (clear_to - 1))) != 0 {
+        clear_to -= 1;
+    }
+
+    // 2. Check whether `UNIT` can be read before any load on entry.
+    let mut seen_no_load = vec![false; n];
+    seen_no_load[0] = true;
+    let mut uwork = vec![0usize];
+    let mut entry_unit = false;
+    while let Some(i) = uwork.pop() {
+        let Some(fact) = known[i] else { continue };
+        let op = ops.steps[i].op;
+        match op {
+            Op::Is(_)
+            | Op::IsNot(_)
+            | Op::IsAfterAnd { .. }
+            | Op::IsNotAfterAnd { .. }
+            | Op::IsNotAfterMinusAnd { .. }
+            | Op::InRange { .. }
+            | Op::NotInRange { .. }
+            | Op::Less(_)
+            | Op::Greater(_)
+            | Op::InTable(_)
+            | Op::NotInClass(_) => {
+                entry_unit = true;
+                break;
+            }
+            Op::Load1(_)
+            | Op::Load2(_)
+            | Op::Load4(_)
+            | Op::LoadChecked { .. }
+            | Op::LoadUnchecked { .. }
+            | Op::SkipLoad(_) => {
+                // `Load*` can jump to `step.to` WITHOUT loading when out of bounds.
+                if checked_load(match op {
+                    Op::SkipLoad(k) => ops.skip_load(k),
+                    o => o,
+                })
+                .is_some()
+                {
+                    let to = ops.steps[i].to as usize;
+                    if to < n && known[to].is_some() && !seen_no_load[to] {
+                        seen_no_load[to] = true;
+                        uwork.push(to);
+                    }
+                }
+                continue;
+            }
+            Op::Scan(k) => {
+                // `Scan` jumps to `s.miss` before loading when `s.bounds` is out of bounds.
+                if let Some(s) = ops.scans.get(k as usize) {
+                    let to = s.miss as usize;
+                    if to < n && known[to].is_some() && !seen_no_load[to] {
+                        seen_no_load[to] = true;
+                        uwork.push(to);
+                    }
+                }
+                continue;
+            }
+            Op::Masked(k) => {
+                // `Masked` jumps to `m.miss` before loading when `m.bounds` is out of bounds.
+                if let Some(m) = ops.masked.get(k as usize) {
+                    let to = m.miss as usize;
+                    if to < n && known[to].is_some() && !seen_no_load[to] {
+                        seen_no_load[to] = true;
+                        uwork.push(to);
+                    }
+                }
+                continue;
+            }
+            Op::Masked3(k) => {
+                // `Masked3` jumps to `m.miss` before its `load(4)` when `first_bounds` fails.
+                if let Some(m) = ops.masked3.get(k as usize) {
+                    let to = m.miss as usize;
+                    if to < n && known[to].is_some() && !seen_no_load[to] {
+                        seen_no_load[to] = true;
+                        uwork.push(to);
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        after(ops, i, fact, &mut |to, _| {
+            let to = to as usize;
+            if to < n && known[to].is_some() && !seen_no_load[to] {
+                seen_no_load[to] = true;
+                uwork.push(to);
+            }
+        });
+    }
+
+    // 3. Scan reachable features & check direct-leaf eligibility (bounded acyclic DAG).
+    let mut words = false;
+    let mut stack = false;
+    let mut pop_code = false;
+    let mut can_leaf = !entry_unit;
+    for (i, fact) in known.iter().enumerate() {
+        let Some(fact) = *fact else { continue };
+        let op = ops.steps[i].op;
+        match op {
+            Op::NotInClass(Set::Word | Set::NotWord) => {
+                words = true;
+                can_leaf = false;
+            }
+            Op::PushPosition
+            | Op::PushRegister(_)
+            | Op::PopPosition
+            | Op::PopRegister(_)
+            | Op::FixedLengthLoop => {
+                stack = true;
+            }
+            Op::PushBacktrack => {
+                stack = true;
+            }
+            Op::Backtrack => {
+                stack = true;
+                pop_code = true;
+            }
+            Op::StackToRegister(_) | Op::RegisterToStack(_) => {
+                stack = true;
+                can_leaf = false;
+            }
+            Op::Scan(_)
+            | Op::Masked(_)
+            | Op::Masked3(_)
+            | Op::SkipBack(_)
+            | Op::NotBackRef { .. } => {
+                can_leaf = false;
+            }
+            _ => {}
+        }
+        if can_leaf {
+            after(ops, i, fact, &mut |to, _| {
+                if (to as usize) <= i {
+                    can_leaf = false;
+                }
+            });
+        }
+    }
+
+    if can_leaf {
+        let mut max_pushes = vec![0usize; n];
+        let mut max_work = vec![1u32; n];
+        for i in (0..n).rev() {
+            let Some(fact) = known[i] else { continue };
+            let op = ops.steps[i].op;
+            if op == Op::PushBacktrack {
+                let alt = ops.steps[i].to as usize;
+                let next = i + 1;
+                let p_next = max_pushes.get(next).copied().unwrap_or(0);
+                let p_alt = max_pushes.get(alt).copied().unwrap_or(0);
+                max_pushes[i] = (1 + p_next).max(p_alt);
+                let w_next = max_work.get(next).copied().unwrap_or(0);
+                let w_alt = max_work.get(alt).copied().unwrap_or(0);
+                max_work[i] = 1u32.saturating_add(w_next).saturating_add(w_alt);
+            } else {
+                let add_push = usize::from(matches!(op, Op::PushPosition | Op::PushRegister(_)));
+                let mut mp = 0usize;
+                let mut mw = 0u32;
+                after(ops, i, fact, &mut |to, _| {
+                    let to = to as usize;
+                    if to < n {
+                        mp = mp.max(max_pushes[to]);
+                        mw = mw.max(max_work[to]);
+                    }
+                });
+                max_pushes[i] = add_push.saturating_add(mp);
+                max_work[i] = 1u32.saturating_add(mw);
+            }
+        }
+        if max_pushes[0] > ROOM_ENTRIES || max_work[0] >= TICKS {
+            can_leaf = false;
+        }
+    }
+
+    let info = EntryInfo {
+        leaf: can_leaf,
+        stack,
+        pop_code,
+        words,
+        entry_unit,
+    };
+    (info, clear_from, clear_to)
+}
+
 /// A piece after the code, for a way that is seldom taken.
 enum Cold {
     /// A jump back with a condition: (the piece, the step).
     Back(Label, Label),
     /// No room on the stack: (the piece, where the code goes on).
     Grow(Label, Label),
+    /// Slow host fallback for exact backreference: (piece, resume, ask, mismatch target).
+    BackRef(Label, Label, Ask, Label),
 }
 
 struct Lower<'a, M> {
     m: M,
     ops: &'a Ops,
+    info: EntryInfo,
+    clear: (usize, usize),
     /// The labels of the steps: those that a jump back goes to are made first, the others at the
     /// first jump.
     labels: Vec<Option<Label>>,
@@ -373,6 +878,9 @@ struct Lower<'a, M> {
     false_fact: Option<Label>,
     cold: Vec<Cold>,
     tables: Vec<(Label, [u8; 128])>,
+    raw_tables: Vec<(Label, [u8; 16])>,
+    byte_tables: Vec<(Label, [u8; 256])>,
+    jump_tables: Vec<(Label, Vec<Label>)>,
     checks: usize,
 }
 
@@ -380,6 +888,7 @@ struct Lower<'a, M> {
 /// reads that the facts do not prove.
 pub(crate) fn lower<M: Masm>(mut m: M, ops: &Ops) -> Result<(Text, usize), Refusal> {
     let facts = facts(ops)?;
+    let (info, clear_from, clear_to) = analyze_entry(ops, &facts);
     let mut labels = vec![None; ops.steps.len()];
     for (i, fact) in facts.iter().enumerate() {
         if let Some(fact) = fact {
@@ -394,31 +903,34 @@ pub(crate) fn lower<M: Masm>(mut m: M, ops: &Ops) -> Result<(Text, usize), Refus
     }
     let [backtrack, backtrack_poll, retry] = [(); 3].map(|()| m.new_label());
     let false_fact = cfg!(debug_assertions).then(|| m.new_label());
-    let words = ops
-        .steps
-        .iter()
-        .any(|s| matches!(s.op, Op::NotInClass(Set::Word | Set::NotWord)));
-    m.prologue(words);
+    m.prologue(info);
     let mut l = Lower {
         m,
         ops,
+        info,
+        clear: (clear_from, clear_to),
         labels,
         i: 0,
         now: Fact::NONE,
-        room: 0,
+        room: if info.leaf { usize::MAX } else { ROOM_ENTRIES },
         backtrack,
         backtrack_poll,
         retry,
         false_fact,
         cold: Vec::new(),
         tables: Vec::new(),
+        raw_tables: Vec::new(),
+        byte_tables: Vec::new(),
+        jump_tables: Vec::new(),
         checks: 0,
     };
     for (i, fact) in facts.iter().enumerate() {
         let Some(fact) = *fact else { continue };
         if let Some(label) = l.labels[i] {
             l.m.bind(label);
-            l.room = 0;
+            if !l.info.leaf {
+                l.room = 0;
+            }
         }
         (l.i, l.now) = (i, fact);
         l.step().ok_or(Refusal::Program)?;
@@ -442,13 +954,23 @@ impl<M: Masm> Lower<'_, M> {
                     self.ask(Ask::Grow).ok_or(Refusal::Program)?;
                     self.m.jump(on);
                 }
+                Cold::BackRef(piece, on, ask, to) => {
+                    self.m.bind(piece);
+                    self.ask(ask).ok_or(Refusal::Program)?;
+                    self.m.jump_if(Cond::Eq, to);
+                    self.m.jump(on);
+                }
             }
         }
-        self.m.bind(self.backtrack);
-        self.pop_code();
-        self.m.bind(self.backtrack_poll);
-        self.poll();
-        self.m.pop_code();
+        if self.info.pop_code {
+            self.m.bind(self.backtrack);
+            self.pop_code();
+            if !self.info.leaf {
+                self.m.bind(self.backtrack_poll);
+                self.poll();
+                self.m.pop_code();
+            }
+        }
         self.m.bind(self.retry);
         self.m.exit(RETRY);
         if let Some(false_fact) = self.false_fact {
@@ -456,10 +978,25 @@ impl<M: Masm> Lower<'_, M> {
             self.m.exit(FALSE_FACT);
         }
         let (m, epilogue) = self.m.finish().ok_or(Refusal::Program)?;
-        if m.offset() > MAX_CODE || self.tables.len() * 128 > MAX_CODE {
+        let table_bytes = self.tables.len() * 128
+            + self.raw_tables.len() * 16
+            + self.byte_tables.len() * 256
+            + self
+                .jump_tables
+                .iter()
+                .map(|(_, t)| t.len() * 4 + 4)
+                .sum::<usize>();
+        if m.offset() > MAX_CODE || table_bytes > MAX_CODE {
             return Err(Refusal::TooLarge);
         }
-        let text = m.into_text(epilogue, &self.tables);
+        let text = m.into_text(
+            epilogue,
+            &self.tables,
+            &self.raw_tables,
+            &self.byte_tables,
+            &self.jump_tables,
+            self.clear,
+        );
         Ok((text.ok_or(Refusal::Program)?, self.checks))
     }
 
@@ -557,8 +1094,10 @@ impl<M: Masm> Lower<'_, M> {
     /// `Backtrack`: a tick, then to the place on top of the stack.
     fn pop_code(&mut self) {
         self.m.assert_not_empty();
-        self.m.tick();
-        self.m.jump_if(Cond::Eq, self.backtrack_poll);
+        if !self.info.leaf {
+            self.m.tick();
+            self.m.jump_if(Cond::Eq, self.backtrack_poll);
+        }
         self.m.pop_code();
     }
 
@@ -637,6 +1176,218 @@ impl<M: Masm> Lower<'_, M> {
         let label = self.m.new_label();
         self.tables.push((label, bytes));
         label
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn raw_table(&mut self, bytes: [u8; 16]) -> Label {
+        if let Some((label, _)) = self.raw_tables.iter().find(|t| t.1 == bytes) {
+            return *label;
+        }
+        let label = self.m.new_label();
+        self.raw_tables.push((label, bytes));
+        label
+    }
+
+    fn byte_table(&mut self, bytes: [u8; 256]) -> Label {
+        if let Some((label, _)) = self.byte_tables.iter().find(|t| t.1 == bytes) {
+            return *label;
+        }
+        let label = self.m.new_label();
+        self.byte_tables.push((label, bytes));
+        label
+    }
+
+    /// Tries to fold a character-class loop at `Load1(0)` / `SkipLoad(k)` (`skip_load == Load1(0)`)
+    /// into a tight 256-byte table loop.
+    fn try_class_loop(&mut self, eof_to: u32, skip: Option<u32>) -> Option<bool> {
+        if self.info.leaf || self.byte_tables.len() >= MAX_BYTE_TABLES {
+            return Some(false);
+        }
+        let head = self.i as u32;
+        let Some(first) = self.ops.steps.get(head as usize + 1) else {
+            return Some(false);
+        };
+        if !is_unit_test(self.ops, first.op) {
+            return Some(false);
+        }
+        let chain = match walk_unit_chain(self.ops, head + 1, Some(0), self.now.hull.with(0)) {
+            Some(c) => c,
+            None => return Some(false),
+        };
+        if chain.tests < 2
+            && !matches!(
+                self.ops.steps.get(head as usize + 1).map(|s| s.op),
+                Some(
+                    Op::InTable(_)
+                        | Op::NotInClass(
+                            Set::Word
+                                | Set::NotWord
+                                | Set::Whitespace
+                                | Set::LineTerminator
+                                | Set::NotLineTerminator
+                        )
+                )
+            )
+        {
+            return Some(false);
+        }
+        let is_stay = |at: u32| {
+            self.ops
+                .steps
+                .get(at as usize)
+                .is_some_and(|s| s.op == Op::AdvanceGoTo(1) && s.to == head)
+        };
+        let mut table = [1u8; 256];
+        let mut stays_any = false;
+        let mut leaves: Vec<u32> = Vec::new();
+        for &(at, units) in &chain.ends {
+            if is_stay(at) {
+                stays_any = true;
+                for (word, low) in units.iter().zip([0, 64, 128, 192]) {
+                    let mut bits = *word;
+                    while bits != 0 {
+                        table[low + bits.trailing_zeros() as usize] = 0;
+                        bits &= bits - 1;
+                    }
+                }
+            } else {
+                leaves.push(at);
+            }
+        }
+        if !stays_any || leaves.is_empty() {
+            return Some(false);
+        }
+        let above_stays = !self.ops.one_byte && is_stay(chain.above);
+        // On UTF-16, skip folding mixed-above classes (like `.+` / `\s+`) where `op_jumps_above`
+        // stopped on a unit test, to avoid exiting and re-entering the table loop per wide unit.
+        if !self.ops.one_byte
+            && !above_stays
+            && self
+                .ops
+                .steps
+                .get(chain.above as usize)
+                .is_some_and(|s| is_unit_test(self.ops, s.op))
+        {
+            return Some(false);
+        }
+        let can_target = |at: u32| {
+            let to = self.end_of(at);
+            self.ops.steps[to].op == Op::Backtrack || to > self.i || self.labels[to].is_some()
+        };
+        let direct_exit = if leaves.len() == 1
+            && (self.ops.one_byte || above_stays || chain.above == leaves[0])
+            && can_target(leaves[0])
+        {
+            Some(leaves[0])
+        } else {
+            None
+        };
+        let skip_ask = match skip {
+            Some(k) if self.ops.can_skip(k) => Some(Ask::Skip(k).to_word()?),
+            _ => None,
+        };
+        let poll_ask = Ask::Poll.to_word()?;
+        let table_lbl = self.byte_table(table);
+        let eof = self.target(eof_to);
+        if let Some(exit_step) = direct_exit {
+            let leave = self.target(exit_step);
+            self.m.class_loop(
+                table_lbl,
+                eof,
+                leave,
+                above_stays,
+                skip_ask,
+                SKIP_MASK,
+                poll_ask,
+            );
+        } else {
+            let leave = self.m.new_label();
+            self.m.class_loop(
+                table_lbl,
+                eof,
+                leave,
+                above_stays,
+                skip_ask,
+                SKIP_MASK,
+                poll_ask,
+            );
+            self.m.bind(leave);
+        }
+        self.now = self.now.with(0).loaded(1, 0);
+        Some(true)
+    }
+
+    /// Tries to fold a chain of `>= 4` pure single-unit tests into a 256-byte class table +
+    /// PC-relative jump table (`Switch`).
+    fn try_switch(&mut self) -> bool {
+        if !self.m.prefers_switch()
+            || !self.now.single
+            || self.byte_tables.len() >= MAX_BYTE_TABLES
+            || self.jump_tables.len() >= MAX_BYTE_TABLES
+        {
+            return false;
+        }
+        let start = self.i as u32;
+        // Fast O(1) pre-check: avoid allocating in `walk_unit_chain` unless at least one direct
+        // successor continues into another unit test or GoTo.
+        let step0 = self.ops.steps[start as usize];
+        let next_may_continue = |idx: u32| {
+            idx > start
+                && self
+                    .ops
+                    .steps
+                    .get(idx as usize)
+                    .is_some_and(|s| s.op == Op::GoTo || is_unit_test(self.ops, s.op))
+        };
+        if !next_may_continue(start + 1) && !next_may_continue(step0.to) {
+            return false;
+        }
+        let Some(chain) = walk_unit_chain(self.ops, start, None, self.now.hull) else {
+            return false;
+        };
+        if chain.tests < 4 || chain.ends.len() < 2 || chain.ends.len() > 64 {
+            return false;
+        }
+        if !self.ops.one_byte && chain.above == start {
+            return false;
+        }
+        let can_target = |at: u32| {
+            let to = self.end_of(at);
+            self.ops.steps[to].op == Op::Backtrack || to > self.i || self.labels[to].is_some()
+        };
+        if !chain.ends.iter().all(|&(at, _)| can_target(at))
+            || (!self.ops.one_byte && !can_target(chain.above))
+        {
+            return false;
+        }
+        if let Some(false_fact) = self.false_fact
+            && self.ops.one_byte
+        {
+            self.m.compare_unit(0xff);
+            self.m.jump_if(Cond::Hi, false_fact);
+        }
+        let mut class_table = [0u8; 256];
+        let mut targets = Vec::with_capacity(chain.ends.len());
+        for (idx, &(at, units)) in chain.ends.iter().enumerate() {
+            targets.push(self.target(at));
+            for (word, low) in units.iter().zip([0, 64, 128, 192]) {
+                let mut bits = *word;
+                while bits != 0 {
+                    class_table[low + bits.trailing_zeros() as usize] = idx as u8;
+                    bits &= bits - 1;
+                }
+            }
+        }
+        let above = if self.ops.one_byte {
+            targets[0]
+        } else {
+            self.target(chain.above)
+        };
+        let class_lbl = self.byte_table(class_table);
+        let jump_lbl = self.m.new_label();
+        self.jump_tables.push((jump_lbl, targets));
+        self.m.switch_unit(class_lbl, jump_lbl, above);
+        true
     }
 
     /// Jumps to `to` if the unit passes `until`.
@@ -830,7 +1581,6 @@ impl<M: Masm> Lower<'_, M> {
             Op::RegisterToStack(r) => {
                 let r = self.register(r)?;
                 self.m.register_to_stack(r);
-                self.room = 0;
             }
             Op::Backtrack => self.pop_code(),
             Op::Fail => self.m.exit(NO_MATCH),
@@ -861,11 +1611,25 @@ impl<M: Masm> Lower<'_, M> {
                 self.m.jump(to);
                 self.m.bind(on);
             }
+            Op::Load1(0) => {
+                if !self.try_class_loop(to, None)? {
+                    self.load_or(step.op, to)?;
+                }
+            }
             Op::Load1(_) | Op::Load2(_) | Op::Load4(_) | Op::LoadChecked { .. } => {
                 self.load_or(step.op, to)?;
             }
-            Op::SkipLoad(k) => self.load_or(self.ops.skip_load(k), to)?,
+            Op::SkipLoad(k) => {
+                let load = self.ops.skip_load(k);
+                if !(load == Op::Load1(0) && self.try_class_loop(to, Some(k))?) {
+                    self.load_or(load, to)?;
+                }
+            }
             Op::LoadUnchecked { units, cp } => self.load(units, cp.into())?,
+            op if self.m.prefers_switch()
+                && self.now.single
+                && is_unit_test(self.ops, op)
+                && self.try_switch() => {}
             Op::Is(chars) => {
                 self.m.compare_unit(chars);
                 self.branch(Cond::Eq, to);
@@ -934,8 +1698,18 @@ impl<M: Masm> Lower<'_, M> {
             }
             Op::NotBackRef { r, case, backward } => {
                 self.register(r.checked_add(1)?)?;
-                self.ask(Ask::BackRef { r, case, backward })?;
-                self.branch(Cond::Eq, to);
+                let ask = Ask::BackRef { r, case, backward };
+                if matches!(case, ep9_rx1::interpreter::native::Case::Exact) && !backward {
+                    let to = self.target(to);
+                    let slow = self.m.new_label();
+                    let on = self.m.new_label();
+                    self.m.not_back_ref_exact(r, to, slow);
+                    self.m.bind(on);
+                    self.cold.push(Cold::BackRef(slow, on, ask, to));
+                } else {
+                    self.ask(ask)?;
+                    self.branch(Cond::Eq, to);
+                }
             }
             Op::AtStart(cp) => {
                 let to = self.target(to);
@@ -986,19 +1760,73 @@ impl<M: Masm> Lower<'_, M> {
         0 <= cp && last(units, cp) <= bounds && 1 <= by && by <= bounds.saturating_add(1)
     }
 
+    fn simd_until(&mut self, until: &Until) -> Option<SimdUntil> {
+        let max_unit = if self.ops.one_byte { 0xff } else { 0xffff };
+        match *until {
+            Until::Char(c) if c <= max_unit => Some(SimdUntil::Char(c)),
+            Until::CharAnd(c, mask) if c <= max_unit && (c & !mask) == 0 && mask != 0 => {
+                let m = mask & max_unit;
+                if m == max_unit {
+                    Some(SimdUntil::Char(c))
+                } else {
+                    Some(SimdUntil::CharAnd(c, m))
+                }
+            }
+            Until::Chars(a, b) => match (a <= max_unit, b <= max_unit) {
+                (true, true) if a == b => Some(SimdUntil::Char(a)),
+                (true, true) => Some(SimdUntil::Chars(a, b)),
+                (true, false) => Some(SimdUntil::Char(a)),
+                (false, true) => Some(SimdUntil::Char(b)),
+                (false, false) => None,
+            },
+            #[cfg(target_arch = "aarch64")]
+            Until::InTable(tbl) if self.ops.one_byte && tbl != [0; 16] && tbl != [0xff; 16] => {
+                let t = self.raw_table(tbl);
+                let lut = self.raw_table(BIT_MASK_LUT);
+                Some(SimdUntil::InTable(t, lut))
+            }
+            _ => None,
+        }
+    }
+
     fn scan(&mut self, k: u32) -> Option<()> {
         let s = *self.ops.scans.get(k as usize)?;
         if !Self::covered(1, s.cp, s.by, s.bounds) {
             return None;
         }
+        let poll_ask = Ask::Poll.to_word()?;
         let head = self.m.new_label();
+        let mut did_simd = false;
+        if can_scan(s.cp, s.by, s.bounds)
+            && s.bounds <= 0x3fff_ffff
+            && let Some(until) = self.simd_until(&s.until)
+        {
+            let hit = self.target(s.hit);
+            did_simd = self.m.scan_simd(until, s.cp, s.bounds, hit, head, poll_ask);
+        }
+        if !did_simd
+            && !can_scan(s.cp, s.by, s.bounds)
+            && s.bounds >= 0
+            && s.by >= 2
+            && let Until::InTable(tbl) = s.until
+        {
+            let table = self.table(table_bytes(&tbl));
+            let hit = self.target(s.hit);
+            let miss = self.target(s.miss);
+            if self
+                .m
+                .scan_strided_table(table, s.cp, s.by, s.bounds, hit, miss, poll_ask)
+            {
+                return Some(());
+            }
+        }
         self.m.bind(head);
         self.m.compare_place(s.bounds);
         self.branch(Cond::Hs, s.miss);
         self.m.load(1, s.cp);
         self.jump_until(&s.until, s.hit);
         self.m.advance(s.by);
-        if can_scan(s.cp, s.by, s.bounds) {
+        if can_scan(s.cp, s.by, s.bounds) && !did_simd {
             self.m.tick_masked(SKIP_MASK);
             self.m.jump_if(Cond::Ne, head);
             self.ask(Ask::Scan(k))?;
@@ -1045,13 +1873,40 @@ impl<M: Masm> Lower<'_, M> {
         let table = self.table(table_bytes(&m.table));
         let (head, found, next) = (self.m.new_label(), self.m.new_label(), self.m.new_label());
         // bc0: the scan; a hit and the end both go on.
+        #[allow(unused_mut)]
+        let mut loop_head = head;
+        #[allow(unused_mut)]
+        let mut did_simd = false;
+        #[cfg(target_arch = "aarch64")]
+        if can_scan(m.table_cp, m.table_by, m.table_cp)
+            && m.table_cp <= 0x3fff_ffff
+            && m.table != [0; 16]
+            && m.table != [0xff; 16]
+        {
+            let poll_ask = Ask::Poll.to_word()?;
+            let t = self.raw_table(m.table);
+            let lut = self.raw_table(BIT_MASK_LUT);
+            let simd_top = self.m.new_label();
+            self.m.bind(simd_top);
+            did_simd = self.m.scan_simd(
+                SimdUntil::InTable(t, lut),
+                m.table_cp,
+                m.table_cp,
+                found,
+                head,
+                poll_ask,
+            );
+            if did_simd {
+                loop_head = simd_top;
+            }
+        }
         self.m.bind(head);
         self.m.compare_place(m.table_cp);
         self.m.jump_if(Cond::Hs, found);
         self.m.load(1, m.table_cp);
         self.m.jump_table(table, true, found);
         self.m.advance(m.table_by);
-        if can_scan(m.table_cp, m.table_by, m.table_cp) {
+        if can_scan(m.table_cp, m.table_by, m.table_cp) && !did_simd {
             self.m.tick_masked(SKIP_MASK);
             self.m.jump_if(Cond::Ne, head);
             self.ask(Ask::ScanMasked(k))?;
@@ -1076,7 +1931,7 @@ impl<M: Masm> Lower<'_, M> {
         // bc3.
         self.m.bind(next);
         self.m.advance(m.by);
-        self.back(head);
+        self.back(loop_head);
         Some(())
     }
 }

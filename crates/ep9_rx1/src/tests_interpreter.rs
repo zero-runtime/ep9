@@ -2002,11 +2002,17 @@ fn atom_path_polls() {
         assert_eq!(count("abc", &text, 0), (Outcome::Match, polls), "{at}");
         text[at..at + 3].copy_from_slice(b"xxx");
     }
-    // Each start is a near miss of 1,000 units: the polls follow the work, not the length.
-    let near = format!("{}y{}", "x".repeat(500), "x".repeat(499));
-    let (outcome, calls) = count(&near, &text[..10_000], 0);
+    // A single distinct rare unit avoids quadratic near misses completely.
+    let distinct = format!("{}y{}", "x".repeat(500), "x".repeat(499));
+    let (outcome, calls) = count(&distinct, &text[..10_000], 0);
+    assert_eq!((outcome, calls), (Outcome::NoMatch, 1));
+    // When both probe bytes match at every candidate start (1,001-unit near misses), polls follow
+    // the work done, not just the subject length.
+    let near = format!("{}ee{}", "#@".repeat(250), "#@".repeat(249));
+    let near_hay = b"#@".repeat(8_000);
+    let (outcome, calls) = count(&near, &near_hay, 0);
     assert_eq!(outcome, Outcome::NoMatch);
-    assert!((100..200).contains(&calls), "{calls}");
+    assert!((80..200).contains(&calls), "{calls}");
 }
 
 /// The fused loops ([`crate::interpreter::skip`]) against the runner, which reads the bytecode
@@ -2219,5 +2225,268 @@ fn a_long_program_runs_in_all_its_parts() {
         let ops = with_arena(|arena| interpreter::decode::decode(code, arena));
         assert!(ops.steps.len() > 2 * 4096, "{} steps", ops.steps.len());
         assert_eq!(ops.steps.capacity(), ops.steps.len());
+    }
+}
+
+/// Tests anchored atoms (`^literal$`, `^literal`), rarest-pair atom scanning across lengths,
+/// UTF-16 exact non-ASCII `SkipUntilChar`, and ASCII fast-path equivalence in `special_case`.
+#[test]
+fn atom_anchored_utf16_skip_and_ascii_fold() {
+    // 1. Anchored atoms match identically with shortcuts on vs off across flags & start indices.
+    let subjects: Vec<Vec<u16>> = [
+        "",
+        "end",
+        "end\nend",
+        "xend",
+        "endif",
+        "include foo",
+        "::bar",
+        "a\u{e9}",
+        "ΩMEGA_999",
+    ]
+    .iter()
+    .map(|s| units(s))
+    .collect();
+    for pat in ["^end$", "^end", "^include ", "^::", "^a\u{e9}$", "^ΩMEGA_"] {
+        for fl in ["", "g", "m", "i", "y", "u", "v"] {
+            let re = Regex::new(&units(pat), flags(fl)).expect("compiles");
+            for s in &subjects {
+                for one_byte in [true, false] {
+                    if one_byte && !is_latin1(s) {
+                        continue;
+                    }
+                    for start in 0..=s.len() + 1 {
+                        let fast = regex_exec(&re, s, one_byte, start, true);
+                        let slow = regex_exec(&re, s, one_byte, start, false);
+                        assert_eq!(fast, slow, "/{pat}/{fl} on {s:x?} from {start}");
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Rarest-pair atom scanning across lengths 1..=32 and long haystacks crossing 64B/128B.
+    for needle in [
+        "Z",
+        "ab",
+        "eeeXeee",
+        "NEEDLE_12345",
+        "0123456789abcdef",
+        "0123456789abcdefGHIJKLMN",
+    ] {
+        let re = Regex::new(&units(needle), Flags::empty()).expect("compiles");
+        for pad in [0, 7, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 255, 256] {
+            let hay = format!("{}e{}", "a".repeat(pad), needle);
+            let u = units(&hay);
+            let fast = regex_exec(&re, &u, true, 0, true);
+            let slow = regex_exec(&re, &u, true, 0, false);
+            assert_eq!(fast, slow, "needle={needle} pad={pad}");
+            assert!(fast.is_some(), "needle={needle} pad={pad}");
+            let fast16 = regex_exec(&re, &u, false, 0, true);
+            let slow16 = regex_exec(&re, &u, false, 0, false);
+            assert_eq!(fast16, slow16, "u16 needle={needle} pad={pad}");
+        }
+    }
+
+    // 3. UTF-16 Unicode (`/u` / `/v`) search loop SIMD skip, including case folding and surrogate
+    //    pair boundary preservation (must never match mid-pair, must skip cleanly over pairs).
+    let greek_prefix = "αβγδεζηθικλμνξοπρστυφχψω ".repeat(20);
+    let greek = format!("{greek_prefix}ΩMEGA_12345");
+    let u_greek = units(&greek);
+    let re_uni = Regex::new(&units(r"ΩMEGA_\d+"), flags("u")).expect("compiles");
+    let got = regex_exec(&re_uni, &u_greek, false, 0, true);
+    assert_eq!(got, Some(vec![Some((500, 511))]));
+    // Confirm the compiled UTF-16 program actually emitted a SkipUntilChar/CharAnd scan!
+    let uni_code = re_uni.code(false).expect("utf16 code compiled");
+    let uni_ops = with_arena(|arena| interpreter::decode::decode(uni_code, arena));
+    assert!(
+        !uni_ops.scans.is_empty(),
+        "expected /ΩMEGA_\\d+/u to emit a SIMD scan"
+    );
+
+    // Case-insensitive Unicode (`/iu`) and supplementary plane (`/u`) + lone surrogates.
+    let re_iu = Regex::new(&units(r"ωmega_\d+"), flags("iu")).expect("compiles");
+    assert_eq!(
+        regex_exec(&re_iu, &u_greek, false, 0, true),
+        Some(vec![Some((500, 511))])
+    );
+    let re_ascii_iu = Regex::new(&units(r"needle_\d+"), flags("iu")).expect("compiles");
+    let pair_and_needle: Vec<u16> = [
+        0xD83D,
+        0xDE00,
+        b'x' as u16,
+        0xD800,
+        0xDC00,
+        b'N' as u16,
+        b'e' as u16,
+        b'e' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'e' as u16,
+        b'_' as u16,
+        b'7' as u16,
+    ]
+    .to_vec();
+    for start in 0..=5 {
+        assert_eq!(
+            regex_exec(&re_ascii_iu, &pair_and_needle, false, start, true),
+            Some(vec![Some((5, 13))]),
+            "start={start}"
+        );
+    }
+    // Supplementary plane emoji `U+1F600` = [0xD83D, 0xDE00] preceded by a different pair
+    // sharing lead `0xD83D`.
+    let re_emoji = Regex::new(&units(r"\u{1F600}a"), flags("u")).expect("compiles");
+    let emoji_sub: Vec<u16> = vec![0xD83D, 0xDC00, 0xD83D, 0xDE00, b'a' as u16];
+    assert_eq!(
+        regex_exec(&re_emoji, &emoji_sub, false, 0, true),
+        Some(vec![Some((2, 5))])
+    );
+    // Lone lead surrogate must NOT match inside a surrogate pair, MUST match lone lead later.
+    let re_lead = Regex::new(&units(r"\u{D83D}"), flags("u")).expect("compiles");
+    let lead_sub: Vec<u16> = vec![0xD83D, 0xDE00, b'x' as u16, 0xD83D, b'y' as u16];
+    assert_eq!(
+        regex_exec(&re_lead, &lead_sub, false, 0, true),
+        Some(vec![Some((3, 4))])
+    );
+    // Lone trail surrogate must NOT match inside a surrogate pair, MUST match lone trail later.
+    let re_trail = Regex::new(&units(r"\u{DE00}a"), flags("u")).expect("compiles");
+    let trail_sub: Vec<u16> = vec![0xD83D, 0xDE00, b'a' as u16, 0xDE00, b'a' as u16];
+    assert_eq!(
+        regex_exec(&re_trail, &trail_sub, false, 0, true),
+        Some(vec![Some((3, 5))])
+    );
+
+    // 4. ASCII fast-path equivalence in `special_case`.
+    for c in 0u32..=0x7f {
+        let expected = if (0x41..=0x5a).contains(&c) {
+            c + 32
+        } else {
+            c
+        };
+        assert_eq!(crate::special_case::simple_fold(c), expected);
+        assert_eq!(
+            crate::special_case::equivalence_key(c, crate::special_case::Mode::NonUnicode),
+            expected
+        );
+        assert_eq!(
+            crate::special_case::equivalence_key(c, crate::special_case::Mode::Unicode),
+            expected
+        );
+    }
+}
+
+/// Regression tests for Unicode (`/u` and `/v`) `UnanchoredAdvance` in Boyer-Moore lookahead,
+/// lone surrogates, `lastIndex` at a trail surrogate, Unicode `/i` fold targets (Kelvin/long-s),
+/// and multiline anchored `^lit$` / `^lit`.
+#[test]
+fn second_reader_unicode_unanchored_advance_and_surrogates() {
+    let flags = |s: &str| Flags::parse(&units(s)).expect("valid flags");
+
+    // 1. Alternation combining a literal with dotAll `.` / `[^]` / `[\s\S]` in UTF-16 `/u` & `/v`:
+    //    `UnanchoredAdvance` inside alternative 0 must set_rest in Boyer-Moore lookahead so
+    //    the prefix skip never drops non-matching literal units.
+    for (pat, fl, sub, want) in [
+        (r"(?:a|.)", "su", "xyz", Some((0, 1))),
+        (r"(?:a|.)", "sv", "xyz", Some((0, 1))),
+        (r"(?:a|[^])", "u", "xyz", Some((0, 1))),
+        (r"(?:ab|.c)", "su", "xc", Some((0, 2))),
+        (r"(?:ab|.c)", "sv", "xc", Some((0, 2))),
+        (r"(?:Ω|[\s\S])b", "u", "zb", Some((0, 2))),
+        (r"(?:Ω|.)b", "su", "😀b", Some((0, 3))),
+    ] {
+        let re = Regex::new(&units(pat), flags(fl)).expect("compiles");
+        let u = units(sub);
+        let got = regex_exec(&re, &u, false, 0, true);
+        assert_eq!(
+            got,
+            want.map(|span| vec![Some(span)]),
+            "/{pat}/{fl} on {sub:?}"
+        );
+    }
+
+    // 2. Lone surrogates and `lastIndex` pointing at a trail surrogate under both `/u` and `/v`.
+    for fl in ["u", "v"] {
+        let re_a = Regex::new(&units("a"), flags(fl)).expect("compiles");
+        let pair_a: Vec<u16> = vec![0xD83D, 0xDE00, b'a' as u16];
+        for start in 0..=2 {
+            assert_eq!(
+                regex_exec(&re_a, &pair_a, false, start, true),
+                Some(vec![Some((2, 3))]),
+                "/a/{fl} start={start}"
+            );
+        }
+
+        let re_lead = Regex::new(&units(r"\u{D83D}"), flags(fl)).expect("compiles");
+        let sub_lead: Vec<u16> = vec![0xD83D, 0xDE00, 0xD83D, 0x0078];
+        assert_eq!(
+            regex_exec(&re_lead, &sub_lead, false, 0, true),
+            Some(vec![Some((2, 3))]),
+            "lone lead /{fl}"
+        );
+        assert_eq!(
+            regex_exec(&re_lead, &sub_lead, false, 1, true),
+            Some(vec![Some((2, 3))]),
+            "lone lead from trail /{fl}"
+        );
+
+        let re_trail = Regex::new(&units(r"\u{DE00}"), flags(fl)).expect("compiles");
+        let sub_trail: Vec<u16> = vec![0xD83D, 0xDE00, 0x0078, 0xDE00];
+        assert_eq!(
+            regex_exec(&re_trail, &sub_trail, false, 0, true),
+            Some(vec![Some((3, 4))]),
+            "lone trail /{fl}"
+        );
+        // Starting directly at the trail surrogate of a pair still must not match the pair's trail.
+        assert_eq!(
+            regex_exec(&re_trail, &sub_trail, false, 1, true),
+            Some(vec![Some((3, 4))]),
+            "lone trail from index 1 /{fl}"
+        );
+
+        let re_emoji = Regex::new(&units(r"\u{1F600}"), flags(fl)).expect("compiles");
+        let two_emoji: Vec<u16> = vec![0xD83D, 0xDE00, 0xD83D, 0xDE00];
+        assert_eq!(
+            regex_exec(&re_emoji, &two_emoji, false, 1, true),
+            Some(vec![Some((2, 4))]),
+            "astral from trail /{fl}"
+        );
+    }
+
+    // 3. Unicode `/iu` and `/iv` fold targets outside ASCII: Kelvin sign (U+212A) and long-s (U+017F).
+    for fl in ["iu", "iv"] {
+        let re_k = Regex::new(&units(r"k_end"), flags(fl)).expect("compiles");
+        let sub_k = units("xxxx\u{212A}_end");
+        assert_eq!(
+            regex_exec(&re_k, &sub_k, false, 0, true),
+            Some(vec![Some((4, 9))]),
+            "Kelvin /{fl}"
+        );
+        let re_s = Regex::new(&units(r"s_end"), flags(fl)).expect("compiles");
+        let sub_s = units("xxxx\u{017F}_end");
+        assert_eq!(
+            regex_exec(&re_s, &sub_s, false, 0, true),
+            Some(vec![Some((4, 9))]),
+            "long-s /{fl}"
+        );
+    }
+
+    // 4. Anchored `^lit$` and `^lit` with `/m` multiline must match on subsequent lines.
+    for (pat, sub, want) in [
+        ("^bar$", "foo\nbar\nbaz", Some((4, 7))),
+        ("^bar", "foo\nbarbaz", Some((4, 7))),
+    ] {
+        let re = Regex::new(&units(pat), flags("m")).expect("compiles");
+        let u = units(sub);
+        assert_eq!(
+            regex_exec(&re, &u, true, 0, true),
+            want.map(|span| vec![Some(span)]),
+            "/{pat}/m latin1"
+        );
+        assert_eq!(
+            regex_exec(&re, &u, false, 0, true),
+            want.map(|span| vec![Some(span)]),
+            "/{pat}/m utf16"
+        );
     }
 }

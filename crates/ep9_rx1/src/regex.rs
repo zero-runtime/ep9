@@ -619,16 +619,7 @@ impl Made<'_> {
         let (words, built) = match self.0 {
             // V8 CopyToOutputRegisters: the first 2 * (captures + 1) registers.
             Kind::Code(regex, built) => (2 * (regex.capture_count() + 1), built),
-            Kind::Text(atom) => loop {
-                let end = atom.exec(subject, start, registers, poll);
-                if end != Outcome::Match {
-                    return end;
-                }
-                match each(registers) {
-                    Some(next) => start = next,
-                    None => return end,
-                }
-            },
+            Kind::Text(atom) => return atom.exec_each(subject, start, registers, poll, each),
         };
         if let Some(seat) = seat {
             let stack = &mut scratch.native;
@@ -646,9 +637,12 @@ impl Made<'_> {
             // The interpreter runs the exec that the seat gave back.
             start = next;
         }
+        let one_byte = matches!(subject, Subject::Latin1(_));
         loop {
-            // With a seat, machine code comes soon. And some hot programs stay as they are.
-            let steps = seat.is_some() || matches!(built.hot.get(), Some(None));
+            // With a seat that may still compile, machine code comes soon. If the seat refused
+            // or its arena is full, allow the fused interpreter (`Hot`).
+            let steps = seat.is_some_and(|s| s.will_compile(one_byte))
+                || matches!(built.hot.get(), Some(None));
             let end = if steps {
                 built.interpret(subject, start, registers, &mut scratch.stack, poll)
             } else {

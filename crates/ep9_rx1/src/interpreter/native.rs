@@ -47,6 +47,13 @@ pub trait Seat {
         poll: &mut dyn FnMut() -> bool,
         each: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
     ) -> Option<Outcome>;
+
+    /// Whether this seat may still compile machine code for this subject form. When `false`,
+    /// the interpreter is free to build its fused form (`Hot`).
+    #[inline(always)]
+    fn will_compile(&self, _one_byte: bool) -> bool {
+        true
+    }
 }
 
 /// No seat: the interpreter runs each exec.

@@ -138,6 +138,15 @@ pub(super) fn flags<'s>(
     let r = this_object(cx, this, "RegExp.prototype.flags getter")?;
     // (an unmodified RegExp: each Get below would run the getter of this realm for the flag)
     if cx.regexp_has_initial_flags(r, &FLAG_GETTERS) {
+        if let Some(slots) = cx.slots(r, ObjectClass::RegExp) {
+            let text = slots.get(slot::FLAGS);
+            if let Some(flat) = text.downcast::<FlatStr>()
+                && let JsStr::Latin1(letters) = cx.json_units(flat)
+                && letters.is_sorted()
+            {
+                return Ok(text);
+            }
+        }
         let text = FlagText::of_bits(exec::flag_bits(cx, r)?);
         return Ok(cx.new_string_utf16(&text)?.value());
     }
@@ -501,22 +510,29 @@ pub(super) fn source<'s>(
     }
     let nested = exec::flag_bits(cx, r)? & flag::UNICODE_SETS != 0;
     let flat = cx.flatten(src)?;
-    if let JsStr::Latin1(bytes) = cx.json_units(flat) {
-        if source_needs_no_escape_latin1(bytes, || nested) {
-            return Ok(src.value());
-        }
-        let mut few = [0u8; 256];
-        let mut more = Vec::new();
-        let room = bytes.len().saturating_mul(2);
-        let out = match few.get_mut(..room) {
-            Some(buf) => buf,
-            None => {
-                more.resize(room, 0);
-                &mut more[..]
+    match cx.json_units(flat) {
+        JsStr::Latin1(bytes) => {
+            if source_needs_no_escape_latin1(bytes, || nested) {
+                return Ok(src.value());
             }
-        };
-        let n = escape_pattern_latin1(bytes, nested, out);
-        return Ok(cx.new_string_latin1(&out[..n])?.value());
+            let mut few = [0u8; 256];
+            let mut more = Vec::new();
+            let room = bytes.len().saturating_mul(2);
+            let out = match few.get_mut(..room) {
+                Some(buf) => buf,
+                None => {
+                    more.resize(room, 0);
+                    &mut more[..]
+                }
+            };
+            let n = escape_pattern_latin1(bytes, nested, out);
+            return Ok(cx.new_string_latin1(&out[..n])?.value());
+        }
+        JsStr::Utf16(units) => {
+            if source_needs_no_escape_utf16(units, || nested) {
+                return Ok(src.value());
+            }
+        }
     }
     let src = crate::string::units(cx, src)?;
     // 7. Return EscapeRegExpPattern(src, flags).

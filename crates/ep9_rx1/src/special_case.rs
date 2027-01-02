@@ -44,8 +44,20 @@ fn in_table(table: &[(u32, u32)], c: u32) -> bool {
 }
 
 /// ICU `u_foldCase(c, U_FOLD_CASE_DEFAULT)`: the Simple_Case_Folding of `c`.
+#[inline]
 #[must_use]
 pub fn simple_fold(c: u32) -> u32 {
+    if c <= 0x7f {
+        return if (0x41..=0x5a).contains(&c) {
+            c | 0x20
+        } else {
+            c
+        };
+    }
+    simple_fold_non_ascii(c)
+}
+
+fn simple_fold_non_ascii(c: u32) -> u32 {
     match SIMPLE_FOLDING.binary_search_by_key(&c, |&(from, _)| from) {
         Ok(i) => SIMPLE_FOLDING[i].1,
         Err(_) => c,
@@ -54,6 +66,7 @@ pub fn simple_fold(c: u32) -> u32 {
 
 /// V8 `CaseFolding::EquivalenceKey`: equal keys are matching characters under `i` (the key
 /// is not always the spec's Canonicalize value). Without Unicode, `c` is a code unit.
+#[inline]
 #[must_use]
 pub fn equivalence_key(c: u32, mode: Mode) -> u32 {
     debug_assert!(
@@ -63,10 +76,17 @@ pub fn equivalence_key(c: u32, mode: Mode) -> u32 {
             0x10_ffff
         }
     );
+    if c <= 0x7f {
+        return if (0x41..=0x5a).contains(&c) {
+            c | 0x20
+        } else {
+            c
+        };
+    }
     if mode == Mode::NonUnicode && in_table(IGNORE_SET, c) {
         return c;
     }
-    simple_fold(c)
+    simple_fold_non_ascii(c)
 }
 
 /// V8 `CaseFolding::HasSupplementaryEquivalents`: the Simple_Case_Folding class of the BMP

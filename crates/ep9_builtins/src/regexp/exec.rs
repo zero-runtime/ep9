@@ -507,6 +507,91 @@ pub(crate) fn result_array<'s>(
         if let Some(a) = cx.regexp_match_array(s, m, indices)? {
             return Ok(a);
         }
+    } else if let Some(a) = try_match_array_distinct_named(cx, s, m, bits)? {
+        return Ok(a);
     }
     match_array(cx, s, m, bits)
+}
+
+/// Fast path for [`match_array`] when a pattern has named captures with distinct names (the common
+/// case for `/.../d` with named groups): avoids heap `Vec` tracking, uses interned ASCII keys via
+/// `Cx::key`, and builds `groups` and `indices` (sharing keys) in one pass.
+fn try_match_array_distinct_named<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, JsString>,
+    m: &MatchRecord,
+    bits: u8,
+) -> JsResult<Option<Local<'s, JsArray>>> {
+    const MAX_FAST: usize = 8;
+    let n = m.group_count();
+    if n > MAX_FAST {
+        return Ok(None);
+    }
+    // Verify all present group names are distinct and short ASCII.
+    let mut names: [Option<&[u16]>; MAX_FAST] = [None; MAX_FAST];
+    for i in 1..=n {
+        let Some(name) = m.group_name(i) else {
+            continue;
+        };
+        if name.len() > 64 || name.iter().any(|&u| u > 0x7f) {
+            return Ok(None);
+        }
+        if names[..i - 1].contains(&Some(name)) {
+            return Ok(None);
+        }
+        names[i - 1] = Some(name);
+    }
+    let has_indices = bits & flag::HAS_INDICES != 0;
+    let mut elems = [Local::undefined(); MAX_FAST + 1];
+    elems[0] = substring(cx, s, m.start(), m.end())?.value();
+    let groups = cx.new_object_with_proto(Local::null());
+    let mut idx_elems = [Local::undefined(); MAX_FAST + 1];
+    let idx_groups = has_indices.then(|| cx.new_object_with_proto(Local::null()));
+    if has_indices {
+        let p0 = [number(m.start() as u64), number(m.end() as u64)];
+        idx_elems[0] = cx.create_array_from_list(&p0)?.value();
+    }
+    let mut ascii = [0u8; 64];
+    for i in 1..=n {
+        let span = m.get(i);
+        let captured = match span {
+            Some((from, to)) => substring(cx, s, from, to)?.value(),
+            None => Local::undefined(),
+        };
+        elems[i] = captured;
+        let pair = if has_indices {
+            let p = match span {
+                Some((from, to)) => {
+                    let list = [number(from as u64), number(to as u64)];
+                    cx.create_array_from_list(&list)?.value()
+                }
+                None => Local::undefined(),
+            };
+            idx_elems[i] = p;
+            p
+        } else {
+            Local::undefined()
+        };
+        if let Some(name) = names[i - 1] {
+            for (dst, &u) in ascii[..name.len()].iter_mut().zip(name) {
+                *dst = u as u8;
+            }
+            let name_str = core::str::from_utf8(&ascii[..name.len()]).expect("checked ASCII");
+            let key = cx.key(name_str);
+            cx.create_data_property_or_throw(groups, key, captured)?;
+            if let Some(ig) = idx_groups {
+                cx.create_data_property_or_throw(ig, key, pair)?;
+            }
+        }
+    }
+    let a = cx.create_array_from_list(&elems[..=n])?;
+    cx.create_data_property_or_throw(a, "index", number(m.start() as u64))?;
+    cx.create_data_property_or_throw(a, "input", s)?;
+    cx.create_data_property_or_throw(a, "groups", groups)?;
+    if let Some(ig) = idx_groups {
+        let indices = cx.create_array_from_list(&idx_elems[..=n])?;
+        cx.create_data_property_or_throw(indices, "groups", ig)?;
+        cx.create_data_property_or_throw(a, "indices", indices)?;
+    }
+    Ok(Some(a))
 }

@@ -25,10 +25,7 @@ use ep9_rx1::{Limits, Subject};
 use crate::arena::Arena;
 use crate::enter::{Code, NoCode};
 
-/// The heat at which a program gets code. Many programs run a few times only, and to make the code of
-/// a small pattern takes about 35 microseconds on linux-x64 (15 on linux-arm64). On texts of 10 to 38
-/// units that is what 20 to 500 execs save, by pattern. So this heat is in the middle: the most that a
-/// program was seen to lose is 60% of its time, at 200 execs.
+/// The heat at which a program gets code.
 pub(crate) const HEAT: u32 = 128;
 
 /// The units that count as one exec. (The interpreter searches with 4 to 12 instructions a unit, so
@@ -253,5 +250,11 @@ impl Seat for Exec<'_> {
             retries.set(retries.get() + 1);
         }
         outcome
+    }
+
+    #[inline(always)]
+    fn will_compile(&self, one_byte: bool) -> bool {
+        let form = &self.native.forms[usize::from(one_byte)];
+        form.next.get() != u32::MAX && self.isolate.waits.get() == 0
     }
 }

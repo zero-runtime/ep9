@@ -30,9 +30,8 @@ use core::cell::Cell;
 
 use ep9_vm::internals::count_regexp_hit;
 use ep9_vm::{
-    BatchEnd, Cx, IntrinsicId, JsObject, JsResult, JsString, JsonText, LastMatch, Local,
-    MatchBatch, MatchRecord, NO_SPAN, ObjectClass, RegExpFast, RegExpIds, RegExpUse,
-    WellKnownSymbol,
+    BatchEnd, Cx, IntrinsicId, JsObject, JsResult, JsString, LastMatch, Local, MatchBatch,
+    MatchRecord, NO_SPAN, ObjectClass, RegExpFast, RegExpIds, RegExpUse, WellKnownSymbol,
 };
 
 use super::exec::{self, advance_string_index, flag, number, set_last_index, slot, substring};
@@ -182,6 +181,35 @@ fn step<'s>(
     Ok(m.map(|m| (m, at)))
 }
 
+/// RegExpBuiltinExec ( R, S ) (§22.2.7.2) for patterns with the `d` (`hasIndices`) flag:
+/// runs `Cx::regexp_exec` once instead of executing twice through `regexp_exec_last` + fallback.
+fn exec_with_indices<'s>(
+    cx: &mut Cx<'s>,
+    r: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+    f: RegExpFast,
+) -> JsResult<Option<(Local<'s>, bool)>> {
+    count_regexp_hit(false);
+    let at = if moves(f) { f.last_index() } else { 0 };
+    let m = if at > cx.string_len(s) {
+        None
+    } else {
+        cx.regexp_exec(r, s, at)?
+    };
+    if moves(f) {
+        set_last_index(cx, r, m.as_ref().map_or(0, |m| m.end() as u64))?;
+    }
+    let Some(m) = m else {
+        return Ok(None);
+    };
+    cx.regexp_note_match(r, s, &m);
+    let empty = m.start() == m.end();
+    Ok(Some((
+        exec::result_array(cx, s, &m, f.flags())?.value(),
+        empty,
+    )))
+}
+
 /// RegExpBuiltinExec ( R, S ) (§22.2.7.2): exec, and @@match without the g flag.
 pub(crate) fn exec<'s>(
     cx: &mut Cx<'s>,
@@ -189,6 +217,12 @@ pub(crate) fn exec<'s>(
     s: Local<'s, JsString>,
     f: RegExpFast,
 ) -> JsResult<Local<'s>> {
+    if f.flags() & flag::HAS_INDICES != 0 {
+        return Ok(match exec_with_indices(cx, r, s, f)? {
+            Some((a, _)) => a,
+            None => Local::null(),
+        });
+    }
     match step(cx, r, s, f)? {
         None => Ok(Local::null()),
         Some((_, at)) => result(cx, r, s, f, at),
@@ -206,7 +240,7 @@ fn result<'s>(
     if let Some(a) = cx.regexp_last_array(s)? {
         return Ok(a.value());
     }
-    // The d flag: the same match again, as a record.
+    // Fallback when human fast paths are off: the same match again, as a record.
     let m = cx.regexp_exec(r, s, at)?.expect("the match of `step`");
     Ok(exec::result_array(cx, s, &m, f.flags())?.value())
 }
@@ -229,6 +263,9 @@ pub(crate) fn next_match<'s>(
     s: Local<'s, JsString>,
     f: RegExpFast,
 ) -> JsResult<Option<(Local<'s>, bool)>> {
+    if f.flags() & flag::HAS_INDICES != 0 {
+        return exec_with_indices(cx, r, s, f);
+    }
     match step(cx, r, s, f)? {
         None => Ok(None),
         Some((m, at)) => Ok(Some((result(cx, r, s, f, at)?, m.start == m.end))),
@@ -282,11 +319,8 @@ fn batch<'s>(
 ) -> JsResult<BatchEnd> {
     count_regexp_hit(true);
     let mut end = cx.regexp_exec_batch(rx, s, at, out);
-    for _ in 0..=out.len() {
-        if let Err(e) = cx.poll_interrupt() {
-            end = Err(e);
-            break;
-        }
+    if let Err(e) = cx.poll_interrupts((out.len() + 1) as u32) {
+        end = Err(e);
     }
     if end.is_err() {
         let mut next = at as u64;
@@ -479,13 +513,13 @@ fn replace_first<'s>(
     }
     let with = match (template, parts) {
         (_, Some(mut t)) => {
-            let mut out = JsonText::new();
+            let mut out = cx.json_text_begin();
             let mut next = 0;
             let flat = cx.flatten(s)?;
             let len = cx.string_len(s);
             symbols::apply_record_template(cx, rx, flat, len, &m, &mut t, &mut out, &mut next)?;
             symbols::push_flat_slice(cx, &mut out, flat, next, len)?;
-            return Ok(Some(cx.json_text_finish(out)?.value()));
+            return Ok(Some(cx.json_text_end(out)?.value()));
         }
         (Some(t), None) => t,
         (None, None) => call(cx, with, s, m.groups(), m.start as usize, |cx, i| {
@@ -533,7 +567,7 @@ fn replace_template<'s>(
         };
     }
     let flat = cx.flatten(s)?;
-    let mut out = JsonText::new();
+    let mut out = cx.json_text_begin();
     let mut next = 0;
     loop {
         for i in 0..b.len() {
@@ -550,7 +584,7 @@ fn replace_template<'s>(
         }
     }
     symbols::push_flat_slice(cx, &mut out, flat, next.min(len), len)?;
-    Ok(Some(cx.json_text_finish(out)?.value()))
+    Ok(Some(cx.json_text_end(out)?.value()))
 }
 
 /// Global @@replace with a function `with`. Step 12 finds all matches first (their spans are in
@@ -686,7 +720,16 @@ fn replace_each<'s>(
     // The replacement strings: Locals on the native stack, which the collector scans.
     let mut texts = [s; CHUNK];
     let n = all.len();
-    let mut out = JsonText::new();
+    if n <= CHUNK {
+        cx.poll_interrupt()?;
+        for i in 0..n {
+            let (start, end) = all.whole(i);
+            texts[i] = replacement(cx, i)?;
+            whole[i] = (start as u32, end as u32);
+        }
+        return Ok(cx.string_splice(s, &whole[..n], &texts[..n])?.value());
+    }
+    let mut out = cx.json_text_begin();
     // The length of the result so far, and the place in `s` after the last match in it.
     let (mut length, mut next) = (0, 0);
     for first in (0..n).step_by(CHUNK) {
@@ -699,22 +742,18 @@ fn replace_each<'s>(
             texts[i] = replacement(cx, first + i)?;
             whole[i] = (start as u32, end as u32);
             // Step 15.p at this match: a result that is too long ends here, before the next
-            // call, and the texts of a chunk are never longer together than one string. (One
-            // chunk: `string_splice` says it after the last call.)
+            // call, and the texts of a chunk are never longer together than one string.
             length += start - next + cx.string_len(texts[i]);
-            if length > MAX_STRING_UNITS && n > CHUNK {
+            if length > MAX_STRING_UNITS {
                 return Err(cx.throw_range_error("Invalid string length"));
             }
             next = end;
-        }
-        if n <= CHUNK {
-            return Ok(cx.string_splice(s, &whole[..k], &texts[..k])?.value());
         }
         cx.regexp_push_spliced(&mut out, s, from, &whole[..k], &texts[..k])?;
     }
     let flat = cx.flatten(s)?;
     symbols::push_flat_slice(cx, &mut out, flat, next, cx.string_len(s))?;
-    Ok(cx.json_text_finish(out)?.value())
+    Ok(cx.json_text_end(out)?.value())
 }
 
 /// Step 15.k of @@replace for a match at `position` of a pattern with no names: ? ToString(?
@@ -875,5 +914,171 @@ impl<'s> Pieces<'s> {
     /// The array of all pieces.
     pub(crate) fn finish(mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         Ok(self.flush(cx)?.value())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+    use ep9_heap::HeapConfig;
+    use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
+
+    thread_local! {
+        static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn print<'s>(
+        cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        args: Args<'s>,
+        _nt: Local<'s>,
+    ) -> JsResult<Local<'s>> {
+        let mut parts = Vec::new();
+        for v in args.iter() {
+            parts.push(cx.to_rust_string(v)?);
+        }
+        OUT.with(|o| o.borrow_mut().push(parts.join(" ")));
+        Ok(Local::undefined())
+    }
+
+    fn run(src: &'static str, stress: bool) -> Vec<String> {
+        let f = move || {
+            let unit = ep9_frontend::compile(
+                src,
+                SourceOpts::script(Strictness::Sloppy),
+                CompileOptions::default(),
+            )
+            .expect("the script compiles");
+            let mut iso = Isolate::new(IsolateConfig {
+                heap: HeapConfig {
+                    gc_stress: u32::from(stress),
+                    verify_after_gc: stress,
+                    ..HeapConfig::default()
+                },
+                builtins: Some(&crate::TABLE),
+                ..IsolateConfig::default()
+            })
+            .expect("an isolate");
+            iso.register_host_function("print", 1, print);
+            OUT.with(|o| o.borrow_mut().clear());
+            let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "test.js").map(|_| ()));
+            assert!(
+                r.is_ok(),
+                "the script throws: {:?}",
+                r.err().map(|e| e.message)
+            );
+            OUT.with(|o| core::mem::take(&mut *o.borrow_mut()))
+        };
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(f)
+            .expect("a thread")
+            .join()
+            .expect("no panic")
+    }
+
+    #[test]
+    fn reentrant_json_text_duplicate_named_groups_and_match_all_traps() {
+        let src = r#"
+// 1. Re-entrant replacer (> CHUNK = 64 matches) touching pooled JsonText via nested replace + JSON.stringify,
+//    plus abrupt throw mid-way leaving the pool clean for subsequent calls.
+var many = "a,".repeat(80);
+var reentrant = many.replace(/a/g, function (m, off) {
+    var inner = "x1y2".replace(/\d/g, "<$&>");
+    var j = JSON.stringify({ k: inner, n: off });
+    return j.length > 0 ? "B" : "?";
+});
+print(reentrant === "B,".repeat(80));
+
+var caught = false;
+try {
+    many.replace(/a/g, function (m, off) {
+        if (off === 140) {
+            "p1q2".replace(/\d/g, "[$&]");
+            throw new Error("boom");
+        }
+        return "C";
+    });
+} catch (e) {
+    caught = e.message === "boom";
+}
+print(caught, "a1b2".replace(/\d/g, "<$&>"), JSON.stringify({ ok: true }));
+
+// 2. Duplicate named capture groups (ES2025) with and without /d, plus distinct named /d groups.
+var dup = /(?<x>a)|(?<x>b)/d;
+var m1 = dup.exec("a");
+var m2 = dup.exec("b");
+print(
+    m1.groups.x, m1.indices.groups.x.join(","), Object.getPrototypeOf(m1.groups) === null,
+    m2.groups.x, m2.indices.groups.x.join(","), Object.getPrototypeOf(m2.indices.groups) === null
+);
+var dist = /(?<first>[a-z]+)-(?<num>\d+)/d;
+var m3 = dist.exec("abc-42");
+print(
+    m3.groups.first, m3.groups.num,
+    m3.indices.groups.first.join(","), m3.indices.groups.num.join(","),
+    Object.getPrototypeOf(m3.groups) === null,
+    Object.getPrototypeOf(m3.indices.groups) === null
+);
+
+// 3. match_all_direct spec traps: warm up direct path, then test non-global, object arg,
+//    mutated lastIndex accessor, mutated exec, and mutated Symbol.matchAll.
+var rx = /\d+/g;
+for (var i = 0; i < 4; i++) {
+    [...rx[Symbol.matchAll]("1 22 333")];
+}
+print([...rx[Symbol.matchAll]("1 22 333")].map(m => m[0]).join(","));
+var nonGlobal = /\d+/;
+print([...nonGlobal[Symbol.matchAll]("1 22")].map(m => m[0]).join(","));
+var log = [];
+var argObj = { toString() { log.push("toString"); return "9 8"; } };
+print([...rx[Symbol.matchAll](argObj)].map(m => m[0]).join(","), log.join(","));
+
+var rxLi = /a/g;
+rxLi.lastIndex = 2;
+print([...rxLi[Symbol.matchAll]("aaaa")].length, rxLi.lastIndex);
+
+var liLog = [];
+var rxGetter = {
+    flags: "g",
+    get lastIndex() { liLog.push("get"); return 1; },
+    set lastIndex(v) { liLog.push("set:" + v); },
+    exec: RegExp.prototype.exec,
+    [Symbol.match]: true,
+    source: "a",
+};
+var itG = RegExp.prototype[Symbol.matchAll].call(rxGetter, "ba");
+print([...itG].length, liLog.join(","));
+
+var origExec = RegExp.prototype.exec;
+var execCalls = 0;
+RegExp.prototype.exec = function (s) { execCalls++; return origExec.call(this, s); };
+print([...rx[Symbol.matchAll]("7 8")].length, execCalls > 0);
+RegExp.prototype.exec = origExec;
+
+var origMatchAll = RegExp.prototype[Symbol.matchAll];
+var maCalled = 0;
+RegExp.prototype[Symbol.matchAll] = function (s) { maCalled++; return origMatchAll.call(this, s); };
+print([..."4 5".matchAll(rx)].length, maCalled);
+RegExp.prototype[Symbol.matchAll] = origMatchAll;
+"#;
+        let want = [
+            "true",
+            "true a<1>b<2> {\"ok\":true}",
+            "a 0,1 true b 0,1 true",
+            "abc 42 0,3 4,6 true true",
+            "1,22,333",
+            "1",
+            "9,8 toString",
+            "2 2",
+            "1 get",
+            "2 true",
+            "2 1",
+        ];
+        for stress in [false, true] {
+            assert_eq!(run(src, stress), want, "gc stress {stress}");
+        }
     }
 }

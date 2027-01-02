@@ -34,6 +34,9 @@ pub(super) fn match_all<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some(it) = fast::match_all_direct(cx, this, args.get(0)) {
+        return Ok(it);
+    }
     // 1. Let R be the this value.
     // 2. If R is not an Object, throw a TypeError exception.
     let Some(r) = this.as_object() else {
