@@ -755,3 +755,157 @@ fn a_stopped_collect_walk_reads_no_more_registry_links() {
         });
     }
 }
+
+/// Captures inverted addresses of `(kept_set, kept_table, kept_table + size)` and a weak handle
+/// on `kept_table` below a pad so no raw cell address stays in the caller's frame.
+#[inline(never)]
+fn inspect_kept_set(rt: &Runtime) -> ([usize; 3], usize, WeakHandle) {
+    below_a_pad(|| {
+        let set = rt.kept_objects.get();
+        let tbl = crate::ordered_table::table_of(set);
+        let size = crate::ordered_table::size_of_table(tbl);
+        let set_addr = object::cell(set).addr();
+        let tbl_addr = object::cell(tbl).addr();
+        let weak = rt.heap.new_weak(val(tbl));
+        ([!set_addr, !tbl_addr, !(tbl_addr + size)], size, weak)
+    })
+}
+
+/// Runs GC while holding conservative-stack pins for `inverted_pins` (`kept_set`, obsolete
+/// `kept_T4`, final `kept_table`, and `kept_table + size` for `end_rule`) in this frame, and
+/// returns whether `kept_table_weak` stayed pinned alive across the collection.
+#[inline(never)]
+fn collect_with_css_pins<const N: usize>(
+    iso: &Isolate,
+    inverted_pins: [usize; N],
+    kept_table_weak: WeakHandle,
+    generational: bool,
+) -> bool {
+    let pins = inverted_pins.map(|w| !w);
+    black_box(&pins);
+    scrub_stack();
+    gc_now(iso, false);
+    if generational {
+        gc_now(iso, true);
+        gc_now(iso, false);
+    }
+    let table_pinned = alive(&iso.rt, kept_table_weak);
+    black_box(&pins);
+    table_pinned
+}
+
+/// `KeptObjects::clear` scrubs its final `OrderedTable` in place so stale conservative-stack
+/// words pointing to `kept_set`, an obsolete `kept_T4`, the final `kept_table` (small `T_256`
+/// or LOS `T_512`), or `kept_table + size` (`end_rule`) cannot retain cleared WeakRef targets.
+#[test]
+fn cleared_kept_objects_drop_targets_even_when_stack_pinned() {
+    for count in [200usize, 400] {
+        for (stress, generational) in MODES {
+            on_big_stack(move || {
+                let mut c = cfg(stress, generational);
+                c.heap.verify_after_gc = true;
+                c.heap.zap = true;
+                let mut iso = isolate(c);
+                let label = format!("count={count} stress={stress} generational={generational}");
+
+                let mut refs = Vec::with_capacity(count);
+                let mut targets = Vec::with_capacity(count);
+                let (w0, t0) = weak_ref_to_fresh(&mut iso);
+                refs.push(w0);
+                targets.push(t0);
+                // Hold the initial cap=4 table (`kept_T4`) until `clear_kept` so it survives
+                // rehashes and can be pinned via CSS afterwards.
+                let (kept_t4_global, kept_t4_inv) = below_a_pad(|| {
+                    let set = iso.rt.kept_objects.get();
+                    let t4 = crate::ordered_table::table_of(set);
+                    (iso.rt.heap.new_global(val(t4)), !object::cell(t4).addr())
+                });
+                for _ in 1..count {
+                    let (w, t) = weak_ref_to_fresh(&mut iso);
+                    refs.push(w);
+                    targets.push(t);
+                }
+
+                let ([set_inv, tbl_inv, end_inv], tbl_size, tbl_weak) = inspect_kept_set(&iso.rt);
+                assert_ne!(tbl_inv, kept_t4_inv, "table must have rehashed ({label})");
+                if count == 200 {
+                    assert!(
+                        tbl_size <= 8192,
+                        "expected small T_256 table (<= 8192 B), got {tbl_size} ({label})"
+                    );
+                } else {
+                    assert!(
+                        tbl_size > 8192,
+                        "expected LOS table (> 8192 B), got {tbl_size} ({label})"
+                    );
+                }
+
+                // Under S1, promote `kept_set`, `kept_T4`, and `kept_table` into old generation
+                // before `clear_kept` so `clear_in_place` runs on old-gen (and LOS) tables too.
+                if generational {
+                    collect_young(&iso);
+                }
+                iso.rt.heap.drop_global(kept_t4_global);
+
+                clear_kept(&mut iso);
+                assert_eq!(iso.rt.kept_objects.get(), UNDEFINED, "{label}");
+
+                // Pin all four addresses on the stack (`kept_set`, obsolete `kept_T4`, final
+                // `kept_table`, and `kept_table + size` `end_rule`) across GC: `kept_table` stays
+                // alive via CSS, yet every cleared target must be collected.
+                let table_pinned = collect_with_css_pins(
+                    &iso,
+                    [set_inv, kept_t4_inv, tbl_inv, end_inv],
+                    tbl_weak,
+                    generational,
+                );
+                assert!(
+                    table_pinned,
+                    "CSS stack pin should keep the scrubbed kept_table alive ({label})"
+                );
+                let survivors = targets.iter().filter(|&&t| alive(&iso.rt, t)).count();
+                assert_eq!(
+                    survivors, 0,
+                    "stack-pinned cleared kept_table retained {survivors} targets ({label})"
+                );
+                for &w in &refs {
+                    assert!(deref(&mut iso, w), "deref must give undefined ({label})");
+                }
+                iso.verify_heap().unwrap();
+
+                for w in refs {
+                    iso.rt.heap.drop_global(w);
+                }
+                collect(&iso);
+                iso.verify_heap().unwrap();
+
+                // Second batch: pin `kept_table + size` (`end_rule`) alone on the stack across GC.
+                if !stress {
+                    let mut refs2 = Vec::with_capacity(count);
+                    let mut targets2 = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let (w, t) = weak_ref_to_fresh(&mut iso);
+                        refs2.push(w);
+                        targets2.push(t);
+                    }
+                    let ([_, _, end_inv2], _, tbl_weak2) = inspect_kept_set(&iso.rt);
+                    if generational {
+                        collect_young(&iso);
+                    }
+                    clear_kept(&mut iso);
+                    let _ = collect_with_css_pins(&iso, [end_inv2], tbl_weak2, generational);
+                    let survivors2 = targets2.iter().filter(|&&t| alive(&iso.rt, t)).count();
+                    assert_eq!(
+                        survivors2, 0,
+                        "end_rule-pinned cleared kept_table retained {survivors2} targets ({label})"
+                    );
+                    for w in refs2 {
+                        iso.rt.heap.drop_global(w);
+                    }
+                    collect(&iso);
+                    iso.verify_heap().unwrap();
+                }
+            });
+        }
+    }
+}

@@ -246,6 +246,38 @@ mod sysv {
         ("r14", gp(0x14)),
         ("r15", gp(0x15)),
     ];
+
+    #[unsafe(naked)]
+    pub(super) unsafe extern "sysv64" fn read_pad(ctx: *mut c_void, sp: usize) {
+        core::arch::naked_asm!(
+            "mov rax, qword ptr [rsi]",
+            "mov qword ptr [rdi], rax",
+            "ret"
+        )
+    }
+
+    /// Poisons 256 B below `rsp`, then calls `ep9_spill_sysv64(out, read_pad)`.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "sysv64" fn poison_and_spill(
+        out: *mut c_void,
+        cb: unsafe extern "sysv64" fn(*mut c_void, usize),
+    ) {
+        core::arch::naked_asm!(
+            "sub rsp, 8",
+            "mov rax, 0xDEADBEEFCAFEBABE",
+            "mov rcx, 32",
+            "2:",
+            "sub rsp, 8",
+            "mov qword ptr [rsp], rax",
+            "dec rcx",
+            "jnz 2b",
+            "add rsp, 256",
+            "call {spill}",
+            "add rsp, 8",
+            "ret",
+            spill = sym ep9_spill_sysv64,
+        )
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", not(windows)))]
@@ -259,6 +291,15 @@ fn sysv64_spills_every_callee_saved_register() {
     // SAFETY: `sysv::cb` accepts `&mut seen` as ctx; the helper keeps the SysV contract.
     let n = unsafe { sysv::fill_and_spill((&raw mut seen).cast(), sysv::cb) };
     check(&seen, &sysv::EXPECTED, n);
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[test]
+fn sysv64_zeroes_alignment_pad() {
+    let mut pad = u64::MAX;
+    // SAFETY: `sysv::read_pad` writes one u64 to `out` and leaves callee-saved registers intact.
+    unsafe { sysv::poison_and_spill((&raw mut pad).cast(), sysv::read_pad) };
+    assert_eq!(pad, 0, "SysV64 8-byte alignment pad must be zeroed");
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -381,6 +422,48 @@ mod win64 {
         ("xmm14", fp(0x14)),
         ("xmm15", fp(0x15)),
     ];
+
+    /// Reads the 32 B shadow space (`[sp..sp+32)`) and 8 B alignment pad (`[sp+192]`) directly
+    /// without touching shadow space.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "win64" fn read_shadow_and_pad(ctx: *mut c_void, sp: usize) {
+        core::arch::naked_asm!(
+            "mov rax, qword ptr [rdx]",
+            "mov qword ptr [rcx], rax",
+            "mov rax, qword ptr [rdx + 8]",
+            "mov qword ptr [rcx + 8], rax",
+            "mov rax, qword ptr [rdx + 16]",
+            "mov qword ptr [rcx + 16], rax",
+            "mov rax, qword ptr [rdx + 24]",
+            "mov qword ptr [rcx + 24], rax",
+            "mov rax, qword ptr [rdx + 192]",
+            "mov qword ptr [rcx + 32], rax",
+            "ret",
+        )
+    }
+
+    /// Poisons 512 B below `rsp`, then calls `ep9_spill_win64(out, read_shadow_and_pad)`.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "win64" fn poison_and_spill(
+        out: *mut c_void,
+        cb: unsafe extern "win64" fn(*mut c_void, usize),
+    ) {
+        core::arch::naked_asm!(
+            "sub rsp, 40",
+            "mov rax, 0xDEADBEEFCAFEBABE",
+            "mov r8, 64",
+            "2:",
+            "sub rsp, 8",
+            "mov qword ptr [rsp], rax",
+            "dec r8",
+            "jnz 2b",
+            "add rsp, 512",
+            "call {spill}",
+            "add rsp, 40",
+            "ret",
+            spill = sym ep9_spill_win64,
+        )
+    }
 }
 
 /// Runs natively on Windows, and on macOS and Linux x86-64 through `extern "win64"`.
@@ -395,6 +478,19 @@ fn win64_spills_every_callee_saved_register() {
     // SAFETY: `win64::cb` accepts `&mut seen` as ctx; the helper keeps the Win64 contract.
     let n = unsafe { win64::fill_and_spill((&raw mut seen).cast(), win64::cb) };
     check(&seen, &win64::EXPECTED, n);
+}
+
+/// Runs natively on Windows, and on macOS and Linux x86-64 through `extern "win64"`.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn win64_zeroes_shadow_space_and_pad() {
+    let mut words = [u64::MAX; 5];
+    // SAFETY: `win64::read_shadow_and_pad` writes 5 u64s to `words` and keeps the Win64 ABI.
+    unsafe { win64::poison_and_spill((&raw mut words).cast(), win64::read_shadow_and_pad) };
+    assert_eq!(
+        words, [0; 5],
+        "Win64 32 B shadow space and 8 B alignment pad must be zeroed"
+    );
 }
 
 #[test]

@@ -304,8 +304,9 @@ pub unsafe extern "sysv64" fn ep9_spill_sysv64(
         ".cfi_offset r13, -40",
         ".cfi_offset r14, -48",
         ".cfi_offset r15, -56",
-        // Entry rsp is 8 mod 16; 6 pushes and 8 bytes of pad make it 16-aligned at the call.
+        // Entry rsp is 8 mod 16; 6 pushes + 8 B zeroed pad make it 16-aligned at the call.
         "sub rsp, 8",
+        "mov qword ptr [rsp], 0",
         // cb(ctx, sp): rdi already holds ctx.
         "mov rax, rsi",
         "mov rsi, rsp",
@@ -329,8 +330,7 @@ pub unsafe extern "sysv64" fn ep9_spill_sysv64(
     )
 }
 
-/// Microsoft x64 trampoline: `cb(ctx, sp)` after spilling rbx, rbp, rdi, rsi, r12-r15 and
-/// xmm6-xmm15.
+/// Microsoft x64 trampoline: `cb(ctx, sp)` after spilling rbx, rbp, rdi, rsi, r12-r15, xmm6-xmm15.
 ///
 /// Frame (264 B from `sp`): 32 B shadow space for `cb`, xmm6-xmm15 (160 B), 8 B pad,
 /// r15, r14, r13, r12, rsi, rdi, rbx, rbp.
@@ -397,6 +397,14 @@ pub unsafe extern "win64" fn ep9_spill_win64(
         "movaps xmmword ptr [rsp + 176], xmm15",
         seh!(".seh_savexmm xmm15, 176"),
         seh!(".seh_endprologue"),
+        // Zero the 32 B shadow space and 8 B alignment pad so conservative scans of `[sp, sp + 264)`
+        // never see stale stack words left by earlier calls.
+        "xor eax, eax",
+        "mov qword ptr [rsp], rax",
+        "mov qword ptr [rsp + 8], rax",
+        "mov qword ptr [rsp + 16], rax",
+        "mov qword ptr [rsp + 24], rax",
+        "mov qword ptr [rsp + 192], rax",
         // cb(ctx, sp): rcx already holds ctx; [rsp, rsp + 32) is the callee's shadow space.
         "mov rax, rdx",
         "mov rdx, rsp",

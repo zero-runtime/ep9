@@ -170,40 +170,48 @@ pub(crate) fn words_of(
     let cage = rt.heap.cage_base();
     let first = core::ptr::from_ref(rt).addr();
     let mut names = BTreeMap::from([(first, "Runtime".to_string())]);
-    let mut todo = VecDeque::from([(first, size_of::<Runtime>())]);
-    if let Some(cx) = cx {
-        let cx = core::ptr::from_ref(cx).addr();
-        names.insert(cx, "Cx".to_string());
-        todo.push_back((cx, size_of::<Cx>()));
-    }
+    let cx = cx.map(|cx| {
+        let addr = core::ptr::from_ref(cx).addr();
+        names.insert(addr, "Cx".to_string());
+        addr
+    });
     let mut words = BTreeMap::new();
-    while let Some((from, size)) = todo.pop_front() {
-        for at in (0..size / 8 * 8).step_by(8) {
-            let field = fields.iter().find(|f| from == first && f.1.contains(&at));
-            let place = match field {
-                Some((name, _)) if *name == "heap" || caches.contains(name) => continue,
-                Some((name, bytes)) => format!("{name}+{:#x}", at - bytes.start),
-                None => format!("{}>+{at:#x}", names[&from]),
-            };
-            // SAFETY: a word of the runtime or of a live allocation, which `made` filled first.
-            let w = unsafe { ((from + at) as *const u64).read_volatile() };
-            let to = w as usize;
-            let word = if let Some((block, size)) = block_of(live, to) {
-                if left_out.contains(&block) {
-                    continue;
-                }
-                let name = names.entry(block).or_insert_with(|| {
-                    todo.push_back((block, size));
-                    place.clone()
-                });
-                Word::Rust(name.clone(), to - block)
-            } else if (cage..cage + shape::CAGE_ALIGN).contains(&to) {
-                Word::Cell(to - cage)
-            } else {
-                Word::Bits(w)
-            };
-            words.insert(place, word);
+    let mut walk = |root: usize, root_size: usize| {
+        let mut todo = VecDeque::from([(root, root_size)]);
+        while let Some((from, size)) = todo.pop_front() {
+            for at in (0..size / 8 * 8).step_by(8) {
+                let field = fields.iter().find(|f| from == first && f.1.contains(&at));
+                let place = match field {
+                    Some((name, _)) if *name == "heap" || caches.contains(name) => continue,
+                    Some((name, bytes)) => format!("{name}+{:#x}", at - bytes.start),
+                    None => format!("{}>+{at:#x}", names[&from]),
+                };
+                // SAFETY: a word of the runtime or of a live allocation, which `made` filled first.
+                let w = unsafe { ((from + at) as *const u64).read_volatile() };
+                let to = w as usize;
+                let word = if let Some((block, size)) = block_of(live, to) {
+                    if left_out.contains(&block) {
+                        continue;
+                    }
+                    let name = names.entry(block).or_insert_with(|| {
+                        todo.push_back((block, size));
+                        place.clone()
+                    });
+                    Word::Rust(name.clone(), to - block)
+                } else if (cage..cage + shape::CAGE_ALIGN).contains(&to) {
+                    Word::Cell(to - cage)
+                } else {
+                    Word::Bits(w)
+                };
+                words.insert(place, word);
+            }
         }
+    };
+    // Walk `Runtime` to completion before `Cx`, so a direct pointer in `Cx` (e.g. `CX_ROOTS`)
+    // never claims and renames an allocation that `Runtime` reaches at a greater depth.
+    walk(first, size_of::<Runtime>());
+    if let Some(cx) = cx {
+        walk(cx, size_of::<Cx>());
     }
     words
 }

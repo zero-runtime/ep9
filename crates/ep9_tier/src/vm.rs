@@ -995,10 +995,13 @@ impl IsolateTier {
         self.dirty_huge.retain(|b| !targets.contains(b));
     }
 
-    /// Looks at all chunks but the newest one: a later round knows which of their functions ran since then.
-    fn look(&mut self, cx: &mut TierCx<'_>) {
-        let newest = self.spaces.len() - 1;
-        let spaces = &mut self.spaces[..newest];
+    /// Looks at all chunks but the newest one (or all chunks when `include_newest` is true,
+    /// because a round just freed room and the caller is about to append a new chunk): a later
+    /// round knows which of their functions ran since then.
+    fn look(&mut self, cx: &mut TierCx<'_>, include_newest: bool) {
+        let len = self.spaces.len();
+        let upto = if include_newest { len } else { len - 1 };
+        let spaces = &mut self.spaces[..upto];
         spaces.iter_mut().for_each(|s| s.looked = true);
         let chunks: Vec<_> = spaces.iter().map(CodeSpace::chunk_range).collect();
         cx.look(&chunks);
@@ -1013,8 +1016,9 @@ impl IsolateTier {
         let chunks = self.spaces.len();
         let ended = cx.round(|r| self.end_chunks(r, cap, need));
         self.opt.unroot(cx);
-        self.look(cx);
-        self.brake.ran(before - self.committed(), cap);
+        let freed = before - self.committed();
+        self.look(cx, freed > 0);
+        self.brake.ran(freed, cap);
         ROUNDS.add(from.elapsed(), ended, chunks - self.spaces.len());
     }
 
