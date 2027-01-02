@@ -1,0 +1,72 @@
+[
+  {
+    message: 'Expected the calls function to be executed 2 time(s) but was executed 0 time(s).',
+    actual: 0,
+    expected: 2,
+    operator: 'calls',
+    stack: true
+  },
+  {
+    message: 'Expected the calls function to be executed 3 time(s) but was executed 0 time(s).',
+    actual: 0,
+    expected: 3,
+    operator: 'calls',
+    stack: true
+  },
+  {
+    message: 'Expected the calls function to be executed 1 time(s) but was executed 0 time(s).',
+    actual: 0,
+    expected: 1,
+    operator: 'calls',
+    stack: true
+  }
+]
+AssertionError ERR_ASSERTION Functions were not called the expected number of times undefined
+8
+[
+  { thisArg: undefined, arguments: [ 4 ] },
+  { thisArg: { t: 1 }, arguments: [ 1, 2 ] }
+]
+2
+undefined
+AssertionError ERR_ASSERTION Expected the calls function to be executed 1 time(s) but was executed 2 time(s). undefined
+[]
+3
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received undefined undefined
+undefined
+'function'
+'function'
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received null undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received null undefined
+TypeError undefined Cannot read properties of null (reading 'name') undefined
+TypeError ERR_INVALID_ARG_TYPE The "expected" argument must be of type number. Received null undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received 1 undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received 1 undefined
+'function'
+'function'
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received 'a' undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received 'a' undefined
+TypeError undefined Cannot create proxy with a non-object as target or handler undefined
+TypeError ERR_INVALID_ARG_TYPE The "expected" argument must be of type number. Received type string ('a') undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received {} undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received {} undefined
+'object'
+TypeError ERR_INVALID_ARG_TYPE The "expected" argument must be of type number. Received an instance of Object undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received [Function (anonymous)] undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'tracked' is not a tracked function. Received [Function (anonymous)] undefined
+'function'
+TypeError ERR_INVALID_ARG_TYPE The "expected" argument must be of type number. Received function  undefined
+RangeError ERR_OUT_OF_RANGE The value of "expected" is out of range. It must be >= 1 && <= 4294967295. Received 0 undefined
+RangeError ERR_OUT_OF_RANGE The value of "expected" is out of range. It must be an integer. Received 1.5 undefined
+RangeError ERR_OUT_OF_RANGE The value of "expected" is out of range. It must be >= 1 && <= 4294967295. Received -1 undefined
+TypeError undefined Class constructor CallTracker cannot be invoked without 'new' undefined
+[ 'named', 2 ]
+Error undefined thrown undefined
+[ { thisArg: undefined, arguments: [] } ]
+true
+true
+[
+  CallTracker {},
+  [ 'constructor', 'reset', 'getCalls', 'calls', 'report', 'verify' ]
+]
+true

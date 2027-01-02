@@ -1,0 +1,196 @@
+test:enqueue { nesting: 0, name: "sync", type: "test", testId: 1, parentId: 0, tags: [], line: 16, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "sync", type: "test", testId: 1, parentId: 0, tags: [], line: 16, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "async", type: "test", testId: 2, parentId: 0, tags: [], line: 17, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "fails", type: "test", testId: 3, parentId: 0, tags: [], line: 18, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "fails later", type: "test", testId: 4, parentId: 0, tags: [], line: 19, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "throws a text", type: "test", testId: 5, parentId: 0, tags: [], line: 20, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "throws undefined", type: "test", testId: 6, parentId: 0, tags: [], line: 21, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "two callbacks", type: "test", testId: 7, parentId: 0, tags: [], line: 22, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "callback error", type: "test", testId: 8, parentId: 0, tags: [], line: 26, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "callback and promise", type: "test", testId: 9, parentId: 0, tags: [], line: 27, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "subtests", type: "test", testId: 10, parentId: 0, tags: [], line: 28, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "a subtest that nobody waits for", type: "test", testId: 11, parentId: 0, tags: [], line: 36, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "aborted", type: "test", testId: 12, parentId: 0, tags: [], line: 37, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "todo fails", type: "test", testId: 13, parentId: 0, tags: [], line: 38, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "expected", type: "test", testId: 14, parentId: 0, tags: [], line: 39, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "expected, but passes", type: "test", testId: 15, parentId: 0, tags: [], line: 40, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "plan", type: "test", testId: 16, parentId: 0, tags: [], line: 41, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "plan is short", type: "test", testId: 17, parentId: 0, tags: [], line: 42, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "skips itself", type: "test", testId: 18, parentId: 0, tags: [], line: 43, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "<&\"'> # \\ names\nof \"two\" lines", type: "test", testId: 19, parentId: 0, tags: [], line: 44, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "<anonymous>", type: "test", testId: 20, parentId: 0, tags: [], line: 45, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "suite", type: "suite", testId: 21, parentId: 0, tags: [], line: 46, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "a suite that throws", type: "suite", testId: 27, parentId: 0, tags: [], line: 56, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "hooks that throw", type: "suite", testId: 29, parentId: 0, tags: [], line: 57, column: 1, file: mixed.js }
+test:enqueue { nesting: 0, name: "skipped", type: "suite", testId: 31, parentId: 0, tags: [], line: 61, column: 10, file: mixed.js }
+test:complete { name: "sync", nesting: 0, testNumber: 1, testId: 1, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 16, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "sync", testId: 1, parentId: 0, tags: [], line: 16, column: 1, file: mixed.js }
+test:pass { name: "sync", nesting: 0, testNumber: 1, testId: 1, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 16, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "async", type: "test", testId: 2, parentId: 0, tags: [], line: 17, column: 1, file: mixed.js }
+test:complete { name: "async", nesting: 0, testNumber: 2, testId: 2, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 17, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "async", testId: 2, parentId: 0, tags: [], line: 17, column: 1, file: mixed.js }
+test:pass { name: "async", nesting: 0, testNumber: 2, testId: 2, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 17, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "fails", type: "test", testId: 3, parentId: 0, tags: [], line: 18, column: 1, file: mixed.js }
+test:complete { name: "fails", nesting: 0, testNumber: 3, testId: 3, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "boom" <Error undefined undefined "boom" ->>, passed: false }, tags: [], line: 18, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "fails", testId: 3, parentId: 0, tags: [], line: 18, column: 1, file: mixed.js }
+test:fail { name: "fails", nesting: 0, testNumber: 3, testId: 3, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "boom" <Error undefined undefined "boom" ->> }, tags: [], line: 18, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "fails later", type: "test", testId: 4, parentId: 0, tags: [], line: 19, column: 1, file: mixed.js }
+test:complete { name: "fails later", nesting: 0, testNumber: 4, testId: 4, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "late" <TypeError undefined undefined "late" ->>, passed: false }, tags: [], line: 19, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "fails later", testId: 4, parentId: 0, tags: [], line: 19, column: 1, file: mixed.js }
+test:fail { name: "fails later", nesting: 0, testNumber: 4, testId: 4, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "late" <TypeError undefined undefined "late" ->> }, tags: [], line: 19, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "throws a text", type: "test", testId: 5, parentId: 0, tags: [], line: 20, column: 1, file: mixed.js }
+test:complete { name: "throws a text", nesting: 0, testNumber: 5, testId: 5, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "text" "text">, passed: false }, tags: [], line: 20, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "throws a text", testId: 5, parentId: 0, tags: [], line: 20, column: 1, file: mixed.js }
+test:fail { name: "throws a text", nesting: 0, testNumber: 5, testId: 5, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "text" "text"> }, tags: [], line: 20, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "throws undefined", type: "test", testId: 6, parentId: 0, tags: [], line: 21, column: 1, file: mixed.js }
+test:complete { name: "throws undefined", nesting: 0, testNumber: 6, testId: 6, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "undefined" undefined>, passed: false }, tags: [], line: 21, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "throws undefined", testId: 6, parentId: 0, tags: [], line: 21, column: 1, file: mixed.js }
+test:fail { name: "throws undefined", nesting: 0, testNumber: 6, testId: 6, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "undefined" undefined> }, tags: [], line: 21, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "two callbacks", type: "test", testId: 7, parentId: 0, tags: [], line: 22, column: 1, file: mixed.js }
+test:complete { name: "two callbacks", nesting: 0, testNumber: 7, testId: 7, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 22, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "two callbacks", testId: 7, parentId: 0, tags: [], line: 22, column: 1, file: mixed.js }
+test:pass { name: "two callbacks", nesting: 0, testNumber: 7, testId: 7, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 22, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "callback error", type: "test", testId: 8, parentId: 0, tags: [], line: 26, column: 1, file: mixed.js }
+test:complete { name: "callback error", nesting: 0, testNumber: 8, testId: 8, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "given" <Error undefined undefined "given" ->>, passed: false }, tags: [], line: 26, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "callback error", testId: 8, parentId: 0, tags: [], line: 26, column: 1, file: mixed.js }
+test:fail { name: "callback error", nesting: 0, testNumber: 8, testId: 8, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "given" <Error undefined undefined "given" ->> }, tags: [], line: 26, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "callback and promise", type: "test", testId: 9, parentId: 0, tags: [], line: 27, column: 1, file: mixed.js }
+test:complete { name: "callback and promise", nesting: 0, testNumber: 9, testId: 9, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE callbackAndPromisePresent "passed a callback but also returned a Promise" "passed a callback but also returned a Promise">, passed: false }, tags: [], line: 27, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "callback and promise", testId: 9, parentId: 0, tags: [], line: 27, column: 1, file: mixed.js }
+test:fail { name: "callback and promise", nesting: 0, testNumber: 9, testId: 9, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE callbackAndPromisePresent "passed a callback but also returned a Promise" "passed a callback but also returned a Promise"> }, tags: [], line: 27, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "subtests", type: "test", testId: 10, parentId: 0, tags: [], line: 28, column: 1, file: mixed.js }
+test:enqueue { nesting: 1, name: "one", type: "test", testId: 32, parentId: 10, tags: [], line: 32, column: 11, file: mixed.js }
+test:dequeue { nesting: 1, name: "one", type: "test", testId: 32, parentId: 10, tags: [], line: 32, column: 11, file: mixed.js }
+test:complete { name: "one", nesting: 1, testNumber: 1, testId: 32, parentId: 10, details: { duration_ms: number, type: "test", classname: "subtests", passed: true }, tags: [], line: 32, column: 11, file: mixed.js }
+test:start { nesting: 0, name: "subtests", testId: 10, parentId: 0, tags: [], line: 28, column: 1, file: mixed.js }
+test:start { nesting: 1, name: "one", testId: 32, parentId: 10, tags: [], line: 32, column: 11, file: mixed.js }
+test:pass { name: "one", nesting: 1, testNumber: 1, testId: 32, parentId: 10, details: { duration_ms: number, type: "test", classname: "subtests" }, tags: [], classname: "subtests", line: 32, column: 11, file: mixed.js }
+test:enqueue { nesting: 1, name: "two", type: "test", testId: 33, parentId: 10, tags: [], line: 33, column: 11, file: mixed.js }
+test:dequeue { nesting: 1, name: "two", type: "test", testId: 33, parentId: 10, tags: [], line: 33, column: 11, file: mixed.js }
+test:complete { name: "two", nesting: 1, testNumber: 2, testId: 33, parentId: 10, details: { duration_ms: number, type: "test", classname: "subtests", passed: true }, tags: [], line: 33, column: 11, file: mixed.js, skip: "not now" }
+test:start { nesting: 1, name: "two", testId: 33, parentId: 10, tags: [], line: 33, column: 11, file: mixed.js }
+test:pass { name: "two", nesting: 1, testNumber: 2, testId: 33, parentId: 10, details: { duration_ms: number, type: "test", classname: "subtests" }, tags: [], classname: "subtests", line: 33, column: 11, file: mixed.js, skip: "not now" }
+test:enqueue { nesting: 1, name: "three", type: "test", testId: 34, parentId: 10, tags: [], line: 34, column: 11, file: mixed.js }
+test:dequeue { nesting: 1, name: "three", type: "test", testId: 34, parentId: 10, tags: [], line: 34, column: 11, file: mixed.js }
+test:enqueue { nesting: 2, name: "deep", type: "test", testId: 35, parentId: 34, tags: [], line: 34, column: 48, file: mixed.js }
+test:dequeue { nesting: 2, name: "deep", type: "test", testId: 35, parentId: 34, tags: [], line: 34, column: 48, file: mixed.js }
+test:complete { name: "deep", nesting: 2, testNumber: 1, testId: 35, parentId: 34, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "deep" <Error undefined undefined "deep" ->>, classname: "subtests.three", passed: false }, tags: [], line: 34, column: 48, file: mixed.js }
+test:start { nesting: 1, name: "three", testId: 34, parentId: 10, tags: [], line: 34, column: 11, file: mixed.js }
+test:start { nesting: 2, name: "deep", testId: 35, parentId: 34, tags: [], line: 34, column: 48, file: mixed.js }
+test:fail { name: "deep", nesting: 2, testNumber: 1, testId: 35, parentId: 34, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "deep" <Error undefined undefined "deep" ->>, classname: "subtests.three" }, tags: [], classname: "subtests.three", line: 34, column: 48, file: mixed.js }
+test:complete { name: "three", nesting: 1, testNumber: 3, testId: 34, parentId: 10, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE subtestsFailed "1 subtest failed" "1 subtest failed">, classname: "subtests", passed: false }, tags: [], line: 34, column: 11, file: mixed.js }
+test:plan { nesting: 2, count: 1, line: 34, column: 11, file: mixed.js }
+test:fail { name: "three", nesting: 1, testNumber: 3, testId: 34, parentId: 10, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE subtestsFailed "1 subtest failed" "1 subtest failed">, classname: "subtests" }, tags: [], classname: "subtests", line: 34, column: 11, file: mixed.js }
+test:complete { name: "subtests", nesting: 0, testNumber: 10, testId: 10, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE subtestsFailed "1 subtest failed" "1 subtest failed">, passed: false }, tags: [], line: 28, column: 1, file: mixed.js }
+test:plan { nesting: 1, count: 3, line: 28, column: 1, file: mixed.js }
+test:fail { name: "subtests", nesting: 0, testNumber: 10, testId: 10, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE subtestsFailed "1 subtest failed" "1 subtest failed"> }, tags: [], line: 28, column: 1, file: mixed.js }
+test:diagnostic { nesting: 0, message: "a note", level: "info", line: 28, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "a subtest that nobody waits for", type: "test", testId: 11, parentId: 0, tags: [], line: 36, column: 1, file: mixed.js }
+test:enqueue { nesting: 1, name: "lost", type: "test", testId: 36, parentId: 11, tags: [], line: 36, column: 52, file: mixed.js }
+test:dequeue { nesting: 1, name: "lost", type: "test", testId: 36, parentId: 11, tags: [], line: 36, column: 52, file: mixed.js }
+test:complete { name: "lost", nesting: 1, testNumber: 1, testId: 36, parentId: 11, details: { duration_ms: number, type: "test", classname: "a subtest that nobody waits for", passed: true }, tags: [], line: 36, column: 52, file: mixed.js }
+test:start { nesting: 0, name: "a subtest that nobody waits for", testId: 11, parentId: 0, tags: [], line: 36, column: 1, file: mixed.js }
+test:start { nesting: 1, name: "lost", testId: 36, parentId: 11, tags: [], line: 36, column: 52, file: mixed.js }
+test:pass { name: "lost", nesting: 1, testNumber: 1, testId: 36, parentId: 11, details: { duration_ms: number, type: "test", classname: "a subtest that nobody waits for" }, tags: [], classname: "a subtest that nobody waits for", line: 36, column: 52, file: mixed.js }
+test:complete { name: "a subtest that nobody waits for", nesting: 0, testNumber: 11, testId: 11, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 36, column: 1, file: mixed.js }
+test:plan { nesting: 1, count: 1, line: 36, column: 1, file: mixed.js }
+test:pass { name: "a subtest that nobody waits for", nesting: 0, testNumber: 11, testId: 11, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 36, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "aborted", type: "test", testId: 12, parentId: 0, tags: [], line: 37, column: 1, file: mixed.js }
+test:complete { name: "aborted", nesting: 0, testNumber: 12, testId: 12, parentId: 0, details: { duration_ms: number, type: "test", error: <Error undefined testAborted "the reason" ->, passed: false }, tags: [], line: 37, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "aborted", testId: 12, parentId: 0, tags: [], line: 37, column: 1, file: mixed.js }
+test:fail { name: "aborted", nesting: 0, testNumber: 12, testId: 12, parentId: 0, details: { duration_ms: number, type: "test", error: <Error undefined testAborted "the reason" -> }, tags: [], line: 37, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "todo fails", type: "test", testId: 13, parentId: 0, tags: [], line: 38, column: 1, file: mixed.js }
+test:complete { name: "todo fails", nesting: 0, testNumber: 13, testId: 13, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "todo" <Error undefined undefined "todo" ->>, passed: false }, tags: [], line: 38, column: 1, file: mixed.js, todo: "later" }
+test:start { nesting: 0, name: "todo fails", testId: 13, parentId: 0, tags: [], line: 38, column: 1, file: mixed.js }
+test:fail { name: "todo fails", nesting: 0, testNumber: 13, testId: 13, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "todo" <Error undefined undefined "todo" ->> }, tags: [], line: 38, column: 1, file: mixed.js, todo: "later" }
+test:dequeue { nesting: 0, name: "expected", type: "test", testId: 14, parentId: 0, tags: [], line: 39, column: 1, file: mixed.js }
+test:complete { name: "expected", nesting: 0, testNumber: 14, testId: 14, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 39, column: 1, file: mixed.js, expectFailure: true }
+test:start { nesting: 0, name: "expected", testId: 14, parentId: 0, tags: [], line: 39, column: 1, file: mixed.js }
+test:pass { name: "expected", nesting: 0, testNumber: 14, testId: 14, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 39, column: 1, file: mixed.js, expectFailure: true }
+test:dequeue { nesting: 0, name: "expected, but passes", type: "test", testId: 15, parentId: 0, tags: [], line: 40, column: 1, file: mixed.js }
+test:complete { name: "expected, but passes", nesting: 0, testNumber: 15, testId: 15, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE expectedFailure "test was expected to fail but passed" "test was expected to fail but passed">, passed: false }, tags: [], line: 40, column: 1, file: mixed.js, expectFailure: "a label" }
+test:start { nesting: 0, name: "expected, but passes", testId: 15, parentId: 0, tags: [], line: 40, column: 1, file: mixed.js }
+test:fail { name: "expected, but passes", nesting: 0, testNumber: 15, testId: 15, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE expectedFailure "test was expected to fail but passed" "test was expected to fail but passed"> }, tags: [], line: 40, column: 1, file: mixed.js, expectFailure: "a label" }
+test:dequeue { nesting: 0, name: "plan", type: "test", testId: 16, parentId: 0, tags: [], line: 41, column: 1, file: mixed.js }
+test:complete { name: "plan", nesting: 0, testNumber: 16, testId: 16, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 41, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "plan", testId: 16, parentId: 0, tags: [], line: 41, column: 1, file: mixed.js }
+test:pass { name: "plan", nesting: 0, testNumber: 16, testId: 16, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 41, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "plan is short", type: "test", testId: 17, parentId: 0, tags: [], line: 42, column: 1, file: mixed.js }
+test:complete { name: "plan is short", nesting: 0, testNumber: 17, testId: 17, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "plan expected 2 assertions but received 1" "plan expected 2 assertions but received 1">, passed: false }, tags: [], line: 42, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "plan is short", testId: 17, parentId: 0, tags: [], line: 42, column: 1, file: mixed.js }
+test:fail { name: "plan is short", nesting: 0, testNumber: 17, testId: 17, parentId: 0, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "plan expected 2 assertions but received 1" "plan expected 2 assertions but received 1"> }, tags: [], line: 42, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "skips itself", type: "test", testId: 18, parentId: 0, tags: [], line: 43, column: 1, file: mixed.js }
+test:complete { name: "skips itself", nesting: 0, testNumber: 18, testId: 18, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 43, column: 1, file: mixed.js, skip: "no" }
+test:start { nesting: 0, name: "skips itself", testId: 18, parentId: 0, tags: [], line: 43, column: 1, file: mixed.js }
+test:pass { name: "skips itself", nesting: 0, testNumber: 18, testId: 18, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 43, column: 1, file: mixed.js, skip: "no" }
+test:dequeue { nesting: 0, name: "<&\"'> # \\ names\nof \"two\" lines", type: "test", testId: 19, parentId: 0, tags: [], line: 44, column: 1, file: mixed.js }
+test:complete { name: "<&\"'> # \\ names\nof \"two\" lines", nesting: 0, testNumber: 19, testId: 19, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 44, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "<&\"'> # \\ names\nof \"two\" lines", testId: 19, parentId: 0, tags: [], line: 44, column: 1, file: mixed.js }
+test:pass { name: "<&\"'> # \\ names\nof \"two\" lines", nesting: 0, testNumber: 19, testId: 19, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 44, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "<anonymous>", type: "test", testId: 20, parentId: 0, tags: [], line: 45, column: 1, file: mixed.js }
+test:complete { name: "<anonymous>", nesting: 0, testNumber: 20, testId: 20, parentId: 0, details: { duration_ms: number, type: "test", passed: true }, tags: [], line: 45, column: 1, file: mixed.js }
+test:start { nesting: 0, name: "<anonymous>", testId: 20, parentId: 0, tags: [], line: 45, column: 1, file: mixed.js }
+test:pass { name: "<anonymous>", nesting: 0, testNumber: 20, testId: 20, parentId: 0, details: { duration_ms: number, type: "test" }, tags: [], line: 45, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "suite", type: "test", testId: 21, parentId: 0, tags: [], line: 46, column: 1, file: mixed.js }
+test:enqueue { nesting: 1, name: "a", type: "test", testId: 22, parentId: 21, tags: [], line: 49, column: 3, file: mixed.js }
+test:dequeue { nesting: 1, name: "a", type: "test", testId: 22, parentId: 21, tags: [], line: 49, column: 3, file: mixed.js }
+test:enqueue { nesting: 1, name: "b", type: "test", testId: 23, parentId: 21, tags: [], line: 50, column: 6, file: mixed.js }
+test:enqueue { nesting: 1, name: "inner", type: "suite", testId: 24, parentId: 21, tags: [], line: 51, column: 3, file: mixed.js }
+test:complete { name: "a", nesting: 1, testNumber: 1, testId: 22, parentId: 21, details: { duration_ms: number, type: "test", classname: "suite", passed: true }, tags: [], line: 49, column: 3, file: mixed.js }
+test:start { nesting: 0, name: "suite", testId: 21, parentId: 0, tags: [], line: 46, column: 1, file: mixed.js }
+test:start { nesting: 1, name: "a", testId: 22, parentId: 21, tags: [], line: 49, column: 3, file: mixed.js }
+test:pass { name: "a", nesting: 1, testNumber: 1, testId: 22, parentId: 21, details: { duration_ms: number, type: "test", classname: "suite" }, tags: [], classname: "suite", line: 49, column: 3, file: mixed.js }
+test:dequeue { nesting: 1, name: "b", type: "suite", testId: 23, parentId: 21, tags: [], line: 50, column: 6, file: mixed.js }
+test:complete { name: "b", nesting: 1, testNumber: 2, testId: 23, parentId: 21, details: { duration_ms: number, type: "test", classname: "suite", passed: true }, tags: [], line: 50, column: 6, file: mixed.js, todo: true }
+test:start { nesting: 1, name: "b", testId: 23, parentId: 21, tags: [], line: 50, column: 6, file: mixed.js }
+test:pass { name: "b", nesting: 1, testNumber: 2, testId: 23, parentId: 21, details: { duration_ms: number, type: "test", classname: "suite" }, tags: [], classname: "suite", line: 50, column: 6, file: mixed.js, todo: true }
+test:dequeue { nesting: 1, name: "inner", type: "suite", testId: 24, parentId: 21, tags: [], line: 51, column: 3, file: mixed.js }
+test:enqueue { nesting: 2, name: "slow", type: "test", testId: 25, parentId: 24, tags: [], line: 52, column: 5, file: mixed.js }
+test:dequeue { nesting: 2, name: "slow", type: "test", testId: 25, parentId: 24, tags: [], line: 52, column: 5, file: mixed.js }
+test:enqueue { nesting: 2, name: "fast", type: "test", testId: 26, parentId: 24, tags: [], line: 53, column: 5, file: mixed.js }
+test:dequeue { nesting: 2, name: "fast", type: "test", testId: 26, parentId: 24, tags: [], line: 53, column: 5, file: mixed.js }
+test:complete { name: "fast", nesting: 2, testNumber: 2, testId: 26, parentId: 24, details: { duration_ms: number, type: "test", classname: "suite.inner", passed: true }, tags: [], line: 53, column: 5, file: mixed.js }
+test:complete { name: "slow", nesting: 2, testNumber: 1, testId: 25, parentId: 24, details: { duration_ms: number, type: "test", classname: "suite.inner", passed: true }, tags: [], line: 52, column: 5, file: mixed.js }
+test:start { nesting: 1, name: "inner", testId: 24, parentId: 21, tags: [], line: 51, column: 3, file: mixed.js }
+test:start { nesting: 2, name: "slow", testId: 25, parentId: 24, tags: [], line: 52, column: 5, file: mixed.js }
+test:pass { name: "slow", nesting: 2, testNumber: 1, testId: 25, parentId: 24, details: { duration_ms: number, type: "test", classname: "suite.inner" }, tags: [], classname: "suite.inner", line: 52, column: 5, file: mixed.js }
+test:start { nesting: 2, name: "fast", testId: 26, parentId: 24, tags: [], line: 53, column: 5, file: mixed.js }
+test:pass { name: "fast", nesting: 2, testNumber: 2, testId: 26, parentId: 24, details: { duration_ms: number, type: "test", classname: "suite.inner" }, tags: [], classname: "suite.inner", line: 53, column: 5, file: mixed.js }
+test:complete { name: "inner", nesting: 1, testNumber: 3, testId: 24, parentId: 21, details: { duration_ms: number, type: "suite", classname: "suite", passed: true }, tags: [], line: 51, column: 3, file: mixed.js }
+test:plan { nesting: 2, count: 2, line: 51, column: 3, file: mixed.js }
+test:pass { name: "inner", nesting: 1, testNumber: 3, testId: 24, parentId: 21, details: { duration_ms: number, type: "suite", classname: "suite" }, tags: [], classname: "suite", line: 51, column: 3, file: mixed.js }
+test:complete { name: "suite", nesting: 0, testNumber: 21, testId: 21, parentId: 0, details: { duration_ms: number, type: "suite", passed: true }, tags: [], line: 46, column: 1, file: mixed.js }
+test:plan { nesting: 1, count: 3, line: 46, column: 1, file: mixed.js }
+test:pass { name: "suite", nesting: 0, testNumber: 21, testId: 21, parentId: 0, details: { duration_ms: number, type: "suite" }, tags: [], line: 46, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "a suite that throws", type: "test", testId: 27, parentId: 0, tags: [], line: 56, column: 1, file: mixed.js }
+test:complete { name: "never", nesting: 1, testNumber: 1, testId: 28, parentId: 27, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE cancelledByParent "test did not finish before its parent and was cancelled" "test did not finish before its parent and was cancelled">, classname: "a suite that throws", passed: false }, tags: [], line: 56, column: 41, file: mixed.js }
+test:start { nesting: 0, name: "a suite that throws", testId: 27, parentId: 0, tags: [], line: 56, column: 1, file: mixed.js }
+test:start { nesting: 1, name: "never", testId: 28, parentId: 27, tags: [], line: 56, column: 41, file: mixed.js }
+test:fail { name: "never", nesting: 1, testNumber: 1, testId: 28, parentId: 27, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE cancelledByParent "test did not finish before its parent and was cancelled" "test did not finish before its parent and was cancelled">, classname: "a suite that throws" }, tags: [], classname: "a suite that throws", line: 56, column: 41, file: mixed.js }
+test:complete { name: "a suite that throws", nesting: 0, testNumber: 22, testId: 27, parentId: 0, details: { duration_ms: number, type: "suite", error: <Error ERR_TEST_FAILURE testCodeFailure "in the suite" <Error undefined undefined "in the suite" ->>, passed: false }, tags: [], line: 56, column: 1, file: mixed.js }
+test:plan { nesting: 1, count: 1, line: 56, column: 1, file: mixed.js }
+test:fail { name: "a suite that throws", nesting: 0, testNumber: 22, testId: 27, parentId: 0, details: { duration_ms: number, type: "suite", error: <Error ERR_TEST_FAILURE testCodeFailure "in the suite" <Error undefined undefined "in the suite" ->> }, tags: [], line: 56, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "hooks that throw", type: "test", testId: 29, parentId: 0, tags: [], line: 57, column: 1, file: mixed.js }
+test:enqueue { nesting: 1, name: "a", type: "test", testId: 30, parentId: 29, tags: [], line: 59, column: 3, file: mixed.js }
+test:dequeue { nesting: 1, name: "a", type: "test", testId: 30, parentId: 29, tags: [], line: 59, column: 3, file: mixed.js }
+test:complete { name: "a", nesting: 1, testNumber: 1, testId: 30, parentId: 29, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE hookFailed "failed running beforeEach hook" <Error undefined undefined "in the hook" ->>, classname: "hooks that throw", passed: false }, tags: [], line: 59, column: 3, file: mixed.js }
+test:start { nesting: 0, name: "hooks that throw", testId: 29, parentId: 0, tags: [], line: 57, column: 1, file: mixed.js }
+test:start { nesting: 1, name: "a", testId: 30, parentId: 29, tags: [], line: 59, column: 3, file: mixed.js }
+test:fail { name: "a", nesting: 1, testNumber: 1, testId: 30, parentId: 29, details: { duration_ms: number, type: "test", error: <Error ERR_TEST_FAILURE hookFailed "failed running beforeEach hook" <Error undefined undefined "in the hook" ->>, classname: "hooks that throw" }, tags: [], classname: "hooks that throw", line: 59, column: 3, file: mixed.js }
+test:complete { name: "hooks that throw", nesting: 0, testNumber: 23, testId: 29, parentId: 0, details: { duration_ms: number, type: "suite", error: <Error ERR_TEST_FAILURE subtestsFailed "1 subtest failed" "1 subtest failed">, passed: false }, tags: [], line: 57, column: 1, file: mixed.js }
+test:plan { nesting: 1, count: 1, line: 57, column: 1, file: mixed.js }
+test:fail { name: "hooks that throw", nesting: 0, testNumber: 23, testId: 29, parentId: 0, details: { duration_ms: number, type: "suite", error: <Error ERR_TEST_FAILURE subtestsFailed "1 subtest failed" "1 subtest failed"> }, tags: [], line: 57, column: 1, file: mixed.js }
+test:dequeue { nesting: 0, name: "skipped", type: "test", testId: 31, parentId: 0, tags: [], line: 61, column: 10, file: mixed.js }
+test:complete { name: "skipped", nesting: 0, testNumber: 24, testId: 31, parentId: 0, details: { duration_ms: number, type: "suite", passed: true }, tags: [], line: 61, column: 10, file: mixed.js, skip: true }
+test:start { nesting: 0, name: "skipped", testId: 31, parentId: 0, tags: [], line: 61, column: 10, file: mixed.js }
+test:pass { name: "skipped", nesting: 0, testNumber: 24, testId: 31, parentId: 0, details: { duration_ms: number, type: "suite" }, tags: [], line: 61, column: 10, file: mixed.js, skip: true }
+test:plan { nesting: 0, count: 24 }
+test:diagnostic { nesting: 0, message: "tests 31", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 5", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 13", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 12", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 2", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 2", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 2", level: "info" }
+test:diagnostic { nesting: 0, message: "duration_ms", level: "info" }
+event false

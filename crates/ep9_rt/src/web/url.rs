@@ -151,17 +151,24 @@ pub(crate) fn is_uncloneable<'s>(
 ) -> JsResult<bool> {
     let brands = match *kept {
         Some(brands) => brands,
-        None => {
-            // (each function that clones is one of the main realm, also when code of a context calls it)
-            let list = keep::own(cx, Own::UrlBrands)?;
-            let [url, params, pattern] = slots::<3>(cx, list, 0)?.map(|name| cx.as_key(name));
-            let (Some(url), Some(params), Some(pattern)) = (url, params, pattern) else {
-                return Err(broken_record(cx));
-            };
-            *kept.insert([url, params, pattern])
-        }
+        None => *kept.insert(brands(cx)?),
     };
     Ok(brands.iter().any(|&name| cx.private_get(v, name).is_some()))
+}
+
+fn brands<'s>(cx: &mut Cx<'s>) -> JsResult<Brands<'s>> {
+    // (each function that clones is one of the main realm, also when code of a context calls it)
+    let list = keep::own(cx, Own::UrlBrands)?;
+    match slots::<3>(cx, list, 0)?.map(|name| cx.as_key(name)) {
+        [Some(url), Some(params), Some(pattern)] => Ok([url, params, pattern]),
+        _ => Err(broken_record(cx)),
+    }
+}
+
+/// Whether `v` is a URL of this runtime.
+pub(crate) fn is_url<'s>(cx: &mut Cx<'s>, v: Local<'s, JsObject>) -> JsResult<bool> {
+    let [url, ..] = brands(cx)?;
+    Ok(cx.private_get(v, url).is_some())
 }
 
 /// The record `K.mods["ep9:url"]`.

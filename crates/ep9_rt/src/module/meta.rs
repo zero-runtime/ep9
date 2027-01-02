@@ -94,20 +94,24 @@ fn resolve<'s>(
     let Some(name) = cx.closure_data(args.callee()).as_string() else {
         return Err(cx.throw_type_error("ep9_rt: import.meta.resolve has no module"));
     };
-    let referrer = name;
     let name = cx.to_rust_string(name)?;
     let spec = cx.to_rust_string(args.get(0))?;
+    resolve_in(cx, &name, &spec)
+}
+
+/// The URL that `import` of `spec` in the module `name` loads (`import.meta.resolve`, the mocks of `node:test`).
+pub(crate) fn resolve_in<'s>(cx: &mut Cx<'s>, name: &str, spec: &str) -> JsResult<Local<'s>> {
     let rt = crate::node::shared(cx)?;
     if class::is_open(&rt) {
         let k = crate::keep::of_global(cx)?;
         let class = class::of(cx, k)?;
-        let given = [referrer.into(), cx.new_string(&spec)?.into()];
+        let given = [cx.new_string(name)?.into(), cx.new_string(spec)?.into()];
         if let Some(url) = class::ask(cx, &class, class::Hook::MetaResolve, &given)? {
             return Ok(url);
         }
     }
-    super::custom::check_specifier(cx, &spec)?;
-    let r = rt.loader.borrow_mut().resolve_url(&name, &spec);
+    super::custom::check_specifier(cx, spec)?;
+    let r = rt.loader.borrow_mut().resolve_url(name, spec);
     match r {
         Ok(url) => Ok(cx.new_string(&url)?.into()),
         Err(e) => Err(crate::node::throw_code(

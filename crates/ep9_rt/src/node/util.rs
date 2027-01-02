@@ -50,7 +50,7 @@ mod colors;
 pub(super) mod inspect_glue;
 mod system;
 mod text;
-mod types;
+pub(super) mod types;
 pub(super) mod width;
 mod wrap;
 
@@ -65,6 +65,7 @@ use super::{console, dotenv, errors, get, shared};
 pub(super) use text::strip_utf16 as strip_vt;
 
 pub(crate) use colors::make_colors;
+pub(super) use colors::should_colorize;
 pub(crate) use inspect_glue::make_inspect_record;
 pub(crate) use types::types_object;
 

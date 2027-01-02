@@ -67,6 +67,8 @@ pub(crate) struct Shared {
     pub(crate) hooks: crate::node::async_hooks::scope::State,
     /// What Rust knows of `node:diagnostics_channel`.
     pub(crate) channels: crate::node::diagnostics_channel::State,
+    /// The tests of `node:test` (`node/test_runner/`).
+    pub(crate) tests: crate::node::test_runner::State,
     /// The open files of `node:fs` by their numbers (`node/fs/files.rs`).
     pub(crate) files: crate::node::Files,
     /// True once `node:module` is open: the program can have changed a step of `require`

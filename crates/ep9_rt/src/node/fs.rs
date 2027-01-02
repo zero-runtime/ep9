@@ -40,7 +40,7 @@ mod dir;
 mod error;
 mod files;
 mod front;
-mod glob;
+pub(super) mod glob;
 mod handle;
 mod more;
 mod ops;

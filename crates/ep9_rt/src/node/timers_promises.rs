@@ -306,20 +306,12 @@ fn settle_promises<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s,
     let made = cx.new_object();
     cx.define_host_members(made, timers_promises_table, data)?;
 
-    // Load lazy strict-TS `async function* setInterval` (`lib/timers_interval.ts`).
-    let host = cx.new_object();
-    cx.define_host_members(host, interval_host_table, data)?;
     let timers_rec = keep::timers(cx, k)?;
     let start_int = cx.new_builtin_closure(timers::set_interval, "setInterval", 2, timers_rec);
     let clear_int = cx.new_builtin_closure(timers::clear_timeout, "clearInterval", 1, timers_rec);
     let unref_fn = cx.new_builtin_closure(abort::host_unref, "unref", 1, k);
-    let safe_promise = cx.intrinsic(IntrinsicId::Promise);
-    cx.create_data_property_or_throw(host, "startInterval", start_int)?;
-    cx.create_data_property_or_throw(host, "clearInterval", clear_int)?;
-    cx.create_data_property_or_throw(host, "unref", unref_fn)?;
-    cx.create_data_property_or_throw(host, "SafePromise", safe_promise)?;
-    let factory = run_lib_ts(cx, FILE, TIMERS_INTERVAL_TS)?;
-    let set_interval_fn = cx.call(factory, Local::undefined(), &[host.into()])?;
+    let timers = [start_int.into(), clear_int.into(), unref_fn.into()];
+    let set_interval_fn = interval_generator(cx, data, timers)?;
     cx.create_data_property_or_throw(made, "setInterval", set_interval_fn)?;
 
     // Build `Scheduler` class and `scheduler` singleton instance (`[kScheduler]: true`).
@@ -338,6 +330,34 @@ fn settle_promises<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s,
         }
     }
     Ok(made)
+}
+
+/// The lazy strict-TS `async function* setInterval` (`lib/timers_interval.ts`) on the functions `start`, `clear` and
+/// `unref`.
+fn interval_generator<'s>(
+    cx: &mut Cx<'s>,
+    data: Local<'s, JsArray>,
+    [start, clear, unref]: [Local<'s>; 3],
+) -> JsResult<Local<'s>> {
+    let host = cx.new_object();
+    cx.define_host_members(host, interval_host_table, data)?;
+    let safe_promise = cx.intrinsic(IntrinsicId::Promise);
+    cx.create_data_property_or_throw(host, "startInterval", start)?;
+    cx.create_data_property_or_throw(host, "clearInterval", clear)?;
+    cx.create_data_property_or_throw(host, "unref", unref)?;
+    cx.create_data_property_or_throw(host, "SafePromise", safe_promise)?;
+    let factory = run_lib_ts(cx, FILE, TIMERS_INTERVAL_TS)?;
+    cx.call(factory, Local::undefined(), &[host.into()])
+}
+
+/// The same for the timers of a mock (`node:test`): `timers` are its `start`, `clear` and `unref`.
+pub(super) fn mocked_interval<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    timers: [Local<'s>; 3],
+) -> JsResult<Local<'s>> {
+    let data = init_tp_data(cx, k)?;
+    interval_generator(cx, data, timers)
 }
 
 // ---- Validation, AbortError & AbortSignal helpers ----------------------------------------------

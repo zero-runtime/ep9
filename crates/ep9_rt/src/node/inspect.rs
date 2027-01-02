@@ -68,7 +68,9 @@ use ep9_vm::{
     ScratchList,
 };
 
+use super::util::types::{is_arguments_like, is_namespace_like};
 use crate::keep;
+use crate::web::is_url;
 
 /// The `K.mods` key of the record of `node/util/inspect_glue.rs`: `{ inspect, defaults,
 /// stylizeNoColor, stylizeWithColor, primordials }`. Not a module id.
@@ -1478,10 +1480,16 @@ impl<'s> Inspector<'_, 's> {
                 picked.push(i);
                 continue;
             }
-            if cx
-                .get_own_property(o, key)?
-                .is_some_and(|d| d.enumerable == Some(true))
-            {
+            let shown = match cx.get_own_property(o, key) {
+                Ok(d) => d.is_some_and(|d| d.enumerable == Some(true)),
+                // (the binding of a module that has no value yet; each export is enumerable)
+                Err(t) if is_namespace_like(cx, o)? => {
+                    cx.catch_exception(t)?;
+                    true
+                }
+                Err(t) => return Err(t),
+            };
+            if shown {
                 picked.push(i);
             }
         }
@@ -1838,7 +1846,12 @@ impl<'s> Inspector<'_, 's> {
                 }
                 Kind::Plain
             } else if c == Some("Object") {
-                if !tag.is_empty() {
+                // (an arguments object has names that are not shown; most objects have none)
+                let hides =
+                    self.p.show_hidden || cx.array_length(keys) != Some(picked.len() as u64);
+                if hides && is_arguments_like(cx, o)? {
+                    open = "[Arguments] {".to_string();
+                } else if !tag.is_empty() {
                     open = format!("{}{{", prefix(c, &tag, "Object", ""));
                 }
                 if picked.is_empty() && proto.is_empty() {
@@ -1904,8 +1917,17 @@ impl<'s> Inspector<'_, 's> {
                 };
                 open = format!("{}{{", prefix(c, &tag, f, ""));
                 Kind::Weak
+            } else if c.is_none() && is_namespace_like(cx, o)? {
+                open = format!("{}{{", prefix(c, &tag, "Module", ""));
+                Kind::Module
             } else if let Some((ty, text)) = self.boxed(cx, o)? {
                 base = self.boxed_base(cx, o, ty, &text, c, &tag, &mut picked)?;
+                if picked.is_empty() && proto.is_empty() {
+                    return Ok(base);
+                }
+                Kind::Plain
+            } else if let Some(href) = self.href(cx, o, recurse)? {
+                base = self.read_raw_value(cx, href)?;
                 if picked.is_empty() && proto.is_empty() {
                     return Ok(base);
                 }
@@ -2026,6 +2048,20 @@ impl<'s> Inspector<'_, 's> {
             *s = self.read_raw_value(cx, v)?;
         }
         Ok(())
+    }
+
+    /// node's `isURL` and what it shows then. (The first read is node's too: it tells nearly each other object apart.)
+    fn href(
+        &self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        recurse: usize,
+    ) -> JsResult<Option<Local<'s>>> {
+        let href = cx.get(o, "href")?;
+        if !href.is_string() || self.depth_exceeded(recurse) || !is_url(cx, o)? {
+            return Ok(None);
+        }
+        cx.get(o, "href").map(Some)
     }
 
     /// node's `getBoxedBase`: `[Number: 1]`, `[String: 'a']` (its index keys are not shown).
@@ -2524,7 +2560,7 @@ impl<'s> Inspector<'_, 's> {
                 let s = self.buffer_contents(cx, o)?;
                 out.push(s);
             }
-            Kind::Plain | Kind::Error | Kind::Buffer(false) | Kind::DataView => {}
+            Kind::Plain | Kind::Module | Kind::Error | Kind::Buffer(false) | Kind::DataView => {}
         }
         let (extra, typed): (&[&str], bool) = match kind {
             Kind::Typed(_, true) => (
@@ -2547,6 +2583,17 @@ impl<'s> Inspector<'_, 's> {
         }
         for at in picked {
             let k = cx.get_index(keys, u64::from(*at))?;
+            if matches!(kind, Kind::Module) {
+                // (node's `formatNamespaceObject`)
+                let key = cx.to_property_key(k)?;
+                if let Err(t) = cx.get_own_property(o, key) {
+                    cx.catch_exception(t)?;
+                    let name = self.key_name(cx, k, true)?;
+                    let text = self.style(cx, "<uninitialized>".to_string(), "special")?;
+                    out.push(format!("{name}: {text}"));
+                    continue;
+                }
+            }
             let s = self.property(cx, o, k, recurse, extras)?;
             out.push(s);
         }
@@ -3673,6 +3720,8 @@ enum Kind {
     Promise,
     Weak,
     Error,
+    /// The namespace object of a module.
+    Module,
     Plain,
 }
 

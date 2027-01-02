@@ -32,14 +32,14 @@
 //!    make ─► Data (record Array, closure data of every function)
 //!      AssertionError   class extends Error (error.rs + diff.rs)
 //!      Assert           function_class + enumerable Assert.prototype methods (checks.rs, async_checks.rs)
-//!      assert (ok)      constructible HostFn with ShortOk + 21 own enumerable exports
+//!      assert (ok)      constructible HostFn with ShortOk + 22 own enumerable exports
 //!      assert.strict    constructible HostFn with ShortOk + strict aliases
 //!  require("node:util").isDeepStrictEqual ─► K.mods["ep9:comparisons"] (compare.rs)
 //!  failed assert.ok(expr) ─► StackFrame::source (or disk fallback) + UTF-16 scanner (source.rs)
 //! ```
 //!
-//! Not here: `CallTracker` (deprecated in Node 24) and `KeyObject` / `CryptoKey` comparisons
-//! (no `KeyObject`/`CryptoKey` brand in ep9 yet).
+//! `call_tracker.rs` is the deprecated `CallTracker`. Not here: `KeyObject` / `CryptoKey` comparisons (no
+//! `KeyObject`/`CryptoKey` brand in ep9 yet).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -49,6 +49,7 @@
 )]
 
 mod async_checks;
+mod call_tracker;
 mod checks;
 mod compare;
 mod diff;
@@ -116,6 +117,11 @@ pub(super) enum Item {
     KeyNotStrictEqual,
     KeyNotDeepStrictEqual,
     KeyPrototype,
+    /// The class, the function of the program for it, its private name and whether it warned.
+    CallTrackerClass,
+    CallTracker,
+    CallTrackerId,
+    CallTrackerWarned,
     Count,
 }
 
@@ -365,8 +371,9 @@ fn assert_class_table(t: &mut HostTable) {
         .constructs();
 }
 
-const ASSERT_EXPORTS: [(&str, Item); 21] = [
+const ASSERT_EXPORTS: [(&str, Item); 22] = [
     ("AssertionError", Item::AssertionError),
+    ("CallTracker", Item::CallTracker),
     ("ok", Item::OkFn),
     ("fail", Item::FailFn),
     ("equal", Item::EqualFn),
@@ -389,8 +396,9 @@ const ASSERT_EXPORTS: [(&str, Item); 21] = [
     ("Assert", Item::AssertCtor),
 ];
 
-const STRICT_EXPORTS: [(&str, Item); 21] = [
+const STRICT_EXPORTS: [(&str, Item); 22] = [
     ("AssertionError", Item::AssertionError),
+    ("CallTracker", Item::CallTracker),
     ("ok", Item::OkFn),
     ("fail", Item::FailFn),
     ("equal", Item::StrictEqualFn),
@@ -455,6 +463,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let assertion_error = cx.new_host_class(error::table, data.0, error_fn)?;
     data.set(cx, Item::AssertionError, assertion_error);
 
+    call_tracker::make(cx, data)?;
+
     let comparison = cx.new_host_class(checks::comparison_table, data.0, None)?;
     let comparison_proto = cx.get(comparison, "prototype")?;
     data.set(cx, Item::ComparisonProto, comparison_proto);
@@ -500,7 +510,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let (Some(ok_obj), Some(strict_obj)) = (ok_val.as_object(), strict_val.as_object()) else {
         return Err(cx.throw_type_error("ep9_rt: assert entry is not an object"));
     };
-    // Materialize `prototype` before adding the 21 exports so own-key order matches Node.
+    // Materialize `prototype` before adding the 22 exports so own-key order matches Node.
     let _ = cx.get(ok_obj, "prototype")?;
     let _ = cx.get(strict_obj, "prototype")?;
     cx.define_host_members(ok_obj, assert_exports_table, data.0)?;
@@ -509,6 +519,20 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     keep::mods_set(cx, k, "node:assert", ok_val)?;
     keep::mods_set(cx, k, STRICT, strict_val)?;
     Ok(if name == STRICT { strict_val } else { ok_val })
+}
+
+/// `innerOk(fn, args.length, ...args)`: the check of `t.assert.ok`, with `of` = a function of this module and `start`
+/// = the function that the stack of an error begins below.
+pub(super) fn ok_for<'s>(
+    cx: &mut Cx<'s>,
+    of: Local<'s>,
+    start: Local<'s>,
+    args: &Args<'s>,
+) -> JsResult<Local<'s>> {
+    match Data::from_local(cx.closure_data(of)) {
+        Some(data) => checks::inner_ok(cx, data, start, args),
+        None => Err(cx.throw_type_error("ep9_rt: missing assert state")),
+    }
 }
 
 #[cfg(test)]

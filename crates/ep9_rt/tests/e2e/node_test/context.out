@@ -1,0 +1,85 @@
+TypeError ERR_INVALID_ARG_TYPE The "name" argument must be of type string. Received type number (1) 
+TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) 
+TypeError ERR_INVALID_ARG_TYPE The "name" argument must be of type string. Received undefined 
+suite outer
+top undefined
+before outer outer
+members outer > members context.js false false null 0 [ 'slow', 'db', 'one' ]
+[] [
+  'after',       'afterEach',
+  'assert',      'attempt',
+  'before',      'beforeEach',
+  'constructor', 'diagnostic',
+  'error',       'filePath',
+  'fullName',    'log',
+  'mock',        'name',
+  'passed',      'plan',
+  'runOnly',     'signal',
+  'skip',        'tags',
+  'test',        'todo',
+  'waitFor',     'workerId'
+]
+true members
+members
+outer > members > child child [ 'slow', 'db', 'one' ]
+members
+register object
+register object
+Error undefined 2 is even 
+[
+  'deepEqual',              'deepStrictEqual',
+  'doesNotMatch',           'doesNotReject',
+  'doesNotThrow',           'equal',
+  'fail',                   'fileSnapshot',
+  'ifError',                'isOdd',
+  'match',                  'notDeepEqual',
+  'notDeepStrictEqual',     'notEqual',
+  'notStrictEqual',         'ok',
+  'partialDeepStrictEqual', 'rejects',
+  'snapshot',               'strictEqual',
+  'throws'
+]
+AssertionError ERR_ASSERTION Expected values to be strictly equal:
+
+1 !== 2
+ 
+after members true null
+3
+async
+Error undefined waitFor() timed out never
+TypeError ERR_INVALID_ARG_TYPE The "condition" argument must be of type function. Received type number (1) 
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) 
+TypeError ERR_INVALID_ARG_TYPE The "options.interval" property must be of type number. Received type string ('a') 
+RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 0 && <= 2147483647. Received -1 
+TypeError ERR_INVALID_ARG_TYPE The "count" argument must be of type number. Received type string ('a') 
+TypeError ERR_INVALID_ARG_TYPE The "options.wait" property must be one of type boolean or number. Received type string ('a') 
+Error ERR_TEST_FAILURE cannot set plan more than once 
+the last of the plan
+TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('a') 
+RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 4294967295. Received 0 
+TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received type string ('a') 
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) 
+TypeError ERR_INVALID_ARG_TYPE The "options.tags" property must be an instance of Array. Received type number (1) 
+no error undefined
+no error undefined
+no error undefined
+no error undefined
+no error undefined
+TypeError undefined Cannot read private member #test from an object whose class did not declare it 
+beforeEach good
+afterEach good true undefined
+beforeEach bad
+afterEach bad false the reason
+fail bad the reason
+after hooks 2
+fail hooks undefined
+[Object: null prototype] {
+  tests: 10,
+  failed: 1,
+  passed: 8,
+  cancelled: 0,
+  skipped: 1,
+  todo: 0,
+  topLevel: 6,
+  suites: 2
+}

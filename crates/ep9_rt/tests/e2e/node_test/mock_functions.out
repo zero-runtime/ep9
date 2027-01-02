@@ -1,0 +1,91 @@
+[Function: sum] 'sum' 2 3 7 2
+[
+  {
+    arguments: [ 1, 2 ],
+    error: undefined,
+    result: 3,
+    target: undefined,
+    this: undefined,
+    stack: true
+  },
+  {
+    arguments: [ 3, 4 ],
+    error: undefined,
+    result: 7,
+    target: undefined,
+    this: { t: 1 },
+    stack: true
+  }
+]
+false [ 'length', 'name', 'prototype' ] 'string'
+'once' 'x' 'the fifth' 'x'
+0 []
+2
+'mocked' 'mocked' 1
+Error undefined thrown
+'thrown' undefined
+C { a: 5 } true false true
+TypeError undefined Class constructor C cannot be invoked without 'new'
+3
+3 1 {
+  value: [Function: m],
+  writable: true,
+  enumerable: false,
+  configurable: true
+}
+{
+  value: [Function: m],
+  writable: true,
+  enumerable: false,
+  configurable: true
+} 3
+'mocked 3 4' 'S'
+7 's'
+'G' 1
+'1!' [ 1 ]
+2
+10 [ [ 'get', 10, true ] ] 1
+5 3
+8 7
+0
+1 { p: 1, q: [Getter] }
+2 3 1
+'mocked' true
+'z' true 1
+TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received null
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received null
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "methodName" argument must be one of type string or symbol. Received null
+TypeError ERR_INVALID_ARG_TYPE The "options.times" property must be of type number. Received null
+TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received null
+TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "methodName" argument must be one of type string or symbol. Received type number (1)
+no error
+TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type string ('a')
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received type string ('a')
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('a')
+TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('a')
+TypeError ERR_INVALID_ARG_VALUE The argument 'methodName' must be a method. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "options.times" property must be of type number. Received type string ('a')
+TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('a')
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received type string ('a')
+no error
+no error
+no error
+TypeError ERR_INVALID_ARG_VALUE The argument 'methodName' must be a method. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "methodName" argument must be one of type string or symbol. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "options.times" property must be of type number. Received an instance of Object
+TypeError ERR_INVALID_ARG_VALUE The argument 'propertyName' is not a property of the object. Received 'm'
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received an instance of Object
+TypeError ERR_INVALID_ARG_VALUE The property 'options.setter' cannot be used with 'options.getter'. Received true
+TypeError ERR_INVALID_ARG_VALUE The property 'options.getter' cannot be false. Received false
+TypeError undefined Cannot redefine property: k
+TypeError ERR_INVALID_ARG_VALUE The argument 'propertyName' is not a property of the object. Received 'a'
+'later' undefined true

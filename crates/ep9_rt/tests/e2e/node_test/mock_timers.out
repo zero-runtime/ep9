@@ -1,0 +1,70 @@
+Timeout {
+  id: 1,
+  callback: [Function (anonymous)],
+  runAt: 1010,
+  interval: undefined,
+  args: [ 1, 2 ],
+  priorityQueuePosition: 2
+}
+Timeout {
+  id: 2,
+  callback: [Function (anonymous)],
+  runAt: 1004,
+  interval: 4,
+  args: [ 'every' ],
+  priorityQueuePosition: 3
+}
+Timeout {
+  id: 3,
+  callback: [Function (anonymous)],
+  runAt: 999,
+  interval: undefined,
+  args: [],
+  priorityQueuePosition: 1
+}
+true true true true id,callback,runAt,interval,args,priorityQueuePosition
+soon
+1003 1970-01-01T00:00:01.003Z true true 7
+every every first every
+Timeout {
+  id: 2,
+  callback: [Function (anonymous)],
+  runAt: 1016,
+  interval: 4,
+  args: [ 'every' ],
+  priorityQueuePosition: 1
+}
+Timeout {
+  id: 2,
+  callback: [Function (anonymous)],
+  runAt: 1016,
+  interval: undefined,
+  args: [ 'every' ],
+  priorityQueuePosition: undefined
+}
+
+-1 0 1 1 NaN  2147483648 2.5 3 3
+5 5 7 9 4
+own i i i i i i nested
+reset
+17623 true
+Error ERR_INVALID_STATE Invalid state: You should enable MockTimers first by calling the .enable function
+Error ERR_INVALID_STATE Invalid state: You should enable MockTimers first by calling the .enable function
+TypeError ERR_INVALID_ARG_VALUE The property 'options.apis' option nothing is not supported. Received 'nothing'
+TypeError ERR_INVALID_ARG_TYPE The "options.apis" property must be an instance of Array. Received type string ('setTimeout')
+TypeError ERR_INVALID_ARG_VALUE The argument 'time' -1. Received 'positive integer'
+Error ERR_INVALID_STATE Invalid state: MockTimers is already enabled!
+TypeError ERR_INVALID_ARG_VALUE The argument 'time' -1. Received 'positive integer'
+TypeError ERR_INVALID_ARG_VALUE The argument 'time' -1. Received 'positive integer'
+AbortError ABORT_ERR the reason
+value
+undefined
+immediate
+false
+true AbortError
+{ value: 'turn', done: false }
+{ value: 'turn', done: false }
+{ value: 'turn', done: false }
+{ value: undefined, done: true }
+5000
+undefined true

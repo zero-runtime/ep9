@@ -44,7 +44,7 @@ use ep9_vm::{Args, Cx, ErrorKind, Isolate, JsObject, JsResult, Local, TerminateH
 use super::async_hooks::scope::{self, Held};
 use super::stdio::Outs;
 use super::worker_threads as ports;
-use super::{SharedNumbers, get, shared};
+use super::{SharedNumbers, TestOptions, get, shared};
 use crate::clone::{self, Wire};
 use crate::keep;
 use crate::loop_::{Idle, Signal, Source, Waker};
@@ -256,6 +256,11 @@ impl State {
                 argv: Default::default(),
                 cwd: None,
                 port: None,
+                // (a worker runs its own file, never the files of `--test`)
+                tests: TestOptions {
+                    test: false,
+                    ..opts.tests.clone()
+                },
                 units: None,
                 load_stats: false,
                 facts_out: None,

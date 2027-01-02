@@ -191,7 +191,7 @@ pub(super) fn forced_color_depth<'s>(cx: &mut Cx<'s>, force: Local<'s>) -> JsRes
 }
 
 /// node's `shouldColorize(stream)` (`lib/internal/util/colors.js`).
-pub(super) fn should_colorize<'s>(
+pub(in crate::node) fn should_colorize<'s>(
     cx: &mut Cx<'s>,
     process: Local<'s>,
     stream: Local<'s>,

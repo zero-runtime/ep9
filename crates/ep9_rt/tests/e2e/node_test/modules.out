@@ -1,0 +1,24 @@
+a b and a
+mocked a b and mocked a false
+Error ERR_INVALID_STATE Invalid state: Cannot mock './parts/a.cjs'. The module is already mocked.
+a b and a
+{ z: 1 } true
+true { z: 1 }
+d and mocked c mocked c
+d and c c
+[ 'd', 'default', 'more' ] the default mocked d 2
+mocked mocked [ 'readFileSync' ]
+mocked
+function
+Error ERR_MODULE_NOT_FOUND Cannot find module 'DIR/parts/nothing.js' imported from DIR/modules.js
+Error ERR_UNSUPPORTED_DIR_IMPORT Directory import 'DIR/parts' is not supported resolving ES modules imported from DIR/modules.js
+Error ERR_MODULE_NOT_FOUND Cannot find package 'a-package-that-is-not-there' imported from DIR/modules.js
+TypeError ERR_INVALID_ARG_TYPE The "specifier" argument must be of type string or an instance of URL. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.cache" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.exports" property must be of type object. Received type number (1)
+again
+a
+ 0
+ExperimentalWarning: Module mocking is an experimental feature and might change at any time undefined
+undefined

@@ -187,8 +187,10 @@ codes! {
     StreamWriteAfterEnd Error "ERR_STREAM_WRITE_AFTER_END" "write after end";
     Synthetic Error "ERR_SYNTHETIC" "JavaScript Callstack";
     SystemError Error "ERR_SYSTEM_ERROR" "A system error occurred";
+    TestFailure Error "ERR_TEST_FAILURE" "";
     TrailingJunkAfterStreamEnd TypeError "ERR_TRAILING_JUNK_AFTER_STREAM_END" "Trailing junk found after the end of the compressed stream";
     TtyInitFailed Error "ERR_TTY_INIT_FAILED" "TTY initialization failed";
+    UnavailableDuringExit Error "ERR_UNAVAILABLE_DURING_EXIT" "Cannot call function in process exit handler";
     UncaughtExceptionCaptureAlreadySet Error "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET" "`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active";
     UnescapedCharacters TypeError "ERR_UNESCAPED_CHARACTERS" "%s contains unescaped characters";
     UnhandledError Error "ERR_UNHANDLED_ERROR" "";

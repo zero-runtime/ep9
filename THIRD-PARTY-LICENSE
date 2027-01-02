@@ -854,6 +854,14 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           crates/ep9_rt/src/node/constants.rs (lib/constants.js); and
           crates/ep9_rt/src/node/punycode.rs (lib/punycode.js, which is
           Punycode.js, below).
+          Read from the sources at tag v24.22.1 (ce7aaf1c):
+          crates/ep9_rt/src/node/test_runner/ (node:test and
+          node:test/reporters in Rust, from lib/test.js, lib/test/reporters.js,
+          lib/internal/test_runner/ and lib/internal/main/test_runner.js),
+          crates/ep9_rt/src/node/lib/test_reporters.ts (the async generators of
+          lib/internal/test_runner/reporter/) and
+          crates/ep9_rt/src/node/assert/call_tracker.rs
+          (lib/internal/assert/calltracker.js, in Rust).
 Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
           buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, net/*.rs, dns.rs, dns/*.rs, dgram/*.rs, zlib/*.rs, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and

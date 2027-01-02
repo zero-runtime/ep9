@@ -1,0 +1,6 @@
+throw e; 7  TypeError [ERR_MISSING_ARGS]: The "url" argument must be specified
+throw e; 7  TypeError [ERR_INVALID_ARG_TYPE]: The "size" argument must be of type number. Received null
+throw e; 7  TypeError: own
+throw 'a text'; 7  a text
+throw Object.assign(new Error('second'), { code: 'OWN' }); 7  Error: second
+require("fs").readFileSync(1.5); 7  TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1.5)
