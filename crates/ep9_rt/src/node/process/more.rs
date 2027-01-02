@@ -380,6 +380,7 @@ pub(super) fn get_active_handles<'s>(
     let k = keep_of(cx, data)?;
     if !shared(cx)?.stdio.has_streams_open() {
         super::super::net::active(cx, k, out)?;
+        super::super::dgram::active(cx, k, out)?;
         watchers(cx, out)?;
         return Ok(out.into());
     }
@@ -398,6 +399,7 @@ pub(super) fn get_active_handles<'s>(
         }
     }
     super::super::net::active(cx, k, out)?;
+    super::super::dgram::active(cx, k, out)?;
     watchers(cx, out)?;
     Ok(out.into())
 }

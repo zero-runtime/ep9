@@ -116,7 +116,7 @@ const ZLIB_DEPS = {
 };
 // The calls of the system: the only crate of the runtime with unsafe code, in these files.
 const OS_CRATE = 'crates/ep9_os';
-const OS_UNSAFE = ['unix', 'windows', 'random', 'pipe/unix', 'pipe/windows', 'socket/unix', 'socket/windows', 'files/linux', 'files/macos', 'files/windows', 'folder/windows', 'watch/linux', 'watch/macos', 'watch/windows'].map((f) => `${OS_CRATE}/src/${f}.rs`);
+const OS_UNSAFE = ['unix', 'windows', 'random', 'pipe/unix', 'pipe/windows', 'socket/unix', 'socket/windows', 'socket/udp/unix', 'socket/udp/windows', 'dns/macos', 'dns/windows', 'files/linux', 'files/macos', 'files/windows', 'folder/windows', 'watch/linux', 'watch/macos', 'watch/windows'].map((f) => `${OS_CRATE}/src/${f}.rs`);
 // The crates of the join (MEMBER), and the lock files that they had before it: none may come back.
 const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE, ZLIB_CRATE];
 const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-extra.txt`];

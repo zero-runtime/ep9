@@ -129,7 +129,10 @@ pub(crate) enum Task {
     /// The socket of `node:net` with this id is ready for something: its events, each with its drain
     /// (`net/sock.rs`).
     Net(u32),
-    /// That socket closed: its close callback.
+    /// The socket of `node:dgram` with this id is ready for something: its events, each with its drain
+    /// (`net/udp.rs`).
+    Udp(u32),
+    /// A socket of one of these two closed: its close callback.
     NetClosed(u32),
     /// The watched files have events (`crate::watch`): each one in a turn of its own.
     #[cfg(unix)]
@@ -1093,6 +1096,28 @@ impl Loop {
     /// Closes the socket `id`: its descriptor now, its [`Task::NetClosed`] in the next CLOSE phase.
     pub(crate) fn sock_close(&self, id: u32) {
         self.net.borrow_mut().sock_close(id);
+        self.core.borrow_mut().handles.close_sock(id);
+    }
+
+    // ---- the sockets of node:dgram (`net/udp.rs`) ----
+
+    /// Sends one datagram from the socket `id` ([`Net::udp_send`]). False: it waits.
+    pub(crate) fn udp_send(
+        &self,
+        id: u32,
+        parts: &[std::io::IoSlice<'_>],
+        to: Option<&std::net::SocketAddr>,
+    ) -> std::io::Result<bool> {
+        let sent = self.net.borrow_mut().udp_send(id, parts, to)?;
+        if !sent {
+            self.socks_at(|net, rt| net.udp_wait(id, rt))?;
+        }
+        Ok(sent)
+    }
+
+    /// Closes the socket `id`: its descriptor now, its [`Task::NetClosed`] in the next CLOSE phase.
+    pub(crate) fn udp_close(&self, id: u32) {
+        self.net.borrow_mut().udp_close(id);
         self.core.borrow_mut().handles.close_sock(id);
     }
 }

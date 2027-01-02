@@ -21,12 +21,14 @@
 //!                  id on the ready list
 //! ```
 //!
-//! The sockets of `node:net` have places in the same table ([`sock`]): POLL only asks if they are ready, and
-//! a turn does the rest.
+//! The sockets of `node:net` and of `node:dgram` have places in the same table ([`sock`], [`udp`]): POLL only asks
+//! if they are ready, and a turn does the rest. So have the resolvers of `node:dns` ([`dns`]), which do all their
+//! work in POLL.
 //!
 //! A byte handler runs inside POLL on the JS thread. It reaches its connection only through its
 //! [`ConnCx`]: it must not call a `Loop` method (the loop is borrowed during POLL).
 
+pub(crate) mod dns;
 #[cfg(unix)]
 mod eye;
 pub(crate) mod http;
@@ -34,8 +36,10 @@ pub(crate) mod room;
 pub(crate) mod sock;
 #[cfg(test)]
 mod tests;
+pub(crate) mod udp;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -451,6 +455,10 @@ enum Slot {
     Conn(Conn),
     /// A socket or a listener of `node:net`.
     Sock(Box<sock::Sock>),
+    /// A socket of `node:dgram`.
+    Udp(Box<udp::Udp>),
+    /// The questions of a resolver of `node:dns`.
+    Dns(Box<dns::Channel>),
     /// The descriptor of the watched files (`crate::watch`).
     #[cfg(unix)]
     Eye(Box<eye::Eye>),
@@ -463,6 +471,8 @@ impl Slot {
             Slot::Listener(l) => Some(&l.src),
             Slot::Conn(c) => Some(&c.src),
             Slot::Sock(s) => Some(&s.src),
+            Slot::Udp(s) => Some(&s.src),
+            Slot::Dns(c) => Some(&c.src),
             #[cfg(unix)]
             Slot::Eye(e) => Some(&e.src),
         }
@@ -488,6 +498,8 @@ pub(crate) struct Net {
     ready: Option<Arc<ReadyList>>,
     /// Sockets of `node:net` with something to tell that no event brings (`sock.rs`).
     fed: Vec<u32>,
+    /// The ends of questions to name servers that no turn took yet, by the id of their operation.
+    answers: BTreeMap<u32, dns::Outcome>,
     /// The ids of one pass (kept to reuse its memory).
     batch: Vec<u32>,
     /// The read buffer.
@@ -708,6 +720,8 @@ impl Net {
             Some(Slot::Listener(_)) => self.accept(id, list, out),
             Some(Slot::Conn(_)) => self.serve_conn(id, out),
             Some(Slot::Sock(_)) => self.serve_sock(id, out),
+            Some(Slot::Udp(_)) => self.serve_udp(id, out),
+            Some(Slot::Dns(_)) => self.serve_dns(id, out),
             #[cfg(unix)]
             Some(Slot::Eye(_)) => self.serve_eye(id, out),
             _ => false,

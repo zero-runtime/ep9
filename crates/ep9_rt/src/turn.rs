@@ -58,9 +58,10 @@ use crate::loop_::{SLOT, Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
 use crate::net::sock::Pass;
+use crate::net::udp::UdpPass;
 use crate::node::async_hooks;
 use crate::node::async_hooks::scope::{self, Held};
-use crate::node::{addon, last_calls, net, process, timers, worker, worker_threads};
+use crate::node::{addon, dgram, last_calls, net, process, timers, worker, worker_threads};
 use crate::serve;
 use crate::state::ExitState;
 use crate::state::{self, Shared};
@@ -593,17 +594,38 @@ impl<'a> VmHost<'a> {
         Turn::Continue
     }
 
-    /// The close callback of a socket of `node:net`, behind those of the requests that did not end.
-    fn socket_closed(&mut self, id: u32) -> Turn {
+    /// The datagrams of a socket of `node:dgram` in one POLL pass, and the sends that waited: a turn for each.
+    fn datagrams(&mut self, id: u32) -> Turn {
         let shared = Rc::clone(&self.shared);
-        let more = Cell::new(true);
-        while more.get() {
-            match self.turn(|cx, k| net::closed(cx, k, id, &more)) {
+        let mut pass = UdpPass::default();
+        while let Some(event) = shared.lp.socks(|n| n.udp_next(id, &mut pass)) {
+            match self.turn(|cx, k| dgram::deliver(cx, k, id, event)) {
                 Turn::Continue if !self.terminated() => {}
                 end => return end,
             }
         }
-        shared.lp.socks(|n| n.sock_forget(id));
+        Turn::Continue
+    }
+
+    /// The close callback of a socket of `node:net` or `node:dgram`, behind those of the requests that did not end.
+    fn socket_closed(&mut self, id: u32) -> Turn {
+        let shared = Rc::clone(&self.shared);
+        let is_udp = shared.lp.socks(|n| n.is_udp(id));
+        let more = Cell::new(true);
+        while more.get() {
+            let turn = self.turn(|cx, k| match is_udp {
+                true => dgram::closed(cx, k, id, &more),
+                false => net::closed(cx, k, id, &more),
+            });
+            match turn {
+                Turn::Continue if !self.terminated() => {}
+                end => return end,
+            }
+        }
+        shared.lp.socks(|n| match is_udp {
+            true => n.udp_forget(id),
+            false => n.sock_forget(id),
+        });
         Turn::Continue
     }
 
@@ -982,6 +1004,7 @@ impl TurnHost for VmHost<'_> {
                 }
             }
             Task::Net(id) => self.socket(id),
+            Task::Udp(id) => self.datagrams(id),
             Task::NetClosed(id) => self.socket_closed(id),
             Task::Signal(id) => {
                 self.shared.signals.taken(id);

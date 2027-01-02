@@ -831,9 +831,12 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           lib/internal/socketaddress.js, lib/internal/stream_base_commons.js,
           src/tcp_wrap.cc, src/pipe_wrap.cc, src/stream_base.cc,
           src/handle_wrap.cc and src/node_sockaddr.cc; and
-          crates/ep9_rt/src/node/dns.rs (node:dns in Rust), from lib/dns.js
-          and lib/internal/dns/{utils,promises}.js. The programs of
-          crates/ep9_rt/tests/e2e/net are ep9's own.
+          crates/ep9_rt/src/node/dns.rs and dns/ (node:dns in Rust), from
+          lib/dns.js, lib/internal/dns/{utils,callback_resolver,promises}.js
+          and src/cares_wrap.cc; and crates/ep9_rt/src/node/dgram/ (node:dgram
+          in Rust), from lib/dgram.js, lib/internal/dgram.js and
+          src/udp_wrap.cc. The programs of crates/ep9_rt/tests/e2e/net are
+          ep9's own.
           Read in the same source tree: crates/ep9_rt/src/node/zlib/
           (node:zlib in Rust) and crates/ep9_zlib/src/ (the rules of its
           codecs: several members, the end of the data, the errors), from
@@ -852,7 +855,7 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           crates/ep9_rt/src/node/punycode.rs (lib/punycode.js, which is
           Punycode.js, below).
 Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
-          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, net/*.rs, dns.rs, zlib/*.rs, lib/url.js,
+          buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, module/*.rs, net/*.rs, dns.rs, dns/*.rs, dgram/*.rs, zlib/*.rs, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
@@ -927,7 +930,10 @@ Ported:   crates/ep9_rt/src/node/fs/error.rs (the errors of node:fs of ep9_rt):
           crates/ep9_os/src/watch/ (the calls of the system for fs.watch), from
           uv_fs_event_t of src/unix/linux.c, src/unix/kqueue.c,
           src/unix/fsevents.c and src/win/fs-event.c, read in deps/uv of node
-          v24.22.1.
+          v24.22.1; and the rules of uv_udp_t in crates/ep9_rt/src/net/udp.rs
+          and crates/ep9_os/src/socket/udp/ (the order of the steps, the
+          options and the errors), from src/unix/udp.c, src/win/udp.c and
+          src/uv-common.c, read in the same place.
 
 Copyright (c) 2015-present libuv project contributors.
 
@@ -948,6 +954,44 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
+----------------------------------------------------------------------
+
+c-ares (MIT)
+------------
+
+Project:  c-ares, the c-ares/c-ares repository on GitHub (node's deps/cares)
+Ported:   crates/ep9_rt/src/net/dns/ (the questions of node:dns to a name
+          server, in Rust) and crates/ep9_os/src/dns/ (the settings of macOS
+          and Windows): the steps, the times, the codes, the rules for names,
+          messages and settings, from src/lib/ares_process.c, ares_send.c,
+          ares_metrics.c, ares_gethostbyaddr.c, ares_sysconfig*.c,
+          ares_update_servers.c and src/lib/record/, read in deps/cares of node
+          v24.22.1 (c-ares 1.34.9).
+
+MIT License
+
+Copyright (c) 1998 Massachusetts Institute of Technology
+Copyright (c) 2007 - 2023 Daniel Stenberg with many contributors, see AUTHORS
+file.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ----------------------------------------------------------------------
 
 undici (MIT)

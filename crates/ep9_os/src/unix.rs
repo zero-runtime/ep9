@@ -1494,6 +1494,9 @@ pub(crate) mod clib {
         fn isatty(fd: c_int) -> c_int;
         fn listen(fd: c_int, backlog: c_int) -> c_int;
         fn recv(fd: c_int, to: *mut c_void, size: size_t, flags: c_int) -> ssize_t;
+        fn recvfrom(fd: c_int, to: *mut c_void, size: size_t, flags: c_int, from: *mut sockaddr, from_size: *mut socklen_t) -> ssize_t;
+        fn sendmsg(fd: c_int, message: *const msghdr, flags: c_int) -> ssize_t;
+        fn sendto(fd: c_int, from: *const c_void, size: size_t, flags: c_int, to: *const sockaddr, to_size: socklen_t) -> ssize_t;
         fn setegid(id: gid_t) -> c_int;
         fn seteuid(id: uid_t) -> c_int;
         fn setgid(id: gid_t) -> c_int;

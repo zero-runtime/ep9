@@ -357,7 +357,7 @@ fn is_blocked<'s>(cx: &mut Cx<'s>, list: Local<'s, JsArray>, a: &Plain) -> JsRes
 }
 
 /// `blockList.check(address, family)` for the address of a connection.
-pub(super) fn check_text<'s>(
+pub(in crate::node) fn check_text<'s>(
     cx: &mut Cx<'s>,
     block_list: Local<'s>,
     address: Local<'s>,

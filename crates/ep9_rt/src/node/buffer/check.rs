@@ -126,7 +126,7 @@ pub(super) fn out_of_range<'s>(cx: &mut Cx<'s>, name: &str, range: &str, v: Loca
 /// `ERR_BUFFER_OUT_OF_BOUNDS` for the argument `name`, or with no name.
 #[cold]
 #[inline(never)]
-pub(super) fn out_of_bounds(cx: &mut Cx<'_>, name: Option<&str>) -> Throw {
+pub(in crate::node) fn out_of_bounds(cx: &mut Cx<'_>, name: Option<&str>) -> Throw {
     let mut text = Text::new();
     match name {
         Some(name) => text.push(&format!("\"{name}\" is outside of buffer bounds")),

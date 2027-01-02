@@ -44,7 +44,8 @@
 //! | `node:querystring` | Rust (`querystring.rs`, a port of node's, MIT) | first use |
 //! | `node:timers/promises`, `node:stream/promises` | Rust (`timers_promises.rs`, `stream/pipeline.rs`: `HostTable`, F1 answers, F2 `crate::flow`) + lazy strict-TS `lib/timers_interval.ts` (`setInterval`) & `lib/stream_from.ts` (`fromReadable`) (R2): ports of node's, MIT | first use |
 //! | `node:net` | Rust (`net/`: a port of node's `lib/net.js` and its internal files, MIT, on the sockets of `crate::net`) | first use |
-//! | `node:dns`, `node:dns/promises` | Rust (`dns.rs`, on the threads of `pool.rs`: a port of parts of node's, MIT): `lookup`, `lookupService`, the order and the constants; `Resolver`, `resolve*`, `reverse`, `getServers`, `setServers` are names that throw | first use |
+//! | `node:dgram` | Rust (`dgram/`: a port of node's `lib/dgram.js` and `src/udp_wrap.cc`, MIT, on the sockets of `crate::net::udp`) | first use |
+//! | `node:dns`, `node:dns/promises` | Rust (`dns.rs`, on the threads of `pool.rs`, and `dns/`, on the channels of `crate::net::dns`: a port of node's, MIT) | first use |
 //! | `node:zlib` | Rust (`zlib/`: a port of node's `lib/zlib.js` and `src/node_zlib.cc`, MIT, on the codecs of `ep9_zlib` and the threads of `pool.rs`) | first use |
 //! | `node:http`, `node:_http_common`, `node:_http_incoming`, `node:_http_outgoing`, `node:_http_server`, `node:_http_client`, `node:_http_agent` | Rust (`http/`: a port of node's, MIT, on the parser of `ep9_http::node`): the server, the client and its agent, the messages, the parser, the constants | first use |
 //! | `node:https`, `node:http2`, `node:tls` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
@@ -70,6 +71,7 @@ mod console;
 pub(crate) mod console_state;
 mod constants;
 mod crypto;
+pub(crate) mod dgram;
 pub(crate) mod diagnostics_channel;
 pub(crate) mod dns;
 mod dotenv;
@@ -645,6 +647,7 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:querystring" => QUERYSTRING,
         "node:net" => net::NAMES,
         id if http::names(id).is_some() => return http::names(id),
+        "node:dgram" => dgram::NAMES,
         "node:dns" => dns::NAMES,
         "node:dns/promises" => dns::PROMISES_NAMES,
         "node:timers/promises" => &["setTimeout", "setImmediate", "setInterval", "scheduler"],
@@ -774,6 +777,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:querystring" => querystring::make(cx, k)?,
         "node:net" => net::make(cx, k)?,
         id if http::names(id).is_some() => http::make(cx, k, id)?,
+        "node:dgram" => dgram::make(cx, k)?,
         "node:dns" | "node:dns/promises" => dns::make(cx, k, name)?,
         "node:timers/promises" => timers_promises::timers_promises(cx, k)?,
         // Not a module id: the object `timers.promises` before its code is needed.
@@ -803,7 +807,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 return Ok(v);
             }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib, node:readline/promises, node:_http_common, node:_http_incoming, node:_http_outgoing, node:_http_server, node:_http_client, node:_http_agent, node:http; of node:https, node:http2 and node:tls only the names)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dgram, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib, node:readline/promises, node:_http_common, node:_http_incoming, node:_http_outgoing, node:_http_server, node:_http_client, node:_http_agent, node:http; of node:https, node:http2 and node:tls only the names)"
             );
             return Err(throw_code(
                 cx,

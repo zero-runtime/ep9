@@ -752,7 +752,8 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:child_process` | `child.rs`, `child/` (Rust only) | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` (Rust only) | all |
 | `node:net` | `net/` (Rust only), `src/net/sock.rs`; its section below | all but the transfer of a socket to a worker, sockets of `cluster`, and what is named below |
-| `node:dns`, `node:dns/promises` | `dns.rs`, on the threads of `pool.rs` (Rust only) | `lookup`, `lookupService`, the default order, the constants. `Resolver`, `resolve*`, `reverse`, `getServers` and `setServers` are names that throw `ERR_METHOD_NOT_IMPLEMENTED` |
+| `node:dgram` | `dgram/` (Rust only), `src/net/udp.rs`; its section below | all but the sockets of `cluster` |
+| `node:dns`, `node:dns/promises` | `dns.rs`, `dns/` (Rust only), `src/net/dns/`; its section below | all |
 | `node:readline` | `readline.rs` (Rust only) | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:readline`, `node:readline/promises` | `readline.rs`, `readline/`, `util/width.rs` (Rust only); its section below | all |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` (Rust only) | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
@@ -1503,6 +1504,47 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   that the system picks). Two sockets of one program that have events in the same POLL can come in another order.
 - Tests: `tests/e2e/net/` (each program gives the bytes of node), the unit tests of `net/sock.rs`, `node/net/` and
   `node/dns.rs`.
+
+## node:dgram, and the questions of node:dns to a name server
+
+```text
+ Socket (node/dgram/)        ─►  UDP: socket[kStateSymbol].handle  ─►  net/udp.rs: a descriptor, the sends that wait
+                                          ▲  one turn for each event: Task::Udp(id), Task::NetClosed(id)
+ Resolver (node/dns/)        ─►  ChannelWrap: resolver._handle     ─►  net/dns/: a channel
+   message.rs   the format of questions and answers                        UDP, one socket for each server
+   config.rs    the servers and the times of the system                    TCP after an answer that was cut
+   hosts.rs     the file of names, for `reverse`                           Task::Completion(question)
+```
+
+- A send goes to the system in the call, in one `sendmsg` with the parts of a list. Only what the system has no room for
+  waits. A callback comes in the next turn, as in node.
+- A turn reads at most 32 datagrams of one socket, each into the same 64 KiB of the runtime. The program gets a `Buffer`
+  of the right size.
+- Nobody listens at the peer: Linux tells a connected socket so with an error and with no "readable", so `Inbox`
+  (`net/udp.rs`) waits for both. The program gets its `'error'` event, and a question goes to the next server at once.
+- A channel does what c-ares 1.34 does with the flags that node gives it: the server with the fewest failures first; a
+  time for an answer that follows from the answers before (250 ms at least, 5 times the average), doubled after each
+  round, with some chance in it; no EDNS, and no store of answers.
+- An answer counts only if it came on the connected socket of its question, with the id and the question that were sent.
+  The id is random, and the system picks the port. A message is read to its end before one record of it is used: each
+  length is checked, and a pointer must go back.
+- The settings: `/etc/resolv.conf` and `RES_OPTIONS`; on macOS those that the system has for all programs
+  (`dns_configuration_copy`), on Windows those of its network adapters (`GetAdaptersAddresses`), the cheapest way first
+  (`ep9_os::dns`). They are read at the first question.
+- `dns.setServers` makes a new default `Resolver` and new functions on both modules, so a function that a program has
+  keeps its servers (node).
+- A `Resolver` that nobody has ends when its questions have their answers: a FinalizationRegistry frees the channel.
+- A name that ends in `.onion` goes to no server: `ENOTFOUND` (RFC 7686).
+- Differences from node, `dns`: a time ends when it ends (node looks once in a second, so a question waits up to 1 s
+  more); the address of `setLocalAddress` stays when the settings are read again; a server in the form `dns://..` in
+  `/etc/resolv.conf` is not read; no entries of `node:perf_hooks`; a connection that ends in the middle of an answer is
+  a failure at once (node waits for the time); an answer is good although another record in it has no data, or belongs
+  to a name that is no host name (node: `EFORMERR`, `EBADNAME`).
+- Differences from node, `dgram`: a list of more than 1,024 buffers is sent (node: `EMSGSIZE`); a view of a detached
+  buffer is an empty datagram (node throws); after `bind({ fd })` with the descriptor of another socket that does not
+  read yet, only the new socket has it.
+- Tests: `tests/e2e/net/dgram.js` and `dns_resolver.js` (a name server in the program itself), the unit tests of
+  `net/dns/`, `ep9_os::dns` and `ep9_os::socket::udp`.
 
 ## node:zlib
 

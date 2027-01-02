@@ -12,6 +12,7 @@
 //!         random     random::fill                      getrandom, getentropy, BCryptGenRandom
 //!         socket     sockets before their connect, options, a write that asks no reactor; the name service
 //!                                                      libc; WinSock
+//!         dns        the name servers of the system    dns_configuration_copy; GetAdaptersAddresses
 //!         files      access, statfs, a clone, rename, chmod ..       libc::syscall on Linux, libc,
 //!         folder     an open folder: names, files and removals   windows-sys
 //!                    in it, never by a path
@@ -20,12 +21,13 @@
 //! ```
 //!
 //! The rules of this crate: unsafe blocks only in `unix.rs`, `windows.rs`, `random.rs` and the files of
-//! `pipe`, `socket`, `files`, `folder` and `watch` (rt-guards.mjs OSCRATE), each with the reason why it is sound; an error is the `std::io::Error` of the system (the caller gives it node's name); no
+//! `pipe`, `socket`, `dns`, `files`, `folder` and `watch` (rt-guards.mjs OSCRATE), each with the reason why it is sound; an error is the `std::io::Error` of the system (the caller gives it node's name); no
 //! function knows about JS; what changes is in a value that the caller keeps ([`TtyModes`], [`Input`],
 //! [`Output`]), and a static is only a fact of the process that is written once. The behaviour is that of
 //! libuv 1.52.1, which node 24.22.1 has.
 #![deny(unsafe_code)]
 
+pub mod dns;
 pub mod files;
 pub mod folder;
 #[cfg(target_os = "linux")]
